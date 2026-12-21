@@ -874,3 +874,335 @@ class HotelFlowTests(unittest.TestCase):
         self.assertFalse(r.observe((2, 12)))
         self.assertTrue(r.observe((2, 12)))
         self.assertEqual(r.sent, set())
+
+    def test_locked_portal_reacquire_requires_two_matches_and_aborts_on_conflict(self):
+        action = ('靠近战斗门', 'w')
+        now = [0.]
+        task = SimpleNamespace(sleep=lambda n: now.__setitem__(0, now[0] + n))
+
+        def run_reacquire(responses, *, reason='近门不再可见', track_reason=''):
+            track = SimpleNamespace(
+                portal=(720, 680, 220),
+                reason=track_reason,
+                follow_portal=Mock(side_effect=responses),
+                follow=Mock(),
+            )
+            with patch.object(hotel, 'monotonic', side_effect=lambda: now[0]):
+                return hotel._reacquire(task, lambda: (object(), None), track, action, reason)
+
+        # 短暂遮挡 2 帧后连续 2 帧找回原门洞：恢复成功
+        self.assertTrue(run_reacquire([None, None, action, action, action, action]))
+        # 仅找回 1 帧又丢：不恢复
+        self.assertFalse(run_reacquire([action, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None]))
+        # 找回后方向已偏离（需要横移）：退出 _reacquire 交由外层重新对齐
+        self.assertFalse(run_reacquire([('横移对准门洞', 'a')]))
+        # 房号/HUD 变化或竞争门：立刻中止恢复
+        self.assertFalse(run_reacquire([None], track_reason='房号、难度或选门提示变化'))
+        self.assertFalse(run_reacquire([None], track_reason='门槛不唯一'))
+
+    def _simulate_with_reverse(self, scenes, *, count=1, direction_fn=None, follow_portal_fn=None,
+                               reverse_hook=None, left_curtain_fn=None, right_curtain_fn=None):
+        frames = iter(frame for stage in scenes for frame in [stage] * count)
+        now = [0.]
+        actions = []
+        window = SimpleNamespace(hwnd=17)
+        task = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: next(frames, scene('paid')),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+
+        def keys(k, seconds, check, release_when=None):
+            check()
+            task.sleep(seconds)
+            actions.append(k if len(k) > 1 else k[0])
+
+        def rev(check):
+            check()
+            if reverse_hook:
+                reverse_hook()
+            actions.append('reverse')
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: (check(), actions.append('esc')),
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: (check(), actions.append(label)),
+            activity_keys=keys,
+            hotel_turn=lambda d, check: (check(), actions.append(d)) and 'turned',
+            hotel_turn_step=lambda step, check: (check(), actions.append(('step', step))) and 'turned',
+            hotel_reverse_step=rev,
+        )
+        patches = [
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('door', 'lost', 'recover', 'rival', 'edge')),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=direction_fn or self.direction),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=direction_fn or self.direction),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ]
+        if follow_portal_fn is not None:
+            patches.append(patch.object(hotel.hotel_door.DoorTrack, 'follow_portal', follow_portal_fn))
+        if left_curtain_fn is not None:
+            patches.append(patch.object(hotel.hotel_door, 'left_curtain', side_effect=left_curtain_fn))
+        if right_curtain_fn is not None:
+            patches.append(patch.object(hotel.hotel_door, 'right_curtain', side_effect=right_curtain_fn))
+        for p in patches:
+            p.start()
+        try:
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        return msg, actions
+
+    def test_persistent_occlusion_reverses_then_realigns_symmetrically_left_and_right(self):
+        for recover_x, expect_key in ((620, 'a'), (820, 'd')):
+            with self.subTest(recover_x=recover_x):
+                rev_count = [0]
+
+                def direction(frame, *args, track=None, **kwargs):
+                    if frame[0] == 'door':
+                        if track:
+                            track.kind, track.x, track.y = '战斗门', 691, 56
+                            track.close_approach = True
+                        return '靠近战斗门', 'w'
+                    return None
+
+                def follow_portal(track, frame):
+                    if frame[0] == 'lost' and rev_count[0] == 0:
+                        track.reason = '近门不再可见'
+                        return None
+                    if frame[0] in ('lost', 'recover') and rev_count[0] >= 1:
+                        cx = 720 if track.side_steps else recover_x
+                        track.x, track.y = cx, 700
+                        track.portal = (cx, 700, 220)
+                        return track._portal_direction()
+                    return None
+
+                scenes = (
+                    [scene('door', (2, 8), 'I')] * 4 +
+                    [scene('lost', (2, 8), 'I')] * 8 +
+                    [scene('recover', (2, 8), 'I')] * 4 +
+                    [scene('paid')] * 2
+                )
+                msg, actions = self._simulate_with_reverse(
+                    scenes,
+                    direction_fn=direction,
+                    follow_portal_fn=follow_portal,
+                    reverse_hook=lambda: rev_count.__setitem__(0, rev_count[0] + 1),
+                )
+                # 遮挡期间不按 W；短退一次后根据新画面先横移对准再前进。
+                self.assertEqual(actions[:4], ['w', 'reverse', ('w', expect_key), 'w'])
+                self.assertIn('非免费', msg)
+
+    def test_persistent_occlusion_caps_at_three_reverse_steps_and_never_reverses_without_lock(self):
+        def direction(frame, *args, track=None, **kwargs):
+            if frame[0] == 'door':
+                if track:
+                    track.kind, track.x, track.y = '战斗门', 691, 56
+                    track.close_approach = True
+                return '靠近战斗门', 'w'
+            return None
+
+        scenes = [scene('door', (2, 8), 'I')] * 4 + [scene('lost', (2, 8), 'I')] * 40
+        msg, actions = self._simulate_with_reverse(
+            scenes,
+            direction_fn=direction,
+            follow_portal_fn=lambda track, frame: None,
+        )
+        self.assertEqual(actions, ['w', 'reverse', 'reverse', 'reverse'])
+        self.assertIn('短退 3 次', msg)
+
+        # 未锁定任何门时禁止用短退代替找门（只能正常扫视，不能出现 reverse）。
+        _, actions_no_lock = self._simulate_with_reverse(
+            [scene('lost', (2, 8), 'I')] * 8 + [scene('paid')] * 2,
+            direction_fn=lambda *a, **kw: None,
+            follow_portal_fn=lambda track, frame: None,
+        )
+        self.assertNotIn('reverse', actions_no_lock)
+
+    def test_competing_door_or_room_change_blocks_reverse_step(self):
+        # 1) 出现竞争门时绝不短退、绝不切门
+        def direction_rival(frame, *args, track=None, **kwargs):
+            if frame[0] == 'door':
+                if track:
+                    track.kind, track.x, track.y = '战斗门', 691, 56
+                    track.close_approach = True
+                return '靠近战斗门', 'w'
+            if frame[0] == 'rival' and track:
+                track.door_counts = (1, 0)
+                track.block_search = True
+                track.door_stage = '只看到其他门，原锁定门不在局部'
+            return None
+
+        msg, actions = self._simulate_with_reverse(
+            [scene('door', (2, 8), 'I')] * 4 + [scene('rival', (2, 8), 'I')] * 12,
+            direction_fn=direction_rival,
+            follow_portal_fn=lambda track, frame: None,
+        )
+        self.assertEqual(actions, ['w'])
+        self.assertNotIn('reverse', actions)
+        self.assertIn('近门连续丢失', msg)
+
+        # 2) 房号变化/换房中绝不短退
+        scenes_change = (
+            [scene('door', (2, 8), 'I')] * 4 +
+            [scene('lost', (2, 8), 'I')] * 2 +
+            [scene('lost', (3, 8), 'I')] * 3 +
+            [scene('paid')] * 2
+        )
+        _, actions_change = self._simulate_with_reverse(
+            scenes_change,
+            direction_fn=direction_rival,
+            follow_portal_fn=lambda track, frame: None,
+        )
+        self.assertEqual(actions_change, ['w'])
+
+    def test_right_curtain_mirror_turns_right_once_without_walking(self):
+        room = (1, 8)
+        msg, actions = self._simulate_with_reverse(
+            [scene('edge', room, 'I')] * 8 + [scene('paid')] * 2,
+            direction_fn=lambda *a, **kw: None,
+            left_curtain_fn=lambda f: None,
+            right_curtain_fn=lambda f: (1584, 444) if f[0] == 'edge' else None,
+        )
+        # 仅在首次未见门标时向右轻转一次复核，绝不盲按 W
+        self.assertEqual(actions[0], ('step', hotel.TURN_FIRST_MAX_STEP))
+        self.assertNotIn('w', actions)
+        self.assertIn('非免费', msg)
+
+    def test_manual_takeover_during_reverse_aborts_cleanly(self):
+        def direction(frame, *args, track=None, **kwargs):
+            if frame[0] == 'door':
+                if track:
+                    track.kind, track.x, track.y = '战斗门', 691, 56
+                    track.close_approach = True
+                return '靠近战斗门', 'w'
+            return None
+
+        def raise_takeover():
+            raise RuntimeError('检测到手动按键，停止活动输入')
+
+        with self.assertRaisesRegex(RuntimeError, '手动按键'):
+            self._simulate_with_reverse(
+                [scene('door', (2, 8), 'I')] * 4 + [scene('lost', (2, 8), 'I')] * 10,
+                direction_fn=direction,
+                follow_portal_fn=lambda track, frame: None,
+                reverse_hook=raise_takeover,
+            )
+
+    def test_stall_on_centered_portal_triggers_bounded_reverse_not_blind_walk(self):
+        stalled_once = [False]
+
+        def direction(frame, *args, track=None, **kwargs):
+            if frame[0] == 'door':
+                if track:
+                    track.kind, track.x, track.y = '战斗门', 720, 56
+                    track.close_approach = True
+                return '靠近战斗门', 'w'
+            return None
+
+        def follow_portal(track, frame):
+            track.x, track.y = 720, 700
+            track.portal = (720, 700, 220)
+            return track._portal_direction()
+
+        def fake_walk(native, guard, track, action, seconds, **kwargs):
+            native.activity_keys(('w',), seconds, guard, release_when=lambda: False)
+            if not stalled_once[0]:
+                stalled_once[0] = True
+                track.stalls += 1
+                track.correct_stall = True
+                return '门槛与两侧场景未移动，疑似卡墙'
+            return '达到本段时限'
+
+        with patch.object(hotel, '_walk', side_effect=fake_walk):
+            msg, actions = self._simulate_with_reverse(
+                [scene('door', (2, 8), 'I')] * 4 + [scene('lost', (2, 8), 'I')] * 10 + [scene('paid')] * 2,
+                direction_fn=direction,
+                follow_portal_fn=follow_portal,
+            )
+        # 首次卡墙且门洞居中时先短退避让，再重新确认前进。
+        self.assertEqual(actions[:3], ['w', 'reverse', 'w'])
+        self.assertIn('非免费', msg)
+
+    def test_portal_oscillation_stops_instead_of_looping(self):
+        side = [-1]
+
+        def direction(frame, *args, track=None, **kwargs):
+            if frame[0] == 'door':
+                if track:
+                    track.kind, track.x, track.y = '战斗门', 691, 56
+                    track.close_approach = True
+                return '靠近战斗门', 'w'
+            return None
+
+        def follow_portal(track, frame):
+            cx = 460 if side[0] < 0 else 980
+            track.x, track.y = cx, 700
+            track.portal = (cx, 700, 220)
+            return '对准近门光幕', ('left_small' if cx < 720 else 'right_small')
+
+        orig_sim = self._simulate_with_reverse
+        # 每次实际转向后门洞都越过中线跑到对侧，模拟极近门反复过冲振荡。
+        actions_seen = []
+        frames = iter([scene('door', (2, 8), 'I')] * 4 + [scene('lost', (2, 8), 'I')] * 40)
+        now = [0.]
+        window = SimpleNamespace(hwnd=17)
+        task = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: next(frames, scene('paid')),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        def step_turn(step, check):
+            check()
+            actions_seen.append(('step', step))
+            side[0] *= -1
+            return 'turned'
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: None,
+            activity_keys=lambda k, s, check, release_when=None: (check(), task.sleep(s), actions_seen.append(k[0])),
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=step_turn,
+            hotel_reverse_step=lambda check: (check(), actions_seen.append('reverse')),
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('door', 'lost')),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=direction),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=direction),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow_portal', follow_portal),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        self.assertIn('反复左右偏移', msg)
+        self.assertLessEqual(len(actions_seen), 5)

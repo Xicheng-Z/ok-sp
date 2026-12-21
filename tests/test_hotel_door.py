@@ -911,3 +911,92 @@ class HotelDoorTest(unittest.TestCase):
         centered[:, 320:] = np.roll(centered[:, 320:], -365, axis=1)
         self.assertEqual(track.follow_portal(centered), ('靠近战斗门', 'w'))
         self.assertIsNone(track.follow_portal(np.maximum(centered, self.frame)))
+
+    def test_oblique_single_leaf_door_mirror_symmetry_excludes_leaf(self):
+        # 构造带真实暗门扇与金色竖框边的单开门（左右完全镜像）：
+        # 左门扇占 x=210..275，真实通行门槛在 x=280..370，金色右竖框在 x=370..378。
+        def make_left_corner():
+            f = np.full((1080, 1920, 3), 95, dtype=np.uint8)
+            f[340:780, 210:276] = 28      # 突出暗门扇
+            f[420:670, 280:370] = 48      # 门洞内部暗腔
+            f[680:780, 280:370] = (55, 145, 205)  # 门槛金色光雾
+            f[788:835, 280:370] = 65      # 门槛下阴影
+            f[360:680, 370:378] = (45, 118, 170)  # 右侧金色门框竖边
+            return f
+
+        left_frame = make_left_corner()
+        right_frame = np.ascontiguousarray(left_frame[:, ::-1, :])
+
+        left_openings = list(hotel_door._oblique_openings(left_frame, hint=(325, 680, 200)))
+        right_openings = list(hotel_door._oblique_openings(right_frame, hint=(1920 - 325, 680, 200)))
+        self.assertEqual(len(left_openings), 1)
+        self.assertEqual(len(right_openings), 1)
+        lx, ly, _ = left_openings[0]
+        rx, ry, _ = right_openings[0]
+        # 中心必须落在真实通行通道 [280, 370] 内（避开门扇 [210, 276]），且左右严格镜像。
+        self.assertTrue(295 <= lx <= 360, f'left cx={lx} should exclude leaf')
+        self.assertAlmostEqual(lx + rx, 1920, delta=4)
+        self.assertEqual(ly, ry)
+
+        # 单独一条孤立金线（无门槛光雾/暗洞）不能误判为门洞。
+        bare_line = np.full((1080, 1920, 3), 95, dtype=np.uint8)
+        bare_line[360:680, 370:378] = (45, 118, 170)
+        self.assertEqual(list(hotel_door._oblique_openings(bare_line)), [])
+
+    def test_oblique_double_leaf_door_and_competing_rejection(self):
+        def draw_double(f, cx, open_w=110):
+            l, r = cx - open_w // 2, cx + open_w // 2
+            f[360:780, l - 60:l - 4] = 24
+            f[360:780, r + 4:r + 60] = 24
+            f[420:670, l:r] = 48
+            f[680:780, l:r] = (55, 145, 205)
+            f[788:835, l:r] = 65
+
+        for cx in (360, 1560):
+            with self.subTest(cx=cx):
+                f = np.full((1080, 1920, 3), 95, dtype=np.uint8)
+                draw_double(f, cx)
+                portal = hotel_door.find_near_portal(f, threshold=True, hint=(cx, 680, 200))
+                self.assertIsNotNone(portal)
+                self.assertAlmostEqual(portal[0], cx, delta=12)
+
+        # 同一视野内出现两扇相距 >90px 的斜角双开门时，必须拒判为不唯一。
+        f_two = np.full((1080, 1920, 3), 95, dtype=np.uint8)
+        draw_double(f_two, 520)
+        draw_double(f_two, 860)
+        self.assertIsNone(hotel_door.find_near_portal(f_two, threshold=True))
+
+    def test_symmetric_side_curtain_clues_left_right_and_ambiguous(self):
+        left = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        left[444:455, 299:373] = (60, 142, 195)
+        for y in (349, 380, 420):
+            left[y:y + 12, 330:336] = (60, 142, 195)
+        right = np.ascontiguousarray(left[:, ::-1, :])
+
+        self.assertEqual(hotel_door.side_curtain(left), ('left', (336, 444)))
+        side, pt = hotel_door.side_curtain(right)
+        self.assertEqual(side, 'right')
+        self.assertAlmostEqual(pt[0], 1920 - 336, delta=2)
+        self.assertEqual(pt[1], 444)
+        # 左右两侧同时出现光幕线索时不猜方向。
+        both = np.maximum(left, right)
+        self.assertIsNone(hotel_door.side_curtain(both))
+
+    def test_predicted_hint_and_oblique_resume_threshold(self):
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = (420, 680, 210)
+        track.last_turn_px = -120  # 左转使目标右移 +120px
+        self.assertEqual(track.predicted_hint(), (540, 680, 210))
+        track.last_turn_px = 120   # 右转使目标左移 -120px
+        self.assertEqual(track.predicted_hint(), (300, 680, 210))
+
+        # 近门斜角接手（门槛 y>=610，左右偏心位置均可接手并给出对准动作而非盲按 W）
+        for cx, expect_dir in ((420, 'left_small'), (1480, 'right_small')):
+            with self.subTest(cx=cx):
+                t = hotel_door.DoorTrack(compensate=True)
+                self.tracking_hud()
+                with patch.object(hotel_door, 'find_near_portal', return_value=(cx, 680, 210)):
+                    act = t.resume_threshold(self.frame, self.task)
+                    self.assertEqual(act, ('对准近门光幕', expect_dir))

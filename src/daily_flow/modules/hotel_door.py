@@ -322,27 +322,48 @@ def _marker(frame, x, y, kind):
 MIN_LABEL_X = 300
 
 
-def left_curtain(frame):
-    """只提供一次左转复核线索，不推断门型，也不授权行走。"""
+def _edge_curtain(frame, left, right, cx_lo, cx_hi):
+    """在左右边缘带内查找独立光幕线索，只用于单次小转复核，不推断门型，也不授权行走。"""
     import cv2
     import numpy as np
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
-    b,g,r = cv2.split(frame[330:580,180:650,:3])
-    mask = ((r>145) & (g>110) & (cv2.subtract(r,b)>50) & (cv2.subtract(g,b)>20)).astype('uint8')
-    lines = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1,15),np.uint8))
+    b, g, r = cv2.split(frame[330:580, left:right, :3])
+    mask = ((r > 145) & (g > 110) & (cv2.subtract(r, b) > 50) & (cv2.subtract(g, b) > 20)).astype('uint8')
+    lines = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, 15), np.uint8))
     found = []
-    for u,v,w,h,n in cv2.connectedComponentsWithStats(lines)[2][1:]:
-        u,v,w,h,n = map(int,(u,v,w,h,n))
-        if not (45 <= w <= 115 and 3 <= h <= .24*w and n >= w*2 and v >= 1.35*w):
+    for u, v, w, h, n in cv2.connectedComponentsWithStats(lines)[2][1:]:
+        u, v, w, h, n = map(int, (u, v, w, h, n))
+        if not (45 <= w <= 115 and 3 <= h <= .24 * w and n >= w * 2 and v >= 1.35 * w):
             continue
-        top = v-round(1.35*w)
-        marks = mask[top:v-5,u:u+w]
-        if (all(.012 <= part.mean() <= .4 for part in np.array_split(marks,3))
-                and (g[top:v-5,u:u+w] < 95).mean() > .65):
-            found.append((180+u+w//2,330+v))
-    if len(found) == 1 and 260 <= found[0][0] <= 410:
+        top = v - round(1.35 * w)
+        marks = mask[top:v - 5, u:u + w]
+        if (all(.012 <= part.mean() <= .4 for part in np.array_split(marks, 3))
+                and (g[top:v - 5, u:u + w] < 95).mean() > .65):
+            found.append((left + u + w // 2, 330 + v))
+    if len(found) == 1 and cx_lo <= found[0][0] <= cx_hi:
         return found[0]
+    return None
+
+
+def left_curtain(frame):
+    """只提供一次左转复核线索，不推断门型，也不授权行走。"""
+    return _edge_curtain(frame, 180, 650, 260, 410)
+
+
+def right_curtain(frame):
+    """与左侧镜像对称的右边缘光幕复核线索，不推断门型，也不授权行走。"""
+    return _edge_curtain(frame, 1270, 1740, 1510, 1660)
+
+
+def side_curtain(frame):
+    """左右对称检查单侧光幕复核线索；两侧同时出现视为不唯一并返回 None。"""
+    left = left_curtain(frame)
+    right = right_curtain(frame)
+    if left and not right:
+        return 'left', left
+    if right and not left:
+        return 'right', right
     return None
 
 
@@ -711,7 +732,129 @@ def portal_aim(portal):
     return 720 if portal[1] >= 610 else aim_x_for(None, portal_width=portal[2])
 
 
-def find_near_portal(frame, *, threshold=False):
+def _oblique_openings(frame, *, hint=None):
+    """极端斜视或门扇遮挡时的可通行开口估计：综合门槛光雾、暗门洞、门框/门扇边界与画面裁边。
+
+    左右完全镜像对称，兼容单开门与双开门；排除暗门扇本身，仅返回剩余可通行通道的中心。
+    不接受单条孤立金线或无结构边界的纯暗背景亮斑。
+    """
+    import cv2
+    import numpy as np
+
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return
+    if hint is not None:
+        pred_x, _, pred_w = hint
+        span = max(280, min(520, round(max(180, pred_w) * 1.6)))
+        win_l = max(80, int(pred_x - span))
+        win_r = min(1840, int(pred_x + span))
+    else:
+        win_l, win_r = 140, 1780
+    if win_r - win_l < 120:
+        return
+
+    b_f, g_f, r_f = cv2.split(frame[560:980, win_l:win_r, :3].astype(np.int16))
+    gold_floor = ((r_f > 140) & (g_f > 105) & (r_f - b_f > 48) & (g_f - b_f > 20)).astype('uint8')
+    closed = cv2.morphologyEx(gold_floor, cv2.MORPH_CLOSE, np.ones((3, 19), np.uint8))
+
+    b_v, g_v, r_v = cv2.split(frame[220:760, win_l:win_r, :3].astype(np.int16))
+    gold_vert = ((r_v > 110) & (g_v > 76) & (r_v - b_v > 42) & (g_v - b_v > 16)).astype('uint8')
+    # 剥离下方宽横光带，避免竖直金色门框/光幕边缘与门槛底光连通后被滤掉。
+    wide_horiz = cv2.morphologyEx(gold_vert, cv2.MORPH_OPEN, np.ones((1, 45), np.uint8))
+    thin_vert = cv2.subtract(gold_vert, wide_horiz)
+    vert_edges = []
+    for u, v, w, h, area in cv2.connectedComponentsWithStats(thin_vert)[2][1:]:
+        u, v, w, h, area = map(int, (u, v, w, h, area))
+        if h >= 75 and 2 <= w <= 42 and h >= 3.2 * w and area >= 180:
+            vert_edges.append((win_l + u + w // 2, 220 + v, 220 + v + h))
+
+    b_t, g_t, r_t = cv2.split(frame[20:420, win_l:win_r, :3].astype(np.int16))
+    gold_top = ((r_t > 130) & (g_t > 96) & (r_t - b_t > 38) & (g_t - b_t > 15)).astype('uint8')
+    top_bars = cv2.morphologyEx(gold_top, cv2.MORPH_OPEN, np.ones((1, 15), np.uint8))
+    lintels = []
+    for u, v, w, h, area in cv2.connectedComponentsWithStats(top_bars)[2][1:]:
+        u, v, w, h, area = map(int, (u, v, w, h, area))
+        if w >= 55 and 2 <= h <= max(40, int(w * .45)) and area >= w * 2:
+            lintels.append((win_l + u, win_l + u + w, 20 + v))
+
+    def side_leaf_info(px0, px1, ex0, ex1, gy):
+        px0, px1 = max(0, px0), min(1920, px1)
+        ex0, ex1 = max(0, ex0), min(1920, ex1)
+        top = max(260, gy - 260)
+        if px1 - px0 < 20 or gy - top < 80:
+            return False, False
+        panel = frame[top:gy, px0:px1, 1]
+        is_dark = panel.size >= 400 and (panel < 75).mean() >= .65
+        has_boundary = False
+        if ex1 - ex0 >= 8:
+            strip = frame[top:gy, ex0:ex1, 1].astype(np.int16)
+            has_boundary = (np.abs(strip[:, 4:] - strip[:, :-4]) > 14).mean(axis=0).max() >= .45
+        return is_dark, has_boundary
+
+    for u, v, w, h, area in cv2.connectedComponentsWithStats(closed)[2][1:]:
+        u, v, w, h, area = map(int, (u, v, w, h, area))
+        if not (45 <= w <= 440 and 26 <= h <= 260 and area >= max(1100, int(w * h * .28))):
+            continue
+        raw_gold = gold_floor[v:v + h, u:u + w]
+        if int(raw_gold.sum()) < 750:
+            continue
+        col_counts = raw_gold.sum(axis=0)
+        peak = int(col_counts.max())
+        if peak < 8:
+            continue
+        active = np.flatnonzero(col_counts >= max(6, int(peak * .28)))
+        if active.size < 40:
+            continue
+        # 找最宽连续活跃门槛段（容忍人物腿部/衣摆造成的 <=18px 窄间断），排除门扇反光尾翼。
+        splits = np.where(np.diff(active) > 18)[0]
+        starts = np.concatenate(([0], splits + 1))
+        ends = np.concatenate((splits, [active.size - 1]))
+        best_span = max(((int(active[s]), int(active[e])) for s, e in zip(starts, ends)),
+                        key=lambda p: p[1] - p[0])
+        open_l = win_l + u + best_span[0]
+        open_r = win_l + u + best_span[1] + 1
+        open_w = open_r - open_l
+        if open_w < 42:
+            continue
+        gy = 560 + v
+        cav_top = max(200, gy - 210)
+        cav_bot = max(cav_top + 30, gy - 15)
+        cavity = frame[cav_top:cav_bot, open_l:open_r, 1]
+        if cavity.size == 0 or (cavity < 90).mean() < .58:
+            continue
+        if gy + h + 45 <= 1080:
+            below = frame[gy + h + 8:gy + h + 45, open_l:open_r, 1]
+            if below.size > 0 and (below < 115).mean() < .42:
+                continue
+
+        left_dark, left_boundary = side_leaf_info(open_l - 72, open_l - 8, open_l - 22, open_l + 18, gy)
+        right_dark, right_boundary = side_leaf_info(open_r + 8, open_r + 72, open_r - 18, open_r + 22, gy)
+        has_vert = any((abs(ex - open_l) <= 45 or abs(ex - open_r) <= 45) and ey1 >= gy - 140
+                       for ex, _, ey1 in vert_edges)
+        has_lintel = any(lx1 >= open_l - 35 and lx0 <= open_r + 35 and ly <= gy - 160
+                         for lx0, lx1, ly in lintels)
+        has_both_leaf_boundaries = (left_dark and left_boundary) and (right_dark and right_boundary)
+        clipped_edge = open_l <= 165 or open_r >= 1755
+        if not (has_vert or has_lintel or has_both_leaf_boundaries):
+            continue
+        if not (left_dark or right_dark or (clipped_edge and has_vert and has_lintel)):
+            continue
+        if not (left_dark and right_dark) and not (has_vert or has_lintel):
+            continue
+
+        cx = (open_l + open_r) // 2
+        # 单侧门扇突出遮挡且开口偏窄时，沿剩余可通行通道远离门扇小幅修正（左右对称）。
+        if open_w < 130:
+            shift = min(12, open_w // 8)
+            if left_dark and left_boundary and not right_boundary:
+                cx = min(open_r - 12, cx + shift)
+            elif right_dark and right_boundary and not left_boundary:
+                cx = max(open_l + 12, cx - shift)
+        est_w = max(160, min(380, open_w if open_w >= 160 else open_w * 2))
+        yield cx, max(610, gy), est_w
+
+
+def find_near_portal(frame, *, threshold=False, hint=None):
     """门标飞出顶边时的近门金色光幕严格检测：需同时具备亮顶沿、暗门洞、双侧木框及底部金色光雾。"""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
@@ -760,12 +903,25 @@ def find_near_portal(frame, *, threshold=False):
                 return None
             if best is None or best[1] < 610 or candidate[2] > best[2]:
                 best = candidate
+        if best is None:
+            oblique = list(_oblique_openings(frame, hint=hint))
+            if oblique:
+                if max(p[0] for p in oblique) - min(p[0] for p in oblique) > 90:
+                    return None
+                cand = max(oblique, key=lambda p: p[2])
+                if hint is not None:
+                    max_dist = max(180, round(max(180, hint[2]) * .95))
+                    if abs(cand[0] - hint[0]) > max_dist:
+                        return None
+                best = cand
     return best
 
 
 def _portal(frame, x, top):
     """只在已确认的近门下方找发光横沿、暗色门洞及两侧木框。"""
     import numpy as np
+    if not 320 <= x <= 1600:
+        return None
     area = frame[:440,x-320:x+320,:3]
     line = area[:,280:360,1].mean(axis=1)
     lo, hi = max(0,top-64), min(len(line)-12, top+32)
@@ -810,8 +966,32 @@ class DoorTrack:
         self.correct_stall = False
         self.midpoint_check = False
         self.portal = None
+        self.last_portal = None
+        self.last_turn_px = 0
         self.portal_until = 0.
         self.crossing = False
+
+    def hud_matches(self, frame):
+        """只读核对当前帧与锁定时的房号/难度/选门提示 HUD 是否仍一致。"""
+        import cv2
+        if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+            return False
+        hud = getattr(self, 'hud', None)
+        if not hud:
+            return True
+        return all(original.std() >= 10 and cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() >= .82
+                   for original, current in zip(hud, self._hud(frame)))
+
+    def predicted_hint(self):
+        """按上次锁定的门洞/门标位置与最近一次小转向预测局部搜索中心。"""
+        base = self.portal or self.last_portal
+        if base is None:
+            if self.kind and self.close_approach and getattr(self, 'x', None) is not None:
+                base = (self.x, getattr(self, 'y', 680), 210)
+            else:
+                return None
+        px = max(120, min(1800, int(base[0] - self.last_turn_px)))
+        return px, base[1], base[2]
 
     def direction(self, *, walking=False):
         if not self.compensate:
@@ -917,6 +1097,8 @@ class DoorTrack:
         if not self.portal:
             self.portal_until = monotonic() + 2.2
         self.portal = threshold
+        self.last_portal = threshold
+        self.last_turn_px = 0
         self.x, self.y = threshold[:2]
         self.reason = ''
         return self._threshold_direction(frame)
@@ -940,6 +1122,8 @@ class DoorTrack:
                 return None
             if top >= 610:
                 openings = list(_threshold_openings(frame))
+                if not openings and self.compensate:
+                    openings = list(_oblique_openings(frame, hint=self.predicted_hint()))
                 if openings and max(p[0] for p in openings)-min(p[0] for p in openings) > 70:
                     self.reason = '门槛不唯一'
                     return None
@@ -949,6 +1133,8 @@ class DoorTrack:
                 if not matches:
                     return None
                 self.portal = max(matches, key=lambda p: p[2])
+                self.last_portal = self.portal
+                self.last_turn_px = 0
                 self.x, self.y = self.portal[:2]
                 self.reason = ''
                 return self._threshold_direction(frame)
@@ -1061,11 +1247,13 @@ class DoorTrack:
         # 已复核选门提示、当前房号且未发现其他门标。唯一近景光幕即可接手，
         # 不猜门型，不进入商店交互。外层仍需两帧同向和执行前新帧复核。
         portal = find_near_portal(frame, threshold=True)
-        if not portal or portal[1] < 610 or abs(portal[0]-720) > min(210, portal[2]):
+        if not portal or portal[1] < 610 or not 260 <= portal[0] <= 1660:
             return None
         self.kind = '光幕'
         self.x,self.y = portal[:2]
         self.portal = portal
+        self.last_portal = portal
+        self.last_turn_px = 0
         self.close_approach = True
         self.scale = 1
         self.template_reads = 0
@@ -1086,21 +1274,28 @@ class DoorTrack:
                 if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .82:
                     return None
         self.crossing = False
-        portal = find_near_portal(frame, threshold=bool(self.compensate and self.kind and self.close_approach))
-        if not portal and self.kind and self.close_approach and self.compensate:
-            portal = _lit_portal(frame,self.x)
+        use_threshold = bool(self.compensate and self.kind and self.close_approach)
+        hint = self.predicted_hint() if use_threshold else None
+        portal = find_near_portal(frame, threshold=use_threshold, hint=hint) if hint is not None else find_near_portal(frame, threshold=use_threshold)
+        if not portal and use_threshold:
+            ref_x = hint[0] if hint is not None else self.x
+            portal = _lit_portal(frame, ref_x)
         if not portal:
             self.reason = '近门不再可见'
             return None
         cx, cy, width = portal
-        if self.compensate and self.kind and abs(cx-self.x) > 150:
-            self.reason = '光幕偏离原锁定门'
-            return None
+        if self.compensate and self.kind:
+            ref_x = hint[0] if (hint is not None and self.last_turn_px) else self.x
+            if abs(cx - ref_x) > 150:
+                self.reason = '光幕偏离原锁定门'
+                return None
         if self.compensate and not self.kind:
             self.reason = '没有原门锁定'
             return None
         self.kind = self.kind or '战斗门'
         self.portal = portal
+        self.last_portal = portal
+        self.last_turn_px = 0
         self.close_approach = True
         self.x, self.y = cx, cy
         self.reason = ''
