@@ -54,7 +54,8 @@ class _VineRecheckMiss(Exception):
 VINE_RECHECK_MISSES = 3
 # 红藤角色页、关卡页证据暂缺（按钮偏移、过渡动画、单帧 OCR 漏读）时读取新帧的上限（#61）。
 # 每次成功点击后重新计数；用完仍未确认就停止，并说明未确认的是角色、进度还是按钮。
-# 张数上限只用于尚未点击时。自己点击后到达的页面仍按原 18 秒等待，不会更早停止。
+# 张数上限只用于任务直接在入口页启动、尚未发出任何输入时。自己点击、导航或切角色后到达的页面
+# 仍按原 18 秒等待，不会更早停止。
 VINE_ENTRY_RECHECKS = 12
 # 入口上下文：尚未点击，或上一次点击是进入或回到入口页的动作。点过开始竞秘、继续游戏
 # 或牌局内任何操作之后，不再按入口页暂缺处理，交回原等待。
@@ -193,6 +194,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     redeal_logged = set()
     recheck_misses = 0
     entry_misses = 0
+    # 本任务已发出过到达入口页的输入（大世界导航、切角色箭头）：此后入口页暂缺按原等待期限，不用张数上限。
+    entry_arrived = False
     advancing = None
     stage_proposed = None
     stage_selection_sent = False
@@ -348,6 +351,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     native.click_client('vine_next_role',arrow,role_guard)
                     role_flow.dispatch(chapter,monotonic())
                     entry_misses = 0
+                    entry_arrived = True
                     task.info_set('红藤挑战角色','已点击下一位角色，等待核对角色和解锁进度')
                     continue
                 if monotonic()-role_flow.since >= 6:
@@ -418,8 +422,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             detail = state.get('detail') or ''
             waited = monotonic()
             # 自己点击后页面可能加载较慢：与原等待同一期限（点击后 18 秒且 18 秒未见已知页面），
-            # 只把停止提示换成分项说明；尚未点击时才用张数上限。
-            spent = (entry_misses >= VINE_ENTRY_RECHECKS if last_click is None
+            # 只把停止提示换成分项说明；直接在入口页启动且尚未发出输入时才用张数上限。
+            direct = last_click is None and not entry_arrived
+            spent = (entry_misses >= VINE_ENTRY_RECHECKS if direct
                      else waited-changed >= VINE_WAIT_SECONDS and waited-last_seen > 18)
             if spent:
                 save = getattr(task, 'screenshot', None)
@@ -429,7 +434,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     save(name='红藤入口核对', frame=frame)
                 return (f'红藤{place}{gap}未确认：{detail}（已读取 {entry_misses} 张新帧仍未恢复），'
                         f'未点击，停止操作')
-            budget = (f'{entry_misses}/{VINE_ENTRY_RECHECKS}' if last_click is None
+            budget = (f'{entry_misses}/{VINE_ENTRY_RECHECKS}' if direct
                       else f'{entry_misses} 次，已等 {waited-changed:.0f} 秒')
             task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），读取新帧复核 {budget}，期间不点击')
             task.sleep(.3)
@@ -441,6 +446,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if status:
                     return status
                 starting = False
+                # 只确认已在角色页（ready）时导航层没有发出输入，仍算直接在页面上启动。
+                entry_arrived = entry_arrived or first[0] != 'ready'
                 changed = last_seen = monotonic()
                 continue
         elif page not in ('unknown', 'transition'):

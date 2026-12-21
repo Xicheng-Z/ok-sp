@@ -543,6 +543,45 @@ class ReviewFixFlowTests(_Flow):
         self.run_flow()
         self.assertEqual(self.inputs, [('activity_challenge', (1680, 941))])
 
+    def _navigated(self, first):
+        world = dict(marks={}, texts={})
+        loading = carousel(rules='')
+        self.script(([world] + [loading] * 17 + [carousel()], 'activity_challenge'),
+                    ([stage()], 'activity_stage'), ([NOTICE], None))
+        seen = iter([first])
+        return self.run_flow([
+            patch('src.daily_flow.modules.activity_nav.observe', side_effect=lambda *a, **k: next(seen, None)),
+            patch('src.daily_flow.modules.activity_nav.navigate', return_value=None)])
+
+    def test_arrival_after_navigation_keeps_the_original_wait(self):
+        # 从大世界导航进入：交接时角色规则还在加载，约 5 秒后才读出。按原 18 秒等待，不按张数上限停止。
+        result = self._navigated(('interact', (950, 565)))
+        self.assertIn('确认提示', result)
+        self.assertEqual(self.keys(), ['activity_challenge', 'activity_stage'])
+
+    def test_ready_handoff_without_navigation_input_keeps_the_frame_budget(self):
+        # 导航层只确认已在角色页、没有发出任何输入：仍属直接在页面上启动，按张数上限停止。
+        result = self._navigated(('ready', None))
+        self.assertIn('角色页角色未确认', result)
+        self.assertEqual(self.inputs, [])
+
+    def test_gap_after_role_arrow_click_keeps_the_original_wait(self):
+        # 自动切角色点过箭头并确认阿芙后，按钮暂缺约 5 秒：同样不按张数上限停止。
+        from tests.test_vine_progress import VineProgressTests
+        self.settings[vine_roles.AUTO_ROLE_OPTION] = True
+
+        def first_row(frame):
+            board = VineProgressTests().image(0, completed=(), locked=(1, 2))
+            board[900:1080, 1400:1920] = 220
+            return board
+        rose = carousel(1, status='已通关 8/8')
+        self.script(([rose], 'vine_next_role'),
+                    ([carousel(2)] * 2 + [carousel(2, score=.82)] * 17 + [carousel(2)], 'activity_challenge'),
+                    ([dict(stage(), paint=first_row)], 'activity_stage'), ([NOTICE], None))
+        result = self.run_flow([patch('src.daily_flow.modules.vine_roles.next_role_arrow',
+                                      return_value=(1848, 533))])
+        self.assertEqual(self.keys(), ['vine_next_role', 'activity_challenge', 'activity_stage'], result)
+
     def test_zero_read_as_o_needs_consistent_frames_before_any_click(self):
         # 真实 3/3 偶尔被读成 O/3：单帧不会进入挑战，点击前复核帧须读到同一进度。
         done, misread = carousel(status='已通关 3/3'), carousel(status='已通关O/3')
