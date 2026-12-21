@@ -1342,3 +1342,169 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(door_calls, [])
         self.assertEqual(actions, ['w', 'f', 'combat'])
         self.assertIn('非免费', msg)
+
+    def test_ineffective_near_door_moves_stop_repeating_relocate_and_log_four_stages(self):
+        """连续近门转向无改善时停止沿原方向重复，触发宽域重定位、保存只遮UID诊断截图并记录四段式日志。"""
+        import numpy as np
+
+        frame_a = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        frame_a[150:450, 400:1500] = (50, 75, 110)
+        shots = []
+        info_logs = []
+        turns_sent = []
+        now = [0.0]
+        window = SimpleNamespace(hwnd=17)
+        step_idx = [0]
+
+        def next_frame():
+            step_idx[0] += 1
+            return frame_a.copy()
+
+        task = SimpleNamespace(
+            config={'最高已解锁档': 'I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            info_set=lambda k, v: info_logs.append((k, v)),
+            check_exit_policy=lambda: None,
+            screenshot=lambda name, frame: shots.append((name, frame)),
+        )
+
+        def door_act(f, t, verified_prompt=False, track=None):
+            if track is not None and not track.kind:
+                track.kind = '补给门'
+                track.x, track.y = 600, 120
+                track.close_approach = True
+                track.portal = (600, 120, 210)
+                track.portal_source = 'upper_frame'
+                track.portal_ref_type = 'upper_frame'
+                track.frame_box = (420, 100, 780, 340)
+                track.evidence_summary = '上半门楣+暗门洞'
+                track.door_stage = '近门等待门洞复核'
+            return None
+
+        def follow_portal(track_self, f):
+            # 模拟连续左转但门洞偏移丝毫未减小（偏差无改善）；宽域重定位后返回 None 触发停止
+            if getattr(track_self, 'wide_recovery', False):
+                track_self.reason = '近门不再可见'
+                return None
+            track_self.portal = (600, 120, 210)
+            track_self.x, track_self.y = 600, 120
+            track_self.portal_source = 'upper_frame'
+            track_self.portal_ref_type = 'upper_frame'
+            track_self.frame_box = (420, 100, 780, 340)
+            track_self.evidence_summary = '上半门楣+暗门洞'
+            return '对准近门光幕', 'left_small'
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: None,
+            activity_keys=lambda k, s, check, release_when=None: check(),
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=lambda delta, check: (check(), turns_sent.append(delta), 'turned')[-1],
+            hotel_reverse_step=lambda check: check(),
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_door, 'room_evidence', return_value=((3, 8), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=True),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=door_act),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow_portal', follow_portal),
+            patch.object(hotel.hotel_door.DoorTrack, 'hud_matches', return_value=True),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if step_idx[0] > 35 else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        keys = [k for k, _ in info_logs]
+        self.assertIn('旅馆定位', keys)
+        self.assertIn('旅馆复核通过', keys)
+        self.assertIn('旅馆派发按键', keys)
+        self.assertIn('旅馆移动反馈', keys)
+        self.assertIn('旅馆重定位', keys)
+        self.assertTrue(any('候选动作=left_small' in v and '任务目标=选择一扇门进入下一房间' in v for k, v in info_logs if k == '旅馆定位'))
+        self.assertTrue(any('偏差无改善' in v and '背景变化=' in v for k, v in info_logs if k == '旅馆移动反馈'))
+        self.assertTrue(any(name == '旅馆诊断_移动无改善' for name, _ in shots))
+        # 连续无改善 2 次即中止重复转向（不会一直转 8 次）
+        self.assertLessEqual(len(turns_sent), 3)
+
+    def test_useless_short_reverses_stop_instead_of_mechanically_burning_all_three(self):
+        """短退后静态背景几乎未变化且无新门洞证据时，最多 2 次即停止，不机械耗尽第 3 次。"""
+        import numpy as np
+
+        static_frame = np.full((1080, 1920, 3), 55, dtype=np.uint8)
+        static_frame[150:450, 400:1500] = (52, 74, 106)
+        reverses = []
+        shots = []
+        info_logs = []
+        now = [0.0]
+        window = SimpleNamespace(hwnd=17)
+        idx = [0]
+
+        def next_frame():
+            idx[0] += 1
+            return static_frame.copy()
+
+        task = SimpleNamespace(
+            config={'最高已解锁档': 'I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            info_set=lambda k, v: info_logs.append((k, v)),
+            check_exit_policy=lambda: None,
+            screenshot=lambda name, frame: shots.append((name, frame)),
+        )
+
+        def door_act(f, t, verified_prompt=False, track=None):
+            if track is not None and not track.kind:
+                track.kind = '补给门'
+                track.x, track.y = 826, 125
+                track.close_approach = True
+                track.portal = (826, 125, 210)
+            return None
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: None,
+            activity_keys=lambda k, s, check, release_when=None: check(),
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=lambda delta, check: 'turned',
+            hotel_reverse_step=lambda check: (check(), reverses.append('reverse')),
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_door, 'room_evidence', return_value=((3, 8), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=True),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=door_act),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow_portal', return_value=None),
+            patch.object(hotel.hotel_door.DoorTrack, 'hud_matches', return_value=True),
+            patch.object(hotel.hotel_special, 'stop_reason', return_value=None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        self.assertEqual(len(reverses), 2)
+        self.assertIn('连续短退未产生有效位移', msg)
+        self.assertTrue(any('实际按键=S(短退)' in v for k, v in info_logs if k == '旅馆派发按键'))
+        self.assertTrue(any('短退后背景几乎未变化' in v for k, v in info_logs if k == '旅馆移动反馈'))
+        self.assertTrue(any(name == '旅馆诊断_短退复核' for name, _ in shots))

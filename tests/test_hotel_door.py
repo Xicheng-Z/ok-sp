@@ -1036,3 +1036,137 @@ class HotelDoorTest(unittest.TestCase):
         self.task.ocr.return_value = [self.marker(920), self.marker(1320)]
         self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track))
         self.assertTrue(track.block_search)
+
+    @staticmethod
+    def _draw_brick_wall(frame, x0, x1, y0=0, y1=880):
+        """绘制带横竖砖缝纹理与暖色壁灯光晕的砖墙，用于防误识别回归测试。"""
+        frame[y0:y1, x0:x1] = (46, 72, 108)
+        for y in range(y0, y1, 36):
+            frame[y:min(y1, y + 4), x0:x1] = (22, 34, 52)
+            offset = 0 if ((y - y0) // 36) % 2 == 0 else 44
+            for x in range(x0 + offset, x1, 88):
+                frame[y:min(y1, y + 36), x:min(x1, x + 4)] = (22, 34, 52)
+        # 顶中部暖色壁灯及下方照亮墙面
+        lamp_x = (x0 + x1) // 2
+        if x0 + 120 < lamp_x < x1 - 120:
+            frame[55:115, lamp_x - 28:lamp_x + 28] = (175, 225, 250)
+            frame[115:360, lamp_x - 160:lamp_x + 160] = np.clip(
+                frame[115:360, lamp_x - 160:lamp_x + 160].astype(np.int16) + np.array([14, 30, 46]),
+                0, 255,
+            ).astype(np.uint8)
+
+    @staticmethod
+    def _draw_fiery_avatar_hair(frame, x0=460, x1=910, y0=560, y1=1075):
+        """绘制类似灰姑娘烈焰橙红色发光长发/衣摆（高 R-G 且纵向延展至底边）。"""
+        frame[y0:y1, x0:x1] = (78, 156, 247)
+        frame[y0 + 30:y1, x0 + 40:x1 - 40] = (55, 138, 250)
+
+    def test_fiery_avatar_hair_and_warm_brick_wall_never_trigger_portal_or_right_drift(self):
+        """暖色壁灯砖墙 + 角色烈焰橙红特效绝不能触发光幕/门槛/斜角/壁灯门洞检测。"""
+        self._draw_brick_wall(self.frame, 200, 1750)
+        self._draw_fiery_avatar_hair(self.frame, 460, 910, 560, 1075)
+        self.tracking_hud()
+
+        self.assertIsNone(hotel_door._lit_portal(self.frame, 826))
+        self.assertEqual(list(hotel_door._floor_portals(self.frame)), [])
+        self.assertEqual(list(hotel_door._threshold_openings(self.frame)), [])
+        self.assertEqual(list(hotel_door._oblique_openings(self.frame, hint=(826, 125, 210))), [])
+        self.assertEqual(list(hotel_door._upper_frame_openings(self.frame)), [])
+        self.assertIsNone(hotel_door.find_near_portal(self.frame, threshold=True, allow_upper_frame=True))
+
+    def test_upper_frame_recovers_occluded_left_and_right_offset_doors_symmetrically(self):
+        """下半门槛被角色特效遮挡时，左右偏门（含单开门/双开门结构）均可由上半门框恢复转向且禁止撞墙。"""
+        base = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        # 右侧暖色砖墙（x=700..1860），左侧打开的木门扇（x=0..295，带门扇立挺/木框亮沿）
+        self._draw_brick_wall(base, 700, 1860, 0, 920)
+        base[:920, :295] = (28, 46, 76)
+        for x in range(40, 280, 45):
+            base[:920, x:x + 8] = (12, 20, 36)
+            base[:920, x + 8:x + 14] = (58, 86, 126)
+        base[:920, 276:298] = (52, 82, 122)
+        # 左侧真实门洞：木门楣 y=40..92 + 深暗平滑内部空间 x=298..648 + 右侧木门框 x=648..700
+        base[40:92, 290:700] = (46, 76, 118)
+        base[92:560, 298:648] = (24, 27, 31)
+        base[92:680, 648:700] = (46, 74, 114)
+        # 下半门槛完全被烈焰长发遮挡
+        self._draw_fiery_avatar_hair(base, 260, 880, 560, 1075)
+        mirror = np.ascontiguousarray(base[:, ::-1, :])
+
+        for side_name, img, drifted_x, expect_dir in (
+            ('left_door', base, 826, 'left_small'),
+            ('right_door_mirror', mirror, 1920 - 826, 'right_small'),
+        ):
+            with self.subTest(side=side_name):
+                self.frame = img.copy()
+                self.tracking_hud()
+                uppers = list(hotel_door._upper_frame_openings(self.frame))
+                self.assertEqual(len(uppers), 1)
+                cx = uppers[0][0]
+                if side_name == 'left_door':
+                    self.assertLess(cx, 600)
+                else:
+                    self.assertGreater(cx, 1320)
+
+                # 即使原门锁定已漂移到砖墙侧，仍能通过上半门框宽域重定位并朝门洞方向轻转，禁止朝墙按 D/A/W。
+                t = hotel_door.DoorTrack(compensate=True)
+                t.kind = '补给门'
+                t.x, t.y = drifted_x, 125
+                t.close_approach = True
+                t.portal = (drifted_x, 125, 210)
+                t.portal_confidence = 1
+                t.portal_source = 'lit_portal'
+                act = t.follow_portal(self.frame)
+                self.assertEqual(act, ('对准近门光幕', expect_dir))
+                self.assertEqual(t.portal_source, 'upper_frame')
+                self.assertIsNotNone(t.frame_box)
+                self.assertIn('宽域重定位', t.target_change)
+
+                # 全新接手（无原门锁）同样通过 resume_threshold 朝真实门洞转向
+                t2 = hotel_door.DoorTrack(compensate=True)
+                self.assertEqual(t2.resume_threshold(self.frame, self.task), ('对准近门光幕', expect_dir))
+
+    def test_high_confidence_lintel_not_overwritten_by_low_confidence_threshold_or_single_frame_flip(self):
+        """区分门楣与门槛参照系：高可信门框不被低可信门槛覆盖；跨参照单帧变向必须先复核。"""
+        self.tracking_hud()
+        # 1. 同帧既有高可信门框 (816,240,232) 又有低可信地面门槛 (850,637,210)：保留门框并同时记录门槛位置
+        with (
+            patch.object(hotel_door, '_portal', side_effect=lambda f, cx, top: (816, 240, 232) if (cx, top) == (840, 240) else None),
+            patch.object(hotel_door, '_gold_openings', return_value=iter(())),
+            patch.object(hotel_door, '_floor_portals', return_value=iter([(850, 637, 210)])),
+            patch.object(hotel_door, '_threshold_openings', return_value=iter(())),
+        ):
+            # 在门框底部放有效黄光雾使 _portal 通道通过
+            self.frame[520:850, 720:910] = (60, 145, 200)
+            portal = hotel_door.find_near_portal(self.frame, threshold=True)
+            detail = hotel_door.last_portal_detail()
+        self.assertEqual(portal, (816, 240, 232))
+        self.assertEqual(detail['ref_type'], 'lintel')
+        self.assertEqual(detail['source'], 'frame_portal')
+        self.assertEqual(detail['threshold_pos'], (850, 637, 210))
+        self.assertIsNotNone(detail['frame_box'])
+
+        # 2. DoorTrack 已锁定高可信门框 (816,240,232)->w；下一帧突发低可信门槛 (850,637,210)->d 时，单帧拒收且不改坐标
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame, 816, 120, '补给门')
+        track.close_approach = True
+        track.portal = (816, 240, 232)
+        track.portal_ref_type = 'lintel'
+        track.portal_confidence = 4
+        track.portal_source = 'frame_portal'
+        track.x, track.y = 816, 240
+
+        def fake_low_conf(*a, **kw):
+            hotel_door._set_portal_meta(
+                portal=(850, 637, 210), source='floor_portal', ref_type='threshold',
+                confidence=2, threshold_pos=(850, 637, 210), evidence='地面光雾',
+            )
+            return (850, 637, 210)
+
+        with patch.object(hotel_door, 'find_near_portal', side_effect=fake_low_conf):
+            self.assertIsNone(track.follow_portal(self.frame))
+            self.assertEqual(track.portal, (816, 240, 232))
+            self.assertEqual(track.x, 816)
+            self.assertIn('拒绝单帧覆盖', track.reject_reason)
+            # 连续第二帧一致确认后才允许切换
+            self.assertEqual(track.follow_portal(self.frame), ('横移对准门洞', 'd'))
+            self.assertEqual(track.portal, (850, 637, 210))

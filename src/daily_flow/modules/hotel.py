@@ -90,6 +90,23 @@ class _ChangedBeforeClick(Exception):
     """鼠标移到目标后画面改变，尚未点击。"""
 
 
+def _static_bg_patch(frame):
+    """提取中上部静态背景缩略图（避开左侧 HUD 与下方角色/特效），用于评估移动后的真实画面变化。"""
+    import cv2
+    shape = getattr(frame, 'shape', ())
+    if len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3 or not hasattr(frame, '__array_interface__'):
+        return None
+    return cv2.resize(frame[120:520, 280:1640, 1], (68, 20), interpolation=cv2.INTER_AREA)
+
+
+def _bg_change(before_patch, after_patch):
+    """计算前后两帧静态背景区域的平均绝对差异。"""
+    import cv2
+    if before_patch is None or after_patch is None:
+        return None
+    return float(cv2.absdiff(before_patch, after_patch).mean())
+
+
 class _PortalMotion:
     """只比较人物两侧的静态场景。光幕粒子、衣摆、固定 HUD 不作为前进依据。"""
     def __init__(self):
@@ -285,6 +302,11 @@ def run_hotel(task, native, lease, journal):
     previous = last_entry = last_problem = None
     turns = seeks = steps = scrolls = misses = door_misses = scans = 0
     relocks = lock_misses = reverse_steps = 0
+    ineffective_moves = useless_reverses = 0
+    pending_feedback = None
+    last_objective = None
+    diag_shots = 0
+    diag_shot_times = {}
     portal_adjust_dirs = []
     turn_ctrl = _TurnController()
     step_turn = getattr(native, 'hotel_turn_step', None)
@@ -349,6 +371,46 @@ def run_hotel(task, native, lease, journal):
             detected = recog.recognize_wheel(cur_frame)
             if detected is not None:
                 update_team(detected)
+
+    def portal_detail_text():
+        parts = []
+        src = getattr(track, 'portal_source', '')
+        ref = getattr(track, 'portal_ref_type', '')
+        if src or ref:
+            parts.append(f'候选来源={src or "无"}({ref or "无"})')
+        fbox = getattr(track, 'frame_box', None)
+        tpos = getattr(track, 'threshold_pos', None)
+        if fbox is not None:
+            parts.append(f'门框={fbox}')
+        if tpos is not None:
+            parts.append(f'门槛={tpos}')
+        ev = getattr(track, 'evidence_summary', '')
+        if ev:
+            parts.append(f'依据={ev}')
+        rej = getattr(track, 'reject_reason', '')
+        if rej:
+            parts.append(f'拒绝原因={rej}')
+        chg = getattr(track, 'target_change', '')
+        if chg:
+            parts.append(f'目标变化={chg}')
+        return '，'.join(parts)
+
+    def save_diag_screenshot(tag, cur_frame):
+        nonlocal diag_shots
+        if diag_shots >= 12 or not is_real_frame(cur_frame):
+            return
+        save = getattr(task, 'screenshot', None)
+        if not callable(save):
+            return
+        key = (run.room, tag)
+        now = monotonic()
+        if now - diag_shot_times.get(key, -10.0) < 1.5:
+            return
+        guard()
+        # ok-script 保存时经 screenshot_processor 只遮左下 UID，这里交原始帧。
+        save(name=f'旅馆诊断_{tag}', frame=cur_frame)
+        diag_shot_times[key] = now
+        diag_shots += 1
 
     def diagnose(stage, raw, *, detail='', tier=None, objective=None):
         nonlocal diagnostic_key, last_diagnostic
@@ -433,7 +495,7 @@ def run_hotel(task, native, lease, journal):
 
     def propose(frame, hit, raw, reason):
         nonlocal track, door_misses, lock_misses, relocks, search_anchor, stale_turns
-        nonlocal room_battle_pending
+        nonlocal room_battle_pending, last_objective
         if raw is not None and raw != run.room:
             if run.room:
                 diagnose('本帧房号变化，等待再次读到', raw)
@@ -523,6 +585,7 @@ def run_hotel(task, native, lease, journal):
             diagnose('本帧房号未读到', raw)
         if raw == run.room:
             objective = None if run.provisional else hotel_door.read_room_objective(frame, task, progress=raw)
+            last_objective = objective
             prompt = objective == hotel_door.OBJECTIVE_CHOOSE_DOOR
             if prompt:
                 room_battle_pending = False
@@ -535,12 +598,12 @@ def run_hotel(task, native, lease, journal):
                     track = hotel_door.DoorTrack(compensate=use_step_turn)
                 if hotel_entry.room_start(frame, task):
                     diagnose('开启战斗交互就绪', raw, objective=hotel_door.OBJECTIVE_START_BATTLE,
-                             detail='依据=左侧开启战斗任务与F开启战斗提示，动作=f')
+                             detail='依据=左侧开启战斗任务与F开启战斗提示，候选动作=f')
                     return '开启旅馆战斗', 'f'
                 approach = hotel_entry.battle_start_action(frame, task, tracked=battle_approach_steps > 0)
                 if approach:
                     diagnose('接近战斗沙漏', raw, objective=hotel_door.OBJECTIVE_START_BATTLE,
-                             detail=f'依据=识别蓝沙漏/战斗目标，动作={approach[1]}')
+                             detail=f'依据=识别蓝沙漏/战斗目标，候选动作={approach[1]}')
                     return approach
                 diagnose('等待战斗沙漏定位', raw, objective=hotel_door.OBJECTIVE_START_BATTLE,
                          detail='拒绝=未确认唯一沙漏或出现冲突交互条，禁止寻门')
@@ -550,7 +613,7 @@ def run_hotel(task, native, lease, journal):
                 checkout = hotel_special.checkout_action(frame,task,tracked=checkout_steps>0)
                 if checkout:
                     diagnose('退房离店引导', raw, objective=objective or hotel_door.OBJECTIVE_CHECKOUT,
-                             detail=f'依据=末房退房目标，动作={checkout[1]}')
+                             detail=f'依据=末房退房目标，候选动作={checkout[1]}')
                     return checkout
             if (not run.door_walked and not reason and use_step_turn
                     and not prompt and '电话开启随机事件' not in run.sent
@@ -558,7 +621,7 @@ def run_hotel(task, native, lease, journal):
                 event = hotel_special.event_target(frame,task)
                 if event:
                     diagnose('随机事件电话引导', raw, objective=objective or hotel_door.OBJECTIVE_RANDOM_EVENT,
-                             detail=f'依据=随机事件任务与电话目标，动作={event[1]}')
+                             detail=f'依据=随机事件任务与电话目标，候选动作={event[1]}')
                     return event
             if not prompt and room_battle_pending:
                 diagnose('等待开启战斗任务复核', raw, objective=objective,
@@ -577,8 +640,10 @@ def run_hotel(task, native, lease, journal):
                 battles, supplies = track.door_counts
                 bosses, events = track.other_counts
                 visible = battles + supplies + bosses + events
+                extra = portal_detail_text()
                 diagnose(track.door_stage or '选门提示已确认', raw, objective=objective,
-                         detail=f'战斗门={battles}，补给门={supplies}，首领门={bosses}，事件门={events}，动作={action[1] if action else "无"}')
+                         detail=f'战斗门={battles}，补给门={supplies}，首领门={bosses}，事件门={events}，'
+                                f'候选动作={action[1] if action else "无"}' + (f'；{extra}' if extra else ''))
                 if action:
                     door_misses = 0
                     lock_misses = 0
@@ -586,25 +651,33 @@ def run_hotel(task, native, lease, journal):
                             and max(abs(track.x-search_anchor[0]), abs(track.y-search_anchor[1])) >= 8):
                         search_anchor, stale_turns = None, 0
                     return action
-                if (use_step_turn and (run.door_walked or track.portal) and track.kind and track.close_approach
+                if (use_step_turn and (run.door_walked or track.portal or track.wide_recovery) and track.kind and track.close_approach
                         and not visible and not track.block_search):
                     portal_action = track.follow_portal(frame)
+                    pinfo = portal_detail_text()
                     if portal_action:
                         door_misses = 0
                         lock_misses = 0
+                        if '宽域重定位' in getattr(track, 'target_change', ''):
+                            save_diag_screenshot('宽域重定位', frame)
                         if (track.correct_stall and portal_action[1] == 'w'
-                                and can_reverse and reverse_steps < MAX_REVERSE_STEPS
+                                and can_reverse and reverse_steps < MAX_REVERSE_STEPS and useless_reverses < 2
                                 and (not is_real_frame(frame) or track.hud_matches(frame))):
-                            diagnose('卡墙后门洞居中仍受阻，准备短退避让', raw,
-                                     detail=f'光幕={track.portal}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
+                            diagnose('卡墙后门洞居中仍受阻，准备短退避让', raw, objective=objective,
+                                     detail=f'光幕={track.portal}，候选动作=reverse，短退={reverse_steps}/{MAX_REVERSE_STEPS}'
+                                            + (f'；{pinfo}' if pinfo else ''))
                             return '短退避让' + track.kind, 'reverse'
-                        diagnose('门标已移出顶边，改用金色光幕引导', raw,
-                                 detail=f'光幕={track.portal}，动作={portal_action[1]}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
+                        diagnose('门标已移出顶边，改用门洞多线索引导', raw, objective=objective,
+                                 detail=f'光幕={track.portal}，候选动作={portal_action[1]}，短退={reverse_steps}/{MAX_REVERSE_STEPS}'
+                                        + (f'；{pinfo}' if pinfo else ''))
                         return portal_action
-                if track.close_approach and (run.door_walked or track.portal):
+                    if getattr(track, 'reject_reason', ''):
+                        save_diag_screenshot('门洞突变拦截', frame)
+                if track.close_approach and (run.door_walked or track.portal or track.wide_recovery):
                     # 近门最后一帧可能在 (691,56)，门标会从画面顶边移出。
                     # 区分竞争门/冲突、换房中、短暂遮挡与持续遮挡，禁止甩头盲扫。
                     door_misses += 1
+                    pinfo = portal_detail_text()
                     competing = bool(visible or track.block_search
                                      or track.reason in ('门槛不唯一', '门标不唯一', '光幕偏离原锁定门'))
                     if (door_misses >= 3 and prompt and raw == run.room
@@ -614,25 +687,36 @@ def run_hotel(task, native, lease, journal):
                         relocks += 1
                         door_misses = lock_misses = stale_turns = 0
                         search_anchor = None
-                        diagnose('光幕丢失，重新识别可见门标', raw,
+                        diagnose('光幕丢失，重新识别可见门标', raw, objective=objective,
                                  detail=f'重锁={relocks}/{MAX_RELOCKS}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
                         return None
                     if competing:
-                        diagnose('近门发现竞争门或冲突，停止恢复', raw,
-                                 detail=f'原因={track.reason or track.door_stage}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
+                        # 若仅因漂移偏离旧坐标且无可见竞争门，允许下一帧解除旧坐标束缚做宽域结构重定位。
+                        if not visible and not track.block_search and track.reason == '光幕偏离原锁定门':
+                            track.wide_recovery = True
+                        diagnose('近门发现竞争门或冲突，停止恢复', raw, objective=objective,
+                                 detail=f'原因={track.reason or track.door_stage}，短退={reverse_steps}/{MAX_REVERSE_STEPS}'
+                                        + (f'；{pinfo}' if pinfo else ''))
                         return None
                     if is_real_frame(frame) and getattr(track, 'hud', None) and not track.hud_matches(frame):
-                        diagnose('近门画面或房号变化，等待确认', raw,
+                        diagnose('近门画面或房号变化，等待确认', raw, objective=objective,
                                  detail=f'短退={reverse_steps}/{MAX_REVERSE_STEPS}')
                         return None
+                    # 首次丢失先放开宽域结构复核，避免机械消耗短退次数。
+                    if door_misses == 1:
+                        track.wide_recovery = True
                     if (door_misses >= 2 and can_reverse and reverse_steps < MAX_REVERSE_STEPS
+                            and useless_reverses < 2
                             and track.kind and (prompt or can_check_exit(raw))):
-                        diagnose('近门持续遮挡，准备短退复核', raw,
-                                 detail=f'原因={track.reason or track.door_stage}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
+                        diagnose('近门持续遮挡，准备短退复核', raw, objective=objective,
+                                 detail=f'原因={track.reason or track.door_stage}，候选动作=reverse，短退={reverse_steps}/{MAX_REVERSE_STEPS}'
+                                        + (f'；{pinfo}' if pinfo else ''))
                         return '短退重找' + track.kind, 'reverse'
-                    stage = '近门短暂遮挡，原地复核' if door_misses < 2 else '近门等待原门洞或换房'
-                    diagnose(stage, raw,
-                             detail=f'原因={track.reason or track.door_stage}，短退={reverse_steps}/{MAX_REVERSE_STEPS}')
+                    stage = ('连续短退无改善，停止机械短退' if (door_misses >= 2 and useless_reverses >= 2)
+                             else '近门短暂遮挡，原地复核' if door_misses < 2 else '近门等待原门洞或换房')
+                    diagnose(stage, raw, objective=objective,
+                             detail=f'原因={track.reason or track.door_stage}，短退={reverse_steps}/{MAX_REVERSE_STEPS}'
+                                    + (f'；{pinfo}' if pinfo else ''))
                     return None
                 door_misses += 1
                 stale_lock = (
@@ -736,6 +820,39 @@ def run_hotel(task, native, lease, journal):
     while True:
         frame, hit = sample()
         raw, tier = hotel_door.room_evidence(frame, task)
+        if pending_feedback is not None:
+            fb = pending_feedback
+            pending_feedback = None
+            after_bg = _static_bg_patch(frame)
+            bg_diff = _bg_change(fb['before_bg'], after_bg)
+            bg_txt = f'{bg_diff:.1f}' if bg_diff is not None else '未测'
+            if raw != fb['before_room']:
+                ineffective_moves = 0
+                useless_reverses = 0
+                task.info_set('旅馆移动反馈', f'按键={fb["keys"]}，结果=房间或界面已切换({fb["before_room"]}->{raw})，背景变化={bg_txt}')
+            elif fb['kind'] == 'reverse':
+                if bg_diff is not None and bg_diff < 2.8:
+                    useless_reverses += 1
+                    task.info_set('旅馆移动反馈', f'按键={fb["keys"]}，结果=短退后背景几乎未变化({useless_reverses}/2)，背景变化={bg_txt}')
+                else:
+                    useless_reverses = 0
+                    task.info_set('旅馆移动反馈', f'按键={fb["keys"]}，结果=短退已产生有效视角/距离变化，背景变化={bg_txt}')
+            elif fb['kind'] in ('walk', 'strafe'):
+                # 用新帧评估前进/横移后的静态背景变化与门洞靠近/对准效果。
+                stalled_bg = bg_diff is not None and bg_diff < 2.6
+                if stalled_bg:
+                    ineffective_moves += 1
+                    task.info_set('旅馆移动反馈', f'按键={fb["keys"]}，结果=静态背景未明显移动（疑似受阻，连续无改善={ineffective_moves}），背景变化={bg_txt}')
+                    if ineffective_moves >= 2 and track.close_approach:
+                        save_diag_screenshot('移动无改善', frame)
+                        track.portal = None
+                        track.wide_recovery = True
+                        portal_adjust_dirs.clear()
+                        ineffective_moves = 0
+                        task.info_set('旅馆重定位', '连续移动无改善，停止沿原方向重复并放开宽域重定位')
+                else:
+                    ineffective_moves = 0
+                    task.info_set('旅馆移动反馈', f'按键={fb["keys"]}，结果=画面已有效推进，背景变化={bg_txt}')
         # 中途接手必须在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
         if raw and expected and tier == expected and last_tier_room == raw:
             authorized = True
@@ -746,6 +863,8 @@ def run_hotel(task, native, lease, journal):
                 task.info_set('旅馆补给', '跳过商人，不按 F，直接寻找下一扇门')
             turns = seeks = steps = door_misses = stale_turns = scans = 0
             relocks = lock_misses = reverse_steps = 0
+            ineffective_moves = useless_reverses = 0
+            pending_feedback = None
             battle_approach_steps = battle_approach_scans = 0
             room_battle_pending = False
             room_card_confirmed = False
@@ -766,8 +885,10 @@ def run_hotel(task, native, lease, journal):
             return stop('房号或总数与已确认进度不符，未继续输入。')
         # 找门保持总上限，不因原地转向反复续期。
         loading = (registered and not run.room) or (run.door_walked and raw is None)
-        if ((run.door_walked or track.portal) and track.close_approach and raw == run.room
+        if ((run.door_walked or track.portal or track.wide_recovery) and track.close_approach and raw == run.room
                 and not run.provisional):
+            if can_reverse and useless_reverses >= 2 and door_misses >= 3:
+                return stop('连续短退未产生有效位移且仍未确认门洞，已松键停止。')
             if can_reverse and reverse_steps >= MAX_REVERSE_STEPS and door_misses >= 4:
                 return stop(f'近门连续遮挡，短退 {MAX_REVERSE_STEPS} 次后仍未确认原门洞，已松键停止。')
             if door_misses >= 8:
@@ -862,8 +983,8 @@ def run_hotel(task, native, lease, journal):
             continue
         if not _same_step(previous, signature):
             if move:
-                diagnose('动作尚未连续两帧一致', raw, tier=tier,
-                         detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
+                diagnose('候选动作尚未连续两帧一致', raw, tier=tier, objective=last_objective,
+                         detail=f'上一帧候选={previous[2] if previous else None}，本帧候选={action}')
             previous = signature
             task.sleep(.09)
             continue
@@ -1008,17 +1129,31 @@ def run_hotel(task, native, lease, journal):
                 return marker is None or abs(marker[0])>170
             native.activity_keys(('w',), .55, guard, release_when=phone_lost)
         elif target == 'f':
+            task.info_set('旅馆复核通过', f'确认动作={action}，任务目标={last_objective or "未读到"}')
+            task.info_set('旅馆派发按键', f'实际按键=F，动作={label}')
             native.activity_keys(('f',), .06, guard)
         elif move:
             if target == 'reverse':
                 if not can_reverse or not track.kind or not track.close_approach or reverse_steps >= MAX_REVERSE_STEPS:
                     return stop(f'近门连续遮挡，短退 {MAX_REVERSE_STEPS} 次后仍未确认原门洞，已松键停止。')
+                if useless_reverses >= 2:
+                    return stop('连续短退未产生有效位移，不再机械消耗短退次数，已松键停止。')
+                save_diag_screenshot('短退复核', current)
+                task.info_set('旅馆复核通过', f'确认动作={action}，任务目标={last_objective or "未读到"}，{portal_detail_text()}')
+                task.info_set('旅馆派发按键', f'实际按键=S(短退)，动作={label}')
+                pending_feedback = {
+                    'kind': 'reverse',
+                    'before_bg': _static_bg_patch(current),
+                    'before_room': run.room,
+                    'keys': 'S(短退)',
+                }
                 native.hotel_reverse_step(guard)
                 reverse_steps += 1
                 door_misses = 0
                 track.correct_stall = False
                 track.portal = None
                 track.post_reverse = True
+                track.wide_recovery = True
                 track.portal_until = 0.
                 portal_adjust_dirs.clear()
                 changed = monotonic()
@@ -1091,10 +1226,11 @@ def run_hotel(task, native, lease, journal):
                 pre_frame = sample()[0]
                 pre_action = follow_fn(pre_frame)
                 if pre_action != action:
-                    diagnose('执行前局部复核失败，未移动', raw, tier=tier,
-                             detail=track.reason or '同一扇门的方向已变化')
+                    diagnose('执行前局部复核失败，未移动', raw, tier=tier, objective=last_objective,
+                             detail=f'拒绝原因={track.reject_reason or track.reason or "同一扇门的方向已变化"}，候选={action}，复核={pre_action}')
                     task.sleep(.04)
                     continue
+                task.info_set('旅馆复核通过', f'确认动作={action}，任务目标={last_objective or "未读到"}，{portal_detail_text()}')
                 attempts = 1 if (not portal_mode and track.door_stage == '局部补读找回同门') else (8 if use_step_turn else 4)
                 overshot = False
                 for attempt in range(attempts):
@@ -1129,10 +1265,19 @@ def run_hotel(task, native, lease, journal):
                         track.correct_stall = False
                         if portal_mode:
                             track.begin_crossing()
+                        keys_desc = f'W+{side.upper()}' if side else 'W'
+                        task.info_set('旅馆派发按键', f'实际按键={keys_desc}，动作={label}，时限={duration:.2f}s')
+                        before_walk_bg = _static_bg_patch(pre_frame)
                         started = monotonic()
                         why = _walk(native, guard, track, action, duration,
                                     turn_ctrl=turn_ctrl if use_step_turn else None, side=side)
                         elapsed = monotonic()-started
+                        pending_feedback = {
+                            'kind': 'strafe' if side else 'walk',
+                            'before_bg': before_walk_bg,
+                            'before_room': run.room,
+                            'keys': keys_desc,
+                        }
                         if track.crossing:
                             task.info_set('旅馆穿门', f'已对准黄色光幕并保持 W，松键原因={why}')
                             track.crossing = False
@@ -1145,6 +1290,7 @@ def run_hotel(task, native, lease, journal):
                         if track.correct_stall:
                             if track.stalls >= 2:
                                 return stop('两次前进场景均未移动，未确认换房，已松键。')
+                            save_diag_screenshot('移动卡墙', pre_frame)
                             task.info_set('旅馆卡墙', '松开 W，重新核对房号和入口偏移，最多恢复一次')
                             previous = None
                             task.sleep(.15)
@@ -1164,6 +1310,7 @@ def run_hotel(task, native, lease, journal):
                         break
                     old_x = cur_x
                     offset = old_x - target_x
+                    before_turn_bg = _static_bg_patch(pre_frame)
                     if use_step_turn:
                         # 近门不能一次甩出同一门洞的复核范围。
                         correction = max(-100, min(100, offset)) if portal_mode else offset
@@ -1175,6 +1322,7 @@ def run_hotel(task, native, lease, journal):
                             if (len(portal_adjust_dirs) >= 4
                                     and portal_adjust_dirs[-4:] in (['L', 'R', 'L', 'R'], ['R', 'L', 'R', 'L'])):
                                 return stop('近门反复左右偏移未能对准，已松键停止。')
+                        task.info_set('旅馆派发按键', f'实际按键=鼠标转向({step:+d})，动作={label}，偏移={offset:+d}px')
                         outcome = step_turn(step, guard)
                         turns += 1
                         if portal_mode and outcome == 'turned':
@@ -1185,13 +1333,15 @@ def run_hotel(task, native, lease, journal):
                         )
                     else:
                         step = 0
+                        task.info_set('旅馆派发按键', f'实际按键=转向({target})，动作={label}，偏移={offset:+d}px')
                         outcome = native.hotel_turn(target, guard)
                         turns += 1
                         task.info_set('旅馆找门诊断', f'{target}，门标偏移 {offset:+d}px，{outcome}，尝试 {turns}/{MAX_TURNS}')
                     if turns >= MAX_TURNS or attempt == attempts-1 or outcome != 'turned':
                         break
                     task.sleep(.15 if use_step_turn else .11)
-                    next_action = follow_fn(sample()[0]) if portal_mode else track.follow(sample()[0], turning=True)
+                    next_frame = sample()[0]
+                    next_action = follow_fn(next_frame) if portal_mode else track.follow(next_frame, turning=True)
                     if not next_action:
                         break
                     if use_step_turn:
@@ -1200,8 +1350,34 @@ def run_hotel(task, native, lease, journal):
                         new_pw = new_portal[2] if portal_mode and new_portal else 0
                         new_target_x = (hotel_door.portal_aim(new_portal) if new_pw
                                         else hotel_door.aim_x_for(getattr(track, 'y', None)))
+                        new_offset = new_x - new_target_x
                         turn_ctrl.observe(old_x, new_x, step)
-                        overshot = (old_x - target_x) * (new_x - new_target_x) < 0
+                        overshot = (old_x - target_x) * new_offset < 0
+                        bg_diff = _bg_change(before_turn_bg, _static_bg_patch(next_frame))
+                        bg_txt = f'{bg_diff:.1f}' if bg_diff is not None else '未测'
+                        if portal_mode:
+                            if abs(new_offset) < abs(offset) - 6:
+                                ineffective_moves = 0
+                                fb_res = '偏差减小（改善）'
+                            elif abs(new_offset) > abs(offset) + 10:
+                                ineffective_moves += 1
+                                fb_res = f'偏差增大（连续无改善={ineffective_moves}）'
+                            else:
+                                ineffective_moves += 1
+                                fb_res = f'偏差无改善（连续无改善={ineffective_moves}）'
+                            task.info_set(
+                                '旅馆移动反馈',
+                                f'按键=鼠标转向({step:+d})，结果={fb_res}，背景变化={bg_txt}，偏差={offset:+d}px->{new_offset:+d}px',
+                            )
+                            if ineffective_moves >= 2:
+                                save_diag_screenshot('移动无改善', next_frame)
+                                track.wide_recovery = True
+                                ineffective_moves = 0
+                                if not overshot:
+                                    track.portal = None
+                                    task.info_set('旅馆重定位', '近门连续转向无改善，停止沿原方向重复并放开宽域重定位')
+                                    break
+                    pre_frame = next_frame
                     action = next_action
                     task.sleep(.035)
                     if follow_fn(sample()[0]) != action:
