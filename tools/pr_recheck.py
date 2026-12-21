@@ -1,0 +1,262 @@
+"""主线前进后判断 PR 旧的绿灯是否仍然有效（#119）。只读、离线，不推送、不联网、不改分支。
+
+  python -I tools/pr_recheck.py --tested-base <检查时的主线> --head <PR head> [--main origin/main]
+                                [--tested-head <检查时的 PR head>] [--repo .] [--json]
+
+--tested-base 和 --tested-head 取 PR 检查摘要里「实际检出提交」的第一、第二父提交。
+脚本对比检查时的主线与当前主线，再与 PR 自身改动对照，分为以下情况：
+
+  unchanged      主线未变，旧结果仍对应当前组合，无需复测
+  in_main        PR head 已包含在当前主线中，合并结果就是主线本身
+  docs_only      主线只改了文档、笔记或任务记录，测试不读取这些文件，无需复测
+  conflict       当前主线与 PR head 实际合并冲突，须由贡献者同步主线后再测
+  head_changed   PR head 已不是检查时的提交
+  base_rewritten 检查时的主线不再是当前主线的祖先
+  same_file      两边改了同一文件
+  manifest       一边改了模板清单、依赖、CI 等全局清单，另一边有非文档改动（#82 与 #94 的模板数量断言）
+  interface      一边改动的 Python 文件导入了另一边改动的模块
+  other_code     主线有其他代码改动，未发现直接耦合；路径不相交不能证明兼容，仍需复测
+
+退出码：0 无需复测，1 需在包含最新主线的实际合并结果上复测，3 合并冲突，2 参数或仓库无法确认。
+git merge-tree 只把合并结果写入对象库，不改引用、工作区或索引。
+"""
+import argparse
+import ast
+from fnmatch import fnmatchcase
+import json
+import os
+from pathlib import PurePosixPath
+import subprocess
+import sys
+
+# 测试不读取的文件。docs/ 等目录下若出现测试读取的文件，须从这里移除。
+DOC_PATTERNS = ('*.md', 'docs/*', 'context/*', 'tasks/*', '.github/ISSUE_TEMPLATE/*', 'TEST-RESULT.txt')
+# 全局清单：不靠导入关联，但会改变测试预期（模板数量、摘要、依赖、CI 环境）。
+MANIFEST_PATTERNS = ('assets/templates.sha256', 'assets/templates/*', 'tools/verify_release.py',
+                     'requirements*.txt', 'pyappify.yml', '.github/workflows/*', 'tests/__init__.py',
+                     'i18n/*')
+
+NO_RETEST = ('unchanged', 'in_main', 'docs_only')
+LABELS = {
+    'unchanged': '主线未变',
+    'in_main': 'PR 已在主线中',
+    'docs_only': '主线仅文档更新',
+    'conflict': '实际合并冲突',
+    'head_changed': 'PR head 已变化',
+    'base_rewritten': '检查时的主线已不在当前主线历史中',
+    'same_file': '同一文件改动',
+    'manifest': '全局清单变化',
+    'interface': '跨文件接口变化',
+    'other_code': '主线其他代码改动',
+}
+EXIT = {'none': 0, 'retest': 1, 'unconfirmed': 2, 'conflict': 3}
+
+
+class Unconfirmed(Exception):
+    """git 信息取不到或无法解析，结论写未确认。"""
+
+
+def git(repo, *args, ok=(0,)):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0')
+    result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', *args],
+                            capture_output=True, env=env)
+    if result.returncode not in ok:
+        raise Unconfirmed(f'git {args[0]} 失败：{result.stderr.decode("utf-8", "replace").strip()}')
+    return result.returncode, result.stdout
+
+
+def commit(repo, rev):
+    _, out = git(repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', f'{rev}^{{commit}}', ok=(0, 1))
+    sha = out.decode().strip()
+    if not sha:
+        raise Unconfirmed(f'无法解析提交 {rev}')
+    return sha
+
+
+def changed(repo, old, new):
+    if old == new:
+        return set()
+    _, out = git(repo, 'diff', '--no-renames', '--name-only', '-z', old, new, '--')
+    return {p for p in out.decode('utf-8').split('\0') if p}
+
+
+def matches(path, patterns):
+    return any(fnmatchcase(path, p) for p in patterns)
+
+
+def module_paths(name):
+    """模块名可能对应的文件，含各级包的 __init__.py。"""
+    parts = name.split('.')
+    paths = {'/'.join(parts) + '.py'}
+    for i in range(1, len(parts) + 1):
+        paths.add('/'.join(parts[:i]) + '/__init__.py')
+    return paths
+
+
+def imports(repo, rev, path):
+    """读取 rev 中 path 导入的仓库文件候选。文件不存在或无法解析时返回空集。"""
+    code, out = git(repo, 'cat-file', 'blob', f'{rev}:{path}', ok=(0, 128))
+    if code:
+        return set()
+    try:
+        tree = ast.parse(out)
+    except (SyntaxError, ValueError):
+        return set()
+    package = list(PurePosixPath(path).parent.parts)
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found |= module_paths(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level - 1 > len(package):
+                    continue
+                base = package[:len(package) - (node.level - 1)]
+                base = '.'.join(base + ([node.module] if node.module else []))
+            else:
+                base = node.module or ''
+            if base:
+                found |= module_paths(base)
+            for alias in node.names:
+                if alias.name != '*':
+                    found |= module_paths(f'{base}.{alias.name}' if base else alias.name)
+    return found
+
+
+def coupled(repo, rev, files, other):
+    """files（取 rev 版本）中导入了 other 里文件的对应关系。"""
+    hits = []
+    for path in sorted(f for f in files if f.endswith('.py')):
+        for target in sorted(imports(repo, rev, path) & other):
+            if target != path:
+                hits.append((path, target))
+    return hits
+
+
+def merge_conflicts(repo, main, head):
+    code, out = git(repo, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', main, head, ok=(0, 1))
+    fields = [p for p in out.decode('utf-8').split('\0') if p]
+    if not fields:
+        raise Unconfirmed('git merge-tree 未给出合并结果')
+    return fields[0], sorted(set(fields[1:])) if code else []
+
+
+def classify(repo, tested_base, main, head, tested_head=None):
+    """返回判断结果字典；git 信息不全时抛出 Unconfirmed。"""
+    tested_base, main, head = (commit(repo, r) for r in (tested_base, main, head))
+    tested_head = commit(repo, tested_head) if tested_head else None
+    cases, reasons = [], []
+
+    def add(case, reason):
+        cases.append(case)
+        reasons.append(f'{LABELS[case]}：{reason}')
+
+    if tested_head and tested_head != head:
+        add('head_changed', f'检查时 {tested_head[:12]}，当前 {head[:12]}')
+    rewritten = git(repo, 'merge-base', '--is-ancestor', tested_base, main, ok=(0, 1))[0] == 1
+    if rewritten:
+        add('base_rewritten', f'{tested_base[:12]} 不是 {main[:12]} 的祖先')
+    main_files = changed(repo, tested_base, main)
+    _, out = git(repo, 'merge-base', main, head, ok=(0, 1))
+    fork = out.decode().strip()
+    if not fork:
+        raise Unconfirmed('主线与 PR head 没有共同祖先')
+    pr_files = changed(repo, fork, head)
+    merged_tree, conflicts = None, []
+    if not pr_files and git(repo, 'merge-base', '--is-ancestor', head, main, ok=(0, 1))[0] == 0:
+        add('in_main', f'{head[:12]} 是 {main[:12]} 的祖先，合并不改变主线')
+    elif not main_files and not rewritten:
+        if not cases:
+            add('unchanged', f'{main[:12]} 与检查时的主线内容相同')
+    else:
+        merged_tree, conflicts = merge_conflicts(repo, main, head)
+        if conflicts:
+            add('conflict', '、'.join(conflicts))
+        same = sorted(main_files & pr_files)
+        if same:
+            add('same_file', '、'.join(same))
+        main_code = {f for f in main_files if not matches(f, DOC_PATTERNS)}
+        pr_code = {f for f in pr_files if not matches(f, DOC_PATTERNS)}
+        main_manifest = sorted(f for f in main_code if matches(f, MANIFEST_PATTERNS))
+        pr_manifest = sorted(f for f in pr_code if matches(f, MANIFEST_PATTERNS))
+        if main_manifest and pr_code:
+            add('manifest', f'主线改了 {"、".join(main_manifest)}，PR 的测试预期可能随之变化')
+        elif pr_manifest and main_code:
+            add('manifest', f'PR 改了 {"、".join(pr_manifest)}，主线新代码的测试预期可能随之变化')
+        links = [f'PR {a} 导入主线改动的 {b}' for a, b in coupled(repo, head, pr_files, main_files)]
+        links += [f'主线 {a} 导入 PR 改动的 {b}' for a, b in coupled(repo, main, main_files, pr_files)]
+        if links:
+            add('interface', '；'.join(links))
+        if not main_code and not cases:
+            add('docs_only', '、'.join(sorted(main_files)))
+        elif not cases:
+            add('other_code', f'{len(main_code)} 个非文档文件，与 PR 路径不相交且未发现导入关系；路径不相交不能证明兼容')
+
+    if 'conflict' in cases:
+        verdict = 'conflict'
+    elif all(c in NO_RETEST for c in cases):
+        verdict = 'none'
+    else:
+        verdict = 'retest'
+    return {
+        'verdict': verdict,
+        'cases': cases,
+        'reasons': reasons,
+        'tested_base': tested_base,
+        'tested_head': tested_head,
+        'main': main,
+        'head': head,
+        'merged_tree': merged_tree,
+        'main_changed': sorted(main_files),
+        'pr_changed': sorted(pr_files),
+    }
+
+
+VERDICT_TEXT = {
+    'none': '无需复测：旧的检查结果仍对应当前组合。',
+    'retest': '需要复测：在包含最新主线的实际合并结果上重新运行测试。',
+    'conflict': '合并冲突：须由贡献者同步最新主线并解决冲突，之后在新的合并结果上测试。',
+}
+
+
+def render(result):
+    lines = [VERDICT_TEXT[result['verdict']],
+             f'检查时主线 {result["tested_base"]}',
+             f'当前主线   {result["main"]}',
+             f'PR head    {result["head"]}',
+             f'检查时 head {result["tested_head"] or "未确认"}']
+    lines += [f'- {r}' for r in result['reasons']]
+    if result['verdict'] == 'retest':
+        lines += [
+            '复测方式（任选其一，都须包含当前主线）：',
+            f'  本地：git worktree add --detach <临时目录> {result["main"]}',
+            f'        git -C <临时目录> merge --no-ff --no-edit {result["head"]}，然后在该目录运行全部测试',
+            '  GitHub：须产生新的 pull_request 事件（贡献者推送，或维护者关闭后重新打开 PR），',
+            '          并核对新摘要中实际检出提交的第一父提交等于当前主线。',
+            '  「Re-run jobs」复用原来的合并提交，不算新组合。',
+        ]
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='判断主线前进后 PR 是否需在新的合并结果上复测（只读）')
+    parser.add_argument('--tested-base', required=True, help='检查时的主线：摘要中实际检出提交的第一父提交')
+    parser.add_argument('--head', required=True, help='当前 PR head')
+    parser.add_argument('--main', default='origin/main', help='当前主线，默认 origin/main（请先自行 fetch）')
+    parser.add_argument('--tested-head', help='检查时的 PR head：摘要中实际检出提交的第二父提交')
+    parser.add_argument('--repo', default='.', help='本地仓库路径')
+    parser.add_argument('--json', action='store_true', help='输出 JSON')
+    args = parser.parse_args(argv)
+    try:
+        result = classify(args.repo, args.tested_base, args.main, args.head, args.tested_head)
+    except (Unconfirmed, OSError) as error:
+        result = {'verdict': 'unconfirmed', 'reasons': [f'未确认：{error}']}
+        print(json.dumps(result, ensure_ascii=False) if args.json else '\n'.join(result['reasons']))
+        return EXIT['unconfirmed']
+    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
+    return EXIT[result['verdict']]
+
+
+if __name__ == '__main__':
+    sys.exit(main())
