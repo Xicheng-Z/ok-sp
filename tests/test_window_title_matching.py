@@ -4,11 +4,11 @@ Only in-memory fake Win32/process data is used; no enumeration of the real deskt
 """
 import json
 import re
+import sys
 import types
 import unittest
 from unittest.mock import patch
 
-from src import windows
 from src import config as app_config
 from src.config import GAME_CLASS, GAME_EXE, GAME_TITLE, GAME_TITLE_PATTERN, GAME_TITLE_RE
 
@@ -65,9 +65,6 @@ class FakeWin32:
 
 
 class WindowTitleMatchingTests(unittest.TestCase):
-    def setUp(self):
-        self.fake = FakeWin32()
-
     def test_pattern_is_compiled_anchored_and_accepts_no_or_trailing_whitespace_only(self):
         self.assertIsInstance(GAME_TITLE_PATTERN, re.Pattern)
         self.assertNotIsInstance(GAME_TITLE_PATTERN, str)
@@ -81,9 +78,25 @@ class WindowTitleMatchingTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(GAME_TITLE_PATTERN.search(bad))
 
+
+@unittest.skipUnless(sys.platform == 'win32', 'Requires Windows and ok-script')
+class WindowsFrameworkMatchingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from src import windows
+        except ModuleNotFoundError as exc:
+            if exc.name not in {'ok', 'win32gui', 'win32process', 'pywintypes', 'psutil', 'PySide6'}:
+                raise
+            raise unittest.SkipTest(str(exc)) from exc
+        cls.windows = windows
+
+    def setUp(self):
+        self.fake = FakeWin32()
+
     def test_unified_host_only_and_child_session_share_same_compiled_pattern_and_keep_exe_class(self):
-        for label, cfg in (('unified', windows.connect_unified()), ('host_only', windows.connect_host_only()),
-                           ('child_route', windows.connect_child_session())):
+        for label, cfg in (('unified', self.windows.connect_unified()), ('host_only', self.windows.connect_host_only()),
+                           ('child_route', self.windows.connect_child_session())):
             with self.subTest(route=label):
                 self.assertIs(cfg['windows']['title'], GAME_TITLE_RE)
                 self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
@@ -148,7 +161,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
         self.assertEqual(self.fake.find(GAME_TITLE_PATTERN)[1:], (0, None, 0, 0, 0, 0, []))
         self.assertEqual(self.fake.rows, {})
         # Game later starts with real title + two trailing spaces; same immutable config matches.
-        cfg = windows.connect_unified()
+        cfg = self.windows.connect_unified()
         late_hwnd = self.fake.add('SilverPalace  ')
         first = self.fake.find(cfg['windows']['title'])
         self.assertEqual(first[1], late_hwnd)
@@ -165,7 +178,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
 
     def test_child_session_window_spec_json_is_serializable_and_preserves_exe_class(self):
         from ok.child_session import host, protocol
-        cfg = windows.connect_unified()
+        cfg = self.windows.connect_unified()
         spec = host.window_spec(cfg['windows'])
         self.assertIsNone(spec['title'])  # upstream only forwards str titles; regex->None, no crash
         self.assertEqual(spec['exe'], [GAME_EXE])
@@ -204,7 +217,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
              patch('src.windows.win32gui.GetClassName', return_value=GAME_CLASS), \
              patch('src.windows.win32process.GetWindowThreadProcessId', return_value=(1, 88)), \
              patch('src.estate_live.Window.identify', return_value=estate_live.Window(555, 88, 1., 'C:/Mock/' + GAME_EXE, raw_title, GAME_CLASS, (1920, 1080))):
-            windows.ensure_host_binding(capture, fresh=True)
+            self.windows.ensure_host_binding(capture, fresh=True)
             self.assertEqual(estate_live._selected.title, raw_title)
             self.assertEqual(estate_live._selected.hwnd, 555)
         wrong = types.SimpleNamespace(hwnd_window=types.SimpleNamespace(hwnd=556))
@@ -214,7 +227,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
              patch('src.windows.win32process.GetWindowThreadProcessId', return_value=(1, 88)), \
              patch('src.estate_live.Window.identify', return_value=estate_live.Window(555, 88, 1., 'C:/Mock/' + GAME_EXE, raw_title, GAME_CLASS, (1920, 1080))):
             with self.assertRaisesRegex(RuntimeError, '尚未连接到已绑定的游戏窗口'):
-                windows.ensure_host_binding(wrong, fresh=True)
+                self.windows.ensure_host_binding(wrong, fresh=True)
 
 
 if __name__ == '__main__':
