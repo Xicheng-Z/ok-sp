@@ -242,7 +242,16 @@ def _manual_pressed(agent, extra=()):
 FOCUS_POLICY = "native_no_side_effect_v1"
 
 
-def _focus_policy_input(input_base):
+def _focus_block_reason(agent):
+    if agent is None or getattr(agent, "_ok_stop_latch", False):
+        return "safety_stop_latched"
+    try:
+        return "manual_input" if _manual_pressed(agent) else None
+    except Exception:
+        return "manual_state_unknown"
+
+
+def _focus_policy_input(input_base, agent=None):
     """Local Input subclass for guarded foreground restore, without global patches.
 
     Inherit upstream 3.0.26 Input.bring_to_front, _blocker, _is_game/_pid and its
@@ -253,7 +262,13 @@ def _focus_policy_input(input_base):
     Construct with __new__ so the native persistent pynput controllers are not created.
     """
     class FocusPolicyInput(input_base):
+        blocked_reason = None
+
         def _clear(self, hwnd, blocker, point):
+            # Native retries after settling. A single veto cancels this whole request.
+            self.blocked_reason = self.blocked_reason or _focus_block_reason(agent)
+            if self.blocked_reason:
+                return
             try:
                 import win32gui
                 win32gui.SetForegroundWindow(hwnd)
@@ -276,13 +291,9 @@ def _focus_game_window(agent, input_base=None, req=None):
         req = req if isinstance(req, dict) else {}
         if _guard_trusted_agent(agent) is None:
             return {"ok": False, "focused": False, "reason": "untrusted_session"}
-        if getattr(agent, "_ok_stop_latch", False):
-            return {"ok": False, "focused": False, "reason": "safety_stop_latched"}
-        try:
-            if _manual_pressed(agent):
-                return {"ok": False, "focused": False, "reason": "manual_input"}
-        except Exception:
-            return {"ok": False, "focused": False, "reason": "manual_state_unknown"}
+        reason = _focus_block_reason(agent)
+        if reason:
+            return {"ok": False, "focused": False, "reason": reason}
         import psutil
         import win32gui
         import win32process
@@ -321,9 +332,11 @@ def _focus_game_window(agent, input_base=None, req=None):
         if input_base is None:
             from ok.child_session import agent_input
             input_base = agent_input.Input
-        native = _focus_policy_input(input_base)
+        native = _focus_policy_input(input_base, agent)
         native._log = lambda *args, **kwargs: None
         native.bring_to_front(hwnd)
+        if native.blocked_reason:
+            return {"ok": False, "focused": False, "reason": native.blocked_reason}
         focused = bool(win32gui.GetForegroundWindow() == hwnd)
         if focused:
             return {"ok": True, "focused": True, "hwnd": hwnd, "game_pid": game_pid,
