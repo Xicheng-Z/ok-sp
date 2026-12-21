@@ -12,7 +12,8 @@
 - 已核实结论与证据路径：
   - 浅克隆下 `git rev-list --parents` 不给父提交，`git cat-file -p` 可以，已在本地浅克隆合并提交上核对摘要脚本
   - 真实提交复现 #82/#94：在 `764cc72` 上只应用 #82 的改动作为新主线，PR 取 #94 head `15e1f15`。判为 manifest + interface，退出 1；实际合并后 `tests.test_connection_check` 报 `414 != 412`
+  - Codex 审查（PR #130）：PR 把一个目录拆分移动、主线在旧目录新增文件时，merge-tree 退出 1 但冲突文件列表为空，旧版误判无需复测。现以退出码 1 判冲突，路径取自冲突列表和信息段，都没有时给出通用原因；检查时的组合本身冲突视为未确认
   - 独立审查复现：主线合入 PR 首个提交后又撤销（r1），旧版误判无需复测，现判 merge_changed 退出 1；缺 tested-head（r2c）旧版退出 0，现退出 2
-- 跑过的检查与结果：`tests.test_pr_recheck` 22 项通过；新增回归用例在旧版 `fecff41` 上 6 项失败 1 项出错；负对照见 PR 说明
+- 跑过的检查与结果：`tests.test_pr_recheck` 26 项通过；新增回归用例在旧版 `fecff41` 上 6 项失败 1 项出错；负对照见 PR 说明
 - 待验证的假设：GitHub 在 pull_request 事件中检出 `refs/pull/N/merge`，第一父为当时主线，第二父为 PR head；事件载荷的 base.sha 可能滞后，以父提交为准
 - 已知限制：导入关系只看一层；docs/、context/、tasks/ 与 *.md 视为测试不读取，若今后测试读取这些文件须从 DOC_PATTERNS 移除；merge-tree 需 git 2.38+，并会向对象库写入合并结果

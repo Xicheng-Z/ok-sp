@@ -128,6 +128,48 @@ class RecheckTests(unittest.TestCase):
         self.assertIn('conflict', result['cases'])
         self.assertIn('src/core.py', result['reasons'][result['cases'].index('conflict')])
 
+    def test_conflict_without_conflicted_file_names(self):
+        """目录重命名拆分：merge-tree 退出 1 但不列冲突文件（Codex 审查），仍须判为冲突。"""
+        lines = lambda word: ''.join(f'{word} {i}\n' for i in range(20))
+        self.commit('旧目录', {'old/a.md': lines('alpha'), 'old/b.md': lines('beta')})
+        self.base = self.rev('HEAD')
+        self.git('checkout', '-q', '-b', 'pr', self.base)
+        (self.repo / 'x').mkdir()
+        (self.repo / 'y').mkdir()
+        self.git('mv', 'old/a.md', 'x/a.md')
+        self.git('mv', 'old/b.md', 'y/b.md')
+        self.git('commit', '-q', '-m', '拆分目录')
+        head = self.rev('HEAD')
+        self.git('checkout', '-q', 'main')
+        self.on_main({'old/c.md': '新文档\n'})
+        result = self.judge(head)
+        self.assertEqual(result['verdict'], 'conflict')
+        self.assertIn('conflict', result['cases'])
+        self.assertIn('old', result['reasons'][result['cases'].index('conflict')])
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base, '--tested-head', head,
+                                    '--head', head, '--main', 'main'])
+        self.assertEqual(code, 3)
+
+    def test_merge_tree_reports_unnamed_conflict_generically(self):
+        with mock.patch.object(pr_recheck, 'git', return_value=(1, b'0' * 40 + b'\0')):
+            tree, conflicted, names = pr_recheck.merge_conflicts(self.repo, 'a', 'b')
+        self.assertEqual((tree, conflicted, names), ('0' * 40, True, []))
+        self.assertIn('未列出', pr_recheck.conflict_reason([]))
+
+    def test_merge_tree_error_is_unconfirmed(self):
+        failed = subprocess.CompletedProcess([], 128, b'', b'fatal: bad')
+        with mock.patch.object(pr_recheck.subprocess, 'run', return_value=failed):
+            with self.assertRaises(pr_recheck.Unconfirmed):
+                pr_recheck.merge_conflicts(self.repo, 'a', 'b')
+
+    def test_conflicting_tested_combination_is_unconfirmed(self):
+        """检查时的组合本身冲突，说明摘要里的提交与实际检查不符，不能沿用。"""
+        old = self.branch('pr', {'src/core.py': 'def helper():\n    return 2\n'})
+        tested = self.on_main({'src/core.py': 'def helper():\n    return 3\n'})
+        with self.assertRaises(pr_recheck.Unconfirmed):
+            pr_recheck.classify(self.repo, tested, 'main', old, old)
+
     def test_template_count_pattern_from_82_and_94(self):
         """#94 写死模板数量，#82 只加模板和清单：路径不相交、合并无冲突，但合并结果断言失败。"""
         check = ('from pathlib import Path\n'

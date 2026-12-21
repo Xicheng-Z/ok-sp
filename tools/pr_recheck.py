@@ -151,11 +151,32 @@ def coupled(repo, rev, files, other):
 
 
 def merge_conflicts(repo, main, head):
-    code, out = git(repo, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', main, head, ok=(0, 1))
-    fields = [p for p in out.decode('utf-8').split('\0') if p]
-    if not fields:
+    """返回 (合并树, 是否冲突, 涉及路径)。
+
+    退出码 1 即冲突，不论是否列出文件：目录重命名拆分等冲突只出现在信息段，不在冲突文件列表里。
+    其他非零退出码由 git() 抛出未确认。
+    """
+    code, out = git(repo, 'merge-tree', '--write-tree', '--name-only', '-z', main, head, ok=(0, 1))
+    fields = out.decode('utf-8').split('\0')
+    if not fields or not fields[0]:
         raise Unconfirmed('git merge-tree 未给出合并结果')
-    return fields[0], sorted(set(fields[1:])) if code else []
+    tree, names, i = fields[0], set(), 1
+    while i < len(fields) and fields[i]:  # 冲突文件列表，以空字段结束
+        names.add(fields[i])
+        i += 1
+    i += 1
+    # 信息段：<路径数> NUL <路径>... NUL <类型> NUL <说明> NUL
+    while code and i < len(fields) and fields[i].isdigit():
+        count = int(fields[i])
+        paths, kind = fields[i + 1:i + 1 + count], fields[i + 1 + count] if i + 1 + count < len(fields) else ''
+        if kind.startswith('CONFLICT'):
+            names.update(paths)
+        i += count + 3
+    return tree, code == 1, sorted(names)
+
+
+def conflict_reason(names):
+    return '、'.join(names) if names else 'git merge-tree 报告冲突但未列出文件（如目录重命名冲突）'
 
 
 def classify(repo, tested_base, main, head, tested_head):
@@ -184,18 +205,20 @@ def classify(repo, tested_base, main, head, tested_head):
     main_files = changed(repo, tested_base, main)
     pr_files = changed(repo, fork_of(main, head), head)
     tested_pr_files = changed(repo, fork_of(tested_base, tested_head), tested_head)
-    merged_tree, conflicts = None, []
+    merged_tree = None
     if not pr_files and git(repo, 'merge-base', '--is-ancestor', head, main, ok=(0, 1))[0] == 0:
         add('in_main', f'{head[:12]} 是 {main[:12]} 的祖先，合并结果就是主线本身，以主线自身的检查为准')
     else:
         workflows = sorted(f for f in pr_files | tested_pr_files if matches(f, WORKFLOW_PATTERNS))
         if workflows:
             add('workflow_changed', f'{"、".join(workflows)}；检查摘要由 PR 自己的工作流生成，不能据此沿用旧结果')
-        merged_tree, conflicts = merge_conflicts(repo, main, head)
-        tested_tree = merge_conflicts(repo, tested_base, tested_head)[0]
+        merged_tree, conflicted, conflicts = merge_conflicts(repo, main, head)
+        tested_tree, tested_conflicted, _ = merge_conflicts(repo, tested_base, tested_head)
+        if tested_conflicted:
+            raise Unconfirmed(f'检查时的组合 {tested_base[:12]} + {tested_head[:12]} 本身合并冲突，与实际检查不符')
         moved = sorted(f for f in changed(repo, tested_tree, merged_tree) if not matches(f, DOC_PATTERNS))
-        if conflicts:
-            add('conflict', '、'.join(conflicts))
+        if conflicted:
+            add('conflict', conflict_reason(conflicts))
         same = sorted(main_files & pr_files)
         if same:
             add('same_file', '、'.join(same))
