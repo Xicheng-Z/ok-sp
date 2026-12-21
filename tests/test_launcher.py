@@ -110,6 +110,45 @@ class LauncherTests(unittest.TestCase):
         driver.click_client.assert_not_called()
         task.sleep.assert_not_called()
 
+    def test_existing_game_preserves_later_launch_in_same_session(self):
+        import threading
+        from src import child_session_runtime as rt
+        status = {"session": 31, "agent": {"exists": True}}
+        tab = Mock(_status=status, _disposed=False, _starting=False, _agent_ready=True,
+                   settings={}, _ok_user_connect=True, _launch_generation=1,
+                   _ok_consent_generation=1, _ok_explicit_task_start=False,
+                   _ok_autostart_session=31, _ok_autostart_thread=threading.current_thread())
+        client = tab.device_manager.child_session_client.return_value
+        client.call.return_value = {"exists": True}
+        with patch.object(rt, "_run_auto_entry_for_session", return_value=True), \
+             patch.object(rt, "start_game_via_launcher") as launch:
+            rt._run_auto_launch_game(tab, 31, client, {}, "game.exe")
+            launch.assert_not_called()
+        with patch("ok.og") as og, patch.object(rt.threading, "Thread") as thread:
+            og.app.start_controller.starting = False
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            status["agent"]["exists"] = False
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            thread.return_value.start.assert_called_once_with()
+
+    def test_login_does_not_accept_two_overlays(self):
+        from src.daily_flow.modules.reward_ui import HOME, OVERLAY
+        task, interaction = Mock(), Mock()
+        driver = interaction.foreground_input.return_value
+        driver.hwnd_window.visible_monitors = [driver]
+        driver.size = (1280, 720)
+        task.executor._last_frame_time = 0
+        def capture():
+            task.executor._last_frame_time += 1
+            return np.zeros((720, 1280, 3), np.uint8)
+        task.next_frame.side_effect = capture
+        with patch("src.child_session_runtime._task_start_page",
+                   side_effect=[OVERLAY, OVERLAY, HOME, HOME]) as page:
+            launcher.enter_game(interaction, task, already_running=False)
+        self.assertEqual(page.call_count, 4)
+        driver.click_client.assert_not_called()
+
     def test_login_recovers_focus_retries_title_and_confirms_home(self):
         task, interaction = Mock(), Mock()
         driver = interaction.foreground_input.return_value

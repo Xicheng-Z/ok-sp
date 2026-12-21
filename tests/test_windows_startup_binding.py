@@ -6,6 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+if sys.platform != 'win32':
+    raise unittest.SkipTest('Windows framework required')
+
 import main
 from src import estate_live as live, windows
 from src.config import GAME_CLASS, GAME_EXE, build_config
@@ -29,10 +32,10 @@ class WindowsStartupBindingTest(unittest.TestCase):
             install.assert_called_once()
             app.start.assert_called_once()
             config = create.call_args.args[0]
-            self.assertEqual(config['windows']['capture_method'], ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+            self.assertEqual(config['windows']['capture_method'], ['WGC'])
             self.assertEqual(config['windows']['interaction'], [windows.地产前台键鼠])
             self.assertEqual(config['child_session'], {'resolution': (1920, 1080)})
-            self.assertTrue(config['windows']['start_exe'])
+            self.assertFalse(config['windows']['start_exe'])
             self.assertIn(['src.tasks.TrainingTask', 'TrainingTask'], config['onetime_tasks'])
         finally:
             os.chdir(Path(__file__).resolve().parent.parent)
@@ -76,13 +79,13 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         config = r["create"].call_args.args[0]
         self.assertEqual(r["argv"], ["main.py"])
         r["app"].start.assert_called_once_with()
-        self.assertEqual(config["windows"]["capture_method"], ["WGC", "BitBlt_RenderFull", "BitBlt"])
+        self.assertEqual(config["windows"]["capture_method"], ["WGC"])
         self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠])
         self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
         self.assertNotIn("_ok_initial_capture", config)
         self.assertEqual(self.task_names(config), [
             "DailyUnifiedTask", "GameEstateTask", "CoffeeTask", "VineTask", "RidingTask", "CombatTask", "TrainingTask", "HotelTask"])
-    def test_upstream_lists_all_four_once_and_host_only_legacy_config_has_no_child(self):
+    def test_upstream_lists_both_once_and_host_only_legacy_config_has_no_child(self):
         from ok.device.DeviceManager import DeviceManager
         def manager(cfg, capture):
             dm = DeviceManager.__new__(DeviceManager)
@@ -95,21 +98,21 @@ class CliChildSessionDefaultTests(unittest.TestCase):
             return dm
         unified = windows.connect_unified()
         dm = manager(unified, 'windows')
-        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'BitBlt_RenderFull', 'BitBlt', 'ChildSession'])
+        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
         self.assertEqual(len(dm.available_capture_methods({'device': 'windows'})), len(set(dm.available_capture_methods({'device': 'windows'}))) )
         self.assertEqual(dm.available_interaction_methods({'device': 'windows'}), ['地产前台键鼠'])
         # Re-applying configure() must not re-introduce a duplicate or change configured lists.
         before = list(unified['windows']['capture_method'])
         windows.configure(unified)
         self.assertEqual(unified['windows']['capture_method'], before)
-        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'BitBlt_RenderFull', 'BitBlt', 'ChildSession'])
+        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
         dm_child = manager(unified, 'ChildSession')
         self.assertEqual(dm_child.available_interaction_methods({'device': 'windows'}), ['ChildSession'])
-        self.assertEqual(dm_child.available_capture_methods({'device': 'windows'}), ['WGC', 'BitBlt_RenderFull', 'BitBlt', 'ChildSession'])
+        self.assertEqual(dm_child.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
         # Explicit legacy host-only config still offers no ChildSession.
-        ordinary = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace')
+        ordinary = windows.connect_host_only()
         dm2 = manager(ordinary, 'WGC')
-        self.assertEqual(dm2.available_capture_methods({'device': 'windows'}), ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+        self.assertEqual(dm2.available_capture_methods({'device': 'windows'}), ['WGC'])
         self.assertNotIn('ChildSession', dm2.available_interaction_methods({'device': 'windows'}))
 
     def test_default_task_flags_use_direct_unified_config_while_tools_and_env_unchanged(self):
@@ -120,7 +123,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         self.assertEqual(self.task_names(r['create'].call_args.args[0]), ['CombatTask'])
         cfg = windows.connect_unified()
         windows.configure(cfg)
-        self.assertEqual(cfg['windows']['capture_method'], ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+        self.assertEqual(cfg['windows']['capture_method'], ['WGC'])
         self.assertEqual(cfg['child_session'], {'resolution': (1920, 1080)})
         # build_config itself remains host-only for env/tools/diagnostics.
         legacy = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace')
@@ -201,10 +204,12 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         for flag in ("-h", "--headless"):
             with self.subTest(flag=flag):
                 r = self.run_main(["main.py", flag, "--no-child-session", "--activities"])
-                r["choose"].assert_called_once_with(allow_child_session=False)
+                r["choose"].assert_not_called()
                 r["connect"].assert_not_called(); r["env"].assert_not_called()
                 config = r["create"].call_args.args[0]
-                self.assertEqual(config["route"], "choose")
+                self.assertNotIn('child_session', config)
+                self.assertEqual(config['windows']['capture_method'], ['WGC'])
+                self.assertFalse(config['windows']['start_exe'])
                 self.assertEqual(r["argv"], ["main.py", flag])
                 self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask", "RidingTask"])
 
@@ -217,6 +222,19 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         r["env"].assert_called_once_with()
         r["choose"].assert_not_called(); r["connect"].assert_not_called()
         self.assertEqual(r["argv"], ["main.py"])
+
+    def test_elevation_receives_original_task_flags(self):
+        for flag in ("--combat", "--activities"):
+            args = [flag, "--task=Task Name", "--no-child-session", flag]
+            with self.subTest(flag=flag), patch("main.ensure_task_admin") as admin, patch("src.launcher.connect_task", return_value=None):
+                result = self.run_main(["main.py", *args])
+                admin.assert_called_once_with(args)
+                self.assertEqual(result["argv"], ["main.py", "--task=Task Name"])
+
+    def test_plain_headless_never_chooses_a_window(self):
+        result = self.run_main(["main.py", "--headless"])
+        result["choose"].assert_not_called()
+        self.assertNotIn("child_session", result["create"].call_args.args[0])
 
     def test_unrelated_runtime_args_are_preserved_while_project_flags_are_consumed(self):
         with patch("main.ensure_task_admin"), patch("src.launcher.connect_task", return_value=None) as task:
@@ -437,7 +455,7 @@ class ChooseDialogOffscreenTests(unittest.TestCase):
         self.assertNotIn("启动游戏（TapTap）", observed["texts"])
         self.assertIn("窗口诊断（只读）", observed["texts"])
         connect_game.assert_called_once_with(diagnostics=True)
-        # Explicit --no-child-session / headless passes allow_child_session=False.
+        # Explicit GUI --no-child-session passes allow_child_session=False.
         child = Mock(side_effect=AssertionError("must be hidden"))
         def cancel(dialog, observed):
             observed["texts"] = sorted(self._buttons(dialog))

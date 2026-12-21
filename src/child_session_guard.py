@@ -585,11 +585,16 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
                 return closed, False
             if stopped():
                 return closed, True
+            trust_lost = False
             def can_kill():
-                if stopped() or still_trusted() != trusted:
+                nonlocal trust_lost
+                if stopped():
                     return False
-                return not stopped()
+                trust_lost = still_trusted() != trusted
+                return not trust_lost and not stopped()
             closed_name = _reverify_and_kill(record, trusted, process_cls, session_of, verify=can_kill)
+            if trust_lost:
+                return closed, False
             if closed_name is None or closed_name.strip().lower() not in names:
                 continue
             seen.add(pid)

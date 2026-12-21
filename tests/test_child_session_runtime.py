@@ -37,6 +37,8 @@ class FakeClient:
         if cmd == "ok_probe":
             return dict(state)
         if cmd == "move":
+            if getattr(self, "ignore_move", False):
+                return {"ok": True}
             state["cursor_client"] = [kwargs["x"], kwargs["y"]]
             state["cursor_at_point"] = True
             return {"ok": True}
@@ -135,7 +137,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertTrue(full["windows"]["start_exe"])
         # Explicit --child-session is the same unified list, with active capture hinted ChildSession.
         from src.windows import 地产前台键鼠
-        self.assertEqual(full["windows"]["capture_method"], ["WGC", "BitBlt_RenderFull", "BitBlt"])
+        self.assertEqual(full["windows"]["capture_method"], ["WGC"])
         self.assertEqual(full["windows"]["interaction"], [地产前台键鼠])
         self.assertEqual(full["_ok_initial_capture"], "ChildSession")
         self.assertIn(["src.tasks.GameEstateTask", "GameEstateTask"] if False else ["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
@@ -1496,7 +1498,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with patch("os.chdir"):
                 main.main()
         config = create.call_args.args[0]
-        self.assertEqual(config["windows"]["capture_method"], ["WGC", "BitBlt_RenderFull", "BitBlt"])
+        self.assertEqual(config["windows"]["capture_method"], ["WGC"])
         self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
         self.assertEqual(config["_ok_initial_capture"], "ChildSession")
         self.assertIn(["src.tasks.ActivityTask", "CoffeeTask"], config["onetime_tasks"])
@@ -1693,9 +1695,56 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertNotIn("click", client.names())
         adapter.on_destroy()
 
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_pointer_order(self, f10):
+        for cmd, args in (("scroll", (-1,)), ("swipe", (300, 400, 500)), ("mouse_down", ())):
+            with self.subTest(cmd=cmd):
+                adapter, client, _ = make_adapter()
+                self.addCleanup(adapter.on_destroy)
+                driver = adapter.foreground_input()
+                client.state["cursor_at_point"] = False
+                getattr(driver, cmd)(100, 200, *args)
+                i = client.names().index(cmd)
+                self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
+                                                       for name in ("move", "ok_probe")])
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_wake_identity(self, f10):
+        for field in ("game_pid", "hwnd"):
+            adapter, client, _ = make_adapter()
+            self.addCleanup(adapter.on_destroy)
+            task = SimpleNamespace(next_frame=Mock(return_value=object()))
+            def wake(*args, **kwargs):
+                client.state[field] += 1
+                return rt.TITLE_WAKE_TRANSITION
+            with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                 patch.object(rt, "_observe_title", return_value={"recognized": True}), \
+                 patch.object(rt, "_wait_title_prompt_ready", side_effect=wake):
+                with self.assertRaisesRegex(RuntimeError, "窗口已变化"):
+                    rt.ensure_title_entered(adapter, task)
+            task.next_frame.assert_called_once()
+            self.assertFalse(getattr(adapter, "_ok_title_clicked_pid", None))
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_cancel_wait(self, f10):
+        from ok.task.exceptions import TaskDisabledException
+        adapter, _, _ = make_adapter()
+        self.addCleanup(adapter.on_destroy)
+        adapter._ok_auto_entry_active = True
+        adapter._ok_auto_entry_done = Mock()
+        adapter._ok_auto_entry_done.wait.return_value = False
+        check = Mock(side_effect=[None, TaskDisabledException()])
+        executor = SimpleNamespace(current_task=object(), interaction=adapter, check_enabled=check)
+        with patch.object(rt, "ensure_title_entered") as enter:
+            with self.assertRaises(TaskDisabledException):
+                rt.maybe_enter_title_for_executor(executor)
+            enter.assert_not_called()
+        adapter._ok_auto_entry_done.wait.assert_called_once_with(timeout=.1)
+
     def test_t66_scroll_swipe_strict_target_and_cleanup(self):
         adapter, client, window = make_adapter()
         driver = adapter.foreground_input()
+        client.ignore_move = True
         client.state["cursor_at_point"] = False
         before = len(client.calls)
         with self.assertRaisesRegex(RuntimeError, "滚动目标|遮挡|偏移"):
@@ -1703,6 +1752,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertFalse(any(cmd == "scroll" for cmd, _ in client.calls[before:]))
         self.assertIsNone(driver.point)
         client.state["cursor_at_point"] = True
+        client.ignore_move = False
         client.state["point_clear"] = True
         driver.scroll(100, 200, -1)
         self.assertIn("scroll", client.names())

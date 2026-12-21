@@ -272,6 +272,23 @@ class ExactSnapshotTests(Base):
         self.assertNotEqual(fresh._ok_guard_state.close_names, state.close_names)
 
 
+    def test_final_verify_transient_trust_loss_stops_remaining_candidates(self):
+        self.host.add(10, "TranslucentTB.exe", 10.0)
+        self.host.add(11, "clash-verge.exe", 11.0)
+        lost = False
+
+        def child():
+            nonlocal lost
+            if not lost and self.host.opened.count(10) == 2:
+                lost = True
+                return False
+            return True
+
+        self.assertEqual(self.close(child=child), ([], False))
+        self.assertTrue(lost)
+        self.assertEqual(self.host.killed, [])
+        self.assertEqual(self.host.opened, [10, 11, 10])
+
     def test_kill_verify_rechecks_trust_and_cancel_immediately_before_kill(self):
         self.host.add(10, "TranslucentTB.exe", 10.0, 16)
         record = (10, "TranslucentTB.exe", 10.0)
@@ -428,8 +445,8 @@ class BoundedStartupCleanupTests(Base):
     def test_slow_kill_crossing_deadline_leaves_other_candidates_untouched_and_stops(self):
         self.host.add(10, "TranslucentTB.exe", 10.0, 16)
         self.host.add(11, "clash-verge.exe", 11.0, 16)
-        self.agent.close_apps = ["TranslucentTB.exe", "clash-verge.exe"]
         now, sleeps, mono, sleep = self._clock_fixture()
+        self.agent.close_apps = ["TranslucentTB.exe", "clash-verge.exe"]
         real_process = self.host.Process
         def slow_kill_process(pid):
             proc = real_process(pid)
@@ -441,7 +458,8 @@ class BoundedStartupCleanupTests(Base):
             return proc
         state, closed = self._run_secured_clock(now, mono, sleep, process_cls=slow_kill_process)
         self.assertEqual(self.host.killed, [10])
-        self.assertTrue(all(pid == 10 for pid in self.host.opened))
+        # Both qualify during snapshot; only the first reaches final verification.
+        self.assertEqual(self.host.opened, [10, 11, 10])
         self.assertEqual(self.host.rows[11]["alive"], True)
         self.assertEqual(len(sleeps), 0)
         self.assertEqual(closed, 1)

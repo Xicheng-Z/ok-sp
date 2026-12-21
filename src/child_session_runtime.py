@@ -399,6 +399,16 @@ class ChildInputBase:
             self._call("move", x=int(x), y=int(y))
             self.point = (int(x), int(y))
 
+    def _move_for_action(self, x, y):
+        w, h = self.size
+        if not (0 <= x < w and 0 <= y < h):
+            raise RuntimeError("鼠标目标超出子会话客户区")
+        self._call("move", x=x, y=y)
+        time.sleep(.09)
+        probe = self._probe(x, y)
+        self._require_front(probe)
+        return probe
+
     def scroll(self, x, y, scroll_amount):
         with self._lock:
             if not self._held_buttons:
@@ -406,9 +416,8 @@ class ChildInputBase:
             try:
                 self.check()
                 x, y = int(x), int(y)
+                probe = self._move_for_action(x, y)
                 self.point = (x, y)
-                probe = self._probe(x, y)
-                self._require_front(probe)
                 if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
                     raise RuntimeError("子会话滚动目标未确认或已被遮挡，停止滚动。")
                 self._call("scroll", x=x, y=y, amount=int(scroll_amount))
@@ -427,8 +436,7 @@ class ChildInputBase:
             dst = (int(to_x), int(to_y))
             if not (0 <= src[0] < w and 0 <= src[1] < h and 0 <= dst[0] < w and 0 <= dst[1] < h):
                 raise RuntimeError("拖拽目标超出子会话客户区")
-            probe = self._probe(src[0], src[1])
-            self._require_front(probe)
+            probe = self._move_for_action(*src)
             if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
                 raise RuntimeError("子会话拖拽起点未确认或已被遮挡")
             self.point = src
@@ -449,8 +457,7 @@ class ChildInputBase:
                     if not self._held_buttons:
                         self.point = None
                     self.check()
-                    probe = self._probe(ix, iy)
-                    self._require_front(probe)
+                    probe = self._move_for_action(ix, iy)
                     if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
                         raise RuntimeError("子会话鼠标按下目标未确认或已被遮挡")
                     self.point = (ix, iy)
@@ -519,7 +526,7 @@ class ChildInputBase:
         # already holds self._lock; adapter._lock is the outer shared lock. No
         # RPC or sleep runs here, so a concurrent title dispatch cannot pass the
         # check and both drivers cannot dispatch for the same pid.
-        if action not in ("title_entry", TITLE_WAKE_ACTION):
+        if action not in ("title_entry", TITLE_WAKE_ACTION, AUTO_ENTRY_ACTION):
             return False
         adapter = self.adapter
         with adapter._lock:
@@ -552,6 +559,12 @@ class ChildInputBase:
                 adapter._ok_title_wake_clicked_hwnd = self.identity.hwnd
                 return True
             previous = getattr(adapter, "_ok_title_clicked_pid", None)
+            # Only this worker may continue its acknowledged click rhythm.
+            if (action == AUTO_ENTRY_ACTION and previous == self.identity.pid
+                    and getattr(adapter, '_ok_title_clicked_hwnd', None) == self.identity.hwnd
+                    and getattr(self, '_auto_center_ack', False)):
+                self._auto_center_ack = False
+                return True
             if previous is not None and previous == self.identity.pid:
                 raise RuntimeError("标题点击已预留，拒绝重复派发。")
             adapter._ok_title_clicked_pid = self.identity.pid
@@ -590,7 +603,7 @@ class ChildInputBase:
             self.clickable()
             probe = self._probe(client[0], client[1])
             self._require_front(probe)
-            if action in ("title_entry", TITLE_WAKE_ACTION):
+            if action in ("title_entry", TITLE_WAKE_ACTION, AUTO_ENTRY_ACTION):
                 receipt = {"action": action, "requested_target": [int(x), int(y)],
                            "target": [int(client[0]), int(client[1])],
                            "cursor_at_point": bool(probe.get("cursor_at_point") is True),
@@ -614,6 +627,10 @@ class ChildInputBase:
                     ok = isinstance(reply, dict) and reply.get("ok") is True and not reply.get("error")
                     receipt["rpc_reply_ok"] = bool(ok)
                     receipt["stage"] = "rpc_accepted" if ok else "rpc_not_confirmed"
+                    if action == AUTO_ENTRY_ACTION:
+                        self._auto_center_ack = ok
+                        if not ok:
+                            raise RuntimeError('自动进入点击未确认。')
                 except BaseException:
                     receipt["rpc_reply_ok"] = False
                     receipt["stage"] = "rpc_failed"
@@ -1264,6 +1281,11 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
             info = {}
         existing = bool(isinstance(info, dict) and info.get("exists"))
         if existing:
+            # An inspection is not a launch. Keep repeat ready notifications
+            # quiet until the agent actually reports that the game closed.
+            if getattr(tab, "_ok_autostart_thread", None) is threading.current_thread():
+                tab._ok_inspected_session = session_id
+                tab._ok_autostart_session = None
             ok = True
             logger.info(f"child session existing game window session={session_id}; skip launcher, auto enter")
         else:
@@ -1325,6 +1347,9 @@ def maybe_auto_start_child_game(tab, status):
         return False
     # Existing windows are included: the same background worker skips launcher
     # start when window_info.exists and auto-enters the already-running game.
+    if (getattr(tab, "_ok_inspected_session", None) == session_id
+            and info.get("exists") is not False):
+        return False
     if getattr(tab, "_ok_autostart_session", None) == session_id:
         return False
     if getattr(tab, "_ok_autostart_running", False):
@@ -1768,10 +1793,49 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
     brightness_samples = 0
     recovery_prompt_gate = False
 
+    frame_identity = None
+
+    def verify_frame_identity(stage):
+        nonlocal frame_identity
+        # window_info is non-latching. Never call ok_probe on an occluded
+        # window: such samples are diagnostics only until fresh recovery.
+        status, info = _auto_entry_window_preflight(adapter, session_id, trace)
+        _auto_entry_time_check(stop_fn, deadline, 'preflight')
+        if ready_wait_started is not None and time.monotonic() - ready_wait_started >= AUTO_ENTRY_READY_TIMEOUT:
+            trace.update(ready_wait_timed_out=True, ready_wait_s=round(time.monotonic() - ready_wait_started, 3),
+                         detail=ready_wait_reason)
+            _title_event(adapter, 'auto_entry_not_ready_timeout', reason=ready_wait_reason,
+                         waited_s=trace['ready_wait_s'], timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
+                         foreground_ready=False)
+            raise _AutoEntryAbort('driver_not_ready_readonly', 'ready_wait_after_preflight')
+        if status == 'not_ready' and frame_identity is None:
+            trace['driver_not_ready_reason'] = info
+            return False
+        if status in ('stop', 'not_ready'):
+            trace.update(fail_stage='preflight', detail=info)
+            _title_event(adapter, 'auto_entry_error', stage='preflight', error_type='preflight', detail=info)
+            raise _AutoEntryAbort('identity_changed' if frame_identity or info == 'identity_changed' else 'stopped', stage)
+        trace['stage'] = 'identity_probe'
+        probe = adapter.client.call('ok_probe')
+        _auto_entry_time_check(stop_fn, deadline, 'identity_probe')
+        try:
+            current = (int(probe['game_pid']), int(probe['hwnd']))
+            session = int(probe['session'])
+        except (TypeError, KeyError, ValueError, OverflowError):
+            raise _AutoEntryAbort('identity_unknown', stage) from None
+        if probe.get('error') or min(current) <= 0:
+            raise _AutoEntryAbort('identity_unknown', stage)
+        if ((session_id is not None and session != session_id)
+                or (status == 'ready' and int(info['hwnd']) != current[1])
+                or (frame_identity is not None and current != frame_identity)):
+            raise _AutoEntryAbort('identity_changed', stage)
+        frame_identity = current
+        return True
     def world_confirmed_strict(frame, stage):
         _auto_entry_time_check(stop_fn, deadline, stage)
         confirmed = _auto_entry_world_confirmed(frame, features, ocr_fn)
         _auto_entry_time_check(stop_fn, deadline, stage + '_result')
+        verify_frame_identity(stage)
         return confirmed
 
     try:
@@ -1779,8 +1843,31 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
             if stop_fn is not None and stop_fn():
                 trace['code'] = 'cancelled'
                 return False
+            if not verify_frame_identity('before_frame'):
+                now = time.monotonic()
+                reason = trace['driver_not_ready_reason']
+                if ready_wait_started is None:
+                    ready_wait_started = now
+                    trace['ready_wait_seen'] = True
+                    event = 'auto_entry_foreground_wait'
+                elif reason != ready_wait_reason:
+                    event = 'auto_entry_foreground_wait'
+                elif now - ready_wait_logged_at >= 15.0:
+                    event = 'auto_entry_foreground_waiting'
+                else:
+                    event = None
+                if event:
+                    _title_event(adapter, event, reason=reason, waited_s=round(now - ready_wait_started, 3),
+                                 timeout_s=float(AUTO_ENTRY_READY_TIMEOUT), foreground_ready=False,
+                                 prompt_ready=False, elapsed_s=round(now - started, 3))
+                    ready_wait_logged_at = now
+                    ready_wait_reason = reason
+                trace['code'] = 'driver_not_ready_readonly'
+                time.sleep(poll)
+                continue
             frame = frame_reader()
             _auto_entry_time_check(stop_fn, deadline, 'frame_reader')
+            verify_frame_identity('after_frame')
             if frame is None:
                 if input_stopped:
                     time.sleep(poll); continue
@@ -1799,11 +1886,13 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 boxes = ocr_fn(frame)
             except Exception:
                 _auto_entry_time_check(stop_fn, deadline, 'ocr_error')
+                verify_frame_identity('ocr_error')
                 trace['code'] = 'auto_entry_ocr_error'
                 time.sleep(poll)
                 continue
             _auto_entry_time_check(stop_fn, deadline, 'ocr')
             state = _auto_entry_title_state(boxes)
+            verify_frame_identity('after_ocr')
             diag_now = time.monotonic()
             brightness = _auto_entry_frame_brightness(frame)
             if (brightness is not None and brightness_samples < 32
@@ -1974,6 +2063,8 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                             trace['code'] = 'stopped'; trace['fail_stage'] = 'identity_probe'; trace['detail'] = 'manual_input'; trace['error_type'] = 'probe_state'; return False
                         if probe.get('foreground') is not True:
                             trace['code'] = 'stopped'; trace['fail_stage'] = 'identity_probe'; trace['detail'] = 'foreground_lost'; trace['error_type'] = 'probe_state'; return False
+                        if (pid, hwnd) != frame_identity:
+                            raise _AutoEntryAbort('identity_changed', 'identity_probe')
                         bound = (pid, hwnd)
                         if driver is None:
                             trace['stage'] = 'driver_init'
@@ -2068,7 +2159,8 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
             return False
         # Input is now permanently stopped. Independent read-only HUD confirmation; never click again.
         hud_started = time.monotonic()
-        hud_deadline = hud_started + hud_timeout
+        hud_deadline = min(deadline, hud_started + min(hud_timeout, AUTO_ENTRY_HUD_TIMEOUT))
+        hud_timeout = max(0.0, hud_deadline - hud_started)
         hud_stats = {'frames': 0, 'empty_frames': 0, 'invalid_frames': 0, 'read_errors': 0,
                      'template_confirmed': 0, 'ocr_confirmed': 0, 'template_unavailable': 0,
                      'template_error': 0, 'ocr_failed': 0, 'evidence_insufficient': 0}
@@ -2085,9 +2177,14 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                                         'budget_s': float(hud_timeout), 'elapsed_s': trace['hud_elapsed_s']}
                 _title_event(adapter, 'auto_entry_hud_summary', **trace['hud_summary'])
                 return False
+            verify_frame_identity('before_hud_frame')
+            if time.monotonic() >= hud_deadline:
+                break
             try:
                 frame = frame_reader()
             except Exception as exc:
+                if time.monotonic() < hud_deadline:
+                    verify_frame_identity('hud_read_error')
                 hud_stats['read_errors'] += 1
                 diag = {'reason': 'frame_read_error', 'error_type': type(exc).__name__,
                         'elapsed_s': round(time.monotonic() - hud_started, 3), 'budget_s': float(hud_timeout)}
@@ -2106,8 +2203,10 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 if time.monotonic() >= hud_deadline:
                     trace['hud_deadline_stage'] = 'read_error'
                     break
-                time.sleep(poll)
+                time.sleep(min(poll, max(0.0, hud_deadline - time.monotonic())))
                 continue
+            if time.monotonic() < hud_deadline:
+                verify_frame_identity('after_hud_frame')
             if frame_reader is not None and stop_fn is not None and stop_fn():
                 trace['code'] = 'cancelled'
                 trace['hud_elapsed_s'] = round(time.monotonic() - hud_started, 3)
@@ -2128,6 +2227,8 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                          'ocr_error_type': None, 'reason': 'empty_frame'}
             else:
                 probe = _auto_entry_world_probe(frame, features, ocr_fn)
+                if time.monotonic() < hud_deadline and not (stop_fn and stop_fn()):
+                    verify_frame_identity('after_hud_probe')
                 if stop_fn is not None and stop_fn():
                     trace['code'] = 'cancelled'
                     trace['hud_elapsed_s'] = round(time.monotonic() - hud_started, 3)
@@ -2186,7 +2287,7 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                                         'last': hud_last_diag, 'budget_s': float(hud_timeout), 'elapsed_s': trace['hud_elapsed_s']}
                 _title_event(adapter, 'auto_entry_hud_summary', **trace['hud_summary'])
                 return True
-            time.sleep(poll)
+            time.sleep(min(poll, max(0.0, hud_deadline - time.monotonic())))
         trace['hud_elapsed_s'] = round(time.monotonic() - hud_started, 3)
         trace['hud_summary'] = {'outcome': 'timeout', 'stats': dict(hud_stats), 'last': hud_last_diag,
                                 'budget_s': float(hud_timeout), 'elapsed_s': trace['hud_elapsed_s']}
@@ -2695,7 +2796,8 @@ def _title_frame_stamp(task):
     return True, True, stamp
 
 
-def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_message=None):
+def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_message=None, *,
+                            expected_pid=None, expected_hwnd=None):
     """Wait for two fresh consecutive frames of the same real task-start page.
 
     Missing, duplicate, errored, overlay, dark and mismatched frames break the run.
@@ -2713,8 +2815,9 @@ def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_mes
     adapter._ok_title_last_trace = trace
     previous_page = None
     previous_frame = None
-    expected_pid = getattr(adapter, '_ok_title_clicked_pid', None)
-    expected_hwnd = getattr(adapter, '_ok_title_clicked_hwnd', None)
+    if expected_pid is None:
+        expected_pid = getattr(adapter, '_ok_title_clicked_pid', None)
+        expected_hwnd = getattr(adapter, '_ok_title_clicked_hwnd', None)
     start_candidate_seen = False
     title_streak = 0
     title_frames = 0
@@ -3461,7 +3564,7 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             previous_pending = getattr(adapter, '_ok_title_wait_pending', False)
             adapter._ok_title_wait_pending = False
             try:
-                page = _wait_after_title_click(adapter, task)
+                page = _wait_after_title_click(adapter, task, expected_pid=bound_pid, expected_hwnd=bound_hwnd)
             except RuntimeError:
                 adapter._ok_title_entered_pid = None
                 raise
@@ -3565,7 +3668,23 @@ def maybe_enter_title_for_executor(executor):
         _title_event(interaction, 'auto_entry_task_hook_waiting', reason='auto_entry_active')
         done_event = getattr(interaction, '_ok_auto_entry_done', None)
         if done_event is not None:
-            done_event.wait(timeout=AUTO_ENTRY_TIMEOUT + 5.0)
+            from ok.task.exceptions import FinishedException, TaskDisabledException
+            deadline = time.monotonic() + AUTO_ENTRY_TIMEOUT + 5.0
+            exit_event = getattr(executor, 'exit_event', None)
+            check_enabled = getattr(executor, 'check_enabled', None)
+            while True:
+                if exit_event is not None and exit_event.is_set():
+                    raise FinishedException()
+                if executor.current_task is not task:
+                    raise TaskDisabledException()
+                if callable(check_enabled):
+                    check_enabled(check_pause=False)
+                _title_safety_check(interaction)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not interaction._ok_auto_entry_active:
+                    break
+                if done_event.wait(timeout=min(.1, remaining)) and interaction._ok_auto_entry_active:
+                    break
         if getattr(interaction, '_ok_auto_entry_active', False):
             _title_event(interaction, 'auto_entry_task_hook_deferred', reason='still_active')
             raise RuntimeError('子会话启动自动进入尚未完成，普通任务未开始，未跳过标题准备，请稍后重试。')
@@ -3842,6 +3961,18 @@ def _install_switch_guards(dm):
     dm._ok_switch_applied_seq = 0
     dm._ok_switch_stale_failures = 0
     dm._ok_switch_stale_error = None
+
+    def late_request():
+        # Handler still drops duplicate posts after our final sequence check
+        # until it clears executing. Coalesce once without skip_if_running.
+        return (not dm._ok_switch_running and getattr(dm, 'handler', None) is not None
+                and getattr(dm, 'do_start', None) is not None
+                and getattr(dm.handler, 'executing', None) == dm.do_start)
+
+    def requeue_late():
+        if dm.handler.post(dm.do_start, remove_existing=True) is False:
+            _ok_switch_record_failure(dm, stage='reschedule_rejected')
+
     if callable(original_set_capture):
         def guarded_set_capture(capture, *args, **kwargs):
             reason = _ok_switch_busy(dm)
@@ -3851,6 +3982,7 @@ def _install_switch_guards(dm):
                 before = dm.config.get('capture')
                 retry_after_failure = bool(dm._ok_switch_failed and before == capture)
                 changed = before != capture
+                late = (changed or retry_after_failure) and late_request()
                 if changed or retry_after_failure:
                     dm._ok_switch_seq += 1
             result = original_set_capture(capture, *args, **kwargs)
@@ -3861,6 +3993,8 @@ def _install_switch_guards(dm):
                 starter = getattr(dm, 'start', None)
                 if callable(starter):
                     starter()
+            if late:
+                requeue_late()
             return result
         guarded_set_capture._ok_wrapped = original_set_capture
         dm.set_capture = guarded_set_capture
@@ -3871,7 +4005,11 @@ def _install_switch_guards(dm):
                 raise RuntimeError(f'{reason}，不能切换输入方式；请先停止任务。')
             with dm._ok_switch_lock:
                 dm._ok_switch_seq += 1
-            return original_set_interaction(interaction, *args, **kwargs)
+                late = late_request()
+            result = original_set_interaction(interaction, *args, **kwargs)
+            if late:
+                requeue_late()
+            return result
         guarded_set_interaction._ok_wrapped = original_set_interaction
         dm.set_interaction = guarded_set_interaction
     original_do_start = getattr(dm, 'do_start', None)

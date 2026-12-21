@@ -127,18 +127,18 @@ def configure(config):
     config['windows'].setdefault('interaction', [只读])
 
 
-def unified_config(*, initial_capture=None, start_exe=True):
+def unified_config(*, initial_capture=None, start_exe=False):
     """One native OK configuration: host captures plus the optional ChildSession.
 
     The configured list is not the active mode. OK appends ChildSession once
     when child_session_config is present, so the visible list is exactly WGC,
-    BitBlt_RenderFull, BitBlt, ChildSession. The active mode remains OK's
+    ChildSession. The active mode remains OK's
     devices config (_active_capture/_temp or saved capture), never forced here.
     """
     from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE, GAME_TITLE_PATTERN
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_PATTERN, child_session=child_session_config())
     config['windows'].update(
-        capture_method=['WGC', 'BitBlt_RenderFull', 'BitBlt'],
+        capture_method=['WGC'],
         interaction=[地产前台键鼠],
         start_exe=bool(start_exe),
     )
@@ -157,13 +157,13 @@ def connect_host_only():
     from src.config import build_config, GAME_CLASS, GAME_EXE, GAME_TITLE_PATTERN
     # Build directly with the host interaction; never enumerate/bind a game window at launch.
     cfg = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_PATTERN)
-    cfg['windows'].update(capture_method=['WGC', 'BitBlt_RenderFull', 'BitBlt'], interaction=[地产前台键鼠])
+    cfg['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠], start_exe=False)
     return cfg
 
 
 def connect_child_session():
     """Explicit --child-session: same unified window, initially active ChildSession."""
-    return unified_config(initial_capture='ChildSession')
+    return unified_config(initial_capture='ChildSession', start_exe=True)
 
 
 def connect_game(*, diagnostics=False):
@@ -175,7 +175,7 @@ def connect_game(*, diagnostics=False):
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
     # bind/identity keeps the real title; framework matching uses anchored pattern.
     config = build_config(exe, GAME_CLASS, GAME_TITLE_PATTERN)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠], start_exe=False)
     return config
 
 

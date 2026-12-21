@@ -6,9 +6,9 @@
 
 ## 启用
 
-- 无参数启动直接打开主界面，可在截图方式中选择 WGC、BitBlt_RenderFull、BitBlt 或 ChildSession。`--child-session` 指定初始选择为 ChildSession；切换前先停止正在执行的任务。切换失败时解除旧驱动绑定，可重新选择同一目标重试。
+- 无参数启动直接打开主界面，可在截图方式中选择 WGC 或 ChildSession。`--child-session` 指定初始选择为 ChildSession；切换前先停止正在执行的任务。切换失败时解除旧驱动绑定，可重新选择同一目标重试。
 - 需要原宿主窗口选择/绑定、WGC 采集、前台键鼠与 `start_exe=False` 行为时，显式传入 `--no-child-session`：`ok-sp.exe --no-child-session`（源码入口为 `python main.py --no-child-session`）。`--child-session` 与 `--no-child-session` 同时出现属于冲突，会在启动任何路由前拒绝。
-- `--tools`、非空 `OK_SP_GAME_EXE`、`-h`/`--headless` 在不显式要求 `--child-session` 时仍走原有工具/环境变量/无界面路径；若把显式 `--child-session` 与只读诊断入口（`--tools` 或非空 `OK_SP_GAME_EXE`）或无界面参数（`-h`/`--headless`）同用，仍按原规则拒绝。`--combat`、`--activities` 的任务注册含义保持不变，并会从传给框架的参数中移除项目自己的开关。
+- `-h`/`--headless` 无任务时直接使用宿主 WGC，不弹出选择框；指定 `-t`/`--task` 时仍走任务入口。`--tools` 和非空 `OK_SP_GAME_EXE` 保留诊断入口。显式 `--child-session` 与诊断或无界面参数互斥。Windows 提权重启保留 `--combat`、`--activities` 等原始参数，启动框架前移除项目开关。
 - **打开 ok-sp（无论默认、带 `--child-session`，或普通模式）都不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
 - 需要 Windows 已开启子会话支持，且宿主程序与子会话内 agent 能使用管理员权限（agent 通过框架启动器在子会话内提权）。已保存的 Windows 登录凭据由上游框架的 Windows 凭据管理器读取；本项目不读取、不记录、不提交凭据。
 - 游戏可执行文件默认由框架从设备配置解析。若没有已知路径，可设置环境变量 `OK_SP_CHILD_GAME_PATH` 为完整路径；文件必须存在且文件名必须为 `SilverPalaceClient-Win64-Shipping.exe`，否则程序在准备阶段报错。
@@ -46,12 +46,12 @@
 
 - `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径与 `prepare_device_manager()`。
 - `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。代理构造时对可信实例把框架原本启动的 180 秒清理入口原位替换为精确名单守护（不可信实例置为空操作，不回落原生清理）；仅沿用上游 `run()` 已调度的一次启动清理线程，`serve()` 结束或退出/重启时在 finally 仅停止并回收该有界线程。**不启动持续 watcher、不做清理后延时接管，也不恢复已被撤销的巡检。**
-- `src/child_session_guard.py`：精确名单守护的独立实现（不改框架文件、不注册计划任务、不改系统启动项）。只接受 `trusted_child_session` 验证的当前代理：会话整数≥2、非活动控制台、子会话探测为真、当前进程确在该会话。启动快照仅为配置 `close_apps` 中经规范化、排除保护名与自身后的精确进程名集合；`TranslucentTB.exe`、`clash-verge.exe` 与其余全清单逐项处理，不扩展前缀/家族/后代，不事后更新清单。每个候选先按会话筛选并重开核对名称、创建时间，杀前再次`verify`信任、取消状态及会话/名称/创建时间复核；未知、失败或消失均跳过。只在启动窗口内工作：`STARTUP_CLEANUP_SECONDS` 默认 180 秒绝对单调截止，`STARTUP_CLEANUP_INTERVAL` 默认 2 秒；同一截止传给快照枚举、候选打开与终止前检查，慢枚举/慢身份读取/慢终止返回后即停，不再打开或终止后续候选，等待按剩余预算截断。退出事件、`stop_startup_cleanup`、信任丢失或截止到期即停止，无原生清理后备；**没有持续 watcher/延时清理**。**边界**：此守护只作用于当前可信子会话中的精确同名进程；仅覆盖启动窗口内的清理，窗口之后迟到自启、以及应用在启动瞬间已完成的单实例唤醒/唤醒宿主同名实例不会被本守护撤回；不证明宿主或其它会话中的进程不受影响；不修改系统设置、任务计划或框架安装目录。旧 `sweep` / `_close_configured` 供独立哨兵/历史参考，不在本代理实际接线路径。
+- `src/child_session_guard.py`：精确名单守护的独立实现（不改框架文件、不注册计划任务、不改系统启动项）。只接受 `trusted_child_session` 验证的当前代理：会话整数≥2、非活动控制台、子会话探测为真、当前进程确在该会话。启动快照仅为配置 `close_apps` 中经规范化、排除保护名与自身后的精确进程名集合；`TranslucentTB.exe`、`clash-verge.exe` 与其余全清单逐项处理，不扩展前缀/家族/后代，不事后更新清单。每个候选先按会话筛选并重开核对名称、创建时间，杀前再次`verify`信任、取消状态及会话/名称/创建时间复核；未知、失败或消失均跳过。只在启动窗口内工作：`STARTUP_CLEANUP_SECONDS` 默认 180 秒绝对单调截止，`STARTUP_CLEANUP_INTERVAL` 默认 2 秒；同一截止传给快照枚举、候选打开与终止前检查，慢枚举/慢身份读取/慢终止返回后即停，不再打开或终止后续候选，等待按剩余预算截断。退出事件、`stop_startup_cleanup`、信任丢失或截止到期即停止，无原生清理后备；**没有持续 watcher/延时清理**。**边界**：此守护只作用于当前可信子会话中的精确同名进程；仅覆盖启动窗口内的清理，窗口之后迟到自启、以及应用在启动瞬间已完成的单实例唤醒/唤醒宿主同名实例不会被本守护撤回；不证明宿主或其它会话中的进程不受影响；不修改系统设置、任务计划或框架安装目录。旧 `sweep` / `_close_configured` 供独立哨兵/历史参考，不在本代理实际接线路径。 180 秒从该 Agent 启动清理时起算，不是从 Windows 登录时起算；在同一子会话内重启 Agent 会重新开启这个窗口。
 - `src/child_session_paths.py`：把宿主与子会话 agent 的端口/令牌状态文件放到项目目录 `.child_session_state`（可用 `OK_SP_CHILD_STATE_DIR` 覆盖）；宿主和 agent 的 `_install()` 都只调用同一个 `configure()`，agent 不会再覆盖成固定目录，因此设置自定义目录时双方读写同一路径。该目录已加入 `.gitignore`，不提交。
 - `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
-- `src/config.py`：`build_config(..., child_session=...)` 和 `child_session_config()`；`build_config()` 本身默认不包含 `child_session`，无参数图形入口由 `main.py` 调用 `connect_child_session()` 传入子会话配置，显式 `--no-child-session` 才回到不含该键的原宿主配置。
-- `src/windows.py`：`connect_child_session()` 在不访问宿主游戏窗口的情况下构造子会话配置；`choose()` 保留为显式 `--no-child-session`（或 `--tools`、`-h`/`--headless`、非空 `OK_SP_GAME_EXE`）的原有入口。
-- `main.py`：无参数图形入口默认调用 `connect_child_session()`；兼容显式 `--child-session` 并新增 `--no-child-session` 回到原 `choose()`；拒绝两个子会话开关冲突及显式 `--child-session` 与诊断/无界面参数组合；消费项目参数后交给 `create_app()` 安装项目钩子并应用临时设备选择（不持久化到用户的普通模式设备配置）。
+- `src/config.py`：`build_config()` 默认不包含 `child_session`。
+- `src/windows.py`：`connect_unified()` 只配置宿主 WGC，框架追加一次 ChildSession。默认宿主禁用直接启动游戏 exe；`connect_child_session()` 指定初始 ChildSession 并启用启动能力。
+- `main.py`：无参数 GUI 直接调用 `connect_unified()`；图形模式 `--no-child-session` 走 `choose(allow_child_session=False)`，无界面模式走 `connect_host_only()`。
 - `src/daily_flow/modules/combat.py`：子会话模式下鼠标/键盘与控制检查全部经由 adapter，不再对子会话 hwnd 调用宿主 `win32gui`/`pynput`。
 - `src/daily_flow/modules/riding_input.py`：骑术手动键守护仅在子会话模式读取子会话 agent 的按键状态；普通宿主模式保留原有 `GetAsyncKeyState` 拦截列表（不把子会话用的 E/Q、鼠标侧键或 F10 扩展进普通模式）。普通模式如由框架设置为停止热键的 F10 仍按框架原有机制处理；本项目没有额外新增普通骑术的 F10 拦截。
 - `src/tasks/AutoEstateTask.py`：子会话不查询宿主进程完整性；改为报告子会话身份、窗口尺寸和 agent 权限。

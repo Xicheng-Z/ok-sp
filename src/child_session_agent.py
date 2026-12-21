@@ -340,17 +340,17 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
     def collect(hwnd, _):
         try:
             if not win32gui.IsWindowVisible(hwnd):
-                return
+                return True
             if win32gui.GetClassName(hwnd) != LAUNCHER_CLASS:
-                return
+                return True
             title = win32gui.GetWindowText(hwnd) or ""
             if LAUNCHER_TITLE not in title:
-                return
+                return True
         except Exception:
             # Window identity could not be read at all; it might be a second
             # launcher, so report a sentinel instead of silently skipping it.
             launchers.append((0, "", ""))
-            return
+            return True
         try:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             exe = os.path.basename(psutil_module.Process(pid).exe()).casefold()
@@ -358,9 +358,10 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
             # A matching window whose executable cannot be verified must also
             # make the target ambiguous; never fall through to another window.
             launchers.append((0, "", ""))
-            return
+            return True
         if exe in LAUNCHER_EXES:
             launchers.append((int(hwnd), exe, title))
+        return True
     win32gui.EnumWindows(collect, None)
     return launchers
 

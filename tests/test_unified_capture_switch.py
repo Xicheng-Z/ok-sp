@@ -3,6 +3,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import sys
+
+if sys.platform != 'win32':
+    raise unittest.SkipTest('Windows framework required')
+
 from src import windows
 from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
 import main as entry
@@ -40,10 +45,10 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
              patch.object(entry, 'create_app', return_value=FakeApp()) as create:
             entry.main()
         config = create.call_args.args[0]
-        self.assertEqual(config['windows']['capture_method'], ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+        self.assertEqual(config['windows']['capture_method'], ['WGC'])
         self.assertEqual(config['windows']['interaction'], [windows.地产前台键鼠])
         self.assertEqual(config['child_session'], {'resolution': (1920, 1080)})
-        self.assertTrue(config['windows']['start_exe'])
+        self.assertFalse(config['windows']['start_exe'])
         self.assertNotIn('_ok_initial_capture', config)
         self.assertIn(['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'], config['onetime_tasks'])
         self.assertIn(['src.tasks.CombatTask', 'CombatTask'], config['onetime_tasks'])
@@ -59,18 +64,18 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
         self.assertTrue(cfg['windows']['title'].search('SilverPalace  '))
         host = windows.connect_host_only()
         self.assertNotIn('child_session', host)
-        self.assertEqual(host['windows']['capture_method'], ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+        self.assertEqual(host['windows']['capture_method'], ['WGC'])
         self.assertEqual(host['windows']['interaction'], [windows.地产前台键鼠])
         # configure must not overwrite lists or force temp state.
         windows.configure(cfg)
-        self.assertEqual(cfg['windows']['capture_method'], ['WGC', 'BitBlt_RenderFull', 'BitBlt'])
+        self.assertEqual(cfg['windows']['capture_method'], ['WGC'])
         self.assertEqual(cfg['windows']['interaction'], [windows.地产前台键鼠])
 
-    def test_real_framework_enumerates_four_unique_and_active_dependent_interaction(self):
+    def test_real_framework_enumerates_two_unique_and_active_dependent_interaction(self):
         cfg = windows.connect_unified()
         dm = isolated_manager(cfg, 'windows')
         caps = dm.available_capture_methods({'device': 'windows'})
-        self.assertEqual(caps, ['WGC', 'BitBlt_RenderFull', 'BitBlt', 'ChildSession'])
+        self.assertEqual(caps, ['WGC', 'ChildSession'])
         self.assertEqual(len(caps), len(set(caps)))
         self.assertEqual(dm.get_preferred_capture(), 'WGC')
         self.assertEqual(dm.available_interaction_methods({'device': 'windows'}), ['地产前台键鼠'])
@@ -104,8 +109,8 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
             # Another round trip remains possible and again never uses forced temp.
             dm.set_capture('ChildSession')
             self.assertIs(dm.win_interaction_class, rt.ChildSessionAdapter)
-            dm.set_capture('BitBlt_RenderFull')
-            self.assertEqual(dm.config['capture'], 'BitBlt_RenderFull')
+            dm.set_capture('WGC')
+            self.assertEqual(dm.config['capture'], 'WGC')
             self.assertIs(dm.win_interaction_class, windows.地产前台键鼠)
             self.assertIsNone(dm._temp_capture); self.assertIsNone(dm._temp_interaction)
 
@@ -313,6 +318,8 @@ def _real_switching_manager(*, factory=None, child_factory=None, initial='WGC'):
     from src import child_session_runtime as rt
     from ok.device.capture_methods import child_session as capmod
     cfg=windows.connect_unified()
+    # Synthetic extra backends exercise queued host-to-host races, not product choices.
+    cfg['windows']['capture_method'].extend(['BitBlt', 'BitBlt_RenderFull'])
     dm=DeviceManager.__new__(DeviceManager)
     dm.windows_capture_config=cfg['windows']
     dm.child_session_config=cfg['child_session']
@@ -380,6 +387,18 @@ class RealFrameworkSwitchTests(unittest.TestCase):
         self.assertIsInstance(dm.capture_method, _HostCap)
         self.assertFalse(dm.capture_method.closed)
         return dm, records, calls
+
+    def test_request_after_wrapper_finishes_before_handler_clears_executing(self):
+        dm, _, _ = self._make()
+        dm.handler.executing = dm.do_start
+        try:
+            dm.set_capture('BitBlt')
+            self.assertEqual(len(dm.handler.queue), 1)
+        finally:
+            dm.handler.executing = None
+        dm.handler.drain()
+        self.assertEqual(dm.capture_method.method, 'BitBlt')
+        self.assertEqual(dm._ok_switch_applied_seq, dm._ok_switch_seq)
 
     def test_t77_rapid_switch_while_do_start_executing_coalesces_latest_no_stale_active(self):
         import threading

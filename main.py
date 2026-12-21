@@ -63,7 +63,7 @@ def register_tasks(config, *, combat=False, activities=False):
         tasks.append(['src.tasks.HotelTask', 'HotelTask'])
 
 
-def ensure_task_admin():
+def ensure_task_admin(task_args):
     """保留命令行任务的等待语义和退出码。"""
     import ctypes
     import subprocess
@@ -79,7 +79,7 @@ def ensure_task_admin():
         fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
         lpVerb='runas',
         lpFile=sys.executable,
-        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpParameters=subprocess.list2cmdline([str(script), *task_args]),
         lpDirectory=str(script.parent),
         nShow=1,
     )
@@ -108,6 +108,7 @@ def main():
         pyappify.install_portable_launcher()
     from src.windows import choose
     argv = sys.argv
+    task_args = argv[1:]
     # 仅消费本项目的开关；-h/--headless 属于框架参数，保留给后续运行时。
     child_session = _consume_flag(argv, '--child-session')
     no_child_session = _consume_flag(argv, '--no-child-session')
@@ -127,7 +128,7 @@ def main():
         config = config_from_env()
     elif not child_session and any(a in ('-t', '--task') or a.startswith('--task=') for a in argv):
         if sys.platform == 'win32':
-            ensure_task_admin()
+            ensure_task_admin(task_args)
         from src.launcher import connect_task
         config = connect_task()
     elif child_session:
@@ -135,8 +136,10 @@ def main():
         config = connect_child_session()
     else:
         headless = '-h' in argv or '--headless' in argv
-        if no_child_session or headless:
-            # Explicit host-only/headless route must not expose the child-session shortcut.
+        if headless:
+            from src.windows import connect_host_only
+            config = connect_host_only()
+        elif no_child_session:
             config = choose(allow_child_session=False)
         else:
             # Ordinary no-argument GUI: open the same OK window directly, no game probe/dialog.
@@ -156,5 +159,6 @@ if __name__ == '__main__':
         import traceback
         Path('logs').mkdir(exist_ok=True)
         Path('logs/startup.log').write_text(traceback.format_exc(), encoding='utf-8')
-        ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
+        if '-h' not in sys.argv and '--headless' not in sys.argv:
+            ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
         raise

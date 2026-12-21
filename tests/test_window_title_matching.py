@@ -88,6 +88,8 @@ class WindowTitleMatchingTests(unittest.TestCase):
                 self.assertIs(cfg['windows']['title'], GAME_TITLE_PATTERN)
                 self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
                 self.assertEqual(cfg['windows']['hwnd_class'], GAME_CLASS)
+                self.assertEqual(cfg['windows']['capture_method'], ['WGC'])
+                self.assertIs(cfg['windows']['start_exe'], label == 'child_route')
                 if label == 'host_only':
                     self.assertNotIn('child_session', cfg)
                 else:

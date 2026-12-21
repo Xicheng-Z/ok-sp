@@ -4,7 +4,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ok.task.exceptions import FinishedException, TaskDisabledException
+try:
+    from ok.task.exceptions import FinishedException, TaskDisabledException
+except ModuleNotFoundError as exc:
+    if exc.name != 'ok' and not (exc.name or '').startswith('ok.'):
+        raise
+    raise unittest.SkipTest('OK runtime unavailable') from exc
 from src import child_session_runtime as rt
 from src.daily_flow.modules.reward_ui import HOME, MENU, OVERLAY
 from tests.test_child_session_runtime import make_adapter
@@ -1737,6 +1742,63 @@ class T57AutoEntryTests(unittest.TestCase):
     def click_calls(self):
         return [kw for cmd, kw in self.client.calls if cmd == 'click']
 
+    def test_auto_entry_rejects_replaced_frame_ocr_and_hud_identity(self):
+        for stage in ('reader', 'ocr', 'world', 'hud'):
+            with self.subTest(stage=stage):
+                self.adapter, self.client, _ = make_adapter()
+                frames = iter([object(), object(), object()])
+                def reader():
+                    if stage == 'reader':
+                        self.client.state['hwnd'] += 1
+                    return next(frames, None)
+                def ocr(frame):
+                    if stage == 'ocr':
+                        self.client.state['game_pid'] += 1
+                    if stage == 'hud' and not self.click_calls():
+                        return static_title_boxes()
+                    return []
+                def world(frame, features):
+                    if stage == 'hud':
+                        return False
+                    if stage == 'world':
+                        self.client.state['hwnd'] += 1
+                    return True
+                def hud(*args):
+                    self.client.state['game_pid'] += 1
+                    return {'confirmed': True, 'via': 'template'}
+                with patch.object(rt, '_auto_entry_world_hud', side_effect=world), \
+                     patch.object(rt, '_auto_entry_world_probe', side_effect=hud):
+                    self.assertFalse(rt._run_auto_enter_world(self.adapter, reader, ocr, object(), session_id=2, timeout=3))
+                self.assertEqual(self.adapter._ok_auto_entry_last_trace['code'], 'identity_changed')
+                self.assertEqual(len(self.click_calls()), int(stage == 'hud'))
+
+    def test_auto_center_lost_reply_reserves_before_rpc_and_task_waits(self):
+        for reply in (None, {}):
+            with self.subTest(reply=reply):
+                self.adapter, self.client, _ = make_adapter()
+                original = self.client.call
+                seen = []
+                def call(cmd, **kwargs):
+                    if cmd == 'click':
+                        seen.append((self.adapter._ok_title_clicked_pid, self.adapter._ok_title_clicked_hwnd))
+                        if reply is None:
+                            raise TimeoutError()
+                        return reply
+                    return original(cmd, **kwargs)
+                self.client.call = call
+                self.assertFalse(self.run_worker([object()], [static_title_boxes()], timeout=2))
+                self.assertIsNone(self.adapter._ok_title_entered_pid)
+                with patch.object(rt, '_wait_pending_title_click', return_value=HOME) as wait:
+                    self.assertTrue(rt.ensure_title_entered(self.adapter, Task()))
+                    wait.assert_called_once()
+                self.assertEqual(seen, [(88, 101)])
+
+    def test_hud_budget_never_extends_total_timeout(self):
+        start = self.now
+        self.assertFalse(self.run_worker([object()], [static_title_boxes()], timeout=1, hud_timeout=300))
+        self.assertLess(self.adapter._ok_auto_entry_last_trace['hud_budget_s'], 1)
+        self.assertLessEqual(self.now - start, 1.0)
+
     def test_click_rhythm_center_only_and_stop_when_prompt_disappears_then_hud(self):
         frames = [object() for _ in range(32)]
         self.world_set.add(frames[26])
@@ -1775,7 +1837,7 @@ class T57AutoEntryTests(unittest.TestCase):
         self.assertTrue(self.run_worker([world], [[]]))
         trace = self.adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['code'], 'already_world_zero_input'); self.assertTrue(trace['zero_input_world'])
-        self.assertEqual(self.client.calls, [])
+        self.assertEqual(set(self.client.names()), {'window_info', 'ok_probe'})
         self.adapter, self.client, _ = make_adapter()
         shader = object(); title_frame = object(); prompt_frame = object(); hud = object(); self.world_set.add(hud)
         boxes = [[prompt_box('正在编译着色器,请耐心等待',300,700,600,40,.98), prompt_box('7.40%',900,900,80,20,.99)],
@@ -2219,7 +2281,7 @@ class T57AutoEntryTests(unittest.TestCase):
         self.assertEqual(trace['code'], 'driver_not_ready_readonly')
         self.assertEqual(trace['detail'], 'foreground_not_ready')
         self.assertEqual(trace['clicks'], [])
-        self.assertGreaterEqual(trace['frames'], 1)
+        self.assertEqual(trace['frames'], 0)
         self.assertEqual(self.click_calls(), [])
         self.assertEqual([cmd for cmd, _ in client.calls], ['window_info'] * client.window_info_calls)
         self.assertFalse(client.state.get('safety_stop'))
@@ -2622,11 +2684,9 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         timed = self._events('auto_entry_not_ready_timeout')[0]
         self.assertEqual(timed['reason'], 'foreground_not_ready')
         self.assertEqual(timed['timeout_s'], 120.0)
-        self.assertFalse(timed['foreground_ready']); self.assertTrue(timed['is_title'])
-        self.assertTrue(timed['prompt_ready'])
-        bl = self._events('auto_entry_brightness_diag')
-        self.assertEqual(len(bl), 1)  # stable dark frame emits only one sparse sample
-        self.assertEqual(bl[0]['brightness'], round(8 / 255.0, 3))
+        self.assertFalse(timed['foreground_ready'])
+        self.assertEqual(trace['frames'], 0)
+        self.assertEqual(self._events('auto_entry_brightness_diag'), [])
         self.assertNotIn('private', str(self.events) + str(trace))
 
     def test_t70_recovery_with_static_title_only_never_clicks_or_requests_probe(self):
@@ -2651,7 +2711,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         self.assertEqual(trace['clicks'], [])
         self.assertEqual(trace['recovery_gate'], 'prompt_not_ready')
         self.assertFalse(trace['recovered_prompt_ready'])
-        self.assertNotIn('ok_probe', self.names())
+        self.assertIn('ok_probe', self.names())
         self.assertNotIn('click', self.names())
         self.assertNotIn('title_wake', self.names())
         self.assertNotIn('ok_clear_stop', self.names())
@@ -2825,7 +2885,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
                 recovery_done['flag'] = True
         client.on_window_info = mark_recovery
         def ocr(frame):
-            if not recovery_done['flag']:
+            if not recovery_done['flag'] or reads['n'] == 1:
                 return self.prompt
             return self.title
         with patch.object(rt, '_auto_entry_world_hud', return_value=False):
@@ -2835,7 +2895,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertEqual(self.click_calls(), [])
         self.assertEqual(trace['clicks'], [])
         self.assertEqual(trace['code'], 'timeout_waiting_title', trace)
-        self.assertNotIn('ok_probe', client.names())
+        self.assertIn('ok_probe', client.names())
         self.assertNotIn('click', client.names())
         self.assertTrue(trace['recovery_frame_discarded'])
         self.assertFalse(trace['prompt_seen'])  # old prompt latch rolled back
@@ -2871,7 +2931,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertTrue(trace['zero_input_world'])
         self.assertEqual(self.click_calls(), [])
         self.assertEqual(trace['clicks'], [])
-        self.assertNotIn('ok_probe', client.names())
+        self.assertIn('ok_probe', client.names())
         self.assertNotIn('click', client.names())
         self.assertNotIn('title_wake', client.names())
         rec = self.events_named('auto_entry_foreground_recovered')[0]
@@ -2929,7 +2989,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         trace = adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['clicks'], [])
         self.assertEqual(self.click_calls(), [])
-        self.assertNotIn('ok_probe', client.names())
+        self.assertIn('ok_probe', client.names())
         self.assertEqual(trace['code'], 'timeout_waiting_title')
         self.assertEqual(trace['deadline_stage'], 'frame_reader')
 
@@ -2944,7 +3004,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertFalse(ok)
         trace = adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['clicks'], []); self.assertEqual(self.click_calls(), [])
-        self.assertNotIn('ok_probe', client.names())
+        self.assertIn('ok_probe', client.names())
         self.assertEqual(trace['code'], 'timeout_waiting_title')
         self.assertEqual(trace['deadline_stage'], 'ocr')
 
