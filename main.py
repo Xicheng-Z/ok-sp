@@ -31,8 +31,11 @@ def create_app(config):
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
     if config.get('child_session'):
-        from src.child_session_runtime import prepare_device_manager
+        from src.child_session_runtime import prepare_device_manager, activate_initial_capture
         prepare_device_manager(app.device_manager)
+        initial_capture = config.pop('_ok_initial_capture', None)
+        if initial_capture:
+            activate_initial_capture(app.device_manager, initial_capture)
     if first:
         options = app.global_config.get_config(basic_options)
         options['Start/Stop'] = 'None'
@@ -89,45 +92,58 @@ def ensure_task_admin():
         process.Close()
 
 
+def _consume_flag(argv, flag):
+    """移除本项目参数的全部出现，避免泄漏给 OK/Qt 运行时；返回是否出现。"""
+    found = False
+    while flag in argv:
+        argv.remove(flag)
+        found = True
+    return found
+
+
 def main():
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
     from src.windows import choose
-    child_session = '--child-session' in sys.argv
+    argv = sys.argv
+    # 仅消费本项目的开关；-h/--headless 属于框架参数，保留给后续运行时。
+    child_session = _consume_flag(argv, '--child-session')
+    no_child_session = _consume_flag(argv, '--no-child-session')
+    tools = _consume_flag(argv, '--tools')
+    combat = _consume_flag(argv, '--combat')
+    activities = _consume_flag(argv, '--activities')
+    if child_session and no_child_session:
+        raise RuntimeError('--child-session 与 --no-child-session 不能同时使用')
     if child_session:
-        sys.argv.remove('--child-session')
-        if '--tools' in sys.argv or os.getenv('OK_SP_GAME_EXE', '').strip():
+        if tools or os.getenv('OK_SP_GAME_EXE', '').strip():
             raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
-        if '-h' in sys.argv or '--headless' in sys.argv:
+        if '-h' in argv or '--headless' in argv:
             raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
-    if '--tools' in sys.argv:
-        sys.argv.remove('--tools')
+    if tools:
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
-    else:
-        task = '-t' in sys.argv or '--task' in sys.argv or any(
-            arg.startswith('--task=') for arg in sys.argv)
-        if task and not child_session and sys.platform == 'win32':
+    elif not child_session and any(a in ('-t', '--task') or a.startswith('--task=') for a in argv):
+        if sys.platform == 'win32':
             ensure_task_admin()
-        combat = '--combat' in sys.argv
-        if combat:
-            sys.argv.remove('--combat')
-        activities = '--activities' in sys.argv
-        if activities:
-            sys.argv.remove('--activities')
-        if child_session:
-            from src.windows import connect_child_session
-            config = connect_child_session()
-        elif task:
-            from src.launcher import connect_task
-            config = connect_task()
+        from src.launcher import connect_task
+        config = connect_task()
+    elif child_session:
+        from src.windows import connect_child_session
+        config = connect_child_session()
+    else:
+        headless = '-h' in argv or '--headless' in argv
+        if no_child_session or headless:
+            # Explicit host-only/headless route must not expose the child-session shortcut.
+            config = choose(allow_child_session=False)
         else:
-            config = choose()
-        if config:
-            register_tasks(config, combat=combat, activities=activities)
+            # Ordinary no-argument GUI: open the same OK window directly, no game probe/dialog.
+            from src.windows import connect_unified
+            config = connect_unified()
+    if config and not tools and not os.getenv('OK_SP_GAME_EXE', '').strip():
+        register_tasks(config, combat=combat, activities=activities)
     if config:
         create_app(config).start()
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -22,6 +23,13 @@ LAUNCHER_TITLE = "白银之城"
 LAUNCHER_CLASS = "Qt693QWindowOwnDCIcon"
 LAUNCHER_EXES = {"silverpalacelaunchercn.exe", "launcher.exe"}
 LAUNCHER_START_LABELS = {"开始游戏", "start game"}
+
+
+# Standalone agent identity: never import src.config (it loads the host vision stack).
+GAME_TITLE = "SilverPalace"
+GAME_TITLE_PATTERN = re.compile(r"^" + re.escape(GAME_TITLE) + r"\s*\Z")
+GAME_EXE = "SilverPalaceClient-Win64-Shipping.exe"
+GAME_CLASS = "UnrealWindow"
 
 
 def _boot_log(message):
@@ -522,11 +530,91 @@ def _launcher_control(invoke=False):
         return {"ok": False, "reason": "launcher control timed out"}
 
 
+def _guard_trusted_agent(agent):
+    """Return the project exact-manifest guard only for a trusted live Agent."""
+    try:
+        from src import child_session_guard as guard
+        trusted = guard.trusted_child_session(agent)
+        if trusted is None or trusted != getattr(agent, "session", None):
+            return None
+        return guard
+    except Exception:
+        return None
+
+
+def _install_guard_on_agent(agent):
+    """Disable upstream cleanup on every wrapped Agent; arm only a trusted one.
+
+    Upstream run() schedules agent.close_startup_apps directly. A no-op here
+    prevents its unverified 180 s cleanup from running or serving as fallback
+    after trust failure. Only a trusted agent gets the bounded startup cleanup
+    binding, started once by upstream's existing run() thread. No persistent
+    post-cleanup watcher or delayed takeover exists. No task registration, list
+    widening, family expansion or host/other-session action is performed.
+    """
+    def disabled_cleanup():
+        return 0
+    agent.close_startup_apps = disabled_cleanup
+    agent._ok_guard_cleanup_callable = None
+    agent._ok_guard_watcher_callable = None
+    guard = _guard_trusted_agent(agent)
+    if guard is None:
+        return False
+    try:
+        if guard.trusted_child_session(agent) != getattr(agent, "session", None):
+            return False
+        guard.arm_startup_cleanup(agent)
+        def exact_cleanup():
+            return guard.run_startup_cleanup(agent)
+        # Upstream run() starts exactly this target once before serve(). Replace
+        # that target in place, so there is one bounded startup cleanup thread.
+        agent.close_startup_apps = exact_cleanup
+        agent._ok_guard_cleanup_callable = exact_cleanup
+        agent._ok_guard_watcher_callable = None
+        return True
+    except Exception:
+        agent._ok_guard_cleanup_callable = None
+        agent._ok_guard_watcher_callable = None
+        return False
+
+
+def _install_game_window_title(agent_server):
+    """Restore strict title matching using only standalone agent constants."""
+    Window = getattr(agent_server, "GameWindow", None)
+    if (Window is None or Window.__module__ != "ok.child_session.agent_server"
+            or Window.__name__ != "GameWindow"):
+        return  # only the actual upstream class; never replace other agents' windows
+    original_configure = Window.configure
+    original_matches = Window._matches
+    if not getattr(original_configure, "_oksp_strict_title", False):
+        def configure(self, spec):
+            original_configure(self, spec)
+            self._oksp_strict_game_title = bool(
+                self.title is None and self.hwnd_class == GAME_CLASS
+                and getattr(self, "exe_names", []) == [GAME_EXE.casefold()])
+        configure._oksp_strict_title = True
+        Window.configure = configure
+    if not getattr(original_matches, "_oksp_strict_title", False):
+        def matches(self, hwnd):
+            if getattr(self, "_oksp_strict_game_title", False):
+                import win32gui
+                try:
+                    title = win32gui.GetWindowText(hwnd)
+                except Exception:
+                    return False
+                if not isinstance(title, str) or GAME_TITLE_PATTERN.search(title) is None:
+                    return False
+            return original_matches(self, hwnd)
+        matches._oksp_strict_title = True
+        Window._matches = matches
+
+
 def _install():
     global _PATCHED
     if _PATCHED:
         return
     from ok.child_session import agent_input, agent_server, host
+    _install_game_window_title(agent_server)
     host.agent_script = lambda: _SCRIPT
     # The child-session profile may deny writes; both sides share this locator.
     # configure_child_state() honors OK_SP_CHILD_STATE_DIR; do not overwrite it
@@ -684,7 +772,9 @@ def _install():
         self._ok_owned_vk = set()
         original_init(self, *args, **kwargs)
         self.input._probe_agent = self
+        _install_guard_on_agent(self)
     agent_server.Agent.__init__ = agent_init
+    original_frame = agent_server.Agent.frame
     original_serve = agent_server.Agent.serve
 
     def _get_wgc_worker(self):
@@ -707,9 +797,19 @@ def _install():
     agent_server.Agent.frame = frame_worker
 
     def serve_worker(self):
+        # Upstream run() has already started agent.close_startup_apps once; it is
+        # the single bounded startup-window cleanup. No persistent watcher or
+        # delayed takeover is started here. Untrusted agents never get this binding.
+        guard = _guard_trusted_agent(self) if getattr(self, "_ok_guard_cleanup_callable", None) is not None else None
         try:
             return original_serve(self)
         finally:
+            if guard is not None or getattr(self, "_ok_guard_state", None) is not None:
+                try:
+                    from src import child_session_guard as stop_guard
+                    stop_guard.stop_startup_cleanup(self)
+                except Exception:
+                    pass
             worker = getattr(self, "_ok_wgc_worker", None)
             if worker is not None:
                 worker.close()
