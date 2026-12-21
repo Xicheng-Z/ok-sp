@@ -10,6 +10,7 @@ class HotelProgress:
         self.provisional = False
         self.sent = set()
         self.buff_groups = {}
+        self.last_confirmed_cards = {}
         self.pending_card = None
         self.pending_names = None
         self.pending_choice = None
@@ -20,9 +21,37 @@ class HotelProgress:
         return bool(names and old_groups and all(
             old and len(set(names) - set(old)) >= 2 for old in old_groups))
 
+    def can_start_next_group(self, kind, names, raw_names=None, *, page_reset=False):
+        """判断连续选卡时是否属于新一组：先用严格卡名差集，再结合确认后离页重置防误拦。"""
+        if '确认' + kind not in self.sent:
+            return True
+        if self.new_buff_group(kind, names):
+            return True
+        if not page_reset:
+            return False
+        old_groups = self.buff_groups.get(kind, ())
+        if names:
+            if any(old and set(names) == set(old) for old in old_groups):
+                return False
+            last = self.last_confirmed_cards.get(kind)
+            if last:
+                # 经确认动画离开再回到全新的未选中页，且本组三张有效卡名与上一组不完全相同。
+                return set(names) != set(last)
+            return True
+        if raw_names and len(raw_names) == 3 and all(raw_names):
+            last = self.last_confirmed_cards.get(kind)
+            if last and len(set(raw_names) - set(last)) >= 2:
+                return True
+        return False
+
+    def record_confirmed_group(self, kind, names, raw_names=None):
+        self.buff_groups.setdefault(kind, []).append(names)
+        self.last_confirmed_cards[kind] = names or (raw_names if raw_names and all(raw_names) else None)
+
     def _reset_actions(self):
         self.sent.clear()
         self.buff_groups.clear()
+        self.last_confirmed_cards.clear()
         self.pending_card = None
         self.pending_names = self.pending_choice = None
 

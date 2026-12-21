@@ -1000,3 +1000,39 @@ class HotelDoorTest(unittest.TestCase):
                 with patch.object(hotel_door, 'find_near_portal', return_value=(cx, 680, 210)):
                     act = t.resume_threshold(self.frame, self.task)
                     self.assertEqual(act, ('对准近门光幕', expect_dir))
+
+    def test_battle_icon_above_blue_hourglass_is_rejected_as_battle_door(self):
+        # 场景 4：同样显示双剑图标与「战斗」字样，下方是蓝色沙漏时绝不能识别成战斗门；
+        # 移走蓝色沙漏（对应真实战斗门）后才允许识别成战斗门。
+        self.tracking_hud()
+        self.task.ocr.return_value = [self.marker(958)]
+        # 在「战斗」图标正下方绘制蓝色发光沙漏
+        self.frame[350:610, 915:1005] = (230, 200, 145)
+        self.assertTrue(hotel_door._hourglass_below(self.frame, 958, 250))
+        self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True))
+        # 移除蓝沙漏后恢复为真实战斗门识别
+        self.frame[350:610, 915:1005] = 0
+        self.assertFalse(hotel_door._hourglass_below(self.frame, 958, 250))
+        self.assertEqual(hotel_door.door_action(self.frame, self.task, verified_prompt=True), ('靠近战斗门', 'w'))
+
+    def test_post_reverse_relocks_same_single_door_lower_in_corridor_but_rejects_rivals(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        # 原锁定门在近门顶部 (902, 73)
+        track.lock(self.frame, 902, 73, '战斗门')
+        track.close_approach = True
+        track.post_reverse = True
+        # 短退后同一扇战斗门回到较下方 (920, 250)，且全图唯一 -> 允许重新锁定原门
+        self.task.ocr.return_value = [self.marker(920)]
+        act = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track)
+        self.assertEqual(act, ('靠近战斗门', 'w'))
+        self.assertEqual(track.door_stage, '短退后重新锁定原门')
+        self.assertFalse(track.post_reverse)
+
+        # 若同时出现第二扇竞争门，即使在 post_reverse 也绝不重锁切门
+        track.lock(self.frame, 902, 73, '战斗门')
+        track.close_approach = True
+        track.post_reverse = True
+        self.task.ocr.return_value = [self.marker(920), self.marker(1320)]
+        self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track))
+        self.assertTrue(track.block_search)

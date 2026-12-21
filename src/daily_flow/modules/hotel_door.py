@@ -9,6 +9,10 @@ from src.daily_flow.ocr import read_region_words as _read
 TURN_CENTER_PX = 36
 _HARD = re.compile(r'辉煌岁月层级难度(III|II|IV|V)(?![IV])')
 _EASY = '辉煌岁月层级难度I'
+OBJECTIVE_START_BATTLE = '与目标交互后开启战斗'
+OBJECTIVE_CHOOSE_DOOR = '选择一扇门进入下一房间'
+OBJECTIVE_RANDOM_EVENT = '与目标交互后进行随机事件'
+OBJECTIVE_CHECKOUT = '交互后结算本局'
 
 
 def parse_progress(words):
@@ -99,7 +103,7 @@ def room_prompt(frame, task, *, progress=None):
     """Require the current frame's hotel counter and explicit next-room prompt."""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return False
-    prompt = '选择一扇门进入下一房间'
+    prompt = OBJECTIVE_CHOOSE_DOOR
     words = _read(frame, task, 20, 280, 510, 335)
     if ''.join(words) != prompt:
         # 门名或浮动的 F 钩索会落进宽裁区。用任务栏本身独立复核，
@@ -110,6 +114,42 @@ def room_prompt(frame, task, *, progress=None):
             return False
     progress = progress or read_progress(frame, task)
     return bool(progress and progress[0] < progress[1])
+
+
+def read_room_objective(frame, task, *, progress=None):
+    """读取当前房间左侧任务提示，区分开启战斗、选门、随机事件与退房结算。"""
+    if room_prompt(frame, task, progress=progress):
+        return OBJECTIVE_CHOOSE_DOOR
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    text = ''.join(_read(frame, task, 72, 287, 365, 328))
+    if text in (OBJECTIVE_START_BATTLE, OBJECTIVE_RANDOM_EVENT, OBJECTIVE_CHECKOUT):
+        return text
+    return None
+
+
+def _hourglass_below(frame, x, y, *, min_area=420):
+    """核验「战斗」图标正下方是否存在蓝色发光沙漏，避免把开启战斗目标误判为战斗门。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    top = max(0, y + 24)
+    bottom = min(980, y + 520)
+    left = max(0, x - 140)
+    right = min(1920, x + 140)
+    if bottom - top < 50 or right - left < 40:
+        return False
+    b, g, r = cv2.split(frame[top:bottom, left:right, :3].astype(np.int16))
+    ice = ((b > 150) & (g > 130) & (b - r > 18) & (b >= g - 4)).astype('uint8')
+    closed = cv2.morphologyEx(ice, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
+    for u, v, w, h, area in cv2.connectedComponentsWithStats(closed)[2][1:]:
+        u, v, w, h, area = map(int, (u, v, w, h, area))
+        cx = left + u + w // 2
+        if (area >= min_area and 20 <= w <= 260 and 45 <= h <= 420
+                and h >= 1.05 * w and abs(cx - x) <= max(65, w)):
+            return True
+    return False
 
 
 def _battle_marker(frame, x, y):
@@ -306,6 +346,9 @@ def _choose_door(groups):
 
 
 def _marker(frame, x, y, kind):
+    # 开启战斗沙漏与战斗门共用双剑图标和「战斗」字样；下方出现蓝色沙漏时绝非房门。
+    if kind in _FIGHT_ICONS and _hourglass_below(frame, x, y):
+        return False
     # 钩索菱形可能完全盖住双剑。门名或已锁定的文字模板仍在时，
     # 允许下方同轴的门楣、暗芯和门槛光雾复核；钩索本身不提供通行依据。
     if kind in _FIGHT_ICONS and _battle_marker(frame, x, y):
@@ -487,6 +530,18 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
             return None
         positions = groups.get(track.kind, ())
         nearby = [q for q in positions if abs(q[0]-track.x) <= 80 and abs(q[1]-track.y) <= 55]
+        # 短退后同扇近门会回到顶边下方更低位置，若全图唯一可见门就是原门型且仍在原走廊横坐标带内，重新锁定原门。
+        if (len(nearby) != 1 and getattr(track, 'post_reverse', False)
+                and sum(map(len, groups.values())) == 1 and len(positions) == 1
+                and not track.prompt_missing):
+            rx, ry = positions[0]
+            if abs(rx - track.x) <= 160 and ry >= track.y - 40:
+                track.lock(frame, rx, ry, track.kind)
+                track.close_approach = ry <= 165
+                track.post_reverse = False
+                track.review_choice = False
+                track.door_stage = '短退后重新锁定原门'
+                return track.direction()
         if len(nearby) != 1:
             any_door = any(groups.values())
             track.block_search = any_door
@@ -968,6 +1023,7 @@ class DoorTrack:
         self.portal = None
         self.last_portal = None
         self.last_turn_px = 0
+        self.post_reverse = False
         self.portal_until = 0.
         self.crossing = False
 
@@ -1254,6 +1310,7 @@ class DoorTrack:
         self.portal = portal
         self.last_portal = portal
         self.last_turn_px = 0
+        self.post_reverse = False
         self.close_approach = True
         self.scale = 1
         self.template_reads = 0
@@ -1296,6 +1353,7 @@ class DoorTrack:
         self.portal = portal
         self.last_portal = portal
         self.last_turn_px = 0
+        self.post_reverse = False
         self.close_approach = True
         self.x, self.y = cx, cy
         self.reason = ''

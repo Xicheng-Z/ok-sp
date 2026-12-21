@@ -127,3 +127,38 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(913,533,983,599)] = 'F'
         self.assertEqual(self.read(),('进入希尔伯特旅馆','f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
+
+    def test_battle_hourglass_approach_turns_strafes_walks_and_interacts(self):
+        frame = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        self.words[(72, 287, 365, 328)] = '与目标交互后开启战斗'
+
+        # 无沙漏时返回有界扫视，绝不按 F。
+        self.assertEqual(entry.battle_start_action(frame, self.task), ('寻找战斗目标', 'battle_scan'))
+        self.assertIsNone(entry.battle_start_action(frame, self.task, tracked=True))
+
+        # 右侧较远蓝色沙漏 -> 右转对准
+        far = frame.copy()
+        far[360:520, 1200:1245] = (230, 200, 145)
+        self.assertEqual(entry.battle_start_action(far, self.task), ('对准战斗目标', 'battle_right'))
+
+        # 左侧近景宽沙漏 -> 左横移对准
+        near_left = frame.copy()
+        near_left[360:610, 560:650] = (230, 200, 145)
+        self.assertEqual(entry.battle_start_action(near_left, self.task), ('横移对准战斗目标', 'battle_a'))
+
+        # 居中近景沙漏 -> 向前靠近
+        centered = frame.copy()
+        centered[360:610, 780:870] = (230, 200, 145)
+        self.assertEqual(entry.battle_start_action(centered, self.task), ('靠近战斗目标', 'battle_walk'))
+
+        # 出现其他非开启战斗交互条时拒绝移动与按 F
+        with patch.dict(self.words, {(1050, 537, 1300, 590): '补给商店'}):
+            self.assertIsNone(entry.battle_start_action(centered, self.task))
+
+        # 出现 F「开启战斗」时才按 F
+        with patch.dict(self.words, {(913, 533, 983, 599): 'F', (1050, 537, 1300, 590): '开启战斗'}):
+            self.assertEqual(entry.battle_start_action(centered, self.task), ('开启旅馆战斗', 'f'))
+
+        # 任务提示非开启战斗时一律不触发沙漏接近
+        with patch.dict(self.words, {(72, 287, 365, 328): '选择一扇门进入下一房间'}):
+            self.assertIsNone(entry.battle_start_action(centered, self.task))

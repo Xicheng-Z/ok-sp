@@ -138,3 +138,100 @@ def room_start(frame, task):
     if key:
         return key == 'F'
     return _text(frame, task, (870,505,1310,610)) == 'F开启战斗'
+
+
+def hourglass_marker(frame):
+    """识别场地中的蓝色战斗沙漏，返回 (center_x, center_y, width, height) 或 None。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    b, g, r = cv2.split(frame[220:780, 140:1780, :3].astype(np.int16))
+    ice = ((b > 150) & (g > 130) & (b - r > 18) & (b >= g - 4)).astype('uint8')
+    closed = cv2.morphologyEx(ice, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
+    candidates = []
+    for u, v, w, h, area in cv2.connectedComponentsWithStats(closed)[2][1:]:
+        u, v, w, h, area = map(int, (u, v, w, h, area))
+        if area >= 450 and 20 <= w <= 280 and 48 <= h <= 420 and h >= 1.10 * w:
+            candidates.append((140 + u + w // 2, 220 + v + h // 2, w, h, area))
+    if not candidates:
+        return None
+    # 地面倒影可能与主体同轴分离；按横坐标聚合，若存在多个横向分离目标则拒判。
+    primary = max(candidates, key=lambda c: c[4])
+    if any(abs(c[0] - primary[0]) > 90 for c in candidates):
+        return None
+    return primary[:4]
+
+
+def _battle_start_label(frame, task):
+    """在「与目标交互后开启战斗」阶段读取战斗目标上方「战斗」+双剑位置。"""
+    from src.daily_flow.modules import hotel_door
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920) or not callable(getattr(task, 'ocr', None)):
+        return None
+    found = []
+    for word in task.ocr(frame=frame[80:520, 260:1820, :3], threshold=.80, log=False, screenshot=False) or ():
+        name = getattr(word, 'name', None)
+        if not isinstance(name, str) or ''.join(normalize('NFKC', name).split()) != '战斗':
+            continue
+        try:
+            cx = round(word.x + word.width / 2) + 260
+            ly = round(word.y) + 80
+            w, h = word.width, word.height
+        except (AttributeError, TypeError):
+            continue
+        if 20 <= w <= 130 and 10 <= h <= 75 and 300 <= cx <= 1780 and 95 <= ly <= 460:
+            if hotel_door._battle_marker(frame, cx, ly):
+                found.append((cx, ly))
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+def battle_start_offset(cx, width):
+    """右越肩视角下战斗沙漏相对前进线的水平偏差。"""
+    aim_x = max(760, min(900, 920 - round(width * .90)))
+    return cx - aim_x
+
+
+def battle_start_marker(frame, task=None):
+    """综合蓝色沙漏与上方「战斗」双剑目标定位战斗交互点，返回 (offset, width) 或 None。"""
+    from src.daily_flow.modules import hotel_door
+    glass = hourglass_marker(frame)
+    if glass is not None:
+        cx, _, width, height = glass
+        if width * height >= 3000 or width >= 48:
+            return battle_start_offset(cx, width), width
+        if task is not None:
+            lbl = _battle_start_label(frame, task)
+            if lbl and abs(lbl[0] - cx) <= max(90, width):
+                return battle_start_offset(cx, width), width
+        return battle_start_offset(cx, width), width
+    if task is not None:
+        lbl = _battle_start_label(frame, task)
+        if lbl and hotel_door._hourglass_below(frame, lbl[0], lbl[1], min_area=200):
+            return battle_start_offset(lbl[0], 36), 36
+    return None
+
+
+def battle_start_action(frame, task, *, tracked=False):
+    """仅在任务提示明确为「与目标交互后开启战斗」时接近蓝色沙漏并按 F 开启战斗。"""
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920) or task is None:
+        return None
+    if _text(frame, task, (72, 287, 365, 328)) != '与目标交互后开启战斗':
+        return None
+    if room_start(frame, task):
+        return '开启旅馆战斗', 'f'
+    # 若中央出现其他非开启战斗的交互条（如商人或钩索），停止接近避免误触。
+    option = _text(frame, task, (1050, 537, 1300, 590))
+    key = _text(frame, task, (913, 533, 983, 599))
+    if option or key:
+        return None
+    marker = battle_start_marker(frame, task)
+    if marker is None:
+        return None if tracked else ('寻找战斗目标', 'battle_scan')
+    offset, width = marker
+    if width >= 65 and 90 < abs(offset) <= 340:
+        return '横移对准战斗目标', 'battle_a' if offset < 0 else 'battle_d'
+    if abs(offset) > 90:
+        return '对准战斗目标', 'battle_left' if offset < 0 else 'battle_right'
+    return '靠近战斗目标', 'battle_walk'

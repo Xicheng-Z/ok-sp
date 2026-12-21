@@ -57,7 +57,14 @@ class HotelFlowTests(unittest.TestCase):
                    'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
                   'l':('选择礼宾卡',hotel.hotel_cards.CARD_CENTERS[courtesy_slot-1]), 'lc':('确认礼宾卡',(1638,989))}
-        cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'])
+        cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'],
+                     c3=cards['c'], cc3=cards['cc'], c4=cards['c'], cc4=cards['cc'])
+        catalyst_groups = {
+            'c': ('千层山','猫眼晶','斜长晶'), 'cc': ('千层山','猫眼晶','斜长晶'),
+            'c2': ('火欧珀','猛火油','日出红'), 'cc2': ('火欧珀','猛火油','日出红'),
+            'c3': ('沸腾矾','生水银','水蓝贝'), 'cc3': ('沸腾矾','生水银','水蓝贝'),
+            'c4': ('发烟硫','云母铀','星光晶'), 'cc4': ('发烟硫','云母铀','星光晶'),
+        }
         battle = Mock(side_effect=lambda *a, **kw: actions.append('combat') or battle_result)
         patches = [
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
@@ -70,7 +77,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
             patch.object(hotel.hotel_cards, 'cards_action', side_effect=lambda f,*a,**kw: cards.get(f[0])),
             patch.object(hotel.hotel_cards, 'group_names', side_effect=lambda f,t,k:
-                         (('火欧珀','猛火油','日出红') if f[0].endswith('2') else ('千层山','猫眼晶','斜长晶'))
+                         catalyst_groups.get(f[0], ('千层山','猫眼晶','斜长晶'))
                          if k == '催化剂' else (('弹奏竖琴','开幕鸣铳','鸢盾与骑枪') if f[0].endswith('2')
                                              else ('火海流淌','火中锻剑','盾上家徽'))),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f,*a:f[1:]),
@@ -1206,3 +1213,132 @@ class HotelFlowTests(unittest.TestCase):
             msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
         self.assertIn('反复左右偏移', msg)
         self.assertLessEqual(len(actions_seen), 5)
+
+    def test_opening_catalyst_then_hourglass_approach_never_triggers_door_search(self):
+        """场景 1、3、7：开局选催化剂 -> 房号出现但尚未开战 -> 靠近沙漏按 F 开战，期间绝不寻门。"""
+        door_calls = []
+        battle_steps = [0]
+
+        def obj_fn(frame, *a, **kw):
+            if frame[0] in ('glass_turn', 'glass_walk', 'start'):
+                return hotel.hotel_door.OBJECTIVE_START_BATTLE
+            if frame[0] == 'obj_miss':
+                return None  # 任务提示暂时漏读也不得退回寻门
+            if frame[0] == 'door':
+                return hotel.hotel_door.OBJECTIVE_CHOOSE_DOOR
+            return None
+
+        def bs_action(frame, *a, **kw):
+            return {
+                'glass_turn': ('对准战斗目标', 'battle_left'),
+                'glass_walk': ('靠近战斗目标', 'battle_walk'),
+                'start': ('开启旅馆战斗', 'f'),
+            }.get(frame[0])
+
+        def door_spy(frame, *a, track=None, **kw):
+            door_calls.append(frame[0])
+            if frame[0] == 'door':
+                if track is not None:
+                    track.kind, track.x, track.y = '战斗门', 900, 220
+                return ('靠近战斗门', 'w')
+            return None
+
+        scenes = [
+            scene('register'),
+            scene('c'), scene('cc'),  # 开局无房号选 1 张催化剂
+            scene('glass_turn', (1, 8), 'I'),  # 房号 1/8 出现但尚未战斗
+            scene('obj_miss', (1, 8), 'I'),    # 任务提示暂时漏读
+            scene('glass_walk', (1, 8), 'I'),  # 接近蓝色沙漏
+            scene('start', (1, 8), 'I'),       # 出现 F「开启战斗」
+            scene('battle'),                   # 核验进入战斗 HUD
+            scene('door', (1, 8), 'I'),        # 战后进入选门阶段
+            scene('paid'),
+        ]
+        with (
+            patch.object(hotel.hotel_door, 'read_room_objective', side_effect=obj_fn),
+            patch.object(hotel.hotel_entry, 'battle_start_action', side_effect=bs_action),
+            patch.object(hotel.hotel_entry, 'battle_start_marker', side_effect=lambda f, *a: (-180, 50) if f[0] == 'glass_turn' else (0, 80)),
+            patch.object(self, 'direction', side_effect=door_spy),
+        ):
+            msg, actions = self.simulate(scenes, enable_step_turn=True)
+        # 绝不在开启战斗阶段或任务漏读阶段调用寻门
+        self.assertTrue(set(door_calls).isdisjoint({'glass_turn', 'obj_miss', 'glass_walk', 'start', 'c', 'cc'}))
+        self.assertIn('door', door_calls)
+        self.assertIn('hotel_登记入住难度I', actions)
+        self.assertIn('hotel_选择催化剂', actions)
+        self.assertIn('combat', actions)
+        # 沙漏接近流程完整执行：转向 -> 靠近 -> F 开启战斗 -> combat -> 战后穿门
+        idx_f = actions.index('f', actions.index('hotel_选择催化剂') + 2)
+        self.assertIn('w', actions[:idx_f])
+        self.assertEqual(actions[idx_f + 1], 'combat')
+        self.assertEqual(actions[-1], 'w')
+        self.assertIn('非免费', msg)
+
+    def test_opening_three_plus_consecutive_catalysts_and_interleaved_buffs(self):
+        """场景 2 & 5：开局连续 3 次以上催化剂（含礼宾卡交替）与战后连续选卡后正常找门。"""
+        scenes = [
+            scene('register'),
+            # 开局连续 3 次催化剂 + 1 次礼宾卡（无房号）
+            scene('c'), scene('cc'),
+            scene('c2'), scene('cc2'),
+            scene('c3'), scene('cc3'),
+            scene('l'), scene('lc'),
+            # 进入第 1 房开启战斗并战斗
+            scene('start', (1, 10), 'I'),
+            scene('battle'),
+            # 战后连续再选第 4 次催化剂 + 第 2 次礼宾卡，再寻门进第 2 房
+            scene('c4'), scene('cc4'),
+            scene('l2'), scene('lc2'),
+            scene('door', (1, 10), 'I'),
+            # 非第一房同样支持开启战斗
+            scene('start', (2, 10), 'I'),
+            scene('battle'),
+            scene('paid'),
+        ]
+        msg, actions = self.simulate(scenes)
+        self.assertEqual(actions.count('hotel_选择催化剂'), 4)
+        self.assertEqual(actions.count('2'), 2)
+        self.assertEqual(actions.count('combat'), 2)
+        self.assertEqual(actions.count('w'), 1)
+        self.assertIn('非免费', msg)
+
+    def test_progress_can_start_next_group_with_page_reset_and_overlap_guard(self):
+        """连续选卡重叠 2 张卡名时，经确认离页重置的全新未选页允许继续，但同组/换序永不重复确认。"""
+        r = HotelProgress()
+        r.sent.add('确认催化剂')
+        r.record_confirmed_group('催化剂', ('水蓝贝', '蛇石灰', '沸腾矾'))
+        # 无离页重置且仅 1 张不同 -> 仍拦截
+        self.assertFalse(r.can_start_next_group('催化剂', ('水蓝贝', '蛇石灰', '猫眼晶'), page_reset=False))
+        # 确认动画离页后出现全新未选页，且三张有效卡与上一组不同 -> 放行
+        self.assertTrue(r.can_start_next_group('催化剂', ('水蓝贝', '蛇石灰', '猫眼晶'), page_reset=True))
+        # 即使离页重置，完全相同的三张卡（含换序）仍绝不放行
+        self.assertFalse(r.can_start_next_group('催化剂', ('沸腾矾', '水蓝贝', '蛇石灰'), page_reset=True))
+        # 上一组有一张 OCR 未识别（canonical=None）但留存了原始卡名时，离页后新组（>=2 张不同）不永久锁死
+        r2 = HotelProgress()
+        r2.sent.add('确认催化剂')
+        r2.record_confirmed_group('催化剂', None, ('水蓝贝', '残缺字', '沸腾矾'))
+        self.assertTrue(r2.can_start_next_group('催化剂', ('火欧珀', '猛火油', '日出红'), page_reset=True))
+
+    def test_mid_run_takeover_non_first_room_battle_start_stage(self):
+        """场景 6：从非第一房（如 4/12）开启战斗阶段直接接手，只靠近沙漏并按 F，绝不触发寻门。"""
+        door_calls = []
+
+        def obj_fn(frame, *a, **kw):
+            return hotel.hotel_door.OBJECTIVE_START_BATTLE if frame[0] in ('glass_walk', 'start') else None
+
+        def bs_action(frame, *a, **kw):
+            return {'glass_walk': ('靠近战斗目标', 'battle_walk'), 'start': ('开启旅馆战斗', 'f')}.get(frame[0])
+
+        with (
+            patch.object(hotel.hotel_door, 'read_room_objective', side_effect=obj_fn),
+            patch.object(hotel.hotel_entry, 'battle_start_action', side_effect=bs_action),
+            patch.object(hotel.hotel_entry, 'battle_start_marker', return_value=(0, 80)),
+            patch.object(self, 'direction', side_effect=lambda f, *a, **kw: door_calls.append(f[0]) or None),
+        ):
+            msg, actions = self.simulate(
+                [scene('glass_walk', (4, 12), 'I'), scene('start', (4, 12), 'I'), scene('battle'), scene('paid')],
+                enable_step_turn=True,
+            )
+        self.assertEqual(door_calls, [])
+        self.assertEqual(actions, ['w', 'f', 'combat'])
+        self.assertIn('非免费', msg)
