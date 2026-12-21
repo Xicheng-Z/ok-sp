@@ -1,5 +1,6 @@
-"""暗场诊断只认本帧的咖啡控件，不将普通留边画面放行。"""
+"""诊断截图不依赖页面模板，所有画面只遮 UID。"""
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 try:
@@ -8,15 +9,17 @@ try:
 except ModuleNotFoundError:
     np = None
 
-from src.vision import (IDENTITY_BOXES, _coffee_anchor, _placeholder, _place,
-                        privacy_layout, private_screenshot)
+from src.vision import IDENTITY_BOXES, _place, private_screenshot
 
 
 def panel(*keys):
     frame = np.full((1080, 1920, 3), 55, np.uint8)
     frame[-9:, :-2] = 10
     for key in keys:
-        x, y, image = _coffee_anchor(key)
+        folder = Path(__file__).resolve().parents[1] / 'assets' / 'templates'
+        path, = folder.glob(f'sp_auto_coffee_{key}_1920x1080_*.png')
+        x, y = map(int, path.stem.split('_')[-2:])
+        image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         h, w = image.shape[:2]
         frame[y:y+h, x:x+w] = image
     return frame
@@ -27,7 +30,6 @@ class CoffeePrivacyTest(unittest.TestCase):
     def test_dark_panel_and_identity(self):
         for keys in [('beans', 'cups'), ('extras', 'syrup')]:
             frame = panel(*keys, 'next')
-            self.assertEqual(privacy_layout(frame)[0], 'uncertain')
             raw = frame.copy()
             out = private_screenshot(frame)
             self.assertTrue(np.array_equal(raw, frame))
@@ -41,7 +43,10 @@ class CoffeePrivacyTest(unittest.TestCase):
         frame[:, 320:2240, :3] = panel('beans', 'cups', 'next')
         frame[..., 3] = 120
         out = private_screenshot(frame)
-        self.assertTrue((out[..., 3] == 255).all())
+        expected_alpha = frame[..., 3].copy()
+        l, t, r, b = _place(IDENTITY_BOXES[0], 320, 0, 1920, 1080)
+        expected_alpha[t:b, l:r] = 255
+        self.assertTrue(np.array_equal(out[..., 3], expected_alpha))
         self.assertFalse(out[:, :320, :3].any())
         self.assertFalse(out[:, 2240:, :3].any())
         self.assertTrue((out[440, 1400, :3] == 55).all())
@@ -50,44 +55,40 @@ class CoffeePrivacyTest(unittest.TestCase):
             l, t, r, b = _place(box, 320, 0, 1920, 1080)
             self.assertFalse(out[t:b, l:r, :3].any())
 
-    def test_only_control_area_when_partial(self):
-        for keys, point in [(('beans', 'cups'), (500, 1500)), (('heat', 'powder'), (600, 1350))]:
-            frame = panel(*keys)
-            out = private_screenshot(frame)
-            self.assertTrue((out[point] == 55).all())
-            self.assertFalse(out[:, :1270].any())
-            self.assertFalse(out[:120].any())
-            self.assertFalse(out[960:].any())
+    def assert_uid_only(self, frame, area):
+        expected = frame.copy()
+        l, t, r, b = _place(IDENTITY_BOXES[0], *area)
+        expected[t:b, l:r] = 0
+        original = frame.copy()
+        self.assertTrue(np.array_equal(private_screenshot(frame), expected))
+        self.assertTrue(np.array_equal(frame, original))
 
-    def test_dark_inner_edges_only_keep_panel(self):
+    def test_no_page_or_control_requirement(self):
+        for keys in [(), ('next',), ('beans', 'cups'), ('beans', 'syrup', 'next'),
+                     ('heat', 'powder'), ('extras', 'syrup', 'next')]:
+            with self.subTest(keys=keys):
+                self.assert_uid_only(panel(*keys), (0, 0, 1920, 1080))
+
+    def test_dark_inner_edges_preserve_order_and_scene(self):
         frame = np.zeros((1200, 1920, 3), np.uint8)
         frame[60:1140] = panel('beans', 'cups', 'next')
-        out = private_screenshot(frame)
-        self.assertFalse(out[:, :1400].any())
-        self.assertTrue((out[560, 1500] == 55).all())
-        self.assertFalse(out[900:].any())
+        self.assert_uid_only(frame, (0, 60, 1920, 1080))
 
-    def test_asymmetric_dark_edge_keeps_verified_order_and_panel(self):
+    def test_asymmetric_dark_edge_keeps_entire_page(self):
         frame = panel('beans', 'cups', 'next', 'wine')
         frame[-5:] = 0
         frame[995:1075, :530] = 255
-        out = private_screenshot(frame)
-        self.assertTrue(np.array_equal(out[210:340, 155:553], frame[210:340, 155:553]))
-        self.assertTrue(np.array_equal(out[150:590, 1440:1850], frame[150:590, 1440:1850]))
-        self.assertFalse(out[995:, :530].any())
-        self.assertFalse(out[:, 600:1300].any())
-        frame[208:345, 148:558] = 135
-        self.assertFalse(private_screenshot(frame)[:, :1200].any())
-        frame[135:200, 1426:1700] = 0
-        self.assertTrue(np.array_equal(private_screenshot(frame), _placeholder(frame)))
+        self.assert_uid_only(frame, (0, 0, 1920, 1080))
 
-    def test_no_reuse_between_frames(self):
-        private_screenshot(panel('beans', 'cups', 'next'))
-        for keys in [(), ('next',), ('beans', 'syrup', 'next'), ('heat',)]:
-            frame = panel(*keys)
-            self.assertTrue(np.array_equal(private_screenshot(frame), _placeholder(frame)))
+    def test_unknown_hotel_page_and_failed_layout_detection(self):
+        frame = panel()
+        frame[120:600, 300:1600] = 90
+        frame[220:650, 1250:1530] = 170
+        frame[995:, :530] = 225
+        self.assert_uid_only(frame, (0, 0, 1920, 1080))
+        with patch('src.vision._uid_viewport', side_effect=RuntimeError):
+            self.assert_uid_only(frame, (0, 0, 1920, 1080))
 
-    def test_missing_templates_fail_closed(self):
-        frame = panel('beans', 'cups', 'next')
-        with patch('src.vision._coffee_anchor', side_effect=OSError):
-            self.assertTrue(np.array_equal(private_screenshot(frame), _placeholder(frame)))
+    def test_source_black_is_never_replaced_by_text(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.assertTrue(np.array_equal(private_screenshot(frame), frame))

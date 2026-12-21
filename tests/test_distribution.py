@@ -111,7 +111,7 @@ class DistributionTests(TestCase):
         import numpy as np
         mask = build_config('test.exe')['screenshot_processor']
         for w,h,c in ((1920,1080,3),(1280,720,4),(2560,1440,3)):
-            # 块状纹理的无留边画面（纯色画面无法排除留边，会输出占位图）。
+            # 块状纹理的无留边画面。
             blocks = np.random.default_rng(w).integers(30,230,(18,32,c),dtype=np.uint8)
             frame = blocks[np.arange(h)*18//h][:,np.arange(w)*32//w]
             raw = frame.copy()
