@@ -29,6 +29,28 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
+def ensure_host_binding(capture, *, fresh=True):
+    """Delayed foreground bind for host capture only; refuses ChildSession/other captures."""
+    from src.estate_live import Window, _selected, bind
+    from src.config import game_window
+    from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
+    if capture is None or isinstance(capture, ChildSessionCaptureMethod):
+        raise RuntimeError('当前不是前台截图方式，未发送前台输入。')
+    if fresh or _selected is None:
+        hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        bind(hwnd, title, path, pid)
+        import src.estate_live as _live_module
+        if _live_module._selected is None:
+            raise RuntimeError('游戏尚未绑定，未发送输入')
+        selected_hwnd = _live_module._selected.hwnd
+    else:
+        selected_hwnd = _selected.hwnd
+    window = getattr(capture, 'hwnd_window', None)
+    if window is None or getattr(window, 'hwnd', 0) != selected_hwnd:
+        raise RuntimeError('当前截图方式尚未连接到已绑定的游戏窗口，未发送输入')
+
+
 class 地产前台键鼠(只读):
     _fresh_task = False
 
@@ -45,6 +67,8 @@ class 地产前台键鼠(只读):
     def _new_input(self, driver):
         from ok import og
         initial, self._fresh_task = self._fresh_task, False
+        if _use_child_backend(getattr(og, 'device_manager', None)):
+            raise RuntimeError('子会话模式禁止使用宿主输入。')
         capture = self.capture
         if (initial and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
@@ -60,6 +84,14 @@ class 地产前台键鼠(只读):
     def estate_input(self):
         from src.estate_input import EstateInput
         return self._new_input(EstateInput)
+
+
+# OK DeviceManager.available_capture_methods() always appends ChildSession
+# once when child_session_config is present. Listing 'ChildSession' here as
+# well duplicates that UI option. A falsy placeholder keeps the configured
+# host capture list empty without making OK fall back to its 'windows' host
+# capture entry; upstream filters falsy items before appending ChildSession.
+CHILD_SESSION_CAPTURE_CONFIG = ['']
 
 
 def prepare_desktop():
@@ -103,31 +135,52 @@ def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
         install_child_session()
-        config['windows']['interaction'] = [只读]
-        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
 
 
-def connect_child_session():
-    """Build the opt-in configuration without touching any host game window."""
-    from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE
-    config = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace', child_session=child_session_config())
-    config['windows']['start_exe'] = True
-    config['windows']['capture_method'] = ['ChildSession']
-    config['windows']['interaction'] = [只读]
+def unified_config(*, initial_capture=None, start_exe=False):
+    """One native OK configuration: host captures plus the optional ChildSession.
+
+    The configured list is not the active mode. OK appends ChildSession once
+    when child_session_config is present, so the visible list is exactly WGC,
+    ChildSession. The active mode remains OK's
+    devices config (_active_capture/_temp or saved capture), never forced here.
+    """
+    from src.config import child_session_config
+    config = game_config()
+    config['child_session'] = child_session_config()
+    config['windows']['start_exe'] = bool(start_exe)
+    if initial_capture:
+        config['_ok_initial_capture'] = initial_capture
     return config
 
 
+def connect_unified():
+    """Ordinary no-argument launch: open the same OK window without probing for a game."""
+    return unified_config()
+
+
+def connect_host_only():
+    """Explicit --no-child-session: the same direct GUI with host capture choices only."""
+    return game_config()
+
+
+def connect_child_session():
+    """Explicit --child-session: same unified window, initially active ChildSession."""
+    return unified_config(initial_capture='ChildSession', start_exe=True)
+
+
 def connect_game(*, diagnostics=False):
-    from src.config import build_config, game_window, GAME_CLASS
+    from src.config import build_config, game_window, GAME_CLASS, GAME_TITLE_PATTERN
     from src.estate_live import bind
     hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
     if diagnostics:
         return build_config(exe, GAME_CLASS, title, diagnostics=True)
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
-    config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    # bind/identity keeps the real title; framework matching uses anchored pattern.
+    config = build_config(exe, GAME_CLASS, GAME_TITLE_PATTERN)
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠], start_exe=False)
     return config
 
 
@@ -222,6 +275,12 @@ def _clear_stale_selected(dm):
         config['selected_hwnd'] = 0
 
 
+def _use_child_backend(dm):
+    if getattr(dm, '_ok_switch_failed', False) is True:
+        raise RuntimeError('截图方式切换失败，请先重试。')
+    uses_child = getattr(dm, 'uses_child_session', None)
+    return callable(uses_child) and uses_child() is True
+
 def _maybe_auto_connect():
     from ok import og
     exit_event = getattr(og, 'exit_event', None)
@@ -229,6 +288,8 @@ def _maybe_auto_connect():
         return
     dm = getattr(og, 'device_manager', None)
     if dm is None:
+        return
+    if _use_child_backend(dm):
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
     if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
@@ -508,26 +569,45 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
-    controller.start_device = partial(_start_game_device, controller)
+    if app.config.get('child_session'):
+        native_start = controller.start_device
+
+        def start_device(initial_refresh_done=False):
+            from ok import og
+            if _use_child_backend(og.device_manager):
+                return native_start(initial_refresh_done=initial_refresh_done)
+            return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
+
+        controller.start_device = start_device
+    else:
+        controller.start_device = partial(_start_game_device, controller)
     controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
     controller._oksp_ui_start = True
 
 
-def choose(tools=False):
+def choose(tools=False, allow_child_session=True):
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
-    app = QApplication([])
-    app.setWindowIcon(QIcon('assets/ok-sp.ico'))
+    app = QApplication.instance()
+    owns_app = app is None
+    if owns_app:
+        app = QApplication([])
+        app.setWindowIcon(QIcon('assets/ok-sp.ico'))
     errors = (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error)
     message = '离线工具和独立测试窗口不会操作游戏。'
+    game_detected = False
     if not tools:
+        # Detection is read-only and does not bind the host game yet. The
+        # foreground connection rechecks the live window only when clicked.
         try:
-            config = connect_game()
+            from src.config import game_window
+            game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
         except errors as exc:
             message = str(exc)
         else:
-            app.shutdown()
-            return config
+            game_detected = True
+            message = '已检测到游戏窗口。点击「连接前台游戏」会重新验证窗口；也可点击「子会话启动」或关闭窗口取消。'
 
     dialog = QDialog()
     dialog.setWindowTitle('ok-sp助手 · 本地工具' if tools else 'ok-sp助手 · 等待游戏窗口')
@@ -540,14 +620,22 @@ def choose(tools=False):
     row = QHBoxLayout()
     layout.addLayout(row)
     result = None
+    accepted = False
 
     def run(factory):
-        nonlocal result
+        nonlocal result, accepted
+        if accepted:
+            return
         try:
-            result = factory()
+            candidate = factory()
         except errors as exc:
             status.setText(str(exc))
             return
+        if candidate is None:
+            status.setText('未取得启动配置，未启动。')
+            return
+        accepted = True
+        result = candidate
         dialog.accept()
 
     def show_offline():
@@ -580,8 +668,15 @@ def choose(tools=False):
         button = QPushButton(label)
         button.clicked.connect(action)
         row.addWidget(button)
+    if not tools and allow_child_session:
+        child_session = QPushButton('子会话启动')
+        child_session.setAutoDefault(False)
+        child_session.setToolTip('不依赖宿主游戏窗口，直接以 Child Session 模式启动 ok-sp')
+        child_session.clicked.connect(lambda: run(connect_child_session))
+        row.addWidget(child_session)
+    cleanup = None
     if not tools:
-        from PySide6.QtCore import QElapsedTimer, QStandardPaths, QTimer, QUrl
+        from PySide6.QtCore import QElapsedTimer, QLockFile, QStandardPaths, QUrl
         from PySide6.QtGui import QDesktopServices
         from src.game_start import request_start
 
@@ -592,11 +687,16 @@ def choose(tools=False):
         elapsed = QElapsedTimer()
         lock = _start_lock()
 
+        def release_lock():
+            if lock.isLocked():
+                lock.unlock()
+
         def poll():
-            if app.activeModalWidget() not in (dialog, None):
+            if accepted or app.activeModalWidget() not in (dialog, None):
                 return
             if elapsed.elapsed() >= 120000:
                 timer.stop()
+                release_lock()
                 status.setText('等待游戏窗口超时，未重复启动。请先完成登录或更新，再点「重试连接」。')
                 return
             try:
@@ -607,17 +707,21 @@ def choose(tools=False):
             run(lambda: config)
 
         def start_game():
-            if not start.isEnabled():
+            if accepted or not start.isEnabled():
                 return
             start.setEnabled(False)
+            acquired = False
             try:
                 if not lock.tryLock(0):
                     raise RuntimeError('已有助手正在等待游戏或无法取得启动锁，请手动连接。')
+                acquired = True
                 message = request_start(
                     QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation),
                     psutil.process_iter(['name']),
                     lambda url: QDesktopServices.openUrl(QUrl(url)))
             except errors as exc:
+                if acquired:
+                    release_lock()
                 status.setText(str(exc))
                 return
             status.setText(message + '正在等待窗口。登录、验证码和更新请手动完成。')
@@ -630,14 +734,20 @@ def choose(tools=False):
 
         def finish_wait():
             timer.stop()
-            if lock.isLocked():
-                lock.unlock()
+            release_lock()
 
         dialog.finished.connect(finish_wait)
-        retry = QPushButton('重试连接')
-        retry.clicked.connect(lambda: run(connect_game))
-        retry.setDefault(True)
-        row.addWidget(retry)
-    dialog.exec()
-    app.shutdown()
+        cleanup = finish_wait
+        foreground = QPushButton('连接前台游戏' if game_detected else '重试连接')
+        foreground.setToolTip('点击时重新验证游戏窗口，使用前台 WGC 方式连接' if game_detected else '重新查找并验证游戏窗口')
+        foreground.clicked.connect(lambda: run(connect_game))
+        foreground.setDefault(True)
+        row.addWidget(foreground)
+    try:
+        dialog.exec()
+    finally:
+        if cleanup is not None:
+            cleanup()
+        if owns_app:
+            app.shutdown()
     return result

@@ -3,13 +3,16 @@
 Runs inside the Windows child session in place of ok/child_session/agent.py.
 The upstream capture, protocol, launcher helpers and pynput backend stay intact.
 This wrapper only adds strict input preflight, held-key ownership, release on
-input error, and a read-only ok_probe command used by the host driver.
+input error, a read-only ok_probe command used by the host driver, and a local
+Input subclass that reuses native bring_to_front with a no-side-effect _clear for
+explicit-start foreground restore.
 """
 from __future__ import annotations
 
 import ctypes
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -22,6 +25,13 @@ LAUNCHER_TITLE = "白银之城"
 LAUNCHER_CLASS = "Qt693QWindowOwnDCIcon"
 LAUNCHER_EXES = {"silverpalacelaunchercn.exe", "launcher.exe"}
 LAUNCHER_START_LABELS = {"开始游戏", "start game"}
+
+
+# Standalone agent identity: never import src.config (it loads the host vision stack).
+GAME_TITLE = "SilverPalace"
+GAME_TITLE_PATTERN = re.compile(r"^" + re.escape(GAME_TITLE) + r"\s*\Z")
+GAME_EXE = "SilverPalaceClient-Win64-Shipping.exe"
+GAME_CLASS = "UnrealWindow"
 
 
 def _boot_log(message):
@@ -229,6 +239,114 @@ def _manual_pressed(agent, extra=()):
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
 
 
+FOCUS_POLICY = "native_no_side_effect_v1"
+
+
+def _focus_block_reason(agent):
+    if agent is None or getattr(agent, "_ok_stop_latch", False):
+        return "safety_stop_latched"
+    try:
+        return "manual_input" if _manual_pressed(agent) else None
+    except Exception:
+        return "manual_state_unknown"
+
+
+def _focus_policy_input(input_base, agent=None):
+    """Local Input subclass for guarded foreground restore, without global patches.
+
+    Inherit upstream 3.0.26 Input.bring_to_front, _blocker, _is_game/_pid and its
+    FRONT_ATTEMPTS/FRONT_SETTLE retry loop. Override ONLY _clear: upstream _clear can
+    close third-party #32770 dialogs, synthesize Alt to unlock SetForegroundWindow,
+    lift HWND_TOPMOST and BringWindowToTop, all forbidden for startup focus. This
+    policy merely asks Windows to foreground the already verified game hwnd.
+    Construct with __new__ so the native persistent pynput controllers are not created.
+    """
+    class FocusPolicyInput(input_base):
+        blocked_reason = None
+
+        def _clear(self, hwnd, blocker, point):
+            # Native retries after settling. A single veto cancels this whole request.
+            self.blocked_reason = self.blocked_reason or _focus_block_reason(agent)
+            if self.blocked_reason:
+                return
+            try:
+                import win32gui
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+    return FocusPolicyInput.__new__(FocusPolicyInput)
+
+
+def _focus_game_window(agent, input_base=None, req=None):
+    """Guarded reuse of native Input.bring_to_front for explicit startup only.
+
+    Local eligibility is checked before calling the native method: trusted wrapped
+    Agent, stop latch clear, no manual key/button, requested hwnd/session match the
+    unique exact game window/exe/class/title/PID. No other window is closed, raised
+    or synthesized input. Native bring_to_front owns blocker checks/retries; the
+    returned focused flag is honest exact-hwnd foreground confirmation and is still
+    not recovery proof (host requires new window_info/ok_probe + fresh frame).
+    """
+    try:
+        req = req if isinstance(req, dict) else {}
+        if _guard_trusted_agent(agent) is None:
+            return {"ok": False, "focused": False, "reason": "untrusted_session"}
+        reason = _focus_block_reason(agent)
+        if reason:
+            return {"ok": False, "focused": False, "reason": reason}
+        import psutil
+        import win32gui
+        import win32process
+        window = agent.window
+        hwnd = int(window.hwnd or 0)
+        expected_hwnd = req.get("hwnd")
+        expected_session = req.get("session")
+        if expected_hwnd is not None and int(expected_hwnd or 0) != hwnd:
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if expected_session is not None and int(expected_session or -1) != int(agent.session):
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if hwnd <= 0 or not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+            return {"ok": False, "focused": False, "reason": "window_not_ready"}
+        if win32gui.IsIconic(hwnd):
+            return {"ok": False, "focused": False, "reason": "window_not_ready"}
+        matches = []
+        def collect(candidate, _):
+            if window._matches(candidate):
+                matches.append(int(candidate))
+            return True
+        win32gui.EnumWindows(collect, None)
+        if len(matches) != 1 or matches[0] != hwnd:
+            return {"ok": False, "focused": False, "reason": "ambiguous_or_identity_changed"}
+        _, game_pid = win32process.GetWindowThreadProcessId(hwnd)
+        game_pid = int(game_pid or 0)
+        if game_pid <= 0:
+            return {"ok": False, "focused": False, "reason": "identity_unknown"}
+        try:
+            game_exe = os.path.basename(psutil.Process(game_pid).exe())
+        except Exception:
+            game_exe = ""
+        if game_exe.lower() != GAME_EXE.lower():
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if win32gui.GetClassName(hwnd) != GAME_CLASS or GAME_TITLE_PATTERN.search(win32gui.GetWindowText(hwnd) or "") is None:
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if input_base is None:
+            from ok.child_session import agent_input
+            input_base = agent_input.Input
+        native = _focus_policy_input(input_base, agent)
+        native._log = lambda *args, **kwargs: None
+        native.bring_to_front(hwnd)
+        if native.blocked_reason:
+            return {"ok": False, "focused": False, "reason": native.blocked_reason}
+        focused = bool(win32gui.GetForegroundWindow() == hwnd)
+        if focused:
+            return {"ok": True, "focused": True, "hwnd": hwnd, "game_pid": game_pid,
+                    "native": "Input.bring_to_front"}
+        return {"ok": False, "focused": False, "reason": "native_front_not_confirmed",
+                "hwnd": hwnd, "game_pid": game_pid, "native": "Input.bring_to_front"}
+    except Exception:
+        return {"ok": False, "focused": False, "reason": "focus_error"}
+
+
 def _latch_if_unsafe(agent, result):
     down = set(result.get("down") or [])
     if F10_VK in down or not result.get("exists") or not result.get("foreground"):
@@ -332,17 +450,17 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
     def collect(hwnd, _):
         try:
             if not win32gui.IsWindowVisible(hwnd):
-                return
+                return True
             if win32gui.GetClassName(hwnd) != LAUNCHER_CLASS:
-                return
+                return True
             title = win32gui.GetWindowText(hwnd) or ""
             if LAUNCHER_TITLE not in title:
-                return
+                return True
         except Exception:
             # Window identity could not be read at all; it might be a second
             # launcher, so report a sentinel instead of silently skipping it.
             launchers.append((0, "", ""))
-            return
+            return True
         try:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             exe = os.path.basename(psutil_module.Process(pid).exe()).casefold()
@@ -350,9 +468,10 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
             # A matching window whose executable cannot be verified must also
             # make the target ambiguous; never fall through to another window.
             launchers.append((0, "", ""))
-            return
+            return True
         if exe in LAUNCHER_EXES:
             launchers.append((int(hwnd), exe, title))
+        return True
     win32gui.EnumWindows(collect, None)
     return launchers
 
@@ -522,11 +641,91 @@ def _launcher_control(invoke=False):
         return {"ok": False, "reason": "launcher control timed out"}
 
 
+def _guard_trusted_agent(agent):
+    """Return the project exact-manifest guard only for a trusted live Agent."""
+    try:
+        from src import child_session_guard as guard
+        trusted = guard.trusted_child_session(agent)
+        if trusted is None or trusted != getattr(agent, "session", None):
+            return None
+        return guard
+    except Exception:
+        return None
+
+
+def _install_guard_on_agent(agent):
+    """Disable upstream cleanup on every wrapped Agent; arm only a trusted one.
+
+    Upstream run() schedules agent.close_startup_apps directly. A no-op here
+    prevents its unverified 180 s cleanup from running or serving as fallback
+    after trust failure. Only a trusted agent gets the bounded startup cleanup
+    binding, started once by upstream's existing run() thread. No persistent
+    post-cleanup watcher or delayed takeover exists. No task registration, list
+    widening, family expansion or host/other-session action is performed.
+    """
+    def disabled_cleanup():
+        return 0
+    agent.close_startup_apps = disabled_cleanup
+    agent._ok_guard_cleanup_callable = None
+    agent._ok_guard_watcher_callable = None
+    guard = _guard_trusted_agent(agent)
+    if guard is None:
+        return False
+    try:
+        if guard.trusted_child_session(agent) != getattr(agent, "session", None):
+            return False
+        guard.arm_startup_cleanup(agent)
+        def exact_cleanup():
+            return guard.run_startup_cleanup(agent)
+        # Upstream run() starts exactly this target once before serve(). Replace
+        # that target in place, so there is one bounded startup cleanup thread.
+        agent.close_startup_apps = exact_cleanup
+        agent._ok_guard_cleanup_callable = exact_cleanup
+        agent._ok_guard_watcher_callable = None
+        return True
+    except Exception:
+        agent._ok_guard_cleanup_callable = None
+        agent._ok_guard_watcher_callable = None
+        return False
+
+
+def _install_game_window_title(agent_server):
+    """Restore strict title matching using only standalone agent constants."""
+    Window = getattr(agent_server, "GameWindow", None)
+    if (Window is None or Window.__module__ != "ok.child_session.agent_server"
+            or Window.__name__ != "GameWindow"):
+        return  # only the actual upstream class; never replace other agents' windows
+    original_configure = Window.configure
+    original_matches = Window._matches
+    if not getattr(original_configure, "_oksp_strict_title", False):
+        def configure(self, spec):
+            original_configure(self, spec)
+            self._oksp_strict_game_title = bool(
+                self.title is None and self.hwnd_class == GAME_CLASS
+                and getattr(self, "exe_names", []) == [GAME_EXE.casefold()])
+        configure._oksp_strict_title = True
+        Window.configure = configure
+    if not getattr(original_matches, "_oksp_strict_title", False):
+        def matches(self, hwnd):
+            if getattr(self, "_oksp_strict_game_title", False):
+                import win32gui
+                try:
+                    title = win32gui.GetWindowText(hwnd)
+                except Exception:
+                    return False
+                if not isinstance(title, str) or GAME_TITLE_PATTERN.search(title) is None:
+                    return False
+            return original_matches(self, hwnd)
+        matches._oksp_strict_title = True
+        Window._matches = matches
+
+
 def _install():
     global _PATCHED
     if _PATCHED:
         return
     from ok.child_session import agent_input, agent_server, host
+    _install_game_window_title(agent_server)
     host.agent_script = lambda: _SCRIPT
     # The child-session profile may deny writes; both sides share this locator.
     # configure_child_state() honors OK_SP_CHILD_STATE_DIR; do not overwrite it
@@ -684,7 +883,9 @@ def _install():
         self._ok_owned_vk = set()
         original_init(self, *args, **kwargs)
         self.input._probe_agent = self
+        _install_guard_on_agent(self)
     agent_server.Agent.__init__ = agent_init
+    original_frame = agent_server.Agent.frame
     original_serve = agent_server.Agent.serve
 
     def _get_wgc_worker(self):
@@ -707,9 +908,19 @@ def _install():
     agent_server.Agent.frame = frame_worker
 
     def serve_worker(self):
+        # Upstream run() has already started agent.close_startup_apps once; it is
+        # the single bounded startup-window cleanup. No persistent watcher or
+        # delayed takeover is started here. Untrusted agents never get this binding.
+        guard = _guard_trusted_agent(self) if getattr(self, "_ok_guard_cleanup_callable", None) is not None else None
         try:
             return original_serve(self)
         finally:
+            if guard is not None or getattr(self, "_ok_guard_state", None) is not None:
+                try:
+                    from src import child_session_guard as stop_guard
+                    stop_guard.stop_startup_cleanup(self)
+                except Exception:
+                    pass
             worker = getattr(self, "_ok_wgc_worker", None)
             if worker is not None:
                 worker.close()
@@ -718,6 +929,14 @@ def _install():
     def handle(self, cmd, req):
         if cmd == "ok_probe":
             return _agent_probe(self, req), None
+        if cmd == "ok_focus_capabilities":
+            # Capability handshake: old agents return unknown command and the host
+            # stops safely without ever sending native front to an unknown policy.
+            return {"ok": True, "command": "front", "focus_policy": FOCUS_POLICY, "session": int(self.session)}, None
+        if cmd == "front":
+            # Reuse native protocol command and Input.bring_to_front through the local
+            # no-side-effect subclass; never let legacy global front handler bypass it.
+            return _focus_game_window(self, input_base=Input, req=req), None
         if cmd == "launcher_info":
             return _launcher_control(invoke=False), None
         if cmd == "launcher_start":
