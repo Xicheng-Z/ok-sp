@@ -27,7 +27,7 @@ from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
-from src.resolution import client_point, supported_size
+from src.resolution import client_point, normalize_frame, supported_size
 
 REWARD_AREAS = {
     "training_tab": (547, 200, 775, 276),
@@ -104,6 +104,9 @@ class ChildInputBase:
     def __init__(self, adapter, *, estate=False):
         if not _ok_active_child_adapter(adapter):
             raise RuntimeError('当前未启用子会话截图或输入尚未就绪，未发送子会话输入。')
+        from ok import og
+        self._manager = getattr(og, "device_manager", None)
+        self._switch_seq = getattr(self._manager, "_ok_switch_seq", 0)
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
@@ -145,7 +148,17 @@ class ChildInputBase:
     # ---- agent access ----
     def _call(self, cmd, **kwargs):
         try:
-            reply = self.adapter.client.call(cmd, **kwargs)
+            # Serialize final validation and dispatch with switch enqueue.
+            with getattr(self._manager, "_ok_switch_lock", self._lock):
+                # Cleanup must still reach the original client after a mode change.
+                if cmd not in ("key_up", "mouse_up"):
+                    from ok import og
+                    if (self._closed or self.capture is not self.adapter.capture
+                            or self._manager is not getattr(og, "device_manager", None)
+                            or self._switch_seq != getattr(self._manager, "_ok_switch_seq", 0)
+                            or not _ok_active_child_adapter(self.adapter)):
+                        raise RuntimeError("子会话输入驱动已失效，未发送输入。")
+                reply = self.adapter.client.call(cmd, **kwargs)
         except Exception as exc:
             raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
         if not isinstance(reply, dict) or reply.get("error"):
@@ -929,6 +942,10 @@ def _ok_active_child_adapter(adapter):
     try:
         from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
         capture = getattr(dm, 'capture_method', None)
+        if (getattr(dm, "_ok_switch_running", False) or getattr(dm, "_ok_switch_pending", False)
+                or getattr(dm, "_ok_switch_failed", False)
+                or getattr(dm, "_ok_switch_seq", 0) != getattr(dm, "_ok_switch_applied_seq", 0)):
+            return False
         if getattr(dm, 'interaction', None) is not adapter:
             return False
         if not isinstance(capture, ChildSessionCaptureMethod):
@@ -1186,6 +1203,8 @@ def start_game_via_launcher(controller, client, device):
     if not info.get("launcher_found"):
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
+            if exit_event.is_set() or controller._cancelled():
+                return False
             client.call("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
         except Exception as exc:
             logger.error(f"child session launcher launch failed: {exc}")
@@ -1215,6 +1234,8 @@ def start_game_via_launcher(controller, client, device):
         return False
     if info and info.get("startable"):
         try:
+            if exit_event.is_set() or controller._cancelled():
+                return False
             started = client.call("launcher_start") or {}
         except Exception as exc:
             logger.error(f"child session launcher_start failed: {exc}")
@@ -1242,7 +1263,8 @@ def start_game_via_launcher(controller, client, device):
 class _AutoLaunchController:
     """StartController-shaped facade for auto-starting the game after connect."""
 
-    def __init__(self, tab, session_id, client):
+    def __init__(self, tab, session_id, client, authorization=None):
+        self.authorization = authorization
         self.tab = tab
         self.session_id = session_id
         self.client = client
@@ -1254,12 +1276,7 @@ class _AutoLaunchController:
         return message
 
     def _cancelled(self):
-        if getattr(self.tab, "_disposed", False):
-            return True
-        if not getattr(getattr(self.tab, "view", None), "is_connected", False):
-            return True
-        from ok.child_session import win_api
-        return win_api.child_session_id() != self.session_id
+        return _auto_entry_cancelled(self.tab, self.session_id, self.authorization)
 
     def _wait_until_started_window_stable(self):
         stable = None
@@ -1286,15 +1303,22 @@ class _AutoLaunchController:
         return False
 
 
-def _run_auto_launch_game(tab, session_id, client, device, game_path):
+def _run_auto_launch_game(tab, session_id, client, device, game_path, authorization=None):
+    def cancelled():
+        return authorization is not None and _auto_entry_cancelled(tab, session_id, authorization)
+
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
     try:
+        if cancelled():
+            return
         info = {}
         try:
             info = client.call("window_info") or {}
         except Exception:
             info = {}
+        if cancelled():
+            return
         existing = bool(isinstance(info, dict) and info.get("exists"))
         if existing:
             # An inspection is not a launch. Keep repeat ready notifications
@@ -1305,7 +1329,7 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
             ok = True
             logger.info(f"child session existing game window session={session_id}; skip launcher, auto enter")
         else:
-            controller = _AutoLaunchController(tab, session_id, client)
+            controller = _AutoLaunchController(tab, session_id, client, authorization)
             ok = start_game_via_launcher(controller, client, device)
             logger.info(f"child session auto game start session={session_id} ok={ok} path={game_path}")
         if not ok:
@@ -1322,9 +1346,10 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
                     and late_info.get("session") == session_id):
                 ok = True
                 logger.warning(f"child session auto launch window wait timed out session={session_id}; recovered existing window read-only")
-        if ok:
+        if ok and not cancelled():
             try:
-                entered = _run_auto_entry_for_session(tab, session_id, client)
+                options = {} if authorization is None else {"authorization": authorization}
+                entered = _run_auto_entry_for_session(tab, session_id, client, **options)
                 logger.info(f"child session auto enter session={session_id} ok={entered}")
             except Exception as exc:
                 logger.warning(f"child session auto enter session={session_id} failed: {exc}")
@@ -1364,10 +1389,14 @@ def maybe_auto_start_child_game(tab, status):
     auto_game = settings.get("auto_start_game", True) if settings is not None and hasattr(settings, "get") else True
     if auto_game is False:
         return False
+    # Snapshot before device lookup: Stop/reconnect can reuse the Windows session ID.
+    generation = getattr(tab, "_launch_generation", None)
+    epoch = getattr(tab, "_ok_stop_epoch", 0)
     task_consent = bool(getattr(tab, "_ok_explicit_task_start", False))
     user_generation = getattr(tab, "_ok_consent_generation", None)
     manual_consent = bool(getattr(tab, "_ok_user_connect", False)
-                          and user_generation == getattr(tab, "_launch_generation", None))
+                          and user_generation == generation)
+    authorization = (generation, epoch, manual_consent)
     if not manual_consent and not task_consent:
         return False
     tab._ok_explicit_task_start = False
@@ -1400,10 +1429,12 @@ def maybe_auto_start_child_game(tab, status):
         logger.warning(f"child session {session_id} ready but game exe path is not configured")
         return False
     client = device_manager.child_session_client()
+    if _authorization_revoked(tab, authorization):
+        return False
     tab._ok_autostart_session = session_id
     tab._ok_autostart_running = True
     thread = threading.Thread(
-        target=lambda: _run_auto_launch_game(tab, session_id, client, device, game_path),
+        target=lambda: _run_auto_launch_game(tab, session_id, client, device, game_path, authorization),
         name=f"ChildSessionAutoGame-{session_id}",
         daemon=True,
     )
@@ -1988,7 +2019,17 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                      foreground_ready=False, elapsed_s=round(now - started, 3))
         return True
 
-    def verify_frame_identity(stage):
+    def check_probe_stop(stage, sample):
+        detail = None
+        if sample.get('safety_stop'):
+            detail = 'safety_stop_latched'
+        elif F10_VK in (sample.get('down') or ()) or _f10_pressed():
+            detail = 'f10'
+        if detail:
+            trace.update(fail_stage=stage, detail=detail, error_type='probe_state')
+            raise _AutoEntryAbort('stopped', stage)
+
+    def verify_frame_identity(stage, *, readonly_hud=False):
         nonlocal frame_identity, ready_timeout_reported
         # window_info is non-latching. Never call ok_probe on an occluded
         # window: such samples are diagnostics only until fresh recovery.
@@ -2002,6 +2043,15 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
         wait_now = time.monotonic()
         if ready_wait_expired(wait_now, reason=ready_wait_reason, stage='ready_wait_after_preflight'):
             raise _AutoEntryAbort('driver_not_ready_readonly', 'ready_wait_after_preflight')
+        check_probe_stop(stage, raw_info or {})
+        if (readonly_hud and status == 'not_ready' and info == 'foreground_not_ready'
+                and frame_identity is not None and raw_info.get('elevated') is True):
+            if (int(raw_info['hwnd']) != frame_identity[1]
+                    or int(raw_info.get('game_pid', frame_identity[0])) != frame_identity[0]):
+                raise _AutoEntryAbort('identity_changed', stage)
+            # Discard the sample. Only a fresh foreground frame may prove success.
+            trace['hud_foreground_wait_stage'] = stage
+            return False
         if status == 'not_ready' and frame_identity is None:
             trace['driver_not_ready_reason'] = info
             if (focus_enabled and info == 'foreground_not_ready'
@@ -2037,14 +2087,17 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 raise _AutoEntryAbort('identity_changed', stage)
             focus_state['hwnd'] = current[1]
             focus_state['game_pid'] = current[0]
+        check_probe_stop(stage, probe)
+        if probe.get('foreground') is False or probe.get('occluded'):
+            trace.update(fail_stage=stage, detail='foreground_lost', error_type='probe_state')
+            raise _AutoEntryAbort('stopped', stage)
         frame_identity = current
         return True
     def world_confirmed_strict(frame, stage):
         _auto_entry_time_check(stop_fn, deadline, stage)
         confirmed = _auto_entry_world_confirmed(frame, features, ocr_fn)
         _auto_entry_time_check(stop_fn, deadline, stage + '_result')
-        verify_frame_identity(stage)
-        return confirmed
+        return verify_frame_identity(stage, readonly_hud=True) and confirmed
 
     try:
         while time.monotonic() < deadline:
@@ -2073,7 +2126,7 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 trace['code'] = 'driver_not_ready_readonly'
                 time.sleep(poll)
                 continue
-            frame = frame_reader()
+            frame = normalize_frame(frame_reader())
             _auto_entry_time_check(stop_fn, deadline, 'frame_reader')
             verify_frame_identity('after_frame')
             if frame is None:
@@ -2370,6 +2423,13 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
         hud_last_sig = None
         hud_diag_samples = 0
         trace['hud_budget_s'] = float(hud_timeout)
+
+        def hud_ready(stage):
+            if verify_frame_identity(stage, readonly_hud=True):
+                return True
+            time.sleep(min(poll, max(0.0, hud_deadline - time.monotonic())))
+            return False
+
         while time.monotonic() < hud_deadline:
             if stop_fn is not None and stop_fn():
                 trace['code'] = 'cancelled'
@@ -2378,14 +2438,16 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                                         'budget_s': float(hud_timeout), 'elapsed_s': trace['hud_elapsed_s']}
                 _title_event(adapter, 'auto_entry_hud_summary', **trace['hud_summary'])
                 return False
-            verify_frame_identity('before_hud_frame')
+            if not hud_ready('before_hud_frame'):
+                continue
             if time.monotonic() >= hud_deadline:
                 break
             try:
-                frame = frame_reader()
+                frame = normalize_frame(frame_reader())
             except Exception as exc:
                 if time.monotonic() < hud_deadline:
-                    verify_frame_identity('hud_read_error')
+                    if not hud_ready('hud_read_error'):
+                        continue
                 hud_stats['read_errors'] += 1
                 diag = {'reason': 'frame_read_error', 'error_type': type(exc).__name__,
                         'elapsed_s': round(time.monotonic() - hud_started, 3), 'budget_s': float(hud_timeout)}
@@ -2407,7 +2469,8 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 time.sleep(min(poll, max(0.0, hud_deadline - time.monotonic())))
                 continue
             if time.monotonic() < hud_deadline:
-                verify_frame_identity('after_hud_frame')
+                if not hud_ready('after_hud_frame'):
+                    continue
             if frame_reader is not None and stop_fn is not None and stop_fn():
                 trace['code'] = 'cancelled'
                 trace['hud_elapsed_s'] = round(time.monotonic() - hud_started, 3)
@@ -2428,8 +2491,6 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                          'ocr_error_type': None, 'reason': 'empty_frame'}
             else:
                 probe = _auto_entry_world_probe(frame, features, ocr_fn)
-                if time.monotonic() < hud_deadline and not (stop_fn and stop_fn()):
-                    verify_frame_identity('after_hud_probe')
                 if stop_fn is not None and stop_fn():
                     trace['code'] = 'cancelled'
                     trace['hud_elapsed_s'] = round(time.monotonic() - hud_started, 3)
@@ -2437,6 +2498,8 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                                             'budget_s': float(hud_timeout), 'elapsed_s': trace['hud_elapsed_s']}
                     _title_event(adapter, 'auto_entry_hud_summary', **trace['hud_summary'])
                     return False
+                if time.monotonic() < hud_deadline and not hud_ready('after_hud_probe'):
+                    continue
                 if time.monotonic() >= hud_deadline:
                     trace['hud_deadline_stage'] = 'probe'
                     probe = dict(probe)
@@ -2523,19 +2586,28 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
         _title_event(adapter, 'auto_entry_trace', trace=trace)
 
 
-def _auto_entry_cancelled(tab, session_id):
+def _authorization_revoked(tab, authorization):
+    generation, epoch, manual = authorization
+    return (generation != getattr(tab, "_launch_generation", None)
+            or epoch != getattr(tab, "_ok_stop_epoch", 0)
+            or (manual and (not getattr(tab, "_ok_user_connect", False)
+                            or generation != getattr(tab, "_ok_consent_generation", None))))
+
+
+def _auto_entry_cancelled(tab, session_id, authorization=None):
     if getattr(tab, '_disposed', False):
         return True
     if not getattr(getattr(tab, 'view', None), 'is_connected', False):
         return True
     try:
         from ok.child_session import win_api
-        return win_api.child_session_id() != session_id
+        return (win_api.child_session_id() != session_id
+                or (authorization is not None and _authorization_revoked(tab, authorization)))
     except Exception:
         return True
 
 
-def _run_auto_entry_for_session(tab, session_id, client, device_manager=None, executor=None):
+def _run_auto_entry_for_session(tab, session_id, client, device_manager=None, executor=None, authorization=None):
     """Resolve the existing child-session adapter/register engines and run the worker read-only/guarded."""
     from ok import og
     dm = device_manager or getattr(tab, 'device_manager', None) or getattr(og, 'device_manager', None)
@@ -2555,7 +2627,7 @@ def _run_auto_entry_for_session(tab, session_id, client, device_manager=None, ex
     features = getattr(executor, 'feature_set', None)
     return _run_auto_enter_world(adapter, capture.get_frame,
                                  lambda frame: _auto_entry_ocr(executor, frame), features,
-                                 stop_fn=lambda: _auto_entry_cancelled(tab, session_id), session_id=session_id,
+                                 stop_fn=lambda: _auto_entry_cancelled(tab, session_id, authorization), session_id=session_id,
                                  focus_enabled=True)
 
 
@@ -3078,7 +3150,7 @@ def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_mes
         evidence = None
         page = None
         try:
-            frame = task.next_frame()
+            frame = normalize_frame(task.next_frame())
         except (FinishedException, TaskDisabledException):
             counts['frame_error'] += 1
             trace['counts'] = dict(counts)
@@ -3477,7 +3549,7 @@ def _wait_title_prompt_ready(adapter, task, frame=None, evidence=None, *, expect
             return None
         next_evidence = None
         try:
-            next_frame = task.next_frame()
+            next_frame = normalize_frame(task.next_frame())
         except (FinishedException, TaskDisabledException):
             finish('cancelled')
             raise
@@ -3704,7 +3776,7 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
         if pid <= 0:
             adapter._ok_title_entered_pid = None
             raise RuntimeError(TITLE_PENDING_UNKNOWN_PID_MESSAGE)
-    frame = task.next_frame()
+    frame = normalize_frame(task.next_frame())
     evidence = _observe_title(frame, task)
     _title_event(adapter, 'initial_frame', title=evidence)
     if not evidence.get('recognized'):
@@ -4016,6 +4088,9 @@ def install():
             return NativeTab._on_disconnected(self, reason)
 
     def clear_consent(tab):
+        tab._ok_stop_epoch = getattr(tab, "_ok_stop_epoch", 0) + 1
+        tab._ok_autostart_session = None
+        tab._ok_inspected_session = None
         tab._ok_user_connect = False
         tab._ok_explicit_task_start = False
         tab._ok_consent_generation = None
@@ -4107,6 +4182,20 @@ def _install_switch_guards(dm):
     dm._ok_switch_stale_failures = 0
     dm._ok_switch_stale_error = None
 
+    # Keep one-shot reservations across host mode and failed factory attempts.
+    title_state = {}
+    title_fields = ("clicked_pid", "clicked_hwnd", "entered_pid", "wake_clicked_pid",
+                    "wake_clicked_hwnd", "prompt_seen_pid", "prompt_seen_hwnd",
+                    "last_click_receipt", "last_wake_receipt")
+
+    def remember_title():
+        adapter = getattr(dm, "interaction", None)
+        if isinstance(adapter, ChildSessionAdapter):
+            with adapter._lock:
+                for field in title_fields:
+                    name = "_ok_title_" + field
+                    title_state[name] = getattr(adapter, name, None)
+
     def late_request():
         # Handler still drops duplicate posts after our final sequence check
         # until it clears executing. Coalesce once without skip_if_running.
@@ -4126,7 +4215,10 @@ def _install_switch_guards(dm):
             with dm._ok_switch_lock:
                 before = dm.config.get('capture')
                 retry_after_failure = bool(dm._ok_switch_failed and before == capture)
-                changed = before != capture
+                if getattr(dm, "in_child_session", False):
+                    before = dm._active_capture()
+                changed = before != capture and not (
+                    capture == "ChildSession" and not getattr(dm, "child_session_config", True))
                 late = (changed or retry_after_failure) and late_request()
                 if changed or retry_after_failure:
                     dm._ok_switch_seq += 1
@@ -4149,8 +4241,18 @@ def _install_switch_guards(dm):
             if reason:
                 raise RuntimeError(f'{reason}，不能切换输入方式；请先停止任务。')
             with dm._ok_switch_lock:
-                dm._ok_switch_seq += 1
-                late = late_request()
+                name = interaction.__name__ if isinstance(interaction, type) else interaction
+                active = getattr(dm, "_active_interaction", None)
+                changed = not callable(active) or active() != name
+                if name == "ChildSession" and not getattr(dm, "child_session_config", True):
+                    changed = False
+                if (changed and callable(active) and dm._active_capture() == "ChildSession"
+                        and dm.child_session_config
+                        and name not in dm.available_interaction_methods({"device": "windows"})):
+                    changed = False
+                if changed:
+                    dm._ok_switch_seq += 1
+                late = changed and late_request()
             result = original_set_interaction(interaction, *args, **kwargs)
             if late:
                 requeue_late()
@@ -4168,6 +4270,7 @@ def _install_switch_guards(dm):
                     dm._ok_switch_pending = True
                     return None
                 dm._ok_switch_running = True
+                remember_title()
                 seq_before = dm._ok_switch_seq
                 attempt_capture = dm.config.get('capture') if getattr(dm, 'config', None) is not None else None
                 attempt_interaction = dm.config.get('interaction') if getattr(dm, 'config', None) is not None else None
@@ -4220,6 +4323,11 @@ def _install_switch_guards(dm):
             with dm._ok_switch_lock:
                 seq_after = dm._ok_switch_seq
                 pending = bool(dm._ok_switch_pending or seq_after != seq_before)
+                adapter = getattr(dm, "interaction", None)
+                if not pending and isinstance(adapter, ChildSessionAdapter) and title_state:
+                    with adapter._lock:
+                        for name, value in title_state.items():
+                            setattr(adapter, name, value)
                 dm._ok_switch_pending = False
                 dm._ok_switch_running = False
             if pending:

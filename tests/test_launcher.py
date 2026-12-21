@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest.mock import Mock, call, patch
 
+# Load once before patch.dict(sys.modules) can evict the native extension.
+import cv2  # noqa: F401
 import numpy as np
 
 from src import child_session_agent as agent

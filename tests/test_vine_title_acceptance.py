@@ -2586,7 +2586,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         adapter, client = T57AutoEntryTests._t63_wired_chain(self, foreground=True)[:2]
         self.adapter, self.client = adapter, client
         client.state['session'] = 2
-        frames = [np.full((8, 8, 3), 30, dtype=np.uint8) for _ in range(560)]
+        frames = [np.broadcast_to(np.uint8(30), (1080, 1920, 3)) for _ in range(560)]
         # Non-title loading at poll .25 for 530 frames = 132.5s, then title + prompt are ready.
         loads = [0]
         def ocr2(frame):
@@ -2615,9 +2615,9 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         client.on_window_info = recover
         title = static_title_boxes()
         prompt_title = title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
-        bright = np.full((8, 8, 3), 90, dtype=np.uint8)
-        dim = np.full((8, 8, 3), 15, dtype=np.uint8)
-        hud = np.full((4, 4, 3), 1, dtype=np.uint8)
+        bright = np.broadcast_to(np.uint8(90), (1080, 1920, 3))
+        dim = np.broadcast_to(np.uint8(15), (1080, 1920, 3))
+        hud = np.broadcast_to(np.uint8(1), (1080, 1920, 3))
         rec_reads = [0]
         def ocr(frame):
             if self.now < 145.0:
@@ -2673,7 +2673,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         self.adapter, self.client = adapter, client
         client.state['session'] = 2
         title = static_title_boxes() + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
-        dark = np.full((8, 8, 3), 8, dtype=np.uint8)
+        dark = np.broadcast_to(np.uint8(8), (1080, 1920, 3))
         self.start(patch.object(rt, 'AUTO_ENTRY_READY_TIMEOUT', 120.0))
         ok = self._run(frames=[dark for _ in range(720)], ocr=lambda f: title, timeout=900.0)
         self.assertFalse(ok)
@@ -2713,7 +2713,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
                 c.state['foreground'] = True
         client.on_window_info = recover
         title = static_title_boxes()
-        bright = np.full((8, 8, 3), 200, dtype=np.uint8)
+        bright = np.broadcast_to(np.uint8(200), (1080, 1920, 3))
         frames = [bright] * 500
         with patch.object(rt, '_auto_entry_world_hud', return_value=False):
             ok = self._run(adapter=adapter, frames=frames, ocr=lambda f: title, timeout=100.0, hud_timeout=2.0)
@@ -2748,8 +2748,8 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         title = static_title_boxes()
         prompt = title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
         rec_reads = [0]
-        bright = np.full((8, 8, 3), 30, dtype=np.uint8)
-        hud = np.full((4, 4, 3), 1, dtype=np.uint8)
+        bright = np.broadcast_to(np.uint8(30), (1080, 1920, 3))
+        hud = np.broadcast_to(np.uint8(1), (1080, 1920, 3))
         def ocr(frame):
             if self.now < 102.0:
                 return title
@@ -2787,7 +2787,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
                 self.adapter, self.client = adapter, client
                 client.state['session'] = 2
                 title = static_title_boxes() + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
-                dark = np.full((8, 8, 3), 8, dtype=np.uint8)
+                dark = np.broadcast_to(np.uint8(8), (1080, 1920, 3))
                 state = {'stops': 0}
                 def stop():
                     state['stops'] += 1
@@ -2814,15 +2814,15 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         import numpy as np
         self.assertIsNone(rt._auto_entry_frame_brightness(None))
         self.assertIsNone(rt._auto_entry_frame_brightness('not-a-frame'))
-        self.assertAlmostEqual(rt._auto_entry_frame_brightness(np.full((4, 4, 3), 255, dtype=np.uint8)), 1.0)
-        self.assertAlmostEqual(rt._auto_entry_frame_brightness(np.full((4, 4, 3), 51, dtype=np.uint8)), 0.2)
+        self.assertAlmostEqual(rt._auto_entry_frame_brightness(np.broadcast_to(np.uint8(255), (1080, 1920, 3))), 1.0)
+        self.assertAlmostEqual(rt._auto_entry_frame_brightness(np.broadcast_to(np.uint8(51), (1080, 1920, 3))), 0.2)
         adapter, client = T57AutoEntryTests._t63_wired_chain(self, foreground=True)[:2]
 
         self.adapter, self.client = adapter, client
         client.state['session'] = 2
         title = static_title_boxes() + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
         vals = [30, 30, 120, 30, 30, 200, 30, 30, 30, 30, 30, 30]
-        frames = [np.full((8, 8, 3), v, dtype=np.uint8) for v in vals]
+        frames = [np.broadcast_to(np.uint8(v), (1080, 1920, 3)) for v in vals]
         ok = self._run(frames=frames, ocr=lambda f: title, timeout=3.0, hud_timeout=0.5)
         self.assertFalse(ok)
         self.assertGreaterEqual(len(self.click_calls()), 1)
@@ -2848,8 +2848,8 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.events = []
         self.start(patch.object(rt, '_title_event', side_effect=lambda a, event, **kw: self.events.append((event, kw))))
         import numpy as np
-        self.bright = np.full((8, 8, 3), 80, dtype=np.uint8)
-        self.hud_frame = np.full((4, 4, 3), 1, dtype=np.uint8)
+        self.bright = np.broadcast_to(np.uint8(80), (1080, 1920, 3))
+        self.hud_frame = np.broadcast_to(np.uint8(1), (1080, 1920, 3))
         self.title = static_title_boxes()
         self.prompt = self.title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
 
@@ -3206,8 +3206,8 @@ class T80ColdStartFocusAndRecoveryTests(unittest.TestCase):
         self.events = []
         self.start(patch.object(rt, '_title_event', side_effect=lambda a, event, **kw: self.events.append((event, kw))))
         import numpy as np
-        self.bright = np.full((8, 8, 3), 90, dtype=np.uint8)
-        self.hud = np.full((4, 4, 3), 1, dtype=np.uint8)
+        self.bright = np.broadcast_to(np.uint8(90), (1080, 1920, 3))
+        self.hud = np.broadcast_to(np.uint8(1), (1080, 1920, 3))
         self.title = static_title_boxes()
         self.prompt = self.title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
         # Wired fake responds to window_info/ok_probe but performs no real I/O or input.
