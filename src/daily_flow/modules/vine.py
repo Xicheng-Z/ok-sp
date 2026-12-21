@@ -217,6 +217,8 @@ class Player:
         self._expect_resume = False
         self.ongoing_owner = None
         self._challenge_seen = None
+        # 已点过挑战：之后同页的偏移命中可能是按下状，不再接受，也就不会触发挑战重试。
+        self._challenge_sent = False
         # 已提交出牌或弃牌、尚未确认新手牌时的等待阶段，只供外层诊断和有限复核：
         # count 数量未确认，second_frame 等待第二帧，transition 过场；剩余次数未确认由原因字段区分。
         self.wait_phase = None
@@ -281,6 +283,7 @@ class Player:
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
         page = state['page']
         self._selecting = self._confirmed = None
+        self._challenge_sent = page == 'challenge'
         if page in ('challenge', 'stage'):
             self.chapter = state.get('chapter', (1, 8))
         if page == 'challenge':
@@ -442,7 +445,10 @@ class Player:
             # 只有上一张新帧在同一点命中同一唯一模板（已停稳）才接受，移动中仍按按钮未确认。
             # 不降低模板阈值；亮度区随命中点平移，点击前仍由外层新帧复核。
             strict = x_ok and CHALLENGE_Y[0] <= point[1] <= CHALLENGE_Y[1]
-            btn_ok = bool(strict or (near and point == seen_button))
+            # 点过挑战后停在偏移位置的按钮可能是按下状：只认原核验位置，与改动前一致。
+            offset = bool(not strict and near and point == seen_button and not self._challenge_sent)
+            btn_ok = bool(strict or offset)
+            mark = {'offset': True} if offset else {}
             self._challenge_seen = point if near else None
             top = point[1] - 24 if btn_ok and not strict else 916
             bright = (frame[top:top+49, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000
@@ -464,7 +470,7 @@ class Player:
                     if btn_ok and bright:
                         return {'page': 'challenge', 'click': point, 'chapter': (1, 8),
                                 'chapter_progress': None, 'role_unlocked': True,
-                                'ongoing_run': None, 'label': '挑战红蔷薇'}
+                                'ongoing_run': None, 'label': '挑战红蔷薇', **mark}
                     return unknown
                 # 只有画面上的解锁条件文字才判锁定；按钮模板漏检、偏移或变暗只算按钮未确认（#61）。
                 info = assess_carousel(role, status_text, unlocked=True,
@@ -477,12 +483,12 @@ class Player:
                 if info['action'] == 'enter':
                     return {'page': 'challenge', 'click': point, 'chapter': info['chapter'],
                             'chapter_progress': info['chapter_progress'], 'role_unlocked': True,
-                            'ongoing_run': None, 'label': '挑战' + info['name']}
+                            'ongoing_run': None, 'label': '挑战' + info['name'], **mark}
                 if info['action'] == 'resume':
                     return {'page': 'challenge', 'click': point, 'chapter': info['chapter'],
                             'chapter_progress': None, 'role_unlocked': True,
                             'ongoing_run': info['ongoing_run'], 'resuming': True,
-                            'label': '继续' + info['name'] + '旧局'}
+                            'label': '继续' + info['name'] + '旧局', **mark}
                 if info['action'] in ('locked', 'owner_mismatch', 'owner_unknown'):
                     # 角色已稳定停靠但锁定或归属不明时明确停机不盲点。
                     return {'page': 'stuck', 'chapter': info['chapter'],

@@ -371,6 +371,7 @@ class ManualAfuStartFlowTests(_Flow):
                  ('进度', [carousel(status='已通关?/3')], None),
                  ('角色', [carousel(rules='')], None),
                  ('角色', [stage(rules_anchor=False, room=False)], 'stage'),
+                 ('角色', [stage(rules_anchor=False, room=False)], 'direct'),
                  ('按钮', [carousel(button=(1680, 950))], None))
         for item, screens, where in cases:
             with self.subTest(item=item, where=where):
@@ -384,8 +385,9 @@ class ManualAfuStartFlowTests(_Flow):
                 self.assertIn('未点击', result)
                 self.assertNotIn('尚未解锁', result)
                 self.assertEqual(self.keys(), ['activity_challenge'] if where == 'stage' else [])
-                # 有界：读帧次数只比复核上限多出进入与点击前复核的少量帧
-                self.assertLessEqual(self.reads, VINE_ENTRY_RECHECKS + 6)
+                # 有界：尚未点击时读帧次数只比复核上限多出少量帧；自己点击后到达的页面
+                # 按原 18 秒等待（每 0.3 秒一张），不提前停止。
+                self.assertLessEqual(self.reads, 18 / .3 + 8 if where == 'stage' else VINE_ENTRY_RECHECKS + 6)
 
     def test_page_leaving_after_its_own_click_keeps_the_original_wait(self):
         # 点「开始竞秘」后关卡页淡出、按钮先消失：按原等待处理，不计入入口复核上限，也不重点。
@@ -479,6 +481,94 @@ class ManualAfuStartFlowTests(_Flow):
         result = self.run_flow()
         self.assertIn('按钮未确认', result)
         self.assertEqual(self.inputs, [])
+
+
+class ReviewFixFlowTests(_Flow):
+    """独立审查后的回归：入口复核不能比原等待更早停止，也不能引出原来没有的点击。"""
+
+    def test_slow_stage_arrival_after_own_challenge_click_keeps_the_original_wait(self):
+        # 点「挑战」后关卡页规则迟迟未读出：按原 18 秒等待，不按 12 张新帧提前停止。
+        for n in (VINE_ENTRY_RECHECKS, VINE_ENTRY_RECHECKS + 8):
+            with self.subTest(n=n):
+                self.setUp()
+                self.script(([carousel()], 'activity_challenge'),
+                            ([stage(rules='')] * n + [stage()], 'activity_stage'), ([NOTICE], None))
+                result = self.run_flow()
+                self.assertIn('确认提示', result)
+                self.assertEqual(self.keys(), ['activity_challenge', 'activity_stage'])
+
+    def test_gap_that_persists_after_own_click_stops_no_earlier_than_the_original_wait(self):
+        clicked = []
+        self.script(([carousel()], 'activity_challenge'), ([stage(rules='')], None))
+        send = self.click
+
+        def click(key, point, guard):
+            send(key, point, guard)
+            clicked.append(self.clock)
+        self.native.click_client.side_effect = click
+        result = self.run_flow()
+        self.assertIn('关卡页角色未确认', result)
+        self.assertEqual(self.keys(), ['activity_challenge'])
+        self.assertGreaterEqual(self.clock - clicked[0], 18)
+
+    def test_title_like_frames_after_begin_are_not_entry_gaps(self):
+        # 点「开始竞秘」后牌局载入中，画面一度像角色页标题加乱码：不属于入口上下文，按原等待。
+        loading = dict(marks={'vine_title': (158, 63)}, texts={RULE_BOX: '乱码'})
+        self.script(([carousel()], 'activity_challenge'), ([stage()], 'activity_stage'),
+                    ([loading] * 30 + [NOTICE], None))
+        result = self.run_flow()
+        self.assertIn('确认提示', result)
+        self.assertNotIn('角色页', result)
+        self.assertEqual(self.keys(), ['activity_challenge', 'activity_stage'])
+
+    def test_title_like_frames_after_resume_are_not_entry_gaps(self):
+        loading = dict(marks={'vine_title': (158, 63)}, texts={RULE_BOX: '乱码'})
+        self.script(([carousel(status='进行中：难度I 4/9')], 'activity_challenge'),
+                    ([stage(resume=True)], 'activity_stage'), ([loading] * 30 + [NOTICE], None))
+        result = self.run_flow()
+        self.assertIn('确认提示', result)
+        self.assertEqual(self.keys(), ['activity_challenge', 'activity_stage'])
+
+    def test_pressed_looking_offset_after_challenge_click_is_never_clicked_again(self):
+        # 点「挑战」后按钮呈按下状（偏 2 px）停住：偏移容差不能喂给原有的挑战重试。
+        pressed = carousel(button=(1680, 942), score=.95)
+        self.script(([carousel(), carousel()], 'activity_challenge'), ([pressed], 'never'))
+        result = self.run_flow()
+        self.assertEqual(self.inputs, [('activity_challenge', (1680, 940))], result)
+
+    def test_offset_hit_needs_the_send_recheck_at_exactly_the_same_point(self):
+        # 停稳在 943 被接受，指针落位后的复核帧却在 941：按钮还在动，本次不点。
+        o = lambda y: carousel(button=(1680, y), score=.95)
+        self.script(([o(943), o(943), o(943), o(941), o(941)], 'activity_challenge'), ([NOTICE], None))
+        self.run_flow()
+        self.assertEqual(self.inputs, [('activity_challenge', (1680, 941))])
+
+    def test_zero_read_as_o_needs_consistent_frames_before_any_click(self):
+        # 真实 3/3 偶尔被读成 O/3：单帧不会进入挑战，点击前复核帧须读到同一进度。
+        done, misread = carousel(status='已通关 3/3'), carousel(status='已通关O/3')
+        self.script(([done, misread, done, done], None))
+        self.run_flow_or_stop()
+        self.assertEqual(self.inputs, [])
+
+
+class ReviewFixRuleTests(unittest.TestCase):
+    def test_minus_cue_rejects_decimals_extra_digits_and_remaining_counter(self):
+        role = vine_roles.role_from_rules
+        for text in ('每回合出牌次数-1.5', '每回合出牌次数1.5', '每回合出牌次数-11', '每回合出牌次数-1０',
+                     '每回合出牌次数21', '剩余出牌次数1', '剩余出牌次数-1', '每回合出牌次数+1',
+                     '每回合出牌次数--1', '每回合出牌次数=1'):
+            with self.subTest(text=text):
+                self.assertIsNone(role(text))
+        # 已记录的容差：减号可漏读、读成「一」或其他横线；句末标点不算小数。
+        for text in ('每回合出牌次数1', '每回合出牌次数一1', '每回合出牌次数-1。', '每回合出牌次数-1.'):
+            with self.subTest(text=text):
+                self.assertEqual(role(text), 2)
+
+    def test_progress_o_is_only_a_zero_numerator(self):
+        progress = vine_roles.carousel_progress
+        self.assertEqual(progress('已通关O/3'), (0, 3))
+        for text in ('已通关3/O', '已通关O/O', '已通关OO/3', '已通关D/3'):
+            self.assertIsNone(progress(text))
 
 
 class AutoSwitchFlowTests(_Flow):

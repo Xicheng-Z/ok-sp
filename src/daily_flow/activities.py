@@ -54,7 +54,11 @@ class _VineRecheckMiss(Exception):
 VINE_RECHECK_MISSES = 3
 # 红藤角色页、关卡页证据暂缺（按钮偏移、过渡动画、单帧 OCR 漏读）时读取新帧的上限（#61）。
 # 每次成功点击后重新计数；用完仍未确认就停止，并说明未确认的是角色、进度还是按钮。
+# 张数上限只用于尚未点击时。自己点击后到达的页面仍按原 18 秒等待，不会更早停止。
 VINE_ENTRY_RECHECKS = 12
+# 入口上下文：尚未点击，或上一次点击是进入或回到入口页的动作。点过开始竞秘、继续游戏
+# 或牌局内任何操作之后，不再按入口页暂缺处理，交回原等待。
+VINE_ENTRY_CLICKS = ('challenge', 'exit_win')
 VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
 
 
@@ -404,14 +408,20 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             accelerating = False
         gap = state.get('unconfirmed') if mode == 'vine' and page == 'unknown' else None
         where = state.get('where')
-        if gap and pending_hand is None and not (last_click and last_click[0] == where):
+        if (gap and pending_hand is None
+                and (last_click is None or (last_click[0] in VINE_ENTRY_CLICKS and last_click[0] != where))):
             # 入口页证据暂缺：不点击，读取新帧复核；证据恢复后按原流程继续。刚点过同一页时
             # 页面正在离开，仍按原等待处理。不改变 starting，开局自动切角色仍可用。
             entry_misses += 1
             previous = None
             place = VINE_ENTRY_PAGES.get(where, '入口页')
             detail = state.get('detail') or ''
-            if entry_misses >= VINE_ENTRY_RECHECKS:
+            waited = monotonic()
+            # 自己点击后页面可能加载较慢：与原等待同一期限（点击后 18 秒且 18 秒未见已知页面），
+            # 只把停止提示换成分项说明；尚未点击时才用张数上限。
+            spent = (entry_misses >= VINE_ENTRY_RECHECKS if last_click is None
+                     else waited-changed >= VINE_WAIT_SECONDS and waited-last_seen > 18)
+            if spent:
                 save = getattr(task, 'screenshot', None)
                 if callable(save):
                     guard()
@@ -419,8 +429,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     save(name='红藤入口核对', frame=frame)
                 return (f'红藤{place}{gap}未确认：{detail}（已读取 {entry_misses} 张新帧仍未恢复），'
                         f'未点击，停止操作')
-            task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），'
-                                      f'读取新帧复核 {entry_misses}/{VINE_ENTRY_RECHECKS}，期间不点击')
+            budget = (f'{entry_misses}/{VINE_ENTRY_RECHECKS}' if last_click is None
+                      else f'{entry_misses} 次，已等 {waited-changed:.0f} 秒')
+            task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），读取新帧复核 {budget}，期间不点击')
             task.sleep(.3)
             continue
         if starting and page == 'unknown' and not state.get('reason'):
@@ -822,6 +833,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 and current.get('unconfirmed') and current.get('where') == page):
                             # 入口页发送前复核遇到单帧证据暂缺（#61）：本次不点，按同一上限继续观察。
                             raise _VineRecheckMiss(f"{current['unconfirmed']}未确认")
+                        if (page == 'challenge' and current.get('page') == 'challenge'
+                                and (state.get('offset') or current.get('offset'))
+                                and current.get('click') != point):
+                            # 偏移命中只在停稳时成立：复核帧的命中点须与待点位置完全一致。
+                            raise _VineRecheckMiss('按钮未确认')
                         if not same_entry_action(state, current):
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')

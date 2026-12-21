@@ -22,11 +22,16 @@ def _compact(text):
 
 
 def _cue(cue, text):
-    """规则线索匹配。线索里的减号可被 OCR 读成「一」或漏读（#61），但不接受加号或其他数字。"""
+    """规则线索匹配。
+
+    带减号的线索（阿芙「出牌次数-1」、尔阁「数量上限-1」）允许 OCR 把减号读成「一」或整个漏读
+    （#61），所以「出牌次数1」也算命中；这是有意保留的容差，角色仍须在全部角色中唯一。
+    不接受加号、等号、重复符号、多位数（-11、21）或小数（-1.5）；也不接受前面带「剩余」的写法，
+    那是牌局内的剩余次数读数，不是角色规则。句末标点不算小数。"""
     if '-' not in cue:
         return cue in text
     pattern = '[-一]?'.join(re.escape(part) for part in cue.split('-'))
-    return re.search(pattern + r'(?![0-9])', text) is not None
+    return re.search('(?<!剩余)' + pattern + r'(?![0-9]|[.,][0-9])', text) is not None
 
 
 LOCKED_HINTS = ('知名度', '通关红蔷薇', '未解锁', '解锁条件', '解锁后')
@@ -55,6 +60,8 @@ def role_from_name(text):
 
 def carousel_progress(text):
     # 已通关数为 0 时 OCR 可能读成字母 O 或「〇」（#61）；分母仍须是数字并与角色关卡总数一致。
+    # 真实的 3/3 若被读成 O/3 会得到 0/3。单帧不足以操作：切角色要连续两帧同一读数，
+    # 进入挑战要稳定帧加点击前复核帧读到同一进度（same_entry_action 比较 chapter_progress）。
     m = re.fullmatch(r'已通关([0-8Oo〇])/([1-8])', _compact(text))
     if m:
         won, total = (0 if g in 'Oo〇' else int(g) for g in m.groups())

@@ -190,6 +190,21 @@ class VineTests(unittest.TestCase):
         markers['vine_challenge']=(1681,942)
         self.assertNotIn('click',read())
 
+    def test_challenge_pressed_state_after_click_is_rejected_on_the_same_player(self):
+        import numpy as np
+        frame = np.full((1080,1920,3), 210, np.uint8)
+        markers = {'vine_title':(158,65), 'vine_rose':(375,391), 'vine_challenge':(1681,940)}
+        player = vine.Player()
+        def read():
+            return player.step(frame,None,lambda key,*a,**kw:markers.get(key))
+        state = read()
+        self.assertEqual(state['click'],(1681,940))
+        player.after_click(state)
+        # 同一个 Player 连续读到按下状（偏 2 px）：点过挑战后不接受偏移命中。
+        markers['vine_challenge']=(1681,942)
+        for _ in range(4):
+            self.assertNotIn('click',read())
+
     def test_stage_actions_require_distinct_layouts(self):
         class Frame:
             shape = (1080, 1920, 3)
