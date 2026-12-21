@@ -1670,3 +1670,121 @@ class HotelFlowTests(unittest.TestCase):
         review_logs = [v for k, v in info_logs if k == '旅馆复核']
         self.assertTrue(any('催化剂重塑页未通过核验：确认区出现费用文字(100)' in v for v in review_logs))
         self.assertFalse(any('等待房间进度' in v for v in review_logs))
+
+    def test_alternating_ocr_miss_and_template_mismatch_breaks_deadlock_via_relock(self):
+        """复现 22:40 奇偶帧「门标失配 <-> 原锁定门未被识别」交替死循环：统一累计失联次数并主动重锁恢复，绝不卡死到 75 秒超时。"""
+        seen_tracks = []
+        relocked = False
+
+        def direction(frame, *args, track=None, **kwargs):
+            nonlocal relocked
+            tag = frame[0]
+            if track is not None:
+                seen_tracks.append(track)
+            if tag == 'door':
+                if track is not None and not track.kind:
+                    if len({id(t) for t in seen_tracks}) > 1:
+                        relocked = True
+                    track.kind, track.x, track.y, track.scale = '补给门', 1472, 286, 1
+                    track.door_counts = (0, 1)
+                    track.door_stage = '首次锁定门标'
+                return '对准补给门', 'right'
+            if tag == 'seen':
+                if track is not None:
+                    track.block_search = True
+                    track.door_counts = (0, 1)
+                    track.door_stage = '门标失配'
+                    track.template_score = 0.21
+                    track.last_candidate = (1460, 289)
+                return None
+            if tag == 'lost':
+                if track is not None:
+                    track.block_search = False
+                    track.door_counts = (0, 0)
+                    track.door_stage = '原锁定门未被识别'
+                return None
+            return None
+
+        scenes = (
+            [scene('door', (3, 8), 'I')] * 5
+            + [scene('seen', (3, 8), 'I'), scene('lost', (3, 8), 'I')] * 4
+            + [scene('door', (3, 8), 'I')] * 4
+            + [scene('paid')] * 4
+        )
+        with patch.object(self, 'direction', side_effect=direction):
+            msg, actions = self.simulate(scenes, count=1, config={'最高已解锁档': 'I'}, enable_step_turn=True)
+
+        self.assertTrue(relocked)
+        self.assertIn('非免费', msg)
+        self.assertEqual(len(actions), 2)
+        self.assertGreaterEqual(len({id(t) for t in seen_tracks}), 2)
+
+    def test_stagnation_without_actual_progress_triggers_relock_and_avoids_routine_portal_screenshot_spam(self):
+        """长期无实际进展主动重锁并保存诊断截图；普通未检测到门框不重复触发门洞突变拦截截图。"""
+        import numpy as np
+
+        frame_real = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        shots = []
+        info_logs = []
+        now = [0.0]
+        window = SimpleNamespace(hwnd=17)
+        step = [0]
+
+        def next_frame():
+            step[0] += 1
+            now[0] += 1.6  # 每帧推进 1.6 秒，快速跨越 10 秒无进展阈值
+            return frame_real.copy()
+
+        task = SimpleNamespace(
+            config={'最高已解锁档': 'I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            info_set=lambda k, v: info_logs.append((k, v)),
+            check_exit_policy=lambda: None,
+            screenshot=lambda name, frame: shots.append((name, frame)),
+        )
+
+        def door_act(f, t, verified_prompt=False, track=None):
+            if track is not None and not track.kind:
+                track.kind, track.x, track.y = '补给门', 1472, 286
+                track.door_counts = (0, 0)
+                track.door_stage = '原锁定门未被识别'
+            elif track is not None:
+                track.door_counts = (0, 0)
+                track.door_stage = '原锁定门未被识别'
+                # 模拟仅偶尔产生候选转向但从未实际派发，不代表恢复
+            return None
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: None,
+            activity_keys=lambda k, s, check, release_when=None: None,
+            hotel_turn=lambda d, check: 'blocked',
+            hotel_turn_step=lambda delta, check: 'blocked',
+            hotel_reverse_step=lambda check: None,
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_cards, 'catalyst_reshape_inspect', return_value=(None, None, None)),
+            patch.object(hotel.hotel_door, 'room_evidence', return_value=((3, 8), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=True),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=door_act),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if step[0] >= 12 else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        self.assertTrue(any('长期无进展' in v for k, v in info_logs if k == '旅馆定位'))
+        self.assertTrue(any(name == '旅馆诊断_长期无进展' for name, _ in shots))
+        self.assertFalse(any(name == '旅馆诊断_门洞突变拦截' for name, _ in shots))

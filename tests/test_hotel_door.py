@@ -1170,3 +1170,112 @@ class HotelDoorTest(unittest.TestCase):
             # 连续第二帧一致确认后才允许切换
             self.assertEqual(track.follow_portal(self.frame), ('横移对准门洞', 'd'))
             self.assertEqual(track.portal, (850, 637, 210))
+
+    def test_grapple_occluded_supply_and_other_doors_require_strong_visual_and_reject_merchant_or_hook(self):
+        """钩索遮挡下的单字错识/缺字/分框须结合强视觉门洞核验，绝不误认房内商人或孤立钩索。"""
+        self.tracking_hud()
+
+        def make_word(txt, x, y=289, w=88, h=28, conf=0.91):
+            return SimpleNamespace(name=txt, x=x - 320 - w // 2, y=y - 140, width=w, height=h, confidence=conf)
+
+        # 1. 孤立钩索提示绝不触发任何门标或 F 交互
+        self.task.ocr.side_effect = lambda frame, **kw: [make_word('F钩索', 1450, 216, 70)] if frame.shape[:2] == (360, 1560) else []
+        self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True))
+
+        # 2. 单字错识（「补名商店」「补绍商店」）、缺字（「补商店」「补给店」）与分框（「补给」+「商店」）：
+        #    无视觉门洞结构（类似房内商人）时全部拒绝；具备强视觉门洞结构时正确识别为补给门并记录 OCR 证据。
+        variants = (
+            [make_word('补名商店', 1460)],
+            [make_word('补绍商店', 1460)],
+            [make_word('补商店', 1460)],
+            [make_word('补给店', 1460)],
+            [make_word('补给', 1435, w=42), make_word('商店', 1485, w=42)],
+        )
+        for words in variants:
+            with self.subTest(words=[w.name for w in words]):
+                self.task.ocr.side_effect = lambda frame, ws=words, **kw: ws if frame.shape[:2] == (360, 1560) else []
+                # 无视觉结构（如房内商人）-> 必须拒绝
+                with (
+                    patch.object(hotel_door, '_supply_marker', return_value=False),
+                    patch.object(hotel_door, '_curtain_under_label', return_value=False),
+                    patch.object(hotel_door, '_opening_under_label', return_value=False),
+                    patch.object(hotel_door, '_lit_portal', return_value=None),
+                ):
+                    self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True))
+                # 仅有 _supply_marker 但无门洞光幕结构 -> 容错路径仍拒绝
+                with (
+                    patch.object(hotel_door, '_supply_marker', return_value=True),
+                    patch.object(hotel_door, '_curtain_under_label', return_value=False),
+                    patch.object(hotel_door, '_opening_under_label', return_value=False),
+                    patch.object(hotel_door, '_lit_portal', return_value=None),
+                ):
+                    self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True))
+                # 同时具备补给门图标与门洞光幕结构 -> 通过核验
+                track = hotel_door.DoorTrack(compensate=True)
+                with (
+                    patch.object(hotel_door, '_supply_marker', return_value=True),
+                    patch.object(hotel_door, '_curtain_under_label', return_value=True),
+                ):
+                    act = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track)
+                self.assertEqual(act, ('对准补给门', 'right'))
+                self.assertTrue(track.ocr_evidence)
+
+    def test_universal_template_refresh_recovers_all_door_types_and_preserves_origin_without_switching_doors(self):
+        """全部门型旧模板失配时，同房唯一可靠目标连续两帧复核后刷新模板并保留原始锁定坐标；有竞争门绝不刷新切门。"""
+        self.tracking_hud()
+        for kind, text in (('补给门', '补给商店'), ('战斗门', '战斗'), ('精英门', '精英战斗'), ('事件门', '随机事件')):
+            with self.subTest(kind=kind):
+                stale_frame = self.frame.copy()
+                stale_frame[250:320, 1430:1515] = 20
+                stale_frame[286:310, 1450:1495:4] = 240
+                track = hotel_door.DoorTrack(compensate=True)
+                track.lock(stale_frame, 1472, 286, kind)
+
+                live_frame = self.frame.copy()
+                live_frame[286:310, 1435:1485] = 190
+                word = SimpleNamespace(name=text, x=1460 - 320 - 40, y=289 - 140, width=80, height=28, confidence=0.92)
+                self.task.ocr.side_effect = lambda frame, w=word, **kw: [w] if frame.shape[:2] == (360, 1560) else []
+                with (
+                    patch.object(hotel_door, '_marker', return_value=True),
+                    patch.object(hotel_door, '_supply_marker', return_value=True),
+                ):
+                    # 第 1 帧失配：只记录候选并复核，不直接移动
+                    self.assertIsNone(hotel_door.door_action(live_frame, self.task, verified_prompt=True, track=track))
+                    self.assertEqual(track.door_stage, '旧模板失配，复核同门重采样')
+                    self.assertEqual(track.last_candidate, (1460, 289))
+                    # 若此时出现第二扇竞争门 -> 绝不刷新或切门
+                    rival = SimpleNamespace(name=text, x=620 - 320 - 40, y=289 - 140, width=80, height=28, confidence=0.92)
+                    self.task.ocr.side_effect = lambda frame, w=word, r=rival, **kw: [w, r] if frame.shape[:2] == (360, 1560) else []
+                    self.assertIsNone(hotel_door.door_action(live_frame, self.task, verified_prompt=True, track=track))
+                    self.assertEqual(track.refresh_count, 0)
+                    # 回到唯一门第 1+2 帧 -> 刷新模板并保留 origin_x=1472
+                    self.task.ocr.side_effect = lambda frame, w=word, **kw: [w] if frame.shape[:2] == (360, 1560) else []
+                    self.assertIsNone(hotel_door.door_action(live_frame, self.task, verified_prompt=True, track=track))
+                    act = hotel_door.door_action(live_frame, self.task, verified_prompt=True, track=track)
+                    self.assertEqual(act, ('对准' + kind, 'right'))
+                    self.assertEqual(track.door_stage, '同门模板已刷新')
+                    self.assertEqual((track.origin_x, track.origin_y), (1472, 286))
+                    self.assertEqual((track.x, track.y), (1460, 289))
+                    self.assertEqual(track.refresh_count, 1)
+
+    def test_large_turn_shift_expands_local_search_window_to_follow_same_door(self):
+        """大角度转向使门标水平位移 ~200px 时，按转向预期位移扩大局部搜索窗，立即续跟同一扇门。"""
+        self.tracking_hud()
+        # 在 (1670, 275) 绘制清晰门标文本并锁定，再模拟右转后同门移到 (1472, 286)
+        self.frame[275:299, 1648:1692] = 20
+        self.frame[280:294, 1656:1684:5] = 230
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame, 1670, 275, '补给门')
+        track.note_turn_shift(-198)
+
+        shifted = self.frame.copy()
+        shifted[275:299, 1648:1692] = 0
+        shifted[286:310, 1450:1494] = 20
+        shifted[291:305, 1458:1486:5] = 230
+        word = SimpleNamespace(name='补给商店', x=1472 - 320 - 40, y=286 - 140, width=80, height=28, confidence=0.90)
+        self.task.ocr.side_effect = lambda frame, **kw: [word] if frame.shape[:2] == (360, 1560) else []
+        with patch.object(hotel_door, '_marker', return_value=True), patch.object(hotel_door, '_supply_marker', return_value=True):
+            act = hotel_door.door_action(shifted, self.task, verified_prompt=True, track=track)
+        self.assertEqual(act, ('对准补给门', 'right'))
+        self.assertEqual(track.door_stage, '同一门已续跟')
+        self.assertEqual(track.last_turn_dx, 0)
