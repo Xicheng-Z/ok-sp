@@ -5,13 +5,14 @@ from time import monotonic
 
 from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
 from src.daily_flow.modules.coffee_reward import result_view
+from src.daily_flow.modules.coffee_order import (
+    BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, SYRUPS as _SYRUPS, recover_addin,
+)
 from src.daily_flow.ocr import read_region_words
 
-_BEANS = ('fruit', 'wine', 'wood')
-_CUPS = ('small', 'medium', 'large')
-_BASE_ADDINS = ('milk', 'ice', 'water')
-_SYRUPS = ('vanilla', 'nut', 'sugar')
 _EXTRAS = (*_BASE_ADDINS, *_SYRUPS)
+# 配料面板第一排是按钮布局，不表示只能选一个。冰块可与牛奶同时出现。
+_LIQUIDS = ('milk', 'water')
 _MARKS = {'fruit': (0, 0), 'wine': (1, 0), 'wood': (2, 0),
           'small': (0, 1), 'medium': (1, 1), 'large': (2, 1),
           'milk': (0, 0), 'water': (2, 0), 'vanilla': (0, 1),
@@ -91,10 +92,10 @@ def _skip_result(frame, task, find):
     return None
 
 
-def _order(frame, find):
+def _order(frame, find, *, features=None, report=None):
     # 在首行整条搜索各图标。杯型、配料和雪顶都可以省略；
     # 图标位置只用于排除重叠和检查漏认，不决定它是什么。
-    groups = (_BEANS, _CUPS, _BASE_ADDINS, _SYRUPS, ('cream',))
+    groups = (_BEANS, _CUPS, _LIQUIDS, ('ice',), _SYRUPS, ('cream',))
     items, positions = [], []
     for group in groups:
         found = []
@@ -104,6 +105,8 @@ def _order(frame, find):
             if point:
                 found.append((key, point[0]))
         if len(found) > 1 or (group is _BEANS and not found):
+            if report:
+                report('同类图标冲突：' + '、'.join(_NAMES[k] for k, _ in found) if found else '未匹配咖啡豆')
             return None
         if found:
             key, x = found[0]
@@ -112,10 +115,31 @@ def _order(frame, find):
             items.append(key)
             positions.append(x)
     # 对未被任何匹配解释的图标区做空白检查。未知配料不能当成没选配料。
-    for x in (204, 304, 404, 504):
-        if not any(abs(at - x) <= 39 for at in positions):
-            if frame[244:306, x-31:x+31, :3].std() > 15:
-                return None
+    missing = [x for x in (204, 304, 404, 504)
+               if not any(abs(at - x) <= 39 for at in positions)
+               and frame[244:306, x-31:x+31, :3].std() > 15]
+    if not missing:
+        return tuple(items)
+    if len(missing) != 1 or missing[0] == 204:
+        return None
+    x = missing[0]
+    if any(abs(at - x) < 46 for at in positions):
+        return None
+    key, detail = recover_addin(frame, features, x)
+    if key == 'water':
+        # 热水与牛奶同组。补认时保持与常规识别相同的顺序。
+        if any(k in _LIQUIDS for k in items) or any(
+                (at < x) != (k in _BEANS or k in _CUPS) for k, at in zip(items, positions)):
+            key, detail = None, '热水与已有配料或订单顺序冲突'
+    elif any(k in _SYRUPS for k in items):
+        key, detail = None, '已确认糖浆，剩余图标未确认'
+    if report:
+        report(f"第{(x-204)//100+1}格 · {detail}" + (f" · {_NAMES[key]}" if key in _EXTRAS else ""))
+    if key is None:
+        return None
+    # 与常规匹配返回相同顺序，避免点击前复核因识别路径切换而中止。
+    following = ('ice', *_SYRUPS, 'cream') if key == 'water' else ('cream',)
+    items.insert(next((i for i, k in enumerate(items) if k in following), len(items)), key)
     return tuple(items)
 
 
@@ -191,6 +215,7 @@ class Player:
         self.foam_armed = True
         self.order = None
         self.order_until = 0.
+        self.order_note = ''
         self.machine = None
         self.entered = False
         self.campaign_level = self.next_level = None
@@ -278,8 +303,16 @@ class Player:
                 self.order = None
             if extras and self.order and monotonic() > self.order_until:
                 return {'page': 'stuck', 'label': '当前订单已超时，停止配料'}
-            order = self.order or _order(frame, find)
-            if not order:
+
+            def report(detail):
+                if detail != self.order_note and callable(getattr(task, 'info_set', None)):
+                    task.info_set('咖啡订单复核', detail)
+                self.order_note = detail
+
+            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+            order = self.order or _order(frame, find, features=features, report=report)
+            # 确认是瓶子但口味待定时，仅允许选择明确的豆和杯，不缓存、不翻页。
+            if not order or ('?' in order and (not beans or not any(k in _CUPS for k in order))):
                 return {'page': 'unknown'}
             self.heated = False
             self.foam_armed = True
@@ -294,9 +327,11 @@ class Player:
                 candidates = [c for c in range(3) if read_region_words(
                     frame, task, 1444 + 145*c, 329, 1564 + 145*c, 361) == ('冰块',)]
                 if len(candidates) != 1:
+                    report('未能唯一定位冰块按钮')
                     return {'page': 'unknown'}
                 targets['ice'] = (candidates[0], 0)
             if len(set(targets.values())) != len(targets):
+                report('不同配料匹配到同一按钮，等待复核')
                 return {'page': 'unknown'}
             selected = _selections(frame, slots)
             if selected is None or selected - set(targets.values()):
@@ -306,6 +341,8 @@ class Player:
                 if (c, r) not in selected:
                     return {'page': panel, 'click': (1506+145*c, 277+226*r), 'label': _NAMES[key],
                             'cards': order}
+            if '?' in order:
+                return {'page': 'unknown'}
             if (find('next', 1590, 953, 1742, 1023, .80) and
                     (frame[974:1003, 1644:1721, :3].min(axis=2) > 155).sum() >= 90):
                 if beans:

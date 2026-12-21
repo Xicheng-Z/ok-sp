@@ -355,3 +355,154 @@ class AgentWindowTitleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FocusGameWindowTests(unittest.TestCase):
+    """Pure in-memory fake Win32 proving local Input subclass reuses native bring_to_front."""
+
+    def _run(self, *, trusted=True, latch=False, down=(), rows=None, foreground=55,
+             set_effect=None, exe="SilverPalaceClient-Win64-Shipping.exe", req=None, raise_enum=False):
+        # Import the actual ok-script 3.0.26 Input solely for class/method identity;
+        # no pynput controller is created because the policy subclass uses __new__.
+        from ok.child_session.agent_input import Input as NativeInput
+        import ok.child_session.agent_input as native_mod
+        rows = rows if rows is not None else {7: {"title": "SilverPalace ", "cls": "UnrealWindow", "visible": True, "pid": 1007}}
+        state = {"fg": foreground, "set_calls": [], "closed": [], "show": [], "topmost": [], "bring": [], "key": []}
+        wrapper_self = self
+
+        class Win:
+            def __init__(self):
+                self.hwnd = 7
+            def _matches(self, h):
+                r = rows.get(h)
+                return bool(r) and r["visible"] and r["title"].startswith("SilverPalace") and r["cls"] == "UnrealWindow"
+
+        def enum_windows(cb, _):
+            for h in list(rows):
+                keep = cb(h, None)
+                if keep is False:
+                    break
+            return True
+
+        def set_fg(h):
+            state["set_calls"].append(h)
+            if raise_enum:
+                raise RuntimeError("foreground lock")
+            if set_effect is not None:
+                set_effect(state, h)
+            else:
+                state["fg"] = h
+
+        gui = types.SimpleNamespace(
+            EnumWindows=enum_windows, GetForegroundWindow=lambda: state["fg"], IsWindow=lambda h: h in rows,
+            IsWindowVisible=lambda h: rows[h]["visible"], IsIconic=lambda h: False,
+            GetClassName=lambda h: rows[h]["cls"], GetWindowText=lambda h: rows[h]["title"],
+            SetForegroundWindow=set_fg, ShowWindow=lambda h, cmd: state["show"].append((h, cmd)),
+            BringWindowToTop=lambda h: state["bring"].append(h),
+            SetWindowPos=lambda h, after, *a: state["topmost"].append((h, after)),
+            PostMessage=lambda h, *a: state["closed"].append(h),
+            keybd_event=lambda *a: state["key"].append(a),
+            WindowFromPoint=lambda point: 999,
+            GetAncestor=lambda h, flag: h,
+        )
+        proc = types.SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, rows[h]["pid"]))
+        class PS:
+            def __init__(self, pid): self.pid = pid
+            def exe(self): return "C:/Game/" + (exe if self.pid == 1007 else "other.exe")
+        ps = types.SimpleNamespace(Process=PS)
+        # The local subclass must inherit the real native method implementation.
+        self.assertIs(wrapper._focus_policy_input(NativeInput).__class__.__mro__[1], NativeInput)
+        agent = types.SimpleNamespace(window=Win(), session=24, elevated=True, _ok_stop_latch=latch)
+        with patch.object(wrapper, "_guard_trusted_agent", return_value=object() if trusted else None), \
+             patch.object(wrapper, "_manual_pressed", side_effect=lambda a: set(down)), \
+             patch.dict(sys.modules, {"win32gui": gui, "win32process": proc, "psutil": ps, "win32con": types.SimpleNamespace(SW_RESTORE=9, GA_ROOT=2)}), \
+             patch.object(native_mod.time, "sleep", side_effect=lambda s: wrapper_self.assertEqual(s, native_mod.FRONT_SETTLE)):
+            reply = wrapper._focus_game_window(agent, input_base=NativeInput, req={} if req is None else req)
+        return reply, state
+
+    def test_trusted_unique_game_reuses_native_bring_to_front_with_no_side_effect_clear(self):
+        reply, st = self._run(foreground=55)
+        self.assertEqual(reply["ok"], True)
+        self.assertEqual(reply["focused"], True)
+        self.assertEqual(reply["hwnd"], 7)
+        self.assertEqual(reply["game_pid"], 1007)
+        self.assertEqual(reply["native"], "Input.bring_to_front")
+        # Upstream bring_to_front native retry calls SetForegroundWindow via our _clear.
+        self.assertEqual(st["set_calls"], [7])
+        self.assertEqual(st["fg"], 7)
+        self.assertEqual(st["closed"], [])
+        self.assertEqual(st["show"], [])
+        self.assertEqual(st["topmost"], [])
+        self.assertEqual(st["bring"], [])
+        self.assertEqual(st["key"], [])
+
+    def test_untrusted_latched_manual_never_calls_native_or_set_foreground(self):
+        for kwargs, reason in [({"trusted": False}, "untrusted_session"), ({"latch": True}, "safety_stop_latched"),
+                               ({"down": (69,)}, "manual_input")]:
+            with self.subTest(reason=reason):
+                reply, st = self._run(**kwargs)
+                self.assertFalse(reply["ok"]); self.assertFalse(reply["focused"])
+                self.assertEqual(reply["reason"], reason)
+                self.assertEqual(st["set_calls"], [])
+                self.assertEqual(st["fg"], 55)
+
+    def test_ambiguous_wrong_exe_title_or_req_never_calls_foreground(self):
+        dup = {7: {"title": "SilverPalace ", "cls": "UnrealWindow", "visible": True, "pid": 1007},
+               8: {"title": "SilverPalace", "cls": "UnrealWindow", "visible": True, "pid": 1007}}
+        for kwargs, reason in [({"rows": dup}, "ambiguous_or_identity_changed"),
+                               ({"exe": "Other.exe"}, "identity_changed"),
+                               ({"req": {"hwnd": 8}}, "identity_changed"),
+                               ({"req": {"session": 23}}, "identity_changed")]:
+            with self.subTest(reason=reason, kwargs=kwargs):
+                reply, st = self._run(foreground=55, **kwargs)
+                self.assertFalse(reply["ok"]); self.assertEqual(reply["reason"], reason)
+                self.assertEqual(st["set_calls"], []); self.assertEqual(st["fg"], 55)
+
+    def test_native_retry_is_bounded_and_reports_honest_not_confirmed(self):
+        reply, st = self._run(foreground=55, set_effect=lambda s, h: None)
+        self.assertFalse(reply["ok"]); self.assertFalse(reply["focused"])
+        self.assertEqual(reply["reason"], "native_front_not_confirmed")
+        self.assertEqual(len(st["set_calls"]), 3)  # native FRONT_ATTEMPTS
+        self.assertEqual(st["fg"], 55)
+        self.assertEqual(st["closed"], []); self.assertEqual(st["topmost"], []); self.assertEqual(st["bring"], []); self.assertEqual(st["key"], [])
+        reply2, st2 = self._run(foreground=55, raise_enum=True)
+        self.assertFalse(reply2["ok"]); self.assertFalse(reply2["focused"])
+        self.assertEqual(reply2["reason"], "native_front_not_confirmed")
+        self.assertEqual(len(st2["set_calls"]), 3)
+
+    def test_policy_clear_never_closes_or_synthesizes_even_if_real_upstream_clear_would(self):
+        # Ensure the local subclass _clear is truly overridden and no pynput
+        # keyboard/mouse object is needed by the native focus path.
+        from ok.child_session.agent_input import Input as NativeInput
+        policy = wrapper._focus_policy_input(NativeInput)
+        self.assertIsInstance(policy, NativeInput)
+        self.assertNotEqual(policy._clear, NativeInput._clear)
+        self.assertFalse(hasattr(policy, "keyboard"))
+        self.assertFalse(hasattr(policy, "mouse"))
+        self.assertEqual(NativeInput._clear.__name__, "_clear")
+        self.assertTrue(hasattr(NativeInput, "bring_to_front"))
+
+    def test_installed_wrapper_front_capability_and_native_handler_delegate_safely(self):
+        # Wrapper installs no global Input._clear replacement and advertises its
+        # capability only to host side; handler routes native front through policy.
+        helper = AgentWindowTitleTests(methodName="test_install_links_window_helper_and_preserves_upstream_protocol_and_input")
+        self.addCleanup(helper.doCleanups)
+        # Reuse the isolated stub installer from the existing wrapper test class.
+        _Agent, server = AgentWindowTitleTests._install_stubbed(helper)
+        from ok.child_session import agent_input as ai
+        agent = types.SimpleNamespace(session=24, _ok_stop_latch=False, input=ai.Input(), window=types.SimpleNamespace(hwnd=7))
+        reply, payload = server.Agent.handle(agent, "ok_focus_capabilities", {})
+        self.assertEqual(payload, None)
+        self.assertEqual(reply["ok"], True)
+        self.assertEqual(reply["command"], "front")
+        self.assertEqual(reply["focus_policy"], wrapper.FOCUS_POLICY)
+        self.assertEqual(reply["session"], 24)
+        with patch.object(wrapper, "_focus_game_window", return_value={"ok": False, "focused": False, "reason": "identity_changed"}) as focus:
+            reply2, payload2 = server.Agent.handle(agent, "front", {"hwnd": 7, "session": 24})
+        self.assertEqual((reply2, payload2), ({"ok": False, "focused": False, "reason": "identity_changed"}, None))
+        self.assertEqual(focus.call_args.kwargs["req"], {"hwnd": 7, "session": 24})
+
+
+
+if __name__ == "__main__":
+    unittest.main()

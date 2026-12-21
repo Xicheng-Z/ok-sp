@@ -18,6 +18,8 @@ class Scene:
     reward_distance: int | None = field(default=None, compare=False)
     retry_point: tuple | None = None
     retry_label_cost: int | None = None
+    # 屏边提示只用于判断转动后是否有变化，不作为画内标记、距离或交互依据。
+    reward_edge: tuple | None = field(default=None, compare=False)
 
 
 def _read(task, frame, region):

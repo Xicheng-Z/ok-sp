@@ -25,7 +25,7 @@ class VineRewardTest(unittest.TestCase):
     def attempt(self, *samples, budget=5):
         reads = iter(samples)
         return claim_once(self.task, self.native, self.lease, self.journal,
-                          lambda: next(reads, None), self.guard, budget)
+                          lambda **_: next(reads, None), self.guard, budget)
 
     def test_exact_permission_limit_and_button(self):
         with patch.dict(self.task.config, {'自动领取红藤奖励': True, '本轮空闲行程上限': 5}, clear=True):

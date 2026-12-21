@@ -154,6 +154,30 @@ class VineTests(unittest.TestCase):
         markers.remove('p1_clear')
         self.assertNotIn('click', read())
 
+    def test_last_play_clear_one_relaxes_on_reread_pass_only(self):
+        markers = {'size', 'order', 'discard', 'play_off', 'd0'}
+        cards = tuple('aB qR qB 8Y 8B 6Y 5Y 2Y'.split())
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+
+        def hit(name, *region, **kw):
+            key = name.removeprefix('vine_')
+            if key == 'p1_clear':
+                return (1, 1) if kw['threshold'] <= .83 else None
+            return (1, 1) if key in markers else None
+
+        def read(read_pass):
+            player = vine.Player()
+            player.read_pass = read_pass
+            with patch.object(vine, 'read_hand', return_value=(cards, ())):
+                return player.step(frame, None, hit)
+
+        self.assertEqual(read(0), {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'})
+        state = read(1)
+        self.assertEqual((state['page'], state['discards'], state['plays'], state['action']),
+                         ('hand', 0, 1, 'play'))
+        markers.add('p2')
+        self.assertEqual(read(1), {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'})
+
     def test_challenge_rejects_moving_and_pressed_states(self):
         import numpy as np
         frame = np.zeros((1080,1920,3), np.uint8)

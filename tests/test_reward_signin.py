@@ -302,7 +302,7 @@ class SigninRewardTests(unittest.TestCase):
         self.assertEqual(observation.items[0].value, 'completed')
         self.assertIn('动作 8', report.summary())
 
-    def test_unified_task_registers_signin_not_placeholder(self):
+    def test_daily_excludes_signin_even_with_legacy_switch(self):
         import src
         class Base:
             def __init__(self):
@@ -327,10 +327,11 @@ class SigninRewardTests(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         task = module.DailyUnifiedTask()
-        modules = task.build_modules()
-        signin = [m for m in modules if getattr(m, 'module_id', '') == 'signin']
-        self.assertEqual(len(signin), 1)
-        self.assertIsInstance(signin[0], SignInModule)
+        self.assertNotIn('活动签到', task.default_config)
+        for config in (task.default_config, {**task.default_config, '活动签到': True}):
+            task.config = config
+            self.assertEqual([m.module_id for m in task.build_modules()],
+                             ['estate', 'mail', 'roam', 'detective'])
 
     def test_missing_mail_anchor_still_classifies_signin(self):
         profile = Profile(

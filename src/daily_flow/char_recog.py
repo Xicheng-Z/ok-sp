@@ -1,0 +1,665 @@
+"""《白银之城》纯视觉角色识别引擎（无输入副作用）。
+
+统一基于 1920×1080 归一化帧，提供四条只读识别通道，供旅馆/深渊/外部策略脚本调用：
+1. 选人页左侧 4×5 角色网格识别 (`recognize_roster_grid`)：
+   结合左上角元素图标先验 + 20 位官方头像无遮罩快速匹配 + 全局互斥分配，返回每个角色的
+   slug、中文名、点击中心 `(cx, cy)`、置信度、元素与可选等级。
+2. 旅馆选人页底部 4 槽位识别 (`recognize_hotel_slots`)：
+   判断 1~4 号槽位是空槽（`+`）还是已上阵角色及其身份、当前选中高亮槽位。
+3. 旅馆选卡/查看队列底部横排头像识别 (`recognize_hotel_bar`)：
+   识别 4 人编队顺序，可用于自动补全轮盘模板缓存。
+4. 左下角 4 人常驻轮盘识别 (`recognize_wheel`)：
+   带去角标圆形掩膜（屏蔽战斗中 `2/3/4` 按键角标与外圈光效），识别 12 点位当前主控及
+   2/3/4 号协战位，并支持用已知编队自学习未缓存角色的轮盘模板。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+import re
+from typing import Iterable
+
+import cv2
+import numpy as np
+
+from src.daily_flow.char_catalog import BY_ELEMENT, BY_SLUG, ELEMENTS, resolve_character, zh_name
+from src.resolution import normalize_frame
+
+DEFAULT_ASSETS_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'chars'
+DEFAULT_WHEEL_CACHE_DIR = Path(__file__).resolve().parents[2] / 'configs' / 'char_wheel_cache'
+
+# 1920×1080 实机标定常量 --------------------------------------------------------
+# 1. 旅馆「选择角色」左侧 4×5 网格
+ROSTER_COLS: tuple[int, ...] = (40, 184, 328, 472)
+ROSTER_ROWS: tuple[int, ...] = (122, 288, 454, 620, 786)
+ROSTER_CELL_W = 132
+ROSTER_CELL_H = 126
+ROSTER_LV_H = 30  # 紧贴卡片底部的 Lv.xx 栏高度
+
+# 2. 旅馆「选择角色」底部 4 槽位（主控 + 3 协战）与常用按钮
+HOTEL_SLOT_CENTERS: tuple[tuple[int, int], ...] = (
+    (726, 892),
+    (852, 892),
+    (964, 892),
+    (1076, 892),
+)
+HOTEL_SLOT_RADIUS = 44
+HOTEL_CLEAR_BUTTON = (1822, 808)
+HOTEL_RECOMMEND_BUTTON = (1675, 808)
+HOTEL_REGISTER_BUTTON = (1715, 988)
+
+# 3. 旅馆选卡/队列查看底栏横排 4 槽位
+HOTEL_BAR_CENTERS: tuple[tuple[int, int], ...] = (
+    (200, 972),
+    (322, 972),
+    (442, 972),
+    (564, 972),
+)
+
+# 4. 大世界/旅馆/战斗左下角 4 人常驻轮盘（上=主控，左=2，下=3，右=4）
+WHEEL_SLOTS: tuple[tuple[str, int, int, int, bool], ...] = (
+    ('active', 196, 800, 34, False),
+    ('slot2', 118, 902, 30, True),
+    ('slot3', 222, 982, 30, True),
+    ('slot4', 296, 882, 30, True),
+)
+
+_LEVEL_RE = re.compile(r'Lv\.?\s*(\d{1,3})', re.I)
+
+
+@dataclass(frozen=True)
+class RosterCard:
+    row: int
+    col: int
+    slug: str
+    zh_name: str
+    element: str
+    center: tuple[int, int]
+    box: tuple[int, int, int, int]
+    score: float
+    second_score: float
+    element_score: float
+    level: int | None = None
+
+    @property
+    def margin(self) -> float:
+        return self.score - self.second_score
+
+    def to_dict(self) -> dict:
+        return {
+            'row': self.row,
+            'col': self.col,
+            'slug': self.slug,
+            'zh_name': self.zh_name,
+            'element': self.element,
+            'center': list(self.center),
+            'box': list(self.box),
+            'score': round(self.score, 4),
+            'margin': round(self.margin, 4),
+            'element_score': round(self.element_score, 4),
+            'level': self.level,
+        }
+
+
+@dataclass(frozen=True)
+class SlotState:
+    index: int                     # 0=主控(1号位), 1..3=协战/2..4号位
+    center: tuple[int, int]
+    occupied: bool
+    slug: str | None
+    zh_name: str | None
+    score: float
+    margin: float
+
+    def to_dict(self) -> dict:
+        return {
+            'index': self.index,
+            'center': list(self.center),
+            'occupied': self.occupied,
+            'slug': self.slug,
+            'zh_name': self.zh_name,
+            'score': round(self.score, 4),
+            'margin': round(self.margin, 4),
+        }
+
+
+@dataclass(frozen=True)
+class TeamState:
+    active: str | None             # 主控/1号位 slug
+    members: tuple[str | None, ...]  # 4 槽位完整顺序
+    source: str                    # 'wheel' | 'hotel_bar' | 'hotel_slots' | 'ocr'
+    confidence: float              # 已识别槽位中的最低分
+
+    def to_dict(self) -> dict:
+        return {
+            'active': self.active,
+            'active_zh': zh_name(self.active) if self.active else None,
+            'members': list(self.members),
+            'members_zh': [zh_name(m) if m else None for m in self.members],
+            'source': self.source,
+            'confidence': round(self.confidence, 4),
+        }
+
+
+def _imread_unicode(path: Path) -> np.ndarray | None:
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except OSError:
+        return None
+
+
+def _imwrite_unicode(path: Path, img: np.ndarray) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ok, buf = cv2.imencode('.png', img)
+        if not ok:
+            return False
+        buf.tofile(str(path))
+        return True
+    except OSError:
+        return False
+
+
+def _prepare_frame(frame: np.ndarray) -> np.ndarray:
+    if frame is None or getattr(frame, 'ndim', 0) != 3 or frame.shape[2] < 3:
+        raise ValueError('无效画面帧，需要 BGR 三通道图像')
+    norm = normalize_frame(frame)
+    return norm[:, :, :3]
+
+
+def _unique_assign(
+    candidates_by_cell: list[dict[str, float]],
+    *,
+    min_score: float = 0.0,
+) -> dict[int, tuple[str, float, float]]:
+    """按最高分贪心做全局一对一互斥分配，同时计算次优分。"""
+    pairs: list[tuple[float, int, str]] = []
+    for idx, scores in enumerate(candidates_by_cell):
+        for slug, sc in scores.items():
+            if sc >= min_score:
+                pairs.append((sc, idx, slug))
+    pairs.sort(reverse=True)
+    assigned: dict[int, tuple[str, float, float]] = {}
+    used: set[str] = set()
+    for sc, idx, slug in pairs:
+        if idx in assigned or slug in used:
+            continue
+        others = [v for k, v in candidates_by_cell[idx].items() if k != slug]
+        second = max(others) if others else 0.0
+        assigned[idx] = (slug, sc, second)
+        used.add(slug)
+        if len(assigned) == len(candidates_by_cell):
+            break
+    return assigned
+
+
+@lru_cache(maxsize=8)
+def _circle_mask(size: int, *, radius_ratio: float = 0.43, mask_bottom_left_keycap: bool = False) -> np.ndarray:
+    yy, xx = np.ogrid[:size, :size]
+    c = (size - 1) / 2.0
+    m = ((xx - c) ** 2 + (yy - c) ** 2) <= (size * radius_ratio) ** 2
+    if mask_bottom_left_keycap:
+        m &= ~((xx < size * 0.36) & (yy > size * 0.60))
+    return m.astype(np.uint8) * 255
+
+
+class CharacterRecognizer:
+    """加载本地角色头像/元素/轮盘模板，提供多通道角色识别。"""
+
+    def __init__(
+        self,
+        assets_dir: Path | str | None = None,
+        wheel_cache_dir: Path | str | None = None,
+    ):
+        self.assets_dir = Path(assets_dir) if assets_dir is not None else DEFAULT_ASSETS_DIR
+        self.wheel_cache_dir = Path(wheel_cache_dir) if wheel_cache_dir is not None else DEFAULT_WHEEL_CACHE_DIR
+        self.avatars: dict[str, np.ndarray] = {}
+        self.elements: dict[str, np.ndarray] = {}
+        self.wheel_templates: dict[str, np.ndarray] = {}
+        self._roster_bank: dict[int, dict[str, np.ndarray]] = {}
+        self._circle_bank: dict[int, dict[str, np.ndarray]] = {}
+        self._wheel_bank: dict[int, dict[str, np.ndarray]] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        self.avatars.clear()
+        self.elements.clear()
+        self.wheel_templates.clear()
+        self._roster_bank.clear()
+        self._circle_bank.clear()
+        self._wheel_bank.clear()
+
+        av_dir = self.assets_dir / 'avatars'
+        if av_dir.is_dir():
+            for p in sorted(av_dir.glob('*.png')):
+                if p.stem in BY_SLUG:
+                    img = _imread_unicode(p)
+                    if img is not None:
+                        self.avatars[p.stem] = img
+
+        el_dir = self.assets_dir / 'elements'
+        if el_dir.is_dir():
+            for p in sorted(el_dir.glob('*.png')):
+                if p.stem in ELEMENTS:
+                    img = _imread_unicode(p)
+                    if img is not None:
+                        self.elements[p.stem] = img
+
+        for folder in (self.assets_dir / 'wheel', self.wheel_cache_dir):
+            if folder.is_dir():
+                for p in sorted(folder.glob('*.png')):
+                    if p.stem in BY_SLUG:
+                        img = _imread_unicode(p)
+                        if img is not None:
+                            self.wheel_templates[p.stem] = img
+
+        self._build_banks()
+
+    def _build_banks(self) -> None:
+        # 左侧列表卡片用纯内脸裁切 [10:82, 10:82]（避开圆形黑边，走 OpenCV 无掩膜 SIMD 极速路径）
+        for sz in (44, 52, 60, 72):
+            self._roster_bank[sz] = {
+                slug: cv2.resize(img[10:82, 10:82], (sz, sz), interpolation=cv2.INTER_AREA)
+                for slug, img in self.avatars.items()
+            }
+        # 圆形头像（旅馆底栏 / 底部 4 槽）
+        for sz in (56, 64, 72):
+            self._circle_bank[sz] = {
+                slug: cv2.resize(img, (sz, sz), interpolation=cv2.INTER_AREA)
+                for slug, img in self.avatars.items()
+            }
+        # 左下角轮盘头像
+        for sz in (54, 60, 68):
+            self._wheel_bank[sz] = {
+                slug: cv2.resize(img, (sz, sz), interpolation=cv2.INTER_AREA)
+                for slug, img in self.wheel_templates.items()
+            }
+
+    def detect_card_element(self, frame: np.ndarray, x0: int, y0: int) -> tuple[str | None, float]:
+        """识别角色卡左上角的元素徽章。"""
+        if not self.elements:
+            return None, 0.0
+        roi = frame[y0:y0 + 36, x0:x0 + 36]
+        if roi.shape[0] < 24 or roi.shape[1] < 24:
+            return None, 0.0
+        best_elem, best_score = None, -1.0
+        for elem, tpl in self.elements.items():
+            for sz in (24, 28):
+                t = tpl if tpl.shape[0] == sz else cv2.resize(tpl, (sz, sz), interpolation=cv2.INTER_AREA)
+                v = float(cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED).max())
+                if v > best_score:
+                    best_elem, best_score = elem, v
+        return best_elem, max(0.0, best_score)
+
+    def recognize_roster_grid(
+        self,
+        frame: np.ndarray,
+        *,
+        cols: tuple[int, ...] = ROSTER_COLS,
+        rows: tuple[int, ...] = ROSTER_ROWS,
+        cell_w: int = ROSTER_CELL_W,
+        cell_h: int = ROSTER_CELL_H,
+        task=None,
+        read_levels: bool = False,
+        min_score: float = 0.52,
+        element_gate: float = 0.58,
+    ) -> list[RosterCard]:
+        """识别左侧角色选择网格中所有非空卡片，返回角色与点击坐标。"""
+        img = _prepare_frame(frame)
+        if not self.avatars:
+            return []
+
+        raw_cells: list[tuple[int, int, int, int, str | None, float, dict[str, float]]] = []
+        for r_idx, y0 in enumerate(rows):
+            for c_idx, x0 in enumerate(cols):
+                patch = img[y0:y0 + cell_h, x0:x0 + cell_w]
+                if patch.shape[:2] != (cell_h, cell_w):
+                    continue
+                # 空格子在深色底板上标准差与亮度极低
+                if float(patch.std()) < 15.0 or float(patch.mean()) < 25.0:
+                    continue
+                elem, elem_sc = self.detect_card_element(img, x0, y0)
+                if elem and elem_sc >= element_gate:
+                    cands: Iterable[str] = [s for s in BY_ELEMENT.get(elem, ()) if s in self.avatars]
+                else:
+                    cands = self.avatars.keys()
+
+                scores: dict[str, float] = {}
+                for slug in cands:
+                    best = -1.0
+                    for sz, tpls in self._roster_bank.items():
+                        v = float(cv2.matchTemplate(patch, tpls[slug], cv2.TM_CCOEFF_NORMED).max())
+                        if v > best:
+                            best = v
+                    scores[slug] = best
+                # 若受元素先验限制但匹配分偏低，退回全量 20 角色复核避免误滤
+                if scores and max(scores.values()) < 0.58 and len(scores) < len(self.avatars):
+                    for slug in self.avatars:
+                        if slug in scores:
+                            continue
+                        best = -1.0
+                        for sz, tpls in self._roster_bank.items():
+                            v = float(cv2.matchTemplate(patch, tpls[slug], cv2.TM_CCOEFF_NORMED).max())
+                            if v > best:
+                                best = v
+                        scores[slug] = best
+                raw_cells.append((r_idx, c_idx, x0, y0, elem, elem_sc, scores))
+
+        assigned = _unique_assign([item[6] for item in raw_cells], min_score=min_score)
+        cards: list[RosterCard] = []
+        for idx, (r_idx, c_idx, x0, y0, elem, elem_sc, _) in enumerate(raw_cells):
+            if idx not in assigned:
+                continue
+            slug, sc, sec = assigned[idx]
+            level = None
+            if read_levels and task is not None and callable(getattr(task, 'ocr', None)):
+                level = self._read_card_level(img, task, x0, y0 + cell_h, cell_w, ROSTER_LV_H)
+            info = BY_SLUG[slug]
+            cards.append(RosterCard(
+                row=r_idx,
+                col=c_idx,
+                slug=slug,
+                zh_name=info.zh_name,
+                element=info.element,
+                center=(x0 + cell_w // 2, y0 + cell_h // 2),
+                box=(x0, y0, x0 + cell_w, y0 + cell_h),
+                score=sc,
+                second_score=sec,
+                element_score=elem_sc,
+                level=level,
+            ))
+        return cards
+
+    @staticmethod
+    def _read_card_level(frame: np.ndarray, task, x0: int, y0: int, w: int, h: int) -> int | None:
+        from src.daily_flow.ocr import read_region_words
+        text = ''.join(read_region_words(frame, task, x0, y0, x0 + w, y0 + h))
+        m = _LEVEL_RE.search(text)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _is_empty_plus_slot(patch: np.ndarray) -> bool:
+        """检测旅馆选人底部圆槽是否为空白 `+` 槽位（兼容 1 号位蓝紫发光环）。"""
+        h, w = patch.shape[:2]
+        cy, cx = h // 2, w // 2
+        inner = patch[cy - 22:cy + 22, cx - 22:cx + 22]
+        gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
+        # 空白 `+` 槽特征：正中心十字局部最大亮线远亮于四个均匀暗象限
+        cross_peak = min(float(gray[18:26, 12:32].max(axis=0).mean()),
+                         float(gray[12:32, 18:26].max(axis=1).mean()))
+        quads = np.concatenate([
+            gray[4:16, 4:16].ravel(),
+            gray[4:16, 28:40].ravel(),
+            gray[28:40, 4:16].ravel(),
+            gray[28:40, 28:40].ravel(),
+        ])
+        if cross_peak > 155.0 and float(quads.mean()) < 75.0 and float(quads.std()) < 38.0:
+            return True
+        hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+        return float(hsv[:, :, 1].mean()) < 42.0 and float((gray < 75).mean()) > 0.62
+
+    def recognize_hotel_slots(
+        self,
+        frame: np.ndarray,
+        *,
+        centers: tuple[tuple[int, int], ...] = HOTEL_SLOT_CENTERS,
+        min_score: float = 0.58,
+    ) -> list[SlotState]:
+        """识别旅馆「选择角色」页面底部 4 个圆槽（主控 + 3 协战）的占用与角色身份。"""
+        img = _prepare_frame(frame)
+        occupied_indices: list[int] = []
+        cand_scores: list[dict[str, float]] = []
+        slot_flags: list[bool] = []
+
+        for idx, (cx, cy) in enumerate(centers):
+            hw = 46
+            patch = img[cy - hw:cy + hw, cx - hw:cx + hw]
+            if self._is_empty_plus_slot(patch):
+                slot_flags.append(False)
+                continue
+            slot_flags.append(True)
+            occupied_indices.append(idx)
+            scores: dict[str, float] = {}
+            for slug in self.avatars:
+                best = -1.0
+                for sz, tpls in self._circle_bank.items():
+                    if patch.shape[0] < sz or patch.shape[1] < sz:
+                        continue
+                    mask = _circle_mask(sz, radius_ratio=0.42)
+                    v = float(cv2.matchTemplate(patch, tpls[slug], cv2.TM_CCOEFF_NORMED, mask=mask).max())
+                    if v > best:
+                        best = v
+                scores[slug] = best
+            cand_scores.append(scores)
+
+        assigned = _unique_assign(cand_scores, min_score=min_score)
+        occ_map = {slot_idx: assigned.get(pos) for pos, slot_idx in enumerate(occupied_indices)}
+        results: list[SlotState] = []
+        for idx, (cx, cy) in enumerate(centers):
+            if not slot_flags[idx]:
+                results.append(SlotState(idx, (cx, cy), False, None, None, 0.0, 0.0))
+            else:
+                match = occ_map.get(idx)
+                if match is None:
+                    results.append(SlotState(idx, (cx, cy), True, None, None, 0.0, 0.0))
+                else:
+                    slug, sc, sec = match
+                    results.append(SlotState(idx, (cx, cy), True, slug, zh_name(slug), sc, sc - sec))
+        return results
+
+    def recognize_hotel_bar(
+        self,
+        frame: np.ndarray,
+        *,
+        centers: tuple[tuple[int, int], ...] = HOTEL_BAR_CENTERS,
+        min_score: float = 0.55,
+    ) -> TeamState | None:
+        """识别旅馆选卡/查看队列页底部横排 4 头像（1 号位可能带强白光，兼容 72% 上半区匹配）。"""
+        img = _prepare_frame(frame)
+        if not self.avatars:
+            return None
+        cand_scores: list[dict[str, float]] = []
+        for cx, cy in centers:
+            patch = img[max(0, cy - 44):min(1080, cy + 44), max(0, cx - 48):min(1920, cx + 48)]
+            # 若底部被隐私黑块截断（如离线测试图），自动改用可见上半区匹配
+            black_rows = (patch.max(axis=(1, 2)) == 0)
+            valid_h = int(np.argmax(black_rows)) if black_rows.any() else patch.shape[0]
+            clipped = valid_h < patch.shape[0] - 8
+            use_patch = patch[:max(40, valid_h), :] if clipped else patch
+            scores: dict[str, float] = {}
+            for slug in self.avatars:
+                best = -1.0
+                for sz, tpls in self._circle_bank.items():
+                    tpl = tpls[slug]
+                    mask = _circle_mask(sz, radius_ratio=0.43)
+                    if clipped:
+                        cut = min(sz, max(36, int(sz * 0.72)))
+                        tpl, mask = tpl[:cut, :], mask[:cut, :]
+                    if use_patch.shape[0] < tpl.shape[0] or use_patch.shape[1] < tpl.shape[1]:
+                        continue
+                    v = float(cv2.matchTemplate(use_patch, tpl, cv2.TM_CCOEFF_NORMED, mask=mask).max())
+                    if v > best:
+                        best = v
+                scores[slug] = best
+            cand_scores.append(scores)
+
+        assigned = _unique_assign(cand_scores, min_score=min_score)
+        if not assigned:
+            return None
+        members: list[str | None] = []
+        confs: list[float] = []
+        for idx in range(len(centers)):
+            m = assigned.get(idx)
+            if m:
+                members.append(m[0])
+                confs.append(m[1])
+            else:
+                members.append(None)
+        return TeamState(
+            active=members[0],
+            members=tuple(members),
+            source='hotel_bar',
+            confidence=min(confs) if confs else 0.0,
+        )
+
+    def recognize_wheel(
+        self,
+        frame: np.ndarray,
+        *,
+        min_score: float = 0.75,
+        min_margin: float = 0.08,
+    ) -> TeamState | None:
+        """识别左下角 4 人常驻轮盘（12 点位为主控，2/3/4 号位带去角标圆形掩膜）。"""
+        img = _prepare_frame(frame)
+        if not self.wheel_templates:
+            return None
+        cand_scores: list[dict[str, float]] = []
+        for _, cx, cy, half, nokey in WHEEL_SLOTS:
+            hw = half + 8
+            patch = img[max(0, cy - hw):min(1080, cy + hw), max(0, cx - hw):min(1920, cx + hw)]
+            black_rows = (patch.max(axis=(1, 2)) == 0)
+            if black_rows.any() and int(np.argmax(black_rows)) < 48:
+                cand_scores.append({})
+                continue
+            scores: dict[str, float] = {}
+            for slug in self.wheel_templates:
+                best = -1.0
+                for sz, tpls in self._wheel_bank.items():
+                    if patch.shape[0] < sz or patch.shape[1] < sz:
+                        continue
+                    mask = _circle_mask(sz, radius_ratio=0.42, mask_bottom_left_keycap=nokey)
+                    v = float(cv2.matchTemplate(patch, tpls[slug], cv2.TM_CCOEFF_NORMED, mask=mask).max())
+                    if v > best:
+                        best = v
+                scores[slug] = best
+            cand_scores.append(scores)
+
+        assigned = _unique_assign(cand_scores, min_score=min_score)
+        members: list[str | None] = []
+        confs: list[float] = []
+        for idx in range(len(WHEEL_SLOTS)):
+            match = assigned.get(idx)
+            if match and (match[1] - match[2] >= min_margin or len(self.wheel_templates) == 1):
+                members.append(match[0])
+                confs.append(match[1])
+            else:
+                members.append(None)
+        if not any(members):
+            return None
+        return TeamState(
+            active=members[0],
+            members=tuple(members),
+            source='wheel',
+            confidence=min(confs) if confs else 0.0,
+        )
+
+    def learn_wheel_from_frame(self, frame: np.ndarray, members: tuple[str | None, ...]) -> list[str]:
+        """在已知当前 4 人编队顺序时，将左下角轮盘裁图缓存为后续轮盘识别模板。"""
+        img = _prepare_frame(frame)
+        saved: list[str] = []
+        for (_, cx, cy, half, _), slug in zip(WHEEL_SLOTS, members):
+            if not slug or slug not in BY_SLUG:
+                continue
+            patch = img[cy - half:cy + half, cx - half:cx + half]
+            if patch.shape[0] != half * 2 or patch.shape[1] != half * 2:
+                continue
+            if (patch.max(axis=2) == 0).mean() > 0.15:
+                continue
+            tpl = cv2.resize(patch, (60, 60), interpolation=cv2.INTER_AREA)
+            out = self.wheel_cache_dir / f'{slug}.png'
+            if _imwrite_unicode(out, tpl):
+                self.wheel_templates[slug] = tpl
+                saved.append(slug)
+        if saved:
+            self._build_banks()
+        return saved
+
+    @staticmethod
+    def read_selected_preview(frame: np.ndarray, task) -> dict:
+        """读取选人页中央角色预览区的中文名与旅馆流派标签（作为高置信度 OCR 核验）。"""
+        from src.daily_flow.ocr import read_region_words
+        img = _prepare_frame(frame)
+        name_text = ''.join(read_region_words(img, task, 1120, 540, 1460, 610))
+        tag_words = read_region_words(img, task, 1065, 615, 1340, 675)
+        info = resolve_character(name_text)
+        return {
+            'raw_name': name_text,
+            'slug': info.slug if info else None,
+            'zh_name': info.zh_name if info else None,
+            'tags': tuple(w for w in tag_words if w and not w.lower().startswith('level')),
+        }
+
+
+def select_lineup(
+    cards: Iterable[RosterCard],
+    *,
+    desired: Iterable[str] = (),
+    preferred_element: str | None = None,
+    preferred_tags: Iterable[str] = (),
+    size: int = 4,
+) -> list[RosterCard]:
+    """根据策略从已识别卡片列表中选出按 1~4 号位排好序的目标阵容。
+
+    - 若指定了 `desired`（中英文名或 slug 列表），严格按顺序优先放入对应槽位；
+    - 剩余空位按「1号主控优先 striker/高星/高等级/匹配元素与流派，2~4号补 breaker/support/healer」自动补齐。
+    """
+    by_slug = {c.slug: c for c in cards}
+    picked: list[RosterCard] = []
+    used: set[str] = set()
+
+    for raw in desired:
+        info = resolve_character(raw)
+        if info and info.slug in by_slug and info.slug not in used:
+            picked.append(by_slug[info.slug])
+            used.add(info.slug)
+            if len(picked) >= size:
+                return picked
+
+    pref_tags = set(preferred_tags)
+    remaining = [c for c in cards if c.slug not in used]
+
+    while len(picked) < size and remaining:
+        is_lead = (len(picked) == 0)
+        lead_elem = BY_SLUG[picked[0].slug].element if picked else preferred_element
+        picked_roles = {BY_SLUG[c.slug].role for c in picked}
+
+        def score_card(card: RosterCard) -> tuple:
+            info = BY_SLUG[card.slug]
+            pts = 0.0
+            if is_lead:
+                if info.role == 'striker':
+                    pts += 50.0
+                elif info.role == 'breaker':
+                    pts += 20.0
+            else:
+                if info.role == 'healer' and 'healer' not in picked_roles:
+                    pts += 35.0
+                elif info.role == 'breaker' and 'breaker' not in picked_roles:
+                    pts += 32.0
+                elif info.role == 'support':
+                    pts += 28.0
+                elif info.role == 'striker':
+                    pts += 10.0
+            if preferred_element and info.element == preferred_element:
+                pts += 25.0
+            elif not is_lead and lead_elem and info.element == lead_elem:
+                pts += 12.0
+            if pref_tags:
+                pts += 10.0 * len(pref_tags.intersection(info.hotel_tags))
+            pts += 8.0 if info.rarity >= 5 else 0.0
+            if card.level is not None:
+                pts += card.level * 0.6
+            # 列表靠前的卡在游戏内默认按等级降序排列，轻微加分作为平手打破
+            rank_bias = -(card.row * 4 + card.col) * 0.5
+            return (pts + rank_bias, card.score)
+
+        best = max(remaining, key=score_card)
+        picked.append(best)
+        used.add(best.slug)
+        remaining.remove(best)
+
+    return picked

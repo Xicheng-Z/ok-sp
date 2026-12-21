@@ -1231,8 +1231,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(emitted, [])
 
     def test_child_session_startup_is_manual_not_automatic(self):
-        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
         self._run_install_isolated(rt.install)
+        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
         # app launch / periodic refresh: never auto sign in a child session.
         tab = ChildSessionTab.__new__(ChildSessionTab)
         tab._disposed = False; tab._auto_start_checked = False; tab._starting = False
@@ -1336,12 +1336,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(stopped, [True])
         self.assertFalse(tab4._ok_user_connect)
         self.assertIsNone(tab4._ok_consent_generation)
-        # Installed wrappers are present.
-        self.assertEqual(ChildSessionTab.start_session.__name__, 'start_session_manual')
-        self.assertEqual(ChildSessionTab.toggle_session.__name__, 'toggle_session_manual')
-        self.assertEqual(ChildSessionTab._maybe_auto_start.__name__, 'maybe_auto_start_disabled')
-        self.assertEqual(ChildSessionTab._on_start_requested.__name__, 'on_start_requested_wrapper')
-        self.assertEqual(ChildSessionTab._on_disconnected.__name__, 'on_disconnected_reset')
+        native = ChildSessionTab.__base__
+        self.assertEqual(native.__module__, "ok.ui.qt.child_session.child_session_tab")
+        for name in ("start_session", "toggle_session", "_maybe_auto_start",
+                     "_on_start_requested", "_on_disconnected", "_apply_status"):
+            self.assertIsNot(getattr(ChildSessionTab, name), getattr(native, name))
 
     def test_launcher_window_discovery_requires_one_verified_visible_launcher(self):
         from src import child_session_agent as aw
@@ -1456,6 +1455,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         class App:
             def __init__(self, config):
                 self.config = config
+                from ok.task.TaskExecutor import TaskExecutor
+                from ok.core.start_controller import StartController
+                self.task_executor = object.__new__(TaskExecutor)
+                self.app = SimpleNamespace(start_controller=object.__new__(StartController))
+                self.should_init_task_manager_headless = lambda: False
                 self.device_manager = SimpleNamespace(
                     child_session_config=config.get("child_session"), interaction=None,
                     capture_method=None, hwnd_window=None, _temp_capture=None,
@@ -1515,11 +1519,20 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertIs(dm_module.ChildSessionInteraction, rt.ChildSessionAdapter)
         client = FakeClient()
         window = ChildSessionWindow(client, __import__("threading").Event())
-        self.assertEqual(window.visible_monitors, [])
         capture = ChildSessionCaptureMethod(client, window, __import__("threading").Event())
+        rt.ChildSessionAdapter(capture, window, client)
+        self.assertEqual(window.visible_monitors, [])
+        self.assertNotIn("get_frame_for_probe", vars(ChildSessionCaptureMethod))
+        self.assertNotIn("get_frame", vars(ChildSessionCaptureMethod))
         frame = np.zeros((1080, 1920, 3), np.uint8)
         client.frame = lambda: frame
         self.assertIs(capture.get_frame_for_probe(.04), frame)
+        self.assertEqual((capture.width, capture.height), (1920, 1080))
+        client.frame = lambda: np.zeros((360, 640, 4), np.uint8)
+        self.assertEqual(capture.get_frame_for_probe(.04).shape, (360, 640, 3))
+        self.assertEqual((capture.width, capture.height), (640, 360))
+        client.frame = lambda: np.zeros((5, 5, 3), np.uint8)
+        self.assertIsNone(capture.get_frame_for_probe(.04))
         def broken():
             raise OSError("agent lost")
         client.frame = broken
@@ -1530,8 +1543,26 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(agent_input.Input.click.__name__, "safe_click")
         self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
         self.assertEqual(agent_server.Agent.__init__.__name__, "agent_init")
+
+    def test_child_hooks_are_idempotent_and_private_to_one_app(self):
         from ok.core.start_controller import StartController
-        self.assertTrue(callable(getattr(StartController._start_child_session, "__wrapped__", None)))
+        from ok.task.TaskExecutor import TaskExecutor
+        native_start = StartController._start_child_session
+        native_prepare = TaskExecutor._prepare_task_for_run
+        controller = object.__new__(StartController)
+        executor = object.__new__(TaskExecutor)
+        app = SimpleNamespace(task_executor=executor, app=SimpleNamespace(start_controller=controller),
+                              should_init_task_manager_headless=lambda: False)
+        rt.prepare_child_app(app)
+        start, prepare = controller._start_child_session, executor._prepare_task_for_run
+        rt.prepare_child_app(app)
+        self.assertIs(start, controller._start_child_session)
+        self.assertIs(prepare, executor._prepare_task_for_run)
+        self.assertIs(start.__wrapped__, native_start)
+        self.assertIs(prepare.__wrapped__, native_prepare)
+        self.assertIs(StartController._start_child_session, native_start)
+        self.assertIs(TaskExecutor._prepare_task_for_run, native_prepare)
+
 
     def test_agent_wrapper_routes_launcher_commands_without_moving_cursor_for_info(self):
         from src import child_session_agent as aw
@@ -1811,6 +1842,39 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 driver.confirmed(BONUS)
                 self.assertIsNone(driver.point)
         adapter.on_destroy()
+
+
+    def test_t80_launch_wait_timeout_recovers_existing_elevated_window_readonly_without_relaunch(self):
+        from ok.util.logger import Logger
+        cases = [
+            ({"exists": True, "elevated": True, "session": 24}, True),
+            ({"exists": True, "elevated": False, "session": 24}, False),
+            ({"exists": True, "elevated": True, "session": 23}, False),
+            ({"exists": False, "elevated": True, "session": 24}, False),
+            ({}, False),
+        ]
+        for late, expected in cases:
+            with self.subTest(late=late):
+                calls = []
+                class Client:
+                    def call(self, cmd):
+                        calls.append(cmd)
+                        assert cmd == 'window_info'
+                        if len(calls) == 1:
+                            return {'exists': False, 'elevated': True, 'session': 24}
+                        return dict(late)
+                entered = []
+                tab = SimpleNamespace(_ok_autostart_thread=None)
+                with patch.object(rt, 'start_game_via_launcher', return_value=False) as launch, \
+                     patch.object(rt, '_run_auto_entry_for_session', side_effect=lambda t, s, c: entered.append((s, c)) or True), \
+                     patch.object(Logger, 'get_logger', return_value=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)):
+                    rt._run_auto_launch_game(tab, 24, Client(), {'device': 'windows'}, 'D:/Game/SilverPalaceClient-Win64-Shipping.exe')
+                self.assertEqual(launch.call_count, 1)  # one launch attempt, never replayed
+                self.assertEqual(calls.count('window_info'), 2)  # initial + one late read-only check
+                self.assertEqual(len(entered), 1 if expected else 0)
+                if expected:
+                    self.assertEqual(entered[0][0], 24)
+
 
 if __name__ == "__main__":
     unittest.main()

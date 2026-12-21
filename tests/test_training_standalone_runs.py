@@ -120,11 +120,11 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
         prepare.assert_called_once()  # 原单场接手流程照常进入，不领奖、不续战
         self.assertEqual(self.info()[tr.VERIFIED], '0/1')
 
-    def test_descriptions_separate_estimated_and_actual_balance_checks(self):
+    def test_budget_hint_is_short(self):
         text = self.task.config_description[tr.BUDGET]
-        self.assertIn('按预计余额', text)
-        self.assertIn('领奖前核对实际余额', text)
-        self.assertIn('入场前核对', text)
+        self.assertIn('含首场', text)
+        self.assertIn('多场必填', text)
+        self.assertLessEqual(len(text), 40)
 
 if __name__ == '__main__':
     unittest.main()

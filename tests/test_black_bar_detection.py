@@ -365,10 +365,10 @@ class TrackerTests(unittest.TestCase):
         tracker = ContentAreaTracker()
         for i in range(3):
             view = tracker.observe(self.bars(i))
-        masked = private_screenshot(view.normalize(self.bars(2)))
-        # 左下 UID 区、左上账号区、右上登录信息在识别坐标中全部遮住。
-        for l, t, r, b in ((0, 995, 530, 1080), (0, 0, 824, 336), (1430, 0, 1920, 117)):
-            self.assertEqual(int(masked[t:b, l:r].max()), 0)
+        normalized = view.normalize(self.bars(2))
+        masked = private_screenshot(normalized)
+        self.assertTrue(np.array_equal(masked[:336], normalized[:336]))
+        self.assertEqual(int(masked[995:, :530].max()), 0)
 
 
 if __name__ == '__main__':

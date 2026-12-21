@@ -544,36 +544,6 @@ class PreflightTests(unittest.TestCase):
         track, reason = riding_tracks.preflight({riding_tracks.OPTION: option}, features, object())
         self.assertIn('缺少赛道', reason)
 
-    def test_riding_task_initialises_templates_from_a_frame_before_starting(self):
-        import sys
-        from unittest.mock import patch
-        from tests.test_coffee_pending_isolation import _ok_task_modules
-        stubs = _ok_task_modules()
-        if stubs:
-            self.enterContext(patch.dict(sys.modules, stubs))
-        from src.tasks import ActivityTask as module
-
-        def base_init(self, *args, **kwargs):
-            self.default_config, self.config_type, self.config_description = {}, {}, {}
-
-        started = []
-        features = FreshFeatureSet(self.default_names())
-        executor = type('Executor', (), {'feature_set': features})()
-        # 真实 ok-script 的 BaseTask.executor 是只读属性，用局部属性替身而不是赋值。
-        self.enterContext(patch.object(module.RidingTask, 'executor', property(lambda _: executor), create=True))
-        with patch.object(module.BaseTask, '__init__', base_init), patch.object(module, 'icon', return_value=None), \
-                patch.object(module._ActivityTask, 'run', lambda self: started.append(self.templates)):
-            task = module.RidingTask()
-            task.config = {**task.default_config, '领取次数': 0}
-            task.next_frame = lambda: object()
-            task.info_set = lambda *args: None
-            task.log_info = lambda *args, **kwargs: None
-            task.run()
-        self.assertTrue(features.sized)
-        self.assertEqual(len(started), 1)
-        # 本轮赛道与「仅测试首圈」在开始前冻结，中途改设置由 riding_tracks.of 停止。
-        self.assertEqual(task.riding_run, {'track': DEFAULT, 'single': False, 'proven': None, 'owner': None})
-
 
 if __name__ == '__main__':
     unittest.main()

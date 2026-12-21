@@ -3,7 +3,9 @@
 Runs inside the Windows child session in place of ok/child_session/agent.py.
 The upstream capture, protocol, launcher helpers and pynput backend stay intact.
 This wrapper only adds strict input preflight, held-key ownership, release on
-input error, and a read-only ok_probe command used by the host driver.
+input error, a read-only ok_probe command used by the host driver, and a local
+Input subclass that reuses native bring_to_front with a no-side-effect _clear for
+explicit-start foreground restore.
 """
 from __future__ import annotations
 
@@ -235,6 +237,101 @@ def _vks_for(agent, key):
 
 def _manual_pressed(agent, extra=()):
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
+
+
+FOCUS_POLICY = "native_no_side_effect_v1"
+
+
+def _focus_policy_input(input_base):
+    """Local Input subclass for guarded foreground restore, without global patches.
+
+    Inherit upstream 3.0.26 Input.bring_to_front, _blocker, _is_game/_pid and its
+    FRONT_ATTEMPTS/FRONT_SETTLE retry loop. Override ONLY _clear: upstream _clear can
+    close third-party #32770 dialogs, synthesize Alt to unlock SetForegroundWindow,
+    lift HWND_TOPMOST and BringWindowToTop, all forbidden for startup focus. This
+    policy merely asks Windows to foreground the already verified game hwnd.
+    Construct with __new__ so the native persistent pynput controllers are not created.
+    """
+    class FocusPolicyInput(input_base):
+        def _clear(self, hwnd, blocker, point):
+            try:
+                import win32gui
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+    return FocusPolicyInput.__new__(FocusPolicyInput)
+
+
+def _focus_game_window(agent, input_base=None, req=None):
+    """Guarded reuse of native Input.bring_to_front for explicit startup only.
+
+    Local eligibility is checked before calling the native method: trusted wrapped
+    Agent, stop latch clear, no manual key/button, requested hwnd/session match the
+    unique exact game window/exe/class/title/PID. No other window is closed, raised
+    or synthesized input. Native bring_to_front owns blocker checks/retries; the
+    returned focused flag is honest exact-hwnd foreground confirmation and is still
+    not recovery proof (host requires new window_info/ok_probe + fresh frame).
+    """
+    try:
+        req = req if isinstance(req, dict) else {}
+        if _guard_trusted_agent(agent) is None:
+            return {"ok": False, "focused": False, "reason": "untrusted_session"}
+        if getattr(agent, "_ok_stop_latch", False):
+            return {"ok": False, "focused": False, "reason": "safety_stop_latched"}
+        try:
+            if _manual_pressed(agent):
+                return {"ok": False, "focused": False, "reason": "manual_input"}
+        except Exception:
+            return {"ok": False, "focused": False, "reason": "manual_state_unknown"}
+        import psutil
+        import win32gui
+        import win32process
+        window = agent.window
+        hwnd = int(window.hwnd or 0)
+        expected_hwnd = req.get("hwnd")
+        expected_session = req.get("session")
+        if expected_hwnd is not None and int(expected_hwnd or 0) != hwnd:
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if expected_session is not None and int(expected_session or -1) != int(agent.session):
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if hwnd <= 0 or not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+            return {"ok": False, "focused": False, "reason": "window_not_ready"}
+        if win32gui.IsIconic(hwnd):
+            return {"ok": False, "focused": False, "reason": "window_not_ready"}
+        matches = []
+        def collect(candidate, _):
+            if window._matches(candidate):
+                matches.append(int(candidate))
+            return True
+        win32gui.EnumWindows(collect, None)
+        if len(matches) != 1 or matches[0] != hwnd:
+            return {"ok": False, "focused": False, "reason": "ambiguous_or_identity_changed"}
+        _, game_pid = win32process.GetWindowThreadProcessId(hwnd)
+        game_pid = int(game_pid or 0)
+        if game_pid <= 0:
+            return {"ok": False, "focused": False, "reason": "identity_unknown"}
+        try:
+            game_exe = os.path.basename(psutil.Process(game_pid).exe())
+        except Exception:
+            game_exe = ""
+        if game_exe.lower() != GAME_EXE.lower():
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if win32gui.GetClassName(hwnd) != GAME_CLASS or GAME_TITLE_PATTERN.search(win32gui.GetWindowText(hwnd) or "") is None:
+            return {"ok": False, "focused": False, "reason": "identity_changed"}
+        if input_base is None:
+            from ok.child_session import agent_input
+            input_base = agent_input.Input
+        native = _focus_policy_input(input_base)
+        native._log = lambda *args, **kwargs: None
+        native.bring_to_front(hwnd)
+        focused = bool(win32gui.GetForegroundWindow() == hwnd)
+        if focused:
+            return {"ok": True, "focused": True, "hwnd": hwnd, "game_pid": game_pid,
+                    "native": "Input.bring_to_front"}
+        return {"ok": False, "focused": False, "reason": "native_front_not_confirmed",
+                "hwnd": hwnd, "game_pid": game_pid, "native": "Input.bring_to_front"}
+    except Exception:
+        return {"ok": False, "focused": False, "reason": "focus_error"}
 
 
 def _latch_if_unsafe(agent, result):
@@ -819,6 +916,14 @@ def _install():
     def handle(self, cmd, req):
         if cmd == "ok_probe":
             return _agent_probe(self, req), None
+        if cmd == "ok_focus_capabilities":
+            # Capability handshake: old agents return unknown command and the host
+            # stops safely without ever sending native front to an unknown policy.
+            return {"ok": True, "command": "front", "focus_policy": FOCUS_POLICY, "session": int(self.session)}, None
+        if cmd == "front":
+            # Reuse native protocol command and Input.bring_to_front through the local
+            # no-side-effect subclass; never let legacy global front handler bypass it.
+            return _focus_game_window(self, input_base=Input, req=req), None
         if cmd == "launcher_info":
             return _launcher_control(invoke=False), None
         if cmd == "launcher_start":

@@ -17,6 +17,16 @@ class HotelEntryTests(unittest.TestCase):
     def read(self):
         return entry.entry_action(self.frame,self.task,lambda *a,**k:None)
 
+    def test_room_start_fallback_needs_exact_key_action_and_objective(self):
+        self.words.update({(1050,537,1300,590):'开启战斗',(72,287,365,328):'与目标交互后开启战斗',
+                           (870,505,1310,610):'F开启战斗'})
+        self.assertTrue(entry.room_start(self.frame,self.task))
+        for box,value in (((913,533,983,599),'E'),((870,505,1310,610),'F钩索'),
+                          ((870,505,1310,610),'开启战斗'),((72,287,365,328),'交互后结算本局'),
+                          ((1050,537,1300,590),'开启事件')):
+            with patch.dict(self.words,{box:value}):
+                self.assertFalse(entry.room_start(self.frame,self.task))
+
     def test_lobby_requires_hotel_layer_and_weekly_context(self):
         self.words[(100,29,297,98)] = entry.HOTEL
         self.words[(1115,947,1350,1011)] = entry.LAYER

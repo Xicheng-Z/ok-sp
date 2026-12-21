@@ -24,21 +24,21 @@ def observe(mode, frame, task, hit, local_only=False):
     local = ROUTES[mode].step(frame, task, hit)
     if local or local_only:
         return local
-    if hit('hud_h', 310, 25, 365, 88, .84) or hit('menu_anchor', 250, 255, 475, 355, .84):
+    if hit('hud_h', 310, 25, 365, 88, .80) or hit('menu_anchor', 250, 255, 475, 355, .80):
         page = read_pc(frame, task, task.executor.feature_set, 'roam').page
         if page == HOME:
             return 'menu', 'esc'
         if page == MENU:
-            city = hit('activity_city', *AREAS['city'], .84)
+            city = hit('activity_city', *AREAS['city'], .80)
             if city:
                 return 'city', city
         return None
-    hub = hit('activity_hub', *AREAS['hub'], .84) or hit('activity_hover', *AREAS['hub'], .86)
+    hub = hit('activity_hub', *AREAS['hub'], .75) or hit('activity_hover', *AREAS['hub'], .78)
     if hub and hit('activity_income', 425, 491, 617, 687, .83) and hit(
             'activity_insights', 1256, 491, 1510, 687, .83):
         return 'hub', hub
-    label = hit('activity_'+mode, *CARDS[mode])
-    if not label or not any(hit('activity_'+name, *box) for name, box in CARDS.items() if name != mode):
+    label = hit('activity_'+mode, *CARDS[mode], threshold=.72)
+    if not label or not any(hit('activity_'+name, *box, threshold=.72) for name, box in CARDS.items() if name != mode):
         return None
     art = hit('activity_'+mode+'_art', *CARD_ART[mode], threshold=.85)
     if not art or abs(art[0]-label[0]) > 38 or not 215 <= label[1]-art[1] <= 280:

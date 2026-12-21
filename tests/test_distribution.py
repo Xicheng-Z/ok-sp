@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
         from main import register_tasks
-        activities = ['CoffeeTask', 'VineTask', 'RidingTask']
+        activities = ['CoffeeTask', 'VineTask']
         for flags, names in [
                 ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
                 ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
@@ -27,6 +27,26 @@ class DistributionTests(TestCase):
         expected = list(tools['onetime_tasks'])
         register_tasks(tools)
         self.assertEqual(tools['onetime_tasks'], expected)
+
+    def test_retired_riding_shortcuts_do_not_start_other_tasks(self):
+        from main import resolve_task_args
+        for args, flags in [(['-t', '5'], {}), (['--task=05'], {}), (['-t5'], {}),
+                            (['--task', 'RidingTask'], {}), (['-t', '皇家骑术竞技赛（测试）'], {}),
+                            (['--activities', '-t', '3'], {'activities': True})]:
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, '骑术任务已移除'):
+                resolve_task_args(['main.py', *args], **flags)
+
+    def test_legacy_task_numbers_keep_their_meaning(self):
+        from main import resolve_task_args
+        for n, task in [(6, 'CombatTask'), (7, 'TrainingTask'), (8, 'HotelTask')]:
+            argv = ['main.py', '--child-session', '--task=' + str(n), '-e']
+            self.assertTrue(resolve_task_args(argv))
+            self.assertEqual(argv, ['main.py', '--child-session', '-e', '--task', task])
+        for flags in ({}, {'combat': True}, {'activities': True}):
+            argv = ['main.py', '-t', '1']
+            self.assertTrue(resolve_task_args(argv, **flags))
+            self.assertEqual(argv, ['main.py', '-t', '1'])
+            self.assertFalse(resolve_task_args(['main.py'], **flags))
 
     def test_approved_templates_present(self):
         folder = ROOT/'assets/templates'
@@ -91,12 +111,12 @@ class DistributionTests(TestCase):
         import numpy as np
         mask = build_config('test.exe')['screenshot_processor']
         for w,h,c in ((1920,1080,3),(1280,720,4),(2560,1440,3)):
-            # 块状纹理的无留边画面（纯色画面无法排除留边，会输出占位图）。
+            # 块状纹理的无留边画面。
             blocks = np.random.default_rng(w).integers(30,230,(18,32,c),dtype=np.uint8)
             frame = blocks[np.arange(h)*18//h][:,np.arange(w)*32//w]
             raw = frame.copy()
             visible = mask(frame)
             self.assertTrue(np.array_equal(frame,raw))
-            for x,y in ((110,1055),(600,220),(1780,55)):
-                self.assertTrue(np.all(visible[y*h//1080,x*w//1920,:3]==0))
+            self.assertTrue(np.array_equal(visible[:h//3], raw[:h//3]))
+            self.assertTrue(np.all(visible[1055*h//1080,110*w//1920,:3]==0))
             self.assertTrue(np.array_equal(visible[h//2,w//2],frame[h//2,w//2]))

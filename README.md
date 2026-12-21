@@ -15,12 +15,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.31 正式版" src="https://img.shields.io/badge/stable-v0.0.31-238636">
+  <img alt="v0.0.33 正式版" src="https://img.shields.io/badge/stable-v0.0.33-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases">公开版本下载</a> ·
+  <a href="#下载与更新">网盘下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">最新正式版</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -28,15 +28,24 @@
   <a href="THIRD_PARTY.md">版权与许可</a>
 </p>
 
-![ok-sp 一键日常任务页](docs/daily-ui.png)
-
 ## 下载与更新
 
-- [GitHub 最新正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest)：Windows x64，免费下载。安装版或便携版任选，便携版需完整解压。
-- [Mirror 酱](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp)：下载需要有效 CDK，不影响 GitHub 免费下载。
-- [百度网盘旧版备份](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)：v0.0.30，提取码 `qsrm`，仅供手动下载。
+### OK-SP v0.0.33 网盘下载
 
-图形启动器版在启动器里更新；HTTP 安装版和便携版在助手「关于」页检查更新。版本改动见 [Releases](https://github.com/Xicheng-Z/ok-sp/releases)。
+| Windows x64 便携版 | 提取码 |
+| --- | :---: |
+| [夸克网盘](https://pan.quark.cn/s/796e3aef804b) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1Ya26YE4gIcwUilZ0oNEgTw) | `4gxp` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9MIPKtEh9ybKczME4GjALpA1?pwd=9y5t) | `9y5t` |
+
+任选一个网盘下载 ZIP，完整解压后双击 `ok-sp.exe`。请勿直接在压缩包内运行。
+
+### 其他下载方式
+
+- [GitHub 最新正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 提供免费安装包和便携包。[查看历史版本与更新记录](https://github.com/Xicheng-Z/ok-sp/releases)。
+- [Mirror 酱](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp) 下载需要有效 CDK。
+
+图形启动器版在启动器里更新。HTTP 安装版和便携版可在助手「关于」页检查更新。
 
 ### 用 OK 脚本管家安装和自动更新
 
@@ -51,11 +60,15 @@
 
 ## 快速开始
 
-1. 打开简中 PC 客户端，使用无黑边的 16:9 游戏窗口，优先 1920×1080。
-2. 启动 `ok-sp.exe`，连接游戏窗口后，在「任务 → 手动」选任务并点击运行。连接本身不会开始领取。
+1. 启动 `ok-sp.exe` 即可打开助手。简中 PC 客户端建议使用无黑边的 16:9 窗口，优先 1920×1080。
+2. 在「任务 → 手动」选任务并点击运行。游戏未打开时，助手会尝试通过官方启动器启动并连接。需要登录或更新时请手动完成。
 3. 运行时不要遮挡游戏窗口或操作键鼠；按住 **F10** 可停止当前任务。
 
+![ok-sp 一键日常任务页](docs/daily-ui.png)
+
 ### 命令行自动启动
+
+骑术任务已下线。旧版的 `-t 5` 和 `--activities -t 3` 会停止并提示调整计划任务。默认列表的 `-t 6`、`-t 7`、`-t 8` 仍对应自动战斗、自动历练和希尔伯特旅馆。新建计划可直接用任务类名，例如 `-t TrainingTask`。
 
 普通桌面运行 `python main.py -t 1` 时，若当前权限不足，Windows 会先请求管理员授权。确认后，助手会连接已有游戏，或通过官方启动器启动游戏，再运行原列表中的第一个任务。可搭配 `--combat` 或 `--activities`。只想打开游戏时请直接使用官方启动器。
 
@@ -65,11 +78,11 @@
 
 ## 功能
 
-- **一键日常**：城市地产、活动签到、邮件、城中漫游与足迹，可选侦探行令及历练。
-- **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。
-- **实验与可选**：希尔伯特旅馆仍在测试；[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
+- **一键日常**：城市地产、邮件、城中漫游与足迹，可选侦探行令及历练。
+- **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈](docs/activities.md)。
+- **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 默认关闭自动选人，建议从旅馆大厅启动。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 
-> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。反馈问题时不要公开含账号信息的截图、配置或日志。
+> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图只固定遮挡左下 UID 区域。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
 
 ## 反馈与开发
 
@@ -77,10 +90,27 @@
 
 [开发约定](AGENTS.md) · [测试记录](TEST-RESULT.txt) · [依赖清单](DEPENDENCIES.md)
 
-## 开源许可
+## ❤️ 致谢
+
+### 贡献者
+
+<a href="https://github.com/Xicheng-Z/ok-sp/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Xicheng-Z/ok-sp" alt="ok-sp 贡献者头像，点击查看贡献记录">
+</a>
+
+感谢每一位提交代码、补充文档、参与实测和反馈问题的朋友。
+
+### 特别感谢
+
+- [ok-oldking/ok-script](https://github.com/ok-oldking/ok-script) 提供任务调度、窗口捕获、画面识别和键鼠操作框架。
+- [Gloaming02/silverpalace-auto](https://github.com/Gloaming02/silverpalace-auto) 提供红藤秘弈的策略、识别和自动挑战流程，以及部分咖啡工坊逻辑。详见[移植说明](docs/silverpalace-auto.md)和[上游 MIT 许可证](licenses/silverpalace-auto-MIT.txt)。
+
+### 第三方项目
+
+- [PyAppify](https://github.com/ok-oldking/pyappify) 用于 Windows 打包、启动和更新。
+- [OpenCV](https://opencv.org/) 用于图像处理与模板匹配。
+- [onnxocr-ppocrv6](https://pypi.org/project/onnxocr-ppocrv6/) 提供本地文字识别模型。
+
+## 📄 许可证
 
 本项目自有且有权授权的代码采用 [AGPL-3.0](LICENSE) 许可证开源。第三方代码、依赖和游戏素材不因本项目的许可而改变授权范围，详见[版权与第三方声明](THIRD_PARTY.md)。
-
-## 红藤秘弈来源
-
-红藤秘弈的策略、识别和自动挑战流程移植自 [Gloaming02/silverpalace-auto](https://github.com/Gloaming02/silverpalace-auto)，并适配到 ok-sp 的界面与任务框架。感谢原作者 Gloaming02。上游代码采用 [MIT 许可证](licenses/silverpalace-auto-MIT.txt)。

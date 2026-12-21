@@ -25,6 +25,19 @@ class HotelDoorTest(unittest.TestCase):
         self.assertTrue(hotel_door.room_prompt(self.frame,self.task))
         self.assertIsNone(hotel_door.door_action(self.frame,self.task))
 
+    def test_missing_numerator_needs_consistent_independent_crops(self):
+        self.words[30,108,395,281] = ('进度','/8','980','辉煌岁月层级难度1')
+        self.words[38,108,329,278] = ('6/8','进度','980','辉煌岁月层级难度1')
+        self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+        self.words[40,110,162,217] = ('6/8','进度')
+        self.assertEqual(hotel_door.read_progress(self.frame,self.task),(6,8))
+        for box,words in (((40,110,162,217),('7/8','进度')),
+                          ((30,108,395,281),('进度','/9','辉煌岁月层级难度1')),
+                          ((30,108,395,281),('进度','7/8','6/8','辉煌岁月层级难度1')),
+                          ((30,108,395,281),('击败敌人','/8','辉煌岁月层级难度1'))):
+            with patch.dict(self.words,{box:words}):
+                self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+
     def test_cropped_line_recovers_missing_or_truncated_tier(self):
         for wide in ('辉煌岁月层级难度', '辉煌岁月层级难度I'):
             self.words[(30,108,395,281)] = ('进度', '2/15', '400', wide)
@@ -70,6 +83,31 @@ class HotelDoorTest(unittest.TestCase):
         self.frame[150:180,60:90:4] = 220
         self.frame[245:270,60:260:5] = 205
         self.frame[295:320,80:300:6] = 215
+
+    def test_logged_first_room_alignment_starts_and_holds_forward(self):
+        self.tracking_hud()
+        self.task.ocr.return_value = [self.marker(847)]
+        initial = hotel_door.DoorTrack(compensate=True)
+        self.assertEqual(hotel_door.door_action(self.frame,self.task,track=initial)[1], 'left_small')
+        self.frame[200:220] = 0
+        self.task.ocr.return_value = [self.marker(911)]
+        track = hotel_door.DoorTrack(compensate=True)
+        forward = ('靠近战斗门', 'w')
+        self.assertEqual(hotel_door.door_action(self.frame, self.task, track=track), forward)
+        self.assertEqual(track.follow(self.frame), forward)
+        self.assertEqual(track.follow(self.frame, walking=True), forward)
+        track.x, track.y = 847, 204
+        self.assertEqual(track.direction(), forward)
+        track.midpoint_check = True
+        self.assertEqual(track.direction()[1], 'left_small')
+        track.x = 879
+        self.assertEqual(track.direction(), forward)
+        for x, expected in [(770, 'left_small'), (925, 'right_small')]:
+            track.x = x
+            self.assertEqual(track.direction()[1], expected)
+            self.assertEqual(track.direction(walking=True), forward)
+        track.x = 1010
+        self.assertNotEqual(track.direction(walking=True), forward)
 
     def test_tracker_requires_same_room_prompt_and_unique_centered_marker(self):
         self.task.ocr.return_value = [self.marker(958)]
@@ -117,7 +155,7 @@ class HotelDoorTest(unittest.TestCase):
         self.frame[73:95, 997:1017] = (50,50,180)
         word = SimpleNamespace(name='战斗',x=997-320-22,y=112-65,width=44,height=24)
         hook = SimpleNamespace(**{**vars(word), 'name':'钩索'})
-        self.task.ocr.side_effect = [[], [], [word], [], [], [hook], [], [], [word]]
+        self.task.ocr.side_effect = [[], [], [word], [], [], [hook], [], [], [], [word], []]
         self.assertEqual(hotel_door.door_action(self.frame,self.task),('靠近战斗门','w'))
         self.assertIsNone(hotel_door.door_action(self.frame,self.task))
         self.frame[73:95, 977:1017] = 0
@@ -177,9 +215,105 @@ class HotelDoorTest(unittest.TestCase):
         self.assertIsNone(hotel_door.parse_progress(('进度','击败所有敌人','2/6','辉煌岁月层级难度III')))
         self.assertIsNone(hotel_door.parse_progress(('本周进度','2/6','辉煌岁月层级难度III')))
 
+    def _route_ocr(self, hits, *, ordinary_left_crop_only=False):
+        # Real OCR boxes are relative to the requested crop, not the full frame.
+        crops = {(360,1560):(320,140), (380,1200):(350,120),
+                 (165,1560):(320,65), (360,380):(240,140)}
+        def read(frame, **kw):
+            left,top = crops[frame.shape[:2]]
+            w,h = frame.shape[1], frame.shape[0]
+            return [SimpleNamespace(name=name,x=x-left-20,y=y-top,width=40,height=24)
+                    for name,x,y in hits if left+20 <= x <= left+w-20 and top <= y < top+h-24
+                    and not (ordinary_left_crop_only and name=='战斗' and left != 240)]
+        self.task.ocr.side_effect = read
+
+    def test_normal_beats_elite_and_all_special_doors_independent_of_order(self):
+        self.tracking_hud()
+        for x in (550,950):
+            self.marker(x)
+        hits = [('战斗',550,250),('精英战斗',950,250),('首领战斗',1150,250),
+                ('随机事件',1360,250),('补给商店',1570,250)]
+        for _,x,y in hits[2:]:
+            self.draw_opening(x,y+60,85)
+        self._route_ocr(hits)
+        for _ in range(2):
+            track = hotel_door.DoorTrack()
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track)[0],'对准战斗门')
+            self.assertEqual((track.kind,track.x),('战斗门',550))
+            self.assertEqual((track.door_counts,track.other_counts),((2,1),(1,1)))
+            hits.reverse()
+
+    def test_left_crop_checked_before_accepting_lone_central_nonbattle(self):
+        self.tracking_hud()
+        self.marker(362)
+        self.draw_opening(960,310,85)
+        self._route_ocr([('首领战斗',960,250),('战斗',362,250)], ordinary_left_crop_only=True)
+        track = hotel_door.DoorTrack()
+        self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track),('对准战斗门','left'))
+        self.assertEqual(track.other_counts,(1,0))
+
+    def test_hook_covers_swords_only_same_axis_opening_can_confirm(self):
+        for name,kind in [('战斗','战斗门'),('精英战斗','精英门')]:
+            with self.subTest(kind=kind):
+                self.frame[:] = 0
+                self.tracking_hud()
+                self._route_ocr([(name,960,250),('F钩索',960,175)])
+                self.frame[209:230,950:970] = (225,100,175)
+                self.draw_opening(1230,310,85)
+                track = hotel_door.DoorTrack()
+                read = lambda: hotel_door.door_action(self.frame,self.task,track=track)
+                self.assertIsNone(read())
+                self.assertTrue(track.block_search)
+                self.draw_opening(960,310,85)
+                self.assertFalse(hotel_door._battle_marker(self.frame,960,250))
+                self.assertEqual(read(),('靠近'+kind,'w'))
+                self.assertFalse(track.block_search)
+                self.assertEqual(read(),('靠近'+kind,'w'))
+
+    def test_unverified_other_label_does_not_prove_a_single_exit(self):
+        self.tracking_hud()
+        self.draw_opening(960,310,85)
+        self._route_ocr([('首领战斗',960,250),('战斗',700,250)])  # No battle icon yet.
+        track = hotel_door.DoorTrack()
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task,track=track))
+        self.assertIsNone(track.kind)
+        self.assertTrue(track.block_search)
+        self.marker(700)
+        self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track),('对准战斗门','left_small'))
+
+    def test_single_confirmed_door_is_approached_without_search_or_wild_guess(self):
+        for name,kind in [('战斗','战斗门'),('补给商店','补给门'),('随机事件','事件门'),
+                          ('首领战斗','首领门'),('菁英战斗','精英门')]:
+            with self.subTest(name=name):
+                self.frame[:] = 0
+                self.tracking_hud()
+                if kind in ('战斗门','精英门'):
+                    self.marker(960)
+                else:
+                    self.draw_opening(960,310,85)
+                self._route_ocr([(name,960,250)])
+                track = hotel_door.DoorTrack()
+                self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track),('靠近'+kind,'w'))
+                self.assertEqual(track.kind,kind)
+
+    def test_normal_replaces_tentative_special_only_before_confirmation(self):
+        self.tracking_hud()
+        hits = [('首领战斗',960,250)]
+        self.draw_opening(960,310,85)
+        import cv2
+        cv2.putText(self.frame,'S',(948,267),cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+        self._route_ocr(hits)
+        stable, tentative = hotel_door.DoorTrack(), hotel_door.DoorTrack()
+        for track in (stable,stable,tentative):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track),('靠近首领门','w'))
+        self.marker(690)
+        hits.append(('战斗',690,250))
+        self.assertEqual(hotel_door.door_action(self.frame,self.task,track=tentative),('对准战斗门','left_small'))
+        self.assertEqual(hotel_door.door_action(self.frame,self.task,track=stable),('靠近首领门','w'))
+
     def test_elite_battle_door_beside_shop_does_not_use_interaction(self):
         self.task.ocr.return_value = [self.marker(675,'补给商店'),self.marker(1058,'精英战斗')]
-        self.assertEqual(hotel_door.door_action(self.frame,self.task), ('对准战斗门','right_small'))
+        self.assertEqual(hotel_door.door_action(self.frame,self.task), ('对准精英门','right_small'))
         self.task.ocr.return_value = [self.marker(850,'补给商店'), self.marker(960,'F钩索')]
         self.assertIsNone(hotel_door.door_action(self.frame,self.task))
 
@@ -225,9 +359,16 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(hotel_door.door_action(self.frame,self.task,track=hotel_door.DoorTrack()),
                          ('对准战斗门','left_small'))
 
-    def test_two_battle_markers_are_ambiguous(self):
+    def test_two_symmetric_battle_markers_choose_left_stably(self):
         self.task.ocr.return_value = [self.marker(840),self.marker(1080)]
-        self.assertIsNone(hotel_door.door_action(self.frame,self.task))
+        self.assertEqual(hotel_door.door_action(self.frame,self.task),
+                         ('对准战斗门','left_small'))
+        self.task.ocr.return_value = [self.marker(1080),self.marker(840)]
+        self.assertEqual(hotel_door.door_action(self.frame,self.task),
+                         ('对准战斗门','left_small'))
+        self.task.ocr.return_value = [self.marker(840),self.marker(1000)]
+        self.assertEqual(hotel_door.door_action(self.frame,self.task),
+                         ('靠近战斗门','w'))
 
     def test_supply_door_requires_separate_marker_and_yields_to_battle(self):
         shop = SimpleNamespace(name='补给商店', x=590, y=110, width=80, height=26)
@@ -239,6 +380,151 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(hotel_door.door_action(self.frame,self.task),('靠近补给门','w'))
         self.task.ocr.return_value = [shop, self.marker(740)]
         self.assertEqual(hotel_door.door_action(self.frame,self.task),('对准战斗门','left_small'))
+
+    def test_floating_hook_does_not_hide_next_room_prompt(self):
+        prompt = '选择一扇门进入下一房间'
+        self.words[65,284,340,332] = (prompt,)
+        for words in ((prompt,'F钩索'), ('F','钩索',prompt), (prompt+'钩索',)):
+            self.words[20,280,510,335] = words
+            self.assertTrue(hotel_door.room_prompt(self.frame,self.task,progress=(5,8)))
+            self.assertFalse(hotel_door.room_prompt(self.frame,self.task,progress=(8,8)))
+        self.words[20,280,510,335] = ('F钩索',)
+        self.assertFalse(hotel_door.room_prompt(self.frame,self.task,progress=(5,8)))
+        self.words[20,280,510,335] = (prompt,'F钩索')
+        self.words[65,284,340,332] = ('选择一扇门',)
+        self.assertFalse(hotel_door.room_prompt(self.frame,self.task,progress=(5,8)))
+
+    def test_supply_name_overlaps_prompt_requires_clean_second_read(self):
+        prompt = '选择一扇门进入下一房间'
+        self.words[(20,280,510,335)] = (prompt,'补给商店')
+        self.assertFalse(hotel_door.room_prompt(self.frame,self.task,progress=(3,8)))
+        self.words[(65,284,340,332)] = (prompt,)
+        self.assertTrue(hotel_door.room_prompt(self.frame,self.task,progress=(3,8)))
+
+    def test_same_visible_battle_marker_does_not_block_near_portal(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,919,160,'战斗门')
+        track.portal = (914,274,217)
+        track.close_approach = True
+        def read(frame,task,left,top,right,groups,**kw):
+            groups['战斗门'] = [(919,92)]
+        with patch.object(hotel_door,'_read_doors',read), patch.object(
+                hotel_door,'find_near_portal',return_value=(909,683,316)):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track),
+                             ('横移对准门洞','d'))
+            track.portal = (650,683,316)
+            self.assertIsNone(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track))
+            self.assertTrue(track.block_search)
+
+    def test_panel_lintel_requires_edge_and_floor(self):
+        self.frame[72:86,452:633] = (60,142,195)
+        self.frame[710:768,455:560] = (60,142,195)
+        self.assertFalse(list(hotel_door._panel_openings(self.frame)))
+        self.frame[86:317,442:449] = (60,142,195)
+        self.assertEqual(list(hotel_door._panel_openings(self.frame)), [(542,710,210)])
+        self.frame[610:] = 0
+        self.assertFalse(list(hotel_door._panel_openings(self.frame)))
+
+    def test_supply_after_hook_disappears_needs_scales_and_lit_threshold(self):
+        self.frame[157:174,889:909] = (200,120,80)
+        self.frame[175:189,889:909] = 210
+        self.frame[550:569,854:960] = (60,142,195)
+        self.assertTrue(hotel_door._supply_marker(self.frame,899,202))
+        self.frame[370:540,854:960] = 160
+        self.assertFalse(hotel_door._supply_marker(self.frame,899,202))
+
+    def test_overlap_of_wide_and_narrow_shop_reads_is_a_single_target(self):
+        self.tracking_hud()
+        self.frame[209:224,942:960] = (200,120,80)
+        self.frame[225:238,942:960] = 210
+        self.frame[211:220,991:1002] = (155,55,120)
+        def read(frame, **kw):
+            if frame.shape[0] < 200:
+                return []
+            x,y = (590,110) if frame.shape[1] == 1560 else (562,131)
+            return [SimpleNamespace(name='补给商店', x=x,y=y,width=80,height=26)]
+        self.task.ocr.side_effect = read
+        track = hotel_door.DoorTrack()
+        for _ in range(2):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track), ('靠近补给门','w'))
+            self.assertEqual(track.door_counts,(0,1))
+
+    def test_isolated_tier_bar_needs_both_titles_and_rejects_extra_strokes(self):
+        self.words[(30,108,395,281)] = ('进度','3/8','辉煌岁月层级难度')
+        self.words[(28,235,410,280)] = self.words[(30,240,290,275)] = ('辉煌岁月层级难度',)
+        self.frame[248:265,251:254] = 212
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,8),'I'))
+        self.frame[248:265,260:263] = 212
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,8),None))
+
+    def test_shared_curtain_partial_panel_and_carpet(self):
+        gold = (60,142,195)
+        self.frame[:] = 30
+        self.frame[260:270,920:974] = gold
+        self.frame[260:418,969:974] = gold
+        self.frame[398:418,920:974] = gold
+        for kind in ('事件门','首领门','补给门'):
+            self.assertTrue(hotel_door._marker(self.frame,943,223,kind))
+        self.frame[:] = 30
+        self.frame[416:438,824:933] = gold
+        self.assertTrue(hotel_door._marker(self.frame,867,126,'首领门'))
+        self.frame[300:400,810:945] = 155
+        self.assertFalse(hotel_door._marker(self.frame,867,126,'首领门'))
+
+    def test_event_interaction_requires_matching_objective_key_and_option(self):
+        from src.daily_flow.modules import hotel_special as hs
+        from unittest.mock import patch
+        good = ['与目标交互后进行随机事件','F','开启事件','F开启事件']
+        for i,wrong in enumerate(['选择一扇门','E','商店','F购买','']):
+            words = good.copy()
+            if wrong:
+                words[i] = wrong
+            with patch.object(hs,'_read',side_effect=[(word,) for word in words]):
+                action = hs.event_target(self.frame,self.task)
+                self.assertEqual(action,None if wrong else ('电话开启随机事件','f'))
+
+    def test_tier_bar_in_front_of_wall_and_anonymous_high_glow(self):
+        self.frame[248:265,241:288] = 0
+        self.frame[248:265,251:253] = (167,229,241)
+        self.frame[258:265,266] = (180,184,204)
+        self.assertTrue(hotel_door.single_tier_bar(self.frame))
+        self.frame[248:265,266] = (167,229,241)
+        self.assertFalse(hotel_door.single_tier_bar(self.frame))
+        from unittest.mock import patch
+        track = hotel_door.DoorTrack(compensate=True)
+        with patch.object(hotel_door,'find_near_portal',return_value=(625,145,200)):
+            self.assertIsNone(track.resume_threshold(self.frame,self.task))
+            self.assertFalse(track.kind)
+
+    def test_resume_from_room_two_with_clipped_battle_icon(self):
+        self.tracking_hud()
+        self.words[(30,108,395,281)] = ('2/8','进度','720','辉煌岁月层级难度1')
+        self.words[(28,235,410,280)] = ('辉煌岁月层级难度',)
+        self.words[(30,240,290,275)] = ('辉煌岁月层级难度1',)
+        self.frame[245:270,235:290] = 0
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((2,8),None))
+        self.frame[248:265,251:254] = 212
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((2,8),'I'))
+        track = hotel_door.DoorTrack(compensate=True)
+        self.frame[680:810,710:820] = (60,142,195)
+        self.task.ocr.side_effect = lambda frame,**kw: (
+            [SimpleNamespace(name='战斗',x=390,y=36,width=50,height=22)] if frame.shape[0]==155 else [])
+        read = lambda: hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track)
+        track.prompt_missing = True
+        self.assertIsNone(read())
+        track.prompt_missing = False
+        self.assertEqual(read(), ('靠近光幕','w'))
+        self.assertEqual(read(), ('靠近光幕','w'))
+        self.assertEqual(track.follow_portal(self.frame), ('靠近光幕','w'))
+        track.begin_crossing()
+        self.assertEqual(track.follow(self.frame,walking=True), ('靠近光幕','w'))
+        self.frame[610:] = 0
+        self.assertIsNone(track.follow(self.frame,walking=True))
+        self.frame[290:325,:310] = 0
+        self.assertIsNone(track.follow(self.frame,walking=True))
+        track.portal = (819,717,380)
+        self.assertEqual(track._portal_direction()[1], 'w')
 
     def test_warm_wall_is_not_a_red_battle_icon(self):
         self.task.ocr.return_value = [self.marker(960)]
@@ -309,3 +595,319 @@ class HotelDoorTest(unittest.TestCase):
         word = SimpleNamespace(name='战斗',x=x-340,y=y-65,width=40,height=24)
         self.task.ocr.side_effect = [[], [], [word]]
         self.assertEqual(hotel_door.door_action(self.frame,self.task),('靠近战斗门','w'))
+
+    def test_walk_tracks_larger_scale_jump_up_to_two_steps(self):
+        import cv2
+        self.tracking_hud()
+        self.task.ocr.return_value = [self.marker(960)]
+        cv2.putText(self.frame, 'AB', (943,268), cv2.FONT_HERSHEY_SIMPLEX, .65, (255,255,255), 2)
+        track = hotel_door.DoorTrack()
+        action = hotel_door.door_action(self.frame,self.task,track=track)
+        self.assertEqual(action, ('靠近战斗门', 'w'))
+        self.assertEqual(len(track.labels), 20)
+        for scale in (1.16, 1.32, 1.48, 1.64, 1.80):
+            fresh = self.frame.copy()
+            fresh[:,320:] = 0
+            text = cv2.resize(self.frame[250:274,937:983], None, fx=scale, fy=scale)
+            start = 960-text.shape[1]//2
+            fresh[250:250+text.shape[0],start:start+text.shape[1]] = text
+            fresh[200:220,940:980] = self.frame[200:220,940:980]
+            self.assertEqual(track.follow(fresh,walking=True),action)
+
+    def test_aim_x_shifts_left_as_door_approaches_to_clear_left_panel(self):
+        far = hotel_door.aim_x_for(280)
+        mid = hotel_door.aim_x_for(180)
+        near = hotel_door.aim_x_for(80)
+        portal = hotel_door.aim_x_for(None, portal_width=308)
+        self.assertEqual(far, 932)
+        self.assertLess(mid, far)
+        self.assertLess(near, mid)
+        self.assertLessEqual(portal, 780)
+        self.assertGreaterEqual(portal, 750)
+
+    def draw_opening(self, cx, y, width):
+        left = cx - width//2
+        self.frame[y:y+9, left:left+width] = (55,135,185)
+        self.frame[y+2*width:y+2*width+25, left:left+width] = (60,142,195)
+
+    def test_double_panel_without_brown_edges_can_follow_original_exit(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,691,56,'战斗门')
+        self.draw_opening(732, 120, 320)
+        self.assertEqual(track.follow_portal(self.frame), ('靠近战斗门','w'))
+        self.assertEqual(track.follow(self.frame, walking=True), ('靠近战斗门','w'))
+        self.frame[290:325,:310] = 0
+        self.assertIsNone(track.follow_portal(self.frame))
+
+    def test_portal_strafe_is_separate_from_forward_motion(self):
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        for x, key in ((615, 'a'), (825, 'd')):
+            track.portal = (x,718,220)
+            self.assertEqual(track._portal_direction(), ('横移对准门洞', key))
+            self.assertIsNone(track._portal_direction(walking=True))
+        track.portal = (720,718,220)
+        self.assertEqual(track._portal_direction(), ('靠近战斗门','w'))
+        track.portal = (785,718,220)
+        self.assertEqual(track._portal_direction(walking=True), ('靠近战斗门','w'))
+
+    def test_split_threshold_restarts_after_stop_and_hands_off_before_label_loss(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame, 766, 55, '战斗门')
+        track.close_approach = True
+        self.frame[650:753,742:812] = (60,142,195)
+        self.frame[676:700,659:671] = (60,142,195)
+        self.assertIsNone(track.follow_portal(self.frame))  # 无门沿
+        self.frame[370:750,819:823] = 45
+        action = ('靠近战斗门', 'w')
+        self.assertEqual(track.follow_portal(self.frame), action)
+        self.assertEqual(track.portal, (738,650,210))
+        self.assertEqual(track.follow_portal(self.frame), action)
+        self.assertEqual(track.follow(self.frame, walking=True), action)
+        self.assertTrue(track.crossing)
+        track.lock(self.frame, 766, 55, '战斗门')
+        with patch.object(track, '_locate', return_value=(1,766,55,1)), patch.object(
+                hotel_door, '_marker', return_value=True):
+            self.assertEqual(track.follow(self.frame, walking=True), action)
+            self.assertTrue(track.crossing)
+        self.frame[676:700,659:671] = 0
+        self.assertIsNone(track.follow_portal(self.frame))  # 无左侧亮缝
+
+    def test_stall_requires_static_textured_sides_and_threshold(self):
+        from src.daily_flow.modules.hotel import _PortalMotion
+        motion = _PortalMotion()
+        portal = (760,650,210)
+        self.assertFalse(motion.stalled(self.frame, portal, 0))
+        self.assertFalse(motion.stalled(self.frame, portal, 1.2))
+        self.frame[370:600,::8] = 160
+        self.assertFalse(motion.stalled(self.frame, portal, 2.4))
+        self.assertFalse(motion.stalled(self.frame, (760,690,210), 3.6))
+        self.assertFalse(motion.stalled(self.frame, (760,690,210), 4.1))
+        self.assertTrue(motion.stalled(self.frame, (760,690,210), 4.8))
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.portal = portal
+        self.assertEqual(track._portal_direction()[1], 'w')
+        track.correct_stall = True
+        self.assertEqual(track._portal_direction()[1], 'd')
+        track.portal = (720,650,210)
+        self.assertEqual(track._portal_direction()[1], 'w')
+
+    def test_aligned_floor_glow_crosses_after_marker_leaves_top(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,775,58,'战斗门')
+        track.close_approach = True
+        self.frame[667:800,722:827] = (60,142,195)
+        with patch.object(track,'_locate',return_value=None), patch.object(hotel_door,'monotonic',return_value=10):
+            self.assertEqual(track.follow(self.frame,walking=True), ('靠近战斗门','w'))
+            self.assertEqual(track.portal, (774,667,210))
+            self.assertTrue(track.crossing)
+            track.begin_crossing()
+            rival = self.frame.copy()
+            rival[667:800,1122:1227] = (60,142,195)
+            self.assertIsNone(track.follow(rival, walking=True))
+            self.assertEqual(track.reason, '门槛不唯一')
+        self.frame[610:980] = 0
+        with patch.object(hotel_door,'monotonic',return_value=10.7):
+            self.assertIsNone(track.follow(self.frame,walking=True))
+            changed = self.frame.copy()
+            changed[290:325,:310] = 0
+            self.assertIsNone(track.follow(changed,walking=True))
+        with patch.object(hotel_door,'monotonic',return_value=10.86):
+            self.assertIsNone(track.follow(self.frame,walking=True))
+
+    def test_floor_glow_requires_near_lock_dark_sides_and_single_target(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,775,58,'战斗门')
+        self.frame[667:800,722:827] = (60,142,195)
+        self.assertIsNone(track.follow_portal(self.frame))
+        track.close_approach = True
+        self.frame[667:800,832:882] = 150
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.frame[667:800,832:882] = 0
+        self.frame[667:800,1100:1205] = (60,142,195)
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.frame[667:800,1100:1205] = 0
+        self.assertEqual(track.follow_portal(self.frame), ('靠近战斗门','w'))
+        self.assertFalse(track.crossing)
+        self.assertEqual(track.follow(self.frame,walking=True), ('靠近战斗门','w'))
+        self.assertTrue(track.crossing)
+
+    def test_fragmented_light_needs_tall_edge_and_two_separate_patches(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,683,59,'战斗门')
+        track.close_approach = True
+        self.frame[336:610,505:515] = (38,90,132)
+        self.frame[769:807,565:578] = (60,142,195)
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.frame[816:852,626:639] = (60,142,195)
+        self.assertEqual(track.follow_portal(self.frame), ('横移对准门洞','a'))
+        self.assertIsNone(track.follow(self.frame,walking=True))
+        self.task.ocr.return_value = []
+        with patch.object(track, '_locate', side_effect=AssertionError('门槛坐标不能用作门标')):
+            self.assertIsNone(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track))
+        self.frame[336:610,505:515] = 0
+        self.assertIsNone(track.follow_portal(self.frame))
+
+    def test_walking_marker_hands_off_to_threshold_without_extending_deadline(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,721,55,'战斗门')
+        track.close_approach = True
+        self.frame[394:486,572:582] = (38,90,132)
+        self.frame[656:754,738:777] = (60,142,195)
+        with patch.object(track,'_locate',return_value=None), patch.object(hotel_door,'monotonic',return_value=1):
+            self.assertEqual(track.follow(self.frame,walking=True), ('靠近战斗门','w'))
+            self.assertEqual(track.portal,(677,656,200))
+        with patch.object(hotel_door,'monotonic',return_value=3.3):
+            self.assertIsNone(track.follow(self.frame,walking=True))
+        track.portal = None
+        track.x, track.y = 721,55
+        self.frame[394:486,1040:1050] = (38,90,132)
+        self.frame[656:754,1206:1245] = (60,142,195)
+        with patch.object(track,'_locate',return_value=None):
+            self.assertIsNone(track.follow(self.frame,walking=True))
+        self.frame[290:325,:310] = 0
+        self.assertIsNone(track.follow(self.frame,walking=True))
+
+    def test_lit_floor_below_threshold_is_not_a_door_panel(self):
+        self.frame[394:486,572:582] = (38,90,132)
+        self.frame[656:754,738:777] = (60,142,195)
+        self.frame[625:810,512:562] = 150
+        self.assertEqual(list(hotel_door._threshold_openings(self.frame)), [(677,656,200)])
+        self.frame[445:625,512:562] = 150
+        self.assertEqual(list(hotel_door._threshold_openings(self.frame)), [])
+
+    def test_split_door_occluded_top_and_floor_at_room_two(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,719,63,'战斗门')
+        self.frame[379:517,550:558] = (38,90,132)
+        self.frame[706:814,646:676] = (60,142,195)
+        self.frame[718:839,714:773] = (60,142,195)
+        self.assertIsNone(track.follow_portal(self.frame))  # 未靠近时不能只凭地面金光起步
+        track.close_approach = True
+        track.portal = (675,182,183)
+        track.x, track.y = track.portal[:2]
+        for _ in range(3):
+            self.assertEqual(track.follow_portal(self.frame), ('靠近战斗门','w'))
+        self.assertEqual(track.portal, (663,718,219))
+        self.assertEqual(track.follow(self.frame, walking=True), ('靠近战斗门','w'))
+        self.frame[379:517,550:558] = 0
+        self.assertIsNone(track.follow(self.frame, walking=True))
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.frame[379:517,550:558] = (38,90,132)
+        self.frame[445:805,778:828] = 140
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.frame[445:805,778:828] = 0
+        self.frame[610:980] = 0
+        self.assertIsNone(track.follow_portal(self.frame))
+
+    def test_wrong_or_ambiguous_portal_never_takes_over(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame,691,56,'补给门')
+        self.draw_opening(1130,120,270)
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.draw_opening(710,120,270)
+        self.assertIsNone(track.follow_portal(self.frame))
+        self.assertEqual(track.x,691)
+
+    def test_left_battle_label_survives_pre_turn_recheck(self):
+        self.tracking_hud()
+        word = self.marker(336)
+        word.x = 336-240-20
+        self.task.ocr.side_effect = lambda frame,**kw: [word] if frame.shape[:2] == (360,380) else []
+        track = hotel_door.DoorTrack(compensate=True)
+        for _ in range(2):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track),
+                             ('对准战斗门','left'))
+        self.assertEqual(track.follow(self.frame), ('对准战斗门','left'))
+
+    def test_left_curtain_needs_independent_marks_and_unique_base(self):
+        self.frame[444:455,299:373] = (60,142,195)
+        self.assertIsNone(hotel_door.left_curtain(self.frame))
+        for y in (349,380,420):
+            self.frame[y:y+12,330:336] = (60,142,195)
+        self.assertEqual(hotel_door.left_curtain(self.frame), (336,444))
+        self.frame[:,499:573] = self.frame[:,299:373]
+        self.assertIsNone(hotel_door.left_curtain(self.frame))
+
+    def test_left_supply_curtain_needs_label_and_stable_room(self):
+        import cv2
+        self.tracking_hud()
+        self.frame[290:325,:310] = 0
+        self.frame[450:457,370:425] = (60,142,195)
+        cv2.putText(self.frame,'S', (385,290), cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+        self.task.ocr.side_effect = lambda frame, **kw: (
+            [SimpleNamespace(name='补给商店',x=30,y=130,width=80,height=24)]
+            if frame.shape[:2] == (360,1560) else [])
+        track = hotel_door.DoorTrack(compensate=True)
+        track.prompt_missing = True
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track))
+        for y in (360,392,426):
+            self.frame[y:y+17,385:390] = (60,142,195)
+        for _ in range(2):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,verified_prompt=True,track=track),
+                             ('对准补给门','left'))
+        self.frame[145:185,:180] = 0
+        self.assertIsNone(track.follow(self.frame))
+
+    def test_other_exit_requires_matching_text_and_visible_door(self):
+        import cv2
+        for label, kind in [('随机事件','事件门'),('首领战斗','首领门'),('补给商店','补给门')]:
+            with self.subTest(label=label):
+                self.frame[:] = 0
+                self.tracking_hud()
+                self.task.ocr.side_effect = lambda frame, **kw: (
+                    [SimpleNamespace(name=label,x=600,y=110,width=80,height=24)]
+                    if frame.shape[1] == 1560 and frame.shape[0] == 360 else [])
+                cv2.putText(self.frame,'S', (950,268), cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+                track = hotel_door.DoorTrack()
+                self.assertIsNone(hotel_door.door_action(self.frame,self.task,track=track))
+                self.draw_opening(960,294,98)
+                if kind == '补给门':
+                    merchant = hotel_door.DoorTrack()
+                    merchant.in_shop_room = True
+                    self.assertIsNone(hotel_door.door_action(self.frame,self.task,track=merchant))
+                    self.assertEqual(merchant.door_counts, (0,0))
+                for _ in range(2):
+                    self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track),
+                                     ('靠近'+kind, 'w'))
+                self.frame[460:] = 0
+                self.assertIsNone(track.follow(self.frame,walking=True))
+
+    def test_two_distinct_supply_doors_lock_nearest_even_if_order_changes(self):
+        self.tracking_hud()
+        self.draw_opening(956, 310, 90)
+        self.draw_opening(1340, 310, 90)
+        words = [self.marker(x,'补给商店') for x in (1340,956)]
+        self.task.ocr.side_effect = lambda frame,**kw: words if frame.shape[0]==360 else []
+        track = hotel_door.DoorTrack()
+        for _ in range(2):
+            self.assertEqual(hotel_door.door_action(self.frame,self.task,track=track), ('靠近补给门','w'))
+            self.assertEqual(track.x,956)
+            words.reverse()
+
+    def test_follow_portal_detects_glowing_near_door_and_steers_right_past_panel(self):
+        self.tracking_hud()
+        # 构造贴脸右侧金色光幕（中心 1130，宽 300）：顶部亮沿 + 双侧木框 + 底部金色光雾
+        self.frame[72:96, 980:1280] = (60, 110, 155)
+        self.frame[120:260, 950:980] = self.frame[120:260, 1280:1310] = (20, 45, 115)
+        self.frame[480:820, 1000:1260] = (80, 145, 190)
+        portal = hotel_door.find_near_portal(self.frame)
+        self.assertIsNotNone(portal)
+        self.assertAlmostEqual(portal[0], 1130, delta=15)
+        track = hotel_door.DoorTrack()
+        # 光幕偏右 (1130 vs target ~765) -> 应要求向右转对准光幕
+        self.assertEqual(track.follow_portal(self.frame), ('对准近门光幕', 'right_small'))
+        # 把整扇光幕左移到人物正前方 (~765) -> 应直接下发前进 'w'
+        centered = self.frame.copy()
+        centered[:, 320:] = np.roll(centered[:, 320:], -365, axis=1)
+        self.assertEqual(track.follow_portal(centered), ('靠近战斗门', 'w'))
+        self.assertIsNone(track.follow_portal(np.maximum(centered, self.frame)))

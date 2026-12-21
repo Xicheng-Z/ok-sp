@@ -41,7 +41,7 @@ class SearchBudget:
     turns: int = 0       # training_turn 返回 turned
     aimed: int = 0       # 接近流程中按标记方向的转动，另有原上限，仅供记录
     recovers: int = 0    # recentered / edge_retry
-    stills: int = 0      # 连续转动后画面所示方向不变
+    stills: int = 0      # 连续整步转动后没有可核实的位移
     rounds: int = 0
     rereads: int = 0     # 接近中转向后原地重读的次数（不转动、不开新轮）
     spent: float = 0.
@@ -73,17 +73,23 @@ class SearchBudget:
         """已确认、将要转动的画面。与上一次实际转动前比较，判断上次转动后画面是否不变。
 
         可重复调用：鼠标回中后再次调用不会重复累计。"""
-        self._pending = (view.page, view.reward_marker, divisor)
+        edge = view.page.endswith('_edge')
+        point = view.reward_edge if edge else view.reward_marker
+        self._pending = (view.page, point, divisor)
         if self._last is None:
             self.stills = 0
             return
         page, marker, step = self._last
         # 缩小转幅（除数 2–16）后提示不变是正常的，只有整步转动才计入「无变化」。
-        same_edge = page == view.page and step == divisor == 1 and page.endswith('_edge')
-        same_marker = (page == view.page and step == divisor == 1 and marker is not None
-                       and view.reward_marker is not None
-                       and max(abs(a-b) for a, b in zip(marker, view.reward_marker)) <= STILL_PX)
-        self.stills = self._base+1 if same_edge or same_marker else 0
+        still = False
+        if page == view.page and step == divisor == 1:
+            if point is not None and marker is not None:
+                delta = max(abs(a-b) for a, b in zip(marker, point))
+                # 同侧图标也会沿屏边移动。小幅抖动、跳到远处的异常点不算可靠进展。
+                still = delta <= STILL_PX or (edge and delta > REREAD_PX)
+            elif edge:
+                still = True  # 缺少坐标时沿用原有同侧停手上限
+        self.stills = self._base + 1 if still else 0
 
     def after_turn(self, outcome, *, aimed=False):
         if outcome == 'turned':

@@ -508,3 +508,38 @@ class DecisionTests(unittest.TestCase):
             callbacks[1]()
             hold.stop()
             device.release.assert_called_once_with('left')
+
+    def test_controller_stops_on_occluded_in_client_cursor_and_recenters_only_outside(self):
+        from unittest.mock import Mock, patch
+        device = Mock()
+        guard = Mock()
+        # 客户区内光标被遮挡（即使中心未被遮挡）必须立即停止，不得回中绕过遮挡校验。
+        native = SimpleNamespace(target=7, size=(1920, 1080), point=(1, 1), clickable=lambda: True,
+                                 _key_controller=lambda k: (device, k), get_mouse_button=lambda k: k,
+                                 move=Mock())
+        fake = {'win32api': SimpleNamespace(GetAsyncKeyState=lambda _: 0),
+                'win32gui': SimpleNamespace(GetCursorPos=lambda: (50, 50),
+                                            ScreenToClient=lambda h, p: p,
+                                            ClientToScreen=lambda h, p: p,
+                                            WindowFromPoint=lambda p: 7 if p == (960, 540) else 99),
+                'pynput': SimpleNamespace(mouse=SimpleNamespace(Controller=lambda: device))}
+        with patch.dict('sys.modules', fake), self.assertRaisesRegex(RuntimeError, '遮挡'):
+            self.c._controller(native, guard)('left')
+        native.move.assert_not_called()
+
+        # 光标真正在客户区外且中心未遮挡时，允许清旧目标后回中并继续校验。
+        guard.reset_mock()
+        cursor = [(-20, 50)]
+        def move_to(cx, cy):
+            self.assertIsNone(native.point)
+            cursor[0] = (cx, cy)
+        native.move = Mock(side_effect=move_to)
+        fake['win32gui'] = SimpleNamespace(GetCursorPos=lambda: cursor[0],
+                                           ScreenToClient=lambda h, p: p,
+                                           ClientToScreen=lambda h, p: p,
+                                           WindowFromPoint=lambda p: 7 if p[0] >= 0 else 99)
+        with patch.dict('sys.modules', fake), patch('time.sleep'):
+            pair = self.c._controller(native, guard)('left')
+        self.assertEqual(pair, (device, 'left'))
+        native.move.assert_called_once_with(960, 540)
+        self.assertEqual(guard.call_count, 3)

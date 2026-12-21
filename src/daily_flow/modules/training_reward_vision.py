@@ -85,9 +85,9 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     if center:
         return Scene('reward_walk', reward_marker=center if original_world else None)
     if left:
-        return Scene('reward_left_edge')
+        return Scene('reward_left_edge', reward_edge=left)
     if not original_world:
-        return Scene('reward_right_edge') if right else Scene()
+        return Scene('reward_right_edge', reward_edge=right) if right else Scene()
     if side:
         x, y = side
         box = x+18, y-24, x+48, y+15
@@ -95,19 +95,19 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
                  or hit('training_reward_arrow', *box, .70))
         white = frame[y-23:y+12,x+20:x+47,:3].min(axis=2) > 220
         if arrow and 18 <= white.sum() <= 86:
-            return Scene('reward_right_edge')
+            return Scene('reward_right_edge', reward_edge=side)
         # 低对比背景仅放行高置信奖励图标旁的右箭头。沿用逐帧复核，
         # 只确认屏边右转，不据此前进、交互或领取。
         if (hit('training_reward_side', 1510,305,1700,495,.88) == side
                 and _right_chevron(white)
                 and hit('training_reward_right', *box, .63)):
-            return Scene('reward_right_edge')
+            return Scene('reward_right_edge', reward_edge=side)
         if right:
-            return Scene('reward_right_edge')
+            return Scene('reward_right_edge', reward_edge=right)
         # The original world HUD is confirmed, but the candidate is not.
         return Scene('reward_search_world')
     if right:
-        return Scene('reward_right_edge')
+        return Scene('reward_right_edge', reward_edge=right)
     # 图标进视野后跟随其横向位置。只在正前方短按 W，绝不以等待时长推算移动。
     if evidence is None:
         marker = inner()

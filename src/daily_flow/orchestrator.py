@@ -1,4 +1,7 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
+from dataclasses import replace
+import json
+from math import isfinite
 from time import monotonic
 from typing import Any, Iterable
 
@@ -16,12 +19,34 @@ from src.daily_flow.contracts import (
     ModuleResult,
     ModuleStatus,
 )
+from src.daily_flow.journal import ActionJournal, list_pending_records
+from src.daily_flow.journal_parse import (COFFEE, DAILY, VINE_SHOP, is_coffee_reward_record,
+                                          is_vine_shop_record)
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 # 同一步骤因弹窗或失焦被打断后，最多在窗口恢复后重新进入的次数。
 MAX_RESUMES = 2
+_MISSING = object()
+_AUTH = '自动执行授权'
+_TIMEOUT = '总超时（秒）'
 _DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
+
+
+def _receipts(result: ModuleResult) -> tuple[frozenset, frozenset] | None:
+    """模块结果另带的回执身份 (已提交, 已核验)，用于窗口恢复后的计数交接（#105）。
+
+    可选约定，未写入 contracts.py：结果对象若有 `submitted_receipts` 与 `verified_receipts`，
+    二者须是该模块本轮至今全部回执的稳定身份（如回执序号）的累计集合，重进后会再次带上已报告过的回执；
+    结果的 actions / verified_actions 应等于两集合大小。编排器对这类结果按身份取并集，只在本项最终结果计一次，
+    中断那次不先加入总览。目前只有历练（`daily_training.TrainingResult`）提供。
+    没有这两项的普通结果走原路径：被打断且真正重进时，先把该次计数加入总览，最终结果再由调用方加一次。
+    """
+    submitted = getattr(result, 'submitted_receipts', None)
+    verified = getattr(result, 'verified_receipts', None)
+    if submitted is None or verified is None:
+        return None
+    return frozenset(submitted), frozenset(verified)
 
 
 class DailyOrchestrator:
@@ -36,9 +61,105 @@ class DailyOrchestrator:
         self.clock = clock
         self.propagate_exceptions = propagate_exceptions
 
-    def _enabled(self, module: DailyModule) -> bool:
+    def _kind(self, key) -> str | None:
+        """与 ok-script core/config_schema.resolve_config_type 一致：只写 options 的配置同样是下拉。
+
+        照抄而不导入，避免调度层在顶层依赖 OK。
+        """
+        types = getattr(self.task, 'config_type', None)
+        spec = types.get(key) if isinstance(types, dict) else None
+        if not isinstance(spec, dict):
+            return None
+        if spec.get('type'):
+            return spec['type']
+        if 'buttons' in spec or 'callback' in spec:
+            return 'button'
+        if 'options' in spec:
+            defaults = getattr(self.task, 'default_config', None)
+            default = defaults.get(key) if isinstance(defaults, dict) else None
+            return 'multi_selection' if isinstance(default, list) else 'drop_down'
+        return None
+
+    def _refuse_pending(self, report: DailyReport) -> None:
+        """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖。
+
+        严格只读：不调用 has_pending / pending_message，它们会把 daily-pending.json 里的旧咖啡或红藤记录
+        改名迁移到各自作用域。这里按 list_pending_records 只读列出四类记录和保护记录，并按迁移规则判断
+        daily-pending.json 中的记录迁移后是否仍阻止一键日常，与正常运行时的判断一致。
+        """
+        journal = self.actions.journal
+        if not isinstance(journal, ActionJournal) or journal._local_coffee or journal._local_vine:
+            # 回放或替身记录不做迁移，沿用其自身判断。
+            if journal.has_pending():
+                report.pending = True
+                report.notes.append(journal.pending_message())
+            return
+        blocking, scoped = [], []
+        moves = self._migrates(journal)
+        for record in list_pending_records(journal):
+            if record.kind == DAILY and moves:
+                scoped.append(replace(record, kind=moves))  # 正常运行时会先迁移到该作用域。
+            elif record.kind in (COFFEE, VINE_SHOP):
+                scoped.append(record)
+            else:
+                blocking.append(record)
+        if blocking:
+            report.pending = True
+            report.notes.append('存在未核验的待核验记录，禁止新的自动输入；请先人工核对：' + '；'.join(
+                f'{record.title}（{record.file_name}，{record.status}）' for record in blocking))
+        for record in scoped:
+            report.notes.append(f'另有{record.title}（{record.file_name}），只锁定对应玩法，不阻止一键日常。')
+
+    @staticmethod
+    def _migrates(journal: ActionJournal) -> str | None:
+        """只读判断 daily-pending.json 是否会被迁移到咖啡或红藤作用域，规则同 ActionJournal._scope_legacy_records。"""
+        try:
+            record = json.loads(journal.path.read_text(encoding='utf8'))
+        except (OSError, ValueError):
+            return None
+        for kind, match, suffix in ((VINE_SHOP, is_vine_shop_record, '-vine-shop.json'),
+                                    (COFFEE, is_coffee_reward_record, '-coffee.json')):
+            if match(record):
+                target = journal.path.with_name(journal.path.stem + suffix)
+                return None if target.exists() else kind
+        return None
+
+    def _enabled(self, module: DailyModule) -> bool | None:
+        """模块是否启用：True / False；配置格式无效时返回 None（#116）。
+
+        OK 原生界面的开关只写入 True / False，其他值（字符串 "false"、数字、None 等）一律无效，
+        不按真假值猜测。未出现的键沿用原约定视为开启。下拉选择类配置（如历练目标）不是开关：
+        值在该项选项中即视为启用，是否真正执行由构建模块时的选择校验决定。
+        """
         key = getattr(module, 'config_key', getattr(module, 'title', module.module_id))
-        return bool(self.config.get(key, True))
+        value = self.config.get(key, _MISSING)
+        if value is _MISSING:
+            return True
+        if self._kind(key) == 'drop_down':
+            # 选项内的值（包括历练的「不刷」）只表示「已配置」；build_modules 不会为「不刷」构建 DailyTraining，
+            # 是否真正执行仍由构建模块时的选择校验决定。
+            spec = self.task.config_type[key]
+            options = spec.get('options')
+            valid = isinstance(value, str) and isinstance(options, (list, tuple)) and value in options
+            return True if valid else None
+        return value if isinstance(value, bool) else None
+
+    def _timeout(self) -> float | None:
+        """总超时秒数；0 表示不设整轮时限（缺省同 0）。无效时返回 None（#117）。
+
+        接受非负有限的 int / float，以及能转成这类数的字符串（如 "600"、" 1.5 "）。
+        布尔值、None、空白或非法文本、NaN、正负无穷、负数和转换溢出都无效。
+        """
+        value = self.config.get(_TIMEOUT, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            timeout = float(value)
+        except (ValueError, OverflowError):
+            return None
+        if not isfinite(timeout) or timeout < 0:
+            return None
+        return timeout
 
     @staticmethod
     def _evidence(module: DailyModule) -> EvidenceLevel:
@@ -81,9 +202,19 @@ class DailyOrchestrator:
         """
         wait = getattr(self.task, 'wait_window_ready', None)
         resumes = 0
+        seen = None  # 已出现过的回执身份 (提交, 核验)；只有带回执身份的模块（历练）才会有。
         while True:
             INTERRUPTIONS.clear()
             result = self._run_once(module, lease, keep_menu)
+            own = (result.actions, result.verified_actions)
+            receipts = _receipts(result)
+            if receipts is not None:
+                seen = receipts if seen is None else (seen[0] | receipts[0], seen[1] | receipts[1])
+            if seen is not None:
+                # 重进时模块会再次带上中断前的同一批回执：按身份取并集，只在本项最终结果里计一次。
+                extra = own if receipts is None else (0, 0)
+                result.actions = extra[0] + len(seen[0])
+                result.verified_actions = extra[1] + len(seen[1])
             reason = INTERRUPTIONS.blocked
             if INTERRUPTIONS.hard_stop is not None:
                 # 本轮已发生的手动停止信号不能被之后的检查替代，即使 F10 已松开。
@@ -105,21 +236,62 @@ class DailyOrchestrator:
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
                 return result, True
             # 只有真正再进入一次时才把被打断那次计入报告；否则由调用方按最终结果计一次。
-            report.action_count += result.actions
-            report.verified_count += result.verified_actions
+            # 带回执身份的计数已并入之后的结果，这里不再先加，避免同一回执计两次（#105）。
+            if receipts is None:
+                report.action_count += own[0]
+                report.verified_count += own[1]
             report.notes.append(f'「{module.title}」被打断（{reason}），窗口恢复后从该项继续（第 {resumes} 次）。')
 
     def run(self) -> DailyReport:
         report = DailyReport.create()
-        enabled = [module for module in self.modules if self._enabled(module)]
+        switches = [(module, self._enabled(module)) for module in self.modules]
+        enabled = [module for module, on in switches if on is True]
+        invalid = [module for module, on in switches if on is None]
+        authorized = self.config.get(_AUTH, False)
 
-        if not self.config.get('自动执行授权', False):
+        # 只有真正的 True 才算授权；格式无效的授权或模块开关整轮不取租约、不调用模块（#116）。
+        if authorized is not True and authorized is not False:
+            note = f'自动执行授权设置无效（{type(authorized).__name__}），未发送任何输入。'
+            report.notes.append(f'{note}请在设置中重新确认授权开关。')
+            self._refuse_pending(report)
+            for module, on in switches:
+                if on is not False:
+                    report.modules.append(self._result(module, ModuleStatus.NOT_AUTHORIZED, note))
+            return report.finish('not_authorized')
+
+        if authorized is not True:
             for module in enabled:
                 report.modules.append(self._result(
                     module, ModuleStatus.NOT_AUTHORIZED,
                     '未确认自动执行授权，未发送任何输入。'))
             report.notes.append('未确认自动执行授权；只读诊断请使用原有独立入口。')
             return report.finish('not_authorized')
+
+        if invalid:
+            names = '、'.join(f'「{getattr(module, "title", module.module_id)}」' for module in invalid)
+            report.notes.append(f'{names}开关设置无效（应为开或关），整轮未执行；请在设置中重新切换该项。')
+            self._refuse_pending(report)
+            for module, on in switches:
+                if on is not False:
+                    report.modules.append(self._result(
+                        module, ModuleStatus.NOT_AUTHORIZED,
+                        '开关设置无效，未发送任何输入。' if on is None else '其他开关设置无效，未执行。'))
+            return report.finish('not_authorized')
+
+        # 在查待核验记录之前校验：has_pending 会迁移旧咖啡或红藤记录，拒绝路径须只读。
+        # 没有启用模块时沿用原路径（查待核验记录或 no_work），与 main 一致。
+        timeout = self._timeout()
+        if timeout is None and enabled:
+            value = self.config.get(_TIMEOUT)
+            # 超长整数的 repr 会触发 Python 的位数上限，只显示短值。
+            short = (isinstance(value, float) or (isinstance(value, str) and len(value) <= 16)
+                     or (type(value) is int and abs(value) < 10 ** 9))
+            shown = repr(value) if short else type(value).__name__
+            report.notes.append(f'{_TIMEOUT}设置无效（{shown}），未取输入租约、未执行任何模块；请重新填写秒数。')
+            self._refuse_pending(report)
+            for module in enabled:
+                report.modules.append(self._result(module, ModuleStatus.PENDING, '总超时设置无效，未执行。'))
+            return report.finish('failed')
 
         if self.actions.journal.has_pending():
             message = self.actions.journal.pending_message()
@@ -140,7 +312,7 @@ class DailyOrchestrator:
             return report.finish('busy')
 
         try:
-            timeout = float(self.config.get('总超时（秒）', 0) or 0)
+            # 整轮只在这里算一次截止时间；窗口恢复后重进同一步骤沿用它，不重新计时。
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock

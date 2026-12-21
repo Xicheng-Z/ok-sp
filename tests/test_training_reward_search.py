@@ -59,6 +59,52 @@ class RewardSearchTrajectoryTest(unittest.TestCase):
         budget.before_turn(Scene('reward_right_edge'), 1)
         self.assertEqual(budget.stills, rs.STILL_CAP)
 
+    def test_moving_edge_does_not_stop_before_target_enters_view(self):
+        from unittest.mock import patch
+        from src.daily_flow.modules.training_reward_vision import observe_reward_marker
+
+        # beta.11 实战锻炼 13:03:53–57 的左侧轨迹。右侧镜像及第七次转动后居中为模拟。
+        points = [(268, 456), (260, 492), (262, 484), (264, 470),
+                  (268, 454), (276, 432), (292, 406)]
+
+        def observe(world):
+            if world.turned >= len(points):
+                return tr.Scene('reward_walk', reward_marker=(960, 300))
+            x, y = points[world.turned]
+            point = (x, y) if side == 'left' else (1920-x, y)
+
+            def hit(key, x1, y1, x2, y2, threshold):
+                if key in ('hud_h', 'hud_alt'):
+                    return (1, 1)
+                if (key in ('training_mark', 'training_reward_side') and y1 == 300
+                        and x1 <= point[0] <= x2 and y1 <= point[1] <= y2):
+                    return point
+
+            view = observe_reward_marker(None, hit)
+            self.assertEqual(view.reward_edge, point)
+            self.assertIsNone(view.reward_marker)
+            return view
+
+        for side in ('left', 'right'):
+            with self.subTest(side=side), patch.object(sim.World, 'truth', observe):
+                world = self.world(sim.Trajectory(side, None, recenter_every=2))
+                self.assertEqual(world.turned, 7)
+                self.assertEqual(world.wrong, 0)
+                self.assertEqual([i for i in world.inputs if i in KEYS], ['w'])
+                self.assertNotIn('training_confirm', world.inputs)
+
+    def test_edge_jitter_and_outliers_cannot_extend_turn_budget(self):
+        for shift in (0, 3, rs.STILL_PX, rs.REREAD_PX + 1):
+            with self.subTest(shift=shift):
+                budget = rs.SearchBudget()
+                for i in range(rs.STILL_CAP + 1):
+                    view = tr.Scene('reward_left_edge', reward_edge=(268, 450 + shift * (i % 2)))
+                    budget.before_turn(view)
+                    if i < rs.STILL_CAP:
+                        budget.after_turn('turned')
+                self.assertEqual(budget.stills, rs.STILL_CAP)
+                self.assertTrue(budget.exhausted())
+
     def test_next_battle_recounts(self):
         # 两场各需约 22 次扫视；第二场不继承第一场的用量。
         for _ in range(2):

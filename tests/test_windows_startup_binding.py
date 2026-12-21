@@ -10,8 +10,305 @@ if sys.platform != 'win32':
     raise unittest.SkipTest('Windows framework required')
 
 import main
+from dataclasses import replace
+from ok import og
+from src.config import GAME_TITLE_RE
 from src import estate_live as live, windows
 from src.config import GAME_CLASS, GAME_EXE, build_config
+
+
+class DesktopStartupBindingTest(unittest.TestCase):
+    def test_packaged_main_registers_without_game_window_or_sending_input(self):
+        app = Mock()
+        qt = Mock()
+        try:
+            with patch.object(sys, "argv", ["main.py"]), patch.dict(os.environ, {"OK_SP_GAME_EXE": ""}), \
+                 patch("pyappify.is_package_install", return_value=True), \
+                 patch("pyappify.install_portable_launcher") as install, \
+                 patch("PySide6.QtWidgets.QApplication", return_value=qt), patch("PySide6.QtGui.QIcon"), \
+                 patch.object(windows, "choose") as choose, \
+                 patch.object(live, "LiveInput") as live_input, \
+                 patch("src.estate_input.EstateInput") as estate_input, \
+                 patch.object(live, "_selected", None), patch.object(main, "create_app", return_value=app) as create:
+                main.main()
+                choose.assert_not_called()
+                self.assertIsNone(live._selected)
+                live_input.assert_not_called()
+                estate_input.assert_not_called()
+            install.assert_called_once()
+            qt.shutdown.assert_not_called()
+            app.start.assert_called_once()
+            config = create.call_args.args[0]
+            self.assertEqual(config["windows"]["exe"], [GAME_EXE])
+            self.assertEqual(config["windows"]["hwnd_class"], GAME_CLASS)
+            self.assertIs(config["windows"]["title"], GAME_TITLE_RE)
+            self.assertEqual(config["windows"]["capture_method"], ["WGC"])
+            self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠])
+            self.assertFalse(config["windows"]["start_exe"])
+            self.assertTrue(config["oksp_start_from_ui"])
+            self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])
+        finally:
+            os.chdir(Path(__file__).resolve().parent.parent)
+
+    def test_tools_still_uses_choose(self):
+        try:
+            with patch.object(sys, "argv", ["main.py", "--tools"]), \
+                 patch("pyappify.is_package_install", return_value=True), \
+                 patch("pyappify.install_portable_launcher"), \
+                 patch.object(windows, "choose", return_value=None) as choose:
+                main.main()
+            choose.assert_called_once_with(tools=True)
+        finally:
+            os.chdir(Path(__file__).resolve().parent.parent)
+
+
+@unittest.skipUnless(sys.platform == 'win32',
+                     '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
+class GameDeviceStartTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(live, '_selected', None))
+        self.enterContext(patch.object(live, '_startup_target', None))
+        self.listener = self.enterContext(patch('pynput.keyboard.Listener'))
+        self.now = 0.0
+        self.game = (42, 'SilverPalace', GAME_EXE, GAME_EXE)
+        self.target = live.Window(42, 88, 1., GAME_EXE, 'SilverPalace', GAME_CLASS, (1280, 720))
+        self.ctrl = SimpleNamespace(
+            start_timeout=3.0, window_stable_seconds=.5, check_device_error=Mock(return_value=None),
+            _cancelled=Mock(return_value=False),
+            exit_event=SimpleNamespace(is_set=lambda: False, wait=self.advance),
+            resize_to_requested_size=Mock(), cancel_start=Mock(),
+        )
+        manager = SimpleNamespace(
+            config={}, hwnd_window=SimpleNamespace(hwnd=42, pos_valid=True),
+            capture_method=object(), do_refresh=Mock(),
+        )
+        self.manager = manager
+        self.lock = Mock()
+        self.lock.tryLock.return_value = True
+        self.enterContext(patch.object(og, 'device_manager', manager))
+        self.enterContext(patch.object(windows.time, 'monotonic', side_effect=lambda: self.now))
+        self.enterContext(patch.object(windows, '_start_lock', return_value=self.lock))
+        self.visible = self.enterContext(patch.object(windows, '_visible_game', return_value=self.game))
+        self.identify = self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
+        self.wgc = self.enterContext(patch.object(windows, '_capture_ready', return_value=True))
+        self.dispatch = self.enterContext(patch.object(windows.os, 'startfile'))
+        self.request = self.enterContext(patch('src.game_start.request_start', return_value='已请求启动'))
+        self.f10 = self.enterContext(patch.object(windows, '_f10_pressed', return_value=False))
+        self.events = self.enterContext(patch('ok.core.events.communicate')).starting_emulator.emit
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def test_unified_start_routes_by_active_backend_and_stops_on_failure(self):
+        dm = self.manager
+        dm.uses_child_session = Mock(return_value=True)
+        native = self.ctrl.start_device = Mock(return_value=True)
+        app = SimpleNamespace(config=windows.connect_unified(), start_controller=self.ctrl)
+        with patch.object(og, "device_manager", dm), patch.object(windows, "_start_game_device", return_value=True) as host:
+            windows.install_game_start(app)
+            self.assertTrue(self.ctrl.start_device(initial_refresh_done=True))
+            native.assert_called_once_with(initial_refresh_done=True)
+            windows._maybe_auto_connect()
+            host.assert_not_called()
+            dm.uses_child_session.return_value = False
+            self.assertTrue(self.ctrl.start_device())
+            host.assert_called_once_with(self.ctrl, initial_refresh_done=False)
+            dm._ok_switch_failed = True
+            with self.assertRaisesRegex(RuntimeError, "切换失败"):
+                self.ctrl.start_device()
+            host.assert_called_once()
+            native.assert_called_once()
+
+    def test_gui_hook_connects_native_start_button_without_launching_at_open(self):
+        app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
+        with patch.object(windows, '_start_game_device', return_value=True) as start:
+            windows.install_game_start(app)
+            windows.install_game_start(app)
+            start.assert_not_called()
+            self.assertTrue(self.ctrl.start_exe)
+            self.assertTrue(self.ctrl.start_device(initial_refresh_done=True))
+            start.assert_called_once_with(self.ctrl, initial_refresh_done=True)
+
+    def first_binding(self, target):
+        row = (target.hwnd, target.title, GAME_EXE, target.path)
+        self.identify.return_value = target
+        capture = SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=target.hwnd), capture_hwnd=target.hwnd)
+        with patch.object(windows.win32_window, 'find_all_visible_windows', return_value=[row]), \
+             patch.object(live.win32gui, 'GetClassName', return_value=GAME_CLASS), \
+             patch.object(live.win32process, 'GetWindowThreadProcessId', return_value=(1, target.pid)):
+            live.refresh_binding(capture)
+
+    def test_first_binding_allows_rebuilt_capture_and_new_size(self):
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        resized = replace(self.target, size=(1920, 1080))
+        self.first_binding(resized)
+        self.assertEqual(live._selected, resized)
+
+    def test_replacement_before_first_binding_drops_queue_until_new_start(self):
+        queued = Mock()
+        with patch.object(og, 'executor', SimpleNamespace(onetime_task_queue=[queued])):
+            self.assertTrue(windows._start_game_device(self.ctrl))
+            other = replace(self.target, hwnd=99, pid=92, path='D:/Other/' + GAME_EXE)
+            with self.assertRaisesRegex(RuntimeError, '重新点击开始'):
+                self.first_binding(other)
+            queued.disable.assert_called_once_with()
+            self.assertIsNone(live._selected)
+            with self.assertRaises(RuntimeError):
+                self.first_binding(self.target)
+            self.assertTrue(windows._start_game_device(self.ctrl))
+            self.first_binding(self.target)
+
+    def test_pid_reuse_before_first_binding_is_rejected(self):
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        with self.assertRaises(RuntimeError):
+            self.first_binding(replace(self.target, started=10.))
+
+    def test_short_f10_during_device_check_is_latched(self):
+        def check():
+            if self.listener.called:
+                event = self.listener.call_args.kwargs['win32_event_filter']
+                event(0x100, SimpleNamespace(vkCode=0x79))
+                event(0x101, SimpleNamespace(vkCode=0x79))
+        self.ctrl.check_device_error.side_effect = check
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.listener.return_value.stop.assert_called_once_with()
+
+    def test_open_game_is_reused_and_wgc_checked(self):
+        self.assertTrue(windows._start_game_device(self.ctrl, initial_refresh_done=True))
+        self.request.assert_not_called()
+        self.dispatch.assert_not_called()
+        self.ctrl.check_device_error.assert_called_once_with()
+
+    def test_same_client_reconnects_after_wgc_gap_and_resize(self):
+        self.visible.side_effect = lambda: None if self.now == .75 else self.game
+        resized = replace(self.target, size=(1920, 1080))
+        self.identify.side_effect = lambda hwnd: resized if self.now >= 1 else self.target
+        self.wgc.side_effect = lambda *_: self.now >= 1
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        self.assertGreaterEqual(self.now, 1.4)
+        self.ctrl.cancel_start.assert_not_called()
+
+    def test_replacement_during_wgc_wait_requires_new_start(self):
+        replacement = replace(self.target, pid=99)
+        self.visible.side_effect = lambda: None if self.now == .75 else self.game
+        self.identify.side_effect = lambda hwnd: replacement if self.now >= 1 else self.target
+        self.wgc.side_effect = lambda *_: self.now >= 1
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.assertTrue(windows._start_game_device(self.ctrl))
+
+    def test_reused_pid_between_initial_check_and_first_poll_is_rejected(self):
+        replacement = replace(self.target, started=2.)
+        self.identify.side_effect = [self.target, replacement]
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.check_device_error.assert_not_called()
+
+    def test_resize_cannot_complete_start_after_deadline(self):
+        self.ctrl.resize_to_requested_size.side_effect = lambda: self.advance(self.ctrl.start_timeout)
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.assertIn('超时', self.events.call_args.args[1])
+
+    def test_changed_path_during_resize_cancels_start(self):
+        other = 'D:/Other/' + GAME_EXE
+        def switch_client():
+            self.visible.return_value = (*self.game[:3], other)
+            self.identify.return_value = replace(self.target, path=other)
+        self.ctrl.resize_to_requested_size.side_effect = switch_client
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+
+    def test_closed_game_requests_one_launch_then_waits_for_wgc(self):
+        self.visible.side_effect = lambda: self.game if self.now >= .75 else None
+        self.wgc.side_effect = lambda *a: self.now >= 1.75
+        launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
+        def try_launch(_desktop, _processes, _url, *, game_path, open_launcher):
+            self.assertTrue(open_launcher(launcher))
+            return '已请求启动'
+        self.request.side_effect = try_launch
+        self.assertTrue(windows._start_game_device(self.ctrl, initial_refresh_done=True))
+        self.request.assert_called_once()
+        self.dispatch.assert_called_once_with(str(launcher), cwd=str(launcher.parent))
+        self.ctrl.check_device_error.assert_called_once_with()
+        self.assertGreaterEqual(self.now, 1.75)
+        self.lock.unlock.assert_called_once_with()
+
+    def test_start_wait_uses_official_play_without_skipping_wgc(self):
+        launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
+        self.visible.side_effect = lambda: self.game if self.now >= 1.0 else None
+        self.wgc.side_effect = lambda *args: self.now >= 1.75
+        with patch('src.game_start.native_launcher', return_value=launcher), \
+             patch('src.game_start.LauncherPlay') as play:
+            play.return_value.poll.side_effect = ['invoked', None, None, None]
+            self.assertTrue(windows._start_game_device(self.ctrl))
+            play.assert_called_once_with(launcher)
+            self.assertEqual(play.return_value.poll.call_count, 4)
+        self.ctrl.check_device_error.assert_called_once_with()
+        self.assertGreaterEqual(self.now, 1.75)
+
+    def test_timeout_discards_tasks_and_releases_lock(self):
+        self.visible.return_value = None
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.request.assert_called_once()
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.check_device_error.assert_not_called()
+        self.lock.unlock.assert_called_once_with()
+        self.assertIn('超时', self.events.call_args.args[1])
+
+    def test_user_cancel_during_wait_never_runs_task(self):
+        self.visible.return_value = None
+        self.ctrl._cancelled.side_effect = lambda: self.now >= .25
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.request.assert_called_once()
+        self.ctrl.check_device_error.assert_not_called()
+        self.lock.unlock.assert_called_once_with()
+
+    def test_ambiguous_game_windows_do_not_launch_or_run(self):
+        self.visible.side_effect = RuntimeError('检测到多个游戏窗口')
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.request.assert_not_called()
+        self.dispatch.assert_not_called()
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.assertIn('多个', self.events.call_args.args[1])
+
+    def test_f10_held_before_start_cancels_pending_tasks_without_launching(self):
+        self.f10.return_value = True
+        launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
+        with patch('src.game_start.native_launcher', return_value=launcher), \
+             patch('src.game_start.LauncherPlay') as play:
+            self.assertFalse(windows._start_game_device(self.ctrl))
+            play.assert_not_called()
+        self.request.assert_not_called()
+        self.dispatch.assert_not_called()
+        self.lock.tryLock.assert_not_called()
+        self.ctrl.check_device_error.assert_not_called()
+        self.ctrl.cancel_start.assert_called_once_with()
+
+    def test_f10_after_launch_request_cancels_before_official_launcher_poll(self):
+        launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
+        self.visible.return_value = None
+        self.manager.config = {'pc_full_path': str(launcher.parent / 'Silver Palace' / 'SilverPalace.exe')}
+        pressed = {'value': False}
+
+        def launch(*_args, **_kwargs):
+            pressed['value'] = True
+            return '已请求启动'
+
+        self.request.side_effect = launch
+        self.f10.side_effect = lambda: pressed['value']
+        with patch('src.game_start.native_launcher', return_value=launcher), \
+             patch('src.game_start.LauncherPlay') as play:
+            self.assertFalse(windows._start_game_device(self.ctrl))
+            play.assert_called_once_with(launcher)
+            play.return_value.poll.assert_not_called()
+        self.request.assert_called_once()
+        self.ctrl.check_device_error.assert_not_called()
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.lock.unlock.assert_called_once_with()
 
 
 class WindowsStartupBindingTest(unittest.TestCase):
@@ -84,7 +381,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
         self.assertNotIn("_ok_initial_capture", config)
         self.assertEqual(self.task_names(config), [
-            "DailyUnifiedTask", "GameEstateTask", "CoffeeTask", "VineTask", "RidingTask", "CombatTask", "TrainingTask", "HotelTask"])
+            "DailyUnifiedTask", "GameEstateTask", "CoffeeTask", "VineTask", "CombatTask", "TrainingTask", "HotelTask"])
     def test_upstream_lists_both_once_and_host_only_legacy_config_has_no_child(self):
         from ok.device.DeviceManager import DeviceManager
         def manager(cfg, capture):
@@ -135,7 +432,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         r["choose"].assert_not_called()
         config = r["create"].call_args.args[0]
         self.assertEqual(r["argv"], ["main.py"])
-        self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask", "RidingTask"])
+        self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask"])
 
     def test_explicit_no_child_session_uses_original_choose_and_consumes_flag(self):
         for extra, expected in (([], "full"), (["--combat"], "combat"), (["--activities"], "activities")):
@@ -154,7 +451,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
                 elif expected == "combat":
                     self.assertEqual(names, ["CombatTask"])
                 else:
-                    self.assertEqual(names, ["CoffeeTask", "VineTask", "RidingTask"])
+                    self.assertEqual(names, ["CoffeeTask", "VineTask"])
 
     def test_conflicting_child_session_flags_rejected_before_any_route_or_app(self):
         choose = Mock(side_effect=AssertionError("must not choose"))
@@ -211,7 +508,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
                 self.assertEqual(config['windows']['capture_method'], ['WGC'])
                 self.assertFalse(config['windows']['start_exe'])
                 self.assertEqual(r["argv"], ["main.py", flag])
-                self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask", "RidingTask"])
+                self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask"])
 
     def test_explicit_no_child_with_tools_or_env_stays_on_original_paths(self):
         r = self.run_main(["main.py", "--no-child-session", "--tools"])

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from src import windows
 from src import config as app_config
-from src.config import GAME_CLASS, GAME_EXE, GAME_TITLE, GAME_TITLE_PATTERN
+from src.config import GAME_CLASS, GAME_EXE, GAME_TITLE, GAME_TITLE_PATTERN, GAME_TITLE_RE
 
 
 class FakeWin32:
@@ -85,7 +85,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
         for label, cfg in (('unified', windows.connect_unified()), ('host_only', windows.connect_host_only()),
                            ('child_route', windows.connect_child_session())):
             with self.subTest(route=label):
-                self.assertIs(cfg['windows']['title'], GAME_TITLE_PATTERN)
+                self.assertIs(cfg['windows']['title'], GAME_TITLE_RE)
                 self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
                 self.assertEqual(cfg['windows']['hwnd_class'], GAME_CLASS)
                 self.assertEqual(cfg['windows']['capture_method'], ['WGC'])
@@ -187,7 +187,7 @@ class WindowTitleMatchingTests(unittest.TestCase):
         self.assertIsNone(captured['data']['window']['title'])
         self.assertIsInstance(json.dumps(captured['data']), str)
         # Original live config keeps its compiled pattern object untouched.
-        self.assertIs(cfg['windows']['title'], GAME_TITLE_PATTERN)
+        self.assertIs(cfg['windows']['title'], GAME_TITLE_RE)
         self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
         self.assertEqual(cfg['windows']['hwnd_class'], GAME_CLASS)
 

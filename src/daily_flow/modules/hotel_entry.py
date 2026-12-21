@@ -130,6 +130,11 @@ def entry_action(frame, task, hit):
 
 def room_start(frame, task):
     """This is not a generic F action; the runtime also binds it to the room counter."""
-    return (_text(frame, task, (1050,537,1300,590)) == '开启战斗'
-            and _text(frame, task, (913,533,983,599)) == 'F'
-            and _text(frame, task, (72,287,365,328)) == '与目标交互后开启战斗')
+    if (_text(frame, task, (1050,537,1300,590)) != '开启战斗'
+            or _text(frame, task, (72,287,365,328)) != '与目标交互后开启战斗'):
+        return False
+    # 红毯上孤立的 F 常被 OCR 丢弃。仅在漏读时用完整交互条补证，冲突键不放行。
+    key = _text(frame, task, (913,533,983,599))
+    if key:
+        return key == 'F'
+    return _text(frame, task, (870,505,1310,610)) == 'F开启战斗'

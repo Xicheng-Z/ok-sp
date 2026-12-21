@@ -1,7 +1,7 @@
-"""#48 截图隐私：带黑边或无法确认有效画面时，保存和预览副本仍遮住三处身份区。
+"""#48 截图隐私：带黑边或无法确认有效画面时，保存和预览副本仍遮住左下 UID 区。
 
-只用合成画面：在有效画面的三处身份区画满标记色，检查处理后的副本中一个标记像素都不剩；
-普通 16:9 帧与原来按整帧比例遮挡的结果逐字节相同；原始捕获帧不被改写。
+只用合成画面：在有效画面的左下 UID 区画满标记色，检查处理后的副本中一个标记像素都不剩；
+普通 16:9 帧只按整帧比例遮挡左下 UID；原始捕获帧不被改写。
 """
 import importlib.util
 import unittest
@@ -25,7 +25,7 @@ def content(w, h, seed=0, low=30, high=230):
 
 
 def marked(client, area, seed=0, channels=3, dark=False, fill=1.0, bar=(0, 8)):
-    """客户区 client 中 area 为画面、其余为带噪声的黑边，三处身份区画上标记。
+    """客户区 client 中 area 为画面、其余为带噪声的黑边，左下 UID 区画上标记。
 
     dark=True 时有效画面为接近全黑的暗场；fill<1 时标记只画成稀疏的“文字”笔画；
     bar 为黑边像素各通道的取值范围（含端点，上限不超过 BAR_LEVEL=24）。
@@ -53,13 +53,13 @@ def visible_marks(frame):
     return int(np.all(frame[..., :3] == MARK, axis=-1).sum())
 
 
-def legacy_private_screenshot(frame):
-    """origin/main（#48 第 1 阶段）的 private_screenshot 原文，作为 16:9 等价基准。"""
+def reference_mask(frame):
+    """独立计算左下 UID的遮挡，作为 16:9 基准。"""
     if frame is None:
         return None
     masked = frame.copy()
     height, width = masked.shape[:2]
-    for l, t, r, b in ((0, 995, 530, 1080), (0, 0, 824, 336), (1430, 0, 1920, 117)):
+    for l, t, r, b in ((0, 995, 530, 1080),):
         block = masked[t*height//1080:(b*height+1079)//1080,
                        l*width//1920:(r*width+1919)//1920]
         block[...] = 0
@@ -147,13 +147,8 @@ def recolour_bars(frame, area, value):
     return out
 
 
-def placeholder_of(frame):
-    from src.vision import _placeholder
-    return _placeholder(frame)
-
-
 def uncertain_cases():
-    """名称 → 带标记的帧。布局无法确认，保存和预览都只能得到占位图。"""
+    """名称 → 带标记的帧。布局不明确时仍要遮住 UID、保留内容。"""
     rng = np.random.default_rng(5)
     A = ((2560, 1440), (320, 180, 1920, 1080))
     out = [
@@ -218,15 +213,31 @@ class BarPrivacyTests(unittest.TestCase):
             self.assertTrue(np.all(out[..., 3] == 255))
         return out
 
-    def test_letterboxed_frames_give_placeholder(self):
-        """黑边布局尚未开放（维护者 PR #60）：即使黑边纯黑、对称，保存和预览也只得到占位图。"""
+    def test_letterboxed_frames_keep_picture(self):
+        """按有效画面换算 UID，保留其余画面及边框。"""
         for name, client, area in BAR_CASES:
             for channels, bar in ((3, (0, 8)), (4, (0, 8)), (3, (9, 24)), (4, (24, 24))):
                 with self.subTest(case=name, channels=channels, bar=bar):
                     frame = marked(client, area, seed=len(name), channels=channels, bar=bar)
                     self.assertGreater(visible_marks(frame), 0)
                     out = self.check(frame, name)
-                    self.assertTrue(np.array_equal(out, placeholder_of(frame)))
+                    expected = frame.copy()
+                    l, t, r, b = Viewport(client, area).client_box(IDENTITY_BOXES[0])
+                    expected[t:b, l:r, :3] = 0
+                    self.assertTrue(np.array_equal(out, expected))
+
+    def test_small_game_with_gray_borders_in_4k(self):
+        client = (3840, 2160)
+        for w, h in ((1280, 720), (1366, 768), (1600, 900)):
+            area = ((client[0]-w)//2, (client[1]-h)//2, w, h)
+            with self.subTest(area=area):
+                frame = recolour_bars(marked(client, area), area, 32)
+                expected = frame.copy()
+                l, t, r, b = Viewport(client, area).client_box(IDENTITY_BOXES[0])
+                expected[t:b, l:r] = 0
+                self.assertGreater(visible_marks(frame), 0)
+                self.assertTrue(np.array_equal(private_screenshot(frame), expected))
+                self.assertTrue(np.array_equal(ok_script_saved(frame), expected))
 
     def test_original_whole_frame_mask_leaked_these_frames(self):
         """反向对照：原实现按整帧比例遮挡时，左下 UID 区的标记会漏出。"""
@@ -237,7 +248,7 @@ class BarPrivacyTests(unittest.TestCase):
             only_uid = frame.copy()
             only_uid[..., :3][np.all(frame[..., :3] == MARK, axis=-1)] = (90, 90, 90)
             only_uid[t:b, l:r] = frame[t:b, l:r]
-            leaks[name] = visible_marks(legacy_private_screenshot(only_uid))
+            leaks[name] = visible_marks(reference_mask(only_uid))
         self.assertEqual(leaks['上下黑边 1920×1200'], 26500)
         self.assertEqual(leaks['左右黑边 2560×1080'], 12155)
         self.assertTrue(all(leaks.values()), leaks)
@@ -265,7 +276,7 @@ class BarPrivacyTests(unittest.TestCase):
         f = marked((1920, 1200), (0, 60, 1920, 1080), 4)
         f[1160:1180, 700:1220] = 235
         cases['黑边内字幕'] = f
-        # 有效画面右缘一段暗内容让左右暗带不对称（右上身份区里的标记避开这段）。
+        # 有效画面右缘一段暗内容让左右暗带不对称。
         f = marked((2560, 1080), (320, 0, 1920, 1080), 5)
         f[:, 2140:2240] = 6
         cases['一侧暗内容'] = f
@@ -279,10 +290,10 @@ class BarPrivacyTests(unittest.TestCase):
             with self.subTest(case='整帧全黑', shape=shape):
                 frame = np.full(shape, 12, np.uint8)
                 out = private_screenshot(frame)
-                self.assertTrue(np.array_equal(out, placeholder_of(frame)), '无法判断时输出占位图')
+                self.assertTrue(np.array_equal(out, reference_mask(frame)))
                 self.assertTrue(np.all(frame == 12))
 
-    def test_plain_16_9_matches_previous_output_byte_for_byte(self):
+    def test_plain_16_9_only_masks_uid(self):
         sizes = ((1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160),
                  (1365, 768), (1921, 1080))
         for w, h in sizes:
@@ -301,7 +312,7 @@ class BarPrivacyTests(unittest.TestCase):
                         if channels == 4:
                             frame = np.concatenate([frame, np.full((h, w, 1), 128, np.uint8)], axis=2)
                         out = private_screenshot(frame)
-                        expected = legacy_private_screenshot(frame)
+                        expected = reference_mask(frame)
                         self.assertEqual(out.dtype, expected.dtype)
                         self.assertEqual(out.tobytes(), expected.tobytes())
 
@@ -360,34 +371,32 @@ class BarPrivacyTests(unittest.TestCase):
             with self.subTest(bar=bar):
                 self.check(marked((1920, 1080), (160, 0, 1600, 900), seed=34, bar=bar), '画面偏上')
 
-    def test_dark_scene_with_bright_ring_gives_placeholder(self):
-        """暗场加一圈亮边与“黑边 + 细亮边”在单帧上无法区分，只输出占位图。"""
+    def test_dark_scene_with_bright_ring_keeps_picture(self):
+        """暗场加一圈亮边时仍保留主体。"""
         frame = content(1920, 1080, seed=3, low=0, high=18)
         frame[[0, -1]] = 200
         frame[:, [0, -1]] = 200
-        self.assertTrue(np.array_equal(private_screenshot(frame), placeholder_of(frame)))
+        self.assertTrue(np.array_equal(private_screenshot(frame)[:900], frame[:900]))
 
-    def test_unconfirmed_layouts_give_placeholder_for_save_and_preview(self):
-        """维护者在 PR #60 选择的兜底：非纯黑留边、偏心画面单侧亮提示、宽内沿亮条、
-        非 16:9 全幅和噪声画面都无法确认布局，保存只得到占位图，不含原图像素。"""
+    def test_unconfirmed_layouts_keep_content_for_save_and_preview(self):
         for name, frame in uncertain_cases():
             with self.subTest(case=name):
                 raw = frame.copy()
                 if name != '逐像素随机噪声':
                     self.assertGreater(visible_marks(frame), 0)
                 out = self.check(frame, name)
-                self.assertTrue(np.array_equal(out, placeholder_of(frame)), f'{name}：应为占位图')
+                self.assertTrue(np.array_equal(out[:frame.shape[0]//2], frame[:frame.shape[0]//2]), name)
                 saved = ok_script_saved(frame)
                 self.assertEqual(visible_marks(saved), 0)
-                self.assertTrue(np.array_equal(saved[..., :3], placeholder_of(frame)[..., :3]))
+                self.assertTrue(np.array_equal(saved[..., :3], out[..., :3]))
                 self.assertTrue(np.array_equal(frame, raw))
 
     def test_normalized_recognition_frame_is_unchanged(self):
-        """识别坐标帧（已缩放成 1920×1080）仍按原规则遮挡。"""
+        """识别坐标帧（已缩放成 1920×1080）只遮住左下 UID 区。"""
         frame = marked((1920, 1200), (0, 60, 1920, 1080), 9)
         normalized = Viewport((1920, 1200), (0, 60, 1920, 1080)).normalize(frame)
         out = private_screenshot(normalized)
-        self.assertEqual(out.tobytes(), legacy_private_screenshot(normalized).tobytes())
+        self.assertEqual(out.tobytes(), reference_mask(normalized).tobytes())
         self.assertEqual(visible_marks(out), 0)
 
     def test_ok_script_processor_and_none(self):
@@ -404,18 +413,19 @@ class BarPrivacyTests(unittest.TestCase):
     def test_ok_script_save_path_masks_once(self):
         """按 ok-script 路径（原始帧交给 task.screenshot，Screenshot.to_pil_image 对副本调用一次
         processor）：无留边 4K 画面只遮身份区、中心保留；Codex 的 3840×2160 居中 1920×1080
-        有留边，只得到占位图。"""
+        有留边时保留主体。"""
         frame = marked((3840, 2160), (0, 0, 3840, 2160), seed=12)
         raw = frame.copy()
         out = ok_script_saved(frame)
         self.assertEqual(visible_marks(out), 0)
         self.assertTrue(np.array_equal(out[1080, 1920], raw[1080, 1920]))
+        self.assertTrue(np.array_equal(out[:672], raw[:672]))
         self.assertTrue(np.array_equal(frame, raw))
         boxed = marked((3840, 2160), (960, 540, 1920, 1080), seed=12)
         raw = boxed.copy()
         out = ok_script_saved(boxed)
         self.assertEqual(visible_marks(out), 0)
-        self.assertTrue(np.array_equal(out, placeholder_of(boxed)))
+        self.assertTrue(np.array_equal(out[:1450], raw[:1450]))
         self.assertTrue(np.array_equal(boxed, raw))
 
     def test_gray_frames(self):
@@ -467,6 +477,7 @@ class PreviewOffscreenTests(unittest.TestCase):
                     image.height(), image.width(), 3)[..., ::-1]  # RGB → BGR
                 self.assertEqual(shown.shape[:2], frame.shape[:2])
                 self.assertEqual(visible_marks(shown), 0)
+                self.assertTrue(np.array_equal(shown[:len(frame)//2], raw[:len(frame)//2, :, :3]))
                 self.assertTrue(np.array_equal(frame, raw))
         # 按顺序销毁对话框和父窗口，避免后续离屏测试处理到已释放的控件。
         from PySide6.QtCore import QEvent

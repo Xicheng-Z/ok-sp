@@ -147,10 +147,28 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         plan = scan(810, 10, 1120, 215)
         if '里程碑' not in names(side) and 'estate_milestone' not in hits:
             return reject(MILESTONE)
-        if ('计划阶段' not in names(plan) and 'estate_plan' not in hits):
+        if '计划阶段' not in names(plan) and 'estate_plan' not in hits:
             return reject(PLAN)
+
+        def recognize_line(x, y, r, b):
+            line = cv2.copyMakeBorder(image[y:b, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
+            line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            return recognize(line)
         wallet = scan(1420, 25, 1740, 110, 2.5)
-        balance = tuple(numbers(wallet, x, 39, r, 82) for x, r in [(1460, 1587), (1612, 1735)])
+        balance = []
+        for (x, r), (ix, ir) in [((1460, 1587), (1485, 1580)), ((1612, 1735), (1612, 1735))]:
+            value = numbers(wallet, x, 39, r, 82)
+            if value is None:
+                value = numbers(scan(ix, 39, ir, 82, 3, True), ix, 39, ir, 82)
+            if value is None and recognize and bright(ix, 42, ir, 80) > 20:
+                rows = recognize_line(ix, 39, ir, 82)
+                if len(rows) == 1 and rows[0][1] >= .93:
+                    text = ''.join(normalize('NFKC', rows[0][0]).split())
+                    if re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', text):
+                        boxes.append(Box(ix, 39, ir-ix, 43, rows[0][1], text))
+                        value = int(text.replace(',', ''))
+            balance.append(value)
+        balance = tuple(balance)
         amounts, rates = [], []
         for x, r in [(78, 230), (300, 437)]:
             value = numbers(panel, x, 135, r, 171)
@@ -160,9 +178,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             # 保留前导位，绝不按冷却状态或空白区域补零。
             if (value is None and recognize and bright(x, 138, r, 168) > 20
                     and bright(x, 138, r-35, 168) < 12):
-                line = cv2.copyMakeBorder(image[133:170, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
-                line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-                rows = recognize(line)
+                rows = recognize_line(x, 133, r, 170)
                 if len(rows) == 1 and rows[0][0] == '0' and rows[0][1] >= .93:
                     boxes.append(Box(x, 133, r-x, 37, rows[0][1], '0'))
                     value = 0
@@ -191,7 +207,17 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
         if cd is not None and None in rates:
             return reject(RATE)  # 飞行图标仍可能遮挡速率
+        stage = numbers(plan, 918, 40, 1000, 120)
+        if stage is None:
+            stage = numbers(scan(918, 40, 1000, 120, 3, True), 918, 40, 1000, 120)
+        if stage is None and recognize and bright(930, 45, 990, 115) > 20:
+            rows = recognize_line(930, 45, 990, 115)
+            if len(rows) == 1 and rows[0][1] >= .93:
+                text = ''.join(normalize('NFKC', rows[0][0]).split())
+                if re.fullmatch(r'\d{1,2}', text):
+                    boxes.append(Box(930, 45, 60, 70, rows[0][1], text))
+                    stage = int(text)
         return View(ESTATE, tuple(amounts), tuple(rates), balance, ready, cd, rewards,
-                    numbers(plan, 918, 40, 1000, 120), red, claim)
+                    stage, red, claim)
 
     return result(), boxes, logs

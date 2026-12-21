@@ -9,16 +9,22 @@ class HotelProgress:
         self.door_walked = False
         self.provisional = False
         self.sent = set()
-        self.courtesy = []
+        self.buff_groups = {}
+        self.pending_card = None
+        self.pending_names = None
+        self.pending_choice = None
 
-    def new_courtesy(self, names):
-        # 确认按钮重现不能证明换卡。须回到未选择状态且至少两张是新卡。
-        return bool(names and self.courtesy and all(
-            old and len(set(names) - set(old)) >= 2 for old in self.courtesy))
+    def new_buff_group(self, kind, names):
+        # 类别之间不共享已领记录。原页重现、换序或单个字误识别都不足以认定新组。
+        old_groups = self.buff_groups.get(kind, ())
+        return bool(names and old_groups and all(
+            old and len(set(names) - set(old)) >= 2 for old in old_groups))
 
     def _reset_actions(self):
         self.sent.clear()
-        self.courtesy.clear()
+        self.buff_groups.clear()
+        self.pending_card = None
+        self.pending_names = self.pending_choice = None
 
     def observe(self, raw):
         """Latch a number only on two consecutive fresh reads. Never infer +1."""

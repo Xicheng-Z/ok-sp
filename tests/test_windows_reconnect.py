@@ -151,3 +151,64 @@ class ReconnectTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             live.refresh_binding(self.capture)
         self.assertEqual(live._selected,self.old)
+
+    def test_lazy_binding_requires_refresh_and_rejects_without(self):
+        with patch.object(live, '_selected', None):
+            live.refresh_binding(self.capture)
+            self.assertEqual(live._selected, self.current)
+        with patch.object(live, '_selected', None):
+            with self.assertRaisesRegex(RuntimeError, '尚未绑定'):
+                live.LiveInput(self.capture, refresh=False)
+
+    def test_new_input_refreshes_missing_capture_and_writes_back(self):
+        adapter = windows.地产前台键鼠(None, None)
+        fresh = SimpleNamespace(hwnd_window=self.win, capture_hwnd=20)
+        with patch.object(og, 'executor', SimpleNamespace(is_executor_thread=lambda: True)), \
+             patch.object(windows, 'ensure_capture', return_value=fresh) as ensure, \
+             patch.object(live, 'LiveInput') as create:
+            adapter.on_run()
+            adapter.foreground_input()
+        ensure.assert_called_once_with()
+        create.assert_called_once_with(fresh, refresh=True)
+        self.assertIs(adapter.capture, fresh)
+        self.assertIs(adapter.hwnd_window, self.win)
+
+    def test_maybe_auto_connect_refreshes_only_when_idle_and_clears_stale_hwnd(self):
+        dm = SimpleNamespace(
+            hwnd_window=SimpleNamespace(exists=True, hwnd=20),
+            capture_method=None,
+            refresh=Mock(),
+            config={'selected_hwnd': 12345},
+        )
+        with patch.object(og, 'device_manager', dm), patch.object(og, 'exit_event', None, create=True), \
+             patch.object(windows, '_capture_ready', return_value=False), \
+             patch.object(windows, '_task_running', return_value=True), \
+             patch.object(windows, '_auto_last_request', 0.), \
+             patch.object(windows.win32gui, 'IsWindow', return_value=False):
+            windows._maybe_auto_connect()
+            dm.refresh.assert_not_called()
+            self.assertEqual(dm.config['selected_hwnd'], 12345)
+        with patch.object(og, 'device_manager', dm), patch.object(og, 'exit_event', None, create=True), \
+             patch.object(windows, '_capture_ready', return_value=False), \
+             patch.object(windows, '_task_running', return_value=False), \
+             patch.object(windows, '_auto_last_request', 0.), \
+             patch.object(windows.win32gui, 'IsWindow', return_value=False):
+            windows._maybe_auto_connect()
+            dm.refresh.assert_called_once_with()
+            self.assertEqual(dm.config['selected_hwnd'], 0)
+
+    def test_maybe_auto_connect_repairs_none_selected_hwnd_to_zero(self):
+        dm = SimpleNamespace(
+            hwnd_window=SimpleNamespace(exists=True, hwnd=20),
+            capture_method=None,
+            refresh=Mock(),
+            config={'selected_hwnd': None},
+        )
+        with patch.object(og, 'device_manager', dm), patch.object(og, 'exit_event', None, create=True), \
+             patch.object(windows, '_capture_ready', return_value=False), \
+             patch.object(windows, '_task_running', return_value=False), \
+             patch.object(windows, '_auto_last_request', 0.), \
+             patch.object(windows.win32gui, 'IsWindow', return_value=True):
+            windows._maybe_auto_connect()
+            dm.refresh.assert_called_once_with()
+            self.assertEqual(dm.config['selected_hwnd'], 0)

@@ -1,5 +1,6 @@
 """国服历练。一键日常和独立入口都按场数与总预算连续挑战；独立入口默认单场。"""
 from dataclasses import dataclass, field, replace
+from itertools import count
 from time import monotonic
 import re
 from types import SimpleNamespace
@@ -91,6 +92,9 @@ class TrainingReceipt:
     energy_before: int | None = None
     planned_runs: int | None = 1  # 独立入口在读出策略前为 None
     later_rounds: list['TrainingReceipt'] = field(default_factory=list)
+    # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
+    # 不能由调用方指定，replace 出的新回执另取序号。
+    serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
 
     @property
     def rounds(self):
@@ -122,16 +126,8 @@ def configure(task, *, daily=False):
         task.config_description[RATE] = '新配置默认单倍 30 精力，双倍 60 精力需手动选择。已保存的选择保持不变。'
         if not daily:
             task.config_description[RUNS] = '默认 1 场。多于 1 场时需填写总预算，上一场结算核验后才继续。'
-        task.config_description[BUDGET] = (('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，双倍最多 180。'
-                                            if daily else '包含首场消费。例如 3 场预算 60 时单倍最多 2 场，双倍需预算 120 才打 2 场。')
-                                           + '仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上一场结算核验后才继续：'
-                                           '结算页「再来一次」原地续战时按预计余额决定是否续战，下一场领奖前核对实际余额，不符则不提交；'
-                                           '退回副本入口再进时，入场前核对余额与上场扣减相符。'
-                                           + ('' if daily else '预算低于单场费用时不做任何操作，' + TAKEOVER_HINT + '。'))
-        task.config_description[RESERVE] = (f'默认 0 不预留，范围 0～{RESERVE_MAX}。每场领奖扣费后余额须不低于此值，'
-                                            '例如余额 135、预留 45 时单倍最多 3 场、双倍最多 1 场，再与场数和预算取小。'
-                                            '大于 0 时不用「再来一次」原地续战，每场退回副本入口核实余额后再进；'
-                                            '余额读不到或与上场扣减不符时停止。')
+        task.config_description[BUDGET] = '含首场。单场可填 0，多场必填。达到场数或预算上限即停。'
+        task.config_description[RESERVE] = '领奖后至少保留这些精力。设为 0 不预留。'
 
 
 @dataclass(frozen=True)
@@ -948,7 +944,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if turn_cap is not None:
                     suffix, divisor = turn_cap
                     actual = side + suffix
-                search.before_turn(replace(view, reward_marker=marker), divisor)
+                search.before_turn(fresh, divisor)
                 if search.stills >= STILL_CAP:
                     search.reason = f'{view.page} 持续不变'
                     raise search_limit(fresh)

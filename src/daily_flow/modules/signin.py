@@ -71,3 +71,50 @@ class SignInModule(RewardModule):
         expected = list(before.payload)
         expected[expected.index(READY)] = DONE
         return after.payload == tuple(expected)
+
+
+# #93：活动页卡片未读全或下一入口未出现时的只读复核。每个活动页合计最多 3 次，
+# 只等待并重新取得两帧一致的同页画面，不发送任何输入，也不补发领取。
+RECHECKS = 3
+RECHECK_GAP = 1.0  # 两次复核之间的等待秒数，设计取值，未经实机标定。
+# 卡片未读全时，本页第一次复核最多再读这么多帧等卡片读全，不少于主线进入活动页的等待（52 帧）。
+# 7 格读全即结束这段等待，不因入口未出现而继续等。
+PATIENCE = 52
+# 入口目标对应的模板。可选模板未加载时入口不可能出现，不复核。
+ENTRY_TEMPLATE = {'calendar_entry': 'sp_auto_calendar_menu', 'sign_entry': 'sp_auto_sign_entry'}
+
+
+def readable(view):
+    """开幕签到 7 格或十四日推演第一页 7 格已全部读出。未读全与卡片状态冲突在读取层无法区分。"""
+    return len(view.payload) == 7
+
+
+def template_loaded(task, key):
+    """无法查询模板集（离线替身）时按已加载处理。"""
+    features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+    return features is None or bool(features.feature_exists(ENTRY_TEMPLATE[key]))
+
+
+def recheck(view, done, stable, sleep, used=0):
+    """返回 (最后确认的同页画面, 本页累计复核次数, 每次复核前后的画面)。
+    页面换成别页或消失时由 stable 照常停止。"""
+    name = view.page
+    seen = [view]
+    while not done(view) and used < RECHECKS:
+        sleep(RECHECK_GAP)
+        wait = PATIENCE if used == 0 and not readable(view) else 0
+        calls = 0
+
+        def wanted(v):
+            nonlocal calls
+            calls += 1
+            # 长等待只等卡片读全；读全即结束，入口等其余条件交给普通复核。
+            return v.page == name and (done(v) or readable(v) or calls > wait)
+        view = stable(wanted, budget=wait + 18)
+        seen.append(view)
+        used += 1
+    return view, used, seen
+
+
+def unread_note(title, used):
+    return f'{title}卡片{used}次复核仍未读全或状态冲突，未领取'

@@ -1,4 +1,8 @@
 """只模拟一键日常与历练交接，不创建真实游戏输入实例。"""
+import weakref
+import json
+import re
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipIf
 from unittest.mock import Mock, patch
@@ -7,6 +11,7 @@ from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import NoPendingJournal
 from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.window_retry import blocked
 from tests.test_daily_flow_estate import load_task
 
 try:
@@ -53,9 +58,7 @@ class DailyTrainingTests(TestCase):
         """不开界面：读取任务说明、选项说明和运行前写入的预计消耗，核对数字与实际策略同源。"""
         self.assertIn('单倍 30', self.task.description)
         self.assertNotIn('三场双倍', self.task.description)
-        self.assertIn('90', self.task.config_description[tr.BUDGET])
-        self.assertIn('180', self.task.config_description[tr.BUDGET])
-        self.assertIn('仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算', self.task.config_description[tr.BUDGET])
+        self.assertIn('单场可填 0，多场必填', self.task.config_description[tr.BUDGET])
         self.assertNotIn('填 0 只打一场', self.task.config_description[tr.BUDGET])
         shown = lambda: dict(c.args for c in self.task.info_set.call_args_list)[tr.ESTIMATE]
         self.task.build_modules()
@@ -199,3 +202,167 @@ class DailyTrainingTests(TestCase):
         with patch.object(tr,'monotonic',side_effect=lambda:clock[0]), self.assertRaisesRegex(RuntimeError,'直接快速移动'):
             tr.execute(self.task,native,Mock(),NoPendingJournal(),lambda reward:scene[0],lambda:None,direct_only=True)
         self.assertEqual(moves,['training_prep','training_list'])
+
+
+class PendingJournal(NoPendingJournal):
+    """已提交未核验时由领奖流程写下的待核记录（只在内存中模拟）。"""
+    pending = False
+
+    def has_pending(self):
+        return self.pending
+
+
+@skipIf(tr is None, '需要 NumPy')
+class ResumeCountTests(TestCase):
+    """#105 历练核验后短暂失焦：恢复前后同一回执只计一次。"""
+
+    def setUp(self):
+        DailyTrainingTests.setUp(self)
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
+        self.task._daily_simple_confirmed = True
+        self.task.wait_window_ready = Mock(return_value=True)
+        self.task.recover_daily = Mock(return_value=None)
+        self.calls = 0
+
+    def play(self, script, journal=None):
+        """script 每项代表一次进入 run_training：(核验场数, 是否失焦打断, 是否已提交未核验)。"""
+        if journal is not None:
+            self.gateway = ActionGateway(self.task, journal)
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+
+        def train(task, native, lease, journal, *, receipt, **kwargs):
+            rounds, interrupted, unverified = script[self.calls]
+            self.calls += 1
+            receipt.planned_runs = max(rounds, 1)
+            for index in range(rounds):
+                one = receipt if index == 0 else tr.TrainingReceipt()
+                one.entered = one.submitted = one.verified = one.exited = True
+                if index:
+                    receipt.later_rounds.append(one)
+            if unverified:
+                receipt.entered = receipt.submitted = True
+                journal.pending = True
+            if interrupted:
+                raise blocked('所选窗口不在前台，已停止输入。')
+            return '已核对结算'
+
+        with patch.object(tr, 'run_training', side_effect=train), \
+                patch.object(daily_training, 'read_pc', return_value=SimpleNamespace(page=daily_training.HOME)):
+            report = DailyOrchestrator(self.task, [trainer], self.gateway).run()
+        return report
+
+    def counts(self, report):
+        """总览、逐项结果、任务页摘要与保存报告四处的 (动作, 核验)。"""
+        module = report.modules[0]
+        with TemporaryDirectory() as folder:
+            saved = json.loads(report.save(folder).read_text(encoding='utf8'))
+        summary = report.to_observation().note
+        shown = re.search(r'动作 (\d+) / 已核验 (\d+)', summary).groups()
+        return {(report.action_count, report.verified_count),
+                (module.actions, module.verified_actions),
+                tuple(map(int, shown)),
+                (saved['action_count'], saved['verified_count']),
+                (saved['modules'][0]['actions'], saved['modules'][0]['verified_actions'])}
+
+    def test_verified_rounds_interrupted_before_exit_count_once(self):
+        for rounds in (0, 1, 2):
+            with self.subTest(rounds=rounds):
+                self.calls = 0
+                self.task.wait_window_ready.reset_mock()
+                report = self.play([(rounds, True, False), (0, False, False)])
+                self.assertEqual(self.counts(report), {(rounds, rounds)})
+                # 已提交后重进只读拒绝，不再进入历练；未提交时才重新进入。
+                self.assertEqual(self.calls, 1 if rounds else 2)
+                self.assertEqual(self.task.wait_window_ready.call_count, 1)
+                self.assertEqual(len(report.modules), 1)
+
+    def test_two_consecutive_resumes_count_each_receipt_once(self):
+        report = self.play([(0, True, False), (1, True, False)])
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(self.task.wait_window_ready.call_count, 2)
+        self.assertEqual(self.counts(report), {(1, 1)})
+        self.assertEqual(sum('从该项继续' in note for note in report.notes), 2)
+
+    def test_resume_then_completion_keeps_count_and_status(self):
+        report = self.play([(0, True, False), (2, False, False)])
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertEqual(self.counts(report), {(2, 2)})
+
+    def test_submitted_unverified_still_stops_without_resume(self):
+        journal = PendingJournal()
+        report = self.play([(0, True, True), (1, False, False)], journal=journal)
+        self.assertEqual(self.calls, 1)
+        self.task.wait_window_ready.assert_not_called()
+        self.task.recover_daily.assert_not_called()
+        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(report.pending)
+        self.assertTrue(journal.pending)  # 待核记录原样保留
+        self.assertEqual(self.counts(report), {(1, 0)})
+
+    def test_receipt_identity_survives_dropped_references(self):
+        """回执身份不能依赖对象地址：中断后换新回执、旧回执被回收，两场不同的回执仍各计一次。"""
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+        calls = []
+
+        def train(task, native, lease, journal, *, receipt, **kwargs):  # 普通函数：不留调用参数引用
+            calls.append(None)
+            receipt.entered = receipt.submitted = receipt.verified = receipt.exited = True
+            if len(calls) == 1:
+                raise blocked('所选窗口不在前台，已停止输入。')
+            return '已核对结算'
+
+        def wait(lease, gateway):
+            # 模拟日后重构：每次重进用新回执，旧回执不再被任何对象引用。
+            old = weakref.ref(trainer.receipt)
+            trainer.receipt = None
+            self.assertIsNone(old())  # 旧回执已被回收，CPython 可能把同一地址给新回执
+            trainer.receipt = tr.TrainingReceipt()
+            return True
+        self.task.wait_window_ready = wait
+        # CPython 是否复用刚释放的地址不确定；这里让本模块内的 id() 恒为同一值，固定复现地址复用。
+        with patch.object(tr, 'run_training', new=train), \
+                patch.object(daily_training, 'id', new=lambda obj: 4242, create=True), \
+                patch.object(daily_training, 'read_pc', return_value=SimpleNamespace(page=daily_training.HOME)):
+            report = DailyOrchestrator(self.task, [trainer], self.gateway).run()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.counts(report), {(2, 2)})
+
+    def test_receipt_serial_keeps_equality_and_stays_out_of_repr(self):
+        one, two = tr.TrainingReceipt(), tr.TrainingReceipt()
+        self.assertNotEqual(one.serial, two.serial)
+        self.assertEqual(one, two)  # 序号不参与相等比较，原有判断不变
+        self.assertIsNone(tr.TrainingReceipt.__hash__)
+        self.assertNotIn('serial', repr(one))
+        self.assertEqual(tr.replace(one).serial == one.serial, False)  # 复制出的新回执另有序号
+        result = daily_training.TrainingResult('training', ModuleStatus.FAILED, submitted_receipts=frozenset({1}),
+                                               verified_receipts=frozenset({1}))
+        self.assertNotIn('receipts', repr(result))
+
+    def test_counts_before_training_are_kept(self):
+        """前一模块中断前已完成的动作照常计入，不因历练去重被清零。"""
+        earlier = SimpleNamespace(module_id='mail', title='邮件', order=30, supports_menu=False,
+                                  evidence_level=EvidenceLevel.PC_TEST, calls=0)
+
+        def mail(task, lease, gateway):
+            earlier.calls += 1
+            if earlier.calls == 1:
+                blocked('所选窗口不在前台，已停止输入。')
+                return ModuleResult('mail', ModuleStatus.FAILED, '邮件', returned_home=False,
+                                    actions=2, verified_actions=2)
+            return ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', returned_home=True,
+                                actions=1, verified_actions=1)
+        earlier.run = mail
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+        script = [(1, True, False)]
+
+        def train(task, native, lease, journal, *, receipt, **kwargs):
+            script.pop(0)
+            receipt.entered = receipt.submitted = receipt.verified = receipt.exited = True
+            raise blocked('所选窗口不在前台，已停止输入。')
+        with patch.object(tr, 'run_training', side_effect=train):
+            report = DailyOrchestrator(self.task, [earlier, trainer], self.gateway).run()
+        self.assertEqual(earlier.calls, 2)
+        self.assertEqual((report.action_count, report.verified_count), (4, 4))
+        self.assertEqual([(m.module_id, m.actions) for m in report.modules], [('mail', 1), ('training', 1)])

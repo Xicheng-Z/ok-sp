@@ -186,6 +186,61 @@ class OrchestratorResumeTests(OrchestratorCase):
         self.assertEqual((report.action_count, report.verified_count), (3, 3))
 
 
+class ReceiptCountTests(OrchestratorCase):
+    """#105 计数交接：带回执身份的结果按身份合并；普通模块的恢复计数与改动前逐一相同。"""
+
+    # (脚本, 窗口能否恢复) -> (总览动作, 总览核验, 本项动作, 本项核验, 运行次数)；数值取自改动前的编排器。
+    GOLDEN = (
+        (('popup_home', 'ok'), True, (3, 3, 1, 1, 2)),
+        (('popup_result', 'ok'), True, (1, 1, 1, 1, 2)),
+        (('popup', 'popup_home', 'ok'), True, (3, 3, 1, 1, 3)),
+        (('popup_home',), False, (2, 2, 2, 2, 1)),
+        (('popup_home',) * (MAX_RESUMES + 1), True, (6, 6, 2, 2, MAX_RESUMES + 1)),
+        (('ok',), True, (1, 1, 1, 1, 1)),
+    )
+
+    def test_other_modules_resume_counts_unchanged(self):
+        for name in ('signin', 'mail', 'roam', 'detective', 'estate'):
+            for script, ready, expected in self.GOLDEN:
+                with self.subTest(module=name, script=script, ready=ready):
+                    INTERRUPTIONS.clear()
+                    step = Step(name, script)
+                    report = self.run_daily([step], ready=ready)
+                    module = report.modules[0]
+                    self.assertEqual((report.action_count, report.verified_count, module.actions,
+                                      module.verified_actions, step.calls), expected)
+
+    def test_receipt_ids_merge_and_plain_counts_add(self):
+        class Receipts(Step):
+            def run(self, task, lease, gateway):
+                self.calls += 1
+                kind, ids = self.script.pop(0)
+                if kind == 'crash':
+                    raise ValueError('识别异常')
+                if kind == 'plain':  # 没有回执身份的结果：自身计数照加
+                    return ModuleResult(self.module_id, ModuleStatus.FAILED, self.title, self.evidence_level,
+                                        returned_home=False, actions=1, verified_actions=0)
+                blocked('所选窗口不在前台，已停止输入。')
+                result = ModuleResult(self.module_id, ModuleStatus.FAILED, self.title, self.evidence_level,
+                                      returned_home=False, actions=len(ids), verified_actions=len(ids))
+                result.submitted_receipts = result.verified_receipts = frozenset(ids)
+                return result
+        cases = (
+            # 重进又带回 a 并新增 b；之后异常结果没有回执身份，仍保留并集。
+            ([('blocked', {'a'}), ('blocked', {'a', 'b'}), ('crash', None)], (2, 2)),
+            # 各次回执不同也不丢；无身份结果的自身计数加在并集之上。
+            ([('blocked', {'a'}), ('blocked', {'b'}), ('plain', None)], (3, 2)),
+        )
+        for script, expected in cases:
+            with self.subTest(script=script):
+                INTERRUPTIONS.clear()
+                step = Receipts('training', script)
+                report = self.run_daily([step])
+                self.assertEqual(step.calls, 3)
+                self.assertEqual((report.action_count, report.verified_count), expected)
+                self.assertEqual((report.modules[0].actions, report.modules[0].verified_actions), expected)
+
+
 class ResultViewTests(OrchestratorCase):
     """#42 任务页逐项结果：恢复后同一项目只显示最终结果。"""
 

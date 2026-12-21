@@ -58,8 +58,8 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
         cfg = windows.connect_unified()
         self.assertEqual(set(cfg['child_session']), {'resolution'})
         self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
-        from src.config import GAME_TITLE_PATTERN
-        self.assertIs(cfg['windows']['title'], GAME_TITLE_PATTERN)
+        from src.config import GAME_TITLE_RE
+        self.assertIs(cfg['windows']['title'], GAME_TITLE_RE)
         self.assertIsInstance(cfg['windows']['title'], __import__('re').Pattern)
         self.assertTrue(cfg['windows']['title'].search('SilverPalace  '))
         host = windows.connect_host_only()
@@ -230,6 +230,11 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
         class App:
             def __init__(self, config):
                 self.config = config; self.device_manager = DM()
+                from ok.task.TaskExecutor import TaskExecutor
+                from ok.core.start_controller import StartController
+                self.task_executor = object.__new__(TaskExecutor)
+                self.app = SimpleNamespace(start_controller=object.__new__(StartController))
+                self.should_init_task_manager_headless = lambda: False
                 self.global_config = SimpleNamespace(get_config=lambda options: {'Start/Stop': 'None'})
         def fake_ok(config):
             seen['config'] = config

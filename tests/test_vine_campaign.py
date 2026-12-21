@@ -177,7 +177,7 @@ class CampaignTests(unittest.TestCase):
         return given, saved
 
     def diagnostic_frames(self):
-        """无留边的 16:9 画面，三处身份区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
+        """无留边的 16:9 画面，左下 UID 区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
         from tests.test_bar_screenshot_privacy import marked
         raws = []
         def capture():
@@ -241,3 +241,128 @@ class CampaignTests(unittest.TestCase):
             self.simulate([self.start]*2+[result]*2+[exit_win]*3)
         self.assertEqual([k for k,_ in self.inputs],['activity_round','activity_exit_win'])
         self.assertEqual(claim.call_args.args[-1],10)
+
+
+class RewardReasonCampaignTests(unittest.TestCase):
+    """#66：真实活动循环、FrameGate、claim_once 与待核记录；只替换 read_reward 的读数。"""
+    click = CampaignTests.click
+    simulate = CampaignTests.simulate
+
+    def setUp(self):
+        CampaignTests.setUp(self)
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.journal import ActionJournal
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+        self.settings['领取次数'] = 1
+        self.frames = []
+
+    def capture(self):
+        frame = CampaignTests.capture(self)
+        self.frames.append(frame)
+        return frame
+
+    def run_reads(self, won, samples):
+        from src.daily_flow.modules import vine_reward
+        reads = list(samples)
+        seen = []
+
+        def read(frame, task, hit, *, why=None):
+            # 每次读数都必须是活动刚取得的新帧，且不重复。
+            self.assertIs(frame, self.frames[-1])
+            self.assertFalse(any(frame is f for f in seen))
+            seen.append(frame)
+            sample = reads.pop(0) if reads else None
+            if isinstance(sample, str):
+                if why is not None:
+                    why.append(sample)
+                return None
+            return sample
+        result = dict(page='result', won=won)
+        with patch.object(vine_reward, 'read_reward', side_effect=read):
+            outcome = self.simulate([self.start]*2 + [result]*2)
+        return outcome, seen
+
+    def ready(self, won):
+        from src.daily_flow.modules.vine_reward import Reward
+        title = '竞秘成功' if won else '竞秘失败'
+        point = (1330, 989) if won else (1306, 988)
+        return Reward('ready', title, 240, point), Reward('paid', title, 235)
+
+    def test_win_and_loss_recover_brief_missing_reading_and_claim_once(self):
+        for won in (True, False):
+            with self.subTest(won=won):
+                self.inputs.clear()
+                before, after = self.ready(won)
+                outcome, seen = self.run_reads(won, ['price_missing', 'energy_missing', before, before,
+                                                     before, before, after, after])
+                self.assertIn('已核验领取 1/1', outcome)
+                self.assertEqual([k for k, _ in self.inputs], ['activity_round', 'vine_claim'])
+                self.assertEqual(len(seen), 8)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_win_and_loss_show_specific_unsent_reason(self):
+        from dataclasses import replace
+        from src.daily_flow.modules.vine_reward import REASONS, REREADS
+        for won in (True, False):
+            before, after = self.ready(won)
+            for samples, code, extra in (
+                    ([replace(before, energy=3)], 'energy', ''),
+                    (['price'], 'price', ''),
+                    ([after], 'claimed', ''),
+                    (['round_win'], 'round_win', ''),
+                    ([before, replace(before, energy=245)], 'unstable', ''),
+                    ([None], 'unknown', ''),
+                    (['price_missing']*(REREADS+3), 'price_missing', f'已重读 {REREADS} 次新画面')):
+                with self.subTest(won=won, code=code):
+                    self.inputs.clear()
+                    outcome, _ = self.run_reads(won, samples)
+                    self.assertIn('红藤领奖未提交', outcome)
+                    self.assertIn(REASONS[code], outcome)
+                    self.assertIn(extra, outcome)
+                    self.assertIn('已核验领取 0/1', outcome)
+                    self.assertNotIn('奖励或行程未确认', outcome)
+                    self.assertEqual([k for k, _ in self.inputs], ['activity_round'])
+                    self.assertFalse(self.journal.has_pending())
+
+    def test_missing_receipt_keeps_record_and_does_not_report_zero_cost(self):
+        for won in (True, False):
+            with self.subTest(won=won):
+                self.inputs.clear()
+                before, _ = self.ready(won)
+                with self.assertRaises(RuntimeError) as raised:
+                    self.run_reads(won, [before]*4 + [None]*30)
+                from src.daily_flow.modules.vine_reward import PENDING, RewardUncertain
+                self.assertIsInstance(raised.exception, RewardUncertain)
+                self.assertEqual(raised.exception.stage, PENDING)
+                text = str(raised.exception)
+                for part in ('结果不明', '已提交待核验', '提交后回执不明', '不重发',
+                             '本笔行程消耗未确认', '已核验领取 0/1', '不含本笔'):
+                    self.assertIn(part, text)
+                self.assertNotIn('奖励或行程未确认', text)
+                self.assertEqual([k for k, _ in self.inputs], ['activity_round', 'vine_claim'])
+                self.assertTrue(self.journal.has_pending())
+                # 恢复后再次运行：待核记录阻止领奖，不重发。
+                self.inputs.clear()
+                with self.assertRaises(RuntimeError):
+                    self.run_reads(won, [before]*4)
+                self.assertNotIn('vine_claim', [k for k, _ in self.inputs])
+                self.journal.path.unlink()
+
+    def test_free_route_with_zero_claims_never_reads_reward(self):
+        from src.daily_flow.modules import vine_reward
+        self.settings['领取次数'] = 0
+        with patch.object(vine_reward, 'read_reward', side_effect=AssertionError('免费路线不应读领奖')), \
+                patch.object(vine_reward, 'claim_once', side_effect=AssertionError('免费路线不应领奖')):
+            lost = self.simulate([self.start]*2 + [self.end]*3 + [self.start]*2 + [self.end]*3)
+            self.assertIn('未领奖', lost)
+            self.assertIn('activity_result', [k for k, _ in self.inputs])
+            self.inputs.clear()
+            self.settings['通关后进入下一关'] = False
+            won = self.simulate([self.start]*2 + [dict(page='result', won=True)]*3)
+            self.assertEqual(won, '到达结算页，未领取。本轮核验消耗 0 点空闲行程')
+        self.assertFalse(self.journal.has_pending())
+        self.assertNotIn('vine_claim', [k for k, _ in self.inputs])

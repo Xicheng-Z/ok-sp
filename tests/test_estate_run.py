@@ -23,6 +23,7 @@ class EstateRunTests(unittest.TestCase):
                 self.time += .2
                 key = self.runflow.tick(page, self.time)
                 if key:
+                    self.runflow.dispatched(key, self.time)
                     self.keys.append(key)
 
     def back(self):
@@ -87,6 +88,144 @@ class EstateRunTests(unittest.TestCase):
         self.back()
         self.assertEqual(self.keys[3:-3], [INCOME])
         self.assertIn('一栏多 1', self.runflow.report())
+
+    def test_accrual_tolerance_depends_on_elapsed_time_short_vs_long(self):
+        # 短间隔（0.8s）：同速率 (103, 6)，基础整跳 (1, 0)，拒绝 (20, 6)/(5, 4)/(2, 1)，
+        # 且首次清零后即使继续等待冷却递减，settled_at 已锁定，仍不可放大容差。
+        start = replace(self.mid, amount=(2370, 138), rate=(103, 6), balance=(152987, 43332), stage=6)
+        base_paid = replace(self.paid, rate=start.rate, stage=6)
+        for accepted in ((155359, 43470), (155358, 43471)):
+            with self.subTest(short_accept=accepted):
+                self.setUp()
+                self.runflow.stop_uncertain = True
+                self.show(start)
+                submit_at = self.time
+                # 提交后 0.8s 首次看到清零冷却帧（先喂 0.8s，不提前喂 paid）
+                self.time = submit_at + 0.8
+                self.assertIsNone(self.runflow.tick(replace(base_paid, balance=(155377, 43476), cooldown=298), self.time))
+                self.assertEqual(self.runflow.settled_at, submit_at + 0.8)
+                for bad in ((155377, 43476), (155362, 43474), (155359, 43471)):
+                    self.show(replace(base_paid, balance=bad, cooldown=298),
+                              replace(base_paid, balance=bad, cooldown=297))
+                    self.assertEqual(self.runflow.pending, INCOME)
+                # 即使再等 4 秒冷却继续递减，settled_at 已冻结在 0.8s，异常 +20/+6 依然待核验。
+                self.time += 4.0
+                self.assertIsNone(self.runflow.tick(replace(base_paid, balance=(155377, 43476), cooldown=293), self.time))
+                self.assertIsNone(self.runflow.tick(replace(base_paid, balance=(155377, 43476), cooldown=292), self.time + 0.2))
+                self.assertEqual(self.runflow.pending, INCOME)
+                self.time += 0.2
+                self.show(replace(base_paid, balance=accepted, cooldown=292),
+                          replace(base_paid, balance=accepted, cooldown=291))
+                self.back()
+                self.assertEqual(self.keys[3:-3], [INCOME])
+
+        # 长间隔（5.0s）：同速率 (103, 6)，基础整跳 (8, 0)，接受 (8, 1)/(9, 0)，拒绝 (10, 0)/(8, 2)/(20, 6)。
+        for accepted, expected_note in (((155365, 43471), '结算前新增 8 / 1'),
+                                        ((155366, 43470), '结算前新增 9 / 0')):
+            with self.subTest(long_accept=accepted):
+                self.setUp()
+                self.runflow.stop_uncertain = True
+                self.show(start)
+                submit_at = self.time
+                self.time = submit_at + 5.0
+                self.assertIsNone(self.runflow.tick(replace(base_paid, balance=(155367, 43470), cooldown=298), self.time))
+                self.assertEqual(self.runflow.settled_at, submit_at + 5.0)
+                for bad in ((155367, 43470), (155365, 43472), (155377, 43476)):
+                    self.show(replace(base_paid, balance=bad, cooldown=298),
+                              replace(base_paid, balance=bad, cooldown=297))
+                    self.assertEqual(self.runflow.pending, INCOME)
+                self.show(replace(base_paid, balance=accepted, cooldown=297),
+                          replace(base_paid, balance=accepted, cooldown=296))
+                self.back()
+                self.assertEqual(self.keys[3:-3], [INCOME])
+                self.assertIn(expected_note, self.runflow.report())
+
+    def test_confirmed_high_rate_real_sample_respects_elapsed_time(self):
+        # 实机高倍率样本：rate=(540, 10), amount=(6293, 548), 增量多 (9, 0)。
+        before = replace(self.mid, amount=(6293, 548), balance=(90850, 112146), rate=(540, 10))
+        after = replace(before, amount=(0, 0), available=False, balance=(97152, 112694), cooldown=298)
+        # 0.4s：整跳为 (3, 0)，多 9 应保留待核验。
+        self.runflow.stop_uncertain = True
+        self.show(before)
+        submit_at = self.time
+        self.time = submit_at + 0.4
+        self.assertIsNone(self.runflow.tick(after, self.time))
+        self.show(after, replace(after, cooldown=297))
+        self.assertEqual(self.runflow.pending, INCOME)
+
+        # 1.0s：整跳为 (9, 0)，多 (9, 0) 精确命中并核验。
+        self.setUp()
+        self.runflow.stop_uncertain = True
+        self.show(before)
+        submit_at = self.time
+        self.time = submit_at + 1.0
+        self.assertIsNone(self.runflow.tick(after, self.time))
+        self.show(after, replace(after, cooldown=297))
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.assertIn('结算前新增 9 / 0', self.runflow.report())
+
+    def test_accrual_uses_dispatch_time_not_selection_time(self):
+        # 1) 缺少 dispatched() 回执时，不允许走非精确核验（精确到账仍可正常核验）。
+        start = replace(self.mid, amount=(51, 12), rate=(5, 1))
+        extra_paid = replace(self.paid, balance=(152, 82), rate=start.rate)
+        exact_paid = replace(self.paid, balance=(151, 82), rate=start.rate)
+        self.runflow.stop_uncertain = True
+        self.time += .2
+        self.assertIsNone(self.runflow.tick(start, self.time))
+        self.time += .2
+        self.assertEqual(self.runflow.tick(start, self.time), INCOME)
+        self.assertIsNone(self.runflow.pending_since)
+        self.show(extra_paid, replace(extra_paid, cooldown=297))
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.assertIsNone(self.runflow.settled_at)
+        self.show(exact_paid, replace(exact_paid, cooldown=297))
+        self.back()
+        self.assertIn('增量与收益一致', self.runflow.report())
+
+        # 2) Xicheng-Z 复现：仅改变点击前延迟（0.0s vs 4.8s），点击后同样 0.2s 首次清零，
+        #    extra=(8, 1) 在两种情况下都必须拒绝；且继续等待 3.0s 仍因 settled_at 锁定而拒绝。
+        high_start = replace(self.mid, amount=(2370, 138), rate=(103, 6), balance=(152987, 43332), stage=6)
+        high_paid = replace(self.paid, balance=(155365, 43471), rate=high_start.rate, stage=6)
+        for pre_delay in (0.0, 4.8):
+            with self.subTest(pre_delay=pre_delay):
+                self.setUp()
+                self.runflow.stop_uncertain = True
+                self.time += .2
+                self.assertIsNone(self.runflow.tick(high_start, self.time))
+                self.time += .2
+                self.assertEqual(self.runflow.tick(high_start, self.time), INCOME)
+                self.assertIsNone(self.runflow.pending_since)
+                dispatch_at = self.time + pre_delay
+                self.runflow.dispatched(INCOME, dispatch_at)
+                self.assertEqual(self.runflow.pending_since, dispatch_at)
+                self.time = dispatch_at + 0.2
+                self.assertIsNone(self.runflow.tick(high_paid, self.time))
+                self.assertEqual(self.runflow.settled_at, dispatch_at + 0.2)
+                self.show(high_paid, replace(high_paid, cooldown=297))
+                self.assertEqual(self.runflow.pending, INCOME)
+                self.time += 3.0
+                self.assertIsNone(self.runflow.tick(replace(high_paid, cooldown=294), self.time))
+                self.assertIsNone(self.runflow.tick(replace(high_paid, cooldown=293), self.time + 0.2))
+                self.assertEqual(self.runflow.pending, INCOME)
+
+        # 3) 派发后真实经过 5.0s（点击前 2.0s），extra=(8, 1) 可按实际 5.0s 核验通过。
+        self.setUp()
+        self.runflow.stop_uncertain = True
+        self.time += .2
+        self.assertIsNone(self.runflow.tick(high_start, self.time))
+        self.time += .2
+        self.assertEqual(self.runflow.tick(high_start, self.time), INCOME)
+        self.keys.append(INCOME)
+        dispatch_at = self.time + 2.0
+        self.runflow.dispatched(INCOME, dispatch_at)
+        self.time = dispatch_at + 5.0
+        self.assertIsNone(self.runflow.tick(high_paid, self.time))
+        self.assertEqual(self.runflow.settled_at, dispatch_at + 5.0)
+        self.show(high_paid, replace(high_paid, cooldown=297))
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.assertIn('结算前新增 8 / 1', self.runflow.report())
 
     def test_status_only_income_accepts_real_nine_difference_and_balance_ocr_drop(self):
         self.runflow.income_status_only = True

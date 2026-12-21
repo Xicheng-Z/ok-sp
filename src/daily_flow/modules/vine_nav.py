@@ -27,15 +27,18 @@ def step(frame, task, hit):
     from src.daily_flow.modules.vine import tutorial_title
     if tutorial_title(frame, task):
         return 'ready', None
-    hud = hit('hud_h', 310, 25, 365, 88, threshold=.84)
-    map_title = hit('vine_nav_map', 1320, 17, 1630, 110)
-    pin = hit('vine_nav_pin', 44, 215, 262, 305)
-    challenge = hit('vine_title', 56, 24, 318, 111)
+    hud = hit('hud_h', 310, 25, 365, 88, threshold=.80)
+    map_title = hit('vine_nav_map', 1320, 17, 1630, 110, threshold=.84)
+    pin = hit('vine_nav_pin', 44, 215, 262, 305, threshold=.76)
+    challenge = hit('vine_title', 56, 24, 318, 111, threshold=.82)
     if map_title or pin:
-        if (hud or challenge or not map_title or not pin
-                or not hit('vine_nav_location', 1340, 107, 1664, 165)):
+        loc_ok = bool(hit('vine_nav_location', 1340, 107, 1664, 165))
+        if not loc_ok and callable(getattr(task, 'ocr', None)):
+            from src.daily_flow.ocr import read_region_words
+            loc_ok = read_region_words(frame, task, 1340, 107, 1664, 165) == ('爵区莫戈街临河区',)
+        if hud or challenge or not map_title or not pin or not loc_ok:
             return None
-        point = hit('vine_nav_travel', *AREAS['travel'])
+        point = hit('vine_nav_travel', *AREAS['travel'], threshold=.82)
         if (point and 1580 <= point[0] <= 1650 and 973 <= point[1] <= 1003
                 and (frame[962:1018, 1520:1710, :3].min(axis=2) > 177).sum() >= 300):
             return 'travel', point
@@ -53,7 +56,7 @@ def step(frame, task, hit):
     if not marker:
         return None
     key = hit('vine_nav_key', 911, 527, 989, 604, threshold=.80)
-    prompt = hit('vine_nav_prompt', 992, 521, 1186, 611, threshold=.85)
+    prompt = hit('vine_nav_prompt', 992, 521, 1186, 611, threshold=.79)
     if key or prompt:
         # 半透明提示出现即停步，在卡片图标、文字和 F 同时稳定时才交给执行层。
         if (key and prompt and abs(key[1]-prompt[1]) <= 5 and 122 <= prompt[0]-key[0] <= 143

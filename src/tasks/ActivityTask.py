@@ -5,7 +5,7 @@ from ok.ui.qt.kit import icon
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import coffee, riding, vine
+from src.daily_flow.modules import coffee, vine
 
 
 class _ActivityTask(BaseTask):
@@ -59,24 +59,24 @@ class VineTask(_ActivityTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或当前已解锁挑战启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
-        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, POLICIES, POLICY_OPTION
-        self.default_config[POLICY_OPTION] = CLASSIC_POLICY
+        from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
+        self.default_config[POLICY_OPTION] = ES_POLICY
         self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
-        self.config_description[POLICY_OPTION] = '经典为上游默认策略；E_s 为测试策略；卖卡须单独开启，不自动刷新。'
-        self.default_config['使用秘密线索升级牌型'] = False
+        self.config_description[POLICY_OPTION] = '默认 E_s，可切换其他策略。'
+        self.default_config['使用秘密线索升级牌型'] = True
         from src.daily_flow.modules.vine_sale import SALE_OPTION
-        self.default_config[SALE_OPTION] = False
-        self.config_description[SALE_OPTION] = '仅 E_s 和本局线索商店均启用时生效。已经出售的知情者不能撤销；默认关闭。'
+        self.default_config[SALE_OPTION] = True
+        self.config_description[SALE_OPTION] = '仅 E_s 和线索商店同时开启时生效。出售不可撤销。'
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
-        self.default_config[AUTO_ROLE_OPTION] = False
-        self.config_description[AUTO_ROLE_OPTION] = '当前挑战全部通关后才切下一角色，无法确认解锁时停止；不改变领奖开关。'
-        self.default_config[vine.PAID_ADVANCE_OPTION] = False
-        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利并核验到账才去下一关，领取上限全程累计；达到后停止。关闭时沿用原领奖重开。'
+        self.default_config[AUTO_ROLE_OPTION] = True
+        self.config_description[AUTO_ROLE_OPTION] = '全部通关后切换下一位已解锁角色。'
+        self.default_config[vine.PAID_ADVANCE_OPTION] = True
+        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利到账后继续，达到领取上限即停。'
         self.default_config[vine.RETRY_OPTION] = 3
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
         self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
-        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式须另开「胜利领奖后继续下一关」。标记末关不切关。'
-        self.config_description['使用秘密线索升级牌型'] = '仅用本局线索，按常用牌型、知情者组合和余额选择升级或知情者，再考虑火漆印章。逐笔核实，不刷新。与行程领奖分开。'
+        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。'
+        self.config_description['使用秘密线索升级牌型'] = '只用本局线索购买，不刷新，不消耗行程。'
 
     def run(self):
         from ok import og
@@ -85,41 +85,4 @@ class VineTask(_ActivityTask):
         self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
             vine_reward.NEEDS if self.config['领取次数'] else ()) + (
             vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]
-        super().run()
-
-
-class RidingTask(_ActivityTask):
-    title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
-    start_page = '已选中的所选赛道或比赛中'
-    templates = ['sp_auto_'+key for key in riding.NEEDS]
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        from src.daily_flow.modules import riding_tracks
-        self.default_config['仅测试首圈'] = False
-        self.default_config[riding_tracks.OPTION] = riding_tracks.DEFAULT.name
-        self.config_type[riding_tracks.OPTION] = {'type': 'drop_down', 'options': list(riding_tracks.OPTIONS)}
-        self.config_description[riding_tracks.OPTION] = (
-            '只列出四条奖励赛道。传送前、开赛前核对赛道；未解锁、选错或缺少该赛道的授权模板时停止。'
-            '目前只有白日大道教堂北区可从大世界传送并领奖。四冠街公司分部请从赛前第 1 页启动；'
-            '四冠街金融区、莫戈街桥前区可从赛前第 1 页或接待员 F 对话启动，赛中识别尚未验证，核对到第 3 页后停止。'
-            '其他赛道的领奖回执尚未核验，「领取次数」须为 0。')
-        self.description = '从大世界、主菜单或所选赛道启动，默认白日大道教堂北区。默认两圈，满绿条加速。每次领取消耗 25 点空闲行程。'
-
-    def run(self):
-        from src.daily_flow.modules import riding_reward, riding_tracks
-        riding_tracks.freeze(self, None)
-        # 只取一帧初始化模板集，不取窗口租约、不发送输入。
-        track, reason = riding_tracks.preflight(self.config, self.executor.feature_set, self.next_frame())
-        if reason:
-            # 开始前即停止，不取窗口租约、不发送任何输入。
-            self.info_set('结果', reason)
-            self.log_info(reason)
-            return
-        self.info_set('骑术赛道', f'{track.code} {track.title}')
-        # 与「领取次数」一样按开始时的值运行，中途改赛道或「仅测试首圈」即停止。
-        riding_tracks.freeze(self, track)
-        self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
-            riding.LAP_NEEDS if self.config['仅测试首圈'] else ()) + (
-            riding_reward.NEEDS if self.config['领取次数'] else ())]
         super().run()

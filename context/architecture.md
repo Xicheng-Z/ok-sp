@@ -8,12 +8,22 @@
 - `src/windows.py`：自动绑定游戏窗口；只在自动任务运行时创建带窗口校验的键鼠实例。升级 ok-script 时复核其中替换的窗口元数据查询。
 - `src/tasks/`：OK 原生任务入口（BaseTask），每个文件一项任务，例如 `DailyUnifiedTask.py`（一键日常）、`CombatTask.py`、`TrainingTask.py`、`ActivityTask.py`、`AutoEstateTask.py`。
 
+## 启动入口的协作边界
+
+以下是并行开发时的分工和兼容约定，正在评审的功能以各 PR 状态为准。
+
+- 桌面界面负责显示主窗口、响应用户开始操作与连接前台游戏。直接显示主窗口不等于启动游戏。窗口身份、遮挡与紧急停止检查保持生效。
+- 子会话负责会话内捕获、输入及切换。复用同一主窗口，切换时释放旧输入，初始化失败后不得继续向旧目标发送操作。
+- 命令行复用已有的启动器识别和登录流程，保留各模式的业务编号。默认 `-t 1` 为一键日常，`-t 2` 为城市地产。`--combat -t 1` 为自动战斗。`--activities` 下 `-t 1`、`-t 2`、`-t 3` 依次为咖啡、红藤、骑术。启动失败不继续派发业务任务。
+- 公共入口只保留一份模式选择和任务注册逻辑。只读诊断不启动游戏、不发送输入。改动公共入口时，连同其他模式的入口测试一起复核。
+
 ## 一键日常与功能模块
 
 - `src/daily_flow/orchestrator.py` 的 `DailyOrchestrator` 只编排已有能力，不另建截图、OCR、输入或任务队列。
 - `src/daily_flow/contracts.py` 是公共协议：`EvidenceLevel`（只有 `AUTO_EVIDENCE` 中的等级允许自动输入）、`ModuleStatus`、`DailyModule`、`ModuleResult`。改这里属于公共接口变动。
 - `src/daily_flow/actions.py`：输入网关与窗口租约（任务互斥）。
 - `src/daily_flow/journal.py`：领取前的待核记录（`configs/daily-pending.json`，旧版地产为 `configs/estate-pending.txt`）。结果不明时保留，任何模块都不得自动清除。
+- `src/daily_flow/journal_parse.py`：待核记录的只读解析（从已读出的字节解析字段、校验时间和格式）。纯函数，不读写文件；`journal.py` 继续导出原名。
 - `src/daily_flow/template_match.py`、`ocr.py`、`frame_gate.py`：模板匹配、OCR 与画面确认的公共实现，功能模块复用，不重复封装。
 - `src/daily_flow/modules/`：各功能模块，按前缀分组（`training_*` 历练，`coffee_*` 咖啡工坊，`riding_*` 骑术，`vine_*` 红藤秘弈，`hotel_*` 希尔伯特旅馆，以及 `signin`、`mail`、`roam`、`detective`、`estate` 等）。
 - `tests/test_architecture_interfaces.py` 检查模块间共用的接口。

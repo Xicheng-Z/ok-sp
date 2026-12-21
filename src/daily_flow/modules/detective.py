@@ -12,19 +12,19 @@ NEEDS = ('pass_title', 'pass_track_title', 'pass_tasks_title', 'pass_track_on', 
 
 
 def marker(hit):
-    return hit('pass_title', 92, 26, 204, 74) is not None
+    return hit('pass_title', 92, 26, 204, 74, threshold=.75) is not None
 
 
 def read_pass(frame, task, hit):
     from src.daily_flow.modules.pc_ui import _red, page
     if frame.shape[:2] != (1080, 1920) or not marker(hit):
         return Snapshot()
-    track = hit('pass_track_title', 94, 56, 184, 114)
-    tasks = hit('pass_tasks_title', 94, 56, 184, 114)
+    track = hit('pass_track_title', 94, 56, 184, 114, threshold=.80)
+    tasks = hit('pass_tasks_title', 94, 56, 184, 114, threshold=.78)
     # 动机预览、转场、仅有页签的画面均不给出动作。
     if bool(track) == bool(tasks):
         return Snapshot()
-    if not hit('pass_guard', 1574, 950, 1858, 1020):
+    if not hit('pass_guard', 1574, 950, 1858, 1020, threshold=.58):
         return Snapshot()  # 只检查右侧解锁按钮作布局参照，绝不输出该坐标。
     track_dot = _red(frame, 833, 28)
     tasks_dot = _red(frame, 923, 28)

@@ -13,7 +13,7 @@ def available():
 
 
 def classify(hit):
-    def s(name, *box, threshold=.90):
+    def s(name, *box, threshold=.82):
         return hit('settings_'+name, *box, threshold)
 
     if s('title', 88, 19, 180, 70):
@@ -35,24 +35,24 @@ def classify(hit):
         if upper or lower:
             if not (upper and lower):
                 return None
-            if (classic and s('checked_upper', 1800, 612, 1858, 659, threshold=.94)
-                    and s('empty_lower', 1800, 685, 1858, 734, threshold=.94)):
+            if (classic and s('checked_upper', 1800, 612, 1858, 659, threshold=.85)
+                    and s('empty_lower', 1800, 685, 1858, 734, threshold=.85)):
                 return 'pick_simple', lower
-            if (simple and s('checked', 1800, 685, 1858, 734, threshold=.94)
-                    and s('empty', 1800, 612, 1858, 659, threshold=.94)):
+            if (simple and s('checked', 1800, 685, 1858, 734, threshold=.85)
+                    and s('empty', 1800, 612, 1858, 659, threshold=.85)):
                 return 'fold', simple
             return None
         return ('simple', close) if simple else ('classic', classic)
 
-    if hit('menu_anchor',250,255,475,355,.84) and hit('menu_label',490,568,632,644,.90):
+    if hit('menu_anchor',250,255,475,355,.84) and hit('menu_label',490,568,632,644,.82):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
     if (s('simple_hud', 1730,483,1906,536,threshold=.70)
             and hit('combat_e_key',1740,870,1855,928,.71)
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None
-    if (hit('hud_h',310,25,365,88,.84)
-            and (hit('hud_tab',1780,1008,1895,1069,.84) or hit('hud_j',38,134,108,220,.81))
+    if (hit('hud_h',310,25,365,88,.80)
+            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_j',38,134,108,220,.81))
             and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
         return 'world', None
     return None

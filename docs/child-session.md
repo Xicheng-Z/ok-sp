@@ -2,11 +2,12 @@
 
 本功能把游戏放进 Windows 子会话，由子会话内的项目 agent 截取游戏画面并发送键鼠；宿主 ok-sp 只做识别、任务调度和结果核验，宿主桌面不发送游戏键鼠。
 
-> 状态：代码、离线替身测试和**真实子会话内的启动、首帧及连续 WGC 画面**已验证；启动后的标题画面自动进入点击已实现，并用真实截图 OCR / 离线替身测试覆盖，尚未完成真实子会话内的点击与转场实机验证；其他实际键鼠输入、游戏到账、RDP 只读/断线重连和不同 Windows 版本仍待人工核验。涉及真实账号的领奖等操作请先人工确认。
+> 状态：代码、离线替身测试和**真实子会话内的启动、首帧及连续 WGC 画面**已验证；启动后的标题画面自动进入点击已实现，并用真实截图 OCR / 离线替身测试覆盖，尚未完成真实子会话内的点击与转场实机验证；其他实际键鼠输入、游戏到账、RDP 只读/断线重连和不同 Windows 版本仍待人工核验。涉及真实账号的领奖等操作请先人工确认。 本轮 #109 离线新增：仅显式启动后的可信自动进入使用有界退避同窗恢复请求；不会关闭其他窗口或模拟键鼠抢焦，恢复仍需新帧复核；未做本轮实机验收。 #109 重写为框架优先：复用 ok-script 3.0.26 原生 Input.bring_to_front/_blocker/PID-HWND 判定与重试循环；仅局部子类覆盖 `_clear` 去掉第三方弹窗关闭/Alt 合成/置顶凸起等副作用，并以能力握手保护旧 agent。
 
 ## 启用
 
 - 无参数启动直接打开主界面，可在截图方式中选择 WGC 或 ChildSession。`--child-session` 指定初始选择为 ChildSession；切换前先停止正在执行的任务。切换失败时解除旧驱动绑定，可重新选择同一目标重试。
+- 普通桌面沿用主线主窗口和前台连接流程，打开助手不会启动游戏。点击开始时，WGC 使用主线的前台启动步骤；ChildSession 交回 ok-script 原生 StartController。活动模式由 DeviceManager 判断，子会话运行时不触发宿主自动重连。CLI 任务编号和已移除任务的处理沿用当前主线。
 - 需要原宿主窗口选择/绑定、WGC 采集、前台键鼠与 `start_exe=False` 行为时，显式传入 `--no-child-session`：`ok-sp.exe --no-child-session`（源码入口为 `python main.py --no-child-session`）。`--child-session` 与 `--no-child-session` 同时出现属于冲突，会在启动任何路由前拒绝。
 - `-h`/`--headless` 无任务时直接使用宿主 WGC，不弹出选择框；指定 `-t`/`--task` 时仍走任务入口。`--tools` 和非空 `OK_SP_GAME_EXE` 保留诊断入口。显式 `--child-session` 与诊断或无界面参数互斥。Windows 提权重启保留 `--combat`、`--activities` 等原始参数，启动框架前移除项目开关。
 - **打开 ok-sp（无论默认、带 `--child-session`，或普通模式）都不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
@@ -20,12 +21,12 @@
 
 ### 子会话启动后的自动进入（不依赖普通任务）
 
-- 用户在 Child Session 页手动点「Start」或通过任务启动信号明确同意后，后台 `ChildSessionAutoGame-<session>` 工作线程接管启动：新开游戏由受保护官方启动器启动；已连接且已有游戏窗口时**跳过启动器，不因 `window_info.exists` 提前退出**，直接只读识别现有画面，再决定是否进入。整个过程不阻塞 GUI 线程，也不要求先运行普通任务。
+- 用户在 Child Session 页手动点「Start」或通过任务启动信号明确同意后，后台 `ChildSessionAutoGame-<session>` 工作线程接管启动：新开游戏由受保护官方启动器启动；已连接且已有游戏窗口时**跳过启动器，不因 `window_info.exists` 提前退出**，直接只读识别现有画面，再决定是否进入。整个过程不阻塞 GUI 线程，也不要求先运行普通任务。 显式启动后的前景等待允许对已由 `ok_probe` 确认的同一游戏进程/窗口做有界退避 `front` 恢复请求（先 `ok_focus_capabilities` 握手；仅 `native_no_side_effect_v1` 策略可调用，旧/不受支持 agent 立即安全停止）；不关闭其他窗口、不模拟键鼠。
 - 背景循环每次取 `client.frame()` 新帧并调用现有 OK OCR（`ocr_lib('default')`）读只读文字；标题判定必须组合右栏菜单/版号或版权锚点≥2 且标题变体（含现场实测 `i之城`）或足够右栏菜单，兼容 `16-` 等适龄/评分 OCR 变体；把 `CLICK TO START` / `CLICKTOSTART` 仅大小写空白归一后精确词识别为提示；`CLICK` 等单词残缺、未知弹窗文字、纯加载/着色器文字都不算标题也不会触发点击。
 - 已确认标题且尚未消失时，通过子会话原生 `ChildInput.click_client('auto_center', (960,540), guard)` 按**动态客户区中心**点击（逻辑1920×1080 对应实际960,540；其它支持尺寸按比例例如1600×900→800,450）。首次可立即点；同一轮后续每次点击距离上次至少2秒，约每2秒一次。无论静态标题还是已出现 `CLICK TO START` 都只点中心，不改点提示文字框，不调用旧固定首击唤醒路径。
-- 无效、低置信度（<0.90）、几何越界、重复/歧义或不在安全区的 `CLICKTOSTART` 提示候选不算无害提示，会使该帧不再被视为可点击静态标题（`invalid_prompt/unknown`），绝不授权中心点击；有效提示消失、转场/未知帧、或**点击后出现 frame None（无新帧）**均立即永久停止输入并 `break` 到只读 HUD 确认，不再因 continue 回主循环而点击后续标题帧。仅未点击前遇到 None/着色器/加载帧才继续只读等待。HUD 确认真实注册于项目 `assets/templates` 的五个模板名（`sp_auto_hud_h/tab/j/esc/alt`，与 `battle_mode`/`pc_ui` 同一区域阈值），`FeatureSet` 懒加载后经 `unique_hit` 只读校验；若模板缺失/不匹配还以同帧 OCR 多标签兜底（至少三个不同显式 HUD 词如任务追踪/地图/背包/角色/UID 等，低置信度噪声不计），模板或 OCR 任一确认即只读成功。超时未确认返回失败且不再点击，绝不回落旧唤醒/确认点击。若一开始已识别为世界 HUD（模板或OCR兜底）则零输入直接成功；启动前着色器编译/资源加载/黑帧/未知帧允许只读等待（总体受工作线程超时AUTO_ENTRY_TIMEOUT=900s约束），期间零点击。
-- 取消/断连/会话变化（`_auto_entry_cancelled`：页面 disposed、view 不再连接、Windows 子会话 ID 变化）、每次哨兵 `ok_probe` 检查的 PID/HWND/session 不一致、探针异常、前台/点被遮挡/manual/F10 等 guard 拒绝、窗口尺寸或驱动身份变化都会立即停止，绝不重复补点；同一 adapter 只允许一个活动 worker（全局锁 + `_ok_auto_entry_active`），重复 worker 返回 busy；worker 活动期间普通任务的 `maybe_enter_title_for_executor` 钩子跳过以避免标题点击并发，完成后恢复原 `ensure_title_entered` 普通任务保护，不改原提示双帧/唤醒预留/同PID不重发逻辑。
-- 自动进入轨迹脱敏记录在 `adapter._ok_auto_entry_last_trace`（code/clicks含时间与实际中心/prompt_seen/frames/标题帧数；不记录原始OCR/帧/账号）。纯桩离线覆盖节奏、中心点、提示持续点击后消失停手、HUD未确认只读超时、已世界零输入、着色器等待、弹窗/非词拒绝、取消/探针失败/身份变化零点击、独占与任务钩子互斥、新游戏/现有窗口启动接线。实际启动器、真实OCR、真实子会话点击及HUD到账仍待实机独立核验，不声称已实机运行。
+- 无效、低置信度（<0.90）、几何越界、重复/歧义或不在安全区的 `CLICKTOSTART` 提示候选不算无害提示，会使该帧不再被视为可点击静态标题（`invalid_prompt/unknown`），绝不授权中心点击；有效提示消失、转场/未知帧、或**点击后出现 frame None（无新帧）**均立即永久停止输入并 `break` 到只读 HUD 确认，不再因 continue 回主循环而点击后续标题帧。仅未点击前遇到 None/着色器/加载帧才继续只读等待。HUD 确认真实注册于项目 `assets/templates` 的五个模板名（`sp_auto_hud_h/tab/j/esc/alt`，与 `battle_mode`/`pc_ui` 同一区域阈值），`FeatureSet` 懒加载后经 `unique_hit` 只读校验；若模板缺失/不匹配还以同帧 OCR 多标签兜底（至少三个不同显式 HUD 词如任务追踪/地图/背包/角色/UID 等，低置信度噪声不计），模板或 OCR 任一确认即只读成功。超时未确认返回失败且不再点击，绝不回落旧唤醒/确认点击。若一开始已识别为世界 HUD（模板或OCR兜底）则零输入直接成功；启动前着色器编译/资源加载/黑帧/未知帧允许只读等待（总体受工作线程超时 AUTO_ENTRY_TIMEOUT（现为2400s）约束），期间零点击。 #109 将绝对上限显著延长为：`AUTO_ENTRY_READY_TIMEOUT=360s`、`AUTO_ENTRY_HUD_TIMEOUT=360s`、`AUTO_ENTRY_TIMEOUT=2400s`、`TITLE_LOAD_TIMEOUT=300s`、`CHILD_START_TIMEOUT=360s`；显式启动的前景等待在360s时报告超时后仅保留120s只读恢复宽限（`AUTO_ENTRY_RECOVERY_GRACE`），恢复仍需 `ok_probe` 同一 PID/HWND/session 和全新帧，最多 `AUTO_ENTRY_FOCUS_MAX_ATTEMPTS=12` 次、退避 `(2,5,10,20,30,60)s`，绝无无限重试。
+- 取消/断连/会话变化（`_auto_entry_cancelled`：页面 disposed、view 不再连接、Windows 子会话 ID 变化）、每次哨兵 `ok_probe` 检查的 PID/HWND/session 不一致、探针异常、前台/点被遮挡/manual/F10 等 guard 拒绝、窗口尺寸或驱动身份变化都会立即停止，绝不重复补点；同一 adapter 只允许一个活动 worker（全局锁 + `_ok_auto_entry_active`），重复 worker 返回 busy；worker 活动期间普通任务的 `maybe_enter_title_for_executor` 钩子跳过以避免标题点击并发，完成后恢复原 `ensure_title_entered` 普通任务保护，不改原提示双帧/唤醒预留/同PID不重发逻辑。 `front` 仅由显式启动自动进入启用：agent 拒绝不受信会话、停止锁、人工按键、窗口不唯一/身份或标题/类/exe 不符；对已验证的同一游戏 hwnd 复用原生 `Input.bring_to_front` 及其 `_blocker`/`FRONT_ATTEMPTS` 巡检，局部子类只覆盖 `_clear` 为最小无副作用策略（只对目标调用 SetForegroundWindow，不关闭第三方弹窗、不按 Alt/键鼠、不置顶 BringWindowToTop）。宿主先 `ok_focus_capabilities` 核对 `command=front/focus_policy=native_no_side_effect_v1/session`，旧 agent 不支持即停止且不发 front；成功回执不等于恢复，宿主下一轮 `window_info`/`ok_probe` 必须重新确认，恢复前旧 OCR/提示锁存全部丢弃，仅新帧可点击；取消/身份变化零输入停止。
+- 自动进入轨迹脱敏记录在 `adapter._ok_auto_entry_last_trace`（code/clicks含时间与实际中心/prompt_seen/frames/标题帧数；不记录原始OCR/帧/账号）。纯桩离线覆盖节奏、中心点、提示持续点击后消失停手、HUD未确认只读超时、已世界零输入、着色器等待、弹窗/非词拒绝、取消/探针失败/身份变化零点击、独占与任务钩子互斥、新游戏/现有窗口启动接线。实际启动器、真实OCR、真实子会话点击及HUD到账仍待实机独立核验，不声称已实机运行。 #109 假时钟补测见 `T80ColdStartFocusAndRecoveryTests` 与 `FocusGameWindowTests`（有界退避、慢加载、失焦恢复、停止锁/取消/身份变化、最大尝试和超时零输入）；均为离线替身，不代表实机通过。
 
 ## 安全边界
 
@@ -45,10 +46,10 @@
 ## 实现位置
 
 - `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径与 `prepare_device_manager()`。
-- `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。代理构造时对可信实例把框架原本启动的 180 秒清理入口原位替换为精确名单守护（不可信实例置为空操作，不回落原生清理）；仅沿用上游 `run()` 已调度的一次启动清理线程，`serve()` 结束或退出/重启时在 finally 仅停止并回收该有界线程。**不启动持续 watcher、不做清理后延时接管，也不恢复已被撤销的巡检。**
+- `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`；原生 `front` 命令由局部 `FocusPolicyInput(Input)` 子类承接：继承上游 `Input.bring_to_front`/`_blocker`/重试，只覆盖 `_clear` 为无副作用策略（不关第三方弹窗、不合成键鼠、不置顶其他窗口；仅对可信会话已唯一验证的同一游戏窗口请求 SetForegroundWindow）；另提供 `ok_focus_capabilities` 握手，旧 agent 不支持时宿主不下发 front。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。代理构造时对可信实例把框架原本启动的 180 秒清理入口原位替换为精确名单守护（不可信实例置为空操作，不回落原生清理）；仅沿用上游 `run()` 已调度的一次启动清理线程，`serve()` 结束或退出/重启时在 finally 仅停止并回收该有界线程。**不启动持续 watcher、不做清理后延时接管，也不恢复已被撤销的巡检。**
 - `src/child_session_guard.py`：精确名单守护的独立实现（不改框架文件、不注册计划任务、不改系统启动项）。只接受 `trusted_child_session` 验证的当前代理：会话整数≥2、非活动控制台、子会话探测为真、当前进程确在该会话。启动快照仅为配置 `close_apps` 中经规范化、排除保护名与自身后的精确进程名集合；`TranslucentTB.exe`、`clash-verge.exe` 与其余全清单逐项处理，不扩展前缀/家族/后代，不事后更新清单。每个候选先按会话筛选并重开核对名称、创建时间，杀前再次`verify`信任、取消状态及会话/名称/创建时间复核；未知、失败或消失均跳过。只在启动窗口内工作：`STARTUP_CLEANUP_SECONDS` 默认 180 秒绝对单调截止，`STARTUP_CLEANUP_INTERVAL` 默认 2 秒；同一截止传给快照枚举、候选打开与终止前检查，慢枚举/慢身份读取/慢终止返回后即停，不再打开或终止后续候选，等待按剩余预算截断。退出事件、`stop_startup_cleanup`、信任丢失或截止到期即停止，无原生清理后备；**没有持续 watcher/延时清理**。**边界**：此守护只作用于当前可信子会话中的精确同名进程；仅覆盖启动窗口内的清理，窗口之后迟到自启、以及应用在启动瞬间已完成的单实例唤醒/唤醒宿主同名实例不会被本守护撤回；不证明宿主或其它会话中的进程不受影响；不修改系统设置、任务计划或框架安装目录。旧 `sweep` / `_close_configured` 供独立哨兵/历史参考，不在本代理实际接线路径。 180 秒从该 Agent 启动清理时起算，不是从 Windows 登录时起算；在同一子会话内重启 Agent 会重新开启这个窗口。
 - `src/child_session_paths.py`：把宿主与子会话 agent 的端口/令牌状态文件放到项目目录 `.child_session_state`（可用 `OK_SP_CHILD_STATE_DIR` 覆盖）；宿主和 agent 的 `_install()` 都只调用同一个 `configure()`，agent 不会再覆盖成固定目录，因此设置自定义目录时双方读写同一路径。该目录已加入 `.gitignore`，不提交。
-- `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
+- `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度、不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。启动等待上限延长为 `CHILD_START_TIMEOUT=360s` 并在结束后恢复原值；启动窗口等待超时只做一次已有高权限游戏窗口的只读恢复，不重复点击启动器。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。`AUTO_ENTRY_READY_TIMEOUT=360s`、`AUTO_ENTRY_HUD_TIMEOUT=360s`、`AUTO_ENTRY_TIMEOUT=2400s`、`TITLE_LOAD_TIMEOUT=300s` 均是有界绝对上限；显式启动自动进入的前景失焦先经 `ok_focus_capabilities` 核对，再仅以有限退避请求原生 `front`（最多12次）；agent 局部子类复用 `Input.bring_to_front` 但将 `_clear` 最小化为无副作用（不关其他窗口、不合成键鼠、不置顶窗口）；旧 agent 不支持即安全停止。恢复后仍需新探测和新帧复核，超时宽限结束即停，不无限重试。框架安装目录不被修改，全部通过进程内钩子完成。
 - `src/config.py`：`build_config()` 默认不包含 `child_session`。
 - `src/windows.py`：`connect_unified()` 只配置宿主 WGC，框架追加一次 ChildSession。默认宿主禁用直接启动游戏 exe；`connect_child_session()` 指定初始 ChildSession 并启用启动能力。
 - `main.py`：无参数 GUI 直接调用 `connect_unified()`；图形模式 `--no-child-session` 走 `choose(allow_child_session=False)`，无界面模式走 `connect_host_only()`。
@@ -65,7 +66,7 @@
 - 前台丢失、多窗口、隐藏/最小化、权限、分辨率、程序/类/标题变化均在输入前停止。
 - 手动键、鼠标键、F10、agent 错误和锁存停止；失败的下发会释放已按住状态；暂停/销毁释放键。
 - 骑术手动键守护在子会话模式下只使用 agent 状态；地产 pending 落盘、确认和已有锁保护。
-- 标题画面识别（真实截图 OCR 替身、黑帧/加载帧/不完整文字拒绝、已知 HUD 优先）、前台拒绝/遮挡/手动键不点击、点击已发即按 PID 记一次（转场超时后同一 PID 重跑不重复点击）、待进入状态再次运行任务会等待并仅在确认大世界/主菜单后继续、等不到时明确提示且不开始任务、无法确认 PID 时拒绝继续；新 PID 可重新进入。点击后至少两帧确认大世界/主菜单、超时停止且不盲点。
+- 标题画面识别（真实截图 OCR 替身、黑帧/加载帧/不完整文字拒绝、已知 HUD 优先）、前台拒绝/遮挡/手动键不点击、点击已发即按 PID 记一次（转场超时后同一 PID 重跑不重复点击）、待进入状态再次运行任务会等待并仅在确认大世界/主菜单后继续、等不到时明确提示且不开始任务、无法确认 PID 时拒绝继续；新 PID 可重新进入。点击后至少两帧确认大世界/主菜单、超时停止且不盲点。 #109 专项：假时钟覆盖慢启动超过旧上限后成功、显式启动失焦经能力握手与原生 front 有界退避恢复且只接受恢复后的新帧、取消/身份变化立即零输入、达到最大尝试和恢复宽限后停止；纯替身 test 不代表实机结果。
 - 自定义 `OK_SP_CHILD_STATE_DIR`：用独立子进程运行真实 agent `_install()`，确认宿主和 agent 实际读写同一个自定义目录，默认项目目录不被使用。
 - 打开应用/定时刷新不自动连接子会话；手动 Start 才记录连接同意并按当前 launch generation 绑定，断开/Stop 清空同意；`auto_start_game=false` 可进一步关闭游戏自动启动。
 - `create_app()` 在子会话模式下的钩子/设备选择（用模拟 OK 对象验证）。
@@ -90,4 +91,4 @@ python -X utf8 -m unittest tests.test_child_session_runtime -v
 
 1. 在真实子会话内执行实际键鼠任务前，先人工确认游戏处于允许操作的界面；不要直接领奖。
 2. 逐个验证：普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键、F10 与失焦停止。
-3. 标题画面一次点击与转场等待目前只用真实截图的 OCR 输出和离线替身验证，仍需在真实子会话内启动游戏后实机确认；其他真实键鼠事件（普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键）、游戏到账、RDP 只读/视图交互、断开重连和不同 Windows 版本也未实测。
+3. 标题画面一次点击与转场等待、#109 冷启动聚焦与超时恢复、以及真实子会话内按钮键鼠/到账/RDP 只读视图等，目前只用真实截图 OCR 离线替身和假时钟验证；真实焦点锁竞争、慢加载、同窗恢复和不同 Windows 版本仍需在授权实机窗口另行确认。

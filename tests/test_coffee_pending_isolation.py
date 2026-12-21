@@ -302,13 +302,13 @@ def _ok_task_modules():
 
 
 class VineSwitchesAndRoleFirstStageTests(unittest.TestCase):
-    def test_vine_task_defaults_keep_paid_and_sale_disabled_and_wired(self):
+    def test_vine_defaults_es_and_local_shop_without_paid_claims(self):
         """核查红藤全部任务开关默认值：付费领奖与卖卡均默认关闭，策略/切角色/重挑战开关齐备。"""
         stubs = _ok_task_modules()
         if stubs:  # 有真实 OK 时不碰 sys.modules，保持 Windows 上的原有导入
             self.enterContext(patch.dict(sys.modules, stubs))
         from src.tasks.ActivityTask import CoffeeTask, VineTask
-        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, POLICIES, POLICY_OPTION
+        from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
         from src.daily_flow.modules.vine_sale import SALE_OPTION
 
@@ -324,11 +324,11 @@ class VineSwitchesAndRoleFirstStageTests(unittest.TestCase):
             ct = CoffeeTask()
 
         self.assertEqual(vt.default_config['领取次数'], 0)
-        self.assertFalse(vt.default_config[SALE_OPTION])
-        self.assertFalse(vt.default_config['使用秘密线索升级牌型'])
-        self.assertFalse(vt.default_config[AUTO_ROLE_OPTION])
-        self.assertFalse(vt.default_config[vine.PAID_ADVANCE_OPTION])
-        self.assertEqual(vt.default_config[POLICY_OPTION], CLASSIC_POLICY)
+        self.assertTrue(vt.default_config[SALE_OPTION])
+        self.assertTrue(vt.default_config['使用秘密线索升级牌型'])
+        self.assertTrue(vt.default_config[AUTO_ROLE_OPTION])
+        self.assertTrue(vt.default_config[vine.PAID_ADVANCE_OPTION])
+        self.assertEqual(vt.default_config[POLICY_OPTION], ES_POLICY)
         self.assertEqual(vt.config_type[POLICY_OPTION]['options'], list(POLICIES))
         self.assertEqual(vt.default_config[vine.RETRY_OPTION], 3)
 

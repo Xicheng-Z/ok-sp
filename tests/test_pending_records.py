@@ -1651,6 +1651,16 @@ class PendingRecordsOffscreenTests(Fixture):
         # 其他测试可能重新导入过 src.overview：始终使用 preview 实际引用的那份模块。
         used = preview.attach_pending_entry.__globals__
         real = used['list_pending_records']
+        # on_show_main_window 还会按需导入 src.windows（#87 启动游戏与 WGC 自动连接），它在模块顶层导入
+        # win32process 等 Windows 专用库。只有在本机导入不了时才换成空壳，Windows 上照常走真实模块。
+        try:
+            import src.windows  # noqa: F401
+        except ImportError:
+            stub = ModuleType('src.windows')
+            stub.install_game_start = lambda app: None
+            stub.install_auto_connect = lambda: None
+            sys.modules['src.windows'] = stub  # 只放这一项，结束时只移走它，不动测试期间导入的其他模块
+            self.addCleanup(sys.modules.pop, 'src.windows', None)
         with patch.dict(used, {'list_pending_records': lambda journal=None: real(journal or self.journal)}):
             window = QWidget()
             self.addCleanup(window.deleteLater)

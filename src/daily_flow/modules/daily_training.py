@@ -1,4 +1,5 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
+from dataclasses import dataclass, field
 from src.daily_flow import battle_mode
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -33,6 +34,20 @@ def _back_in_world(task, native, lease, gateway):
     return False
 
 
+@dataclass
+class TrainingResult(ModuleResult):
+    """历练结果，另带本模块实例至今全部回执的身份（`TrainingReceipt.serial`）。
+
+    - submitted_receipts：已提交领奖的回执序号；verified_receipts：已核验结算的回执序号。
+    - 两者是累计集合，不是本次增量：窗口恢复后重进，结果会再次带上中断前的同一批回执。
+    - actions / verified_actions 等于两个集合的大小。编排器 `_receipts` 按身份取并集，只计一次；
+      没有这两项的普通结果仍按每次运行的计数累加。
+    - 只供计数交接，不进保存报告（`as_dict` 不含）和 repr。
+    """
+    submitted_receipts: frozenset = field(default=frozenset(), repr=False)
+    verified_receipts: frozenset = field(default=frozenset(), repr=False)
+
+
 class DailyTraining:
     module_id, config_key, order = 'training', training_run.TARGET, 35
     evidence_level = EvidenceLevel.PC_TEST
@@ -45,10 +60,14 @@ class DailyTraining:
 
     def run(self, task, lease, gateway, *, keep_menu=False):
         def result(status, note, home=False, menu=False):
-            return ModuleResult(self.module_id, status, self.title, self.evidence_level,
-                                actions=sum(r.submitted for r in self.receipt.rounds),
-                                verified_actions=sum(r.verified for r in self.receipt.rounds),
-                                returned_home=home, returned_menu=menu, note=note)
+            # 按回执序号去重，不用对象地址：地址在旧回执释放后可能被新回执复用。
+            rounds = {r.serial: r for r in self.receipt.rounds}
+            submitted = frozenset(key for key, r in rounds.items() if r.submitted)
+            verified = frozenset(key for key, r in rounds.items() if r.verified)
+            return TrainingResult(self.module_id, status, self.title, self.evidence_level,
+                                  actions=len(submitted), verified_actions=len(verified),
+                                  returned_home=home, returned_menu=menu, note=note,
+                                  submitted_receipts=submitted, verified_receipts=verified)
 
         lease.assert_valid()
         gateway.journal.assert_clear()

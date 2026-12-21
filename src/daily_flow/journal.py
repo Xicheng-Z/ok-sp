@@ -11,6 +11,14 @@ import secrets
 import time
 
 from src.daily_flow.contracts import ActionPlan
+# 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
+from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP,
+                                          BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
+                                          LEGACY_LINE as _LEGACY_LINE, LONG_DIGITS as _LONG_DIGITS,
+                                          MAX_OFFSET as _MAX_OFFSET, UNSENT_FIELDS as _UNSENT_FIELDS,
+                                          is_coffee_reward_record, is_vine_shop_record,
+                                          json_record_fields as _json_record_fields,
+                                          legacy_fields as _legacy_fields, valid_time as _valid_time)
 
 DEFAULT_PENDING_PATH = Path('configs/daily-pending.json')
 LEGACY_ESTATE_PENDING_PATH = Path('configs/estate-pending.txt')
@@ -43,11 +51,6 @@ class PendingOperationError(RuntimeError):
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
-
-
-# begin 写入的完整字段；多一个（如 updated_at、overlay_close_attempted）或少一个都不撤销。
-_UNSENT_FIELDS = frozenset({'token', 'module_id', 'action_id', 'target_key', 'expected_page',
-                            'expected_effect', 'created_at', 'uncertain'})
 
 
 class ActionJournal:
@@ -96,23 +99,8 @@ class ActionJournal:
         return ActionJournal(self.path.with_name(self.path.stem + '-coffee.json'),
                              self.legacy_path, _local_coffee=True, _root=self.path)
 
-    @staticmethod
-    def _is_vine_shop_record(record):
-        return (isinstance(record, dict) and record.get('module_id') == 'vine'
-                and record.get('expected_page') == 'shop'
-                and (record.get('action_id'),record.get('target_key')) in (
-                    ('shop_upgrade','vine_upgrade'),('shop_sell','vine_sell'))
-                and isinstance(record.get('token'), str)
-                and record['token'].startswith('vine:'+record['action_id']+':'))
-
-    @staticmethod
-    def _is_coffee_reward_record(record):
-        return (isinstance(record, dict) and record.get('module_id') == 'coffee'
-                and record.get('action_id') == 'coffee_reward'
-                and record.get('expected_page') == 'result'
-                and record.get('target_key') == 'coffee_claim'
-                and isinstance(record.get('token'), str)
-                and record['token'].startswith('coffee:coffee_reward:'))
+    _is_vine_shop_record = staticmethod(is_vine_shop_record)
+    _is_coffee_reward_record = staticmethod(is_coffee_reward_record)
 
     def _scope_legacy_records(self):
         # 只迁移明确属于局内红藤商店或咖啡 20 行程领奖的既有记录，原样保留不清除、不归档。
@@ -297,25 +285,7 @@ class ActionJournal:
 # 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
 
 ARCHIVE_DIR_NAME = 'pending-archive'
-DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE, BLOCKER = 'daily', 'coffee', 'vine_shop', 'legacy_estate', 'blocker'
 _MAX_RECORD_BYTES = 64 * 1024
-_LEGACY_LINE = re.compile(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (可获得奖励|当前可领取)')
-_ID = re.compile(r'[A-Za-z0-9_.-]{1,32}')
-_LONG_DIGITS = re.compile(r'\d{6,}')
-# begin 和 mark_uncertain 写出的时间：datetime.now().astimezone().isoformat(timespec='seconds')。
-_CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}')
-_MAX_OFFSET = 14 * 3600
-
-
-def _valid_time(value) -> bool:
-    """格式与 begin 写出的一致，且是真实存在的日期时间，时区偏移不超过 ±14:00。"""
-    if not isinstance(value, str) or not _CREATED.fullmatch(value):
-        return False
-    try:
-        offset = datetime.fromisoformat(value).utcoffset()
-    except ValueError:
-        return False
-    return offset is not None and abs(offset.total_seconds()) <= _MAX_OFFSET
 _KIND_TEXT = {
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
@@ -396,69 +366,6 @@ class ArchiveResult:
 
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-_BAD_FORMAT = '记录格式异常'
-
-
-def _json_record_fields(kind: str, data: bytes):
-    """返回 (operation, created_at, status, 拒绝原因)。
-
-    只认可 begin 写出的完整结构：_UNSENT_FIELDS 全部存在且为字符串，令牌为「模块:动作:数字」，
-    创建时间为标准格式；另外只允许 mark_uncertain 的 updated_at 和 reserve_overlay_close 的
-    overlay_close_attempted。缺字段、类型不对或带其他字段时只列出、不可归档。
-    """
-    refusal = '记录字段不完整、格式不对或与所在文件类型不符，不能在助手内归档；请保留原记录并联系维护者。'
-    try:
-        record = json.loads(data.decode('utf8'))
-    except (UnicodeDecodeError, ValueError):
-        return '', '', _BAD_FORMAT, '记录不是有效的 JSON，无法核对身份，不能在助手内归档。'
-    if not isinstance(record, dict):
-        return '', '', _BAD_FORMAT, refusal
-    created = record.get('created_at')
-    created = created if _valid_time(created) else ''
-    module_id, action_id, token = record.get('module_id'), record.get('action_id'), record.get('token')
-    extra = set(record) - _UNSENT_FIELDS
-    valid = (_UNSENT_FIELDS <= set(record)
-             and all(isinstance(record[key], str) for key in _UNSENT_FIELDS)
-             and extra <= {'updated_at', 'overlay_close_attempted'}
-             and ('updated_at' not in record or _valid_time(record['updated_at']))
-             and record.get('overlay_close_attempted', True) is True
-             and bool(created)
-             and _ID.fullmatch(module_id) and _ID.fullmatch(action_id)
-             and not _LONG_DIGITS.search(module_id + ':' + action_id)
-             and re.fullmatch(re.escape(f'{module_id}:{action_id}:') + r'\d{1,20}', token)
-             and record['target_key'] and record['expected_page'])
-    if valid and kind == COFFEE:
-        valid = ActionJournal._is_coffee_reward_record(record)
-    elif valid and kind == VINE_SHOP:
-        valid = ActionJournal._is_vine_shop_record(record)
-    if not valid:
-        return '', created, _BAD_FORMAT, refusal
-    status = '结果不明（运行时已标记）' if record['uncertain'] else '已提交，未见核验回执'
-    return f'{module_id}:{action_id}', created, status, ''
-
-
-def _legacy_fields(data: bytes):
-    """estate-pending.txt 的唯一可核对格式：UTF-8 单行「YYYY-MM-DD HH:MM:SS 可获得奖励|当前可领取」。
-
-    地产实机输入和子会话地产自引入以来只写这一种格式（time.strftime + 动作名，无换行）。
-    空文件、无法解码或其他内容只列出、不可归档。
-    """
-    refusal = '地产记录内容不是可核对的格式（应为「日期 时间 可获得奖励/当前可领取」），不能在助手内归档。'
-    try:
-        text = data.decode('utf8')
-    except UnicodeDecodeError:
-        return '', '', _BAD_FORMAT, refusal
-    match = _LEGACY_LINE.fullmatch(text)
-    if not match:
-        return '', '', _BAD_FORMAT, refusal
-    try:
-        datetime.strptime(f'{match.group(1)} {match.group(2)}', '%Y-%m-%d %H:%M:%S')
-    except ValueError:
-        return '', '', _BAD_FORMAT, refusal
-    action = 'bonus' if match.group(3) == '可获得奖励' else 'income'
-    return f'estate:{action}', f'{match.group(1)}T{match.group(2)}', '已提交，未见核验回执', ''
 
 
 def _snapshot(kind: str, path: Path) -> PendingRecord | None:

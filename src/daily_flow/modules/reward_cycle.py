@@ -167,7 +167,8 @@ class RewardModule:
             check()
             return value
 
-        def stable(predicate, budget=12, same=None):
+        def stable(predicate, budget=12, same=None, equal=None):
+            # equal 只供漫游回执传入（#106），其余调用仍按快照完全相等。
             previous = None
             progress.rechecks, progress.budget = 0, budget
             matched = other = on_same = 0
@@ -183,7 +184,8 @@ class RewardModule:
                     previous = None
                 elif predicate(view):
                     matched += 1
-                    if previous == view:
+                    if (previous == view if equal is None
+                            else previous is not None and equal(previous, view)):
                         progress.page = view.page
                         progress.entered |= view.page not in (HOME, MENU, OVERLAY)
                         return view

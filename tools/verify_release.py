@@ -96,6 +96,20 @@ def verify_templates(bundle, base):
         raise ValueError('自动更新清单未完整收录授权模板')
 
 
+def verify_character_assets(bundle, base, managed):
+    """核对旅馆角色图与发布提交一致，便携包和自动更新不可漏图。"""
+    root = Path(__file__).resolve().parents[1]
+    sources = sorted((root / 'assets' / 'chars').rglob('*.png'))
+    if not sources:
+        raise ValueError('缺少旅馆角色识别图')
+    for source in sources:
+        key = 'working/' + source.relative_to(root).as_posix()
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        if (managed.get(key, {}).get('sha256') != digest
+                or hashlib.sha256(bundle.read(base + key)).hexdigest() != digest):
+            raise ValueError(f'旅馆角色图或更新清单不符 {key}')
+
+
 def check(folder, version):
     index_path = folder / 'ok-sp-win32-Windows-update.json'
     archive = folder / f'ok-sp-win32-Windows-full-{version}.zip'
@@ -128,6 +142,7 @@ def check(folder, version):
         if {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in meta['update']['sources']:
             raise ValueError('未启用项目 GitHub 源')
         verify_templates(bundle, base)
+        verify_character_assets(bundle, base, meta['files'])
         for name in names:
             path = name.replace(chr(92), '/').lower()
             if '..' in path.split('/') or path.endswith(('.mp4', '.log', '/update-settings.json')):

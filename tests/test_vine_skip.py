@@ -62,6 +62,21 @@ class VineSkipTest(unittest.TestCase):
         self.words[(1140,907,1295,957)] = ('消耗:','5')
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
 
+    def test_exit_only_accepts_empty_or_plain_digits_in_quantity_box(self):
+        self.words[(620,958,785,1020)] = ('退出',)
+        self.words[(1123,958,1310,1020)] = ('重新挑战',)
+        self.words[(748,623,1176,669)] = ()
+        self.words[(1140,907,1295,957)] = ()
+        self.button(1055,False)
+        for qty in ((), ('30',), ('30000',)):
+            with self.subTest(accept=qty):
+                self.words[(899,574,1026,628)] = qty
+                self.assertEqual(vine_skip.result_action(self.frame,self.task), 'exit')
+        for qty in (('3O',), ('2|15',), ('2/15',), ('消耗:5',), ('0',), ('030',), ('30+',)):
+            with self.subTest(reject=qty):
+                self.words[(899,574,1026,628)] = qty
+                self.assertIsNone(vine_skip.result_action(self.frame,self.task))
+
     def test_wrong_cost_is_unknown(self):
         self.words[(1140,907,1295,957)] = ('消耗:','15')
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))

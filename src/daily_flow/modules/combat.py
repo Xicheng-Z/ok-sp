@@ -5,14 +5,17 @@ from threading import Event, Lock, Timer
 import numpy as np
 from src.resolution import supported_size
 
-NEEDS = tuple('combat_' + k for k in (
+HUD_NEEDS = tuple('combat_' + k for k in (
     'clock', 'objective', 'boss', 'e_key', 'guard_hint', 'shift', 'lock_hint',
-    'e_lit', 'q_key', 'q_lit', 'q_alt',
 ))
+NEEDS = HUD_NEEDS + ('combat_e_lit', 'combat_q_key', 'combat_q_lit', 'combat_q_alt')
 _Y, _X = np.ogrid[-45:46, -45:46]
 _RADIUS = _X**2 + _Y**2
 _RING = (_RADIUS > 35**2) & (_RADIUS < 44**2)
 RECEIPT_WINDOW = .8
+HOTEL_FRAME_SECONDS = .25
+HOTEL_HUD_SECONDS = 25
+HOTEL_HUD_TIMEOUT = '旅馆战斗画面未恢复，已松键，未确认战斗结果'
 DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
               'objective_done_3', 'objective_done_4', 'objective_done_5')
 
@@ -72,6 +75,37 @@ def center_parry(hit):
                for name, threshold in zip(PARRY_MARKS, (.94, .88)))
 
 
+HOTEL_DODGE = 'Shift 闪避（时缓中央提示）'
+
+
+def hotel_center_dodge(frame, task):
+    """在已有中央化解提示附近查找上下对齐的 Shift 和闪避，忽略右侧常驻键位。"""
+    import cv2
+    from unicodedata import normalize
+    if not callable(getattr(task, 'ocr', None)):
+        return False
+    crop = frame[664:790, 880:1040, :3]
+    # 先检查中央两行是否都有浅色文字笔画。普通场景无需逐帧跑文字检测。
+    gray = cv2.cvtColor(crop[:, 40:120], cv2.COLOR_BGR2GRAY)
+    strokes = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, np.ones((7, 7), np.uint8))
+    ink = (strokes > 45) & (gray > 145)
+    if min(ink[20:56].sum(), ink[56:94].sum()) < 24:
+        return False
+    zoom = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    words = task.ocr(frame=zoom, threshold=.85, log=False, screenshot=False) or ()
+    if len(words) != 2:
+        return False
+    key, label = sorted(words, key=lambda w: w.y)
+    def text(word):
+        return ''.join(normalize('NFKC', word.name).split()).casefold()
+    if text(key) != 'shift' or text(label) != '闪避':
+        return False
+    x, y = key.x + key.width/2, key.y + key.height/2
+    u, v = label.x + label.width/2, label.y + label.height/2
+    return (abs(x-160) <= 28 and abs(u-160) <= 28 and abs(x-u) <= 20
+            and 42 <= y <= 122 and 106 <= v <= 190 and 32 <= v-y <= 100)
+
+
 def center_dodge(hit):
     # 中央「Shift」键帽与下方「闪避」。常驻说明「闪避 [Shift]」在右侧 HUD、字样在键帽左侧，
     # 靠中央搜索区和「字样在下方」排除。居中出现「键帽在上、闪避在下」的其他界面（如教程）会被误认，未验证。
@@ -127,7 +161,8 @@ def training_visible(frame, hit):
 
 
 class Player:
-    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False):
+    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False):
+        self.read_dodge = read_dodge and timed_only
         self.extra_objective = extra_objective
         self.timed_only = timed_only
         # 只接受另行确认过的短时预警模板及其局部搜索区，不把常驻操作说明当成时机。
@@ -191,7 +226,10 @@ class Player:
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
-        center_shift = config.get(OPTIONAL['dodge']) is True and center_dodge(hit)
+        if self.timed_only:
+            center_shift = self.read_dodge and not center and hotel_center_dodge(frame, task)
+        else:
+            center_shift = config.get(OPTIONAL['dodge']) is True and center_dodge(hit)
         if not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
                 or right('shift_key', (1789, 608, 1860, 660), .80)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
@@ -204,6 +242,13 @@ class Player:
         dodge |= center_shift
         if parry and dodge:
             return unknown
+        state = dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
+                     layout=(0 if abs(dx) <= 8 else 60), lock_hint=bool(lock_hint),
+                     parry=parry, dodge=dodge)
+        # 旅馆使用简化模式。保留 E 键布局核验，跳过每帧手动技能亮暗检测。
+        if self.timed_only:
+            return dict(state, ultimate_ready=False, skill_ready=False,
+                        ultimate_dim=False, skill_dim=False)
         e = right('e_lit', (1775, 834, 1844, 909), .77)
         lit = frame[845+dy:899+dy, 1781+dx:1835+dx, :3].min(axis=2) > 180
         white = np.count_nonzero(lit)
@@ -214,10 +259,8 @@ class Player:
         ultimate = bool(not alternate and _ultimate_lit(frame, dx, dy)
                         and right('q_key', (1639, 951, 1683, 1003), .76)
                         and right('q_lit', (1656, 922, 1738, 1019), .84))
-        return dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
-                    layout=(0 if abs(dx) <= 8 else 60), ultimate_ready=ultimate,
-                    skill_ready=skill, skill_dim=skill_dim, ultimate_dim=bool(alternate),
-                    lock_hint=bool(lock_hint), parry=parry, dodge=dodge)
+        return dict(state, ultimate_ready=ultimate, skill_ready=skill,
+                    skill_dim=skill_dim, ultimate_dim=bool(alternate))
 
 
 ATTACK = '左键长按普攻'
@@ -418,7 +461,10 @@ def _controller(native, guard, on_attempt=None):
     # inside the child session; host Win32 helpers must not be called for it.
     guard()
     native.point = None
-    native.clickable()
+    if hasattr(native, '_wait_keys_clear'):
+        native._wait_keys_clear(guard)
+    else:
+        native.clickable()
     if getattr(native, 'is_child_session', False):
         def child_controller(button):
             pair = native._key_controller(button)
@@ -437,11 +483,27 @@ def _controller(native, guard, on_attempt=None):
             pair = native._key_controller(button)
         else:
             from pynput import mouse
+            import time
             pair = mouse.Controller(), native.get_mouse_button(button)
-            pos = win32gui.GetCursorPos()
-            x, y = win32gui.ScreenToClient(native.target, pos)
-            if (win32gui.WindowFromPoint(pos) != native.target
-                    or not (0 <= x < native.size[0] and 0 <= y < native.size[1])):
+            for attempt in range(4):
+                pos = win32gui.GetCursorPos()
+                x, y = win32gui.ScreenToClient(native.target, pos)
+                in_client = 0 <= x < native.size[0] and 0 <= y < native.size[1]
+                if in_client:
+                    if win32gui.WindowFromPoint(pos) != native.target:
+                        raise RuntimeError('鼠标所在位置被其他窗口遮挡，停止战斗任务')
+                    break
+                if attempt < 3 and hasattr(native, 'move'):
+                    cx, cy = native.size[0] // 2, native.size[1] // 2
+                    center = win32gui.ClientToScreen(native.target, (cx, cy))
+                    get_abs = getattr(getattr(native, 'capture', None), 'get_abs_cords', None)
+                    if ((get_abs is None or tuple(get_abs(cx, cy)) == center)
+                            and win32gui.WindowFromPoint(center) == native.target):
+                        native.point = None
+                        native.move(cx, cy)
+                        time.sleep(.2)
+                        guard()
+                        continue
                 raise RuntimeError('鼠标不在游戏客户区，停止战斗任务')
         guard()
         if on_attempt:
@@ -564,7 +626,8 @@ class AttackHold:
 def _hotel_handoff(frame, task):
     """仅提示外层重新采样。战斗横幅、选卡标题都不能证明整趟旅馆已通关。"""
     from src.daily_flow.ocr import read_region_words as _read
-    from src.daily_flow.modules.hotel_special import BATTLE_TITLE
+    from src.daily_flow.modules.hotel_special import BATTLE_TITLE, ROOM_TITLE, checkout_prompt
+    from src.daily_flow.modules.hotel_door import room_prompt
     if not callable(getattr(task, 'ocr', None)):
         return None
     if _read(frame, task, 790, 225, 1160, 373) == ('战斗胜利',):
@@ -573,6 +636,12 @@ def _hotel_handoff(frame, task):
         return '看到战斗失败提示'
     if _read(frame, task, 1345, 29, 1479, 87) in (('查看催化剂',), ('查看礼宾卡',)):
         return '看到战后选卡标题'
+    if _read(frame, task, *ROOM_TITLE) == ('纪念品选择',):
+        return '看到纪念品选择标题'
+    if checkout_prompt(frame,task):
+        return '看到交互后结算本局提示'
+    if room_prompt(frame, task):
+        return '看到旅馆房号和选门提示'
     return None
 
 
@@ -586,18 +655,18 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     features = task.executor.feature_set
     player = None
     deadline = monotonic() + min(900, max(10, int(task.config['总超时（秒）'])))
-    last_seen = last_clock = monotonic()
+    last_pair = last_seen = last_clock = monotonic()
+    stale_frames = capture_gaps = 0
     next_handoff_check = 0
     entered = False
     first_mode = None
     total = 0
-    parries = 0
+    parries = dodges = dodge_prompts = 0
+    previous_dodge = False
     attacks = held_frames = 0
     lost = False
     prompts = 0
     previous_prompt = False
-    dodges = dodge_prompts = 0
-    previous_dodge = False
 
     def guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
@@ -623,6 +692,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             guard()
             attack_hold.check()
             raw = task.next_frame()
+            recognition_start = monotonic()
             if raw is not None and raw is previous_frame:
                 raise RuntimeError('重复的画面对象，停止输入')
             previous_frame = raw
@@ -633,40 +703,97 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     or native.hwnd_window.hwnd != native.target):
                 raise RuntimeError('战斗窗口或客户区发生变化')
             if player is None:
-                if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in NEEDS):
+                required = HUD_NEEDS if hotel else NEEDS
+                if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in required):
                     raise RuntimeError('缺少本地限时战斗模板')
                 if not hotel and task.config.get(SINGLE) is True and not all(
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
-                prompts_config = prompt_regions(features, task.config)
-                player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel)
+                regions_config = task.config
+                read_dodge = False
+                if hotel:
+                    regions_config = dict(task.config)
+                    enabled = task.config.get(HOTEL_DODGE, task.config.get(OPTIONAL['dodge'])) is True
+                    template = enabled and features.feature_exists('sp_auto_combat_dodge_prompt')
+                    regions_config[OPTIONAL['dodge']] = template
+                    read_dodge = enabled and not template
+                    if enabled:
+                        task.info_set('闪避提示', '本地预警模板' if template else '中央 Shift + 闪避文字识别')
+                prompts_config = prompt_regions(features, regions_config)
+                player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
+                                read_dodge=read_dodge)
 
             hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit)
             guard()
             now = monotonic()
+            if hotel and state['page'] == 'combat' and now - recognition_start > HOTEL_FRAME_SECONDS:
+                # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
+                attack_hold.stop()
+                decision.interrupt()
+                stale_frames += 1
+                if stale_frames == 1:
+                    task.info_set('旅馆战斗识别耗时', f'{now-recognition_start:.3f} 秒，已松键等待新帧')
+                if now - last_pair > HOTEL_HUD_SECONDS:
+                    return HOTEL_HUD_TIMEOUT
+                task.sleep(.02)
+                continue
             evidence.observe(state, now)
             if nav is not None:
                 nav.record(state, now)
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
             if state['page'] == 'combat':
-                if state['parry'] and not previous_prompt:
+                if hotel:
+                    # 与 main 的 Decision.prompts 对齐：短时漏检仍属同一段，已结束或超时的旧记录才另起一段。
+                    enabled = {
+                        'parry': task.config.get(OPTIONAL['parry']) is True,
+                        'dodge': regions_config[OPTIONAL['dodge']] or read_dodge,
+                    }
+                    for flag, label, counter in (('parry', '化解提示段数', 'prompts'),
+                                                 ('dodge', '闪避提示段数', 'dodge_prompts')):
+                        if not enabled[flag] or not state.get(flag):
+                            continue
+                        record = decision.prompts.get(flag)
+                        if record is not None and now - record[0] <= PROMPT_STALE:
+                            continue
+                        if flag == 'parry':
+                            prompts += 1
+                            task.info_set(label, prompts)
+                        else:
+                            dodge_prompts += 1
+                            task.info_set(label, dodge_prompts)
+                elif state['parry'] and not previous_prompt:
                     prompts += 1
                     task.info_set('化解提示段数', prompts)
                 previous_prompt = state['parry']
-                if state['dodge'] and not previous_dodge:
+                if not hotel and state['dodge'] and not previous_dodge:
                     dodge_prompts += 1
                     task.info_set('闪避提示段数', dodge_prompts)
                 previous_dodge = state['dodge']
             options = task.config
             if hotel or not allow_manual_skills:
                 options = dict(options, **{'大招 Q': False, '技能 E': False})
+            if hotel:
+                options[OPTIONAL['dodge']] = regions_config[OPTIONAL['dodge']] or read_dodge
             # OK 的 sleep/next_frame 可能等到恢复后才返回。长时间断帧前的识别不能作第二帧依据。
-            if hotel and entered and now - last_seen > .5:
+            if hotel and entered and now - last_seen > HOTEL_FRAME_SECONDS:
+                if state['page'] == 'combat' and decision.previous is not None:
+                    capture_gaps += 1
                 decision.interrupt()
+            if hotel and state['page'] == 'combat':
+                # 单帧持续可见也可能始终无法派发。仅同布局的相邻新帧续期。
+                previous = decision.previous
+                if previous and all(previous.get(k) == state.get(k) for k in ('layout', 'timed')):
+                    last_pair = now
+                elif now - last_pair > HOTEL_HUD_SECONDS:
+                    return HOTEL_HUD_TIMEOUT
             action = decision.next_action(state, options, now)
+            # 长时缓期间背景变化会让化解文字短暂漏检。与防御重置共用三帧消失条件，
+            # 避免在同一提示中插入普攻，同时允许切换到另一种已确认的防御提示。
+            if hotel and action == 'attack' and any(k in decision.consumed for k in OPTIONAL):
+                action = None
             if action != 'attack':
                 attack_hold.stop()
             if state['page'] == 'combat':
@@ -682,16 +809,18 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     lost = False
             elif hotel:
                 # 外层已确认过本房战斗；进入子循环时也可能恰好在演出或已切到战后页。
-                if hit('combat_clock', 870, 140, 999, 214, .74):
+                clock_visible = hit('combat_clock', 870, 140, 999, 214, .74)
+                if clock_visible:
                     last_clock = now
-                elif now >= next_handoff_check:
+                # 短暂丢帧优先恢复战斗。单独残留的时钟不能长期阻止战后交接。
+                if now >= next_handoff_check and (not clock_visible or now - last_seen >= .5):
                     next_handoff_check = now + .4
                     reason = _hotel_handoff(frame, task)
                     guard()
                     if reason:
                         return reason + '，已松键，交回旅馆复核'
-                if now - last_seen > 25 or now - last_clock > 12:
-                    return '旅馆战斗画面未恢复，已松键，未确认战斗结果'
+                if now - last_seen > HOTEL_HUD_SECONDS or now - last_clock > 12:
+                    return HOTEL_HUD_TIMEOUT
                 if not lost:
                     task.info_set('战斗识别', '已松键，等待旅馆战斗恢复或战后画面')
                     lost = True
@@ -744,6 +873,9 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             evidence.finish()
             task.info_set('普攻统计', f'左键按下 {attacks} 次，长按请求 {held_frames} 帧，未核验伤害')
             task.info_set('技能回执', evidence.report())
+            if hotel:
+                task.info_set('旅馆战斗帧统计', f'识别过期 {stale_frames} 帧，连续战斗帧间隔超限 {capture_gaps} 次')
+                task.info_set('闪避统计', f'提示 {dodge_prompts} 段，Shift 派发 {dodges} 次，闪避结果未核验')
             task.info_set('格挡统计', f'提示 {prompts} 段，右键派发 {parries} 次，格挡结果未核验')
-            if task.config.get(OPTIONAL['dodge']) is True:
+            if not hotel and task.config.get(OPTIONAL['dodge']) is True:
                 task.info_set('闪避统计', f'提示 {dodge_prompts} 段，Shift 派发 {dodges} 次，闪避结果未核验')

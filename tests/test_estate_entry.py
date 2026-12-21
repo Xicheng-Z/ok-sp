@@ -22,6 +22,7 @@ READY = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, 
 PAID = replace(READY, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
 COOL = replace(READY, amount=(0, 0), available=False, cooldown=150)
 UNKNOWN_VIEW = View()
+UNKNOWN_PAGE = UNKNOWN_VIEW.page
 CONFLICT = '可领取/冷却冲突'  # 字面量：旧代码没有此分类时测试按断言失败
 # #90 把「标题/冲突」拆成三类。
 TITLE = '标题证据缺失'
@@ -444,18 +445,28 @@ def boxes():
 class Screen:
     """模拟游戏：点击地产后按脚本给出画面（视图, 拒绝分类），脚本用完后停在最后一帧。"""
 
-    def __init__(self, estate_script, page=HOME):
+    def __init__(self, estate_script, page=HOME, start=()):
         self.view, self.reason = View(page), None
         self.script = list(estate_script)
         self.index = None
+        # 起始页序列（#92）：发出第一个输入之前按顺序给出 (视图, 入口框)，用完后停在最后一帧的页面。
+        self.start = list(start)
+        self.reads = 0
 
     def read(self, *_):
+        self.reads += 1
+        if self.start:
+            view, found = self.start.pop(0)
+            if not self.start:
+                self.view = view
+            return view, found, logs_for(TITLE if view.page == UNKNOWN_PAGE else None)
         if self.index is not None:
             self.view, self.reason = self.script[min(self.index, len(self.script) - 1)]
             self.index += 1
         return self.view, boxes(), logs_for(self.reason)
 
     def advance(self, action):
+        self.start = []
         page = self.view.page
         on_estate = self.index is not None
         if action == '地产':
@@ -531,16 +542,16 @@ class Next:
                             returned_home=True)
 
 
-class EntryModuleTests(unittest.TestCase):
+class ModuleHarness(unittest.TestCase):
     """一键日常地产模块：真实 FrameGate、ActionGateway、EstateRun 和共享循环。"""
 
     def setUp(self):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def make(self, script, step=.55):
+    def make(self, script, step=.55, start=()):
         clock = Clock()
-        screen = Screen(script)
+        screen = Screen(script, start=start)
         driver = Driver(screen)
         task = SimpleNamespace(info_set=Mock(), log_info=Mock(), log_warning=Mock(), sleep=Mock(),
                                recover_daily=Mock(return_value=None))
@@ -561,11 +572,11 @@ class EntryModuleTests(unittest.TestCase):
         finally:
             lease.release()
 
-    def run_daily(self, task, clock):
+    def run_daily(self, task, clock, estate=None):
         after = Next()
         gateway = ActionGateway(task, NoPendingJournal())
         config = {'自动执行授权': True, '城市地产': True, '后续': True}
-        report = DailyOrchestrator(task, [EstateModule(), after], gateway, config=config,
+        report = DailyOrchestrator(task, [estate or EstateModule(), after], gateway, config=config,
                                    lease_manager=WindowLeaseManager(), clock=clock).run()
         return report, after
 
@@ -574,6 +585,9 @@ class EntryModuleTests(unittest.TestCase):
         self.assertTrue(texts)
         return texts[-1]
 
+
+
+class EntryModuleTests(ModuleHarness):
     def test_round_one_continuous_unknown_stops_round(self):
         task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
         report, after = self.run_daily(task, clock)
@@ -814,6 +828,321 @@ class RunnerEntryTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY])
         self.assertIn('超时', result.error)
         self.assertNotIn('页面或目标变化', result.error)
+
+
+def no_entry():
+    return [b for b in boxes() if b.name != CITY]
+
+
+def two_entries():
+    return boxes() + [b for b in boxes() if b.name == CITY]
+
+
+START_HOME = (View(HOME), boxes())
+START_MENU = (View(MENU), boxes())
+START_UNKNOWN = (UNKNOWN_VIEW, boxes())
+MENU_NO_ENTRY = (View(MENU), no_entry())
+MENU_TWO_ENTRIES = (View(MENU), two_entries())
+START_FRAMES = 8  # 首次 2 帧 + 最多 3 轮、每轮 2 帧只读复核
+
+
+class InitialPageTests(ModuleHarness):
+    """#92：点击「城中动向」之前的起始页确认。"""
+
+    def start(self, frames, step=.55):
+        task, driver, clock = self.make([(READY, None)], step=step, start=frames)
+        screen, original = driver.screen, driver.screen.advance
+        self.started_after = None
+
+        def advance(action):
+            if self.started_after is None:
+                # 去掉共享循环确认稳定的 2 帧和发送前复读 1 帧
+                self.started_after = screen.reads - 3
+            original(action)
+        screen.advance = advance
+        result = self.run_module(task)
+        return result, driver, driver.screen
+
+    def test_short_unknown_then_home(self):
+        result, driver, _ = self.start([START_UNKNOWN, START_HOME, START_HOME])
+        self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_home_switching_to_menu(self):
+        result, driver, _ = self.start([START_HOME, START_MENU, START_MENU])
+        self.assertEqual(driver.sent[:2], [CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_menu_entry_arrives_late(self):
+        result, driver, _ = self.start([MENU_NO_ENTRY, MENU_NO_ENTRY, START_MENU, MENU_TWO_ENTRIES,
+                                        START_MENU, START_MENU])
+        self.assertEqual(driver.sent[:2], [CITY, '地产'])
+        # 入口缺失或重复的帧不能与前后帧拼成两帧确认：第 5、6 帧才满足。
+        self.assertEqual(self.started_after, 6)
+
+    def test_last_allowed_round_still_counts(self):
+        frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
+        result, driver, screen = self.start(frames)
+        self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+
+    def test_slow_start_frames_do_not_eat_the_run_deadline(self):
+        # 每帧约 3 秒：第 7、8 帧才确认主界面，之后导航仍有完整时限。
+        # （每帧超过约 3.3 秒时，导航单步 10 秒时限本身不够，与本卡无关。）
+        for step in (2.5, 3, 3.2):
+            with self.subTest(step=step):
+                frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
+                result, driver, _ = self.start(frames, step=step)
+                self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_slow_start_failure_keeps_gap(self):
+        result, driver, _ = self.start([START_UNKNOWN] * 20, step=4)
+        self.assertEqual(driver.sent, [])
+        self.assertIn('起始页未知', result.note)
+
+    def test_never_confirmed_keeps_zero_input_with_gap(self):
+        cases = {
+            '起始页未知': [START_UNKNOWN] * 20,
+            '主界面与主菜单切换中': [START_HOME, START_MENU] * 10,
+            '主菜单未读到唯一城中动向入口': [MENU_NO_ENTRY] * 20,
+            '当前为城中动向': [(View(CITY), boxes())] * 20,
+            '仅一帧确认起始页': [START_UNKNOWN] * (START_FRAMES - 1) + [START_HOME] * 5,
+        }
+        for gap, frames in cases.items():
+            with self.subTest(gap=gap):
+                result, driver, screen = self.start(frames)
+                self.assertEqual(driver.sent, [])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertFalse(result.returned_home)
+                self.assertEqual(screen.reads, START_FRAMES)
+                self.assertIn(gap.strip(), result.note)
+                self.assertIn(f'读取 {START_FRAMES} 帧', result.note)
+                self.assertIn('只读复核 3 轮', result.note)
+                self.assertIn('未发送输入', result.note)
+
+    def test_duplicate_menu_entries_never_confirm(self):
+        result, driver, _ = self.start([MENU_TWO_ENTRIES] * 20)
+        self.assertEqual(driver.sent, [])
+        self.assertIn('主菜单未读到唯一城中动向入口', result.note)
+
+    def test_focus_loss_or_takeover_during_recheck_stops_without_input(self):
+        for make_error, resumable in ((lambda: blocked('所选窗口不在前台，已停止输入。'), True),
+                                      (lambda: hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。'), False)):
+            with self.subTest(resumable=resumable):
+                INTERRUPTIONS.clear()
+                task, driver, clock = self.make([(READY, None)], start=[START_UNKNOWN] * 20)
+                calls = {'n': 0}
+
+                def check():
+                    calls['n'] += 1
+                    if calls['n'] > 3:
+                        raise make_error()
+                driver.check.side_effect = check
+                result = self.run_module(task)
+                self.assertEqual(driver.sent, [])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertEqual(driver.screen.reads, 3)
+                # 打断后立即停止：不再继续复核，也不把打断写成起始页缺口。
+                self.assertEqual(calls['n'], 4)
+                self.assertIn('停止输入', result.note)
+                self.assertNotIn('只读复核', result.note)
+                self.assertEqual(INTERRUPTIONS.resumable(), resumable)
+
+
+class ReturnResumeTests(ModuleHarness):
+    """#104：已决定不领取并进入返回阶段后被可恢复中断打断，恢复后只完成返回，不再进入地产。"""
+
+    def interrupt(self, driver, when, make_error=None, then=None):
+        """when(screen, sent) 首次为真时让 driver.check 抛出一次中断，并把下次地产脚本换成可领取。"""
+        screen, fired = driver.screen, []
+
+        def check():
+            if not fired and when(screen, driver.sent):
+                fired.append(len(driver.sent))
+                screen.script = [(READY, None)]
+                if then:
+                    then(screen)
+                raise (make_error or (lambda: blocked('所选窗口不在前台，已停止输入。')))()
+        driver.check.side_effect = check
+        return fired
+
+    @staticmethod
+    def returning_at(page):
+        return lambda screen, sent: ESC in sent[3:] and screen.view.page == page
+
+    def test_interrupt_during_return_resumes_return_only(self):
+        for page, rest in ((CITY, [ESC, ESC]), (MENU, [ESC]), (HOME, [])):
+            with self.subTest(page=page):
+                INTERRUPTIONS.clear()
+                task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+                task.wait_window_ready = Mock(return_value=True)
+                fired = self.interrupt(driver, self.returning_at(page))
+                report, after = self.run_daily(task, clock)
+                self.assertTrue(fired)
+                self.assertEqual(driver.sent.count('地产'), 1)
+                self.assertNotIn(INCOME, driver.sent)
+                self.assertEqual(driver.sent[fired[0]:], rest)
+                estate = report.modules[0]
+                self.assertTrue(estate.returned_home)
+                self.assertEqual(estate.status, ModuleStatus.UNCONFIRMED)
+                self.assertIn('读数不全', estate.note)
+                self.assertEqual(after.runs, 1)
+                task.wait_window_ready.assert_called_once()
+
+    def test_second_interrupt_while_confirming_resume_page(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+        screen, fired = driver.screen, []
+
+        def check():
+            # 返回到主菜单时打断一次；恢复后确认页面的第 1 帧再打断一次。
+            if ESC in driver.sent[3:] and screen.view.page == MENU and len(fired) < 2:
+                fired.append(len(driver.sent))
+                screen.script = [(READY, None)]
+                raise blocked('所选窗口不在前台，已停止输入。')
+        driver.check.side_effect = check
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(len(fired), 2)
+        self.assertEqual(driver.sent.count('地产'), 1)
+        self.assertNotIn(INCOME, driver.sent)
+        self.assertTrue(report.modules[0].returned_home)
+        self.assertEqual(after.runs, 1)
+
+    def test_resume_from_estate_page_steps_back_through_city(self):
+        run = EstateRun(0.0, stop_uncertain=True)
+        run.resume_return(ESTATE, 0.0)
+        keys, t = [], 0.0
+        for view, reason in [(UNKNOWN_VIEW, PLAN)] * 2 + [(View(CITY), None)] * 2 + [(View(MENU), None)] * 2 \
+                + [(View(HOME), None)] * 2:
+            t += .5
+            key = run.tick(run.observe(view, logs_for(reason)), t)
+            if key:
+                keys.append(key)
+        self.assertEqual(keys, [ESC, ESC, ESC])
+        self.assertTrue(run.home)
+
+    def test_resume_page_needs_two_matching_frames(self):
+        # 恢复后第一帧闪过主菜单、随后稳定在城中动向：按城中动向返回，不按单帧判断。
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+
+        def flash(screen):
+            screen.start = [(View(MENU), boxes()), (View(CITY), boxes())]
+        fired = self.interrupt(driver, self.returning_at(CITY), then=flash)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent[fired[0]:], [ESC, ESC])
+        self.assertTrue(report.modules[0].returned_home)
+
+    def test_resume_first_step_uses_ten_second_limit(self):
+        # 恢复后确认主菜单，随后画面一直未知：按单步 10 秒收口，不沿用首轮 30 秒。
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+        marks = {}
+
+        def freeze(screen):
+            screen.start = [(View(MENU), boxes()), (View(MENU), boxes()), (UNKNOWN_VIEW, boxes())]
+            marks['at'] = clock()
+        fired = self.interrupt(driver, self.returning_at(MENU), then=freeze)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent[fired[0]:], [])
+        self.assertFalse(report.modules[0].returned_home)
+        self.assertLess(clock() - marks['at'], 10 + 6 * .55)
+
+    def test_resume_page_check_respects_total_timeout(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        self.interrupt(driver, self.returning_at(MENU))
+        estate, gateway = EstateModule(), ActionGateway(task, NoPendingJournal())
+        lease = WindowLeaseManager().acquire()
+        try:
+            estate.run(task, lease, gateway)
+            self.assertIsNotNone(estate._resume)
+            gateway.clock, gateway.deadline = clock, clock()  # 总时限已到
+            reads, sent = driver.screen.reads, len(driver.sent)
+            result = estate.run(task, lease, gateway)
+        finally:
+            lease.release()
+        self.assertEqual(driver.screen.reads, reads)
+        self.assertEqual(len(driver.sent), sent)
+        self.assertIn('总超时', result.note)
+
+    def test_unconfirmable_page_after_resume_stops_input(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+
+        def hide(screen):
+            screen.view, screen.reason = UNKNOWN_VIEW, DIM
+        fired = self.interrupt(driver, self.returning_at(CITY), then=hide)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent[fired[0]:], [])
+        self.assertEqual(driver.sent.count('地产'), 1)
+        self.assertFalse(report.modules[0].returned_home)
+        self.assertEqual(after.runs, 0)
+
+    def test_control_claimable_page_without_interrupt(self):
+        task, driver, clock = self.make([(READY, None)])
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+
+    def test_control_occlusion_before_entering_runs_normal_round(self):
+        # 进入地产之前短暂遮挡：尚未决定任何事，恢复后照常进入并领取一次。
+        task, driver, clock = self.make([(READY, None)])
+        task.wait_window_ready = Mock(return_value=True)
+        self.interrupt(driver, lambda screen, sent: sent == [ESC] and screen.view.page == MENU)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent.count('地产'), 1)
+        self.assertEqual(driver.sent.count(INCOME), 1)
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+
+    def test_control_occlusion_before_return_decision_does_not_resume_as_return(self):
+        # 读数不全复核中（尚未按 Esc）被遮挡：不当作返回阶段，恢复后不在地产页盲按。
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+        fired = self.interrupt(driver, lambda screen, sent: sent[-1:] == ['地产'] and screen.index == 3)
+        report, after = self.run_daily(task, clock)
+        self.assertTrue(fired)
+        self.assertEqual(driver.sent[fired[0]:], [])
+        self.assertNotIn(INCOME, driver.sent)
+
+    def test_control_user_stop_during_return_does_not_resume(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+        fired = self.interrupt(driver, self.returning_at(MENU),
+                               make_error=lambda: hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。'))
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent[fired[0]:], [])
+        task.wait_window_ready.assert_not_called()
+        self.assertEqual(after.runs, 0)
+
+    def test_control_pending_claim_is_not_resumed(self):
+        task, driver, clock = self.make([(READY, None)])
+        task.wait_window_ready = Mock(return_value=True)
+
+        def after_claim(screen, sent):
+            return sent[-1:] == [INCOME]
+        self.interrupt(driver, after_claim)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent.count(INCOME), 1)
+        self.assertEqual(driver.pending, INCOME)
+        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
+        task.wait_window_ready.assert_not_called()
+
+    def test_new_round_does_not_inherit_old_return_state(self):
+        estate = EstateModule()
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=False)  # 第一轮窗口未恢复，整轮停止
+        fired = self.interrupt(driver, self.returning_at(MENU))
+        self.run_daily(task, clock, estate=estate)
+        self.assertTrue(fired)
+        # 全新一轮：用户已回到主界面，地产可领取。应照常进入并领取，而不是只做返回。
+        INTERRUPTIONS.clear()
+        driver.screen.view, driver.screen.reason, driver.screen.index = View(HOME), None, None
+        driver.screen.script = [(READY, None)]
+        driver.check.side_effect = None
+        before = len(driver.sent)
+        report, after = self.run_daily(task, clock, estate=estate)
+        self.assertEqual(driver.sent[before:], [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
 
 
 class StandaloneEntryTests(unittest.TestCase):

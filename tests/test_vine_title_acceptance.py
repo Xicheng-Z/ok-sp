@@ -2336,7 +2336,8 @@ class T57AutoEntryTests(unittest.TestCase):
         class Tab:
             _disposed = False
             view = SimpleNamespace(is_connected=True)
-        dm = SimpleNamespace(capture_method=capture, hwnd_window=window, executor=Executor())
+        dm = SimpleNamespace(capture_method=capture, hwnd_window=window, executor=Executor(),
+                             interaction=adapter, uses_child_session=lambda: True)
         parsed = rt._auto_entry_ocr(Executor(), object())
         self.assertTrue(rt._auto_entry_title_state(parsed)['is_title'])
         title_frame, hud_frame = object(), object()
@@ -2347,9 +2348,17 @@ class T57AutoEntryTests(unittest.TestCase):
         seen = []
         orig = rt._run_auto_enter_world
         def wrapped(adp, frame_reader, ocr_fn, features, stop_fn=None, **kw):
+            self.assertIs(adp, adapter)
+            self.assertEqual(frame_reader, capture.get_frame)
             seen.append((type(adp).__name__, type(adp.capture).__name__, adp.capture is capture, type(adp.hwnd_window).__name__))
             return orig(adp, reader, lambda f: static_title_boxes() if f is title_frame else [], features, stop_fn=stop_fn, session_id=kw.get('session_id'))
         with patch('ok.child_session.win_api.child_session_id', return_value=2), patch.object(rt, '_run_auto_enter_world', side_effect=wrapped):
+            for attr, invalid in (("interaction", None), ("capture_method", None),
+                                  ("uses_child_session", lambda: False)):
+                with patch.object(dm, attr, invalid):
+                    self.assertFalse(rt._run_auto_entry_for_session(Tab(), 2, client, device_manager=dm))
+            self.assertFalse(rt._run_auto_entry_for_session(Tab(), 2, object(), device_manager=dm))
+            self.assertFalse(seen)
             result = rt._run_auto_entry_for_session(Tab(), 2, client, device_manager=dm)
         self.assertTrue(result)
         self.assertEqual(seen[0][0], 'ChildSessionAdapter')
@@ -2358,8 +2367,8 @@ class T57AutoEntryTests(unittest.TestCase):
         self.assertEqual(seen[0][3], 'ChildSessionWindow')
         self.assertEqual(len(self.click_calls()), 1)
 
-    def test_t65_independent_readonly_budget_120_and_slow_loading_early_success_after_90s(self):
-        self.assertEqual(rt.AUTO_ENTRY_HUD_TIMEOUT, 120.0)
+    def test_t65_independent_readonly_hud_budget_and_slow_loading_early_success_after_90s(self):
+        self.assertEqual(rt.AUTO_ENTRY_HUD_TIMEOUT, 360.0)
         title = static_title_boxes()
         started=[]
         hud_hits=[]
@@ -2377,19 +2386,19 @@ class T57AutoEntryTests(unittest.TestCase):
         def ocr(frame):
             return title if frame == 'title' else []
         ok = rt._run_auto_enter_world(self.adapter, reader, ocr, object(), stop_fn=lambda: False,
-                                      session_id=2, timeout=200.0)
+                                      session_id=2, timeout=600.0)
         self.assertTrue(ok)
         self.assertEqual(len(self.click_calls()), 1)
         trace = self.adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['code'], 'world_hud_confirmed')
         self.assertEqual(trace['hud_confirmed_via'], 'template')
-        self.assertEqual(trace['hud_budget_s'], 120.0)
+        self.assertEqual(trace['hud_budget_s'], 360.0)
         self.assertGreaterEqual(trace['hud_elapsed_s'], 89.5)
-        self.assertLess(trace['hud_elapsed_s'], 120.0)
+        self.assertLess(trace['hud_elapsed_s'], 360.0)
         self.assertEqual(trace['hud_summary']['outcome'], 'confirmed')
         self.assertLess(len(hud_hits), 420)
 
-    def test_t65_default_hud_timeout_is_120s_zero_extra_input_and_summary(self):
+    def test_t65_default_hud_timeout_is_360s_zero_extra_input_and_summary(self):
         title = static_title_boxes()
         self.start(patch.object(rt, '_auto_entry_world_hud', return_value=False))
         calls=[0]
@@ -2399,14 +2408,14 @@ class T57AutoEntryTests(unittest.TestCase):
             if calls[0] % 4 == 0: return None
             return 'other'
         ok = rt._run_auto_enter_world(self.adapter, reader, lambda f: title if f=='title' else [],
-                                      object(), stop_fn=lambda: False, session_id=2, timeout=200.0)
+                                      object(), stop_fn=lambda: False, session_id=2, timeout=600.0)
         self.assertFalse(ok)
         self.assertEqual(len(self.click_calls()), 1)
         trace = self.adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['code'], 'hud_unconfirmed_readonly')
-        self.assertEqual(trace['hud_budget_s'], 120.0)
-        self.assertGreaterEqual(trace['hud_elapsed_s'], 120.0)
-        self.assertLess(trace['hud_elapsed_s'], 121.0)
+        self.assertEqual(trace['hud_budget_s'], 360.0)
+        self.assertGreaterEqual(trace['hud_elapsed_s'], 360.0)
+        self.assertLess(trace['hud_elapsed_s'], 361.0)
         self.assertEqual(trace['hud_summary']['outcome'], 'timeout')
         self.assertGreater(trace['hud_summary']['stats']['empty_frames'], 0)
         self.assertGreater(trace['hud_summary']['stats']['evidence_insufficient'], 0)
@@ -2429,7 +2438,7 @@ class T57AutoEntryTests(unittest.TestCase):
             return 'other'
         ok = rt._run_auto_enter_world(self.adapter, reader, lambda f: title if f=='title' else [], object(),
                                       stop_fn=lambda: state['clicked_at'] is not None and state['clicked_at'] and self.now - state['clicked_at'] >= 5.0,
-                                      session_id=2, timeout=200.0)
+                                      session_id=2, timeout=600.0)
         self.assertFalse(ok)
         self.assertEqual(len(self.click_calls()), 1)
         trace = self.adapter._ok_auto_entry_last_trace
@@ -2564,9 +2573,12 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         return rt._run_auto_enter_world(adapter, reader, ocr or (lambda f: []), object(), **kw)
 
     def test_t70_default_timeout_constants_and_slow_loading_before_title_not_counted(self):
-        self.assertEqual(rt.AUTO_ENTRY_READY_TIMEOUT, 120.0)
-        self.assertEqual(rt.AUTO_ENTRY_TIMEOUT, 900.0)
-        self.assertEqual(rt.AUTO_ENTRY_HUD_TIMEOUT, 120.0)
+        self.assertEqual(rt.AUTO_ENTRY_READY_TIMEOUT, 360.0)
+        self.assertEqual(rt.AUTO_ENTRY_TIMEOUT, 2400.0)
+        self.assertEqual(rt.AUTO_ENTRY_HUD_TIMEOUT, 360.0)
+        self.assertEqual(rt.AUTO_ENTRY_FOCUS_BACKOFF, (2.0, 5.0, 10.0, 20.0, 30.0, 60.0))
+        self.assertEqual(rt.AUTO_ENTRY_FOCUS_MAX_ATTEMPTS, 12)
+        self.assertEqual(rt.AUTO_ENTRY_RECOVERY_GRACE, 120.0)
         import numpy as np
         title = static_title_boxes()
         prompt_title = title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
@@ -2581,7 +2593,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
             loads[0] += 1
             if loads[0] <= 530: return [prompt_box('正在编译着色器,请耐心等待', 300, 700, 600, 40, .98)]
             return prompt_title
-        ok = self._run(frames=frames, ocr=ocr2, timeout=200.0, hud_timeout=1.0)
+        ok = self._run(frames=frames, ocr=ocr2, timeout=600.0, hud_timeout=1.0)
         # After first prompt click prompt stays -> clicks then HUD unconfirmed readonly; that's okay; key is it clicked despite >120s loading.
         trace = self.adapter._ok_auto_entry_last_trace
         self.assertEqual(trace['code'], 'hud_unconfirmed_readonly')
@@ -2630,7 +2642,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         self.assertEqual(trace['recovery_gate'], 'fresh_prompt_ready')
         self.assertTrue(trace['recovered_prompt_ready'])
         self.assertGreaterEqual(trace['ready_wait_total_s'], 44.5)
-        self.assertLess(trace['ready_wait_total_s'], 120.0)
+        self.assertLess(trace['ready_wait_total_s'], 360.0)
         self.assertFalse(trace.get('ready_wait_timed_out', False))
         names = [e for e, _ in self.events]
         self.assertIn('auto_entry_foreground_wait', names)
@@ -2639,7 +2651,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         self.assertNotIn('auto_entry_not_ready_timeout', names)
         wait = self._events('auto_entry_foreground_wait')[0]
         self.assertEqual(wait['reason'], 'foreground_not_ready')
-        self.assertEqual(wait['timeout_s'], 120.0)
+        self.assertEqual(wait['timeout_s'], 360.0)
         self.assertFalse(wait['foreground_ready'])
         self.assertFalse(wait['prompt_ready'])  # title OCR while occluded/dim is not interactive prompt
         rec = self._events('auto_entry_foreground_recovered')[0]
@@ -2662,6 +2674,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         client.state['session'] = 2
         title = static_title_boxes() + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
         dark = np.full((8, 8, 3), 8, dtype=np.uint8)
+        self.start(patch.object(rt, 'AUTO_ENTRY_READY_TIMEOUT', 120.0))
         ok = self._run(frames=[dark for _ in range(720)], ocr=lambda f: title, timeout=900.0)
         self.assertFalse(ok)
         trace = self.adapter._ok_auto_entry_last_trace
@@ -3008,7 +3021,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertEqual(trace['code'], 'timeout_waiting_title')
         self.assertEqual(trace['deadline_stage'], 'ocr')
 
-    def test_t74_r3_slow_window_info_crossing_900_or_ready120_no_click(self):
+    def test_t74_r3_slow_window_info_crossing_900_or_ready360_no_click(self):
         # Case A: overall 900 crossed during window_info.
         adapter, client = self.wire(foreground=True)
         self.client = client
@@ -3023,17 +3036,17 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertEqual(trace['deadline_stage'], 'preflight')
         self.assertEqual(trace['clicks'], []); self.assertNotIn('click', client.names()); self.assertNotIn('ok_probe', client.names())
 
-        # Case B: ready wait 120 crossed during a slow window_info that returns foreground ready.
+        # Case B: ready wait 360 crossed during a slow window_info that returns foreground ready.
         self.setUp()
         adapter, client = self.wire(foreground=False)
         self.client = client
         def recover_late(c):
-            if self.now < 110.0:
+            if self.now < 130.0:
                 c.state['foreground'] = False
             elif not getattr(c, '_slow_done', False):
                 c._slow_done = True
                 c.state['foreground'] = True
-                self.now += 115.0  # crosses the 120s readiness deadline while returning ready
+                self.now += 355.0  # returns foreground-ready window_info after crossing the 360s readiness cap
         client.on_window_info = recover_late
         ok = self._run(adapter, client, lambda: self.bright, lambda f: self.prompt, timeout=900.0, hud_timeout=120.0)
         self.assertFalse(ok)
@@ -3182,3 +3195,250 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertEqual(trace['code'], 'cancelled')
         self.assertEqual(trace['cancelled_stage'], 'already_world_result')
         self.assertEqual(self.click_calls(), [])
+
+class T80ColdStartFocusAndRecoveryTests(unittest.TestCase):
+    """#109: fake clock only; explicitly-started bounded focus, fresh recovery, no infinite retry."""
+
+    def setUp(self):
+        self.now = 100.0
+        self.start(patch.object(rt.time, 'monotonic', side_effect=lambda: self.now))
+        self.start(patch.object(rt.time, 'sleep', side_effect=self.sleep))
+        self.events = []
+        self.start(patch.object(rt, '_title_event', side_effect=lambda a, event, **kw: self.events.append((event, kw))))
+        import numpy as np
+        self.bright = np.full((8, 8, 3), 90, dtype=np.uint8)
+        self.hud = np.full((4, 4, 3), 1, dtype=np.uint8)
+        self.title = static_title_boxes()
+        self.prompt = self.title + [prompt_box('CLICK TO START', 750, 752, 419, 21, 1.0)]
+        # Wired fake responds to window_info/ok_probe but performs no real I/O or input.
+        self.adapter, self.client = T57AutoEntryTests._t63_wired_chain(self, foreground=False)[:2]
+        self.client.state['session'] = 2
+        self.client.state['elevated'] = True
+        self.client.state['safety_stop'] = False
+        self.focus_calls = []
+        self.focus_replies = []
+        original = self.client.call
+
+        self.capabilities_supported = True
+        self.capability_calls = []
+        self.capabilities_override = None
+        self.capabilities = {'ok': True, 'command': 'front', 'focus_policy': rt.AUTO_ENTRY_FOCUS_POLICY, 'session': 2}
+        def call(cmd, **kwargs):
+            if cmd == 'ok_focus_capabilities':
+                self.client.calls.append((cmd, dict(kwargs)))
+                self.capability_calls.append((self.now, dict(kwargs)))
+                if self.capabilities_override is not None:
+                    return dict(self.capabilities_override)
+                if not self.capabilities_supported:
+                    return {'error': 'unknown command ok_focus_capabilities'}
+                return dict(self.capabilities)
+            if cmd == 'front':
+                self.client.calls.append((cmd, dict(kwargs)))
+                self.focus_calls.append((self.now, dict(kwargs)))
+                if self.focus_replies:
+                    reply = self.focus_replies.pop(0)
+                else:
+                    reply = {'ok': True, 'focused': False, 'reason': 'native_front_not_confirmed', 'hwnd': 101, 'game_pid': 88}
+                return dict(reply)
+            return original(cmd, **kwargs)
+        self.client.call = call
+        self.reads = []
+
+    def start(self, mocker):
+        self.addCleanup(mocker.stop)
+        return mocker.start()
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def _events(self, name):
+        return [kw for event, kw in self.events if event == name]
+
+    def test_t80_explicit_start_foreground_lost_uses_bounded_backoff_and_recovers_fresh_frame_once(self):
+        recover_at = 230.0
+        hud_at = 150.0
+        self.focus_replies = [
+            {'ok': False, 'focused': False, 'reason': 'native_front_not_confirmed', 'hwnd': 101, 'game_pid': 88},
+            {'ok': True, 'focused': True, 'hwnd': 101, 'game_pid': 88},
+            {'ok': False, 'focused': False, 'reason': 'native_front_not_confirmed', 'hwnd': 101, 'game_pid': 88},
+            {'ok': False, 'focused': False, 'reason': 'native_front_not_confirmed', 'hwnd': 101, 'game_pid': 88},
+        ]
+        def on_info(c):
+            if len(self.focus_calls) >= 2:
+                c.state['foreground'] = True
+        self.client.on_window_info = on_info
+        state = {'reads': 0}
+        clicked = {'count': 0, 'at': None}
+        original_call = self.client.call
+        def counted_call(cmd, **kwargs):
+            if cmd == 'click':
+                clicked['count'] += 1
+                if clicked['at'] is None:
+                    clicked['at'] = self.now
+            return original_call(cmd, **kwargs)
+        self.client.call = counted_call
+        def reader():
+            state['reads'] += 1
+            self.reads.append(self.now)
+            # Frame reader uses the same virtual clock as the worker; only a post-click
+            # slow loading phase of 150s precedes HUD confirmation.
+            return self.bright if clicked['at'] is None or self.now - clicked['at'] < hud_at else self.hud
+        def ocr(frame):
+            if frame is self.hud:
+                return []
+            # First frames after recovery carry stale prompt OCR; newer frames are static title.
+            if clicked['count'] == 0 and len(self.focus_calls) >= 2 and state['reads'] <= 9:
+                return self.prompt
+            return self.title
+        with patch.object(rt, '_auto_entry_world_hud', side_effect=lambda f, features: f is self.hud):
+            ok = rt._run_auto_enter_world(self.adapter, reader, ocr, object(), stop_fn=lambda: False,
+                                          session_id=2, timeout=900.0, hud_timeout=230.0, interval=2.0, focus_enabled=True)
+        trace = self.adapter._ok_auto_entry_last_trace
+        self.assertTrue(ok, trace)
+        self.assertEqual(trace['code'], 'world_hud_confirmed')
+        self.assertGreaterEqual(trace['focus_requests'], 2)
+        self.assertLessEqual(trace['focus_requests'], rt.AUTO_ENTRY_FOCUS_MAX_ATTEMPTS)
+        self.assertIn('auto_entry_focus_request', [e for e, _ in self.events])
+        recovered = self._events('auto_entry_foreground_recovered')
+        self.assertTrue(recovered)
+        self.assertTrue(trace.get('recovery_frame_discarded'))
+        self.assertEqual(trace['recovery_gate'], 'fresh_prompt_ready')
+        clicks = [kw for cmd, kw in self.client.calls if cmd == 'click']
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual((clicks[0]['x'], clicks[0]['y']), (960, 540))
+        self.assertTrue(all(cmd not in ('send_key', 'key_down', 'mouse_down', 'move_relative', 'scroll', 'swipe', 'input_text')
+                            for cmd in [c[0] for c in self.client.calls]))
+        self.assertTrue(all(call['hwnd'] == 101 and call['session'] == 2 for call in [kw for _, kw in self.focus_calls]))
+        times = [t for t, _ in self.focus_calls]
+        for a, b in zip(times, times[1:]):
+            self.assertGreaterEqual(b - a, rt.AUTO_ENTRY_FOCUS_BACKOFF[0])
+        self.assertGreaterEqual(len(self._events('auto_entry_focus_request')), 2)
+
+    def test_t80_direct_legacy_call_never_requests_focus(self):
+        state = {'reads': 0}
+        def reader():
+            state['reads'] += 1
+            return self.bright if state['reads'] == 1 else self.hud
+        self.adapter, self.client = T57AutoEntryTests._t63_wired_chain(self, foreground=True)[:2]
+        self.client.state['session'] = 2
+        with patch.object(rt, '_auto_entry_world_hud', side_effect=lambda f, features: f is self.hud):
+            ok = rt._run_auto_enter_world(self.adapter, reader, lambda f: self.title if f is self.bright else [],
+                                           object(), stop_fn=lambda: False, session_id=2, timeout=30.0, hud_timeout=2.0)
+        self.assertTrue(ok)
+        self.assertEqual([cmd for cmd, _ in self.client.calls if cmd in ('front', 'ok_focus_capabilities', 'ok_focus_game')], [])
+        self.assertFalse(self.adapter._ok_auto_entry_last_trace['focus_enabled'])
+
+    def test_t80_slow_loading_beyond_old_120_hud_cap_recovers_and_confirms_later(self):
+        self.adapter, self.client = T57AutoEntryTests._t63_wired_chain(self, foreground=True)[:2]
+        self.client.state['session'] = 2
+        clicks = {'at': None}
+        original = self.client.call
+        def call(cmd, **kw):
+            if cmd == 'click' and clicks['at'] is None:
+                clicks['at'] = self.now
+            return original(cmd, **kw)
+        self.client.call = call
+        def reader():
+            if clicks['at'] is None:
+                return self.bright
+            return self.bright if self.now - clicks['at'] < 150.0 else self.hud
+        def ocr(frame):
+            return self.title if clicks['at'] is None else []
+        with patch.object(rt, '_auto_entry_world_hud', side_effect=lambda f, features: f is self.hud):
+            ok = rt._run_auto_enter_world(self.adapter, reader, ocr, object(), stop_fn=lambda: False,
+                                           session_id=2, timeout=900.0, focus_enabled=False)
+        trace = self.adapter._ok_auto_entry_last_trace
+        self.assertTrue(ok, trace)
+        self.assertEqual(trace['code'], 'world_hud_confirmed')
+        self.assertGreaterEqual(trace['hud_elapsed_s'], 149.0)
+        self.assertLess(trace['hud_elapsed_s'], 360.0)
+        self.assertEqual(len([c for c in self.client.names() if c == 'click']), 1)
+
+    def test_t80_focus_requests_stop_at_max_attempts_and_timeout_is_bounded_zero_clicks(self):
+        # Keep the setUp fake wrapper so ok_focus_capabilities/native front are observable here.
+        ok = rt._run_auto_enter_world(self.adapter, lambda: self.bright, lambda f: self.title, object(),
+                                       stop_fn=lambda: False, session_id=2, timeout=800.0, hud_timeout=2.0, focus_enabled=True)
+        self.assertFalse(ok)
+        trace = self.adapter._ok_auto_entry_last_trace
+        self.assertEqual(trace['clicks'], [])
+        self.assertEqual([kw for cmd, kw in self.client.calls if cmd == 'click'], [])
+        self.assertLessEqual(trace['focus_requests'], rt.AUTO_ENTRY_FOCUS_MAX_ATTEMPTS)
+        self.assertGreater(trace['focus_requests'], 0)
+        self.assertTrue(trace.get('ready_wait_timed_out'))
+        self.assertLessEqual(self.now - 100.0, 480.0)
+        self.assertTrue(all(cmd not in ('send_key', 'key_down', 'mouse_down') for cmd in self.client.names()))
+
+    def test_t80_cancel_and_identity_change_during_focus_stop_zero_input(self):
+        for mode in ('cancel', 'identity'):
+            with self.subTest(mode=mode):
+                patch.stopall(); self.setUp()
+                state = {'stops': 0}
+                def stop():
+                    state['stops'] += 1
+                    return mode == 'cancel' and len(self.focus_calls) >= 1
+                def oninfo(c):
+                    if mode == 'identity' and len(self.focus_calls) >= 1:
+                        c.state['hwnd'] = 999; c.state['game_pid'] = 888
+                self.client.on_window_info = oninfo
+                ok = rt._run_auto_enter_world(self.adapter, lambda: self.bright, lambda f: self.prompt, object(),
+                                               stop_fn=stop, session_id=2, timeout=800.0, hud_timeout=2.0, focus_enabled=True)
+                self.assertFalse(ok)
+                tr = self.adapter._ok_auto_entry_last_trace
+                self.assertEqual(tr['clicks'], [])
+                self.assertEqual([c for c in self.client.names() if c == 'click'], [])
+                self.assertEqual(tr['code'], 'cancelled' if mode == 'cancel' else 'identity_changed')
+                self.assertLess(self.now - 100.0, 30.0)
+
+    def test_t80_old_or_unsupported_agent_stops_safely_without_native_front(self):
+        self.capabilities_supported = False
+        ok = rt._run_auto_enter_world(self.adapter, lambda: self.bright, lambda f: self.title, object(),
+                                       stop_fn=lambda: False, session_id=2, timeout=900.0, hud_timeout=2.0, focus_enabled=True)
+        self.assertFalse(ok)
+        tr = self.adapter._ok_auto_entry_last_trace
+        self.assertEqual(tr['code'], 'stopped')
+        self.assertEqual(tr['deadline_stage'], 'native_front_unsupported')
+        self.assertFalse(tr['focus_native_supported'])
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.client.names().count('ok_focus_capabilities'), 1)
+        self.assertNotIn('front', self.client.names())
+        self.assertNotIn('click', self.client.names())
+        self.assertLess(self.now - 100.0, 3.0)
+
+    def test_t80_wrong_policy_or_session_capability_stops_before_front(self):
+        for override in (
+            {'ok': True, 'command': 'front', 'focus_policy': 'legacy_side_effect', 'session': 2},
+            {'ok': True, 'command': 'front', 'focus_policy': rt.AUTO_ENTRY_FOCUS_POLICY, 'session': 23},
+            {'error': 'unknown command ok_focus_capabilities'},
+            {},
+        ):
+            with self.subTest(override=override):
+                patch.stopall(); self.setUp()
+                self.capabilities_override = override
+                ok = rt._run_auto_enter_world(self.adapter, lambda: self.bright, lambda f: self.title, object(),
+                                               stop_fn=lambda: False, session_id=2, timeout=900.0, hud_timeout=2.0, focus_enabled=True)
+                self.assertFalse(ok)
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.client.names().count('ok_focus_capabilities'), 1)
+                self.assertNotIn('front', self.client.names())
+                self.assertEqual(self.adapter._ok_auto_entry_last_trace['deadline_stage'], 'native_front_unsupported')
+
+    def test_t80_native_capability_negotiated_once_and_front_uses_exact_identity(self):
+        self.focus_replies = [
+            {'ok': False, 'focused': False, 'reason': 'native_front_not_confirmed', 'hwnd': 101, 'game_pid': 88},
+            {'ok': True, 'focused': True, 'hwnd': 101, 'game_pid': 88},
+        ]
+        def on_info(c):
+            if len(self.focus_calls) >= 2 and self.now >= 105.0:
+                c.state['foreground'] = True
+        self.client.on_window_info = on_info
+        ok = rt._run_auto_enter_world(self.adapter, lambda: self.bright, lambda f: self.title, object(),
+                                       stop_fn=lambda: False, session_id=2, timeout=900.0, hud_timeout=2.0, focus_enabled=True)
+        tr = self.adapter._ok_auto_entry_last_trace
+        self.assertFalse(ok); self.assertEqual(tr['code'], 'timeout_waiting_title')
+        self.assertEqual(len(self.capability_calls), 1)
+        self.assertTrue(tr['focus_native_supported'])
+        self.assertGreaterEqual(len(self.focus_calls), 2)
+        self.assertLessEqual(len(self.focus_calls), rt.AUTO_ENTRY_FOCUS_MAX_ATTEMPTS)
+        self.assertTrue(all(kw.get('hwnd') == 101 and kw.get('session') == 2 for _, kw in self.focus_calls))
+        self.assertTrue(all(cmd not in ('click', 'send_key', 'key_down', 'mouse_down', 'move_relative', 'scroll', 'swipe', 'input_text') for cmd in self.client.names()))
+        self.assertTrue(all(cmd != 'ok_focus_game' for cmd in self.client.names()))

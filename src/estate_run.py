@@ -31,6 +31,26 @@ TARGETS = {CITY: (318, 552, 507, 623), '地产': (414, 556, 631, 619),
            BONUS: (82, 351, 163, 459), INCOME: (317, 96, 428, 129)}
 
 
+def _accrual_ok(extra, rates, elapsed: float) -> bool:
+    """核对点击至首次清零冷却之间，按每分钟速率与实际耗时可解释的自然新增量。"""
+    if elapsed < 0 or elapsed > 10 + 1e-9 or not any(d > 0 for d in extra):
+        return False
+    fractional = 0
+    for inc, rate in zip(extra, rates):
+        if inc < 0:
+            return False
+        if rate <= 0:
+            if inc != 0:
+                return False
+            continue
+        whole = int((rate * elapsed + 1e-9) // 60)
+        if inc > whole + 1:
+            return False
+        if inc > whole:
+            fractional += 1
+    return fractional <= 1
+
+
 def button(action, boxes):
     x, y, r, b = TARGETS[action]
     points = [(round(a.x+a.width/2), round(a.y+a.height/2)) for a in boxes if a.name == action]
@@ -56,6 +76,8 @@ class EstateRun:
         self.deadline = now + 30  # 首轮含 OCR 初始化
         self.returning = self.finished = self.home = False
         self.pending = None
+        self.pending_since = None
+        self.settled_at = None
         self.before = None
         self.notes = []
         self.reason = None  # 读取方写入的本帧拒绝分类
@@ -97,13 +119,23 @@ class EstateRun:
         """执行循环在发送前复读后调用：复读帧被拒时 tick 不会再运行，这里记下诊断（Codex #84）。"""
         self._count(view, now, '发送前复核')
 
+    def resume_return(self, page, now):
+        """窗口恢复后只继续上一次已开始的返回（#104）：从已确认的 page 逐级 Esc，不再进入地产。
+        首步与 _send 一样只给 10 秒，不沿用首轮含 OCR 初始化的 30 秒。"""
+        self.returning = True
+        self.expected = page
+        self.deadline = now + 10
+
     def dispatched(self, action, now):
-        """执行循环在驱动成功发送后调用。地产入页计时从实际点击起算，其他动作不变（#90）。"""
+        """执行循环在驱动成功发送后调用。地产入页和收益核账计时均从实际点击起算（#90）。"""
         if action == '地产' and self._entry():
             self.deadline = now + ENTRY_SECONDS
             self.entry_end = now + ENTRY_TOTAL
             self.stage_start = now
             self.rounds = 0
+        elif action == INCOME and self.pending == INCOME and self.pending_since is None:
+            self.pending_since = now
+            self.settled_at = None
 
     def diagnosis(self):
         """脱敏诊断：只含阶段、拒绝分类、帧数和耗时。"""
@@ -180,6 +212,10 @@ class EstateRun:
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
+        if (self.pending == INCOME and self.pending_since is not None and self.settled_at is None
+                and view.page == ESTATE and view.amount == (0, 0)
+                and not view.available and view.cooldown is not None and view.cooldown > 0):
+            self.settled_at = now
         if self._entry() and self.rounds and stable in (HOME, MENU):
             # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
             return self._entry_stop(stable, now)
@@ -194,7 +230,7 @@ class EstateRun:
                             for v in (previous, view))
                     and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
                 self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
-                self.pending = None
+                self.pending = self.pending_since = self.settled_at = None
                 return self._leave(now)
             return
         if stable == UNKNOWN or stable != self.expected:
@@ -203,7 +239,7 @@ class EstateRun:
             if stable == HOME:
                 self.home = self.finished = True
                 return
-            return self._send(ESC, MENU if stable == CITY else HOME, now)
+            return self._send(ESC, NEXT_PAGE.get(stable, HOME), now)
         if stable == HOME:
             return self._send(ESC, MENU, now)
         if stable == MENU:
@@ -226,27 +262,28 @@ class EstateRun:
                     delta(old, view) != old.milestone):
                 return
             self.notes.append('里程碑已核验，余额增加 ' + pair(old.milestone))
-            self.pending = None
+            self.pending = self.pending_since = self.settled_at = None
         elif self.pending == INCOME:
             old = self.before
             change = delta(old, view)
+            extra = tuple(d - a for d, a in zip(change, old.amount)) if None not in change else ()
             if self.session.verified and change == old.amount:
                 self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
             elif (self.stop_uncertain and self.allow_single_column_extra is not False
-                    and self.session.before == old and all(old.amount)
+                    and self.session.before == old and any(old.amount)
                     and None not in change and view.amount == (0, 0) and not view.available
                     and old.rate == view.rate and old.stage == view.stage
                     and old.milestone == view.milestone and old.milestone_ready == view.milestone_ready
+                    and previous is not None and previous.cooldown is not None
                     and view.cooldown is not None and 0 < view.cooldown < previous.cooldown
-                    and sum(change) == sum(old.amount) + 1
-                    and all(d == a or (d == a + 1 and rate > 0)
-                            for d, a, rate in zip(change, old.amount, old.rate))):
-                # 用户实机确认过单栏多 1。保留实际差额，不把它报告为精确相等。
+                    and self.pending_since is not None and self.settled_at is not None
+                    and _accrual_ok(extra, old.rate, self.settled_at - self.pending_since)):
+                detail = '一栏多 1' if sum(extra) == 1 else f'结算前新增 {pair(extra)}'
                 self.notes.append(f'普通收益已清零，预览 {pair(old.amount)}，余额增量 {pair(change)}，'
-                                  f'一栏多 1，冷却递减至 {clock(view.cooldown)}。')
+                                  f'{detail}，冷却递减至 {clock(view.cooldown)}。')
             else:
                 return
-            self.pending = None
+            self.pending = self.pending_since = self.settled_at = None
             return self._leave(now)
         elif view.milestone_ready is False:
             self.notes.append('里程碑未亮，跳过。')
@@ -266,6 +303,8 @@ class EstateRun:
             return self._leave(now)
         self.before = view
         self.pending = BONUS if view.milestone_ready else INCOME
+        self.pending_since = None
+        self.settled_at = None
         return self._send(self.pending, ESTATE, now)
 
     def report(self, scope='独立窗口'):

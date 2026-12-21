@@ -11,9 +11,6 @@ def create_app(config):
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
     from src.windows import configure
-    if config.get('child_session'):
-        from src.child_session_runtime import install as install_child_session
-        install_child_session()
     from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
@@ -31,7 +28,8 @@ def create_app(config):
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
     if config.get('child_session'):
-        from src.child_session_runtime import prepare_device_manager, activate_initial_capture
+        from src.child_session_runtime import prepare_device_manager, activate_initial_capture, prepare_child_app
+        prepare_child_app(app)
         prepare_device_manager(app.device_manager)
         initial_capture = config.pop('_ok_initial_capture', None)
         if initial_capture:
@@ -55,12 +53,31 @@ def register_tasks(config, *, combat=False, activities=False):
     if activities:
         tasks.clear()
     # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
-    for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
+    for name in ('CoffeeTask', 'VineTask'):
         tasks.append(['src.tasks.ActivityTask', name])
     if not activities:
         tasks.append(['src.tasks.CombatTask', 'CombatTask'])
         tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
         tasks.append(['src.tasks.HotelTask', 'HotelTask'])
+
+
+def resolve_task_args(argv, *, combat=False, activities=False):
+    """保留 v0.0.33 的外部编号，防止旧计划任务因列表缩短而启动另一项。"""
+    import argparse
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('-t', '--task')
+    args, rest = parser.parse_known_args(argv)
+    if args.task is None:
+        return False
+    value = args.task.strip()
+    number = int(value) if value.isdecimal() else None
+    if value in ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）') or (
+            not combat and number == (3 if activities else 5)):
+        raise RuntimeError('骑术任务已移除，请删除或调整旧计划任务。未启动游戏。')
+    if not combat and not activities and number in (6, 7, 8):
+        name = {6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}[number]
+        argv[:] = [*rest, '--task', name]
+    return True
 
 
 def ensure_task_admin(task_args):
@@ -126,7 +143,7 @@ def main():
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
-    elif not child_session and any(a in ('-t', '--task') or a.startswith('--task=') for a in argv):
+    elif resolve_task_args(argv, combat=combat, activities=activities) and not child_session:
         if sys.platform == 'win32':
             ensure_task_admin(task_args)
         from src.launcher import connect_task

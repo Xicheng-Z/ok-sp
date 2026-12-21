@@ -125,13 +125,17 @@ def load_features(root):
 def prompt_replay(capture, box, every, features, config):
     if not isinstance(every, int) or every < 1:
         raise ValueError("unreadable video or invalid sample spacing")
+    return prompt_steps(((index, timestamp, client) for index, timestamp, client in _decoded(capture, box)
+                         if index % every == 0), features, config)
+
+
+def prompt_steps(frames, features, config):
+    """frames：按时间递增的 (帧号, 秒, 1920×1080 客户区)。录像与帧序列回放（tools/offline_replay.py）共用。"""
     from types import SimpleNamespace
     from src.daily_flow.modules import combat
     task = SimpleNamespace(config=config)
     player = decision = None
-    for index, timestamp, client in _decoded(capture, box):
-        if index % every:
-            continue
+    for index, timestamp, client in frames:
         if player is None:
             if not features.check_size(client):
                 raise ValueError("templates not loaded")

@@ -2,11 +2,12 @@ import ast
 import json
 import os
 from pathlib import Path
+import re
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.config import GAME_CLASS, GAME_EXE, build_config, config_from_env, game_window
+from src.config import GAME_CLASS, GAME_EXE, GAME_TITLE_RE, build_config, config_from_env, game_window
 from src.vision import recognized_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,13 @@ class CoreTests(unittest.TestCase):
     def test_optional_class(self):
         self.assertNotIn('hwnd_class', build_config('test.exe')['windows'])
         self.assertEqual(build_config('test.exe', ' Example ')['windows']['hwnd_class'], 'Example')
+
+    def test_game_title_regex_and_pattern_title(self):
+        for title in ('SilverPalace', 'SilverPalace ', 'SilverPalace  '):
+            self.assertTrue(GAME_TITLE_RE.match(title), title)
+        self.assertFalse(GAME_TITLE_RE.match('SilverPalace Helper'))
+        pattern = re.compile(r'^\s*SilverPalace\s*\Z')
+        self.assertIs(build_config('test.exe', GAME_CLASS, pattern)['windows']['title'], pattern)
 
     def test_environment(self):
         with patch.dict(os.environ, {'OK_SP_GAME_EXE': 'test.exe', 'OK_SP_WINDOW_TITLE': '测试 1',

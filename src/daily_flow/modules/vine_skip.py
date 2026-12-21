@@ -41,7 +41,8 @@ def result_action(frame, task):
             and cost == f'消耗:{int(preview[1])*5}'
             and '需要耗费空闲行程领取' in description):
         return 'skip'
+    plain_quantity = quantity == '' or bool(re.fullmatch(r'[1-9][0-9]{0,5}', quantity))
     if (left == '退出' and right == '重新挑战' and right_style == 'dark'
-            and not (quantity or description or cost)):
+            and plain_quantity and not (description or cost)):
         return 'exit'
     return None

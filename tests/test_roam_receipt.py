@@ -62,10 +62,17 @@ class SlowScreens(Screens):
 
 @unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
 class RoamReceiptTests(StageHarness):
-    def run_roam(self, *after, follow=()):
+    def run_roam(self, *after, follow=(), record=None):
         phase = after if isinstance(after[-1], cycle) else list(after)
         self.screens = SlowScreens(self.clock, ([MENU_ROAM], [BEFORE], phase, *follow))
         self.driver = Driver(self.screens, self.task)
+        if record is not None:
+            send = self.driver.send
+            def tracked(action, boxes):
+                if action == 'roam_claim':
+                    record.extend((t.key, t.point) for t in boxes if t.key == action)
+                return send(action, boxes)
+            self.driver.send = tracked
         with WindowLeaseManager().acquire() as lease:
             return RoamModule(Profile(execution_scope=PC)).execute(
                 self.task, lease, self.gateway, self.driver, self.screens)
@@ -164,13 +171,135 @@ class RoamReceiptTests(StageHarness):
         result = self.run_roam(U, U, roam(38, gifts=(), done=(20,)))
         self.assertKeptOnePending(result, '礼盒档位状态不合法 42 帧')
 
-    # 两帧不一致：已符合条件但画面不稳定，与条件不符分开说明。
-    def test_arrival_with_jittering_target_is_unstable_not_mismatch(self):
-        moved = roam(20, (B, C), targets=(Target('roam_claim', (1542, 365)),))
-        result = self.run_roam(U, U, cycle([roam(20, (B, C)), moved]))
+    # #106：上一笔到账核验与下一次点击分开。下一目标位置只差 ≤2 像素时，回执照常确认；
+    # 下一次点击仍须从新画面完全一致地重新取得目标，取不到就停下，不重发上一笔。
+    def at(self, x, y, total=20, rows=(B, C), key='roam_claim'):
+        return roam(total, rows, targets=(Target(key, (x, y)),))
+
+    def fresh(self):
+        """每个子用例一套新的记录目录与网关，前一例留下的待核验记录不影响下一例。"""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.actions import ActionGateway
+        from src.daily_flow.journal import ActionJournal
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.journal = ActionJournal(root / 'action.json', root / 'estate.txt')
+        self.gateway = ActionGateway(self.task, self.journal)
+        self.gateway.clock = self.clock
+
+    def assertReceiptThenStopped(self, result, reason='下一目标位置未连续两帧一致'):
+        # 不重发上一笔、不点下一项；画面稳定时可按 Esc 安全返回。
+        self.assertEqual(self.driver.sent[:2], ['roam_entry', 'roam_claim'])
+        self.assertEqual(set(self.driver.sent[2:]) - {ESC}, set())
+        self.assertEqual(result.status, ModuleStatus.PARTIAL)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertFalse(self.journal.has_pending())
+        self.assertIn(f'上一笔领取已核验；{reason}，未继续点击', result.note)
+
+    def test_one_pixel_jitter_confirms_receipt_but_never_clicks_unstable_next_target(self):
+        for first, second in (((1542, 364), (1542, 365)), ((1542, 365), (1542, 364))):  # 含镜像
+            with self.subTest(first=first):
+                self.fresh()
+                result = self.run_roam(U, U, cycle([self.at(*first), self.at(*second)]))
+                self.assertReceiptThenStopped(result)
+
+    def test_same_coordinates_control_confirms_without_extra_recheck(self):
+        same = getattr(roam_module, 'receipt_same', None)
+        self.assertIsNotNone(same)
+        self.assertTrue(same(self.at(1542, 364), self.at(1542, 364)))
+        result = self.run_roam(U, U, self.at(1542, 364), follow=([roam(30, (C,))], [ALL_CLAIMED]) + self.follow_gift())
+        self.assertEqual(self.driver.sent, ['roam_entry', 'roam_claim', 'roam_claim', 'roam_claim',
+                                            'footprint_claim', CLOSE, ESC])
+        self.assertEqual(result.verified_actions, 4)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_jitter_then_settled_next_click_uses_fresh_point(self):
+        points = []
+        result = self.run_roam(U, U, self.at(1542, 364), self.at(1542, 365), self.at(1542, 366),
+                               self.at(1542, 366), follow=([roam(30, (C,))], [ALL_CLAIMED]) + self.follow_gift(),
+                               record=points)
+        self.assertEqual(self.driver.sent, ['roam_entry', 'roam_claim', 'roam_claim', 'roam_claim',
+                                            'footprint_claim', CLOSE, ESC])
+        self.assertEqual(result.verified_actions, 4)
+        # 回执两帧为 364/365；第二次点击用的是其后两帧完全一致的新坐标 366，不沿用旧点位。
+        self.assertEqual(points[1], ('roam_claim', (1542, 366)))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_reading_changed_after_jitter_receipt_stops_next_click(self):
+        # 回执后重新取点时读数变了（例如后续任务奖励不同）：不按新读数点击，停下。
+        changed = self.at(1542, 364, rows=(B, ('任务丙', 9)))
+        result = self.run_roam(U, U, self.at(1542, 364), self.at(1542, 365), changed, changed)
+        self.assertReceiptThenStopped(result, '读数不再符合到账条件（剩余行奖励读数变化）')
+
+    # 重新取点失败时按看到的画面分类说明（#106 审查）。
+    def test_recheck_after_jitter_reports_what_it_saw(self):
+        extra = self.at(1542, 364, rows=(B, C, ('任务丁', 10)))
+        for label, frames, reason in (
+                ('回到领取前', (self.at(1542, 364), self.at(1542, 365), BEFORE), '画面回到领取前读数'),
+                ('读数交替', (self.at(1542, 364), self.at(1542, 365), cycle([self.at(1542, 364), extra])),
+                 '读数变化，未连续两帧一致'),
+                ('位置交替', (cycle([self.at(1542, 364), self.at(1542, 365)]),), '下一目标位置未连续两帧一致'),
+                ('持续未识别', (self.at(1542, 364), self.at(1542, 365), U),
+                 '未取得两帧完全一致且符合到账条件的新画面')):
+            with self.subTest(label=label):
+                self.fresh()
+                result = self.run_roam(U, U, *frames)
+                self.assertReceiptThenStopped(result, reason)
+
+    def test_jitter_boundary_is_two_pixels_each_axis(self):
+        same = getattr(roam_module, 'receipt_same', None)
+        self.assertIsNotNone(same)
+        base = self.at(1542, 364)
+        for x, y, ok in ((1542, 366, True), (1542, 362, True), (1544, 364, True), (1540, 366, True),
+                         (1542, 367, False), (1542, 361, False), (1545, 364, False), (1539, 364, False)):
+            with self.subTest(point=(x, y)):
+                self.assertEqual(same(base, self.at(x, y)), ok)
+                self.assertEqual(same(self.at(x, y), base), ok)
+        result = self.run_roam(U, U, cycle([self.at(1542, 364), self.at(1542, 366)]))
+        self.assertReceiptThenStopped(result)
+        self.fresh()
+        result = self.run_roam(U, U, cycle([self.at(1542, 364), self.at(1542, 367)]))
         self.assertKeptOnePending(result, '符合到账条件 42 帧',
                                   '已符合到账条件但画面不稳定，相邻新帧目标位置不一致 41 次')
-        self.assertNotIn('核验条件不符', result.note)
+
+    def test_jitter_never_confirms_without_receipt_evidence(self):
+        cases = {
+            '目标行仍在': (self.at(1542, 364, 20, ROWS), self.at(1542, 365, 20, ROWS)),
+            '合计不符': (self.at(1542, 364, 15), self.at(1542, 365, 15)),
+            '礼盒档位异常': (page(ROAM, (Target('roam_claim', (1542, 364)),), (20, (B, C), (), ())),
+                       page(ROAM, (Target('roam_claim', (1542, 365)),), (20, (B, C), (), ()))),
+            '后续任务变化': (self.at(1542, 364), self.at(1542, 365, rows=(B, ('任务丙', 9)))),
+            '后续任务增减': (self.at(1542, 364), self.at(1542, 365, rows=(B, C, ('任务丁', 10)))),
+            '目标类型改变': (self.at(1542, 364), self.at(1542, 365, key='footprint_claim')),
+            '明显跳位': (self.at(1542, 364), self.at(1542, 451)),
+        }
+        for label, (first, second) in cases.items():
+            with self.subTest(label=label):
+                self.fresh()
+                result = self.run_roam(U, U, cycle([first, second]))
+                self.assertKeptOnePending(result)
+        # 单帧闪现：符合条件的帧之间夹着其他读数，不算连续两帧。
+        self.fresh()
+        result = self.run_roam(U, U, cycle([self.at(1542, 364), roam(25, targets=()),
+                                            self.at(1542, 365), roam(25, targets=())]))
+        self.assertKeptOnePending(result, '已符合到账条件但未连续两帧出现')
+
+    def test_receipt_same_is_roam_only_and_keeps_full_branch_separate(self):
+        same = getattr(roam_module, 'receipt_same', None)
+        self.assertIsNotNone(same)
+        menu_a = page(MENU, (Target('roam_entry', (559, 481)),))
+        menu_b = page(MENU, (Target('roam_entry', (559, 482)),))
+        self.assertFalse(same(menu_a, menu_b))
+        self.assertFalse(same(self.at(1542, 364), roam(20, (B, C), targets=())))
+        from src.daily import Item, READY, TODO
+        rows = (('任务甲', 30), ('任务乙', 30))
+        items = tuple(Item(n, '1/1 · 足迹 +30', '领取', READY) for n, _ in rows)
+        before = page(ROAM, (CLAIM,), (100, rows, (), TIERS, items))
+        stale = page(ROAM, (Target('roam_claim', (1542, 365)),), (100, rows, (), TIERS, items))
+        self.assertTrue(same(before, stale))                 # 只看位置时两帧相同
+        self.assertEqual(receipt_evidence(before, stale)[0], 'unchanged')   # 到账仍由满档分支判定
 
     def test_arrival_with_flickering_new_row_is_unstable_reading(self):
         extra = roam(20, (B, C, ('任务丁', 10)))
@@ -285,7 +414,7 @@ class RoamReceiptTests(StageHarness):
         self.assertEqual(watch.unstable, 0)
         # 中间隔着未符合条件的帧，前后两帧不算相邻，不计为画面不一致。
         watch = watch_type(BEFORE)
-        for view in (roam(20, (B, C)), U, roam(20, (B, C), targets=(Target('roam_claim', (1542, 365)),))):
+        for view in (roam(20, (B, C)), U, roam(20, (B, C), targets=(Target('roam_claim', (1542, 370)),))):
             watch.see(view)
         self.assertEqual(watch.unstable, 0)
         self.assertIn('已符合到账条件但未连续两帧出现', watch.reason())

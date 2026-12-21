@@ -55,8 +55,8 @@ def _full_notice(frame, task, category):
 
 def _shop(hit):
     return (hit('vine_shop', 342, 192, 677, 298)
-            and hit('vine_refresh', 612, 902, 866, 1020)
-            and hit('vine_next', 1060, 901, 1335, 1037, threshold=.84)
+            and hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
+            and hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
             and hit('vine_shop_ledger', 279, 15, 355, 104)
             and not hit('vine_notice', 870, 355, 1050, 469, threshold=.86))
 
@@ -85,7 +85,7 @@ def _all_offers(frame, task, hit, *, include_full=False):
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
                 continue
-            if _read(frame, task, 821+x, 460+y, 937+x, 496+y) != ('3', '购买'):
+            if not re.fullmatch(r'3\|?购买', ''.join(_read(frame, task, 821+x, 460+y, 937+x, 496+y))):
                 continue
             label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):

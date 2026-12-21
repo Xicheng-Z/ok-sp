@@ -5,7 +5,10 @@ This module never sends input from the host desktop. Before every action it asks
 the agent for fresh window, foreground, pointer and manual-key state; unknown or
 conflicting state raises RuntimeError before input is dispatched. The agent also
 re-checks foreground/occlusion/manual keys under the same host call and refuses
-with a not-sent error rather than reactivating a window.
+with a not-sent error rather than reactivating a window. Explicit manual-Start
+auto-entry may request a bounded, verified same-window foreground restore; it
+never closes other windows, never simulates keyboard/mouse input and still
+requires a fresh window_info/ok_probe and fresh frame before any click.
 """
 from __future__ import annotations
 
@@ -936,13 +939,21 @@ def _ok_active_child_adapter(adapter):
     except Exception:
         return False
 
+def _child_probe_frame(capture, timeout):
+    """Use OK’s exit, busy, geometry and BGRA handling for release probes."""
+    try:
+        return capture.get_frame(busy_wait=timeout)
+    except Exception:
+        return None
+
+
 class ChildSessionAdapter:
     """The object installed as the win interaction for ChildSession."""
 
     def __init__(self, capture, hwnd_window=None, client=None):
         self._client = client
         self.hwnd_window = hwnd_window if hwnd_window is not None else getattr(capture, "hwnd_window", None)
-        self._capture = capture
+        self.capture = capture
         self._fresh_task = False
         self._drivers = []
         self._lock = threading.RLock()
@@ -973,6 +984,11 @@ class ChildSessionAdapter:
     def capture(self, value):
         self._capture = value
         window = getattr(value, "hwnd_window", None)
+        if window is not None and not hasattr(window, "visible_monitors"):
+            window.visible_monitors = []
+        if callable(getattr(value, "get_frame", None)) and not hasattr(value, "get_frame_for_probe"):
+            from types import MethodType
+            value.get_frame_for_probe = MethodType(_child_probe_frame, value)
         if window is not None:
             self.hwnd_window = window
 
@@ -1051,7 +1067,7 @@ class ChildSessionAdapter:
 _INSTALLED = False
 LAUNCHER_NAMES = ("Launcher.exe", "SilverPalaceLauncherCN.exe")
 LAUNCHER_ENV = "OK_SP_CHILD_LAUNCHER_PATH"
-CHILD_START_TIMEOUT = 180
+CHILD_START_TIMEOUT = 360
 
 
 def find_launcher(game_path, env=None):
@@ -1292,6 +1308,20 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
             controller = _AutoLaunchController(tab, session_id, client)
             ok = start_game_via_launcher(controller, client, device)
             logger.info(f"child session auto game start session={session_id} ok={ok} path={game_path}")
+        if not ok:
+            # One final read-only check: the launcher click may already have been
+            # accepted and the cold client may appear just after the stable-window
+            # wait expired. Recover only an already-existing elevated game window
+            # in the same session; never click the launcher a second time.
+            try:
+                late_info = client.call("window_info") or {}
+            except Exception:
+                late_info = {}
+            if (isinstance(late_info, dict) and late_info.get("exists") is True
+                    and late_info.get("elevated") is True
+                    and late_info.get("session") == session_id):
+                ok = True
+                logger.warning(f"child session auto launch window wait timed out session={session_id}; recovered existing window read-only")
         if ok:
             try:
                 entered = _run_auto_entry_for_session(tab, session_id, client)
@@ -1386,13 +1416,19 @@ def maybe_auto_start_child_game(tab, status):
 
 AUTO_ENTRY_INTERVAL = 2.0
 AUTO_ENTRY_POLL = 0.25
-AUTO_ENTRY_TIMEOUT = 900.0
-AUTO_ENTRY_HUD_TIMEOUT = 120.0
+AUTO_ENTRY_TIMEOUT = 2400.0
+AUTO_ENTRY_HUD_TIMEOUT = 360.0
 AUTO_ENTRY_CENTER = (960, 540)
 AUTO_ENTRY_ACTION = 'auto_center'
 AUTO_ENTRY_DIAG_INTERVAL = 2.0
-AUTO_ENTRY_READY_TIMEOUT = 120.0
+AUTO_ENTRY_READY_TIMEOUT = 360.0
 AUTO_ENTRY_BRIGHTNESS_DELTA = 0.05
+# Explicit-start focus backoff (seconds). No keyboard/mouse injection, no other-window close.
+AUTO_ENTRY_FOCUS_BACKOFF = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+AUTO_ENTRY_FOCUS_MAX_ATTEMPTS = 12
+AUTO_ENTRY_RECOVERY_GRACE = 120.0
+# Prefer ok-script native Input bring_to_front via local no-side-effect subclass.
+AUTO_ENTRY_FOCUS_POLICY = 'native_no_side_effect_v1'
 _AUTO_ENTRY_LOCK = threading.Lock()
 _AUTO_ENTRY_ACTIVE_ADAPTER = None
 
@@ -1433,14 +1469,6 @@ def _auto_entry_ocr(executor, frame):
             continue
     return boxes
 
-
-def _auto_entry_frame(client):
-    frame = client.frame()
-    if frame is None:
-        return None
-    if getattr(frame, 'ndim', 0) == 3 and getattr(frame, 'shape', (0, 0, 0))[2] == 4:
-        frame = frame[:, :, :3]
-    return frame
 
 
 def _auto_entry_frame_brightness(frame):
@@ -1707,36 +1735,146 @@ def _auto_entry_failure_detail(exc):
     return 'runtime_error'
 
 
-def _auto_entry_window_preflight(adapter, session_id, trace):
+def _auto_entry_window_preflight(adapter, session_id, trace, *, return_info=False):
     """Non-latching readiness probe via window_info before ok_probe/driver creation."""
+    def out(status, reason, payload=None):
+        return (status, reason, payload) if return_info else (status, reason)
     try:
         info = adapter.client.call('window_info')
     except Exception:
-        return 'stop', 'window_info_rpc_failure'
+        return out('stop', 'window_info_rpc_failure')
     if not isinstance(info, dict):
-        return 'stop', 'window_info_invalid'
+        return out('stop', 'window_info_invalid')
     error = info.get('error')
     if error:
         if 'unknown command window_info' in str(error).lower():
-            return 'unsupported', 'window_info_unsupported'
-        return 'stop', 'window_info_error'
+            return out('unsupported', 'window_info_unsupported')
+        return out('stop', 'window_info_error', info)
     try:
         session = int(info.get('session') if info.get('session') is not None else -1)
         hwnd = int(info.get('hwnd') or 0)
         width, height = int(info.get('width') or 0), int(info.get('height') or 0)
     except (TypeError, ValueError, OverflowError):
-        return 'stop', 'window_info_invalid'
+        return out('stop', 'window_info_invalid')
     if session_id is not None and session != int(session_id):
-        return 'stop', 'identity_changed'
+        return out('stop', 'identity_changed')
     if hwnd <= 0 or info.get('exists') is not True:
-        return 'not_ready', 'window_not_ready'
+        return out('not_ready', 'window_not_ready', info)
     if width <= 0 or height <= 0 or not supported_size((width, height)):
-        return 'not_ready', 'size_not_ready'
+        return out('not_ready', 'size_not_ready', info)
     if info.get('foreground') is not True:
-        return 'not_ready', 'foreground_not_ready'
+        return out('not_ready', 'foreground_not_ready', info)
     if info.get('elevated') is False:
-        return 'stop', 'agent_not_elevated'
-    return 'ready', info
+        return out('stop', 'agent_not_elevated', info)
+    return out('ready', info, info)
+
+
+def _auto_entry_focus_request(adapter, info, session_id, *, state, now, trace, stop_fn=None, deadline=None):
+    """Bounded native-front request for explicit startup; never input/window close.
+
+    First negotiate ok_focus_capabilities; old/stock agents stop safely and native
+    front is never sent to them because native _clear has destructive side effects.
+    For our policy, send native protocol 'front' for the exact agent session/hwnd;
+    the agent locally subclasses native Input, overrides only _clear to no-side-effect,
+    and reuses native bring_to_front/retry. Acceptance is not recovery proof: fresh
+    window_info/ok_probe and fresh frame are required.
+    """
+    if not state.get('enabled') or not isinstance(info, dict):
+        return False
+    _auto_entry_time_check(stop_fn, deadline, 'focus_request_before')
+    hwnd = int(info.get('hwnd') or 0)
+    if hwnd <= 0 or info.get('exists') is not True or info.get('session') != session_id:
+        return False
+    if state.get('hwnd') is not None and state['hwnd'] != hwnd:
+        state['identity_changed'] = True
+        raise _AutoEntryAbort('identity_changed', 'focus_identity')
+    state['hwnd'] = hwnd
+    if info.get('foreground') is True:
+        return False
+    last = state.get('last_rpc_at')
+    if last is not None:
+        backoff = AUTO_ENTRY_FOCUS_BACKOFF[min(max(state.get('requests', 0) - 1, 0),
+                                               len(AUTO_ENTRY_FOCUS_BACKOFF) - 1)]
+        if now - last < backoff:
+            return False
+    if state.get('requests', 0) >= AUTO_ENTRY_FOCUS_MAX_ATTEMPTS:
+        return False
+    state['requests'] = state.get('requests', 0) + 1
+    state['last_rpc_at'] = now
+    trace['focus_requests'] = state['requests']
+    # Native-first: ask our wrapped agent which foreground policy is installed.
+    # Stock/old agents return unknown-command here; never send them native 'front'
+    # because their Input._clear may close dialogs or synthesize Alt input.
+    if not state.get('native_ready'):
+        try:
+            caps = adapter.client.call('ok_focus_capabilities')
+        except Exception:
+            caps = None
+        _auto_entry_time_check(stop_fn, deadline, 'focus_capability_after')
+        if not (isinstance(caps, dict) and caps.get('ok') is True
+                and caps.get('command') == 'front'
+                and caps.get('focus_policy') == AUTO_ENTRY_FOCUS_POLICY
+                and caps.get('session') == session_id):
+            state['last_ok'] = False
+            state['last_reason'] = 'native_front_unsupported'
+            state['native_unsupported'] = True
+            trace['focus_last_ok'] = False
+            trace['focus_native_supported'] = False
+            _title_event(adapter, 'auto_entry_focus_request', attempt=state['requests'],
+                         accepted=False, reason='native_front_unsupported', foreground_ready=False)
+            raise _AutoEntryAbort('stopped', 'native_front_unsupported')
+        state['native_ready'] = True
+        trace['focus_native_supported'] = True
+    try:
+        reply = adapter.client.call('front', hwnd=hwnd, session=session_id)
+    except Exception:
+        reply = None
+    _auto_entry_time_check(stop_fn, deadline, 'focus_request_after')
+    if not isinstance(reply, dict):
+        state['last_ok'] = False
+        state['last_reason'] = 'rpc_failed'
+        trace['focus_last_ok'] = False
+        _title_event(adapter, 'auto_entry_focus_request', attempt=state['requests'],
+                     accepted=False, reason='rpc_failed', foreground_ready=False)
+        return True
+    reason = reply.get('reason')
+    if reason in ('untrusted_session', 'safety_stop_latched', 'manual_input',
+                  'manual_state_unknown', 'cancelled_or_latched'):
+        state['last_ok'] = False
+        state['last_reason'] = reason
+        trace['focus_last_ok'] = False
+        _title_event(adapter, 'auto_entry_focus_request', attempt=state['requests'],
+                     accepted=False, reason=reason, foreground_ready=False)
+        raise _AutoEntryAbort('stopped', 'focus_request')
+    if reason in ('ambiguous_or_identity_changed', 'identity_changed', 'identity_unknown',
+                  'window_not_ready', 'native_front_unsupported'):
+        state['last_ok'] = False
+        state['last_reason'] = reason
+        trace['focus_last_ok'] = False
+        _title_event(adapter, 'auto_entry_focus_request', attempt=state['requests'],
+                     accepted=False, reason=reason, foreground_ready=False)
+        raise _AutoEntryAbort('identity_changed', 'focus_identity')
+    raw_pid, raw_hwnd = reply.get('game_pid'), reply.get('hwnd')
+    try:
+        game_pid = int(raw_pid) if not isinstance(raw_pid, bool) and raw_pid is not None else 0
+        reply_hwnd = int(raw_hwnd) if not isinstance(raw_hwnd, bool) and raw_hwnd is not None else 0
+    except (TypeError, ValueError, OverflowError):
+        game_pid = reply_hwnd = 0
+    if reply.get('focused') is True and reply_hwnd != hwnd:
+        raise _AutoEntryAbort('identity_changed', 'focus_identity')
+    if game_pid > 0:
+        previous_pid = state.get('game_pid')
+        if previous_pid is not None and previous_pid != game_pid:
+            raise _AutoEntryAbort('identity_changed', 'focus_identity')
+        state['game_pid'] = game_pid
+    accepted = bool(reply.get('ok') is True and reply.get('focused') is True
+                    and reply_hwnd == hwnd and game_pid > 0)
+    state['last_ok'] = accepted
+    state['last_reason'] = None if accepted else (reason or 'foreground_request_not_confirmed')
+    trace['focus_last_ok'] = accepted
+    _title_event(adapter, 'auto_entry_focus_request', attempt=state['requests'],
+                 accepted=accepted, reason=state.get('last_reason'), foreground_ready=False)
+    return True
 
 
 def _auto_entry_guard(adapter, bound, session_id, stop_fn, *, deadline=None):
@@ -1763,11 +1901,17 @@ def _auto_entry_guard(adapter, bound, session_id, stop_fn, *, deadline=None):
 
 def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None, *,
                           session_id=None, interval=AUTO_ENTRY_INTERVAL, poll=AUTO_ENTRY_POLL,
-                          timeout=AUTO_ENTRY_TIMEOUT, hud_timeout=AUTO_ENTRY_HUD_TIMEOUT):
-    """Background startup entry: ~2s center clicks on title/prompt until prompt disappears, then read-only HUD verify."""
+                          timeout=AUTO_ENTRY_TIMEOUT, hud_timeout=AUTO_ENTRY_HUD_TIMEOUT,
+                          focus_enabled=False):
+    """Startup entry with absolute caps; explicit-start focus and fresh-frame recovery.
+
+    focus_enabled is passed only by the explicit manual-Start/task auto-entry worker.
+    Direct callers and ordinary task input never request focus.
+    """
     global _AUTO_ENTRY_ACTIVE_ADAPTER
     trace = {'code': 'starting', 'clicks': [], 'target_center': None, 'prompt_seen': False,
-             'title_frames': 0, 'frames': 0, 'zero_input_world': False, 'diag_samples': 0}
+             'title_frames': 0, 'frames': 0, 'zero_input_world': False, 'diag_samples': 0,
+             'focus_enabled': bool(focus_enabled), 'focus_requests': 0, 'focus_native_supported': None}
     with _AUTO_ENTRY_LOCK:
         if _AUTO_ENTRY_ACTIVE_ADAPTER is not None or getattr(adapter, '_ok_auto_entry_active', False):
             trace['code'] = 'busy'
@@ -1792,24 +1936,79 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
     brightness_last = None
     brightness_samples = 0
     recovery_prompt_gate = False
+    ready_timeout_reported = False
+    ready_recovery_until = None
+    # Bounded foreground restore is opt-in only for the explicit startup worker.
+    focus_state = {'enabled': bool(focus_enabled), 'hwnd': None, 'requests': 0, 'last_rpc_at': None,
+                   'game_pid': None, 'native_ready': False, 'last_ok': False, 'last_reason': None}
 
     frame_identity = None
 
+    def ready_wait_expired(now, *, reason=None, brightness=None, is_title=None, prompt_ready=False, stage='ready_wait'):
+        """Absolute ready cap with one bounded read-only recovery grace for explicit startup.
+
+        Returns True only when the caller must give up. A timeout is reported
+        once; explicit startup may continue for AUTO_ENTRY_RECOVERY_GRACE to
+        observe a fresh foreground + probe + frame, then final timeout stops.
+        No OCR/prompt latch from before recovery may authorize input.
+        """
+        nonlocal ready_timeout_reported, ready_recovery_until
+        if ready_wait_started is None:
+            return False
+        elapsed = now - ready_wait_started
+        if elapsed < AUTO_ENTRY_READY_TIMEOUT:
+            return False
+        timed_reason = reason or ready_wait_reason or 'foreground_not_ready'
+        if focus_enabled and not ready_timeout_reported:
+            ready_timeout_reported = True
+            ready_recovery_until = now + AUTO_ENTRY_RECOVERY_GRACE
+            trace.update(ready_wait_timed_out=True, ready_wait_s=round(elapsed, 3), detail=timed_reason,
+                         deadline_stage=stage, timeout_recovery_bounded=True)
+            _title_event(adapter, 'auto_entry_not_ready_timeout', reason=timed_reason,
+                         waited_s=round(elapsed, 3), timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
+                         brightness=brightness, is_title=is_title, prompt_ready=bool(prompt_ready),
+                         foreground_ready=False, elapsed_s=round(now - started, 3))
+            return False
+        if focus_enabled and ready_recovery_until is not None and now < ready_recovery_until:
+            return False
+        if focus_enabled:
+            trace.update(ready_wait_timed_out=True, ready_wait_s=round(elapsed, 3), detail=timed_reason,
+                         deadline_stage=stage, recovery_timed_out=True)
+            _title_event(adapter, 'auto_entry_not_ready_timeout', reason=timed_reason,
+                         waited_s=round(elapsed, 3), timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
+                         brightness=brightness, is_title=is_title, prompt_ready=bool(prompt_ready),
+                         foreground_ready=False, elapsed_s=round(now - started, 3))
+            return True
+        # Direct/legacy callers without explicit-start focus keep original strict timeout.
+        trace.update(ready_wait_timed_out=True, ready_wait_s=round(elapsed, 3), detail=timed_reason,
+                     deadline_stage=stage, timeout_recovery_bounded=False)
+        _title_event(adapter, 'auto_entry_not_ready_timeout', reason=timed_reason,
+                     waited_s=round(elapsed, 3), timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
+                     brightness=brightness, is_title=is_title, prompt_ready=bool(prompt_ready),
+                     foreground_ready=False, elapsed_s=round(now - started, 3))
+        return True
+
     def verify_frame_identity(stage):
-        nonlocal frame_identity
+        nonlocal frame_identity, ready_timeout_reported
         # window_info is non-latching. Never call ok_probe on an occluded
         # window: such samples are diagnostics only until fresh recovery.
-        status, info = _auto_entry_window_preflight(adapter, session_id, trace)
+        status, info, raw_info = _auto_entry_window_preflight(adapter, session_id, trace, return_info=True)
         _auto_entry_time_check(stop_fn, deadline, 'preflight')
-        if ready_wait_started is not None and time.monotonic() - ready_wait_started >= AUTO_ENTRY_READY_TIMEOUT:
-            trace.update(ready_wait_timed_out=True, ready_wait_s=round(time.monotonic() - ready_wait_started, 3),
-                         detail=ready_wait_reason)
-            _title_event(adapter, 'auto_entry_not_ready_timeout', reason=ready_wait_reason,
-                         waited_s=trace['ready_wait_s'], timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
-                         foreground_ready=False)
+        if (focus_enabled and isinstance(raw_info, dict)
+                and raw_info.get('session') == session_id):
+            observed_hwnd = int(raw_info.get('hwnd') or 0)
+            if observed_hwnd > 0 and focus_state.get('hwnd') not in (None, observed_hwnd):
+                raise _AutoEntryAbort('identity_changed', 'preflight_identity')
+        wait_now = time.monotonic()
+        if ready_wait_expired(wait_now, reason=ready_wait_reason, stage='ready_wait_after_preflight'):
             raise _AutoEntryAbort('driver_not_ready_readonly', 'ready_wait_after_preflight')
         if status == 'not_ready' and frame_identity is None:
             trace['driver_not_ready_reason'] = info
+            if (focus_enabled and info == 'foreground_not_ready'
+                    and isinstance(raw_info, dict) and raw_info.get('elevated') is True
+                    and session_id is not None and raw_info.get('session') == session_id):
+                _auto_entry_focus_request(adapter, raw_info, session_id, state=focus_state,
+                                          now=time.monotonic(), trace=trace, stop_fn=stop_fn, deadline=deadline)
             return False
         if status in ('stop', 'not_ready'):
             trace.update(fail_stage='preflight', detail=info)
@@ -1829,6 +2028,15 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                 or (status == 'ready' and int(info['hwnd']) != current[1])
                 or (frame_identity is not None and current != frame_identity)):
             raise _AutoEntryAbort('identity_changed', stage)
+        if focus_enabled and frame_identity is None:
+            # Restored foreground is only accepted for the exact identity the
+            # bounded request named; never switch to another game/PID/window.
+            if focus_state.get('hwnd') is not None and current[1] != focus_state['hwnd']:
+                raise _AutoEntryAbort('identity_changed', stage)
+            if focus_state.get('game_pid') is not None and current[0] != focus_state['game_pid']:
+                raise _AutoEntryAbort('identity_changed', stage)
+            focus_state['hwnd'] = current[1]
+            focus_state['game_pid'] = current[0]
         frame_identity = current
         return True
     def world_confirmed_strict(frame, stage):
@@ -1949,25 +2157,22 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                         trace['code'] = 'cancelled'; return False
                     if bound is None:
                         trace['stage'] = 'preflight'
-                        ready_status, ready_info = _auto_entry_window_preflight(adapter, session_id, trace)
+                        ready_status, ready_info, ready_raw = _auto_entry_window_preflight(adapter, session_id, trace, return_info=True)
                         _auto_entry_time_check(stop_fn, deadline, 'preflight')
                         wait_now = time.monotonic()
-                        # Absolute ready-wait deadline applies even when a slow window_info
-                        # returns ready/not_ready only after crossing 120 s.
-                        if ready_wait_started is not None and wait_now - ready_wait_started >= AUTO_ENTRY_READY_TIMEOUT:
-                            timed_reason = ready_info if ready_status == 'not_ready' else (ready_wait_reason or ready_info)
+                        # Absolute ready-wait deadline applies after any slow window_info.
+                        timed_reason = ready_info if ready_status == 'not_ready' else (ready_wait_reason or ready_info)
+                        if ready_wait_expired(wait_now, reason=timed_reason, brightness=brightness,
+                                              is_title=bool(state['is_title']), prompt_ready=bool(state['prompt_ready']),
+                                              stage='ready_wait_after_preflight'):
                             trace['code'] = 'driver_not_ready_readonly'
                             trace['driver_not_ready_reason'] = timed_reason
-                            trace['ready_wait_s'] = round(wait_now - ready_wait_started, 3)
-                            trace['detail'] = timed_reason
-                            trace['ready_wait_timed_out'] = True
-                            trace['deadline_stage'] = 'ready_wait_after_preflight'
-                            _title_event(adapter, 'auto_entry_not_ready_timeout', reason=timed_reason,
-                                         waited_s=trace['ready_wait_s'], timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
-                                         brightness=brightness, is_title=bool(state['is_title']),
-                                         prompt_ready=bool(state['prompt_ready']), foreground_ready=bool(ready_status == 'ready'),
-                                         elapsed_s=round(wait_now - started, 3))
                             return False
+                        if (ready_status == 'not_ready' and focus_enabled
+                                and isinstance(ready_raw, dict) and ready_raw.get('elevated') is True
+                                and session_id is not None and ready_raw.get('session') == session_id):
+                            _auto_entry_focus_request(adapter, ready_raw, session_id, state=focus_state,
+                                                      now=wait_now, trace=trace, stop_fn=stop_fn, deadline=deadline)
                         if ready_status == 'not_ready':
                             wait_now = time.monotonic()
                             if ready_wait_started is None:
@@ -2001,14 +2206,11 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                             trace['driver_not_ready_reason'] = ready_info
                             trace['ready_wait_s'] = round(wait_now - ready_wait_started, 3)
                             trace['brightness_last'] = brightness if brightness is not None else trace.get('brightness_last')
-                            if wait_now - ready_wait_started >= AUTO_ENTRY_READY_TIMEOUT:
-                                trace['detail'] = ready_info
-                                trace['ready_wait_timed_out'] = True
-                                _title_event(adapter, 'auto_entry_not_ready_timeout', reason=ready_info,
-                                             waited_s=trace['ready_wait_s'], timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
-                                             brightness=brightness, is_title=True,
-                                             prompt_ready=bool(state['prompt_ready']), foreground_ready=False,
-                                             elapsed_s=round(wait_now - started, 3))
+                            if ready_wait_expired(wait_now, reason=ready_info, brightness=brightness,
+                                                  is_title=True, prompt_ready=bool(state['prompt_ready']),
+                                                  stage='ready_wait_after_preflight'):
+                                trace['code'] = 'driver_not_ready_readonly'
+                                trace['driver_not_ready_reason'] = ready_info
                                 return False
                             time.sleep(poll)
                             continue
@@ -2093,21 +2295,15 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
             # If ready, discard this frame too and require a newly read frame.
             if ready_wait_started is not None and not state['is_title']:
                 trace['stage'] = 'recovery_preflight_nontitle'
-                ready_status, ready_info = _auto_entry_window_preflight(adapter, session_id, trace)
+                ready_status, ready_info, ready_raw = _auto_entry_window_preflight(adapter, session_id, trace, return_info=True)
                 _auto_entry_time_check(stop_fn, deadline, 'preflight_nontitle')
                 wait_now = time.monotonic()
-                if wait_now - ready_wait_started >= AUTO_ENTRY_READY_TIMEOUT:
-                    timed_reason = ready_info if ready_status == 'not_ready' else (ready_wait_reason or ready_info)
+                timed_reason = ready_info if ready_status == 'not_ready' else (ready_wait_reason or ready_info)
+                if ready_wait_expired(wait_now, reason=timed_reason, brightness=brightness,
+                                      is_title=False, prompt_ready=bool(state['prompt_ready']),
+                                      stage='ready_wait_after_preflight_nontitle'):
                     trace['code'] = 'driver_not_ready_readonly'
                     trace['driver_not_ready_reason'] = timed_reason
-                    trace['ready_wait_s'] = round(wait_now - ready_wait_started, 3)
-                    trace['detail'] = timed_reason
-                    trace['ready_wait_timed_out'] = True
-                    trace['deadline_stage'] = 'ready_wait_after_preflight_nontitle'
-                    _title_event(adapter, 'auto_entry_not_ready_timeout', reason=timed_reason,
-                                 waited_s=trace['ready_wait_s'], timeout_s=float(AUTO_ENTRY_READY_TIMEOUT),
-                                 brightness=brightness, is_title=False, prompt_ready=bool(state['prompt_ready']),
-                                 foreground_ready=bool(ready_status == 'ready'), elapsed_s=round(wait_now - started, 3))
                     return False
                 if ready_status == 'stop':
                     trace['code'] = 'identity_changed' if ready_info == 'identity_changed' else 'stopped'
@@ -2133,6 +2329,11 @@ def _run_auto_enter_world(adapter, frame_reader, ocr_fn, features, stop_fn=None,
                     trace['recovery_gate'] = 'frame_discarded'
                     time.sleep(poll)
                     continue
+                if (ready_status == 'not_ready' and focus_enabled
+                        and isinstance(ready_raw, dict) and ready_raw.get('elevated') is True
+                        and session_id is not None and ready_raw.get('session') == session_id):
+                    _auto_entry_focus_request(adapter, ready_raw, session_id, state=focus_state,
+                                              now=wait_now, trace=trace, stop_fn=stop_fn, deadline=deadline)
                 trace['code'] = 'driver_not_ready_readonly'
                 trace['driver_not_ready_reason'] = ready_info
                 trace['ready_wait_s'] = round(wait_now - ready_wait_started, 3)
@@ -2340,24 +2541,27 @@ def _run_auto_entry_for_session(tab, session_id, client, device_manager=None, ex
     dm = device_manager or getattr(tab, 'device_manager', None) or getattr(og, 'device_manager', None)
     if dm is None or client is None:
         return False
+    from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
     adapter = getattr(dm, 'interaction', None)
-    if not isinstance(adapter, ChildSessionAdapter):
-        capture = getattr(dm, 'capture_method', None) or getattr(dm, 'hwnd_window', None)
-        if capture is None:
-            return False
-        adapter = ChildSessionAdapter(capture, getattr(dm, 'hwnd_window', None), client)
-    elif getattr(adapter, '_client', None) is None and client is not None:
-        adapter._client = client
+    capture = getattr(dm, 'capture_method', None)
+    # Reuse the live adapter: a temporary one would lose click reservations.
+    if (not isinstance(adapter, ChildSessionAdapter)
+            or not isinstance(capture, ChildSessionCaptureMethod)
+            or adapter.capture is not capture or capture.client is not client
+            or adapter.client is not client or not dm.uses_child_session()
+            or getattr(dm, "_ok_switch_failed", False)):
+        return False
     executor = executor or getattr(dm, 'executor', None)
     features = getattr(executor, 'feature_set', None)
-    return _run_auto_enter_world(adapter, lambda: _auto_entry_frame(client),
+    return _run_auto_enter_world(adapter, capture.get_frame,
                                  lambda frame: _auto_entry_ocr(executor, frame), features,
-                                 stop_fn=lambda: _auto_entry_cancelled(tab, session_id), session_id=session_id)
+                                 stop_fn=lambda: _auto_entry_cancelled(tab, session_id), session_id=session_id,
+                                 focus_enabled=True)
 
 
 TITLE_OCR_THRESHOLD = 0.8
 TITLE_ENTRY_CENTER = (960, 660)
-TITLE_LOAD_TIMEOUT = 120.0
+TITLE_LOAD_TIMEOUT = 300.0
 TITLE_STILL_TIMEOUT = 8.0
 TITLE_STILL_MIN_FRAMES = 3
 TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
@@ -3725,6 +3929,23 @@ def _wrap_start_child_session(original):
     return start_child_session
 
 
+def prepare_child_app(app):
+    """Bind before OK.start(), after OK has created this app’s executor and controller."""
+    from types import MethodType
+    executor = app.task_executor
+    ui = app.headless_app if app.should_init_task_manager_headless() else app.app
+    controller = ui.start_controller
+    if not getattr(controller, "_oksp_child_start", False):
+        start = _wrap_start_child_session(controller._start_child_session.__func__)
+        controller._start_child_session = MethodType(start, controller)
+        controller._oksp_child_start = True
+    # on_run also fires on enqueue and inside HotelTask.run. Only this seam
+    # runs once on the executor before the first frame of a one-time task.
+    if not getattr(executor, "_oksp_child_prepare", False):
+        prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
+        executor._prepare_task_for_run = MethodType(prepare, executor)
+        executor._oksp_child_prepare = True
+
 def agent_script():
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "child_session_agent.py"))
 
@@ -3736,148 +3957,72 @@ def install():
         return
     from ok.child_session import host
     from ok.device import DeviceManager as device_manager_module
-    from ok.device.capture_methods import child_session as capture_module
 
     host.agent_script = agent_script
     from ok.child_session.host import project_dir as child_project_dir
     from src.child_session_paths import configure as configure_child_state
     configure_child_state(child_project_dir())
 
-    original_info = capture_module.ChildSessionWindow.info
+    # MainWindow imports this factory lazily. Keep the native QWidget, signals,
+    # login and status handling; never overwrite methods on the framework class.
+    from ok.ui.qt.child_session import child_session_tab
+    NativeTab = child_session_tab.ChildSessionTab
 
-    def info(self, refresh=False):
-        result = original_info(self, refresh)
-        if not hasattr(self, "visible_monitors"):
-            self.visible_monitors = []
-        return result
+    class ProjectChildSessionTab(NativeTab):
+        def _maybe_auto_start(self):
+            # Opening or refreshing the page must not log in to Windows.
+            self._auto_start_checked = True
 
-    capture_module.ChildSessionWindow.info = info
-    original_window_init = capture_module.ChildSessionWindow.__init__
-
-    def window_init(self, *args, **kwargs):
-        self.visible_monitors = []
-        original_window_init(self, *args, **kwargs)
-
-    capture_module.ChildSessionWindow.__init__ = window_init
-
-    def get_frame_for_probe(self, timeout):
-        """Read one fresh frame for a held-key release check; errors/timeouts return None."""
-        try:
-            # The RPC uses the agent socket timeout (15s). Returning the newest frame
-            # is safer than a short host-side deadline that would always expire first.
-            frame = self.client.frame()
-        except Exception:
-            return None
-        if frame is None or getattr(frame, "shape", (0, 0))[0] <= 10 or getattr(frame, "shape", (0, 0))[1] <= 10:
-            return None
-        return frame[:, :, :3] if getattr(frame, "ndim", 0) == 3 and frame.shape[2] == 4 else frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame_for_probe = get_frame_for_probe
-    # get_frame() canonicalizes dimensions on the base class; keep probe frames consistent.
-    original_get = capture_module.ChildSessionCaptureMethod.get_frame
-    def get_frame(self, busy_wait=0):
-        frame = original_get(self, busy_wait)
-        if frame is not None:
-            self._size = (frame.shape[1], frame.shape[0])
-        return frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame = get_frame
-
-    from ok.core.start_controller import StartController
-    StartController._start_child_session = _wrap_start_child_session(
-        StartController._start_child_session)
-
-    try:
-        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
-    except Exception:
-        ChildSessionTab = None
-    if ChildSessionTab is not None:
-        original_apply_status = ChildSessionTab._apply_status
-        original_start_session = ChildSessionTab.start_session
-        original_toggle_session = ChildSessionTab.toggle_session
-        original_maybe_auto_start = getattr(ChildSessionTab, "_maybe_auto_start", None)
-        original_on_start_requested = ChildSessionTab._on_start_requested
-        original_start_requested = getattr(original_start_session, "__wrapped__", None)
-
-        def start_session_manual(self, *args, **kwargs):
-            # Explicit Start/retry-password click (or an explicit task-start signal
-            # which asks this page to connect) is user intent; the game may then
-            # start once the agent is ready. Record the new launch generation after
-            # upstream increments it, so stale consent cannot outlive a disconnect.
+        def start_session(self, ask_password=False):
             self._ok_user_connect = True
             try:
-                result = original_start_session(self, *args, **kwargs)
+                result = NativeTab.start_session(self, ask_password)
             except BaseException:
                 self._ok_user_connect = False
                 self._ok_consent_generation = None
                 raise
-            self._ok_consent_generation = getattr(self, "_launch_generation", None)
+            self._ok_consent_generation = self._launch_generation
             return result
 
-        def maybe_auto_start_disabled(self, *args, **kwargs):
-            # Opening ok-sp with --child-session must not sign in a Windows child
-            # session. Upstream called this from refresh/timer/parent-change; the
-            # explicit Start button and task-start signal call start_session directly.
-            self._auto_start_checked = True
-            return None
-
-        def on_start_requested_wrapper(self, *args, **kwargs):
-            # Starting a foreground task is explicit user intent; note it before
-            # the page connects. This signal is not emitted by startup or refresh.
+        def _on_start_requested(self):
             self._ok_explicit_task_start = True
             try:
-                return original_on_start_requested(self, *args, **kwargs)
+                return NativeTab._on_start_requested(self)
             except BaseException:
                 self._ok_explicit_task_start = False
                 raise
 
-        def apply_status_and_auto_start(self, status):
-            dm = getattr(self, 'device_manager', None)
-            if dm is not None:
-                tabs = getattr(dm, '_ok_child_tabs', None)
-                if tabs is None:
-                    dm._ok_child_tabs = []
-                if self not in tabs:
-                    tabs.append(self)
-            result = original_apply_status(self, status)
+        def _apply_status(self, status):
+            dm = self.device_manager
+            if not hasattr(dm, "_ok_child_tabs"):
+                dm._ok_child_tabs = []
+            if self not in dm._ok_child_tabs:
+                dm._ok_child_tabs.append(self)
+            result = NativeTab._apply_status(self, status)
             try:
                 maybe_auto_start_child_game(self, status)
             except Exception as exc:
                 from ok.util.logger import Logger
-                Logger.get_logger(__name__).warning(
-                    f"child session auto game start hook failed: {exc}")
+                Logger.get_logger(__name__).warning(f"child session auto game start hook failed: {exc}")
             return result
 
-        def toggle_session_manual(self, *args, **kwargs):
-            # Stop through upstream as before; clear consent because the session
-            # generation changes. Starting delegates back to start_session_manual
-            # through self.start_session(), which records fresh consent.
-            if getattr(self, "view", None) is not None and (getattr(self.view, "is_connected", False) or getattr(self, "_starting", False)):
-                self._ok_user_connect = False
-                self._ok_explicit_task_start = False
-                self._ok_consent_generation = None
-            return original_toggle_session(self, *args, **kwargs)
+        def toggle_session(self):
+            if self.view.is_connected or self._starting:
+                clear_consent(self)
+            return NativeTab.toggle_session(self)
 
-        def on_disconnected_reset(self, *args, **kwargs):
-            # A failed manual login must be retried only if the user asks; do not
-            # auto-enter a new Windows session unprompted.
-            self._ok_user_connect = False
-            self._ok_explicit_task_start = False
-            self._ok_consent_generation = None
-            return original_on_disconnected(self, *args, **kwargs)
+        def _on_disconnected(self, reason):
+            clear_consent(self)
+            return NativeTab._on_disconnected(self, reason)
 
-        original_on_disconnected = ChildSessionTab._on_disconnected
-        ChildSessionTab.start_session = start_session_manual
-        ChildSessionTab.toggle_session = toggle_session_manual
-        if original_maybe_auto_start is not None:
-            ChildSessionTab._maybe_auto_start = maybe_auto_start_disabled
-        ChildSessionTab._on_start_requested = on_start_requested_wrapper
-        ChildSessionTab._apply_status = apply_status_and_auto_start
-        ChildSessionTab._on_disconnected = on_disconnected_reset
+    def clear_consent(tab):
+        tab._ok_user_connect = False
+        tab._ok_explicit_task_start = False
+        tab._ok_consent_generation = None
 
-    from ok.task.TaskExecutor import TaskExecutor
-    TaskExecutor._prepare_task_for_run = _wrap_prepare_task_for_run(
-        TaskExecutor._prepare_task_for_run)
+    child_session_tab.ChildSessionTab = ProjectChildSessionTab
+
+
     device_manager_module.ChildSessionInteraction = ChildSessionAdapter
     _INSTALLED = True
 

@@ -387,8 +387,8 @@ class ReserveDisplayTests(display.StandaloneTrainingDisplayTests):
         for task in (self.task, daily):
             self.assertEqual(task.default_config[tr.RESERVE], 0)
             self.assertEqual(task.config_type[tr.RESERVE], {'min': 0, 'max': 240})
-            self.assertIn('默认 0 不预留', task.config_description[tr.RESERVE])
-            self.assertIn('再来一次', task.config_description[tr.RESERVE])
+            self.assertIn('0 不预留', task.config_description[tr.RESERVE])
+            self.assertLessEqual(len(task.config_description[tr.RESERVE]), 40)
             self.assertIn('预留精力', task.description)
         keys = list(self.task.default_config)
         self.assertEqual(keys.index(tr.RESERVE), keys.index(tr.BUDGET)+1)

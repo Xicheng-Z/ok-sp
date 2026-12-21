@@ -11,7 +11,6 @@ from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
-from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -34,7 +33,6 @@ class DailyUnifiedTask(BaseTask):
                             '最多连续三场，预算 180 精力，可选双倍 60，可设预留精力。运行开始时显示本轮预计最多消耗。')
         self.default_config.update({
             '城市地产': True,
-            '活动签到': True,
             '邮件': True,
         })
         training_run.configure(self, daily=True)
@@ -54,7 +52,7 @@ class DailyUnifiedTask(BaseTask):
         try:
             profiles = load_local_profiles()
         except ValueError as error:
-            self.log_warning(f'本地配置无效，签到、邮件、漫游和行令不运行：{error}', screenshot=False)
+            self.log_warning(f'本地配置无效，邮件、漫游和行令不运行：{error}', screenshot=False)
             profiles = {}
         config = getattr(self, 'config', None) or self.default_config
         self.info_set(training_run.ESTIMATE, training_run.estimate(config, daily=True).text())
@@ -71,7 +69,6 @@ class DailyUnifiedTask(BaseTask):
             target = training_run.OFF
         return [
             EstateModule(),
-            SignInModule(profiles.get('signin')),
             MailModule(profiles.get('mail')),
             *([DailyTraining(target)] if target != training_run.OFF else []),
             RoamModule(profiles.get('roam')),
@@ -122,7 +119,13 @@ class DailyUnifiedTask(BaseTask):
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
             read = NativeReader(self, driver, Profile(execution_scope=PC), mode)
             previous = None
-            for _ in range(6):
+            # 首轮加三轮只读复核，保留同一窗口和独立新帧检查。
+            from src.daily_flow.window_retry import INTERRUPTIONS
+            for index in range(24):
+                if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
+                    return None
+                if index and index % 6 == 0:
+                    self.info_set('返回复核', f'{index // 6}/3')
                 gateway.journal.assert_clear()
                 if gateway.expired():
                     return None

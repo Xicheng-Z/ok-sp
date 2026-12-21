@@ -85,6 +85,9 @@ def make_driver(live, desktop):
     driver.capture = SimpleNamespace(get_abs_cords=lambda x, y: desktop.to_screen(HWND, (x, y)))
     driver.clicks = []
     driver.clickable = lambda: True
+    driver.check = lambda: None
+    driver._any_input_held = lambda: False
+    driver._cursor_near = lambda target_screen, tol: True
     # OK 的 Pynput 在移动时才把客户区坐标换成屏幕坐标，这里按当时的窗口位置换算。
     driver.move = lambda x, y: driver.clicks.append(desktop.to_screen(HWND, (x, y)))
     driver.click = lambda **kwargs: None
