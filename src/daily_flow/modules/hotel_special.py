@@ -243,6 +243,35 @@ def phone_marker(frame):
     return center - max(710,min(845,935-4*width)),width
 
 
+def confirm_button_issue(frame, task, *, expected_title=None) -> str | None:
+    """核验免费金色 F 确认按钮、无弹窗且费用区为空；全部通过返回 None，否则返回具体拒绝原因。"""
+    if expected_title is not None and ''.join(_read(frame, task, *ROOM_TITLE)) != expected_title:
+        return f'左上标题不符（期望{expected_title}）'
+    if _read(frame, task, *MODAL_TITLE):
+        return '存在弹窗干扰'
+    cost_words = _read(frame, task, *CHOICE_COST)
+    if cost_words:
+        return f'确认区出现费用文字({"".join(cost_words)})'
+    label = ''.join(_read(frame, task, *CHOICE_LABEL))
+    if label != 'F确认':
+        return f'未读到完整F确认按钮(当前={label or "空"})'
+    wings = [frame[972:1005, x:r, :3] for x, r in ((1580, 1670), (1764, 1848))]
+    for part in wings:
+        b, g, r = part.mean(axis=(0, 1))
+        if g <= 170 or r <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
+            return '右下确认按钮非金色或被遮挡'
+    x, y = CHOICE_CONFIRM
+    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
+        return '确认按钮底色不连续或被遮挡'
+    key = frame[976:1000, 1677:1703, :3].min(axis=2)
+    if not .50 < (key < 98).mean() < .90:
+        return 'F键帽图标不完整或被遮挡'
+    x, y, r, b = CHOICE_COST
+    if frame[y:b, x:r, :3].max() >= 120:
+        return '确认区存在费用图标或非空像素'
+    return None
+
+
 def choice_button(frame, task, kind: str) -> str | None:
     """三类选卡共用同一按钮。灰色只能选卡，金色必须读全 F 和确认。"""
     if (''.join(_read(frame, task, *ROOM_TITLE)) != kind + '选择'
@@ -254,22 +283,7 @@ def choice_button(frame, task, kind: str) -> str | None:
     if label == '确认' and all((part > 100).sum() < 20 for part in wings):
         return '选择'
     # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
-    if label != 'F确认':
-        return None
-    for part in wings:
-        b, g, r = part.mean(axis=(0, 1))
-        if g <= 170 or r <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-            return None
-    # 悬停时局部金色会变白，落点周围应仍为连续亮底。
-    x, y = CHOICE_CONFIRM
-    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
-        return None
-    key = frame[976:1000, 1677:1703, :3].min(axis=2)
-    # 费用栏实录为空暗底，额外图标或 OCR 漏掉的价格也阻止确认。
-    x, y, r, b = CHOICE_COST
-    if .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120:
-        return '确认'
-    return None
+    return '确认' if confirm_button_issue(frame, task, expected_title=kind + '选择') is None else None
 
 
 SOUVENIR_CENTERS = ((516, 580), (965, 580), (1413, 580))

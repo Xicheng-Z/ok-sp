@@ -299,3 +299,124 @@ class HotelCardsTests(unittest.TestCase):
         self.labels[hotel_special.CHOICE_LABEL] = ('确认',)
         self.assertEqual(hotel_cards.cards_action(self.screen('催化剂'), self.task, smart=False),
                          ('选择催化剂', (506, 512)))
+
+    @staticmethod
+    def _reshape_screen(*, left_bgr=(70, 95, 115), right_bgr=(118, 86, 128), gold_button=True, arrow=True):
+        """构造通用双卡对比催化剂重塑合成图，不固定颜色或卡名。"""
+        frame = np.full((1080, 1920, 3), 38, dtype=np.uint8)
+        frame[230:765, 590:915] = left_bgr
+        frame[230:765, 1005:1330] = right_bgr
+        frame[260:740, 925:995] = 48
+        if arrow:
+            # 绘制经典右指尖括号 `>`（x=951..975, y=473..506）
+            for dy in range(17):
+                x = 952 + dy
+                frame[473 + dy:476 + dy, x:x + 5] = 235
+                frame[504 - dy:507 - dy, x:x + 5] = 235
+        if gold_button:
+            frame[960:1016, 1575:1855] = (170, 212, 228)
+            frame[976:1000, 1677:1703] = 40
+            frame[982:994, 1686:1694] = 225
+        return frame
+
+    def test_catalyst_reshape_cross_verification_color_and_name_agnostic(self):
+        """催化剂重塑独立识别：不依赖三选一键帽，兼容任意卡名/等级/卡片颜色，且不触发三选一逻辑。"""
+        regions = {
+            hotel_special.ROOM_TITLE: ('催化剂重塑',),
+            hotel_cards.RESHAPE_PROMPT_BOX: ('请选择1个催化剂进行重塑',),
+            hotel_cards.RESHAPE_LEFT_NAME: ('任意源催化剂',),
+            hotel_cards.RESHAPE_RIGHT_NAME: ('任意目标催化剂',),
+            hotel_special.CHOICE_LABEL: ('F', '确认'),
+        }
+        self.words.side_effect = lambda f, t, *box: regions.get(box, ())
+        self.labels.clear()
+        self.labels.update(regions)
+
+        for left_bgr, right_bgr in (
+            ((110, 88, 68), (108, 82, 118)),   # 蓝->紫
+            ((65, 112, 82), (72, 115, 140)),   # 绿->金
+            ((80, 85, 125), (120, 120, 120)),  # 红->银
+        ):
+            with self.subTest(left_bgr=left_bgr, right_bgr=right_bgr):
+                frame = self._reshape_screen(left_bgr=left_bgr, right_bgr=right_bgr)
+                act, pair, err = hotel_cards.catalyst_reshape_inspect(frame, self.task)
+                self.assertEqual(act, hotel_cards.RESHAPE_CONFIRM_ACTION)
+                self.assertEqual(pair, ('任意源催化剂', '任意目标催化剂'))
+                self.assertIsNone(err)
+                # 独立于三选一：cards_action 必须返回 None
+                self.assertIsNone(hotel_cards.cards_action(frame, self.task, takeover=True))
+
+    def test_catalyst_reshape_rejects_cost_modal_occluded_button_missing_arrow_and_missing_target(self):
+        """费用提示、弹窗、确认按钮遮挡、缺少箭头、缺少提示或缺少目标名时均拒绝并给出具体原因。"""
+        base_regions = {
+            hotel_special.ROOM_TITLE: ('催化剂重塑',),
+            hotel_cards.RESHAPE_PROMPT_BOX: ('请选择1个催化剂进行重塑',),
+            hotel_cards.RESHAPE_LEFT_NAME: ('源催化',),
+            hotel_cards.RESHAPE_RIGHT_NAME: ('新催化',),
+            hotel_special.CHOICE_LABEL: ('F', '确认'),
+        }
+        frame = self._reshape_screen()
+
+        def check(mod_frame=None, extra_regions=None, drop_keys=()):
+            regs = dict(base_regions)
+            for k in drop_keys:
+                regs.pop(k, None)
+            if extra_regions:
+                regs.update(extra_regions)
+            self.words.side_effect = lambda f, t, *box: regs.get(box, ())
+            self.labels.clear()
+            self.labels.update(regs)
+            return hotel_cards.catalyst_reshape_inspect(frame if mod_frame is None else mod_frame, self.task)
+
+        # 1. 费用栏出现费用文字
+        act, _, err = check(extra_regions={hotel_special.CHOICE_COST: ('消耗100',)})
+        self.assertIsNone(act)
+        self.assertIn('费用文字', err)
+
+        # 2. 费用栏出现非空亮图标像素
+        cost_px = frame.copy()
+        cost_px[905:935, 1650:1760] = 200
+        act, _, err = check(mod_frame=cost_px)
+        self.assertIsNone(act)
+        self.assertIn('费用图标', err)
+
+        # 3. 弹窗标题或居中遮挡弹窗
+        act, _, err = check(extra_regions={hotel_special.MODAL_TITLE: ('提示',)})
+        self.assertIsNone(act)
+        self.assertIn('弹窗', err)
+        popup = frame.copy()
+        popup[300:700, 620:1300] = 190
+        act, _, err = check(mod_frame=popup)
+        self.assertIsNone(act)
+        self.assertIn('布局未确认', err)
+
+        # 4. 右下 F 按钮非金色或被遮挡
+        occl = frame.copy()
+        occl[972:1005, 1765:1845] = 40
+        act, _, err = check(mod_frame=occl)
+        self.assertIsNone(act)
+        self.assertIn('非金色或被遮挡', err)
+
+        # 5. 缺少中间箭头
+        act, _, err = check(mod_frame=self._reshape_screen(arrow=False))
+        self.assertIsNone(act)
+        self.assertIn('箭头', err)
+
+        # 6. 缺少顶部重塑提示或右卡目标名
+        act, _, err = check(drop_keys=(hotel_cards.RESHAPE_PROMPT_BOX,))
+        self.assertIsNone(act)
+        self.assertIn('顶部重塑提示', err)
+        act, _, err = check(drop_keys=(hotel_cards.RESHAPE_RIGHT_NAME,))
+        self.assertIsNone(act)
+        self.assertIn('目标名称', err)
+
+    def test_card_page_reject_reason_reports_concrete_missing_elements(self):
+        """仅见选卡标题但要素不足时，返回具体缺失原因而非笼统等待。"""
+        frame = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        self.labels.clear()
+        self.labels[hotel_special.CHOICE_LABEL] = ('确认',)
+        self.words.side_effect = lambda f, t, *box: self.labels.get(box, ())
+        reason = hotel_cards.card_page_reject_reason(frame, self.task, '催化剂选择')
+        self.assertIn('键帽', reason)
+        self.labels[hotel_special.MODAL_TITLE] = ('弹窗',)
+        self.assertIn('弹窗', hotel_cards.card_page_reject_reason(frame, self.task, '催化剂选择'))

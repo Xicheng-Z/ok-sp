@@ -11,6 +11,7 @@ class HotelProgress:
         self.sent = set()
         self.buff_groups = {}
         self.last_confirmed_cards = {}
+        self.last_reshape = None
         self.pending_card = None
         self.pending_names = None
         self.pending_choice = None
@@ -48,10 +49,25 @@ class HotelProgress:
         self.buff_groups.setdefault(kind, []).append(names)
         self.last_confirmed_cards[kind] = names or (raw_names if raw_names and all(raw_names) else None)
 
+    def can_confirm_reshape(self, sig, *, page_reset=False):
+        """防止催化剂重塑重复按 F；仅在未确认过或出现新重塑目标时放行。"""
+        if '确认催化剂重塑' not in self.sent:
+            return True
+        if not sig or len(sig) < 2 or not all(sig[:2]):
+            return False
+        if self.last_reshape is None:
+            return bool(page_reset)
+        # 相同源/目标卡名组合一律视为旧画面残留，绝不重复确认；不同有效卡对才允许连续重塑。
+        return tuple(sig[:2]) != tuple(self.last_reshape[:2])
+
+    def record_confirmed_reshape(self, sig):
+        self.last_reshape = tuple(sig[:2]) if (sig and len(sig) >= 2 and all(sig[:2])) else None
+
     def _reset_actions(self):
         self.sent.clear()
         self.buff_groups.clear()
         self.last_confirmed_cards.clear()
+        self.last_reshape = None
         self.pending_card = None
         self.pending_names = self.pending_choice = None
 

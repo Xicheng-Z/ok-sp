@@ -332,7 +332,9 @@ def run_hotel(task, native, lease, journal):
     battle_approach_steps = battle_approach_scans = 0
     room_battle_pending = False
     room_card_confirmed = False
-    card_gap_frames = {k: 0 for k in ('催化剂', '礼宾卡', '纪念品')}
+    card_gap_frames = {k: 0 for k in ('催化剂', '礼宾卡', '纪念品', '催化剂重塑')}
+    last_page_reject = None
+    last_reshape_pair = None
     in_shop_room = False
     picked_tags = []
     task._hotel_team = None
@@ -495,7 +497,8 @@ def run_hotel(task, native, lease, journal):
 
     def propose(frame, hit, raw, reason):
         nonlocal track, door_misses, lock_misses, relocks, search_anchor, stale_turns
-        nonlocal room_battle_pending, last_objective
+        nonlocal room_battle_pending, last_objective, last_page_reject, last_reshape_pair
+        last_page_reject = None
         if raw is not None and raw != run.room:
             if run.room:
                 diagnose('本帧房号变化，等待再次读到', raw)
@@ -532,13 +535,27 @@ def run_hotel(task, native, lease, journal):
         if not reason:
             choice = free_choice(frame, reason)
             if choice:
-                diagnose('已识别免费选卡页', raw, detail=f'依据=完整三选一布局与免费确认区，动作={choice[0]}')
+                diagnose('已识别免费选卡页', raw, detail=f'依据=完整三选一布局与免费确认区，候选动作={choice[0]}')
                 return choice
-            if (raw is None and is_real_frame(frame)
-                    and callable(getattr(task, 'ocr', None))
-                    and ''.join(_read(frame, task, *hotel_special.ROOM_TITLE)) in ('催化剂选择', '礼宾卡选择', '纪念品选择')):
-                diagnose('选卡页要素未齐，继续复读', raw, detail='拒绝=仅见标题，等待键帽/卡列/确认区完整')
+            reshape_act, reshape_pair, reshape_err = hotel_cards.catalyst_reshape_inspect(frame, task)
+            if reshape_act:
+                last_reshape_pair = reshape_pair
+                pair_txt = f'{reshape_pair[0]}->{reshape_pair[1]}' if reshape_pair else '已确认'
+                diagnose('已识别催化剂重塑页', raw,
+                         detail=f'依据=左上标题+顶部提示+双卡对比+中间箭头+免费金底F确认，重塑={pair_txt}，候选动作=f')
+                return reshape_act
+            if reshape_err:
+                last_page_reject = f'催化剂重塑页未通过核验：{reshape_err}'
+                diagnose('催化剂重塑页核验未通过，继续复核', raw, detail=f'拒绝原因={reshape_err}')
                 return None
+            if (raw is None and is_real_frame(frame)
+                    and callable(getattr(task, 'ocr', None))):
+                page_title = ''.join(_read(frame, task, *hotel_special.ROOM_TITLE))
+                if page_title in ('催化剂选择', '礼宾卡选择', '纪念品选择'):
+                    rej = hotel_cards.card_page_reject_reason(frame, task, page_title)
+                    last_page_reject = f'{page_title}页未通过核验：{rej}'
+                    diagnose('选卡页要素未齐，继续复读', raw, detail=f'页面={page_title}，拒绝原因={rej}')
+                    return None
         if not run.room:
             nonlocal roster_ready_msg
             if roster_registered:
@@ -810,6 +827,9 @@ def run_hotel(task, native, lease, journal):
                 names = hotel_cards.group_names(frame, task, kind)
         elif action and action[0] == '选择纪念品' and '确认纪念品' in run.sent and is_real_frame(frame):
             names = hotel_special.souvenir_names(frame, task)
+        elif action and action[0] == '确认催化剂重塑':
+            _, pair_now, _ = hotel_cards.catalyst_reshape_inspect(frame, task)
+            names = pair_now or last_reshape_pair
         # 房间已授权且错误难度已由 stop_reason 拦截，移动动作不因难度文字在 None/已授权间闪烁丢帧。
         effective_tier = (None if run.room and authorized and action
                           and (action[1] in MOVE_TARGETS
@@ -936,8 +956,11 @@ def run_hotel(task, native, lease, journal):
             previous = None
             misses += 1
             if misses == 3:
-                stage = '等待房间进度' if loading else '等待页面稳定'
-                task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
+                if last_page_reject:
+                    task.info_set('旅馆复核', f'{last_page_reject}，房间={run.room}，难度={tier or "未读到"}')
+                else:
+                    stage = '等待房间进度' if loading else '等待页面稳定'
+                    task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
             task.sleep(.12)
             continue
         misses = 0
@@ -947,12 +970,16 @@ def run_hotel(task, native, lease, journal):
         move = target in MOVE_TARGETS or checkout_move or battle_move
         pending_battle = target == 'combat' and run.door_walked and not run.provisional
         signature = signature_for(frame, raw, tier, action)
-        is_card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品')
+        is_card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品', '催化剂重塑')
         if not is_card_action:
             for k in card_gap_frames:
                 if '确认' + k in run.sent:
                     card_gap_frames[k] += 1
-        next_group = (label[:2] in ('选择', '确认') and label[2:] in ('催化剂', '礼宾卡', '纪念品')
+        else:
+            for k in card_gap_frames:
+                if k != label[2:] and '确认' + k in run.sent:
+                    card_gap_frames[k] += 1
+        next_group = (label[:2] in ('选择', '确认') and label[2:] in ('催化剂', '礼宾卡', '纪念品', '催化剂重塑')
                       and '确认' + label[2:] in run.sent)
         if next_group:
             kind = label[2:]
@@ -961,12 +988,18 @@ def run_hotel(task, native, lease, journal):
                               if (is_real_frame(frame) and kind in hotel_cards.BUFF_KINDS) else None)
             if kind in hotel_cards.BUFF_KINDS:
                 allowed_next = run.can_start_next_group(kind, signature[3], raw_card_names, page_reset=page_reset)
+            elif kind == '催化剂重塑':
+                allowed_next = run.can_confirm_reshape(signature[3], page_reset=card_gap_frames.get(kind, 0) >= 2)
             else:
                 # 连续免费纪念品：仅在实帧看到确认离页重置且三张卡名完整不同时放行。
                 last_souv = run.last_confirmed_cards.get('纪念品')
                 allowed_next = bool(page_reset and signature[3] and all(signature[3])
                                     and (not last_souv or set(signature[3]) != set(last_souv)))
             if not allowed_next:
+                if kind == '催化剂重塑':
+                    last_page_reject = '旧催化剂重塑画面残留未切换，等待新帧，禁止重复按F'
+                    diagnose('旧重塑画面未切换，等待新帧', raw,
+                             detail=f'拒绝原因={last_page_reject}，已确认重塑={run.last_reshape}')
                 previous = None
                 task.sleep(.12)
                 continue
@@ -1385,7 +1418,8 @@ def run_hotel(task, native, lease, journal):
         elif isinstance(target, tuple):
             registering = label.startswith('登记入住难度')
             roster_submitting = label == '选人登记入住'
-            card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品')
+            reshape_confirm = label == '确认催化剂重塑'
+            card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品', '催化剂重塑')
             buff_kind = label[2:] if card_action and label[2:] in hotel_cards.BUFF_KINDS else None
             group_names = hotel_cards.group_names(current, task, buff_kind) if buff_kind else None
             if (buff_kind and label.startswith('确认') and run.pending_names and group_names
@@ -1437,7 +1471,9 @@ def run_hotel(task, native, lease, journal):
                     slot = centers.index(target) + 1
                     native.activity_keys((str(slot),), .06, guard)
                 elif card_action and label.startswith('确认'):
-                    # 第三帧已核实 F 确认、空费用栏和上次选中的卡位。避免悬停改变金底。
+                    # 第三帧已核实 F 确认、空费用栏和选中状态/重塑布局。避免悬停或误点右卡刷新箭头。
+                    task.info_set('旅馆复核通过', f'确认动作={action}，重塑/牌组={signature[3]}')
+                    task.info_set('旅馆派发按键', f'实际按键=F，动作={label}')
                     native.activity_keys(('f',), .06, guard)
                 else:
                     native.click_client('hotel_'+label, target, before_click)
@@ -1449,7 +1485,13 @@ def run_hotel(task, native, lease, journal):
                 task.info_set('旅馆操作',label)
                 return '已点击退房结算页退出，未操作奖励或重新挑战。'
             if card_action:
-                if label.startswith('选择'):
+                if reshape_confirm:
+                    run.record_confirmed_reshape(signature[3])
+                    card_gap_frames['催化剂重塑'] = 0
+                    pair = signature[3]
+                    task.info_set('旅馆重塑', f'{pair[0]} -> {pair[1]}' if pair and len(pair) >= 2 else '已确认重塑')
+                    # 重塑完成后不假定下一步是寻门，重新识别后续页面（可能仍为选卡/重塑/开启战斗/选门）。
+                elif label.startswith('选择'):
                     run.pending_card = label[2:], target[0]
                     run.pending_names = group_names
                     run.pending_choice = getattr(task, '_hotel_last_choice', None)

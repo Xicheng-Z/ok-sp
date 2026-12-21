@@ -2,13 +2,27 @@
 from src.daily_flow.modules import hotel_policy
 from src.daily_flow.modules.hotel_catalog import exact_item
 from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.modules.hotel_special import CHOICE_CONFIRM, choice_button
+from src.daily_flow.modules.hotel_special import (
+    CHOICE_CONFIRM,
+    CHOICE_COST,
+    CHOICE_LABEL,
+    MODAL_TITLE,
+    ROOM_TITLE,
+    choice_button,
+    confirm_button_issue,
+)
 from src.daily_flow.modules.hotel_strategy import CFG_SMART_CARDS, choose_card_index, remember_selection
 
 CARD_CENTERS = ((506, 512), (960, 512), (1416, 512))
 NAME_X = CENTERS = (506, 962, 1416)
 CLICK_X = tuple(p[0] for p in CARD_CENTERS)
 BUFF_KINDS = frozenset(('催化剂', '礼宾卡'))
+RESHAPE_TITLE = '催化剂重塑'
+RESHAPE_PROMPT_BOX = (750, 35, 1220, 95)
+RESHAPE_LEFT_NAME = (600, 442, 905, 492)
+RESHAPE_RIGHT_NAME = (1015, 442, 1320, 492)
+RESHAPE_CONFIRM_ACTION = ('确认催化剂重塑', CHOICE_CONFIRM)
+_COST_KEYWORDS = ('消耗', '购买', '花费', '扣除', '支付', '精力', '兑换')
 
 
 def card_names(frame, task, kind='礼宾卡') -> tuple[str, str, str] | None:
@@ -160,3 +174,122 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     if button == '确认' and min(left, right) > lit_limit:
         return '确认' + kind, CHOICE_CONFIRM
     return None
+
+
+def _reshape_layout_issue(frame) -> str | None:
+    """核验催化剂重塑的左右双卡对比布局与中间右指箭头，不依赖具体卡片颜色、名称或等级。"""
+    import cv2
+    import numpy as np
+
+    gray = cv2.cvtColor(frame[:, :, :3], cv2.COLOR_BGR2GRAY)
+    left_card = float(gray[230:765, 590:915].mean())
+    right_card = float(gray[230:765, 1005:1330].mean())
+    left_bg = float(gray[260:740, 340:540].mean())
+    right_bg = float(gray[260:740, 1380:1580].mean())
+    mid_gap = float(gray[260:740, 925:995].mean())
+
+    # 左右双卡须相对外侧暗背景清晰凸出，且两卡之间有暗缝分隔（排除三选一布局与居中弹窗遮挡）。
+    if (max(left_bg, right_bg) > 85
+            or left_card < left_bg + 18
+            or right_card < right_bg + 18
+            or mid_gap > min(left_card, right_card) - 10):
+        return '左右双卡对比布局未确认或存在遮挡'
+
+    # 中间右指尖括号箭头（>）：暗缝中的独立亮图形，左宽右尖、上下居中。
+    patch = frame[455:535, 925:995, :3]
+    min_ch = patch.min(axis=2)
+    bright = min_ch > 170
+    count = int(bright.sum())
+    if not (80 <= count <= 1400) or float((min_ch < 95).mean()) < 0.70:
+        return '中间重塑箭头未确认'
+    ys, xs = np.where(bright)
+    w = int(xs.max() - xs.min() + 1)
+    h = int(ys.max() - ys.min() + 1)
+    if not (10 <= w <= 48 and 18 <= h <= 60):
+        return '中间重塑箭头尺寸异常'
+    mid_y = (float(ys.min()) + float(ys.max())) / 2.0
+    right_ys = ys[xs >= xs.max() - 3]
+    left_ys = ys[xs <= xs.min() + 3]
+    right_span = int(right_ys.max() - right_ys.min()) if right_ys.size else h
+    left_span = int(left_ys.max() - left_ys.min()) if left_ys.size else 0
+    if (abs(float(right_ys.mean()) - mid_y) > max(8.0, h * 0.30)
+            or left_span < max(10, int(h * 0.50))
+            or right_span > max(14, int(h * 0.55))):
+        return '中间重塑箭头形状未确认'
+    return None
+
+
+def catalyst_reshape_inspect(frame, task) -> tuple[tuple[str, tuple[int, int]] | None, tuple[str, str] | None, str | None]:
+    """独立识别「催化剂重塑」页，返回 (action, (左卡名, 右卡名), 拒绝原因)。
+
+    通过左上「催化剂重塑」、顶部重塑提示、左右对比双卡布局、中间箭头、有效目标名以及
+    右下免费金色 F 确认按钮交叉核验；绝不点击右卡循环刷新图标。
+    """
+    shape = getattr(frame, 'shape', ())
+    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
+        return None, None, None
+    title = ''.join(_read(frame, task, *ROOM_TITLE))
+    if title != RESHAPE_TITLE:
+        return None, None, None
+
+    prompt_text = ''.join(_read(frame, task, *RESHAPE_PROMPT_BOX))
+    if not ('催化剂' in prompt_text and '重塑' in prompt_text):
+        return None, None, f'顶部重塑提示未确认(当前={prompt_text or "空"})'
+    if any(word in prompt_text for word in _COST_KEYWORDS):
+        return None, None, f'顶部提示包含费用字样({prompt_text})'
+
+    btn_issue = confirm_button_issue(frame, task, expected_title=RESHAPE_TITLE)
+    if btn_issue is not None:
+        return None, None, btn_issue
+
+    layout_issue = _reshape_layout_issue(frame)
+    if layout_issue is not None:
+        return None, None, layout_issue
+
+    left_name = ''.join(_read(frame, task, *RESHAPE_LEFT_NAME))
+    right_name = ''.join(_read(frame, task, *RESHAPE_RIGHT_NAME))
+    if not left_name or not right_name:
+        return None, None, f'重塑目标名称未完整读取(左={left_name or "空"}, 右={right_name or "空"})'
+    if any(word in left_name or word in right_name for word in _COST_KEYWORDS):
+        return None, None, '卡片区域出现费用或消费提示'
+    return RESHAPE_CONFIRM_ACTION, (left_name, right_name), None
+
+
+def reshape_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    """便捷封装：仅返回通过全部核验的催化剂重塑确认动作，否则返回 None。"""
+    action, _, _ = catalyst_reshape_inspect(frame, task)
+    return action
+
+
+def card_page_reject_reason(frame, task, title: str) -> str:
+    """当页面仅识别出选卡标题而未通过选卡核验时，返回具体缺失或拦截原因。"""
+    if _read(frame, task, *MODAL_TITLE):
+        return '存在弹窗干扰'
+    cost_words = _read(frame, task, *CHOICE_COST)
+    if cost_words:
+        return f'确认区出现费用文字({"".join(cost_words)})'
+    x, y, r, b = CHOICE_COST
+    if frame[y:b, x:r, :3].max() >= 120:
+        return '确认区存在费用图标或非空像素'
+    label = ''.join(_read(frame, task, *CHOICE_LABEL))
+    if label not in ('确认', 'F确认'):
+        return f'右下确认按钮文字未就绪(当前={label or "空"})'
+    if title in ('催化剂选择', '礼宾卡选择'):
+        # 核对 1/2/3 键帽是否齐全
+        missing_caps = []
+        for idx, cx in enumerate(NAME_X, 1):
+            key = frame[774:804, cx - 24:cx + 24, :3].min(axis=2)
+            inner = key[6:24, 12:36]
+            if (not 55 <= (key > 120).sum() <= 340
+                    or ((key < 75).mean() < .42 and not (
+                        (inner < 75).mean() >= .35 and (inner > 120).sum() >= 35))):
+                missing_caps.append(str(idx))
+        if missing_caps:
+            return f'三选一键帽未完整显示(缺失={",".join(missing_caps)})'
+    if label == 'F确认':
+        btn_issue = confirm_button_issue(frame, task, expected_title=title)
+        if btn_issue is not None:
+            return btn_issue
+        return '目标卡列高亮状态不唯一或仍在切换动画'
+    return '卡片布局或选中状态尚未稳定'

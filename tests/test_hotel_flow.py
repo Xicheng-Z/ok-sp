@@ -1508,3 +1508,165 @@ class HotelFlowTests(unittest.TestCase):
         self.assertTrue(any('实际按键=S(短退)' in v for k, v in info_logs if k == '旅馆派发按键'))
         self.assertTrue(any('短退后背景几乎未变化' in v for k, v in info_logs if k == '旅馆移动反馈'))
         self.assertTrue(any(name == '旅馆诊断_短退复核' for name, _ in shots))
+
+    def test_reshape_direct_takeover_and_lingering_frame_never_double_presses_f(self):
+        """从催化剂重塑页直接接手（无房号/无前置战斗/无前置选卡），确认后画面未切换绝不重复按 F，且不点击右卡刷新。"""
+        info_logs = []
+        actions_log = []
+        now = [0.0]
+        window = SimpleNamespace(hwnd=17)
+        # 连续 18 帧完全相同的重塑画面，最后切换为 paid 停止
+        frames = [('reshape1', None, None)] * 18 + [('paid', None, None)] * 3
+        idx = [0]
+
+        def next_frame():
+            cur = frames[min(idx[0], len(frames) - 1)]
+            idx[0] += 1
+            return cur
+
+        task = SimpleNamespace(
+            config={'最高已解锁档': 'I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            info_set=lambda k, v: info_logs.append((k, v)),
+            check_exit_policy=lambda: None,
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: (check(), actions_log.append(('click', label, pt))),
+            activity_keys=lambda k, s, check, release_when=None: (check(), actions_log.append(('key', k[0]))),
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=lambda delta, check: 'turned',
+            hotel_reverse_step=lambda check: check(),
+        )
+
+        def inspect_reshape(f, t):
+            if f[0] == 'reshape1':
+                return hotel.hotel_cards.RESHAPE_CONFIRM_ACTION, ('发烟硫', '熔融硫'), None
+            return None, None, None
+
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_cards, 'catalyst_reshape_inspect', side_effect=inspect_reshape),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=False),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        self.assertIn('非免费', msg)
+        # 只按了一次 F，绝未点击任何卡片/右卡刷新箭头
+        self.assertEqual(actions_log, [('key', 'f')])
+        self.assertTrue(any('旧催化剂重塑画面残留未切换' in v for k, v in info_logs if k == '旅馆定位'))
+
+    def test_consecutive_cards_and_consecutive_reshapes_then_next_page_recheck(self):
+        """连续选卡 -> 连续两次不同重塑（中间夹残留旧重塑帧）-> 继续选礼宾卡 -> 开启战斗 -> 战斗 -> 选门，不假定重塑后必寻门。"""
+        reshape_map = {
+            'r1': (hotel.hotel_cards.RESHAPE_CONFIRM_ACTION, ('发烟硫', '熔融硫'), None),
+            'r2': (hotel.hotel_cards.RESHAPE_CONFIRM_ACTION, ('云母铀', '炽晶铀'), None),
+        }
+        door_calls = []
+
+        def inspect_reshape(f, t):
+            return reshape_map.get(f[0], (None, None, None))
+
+        def obj_fn(f, *a, **kw):
+            if f[0] == 'start':
+                return hotel.hotel_door.OBJECTIVE_START_BATTLE
+            if f[0] == 'door':
+                return hotel.hotel_door.OBJECTIVE_CHOOSE_DOOR
+            return None
+
+        with (
+            patch.object(hotel.hotel_cards, 'catalyst_reshape_inspect', side_effect=inspect_reshape),
+            patch.object(hotel.hotel_door, 'read_room_objective', side_effect=obj_fn),
+            patch.object(self, 'direction', side_effect=lambda f, *a, **kw: (door_calls.append(f[0]), ('靠近战斗门', 'w') if f[0] == 'door' else None)[1]),
+        ):
+            scenes = [
+                scene('c'), scene('cc'),
+                scene('r1'), scene('r1'),  # 第一次重塑 + 残留旧帧不应重复按 F
+                scene('r2'),               # 第二次不同重塑目标应正常按 F 一次
+                scene('c2'), scene('cc2'), # 重塑后继续出现第二轮催化剂
+                scene('l'), scene('lc'),   # 继续出现礼宾卡
+                scene('start', (2, 8), 'I'),
+                scene('battle'),
+                scene('door', (2, 8), 'I'),
+                scene('paid'),
+            ]
+            msg, actions = self.simulate(scenes)
+
+        self.assertIn('非免费', msg)
+        # 确认催化剂1(f) + 重塑1(f) + 重塑2(f) + 确认催化剂2(f) + 确认礼宾卡(f) + 开战(f) = 6 次 f
+        self.assertEqual(actions.count('f'), 6)
+        self.assertEqual(actions.count('hotel_选择催化剂'), 2)
+        self.assertEqual(actions.count('2'), 1)
+        self.assertEqual(actions.count('combat'), 1)
+        self.assertEqual(actions.count('w'), 1)
+        # 选卡、重塑、开启战斗和战斗期间绝不调用寻门（仅选门及持 W 结束复核时调用）
+        self.assertTrue(set(door_calls).isdisjoint({'c', 'cc', 'r1', 'r2', 'c2', 'cc2', 'l', 'lc', 'start', 'battle'}))
+
+    def test_reshape_title_only_logs_specific_reject_reason_not_generic_waiting_room(self):
+        """重塑页仅见标题但按钮遮挡或有费用提示时，旅馆复核记录具体拒绝原因，不再笼统显示等待房间进度。"""
+        info_logs = []
+        now = [0.0]
+        window = SimpleNamespace(hwnd=17)
+        frames = [('bad_reshape', None, None)] * 8 + [('paid', None, None)] * 3
+        idx = [0]
+
+        def next_frame():
+            cur = frames[min(idx[0], len(frames) - 1)]
+            idx[0] += 1
+            return cur
+
+        task = SimpleNamespace(
+            config={'最高已解锁档': 'I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            info_set=lambda k, v: info_logs.append((k, v)),
+            check_exit_policy=lambda: None,
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, v: n,
+            click_client=lambda label, pt, check: None,
+            activity_keys=lambda k, s, check, release_when=None: None,
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=lambda delta, check: 'turned',
+            hotel_reverse_step=lambda check: None,
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_cards, 'catalyst_reshape_inspect',
+                         side_effect=lambda f, t: (None, None, '确认区出现费用文字(100)') if f[0] == 'bad_reshape' else (None, None, None)),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=False),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        review_logs = [v for k, v in info_logs if k == '旅馆复核']
+        self.assertTrue(any('催化剂重塑页未通过核验：确认区出现费用文字(100)' in v for v in review_logs))
+        self.assertFalse(any('等待房间进度' in v for v in review_logs))
