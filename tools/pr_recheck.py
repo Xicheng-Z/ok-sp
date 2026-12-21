@@ -1,15 +1,19 @@
 """主线前进后判断 PR 旧的绿灯是否仍然有效（#119）。只读、离线，不推送、不联网、不改分支。
 
-  python -I tools/pr_recheck.py --tested-base <检查时的主线> --head <PR head> [--main origin/main]
-                                [--tested-head <检查时的 PR head>] [--repo .] [--json]
+  python -I tools/pr_recheck.py --tested-base <检查时的主线> --tested-head <检查时的 PR head>
+                                --head <当前 PR head> [--remote origin] [--main <remote>/main]
+                                [--repo .] [--json]
 
 --tested-base 和 --tested-head 取 PR 检查摘要里「实际检出提交」的第一、第二父提交。
+缺少 --tested-head 时无法判断 PR 是否变化，结论为未确认。--remote 指向上游仓库。
 脚本对比检查时的主线与当前主线，再与 PR 自身改动对照，分为以下情况：
 
   unchanged      主线未变，旧结果仍对应当前组合，无需复测
-  in_main        PR head 已包含在当前主线中，合并结果就是主线本身
+  in_main        PR head 已合入当前主线，合并结果就是主线本身，以主线自身的检查为准
   docs_only      主线只改了文档、笔记或任务记录，测试不读取这些文件，无需复测
   conflict       当前主线与 PR head 实际合并冲突，须由贡献者同步主线后再测
+  workflow_changed PR 改了 .github/workflows/，检查摘要由 PR 自己的工作流生成，不可信
+  merge_changed  主线内容未变或只改文档，但合并基点移动，实际合并结果的非文档文件与检查时不同
   head_changed   PR head 已不是检查时的提交
   base_rewritten 检查时的主线不再是当前主线的祖先
   same_file      两边改了同一文件
@@ -17,8 +21,10 @@
   interface      一边改动的 Python 文件导入了另一边改动的模块
   other_code     主线有其他代码改动，未发现直接耦合；路径不相交不能证明兼容，仍需复测
 
-退出码：0 无需复测，1 需在包含最新主线的实际合并结果上复测，3 合并冲突，2 参数或仓库无法确认。
-git merge-tree 只把合并结果写入对象库，不改引用、工作区或索引。
+无需复测的前提是：重新计算的检查时合并结果与当前合并结果在非文档文件上完全相同。
+退出码：0 无需复测，1 需在包含最新主线的实际合并结果上复测，3 合并冲突，
+2 未确认（缺少检查时的 PR head、提交取不到或没有共同祖先）。
+不改引用、索引和工作区；git merge-tree 会把合并结果写入对象库。
 """
 import argparse
 import ast
@@ -39,7 +45,9 @@ MANIFEST_PATTERNS = ('assets/templates.sha256', 'assets/templates/*', 'tools/ver
 NO_RETEST = ('unchanged', 'in_main', 'docs_only')
 LABELS = {
     'unchanged': '主线未变',
-    'in_main': 'PR 已在主线中',
+    'in_main': 'PR 已合入主线',
+    'workflow_changed': 'PR 改了检查工作流',
+    'merge_changed': '实际合并结果变化',
     'docs_only': '主线仅文档更新',
     'conflict': '实际合并冲突',
     'head_changed': 'PR head 已变化',
@@ -49,6 +57,13 @@ LABELS = {
     'interface': '跨文件接口变化',
     'other_code': '主线其他代码改动',
 }
+# 改检查工作流的 PR，其摘要由 PR 自己的工作流生成，不能据此沿用旧结果。
+WORKFLOW_PATTERNS = ('.github/workflows/*',)
+# 会把 git 指向别的仓库、索引或对象库的环境变量（例如在 git 钩子里运行时），一律不继承。
+REDIRECT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+                'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
+                'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM', 'GIT_REPLACE_REF_BASE',
+                'GIT_GRAFT_FILE', 'GIT_SHALLOW_FILE', 'GIT_QUARANTINE_PATH')
 EXIT = {'none': 0, 'retest': 1, 'unconfirmed': 2, 'conflict': 3}
 
 
@@ -57,7 +72,8 @@ class Unconfirmed(Exception):
 
 
 def git(repo, *args, ok=(0,)):
-    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0')
+    env = {k: v for k, v in os.environ.items() if k not in REDIRECT_ENV}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1')
     result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', *args],
                             capture_output=True, env=env)
     if result.returncode not in ok:
@@ -142,35 +158,42 @@ def merge_conflicts(repo, main, head):
     return fields[0], sorted(set(fields[1:])) if code else []
 
 
-def classify(repo, tested_base, main, head, tested_head=None):
+def classify(repo, tested_base, main, head, tested_head):
     """返回判断结果字典；git 信息不全时抛出 Unconfirmed。"""
-    tested_base, main, head = (commit(repo, r) for r in (tested_base, main, head))
-    tested_head = commit(repo, tested_head) if tested_head else None
+    if not tested_head:
+        raise Unconfirmed('缺少检查时的 PR head（摘要中实际检出提交的第二父提交），无法判断 PR 是否已变化')
+    tested_base, main, head, tested_head = (commit(repo, r) for r in (tested_base, main, head, tested_head))
     cases, reasons = [], []
 
     def add(case, reason):
         cases.append(case)
         reasons.append(f'{LABELS[case]}：{reason}')
 
-    if tested_head and tested_head != head:
+    def fork_of(a, b):
+        _, out = git(repo, 'merge-base', a, b, ok=(0, 1))
+        found = out.decode().strip()
+        if not found:
+            raise Unconfirmed(f'{a[:12]} 与 {b[:12]} 没有共同祖先')
+        return found
+
+    if tested_head != head:
         add('head_changed', f'检查时 {tested_head[:12]}，当前 {head[:12]}')
     rewritten = git(repo, 'merge-base', '--is-ancestor', tested_base, main, ok=(0, 1))[0] == 1
     if rewritten:
         add('base_rewritten', f'{tested_base[:12]} 不是 {main[:12]} 的祖先')
     main_files = changed(repo, tested_base, main)
-    _, out = git(repo, 'merge-base', main, head, ok=(0, 1))
-    fork = out.decode().strip()
-    if not fork:
-        raise Unconfirmed('主线与 PR head 没有共同祖先')
-    pr_files = changed(repo, fork, head)
+    pr_files = changed(repo, fork_of(main, head), head)
+    tested_pr_files = changed(repo, fork_of(tested_base, tested_head), tested_head)
     merged_tree, conflicts = None, []
     if not pr_files and git(repo, 'merge-base', '--is-ancestor', head, main, ok=(0, 1))[0] == 0:
-        add('in_main', f'{head[:12]} 是 {main[:12]} 的祖先，合并不改变主线')
-    elif not main_files and not rewritten:
-        if not cases:
-            add('unchanged', f'{main[:12]} 与检查时的主线内容相同')
+        add('in_main', f'{head[:12]} 是 {main[:12]} 的祖先，合并结果就是主线本身，以主线自身的检查为准')
     else:
+        workflows = sorted(f for f in pr_files | tested_pr_files if matches(f, WORKFLOW_PATTERNS))
+        if workflows:
+            add('workflow_changed', f'{"、".join(workflows)}；检查摘要由 PR 自己的工作流生成，不能据此沿用旧结果')
         merged_tree, conflicts = merge_conflicts(repo, main, head)
+        tested_tree = merge_conflicts(repo, tested_base, tested_head)[0]
+        moved = sorted(f for f in changed(repo, tested_tree, merged_tree) if not matches(f, DOC_PATTERNS))
         if conflicts:
             add('conflict', '、'.join(conflicts))
         same = sorted(main_files & pr_files)
@@ -188,10 +211,17 @@ def classify(repo, tested_base, main, head, tested_head=None):
         links += [f'主线 {a} 导入 PR 改动的 {b}' for a, b in coupled(repo, main, main_files, pr_files)]
         if links:
             add('interface', '；'.join(links))
-        if not main_code and not cases:
-            add('docs_only', '、'.join(sorted(main_files)))
-        elif not cases:
+        if cases:
+            pass
+        elif main_code:
             add('other_code', f'{len(main_code)} 个非文档文件，与 PR 路径不相交且未发现导入关系；路径不相交不能证明兼容')
+        elif moved:
+            # 主线内容未变或只改文档，但合并基点移动（如合入 PR 的部分提交后又撤销），合并结果已不同。
+            add('merge_changed', f'非文档文件与检查时的合并结果不同：{"、".join(moved)}')
+        elif not main_files:
+            add('unchanged', f'{main[:12]} 与检查时的主线内容相同，合并结果的非文档文件未变')
+        else:
+            add('docs_only', f'{"、".join(sorted(main_files))}；合并结果的非文档文件未变')
 
     if 'conflict' in cases:
         verdict = 'conflict'
@@ -243,13 +273,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='判断主线前进后 PR 是否需在新的合并结果上复测（只读）')
     parser.add_argument('--tested-base', required=True, help='检查时的主线：摘要中实际检出提交的第一父提交')
     parser.add_argument('--head', required=True, help='当前 PR head')
-    parser.add_argument('--main', default='origin/main', help='当前主线，默认 origin/main（请先自行 fetch）')
-    parser.add_argument('--tested-head', help='检查时的 PR head：摘要中实际检出提交的第二父提交')
+    parser.add_argument('--remote', default='origin', help='指向上游仓库的远程名，默认 origin')
+    parser.add_argument('--main', help='当前主线，默认 <remote>/main（请先按摘要命令 fetch）')
+    parser.add_argument('--tested-head', help='检查时的 PR head：摘要中实际检出提交的第二父提交；缺少时结论为未确认')
     parser.add_argument('--repo', default='.', help='本地仓库路径')
     parser.add_argument('--json', action='store_true', help='输出 JSON')
     args = parser.parse_args(argv)
     try:
-        result = classify(args.repo, args.tested_base, args.main, args.head, args.tested_head)
+        result = classify(args.repo, args.tested_base, args.main or f'{args.remote}/main', args.head,
+                          args.tested_head)
     except (Unconfirmed, OSError) as error:
         result = {'verdict': 'unconfirmed', 'reasons': [f'未确认：{error}']}
         print(json.dumps(result, ensure_ascii=False) if args.json else '\n'.join(result['reasons']))

@@ -19,11 +19,18 @@ GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
            'GIT_AUTHOR_DATE': '2026-01-01T00:00:00Z', 'GIT_COMMITTER_DATE': '2026-01-01T00:00:00Z'}
 
 
+def clean_env():
+    """去掉会把 git 指向别的仓库的变量，例如在 git 钩子里运行测试时。"""
+    env = {k: v for k, v in os.environ.items() if k not in pr_recheck.REDIRECT_ENV}
+    env.update(GIT_ENV)
+    return env
+
+
 def merge_tree_supported():
     if not shutil.which('git'):
         return False
     with TemporaryDirectory() as tmp:
-        env = dict(os.environ, **GIT_ENV)
+        env = clean_env()
         subprocess.run(['git', 'init', '-q', tmp], env=env, check=True)
         result = subprocess.run(['git', '-C', tmp, 'merge-tree', '-h'], env=env, capture_output=True)
         return b'--write-tree' in result.stdout + result.stderr
@@ -36,7 +43,7 @@ def template_rows(count, start=0):
 @unittest.skipUnless(merge_tree_supported(), '需要 git 2.38 以上的 merge-tree --write-tree')
 class RecheckTests(unittest.TestCase):
     def setUp(self):
-        self.env = mock.patch.dict(os.environ, GIT_ENV)
+        self.env = mock.patch.dict(os.environ, clean_env(), clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         tmp = TemporaryDirectory()
@@ -84,13 +91,12 @@ class RecheckTests(unittest.TestCase):
         return self.commit('主线', files, delete)
 
     def judge(self, head, main='main', tested_head=None):
-        return pr_recheck.classify(self.repo, self.base, main, head, tested_head)
+        return pr_recheck.classify(self.repo, self.base, main, head, tested_head or head)
 
     def test_main_unchanged_keeps_old_result(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         result = self.judge(head, tested_head=head)
         self.assertEqual((result['verdict'], result['cases']), ('none', ['unchanged']))
-        self.assertIsNone(result['merged_tree'])
 
     def test_docs_only_update_needs_no_retest(self):
         head = self.branch('pr', {'src/feature.py': 'from src.core import helper\n'})
@@ -210,14 +216,14 @@ class RecheckTests(unittest.TestCase):
         tested = self.commit('检查时的主线', {'src/other.py': 'VALUE = 2\n'})
         self.git('reset', '-q', '--hard', self.base)
         rewritten = self.commit('改写后的主线', {'src/other.py': 'VALUE = 3\n'})
-        result = pr_recheck.classify(self.repo, tested, rewritten, head)
+        result = pr_recheck.classify(self.repo, tested, rewritten, head, head)
         self.assertEqual(result['verdict'], 'retest')
         self.assertIn('base_rewritten', result['cases'])
 
     def test_cli_exit_codes_and_unconfirmed(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         run = lambda *args: pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base,
-                                             '--head', head, *args])
+                                             '--head', head, '--tested-head', head, *args])
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(run('--main', 'main', '--json'), 0)
         self.assertEqual(json.loads(out.getvalue())['cases'], ['unchanged'])
@@ -229,6 +235,58 @@ class RecheckTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(run('--main', 'does-not-exist'), 2)
         self.assertIn('未确认', out.getvalue())
+
+    def test_merge_then_revert_on_main_changes_merge_result(self):
+        """主线合入 PR 第一个提交后又撤销：主线内容不变，但合并基点前移，实际合并结果丢掉该改动。"""
+        self.git('checkout', '-q', '-b', 'pr', self.base)
+        first = self.commit('PR 第一步', {'src/feature.py': 'A = 2\n'})
+        head = self.commit('PR 第二步', {'src/other.py': 'VALUE = 2\n'})
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-ff', '--no-edit', first)
+        self.git('revert', '--no-edit', '-m', '1', 'HEAD')
+        tested = pr_recheck.merge_conflicts(self.repo, self.base, head)[0]
+        for extra in ({}, {'README.md': '新说明\n'}):
+            with self.subTest(docs=bool(extra)):
+                if extra:
+                    self.on_main(extra)
+                result = self.judge(head)
+                self.assertEqual(result['verdict'], 'retest')
+                self.assertIn('merge_changed', result['cases'])
+                self.assertIn('src/feature.py', result['reasons'][result['cases'].index('merge_changed')])
+                blob = lambda tree: self.git('cat-file', 'blob', f'{tree}:src/feature.py')
+                self.assertEqual(blob(tested), 'A = 2')
+                self.assertNotIn('src/feature.py', self.git('ls-tree', '-r', '--name-only', result['merged_tree']))
+
+    def test_missing_tested_head_is_unconfirmed(self):
+        old = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        self.git('checkout', '-q', 'pr')
+        new = self.commit('PR 新提交', {'src/feature.py': 'X = 2\n'})
+        self.git('checkout', '-q', 'main')
+        with self.assertRaises(pr_recheck.Unconfirmed):
+            pr_recheck.classify(self.repo, self.base, 'main', new, None)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base, '--head', new,
+                                    '--main', 'main'])
+        self.assertEqual(code, 2)
+        self.assertIn('未确认', out.getvalue())
+        self.assertNotEqual(old, new)
+
+    def test_pr_editing_workflow_always_needs_retest(self):
+        """PR 改了检查工作流时，摘要由 PR 自己的工作流生成，不能据此沿用旧结果。"""
+        for name in ('.github/workflows/pr-tests.yml', '.github/workflows/other.yml'):
+            with self.subTest(name=name):
+                head = self.branch(f'pr-{len(name)}', {name: 'on: pull_request\n'})
+                result = self.judge(head)
+                self.assertEqual(result['verdict'], 'retest')
+                self.assertIn('workflow_changed', result['cases'])
+                self.assertNotIn('unchanged', result['cases'])
+
+    def test_git_redirect_variables_are_ignored(self):
+        head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        bogus = str(self.repo / 'not-a-repo')
+        with mock.patch.dict(os.environ, {'GIT_DIR': bogus, 'GIT_WORK_TREE': bogus,
+                                          'GIT_INDEX_FILE': bogus + '/index'}):
+            self.assertEqual(self.judge(head)['cases'], ['unchanged'])
 
     def test_judgement_is_read_only(self):
         head = self.branch('pr', {'src/core.py': 'def helper():\n    return 2\n'})
@@ -249,6 +307,11 @@ class WorkflowTests(unittest.TestCase):
         for needle in ('github.event.pull_request.head.sha', 'github.event.pull_request.base.sha',
                        'git cat-file -p', 'GITHUB_STEP_SUMMARY', '未确认', 'tools/pr_recheck.py'):
             self.assertIn(needle, text)
+        # 强制推送后普通 fetch 会被拒绝并留下旧的 PR 引用，必须用 + 覆盖。
+        self.assertIn('+main:refs/remotes/${remote}/main', text)
+        self.assertIn('+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-', text)
+        self.assertIn('--remote ${remote}', text)
+        self.assertIn('--tested-head', text)
         self.assertLess(text.index('Record tested versions'), text.index('Run offline tests'))
 
 

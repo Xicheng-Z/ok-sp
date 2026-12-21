@@ -34,8 +34,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPO: ${{ github.repository }}
         run: |
           set -u
+          remote='origin'
           na='未确认'
           show() { if [ -n "${1:-}" ]; then printf '`%s`' "$1"; else printf '%s' "$na"; fi; }
           checked=$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)
@@ -62,11 +64,12 @@ jobs:
             echo "| 检出的 PR head（第二父提交） | $(show "$p2")，与事件 head $(same "$p2" "$PR_HEAD") |"
             echo
             echo '测试的是 GitHub 生成的合并结果，以两个父提交为准，结论只对这一组合有效。'
-            echo '「Re-run jobs」复用同一合并提交，不代表新主线。主线前进后用下列命令判断是否需要复测：'
+            echo '「Re-run jobs」复用同一合并提交，不代表新主线。本摘要由 PR 自身的工作流生成；PR 改了 .github/workflows/ 时不能据此沿用旧结果。'
+            echo "主线前进后用下列命令判断是否需要复测。\`${remote}\` 指上游仓库 $(show "${REPO:-}")，远程名不同时一并修改命令中的远程名："
             echo
             echo '```'
-            echo "git fetch origin main ${p1:-} ${p2:-} \"pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/origin/pr-${PR_NUMBER:-<PR 号>}\""
-            echo "python -I tools/pr_recheck.py --tested-base ${p1:-<第一父提交>} --tested-head ${p2:-<第二父提交>} --head origin/pr-${PR_NUMBER:-<PR 号>} --main origin/main"
+            echo "git fetch ${remote} +main:refs/remotes/${remote}/main ${p1:-} ${p2:-} \"+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-${PR_NUMBER:-<PR 号>}\""
+            echo "python -I tools/pr_recheck.py --remote ${remote} --tested-base ${p1:-<第一父提交>} --tested-head ${p2:-<第二父提交>} --head ${remote}/pr-${PR_NUMBER:-<PR 号>}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
