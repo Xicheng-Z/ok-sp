@@ -351,6 +351,19 @@ class ChooseDialogOffscreenTests(unittest.TestCase):
         self.assertIn("重新验证", observed["foreground_tooltip"])
 
 
+    def test_choose_preserves_existing_application(self):
+        from PySide6.QtWidgets import QApplication
+        existing = QApplication.instance()
+        app = existing or QApplication([])
+        try:
+            for _ in range(2):
+                result, _ = self._run_choose(lambda dialog, observed: dialog.reject(), windows_found=[])
+                self.assertIsNone(result)
+                self.assertIs(QApplication.instance(), app)
+        finally:
+            if existing is None and QApplication.instance() is app:
+                app.shutdown()
+
     def test_offscreen_detected_game_cancel_returns_none_without_binding_or_starting(self):
         row = (100, "SilverPalace ", GAME_EXE, "C:/mock/bin/" + GAME_EXE)
         connect_game = Mock(side_effect=AssertionError("cancel must not bind/connect"))

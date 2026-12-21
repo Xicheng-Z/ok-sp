@@ -183,8 +183,11 @@ def choose(tools=False, allow_child_session=True):
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
-    app = QApplication([])
-    app.setWindowIcon(QIcon('assets/ok-sp.ico'))
+    app = QApplication.instance()
+    owns_app = app is None
+    if owns_app:
+        app = QApplication([])
+        app.setWindowIcon(QIcon('assets/ok-sp.ico'))
     errors = (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error)
     message = '离线工具和独立测试窗口不会操作游戏。'
     game_detected = False
@@ -342,5 +345,6 @@ def choose(tools=False, allow_child_session=True):
     finally:
         if cleanup is not None:
             cleanup()
-        app.shutdown()
+        if owns_app:
+            app.shutdown()
     return result
