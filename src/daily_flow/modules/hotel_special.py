@@ -282,7 +282,27 @@ def souvenir_names(frame, task) -> tuple[str, str, str] | None:
     return tuple(''.join(_read(frame, task, x - 126, 390, x + 126, 485)) for x, _ in SOUVENIR_CENTERS)
 
 
-def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(), picked_tags=(), smart=None) -> tuple[str, tuple[int, int]] | None:
+def souvenir_selected_slot(frame) -> int | None:
+    """读取纪念品三选一当前唯一高亮的卡列索引 (0/1/2)；未选或冲突返回 None。"""
+    shape = getattr(frame, 'shape', ())
+    if len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3 or not hasattr(frame, '__array_interface__'):
+        return None
+
+    def lit_edge(x):
+        edge = frame[270:403, x:x + 32, :3].min(axis=2)
+        return ((edge > 179).sum() > 700 or
+                ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))
+
+    edges = [lit_edge(x) for x in (338, 654, 784, 1111, 1237, 1577)]
+    lit = [i for i in range(3) if edges[i * 2] and edges[i * 2 + 1]]
+    if len(lit) != 1:
+        return None
+    idx = lit[0]
+    other_edges = [v for i, v in enumerate(edges) if i // 2 != idx]
+    return None if any(other_edges) else idx
+
+
+def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(), picked_tags=(), smart=None, takeover=False) -> tuple[str, tuple[int, int]] | None:
     """核实免费三选一页。
 
     默认兼容原版选择第一张；开启智能选卡或提供当前队伍时，自动规避负面纪念品并按流派打分，
@@ -336,11 +356,23 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))
     edges = [lit_edge(x) for x in (338, 654, 784, 1111, 1237, 1577)]
+    button = choice_button(frame, task, '纪念品')
+    if takeover and selected_x is None and button == '确认':
+        current_idx = souvenir_selected_slot(frame)
+        if current_idx is None:
+            return None
+        point = SOUVENIR_CENTERS[target_idx]
+        remember_selection(task, '纪念品', point[0], names, target_idx)
+        info_set = getattr(task, 'info_set', None)
+        if strategy is not None and callable(info_set):
+            info_set('旅馆选卡策略', strategy.reason)
+        if current_idx != target_idx:
+            return '选择纪念品', point
+        return '确认纪念品', CHOICE_CONFIRM
     other_edges = [v for i, v in enumerate(edges) if i // 2 != target_idx]
     if any(other_edges):
         return None
     target_edges = edges[target_idx * 2:target_idx * 2 + 2]
-    button = choice_button(frame, task, '纪念品')
     if selected_x is None and button == '选择' and not any(target_edges):
         point = SOUVENIR_CENTERS[target_idx]
         remember_selection(task, '纪念品', point[0], names, target_idx)

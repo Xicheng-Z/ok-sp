@@ -10,7 +10,8 @@ class HotelTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '希尔伯特旅馆（实验）'
-        self.description = ('实验功能，自动选人默认关闭。请从大世界、主菜单或旅馆大厅开始，避免从选人页接手时登记到错误难度。'
+        self.description = ('实验功能，自动选人默认关闭。支持从大世界、主菜单、旅馆大厅、选卡、战斗或房间内接手；'
+                            '从选人页直接接手时未核实难度不会自动登记。'
                             '按设置选择辉煌岁月难度，优先走战斗门，并按主控与流派智能选择催化剂、'
                             '礼宾卡和免费纪念品。跳过补给商人，已进店则退出，不购买。识别到退房结算页后退出，不重新挑战。按住 F10 停止。')
         for option in (combat.SINGLE, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):

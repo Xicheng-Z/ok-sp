@@ -741,3 +741,136 @@ class HotelFlowTests(unittest.TestCase):
         msg, actions = self.simulate(frames, count=1)
         self.assertEqual(actions, ['w'])
         self.assertIn('非免费', msg)
+
+    def test_opening_catalyst_without_room_number_and_first_room_preserves_dedup(self):
+        """复现 17:23 登记后无房号卡在催化剂页，并核验进入首房时不清空防重记录。"""
+        # 登记难度 I -> 立即出现开局催化剂（无房号）-> 重复帧/换序帧不二次确认 -> 首房出现同组不重选 -> 新组可继续。
+        scenes = [
+            scene('register'),
+            scene('c'), scene('cc'), scene('cc'),
+            scene('c'), scene('cc'),  # 同组残留，无房号时也不能重复确认
+            scene('unknown', (1, 10), 'I'),  # 首房号出现
+            scene('c'), scene('cc'),  # 同组再现，首房不能清掉刚确认的防重记录
+            scene('c2'), scene('cc2'),  # 真正新的一组，允许选择并确认一次
+            scene('paid'),
+        ]
+        msg, actions = self.simulate(scenes, config={'旅馆自动选人': False, '旅馆智能选卡': True})
+        self.assertEqual(actions, ['hotel_登记入住难度I', 'hotel_选择催化剂', 'f', 'hotel_选择催化剂', 'f'])
+        self.assertIn('非免费', msg)
+
+    def test_direct_start_on_free_card_pages_without_room_or_registration(self):
+        for kind_scene, confirm_scene, expected_pick in (
+            ('c', 'cc', 'hotel_选择催化剂'),
+            ('l', 'lc', '2'),
+            ('souvenir', 'souvenir_ok', '1'),
+        ):
+            with self.subTest(kind=kind_scene):
+                msg, actions = self.simulate([scene(kind_scene), scene(confirm_scene), scene(confirm_scene), scene('paid')])
+                self.assertEqual(actions, [expected_pick, 'f'])
+                self.assertIn('非免费', msg)
+
+    def test_catalyst_during_door_transition_is_handled_without_duplicate_confirm(self):
+        scenes = [
+            scene('door', (1, 9), 'I'),
+            scene('c'), scene('cc'), scene('cc'),
+            scene('door', (2, 9), 'I'),
+            scene('paid'),
+        ]
+        msg, actions = self.simulate(scenes)
+        self.assertEqual(actions, ['w', 'hotel_选择催化剂', 'f', 'w'])
+        self.assertIn('非免费', msg)
+
+    def test_direct_start_in_combat_and_combat_vetoes_card_selection(self):
+        # 直接在隐藏房号的战斗画面启动，应立刻接手战斗并在战后继续选卡。
+        msg, actions = self.simulate([scene('battle'), scene('c'), scene('cc'), scene('paid')])
+        self.assertEqual(actions, ['combat', 'hotel_选择催化剂', 'f'])
+        self.assertIn('非免费', msg)
+
+        # 同时出现战斗特征时，战斗冲突优先，不误选卡。
+        with patch.object(hotel.hotel_cards, 'cards_action', return_value=('选择催化剂', (960, 512))):
+            _, actions = self.simulate([scene('battle'), scene('paid')])
+            self.assertEqual(actions, ['combat'])
+
+    def test_direct_start_on_already_selected_real_card_frame_confirms_once_only(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        for x in (506, 962, 1416):
+            frame[780:797, x - 5:x + 5] = 192
+            frame[501:510, x - 105:x + 105] = 209
+        for x in (796, 1126):
+            frame[270:403, x:x + 4] = 233
+        frame[958:1016, 1560:1870] = (186, 218, 238)
+        frame[976:1000, 1679:1699] = 28
+        paid_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        frames = iter([frame] * 8 + [paid_frame] * 3)
+        now = [0.0]
+        actions = []
+        window = SimpleNamespace(hwnd=17)
+        task = SimpleNamespace(
+            config={'旅馆自动选人': False, '旅馆智能选卡': True, '旅馆选牌策略': '固定中间'},
+            ocr=Mock(),
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: next(frames, paid_frame),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: actions.append('esc'),
+            hotel_scroll=lambda check, n, v: 0,
+            click_client=lambda label, pt, check: (check(), actions.append(label)),
+            activity_keys=lambda keys, sec, check, release_when=None: (check(), actions.append(keys[0])),
+            hotel_turn=lambda d, check: 'turned',
+        )
+        special_labels = {
+            hotel.hotel_special.ROOM_TITLE: ('催化剂选择',),
+            hotel.hotel_special.CHOICE_LABEL: ('F确认',),
+        }
+        card_words = {
+            (1345, 29, 1479, 87): ('查看催化剂',),
+            (506 - 126, 426, 506 + 126, 490): ('沸腾矾',),
+            (962 - 126, 426, 962 + 126, 490): ('生水银',),
+            (1416 - 126, 426, 1416 + 126, 490): ('水蓝贝',),
+        }
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.hotel_door, 'room_evidence', return_value=(None, None)),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f is paid_frame else None),
+            patch.object(hotel.hotel_special, '_read', side_effect=lambda f, t, *b: special_labels.get(b, ()) if f is frame else ()),
+            patch.object(hotel.hotel_cards, '_read', side_effect=lambda f, t, *b: card_words.get(b, ()) if f is frame else ()),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        # 即使画面停留在已选卡页多帧，也只按一次 F，绝不重复确认。
+        self.assertEqual(actions, ['f'])
+        self.assertIn('非免费', msg)
+
+    def test_direct_start_on_phone_dialogue_or_summary_exit_takes_over(self):
+        special = hotel.hotel_special
+        with patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a: ('电话对白·接听', (960, 1004)) if f[0] == 'talk' else None):
+            _, actions = self.simulate([scene('unknown', (5, 9), 'I'), scene('talk'), scene('paid')])
+            self.assertEqual(actions, ['hotel_电话对白·接听'])
+        with patch.object(special, 'summary_exit',
+                          side_effect=lambda f, *a: special.SUMMARY_EXIT if f[0] == 'end' else None):
+            msg, actions = self.simulate([scene('unknown', (9, 9), 'I'), scene('end')])
+            self.assertEqual(actions, ['hotel_退出退房结算'])
+            self.assertIn('退出', msg)
+
+    def test_first_room_observe_preserves_pre_room_card_dedup(self):
+        r = HotelProgress()
+        r.sent.add('确认催化剂')
+        r.buff_groups['催化剂'] = [('沸腾矾', '生水银', '水蓝贝')]
+        self.assertFalse(r.observe((1, 12)))
+        self.assertTrue(r.observe((1, 12)))
+        self.assertIn('确认催化剂', r.sent)
+        self.assertFalse(r.new_buff_group('催化剂', ('水蓝贝', '沸腾矾', '生水银')))
+        self.assertTrue(r.new_buff_group('催化剂', ('火欧珀', '猛火油', '日出红')))
+        r.door_walked = True
+        self.assertFalse(r.observe((2, 12)))
+        self.assertTrue(r.observe((2, 12)))
+        self.assertEqual(r.sent, set())

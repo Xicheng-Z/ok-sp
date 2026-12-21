@@ -270,19 +270,23 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
                              ('确认纪念品', hotel_special.CHOICE_CONFIRM))
 
     def test_run_hotel_performs_roster_selection_and_passes_team_to_card_scoring(self):
-        self._run_roster('最低')
+        self._run_roster('最低', via_registration=True)
+
+    def test_direct_roster_takeover_with_lowest_tier_never_registers_unverified_difficulty(self):
+        self._run_roster('最低', via_registration=False)
 
     def test_unconfirmed_highest_difficulty_stops_before_roster_input(self):
         for mode in ('最高', '最高-X'):
-            self._run_roster(mode)
+            self._run_roster(mode, via_registration=False)
 
-    def _run_roster(self, mode):
+    def _run_roster(self, mode, *, via_registration=False):
         team = TeamState('cinderella', ('cinderella', 'tinsley', 'cynthia-ii', 'firtho'), 'hotel_slots', 0.95)
         decisions = {
             'roster1': hotel_roster.RosterDecision(True, 'select_card', ('上阵1号位灰姑娘', (106, 185)), reason='上阵1号位'),
             'roster_done': hotel_roster.RosterDecision(True, 'register', ('选人登记入住', HOTEL_REGISTER_BUTTON), team=team, reason='完成'),
         }
-        scenes = [('roster1', None, None)] * 5 + [('roster_done', None, None)] * 5 + [('paid', (1, 8), 'I')] * 4
+        prefix = [('reg_i', None, None)] * 5 if via_registration else []
+        scenes = prefix + [('roster1', None, None)] * 5 + [('roster_done', None, None)] * 5 + [('paid', (1, 8), 'I')] * 4
         frames = iter(scenes)
         now = [0.0]
         actions = []
@@ -310,7 +314,7 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
             patch.object(hotel.hotel_roster, 'roster_action', side_effect=lambda f, *a, **kw: decisions.get(f[0])),
-            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, *a: ('登记入住难度I', (1518, 988)) if f[0] == 'reg_i' else None),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
             patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if f[0] == 'paid' else None),
         ):
@@ -319,8 +323,12 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             self.assertIn('最高', msg)
             self.assertEqual(actions, [])
             return
+        if not via_registration:
+            self.assertIn('无法核实当前已选难度', msg)
+            self.assertNotIn('hotel_选人登记入住', actions)
+            return
         self.assertEqual(msg, '停止')
-        self.assertEqual(actions, ['hotel_上阵1号位灰姑娘', 'hotel_选人登记入住'])
+        self.assertEqual(actions, ['hotel_登记入住难度I', 'hotel_上阵1号位灰姑娘', 'hotel_选人登记入住'])
         self.assertEqual(task._hotel_team, team)
 
 

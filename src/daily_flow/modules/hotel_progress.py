@@ -37,11 +37,13 @@ class HotelProgress:
             if not self.door_walked or raw != (current + 1, total):
                 self.conflict = True
                 return False
+        was_none = self.room is None
         self.room = raw
         self.door_walked = False
         # A battle/cards started provisionally after seeing the transition
         # belong to the newly verified room, not a second copy of that room.
-        if not self.provisional:
+        # Pre-room card dedup records also survive into the first confirmed room.
+        if not self.provisional and not was_none:
             self._reset_actions()
         self.provisional = False
         return True

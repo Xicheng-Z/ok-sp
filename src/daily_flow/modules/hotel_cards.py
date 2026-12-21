@@ -32,7 +32,37 @@ def group_names(frame, task, kind):
     return canonical if len(set(canonical)) == 3 else None
 
 
-def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, preferred_tags=(), picked_tags=(), smart=None) -> tuple[str, tuple[int, int]] | None:
+def _edge_stats(frame, kind):
+    def light(x, y, r, b):
+        return frame[y:b, x:r, :3].min(axis=2)
+
+    edges = [light(x, 270, r, 403) for x, r in (
+        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1571, 1606))]
+    if kind == '礼宾卡':
+        white = [edge > 220 for edge in edges]
+        bright = [mask.any(axis=1).sum() for mask in white]
+        conflict = [(mask[:, :-1] & mask[:, 1:]).any(axis=1).sum() for mask in white]
+        return bright, conflict, 50, 65
+    bright = [(edge > 179).sum() for edge in edges]
+    return bright, bright, 60, 180
+
+
+def selected_slot(frame, kind) -> int | None:
+    """读取当前页面唯一高亮的卡列索引 (0/1/2)；未选、单边亮或多列高亮均返回 None。"""
+    shape = getattr(frame, 'shape', ())
+    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not hasattr(frame, '__array_interface__') or kind not in BUFF_KINDS):
+        return None
+    bright, conflict, dark_limit, lit_limit = _edge_stats(frame, kind)
+    lit = [i for i in range(3) if min(bright[i * 2], bright[i * 2 + 1]) > lit_limit]
+    if len(lit) != 1:
+        return None
+    idx = lit[0]
+    other_edges = [v for i, v in enumerate(conflict) if i // 2 != idx]
+    return idx if max(other_edges) <= dark_limit else None
+
+
+def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, preferred_tags=(), picked_tags=(), smart=None, takeover=False) -> tuple[str, tuple[int, int]] | None:
     """识别催化剂/礼宾卡三选一页。
 
     先按用户设置筛选候选，智能评分只在同一优先级内生效，
@@ -86,7 +116,7 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         if selected_x not in CLICK_X:
             return None
         target_idx = CLICK_X.index(selected_x)
-    elif mode in hotel_policy.OPTIONS[:2] and smart is not False:
+    elif mode in hotel_policy.OPTIONS[:2]:
         names = card_names(frame, task, kind)
         slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
                                         track=cfg.get(hotel_policy.TRACK, '通用'))
@@ -105,17 +135,18 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     # 金色礼宾卡悬停时有大片金边，选中才有贯穿两侧的近白色光条。
     # 金边闪烁时单列高光可超过半数行。冲突检查要求横向相邻的白光，
     # 确认仍须同一目标两边都发亮，兼容缩放后的细白线。
-    edges = [light(x, 270, r, 403) for x, r in (
-        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1571, 1606))]
-    if kind == '礼宾卡':
-        white = [edge > 220 for edge in edges]
-        bright = [mask.any(axis=1).sum() for mask in white]
-        conflict = [(mask[:,:-1] & mask[:,1:]).any(axis=1).sum() for mask in white]
-        dark_limit, lit_limit = 50, 65
-    else:
-        bright = [(edge > 179).sum() for edge in edges]
-        conflict = bright
-        dark_limit, lit_limit = 60, 180
+    bright, conflict, dark_limit, lit_limit = _edge_stats(frame, kind)
+    if takeover and selected_x is None and button == '确认':
+        current_idx = selected_slot(frame, kind)
+        if current_idx is None:
+            return None
+        remember_selection(task, kind, CLICK_X[target_idx], names, target_idx)
+        info_set = getattr(task, 'info_set', None)
+        if strategy is not None and callable(info_set):
+            info_set('旅馆选卡策略', strategy.reason)
+        if current_idx != target_idx:
+            return '选择' + kind, CARD_CENTERS[target_idx]
+        return '确认' + kind, CHOICE_CONFIRM
     other_edges = [v for i, v in enumerate(conflict) if i // 2 != target_idx]
     if max(other_edges) > dark_limit:
         return None

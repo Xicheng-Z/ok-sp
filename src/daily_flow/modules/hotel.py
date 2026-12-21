@@ -250,7 +250,7 @@ def run_hotel(task, native, lease, journal):
         return frame, hit
 
     run = HotelProgress()
-    prepared = authorized = registered = roster_registered = False
+    prepared = authorized = registered = roster_registered = difficulty_confirmed = False
     expected = hotel_difficulty.target(task.config, None)
     last_tier_room = None
     previous = last_entry = last_problem = None
@@ -338,6 +338,10 @@ def run_hotel(task, native, lease, journal):
             save(name='旅馆待接手', frame=frame)
         return message
 
+    def is_real_frame(cur_frame):
+        shape = getattr(cur_frame, 'shape', ())
+        return len(shape) == 3 and shape[:2] == (1080, 1920) and shape[2] >= 3 and hasattr(cur_frame, '__array_interface__')
+
     def free_choice(frame, reason):
         souvenir = reason == hotel_special.SOUVENIR_STOP
         if reason and not souvenir:
@@ -356,6 +360,11 @@ def run_hotel(task, native, lease, journal):
                 if cards and cards[0].startswith('选择') and cards[0][2:] in hotel_cards.BUFF_KINDS - {kind}:
                     return cards
             return cards if cards and cards[0] == '确认' + kind else None
+        if is_real_frame(frame):
+            cards = reader(frame, task, takeover=True)
+            if cards and cards[0][:2] in ('选择', '确认'):
+                return cards
+            return None
         cards = reader(frame, task)
         return cards if cards and cards[0].startswith('选择') else None
 
@@ -399,17 +408,39 @@ def run_hotel(task, native, lease, journal):
         if '退房离店' in run.sent:
             # F 仅派发一次。切页时不再接管战斗、选牌、商店或寻门。
             return hotel_special.summary_exit(frame,task,run.room) if not reason and raw is None else None
-        if not run.room and not registered and not reason and raw is None:
-            if hotel_special.summary_exit(frame,task):
+        if not reason and raw is None and (not registered or run.room):
+            if hotel_special.summary_exit(frame,task,run.room):
                 return hotel_special.SUMMARY_EXIT
         if reason == hotel_special.SHOP_PAGE:
             if (run.room and authorized) or hotel_special.hotel_shop_identity(frame, task):
                 return hotel_special.SHOP_EXIT
             return None
         if reason == hotel_special.SOUVENIR_STOP:
-            if run.room and authorized:
-                return free_choice(frame, reason)
+            return free_choice(frame, reason)
+        # 战斗冲突优先于免费选卡：战斗帧不调用三选一策略或读取卡名。
+        can_detect_combat = is_real_frame(frame) or type(detector).__name__ != 'Player'
+        in_combat = (not reason and can_detect_combat and detector.step(frame, task, hit)['page'] == 'combat')
+        if in_combat:
+            if run.room:
+                if authorized and (not run.door_walked or (raw is None and run.room[0] < run.room[1])):
+                    return '旅馆战斗', 'combat'
+                if not authorized:
+                    diagnose('难度或接手状态未确认', raw)
+                return None
+            if registered or expected is not None:
+                return '旅馆战斗', 'combat'
+            diagnose('战斗接手未核实难度档位', raw)
             return None
+        if not reason:
+            choice = free_choice(frame, reason)
+            if choice:
+                diagnose('已识别免费选卡页', raw, detail=f'动作={choice[0]}')
+                return choice
+            if (raw is None and is_real_frame(frame)
+                    and callable(getattr(task, 'ocr', None))
+                    and ''.join(_read(frame, task, *hotel_special.ROOM_TITLE)) in ('催化剂选择', '礼宾卡选择', '纪念品选择')):
+                diagnose('选卡页要素未齐，继续复读', raw)
+                return None
         if not run.room:
             nonlocal roster_ready_msg
             if roster_registered:
@@ -426,6 +457,9 @@ def run_hotel(task, native, lease, journal):
                     update_team(decision.team)
                 if decision.status == 'ready' and not task.config.get(hotel_roster.CFG_AUTO_REGISTER, True):
                     roster_ready_msg = f'已完成旅馆选人排位（{decision.reason}），等待外部脚本接管。'
+                    return None
+                if decision.status == 'register' and not difficulty_confirmed:
+                    roster_ready_msg = f'从选人页直接接手无法核实当前已选难度是否为 {expected}，未点击登记入住，请人工确认难度或从旅馆大厅/登记页启动。'
                     return None
                 if decision.status == 'blocked':
                     task.info_set('旅馆选人', decision.reason)
@@ -446,7 +480,7 @@ def run_hotel(task, native, lease, journal):
             return None
         if raw is None:
             if (not reason and not run.door_walked and not run.pending_card
-                    and '电话开启随机事件' in run.sent and '确认纪念品' not in run.sent):
+                    and '确认纪念品' not in run.sent):
                 dialogue = hotel_special.phone_dialogue(frame, task, run.room)
                 if dialogue:
                     return dialogue
@@ -563,19 +597,14 @@ def run_hotel(task, native, lease, journal):
                 if event:
                     return event
             diagnose('已读到当前房号，但未见选门提示', raw)
-        # 先核对战斗 HUD。战斗帧不调用三选一策略或读取卡名。
-        if detector.step(frame, task, hit)['page'] == 'combat':
-            if not run.door_walked or (raw is None and run.room[0] < run.room[1]):
-                return '旅馆战斗', 'combat'
         if not run.door_walked or run.provisional:
-            choice = free_choice(frame, reason)
-            if not choice and not reason:
+            if not reason:
                 overlay = event_overlay(frame,raw)
                 if overlay:
                     return overlay
-            if (choice or reason or not use_step_turn or turns or run.door_walked
+            if (reason or not use_step_turn or turns or run.door_walked
                     or track.kind or track.block_search or in_shop_room or not can_check_exit(raw)):
-                return choice
+                return None
             if hotel_door.left_curtain(frame):
                 return '复核左侧光幕', 'left_small'
         return None
@@ -585,17 +614,14 @@ def run_hotel(task, native, lease, journal):
             return '房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动。'
         if raw is not None and tier not in (None, expected):
             return f'当前显示难度 {tier}，与目标难度 {expected} 不符，已停止。'
-        reason = hotel_special.stop_reason(frame, task)
-        if run.room or registered or shop_wait or reason == hotel_special.SHOP_PAGE:
-            return reason
-        return None
+        return hotel_special.stop_reason(frame, task)
 
     def signature_for(frame, raw, tier, action):
         names = None
         if action and action[0] == '复核左侧光幕':
             x, y = hotel_door.left_curtain(frame)
             names = round(x/24), round(y/24)
-        if action and action[0].startswith('选择') and action[0][2:] in hotel_cards.BUFF_KINDS:
+        if action and action[0][:2] in ('选择', '确认') and action[0][2:] in hotel_cards.BUFF_KINDS:
             kind = action[0][2:]
             if '确认' + kind in run.sent:
                 names = hotel_cards.group_names(frame, task, kind)
@@ -687,14 +713,15 @@ def run_hotel(task, native, lease, journal):
         move = target in MOVE_TARGETS or checkout_move
         pending_battle = target == 'combat' and run.door_walked and not run.provisional
         signature = signature_for(frame, raw, tier, action)
-        next_group = (label.startswith('选择') and label[2:] in hotel_cards.BUFF_KINDS
+        is_card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品')
+        next_group = (label[:2] in ('选择', '确认') and label[2:] in hotel_cards.BUFF_KINDS
                       and '确认' + label[2:] in run.sent)
         if next_group and not run.new_buff_group(label[2:], signature[3]):
             previous = None
             task.sleep(.12)
             continue
-        repeated = ((run.room and not move and not pending_battle and label in run.sent)
-                    or (not run.room and last_entry and label == last_entry[0]))
+        repeated = (((run.room or is_card_action) and not move and not pending_battle and label in run.sent)
+                    or (not run.room and not is_card_action and last_entry and label == last_entry[0]))
         # 只重试明确仍停在原页的无消费操作。确认、登记、旅行、返回均不可重复派发。
         retryable = (label in ('打开城中大事', '选择希尔伯特旅馆', '选择辉煌岁月层级',
                                 '进入希尔伯特旅馆', '开启旅馆战斗', '靠近随机事件', '对准事件电话', '横移靠近电话', '清空编队')
@@ -1061,22 +1088,27 @@ def run_hotel(task, native, lease, journal):
                     if buff_kind:
                         run.buff_groups.setdefault(buff_kind, []).append(group_names or run.pending_names)
                     # 只用已成功执行的选择，不用中间 OCR 过渡帧留下的候选。
-                    task._hotel_last_choice = run.pending_choice
-                    picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
+                    if run.pending_card is not None:
+                        task._hotel_last_choice = run.pending_choice
+                        pending_key = run.pending_card
+                    else:
+                        last_choice = getattr(task, '_hotel_last_choice', None)
+                        pending_key = last_choice[:2] if last_choice and last_choice[0] == label[2:] else None
+                    picked_tags.extend(hotel_strategy.consume_selection_tags(task, pending_key))
                     run.pending_card = run.pending_names = run.pending_choice = None
             if registering:
                 expected = label.removeprefix('登记入住难度')
-                registered = authorized = True
+                registered = authorized = difficulty_confirmed = True
                 task.info_set('旅馆目标难度', expected)
             if roster_submitting:
                 registered = roster_registered = True
-            if next_group:
+            if next_group and label.startswith('选择'):
                 run.sent.discard('确认' + label[2:])
                 repeated = False
         else:
             return stop('未确认旅馆操作。')
 
-        if run.room and not move:
+        if (run.room or is_card_action) and not move:
             run.sent.add(label)
         elif not run.room:
             last_entry = None if target == 'scroll' else action

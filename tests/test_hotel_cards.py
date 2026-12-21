@@ -257,3 +257,45 @@ class HotelCardsTests(unittest.TestCase):
             self.assertEqual(self.action(frame, '礼宾卡')[1][0], 1416)
             scorer.return_value.index = 1
             self.assertEqual(self.action(frame, '礼宾卡')[1][0], 506)
+
+    def test_selected_slot_and_takeover_reselects_wrong_card_or_confirms_target(self):
+        policy = hotel_cards.hotel_policy
+        self.task.config = {hotel_cards.CFG_SMART_CARDS: True, policy.MODE: '生存优先'}
+        names = ('火欧珀', '发烟硫', '猛火油')  # 生存优先应选左卡 0（火欧珀）
+        self.words.side_effect = lambda f, t, x, *args: (
+            ('查看催化剂',) if x == 1345 else (names[hotel_cards.NAME_X.index(x + 126)],))
+        self.labels[hotel_special.ROOM_TITLE] = ('催化剂选择',)
+        self.labels[hotel_special.CHOICE_LABEL] = ('F确认',)
+
+        # 中卡(idx=1)已高亮，但策略目标是左卡(idx=0)：接手模式应先切选左卡，禁止直接确认错误卡。
+        wrong = self.screen('催化剂', True)
+        self.assertEqual(hotel_cards.selected_slot(wrong, '催化剂'), 1)
+        self.assertEqual(hotel_cards.cards_action(wrong, self.task, takeover=True),
+                         ('选择催化剂', (506, 512)))
+
+        # 左卡(idx=0)唯一高亮且免费：接手模式可确认一次。
+        right = self.screen('催化剂', True)
+        right[270:403, 784:1139] = 30
+        for x in (350, 665):
+            right[270:403, x:x + 4] = 233
+        self.assertEqual(hotel_cards.selected_slot(right, '催化剂'), 0)
+        self.assertEqual(hotel_cards.cards_action(right, self.task, takeover=True),
+                         ('确认催化剂', hotel_special.CHOICE_CONFIRM))
+
+        # 多列同时高亮或出现费用栏时，接手模式一律拒绝确认。
+        conflict = right.copy()
+        conflict[270:403, 796:800] = 233
+        self.assertIsNone(hotel_cards.selected_slot(conflict, '催化剂'))
+        self.assertIsNone(hotel_cards.cards_action(conflict, self.task, takeover=True))
+        with patch.dict(self.labels, {hotel_special.CHOICE_COST: ('消耗60',)}):
+            self.assertIsNone(hotel_cards.cards_action(right, self.task, takeover=True))
+
+    def test_smart_false_kwarg_still_honors_policy_mode(self):
+        policy = hotel_cards.hotel_policy
+        self.task.config = {policy.MODE: '生存优先'}
+        self.words.side_effect = lambda f, t, x, *args: (
+            ('查看催化剂',) if x == 1345 else (('火欧珀', '发烟硫', '猛火油')[hotel_cards.NAME_X.index(x + 126)],))
+        self.labels[hotel_special.ROOM_TITLE] = ('催化剂选择',)
+        self.labels[hotel_special.CHOICE_LABEL] = ('确认',)
+        self.assertEqual(hotel_cards.cards_action(self.screen('催化剂'), self.task, smart=False),
+                         ('选择催化剂', (506, 512)))
