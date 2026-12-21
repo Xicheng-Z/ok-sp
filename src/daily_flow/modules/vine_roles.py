@@ -13,8 +13,20 @@ ROLES = {
 }
 
 
+# OCR 常把减号读成其他横线，统一为 '-'。中文「一」只在规则线索的减号位置按减号接受（见 _cue）。
+_DASHES = str.maketrans({c: '-' for c in '−－–—‐‑'})
+
+
 def _compact(text):
-    return ''.join(normalize('NFKC', text).split()).replace('−', '-').replace('－', '-')
+    return ''.join(normalize('NFKC', text).split()).translate(_DASHES)
+
+
+def _cue(cue, text):
+    """规则线索匹配。线索里的减号可被 OCR 读成「一」或漏读（#61），但不接受加号或其他数字。"""
+    if '-' not in cue:
+        return cue in text
+    pattern = '[-一]?'.join(re.escape(part) for part in cue.split('-'))
+    return re.search(pattern + r'(?![0-9])', text) is not None
 
 
 LOCKED_HINTS = ('知名度', '通关红蔷薇', '未解锁', '解锁条件', '解锁后')
@@ -30,7 +42,7 @@ def is_locked_hint(text):
 def role_from_rules(rules):
     text = _compact(rules)
     found = [role for role, (_, _, cues) in ROLES.items()
-             if all(s in text for s in cues)
+             if all(_cue(s, text) for s in cues)
              and (role != 1 or re.search(r'10(?:条|则)秘密线索', text))]
     return found[0] if len(found) == 1 else None
 
@@ -42,9 +54,10 @@ def role_from_name(text):
 
 
 def carousel_progress(text):
-    m = re.fullmatch(r'已通关([0-8])/([1-8])', _compact(text))
+    # 已通关数为 0 时 OCR 可能读成字母 O 或「〇」（#61）；分母仍须是数字并与角色关卡总数一致。
+    m = re.fullmatch(r'已通关([0-8Oo〇])/([1-8])', _compact(text))
     if m:
-        won, total = map(int, m.groups())
+        won, total = (0 if g in 'Oo〇' else int(g) for g in m.groups())
         if won <= total:
             return won, total
     return None

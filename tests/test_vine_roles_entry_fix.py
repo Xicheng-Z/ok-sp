@@ -94,16 +94,16 @@ class VineRolesEntryFixTests(unittest.TestCase):
             self.assertFalse(state['role_unlocked'])
             self.assertIn('尚未解锁', state['label'])
 
-        # 2) 按钮灰暗
+        # 2) 按钮灰暗但进度正常：不点；没有解锁条件文字，只报按钮未确认，不报未解锁（#61）
         self.frame[916:965, 1521:1828] = 45
         texts = {
             (240, 427, 611, 514): ROLE_RULES[2],
             (1500, 972, 1840, 1016): '已通关 0/3',
         }
         state = self._read(vine.Player(), marks, texts)
-        self.assertEqual(state['page'], 'stuck')
+        self.assertEqual(state['page'], 'unknown')
         self.assertNotIn('click', state)
-        self.assertFalse(state['role_unlocked'])
+        self.assertEqual(state['unconfirmed'], '按钮')
 
     def test_selected_status_without_printed_name_proves_role_but_is_not_chapter_progress(self):
         """左侧角色规则和挑战按钮归属的进度行来自同一帧；不依赖进程记忆。"""

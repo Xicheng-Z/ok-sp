@@ -47,11 +47,15 @@ VINE_WAIT_CAP = VINE_WAIT_SECONDS + VINE_EXTRA_ROUNDS * VINE_EXTRA_ROUND_SECONDS
 
 
 class _VineRecheckMiss(Exception):
-    """回合胜利发送前复核帧仍在同页或过渡（提示闪动、位置微移）：本次不点，继续观察。"""
+    """发送前复核帧仍在同页或过渡（回合胜利提示闪动、位置微移；入口页单帧证据暂缺）：本次不点，继续观察。"""
 
 
 # 回合胜利发送前复核连续未通过的上限；超过即停止，不点击。
 VINE_RECHECK_MISSES = 3
+# 红藤角色页、关卡页证据暂缺（按钮偏移、过渡动画、单帧 OCR 漏读）时读取新帧的上限（#61）。
+# 每次成功点击后重新计数；用完仍未确认就停止，并说明未确认的是角色、进度还是按钮。
+VINE_ENTRY_RECHECKS = 12
+VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
 
 
 def _vine_win_stage(hit):
@@ -184,6 +188,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     vine_stage = None
     redeal_logged = set()
     recheck_misses = 0
+    entry_misses = 0
     advancing = None
     stage_proposed = None
     stage_selection_sent = False
@@ -338,6 +343,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             raise RuntimeError('未复核当前角色通关与右箭头，未切换')
                     native.click_client('vine_next_role',arrow,role_guard)
                     role_flow.dispatch(chapter,monotonic())
+                    entry_misses = 0
                     task.info_set('红藤挑战角色','已点击下一位角色，等待核对角色和解锁进度')
                     continue
                 if monotonic()-role_flow.since >= 6:
@@ -396,6 +402,27 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         if race is not None and (page != 'race' or not state.get('keys')):
             race.release()
             accelerating = False
+        gap = state.get('unconfirmed') if mode == 'vine' and page == 'unknown' else None
+        where = state.get('where')
+        if gap and pending_hand is None and not (last_click and last_click[0] == where):
+            # 入口页证据暂缺：不点击，读取新帧复核；证据恢复后按原流程继续。刚点过同一页时
+            # 页面正在离开，仍按原等待处理。不改变 starting，开局自动切角色仍可用。
+            entry_misses += 1
+            previous = None
+            place = VINE_ENTRY_PAGES.get(where, '入口页')
+            detail = state.get('detail') or ''
+            if entry_misses >= VINE_ENTRY_RECHECKS:
+                save = getattr(task, 'screenshot', None)
+                if callable(save):
+                    guard()
+                    # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
+                    save(name='红藤入口核对', frame=frame)
+                return (f'红藤{place}{gap}未确认：{detail}（已读取 {entry_misses} 张新帧仍未恢复），'
+                        f'未点击，停止操作')
+            task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），'
+                                      f'读取新帧复核 {entry_misses}/{VINE_ENTRY_RECHECKS}，期间不点击')
+            task.sleep(.3)
+            continue
         if starting and page == 'unknown' and not state.get('reason'):
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
@@ -791,6 +818,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 and current.get('page') in ('round_win', 'unknown', 'transition')):
                             # 提示闪动或位置微移：本次不点、继续观察；确认换成其他页才按原规则停止。
                             raise _VineRecheckMiss()
+                        if (page in ('challenge', 'stage') and current.get('page') == 'unknown'
+                                and current.get('unconfirmed') and current.get('where') == page):
+                            # 入口页发送前复核遇到单帧证据暂缺（#61）：本次不点，按同一上限继续观察。
+                            raise _VineRecheckMiss(f"{current['unconfirmed']}未确认")
                         if not same_entry_action(state, current):
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')
@@ -811,16 +842,18 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return str(error)
                 changed, last_seen = resume_wait(blocked_at)
                 continue
-            except _VineRecheckMiss:
+            except _VineRecheckMiss as miss:
                 recheck_misses += 1
                 previous = None
+                what = str(miss) or '继续提示未确认'
                 if recheck_misses >= VINE_RECHECK_MISSES:
-                    return f'「{label}」继续提示未确认（发送前复核 {recheck_misses} 次未通过），未点击，停止操作'
-                task.info_set('牌局状态', f'继续提示未确认，发送前复核 {recheck_misses} 次未通过，本次不点击')
+                    return f'「{label}」{what}（发送前复核 {recheck_misses} 次未通过），未点击，停止操作'
+                task.info_set('牌局状态', f'{what}，发送前复核 {recheck_misses} 次未通过，本次不点击')
                 task.sleep(.06)
                 continue
             window_retry.clear()
             recheck_misses = 0
+            entry_misses = 0
             if mode == 'coffee' and hasattr(player, 'after_click'):
                 player.after_click(state, task)
             read_pass = 0

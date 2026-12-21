@@ -146,31 +146,53 @@ def _result(frame, task, hit):
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
 
+# 角色页挑战按钮的已核位置（模板命中中心）。NEAR 为停稳后才接受的小幅偏移范围（#61）。
+CHALLENGE_X = (1668, 1695)
+CHALLENGE_Y = (938, 941)
+CHALLENGE_NEAR = (936, 944)
+
+
+ROSE_STAGE_GAP = '关卡页红蔷薇立绘未确认'
+
+
+def entry_gap(where, item, detail, **extra):
+    """入口页（角色页 challenge、关卡页 stage）证据暂缺：不点击，由外层有限次读取新帧。
+
+    item 只取「角色」「进度」「按钮」，说明未确认的是哪一项。"""
+    return {'page': 'unknown', 'unconfirmed': item, 'where': where, 'detail': detail, **extra}
+
+
 def _stage(frame, match, chapter=None, *, rules_text=False):
-    """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。"""
-    unknown = {'page': 'unknown'}
+    """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。
+
+    证据暂缺时返回 entry_gap，说明缺的是角色（立绘或规则锚点）、进度（续局进度条）还是按钮。"""
     foreign = chapter is not None and chapter[0] != 1
     if not foreign and not match('stage_rose', 445, 793, 737, 944, threshold=.83):
-        return unknown
+        return entry_gap('stage', '角色', ROSE_STAGE_GAP)
     rule_box = (1428, 237, 1608, 303) if foreign else (1428, 154, 1608, 227)
     rules = match('stage_rules', *rule_box, threshold=.82)
     progress = match('stage_progress', 1570, 886, 1748, 949)
     finish = match('stage_finish', 1491, 946, 1627, 1030, threshold=.86)
     resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
     begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.81)
-    if (rules or (foreign and rules_text)) and resume and progress and finish and not begin:
+    anchored = rules or (foreign and rules_text)
+    if anchored and resume and progress and finish and not begin:
         label, point = '继续游戏', resume
     elif (begin and not (resume or progress or finish)
-          and (rules or (foreign and rules_text) or match('stage_rules', *rule_box, threshold=.85))):
+          and (anchored or match('stage_rules', *rule_box, threshold=.85))):
         # 只放宽免费新开局；原有新帧确认、按钮位置和亮度检查仍生效。
         label, point = '开始竞秘', begin
+    elif not anchored and (begin or resume):
+        return entry_gap('stage', '角色', '关卡页房间效果规则未读到')
+    elif resume and finish and not progress and not begin:
+        return entry_gap('stage', '进度', '关卡页续局进度未确认')
     else:
-        return unknown
+        return entry_gap('stage', '按钮', '关卡页开始或继续按钮未确认')
     x, y = point
     if not (975 <= y <= 1003 and abs(x-(1777 if resume else 1668)) <= 22):
-        return unknown
+        return entry_gap('stage', '按钮', f'关卡页「{label}」位置不符')
     if frame[y-16:y+16, x-74:x-51, :3].mean() < 165:
-        return unknown
+        return entry_gap('stage', '按钮', f'关卡页「{label}」未亮起')
     state = {'page': 'stage', 'click': point, 'label': label}
     if foreign:
         state['chapter'] = chapter
@@ -194,6 +216,7 @@ class Player:
         self.chapter = None
         self._expect_resume = False
         self.ongoing_owner = None
+        self._challenge_seen = None
         # 已提交出牌或弃牌、尚未确认新手牌时的等待阶段，只供外层诊断和有限复核：
         # count 数量未确认，second_frame 等待第二帧，transition 过场；剩余次数未确认由原因字段区分。
         self.wait_phase = None
@@ -319,6 +342,8 @@ class Player:
             self.strategy.role = self.chapter[0] if self.chapter else None
         self._confirmed = None
         self.wait_phase = 'transition' if self._submitted else None
+        # 上一张新帧的挑战按钮命中点，只在连续读到角色页时保留。
+        seen_button, self._challenge_seen = self._challenge_seen, None
         unknown = {'page': 'unknown'}
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
@@ -366,12 +391,15 @@ class Player:
                     return unknown
                 return state
 
-            chapter = chapter_from_stage(_text(frame, task, (455, 900, 817, 978)), self.chapter)
+            stage_rules = _text(frame, task, (455, 900, 817, 978))
+            chapter = chapter_from_stage(stage_rules, self.chapter)
+            gap = None
             if chapter is not None:
                 if chapter[0] == 1:
                     state = stage_action()
                     if state['page'] != 'unknown':
                         return state
+                    gap = state
                 else:
                     rules_text = _text(frame, task, (1464, 255, 1565, 285)) == '房间效果'
                     return stage_action(chapter, rules_text=rules_text)
@@ -379,7 +407,17 @@ class Player:
                 state = stage_action()
                 if state['page'] != 'unknown':
                     return state
-            return unknown
+                if chapter is not None or state.get('detail') != ROSE_STAGE_GAP:
+                    # 未读出角色时缺红蔷薇立绘不能说明当前是红蔷薇，改报规则未读出。
+                    gap = gap or state
+            if gap and gap.get('unconfirmed'):
+                return gap
+            if gap:
+                return unknown
+            seen = role_from_rules(stage_rules)
+            if seen is not None and self.chapter is not None and seen != self.chapter[0]:
+                return entry_gap('stage', '角色', '关卡页角色规则与已确认角色不一致')
+            return entry_gap('stage', '角色', '关卡页角色规则未读出')
         if match(WIN_BANNER[0], *WIN_BANNER[1], threshold=WIN_BANNER[2]):
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
@@ -395,17 +433,29 @@ class Player:
                 self._key = None
                 return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
             return unknown
+        carousel_gap = None
         if match('title', 56, 24, 318, 111, threshold=.82):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
-            btn_ok = bool(point and 1668 <= point[0] <= 1695 and 938 <= point[1] <= 941)
-            bright = (frame[916:965, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000
+            x_ok = bool(point and CHALLENGE_X[0] <= point[0] <= CHALLENGE_X[1])
+            near = x_ok and CHALLENGE_NEAR[0] <= point[1] <= CHALLENGE_NEAR[1]
+            # 原核验位置直接接受。偏出几像素（#61 1680,940 → 1680,942）可能是入场或按下动画：
+            # 只有上一张新帧在同一点命中同一唯一模板（已停稳）才接受，移动中仍按按钮未确认。
+            # 不降低模板阈值；亮度区随命中点平移，点击前仍由外层新帧复核。
+            strict = x_ok and CHALLENGE_Y[0] <= point[1] <= CHALLENGE_Y[1]
+            btn_ok = bool(strict or (near and point == seen_button))
+            self._challenge_seen = point if near else None
+            top = point[1] - 24 if btn_ok and not strict else 916
+            bright = (frame[top:top+49, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000
             rules_text = _text(frame, task, (240, 427, 611, 514))
             rose_hit = match('rose', 211, 312, 517, 470)
             role = role_from_rules(rules_text)
             if role is not None and role != 1 and rose_hit:
-                return unknown
+                return entry_gap('challenge', '角色', '角色规则与红蔷薇立绘冲突')
             if role is None and rose_hit:
                 role = 1
+            if role is None and (point or rules_text):
+                # 角色规则未读出唯一角色：先按其他页面继续识别，都不符时报角色未确认。
+                carousel_gap = entry_gap('challenge', '角色', '左侧角色规则未读出唯一角色')
             if role is not None:
                 status_primary = _text(frame, task, (1500, 972, 1840, 1016))
                 status_text = status_primary or _text(frame, task, (1627, 976, 1760, 1010))
@@ -416,9 +466,14 @@ class Player:
                                 'chapter_progress': None, 'role_unlocked': True,
                                 'ongoing_run': None, 'label': '挑战红蔷薇'}
                     return unknown
-                info = assess_carousel(role, status_text, unlocked=btn_ok and bright,
+                # 只有画面上的解锁条件文字才判锁定；按钮模板漏检、偏移或变暗只算按钮未确认（#61）。
+                info = assess_carousel(role, status_text, unlocked=True,
                                        ongoing_owner=self.ongoing_owner,
                                        selected_status=bool(status_primary))
+                if info['action'] in ('enter', 'resume') and not (btn_ok and bright):
+                    detail = ('挑战按钮未达模板阈值' if not point
+                              else '挑战按钮位置不符' if not btn_ok else '挑战按钮未亮起')
+                    return entry_gap('challenge', '按钮', detail, chapter=info['chapter'])
                 if info['action'] == 'enter':
                     return {'page': 'challenge', 'click': point, 'chapter': info['chapter'],
                             'chapter_progress': info['chapter_progress'], 'role_unlocked': True,
@@ -429,13 +484,11 @@ class Player:
                             'ongoing_run': info['ongoing_run'], 'resuming': True,
                             'label': '继续' + info['name'] + '旧局'}
                 if info['action'] in ('locked', 'owner_mismatch', 'owner_unknown'):
-                    # 按钮定位偏移（过渡动画）时按未知等待；角色已稳定停靠但锁定或归属不明时明确停机不盲点。
-                    if info['action'] == 'locked' and point and not btn_ok:
-                        return unknown
+                    # 角色已稳定停靠但锁定或归属不明时明确停机不盲点。
                     return {'page': 'stuck', 'chapter': info['chapter'],
                             'chapter_progress': None, 'role_unlocked': info['unlocked'],
                             'ongoing_run': info['ongoing_run'], 'label': info['reason']}
-                return unknown
+                return entry_gap('challenge', '进度', info['reason'], chapter=info['chapter'])
         if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605, threshold=.80):
             point = match('blank', 800, 911, 1143, 1012, threshold=.76)
             if point:
@@ -461,7 +514,7 @@ class Player:
         if count is None or not table:
             if self._submitted and table:
                 self.wait_phase = 'count'
-            return unknown
+            return carousel_gap if carousel_gap and not table else unknown
         data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
         if edge and (not data or any(read_hand(frame, match, n) for n in (9, 11))):
             # 边缘读数只认完整且唯一的八张布局；残牌、模糊或其他张数都不授权。
