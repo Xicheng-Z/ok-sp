@@ -1,5 +1,6 @@
 """#145 四个入口（独立战斗、独立历练、一键日常历练、旅馆）跑同一组提示序列。合成测试，不连接客户端。
 
+四套默认设置各用各的；调用参数只有三组，独立历练和一键日常历练经同一处调用。进入战斗前的导航不参与。
 真实代码：各任务的默认设置、各入口调用 run_combat 的参数、run_combat、Player.step、Decision、AttackHold、
 _controller、send_action 和 hold_keys。只替换取帧、模板命中、旅馆 OCR、时钟和最底层的系统接口。
 按键派发不代表实机格挡或闪避成功。
@@ -30,22 +31,49 @@ ENTRIES = {'独立战斗': ('CombatTask', 'src/tasks/CombatTask.py'),
 DEFENCE = {'right': 'P', 'shift': 'D'}
 
 
-def call_options(path):
-    """读出入口唯一一处 run_combat 调用的常量参数；extra_objective 之类的对象不影响提示响应。"""
-    tree = ast.parse((ROOT / path).read_text(encoding='utf-8'))
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+# 各文件唯一一处 run_combat 调用的完整写法。参数有增减或改写都要先核对本文件的对照是否仍成立。
+COMMON = ['native', 'lease', 'journal']
+CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {}),
+         'src/daily_flow/modules/training_run.py': (['task', *COMMON], {'training': 'True'}),
+         'src/daily_flow/modules/hotel.py': (['task', *COMMON], {
+             'extra_objective': 'boss', 'allow_manual_skills': 'False', 'hotel': 'True'})}
+
+
+def read_call(source):
+    """(位置参数, 关键字参数) 的源码写法；** 展开记在 None 键下，不会被漏掉。"""
+    calls = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)
              and getattr(n.func, 'attr', getattr(n.func, 'id', None)) == 'run_combat']
-    assert len(calls) == 1, f'{path} 有 {len(calls)} 处 run_combat 调用'
-    return {k.arg: k.value.value for k in calls[0].keywords if isinstance(k.value, ast.Constant)}
+    assert len(calls) == 1, f'有 {len(calls)} 处 run_combat 调用'
+    return [ast.unparse(a) for a in calls[0].args], {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
 
 
-def settings(entry, parry=True, dodge=True, attack=True):
+def call_options(path):
+    found = read_call((ROOT / path).read_text(encoding='utf-8'))
+    assert found == CALLS[path], f'{path} 的 run_combat 调用已变化：{found}'
+    # boss 是旅馆识别首领标题的对象；对照序列都显示普通目标，用不到它。
+    return {k: ast.literal_eval(v) for k, v in found[1].items() if k != 'extra_objective'}
+
+
+def settings(entry, **switches):
+    """该入口任务类的默认设置；只改用例明确给出的开关。"""
     from tests.test_task_settings import make
     config = dict(make(ENTRIES[entry][0]).default_config)
-    key = combat.HOTEL_DODGE if entry == '旅馆' else combat.OPTIONAL['dodge']
-    assert key in config and combat.OPTIONAL['parry'] in config and combat.ATTACK in config
-    config.update({combat.ATTACK: attack, combat.OPTIONAL['parry']: parry, key: dodge, '总超时（秒）': 90})
+    keys = {'attack': combat.ATTACK, 'parry': combat.OPTIONAL['parry'],
+            'dodge': combat.HOTEL_DODGE if entry == '旅馆' else combat.OPTIONAL['dodge']}
+    assert all(config.get(key) is True for key in keys.values()), f'{entry} 的默认开关已变化'
+    config.update({keys[name]: value for name, value in switches.items()})
     return config
+
+
+class Info(dict):
+    """信息栏。history 另记每次写入，用来核对只提示一次。"""
+    def __init__(self):
+        super().__init__()
+        self.history = []
+
+    def show(self, key, value):
+        self[key] = value
+        self.history.append((key, value))
 
 
 HUD = {'combat_clock': (930, 177), 'combat_objective': (160, 270), 'combat_e_key': (1768, 897),
@@ -63,15 +91,16 @@ SCENES = {
 }
 
 
-def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at=None, event=None):
-    """返回 (sim, 结束信息或异常, 信息栏)。event 在 at 秒发生：focus/f10/pause/covered/window/error。"""
+def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at=None, event=None,
+         until=float('inf')):
+    """返回 (sim, 结束信息或异常, 信息栏)。event 在 at 秒发生（until 秒结束）：focus/f10/pause/covered/window/error。"""
     sim = Sim()
     pending = iter(sequence)
     scene = ['A']
-    shown = {}
+    shown = Info()
     window = SimpleNamespace(hwnd=7)
     config = config or settings(entry)
-    happened = lambda name: event == name and sim.now >= at
+    happened = lambda name: event == name and at <= sim.now < until
     present = lambda key: key.removeprefix('sp_auto_') not in missing and (
         not key.endswith('_prompt') or key.removeprefix('sp_auto_') in local)
     features = SimpleNamespace(feature_exists=present, check_size=lambda frame: True, feature_dict={
@@ -130,7 +159,7 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
                                           WindowFromPoint=lambda p: 99 if happened('covered') else 7),
               'pynput': SimpleNamespace(mouse=SimpleNamespace(Controller=lambda: device))}
     task = SimpleNamespace(executor=executor, config=config, sleep=lambda _: None, next_frame=next_frame,
-                           ocr=ocr, info_set=shown.__setitem__)
+                           ocr=ocr, info_set=shown.show)
     hold = combat.AttackHold(timer_factory=sim.timer)
     with patch.dict('sys.modules', system), patch('time.monotonic', side_effect=lambda: sim.now), \
             patch('src.daily_flow.key_runtime.monotonic', side_effect=lambda: sim.now), \
@@ -239,7 +268,8 @@ class SameSequenceTests(unittest.TestCase):
             parry, dodge, attack = (bool(bits & n) for n in (1, 2, 4))
             for entry in ENTRIES:
                 with self.subTest(entry=entry, parry=parry, dodge=dodge, attack=attack):
-                    sim, _, _ = play(entry, frames(spec), config=settings(entry, parry, dodge, attack))
+                    sim, _, _ = play(entry, frames(spec), 
+                                     config=settings(entry, parry=parry, dodge=dodge, attack=attack))
                     self.assertEqual({key for _, _, key in sim.events},
                                      {key for key, on in (('right', parry), ('shift', dodge), ('left', attack)) if on})
                     self.assertEqual(len(answers(sim)), parry + dodge)
@@ -299,6 +329,44 @@ class SameSequenceTests(unittest.TestCase):
                     self.assertTrue(resumed)
                     self.assertLessEqual(resumed[0]-end, .121)
 
+    def test_second_prompt_after_an_answered_other_prompt_is_answered(self):
+        # 中间已确认并响应了另一类提示，再来的同类提示是新提示。
+        for spec, keys in (('4A 5P 3D 5P 8A', ['right', 'shift', 'right']),
+                           ('4A 5D 3P 5D 8A', ['shift', 'right', 'shift'])):
+            for entry, sim, shown in self.each(spec):
+                with self.subTest(entry=entry, spec=spec):
+                    self.assertEqual([key for _, key in answers(sim)], keys)
+                    first = '格挡统计' if keys[0] == 'right' else '闪避统计'
+                    self.assertIn('提示 2 段', shown[first])
+
+    def test_prompt_starting_inside_the_flicker_window_is_not_blocked_for_life(self):
+        # 中断三帧后重现：持续很短按闪烁处理；一直不消失则在重现 0.4 秒后按新提示补一次，至多一次。
+        for kind, key in (('P', 'right'), ('D', 'shift')):
+            for again, expected in ((8, 1), (13, 2), (60, 2)):
+                for entry, sim, _ in self.each(f'4A 3{kind} 3A {again}{kind} 10A'):
+                    with self.subTest(entry=entry, kind=kind, again=again):
+                        self.assertEqual([k for _, k in answers(sim)], [key]*expected)
+                        if expected == 2:
+                            self.assertAlmostEqual(answers(sim)[1][0]-.4, .4, delta=DT+1e-6)
+
+    def test_reappearance_broken_by_page_loss_starts_waiting_again(self):
+        # 重现两帧后丢失画面 0.32 秒：不能把看不到的时间算进 0.4 秒。
+        for entry, sim, _ in self.each('4A 3P 3A 2P 8U 3P 10A'):
+            with self.subTest(entry=entry):
+                self.assertEqual([key for _, key in answers(sim)], ['right'])
+
+    def test_due_answer_is_not_lost_on_the_first_frame_after_page_loss(self):
+        # 满 0.4 秒的那一帧恰在丢失一帧画面之后：该帧只作首个样本，下一帧补响应。
+        for entry, sim, _ in self.each('4A 3P 3A 9P U 10P 10A'):
+            with self.subTest(entry=entry):
+                self.assertEqual(answers(sim), [(.20, 'right'), (.84, 'right')])
+
+    def test_long_prompt_with_a_short_miss_is_answered_once(self):
+        for spec in ('4A 5P A 40P 10A', '4A 40P 10A', '4A 5P 2U 40P 10A'):
+            for entry, sim, _ in self.each(spec):
+                with self.subTest(entry=entry, spec=spec):
+                    self.assertEqual([key for _, key in answers(sim)], ['right'])
+
     def test_prompt_statistics_count_one_segment_for_a_flickering_prompt(self):
         for entry, _, shown in self.each('4A P A P A P A P 10A'):
             with self.subTest(entry=entry):
@@ -346,6 +414,59 @@ class ReleaseTests(unittest.TestCase):
                         if spec == '30A':
                             self.assertLessEqual(lefts(sim, 'up')[-1]-at, DT)
 
+    def test_brief_cover_releases_then_resumes_on_two_fresh_frames(self):
+        # 0.32 秒那帧发现遮挡。until 之后的首帧只作第一个样本，再下一帧才按下。
+        for until, resumed in ((.34, .40), (.42, .48)):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, until=until):
+                    sim, result, _ = play(entry, frames('20A'), at=.30, until=until, event='covered')
+                    self.assertNotIsInstance(result, Exception, result)
+                    self.assertEqual(lefts(sim, 'up')[0], .32)
+                    self.assertEqual(lefts(sim), [.04, resumed])
+                    self.assertEqual(sim.down, set())
+
+    def test_nothing_is_pressed_while_covered_and_lasting_cover_stops(self):
+        for spec in ('30A', '9A 20P', '9A 20D'):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, spec=spec):
+                    sim, result, _ = play(entry, frames(spec), at=.30, event='covered')
+                    self.assertIsInstance(result, RuntimeError)
+                    self.assertIn('遮挡', str(result))
+                    self.assertEqual(sim.events, [(.04, 'down', 'left'), (.32, 'up', 'left')])
+                    self.assertTrue(.46 <= sim.now-1 <= .54, sim.now-1)  # play 结束前又走了 1 秒
+
+    def test_prompt_after_brief_cover_is_answered(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, _, _ = play(entry, frames('9A 5P 10A'), at=.30, until=.34, event='covered')
+                self.assertEqual(answers(sim), [(.40, 'right')])
+
+    def test_failed_release_on_cover_is_retried_and_never_presses_again(self):
+        sim, covered, calls = Sim(), [False], []
+
+        def release(button):
+            calls.append(button)
+            if len(calls) == 1:
+                raise OSError('松键失败')
+            sim.release(button)
+
+        def controller(button):
+            return SimpleNamespace(press=sim.press, release=release), button
+        controller.cursor_covered = lambda: covered[0]
+        hold = combat.AttackHold(timer_factory=sim.timer)
+        with patch('time.monotonic', side_effect=lambda: sim.now), \
+                patch.object(combat, '_controller', return_value=controller):
+            self.assertTrue(hold.start(None, lambda: None))
+            covered[0] = True
+            self.assertFalse(hold.start(None, lambda: None))
+            with self.assertRaisesRegex(RuntimeError, '释放失败'):
+                hold.check()  # run_combat 每帧开头检查，随即退出并由 stop 重试
+            with self.assertRaisesRegex(RuntimeError, '释放失败'):
+                hold.stop()
+        sim.advance(1)
+        self.assertEqual(sim.down, set())
+        self.assertEqual([kind for _, kind, _ in sim.events], ['down', 'up'])
+
     def test_fight_end_and_card_screen_release_and_do_not_resume(self):
         for entry in ENTRIES:
             for end in ('C', 'W'):
@@ -363,6 +484,57 @@ class ReleaseTests(unittest.TestCase):
                 sim, _, _ = play(entry, sequence)
                 resumed = [t for t in lefts(sim) if t > .3]
                 self.assertEqual(resumed[:1], [round(2.2+DT, 3)])
+
+
+@unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
+class SlowCaptureTests(unittest.TestCase):
+    """持续偏慢的取帧与一次性断帧不同：两帧连续新画面即可普攻。旅馆保留原有的 0.25 秒上限。"""
+    def steady(self, entry, period, count=12):
+        return play(entry, [(round(i*period, 3), 'A') for i in range(count)])
+
+    def test_steady_slow_capture_still_attacks(self):
+        for period in (.3, .45, .52, .6, 1.):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, period=period):
+                    sim, _, _ = self.steady(entry, period)
+                    self.assertEqual(len(lefts(sim)), 0 if entry == '旅馆' else 11 if period < .5 else 10)
+                    self.assertEqual(sim.down, set())
+
+    def test_slow_capture_is_reported_once_with_the_gap_count(self):
+        for entry in ENTRIES:
+            for period in (.05, .52):
+                with self.subTest(entry=entry, period=period):
+                    _, _, shown = self.steady(entry, period)
+                    notes = [value for key, value in shown.history if key == '取帧过慢']
+                    self.assertEqual(len(notes), int(period > .5))
+                    if notes:
+                        self.assertIn('0.52', notes[0])
+                        self.assertIn('不出招' if entry == '旅馆' else '普攻', notes[0])
+                    stats = shown['旅馆战斗帧统计' if entry == '旅馆' else '战斗帧统计']
+                    self.assertIn(f'间隔超限 {11 if period > .5 else 0} 次', stats)
+
+    def test_each_isolated_freeze_is_reconfirmed_without_a_note(self):
+        # 三次断帧之间取帧正常：每次都要两帧确认，不算持续偏慢，也不提示。
+        starts = (0., 1.2, 2.4, 3.6)
+        sequence = [item for start in starts for item in frames('6A', start=start)]
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, _, shown = play(entry, sequence)
+                self.assertEqual(lefts(sim), [round(start+DT, 3) for start in starts])
+                self.assertNotIn('取帧过慢', shown)
+
+
+class CallReadingTests(unittest.TestCase):
+    @unittest.skipIf(combat is None, '需要 NumPy')
+    def test_every_entry_call_is_exactly_as_expected(self):
+        for path in CALLS:
+            with self.subTest(path=path):
+                call_options(path)
+
+    @unittest.skipIf(combat is None, '需要 NumPy')
+    def test_non_literal_and_expanded_arguments_are_not_dropped(self):
+        self.assertEqual(read_call('run_combat(task, hotel=flag, **extra)'),
+                         (['task'], {'hotel': 'flag', None: 'extra'}))
 
 
 if __name__ == '__main__':
