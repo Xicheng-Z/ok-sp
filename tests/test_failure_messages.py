@@ -631,6 +631,155 @@ class DailyTests(unittest.TestCase):
                     self.assertEqual(data['modules'][0]['status'], 'failed')
 
 
+class HaltPriorityTests(unittest.TestCase):
+    """首行指向哪一项（PR #161 复核）：让整轮停下的项 > 需核验的项 > 第一个未完成项。全部经真实编排器。"""
+
+    NAMES = (('estate', '城市地产', 10), ('training', '历练', 20), ('mail', '邮件', 30), ('roam', '城中漫游/足迹', 40))
+
+    def setUp(self):
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+
+    @staticmethod
+    def result(name, status, note='', home=True, **fields):
+        return ModuleResult(name, status, dict((m, t) for m, t, _ in HaltPriorityTests.NAMES)[name],
+                            EvidenceLevel.LIVE_VERIFIED, note=note, returned_home=home, **fields)
+
+    def partial(self, name='estate'):
+        return self.result(name, ModuleStatus.PARTIAL, '部分领取已核验，仍有未完成项目。', actions=2, verified_actions=1)
+
+    def not_returned(self, name='mail'):
+        return self.result(name, ModuleStatus.NOT_RETURNED, '未确认返回主界面。', home=False)
+
+    @staticmethod
+    def doubtful():
+        """回执已登记但没有核验，已回主界面：编排器会继续下一项。"""
+        from src.daily_flow.modules.daily_training import TrainingResult
+        return TrainingResult('training', ModuleStatus.FAILED, '历练', EvidenceLevel.LIVE_VERIFIED, 1, 0, True,
+                              '未确认历练下一步，停止操作', submitted_receipts=frozenset({1}), verified_receipts=frozenset())
+
+    def run_round(self, timeout=0, clock=lambda: 0., ready=True, **results):
+        task = NS(wait_window_ready=lambda lease, gateway: ready)
+        steps = [Step(name, title, order, *results[name]) for name, title, order in self.NAMES if name in results]
+        report = DailyOrchestrator(task, steps, ActionGateway(task, NoPendingJournal()),
+                                   config={'自动执行授权': True, '总超时（秒）': timeout},
+                                   lease_manager=WindowLeaseManager(), clock=clock).run()
+        return report
+
+    def check(self, report, step, kind, halted=None):
+        """首行、停在、界面提示和保存的报告指向同一项。"""
+        view = report.to_observation()
+        self.assertTrue(view.headline.startswith(f'一键日常 · {step}｜{kind}：'), view.headline)
+        self.assertIn(f'\n停在：{step}\n', view.detail)
+        self.assertIn(f'\n状态：{kind}\n', view.detail)
+        self.assertEqual(view.headline.partition('｜建议：')[2], view.detail.partition('\n建议：')[2].partition('\n')[0])
+        with tempfile.TemporaryDirectory() as folder:
+            saved = json.loads(report.save(folder).read_text(encoding='utf8'))
+        if halted:
+            self.assertTrue(any(halted in note and step in note for note in saved['notes']), saved['notes'])
+        return view
+
+    def test_partial_then_a_later_halt(self):
+        report = self.run_round(estate=[self.partial()], mail=[self.not_returned()], roam=[])
+        view = self.check(report, '邮件', '页面未识别', '未确认返回主界面，停止后续自动模块')
+        self.assertIn('部分领取已核验', dict(view.hints)['城市地产'])
+        self.assertNotIn('邮件', dict(view.hints))
+        self.assertEqual(view.detail.count('未确认返回主界面'), 1)
+
+    def test_doubtful_claim_then_a_later_halt_names_both(self):
+        report = self.run_round(training=[self.doubtful()], mail=[self.not_returned()], roam=[])
+        view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
+        self.assertIn('｜另需先核对：「历练」提交结果不明｜', view.headline)
+        advice = view.headline.partition('｜建议：')[2]
+        self.assertTrue(advice.startswith('先核对「历练」：没有留下待核验记录'), advice)
+        self.assertLess(advice.index('历练'), advice.index('手动回到大世界主界面'))
+        self.assertIn('\n另需先核对：「历练」提交结果不明\n', view.detail)
+        self.assertIn('【历练】', view.detail)
+        self.assertTrue(view.pending)
+
+    def test_doubtful_claim_then_uncertain_halt_names_both(self):
+        halt = self.result('mail', ModuleStatus.UNCERTAIN, '未取得连续一致的页面证据，领取结果不明，未重试', home=False)
+        view = self.check(self.run_round(training=[self.doubtful()], mail=[halt], roam=[]), '邮件', '提交结果不明',
+                          '结果不明，停止后续自动输入')
+        self.assertIn('｜另需先核对：「历练」提交结果不明｜', view.headline)
+        self.assertNotIn('没有留下待核验记录', view.headline)  # 整轮有记录，不说没有
+
+    def test_halt_in_the_first_module(self):
+        report = self.run_round(estate=[self.not_returned('estate')], mail=[], roam=[])
+        view = self.check(report, '城市地产', '页面未识别', '停止后续自动模块')
+        self.assertNotIn('另需先核对', view.headline)
+
+    def test_partials_without_a_halt_name_the_first(self):
+        report = self.run_round(estate=[self.partial()], mail=[self.partial('mail')], roam=[])
+        self.check(report, '城市地产', '运行停止')
+
+    def test_without_a_halt_a_doubtful_claim_comes_first(self):
+        report = self.run_round(estate=[self.partial()], training=[self.doubtful()], mail=[self.partial('mail')])
+        view = self.check(report, '历练', '提交结果不明')
+        self.assertNotIn('另需先核对', view.headline)
+
+    def test_two_doubtful_claims_are_both_named(self):
+        broken = self.result('mail', ModuleStatus.FAILED, '待核验记录无法读取，保留原记录并停止输入。')
+        view = self.check(self.run_round(training=[self.doubtful()], mail=[broken]), '历练', '提交结果不明')
+        self.assertIn('｜另需先核对：「邮件」提交结果不明｜', view.headline)
+
+    def test_total_timeout_names_the_item_it_stopped_before(self):
+        now = [0.]
+
+        def slow(gateway):
+            now[0] = 700.
+            return self.partial()
+        report = self.run_round(timeout=600, clock=lambda: now[0], estate=[slow], mail=[], roam=[])
+        view = self.check(report, '邮件', '等待超时', '超过总超时，未开始')
+        self.assertIn('本项未开始', view.headline)
+
+    def test_f10_after_an_earlier_partial(self):
+        report = self.run_round(estate=[self.partial()], mail=[lambda g: hard_stop('按下 F10，停止本次前台操作')], roam=[])
+        self.check(report, '邮件', '手动接管', '停止整轮自动输入')
+
+    def test_f10_is_named_even_when_that_item_finished(self):
+        def done(gateway):
+            hard_stop('按下 F10，停止本次前台操作')
+            return self.result('mail', ModuleStatus.COMPLETED)
+        report = self.run_round(estate=[self.partial()], mail=[done], roam=[])
+        self.assertIn('本项已核验', self.check(report, '邮件', '手动接管', '停止整轮自动输入').headline)
+
+    def test_a_finished_item_that_did_not_return_is_the_halt(self):
+        for status, said in ((ModuleStatus.COMPLETED, '本项已核验'), (ModuleStatus.SKIPPED_NO_WORK, '已跳过（无可领）'),
+                             (ModuleStatus.NOT_AUTHORIZED, '已跳过（未授权）')):
+            with self.subTest(status):
+                report = self.run_round(estate=[self.partial()], mail=[self.result('mail', status, home=False)], roam=[])
+                self.assertIn(said, self.check(report, '邮件', '页面未识别', '停止后续自动模块').headline)
+
+    def test_resumed_round_names_the_item_that_finally_halted(self):
+        def popup(gateway):
+            return blocked('所选窗口不在前台，已停止输入。')
+        report = self.run_round(estate=[popup, self.partial()], mail=[self.not_returned()], roam=[])
+        view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
+        self.assertNotIn('窗口恢复后继续', view.headline)  # 那是城市地产的次数
+        self.assertIn('窗口恢复后继续 1/2 次', view.detail)
+        report = self.run_round(estate=[self.partial()], mail=[popup], roam=[], ready=False)
+        self.check(report, '邮件', '窗口失焦', '停止后续自动输入')
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
+    def test_window_and_copied_text_agree_with_the_headline(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from src.overview import Overview
+        self.app = QApplication.instance() or QApplication([])
+        result = self.run_round(training=[self.doubtful()], mail=[self.not_returned()], roam=[]).to_observation()
+        with tempfile.TemporaryDirectory() as folder:
+            view = Overview()
+            self.addCleanup(view.deleteLater)
+            view.pending_journal = ActionJournal(Path(folder) / 'daily-pending.json', Path(folder) / 'estate-pending.txt')
+            view.show_observation(result)
+            self.assertIn(result.headline, view.toPlainText())
+            self.assertIn('现在没有待核验记录', view.toPlainText())
+            view.copy_detail()
+            self.assertEqual(QApplication.clipboard().text(), f'{result.headline}\n\n{result.detail}')
+            self.assertIn('停在：邮件', QApplication.clipboard().text())
+
+
 class FormatterFailureTests(unittest.TestCase):
     """展示代码出错时，仍有原来的文字、保存的报告和结果窗口。"""
 

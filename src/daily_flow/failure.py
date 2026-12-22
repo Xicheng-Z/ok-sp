@@ -159,6 +159,7 @@ _ACTIONS = {
 }
 TOTAL_TIMEOUT = '在高级设置调大「总超时（秒）」，或减少本轮内容'
 SETTINGS = '打开任务设置，改好后再启动'
+RETURN_HOME = '手动回到大世界主界面，再决定是否继续'
 RECONNECT = '等助手重新连上游戏窗口且画面正常后再启动'
 REINSTALL = '完整解压或修复安装后重启助手'
 
@@ -174,6 +175,7 @@ class Failure:
     first: str = ''          # 最初的原因，与最终结果不同时才有
     record: str | None = None  # 待核验记录文件名（不含路径）
     pending: bool = False
+    also: str = ''           # 首行之外还需先核对的项目
 
     @property
     def quiet(self) -> bool:
@@ -186,7 +188,8 @@ class Failure:
     def headline(self) -> str:
         """首行：任务、步骤、失败原因、建议操作。"""
         place = ' · '.join(redact(part, 30) for part in (self.task, self.step) if part)
-        return f'{place}｜{self.brief()}｜建议：{self.suggestion()}'
+        also = f'｜另需先核对：{redact(self.also, 80)}' if self.also else ''
+        return f'{place}｜{self.brief()}{also}｜建议：{self.suggestion()}'
 
     def suggestion(self) -> str:
         return self.action or _ACTIONS[self.kind]
@@ -194,6 +197,7 @@ class Failure:
     def lines(self) -> list[str]:
         rows = [('状态', self.kind.value), ('停在', redact(self.step, 60) or '未确定'), ('原因', redact(self.reason, DETAIL_LIMIT)),
                 ('首次原因', redact(self.first, DETAIL_LIMIT)), ('次数', self.retries),
+                ('另需先核对', redact(self.also, DETAIL_LIMIT)),
                 ('待核验记录', self.record or ''), ('建议', self.suggestion())]
         return [f'{name}：{value}' for name, value in rows if value]
 
@@ -262,8 +266,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     # 日常页面识别
     (r'未取得连续一致的页面证据|预期页面持续出现但读数不稳定|预期页面闪现但未连续两帧一致|页面已识别但不是预期页面'
      r'|持续未识别页面|菜单入口未匹配，未点击|补按 Esc 后页面未稳定', _U, None, ''),
-    (r'未确认返回主界面', _U, None, '手动回到大世界主界面，再决定是否继续'),
-    (r'Esc 后未确认离开原页（已补按 (?P<n>\d+) 次）', _U, '按 Esc 后未确认离开原页', '手动回到大世界主界面，再决定是否继续'),
+    (r'未确认返回主界面', _U, None, RETURN_HOME),
+    (r'Esc 后未确认离开原页（已补按 (?P<n>\d+) 次）', _U, '按 Esc 后未确认离开原页', RETURN_HOME),
     (r'未确认稳定主界面或主菜单的城中动向入口（.*），未发送输入', _U, '未确认主界面或主菜单的城中动向入口，未发送输入',
      '停在大世界或主菜单后再启动'),
     # 咖啡工坊与活动导航

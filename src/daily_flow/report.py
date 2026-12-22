@@ -1,5 +1,5 @@
 """统一执行报告。默认不含邮件正文、原始 OCR 或截图。"""
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import json
 from pathlib import Path
@@ -8,8 +8,8 @@ import secrets
 
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, SETTINGS, TOTAL_TIMEOUT, Failure, Kind, ResultView,
-                                    note_cause, redact, safe_note)
+from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
+                                    TOTAL_TIMEOUT, Failure, Kind, ResultView, note_cause, redact, safe_note)
 from src.daily_flow.journal import BLOCKED, classify_block
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
@@ -276,29 +276,64 @@ def _record_mid_round(report: 'DailyReport') -> Failure | None:
     return None
 
 
+def _halted(report: 'DailyReport') -> Failure | None:
+    """让整轮停下的那一项。只认编排器停下时自己写进备注的整句，不按先后或说明文字推断。"""
+    for module in final_modules(report.modules):
+        item, name = module_failure(report, module), module.display_name()
+        stop = _interruption(report, name)
+        if stop is None and f'{name} 未确认返回主界面，停止后续自动模块。' in report.notes:
+            stop = Kind.UNRECOGNIZED, '未确认返回主界面'
+        elif stop is None and not {f'{name} 结果不明，停止后续自动输入。',
+                                   f'超过总超时，未开始「{name}」。'}.intersection(report.notes):
+            continue
+        if item.quiet or item.kind is Kind.NOT_RUN:  # 本项自身没有失败，但整轮停在这里
+            action = RETURN_HOME if stop[0] is Kind.UNRECOGNIZED else ''
+            said = item.reason if item.kind is Kind.VERIFIED else status_label(module)[1]
+            return replace(item, kind=stop[0], reason=f'{stop[1]}（{said}）', action=action)
+        return item
+    return None
+
+
+def _same(one: Failure, other: Failure) -> bool:
+    return (one.step, one.kind, one.reason) == (other.step, other.kind, other.reason)
+
+
+def _with_claims(report: 'DailyReport', top: Failure, items: list[Failure]) -> Failure:
+    """首行不是需核验的那一项时，同时点名并把核对建议放在最前，避免漏看可能已发出的领取。"""
+    claims = [item for item in items if item.pending and item.kind in PENDING_KINDS and item.step != top.step]
+    if not claims:
+        return top
+    names = '、'.join(f'「{item.step}」' for item in claims)
+    advice = PENDING_ACTION if report.pending else claims[0].suggestion()
+    own = '' if top.pending else f'。然后{top.suggestion()}'
+    return replace(top, action=f'先核对{names}：{advice}{own}', pending=True, record=top.record or claims[0].record,
+                   also='、'.join(f'「{item.step}」{item.kind.value}' for item in claims))
+
+
 def report_failure(report: 'DailyReport') -> Failure:
-    """整轮的首行：待核验优先，其次是让整轮停下的那一项，再次是第一个未完成项。"""
+    """整轮的首行。顺序：
+
+    1. 让整轮停下的那一项（未确认返回、结果不明、手动停止、窗口未恢复、总超时）；
+    2. 没有停下时，需要核验的项（提交结果不明、已提交待核验）；
+    3. 其余第一个未完成的项。
+    除首行那一项外另有需要核验的项时，首行同时点名，建议先核对它。
+    """
     blocked = blocked_by_previous(report)
     if blocked:
         return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
                        record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
-    late = _record_mid_round(report)
-    if late is not None:
-        return late
-    chosen = (next((item for item in started if item.pending), None)
-              or next((item for item in started if item.kind in (Kind.TAKEOVER, Kind.FOCUS)
-                       and _interruption(report, item.step)), None)
-              or next(iter(started), None))
-    if chosen is None or not chosen.pending:
-        if report.pending:  # 有记录，但没有哪一项写明是它留下的
-            named = next((block.file_name for note in report.notes
-                          if (block := classify_block(note)).kind == BLOCKED and block.file_name), None)
-            return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
-                           PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
+    halted = _record_mid_round(report) or _halted(report)
+    chosen = (halted or next((item for item in started if item.pending), None) or next(iter(started), None))
+    if report.pending and not (chosen and chosen.pending) and not any(item.pending for item in started):
+        # 有记录，但没有哪一项写明是它留下的
+        named = next((block.file_name for note in report.notes
+                      if (block := classify_block(note)).kind == BLOCKED and block.file_name), None)
+        return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
+                       PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
     if chosen is not None:
-        return chosen
+        return _with_claims(report, chosen, started)
     if report.overall_status == 'busy':
         return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动')
     if report.overall_status == 'no_work':
@@ -342,7 +377,7 @@ def report_detail(report: 'DailyReport') -> str:
             extra.append(f'说明：{redact(note, 300)}')
         if module.verified_actions:
             extra.append(f'已核验：{module.verified_actions} 次')
-        if item == top:  # 首行那一项已写在最上面，只补充说明
+        if _same(item, top):  # 首行那一项已写在最上面，只补充说明
             lines += extra
             continue
         rows = [f'状态：{item.kind.value}', f'原因：{redact(item.reason)}']
@@ -426,7 +461,7 @@ class DailyReport:
         hints = () if blocked else tuple(
             (module.display_name(), f'{item.brief()}｜建议：{item.suggestion()}')
             for module, item in zip(final_modules(self.modules), module_failures(self))
-            if not item.quiet and item.kind is not Kind.NOT_RUN and item != top)
+            if not item.quiet and item.kind is not Kind.NOT_RUN and not _same(item, top))
         return ResultView(plain.page, plain.items, plain.source, plain.note, headline=top.headline(),
                           detail=report_detail(self), record=top.record, hints=hints,
                           first=redact(top.first, 300), pending=top.pending)
