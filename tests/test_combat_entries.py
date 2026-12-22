@@ -7,6 +7,7 @@ _controller、send_action 和 hold_keys。只替换取帧、模板命中、旅�
 """
 import ast
 import importlib.util
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -306,6 +307,13 @@ class SameSequenceTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertEqual([key for _, key in answers(sim)], ['right', 'right'])
 
+    def test_misses_before_page_loss_do_not_end_the_prompt_early(self):
+        # 40 毫秒一帧：漏检两帧时才 0.08 秒，未确认消失就丢失画面，之后仍是同一提示。
+        for kind, key in (('P', 'right'), ('D', 'shift')):
+            for entry, sim, _ in self.each(f'4A 2{kind} 2A 3U 2{kind} 10A'):
+                with self.subTest(entry=entry, kind=kind):
+                    self.assertEqual([k for _, k in answers(sim)], [key])
+
     def test_page_loss_inside_one_prompt_does_not_answer_twice(self):
         for entry, sim, _ in self.each('4A 3P 4U 3P 10A'):
             with self.subTest(entry=entry):
@@ -387,6 +395,34 @@ class SameSequenceTests(unittest.TestCase):
                 sim, _, shown = play(entry, frames('4A') + [(.2, 'P'), (.4, 'P'), (.6, 'P')] + frames('6A', start=.64))
                 self.assertEqual(answers(sim), [])
                 self.assertEqual(shown['格挡统计'], '提示 1 段，右键派发 0 次，格挡结果未核验')
+
+
+@unittest.skipIf(combat is None, '需要 NumPy')
+class PageLossSweepTests(unittest.TestCase):
+    """提示、无提示的战斗帧、画面丢失、无提示的战斗帧、同类提示：帧距和各段长度的组合。"""
+    def answered(self, kind, step, absent, lost, after):
+        decision = combat.Decision()
+        config = {combat.ATTACK: True, **dict.fromkeys(combat.OPTIONAL.values(), True)}
+        base = dict(page='combat', timed=True, layout=0, parry=False, dodge=False,
+                    ultimate_ready=False, skill_ready=False)
+        seen = dict(base, **{kind: True})
+        states = [base]*2 + [seen]*2 + [base]*absent + [{'page': 'unknown'}]*lost + [base]*after
+        states += [seen]*2
+        return [decision.next_action(s, config, i*step/1000) for i, s in enumerate(states)].count(kind)
+
+    def test_only_confirmed_combat_frames_can_end_a_prompt(self):
+        # 帧距避开恰好落在 0.10、0.195、0.50 秒边界上的取值，免受浮点误差影响。
+        for kind in combat.OPTIONAL:
+            for step in (16, 21, 27, 33, 41, 45, 53, 66, 81, 99):
+                for absent, lost, after in product(range(9), range(13), range(4)):
+                    gap = (absent+lost+after+1)*step  # 毫秒，前后两次看到提示的间隔
+                    # 连续两帧确认的战斗画面看不到提示，且到该帧满 0.10 秒。画面丢失会打断连续计数。
+                    before = absent if lost else absent+after
+                    ended = (before >= 2 and before*step > 100
+                             or after >= 2 and (absent+lost+after)*step > 100)
+                    again = gap > 500 or ended and gap > 195
+                    with self.subTest(kind=kind, step=step, absent=absent, lost=lost, after=after):
+                        self.assertEqual(self.answered(kind, step, absent, lost, after), 2 if again else 1)
 
 
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')

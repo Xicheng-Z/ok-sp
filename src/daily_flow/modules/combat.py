@@ -338,7 +338,7 @@ class Decision:
         self.locked_until = {}
         self.until = 0
         self.opening = True
-        # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数, 恢复普攻后重现的起点]
+        # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数, 是否已确认消失, 恢复普攻后重现的起点]
         self.prompts = {}
         self.segments = dict.fromkeys(OPTIONAL, 0)  # 各类提示看到的段数，仅供统计
         self.sighted = {}  # 提示 -> 最近看到的时间，仅供统计；未确认的证据作废后仍保留，避免逐帧交替时重复计段
@@ -352,9 +352,10 @@ class Decision:
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
         # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废；
-        # 中断前已连续消失两帧的，仍按原来的时限作废。
-        self.prompts = {k: [seen, True, gone if gone >= 2 else 0, back]
-                        for k, (seen, answered, gone, back) in self.prompts.items() if answered}
+        # 中断前已在战斗画面中确认消失的，仍按原来的时限作废。只漏检几帧、尚未确认的从头计，
+        # 看不到画面的时间不能补足 PROMPT_CLEAR。
+        self.prompts = {k: [seen, True, 0, ended, back]
+                        for k, (seen, answered, _, ended, back) in self.prompts.items() if answered}
 
     def _prompt(self, flag, state, now, first):
         """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。first：中断或布局切换后的首帧，不派发。"""
@@ -363,23 +364,23 @@ class Decision:
         if state[flag]:
             self.sighted[flag] = now
         if record and (now - record[0] > PROMPT_STALE
-                       or record[2] >= 2 and now - record[0] >= PROMPT_REARM):
+                       or record[3] and now - record[0] >= PROMPT_REARM):
             del self.prompts[flag]
             record = None
         if state[flag]:
             if record and record[1]:
-                gap, back = now - record[0], record[3]
-                if self._ended(record, now) or back is not None and gap > PROMPT_PAIR:
+                gap, back = now - record[0], record[4]
+                if record[3] or back is not None and gap > PROMPT_PAIR:
                     back = now  # 重现，或重现后又断开：重新计时
                 renew = not first and back is not None and now - back >= PROMPT_RENEW
                 self.segments[flag] += renew
-                self.prompts[flag] = [now, True, 0, None if renew else back]
+                self.prompts[flag] = [now, True, 0, False, None if renew else back]
                 return 'fire' if renew else 'hold'
             if record and now - record[0] <= PROMPT_PAIR:
-                self.prompts[flag] = [now, True, 0, None]
+                self.prompts[flag] = [now, True, 0, False, None]
                 return 'fire'
             self.segments[flag] += record is None and now - sighted >= PROMPT_REARM
-            self.prompts[flag] = [now, False, 0, None]
+            self.prompts[flag] = [now, False, 0, False, None]
             return 'hold'
         if not record:
             return None
@@ -389,12 +390,10 @@ class Decision:
             del self.prompts[flag]
             return None
         record[2] += 1
-        # 恢复普攻后仍保留记录，到 PROMPT_REARM 才作废，其间重现按同一段处理。
-        return None if self._ended(record, now) else 'hold'
-
-    @staticmethod
-    def _ended(record, now):
-        return record[2] >= 2 and now - record[0] >= PROMPT_CLEAR
+        # 只有此处（确认的战斗画面中看不到提示）能确认消失。恢复普攻后仍保留记录，
+        # 到 PROMPT_REARM 才作废，其间重现按同一段处理。
+        record[3] = record[3] or record[2] >= 2 and now - record[0] >= PROMPT_CLEAR
+        return None if record[3] else 'hold'
 
     def next_action(self, state, config, now):
         if state['page'] != 'combat' or all(state.get(k) for k in OPTIONAL):
