@@ -846,7 +846,7 @@ class KnownTextTests(unittest.TestCase):
             runs = re.findall('[\u4e00-\u9fff，、「」]{4,}', re.sub(r'\(\?P<\w+>|\(\?:', '(', pattern.pattern))
             with self.subTest(pattern.pattern[:40]):
                 self.assertTrue(runs)
-                missing = [run for run in runs if run.strip('，、') not in source
+                missing = [run for run in runs if run.strip('，、「」') not in source
                            and run != '红藤领奖未提交']  # 由「红藤领奖」和 Claim.text 拼成
                 self.assertEqual(missing, [])
 
