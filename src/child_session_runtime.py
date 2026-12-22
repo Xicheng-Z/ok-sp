@@ -4251,6 +4251,21 @@ def _switch_user_message(message):
         pass
 
 
+def _switch_refresh_ui():
+    """Ask OK's connection popover to re-read the active capture/interaction."""
+    try:
+        from ok.core.events import communicate
+        communicate.adb_devices.emit(True)
+    except Exception:
+        pass
+
+
+def _switch_rejected(message):
+    """A refused switch from the UI: tell the user and revert the picked option."""
+    _switch_user_message(message)
+    _switch_refresh_ui()
+
+
 def _install_switch_guards(dm):
     if getattr(dm, '_ok_switch_guards', False):
         return
@@ -4311,7 +4326,10 @@ def _install_switch_guards(dm):
         def guarded_set_capture(capture, *args, **kwargs):
             reason = _ok_switch_busy(dm)
             if reason:
-                raise RuntimeError(f'{reason}，不能切换截图方式；请先停止任务。')
+                # Called from OK's Qt slot, which has no try/except: do not raise.
+                # Keep the current capture and let the popover re-read it.
+                _switch_rejected(f'{reason}，不能切换截图方式；请先停止任务。')
+                return False
             path_error = getattr(dm, '_ok_child_game_path_error', None)
             if capture == 'ChildSession' and path_error:
                 _switch_user_message(path_error)
@@ -4342,7 +4360,8 @@ def _install_switch_guards(dm):
         def guarded_set_interaction(interaction, *args, **kwargs):
             reason = _ok_switch_busy(dm)
             if reason:
-                raise RuntimeError(f'{reason}，不能切换输入方式；请先停止任务。')
+                _switch_rejected(f'{reason}，不能切换输入方式；请先停止任务。')
+                return False
             with dm._ok_switch_lock:
                 name = interaction.__name__ if isinstance(interaction, type) else interaction
                 active = getattr(dm, "_active_interaction", None)

@@ -148,6 +148,54 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
                 rt.ensure_title_entered(adapter, task)
         self.assertNotIn("click", self.client.names())
 
+    def _busy(self):
+        import ok
+        ok.og.executor = SimpleNamespace(current_task=object(), current_job=None, _exclusive_owner=None)
+        self.addCleanup(delattr, ok.og, "executor")
+        alert = self.enterContext(patch("ok.core.notifications.alert_error"))
+        refresh = self.enterContext(patch.object(rt, "_switch_refresh_ui", create=True))
+        return alert, refresh
+
+    @unittest.skipIf(missing("PySide6", "ok.ui.qt.shell.connection"), "需要 OK 界面模块")
+    def test_busy_capture_pick_in_upstream_slot_shows_message_and_reverts_without_switching(self):
+        from ok.ui.qt.shell.connection import ConnectionPopover
+        alert, refresh = self._busy()
+        adapter = self.dm.interaction
+        seq = self.dm._ok_switch_seq
+        popover = SimpleNamespace(_capture_names=["WGC", "ChildSession"], _refresh_device_state=Mock(),
+                                  changed=SimpleNamespace(emit=Mock()))
+        # 上游槽函数没有 try/except：这里不能抛出，且要走到刷新以恢复卡片选中项。
+        ConnectionPopover._on_capture_picked(popover, 0)
+        popover._refresh_device_state.assert_called_once_with()
+        self.assertEqual(self.dm.config["capture"], "ChildSession")
+        self.assertEqual(self.dm._ok_switch_seq, seq)
+        self.assertIs(self.dm.interaction, adapter)
+        alert.assert_called_once()
+        self.assertIn("任务运行中", alert.call_args.args[0])
+        refresh.assert_called_once_with()
+
+    @unittest.skipIf(missing("PySide6", "ok.ui.qt.shell.connection"), "需要 OK 界面模块")
+    def test_busy_interaction_pick_in_upstream_slot_shows_message_and_refreshes(self):
+        from ok.ui.qt.shell.connection import ConnectionPopover
+        alert, refresh = self._busy()
+        dm = SimpleNamespace(config={"capture": "WGC", "interaction": "PostMessage"}, handler=Mock(),
+                             set_interaction=Mock(), set_capture=Mock())
+        original = dm.set_interaction
+        rt._install_switch_guards(dm)
+        import ok
+        ok.og.device_manager = dm
+        popover = SimpleNamespace(_interaction_names=["Pynput"], changed=SimpleNamespace(emit=Mock()))
+        ConnectionPopover._on_interaction_picked(popover, 0)
+        original.assert_not_called()
+        self.assertEqual(dm._ok_switch_seq, 0)
+        alert.assert_called_once()
+        refresh.assert_called_once_with()
+
+    def test_refresh_ui_reloads_connection_popover_selection(self):
+        with patch("ok.core.events.communicate") as communicate:
+            getattr(rt, "_switch_refresh_ui", lambda: None)()
+        communicate.adb_devices.emit.assert_called_once_with(True)
+
     def test_queued_switch_blocks_input_but_allows_release(self):
         driver = self.dm.interaction.foreground_input()
         self.dm.set_capture("WGC")

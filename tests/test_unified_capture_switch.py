@@ -1,5 +1,6 @@
 """t69: ordinary no-window OK main with one unified capture list and dynamic switching."""
 import unittest
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -15,6 +16,16 @@ if _MISSING:
 from src import windows
 from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
 import main as entry
+
+
+@contextmanager
+def rejected(test, pattern):
+    """忙碌时切换不再从 Qt 槽函数抛出：改为提示用户并刷新界面，且不切换。"""
+    from src import child_session_runtime as rt
+    with patch.object(rt, '_switch_rejected') as notice:
+        yield notice
+    test.assertEqual(notice.call_count, 1)
+    test.assertRegex(notice.call_args.args[0], pattern)
 
 
 def isolated_manager(config, capture='windows'):
@@ -128,9 +139,9 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
                      SimpleNamespace(current_task=None, current_job=object(), _exclusive_owner=None),
                      SimpleNamespace(current_task=None, current_job=None, _exclusive_owner='owner')):
             with self.subTest(busy=busy), patch('ok.og', SimpleNamespace(executor=busy, device_manager=dm)):
-                with self.assertRaisesRegex(RuntimeError, '不能切换截图方式'):
+                with rejected(self, '不能切换截图方式'):
                     dm.set_capture('ChildSession')
-                with self.assertRaisesRegex(RuntimeError, '不能切换输入方式'):
+                with rejected(self, '不能切换输入方式'):
                     dm.set_interaction('地产前台键鼠')
                 self.assertEqual(dm.config['capture'], 'windows')
                 dm.start.assert_not_called()
@@ -138,7 +149,7 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
         rt.prepare_device_manager(dm2)
         dm2.interaction = SimpleNamespace(_ok_auto_entry_active=True)
         with patch('ok.og', SimpleNamespace(executor=None, device_manager=dm2)):
-            with self.assertRaisesRegex(RuntimeError, '自动进入'):
+            with rejected(self, '自动进入'):
                 dm2.set_capture('ChildSession')
             self.assertEqual(dm2.config['capture'], 'windows')
             self.assertIsNone(dm2._temp_capture); self.assertIsNone(dm2._temp_interaction)
@@ -495,13 +506,13 @@ class RealFrameworkSwitchTests(unittest.TestCase):
             with patch('ok.og', SimpleNamespace(executor=busy, device_manager=dm)):
                 for target in ('BitBlt','ChildSession','WGC'):
                     if target == 'BitBlt':
-                        with self.assertRaisesRegex(RuntimeError,'不能切换截图方式'): dm.set_capture(target)
+                        with rejected(self, '不能切换截图方式'): dm.set_capture(target)
                     elif target == 'ChildSession':
-                        with self.assertRaisesRegex(RuntimeError,'不能切换截图方式'): dm.set_capture(target)
+                        with rejected(self, '不能切换截图方式'): dm.set_capture(target)
                     else:
                         # same current target still rejected while busy? guard rejects before upstream no-op
-                        with self.assertRaisesRegex(RuntimeError,'不能切换截图方式'): dm.set_capture(target)
-                with self.assertRaisesRegex(RuntimeError,'不能切换输入方式'): dm.set_interaction('Pynput')
+                        with rejected(self, '不能切换截图方式'): dm.set_capture(target)
+                with rejected(self, '不能切换输入方式'): dm.set_interaction('Pynput')
             self.assertEqual(dm.config['capture'],'WGC')
             self.assertIs(dm.capture_method,active); self.assertFalse(active.closed)
             self.assertEqual(getattr(dm.interaction.capture,'method',None),'WGC')
@@ -509,7 +520,7 @@ class RealFrameworkSwitchTests(unittest.TestCase):
         # auto-entry active also blocks
         dm.interaction._ok_auto_entry_active=True
         with patch('ok.og', SimpleNamespace(executor=None, device_manager=dm)):
-            with self.assertRaisesRegex(RuntimeError,'自动进入'): dm.set_capture('ChildSession')
+            with rejected(self, '自动进入'): dm.set_capture('ChildSession')
         dm.interaction._ok_auto_entry_active=False
         self.assertIs(dm.capture_method,active); self.assertEqual(dm.config['capture'],'WGC')
 
