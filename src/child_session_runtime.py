@@ -1426,7 +1426,9 @@ def maybe_auto_start_child_game(tab, status):
         logger.warning(f"child session auto game start path lookup failed: {exc}")
         return False
     if not game_path:
-        logger.warning(f"child session {session_id} ready but game exe path is not configured")
+        path_error = getattr(device_manager, '_ok_child_game_path_error', None)
+        logger.warning(f"child session {session_id} ready but game exe path is not configured"
+                       + (f": {path_error}" if path_error else ""))
         return False
     client = device_manager.child_session_client()
     if _authorization_revoked(tab, authorization):
@@ -2639,6 +2641,8 @@ TITLE_STILL_MIN_FRAMES = 3
 TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
 TITLE_PENDING_UNKNOWN_PID_MESSAGE = '此前已发送过进入游戏的点击，但无法确认当前游戏进程；本次没有重复点击，也不会开始任务。请稍后重新运行任务。'
 TITLE_WAKE_RETRY_UNKNOWN_PID_MESSAGE = '此前已发送过标题唤醒点击，但无法确认当前游戏进程；本次没有点击，也不会开始任务。请稍后重新运行任务。'
+CHILD_GAME_PATH_ERROR = ('OK_SP_CHILD_GAME_PATH 必须是存在的 ' + GAME_EXE + ' 完整路径；已忽略该设置。'
+                         '本机模式不受影响，ChildSession 不会按此路径自动启动游戏。')
 TITLE_RPC_ACK_NOT_ACCEPTANCE_MESSAGE = '子会话标题点击 RPC 成功返回不等于已进入游戏；未在限定时间内确认大世界或主菜单，任务已停止，避免在加载画面盲点。'
 TITLE_STILL_ON_TITLE_MESSAGE = '子会话标题点击 RPC 成功不等于已进入游戏；画面持续停留在标题，本次不会重复点击，也不会开始任务。'
 TITLE_RETURNED_TO_TITLE_MESSAGE = '子会话已短暂出现起始页候选，随后又连续停留在标题；本次不会重复点击，也不会开始任务。'
@@ -4233,6 +4237,20 @@ def _title_owner(adapter):
     return session, agent_pid
 
 
+def _switch_user_message(message):
+    """Log and show a message in OK's UI; never raises into a Qt slot."""
+    try:
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).warning(message)
+    except Exception:
+        pass
+    try:
+        from ok.core.notifications import alert_error
+        alert_error(message)
+    except Exception:
+        pass
+
+
 def _install_switch_guards(dm):
     if getattr(dm, '_ok_switch_guards', False):
         return
@@ -4294,6 +4312,9 @@ def _install_switch_guards(dm):
             reason = _ok_switch_busy(dm)
             if reason:
                 raise RuntimeError(f'{reason}，不能切换截图方式；请先停止任务。')
+            path_error = getattr(dm, '_ok_child_game_path_error', None)
+            if capture == 'ChildSession' and path_error:
+                _switch_user_message(path_error)
             with dm._ok_switch_lock:
                 before = dm.config.get('capture')
                 retry_after_failure = bool(dm._ok_switch_failed and before == capture)
@@ -4456,6 +4477,9 @@ def activate_initial_capture(device_manager, capture):
         return False
     install()
     _install_switch_guards(device_manager)
+    error = getattr(device_manager, '_ok_child_game_path_error', None)
+    if capture == 'ChildSession' and error:
+        raise RuntimeError(error)
     if device_manager.get_preferred_capture() == capture:
         return False
     setter = getattr(device_manager, 'set_capture', None)
@@ -4475,9 +4499,18 @@ def prepare_device_manager(device_manager):
         dm._ok_child_tabs = []
     configured = dm.child_session_config or {}
     game_path = configured.get("game_path") or os.getenv("OK_SP_CHILD_GAME_PATH", "").strip()
+    dm._ok_child_game_path_error = None
     if game_path:
         if not os.path.isfile(game_path) or os.path.basename(game_path).casefold() != GAME_EXE.casefold():
-            raise RuntimeError("OK_SP_CHILD_GAME_PATH 必须是存在的 " + GAME_EXE + " 完整路径")
+            # The child runtime is installed for every GUI start, so a bad child-only
+            # setting must not abort native mode. It is reported when ChildSession is used.
+            dm._ok_child_game_path_error = CHILD_GAME_PATH_ERROR
+            try:
+                from ok.util.logger import Logger
+                Logger.get_logger(__name__).warning(CHILD_GAME_PATH_ERROR)
+            except Exception:
+                pass
+            return
         original = dm.get_exe_path
         def with_fallback(device):
             return original(device) or game_path
