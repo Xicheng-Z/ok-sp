@@ -174,8 +174,8 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
         sim.advance(sim.now + ocr_cost)
         if 'combat_dodge_text' not in SCENES[scene[0]]:
             return ()
-        return [SimpleNamespace(name='Shift', x=110, y=62, width=100, height=40),
-                SimpleNamespace(name='闪避', x=120, y=124, width=80, height=40)]
+        return [SimpleNamespace(name='Shift', x=110, y=62, width=100, height=40, center=lambda: (160, 82)),
+                SimpleNamespace(name='闪避', x=120, y=124, width=80, height=40, center=lambda: (160, 144))]
 
     def frame_hit(frame, _):
         found = SCENES[scene[0]]
