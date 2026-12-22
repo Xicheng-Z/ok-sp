@@ -9,6 +9,7 @@ import ast
 import importlib.util
 from itertools import product
 from pathlib import Path
+from random import Random
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -642,6 +643,25 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(sim.down, set())
         self.assertEqual([kind for _, kind, _ in sim.events], ['down', 'up'])
 
+    def test_freeze_right_after_the_wait_is_not_taken_for_slow_capture(self):
+        # 主动等待 2 秒后只有一帧，随即断帧 3 秒：断帧后仍要两帧确认。
+        sequence = frames('9A') + [(2.33, 'A')] + frames('10A', start=5.33)
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, result, _ = play(entry, sequence, covers=[(.3, 1.3)])
+                self.assertNotIsInstance(result, Exception, result)
+                self.assertEqual(lefts(sim), [.04, 5.37])
+                self.assertEqual(sim.down, set())
+
+    def test_wait_is_not_counted_in_the_slow_capture_note(self):
+        # 等待之后只有两次 0.2 秒间隔，不足三次，不提示取帧过慢。
+        sequence = frames('9A') + [(2.33, 'A'), (2.53, 'A'), (2.73, 'A')] + frames('10A', start=2.77)
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                _, _, shown = play(entry, sequence, covers=[(.3, 1.3)])
+                self.assertNotIn('取帧过慢', shown)
+                self.assertIn('间隔超限 0 次', shown['旅馆战斗帧统计' if entry == '旅馆' else '战斗帧统计'])
+
     def test_failed_release_on_cover_stops_instead_of_waiting(self):
         for entry in ENTRIES:
             with self.subTest(entry=entry):
@@ -674,6 +694,42 @@ class SlowCaptureTests(unittest.TestCase):
                     sim, _, _ = self.steady(entry, period)
                     self.assertEqual(len(lefts(sim)), 0 if entry == '旅馆' else 11 if period < .5 else 10)
                     self.assertEqual(sim.down, set())
+
+    def test_freeze_during_slow_capture_is_reconfirmed(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, _, _ = play(entry, [(t, 'A') for t in (0, .52, 1.04, 4., 4.04, 4.08)])
+                self.assertEqual(lefts(sim), [4.04] if entry == '旅馆' else [1.04, 4.04])
+
+    def test_only_comparable_intervals_are_steady(self):
+        # 前两次相隔 0.6 秒。第三次不超过它的 1.5 倍才算同样偏慢。
+        for last, attacks in ((.6, True), (.85, True), (.95, False), (1.8, False)):
+            for entry in ENTRIES:
+                if entry == '旅馆':
+                    continue
+                with self.subTest(entry=entry, last=last):
+                    sim, _, _ = play(entry, [(t, 'A') for t in (0, .6, 1.2, 1.2+last)])
+                    self.assertEqual(len(lefts(sim)), 1+attacks)
+
+    def test_capture_that_becomes_slow_attacks_again(self):
+        # 原本每 0.04 秒一帧，之后一直每 0.6 秒一帧：只有变慢的第一帧要重新确认。
+        sequence = frames('6A') + [(round(.8+.6*n, 3), 'A') for n in range(6)]
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, _, _ = play(entry, sequence)
+                self.assertEqual(len(lefts(sim)), 1 if entry == '旅馆' else 6)
+
+    def test_jittery_slow_capture_still_attacks(self):
+        for period in (.45, .52, .6, .8, 1.):
+            for seed in range(5):
+                random, sequence = Random(seed), [(0., 'A')]
+                for _ in range(20):
+                    sequence.append((round(sequence[-1][0] + period*random.uniform(.8, 1.2), 3), 'A'))
+                for entry in ENTRIES:
+                    if entry == '旅馆':
+                        continue
+                    with self.subTest(entry=entry, period=period, seed=seed):
+                        self.assertGreaterEqual(len(lefts(play(entry, sequence)[0])), 18)
 
     def test_slow_capture_is_reported_once_with_the_gap_count(self):
         for entry in ENTRIES:

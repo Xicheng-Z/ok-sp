@@ -18,6 +18,8 @@ RECEIPT_WINDOW = .8
 HOTEL_FRAME_SECONDS = .25
 HOTEL_HUD_SECONDS = 25
 SLOW_FRAMES = 3  # 连续这么多次两帧间隔超过 PROMPT_PAIR 才提示取帧过慢，单次卡顿不提示
+# 这次间隔不超过上次的 1.5 倍才算持续偏慢（平均帧距上下浮动两成，最大恰为 1.2/0.8）；明显更长的是断帧，须重新确认。
+STEADY_RATIO = 1.5
 HOTEL_HUD_TIMEOUT = '旅馆战斗画面未恢复，已松键，未确认战斗结果'
 DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
               'objective_done_3', 'objective_done_4', 'objective_done_5')
@@ -746,7 +748,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     last_pair = last_seen = last_clock = monotonic()
     stale_frames = capture_gaps = slow_frames = 0
     frame_limit = HOTEL_FRAME_SECONDS if hotel else PROMPT_STALE
-    last_frame, last_gap = None, False
+    last_frame, last_spacing = None, 0
     next_handoff_check = 0
     entered = False
     first_mode = None
@@ -790,13 +792,14 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     def wait_cover(error):
         # 战斗进度和提示记录都保留，旧画面不再作证据：恢复后两帧确认才再按键，按键前仍会检查遮挡，
         # 仍被遮挡就再等一次。总超时照常计时，画面丢失不计等待时间。
-        nonlocal last_pair, last_seen, last_clock
+        nonlocal last_pair, last_seen, last_clock, last_frame
         attack_hold.stop()
         decision.interrupt()
         began = monotonic()
         cover_retry.pause(error)
         waited = monotonic() - began
         last_pair, last_seen, last_clock = last_pair+waited, last_seen+waited, last_clock+waited
+        last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
     attack_hold = AttackHold()
     # 历练寻敌实验：默认关闭；开启也只记录意图，不发送任何输入。旅馆和独立战斗不创建。
@@ -876,9 +879,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 options[OPTIONAL['dodge']] = read_dodge
             # OK 的 sleep/next_frame 可能等到恢复后才返回。长时间断帧前的识别不能作第二帧依据。
             # 旅馆的文字识别较慢，沿用更短的上限，且每次超限都重新确认。
-            # 其他入口上一帧也超限时属于持续偏慢，不是断帧：两帧都是新画面，可以互相确认，否则永远不会普攻。
-            gap, steady = spacing > frame_limit, last_gap and not hotel
-            last_gap = gap
+            # 其他入口与上次间隔相近时属于持续偏慢，不是断帧：两帧都是新画面，可以互相确认，否则永远不会普攻。
+            gap = spacing > frame_limit
+            steady = not hotel and spacing <= last_spacing*STEADY_RATIO
+            last_spacing = spacing
             if entered and gap:
                 if state['page'] == 'combat' and decision.previous is not None:
                     capture_gaps += 1
