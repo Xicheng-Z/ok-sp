@@ -223,7 +223,7 @@ class HotelCombatTests(unittest.TestCase):
         self.task.config = dict(self.task.config, **{combat.OPTIONAL['dodge']: True})
         result = self.play([(0, 'combat'), (.05, 'combat'), (.1, 'cards')])
         self.assertIn('选卡', result)
-        self.task.info_set.assert_any_call('闪避提示', '中央 Shift + 闪避文字识别')
+        self.task.info_set.assert_any_call('闪避提示', '随包模板，文字识别补充')
         with self.assertRaisesRegex(
                 RuntimeError, '缺少已核验的预警模板：sp_auto_combat_dodge_prompt'):
             combat.prompt_regions(features, self.task.config)

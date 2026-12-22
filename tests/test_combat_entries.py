@@ -367,6 +367,14 @@ class SameSequenceTests(unittest.TestCase):
                 with self.subTest(entry=entry, spec=spec):
                     self.assertEqual([key for _, key in answers(sim)], ['right'])
 
+    def test_alternating_frames_are_counted_as_one_segment(self):
+        for spec, dodge in (('4A P D P D P D 10A', 1), ('4A B P B P B P B P 10A', 0)):
+            for entry, sim, shown in self.each(spec):
+                with self.subTest(entry=entry, spec=spec):
+                    self.assertEqual(answers(sim), [])
+                    self.assertIn('提示 1 段', shown['格挡统计'])
+                    self.assertIn(f'提示 {dodge} 段', shown['闪避统计'])
+
     def test_prompt_statistics_count_one_segment_for_a_flickering_prompt(self):
         for entry, _, shown in self.each('4A P A P A P A P 10A'):
             with self.subTest(entry=entry):

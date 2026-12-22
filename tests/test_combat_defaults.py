@@ -115,7 +115,7 @@ class HotelDefaultsTests(unittest.TestCase):
         downs = [key for _, op, key in self.events if op == 'down']
         self.assertEqual(downs, ['left', 'shift', 'right', 'left'])
         self.assertEqual([op for _, op, _ in self.events].count('up'), 4)
-        self.task.info_set.assert_any_call('闪避提示', '中央 Shift + 闪避文字识别')
+        self.task.info_set.assert_any_call('闪避提示', '随包模板，文字识别补充')
 
     def test_focus_loss_releases_attack(self):
         self.use_defaults()

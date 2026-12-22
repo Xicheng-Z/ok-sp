@@ -341,6 +341,7 @@ class Decision:
         # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数, 恢复普攻后重现的起点]
         self.prompts = {}
         self.segments = dict.fromkeys(OPTIONAL, 0)  # 各类提示看到的段数，仅供统计
+        self.sighted = {}  # 提示 -> 最近看到的时间，仅供统计；未确认的证据作废后仍保留，避免逐帧交替时重复计段
 
     def attempted(self, flag, now):
         if flag in SkillEvidence.FLAGS:
@@ -358,6 +359,9 @@ class Decision:
     def _prompt(self, flag, state, now, first):
         """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。first：中断或布局切换后的首帧，不派发。"""
         record = self.prompts.get(flag)
+        sighted = self.sighted.get(flag, float('-inf'))
+        if state[flag]:
+            self.sighted[flag] = now
         if record and (now - record[0] > PROMPT_STALE
                        or record[2] >= 2 and now - record[0] >= PROMPT_REARM):
             del self.prompts[flag]
@@ -374,7 +378,7 @@ class Decision:
             if record and now - record[0] <= PROMPT_PAIR:
                 self.prompts[flag] = [now, True, 0, None]
                 return 'fire'
-            self.segments[flag] += record is None
+            self.segments[flag] += record is None and now - sighted >= PROMPT_REARM
             self.prompts[flag] = [now, False, 0, None]
             return 'hold'
         if not record:
@@ -433,6 +437,7 @@ class Decision:
             for flag in OPTIONAL:
                 if flag != fire and flag in self.prompts:
                     del self.prompts[flag]
+                    self.sighted.pop(flag, None)
         if changed or not previous:
             return None
         # 常驻提示不能证明玩家尚未锁定。只响应用户显式要求的单次开场动作。
@@ -798,7 +803,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     template = read_dodge and features.feature_exists('sp_auto_combat_dodge_prompt')
                     regions_config[OPTIONAL['dodge']] = template
                     if read_dodge:
-                        task.info_set('闪避提示', '本地预警模板或中央提示' if template else '中央 Shift + 闪避文字识别')
+                        task.info_set('闪避提示', '本地预警模板或中央提示' if template else '随包模板，文字识别补充')
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
                                 read_dodge=read_dodge)
