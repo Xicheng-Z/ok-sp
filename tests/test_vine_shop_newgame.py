@@ -100,6 +100,7 @@ class Game:
         self.now, self.at, self.reads, self.selected = 0., 0, 0, ()
         self.offer, self.outcome, self.unread = None, None, False
         self.inputs, self.infos, self.frames, self.sales = [], [], {}, []
+        self.claims = []        # 付费领奖的次数；claim_once 是替身，不会出现在 inputs 里
         self.window = NS(hwnd=5)
         self.executor = NS(method=NS(hwnd_window=self.window), _last_frame_time=0,
                            feature_set=Features(lambda frame: self.frames[id(frame)][1]))
@@ -156,6 +157,8 @@ class Game:
                 self.offer = None
             else:
                 self.unread = True
+        elif key in ('vine_sell', 'vine_inspect_knower'):
+            self.sales.append(key)      # 这些用例都不允许出售，出现即与期望的成交不符
         elif self.screen == 'hand' and point[1] != 692:
             self.selected = (0,)
         else:
@@ -180,6 +183,10 @@ class Game:
     def clues(self, frame, task):
         return None if self.unread else 10 if self.offer else 7
 
+    def claim(self, *args, **kwargs):
+        self.claims.append(self.screen)
+        return vine_reward.COST
+
     def action(self, frame, task, **kwargs):
         return self.frames[id(frame)][1].text.get('result')
 
@@ -190,7 +197,7 @@ class Game:
                 patch.object(vine_shop, '_clues', new=self.clues), \
                 patch.object(vine_skip, 'result_action', new=self.action), \
                 patch.object(vine_progress, 'next_stage_ready', new=lambda *a, **k: True), \
-                patch.object(vine_reward, 'claim_once', new=lambda *a, **k: vine_reward.COST), \
+                patch.object(vine_reward, 'claim_once', new=self.claim), \
                 patch.object(vine_roles, 'next_role_arrow', new=lambda frame: (1848, 533)), \
                 acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, self.journal, 'vine', self.player, ())
@@ -233,6 +240,8 @@ class NewGameCase(unittest.TestCase):
         game.result = game.run()
         self.assertIn('确认提示', game.result, (game.inputs, game.infos))
         self.assertEqual(game.at, len(game.script), game.inputs)       # 打牌走完整个脚本
+        if not game.config['领取次数']:
+            self.assertEqual(game.claims, [])
         return game
 
     def assert_kept(self, game, record):
@@ -271,6 +280,7 @@ class EntryPathTests(NewGameCase):
                 self.assertIn(record, self.archived())
                 self.assertFalse(self.path.exists())
                 self.assertEqual(game.sales, ['ok'])
+                self.assertEqual(game.claims, [screen])
 
     def test_last_stage_repeat_after_win_archives_then_shops(self):
         record = self.leave_record()

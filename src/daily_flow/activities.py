@@ -298,6 +298,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        if state.get('exit_block') != exit_block:
+            # 只在原因变化时写一次。原因还在时，占住下面「等待牌局动画」的提示，不让它盖掉。
+            exit_block = state.get('exit_block')
+            task.info_set('牌局状态', f'结算页暂不退出：{exit_block}，期间不点击' if exit_block
+                          else '结算页画面已变化，继续核对')
+            waiting_animation = bool(exit_block)
         if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
             # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
             vine_new_game_started = False
@@ -444,9 +450,6 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
         if page in ('unknown', 'transition'):
             previous = None
-            if state.get('exit_block') and state['exit_block'] != exit_block:
-                task.info_set('牌局状态', f"结算页暂不退出：{state['exit_block']}，期间不点击")
-            exit_block = state.get('exit_block')
             # 出牌后人物演出会收起手牌，但牌桌的部分标志仍可能匹配。
             # 此时不消耗手牌重识别次数，也不补点出牌或弃牌。
             awaiting_vine = (mode == 'vine' and last_click is not None

@@ -443,8 +443,8 @@ class SettlementCampaignTests(unittest.TestCase):
         for key, point in game.clicks:
             if key in ('activity_skip_reward', 'activity_exit_win'):
                 self.assertEqual(point, (799, 989))       # 只点左按钮
-            self.assertNotIn(key, ('activity_result', 'vine_claim'))
-        self.assertFalse(self.journal.has_pending())
+            self.assertNotEqual(key, 'activity_result')
+        self.assertEqual(game.claims, [])                 # claim_once 是替身，领奖不会留下点击或待核记录
         return game
 
     ENTER = ['challenge', 'stage', 'round']
@@ -477,6 +477,32 @@ class SettlementCampaignTests(unittest.TestCase):
                 self.assertIn(reason, game.result)
                 notes = [v for k, v in game.infos if k == '牌局状态' and reason in v]
                 self.assertEqual(len(notes), 1)          # 同一原因只提示一次
+                self.assertIn(reason, self.status(game)[-1])         # 玩家最后看到的就是原因
+
+    @staticmethod
+    def status(game):
+        return [v for k, v in game.infos if k == '牌局状态']
+
+    def test_reason_clears_once_the_block_is_gone(self):
+        blocked = self.items(('30', 800, 600), self.cost)
+        for name, later, keys in (('可以退出', self.items(), ['exit_win', 'challenge', 'stage']),
+                                  ('按钮读不到', self.items(left=None), [])):
+            with self.subTest(name):
+                game = self.play([*self.ENTER, self.preview(), [blocked]*6+[later]*400, 'challenge', 'stage'])
+                self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward', *keys])
+                status = self.status(game)
+                at = [i for i, v in enumerate(status) if '付费' in v]
+                self.assertEqual(len(at), 1)
+                self.assertLess(at[0], len(status)-1, status)
+                self.assertNotIn('付费', game.result)
+                if not keys:            # 仍未确认画面时，恢复原来的等待提示
+                    self.assertIn('等待牌局动画结束', status[-1])
+
+    def test_reason_returns_if_the_same_block_comes_back(self):
+        blocked, clear = self.items(('30', 800, 600), self.cost), self.items(left=None)
+        game = self.play([*self.ENTER, self.preview(), [blocked]*6+[clear]*6+[blocked]*400, 'challenge'])
+        self.assertEqual(sum('付费' in v for v in self.status(game)), 2)
+        self.assertIn('付费', self.status(game)[-1])
 
     def test_pointer_left_on_the_button_does_not_stop_the_campaign(self):
         page = self.items(('30', 960, 600), ('A', 806, 1001, 24))
@@ -498,6 +524,7 @@ class SettlementCampaignTests(unittest.TestCase):
         # 退出文字隔帧出现，始终没有连续两帧。
         game = self.play([*self.ENTER, self.preview(), [self.items(), self.items(left=None)], 'challenge'])
         self.assertGreater(game.reads, 10)
+        self.assertEqual(game.result, '达到活动总超时')
         self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward'])
 
     def test_settlement_reappearing_after_exit_is_not_clicked_again(self):
