@@ -50,9 +50,10 @@ class HotelFlowTests(unittest.TestCase):
             native.hotel_turn_step = lambda step, check: record(('step', step), check) or 'turned'
         journal = SimpleNamespace(assert_clear=lambda: None)
         lease = SimpleNamespace(assert_valid=lambda: None)
-        entries = {'home':('打开主菜单','esc'), 'menu':('打开城中大事',(449,482)),
-                   'list':('下翻活动列表','scroll'), 'hotel':('选择希尔伯特旅馆',(141,952)),
-                   'travel':('前往希尔伯特旅馆',(1650,989)), 'wagon':('进入希尔伯特旅馆','f'),
+        entries = {'home':('打开主菜单','esc'), 'menu':('打开待办事项',(559,481)),
+                   'todo_tab':('切换希尔伯特旅馆页签',(952,239)),
+                   'todo_card':('点击希尔伯特旅馆卡片',(574,526)),
+                   'wagon':('进入希尔伯特旅馆','f'),
                    'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择难度I',(116,959)),
                    'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
@@ -218,21 +219,87 @@ class HotelFlowTests(unittest.TestCase):
             scene(k) for k in ('l','lc','lc','unknown','l','lc','l2','lc2','l2','lc2','paid')])
         self.assertEqual(act, ['f']+['2','f']*2)
 
-    def test_list_coordinates_allow_jitter_but_not_another_row(self):
-        def item(x,y):
-            return None,None,('选择希尔伯特旅馆',(x,y)),None
-        self.assertTrue(hotel._same_step(item(141,960),item(146,957)))
-        self.assertFalse(hotel._same_step(item(141,960),item(146,862)))
+    def test_todo_entry_coordinates_allow_jitter_but_not_another_target(self):
+        for label in ('打开待办事项', '切换希尔伯特旅馆页签', '点击希尔伯特旅馆卡片'):
+            def item(x, y, name=label):
+                return None, None, (name, (x, y)), None
+            self.assertTrue(hotel._same_step(item(574, 526), item(578, 522)))
+            self.assertFalse(hotel._same_step(item(574, 526), item(574, 620)))
 
-    def test_event_list_scroll_limit_is_in_ticks_and_recognition_stops_it(self):
-        msg, actions = self.simulate([scene('list')]*3)
-        self.assertIn('停止滚动',msg)
-        self.assertEqual(actions, [('scroll',3),('scroll',3),('scroll',2)])
-        _, actions = self.simulate([scene('list'),scene('hotel')])
-        self.assertEqual(actions, [('scroll',3),('scroll',3),'hotel_选择希尔伯特旅馆'])
+    def test_todo_entry_full_path_slow_loading_blackscreen_and_no_duplicate_inputs(self):
+        """完整待办事项路线：慢加载/黑屏/传送落地延迟出F/过场动画期间绝不重复点击卡片、连按F或重开菜单。"""
+        # 构造模拟场景序列：大世界 -> 主菜单 -> 待办默认页签 -> 旅馆卡片 -> 慢黑屏传送(320帧≈38s) ->
+        # 刚落地大世界HUD延迟出F(12帧) -> 马车旁F -> 慢黑屏与入场动画(320帧≈38s) -> 旅馆大厅 -> 登记入住。
+        scenes = (
+            [scene('home')] * 6            # 前2帧触发 ensure_simple，后3帧派发 Esc
+            + [scene('menu')] * 4
+            + [scene('todo_tab')] * 4
+            + [scene('todo_card')] * 4
+            + [scene('unknown')] * 320     # 慢传送加载（>30s，验证75s等待窗口生效）
+            + [scene('home')] * 12         # 刚落地先出大世界HUD、F稍后出现，禁止重按Esc
+            + [scene('wagon')] * 4
+            + [scene('unknown')] * 320     # 慢黑屏 + 入场过场动画（>30s）
+            + [scene('home')] * 5          # 异常闪烁大世界HUD也不得重开菜单
+            + [scene('lobby')] * 4
+            + [scene('tier')] * 4
+            + [scene('register')] * 4
+            + [scene('paid')] * 4
+        )
+        msg, actions = self.simulate(scenes, count=1)
+        self.assertIn('非免费', msg)
+        self.assertEqual(actions, [
+            'esc',
+            'hotel_打开待办事项',
+            'hotel_切换希尔伯特旅馆页签',
+            'hotel_点击希尔伯特旅馆卡片',
+            'f',
+            'hotel_选择辉煌岁月层级',
+            'hotel_选择难度I',
+            'hotel_登记入住难度I',
+        ])
+        # 彻底确认旧滚动绝不触发。
+        self.assertFalse(any(isinstance(a, tuple) and a[0] == 'scroll' for a in actions))
+
+    def test_todo_entry_mid_route_takeover_from_any_stage(self):
+        """支持从待办事项新路线任意中间页面启动接手，直达旅馆大厅与登记页。"""
+        cases = [
+            ('menu', ['hotel_打开待办事项', 'hotel_切换希尔伯特旅馆页签', 'hotel_点击希尔伯特旅馆卡片', 'f', 'hotel_选择辉煌岁月层级']),
+            ('todo_tab', ['hotel_切换希尔伯特旅馆页签', 'hotel_点击希尔伯特旅馆卡片', 'f', 'hotel_选择辉煌岁月层级']),
+            ('todo_card', ['hotel_点击希尔伯特旅馆卡片', 'f', 'hotel_选择辉煌岁月层级']),
+            ('wagon', ['f', 'hotel_选择辉煌岁月层级']),
+            ('lobby', ['hotel_选择辉煌岁月层级']),
+        ]
+        order = ['menu', 'todo_tab', 'todo_card', 'unknown', 'wagon', 'unknown', 'lobby', 'paid']
+        for start_stage, expected_actions in cases:
+            with self.subTest(start_stage=start_stage):
+                idx = order.index(start_stage)
+                seq = [scene(s) for s in order[idx:]]
+                msg, actions = self.simulate(seq, count=6)
+                self.assertIn('非免费', msg)
+                self.assertEqual(actions, expected_actions)
+
+    def test_todo_entry_bounded_retries_and_no_repeat_after_leaving_page(self):
+        """普通导航卡在原页最多重试3次（共4次）；离开卡片/马车进入过渡后绝不再重复点击或按F。"""
+        # 1. 待办页签切换卡在原页 -> 首次 + 最多重试 3 次 = 4 次后停止再点
+        _, actions_tab = self.simulate([scene('todo_tab')] * 260, count=1)
+        self.assertEqual(actions_tab, ['hotel_切换希尔伯特旅馆页签'] * 4)
+
+        # 2. 点击卡片已进入黑屏过渡，即使黑屏后偶发再闪回待办卡片也不重复点击
+        _, actions_card = self.simulate(
+            [scene('todo_card')] * 4 + [scene('unknown')] * 60 + [scene('todo_card')] * 60 + [scene('paid')] * 3,
+            count=1,
+        )
+        self.assertEqual(actions_card, ['hotel_点击希尔伯特旅馆卡片'])
+
+        # 3. 马车按 F 已进入黑屏过场，即使偶发再闪回马车提示也不重复按 F
+        _, actions_wagon = self.simulate(
+            [scene('wagon')] * 4 + [scene('unknown')] * 40 + [scene('wagon')] * 40 + [scene('paid')] * 3,
+            count=1,
+        )
+        self.assertEqual(actions_wagon, ['f'])
 
     def test_three_rooms_and_persistent_pages_use_one_run(self):
-        initial = [scene(k) for k in ('home','menu','travel','wagon','lobby','tier','register')]
+        initial = [scene(k) for k in ('home','menu','todo_tab','todo_card','wagon','lobby','tier','register')]
         for total in (10,12,15):
             with self.subTest(total=total):
                 seen = initial+[scene('start',(1,total),'I'),scene('battle'),scene('battle'),
@@ -1799,47 +1866,54 @@ class HotelFlowTests(unittest.TestCase):
         self.assertGreater(ctrl.compute_step(65), 0)
         self.assertLess(ctrl.compute_step(-65), 0)
 
-    def test_event_page_go_button_tolerates_warm_gold_glow_and_no_tab_fallback(self):
-        """beta.9: 城中大事旅馆页米金色「前往」按钮在暗半周期仍可识别，短暂漏读时不退回点击左侧页签。"""
+    def test_todo_entry_transition_rejection_and_ready_card_click(self):
+        """待办事项页签切换过渡期给出明确拒绝原因且不盲点，卡片渲染就绪后动态点击主画作区域。"""
         import numpy as np
         from src.daily_flow.modules import hotel_entry
 
-        frame = np.full((1080, 1920, 3), 40, dtype=np.uint8)
-        # 模拟 16:52:45 实机「前往」按钮偏暗呼吸态（B=154 < 旧阈值175，G=198，R=212）
-        frame[969:1007, 1490:1810] = (154, 198, 212)
-        self.assertTrue(hotel_entry._bright(frame, (1490, 969, 1810, 1007)))
+        frame = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        tab_boxes = [
+            SimpleNamespace(name='城中漫游', x=302, y=220, width=148, height=34),
+            SimpleNamespace(name=hotel_entry.HOTEL, x=904, y=224, width=138, height=28),
+            SimpleNamespace(name='假想实验', x=1212, y=224, width=96, height=28),
+        ]
+        card_boxes = []
 
-        # 禁用灰底仍须拒绝
-        disabled = np.full((1080, 1920, 3), 85, dtype=np.uint8)
-        self.assertFalse(hotel_entry._bright(disabled, (1490, 969, 1810, 1007)))
+        def fake_ocr(*, frame, x, y, to_x, to_y, threshold):
+            return tab_boxes if round(y * 1080) <= 200 else card_boxes
 
-        # 已在希尔伯特旅馆详情页但「前往」文字短暂漏读 -> 返回 None，绝不退回选择左侧页签
-        def fake_text(f, t, box):
-            if box == hotel_entry.EVENT_TITLE:
-                return '城中大事'
-            if box == (1620, 169, 1890, 218):
-                return hotel_entry.HOTEL
-            return ''
-
-        with (
-            patch.object(hotel_entry, '_text', side_effect=fake_text),
-            patch.object(hotel_entry, '_hotel_in_list', return_value=('选择希尔伯特旅馆', (185, 920))) as list_mock,
-        ):
-            self.assertIsNone(hotel_entry.entry_action(frame, SimpleNamespace(), lambda *a, **k: None))
-            list_mock.assert_not_called()
-            self.assertEqual(hotel_entry.event_page_reject_reason(frame, SimpleNamespace()), '右下「前往」按钮文字未读到')
-
-        # 下一帧「前往」恢复可读 -> 立即返回「前往希尔伯特旅馆」
-        def fake_text_ready(f, t, box):
-            if box == (1560, 953, 1735, 1026):
-                return '前往'
-            return fake_text(f, t, box)
-
-        with patch.object(hotel_entry, '_text', side_effect=fake_text_ready):
+        task = SimpleNamespace(ocr=fake_ocr)
+        words = {
+            (90, 22, 260, 68): '待办事项',
+            (90, 52, 290, 102): hotel_entry.HOTEL,
+            (100, 29, 297, 98): '待办事项' + hotel_entry.HOTEL,
+        }
+        with patch.object(hotel_entry, '_text', side_effect=lambda f, t, b: words.get(b, '')):
+            # 1. 页签刚切换、亮底尚未稳定 -> 拒绝并等待
+            self.assertIsNone(hotel_entry.entry_action(frame, task, lambda *a, **k: None))
             self.assertEqual(
-                hotel_entry.entry_action(frame, SimpleNamespace(), lambda *a, **k: None),
-                ('前往希尔伯特旅馆', (1650, 989)),
+                hotel_entry.todo_entry_reject_reason(frame, task),
+                '希尔伯特旅馆页签切换过渡中，等待亮底稳定',
             )
+            # 2. 页签亮底已稳定、卡片尚未加载 -> 拒绝并等待
+            frame[218:258, 888:1058] = 225
+            self.assertIsNone(hotel_entry.entry_action(frame, task, lambda *a, **k: None))
+            self.assertEqual(
+                hotel_entry.todo_entry_reject_reason(frame, task),
+                '希尔伯特旅馆活动卡片加载中，等待渲染完成',
+            )
+            # 3. 卡片完整渲染 -> 动态定位画作中央点击点，严格避开积分兑换
+            rng = np.random.default_rng(11)
+            frame[380:660, 420:740] = rng.integers(30, 200, size=(280, 320, 3), dtype=np.uint8)
+            card_boxes[:] = [
+                SimpleNamespace(name='每周积分230/3000', x=316, y=337, width=190, height=37),
+                SimpleNamespace(name=hotel_entry.HOTEL, x=498, y=677, width=150, height=28),
+                SimpleNamespace(name='积分兑换', x=388, y=754, width=66, height=22),
+            ]
+            act = hotel_entry.entry_action(frame, task, lambda *a, **k: None)
+            self.assertIsNotNone(act)
+            self.assertEqual(act[0], '点击希尔伯特旅馆卡片')
+            self.assertLessEqual(act[1][1], 754 - 80)
 
     def test_near_portal_alignment_stops_turning_once_within_tolerance(self):
         """beta.9: 近门转向后进入可通行容差立即停止微调并前进，不出现反复 ±30 振荡停机。"""
