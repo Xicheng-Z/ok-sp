@@ -203,6 +203,9 @@ class Player:
         self.counter_pass = 0
         # 每出现一份与上一份不同的新手牌候选加一，外层据此重新计算有界的第二帧确认窗口。
         self.candidates = 0
+        # 已确认的出牌或弃牌回执数（新手牌两张新帧确认，或出牌后点了回合结束页）。每手只加一次；
+        # 外层在提交时记下当时的值，增加后才把等待上一手的保护交还给正常选牌（#146）。
+        self.receipts = 0
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -247,6 +250,7 @@ class Player:
     def confirm_hand(self, state):
         self.strategy.receipt(state, self.levels)
         self._key = None
+        self.receipts += 1
 
     def new_round(self):
         self.strategy.seen.clear()

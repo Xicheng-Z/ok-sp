@@ -4,25 +4,51 @@ from html import escape
 from PySide6.QtCore import QObject, Qt, QTimer
 from shiboken6 import isValid
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                               QPushButton, QTextEdit, QVBoxLayout)
+                               QPushButton, QTextEdit, QVBoxLayout, QWidget)
 
 from src.rounds import ROUND
 from src.daily import DONE, READY, STATES, TODO, UNKNOWN
 from src.daily_flow.journal import (ARCHIVE_DIR_NAME, PendingArchiveError, archive_pending_record,
-                                    list_pending_records)
+                                    KEPT, blocking_records, classify_block, list_pending_records, read_error_text)
 from src.daily_flow.report import record_summary
 
 PENDING_LINK = 'ok-sp:pending-records'
 PENDING_ENTRY = '查看与归档待核验记录'
+PENDING_PAGE_TITLE = '待核验记录'
+UNREADABLE_ENTRY = '待核验记录无法读取，点此查看'
 _manager = None  # 唯一的管理窗口。独立顶层窗口，不随结果弹窗关闭或被新结果替换而销毁。
+_prompt = None  # 最近一次任务受阻提示（#143）
+_queued = None  # 确认归档期间到达的最新一条受阻通知，确认结束后再显示
+_pages = []  # 主界面的常驻入口页（#143），归档后立即刷新
 
 
-def open_pending_manager(journal=None, lease_manager=None):
-    """打开或前置唯一的待核验记录窗口。已打开时只刷新并前置，不关闭正在进行的确认。"""
+def _status(journal=None):
+    """(记录, 读取错误)。读不出时给出可操作说明，不当作零笔。"""
+    try:
+        return list_pending_records(journal), ''
+    except (OSError, ValueError) as error:
+        return [], read_error_text(error)
+
+
+def refresh_pages():
+    _pages[:] = [page for page in _pages if isValid(page)]
+    for page in _pages:
+        page.refresh()
+
+
+def open_pending_manager(journal=None, lease_manager=None, select=None, clear_selection=False):
+    """打开或前置唯一的待核验记录窗口。已打开时只刷新并前置，不关闭正在进行的确认。
+
+    select 为记录文件名时选中该笔（受阻提示和总览里的单笔链接）；clear_selection 时不预选任何一笔
+    （受阻提示认不出是哪一笔时的「查看全部记录」）。"""
     global _manager
     if _manager is not None and isValid(_manager):
         if _manager.confirm_box is None:
             _manager.refresh()
+            if select:
+                _manager.select_record(select)
+            elif clear_selection:
+                _manager.clear_selection()
         _manager.show()
         _manager.raise_()
         _manager.activateWindow()
@@ -31,6 +57,10 @@ def open_pending_manager(journal=None, lease_manager=None):
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.finished.connect(_forget_manager)
     _manager = dialog
+    if select:
+        dialog.select_record(select)
+    elif clear_selection:
+        dialog.clear_selection()
     dialog.show()
     return dialog
 
@@ -40,20 +70,18 @@ def _forget_manager(_result=None):
     _manager = None
 
 
-def pending_count(journal=None) -> int:
-    """只读统计四类待核验记录。读取出错时返回 0，不影响结果显示。"""
-    try:
-        return len(list_pending_records(journal))
-    except (OSError, ValueError):
-        return 0
+def pending_count(journal=None) -> int | None:
+    """只读统计四类待核验记录。读取出错时返回 None（不是零笔），由调用方给出入口。"""
+    records, error = _status(journal)
+    return None if error else len(records)
 
 
 def add_pending_entry(layout, journal=None, lease_manager=None):
-    """有待核验记录时在结果窗口底部加入口按钮（只读打开管理窗口）。没有记录时不加，返回 None。"""
+    """有待核验记录或读不出时在结果窗口底部加入口按钮（只读打开管理窗口）。确实没有记录时不加，返回 None。"""
     count = pending_count(journal)
-    if not count:
+    if count == 0:
         return None
-    button = QPushButton(f'{PENDING_ENTRY}（{count} 笔）')
+    button = QPushButton(UNREADABLE_ENTRY if count is None else f'{PENDING_ENTRY}（{count} 笔）')
     button.clicked.connect(lambda: open_pending_manager(journal, lease_manager))
     layout.addWidget(button)
     return button
@@ -81,6 +109,7 @@ class PendingWatch(QObject):
         self.lease_manager = lease_manager
         self.seen = frozenset()
         self.notice = None
+        self.page = None  # 主界面常驻入口页；每次检查都刷新
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check)
         self.timer.start(interval_ms)
@@ -95,19 +124,19 @@ class PendingWatch(QObject):
     def check(self):
         if self.lease_busy():
             return None
-        try:
-            records = list_pending_records(self.journal)
-        except (OSError, ValueError):
-            return None
-        key = frozenset((record.file_name, record.digest) for record in records)
+        records, error = _status(self.journal)  # 只读
+        if self.page is not None and isValid(self.page):
+            self.page.refresh(records, error)
+        key = frozenset([('error', error)]) if error else frozenset(
+            (record.file_name, record.digest) for record in records)
         if key == self.seen:
             return None
         self.seen = key
-        if not records:
+        if not records and not error:
             return None
-        return self.show_notice(records)
+        return self.show_notice(records, error)
 
-    def show_notice(self, records):
+    def show_notice(self, records, error=''):
         if self.notice is not None and isValid(self.notice):
             self.notice.close()
         notice = QDialog()
@@ -116,8 +145,8 @@ class PendingWatch(QObject):
         notice.setWindowTitle('待核验记录')
         layout = QVBoxLayout(notice)
         names = '、'.join(dict.fromkeys(record.title for record in records))
-        label = QLabel(f'有 {len(records)} 笔待核验记录（{names}），会阻止对应的自动领取。'
-                       '请先在游戏内核对结果，再决定是否归档。')
+        label = QLabel(error or f'有 {len(records)} 笔待核验记录（{names}），会阻止对应的自动领取。'
+                       '请先在游戏内核对结果，再决定是否归档。关闭本提示后，可在主界面左侧「待核验记录」找到。')
         label.setWordWrap(True)
         layout.addWidget(label)
         button = QPushButton(PENDING_ENTRY)
@@ -136,6 +165,7 @@ class PendingRecordsDialog(QDialog):
         self.journal = journal
         self.lease_manager = lease_manager
         self.records = []
+        self.read_error = ''
         self.confirm_box = None
         self.setWindowTitle('待核验记录')
         self.resize(640, 420)
@@ -171,19 +201,42 @@ class PendingRecordsDialog(QDialog):
         self.refresh()
 
     def refresh(self):
+        """重读记录。按文件名保留原来选中的那一笔；它已不在（例如刚归档）或首次打开时不选任何一笔，
+        不自动落到下一笔上（PR #153 复核）。读取失败时不显示任何可归档项，也不说成「没有记录」。"""
+        previous = self.selected()
+        self.records, self.read_error = _status(self.journal)
+        if self.read_error:
+            self.status.setText(self.read_error)
+        elif self.status.text().startswith('无法读取待核验记录'):
+            self.status.clear()  # 恢复读取后去掉旧的读取错误
+        self.list.blockSignals(True)
         try:
-            self.records = list_pending_records(self.journal)
-        except (OSError, ValueError) as error:  # 读取失败或记录对象不对时不显示任何可归档项。
-            self.records = []
-            self.status.setText(f'无法读取记录目录（{type(error).__name__}），记录保持原样。')
-        self.list.clear()
-        for record in self.records:
-            self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
-        if self.records:
-            self.list.setCurrentRow(0)
-        else:
-            self.detail.setText('当前没有待核验记录。')
-        self.show_detail(self.list.currentRow())
+            self.list.clear()
+            for record in self.records:
+                self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
+            rows = [row for row, record in enumerate(self.records)
+                    if previous is not None and record.file_name == previous.file_name]
+            self.list.setCurrentRow(rows[0] if rows else -1)
+        finally:
+            self.list.blockSignals(False)
+        self.show_detail()
+
+    def clear_selection(self):
+        self.list.setCurrentRow(-1)
+        self.show_detail()
+
+    def select_record(self, file_name) -> bool:
+        """选中该文件名的记录。已不在时不选任何一笔，并说明所指的记录已不在。"""
+        for row, record in enumerate(self.records):
+            if record.file_name == file_name:
+                self.list.setCurrentRow(row)
+                self.show_detail()
+                return True
+        self.clear_selection()
+        if not self.read_error:
+            self.detail.setText(f'要查看的记录 {file_name} 已不在列表中（可能已核验或归档）。'
+                                '其余记录见上面的列表，请在游戏内核对后再选择处理。')
+        return False
 
     def selected(self):
         row = self.list.currentRow()
@@ -192,7 +245,9 @@ class PendingRecordsDialog(QDialog):
     def show_detail(self, _row=None):
         record = self.selected()
         self.archive_button.setEnabled(record is not None and record.archivable)
-        if record is None:
+        if record is None:  # 详情只写选中的那一笔；没选中时不留别的记录的详情
+            self.detail.setText(self.read_error or ('请在上面选择一笔记录查看详情。先在游戏内核对，再决定是否归档。'
+                                                    if self.records else '当前没有待核验记录。'))
             return
         lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
                  '核对方法：' + record.check_hint()]
@@ -220,18 +275,22 @@ class PendingRecordsDialog(QDialog):
                 self.confirm_box = None
             if isValid(box):
                 box.deleteLater()
+            if _queued is not None:  # 确认期间到达的受阻通知，确认结束后补上
+                QTimer.singleShot(0, show_queued_prompt)
         return isValid(self) and answer == QMessageBox.StandardButton.Yes
 
-    def archive_selected(self):
+    def archive_selected(self) -> bool:
+        """归档所选那一笔，成功返回 True。取消、拒绝或失败返回 False，记录保持原样。"""
         record = self.selected()
         if record is None or not record.archivable:
-            return
+            return False
         confirmed = self.ask_confirm(record)
         if not isValid(self):  # 确认期间窗口已被销毁：不归档。
-            return
+            return False
         if not confirmed:
             self.status.setText('已取消，记录保持原样。')
-            return
+            return False
+        result = None
         try:
             result = archive_pending_record(record, confirmed=True, journal=self.journal,
                                             lease_manager=self.lease_manager)
@@ -244,6 +303,203 @@ class PendingRecordsDialog(QDialog):
                        '这不代表到账。')
         self.refresh()
         self.status.setText(message)
+        refresh_pages()
+        return result is not None
+
+
+class BlockedPrompt(QDialog):
+    """任务因待核验记录受阻时的提示：简短原因，直达那一笔记录（#143）。
+
+    「查看详情」打开管理窗口并选中该笔；「我已核对，归档此笔」只归档提示里这一笔，仍要在管理窗口的
+    确认框里再按「是」；「取消」或关窗不改任何文件。只读列出记录，不迁移、不解除保护。
+    """
+
+    def __init__(self, message, journal=None, lease_manager=None, task=''):
+        super().__init__(None)
+        self.journal = journal
+        self.lease_manager = lease_manager
+        self.setWindowTitle('任务受阻：待核验记录')
+        self.resize(520, 260)
+        records, error = _status(journal)
+        found = classify_block(message)
+        related = blocking_records(message, records)
+        # 只有报错写明了记录文件、那一笔还在且读得出，才把它当作原因并允许归档；否则只给「查看全部记录」。
+        # 读不出的那一笔（占用、没有权限）当作认不出，和能读但格式不对的记录区分开（PR #153 复核）。
+        unreadable = related[0] if related and related[0].unreadable else None
+        self.target = related[0] if related and not error and unreadable is None else None
+        self.records_count = len(records)
+        self.read_error = error
+        layout = QVBoxLayout(self)
+        head = f'{task}已停止。' if task else '任务已停止。'
+        if error:
+            reason = head + error
+        elif found.kind == KEPT:
+            reason = (head + '本次操作结果不明，已保留待核验记录，用来防止重复领取。请先在游戏内核对这笔操作是否已生效，'
+                      '再到「待核验记录」中处理；核对前不要归档。')
+        elif self.target is not None:
+            reason = head + '原因：' + self.target.short_reason
+        elif unreadable is not None:
+            reason = (head + f'报错所指的记录 {unreadable.file_name} 无法读取（可能被其他程序或杀毒软件占用，或没有读取权限）。'
+                      '请检查 configs 目录和该文件的读取权限，处理后查看全部记录并刷新。记录保持原样，保护仍有效。')
+        elif found.file_name:
+            reason = (head + f'报错所指的记录 {found.file_name} 没有找到（可能已核验或归档）。'
+                      '保护以记录文件为准，请查看全部记录。')
+        else:
+            reason = head + '有待核验记录阻止了这次操作，但无法确定是哪一笔。请查看全部记录，在游戏内逐笔核对。'
+        self.reason = QLabel(reason)
+        self.reason.setWordWrap(True)
+        self.reason.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.reason)
+        lines = []
+        if self.target is not None:
+            lines = ['影响：' + self.target.scope, '核对方法：' + self.target.check_hint()]
+            if not self.target.archivable:
+                lines.append('不能归档：' + self.target.refusal)
+        self.detail = QLabel('\n'.join(lines))
+        self.detail.setWordWrap(True)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.detail)
+        self.note = QLabel('取消或关闭本窗口不会改动记录；之后可在主界面左侧「待核验记录」找到。')
+        self.note.setWordWrap(True)
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.note)
+        buttons = QHBoxLayout()
+        self.detail_button = QPushButton('查看详情' if self.target is not None else '查看全部记录')
+        self.detail_button.clicked.connect(self.view_details)
+        buttons.addWidget(self.detail_button)
+        buttons.addStretch(1)
+        self.archive_button = None
+        if self.target is not None:
+            self.archive_button = QPushButton('我已核对，归档此笔')
+            self.archive_button.setEnabled(self.target.archivable)
+            self.archive_button.clicked.connect(self.archive_target)
+            buttons.addWidget(self.archive_button)
+        self.cancel_button = QPushButton('取消')
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel_button)
+        layout.addLayout(buttons)
+        self.cancel_button.setDefault(True)
+
+    def view_details(self):
+        if self.target is None:
+            return open_pending_manager(self.journal, self.lease_manager, clear_selection=True)
+        return open_pending_manager(self.journal, self.lease_manager, self.target.file_name)
+
+    def archive_target(self):
+        target = self.target
+        if target is None or not target.archivable:
+            return False
+        manager = open_pending_manager(self.journal, self.lease_manager, target.file_name)
+        if manager.confirm_box is not None:
+            self.note.setText('详情窗口正在确认另一笔，请先完成或取消。记录保持原样。')
+            return False
+        current = manager.selected()
+        # 只归档提示里这一笔：文件名和内容摘要都要与提示时一致，换过或已处理就不弹确认。
+        if current is None or current.file_name != target.file_name or current.digest != target.digest:
+            self.note.setText('记录已变化或已处理，未归档；请在详情中刷新后重新核对。')
+            return False
+        done = manager.archive_selected()
+        if isValid(self):
+            if done:
+                self.close()
+            else:
+                self.note.setText('未归档：' + manager.status.text())
+        return done
+
+
+def show_blocked_prompt(message, journal=None, lease_manager=None, task=''):
+    """显示（或替换为）最新的受阻提示。只读。
+
+    与待核验记录无关的报错不提示；认不出是哪一笔、又确实没有记录时也不提示（读不出时照常提示）。
+    正在确认归档时不替换提示，把最新一条留到确认结束后再显示。"""
+    global _prompt, _queued
+    if not classify_block(message).kind:
+        return None
+    if _confirming():
+        _queued = (message, journal, lease_manager, task)
+        return _prompt if _prompt is not None and isValid(_prompt) else None
+    _queued = None
+    prompt = BlockedPrompt(message, journal, lease_manager, task)
+    if prompt.target is None and not prompt.records_count and not prompt.read_error:
+        prompt.deleteLater()
+        return None
+    if _prompt is not None and isValid(_prompt):
+        _prompt.close()
+    prompt.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    prompt.finished.connect(lambda _result=None, closed=prompt: _forget_prompt(closed))
+    _prompt = prompt
+    prompt.show()
+    return prompt
+
+
+def show_queued_prompt():
+    """确认结束后显示期间到达的最新一条受阻通知。"""
+    if _queued is None or _confirming():
+        return None
+    return show_blocked_prompt(*_queued)
+
+
+def _confirming() -> bool:
+    return _manager is not None and isValid(_manager) and _manager.confirm_box is not None
+
+
+def _forget_prompt(closed=None):
+    global _prompt
+    if closed is None or _prompt is closed:  # 被替换掉的旧提示关闭时不清掉新的
+        _prompt = None
+
+
+class PendingPage(QWidget):
+    """主界面左侧的常驻入口（#143）：关闭提示或重启后仍能找到。只读显示，归档在管理窗口里做。"""
+
+    def __init__(self, journal=None, lease_manager=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName('ok_sp_pending_records')
+        self.journal = journal
+        self.lease_manager = lease_manager
+        layout = QVBoxLayout(self)
+        intro = QLabel('领取前写下的记录。结果不明时保留，用来防止重复领取；它们独立于日志，清空日志或重启不会解除。'
+                       '请先在游戏内核对，再在详情里逐笔归档。归档不代表到账，不会领取或重跑。')
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.summary)
+        self.records = QLabel()
+        self.records.setWordWrap(True)
+        self.records.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.records)
+        buttons = QHBoxLayout()
+        self.open_button = QPushButton(PENDING_ENTRY)
+        self.open_button.clicked.connect(lambda: open_pending_manager(self.journal, self.lease_manager))
+        self.refresh_button = QPushButton('刷新')
+        self.refresh_button.clicked.connect(lambda: self.refresh())
+        buttons.addWidget(self.open_button)
+        buttons.addWidget(self.refresh_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        layout.addStretch(1)
+        _pages.append(self)
+        self.refresh()
+
+    def refresh(self, records=None, error=None):
+        if records is None and error is None:
+            records, error = _status(self.journal)
+        if error:
+            self.summary.setText(error)
+        elif records:
+            self.summary.setText(f'当前有 {len(records)} 笔待核验记录，会阻止对应的自动领取。')
+        else:
+            self.summary.setText('当前没有待核验记录。')
+        self.records.setText('\n'.join(f'· {record.short_reason}（{record.status}）' for record in records or []))
+
+    def records_text(self):
+        return self.records.text()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
 
 
 class Overview(QTextEdit):
@@ -258,11 +514,15 @@ class Overview(QTextEdit):
     def mouseReleaseEvent(self, event):
         href = self.anchorAt(event.position().toPoint())
         super().mouseReleaseEvent(event)
-        if href == PENDING_LINK and event.button() == Qt.MouseButton.LeftButton:
-            self.open_pending_manager()
+        link, _, name = href.partition('#')
+        if link == PENDING_LINK and event.button() == Qt.MouseButton.LeftButton:
+            if name:
+                self.open_pending_manager(None, None, name)
+            else:
+                self.open_pending_manager()
 
-    def open_pending_manager(self, journal=None, lease_manager=None):
-        return open_pending_manager(journal or self.pending_journal, lease_manager)
+    def open_pending_manager(self, journal=None, lease_manager=None, select=None):
+        return open_pending_manager(journal or self.pending_journal, lease_manager, select)
 
     def show_observation(self, result):
         if result.page == UNKNOWN:
@@ -290,8 +550,16 @@ class Overview(QTextEdit):
                              f'<br>{escape(row.evidence)}</p>')
             if not_started:
                 lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
+            if blocked:  # #143：逐笔链接到受阻的那几笔记录
+                records, error = _status(self.pending_journal)
+                said = ' '.join(row.evidence for row in result.items if row.group == '记录') + ' ' + result.note
+                if error:
+                    lines.append(f'<p>{escape(error)}</p>')
+                for record in blocking_records(said, records):
+                    lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
+                                 f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
             if (any(row.value == 'uncertain' for row in result.items)
-                    or pending_count(self.pending_journal)):
+                    or pending_count(self.pending_journal) != 0):
                 lines.append(f'<hr><p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
                              '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
             self.setHtml(''.join(lines))

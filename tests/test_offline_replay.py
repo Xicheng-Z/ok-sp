@@ -185,7 +185,8 @@ class VineReplayTests(unittest.TestCase):
         played = next(i for i, r in enumerate(rows) if r['kind'] == 'action' and r['detail'] == PLAY)
         after = rows[played+1:]
         self.assertEqual(after[0]['kind'], 'waiting')
-        self.assertIn('牌局状态：等待演出，已等 0 秒，期间不点击', [r['detail'] for r in after])
+        # #146：等待上一手回执的日志标明「上一手待确认」。
+        self.assertIn('牌局状态：上一手待确认，等待演出，已等 0 秒，期间不点击', [r['detail'] for r in after])
         old_hand = [r for r in after if r['page'] == 'transition']
         self.assertGreaterEqual(float(old_hand[-1]['last_t_s']), 5.5)
 

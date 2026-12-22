@@ -22,6 +22,8 @@
 - 按 [PR 模板](.github/pull_request_template.md) 写清关联卡号（`Closes #N`，部分完成写 `Part of #N`）、改动、实际验证、证据等级和未测范围。
 - 运行 `py -3.12 -m unittest discover -s tests -v`，在 PR 里写结果；跑不了的写明原因。
 - 没有 Windows 时可在 WSL/Linux 的 Python 3.12 虚拟环境（装 numpy、opencv-python-headless）里运行 `python -m unittest discover -s tests -v`。依赖 pywin32、psutil 或 OK 运行库的用例会注明原因跳过，PR 里写明 Windows 用例未跑。WSL/Linux 通过只算离线合成测试，不代表 Linux 上能连接游戏、截图或输入。
+- 装有 Docker 时推荐用 `tools/linux_tests/run.sh` 跑上面的 Linux 测试：依赖装在镜像里，总内存有上限（默认取 Docker 可用内存的一半，最多 12GB），多个终端或智能体同时调用会排队。用法见 [Linux 可行性报告](docs/linux-feasibility.md#用-docker-限内存运行)。
+- 测试里不要用 `Mock` 接收整帧画面：`Mock` 会记住每次调用的参数，一张 1080p 画面约 6MB，循环几百次就占用数 GB。不需要断言调用记录时，用 `patch.object(模块, 名称, new=函数)`。
 - 新模块不要在顶层导入 pywin32、psutil、OK 或 Qt，改为函数内导入；确需时加入 `tests/test_platform_imports.py` 的 `NEEDS_PLATFORM` 并写明原因。Linux 环境细节、跳过原因和支持范围见 [Linux 可行性报告](docs/linux-feasibility.md)。
 - 等待实机反馈的功能可以先挂在卡上，期间继续领其他卡。
 

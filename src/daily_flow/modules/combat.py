@@ -265,10 +265,28 @@ class Player:
 
 ATTACK = '左键长按普攻'
 LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
-OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（需本地预警模板）'}
-# 选项名是已保存配置的键，沿用旧名；是否改名由维护者决定。界面说明写清现状。
-DODGE_DESCRIPTION = ('识别画面中央「Shift」键帽与下方「闪避」字样后短按一次 Shift。识别模板已随包提供，'
-                     '无需本地预警模板；如另有本地预警模板，两者任一命中即响应。闪避是否成功未核验。')
+OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（时缓中央闪避提示）'}
+# 选项名是已保存配置的键。闪避旧名带过时的「需本地预警模板」，按 #142 改名，任务入口加载时迁移旧值。
+RENAMED = {'Shift 闪避（需本地预警模板）': OPTIONAL['dodge']}
+PARRY_DESCRIPTION = '看到时缓中央的化解提示后按一次右键。'
+DODGE_DESCRIPTION = '看到时缓中央的 Shift 和闪避提示后按一次 Shift。'
+PROMPT_TIP = '识别模板随包提供。同一提示只响应一次，格挡与闪避提示同时出现时都不响应。结果未核验。'
+# 各任务设置页共用的一行说明和悬停提示。
+DESCRIPTIONS = {
+    ATTACK: '无提示时长按左键。',
+    OPTIONAL['parry']: PARRY_DESCRIPTION,
+    OPTIONAL['dodge']: DODGE_DESCRIPTION,
+    '大招 Q': '默认交给游戏处理。',
+    '技能 E': '默认交给游戏处理。',
+}
+TIPS = {
+    OPTIONAL['parry']: PROMPT_TIP,
+    OPTIONAL['dodge']: PROMPT_TIP + '另有本地预警模板时任一命中即响应。',
+    LOCK_ONCE: '开场按一次中键锁敌。',
+    SINGLE: '开启后也接管 0/1 单目标战斗，需要单目标模板齐全。',
+    '大招 Q': '识别到大招亮起时按一次 Q，不核验释放结果。',
+    '技能 E': '识别到技能亮起时按一次 E，不核验释放结果。',
+}
 KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 

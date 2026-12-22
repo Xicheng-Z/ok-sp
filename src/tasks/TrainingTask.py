@@ -3,20 +3,36 @@ from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_queue, training_run, combat
 from src.daily_flow.modules.training_nav import prepare
-from src.tasks.CombatTask import CombatTask
+from src import task_settings
+from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
 class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '自动历练（最高已解锁）'
-        self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
-                            '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。'
-                            '也可编排多个副本的队列，各项共用本轮预算。')
+        self.name = '自动历练'
+        self.description = '从大世界、主菜单或历练页开始，打最高已解锁难度。授权后才消耗精力。按住 F10 停止。'
+        self.instructions = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
+                             '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。'
+                             '也可编排多个副本的队列，各项共用本轮预算。窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         self.default_config.pop(combat.SINGLE, None)
-        self.default_config[combat.ATTACK] = True
         training_run.configure(self)
         training_queue.configure(self)
+        self.arrange_settings()
+
+    def arrange_settings(self):
+        ENABLE, QUEUE = training_queue.ENABLE, training_queue.QUEUE
+        descriptions = getattr(self, 'config_description', {})
+        tips = {key: descriptions[key] for key in (ENABLE, QUEUE) if key in descriptions}
+        task_settings.arrange(
+            self, [training_run.TARGET, training_run.ALLOW, training_run.RATE],
+            [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.LOCK_ONCE,
+             '大招 Q', '技能 E', training_run.RUNS, training_run.BUDGET, training_run.RESERVE,
+             ENABLE, QUEUE, TIMEOUT],
+            descriptions={**combat.DESCRIPTIONS,
+                          ENABLE: '开启后按队列执行，忽略上方副本。',
+                          QUEUE: '点「修改」添加「分类 · 副本 · 场数」，最多 8 项。'},
+            tips={**combat.TIPS, **tips})
 
     def _show_rounds(self, receipt, reason):
         if receipt.planned_runs is None:  # 场数或预算设置未通过，未读出计划场数

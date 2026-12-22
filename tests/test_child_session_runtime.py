@@ -109,7 +109,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertIn("child_session", full)
         self.assertTrue(full["windows"]["start_exe"])
         self.assertEqual(full["windows"]["capture_method"], ["ChildSession"])
-        self.assertIn(["src.tasks.GameEstateTask", "GameEstateTask"] if False else ["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
+        self.assertIn(["src.tasks.DailyUnifiedTask", "DailyUnifiedTask"], full["onetime_tasks"])
+        self.assertNotIn(["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
 
     def test_child_driver_clicks_mapped_point_with_live_guard(self):
         adapter, client, window = make_adapter()

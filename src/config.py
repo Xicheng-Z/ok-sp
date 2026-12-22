@@ -14,6 +14,17 @@ GAME_CLASS = 'UnrealWindow'
 GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')
 
 
+# 普通手动任务，按首屏顺序排列。顺序不代表命令行编号，旧编号由 main.resolve_task_args 换成类名。
+MANUAL_TASKS = (
+    ('src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'),
+    ('src.tasks.CombatTask', 'CombatTask'),
+    ('src.tasks.TrainingTask', 'TrainingTask'),
+    ('src.tasks.ActivityTask', 'CoffeeTask'),
+    ('src.tasks.ActivityTask', 'VineTask'),
+    ('src.tasks.HotelTask', 'HotelTask'),
+)
+
+
 def game_window(windows, class_name, *, allow_missing=False):
     matches = [(hwnd, title, exe, path) for hwnd, title, exe, path in windows
                if exe.casefold() == GAME_EXE.casefold() and title.strip() == 'SilverPalace'
@@ -64,8 +75,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
-                          ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
+        'onetime_tasks': [list(item) for item in MANUAL_TASKS] if not diagnostics else [
                           ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],

@@ -125,7 +125,8 @@ class DailyTraining:
             if not _back_in_world(task, native, lease, gateway):
                 return result(ModuleStatus.NOT_RETURNED, '已核对结算，未确认回到大世界')
             completed = sum(r.verified and r.exited for r in rounds)
-            if completed < self.receipt.planned_runs:
+            # 预算、预计余额或预留不足而停止属于正常结束；其他原因少于计划场数仍记为部分完成。
+            if completed < self.receipt.planned_runs and not self.receipt.limit_reached:
                 return result(ModuleStatus.PARTIAL,
                               f'已核验 {completed}/{self.receipt.planned_runs} 场；{message}', True)
             return result(ModuleStatus.COMPLETED, message, True)

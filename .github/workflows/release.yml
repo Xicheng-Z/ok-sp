@@ -24,6 +24,11 @@ jobs:
           if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+(-beta\.\d+)?$') { throw 'Expected a version tag' }
           if ($env:RELEASE_CHANNEL -eq 'beta' -and $env:GITHUB_REF_NAME -notmatch '-beta\.\d+$') { throw 'Use -beta.N or explicitly select the stable tag' }
           if (-not (Select-String -LiteralPath src/config.py -SimpleMatch "VERSION = '$env:GITHUB_REF_NAME'")) { throw 'Version mismatch' }
+      - name: Preflight release source
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python tools/verify_release.py --preflight --version "$env:GITHUB_REF_NAME"
       - name: Use ok-sp artwork for the native launcher
         shell: pwsh
         run: |
@@ -39,6 +44,8 @@ jobs:
           package_zip: false
           package_update: true
       - name: Verify public archive
+        env:
+          PYTHONUTF8: '1'
         run: python tools/verify_release.py pyappify_dist
       - name: Test with the bundled interpreter
         shell: pwsh
@@ -51,6 +58,11 @@ jobs:
           Set-Location "$app/working"
           & "$app/python/python.exe" -B -X utf8 -c "import os,sys,unittest;sys.path.insert(0,os.getcwd());import pyappify;assert pyappify.is_package_install();r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests'));sys.exit(not r.wasSuccessful())"
           if ($LASTEXITCODE) { throw 'Tests failed' }
+      - name: Re-verify assets before publishing
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python tools/verify_release.py --check-only pyappify_dist --version "$env:GITHUB_REF_NAME"
       - name: Publish verified assets
         shell: pwsh
         env:

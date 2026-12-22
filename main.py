@@ -19,6 +19,8 @@ def create_app(config):
     from ok.ui.qt.common.config import cfg, Language
 
     configure(config)
+    from src.task_settings import install as install_task_settings
+    install_task_settings()
     config['global_configs'] = [ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
         description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
@@ -43,25 +45,26 @@ def create_app(config):
 
 
 def register_tasks(config, *, combat=False, activities=False):
+    """普通入口的六项任务由 build_config 按首屏顺序给出；这里只为 --combat、--activities 收窄。诊断入口不改。"""
     tasks = config['onetime_tasks']
-    if not any(item[1] == 'GameEstateTask' for item in tasks):
+    if not any(item[1] == 'DailyUnifiedTask' for item in tasks):
         return
     if combat:
         config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
-        return
-    if activities:
-        tasks.clear()
-    # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
-    for name in ('CoffeeTask', 'VineTask'):
-        tasks.append(['src.tasks.ActivityTask', name])
-    if not activities:
-        tasks.append(['src.tasks.CombatTask', 'CombatTask'])
-        tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
-        tasks.append(['src.tasks.HotelTask', 'HotelTask'])
+    elif activities:
+        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
+
+
+# v0.0.33 的外部编号。默认列表顺序已按首屏重排，旧编号一律换成类名，不按新位置解释。
+LEGACY_NUMBERS = {1: 'DailyUnifiedTask', 3: 'CoffeeTask', 4: 'VineTask',
+                  6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}
+LEGACY_NAMES = {'自动战斗（单场测试）': 'CombatTask', '自动历练（最高已解锁）': 'TrainingTask'}
+RIDING = ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）')
+ESTATE = ('GameEstateTask', 'AutoEstateTask', '自动地产收益领取', '自动地产收益领取（独立窗口）')
 
 
 def resolve_task_args(argv, *, combat=False, activities=False):
-    """保留 v0.0.33 的外部编号，防止旧计划任务因列表缩短而启动另一项。"""
+    """保留 v0.0.33 的外部编号和旧任务名，防止旧计划任务因列表变化而启动另一项。"""
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('-t', '--task')
@@ -70,12 +73,16 @@ def resolve_task_args(argv, *, combat=False, activities=False):
         return False
     value = args.task.strip()
     number = int(value) if value.isdecimal() else None
-    if value in ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）') or (
-            not combat and number == (3 if activities else 5)):
+    name = value.rsplit('.', 1)[-1] if value.startswith('src.tasks.') else value
+    if name in RIDING or (not combat and number == (3 if activities else 5)):
         raise RuntimeError('骑术任务已移除，请删除或调整旧计划任务。未启动游戏。')
-    if not combat and not activities and number in (6, 7, 8):
-        name = {6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}[number]
-        argv[:] = [*rest, '--task', name]
+    if name in ESTATE or (not combat and not activities and number == 2):
+        raise RuntimeError('独立地产入口已移除，地产收益请用一键日常领取。请删除或调整旧计划任务。未启动游戏。')
+    target = LEGACY_NAMES.get(name)
+    if not combat and not activities and number in LEGACY_NUMBERS and number != 1:
+        target = LEGACY_NUMBERS[number]
+    if target:
+        argv[:] = [*rest, '--task', target]
     return True
 
 

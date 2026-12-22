@@ -1,4 +1,4 @@
-"""国服历练。一键日常和独立入口都按场数与总预算连续挑战；独立入口默认单场。"""
+"""国服历练。独立入口按场数与总预算连续挑战，默认单场；一键日常不设场数，按预算、余额和预留逐场续战。"""
 from dataclasses import dataclass, field, replace
 from itertools import count
 from time import monotonic
@@ -78,6 +78,11 @@ class TargetUnavailable(TrainingSkip):
     独立队列只对这一类跳过并继续下一项。"""
 
 
+class LimitReached(TrainingSkip):
+    """已核实余额后，因扣费后会低于预留而不入场或不继续导航。属于正常到达上限，不是读数异常；
+    一键日常在已核验的场次之后遇到它，与预计值停止一样记为完成。读数冲突、授权变化等仍用 TrainingSkip。"""
+
+
 class NotFromList(TrainingSkip):
     """要求从历练列表出发，但起点是详情、入口或战斗等页面。原调用方行为不变。"""
 
@@ -92,6 +97,8 @@ class TrainingReceipt:
     energy_before: int | None = None
     planned_runs: int | None = 1  # 独立入口在读出策略前为 None
     later_rounds: list['TrainingReceipt'] = field(default_factory=list)
+    # 已核验的场次后，因预算、预计余额或预留不足而正常停止（不是异常）。只记在首场回执上。
+    limit_reached: bool = field(default=False, compare=False)
     # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
@@ -109,25 +116,121 @@ STOP = '历练停止原因'
 
 
 def configure(task, *, daily=False):
-    # 只改新配置的默认值。OK 读取已保存的 json 时保留类型和校验均通过的旧值，不做迁移。
+    # 只改新配置的默认值。OK 读取已保存的 json 时保留类型和校验均通过的旧值；一键日常的旧场数由任务入口迁移。
     training_options.configure(task, daily=daily)
     task.default_config.update({ALLOW: False, RATE: SINGLE})
     task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
-    # 独立入口此前没有这两个键，旧配置由 OK 补入默认值，仍为单场。
-    task.default_config.update({RUNS: 3, BUDGET: 180} if daily else {RUNS: 1, BUDGET: 0})
-    task.config_type[RUNS] = {'min': 1, 'max': 8}
+    if daily:
+        # 一键日常不设场数：按预算、实际余额、倍率和预留逐场决定是否续战。
+        task.default_config[BUDGET] = 180
+    else:
+        # 独立入口此前没有这两个键，旧配置由 OK 补入默认值，仍为单场。
+        task.default_config.update({RUNS: 1, BUDGET: 0})
+        task.config_type[RUNS] = {'min': 1, 'max': 8}
     task.config_type[BUDGET] = {'min': 0, 'max': 480}
     # 旧配置没有此键，OK 补入 0，与原行为相同。
     task.default_config[RESERVE] = 0
     task.config_type[RESERVE] = {'min': 0, 'max': RESERVE_MAX}
+    if daily:
+        task.default_config[training_options.AUTO] = False
+        task.config_type[training_options.AUTO] = {'sub_configs': {True: [TARGET, ALLOW]}}
+    descriptions = {
+        RATE: '单倍 30 精力/场，双倍 60 精力/场。',
+        RESERVE: '领奖后至少保留的精力，0 不预留。',
+    }
+    tips = {
+        RATE: '新配置默认单倍，双倍需手动选择。已保存的选择保持不变。',
+        RESERVE: '入场前按已核实余额再限场数，扣费后余额不低于预留。',
+    }
+    if daily:
+        descriptions.update({
+            training_options.AUTO: '开启后选择副本；消耗精力需另行授权。',
+            ALLOW: '关闭时不消耗精力。',
+            BUDGET: '本轮最多消耗的精力，含首场。',
+        })
+        tips.update({
+            ALLOW: '开启后才消耗精力：按领取倍率、本轮精力预算和预留精力逐场核对，上一场结算核验后才继续。'
+                   '余额无法核实、上次领取结果不明或预算不足时停止，不再扣费。',
+            BUDGET: '不设固定场数，按实际余额、领取倍率、剩余预算和预留精力续战；填 0 只打一场。'
+                    '旧版的场数会在升级时折算进预算，不扩大原有上限。',
+        })
+    else:
+        descriptions.update({
+            ALLOW: '关闭时不消耗精力，只接手战斗。',
+            RUNS: '默认 1 场，多场需填写预算。',
+            BUDGET: '含首场；单场可填 0，多场必填。',
+        })
+        tips.update({
+            ALLOW: '授权后才消耗精力，按场数、倍率和预算上限执行，默认单场。战斗中接手不领奖，也不续战。',
+            RUNS: '上一场结算核验后才继续，达到场数或预算上限即停。',
+            BUDGET: '达到场数或预算上限即停。',
+        })
     if hasattr(task, 'config_description'):
-        task.config_description[ALLOW] = ('选定副本后另行授权，按场数、倍率和预算上限执行。' if daily else
-                                          '授权后按场数、倍率和预算上限执行，默认单场。战斗中接手不领奖，也不续战。')
-        task.config_description[RATE] = '新配置默认单倍 30 精力，双倍 60 精力需手动选择。已保存的选择保持不变。'
-        if not daily:
-            task.config_description[RUNS] = '默认 1 场。多于 1 场时需填写总预算，上一场结算核验后才继续。'
-        task.config_description[BUDGET] = '含首场。单场可填 0，多场必填。达到场数或预算上限即停。'
-        task.config_description[RESERVE] = '领奖后至少保留这些精力。设为 0 不预留。'
+        task.config_description.update(descriptions)
+    task.config_tooltip = {**getattr(task, 'config_tooltip', {}), **tips}
+
+
+def migrate_daily(raw, config):
+    """#142 前的一键日常按「连续挑战上限」和预算取较小值；新版只留预算。迁移只会收紧，不会打开历练或消费。
+
+    - 有「自动历练」键：新格式，不迁移。
+    - 没有「自动历练」也没有场数键：不当旧版折算（可能是手工删了开关的新文件，或更早的版本），
+      「自动历练」与「允许消耗精力领奖」都关闭，等用户重新选择和授权。
+    - 有场数键（#142 前的文件）：「不刷」→ 开关关闭，同时关闭授权，避免以后打开开关时沿用旧授权直接扣费；
+      选了分类 → 开关打开，原授权保留。按旧版 RunPolicy 复算上限（类型不符时按 OK 补入的旧默认 3 场、预算 180）：
+      - 旧设置有效：新预算 = min(预算, 场数 × 当时倍率的单场费用)；旧预算 0 仍是只打一场，不解释为不限量。
+      - 旧预算低于单场：保留原值，仍不入场。
+      - 旧设置无效（场数或预算越界、多场却预算 0）：旧版不入场；关闭授权，等用户重新确认。
+      - 倍率无效：旧版不扣费；按单倍折算预算，倍率保持无效，仍不扣费。
+    迁移结果由任务入口在 OK 加载前整份写回，写入「自动历练」键后不再重做。
+    """
+    AUTO = training_options.AUTO
+    if AUTO in raw:
+        return []
+    notes = []
+
+    def disallow(reason):
+        if config.get(ALLOW) is not False:
+            dict.__setitem__(config, ALLOW, False)
+        notes.append(f'{reason}，已关闭「{ALLOW}」，请重新确认')
+
+    if RUNS not in raw:
+        dict.__setitem__(config, AUTO, False)
+        if config.get(TARGET) not in training_options.GROUPS:
+            dict.__setitem__(config, TARGET, training_options.DEFAULT_GROUP)
+        disallow(f'缺少「{AUTO}」开关，不按旧版折算，已关闭历练')
+        return notes
+    notes += training_options.migrate_daily(raw, config)
+    if config.get(AUTO) is not True:
+        disallow('旧版历练为不刷')
+    runs = raw[RUNS] if isinstance(raw[RUNS], int) else 3  # OK 对类型不符的值补旧默认
+    budget = raw.get(BUDGET, 180)
+    budget = budget if isinstance(budget, int) else 180
+    rate = raw.get(RATE)
+    fee = 30 if rate == SINGLE else 60 if rate == DOUBLE else None
+
+    def revoke(reason):
+        disallow(f'旧版历练场数 {runs!r}、预算 {budget!r} {reason}')
+
+    if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
+        revoke('设置无效，旧版不会入场')
+        return notes
+    if not budget:
+        if runs != 1:
+            revoke('为多场却未填预算，旧版不会入场')
+        else:
+            dict.__setitem__(config, BUDGET, 0)
+            notes.append('旧版单场、预算 0，新版仍只打一场')
+        return notes
+    rounds = min(runs, budget // (fee or 30))
+    if not rounds:
+        dict.__setitem__(config, BUDGET, budget)
+        notes.append(f'旧版预算 {budget} 低于单场费用，保持不入场')
+        return notes
+    new = rounds * (fee or 30)
+    dict.__setitem__(config, BUDGET, new)
+    notes.append(f'旧版最多 {runs} 场、预算 {budget}，按{"单倍" if (fee or 30) == 30 else "双倍"}折算为新预算 {new}')
+    return notes
 
 
 @dataclass(frozen=True)
@@ -136,24 +239,40 @@ class RunPolicy:
     runs: int
     budget: int | None
     reserve: int = 0  # 每场扣费后须保留的精力；0 与原行为相同
+    # 结算页读不到余额。一键日常只按实际余额续战，因此不在结算页原地续战，每场退回入口核实。
+    verify_each: bool = field(default=False, compare=False)
 
     @classmethod
     def read(cls, task, *, daily=False):
         fee = cost(task)
         if not daily and not authorized(task):
             return cls(fee, 1, fee)  # 未授权不消费；场数设置不影响原有的战斗接手。
-        runs = task.config.get(RUNS, 3 if daily else 1)
-        budget = task.config.get(BUDGET, 180 if daily else 0)
+        if daily:
+            # 一键日常不设场数：预算 0 只打一场，否则按预算能付的场数为上限，再由实际余额和预留逐场限制。
+            budget = task.config.get(BUDGET, 180)
+            if type(budget) is not int or not 0 <= budget <= 480:
+                raise TrainingSkip('本轮精力预算设置无效')
+            reserve = cls._reserve(task)
+            if not budget:
+                return cls(fee, 1, fee, reserve, True)
+            return cls(fee, max(1, budget // fee) if fee else 1, budget, reserve, True)
+        runs = task.config.get(RUNS, 1)
+        budget = task.config.get(BUDGET, 0)
         if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
             raise TrainingSkip('连续挑战场数或精力预算设置无效')
-        reserve = task.config.get(RESERVE, 0)
-        if type(reserve) is not int or not 0 <= reserve <= RESERVE_MAX:
-            raise TrainingSkip(f'预留精力设置无效（应为 0～{RESERVE_MAX}）')
+        reserve = cls._reserve(task)
         if not budget:
             if runs != 1:
                 raise TrainingSkip('连续挑战须填写本轮总精力预算')
             budget = fee
         return cls(fee, runs, budget, reserve)
+
+    @staticmethod
+    def _reserve(task):
+        reserve = task.config.get(RESERVE, 0)
+        if type(reserve) is not int or not 0 <= reserve <= RESERVE_MAX:
+            raise TrainingSkip(f'预留精力设置无效（应为 0～{RESERVE_MAX}）')
+        return reserve
 
     def allows(self, paid_rounds):
         return self.cost is not None and self.budget is not None and (paid_rounds+1)*self.cost <= self.budget
@@ -193,14 +312,20 @@ class CostEstimate:
     max_energy: int = 0
     reason: str | None = None
     reserve: int = 0
+    daily: bool = False  # 一键日常不设场数，只按预算显示
 
     def text(self):
         if self.reason:
             return f'不消耗精力：{self.reason}'
         rate = '单倍' if self.rate == SINGLE else '双倍'
-        plan = '单场' if self.runs == 1 and self.budget == self.cost else f'计划 {self.runs} 场 · 预算 {self.budget}'
+        if self.runs == 1 and self.budget == self.cost:
+            plan = '单场'
+        else:
+            plan = f'预算 {self.budget}' if self.daily else f'计划 {self.runs} 场 · 预算 {self.budget}'
+        tail = ('按实际余额、预算和预留逐场核对，每场结算核验后才继续' if self.daily
+                else '实际以每场结算核对为准')
         text = (f'{rate} {self.cost} 精力/场 · {plan} · 本轮预计最多 {self.max_runs} 场、{self.max_energy} 精力'
-                '（上限，不是实际扣除；实际以每场结算核对为准）')
+                f'（上限，不是实际扣除；{tail}）')
         if self.reserve:
             text += f' · 预留 {self.reserve} 精力：入场前按已核实余额再限场数，扣费后余额不低于预留'
         return text
@@ -229,7 +354,7 @@ def estimate(config, *, daily=False):
         return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
                             reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
     return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
-                        reserve=policy.reserve)
+                        reserve=policy.reserve, daily=daily)
 
 
 def authorized(task):
@@ -479,9 +604,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if not can_pay():
             raise RuntimeError('未授权消耗精力或领取倍率变化，已停止')
 
-    def skip(reason):
+    def skip(reason, kind=TrainingSkip):
         if direct_only:
-            raise TrainingSkip(reason)
+            raise kind(reason)
         return reason
 
     def below_reserve(energy):
@@ -1033,7 +1158,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         return skip('连续挑战未回到本副本入口，不重新传送或接管战斗')
     if view.page == 'prep':
         if below_reserve(baseline):
-            return skip(reserve_reason(baseline, '未切换历练分类'))
+            return skip(reserve_reason(baseline, '未切换历练分类'), LimitReached)
         if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未切换历练分类')
         send(view, True)
@@ -1042,7 +1167,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('切换历练分类时精力读数变化，未前往')
     if view.page == 'scroll':
         if below_reserve(baseline):
-            return skip(reserve_reason(baseline, '未翻动列表'))
+            return skip(reserve_reason(baseline, '未翻动列表'), LimitReached)
         if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未翻动列表')
         send(view, True)
@@ -1051,7 +1176,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('翻页时精力读数变化，未前往')
     if view.page == 'list':
         if below_reserve(baseline):
-            return skip(reserve_reason(baseline, '未从历练列表出发'))
+            return skip(reserve_reason(baseline, '未从历练列表出发'), LimitReached)
         if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未从历练列表出发')
         send(view, True)
@@ -1077,7 +1202,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 or (baseline is not None and view.energy != baseline)):
             return skip('切换难度前精力或授权不足')
         if below_reserve(view.energy):  # 读数冲突已在上面按原因停止
-            return skip(reserve_reason(view.energy, '未切换难度'))
+            return skip(reserve_reason(view.energy, '未切换难度'), LimitReached)
         wanted, baseline = view.level, view.energy
         send(view, True)
         view = wait({'enter'}, 5, reason='最高档选择后未确认难度')
@@ -1090,7 +1215,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         # 与先前读数（列表、难度页或上场扣减后的预计值）一致才称核实；直接从入场页起步只是单次读数。
         confirmed = baseline is not None and (start_page != 'enter' or expected_energy is not None)
         if below_reserve(view.energy):
-            return skip(reserve_reason(view.energy, '未进入', '入场前核实余额' if confirmed else '入场页读到余额'))
+            return skip(reserve_reason(view.energy, '未进入', '入场前核实余额' if confirmed else '入场页读到余额'), LimitReached)
         baseline = view.energy
         task.info_set('最高已解锁难度', f'第 {view.level} 阶')
         receipt.energy_before = baseline
@@ -1144,7 +1269,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     except Exception:
         journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
         raise
-    # 结算页读不到余额：预留生效时不凭预计值原地续战，退回入口核实后再进。
+    # 结算页读不到余额：预留生效或一键日常时不凭预计值原地续战，退回入口核实后再进。
     if retry_next and not reserve and baseline-limit >= limit and result.retry_point and result.retry_label_cost == 30:
         check_budget()
         journal.assert_clear()
@@ -1317,10 +1442,14 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 break
             if index and (not policy.allows(index) or expected < policy.cost):
                 results.append('预算或剩余精力不足以领取下一场，已停止')
+                if receipt is not None:
+                    receipt.limit_reached = True
                 break
             if index and not policy.keeps_reserve(expected):
                 # 预计值只用来停止；继续时下一场入场前还会核实实际余额。
                 results.append(f'预计剩余精力 {expected}（未核实）扣除下一场 {policy.cost} 后低于预留 {policy.reserve}，已停止')
+                if receipt is not None:
+                    receipt.limit_reached = True
                 break
             current = receipt if index == 0 and receipt is not None else TrainingReceipt()
             if index and receipt is not None:
@@ -1332,12 +1461,14 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                                   direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
                                   from_restart=from_restart,
                                   retry_next=bool(index+1 < policy.runs and policy.allows(index+1)
-                                                  and not policy.reserve),
+                                                  and not policy.reserve and not policy.verify_each),
                                   reserve=policy.reserve, on_entry=on_entry)
             except TrainingSkip as error:
                 if not index or current.entered or current.submitted:
                     raise
                 results.append(f'第 {index+1} 场未入场：{error}')
+                if isinstance(error, LimitReached) and receipt is not None:
+                    receipt.limit_reached = True  # 核实余额后的预留停止与预计值停止同样是正常上限
                 break
             done = current.submitted and current.verified and current.exited and current.energy_before is not None
             if policy.runs == 1:

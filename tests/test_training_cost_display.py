@@ -64,8 +64,10 @@ class StandaloneTrainingDisplayTests(unittest.TestCase):
     def test_new_config_is_single_and_description_matches(self):
         self.assertEqual(self.task.default_config[tr.RATE], tr.SINGLE)
         self.assertIs(self.task.default_config[tr.ALLOW], False)
-        self.assertIn('默认单倍 30', self.task.description)
-        self.assertIn('双倍 60', self.task.description)
+        instructions = getattr(self.task, 'instructions', None) or ''
+        self.assertIn('默认单倍 30', instructions)
+        self.assertIn('双倍 60', instructions)
+        self.assertIn('F10', self.task.description)
         self.assertEqual((self.task.default_config[tr.RUNS], self.task.default_config[tr.BUDGET]), (1, 0))
 
     def test_estimate_is_shown_before_training_and_reasons_block_promise(self):
@@ -119,9 +121,17 @@ class SavedConfigTests(unittest.TestCase):
             self.assertEqual((kept[tr.RATE], kept[tr.ALLOW]), (tr.DOUBLE, True))
             off = self.load(name, default, {tr.RATE: tr.DOUBLE})
             self.assertIs(off[tr.ALLOW], False)
-        kept = self.load('DailyUnifiedTask', daily, {tr.RUNS: 5, tr.BUDGET: 0, tr.RATE: tr.DOUBLE})
-        self.assertEqual((kept[tr.RUNS], kept[tr.BUDGET], kept[tr.RATE]), (5, 0, tr.DOUBLE))
-        self.assertEqual(tr.estimate(dict(kept), daily=True).max_energy, 0)
+        # 一键日常旧 json 的 5 场、预算 0 不会入场。OK 加载时丢弃场数键，单看预算 0 会变成「只打一场」，
+        # 所以任务入口在加载前取原始值迁移：关闭授权，不能借迁移开始扣费。
+        raw = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.RUNS: 5, tr.BUDGET: 0, tr.RATE: tr.DOUBLE,
+               tr.ALLOW: True}
+        kept = self.load('DailyUnifiedTask', daily, raw)
+        self.assertNotIn(tr.RUNS, kept)
+        self.assertEqual((kept[tr.BUDGET], kept[tr.RATE], kept[tr.ALLOW]), (0, tr.DOUBLE, True))
+        self.assertTrue(hasattr(tr, 'migrate_daily'), '缺少一键日常旧场数迁移')
+        tr.migrate_daily(raw, kept)
+        self.assertIs(kept[tr.ALLOW], False)
+        self.assertEqual(tr.estimate(dict(kept, **{'自动历练': True}), daily=True).max_energy, 0)
         # 独立入口的旧 json 没有场数和预算键：补入 1 场、预算 0，仍只打一场。
         old = self.load('TrainingTask', standalone, {tr.RATE: tr.DOUBLE, tr.ALLOW: True})
         self.assertEqual((old[tr.RUNS], old[tr.BUDGET], old[tr.RATE]), (1, 0, tr.DOUBLE))

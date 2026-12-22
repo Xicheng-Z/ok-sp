@@ -3,18 +3,23 @@ from PySide6.QtCore import QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.vision import private_screenshot
-from src.overview import Overview, PendingWatch, attach_pending_entry
+from src.daily_flow.journal import is_pending_block
+from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
+                          show_blocked_prompt)
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
 
 class Preview(QObject):
     ready = Signal(object, object)
+    blocked = Signal(str, str)
 
     def __init__(self, exit_event):
         super().__init__()
         self.dialog = None
+        self.pending_page = None
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
+        self.blocked.connect(self.show_blocked, Qt.ConnectionType.QueuedConnection)
 
     def on_show_main_window(self, window):
         QApplication.setWindowIcon(window.windowIcon())
@@ -28,6 +33,27 @@ class Preview(QObject):
         except Exception:
             pass
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
+        # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
+        if callable(getattr(window, 'add_page', None)):
+            page = PendingPage()
+            try:
+                window.add_page(page, 'alert', PENDING_PAGE_TITLE, 'run')
+            except Exception:  # 入口页加不上时保留提示和结果窗口里的入口，不影响启动
+                page.deleteLater()
+            else:
+                self.pending_page = page
+                self.pending_watch.page = page
+        from ok.core.events import communicate
+        communicate.notification.connect(self._on_notification)
+
+    def _on_notification(self, message, title=None, error=False, *_args, **_kwargs):
+        """任务因待核验记录报错停止时，转到主线程弹出直达该笔记录的提示（#143）。只读。"""
+        if error and is_pending_block(message):
+            self.blocked.emit(message, title if isinstance(title, str) else '')
+
+    @Slot(str, str)
+    def show_blocked(self, message, title):
+        show_blocked_prompt(message, task=title)
 
     @Slot(object, object)
     def show_result(self, frame, text):
