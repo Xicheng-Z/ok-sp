@@ -3,6 +3,7 @@ from PySide6.QtCore import QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.vision import private_screenshot
+from src.daily_flow.failure import ResultView
 from src.daily_flow.journal import is_pending_block
 from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
                           show_blocked_prompt)
@@ -78,7 +79,10 @@ class Preview(QObject):
             dialog.setWindowTitle('OCR 识别结果')
             dialog.resize(560, 360)
         if isinstance(text, Observation):
-            dialog.setWindowTitle('日常总览 · ' + text.page)
+            activity = isinstance(text, ResultView) and text.page != '一键日常'
+            dialog.setWindowTitle(f'{text.page} · 执行结果' if activity else '日常总览 · ' + text.page)
+            if activity:  # 独立活动停止后只提示，不抢游戏或玩家正在用的窗口焦点（#149）
+                dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             if frame is None:
                 screen = self.window.screen().availableGeometry()
                 dialog.resize(min(900, int(screen.width()*.82)), min(580, int(screen.height()*.75)))

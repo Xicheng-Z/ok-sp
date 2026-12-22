@@ -16,7 +16,8 @@ from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.report import PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, insert_skipped, result_rows
+from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, insert_skipped, report_failure,
+                                   result_rows)
 
 
 # 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
@@ -218,11 +219,12 @@ class DailyUnifiedTask(BaseTask):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
-            for key in [key for key in info if key in (RESULT_COUNTS, PENDING_ROW)
+            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW)
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]
 
     def show_results(self, report):
         # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。
+        self.info_set(HEADLINE, report_failure(report).headline())
         for key, value in result_rows(report):
             self.info_set(key, value)
