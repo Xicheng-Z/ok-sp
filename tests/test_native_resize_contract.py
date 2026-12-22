@@ -149,6 +149,39 @@ class NativeResizeTest(unittest.TestCase):
             self.assertFalse(self.window.check_enforced_size(now=now))
         self.assertEqual(self.outer_calls, [])
 
+    def test_enforcement_double_follows_the_real_rules(self):
+        """启动用例中的尺寸保持替身与真实 check_enforced_size 在随机帧、尺寸变化下逐步一致。"""
+        import random
+        from tests.test_startup_resize import Desktop, HwndDouble
+        self.enterContext(patch.object(self.native, 'logger'))
+        rng, acted = random.Random(144), 0
+        for _ in range(60):
+            now = 1000.0
+            desktop = Desktop((960, 540))
+            desktop.now = now
+            double = HwndDouble(desktop, lambda: True)
+            self.client = (960, 540)
+            self.refresh()
+            self.enterContext(patch.object(self.native.time, 'time', side_effect=lambda: now))
+            double.enforce_size((1920, 1080))
+            self.window.enforce_size((1920, 1080))
+            for _ in range(200):
+                now += rng.choice((.05, .25, .25, 1, 9))
+                desktop.now = now
+                if rng.random() < .3:
+                    size = rng.choice(((960, 540), (1280, 720), (1920, 1080)))
+                    desktop.size = self.client = size
+                    self.refresh()
+                if rng.random() < .5:
+                    size = rng.choice((desktop.size, (960, 540)))
+                    double.report_frame_size(*size)
+                    self.window.report_frame_size(*size)
+                result = double.check_enforced_size()
+                self.assertEqual(result, self.window.check_enforced_size())
+                self.assertEqual(desktop.size, self.client)
+                acted += result
+        self.assertGreater(acted, 50)
+
     def frame(self, size):
         return np.zeros((size[1], size[0], 3), np.uint8)
 

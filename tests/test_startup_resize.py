@@ -38,6 +38,7 @@ class Desktop:
         self.resize_works = True
         self.frame_size = None      # 固定为旧尺寸时模拟捕获未更新
         self.reuse_frame = None
+        self.foreground = self.on_top = 0   # 默认其他程序在前台并遮住游戏
         self.events = []            # 按顺序记录调窗、取帧和授权
 
     @property
@@ -75,6 +76,11 @@ class HwndDouble:
         self.pos_valid = self.exists = True
         self._enforced_size = None
         self.tracked = self.cached = None   # OK 记录的句柄、客户区与实际不同时设置
+        self.frame = None                   # 最近一次取帧的 (尺寸, 时刻)
+        self.mismatch_since = 0
+        self.last_resize = 0
+        self.interval = 2
+        self.enforced_resizes = 0
 
     hwnd = property(lambda self: self.tracked or self.desktop.hwnd)
     width = property(lambda self: (self.cached or self.desktop.size)[0])
@@ -82,6 +88,35 @@ class HwndDouble:
 
     def enforce_size(self, size):
         self._enforced_size = tuple(size)
+        self.mismatch_since, self.last_resize = 0, self.desktop.now
+        self.interval, self.frame = 2, None
+
+    def report_frame_size(self, width, height, now=None):
+        self.frame = (width, height), self.desktop.now if now is None else now
+
+    def check_enforced_size(self, now=None):
+        """尺寸保持线程的规则，由 test_native_resize_contract 与真实实现逐步对照。
+
+        只有上次调窗后取到的帧和客户区都不对，持续 1 秒且过了间隔，才再调一次；不核实窗口身份。"""
+        now = self.desktop.now if now is None else now
+        wanted = self._enforced_size
+        if wanted is None:
+            return False
+        if (self.frame is None or self.frame[1] <= self.last_resize or self.frame[0] == wanted
+                or (self.width, self.height) == wanted):
+            self.mismatch_since = 0
+            if now - self.last_resize >= 30:
+                self.interval = 2
+            return False
+        if not self.mismatch_since:
+            self.mismatch_since = now
+            return False
+        if now - self.mismatch_since < 1 or now - self.last_resize < self.interval:
+            return False
+        self.last_resize, self.mismatch_since = now, 0
+        self.interval = min(self.interval * 2, 60)
+        self.enforced_resizes += 1
+        return bool(self.try_resize_to([wanted], force=True))
 
     def try_resize_to(self, sizes, force=False):
         if not force and not self.auto():
@@ -104,7 +139,10 @@ def stub_modules(desktop, og, communicate, listener):
             return True
 
         def get_frame(self, busy_wait=0):
-            return desktop.frame()
+            frame = desktop.frame()
+            if frame is not None:
+                self.hwnd_window.report_frame_size(frame.shape[1], frame.shape[0])
+            return frame
 
     class Interaction:
         def __init__(self, *args, **kwargs):
@@ -114,7 +152,8 @@ def stub_modules(desktop, og, communicate, listener):
         'win32gui', IsWindow=lambda h: h == desktop.hwnd, IsWindowVisible=lambda h: h == desktop.hwnd,
         IsIconic=lambda h: desktop.iconic, GetWindowText=lambda h: 'SilverPalace',
         GetClientRect=lambda h: (0, 0, *desktop.size), GetClassName=lambda h: GAME_CLASS,
-        GetForegroundWindow=lambda: 0)
+        GetForegroundWindow=lambda: desktop.foreground, WindowFromPoint=lambda pos: desktop.on_top,
+        ClientToScreen=lambda h, point: point)
     window_api = module(
         'ok.util.win32_window', WINDOWS_BUILD_NUMBER=22631,
         find_all_visible_windows=lambda: [(desktop.hwnd, 'SilverPalace', GAME_EXE, desktop.path)])
@@ -208,6 +247,17 @@ class StartHarness(unittest.TestCase):
 
     def advance(self, seconds):
         self.desktop.now += max(seconds, .01)
+        self.window.check_enforced_size()
+
+    def at(self, when, change):
+        """到达某一时刻后执行一次 change，模拟游戏自己的变化。"""
+        wait, pending = self.ctrl.exit_event.wait, [change]
+
+        def advance(seconds):
+            wait(seconds)
+            if pending and self.desktop.now >= when:
+                pending.pop()()
+        self.ctrl.exit_event.wait = advance
 
     def start(self):
         return self.windows._start_game_device(self.ctrl)
@@ -331,13 +381,15 @@ class SmallWindowTest(StartHarness):
             with self.subTest(size=size, resize=resize):
                 self.build(size, resize=resize, auto=resize is None).resize_works = False
                 self.assertFalse(self.start())
-                self.assert_stopped(f'调窗失败.*{size[0]}×{size[1]}')
-                self.assertEqual(len(self.desktop.resizes), 1, '每次开始只尝试一次')
+                self.assert_stopped(f'客户区仍为 {size[0]}×{size[1]}')
+                self.assertEqual(len(self.desktop.resizes), 1, '游戏拒绝后不重复调整')
+                # 指定尺寸在宽限后停止；自动调窗在正常时限内继续等玩家改好。
+                self.assertEqual(self.desktop.now < 30, resize is not None)
 
     def test_screen_too_small_stops_without_input(self):
         self.build(SMALL, resize=FULL_HD, screen=(1920, 1080))
         self.assertFalse(self.start())
-        self.assert_stopped('调窗失败')
+        self.assert_stopped('客户区仍为')
         self.assertEqual(self.desktop.size, SMALL)
 
     def test_size_reverting_after_resize_stops(self):
@@ -354,6 +406,7 @@ class SmallWindowTest(StartHarness):
                 desktop.frame = revert
                 self.assertFalse(self.start())
                 self.assert_stopped(f'调窗后.*{size[0]}×{size[1]}')
+                self.assertLessEqual(len(desktop.resizes), 2, '不与游戏反复争夺尺寸')
 
     def test_alternating_frame_sizes_are_not_stable(self):
         desktop = self.build(SMALL, resize=FULL_HD)
@@ -372,7 +425,7 @@ class ResizeGuardTest(StartHarness):
     def test_never_resizes_a_window_that_is_not_the_confirmed_game(self):
         for change in ('hwnd_window', 'minimized', 'path', 'swapped'):
             with self.subTest(change=change):
-                desktop = self.build(SMALL, resize=FULL_HD, auto=True, timeout=5.0)
+                desktop = self.build(SMALL, resize=FULL_HD, auto=True, timeout=12.0)
                 if change == 'hwnd_window':  # OK 仍跟着另一个窗口
                     self.window.tracked = OTHER
                 elif change == 'minimized':
@@ -382,22 +435,35 @@ class ResizeGuardTest(StartHarness):
                         (HWND, 'SilverPalace', GAME_EXE, 'D:/Other/' + GAME_EXE)]
                 else:
                     wait = self.ctrl.exit_event.wait
-                    self.ctrl.exit_event.wait = lambda s: (wait(s), setattr(desktop, 'pid', 8))
+                    self.ctrl.exit_event.wait = lambda s: (wait(s), setattr(desktop, 'pid', desktop.pid + 1))
                 self.assertFalse(self.start())
                 self.assertEqual(desktop.resizes, [])
                 self.ctrl.resize_to_requested_size.assert_not_called()
                 self.assertEqual(self.approved, [])
 
     def test_client_replaced_just_before_the_resize_is_not_touched(self):
-        desktop = self.build(SMALL, resize=FULL_HD)
+        # 核实之后、调窗之前换了进程。不受支持的窗口尚未绑定：新窗口须重新核实并稳定后才调整。
+        for size in (SMALL, (1280, 720)):
+            with self.subTest(size=size):
+                desktop = self.build(size, resize=FULL_HD)
+                swapped = []
 
-        def connected():  # 核实之后、调窗之前换了进程
-            desktop.pid = 8
-            return True
-        self.manager.capture_method.connected = connected
-        self.assertFalse(self.start())
-        self.assertEqual(desktop.resizes, [])
-        self.assert_stopped('客户端已变化')
+                def connected():
+                    if not swapped:
+                        swapped.append(desktop.now)
+                        desktop.pid = 8
+                    return True
+                self.manager.capture_method.connected = connected
+                resized_at = []
+                desktop.after_resize = lambda: resized_at.append(desktop.now)
+                if size == SMALL:
+                    self.assertTrue(self.start(), self.error())
+                    self.assertGreaterEqual(resized_at[0] - swapped[0], 5)
+                    self.assertEqual(self.approved[0].pid, 8)
+                else:  # 受支持的窗口一出现就绑定，与原来相同
+                    self.assertFalse(self.start())
+                    self.assertEqual(desktop.resizes, [])
+                    self.assert_stopped('客户端已变化')
 
     def test_non_16_9_client_replaced_during_resize_stops(self):
         desktop = self.build((1024, 768), resize=FULL_HD)
@@ -406,7 +472,7 @@ class ResizeGuardTest(StartHarness):
         self.assert_stopped('客户端已变化')
 
     def test_unreadable_auto_option_counts_as_off(self):
-        self.build(SMALL, auto=True, timeout=5.0)
+        self.build(SMALL, auto=True, timeout=12.0)
         del self.og.global_config
         self.assertFalse(self.start())
         self.assertEqual(self.desktop.resizes, [])
@@ -425,7 +491,7 @@ class ResizeGuardTest(StartHarness):
         self.assertEqual(desktop.resizes, [])
 
     def test_unsettled_window_is_not_resized(self):
-        desktop = self.build(SMALL, resize=FULL_HD, timeout=5.0)
+        desktop = self.build(SMALL, resize=FULL_HD, timeout=12.0)
         wait = self.ctrl.exit_event.wait
 
         def advance(seconds):
@@ -437,7 +503,7 @@ class ResizeGuardTest(StartHarness):
 
     def test_stale_framework_size_is_not_resized(self):
         # OK 缓存的客户区还是旧值时，原生接口会误判「已是目标尺寸」。
-        self.build(SMALL, resize=FULL_HD, timeout=5.0)
+        self.build(SMALL, resize=FULL_HD, timeout=12.0)
         self.window.cached = FULL_HD
         self.assertFalse(self.start())
         self.ctrl.resize_to_requested_size.assert_not_called()
@@ -480,8 +546,8 @@ class ResizeGuardTest(StartHarness):
         self.assertEqual(self.approved, [])
 
     def test_total_timeout_covers_the_resize(self):
-        desktop = self.build(SMALL, resize=FULL_HD, timeout=8.0)
-        desktop.after_resize = lambda: self.advance(8)
+        desktop = self.build(SMALL, resize=FULL_HD, timeout=12.0)
+        desktop.after_resize = lambda: self.advance(12)
         self.assertFalse(self.start())
         self.assert_stopped('超时')
 
@@ -518,6 +584,184 @@ class ResizeGuardTest(StartHarness):
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class StartupWindowTest(StartHarness):
+    """游戏启动初期的临时窗口：不绑定、不调整，正式窗口出现后重新核实并继续。"""
+
+    def replace_at(self, when, size=FULL_HD):
+        self.at(when, lambda: self.desktop.__dict__.update(hwnd=OTHER, pid=8, size=size))
+
+    def test_temporary_window_is_neither_resized_nor_bound(self):
+        for size in ((800, 800), SMALL):
+            for resize, auto in ((FULL_HD, False), (None, True), (None, False)):
+                for when in (1, 2, 4.5):
+                    with self.subTest(size=size, resize=resize, auto=auto, when=when):
+                        self.build(size, resize=resize, auto=auto)
+                        self.replace_at(when)
+                        self.assertTrue(self.start(), self.error())
+                        self.assertEqual((self.desktop.resizes, self.approved[0].hwnd), ([], OTHER))
+                        self.assertEqual(self.notices(), [], '临时窗口不提示尺寸问题')
+
+    def test_replacement_is_itself_identified_and_resized(self):
+        self.build((800, 800), resize=FULL_HD)
+        self.replace_at(2, SMALL)
+        self.assertTrue(self.start(), self.error())
+        self.assertEqual(self.desktop.resizes, [(OTHER, FULL_HD)])
+
+    def test_replacement_from_another_path_is_not_followed_blindly(self):
+        self.build((800, 800), resize=FULL_HD, timeout=12.0)
+        self.at(2, lambda: self.desktop.__dict__.update(hwnd=OTHER, pid=8, size=FULL_HD))
+        self.at(2, lambda: setattr(self.windows.win32_window, 'find_all_visible_windows', lambda: [
+            (OTHER, 'SilverPalace', GAME_EXE, 'D:/Other/' + GAME_EXE)]))
+        self.assertFalse(self.start())
+        self.assertEqual((self.desktop.resizes, self.approved), ([], []))
+
+    def test_young_process_is_not_resized_until_startup_is_over(self):
+        # 加载慢时临时窗口会停留超过 5 秒，只看窗口稳定时间不够。
+        desktop = self.build((800, 800), resize=FULL_HD)
+        self.enterContext(patch.object(self.windows.time, 'time', lambda: desktop.now + 3))
+        self.replace_at(15)
+        self.assertTrue(self.start(), self.error())
+        self.assertEqual((desktop.resizes, self.approved[0].hwnd), ([], OTHER))
+        desktop = self.build(SMALL, resize=FULL_HD)
+        self.enterContext(patch.object(self.windows.time, 'time', lambda: desktop.now + 3))
+        self.assertTrue(self.start(), self.error())
+        self.assertGreaterEqual(desktop.now, 28)
+        self.assertLess(desktop.now, 32)
+
+    def test_wrong_system_clock_does_not_block_the_resize(self):
+        self.build(SMALL, resize=FULL_HD)
+        self.enterContext(patch.object(self.windows.time, 'time', lambda: -100.0))
+        self.assertTrue(self.start(), self.error())
+        self.assertLess(self.desktop.now, 10)
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class LateSizeTest(StartHarness):
+    def revert_once(self, size):
+        """游戏在调窗成功后把尺寸改回一次。"""
+        self.desktop.after_resize = lambda: (
+            setattr(self.desktop, 'after_resize', None),
+            self.at(self.desktop.now + .3, lambda: setattr(self.desktop, 'size', size)))
+
+    def test_game_resetting_once_is_resized_once_more(self):
+        for size, resize in ((SMALL, FULL_HD), (SMALL, None), ((1280, 720), FULL_HD)):
+            with self.subTest(size=size, resize=resize):
+                self.build(size, resize=resize, auto=resize is None)
+                self.revert_once(size)
+                self.assertTrue(self.start(), self.error())
+                self.assertEqual(self.desktop.resizes, [(HWND, FULL_HD)] * 2)
+                # 第二次由启动流程核实身份后执行，不靠不核实身份的尺寸保持线程。
+                self.assertEqual(self.window.enforced_resizes, 0)
+                self.assertEqual(self.approved[0].size, FULL_HD)
+
+    def test_startup_never_relies_on_the_unchecked_enforcement_thread(self):
+        # 截图和客户区都退回旧尺寸时，保持线程本会在启动阶段再调窗。
+        desktop = self.build((1280, 720), resize=FULL_HD)
+        desktop.frame_size = (1280, 720)
+        frame, seen = desktop.frame, []
+
+        def revert_after_frame():
+            seen.append(1)
+            result = frame()
+            desktop.size = (1280, 720)
+            return result
+        desktop.frame = revert_after_frame
+        self.assertFalse(self.start())
+        self.assertTrue(seen)
+        self.assertEqual((len(desktop.resizes), self.window.enforced_resizes), (2, 0))
+
+    def test_second_resize_checks_identity_again(self):
+        self.build(SMALL, resize=FULL_HD)
+        self.revert_once(SMALL)
+        self.at(5.6, lambda: setattr(self.desktop, 'pid', 8))
+        self.assertFalse(self.start())
+        self.assertEqual(len(self.desktop.resizes), 1)
+        self.assert_stopped('客户端已变化')
+
+    def test_refused_auto_resize_accepts_a_later_good_size(self):
+        for size in (FULL_HD, (1366, 768)):
+            with self.subTest(size=size):
+                desktop = self.build(SMALL, auto=True)
+                desktop.resize_works = False
+                self.at(30, lambda: setattr(desktop, 'size', size))
+                self.assertTrue(self.start(), self.error())
+                self.assertEqual(self.approved[0].size, size)
+                self.assertEqual(len(desktop.resizes), 1)
+                self.assertGreaterEqual(desktop.events.count(('frame',)), 2)
+                self.assertEqual(sum('960×540' in text for text in self.notices()), 1)
+
+    def test_refused_request_accepts_only_the_requested_size_in_time(self):
+        for size, ok in ((FULL_HD, True), ((1366, 768), False)):
+            with self.subTest(size=size):
+                desktop = self.build(SMALL, resize=FULL_HD)
+                desktop.resize_works = False
+                self.at(8, lambda: setattr(desktop, 'size', size))
+                self.assertEqual(self.start(), ok, self.error())
+                self.assertEqual(len(self.approved), int(ok))
+
+    def test_auto_with_old_frames_after_a_late_size_stops_in_time(self):
+        desktop = self.build(SMALL, auto=True)
+        desktop.resize_works, desktop.frame_size = False, SMALL
+        self.at(20, lambda: setattr(desktop, 'size', FULL_HD))
+        self.assertFalse(self.start())
+        self.assert_stopped('截图尺寸')
+        self.assertLess(desktop.now, 40)
+
+    def test_enabling_auto_during_the_wait_continues(self):
+        self.build(SMALL)
+        self.at(8, lambda: setattr(self, 'auto', True))
+        self.assertTrue(self.start(), self.error())
+        self.assertIn('会自动继续', self.notices()[0])
+
+    def test_leftover_enforcement_is_released_before_waiting(self):
+        self.build(SMALL, timeout=20.0)
+        self.window.enforce_size(FULL_HD)
+        self.window.report_frame_size(*SMALL, now=1.0)
+        self.assertFalse(self.start())
+        self.assertEqual(self.desktop.resizes, [])
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class FocusDuringResizeTest(StartHarness):
+    def test_resize_wait_sends_nothing_and_input_layer_still_blocks(self):
+        """调窗等待期间游戏在后台且被遮挡：不切前台、不创建输入；开始后由输入层拒绝。"""
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+        desktop = self.build(SMALL, resize=FULL_HD)
+        self.assertTrue(self.start(), self.error())   # 桩中没有切前台接口，创建输入会直接失败
+        self.live.refresh_binding(self.manager.capture_method)
+        driver = object.__new__(self.live.LiveInput)
+        driver.identity, driver.target = self.live._selected, HWND
+        driver.capture = self.manager.capture_method
+        driver.capture.get_abs_cords = lambda x, y: (x, y)
+        driver.hwnd_window = self.window
+        self.window.top_hwnd = self.window.top_offset_x = self.window.top_offset_y = 0
+        with self.assertRaisesRegex(WindowTemporarilyBlocked, '不在前台'):
+            driver.check()
+        desktop.foreground = HWND
+        driver.check()
+        with self.assertRaisesRegex(WindowTemporarilyBlocked, '遮挡'):
+            driver._target_screen((100, 100))
+        desktop.on_top = HWND
+        self.assertEqual(driver._target_screen((100, 100)), (100, 100))
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class NativeCheckConfigTest(StartHarness):
+    def test_native_size_check_is_set_for_the_host_window_only(self):
+        from src.resolution import NATIVE_SUPPORTED_RESOLUTION
+        self.build(FULL_HD)
+        host = self.windows.game_config()
+        self.assertNotIn('supported_resolution', host, '共享的基础配置不带尺寸限制')
+        self.windows.configure(host)
+        self.assertEqual(host['supported_resolution'], NATIVE_SUPPORTED_RESOLUTION)
+        self.enterContext(patch.dict(sys.modules, {
+            'src.child_session_runtime': module('src.child_session_runtime', install=lambda: None)}))
+        child = {**self.windows.game_config(), 'child_session': {'resolution': FULL_HD}}
+        self.windows.configure(child)
+        self.assertNotIn('supported_resolution', child)
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class SupportedWindowTest(StartHarness):
     SIZES = ((1280, 720), (1366, 768), (1920, 1080), (2560, 1440), (3840, 2160))
 
@@ -531,6 +775,7 @@ class SupportedWindowTest(StartHarness):
                         # 没有调窗也没有额外取帧，与原流程相同。
                         self.assertEqual(self.desktop.events, [('approve', HWND, size)])
                         self.assertEqual(self.notices(), [])
+                        self.assertGreaterEqual(self.desktop.now, .4)
 
     def test_requested_sizes_resize_client_at_each_dpi_scale(self):
         for size in self.SIZES:
