@@ -830,7 +830,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
                 self.assertNotIn('direct_only', single.call_args.kwargs)
                 self.assertEqual(self.info()[tr.ESTIMATE], expected)
                 self.assertNotIn(tq.PLAN, self.info())
-                self.assertEqual(self.info()['结果'], '单目标')
+                self.assertIn('单目标', self.info()['结果'])
 
     def test_enabled_but_emptied_queue_refuses_instead_of_single_target(self):
         # OK 列表编辑器会丢弃不在选项中的条目；全部被丢弃后队列为空，已启用时不改走单目标。
@@ -883,7 +883,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(info[tr.VERIFIED], '1/3')
         self.assertIn('第 2 项未打满', info[tr.STOP])
         self.assertIn('1. 日常筹备·实战锻炼：已核验 1/1 场', info[tq.RESULT])
-        self.assertIn('停止：预算', info['结果'])
+        self.assertIn('预算或剩余精力不足以领取下一场', info['结果'])
 
     def test_error_shows_per_item_progress_then_propagates(self):
         def fail(task, native, lease, journal, plan, report, *, prepare):
@@ -900,7 +900,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(info[tr.VERIFIED], '0/2')
         self.assertEqual(info[tr.STOP], '第 1 项：领取结果未明')
         self.assertIn('2. 日常筹备·资金筹集：未开始', info[tq.RESULT])
-        self.assertNotIn('结果', info)
+        self.assertIn('｜提交结果不明：', info['结果'])  # #149：异常停止也写明结果，不写成已完成
 
 
 @unittest.skipIf(tr is None or not HAS_OK, '需要 NumPy 与 OK 运行库')

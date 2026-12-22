@@ -3,12 +3,12 @@ from ok import BaseTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
+from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
-from src.daily_flow.failure import activity_view, coffee_result
-from src.daily_flow.journal import ActionJournal, is_pending_block, list_pending_records
+from src.daily_flow.failure import COFFEE_RECORD, coffee_result
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee, vine
-from src.daily_flow.window_retry import INTERRUPTIONS
 
 
 TIMEOUT = '总超时（秒）'
@@ -18,7 +18,9 @@ LAST = '当前关为末关'
 EXTRA = '末关额外次数'
 
 
-class _ActivityTask(BaseTask):
+class _ActivityTask(stop_outcome.StopReport, BaseTask):
+    show_disabled = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = self.title
@@ -33,27 +35,21 @@ class _ActivityTask(BaseTask):
     def load_config(self):
         task_settings.load(self, super().load_config)
 
+    @stop_outcome.reported
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
-            self.on_start(journal)
+            self.note_start(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
-                self.show_status(status)
+                self.show_outcome(status)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
                     monitors.remove(native)
-
-    def on_start(self, journal):
-        """取得窗口租约后、任何检查和输入之前。只供结果展示记下起始状态。"""
-
-    def show_status(self, status):
-        self.info_set('结果', status)
-        self.log_info(status)
 
 
 class CoffeeTask(_ActivityTask):
@@ -75,55 +71,20 @@ class CoffeeTask(_ActivityTask):
             NEXT: '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。',
         })
 
-    # #149：只在边界上把返回文字或异常整理成统一说明，不改流程；异常照常抛出，由 OK 和 #143 的提示处理。
-    _coffee_record = None
-
-    def run(self):
-        self._coffee_record = None
-        try:
-            super().run()
-        except Exception as error:
-            if type(error).__name__ != 'FinishedException':  # 助手正在退出时不再显示
-                self.show_outcome(error)
-            raise
-
-    def on_start(self, journal):
-        INTERRUPTIONS.clear()  # 只用于区分本轮是否手动停止；租约内没有其他任务
-        path, names = None, ()
-        try:
-            path = journal.coffee_reward().path  # 旧版写在共用文件里的咖啡记录会先归位，与紧接着的检查相同
-            names = [record.file_name for record in list_pending_records(journal)]
-        except (OSError, ValueError):  # 读不全就当作启动时没有，之后有疑问写「提交结果不明」
-            pass
-        self._coffee_record = path, frozenset(names)
-
-    def show_status(self, status):
-        self.show_outcome(status)
-
-    def show_outcome(self, outcome):
-        """任务页一行、日志一行和结果窗口用同一份脱敏说明。展示失败不影响任务结果或原异常。"""
-        try:
-            path, start = self._coffee_record or (None, frozenset())
-            result = coffee_result(outcome, self.info, start=start,
-                                   hard_stop=INTERRUPTIONS.hard_stop if self._coffee_record else None,
-                                   kept=path is not None and path.name not in start and path.exists())
-            line = result.headline()
-            self.info_set('结果', line)
-            self.log_info(line)
-            # 手动停用任务时不弹窗；待核验记录引起的报错会弹出 #143 的提示，详情交给那个窗口。
-            if type(outcome).__name__ == 'TaskDisabledException' or result.quiet:
-                return
-            from ok import og
-            og.my_app.ready.emit(None, activity_view(
-                result, self.info, prompted=isinstance(outcome, BaseException) and is_pending_block(str(outcome))))
-        except Exception as error:
-            self.log_warning(f'结果说明未显示：{type(error).__name__}', screenshot=False)
+    def describe(self, outcome, info, run):
+        start = {record.file_name for record in run.start}
+        if run.blocked_at_start(COFFEE_RECORD):
+            start.add(COFFEE_RECORD)  # 旧版写在共用文件里的记录，启动后才换成咖啡自己的文件名
+        return coffee_result(outcome, info, start=start,
+                             hard_stop=run.stop and run.stop.reason,
+                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
 
 
 class VineTask(_ActivityTask):
     title, mode, player = '红藤秘弈', 'vine', vine.Player
     start_page = '当前已解锁挑战的关卡选择或牌局中'
     templates = ['sp_auto_'+key for key in vine.NEEDS]
+    evidence = (('红藤商店', '商店'), ('牌局状态', '牌局状态'), ('重新识别', '重新识别'), ('红藤切关诊断', '切关诊断'))
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -159,6 +120,9 @@ class VineTask(_ActivityTask):
                 vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
                 NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
             })
+
+    def describe(self, outcome, info, run):
+        return stop_outcome.vine_result(self.title, outcome, info, run)
 
     def run(self):
         from ok import og

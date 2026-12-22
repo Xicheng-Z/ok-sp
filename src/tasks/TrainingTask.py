@@ -4,10 +4,14 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_queue, training_run, combat
 from src.daily_flow.modules.training_nav import prepare
 from src import task_settings
+from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
 class TrainingTask(CombatTask):
+    evidence = ((training_run.EFFECTIVE, '有效场数'), ('历练导航', '最后导航状态'), ('历练补找', '补找'), *CombatTask.evidence)
+    _receipt = _queue = None  # 本轮回执和队列进度，只供停止说明读取
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动历练'
@@ -34,6 +38,18 @@ class TrainingTask(CombatTask):
                           QUEUE: '点「修改」添加「分类 · 副本 · 场数」，最多 8 项。'},
             tips={**combat.TIPS, **tips})
 
+    def describe(self, outcome, info, run):
+        if self._queue is not None:
+            return stop_outcome.queue_result(self.name, outcome, info, run, self._queue)
+        return stop_outcome.training_result(self.name, outcome, info, run, self._receipt)
+
+    def extra_lines(self, outcome, info, run):
+        lines = super().extra_lines(outcome, info, run)
+        if self._queue is not None:
+            chain = stop_outcome._chain(outcome if isinstance(outcome, BaseException) else None)
+            return ['', *stop_outcome.queue_lines(self._queue, chain, run, outcome), '', *lines]
+        return lines
+
     def _show_rounds(self, receipt, reason):
         if receipt.planned_runs is None:  # 场数或预算设置未通过，未读出计划场数
             self.info_set(training_run.VERIFIED, '未开始')
@@ -41,20 +57,20 @@ class TrainingTask(CombatTask):
             verified = sum(r.verified for r in receipt.rounds)
             self.info_set(training_run.VERIFIED, f'{verified}/{receipt.planned_runs}')
         if reason:
-            self.info_set(training_run.STOP, reason)
+            self.info_set(training_run.STOP, stop_outcome.shown_text(reason))
 
     def _refuse(self, reason):
         # 设置无法唯一解析或不允许消费：只写原因，不做任何输入。
         self.info_set(training_run.ESTIMATE, f'不消耗精力：{reason}')
         self.info_set(training_run.VERIFIED, '未开始')
-        self.info_set(training_run.STOP, reason)
-        self.info_set('结果', reason)
+        self.info_set(training_run.STOP, stop_outcome.shown_text(reason))
+        self.show_outcome(training_run.TrainingSkip(reason), reason)
 
     def _show_queue(self, report, reason):
         self.info_set(training_run.VERIFIED, f'{report.verified}/{report.planned}')
-        self.info_set(training_queue.RESULT, report.text())
+        self.info_set(training_queue.RESULT, stop_outcome.shown_text(report.text()))
         if reason:
-            self.info_set(training_run.STOP, reason)
+            self.info_set(training_run.STOP, stop_outcome.shown_text(reason))
 
     def _run_queue(self, native, lease, journal):
         plan = training_queue.estimate(self.config)
@@ -64,11 +80,12 @@ class TrainingTask(CombatTask):
         self.info_set(training_run.ESTIMATE, plan.text())
         self.info_set(training_queue.PLAN, plan.plan_text())
         report = training_queue.QueueReport.of(plan.items)  # 展示与执行共用同一份计划快照
+        self._queue = report
         try:
             result = training_queue.run_queue(self, native, lease, journal, plan, report, prepare=prepare)
         except training_run.TrainingSkip as error:
             self._show_queue(report, report.stop or str(error))
-            self.info_set('结果', f'未继续历练队列，{error}')
+            self.show_outcome(error, f'未继续历练队列，{error}')
             return
         except Exception as error:
             # 结果不明、失焦或手动停止：显示逐项进度后照常上抛，不继续下一项，不重试。
@@ -76,12 +93,15 @@ class TrainingTask(CombatTask):
             raise
         self._show_queue(report, report.stop)
         self.check_exit_policy()
-        self.info_set('结果', result)
+        self.show_outcome(result)
 
+    @stop_outcome.reported
     def run(self):
+        self._receipt = self._queue = None
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
+            self.note_start(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
@@ -96,14 +116,16 @@ class TrainingTask(CombatTask):
                 self.info_set(training_run.ESTIMATE, training_run.estimate(self.config).text())
                 target = training_run.training_options.selected(self.config)
                 if target not in training_run.TARGETS:
-                    self.info_set('结果','重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '请先选择分类和副本')
+                    reason = '重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '请先选择分类和副本'
+                    self.show_outcome(training_run.TrainingSkip(reason), reason)
                     return
                 receipt = training_run.TrainingReceipt(planned_runs=None)  # run_training 读出策略后写入
+                self._receipt, skipped = receipt, None
                 try:
                     result = training_run.run_training(self, native, lease, journal, prepare=prepare,
                                                        target=target, receipt=receipt)
                 except training_run.TrainingSkip as error:
-                    result = f'未继续历练，{error}'
+                    result, skipped = f'未继续历练，{error}', error
                     if receipt.planned_runs is None:
                         self._show_rounds(receipt, str(error))
                 except Exception as error:
@@ -115,7 +137,7 @@ class TrainingTask(CombatTask):
                     self._show_rounds(receipt, None if verified >= receipt.planned_runs
                                       else str(result).splitlines()[-1])
                 self.check_exit_policy()
-                self.info_set('结果', result)
+                self.show_outcome(skipped or result, result)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:

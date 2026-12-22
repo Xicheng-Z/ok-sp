@@ -9,7 +9,8 @@ import secrets
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
-                                    TOTAL_TIMEOUT, Failure, Kind, ResultView, note_cause, redact, safe_note)
+                                    TOTAL_TIMEOUT, Failure, Kind, ResultView, note_cause, redact, safe_note,
+                                    with_claims)
 from src.daily_flow.journal import BLOCKED, classify_block
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
@@ -299,15 +300,8 @@ def _same(one: Failure, other: Failure) -> bool:
 
 
 def _with_claims(report: 'DailyReport', top: Failure, items: list[Failure]) -> Failure:
-    """首行不是需核验的那一项时，同时点名并把核对建议放在最前，避免漏看可能已发出的领取。"""
-    claims = [item for item in items if item.pending and item.kind in PENDING_KINDS and item.step != top.step]
-    if not claims:
-        return top
-    names = '、'.join(f'「{item.step}」' for item in claims)
-    advice = PENDING_ACTION if report.pending else claims[0].suggestion()
-    own = '' if top.pending else f'。然后{top.suggestion()}'
-    return replace(top, action=f'先核对{names}：{advice}{own}', pending=True, record=top.record or claims[0].record,
-                   also='、'.join(f'「{item.step}」{item.kind.value}' for item in claims))
+    return with_claims(top, [item for item in items if item.pending and item.kind in PENDING_KINDS
+                             and item.step != top.step], report.pending)
 
 
 def report_failure(report: 'DailyReport') -> Failure:

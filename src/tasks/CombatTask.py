@@ -4,6 +4,7 @@ from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src import task_settings
+from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import battle_mode
 from src.daily_flow.journal import ActionJournal
@@ -13,7 +14,9 @@ from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, r
 TIMEOUT = '总超时（秒）'
 
 
-class CombatTask(BaseTask):
+class CombatTask(stop_outcome.StopReport, BaseTask):
+    evidence = (('取帧过慢', '取帧过慢'), ('普攻释放', '普攻释放'))
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
@@ -49,16 +52,21 @@ class CombatTask(BaseTask):
             self.log_warning('战斗任务不允许完成后退出游戏，请先关闭该设置。', screenshot=False)
             raise TaskDisabledException()
 
+    def describe(self, outcome, info, run):
+        return stop_outcome.combat_result(self.name, outcome, info, run)
+
+    @stop_outcome.reported
     def run(self):
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
+            self.note_start(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
                 result = self.run_flow(native, lease, journal)
                 self.check_exit_policy()
-                self.info_set('结果', result)
+                self.show_outcome(result)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
