@@ -101,6 +101,16 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.dm.set_capture("ChildSession")
         self.dm.do_start()
         self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+        # 离开时就无法确认 agent 身份，同样不恢复。
+        old = self.dm.interaction
+        old._ok_title_entered_pid = 4242
+        self.client.fail_cmd = "ok_probe"
+        self.dm.set_capture("WGC")
+        self.dm.do_start()
+        self.client = FakeClient()
+        self.dm.set_capture("ChildSession")
+        self.dm.do_start()
+        self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
 
     def _retry_on_loading_frame(self, *, game_pid, wait=True):
         adapter = self.dm.interaction
