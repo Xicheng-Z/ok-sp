@@ -223,7 +223,7 @@ class CombatTests(RunCase):
         self.bind(task, NS(hwnd_window=self.window), NS())
 
         def run(*args):
-            raise hard_stop('连续多次尝试归位光标仍发生偏移，停止点击。')
+            raise hard_stop('没有登记过的接管说明')  # 只能从信号认出
         task.run_flow = run
         return self.finish(task, RuntimeError)
 
@@ -309,6 +309,18 @@ class CombatTests(RunCase):
         self.assertNotIn('金币不足', raised('未完成 昵称 夜航星 金币不足'))
         for line in (raised('库里的说明', 'numpy.core'), raised('系统说明', kind='OSError'), raised('键', kind='KeyError')):
             self.assertIn('｜原因未确定：没有可识别的原因（', line)
+
+    def test_a_record_that_cannot_be_attributed_is_treated_as_our_own(self):
+        task = self.make('CombatTask')
+        self.bind(task, NS(hwnd_window=self.window), NS())
+
+        def broken(*args):
+            self.journal.path.write_text('{', encoding='utf8')
+            return '已识别目标完成，已停止单场任务'
+        task.run_flow = broken
+        line = self.finish(task)
+        self.assertIn('｜提交结果不明：', line)
+        self.assertNotIn('已结束', line)
 
     def test_a_window_that_cannot_open_never_replaces_the_error(self):
         task = self.make('CombatTask')
@@ -659,7 +671,7 @@ class TrainingQueueTests(Training):
     def test_halting_item_is_named_after_a_skip(self):
         def hook(game, name):
             if game.target == C and name == 'training_enter':
-                raise hard_stop('连续多次尝试归位光标仍发生偏移，停止点击。')
+                raise hard_stop('没有登记过的接管说明')
         line = self.queue([(A, 1), (B, 1), (C, 1)], self.play(unavailable={A}, hook=hook), RuntimeError)
         self.assertIn('自动历练 · 第 3 项 燃烧实验｜手动接管：', line)
         self.assertIn('1. 日常筹备·实战锻炼：未执行', self.shown[0].detail)
