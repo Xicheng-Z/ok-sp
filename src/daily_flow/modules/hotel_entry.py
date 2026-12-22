@@ -1,4 +1,5 @@
 """希尔伯特旅馆入场识别。只返回当前画面的一步建议，不发送输入。"""
+from math import isfinite
 import re
 from unicodedata import normalize
 
@@ -7,26 +8,186 @@ from src.daily_flow.modules import hotel_difficulty as difficulty
 
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
-EVENT_TITLE = (103,43,241,91)
-
-
-def same_event_list(reference, frame):
-    """仅在已确认目录的一组滚动中，核对不随列表移动的标题。"""
-    import cv2
-    l,t,r,b = EVENT_TITLE
-    title = reference[t:b,l:r,:3]
-    current = frame[t:b,l:r,:3]
-    return (title.std() > 12 and cv2.absdiff(title, current).mean() < 12
-            and cv2.matchTemplate(current, title, cv2.TM_CCOEFF_NORMED)[0,0] > .91)
+TODO_TITLE = '待办事项'
+_TODO_SIBLINGS = ('城中漫游', '历练', '假想实验', '作战范式')
 
 
 def _text(frame, task, box):
     return ''.join(_read(frame, task, *box))
 
 
-def _bright(frame, box):
-    l,t,r,b = box
-    return int((frame[t:b,l:r,:3].min(axis=2) > 175).sum()) >= 3000
+def _norm(text):
+    return ''.join(normalize('NFKC', text).split())
+
+
+def _ocr_boxes(frame, task, left, top, right, bottom, *, threshold=.80):
+    """复用 ok-script 区域 OCR 返回整帧坐标下的 (规范文本, (cx, cy), (x1, y1, x2, y2))。"""
+    ocr = getattr(task, 'ocr', None)
+    if not callable(ocr):
+        return []
+    boxes = ocr(
+        frame=frame[:, :, :3],
+        x=left / 1920,
+        y=top / 1080,
+        to_x=right / 1920,
+        to_y=bottom / 1080,
+        threshold=threshold,
+    )
+    out = []
+    for word in boxes or ():
+        raw_name = getattr(word, 'name', None)
+        if not isinstance(raw_name, str):
+            continue
+        name = _norm(raw_name)
+        if not name:
+            continue
+        values = tuple(getattr(word, key, None) for key in ('x', 'y', 'width', 'height'))
+        if all(isinstance(v, (int, float)) and isfinite(v) for v in values):
+            x, y, w, h = values
+            cx, cy = round(x + w / 2), round(y + h / 2)
+            bbox = (round(x), round(y), round(x + w), round(y + h))
+        else:
+            try:
+                cx, cy = word.center()
+            except (AttributeError, TypeError):
+                continue
+            if not (isinstance(cx, (int, float)) and isinstance(cy, (int, float)) and isfinite(cx) and isfinite(cy)):
+                continue
+            cx, cy = round(cx), round(cy)
+            bbox = (cx, cy, cx, cy)
+        out.append((name, (cx, cy), bbox))
+    return out
+
+
+def _todo_header(frame, task):
+    """核对左上「待办事项」主标题及当前页签副标题。"""
+    top = _text(frame, task, (90, 22, 260, 68))
+    if top != TODO_TITLE:
+        return False, ''
+    sub = _text(frame, task, (90, 52, 290, 102))
+    return True, sub
+
+
+def _is_sibling_tab(name):
+    if name in _TODO_SIBLINGS:
+        return True
+    return any(name.endswith(sib) and len(name) <= len(sib) + 2 for sib in _TODO_SIBLINGS)
+
+
+def _find_todo_hotel_tab(frame, task):
+    """在待办事项顶部页签栏动态定位唯一的「希尔伯特旅馆」页签，并要求至少一个同行页签交叉核验。"""
+    words = _ocr_boxes(frame, task, 240, 190, 1680, 280, threshold=.80)
+    hotel_tabs = []
+    siblings = set()
+    for name, (cx, cy), bbox in words:
+        if not (280 <= cx <= 1640 and 200 <= cy <= 268):
+            continue
+        if name == HOTEL:
+            hotel_tabs.append(((cx, cy), bbox))
+        elif _is_sibling_tab(name):
+            siblings.add(name)
+    if len(hotel_tabs) == 1 and siblings:
+        return hotel_tabs[0]
+    return None
+
+
+def _tab_is_selected(frame, tab_center, sub_title):
+    """交叉核验左上副标题与顶部「希尔伯特旅馆」页签亮底选中态（过滤过渡未渲染帧）。"""
+    if HOTEL not in sub_title:
+        return False
+    cx, cy = tab_center
+    y1, y2 = max(0, cy - 20), min(1080, cy + 20)
+    x1, x2 = max(0, cx - 85), min(1920, cx + 85)
+    patch = frame[y1:y2, x1:x2, :3]
+    if patch.size == 0:
+        return False
+    # 实机未选中/过渡帧亮底比例 <= 0.11，选中亮白底 >= 0.69。
+    return float((patch.min(axis=2) > 155).mean()) >= 0.35
+
+
+def _find_todo_hotel_card(frame, task):
+    """动态识别「希尔伯特旅馆」页签下的左侧活动卡片，返回避开「积分兑换」的主画作安全点击坐标。"""
+    words = _ocr_boxes(frame, task, 240, 280, 920, 860, threshold=.75)
+    titles = []
+    weeklies = []
+    exchanges = []
+    for name, (cx, cy), bbox in words:
+        if name == HOTEL and 320 <= cx <= 840 and 520 <= cy <= 760:
+            titles.append(((cx, cy), bbox))
+        elif '每周积分' in name and 260 <= cx <= 720 and 290 <= cy <= 460:
+            weeklies.append(((cx, cy), bbox))
+        elif '积分兑换' in name and 260 <= cx <= 720 and 680 <= cy <= 840:
+            exchanges.append(((cx, cy), bbox))
+    if len(titles) != 1 or not weeklies:
+        return None
+    (tx, _), (_, ty1, _, _) = titles[0]
+    _, (_, _, _, wy2) = weeklies[0]
+    if ty1 <= wy2 + 60:
+        return None
+    click_x = tx
+    click_y = round(wy2 + (ty1 - wy2) * 0.50)
+    if exchanges:
+        exchange_top = min(box[1] for _, box in exchanges)
+        if click_y > exchange_top - 80:
+            click_y = exchange_top - 120
+    if not (320 <= click_x <= 840 and 380 <= click_y <= 660):
+        return None
+    art = frame[max(0, click_y - 40):min(1080, click_y + 40),
+                max(0, click_x - 60):min(1920, click_x + 60), :3]
+    if art.size == 0 or float(art.std()) <= 8.0:
+        return None
+    return click_x, click_y
+
+
+def todo_entry_inspect(frame, task):
+    """检查待办事项入口页面，返回 (action, reject_reason)。"""
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920) or task is None:
+        return None, None
+    is_todo, sub_title = _todo_header(frame, task)
+    if not is_todo:
+        return None, None
+    tab = _find_todo_hotel_tab(frame, task)
+    if tab is None:
+        return None, '待办事项页签栏未就绪，等待新帧'
+    tab_center, _ = tab
+    if HOTEL not in sub_title:
+        return ('切换希尔伯特旅馆页签', tab_center), None
+    if not _tab_is_selected(frame, tab_center, sub_title):
+        return None, '希尔伯特旅馆页签切换过渡中，等待亮底稳定'
+    card_pos = _find_todo_hotel_card(frame, task)
+    if card_pos is None:
+        return None, '希尔伯特旅馆活动卡片加载中，等待渲染完成'
+    return ('点击希尔伯特旅馆卡片', card_pos), None
+
+
+def todo_entry_reject_reason(frame, task):
+    """待办事项页尚未满足点击条件时返回具体原因，便于日志诊断。"""
+    action, reject = todo_entry_inspect(frame, task)
+    return None if action else reject
+
+
+def _menu_todo_pos(frame, task, hit):
+    """在主菜单中定位「待办事项」入口，优先复用 sp_auto_roam_entry 模板，再用区域 OCR 核验。"""
+    menu_context = bool(
+        hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
+        or hit('menu_label', 380, 575, 515, 625, threshold=.85)
+        or _text(frame, task, (402, 582, 502, 622)) == '城中动向'
+    )
+    if not menu_context:
+        return None
+    roam = hit('roam_entry', 501, 445, 619, 515, threshold=.85)
+    if roam is not None:
+        return roam
+    if _text(frame, task, (402, 582, 502, 622)) != '城中动向':
+        return None
+    matches = [
+        center
+        for name, center, _ in _ocr_boxes(frame, task, 501, 455, 615, 508, threshold=.80)
+        if name == TODO_TITLE and 510 <= center[0] <= 608 and 462 <= center[1] <= 502
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def _registration(frame, task):
@@ -61,37 +222,20 @@ def _registration(frame, task):
     return '登记入住难度' + wanted, (1518, 988)
 
 
-def _hotel_in_list(frame, task):
-    boxes = task.ocr(frame=frame[:, :, :3], x=74/1920, y=138/1080,
-                     to_x=306/1920, to_y=978/1080, threshold=.80)
-    names = set()
-    found = []
-    for word in boxes or ():
-        name = getattr(word,'name','')
-        if not isinstance(name,str):
-            continue
-        name = ''.join(normalize('NFKC',name).split())
-        names.add(name)
-        if name == HOTEL:
-            try:
-                x, y = word.center()
-            except (AttributeError,TypeError):
-                continue
-            if 90 <= x <= 285 and 160 <= y <= 960:
-                found.append((x,y))
-    if len(found) == 1:
-        return '选择希尔伯特旅馆', found[0]
-    # 初始活动目录还未滚到旅馆。仅在已见过的上方目录中建议向下滚动。
-    if not found and len(names.intersection({'十四日推演','开幕签到','成长叙事','拾星入夜','课题搭档'})) >= 2:
-        return '下翻活动列表', 'scroll'
+def _prompt_key_f(frame, task, expected_label):
+    """核对交互提示按键为 F；孤立 F 偶发漏读时仅用完整交互条精确补证，冲突键绝不放行。"""
+    key = _text(frame, task, (913, 533, 983, 599))
+    if key:
+        return key == 'F'
+    return _text(frame, task, (870, 505, 1310, 610)) == 'F' + expected_label
 
 
 def entry_action(frame, task, hit):
-    """返回 (动作名称, 客户区坐标或 esc/f/scroll)，所有消费与未知页均不给动作。"""
+    """返回 (动作名称, 客户区坐标或 esc/f)，经由「待办事项」进入旅馆，所有消费与未知页均不给动作。"""
     if frame is None or frame.shape[:2] != (1080,1920) or task is None:
         return None
     header = _text(frame,task,(100,29,297,98))
-    if HOTEL in header:
+    if HOTEL in header and TODO_TITLE not in header:
         if LAYER in header:
             return _registration(frame, task)
         if (_text(frame,task,(1115,947,1350,1011)) == LAYER
@@ -100,7 +244,7 @@ def entry_action(frame, task, hit):
         return None
 
     interaction = _text(frame,task,(1050,537,1300,590))
-    if interaction in (HOTEL,'开启战斗') and _text(frame,task,(913,533,983,599)) == 'F':
+    if interaction in (HOTEL,'开启战斗') and _prompt_key_f(frame, task, interaction):
         if interaction == HOTEL:
             return '进入希尔伯特旅馆', 'f'
         if (re.fullmatch(r'1/[1-9][0-9]*', _text(frame,task,(49,111,160,187)).replace('进度',''))
@@ -109,22 +253,22 @@ def entry_action(frame, task, hit):
             return '第一房开启战斗', 'f'
         return None
 
-    if _text(frame,task,EVENT_TITLE) == '城中大事':
-        if (_text(frame,task,(1620,169,1890,218)) == HOTEL
-                and _text(frame,task,(1560,953,1735,1026)) == '前往'
-                and _bright(frame,(1490,969,1810,1007))):
-            return '前往希尔伯特旅馆', (1650,989)
-        return _hotel_in_list(frame,task)
-    if ((hit('menu_anchor',250,255,475,355,threshold=.84)
-         or _text(frame,task,(402,469,497,497)) == '城中大事')
-            and _text(frame,task,(402,589,497,618)) == '城中动向'
-            and _text(frame,task,(402,469,497,497)) == '城中大事'):
-        return '打开城中大事', (449,482)
+    todo_action, _ = todo_entry_inspect(frame, task)
+    if todo_action is not None:
+        return todo_action
+    if _todo_header(frame, task)[0]:
+        return None
+
+    todo_pos = _menu_todo_pos(frame, task, hit)
+    if todo_pos is not None:
+        return '打开待办事项', todo_pos
+
     if (hit('hud_h',310,25,365,88,threshold=.84)
             and (hit('hud_tab',1780,1008,1895,1069,threshold=.84)
                  or hit('hud_j',38,134,108,220,threshold=.81))):
         return '打开主菜单', 'esc'
     return None
+
 
 def room_start(frame, task):
     """This is not a generic F action; the runtime also binds it to the room counter."""
@@ -132,7 +276,4 @@ def room_start(frame, task):
             or _text(frame, task, (72,287,365,328)) != '与目标交互后开启战斗'):
         return False
     # 红毯上孤立的 F 常被 OCR 丢弃。仅在漏读时用完整交互条补证，冲突键不放行。
-    key = _text(frame, task, (913,533,983,599))
-    if key:
-        return key == 'F'
-    return _text(frame, task, (870,505,1310,610)) == 'F开启战斗'
+    return _prompt_key_f(frame, task, '开启战斗')

@@ -112,26 +112,97 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(1050,537,1300,590)] = '钩索'
         self.assertIsNone(self.read())
 
-    def test_activity_list_uses_ocr_position_and_only_scrolls_observed_upper_list(self):
-        self.words[(103,43,241,91)] = '城中大事'
-        self.frame = np.zeros((1080, 1920, 4), np.uint8)
-
-        def read(frame, *, x, y, to_x, to_y, threshold):
-            self.assertEqual(threshold, .80)
-            self.assertEqual(frame.shape, (1080, 1920, 3))
-            self.assertEqual((x, y, to_x, to_y), (74/1920, 138/1080, 306/1920, 978/1080))
-            return labels
-        self.task.ocr = read
-        labels = [SimpleNamespace(name=entry.HOTEL, center=lambda: (174,573))]
-        self.assertEqual(self.read(),('选择希尔伯特旅馆',(174,573)))
-        labels = [SimpleNamespace(name='十四日推演'),SimpleNamespace(name='开幕签到')]
-        self.assertEqual(self.read(),('下翻活动列表','scroll'))
-        labels = [SimpleNamespace(name='未知活动')]
+    def test_old_event_page_never_triggers_any_hotel_action(self):
+        self.assertFalse(hasattr(entry, 'same_event_list'))
+        self.words.update({
+            (103, 43, 241, 91): '城中大事',
+            (1620, 169, 1890, 218): entry.HOTEL,
+            (1560, 953, 1735, 1026): '前往',
+        })
+        self.frame[969:1007, 1490:1810] = 240
         self.assertIsNone(self.read())
 
-    def test_nearby_hotel_f_and_unknown_pages_have_distinct_results(self):
+    def test_main_menu_opens_todo_reusing_roam_entry_and_ocr_fallback(self):
+        def hit_template(key, *a, **kw):
+            return {'menu_anchor': (350, 310), 'roam_entry': (559, 481)}.get(key)
+        self.assertEqual(entry.entry_action(self.frame, self.task, hit_template), ('打开待办事项', (559, 481)))
+
+        # 模板未命中时，仅在确认主菜单上下文且精准读到「待办事项」时使用 OCR 中心坐标。
+        self.words[(402, 582, 502, 622)] = '城中动向'
+        self.task.ocr = Mock(return_value=[
+            SimpleNamespace(name='待办事项', x=516, y=467, width=82, height=27),
+        ])
+        self.assertEqual(self.read(), ('打开待办事项', (557, 480)))
+
+        # 无主菜单上下文时绝不误点。
+        self.words.pop((402, 582, 502, 622))
+        self.assertIsNone(self.read())
+
+    def test_todo_page_switches_from_any_default_tab_and_waits_for_card_ready(self):
+        self.words[(90, 22, 260, 68)] = '待办事项'
+        tab_boxes = [
+            SimpleNamespace(name='城中漫游', x=302, y=220, width=148, height=34),
+            SimpleNamespace(name='1历练', x=614, y=220, width=102, height=36),
+            SimpleNamespace(name=entry.HOTEL, x=904, y=224, width=138, height=28),
+            SimpleNamespace(name='假想实验', x=1212, y=224, width=96, height=28),
+            SimpleNamespace(name='作战范式', x=1500, y=224, width=98, height=28),
+        ]
+        card_boxes = []
+
+        def fake_ocr(*, frame, x, y, to_x, to_y, threshold):
+            self.assertEqual(frame.shape[:2], (1080, 1920))
+            if round(y * 1080) <= 200:
+                return tab_boxes
+            return card_boxes
+
+        self.task.ocr = fake_ocr
+
+        # 任意默认页签（城中漫游 / 历练 / 假想实验 / 作战范式）均动态点击希尔伯特旅馆页签。
+        for default_tab in ('城中漫游', '历练', '假想实验', '作战范式'):
+            with self.subTest(default_tab=default_tab):
+                self.words[(90, 52, 290, 102)] = default_tab
+                self.assertEqual(self.read(), ('切换希尔伯特旅馆页签', (973, 238)))
+
+        # 刚切换页签但亮底未稳定 -> 返回 None 并给出拒绝原因，禁止提前点卡片。
+        self.words[(90, 52, 290, 102)] = entry.HOTEL
+        self.words[(100, 29, 297, 98)] = '待办事项' + entry.HOTEL
+        self.assertIsNone(self.read())
+        self.assertIn('过渡中', entry.todo_entry_reject_reason(self.frame, self.task))
+
+        # 亮底已选中，但卡片内容还在加载 -> 耐心等待，不盲点。
+        self.frame[218:258, 888:1058] = 225
+        self.assertIsNone(self.read())
+        self.assertIn('加载中', entry.todo_entry_reject_reason(self.frame, self.task))
+
+        # 卡片文本已出但画面仍纯黑遮挡 -> 拒绝盲点。
+        card_boxes[:] = [
+            SimpleNamespace(name='每周积分230/3000', x=316, y=337, width=190, height=37),
+            SimpleNamespace(name=entry.HOTEL, x=498, y=677, width=150, height=28),
+            SimpleNamespace(name='积分兑换', x=388, y=754, width=66, height=22),
+        ]
+        self.assertIsNone(self.read())
+
+        # 卡片画作纹理渲染完成 -> 返回动态主画作中心，严格远离底部「积分兑换」。
+        rng = np.random.default_rng(7)
+        self.frame[380:660, 420:740] = rng.integers(30, 180, size=(280, 320, 3), dtype=np.uint8)
+        act = self.read()
+        self.assertIsNotNone(act)
+        self.assertEqual(act[0], '点击希尔伯特旅馆卡片')
+        cx, cy = act[1]
+        self.assertEqual(cx, 573)
+        self.assertLessEqual(cy, 754 - 80)
+        self.assertTrue(440 <= cy <= 600)
+
+    def test_nearby_hotel_f_beats_overworld_hud_and_supports_full_bar_fallback(self):
+        def overworld_hit(key, *a, **kw):
+            return {'hud_h': (335, 54), 'hud_tab': (1842, 1038)}.get(key)
+
         self.words[(1050,537,1300,590)] = entry.HOTEL
         self.assertIsNone(self.read())
+        self.words[(870, 505, 1310, 610)] = 'F' + entry.HOTEL
+        self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
+        self.words[(913, 533, 983, 599)] = 'E'
+        self.assertIsNone(self.read())
         self.words[(913,533,983,599)] = 'F'
-        self.assertEqual(self.read(),('进入希尔伯特旅馆','f'))
+        self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
