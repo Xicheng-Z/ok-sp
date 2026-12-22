@@ -4,6 +4,8 @@ from unittest.mock import patch
 from tests import test_vine_title_acceptance as fixture
 
 
+# 复用的夹具缺少 OK 运行库时逐类跳过（夹具模块本身不再整体跳过）。
+@unittest.skipIf(fixture._MISSING, fixture._MISSING or '')
 class HudRecoveryTests(unittest.TestCase):
     def run_case(self, change, recover=True):
         case = fixture.T57AutoEntryTests()
