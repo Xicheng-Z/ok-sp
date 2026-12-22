@@ -144,6 +144,14 @@ def training_visible(frame, hit):
                 and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
 
 
+# 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
+# 才允许这一帧响应中央提示：刚完整确认过战斗、倒计时一直可见、同一 HUD 布局的 E 键和右侧常驻说明仍在、
+# 目标行仍有较弱匹配且不像已完成。只读提示，不恢复普攻、锁敌和 Q/E。数值取自 #76 录像逐帧回放。
+BRIDGE_SECONDS = 1.5   # 距最近一次完整确认的上限。录像中需要衔接的提示最长相隔约 1.4 秒
+DIM_OBJECTIVE = .60    # 泛红时最低约 0.61（5% 分位）；演出和结束后没有目标行的画面最高约 0.36
+DIM_DONE = .74         # 未完成时最高约 0.69；录像中 1/1 出现后约 0.78 以上，比正常的 0.97 更早拒绝
+
+
 class Player:
     def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False):
         self.read_dodge = read_dodge and timed_only
@@ -158,13 +166,49 @@ class Player:
                     or (right-x)*(bottom-y) > 256000):
                 raise ValueError('战斗预警需指定已核实的局部区域')
             self.prompts[name] = tuple(box)
+        self.reject = ''  # 最近一帧未确认战斗的原因，供回放和排查
+        self.clock = False
+        # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
+        self.confirmed = None
+        self.last_step = None
 
-    def step(self, frame, task, hit):
-        unknown = dict(page='unknown', label='未确认限时战斗', ultimate_ready=False,
-                       skill_ready=False, parry=False, dodge=False)
+    def step(self, frame, task, hit, now=None):
+        """now 为本帧时间，只有战斗循环和战斗回放提供；不提供时不衔接，每帧都须完整证据。"""
+        self.reject, self.clock = '', False
+        if now is None:
+            return self._read(frame, task, hit, None)
+        if self.last_step is not None and not 0 <= now - self.last_step <= PROMPT_STALE:
+            self.confirmed = None  # 断帧期间战斗可能已结束
+        self.last_step = now
+        recent = self.confirmed if self.confirmed and now - self.confirmed[0] <= BRIDGE_SECONDS else None
+        state = self._read(frame, task, hit, recent[1] if recent and recent[2] else None)
+        if not self.clock:
+            self.confirmed = None  # 倒计时消失：演出、结算、暂停菜单或战斗结束，须重新确认两次
+        elif state['page'] == 'combat' and not state.get('bridged'):
+            layout = state['layout']
+            self.confirmed = now, layout, bool(recent and recent[1] == layout)
+        return state
+
+    @staticmethod
+    def _dim_objective(hit):
+        try:
+            return bool(hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE)
+                        and not any(hit('combat_'+key, 54, 235, 395, 308, threshold=DIM_DONE) for key in DONE_MARKS))
+        except RuntimeError:  # 较低门槛下出现多处匹配：证据不清，按未确认处理
+            return False
+
+    def _read(self, frame, task, hit, bridge):
+        """bridge：允许衔接时为已确认的布局，否则为 None。"""
+        base = dict(page='unknown', label='未确认限时战斗', ultimate_ready=False,
+                    skill_ready=False, parry=False, dodge=False)
+
+        def unknown(reason):
+            self.reject = reason
+            return dict(base)
+
         if (frame is None or len(frame.shape) != 3 or frame.shape[:2] != (1080, 1920)
                 or frame.shape[2] < 3):
-            return unknown
+            return unknown('画面尺寸')
 
         def find(name, x, y, r, b, threshold):
             return hit('combat_'+name, x, y, r, b, threshold=threshold)
@@ -173,34 +217,40 @@ class Player:
         for key, label in (('settlement', '已识别结算'), ('error', '已识别异常页'),
                            ('cinematic', '已识别技能演出')):
             if find(key, 700, 120, 1220, 600, .95):
-                return dict(unknown, page=key, label=label)
+                return dict(base, page=key, label=label)
 
         # Matched locally against a verified completion mark, not generic HUD text.
         if any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
-            return dict(unknown, page='settlement', label='已识别目标完成')
+            return dict(base, page='settlement', label='已识别目标完成')
 
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
-        timed = bool(find('clock', 870, 140, 999, 214, .74))
+        timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
+        bridged = False
         if timed:
             if not (_timed_objective(hit)
                     or find('boss', 54, 235, 275, 308, .80)
                     or (self.extra_objective and self.extra_objective(frame))):
-                return unknown
+                bridged = bridge is not None and self._dim_objective(hit)
+                if not bridged:
+                    return unknown('目标行')
         else:
             if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
-                return unknown
+                return unknown('倒计时')
             def count_mark(keys):
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
             if count_mark(SINGLE_MARKS[2:]):
-                return dict(unknown, page='settlement', label='单目标已完成，停止战斗')
+                return dict(base, page='settlement', label='单目标已完成，停止战斗')
             if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
-                return unknown
+                return unknown('单目标')
         key = find('e_key', 1740, 870, 1855, 928, .71)
         if not key:
-            return unknown
+            return unknown('E 键')
         dx, dy = key[0]-1768, key[1]-897
         if min(abs(dx), abs(dx-60)) > 8 or abs(dy) > 5:
-            return unknown
+            return unknown('E 键位置')
+        layout = 0 if abs(dx) <= 8 else 60
+        if bridged and layout != bridge:
+            return unknown('目标行，布局已变')
 
         def right(name, box, threshold):
             x, y, r, b = box
@@ -213,26 +263,32 @@ class Player:
         # 四个入口先用同一套随包识别，两种提示都核对，同时命中按矛盾处理。
         read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
         center_shift = read_dodge and center_dodge(hit)
-        if self.timed_only and read_dodge and not (center or center_shift or 'dodge' in self.prompts):
+        if self.timed_only and read_dodge and not (bridged or center or center_shift or 'dodge' in self.prompts):
             # 旅馆补充：随包模板未命中且没有本地预警模板时，再用较慢的文字识别。
             center_shift = hotel_center_dodge(frame, task)
-        if not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
+        # 衔接时中央提示本身不能证明仍在战斗，须另有右侧常驻说明。
+        prompted = center or center_shift
+        if not (prompted and not bridged or right('shift', (1767, 614, 1856, 655), .67)
                 or right('shift_key', (1789, 608, 1860, 660), .80)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
                 or lock_hint):
-            return unknown
+            return unknown('右侧说明')
+        if bridged and not prompted:
+            return unknown('目标行')
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
         # 简化模式时缓：必须是居中鼠标右键图案和「化解」，或居中 Shift 键帽和「闪避」。背景闪光不参与判断。
         parry |= center
         dodge |= center_shift
         if parry and dodge:
-            return unknown
+            return unknown('两种提示同时出现')
         state = dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
-                     layout=(0 if abs(dx) <= 8 else 60), lock_hint=bool(lock_hint),
+                     layout=layout, lock_hint=bool(lock_hint),
                      parry=parry, dodge=dodge)
-        # 旅馆使用简化模式。保留 E 键布局核验，跳过每帧手动技能亮暗检测。
-        if self.timed_only:
+        if bridged:
+            state['bridged'] = True
+        # 旅馆使用简化模式。保留 E 键布局核验，跳过每帧手动技能亮暗检测。衔接的帧同样不读技能。
+        if self.timed_only or bridged:
             return dict(state, ultimate_ready=False, skill_ready=False,
                         ultimate_dim=False, skill_dim=False)
         e = right('e_lit', (1775, 834, 1844, 909), .77)
@@ -825,7 +881,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
 
             hit = frame_hit(frame, features)
 
-            state = player.step(frame, task, hit)
+            state = player.step(frame, task, hit, recognition_start)
             guard()
             now = monotonic()
             spacing = now - last_frame if last_frame is not None else 0

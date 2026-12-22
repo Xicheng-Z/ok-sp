@@ -111,7 +111,7 @@ def replay(capture, box, every):
 
 
 # 中央化解/闪避提示回放：只调用真实 Player.step 与 Decision，记录识别和拟派发动作，不发送输入。
-PROMPT_FIELDS = ("frame", "t_s", "raw_parry", "raw_dodge", "page", "parry", "dodge", "action", "error")
+PROMPT_FIELDS = ("frame", "t_s", "raw_parry", "raw_dodge", "page", "parry", "dodge", "action", "bridged", "reject", "error")
 
 
 def load_features(root):
@@ -147,7 +147,8 @@ def prompt_steps(frames, features, config):
             # 只看中央提示本身，不经页面确认，用来区分识别漏检与页面未确认。
             raw = {kind: int(bool(getattr(combat, "center_" + kind, lambda _: False)(hit)))
                    for kind in ("parry", "dodge")}
-            state = player.step(client, task, hit)
+            # 旧版 step 没有时间参数，供对照时仍可运行。
+            state = player.step(client, task, hit, *((timestamp,) if hasattr(combat, "BRIDGE_SECONDS") else ()))
         except RuntimeError as failure:
             # 实机中同样的异常会停止战斗任务。这里记录后按未知画面继续统计。
             error = str(failure)
@@ -160,7 +161,56 @@ def prompt_steps(frames, features, config):
             action = decision.next_action(state, config, timestamp)
         yield dict(frame=index, t_s=f"{timestamp:.6f}", raw_parry=raw["parry"], raw_dodge=raw["dodge"],
                    page=state["page"], parry=int(bool(state.get("parry"))), dodge=int(bool(state.get("dodge"))),
-                   action=action or "", error=error)
+                   action=action or "", bridged=int(bool(state.get("bridged"))),
+                   reject="" if error or state["page"] != "unknown" else getattr(player, "reject", ""), error=error)
+
+
+# 限时战斗页面各项证据的逐帧匹配分（#168）。只有数字，不含画面内容；测试用它重放页面判断。
+EVIDENCE_BOXES = {
+    "clock": ((870, 140, 999, 214), ("clock",)),
+    "objective": ((54, 235, 275, 308), ("objective",)),
+    "objective_light": ((54, 235, 275, 308), ("objective_light",)),
+    "done": ((54, 235, 395, 308), tuple("objective_done" + n for n in ("", "_1", "_2", "_3", "_4", "_5"))),
+}
+RIGHT_BOXES = {"shift": (1767, 614, 1856, 655), "shift_key": (1789, 608, 1860, 660),
+               "guard_hint": (1780, 568, 1859, 616), "lock_hint": (1780, 528, 1859, 571)}
+EVIDENCE_FIELDS = ("frame", "t_s", *EVIDENCE_BOXES, "e_key", "e_x", "e_y", *RIGHT_BOXES, "parry", "dodge")
+
+
+def page_evidence(client, features):
+    """各项取搜索区内最高匹配分；右侧说明按 E 键位移平移，与 Player 相同。parry/dodge 为中央提示是否认到。"""
+    from src.daily_flow.modules import combat
+
+    def best(names, box):
+        x, y, right, bottom = box
+        found = (-1.0, 0, 0)
+        for name in names:
+            if not features.feature_exists("sp_auto_combat_" + name):
+                continue
+            mat = features.feature_dict["sp_auto_combat_" + name].mat
+            crop = client[max(0, y):bottom, x:min(1920, right)]
+            if mat.shape[0] > crop.shape[0] or mat.shape[1] > crop.shape[1]:
+                continue
+            _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(crop, mat, cv2.TM_CCOEFF_NORMED))
+            found = max(found, (score, round(x + at[0] + mat.shape[1]/2), round(y + at[1] + mat.shape[0]/2)))
+        return found
+
+    features.check_size(client)
+    row = {name: f"{best(names, box)[0]:.5f}" for name, (box, names) in EVIDENCE_BOXES.items()}
+    score, x, y = best(("e_key",), (1740, 870, 1855, 928))
+    row.update(e_key=f"{score:.5f}", e_x=x, e_y=y)
+    dx, dy = x-1768, y-897
+    for name, (left, top, right, bottom) in RIGHT_BOXES.items():
+        row[name] = f"{best((name,), (left+dx, top+dy, right+dx, bottom+dy))[0]:.5f}"
+    hit = combat.frame_hit(client, features)
+    row.update(parry=int(bool(combat.center_parry(hit))), dodge=int(bool(combat.center_dodge(hit))))
+    return row
+
+
+def evidence_replay(capture, box, every, features):
+    for index, timestamp, client in _decoded(capture, box):
+        if index % every == 0:
+            yield dict(frame=index, t_s=f"{timestamp:.6f}", **page_evidence(client, features))
 
 
 def _legacy_hit(client, features):
@@ -260,9 +310,13 @@ def main(argv=None):
     parser.add_argument("--enable", nargs="+", choices=("parry", "dodge", "attack"),
                         default=["parry", "dodge", "attack"], help="options switched on for --prompts")
     parser.add_argument("--labels", type=Path, help="per-segment labels CSV; prints a summary (with --prompts)")
+    parser.add_argument("--evidence", action="store_true",
+                        help="export per-frame battle page match scores only (needs ok-script)")
     args = parser.parse_args(argv)
     if not args.video.is_file() or args.video.suffix.lower() not in {".mp4", ".mov", ".mkv", ".avi", ".webm"}:
         parser.error("provide a local video file")
+    if args.evidence and args.prompts:
+        parser.error("choose --prompts or --evidence")
     if args.labels and not args.prompts:
         parser.error("--labels requires --prompts")
     if os.path.lexists(args.output):
@@ -272,6 +326,12 @@ def main(argv=None):
     labels = read_labels(args.labels) if args.labels else None
     capture = cv2.VideoCapture(str(args.video))
     try:
+        if args.evidence:
+            if args.every < 1:
+                parser.error("invalid sample spacing")
+            features = load_features(Path(__file__).resolve().parents[1])
+            _export(args.output, evidence_replay(capture, args.client, args.every, features), EVIDENCE_FIELDS)
+            return
         if not args.prompts:
             _export(args.output, replay(capture, args.client, args.every))
             return
