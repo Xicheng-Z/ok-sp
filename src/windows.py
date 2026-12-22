@@ -115,6 +115,10 @@ def configure(config):
         install_child_session()
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
+    if config.get('oksp_start_from_ui') and not config.get('child_session'):
+        # 只用于宿主窗口。子会话有自己的尺寸核对，不能沿用这里的限制。
+        from src.resolution import NATIVE_SUPPORTED_RESOLUTION
+        config['supported_resolution'] = dict(NATIVE_SUPPORTED_RESOLUTION)
 
 
 def unified_config(*, initial_capture=None, start_exe=False):
@@ -365,15 +369,19 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from PySide6.QtCore import QStandardPaths
     from ok import og
     from ok.core.events import communicate
-    from src.estate_live import Window, approve_start
+    from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
     from src.game_start import LauncherPlay, native_launcher, request_start
-    from src.resolution import supported_size
+    from src.resolution import RESIZE_TO, supported_size, unsupported_reason
+    from src.startup_resize import (BLOCKED, READY, RESIZE, StartupResize, auto_resize_enabled,
+                                    release_enforced_size, requested_size)
 
     manager = og.device_manager
     locked = False
     lock = None
     play = None
+    sizing = None
+    explained = False
     confirmed = None
     previous = None
     stable_since = 0.0
@@ -414,6 +422,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             raise RuntimeError(changed)
         try:
             target = Window.identify(match[0])
+        except AspectMismatch as exc:
+            target = exc.window  # 身份已核实，只是比例不符：可以调窗
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
             reason = str(exc)
             return None
@@ -422,10 +432,30 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             raise RuntimeError(changed)
         if (target.title, target.path) != (match[1], match[3]):
             return None
-        # 短暂失联和尺寸变化只重置稳定计时，不解除本次启动的绑定。
-        if confirmed is None:
+        # 短暂失联和尺寸变化只重置稳定计时，不解除本次启动的绑定。尺寸不受支持的可能是启动初期的
+        # 临时窗口，调窗前不绑定；被正式窗口替换后重新核实。
+        if confirmed is None and supported_size(target.size):
             confirmed = target
         return target
+
+    def resize_client(target, window):
+        """只调整刚核实过的窗口。开始调整后换窗一律停止。"""
+        nonlocal confirmed, reason
+        if cancelled():
+            return
+        if verify_client(_visible_game()) != target or window.hwnd != target.hwnd:
+            reason = '窗口身份已变化，等待再次核验。'
+            return
+        confirmed = target
+        if sizing.requested is not None:
+            controller.resize_to_requested_size()
+            release_enforced_size(window)  # 保持线程不核实身份，等允许开始时再开启
+        else:
+            window.try_resize_to(list(RESIZE_TO))
+        current = verify_client(_visible_game())
+        if current is None:
+            raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
+        sizing.resized(current.size, time.monotonic(), stable_for)
 
     def dispatch(path, **options):
         if cancelled():
@@ -440,6 +470,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         listener = keyboard.Listener(win32_event_filter=watch_f10)
         listener.start()
         listener.wait()
+        release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
+        sizing = StartupResize(requested_size(og), lambda: auto_resize_enabled(og))
         original = _visible_game()
         match = original
         if original is None:
@@ -472,6 +504,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             now = time.monotonic()
             if now >= deadline:
                 raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
+            sizing.check_deadline(now)
             match = _visible_game()
             if not match and play and confirmed is None:
                 result = play.poll(lambda: cancelled() or time.monotonic() >= deadline)
@@ -486,40 +519,54 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     communicate.notification.emit(messages[result], '白银之城启动', False, True, 'start', None, None)
             target = verify_client(match)
             if target is None:
-                previous = None
-            elif not supported_size(target.size):
-                reason = f'客户区 {target.size} 尚不受支持，请使用游戏内无黑边的 16:9 窗口。'
-                previous = None
+                previous = None  # 再次出现时按变化处理，重新稳定并重新计帧
             elif target != previous:
                 previous, stable_since = target, now
-            elif now - stable_since >= stable_for:
+                sizing.interrupted()
+                reason = unsupported_reason(target.size) or reason
+            elif now - stable_since < stable_for:
+                pass
+            elif (step := sizing.plan(target.size, now, stable_for)) != READY and sizing.unsettled(
+                    target.size, now - stable_since, controller.window_stable_seconds, time.time() - target.started):
+                reason = '等待游戏启动完成、窗口稳定后再处理尺寸。'
+            elif step == BLOCKED:
+                reason = sizing.reason
+                if sizing.requested is None and not explained:
+                    explained = True
+                    communicate.notification.emit(reason, '白银之城启动', False, True, 'start', None, None)
+            else:
                 window = getattr(manager, 'hwnd_window', None)
                 capture = getattr(manager, 'capture_method', None)
                 if (getattr(window, 'hwnd', 0) == target.hwnd
                         and getattr(window, 'pos_valid', False)
                         and _capture_ready(capture, window)):
-                    error = controller.check_device_error()
-                    if not error and not cancelled() and time.monotonic() < deadline:
-                        current_window = getattr(manager, 'hwnd_window', None)
-                        if (getattr(current_window, 'hwnd', 0) == target.hwnd
-                                and _capture_ready(getattr(manager, 'capture_method', None), current_window)
-                                and verify_client(_visible_game()) == target):
-                            controller.resize_to_requested_size()
-                            if cancelled():
-                                return False
-                            final_target = verify_client(_visible_game())
-                            if final_target is None:
-                                raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
-                            if time.monotonic() >= deadline:
-                                raise RuntimeError('等待白银之城超时，未运行任务。')
-                            if cancelled():
-                                return False
-                            approve_start(final_target)
-                            communicate.starting_emulator.emit(True, None, 0)
-                            return True
-                    reason = error or '窗口身份已变化，等待再次核验。'
+                    if step == RESIZE and sizing.window_agrees(window, target):
+                        resize_client(target, window)
+                        previous = None
+                    elif step == RESIZE or not sizing.confirm(
+                            window, target, lambda: capture.get_frame(busy_wait=1)):
+                        reason = sizing.reason
+                    else:
+                        error = controller.check_device_error()
+                        if not error and not cancelled() and time.monotonic() < deadline:
+                            current_window = getattr(manager, 'hwnd_window', None)
+                            if (getattr(current_window, 'hwnd', 0) == target.hwnd
+                                    and _capture_ready(getattr(manager, 'capture_method', None), current_window)
+                                    and verify_client(_visible_game()) == target):
+                                if time.monotonic() >= deadline:
+                                    raise RuntimeError('等待白银之城超时，未运行任务。')
+                                if cancelled():
+                                    return False
+                                if sizing.requested is not None:
+                                    current_window.enforce_size(sizing.requested)
+                                approve_start(target)
+                                communicate.starting_emulator.emit(True, None, 0)
+                                return True
+                        reason = error or '窗口身份已变化，等待再次核验。'
+                        sizing.interrupted(reason)
                 else:
                     reason = '已找到游戏窗口，等待 WGC。请保持窗口可见且未最小化。'
+                    sizing.interrupted(reason)
                     if now >= next_refresh:
                         _clear_stale_selected(manager)
                         manager.do_refresh(True)

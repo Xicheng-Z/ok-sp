@@ -3,8 +3,10 @@ from ok import BaseTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
+from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
+from src.daily_flow.failure import COFFEE_RECORD, coffee_result
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee, vine
 
@@ -16,7 +18,9 @@ LAST = '当前关为末关'
 EXTRA = '末关额外次数'
 
 
-class _ActivityTask(BaseTask):
+class _ActivityTask(stop_outcome.StopReport, BaseTask):
+    show_disabled = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = self.title
@@ -31,16 +35,17 @@ class _ActivityTask(BaseTask):
     def load_config(self):
         task_settings.load(self, super().load_config)
 
+    @stop_outcome.reported
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
+            self.note_start(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
-                self.info_set('结果', status)
-                self.log_info(status)
+                self.show_outcome(status)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
@@ -66,11 +71,20 @@ class CoffeeTask(_ActivityTask):
             NEXT: '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。',
         })
 
+    def describe(self, outcome, info, run):
+        start = {record.file_name for record in run.start}
+        if run.blocked_at_start(COFFEE_RECORD):
+            start.add(COFFEE_RECORD)  # 旧版写在共用文件里的记录，启动后才换成咖啡自己的文件名
+        return coffee_result(outcome, info, start=start,
+                             hard_stop=run.stop and run.stop.reason,
+                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+
 
 class VineTask(_ActivityTask):
     title, mode, player = '红藤秘弈', 'vine', vine.Player
     start_page = '当前已解锁挑战的关卡选择或牌局中'
     templates = ['sp_auto_'+key for key in vine.NEEDS]
+    evidence = (('红藤商店', '商店'), ('牌局状态', '牌局状态'), ('重新识别', '重新识别'), ('红藤切关诊断', '切关诊断'))
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -106,6 +120,9 @@ class VineTask(_ActivityTask):
                 vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
                 NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
             })
+
+    def describe(self, outcome, info, run):
+        return stop_outcome.vine_result(self.title, outcome, info, run)
 
     def run(self):
         from ok import og

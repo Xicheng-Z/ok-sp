@@ -17,12 +17,20 @@ from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
-from src.resolution import client_point, supported_size, unsupported_reason
+from src.resolution import client_point, scale_point, supported_size, unsupported_reason
 
 
 # 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
 # 不含骑术、咖啡自己按住的 W/A/D/Shift/空格。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
+
+
+class AspectMismatch(RuntimeError):
+    """身份已核实，但客户区不是 16:9。window 只供启动阶段调窗，不能用于输入。"""
+
+    def __init__(self, window):
+        super().__init__('地产自动操作需要完整的 16:9 客户区。')
+        self.window = window
 
 
 @dataclass(frozen=True)
@@ -45,9 +53,12 @@ class Window:
             raise RuntimeError('目标不是可绑定的游戏窗口。')
         process = psutil.Process(pid)
         size = win32gui.GetClientRect(hwnd)[2:]
-        if not size[1] or abs(size[0] / size[1] - 16/9) > .015:
+        if not size[1]:
             raise RuntimeError('地产自动操作需要完整的 16:9 客户区。')
-        return cls(hwnd, pid, process.create_time(), process.exe(), title, win32gui.GetClassName(hwnd), size)
+        window = cls(hwnd, pid, process.create_time(), process.exe(), title, win32gui.GetClassName(hwnd), size)
+        if abs(size[0] / size[1] - 16/9) > .015:
+            raise AspectMismatch(window)
+        return window
 
 
 _selected = None
@@ -361,7 +372,7 @@ class LiveInput(PynputInteraction):
         guard()
         self._wait_keys_clear(guard)
         w, h = self.size
-        client = round(x*w/1920), round(y*h/1080)
+        client = scale_point(point, self.size)
         if not (0 <= client[0] < w and 0 <= client[1] < h):
             raise RuntimeError('目标超出实际客户区')
         hover_wait = .045 if action == 'activity_hand' and y in (780, 938, 965) else .09

@@ -3,6 +3,7 @@ from src.daily import DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_bo
 from src.daily_flow.modules.reward_ui import OVERLAY, ROAM, UNKNOWN, Snapshot, Target
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, _red, page
 from src.daily_flow.modules.reward_cycle import RewardModule
+from src.daily_flow.modules import roam_paging
 
 
 def _claims(frame, rows, hit):
@@ -38,6 +39,14 @@ def _claims(frame, rows, hit):
                        or hit('roam_claim', 1470, 300, 1601, 823, threshold=.82)):
         return None
     return claims
+
+
+def _rows_all_read(rows, marks):
+    """每条进度行都读出名称和奖励；只有名称落在列表区上沿之外的顶部半行可以不计。翻页前核对，避免漏行后误判末尾。"""
+    lines = [w for w in rows if .26 < w.x < .56 and .26 < w.y < .81 and w.text.startswith('进度')]
+    return bool(lines) and all(
+        line.y - .104 < .26 or any(_list_tasks([w for w in rows if -.023 < line.y-w.y < .104], marks))
+        for line in lines)
 
 
 def _footprint_total(frame, task):
@@ -94,10 +103,14 @@ def read_roam(frame, task, hit):
     elif ready:
         targets = (Target('footprint_claim', (328, ready[0][1])),)
     payload = (total, tuple((n, v) for n, v, _ in claims), tuple(v for v, _ in ready), tuple(done))
+    marks = [Word('sp_claim', x/1920, y/1080) for _, _, (x, y) in claims]
     if len(done) == len(TIERS):
         # 五档均已勾选时仍可能有任务可领。保留同帧可见行，核对领取后列表的变化。
-        marks = [Word('sp_claim', x/1920, y/1080) for _, _, (x, y) in claims]
         payload += (tuple(_list_tasks(rows, marks)),)
+    if roam_paging.SCROLL_ENABLED:  # 可见行只供翻页核对，不进入 payload（#169）
+        view = page(ROAM, targets + roam_paging.scroll_targets(), payload)
+        return roam_paging.RoamView(view.page, view.targets, payload, tuple(_list_tasks(rows, marks)),
+                                    _rows_all_read(rows, marks))
     return page(ROAM, targets, payload)
 
 

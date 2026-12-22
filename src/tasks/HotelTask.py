@@ -2,12 +2,15 @@
 from time import monotonic
 
 from src import task_settings
+from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 from src.daily_flow.modules import combat, hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy
 from src.daily_flow.modules.hotel import run_hotel
 
 
 class HotelTask(CombatTask):
+    evidence = (('旅馆停止前证据', '停止前证据'), ('旅馆重试', '旅馆重试'), *CombatTask.evidence)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '希尔伯特旅馆（实验）'
@@ -57,6 +60,9 @@ class HotelTask(CombatTask):
                 hotel_difficulty.MODE: '最高-X 最低降到难度 I。',
                 combat.HOTEL_DODGE: combat.TIPS[combat.OPTIONAL['dodge']],
             })
+
+    def describe(self, outcome, info, run):
+        return stop_outcome.hotel_result(self.name, outcome, info, run)
 
     def run(self):
         # WGC 可能在任务排队期间换过交互实例，首次输入前重新标记绑定。

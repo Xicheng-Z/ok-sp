@@ -15,12 +15,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.33 正式版" src="https://img.shields.io/badge/stable-v0.0.33-238636">
+  <img alt="v0.0.34 正式版" src="https://img.shields.io/badge/stable-v0.0.34-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="#下载与更新">网盘下载</a> ·
+  <a href="#下载与更新">下载与更新</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">最新正式版</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -30,7 +30,11 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.33 网盘下载
+### OK-SP v0.0.34 正式版
+
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.34/ok-sp-win32-Windows-full-v0.0.34.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.34)
+
+### 旧版 v0.0.33 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
@@ -80,9 +84,9 @@
 
 - **一键日常**：城市地产、邮件、城中漫游与足迹，可选侦探行令及历练。
 - **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈](docs/activities.md)。
-- **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 默认关闭自动选人，建议从旅馆大厅启动。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
+- **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 可从大世界、主菜单或「待办事项」进入，也可从旅馆大厅启动。自动选人默认关闭。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 
-> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图只固定遮挡左下 UID 区域。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
+> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图仅遮挡左下 UID 区域。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
 
 ## 反馈与开发
 
