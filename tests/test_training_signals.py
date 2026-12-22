@@ -71,6 +71,20 @@ class MarkerTests(unittest.TestCase):
             with self.subTest(x=x, y=y):
                 self.assertIsNone(signals.markers(draw_marker(scene(), x, y))[0])
 
+    def test_arcs_on_one_side_or_a_dot_that_is_not_round_do_not_count(self):
+        wide = draw_marker(scene(), 700, 400, arcs=False)      # 单侧半圈弧（下方），总量够但不是两段
+        cv2.ellipse(wide, (700, 400), (11, 11), 90, -90, 90, (255, 255, 255), 1, cv2.LINE_AA)
+        streak = draw_marker(scene(), 700, 400, start=30)      # 亮条穿过暗圈
+        cv2.line(streak, (691, 400), (709, 400), (255, 255, 255), 3)
+        for name, frame in dict(wide=wide, streak=streak).items():
+            with self.subTest(name=name):
+                self.assertIsNone(signals.markers(frame)[0])
+
+    def test_hud_mask_covers_only_the_icons(self):
+        for x, y in ((1200, 177), (1600, 510), (1600, 886), (960, 250)):
+            with self.subTest(x=x, y=y):
+                self.assertIsNotNone(signals.markers(draw_marker(scene(), x, y))[0])
+
 
 class BarTests(unittest.TestCase):
     def test_edges_are_read_and_absence_is_not_a_zero(self):
@@ -81,13 +95,22 @@ class BarTests(unittest.TestCase):
         self.assertEqual(signals.boss_bar(draw_bar(scene(), 826, 826)), (True, None, None))
         self.assertEqual(signals.boss_bar(scene()), (False, None, None))
 
+    def test_small_gaps_are_bridged_but_a_real_end_is_not_skipped(self):
+        for gap, expected in ((3, 1100), (12, 1000)):
+            frame = draw_bar(scene(), 1100, 900)
+            frame[74:84, 1000:1000+gap] = 50
+            with self.subTest(gap=gap):
+                self.assertLessEqual(abs(signals.boss_bar(frame)[1]-expected), 1)
+
     def test_change_needs_a_direction_and_enough_readings(self):
         falling = {i: dict(hp_edge=1100-(i > 20)*8) for i in range(31)}
         self.assertTrue(signals.changed(falling, 30, 'hp_edge', -1))
         self.assertFalse(signals.changed(falling, 30, 'hp_edge', 1))
         self.assertFalse(signals.changed({i: dict(hp_edge=1100) for i in range(31)}, 30, 'hp_edge', -1))
-        glitch = {i: dict(hp_edge=900 if i == 28 else 1100) for i in range(31)}
-        self.assertFalse(signals.changed(glitch, 30, 'hp_edge', -1))
+        for frame, value in ((0, 1200), (28, 900), (30, 900)):   # 单帧跳变，含首尾两帧
+            glitch = {i: dict(hp_edge=value if i == frame else 1100) for i in range(31)}
+            with self.subTest(frame=frame):
+                self.assertFalse(signals.changed(glitch, 30, 'hp_edge', -1))
         self.assertIsNone(signals.changed({i: dict(hp_edge=None) for i in range(31)}, 30, 'hp_edge', -1))
 
 
@@ -110,6 +133,26 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(tally(elsewhere), (0, 1, 1, 0))
         self.assertEqual(elsewhere['lock_marker_direction']['correct'], 0)
 
+        self.assertEqual(tally(elsewhere, 'enemy_seen'), (0, 1, 0, 0))   # 认到别处不算看见敌人
+
+    def test_match_radius_and_wrong_side(self):
+        table = self.score({}, lock_x=420, lock_y=400)['signals']['lock_marker']
+        self.assertEqual(table['marker_itself']['hits'], 1)
+        table = self.score({}, lock_x=421, lock_y=400)['signals']['lock_marker']
+        self.assertEqual((table['marker_itself']['hits'], table['marker_itself']['misses']), (0, 1))
+        # 距离够近但跨过左侧与正前方的分界：算找到标记，方向记错。
+        wrong = self.score(dict(x=820), lock_x=810, lock_y=400)
+        self.assertEqual(wrong['signals']['lock_marker']['marker_itself']['hits'], 1)
+        self.assertEqual(wrong['lock_marker_direction'], dict(correct=0, wrong=1, by_side={'front': [0, 1]}))
+
+    def test_unclear_and_hidden_labels_are_left_out(self):
+        table = self.score(dict(marker='unclear', hit='unclear'), lock_x=400, lock_y=400)['signals']
+        self.assertNotIn('marker_itself', table['lock_marker'])
+        self.assertNotIn('hp_drop', table)
+        table = self.score(dict(enemy='hidden'), lock_x=400, lock_y=400)['signals']
+        self.assertEqual(table['lock_marker']['marker_itself']['hits'], 1)
+        self.assertNotIn('enemy_seen', table['lock_marker'])
+
     def test_any_enemy_signal_on_a_reward_frame_is_a_false_hit(self):
         reward = dict(enemy='no', marker='none', x=None, y=None, scene='reward')
         clean = self.score(reward)['signals']
@@ -127,6 +170,7 @@ class ScoreTests(unittest.TestCase):
 class LabelTests(unittest.TestCase):
     def test_committed_labels_are_consistent(self):
         labels = signals.read_labels(LABELS)
+        self.assertEqual([r['frame'] for r in labels], [*range(0, 2640, 30), *range(2700, 2804)])
         for row in labels:
             self.assertIn(row['enemy'], ('yes', 'no', 'hidden'))
             self.assertIn(row['marker'], ('locked', 'dot', 'none', 'unclear'))

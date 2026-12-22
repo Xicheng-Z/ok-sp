@@ -17,7 +17,7 @@ from src.daily_flow.modules.training_combat_nav import FRONT_BAND
 from tools.combat_replay import CLIENT_SIZE, _decoded
 
 WIDTH, HEIGHT = CLIENT_SIZE
-# 锁定标记：白点（半径约 4）、暗圈（约 7）、两段会旋转的白弧（约 11）。
+# 锁定标记（含义为推测，录像里没有锁定键操作）：白点（半径约 4）、暗圈（约 7）、两段会旋转的白弧（约 11）。
 HALO_R, ARC_R, OUTER_R = 7.5, (10, 11, 12), 14
 _ANGLES = np.linspace(0, 2*np.pi, 24, endpoint=False)
 SCENE = (0, 100, WIDTH, 930)
@@ -63,7 +63,7 @@ def markers(frame):
     arc = np.max([_rings(gray, xs, ys, r) for r in ARC_R], axis=0)
     bright = (arc - halo > 25) & (arc - _rings(gray, xs, ys, OUTER_R) > 10)
     share = bright.mean(axis=1)
-    # 两段弧相对：任一半圈都要有，避免单侧亮边。
+    # 任一半圈都要有一些亮边，挡掉部分单侧弧；约 160 度以上的单侧长弧仍可能通过。
     half = np.min([np.roll(bright, k, axis=1)[:, :12].mean(axis=1) for k in range(12)], axis=0)
     ringed = round_dot & (share >= .45) & (half >= .2)
 
@@ -116,7 +116,7 @@ def sample(capture, box=(0, 0, *CLIENT_SIZE), every=1):
 
 
 def read_labels(path):
-    """标注表：每行一帧，或用 frame_end 表示整段都已逐一看过的负例。"""
+    """标注表：每行一帧；带 frame_end 的行表示整段同一标注，段内约每 10 帧看过一帧，不是逐帧看过。"""
     out = []
     with open(path, encoding='utf-8', newline='') as handle:
         for row in csv.DictReader(handle):
@@ -160,7 +160,11 @@ def _count(tally, truth, seen):
 
 
 def score(rows, labels):
-    """每个信号、每种含义分开计数；领奖画面另列，任何敌人信号出现都算误报。"""
+    """每个信号、每种含义分开计数；领奖画面另列，任何敌人信号出现都算误报。
+
+    标注为 unclear 的项不计分。敌人被挡住（hidden）的帧不计入 enemy_seen：标记会隔着物体画出来，
+    所以 enemy_seen 不能说明「有标记就看得见敌人」。读不到的条记为 unusable，不算漏也不算未误报。
+    """
     rows = {int(r['frame']): r for r in rows}
     out = {}
     for split in sorted({r['split'] for r in labels}):

@@ -7,7 +7,7 @@
 - 目标：进入历练或清完一波后，敌人暂时不在正前方时，能够判断是否需要重新找敌、转向或短距离接近。缺少可靠方向时先停手，避免持续空挥、走向墙面或把领奖提示当成敌人
 - 分支：feat/training-combat-nav（首个交付，已合入）；feat/training-signals-25（信号验证）
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`combat.py` 中仅限 `training=True` 的分支；优先独立编写可离线测试的寻敌决策 `src/daily_flow/modules/training_combat_nav.py`；`tests/test_training_combat_nav.py` 和对应战斗回归
+- 文件边界：`combat.py` 中仅限 `training=True` 的分支；优先独立编写可离线测试的寻敌决策 `src/daily_flow/modules/training_combat_nav.py`；`tests/test_training_combat_nav.py` 和对应战斗回归；信号验证：`tools/training_signals.py`、`tests/test_training_signals.py`
 - 约束与不做的事：不改旅馆寻门、独立自动战斗的默认行为、窗口输入层、计费与领奖；未经核实的真实移动先不启用
 - 已有资料与缺口：倒计时只能说明战斗可能仍在，不能证明敌人方位；现有锁敌提示也不等于已命中。首个交付列出能从已有像素、模板或获准录像验证的敌人方向与接近信号；缺少实录时先交「观察序列 → 动作意图」离线原型，并说明缺哪段资料
 - 验收标准：
