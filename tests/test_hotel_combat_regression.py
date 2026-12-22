@@ -75,7 +75,7 @@ class HotelCombatTests(unittest.TestCase):
     def prepare_defense(self):
         self.task.executor.feature_set.feature_exists.side_effect = (
             lambda key: key != 'sp_auto_combat_dodge_prompt' and key not in {
-                'sp_auto_' + part for part in combat.PARRY_PARTS})
+                'sp_auto_' + part for part in (*combat.PARRY_PARTS, *combat.DODGE_PARTS)})
         self.task.config.update({combat.HOTEL_DODGE: True, combat.OPTIONAL['parry']: True})
         self.image[:] = 15
         self.image[694:716,940:980:3] = 220

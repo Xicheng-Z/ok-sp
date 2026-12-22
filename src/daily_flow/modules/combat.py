@@ -226,10 +226,12 @@ class Player:
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
-        if self.timed_only:
-            center_shift = self.read_dodge and not center and hotel_center_dodge(frame, task)
-        else:
-            center_shift = config.get(OPTIONAL['dodge']) is True and center_dodge(hit)
+        # 四个入口先用同一套随包识别，两种提示都核对，同时命中按矛盾处理。
+        read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
+        center_shift = read_dodge and center_dodge(hit)
+        if self.timed_only and read_dodge and not (center or center_shift or 'dodge' in self.prompts):
+            # 旅馆补充：随包模板未命中且没有本地预警模板时，再用较慢的文字识别。
+            center_shift = hotel_center_dodge(frame, task)
         if not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
                 or right('shift_key', (1789, 608, 1860, 660), .80)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
@@ -317,7 +319,11 @@ def prompt_regions(features, config):
 
 # 化解/闪避提示时序。均为 AI 默认值，真实可格挡时间窗待录像或实机核对。
 PROMPT_PAIR = .15   # 两次看到同一提示的最大间隔；容许中间漏检一两帧，单帧闪光不触发
-PROMPT_CLEAR = .10  # 已响应的提示至少连续消失两帧且达到该时长，才算本段结束并恢复普攻
+PROMPT_CLEAR = .10  # 已响应的提示至少连续消失两帧且达到该时长，才恢复普攻
+# 恢复普攻后，同类提示在该时长内重现仍算同一段，只松键不重复响应；另一类提示不受限制。
+# #76 录像中段内漏检最长两帧（约 67 毫秒），实机取帧其间至多漏两次，前后两次识别相隔不到 0.2 秒；
+# 相邻同类提示最短间隔约 0.57 秒。#39 约定相隔 0.2 秒再现算新提示，故取略低于 0.2 秒。
+PROMPT_REARM = .195
 PROMPT_STALE = .50  # 超过该时长未见提示（如断帧、演出），旧段落作废，与旅馆断帧阈值一致
 
 
@@ -331,6 +337,7 @@ class Decision:
         self.opening = True
         # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数]
         self.prompts = {}
+        self.segments = dict.fromkeys(OPTIONAL, 0)  # 各类提示看到的段数，仅供统计
 
     def attempted(self, flag, now):
         if flag in SkillEvidence.FLAGS:
@@ -340,13 +347,16 @@ class Decision:
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
-        # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废。
-        self.prompts = {k: [seen, True, 0] for k, (seen, answered, _) in self.prompts.items() if answered}
+        # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废；
+        # 中断前已连续消失两帧的，仍按原来的时限作废。
+        self.prompts = {k: [seen, True, gone if gone >= 2 else 0]
+                        for k, (seen, answered, gone) in self.prompts.items() if answered}
 
     def _prompt(self, flag, state, now):
         """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。"""
         record = self.prompts.get(flag)
-        if record and now - record[0] > PROMPT_STALE:
+        if record and (now - record[0] > PROMPT_STALE
+                       or record[2] >= 2 and now - record[0] >= PROMPT_REARM):
             del self.prompts[flag]
             record = None
         if state[flag]:
@@ -354,6 +364,7 @@ class Decision:
                 fire = not record[1]
                 self.prompts[flag] = [now, True, 0]
                 return 'fire' if fire else 'hold'
+            self.segments[flag] += record is None
             self.prompts[flag] = [now, False, 0]
             return 'hold'
         if not record:
@@ -364,10 +375,8 @@ class Decision:
             del self.prompts[flag]
             return None
         record[2] += 1
-        if record[2] >= 2 and now - record[0] >= PROMPT_CLEAR:
-            del self.prompts[flag]
-            return None
-        return 'hold'
+        # 恢复普攻后仍保留记录，到 PROMPT_REARM 才作废，其间重现按同一段处理。
+        return None if record[2] >= 2 and now - record[0] >= PROMPT_CLEAR else 'hold'
 
     def next_action(self, state, config, now):
         if state['page'] != 'combat' or all(state.get(k) for k in OPTIONAL):
@@ -527,6 +536,15 @@ def _controller(native, guard, on_attempt=None):
         if on_attempt:
             on_attempt()
         return pair
+
+    def recheck():
+        # 普攻按住期间不再经过上面的按下检查。光标处出现遮挡时同样停止，由调用方松键。
+        pos = win32gui.GetCursorPos()
+        x, y = win32gui.ScreenToClient(native.target, pos)
+        if (0 <= x < native.size[0] and 0 <= y < native.size[1]
+                and win32gui.WindowFromPoint(pos) != native.target):
+            raise RuntimeError('鼠标所在位置被其他窗口遮挡，停止战斗任务')
+    controller.recheck = recheck
     return controller
 
 
@@ -547,6 +565,7 @@ class AttackHold:
         self.starting = False
         self.restart_at = 0
         self.renew_until = 0
+        self.recheck = None
 
     def start(self, native, guard):
         from time import monotonic
@@ -557,10 +576,14 @@ class AttackHold:
             if self.starting or monotonic() < self.restart_at:
                 return False
             if self.release_call is not None:
+                if self.recheck is not None:
+                    self.recheck()
                 self.renew_until = monotonic() + KEYS['attack'][1]
                 return False
             self.renew_until = 0
-            device, code = _controller(native, guard)('left')
+            controller = _controller(native, guard)
+            device, code = controller('left')
+            self.recheck = getattr(controller, 'recheck', None)
             release = lambda: device.release(code)
             expired = Event()
             def expire():
@@ -679,12 +702,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     entered = False
     first_mode = None
     total = 0
-    parries = dodges = dodge_prompts = 0
-    previous_dodge = False
+    parries = dodges = 0
+    shown_prompts = dict(decision.segments)
     attacks = held_frames = 0
     lost = False
-    prompts = 0
-    previous_prompt = False
+    read_dodge = False
 
     def guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
@@ -728,15 +750,13 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
                 regions_config = task.config
-                read_dodge = False
                 if hotel:
                     regions_config = dict(task.config)
-                    enabled = task.config.get(HOTEL_DODGE, task.config.get(OPTIONAL['dodge'])) is True
-                    template = enabled and features.feature_exists('sp_auto_combat_dodge_prompt')
+                    read_dodge = task.config.get(HOTEL_DODGE, task.config.get(OPTIONAL['dodge'])) is True
+                    template = read_dodge and features.feature_exists('sp_auto_combat_dodge_prompt')
                     regions_config[OPTIONAL['dodge']] = template
-                    read_dodge = enabled and not template
-                    if enabled:
-                        task.info_set('闪避提示', '本地预警模板' if template else '中央 Shift + 闪避文字识别')
+                    if read_dodge:
+                        task.info_set('闪避提示', '本地预警模板或中央提示' if template else '中央 Shift + 闪避文字识别')
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
                                 read_dodge=read_dodge)
@@ -762,41 +782,14 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 nav.record(state, now)
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
-            if state['page'] == 'combat':
-                if hotel:
-                    # 与 main 的 Decision.prompts 对齐：短时漏检仍属同一段，已结束或超时的旧记录才另起一段。
-                    enabled = {
-                        'parry': task.config.get(OPTIONAL['parry']) is True,
-                        'dodge': regions_config[OPTIONAL['dodge']] or read_dodge,
-                    }
-                    for flag, label, counter in (('parry', '化解提示段数', 'prompts'),
-                                                 ('dodge', '闪避提示段数', 'dodge_prompts')):
-                        if not enabled[flag] or not state.get(flag):
-                            continue
-                        record = decision.prompts.get(flag)
-                        if record is not None and now - record[0] <= PROMPT_STALE:
-                            continue
-                        if flag == 'parry':
-                            prompts += 1
-                            task.info_set(label, prompts)
-                        else:
-                            dodge_prompts += 1
-                            task.info_set(label, dodge_prompts)
-                elif state['parry'] and not previous_prompt:
-                    prompts += 1
-                    task.info_set('化解提示段数', prompts)
-                previous_prompt = state['parry']
-                if not hotel and state['dodge'] and not previous_dodge:
-                    dodge_prompts += 1
-                    task.info_set('闪避提示段数', dodge_prompts)
-                previous_dodge = state['dodge']
             options = task.config
             if hotel or not allow_manual_skills:
                 options = dict(options, **{'大招 Q': False, '技能 E': False})
             if hotel:
-                options[OPTIONAL['dodge']] = regions_config[OPTIONAL['dodge']] or read_dodge
+                options[OPTIONAL['dodge']] = read_dodge
             # OK 的 sleep/next_frame 可能等到恢复后才返回。长时间断帧前的识别不能作第二帧依据。
-            if hotel and entered and now - last_seen > HOTEL_FRAME_SECONDS:
+            # 旅馆的文字识别较慢，沿用更短的上限。
+            if entered and now - last_seen > (HOTEL_FRAME_SECONDS if hotel else PROMPT_STALE):
                 if state['page'] == 'combat' and decision.previous is not None:
                     capture_gaps += 1
                 decision.interrupt()
@@ -808,10 +801,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 elif now - last_pair > HOTEL_HUD_SECONDS:
                     return HOTEL_HUD_TIMEOUT
             action = decision.next_action(state, options, now)
-            # 长时缓期间背景变化会让化解文字短暂漏检。与防御重置共用三帧消失条件，
-            # 避免在同一提示中插入普攻，同时允许切换到另一种已确认的防御提示。
-            if hotel and action == 'attack' and any(k in decision.consumed for k in OPTIONAL):
-                action = None
+            for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
+                if decision.segments[flag] != shown_prompts[flag]:
+                    shown_prompts[flag] = decision.segments[flag]
+                    task.info_set(label, shown_prompts[flag])
             if action != 'attack':
                 attack_hold.stop()
             if state['page'] == 'combat':
@@ -893,7 +886,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             task.info_set('技能回执', evidence.report())
             if hotel:
                 task.info_set('旅馆战斗帧统计', f'识别过期 {stale_frames} 帧，连续战斗帧间隔超限 {capture_gaps} 次')
-                task.info_set('闪避统计', f'提示 {dodge_prompts} 段，Shift 派发 {dodges} 次，闪避结果未核验')
-            task.info_set('格挡统计', f'提示 {prompts} 段，右键派发 {parries} 次，格挡结果未核验')
+                task.info_set('闪避统计', f'提示 {shown_prompts["dodge"]} 段，Shift 派发 {dodges} 次，闪避结果未核验')
+            task.info_set('格挡统计', f'提示 {shown_prompts["parry"]} 段，右键派发 {parries} 次，格挡结果未核验')
             if not hotel and task.config.get(OPTIONAL['dodge']) is True:
-                task.info_set('闪避统计', f'提示 {dodge_prompts} 段，Shift 派发 {dodges} 次，闪避结果未核验')
+                task.info_set('闪避统计', f'提示 {shown_prompts["dodge"]} 段，Shift 派发 {dodges} 次，闪避结果未核验')
