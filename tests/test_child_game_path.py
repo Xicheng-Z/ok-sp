@@ -45,6 +45,42 @@ class ChildGamePathTest(unittest.TestCase):
         self.alert.assert_called_once()
         self.assertIn('OK_SP_CHILD_GAME_PATH', self.alert.call_args.args[0])
 
+    def _restored(self, capture, own_path=None):
+        """默认图形入口：已保存的激活方式由 OK 的 do_start 恢复，不经过 set_capture。"""
+        with patch.dict(os.environ, {'OK_SP_CHILD_GAME_PATH': 'C:/missing/' + GAME_EXE}):
+            dm, original = manager()
+            original.return_value = own_path
+            dm.config['capture'] = capture
+            dm.handler = Mock()
+            dm.do_start = Mock()
+            dm.uses_child_session = lambda: dm.config['capture'] == 'ChildSession'
+            dm.get_preferred_device = lambda: {'device': 'windows'}
+            dm.capture_method = object()
+            rt.prepare_device_manager(dm)
+        return dm
+
+    def test_saved_child_session_alerts_once_when_first_activated(self):
+        log = self.enterContext(patch.object(rt, '_runtime_log', create=True))
+        dm = self._restored('ChildSession')
+        dm.do_start()
+        dm.do_start()
+        self.alert.assert_called_once()
+        self.assertIn('OK_SP_CHILD_GAME_PATH', self.alert.call_args.args[0])
+        log.assert_not_called()
+
+    def test_saved_native_capture_is_untouched(self):
+        dm = self._restored('WGC')
+        dm.do_start()
+        self.alert.assert_not_called()
+
+    def test_ok_own_game_path_wins_and_logs_that_setting_was_ignored(self):
+        log = self.enterContext(patch.object(rt, '_runtime_log', create=True))
+        dm = self._restored('ChildSession', own_path='D:/Game/' + GAME_EXE)
+        dm.do_start()
+        self.assertEqual(dm.get_exe_path({'device': 'windows'}), 'D:/Game/' + GAME_EXE)
+        log.assert_called_once()
+        self.assertIn('已忽略', log.call_args.args[0])
+
     def test_valid_path_is_used_as_fallback(self):
         with tempfile.TemporaryDirectory() as folder:
             game = Path(folder, GAME_EXE)

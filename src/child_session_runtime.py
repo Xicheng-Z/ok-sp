@@ -4259,6 +4259,40 @@ def _switch_user_message(message):
         pass
 
 
+def _runtime_log(message):
+    try:
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).warning(message)
+    except Exception:
+        pass
+
+
+def _child_game_path_notice(dm):
+    """First ChildSession activation with a bad OK_SP_CHILD_GAME_PATH, e.g. a saved mode.
+
+    The UI pick already alerts in set_capture; a saved active ChildSession is restored
+    by do_start without it. Native captures are left alone.
+    """
+    error = getattr(dm, '_ok_child_game_path_error', None)
+    if not error or getattr(dm, '_ok_child_game_path_alerted', False):
+        return
+    try:
+        uses_child = dm.uses_child_session() is True
+    except Exception:
+        return
+    if not uses_child:
+        return
+    dm._ok_child_game_path_alerted = True
+    try:
+        device = dm.get_preferred_device()
+        own_path = dm.get_exe_path(device) if device is not None else None
+    except Exception:
+        own_path = None
+    if own_path:
+        _runtime_log('使用 OK 设备配置中的游戏路径；无效的 OK_SP_CHILD_GAME_PATH 已忽略。')
+    _switch_user_message(error)
+
+
 def _switch_refresh_ui():
     """Ask OK's connection popover to re-read the active capture/interaction."""
     try:
@@ -4342,6 +4376,7 @@ def _install_switch_guards(dm):
                 return False
             path_error = getattr(dm, '_ok_child_game_path_error', None)
             if capture == 'ChildSession' and path_error:
+                dm._ok_child_game_path_alerted = True
                 _switch_user_message(path_error)
             with dm._ok_switch_lock:
                 before = dm.config.get('capture')
@@ -4496,6 +4531,7 @@ def _install_switch_guards(dm):
                 dm._ok_switch_error = None
                 dm._ok_switch_applied_seq = seq_before
                 dm._ok_switch_pending = False
+            _child_game_path_notice(dm)
             return result
         controlled_do_start._ok_wrapped = original_do_start
         dm.do_start = controlled_do_start
