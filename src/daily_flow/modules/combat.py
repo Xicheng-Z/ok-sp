@@ -164,6 +164,18 @@ DIM_OBJECTIVE = .60    # 目标行匹配分由正常的 0.78 放宽到 0.60；�
 # 10/10 中间也含有「0/1」字样，所以只在本场曾清楚读到 0/1 后，按目标行的实际位置比较；其他总数不衔接。
 DIM_ACTIVE = .45
 DIM_MARGIN = .12
+# unique_hit 读不清时的两种报错。只为衔接而做的读取遇到它们时放弃衔接，不能让本来会继续的战斗停止。
+UNREADABLE = ('视觉目标存在多个匹配', '无效视觉模板')
+
+
+def _readable(read):
+    """读不清时返回 None；其他错误照常抛出。"""
+    try:
+        return read()
+    except RuntimeError as error:
+        if str(error) not in UNREADABLE:
+            raise
+        return None
 
 
 class Player:
@@ -185,6 +197,7 @@ class Player:
         # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
         self.confirmed = None
         self.last_step = None
+        self.bridging = False
         self.single = False  # 本场曾在目标行清楚时读到 0/1
 
     def step(self, frame, task, hit, now=None):
@@ -196,14 +209,21 @@ class Player:
             self.confirmed = None  # 断帧期间战斗可能已结束
         self.last_step = now
         recent = self.confirmed if self.confirmed and now - self.confirmed[0] <= BRIDGE_SECONDS else None
-        state = self._read(frame, task, hit, recent[1] if recent and recent[2] and self.single else None)
+        bridge = recent[1] if recent and recent[2] and self.single else None
+        self.bridging = False
+        try:
+            state = self._read(frame, task, hit, bridge)
+        except RuntimeError as error:
+            if not self.bridging or str(error) not in UNREADABLE:
+                raise
+            state = self._read(frame, task, hit, None)  # 不衔接时目标行读不清即为未确认，不再读后面的项目
         if not self.clock:
             self.confirmed = None  # 倒计时消失：演出、结算、暂停菜单或战斗结束，须重新确认两次
         elif state['page'] == 'combat' and not state.get('bridged'):
             layout = state['layout']
             self.confirmed = now, layout, bool(recent and recent[1] == layout)
-            self.single = self.single or any(hit('combat_'+key, 200, 243, 291, 298, threshold=.89)
-                                             for key in SINGLE_MARKS[:2])
+            self.single = self.single or bool(_readable(lambda: any(
+                hit('combat_'+key, 200, 243, 291, 298, threshold=.89) for key in SINGLE_MARKS[:2])))
         if state['page'] == 'unknown':
             state['sighted'] = self._sighted(task, hit)
         return state
@@ -211,10 +231,8 @@ class Player:
     @staticmethod
     def _dim_objective(hit):
         score = getattr(hit, 'score', None)
-        try:
-            line = score and hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE)
-        except RuntimeError:  # 较低门槛下出现多处匹配：证据不清，按未确认处理
-            return False
+        line = score and _readable(
+            lambda: hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE))
         if not line:
             return False
         # 计数紧跟在目标行后面，随 HUD 一起晃动。模板原位：目标行中心 (144, 270)，计数左上角 (218, 259)、44×24，
@@ -230,12 +248,9 @@ class Player:
         """页面未确认时仍看得到的中央提示。只用来认出已响应的同一提示还在，不能作为响应依据。"""
         config = getattr(task, 'config', {})
         read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
-        try:
-            return tuple(flag for flag, on, read in (
-                ('parry', config.get(OPTIONAL['parry']) is True, center_parry), ('dodge', read_dodge, center_dodge))
-                if on and read(hit))
-        except RuntimeError:
-            return ()
+        return _readable(lambda: tuple(flag for flag, on, read in (
+            ('parry', config.get(OPTIONAL['parry']) is True, center_parry), ('dodge', read_dodge, center_dodge))
+            if on and read(hit))) or ()
 
     def _read(self, frame, task, hit, bridge):
         """bridge：允许衔接时为已确认的布局，否则为 None。"""
@@ -270,7 +285,7 @@ class Player:
             if not (_timed_objective(hit)
                     or find('boss', 54, 235, 275, 308, .80)
                     or (self.extra_objective and self.extra_objective(frame))):
-                bridged = bridge is not None and self._dim_objective(hit)
+                bridged = self.bridging = bridge is not None and self._dim_objective(hit)
                 if not bridged:
                     return unknown('目标行')
         else:

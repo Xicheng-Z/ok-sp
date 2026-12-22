@@ -99,6 +99,8 @@ def scene_score(found):
     """frame_hit 的 score：模板须整体落在搜索区内，这里按中心相差不超过 3.5 像素判断。"""
     def score(name, x, y, r, b):
         at = found.get(name, ())
+        if isinstance(at, Exception):
+            return 0.
         return at[2] if len(at) > 2 and abs(at[0]-(x+r)/2) <= 3.5 and abs(at[1]-(y+b)/2) <= 3.5 else 0.
     return score
 
@@ -194,6 +196,8 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
 
         def hit(name, x, y, r, b, threshold=.90, scale=1.0):
             point = found.get(name) if scale == 1.0 and present('sp_auto_'+name) else None
+            if isinstance(point, Exception):  # 场景可指定读取出错，如多处匹配
+                raise type(point)(*point.args)  # 每次新建，避免同一实例的回溯一直引用整帧画面
             if not point or not (x <= point[0] < r and y <= point[1] < b):
                 return None
             # 场景可给第三项匹配分；不给则任何门槛都算命中。

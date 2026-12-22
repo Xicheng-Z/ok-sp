@@ -258,6 +258,29 @@ class BridgeTests(unittest.TestCase):
                            ('6A 6d 4p 4v 4p 10A', ['right', 'shift', 'right'])):
             self.expect(spec, keys)
 
+    def test_ambiguous_read_used_only_for_bridging_does_not_end_the_fight(self):
+        # 只为衔接而做的读取出现多处匹配：不衔接，战斗照常继续。
+        for message in ('视觉目标存在多个匹配', '无效视觉模板'):
+            twice = RuntimeError(message)
+            scenes = {'x': {**CLEAR, 'combat_single_active': twice}, 'y': {**CLEAR, **PARRY, 'combat_single_active': twice}}
+            with patch.dict(entries.SCENES, scenes):
+                self.expect('6x 5y 6x', ['right'])
+                self.expect('6x 3d 6p 10x', [])  # 没有清楚读到 0/1
+            # 目标行读不清时 main 不会读到这些项目。目标行自身的冲突见 PlayerBoundaryTests。
+            for name in ('combat_e_key', 'combat_lock_hint', 'combat_parry_icon', 'combat_dodge_key',
+                         'combat_shift_key'):
+                with patch.dict(entries.SCENES, {'x': {**DIM['p'], name: twice}}):
+                    self.expect('6A 3d 6x 10A', [])
+
+    def test_other_errors_while_bridging_still_stop(self):
+        with patch.dict(entries.SCENES, {'x': {**CLEAR, 'combat_single_active': RuntimeError('其他错误')},
+                                         'y': {**DIM['p'], 'combat_e_key': RuntimeError('其他错误')}}):
+            for spec in ('6x', '6A 3d 6y'):
+                for entry, sim, result in self.run_all(spec):
+                    with self.subTest(entry=entry, spec=spec):
+                        self.assertIn('其他错误', str(result))
+                        self.assertIsInstance(result, RuntimeError)
+
     def test_unknown_or_single_confirmation_start_is_not_bridged(self):
         for spec in ('12p', '6d 6p', '6U 6p', 'A 6p', '6U A 6d 6p', '6U A 40d A 6p'):
             self.expect(spec, [])
