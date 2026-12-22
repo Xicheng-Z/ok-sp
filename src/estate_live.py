@@ -25,6 +25,14 @@ from src.resolution import client_point, supported_size, unsupported_reason
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
 
 
+class AspectMismatch(RuntimeError):
+    """身份已核实，但客户区不是 16:9。window 只供启动阶段调窗，不能用于输入。"""
+
+    def __init__(self, window):
+        super().__init__('地产自动操作需要完整的 16:9 客户区。')
+        self.window = window
+
+
 @dataclass(frozen=True)
 class Window:
     hwnd: int
@@ -45,9 +53,12 @@ class Window:
             raise RuntimeError('目标不是可绑定的游戏窗口。')
         process = psutil.Process(pid)
         size = win32gui.GetClientRect(hwnd)[2:]
-        if not size[1] or abs(size[0] / size[1] - 16/9) > .015:
+        if not size[1]:
             raise RuntimeError('地产自动操作需要完整的 16:9 客户区。')
-        return cls(hwnd, pid, process.create_time(), process.exe(), title, win32gui.GetClassName(hwnd), size)
+        window = cls(hwnd, pid, process.create_time(), process.exe(), title, win32gui.GetClassName(hwnd), size)
+        if abs(size[0] / size[1] - 16/9) > .015:
+            raise AspectMismatch(window)
+        return window
 
 
 _selected = None

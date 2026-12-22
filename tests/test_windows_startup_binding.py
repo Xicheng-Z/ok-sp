@@ -81,7 +81,7 @@ class GameDeviceStartTest(unittest.TestCase):
             resize_to_requested_size=Mock(), cancel_start=Mock(),
         )
         manager = SimpleNamespace(
-            config={}, hwnd_window=SimpleNamespace(hwnd=42, pos_valid=True),
+            config={}, hwnd_window=SimpleNamespace(hwnd=42, pos_valid=True, width=1280, height=720),
             capture_method=object(), do_refresh=Mock(),
         )
         self.manager = manager
@@ -189,19 +189,25 @@ class GameDeviceStartTest(unittest.TestCase):
         self.ctrl.cancel_start.assert_called_once_with()
         self.ctrl.check_device_error.assert_not_called()
 
+    def request_resize(self):
+        self.enterContext(patch.object(og, 'ok', SimpleNamespace(args={'resize': (1920, 1080)}), create=True))
+
     def test_resize_cannot_complete_start_after_deadline(self):
+        self.request_resize()
         self.ctrl.resize_to_requested_size.side_effect = lambda: self.advance(self.ctrl.start_timeout)
         self.assertFalse(windows._start_game_device(self.ctrl))
         self.ctrl.cancel_start.assert_called_once_with()
         self.assertIn('超时', self.events.call_args.args[1])
 
     def test_changed_path_during_resize_cancels_start(self):
+        self.request_resize()
         other = 'D:/Other/' + GAME_EXE
         def switch_client():
             self.visible.return_value = (*self.game[:3], other)
             self.identify.return_value = replace(self.target, path=other)
         self.ctrl.resize_to_requested_size.side_effect = switch_client
         self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.resize_to_requested_size.assert_called_once_with()
         self.ctrl.cancel_start.assert_called_once_with()
 
     def test_closed_game_requests_one_launch_then_waits_for_wgc(self):

@@ -8,6 +8,11 @@ MAX_SIZE = (3840, 2160)
 # 宽高比与 16:9 的相对偏差上限（含端点）为 1/ASPECT_TOLERANCE_DENOMINATOR，即 0.5%。
 # 1366×768 约差 0.05%，1920×1079 约差 0.09%。用整数比较，避免浮点在端点误拒。
 ASPECT_TOLERANCE_DENOMINATOR = 200
+# 自动调窗的候选客户区，OK 取第一个连同边框能放进主屏幕的尺寸。
+RESIZE_TO = ((1920, 1080), (1600, 900), (1366, 768), (1280, 720))
+# OK 原生画面检查的配置。原生容差为 1%，本项目为 0.5%，所以它只作补充，不能代替 unsupported_reason。
+# 不写 resize_to：原生检查会在尚未核对新帧时自行调窗，调窗只由启动流程在核实窗口后执行。
+NATIVE_SUPPORTED_RESOLUTION = {'ratio': '16:9', 'min_size': MIN_SIZE, 'force_ratio': True}
 
 
 def unsupported_reason(size):
