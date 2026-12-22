@@ -95,6 +95,14 @@ SCENES = {
 }
 
 
+def scene_score(found):
+    """frame_hit 的 score：模板须整体落在搜索区内，这里按中心相差不超过 3.5 像素判断。"""
+    def score(name, x, y, r, b):
+        at = found.get(name, ())
+        return at[2] if len(at) > 2 and abs(at[0]-(x+r)/2) <= 3.5 and abs(at[1]-(y+b)/2) <= 3.5 else 0.
+    return score
+
+
 def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at=None, event=None,
          covers=(), fail_release=0):
     """返回 (sim, 结束信息或异常, 信息栏)。
@@ -191,6 +199,7 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
             # 场景可给第三项匹配分；不给则任何门槛都算命中。
             return point[:2] if len(point) < 3 or point[2] >= threshold else None
         hit.scaled = True
+        hit.score = scene_score(found)
         return hit
 
     system = {'win32api': SimpleNamespace(GetAsyncKeyState=lambda _: 0),

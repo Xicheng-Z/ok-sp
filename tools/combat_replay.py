@@ -111,7 +111,8 @@ def replay(capture, box, every):
 
 
 # 中央化解/闪避提示回放：只调用真实 Player.step 与 Decision，记录识别和拟派发动作，不发送输入。
-PROMPT_FIELDS = ("frame", "t_s", "raw_parry", "raw_dodge", "page", "parry", "dodge", "action", "bridged", "reject", "error")
+PROMPT_FIELDS = ("frame", "t_s", "raw_parry", "raw_dodge", "page", "parry", "dodge", "action", "error",
+                 "bridged", "reject")
 
 
 def load_features(root):
@@ -170,11 +171,10 @@ EVIDENCE_BOXES = {
     "clock": ((870, 140, 999, 214), ("clock",)),
     "objective": ((54, 235, 275, 308), ("objective",)),
     "objective_light": ((54, 235, 275, 308), ("objective_light",)),
-    "done": ((54, 235, 395, 308), tuple("objective_done" + n for n in ("", "_1", "_2", "_3", "_4", "_5"))),
 }
 RIGHT_BOXES = {"shift": (1767, 614, 1856, 655), "shift_key": (1789, 608, 1860, 660),
                "guard_hint": (1780, 568, 1859, 616), "lock_hint": (1780, 528, 1859, 571)}
-EVIDENCE_FIELDS = ("frame", "t_s", *EVIDENCE_BOXES, "e_key", "e_x", "e_y", *RIGHT_BOXES, "parry", "dodge")
+EVIDENCE_FIELDS = ("frame", "t_s", *EVIDENCE_BOXES, "line_x", "line_y", "active", "done", "e_key", "e_x", "e_y", *RIGHT_BOXES, "parry", "dodge")
 
 
 def page_evidence(client, features):
@@ -197,6 +197,11 @@ def page_evidence(client, features):
 
     features.check_size(client)
     row = {name: f"{best(names, box)[0]:.5f}" for name, (box, names) in EVIDENCE_BOXES.items()}
+    _, x, y = best(("objective_light",), EVIDENCE_BOXES["objective_light"][0])
+    left, top = 218+x-144, 259+y-270  # 计数随目标行移动，与 Player 相同
+    row.update(line_x=x, line_y=y)
+    for name, marks in (("active", ("single_active", "single_active_alt")), ("done", ("single_done", "single_done_alt"))):
+        row[name] = f"{best(marks, (left-2, top-2, left+49, top+26))[0]:.5f}"
     score, x, y = best(("e_key",), (1740, 870, 1855, 928))
     row.update(e_key=f"{score:.5f}", e_x=x, e_y=y)
     dx, dy = x-1768, y-897

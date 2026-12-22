@@ -21,7 +21,7 @@ except ModuleNotFoundError as error:
     HAS_OK = False
 
 ROOT = Path(__file__).resolve().parents[1]
-CENTERS = {'clock': (930, 177), 'objective': (160, 270), 'objective_light': (143, 270), 'done': (245, 270)}
+CENTERS = {'clock': (930, 177), 'objective': (160, 270)}
 RIGHT = {'shift': (1811, 634), 'shift_key': (1824, 634), 'guard_hint': (1819, 592), 'lock_hint': (1819, 549)}
 
 
@@ -32,8 +32,10 @@ def evidence():
 
 def scene(row):
     """一行匹配分 -> test_combat_entries.play 可用的场景。"""
-    found = {'combat_'+('objective_done' if name == 'done' else name): (*at, float(row[name]))
-             for name, at in CENTERS.items()}
+    found = {'combat_'+name: (*at, float(row[name])) for name, at in CENTERS.items()}
+    x, y = int(row['line_x']), int(row['line_y'])
+    found['combat_objective_light'] = (x, y, float(row['objective_light']))
+    found.update({'combat_single_'+name: (x+96, y+1, float(row[name])) for name in ('active', 'done')})
     x, y = int(row['e_x']), int(row['e_y'])
     found['combat_e_key'] = (x, y, float(row['e_key']))
     found.update({'combat_'+name: (cx+x-1768, cy+y-897, float(row[name])) for name, (cx, cy) in RIGHT.items()})
@@ -42,18 +44,21 @@ def scene(row):
     return found
 
 
-def dim(*, light=.70, done=.50, dx=0, drop=(), extra=()):
-    """倒计时、E 键、右侧说明都在，只有目标行低于正常门槛的画面。"""
+def dim(*, light=.70, active=.55, done=.36, dx=0, drop=(), extra=()):
+    """倒计时、E 键、右侧说明都在，只有目标行低于正常门槛的画面。active/done：计数像 0/1、1/1 的匹配分。"""
     found = {name: (x+(dx if x > 1700 else 0), y) for name, (x, y) in HUD.items()}
     del found['combat_objective']
-    found.update({'combat_objective_light': (143, 270, light), 'combat_objective_done': (245, 270, done)})
+    found.update({'combat_objective_light': (144, 270, light), 'combat_single_active': (240, 271, active), 'combat_single_done': (240, 271, done)})
     found.update(extra)
     return {name: at for name, at in found.items() if name not in drop}
 
 
 if combat is not None:
+    CLEAR = {**HUD, 'combat_single_active': (240, 271, .95)}              # 目标行清楚，总数为 1
     BOTH = {**PARRY, **DODGE}
     DIM = {
+        'A': CLEAR, 'P': {**CLEAR, **PARRY}, 'D': {**CLEAR, **DODGE}, 'B': {**CLEAR, **BOTH},
+        'n': HUD,                                                     # 目标行清楚，但总数不是 1
         'd': dim(), 'p': dim(extra=PARRY), 'v': dim(extra=DODGE), 'b': dim(extra=BOTH),
         'k': dim(extra={'combat_parry_icon': (960, 705)}),            # 只有普通右键图标
         'c': dim(extra=PARRY, drop=('combat_clock',)),                # 没有倒计时
@@ -61,8 +66,12 @@ if combat is not None:
         'h': dim(extra=PARRY, drop=('combat_shift_key',)),            # 没有右侧常驻说明（教程等）
         'm': dim(extra=PARRY, dx=60),                                 # HUD 布局与确认时不同
         'o': dim(extra=PARRY, light=.55),                             # 目标行几乎看不到
-        'z': dim(extra=PARRY, done=.78),                              # 目标行像是已完成
-        'M': {name: (x+(60 if x > 1700 else 0), y) for name, (x, y) in HUD.items()},  # 另一种布局，证据完整
+        'z': dim(extra=PARRY, active=.42, done=.54),                  # 1/1，取改字画面中最接近 0/1 的分数
+        'w': dim(extra=PARRY, active=.55, done=.45),                  # 0/1 与 1/1 分不清
+        'f': dim(extra=PARRY, active=.40, done=.20),                  # 计数看不清
+        'g': dim(extra=PARRY, drop=('combat_single_active', 'combat_single_done')),  # 读不到计数（其他总数）
+        'M': {name: (at[0]+(60 if at[0] > 1700 else 0), *at[1:]) for name, at in CLEAR.items()},  # 另一种布局，证据完整
+        'q': {**dim(extra=PARRY), 'combat_single_active': (250, 271, .79)},  # 10/10：「0/1」出现在后一位
         't': {'combat_clock': HUD['combat_clock'], **PARRY},          # 只有倒计时和中央提示
     }
 
@@ -85,6 +94,7 @@ def scored_hit(found):
         inside = at and x <= at[0] < r and y <= at[1] < b
         return at[:2] if inside and (len(at) < 3 or at[2] >= threshold) else None
     hit.scaled = True
+    hit.score = entries.scene_score(found)
     return hit
 
 
@@ -96,7 +106,11 @@ class RecordedEvidenceTests(unittest.TestCase):
                (2600, 2640): {2609: 'parry'}}
 
     def rows(self, first, last):
-        return [(n, row) for n, row in evidence().items() if first <= n <= last]
+        """片段前接同一场第 78–80 帧（清楚读到 0/1），时间改到片段前 1 秒：相隔过久，不算片段内的完整确认。"""
+        found = evidence()
+        start = float(found[first]['t_s'])
+        lead = [(n, dict(found[n], t_s=f'{start-1+(n-78)/30:.6f}')) for n in (78, 79, 80)]
+        return lead + [(n, row) for n, row in found.items() if first <= n <= last]
 
     def test_each_recorded_prompt_is_answered_once(self):
         for window, expected in self.WINDOWS.items():
@@ -118,8 +132,8 @@ class RecordedEvidenceTests(unittest.TestCase):
     def test_starting_inside_the_dim_stretch_is_not_answered(self):
         # 从 1128 起目标行一直读不清：没有先确认过战斗，1167 起的闪避不响应。
         out = read_all(self.rows(1128, 1173))
-        self.assertEqual({state['page'] for _, state, _ in out}, {'unknown'})
-        self.assertEqual([action for *_, action in out if action], [])
+        self.assertEqual({state['page'] for n, state, _ in out if n >= 1128}, {'unknown'})
+        self.assertEqual([action for n, _, action in out if n >= 1128 and action], [])
 
     def test_other_frame_rates_never_repeat_or_mix(self):
         rows = self.rows(945, 1345)
@@ -128,12 +142,29 @@ class RecordedEvidenceTests(unittest.TestCase):
         for every in (2, 3):
             for start in range(every):
                 with self.subTest(every=every, start=start):
-                    acts = [(n, a) for n, _, a in read_all(rows[start::every]) if a in combat.OPTIONAL]
+                    acts = [(n, a) for n, _, a in read_all(rows[:3] + rows[3+start::every]) if a in combat.OPTIONAL]
                     for first, last, kind in labels:
                         inside = [a for n, a in acts if first <= n <= last]
                         self.assertIn(inside, ([], [kind]))
                         acts = [(n, a) for n, a in acts if not first <= n <= last]
                     self.assertEqual(acts, [])
+
+    def test_completed_count_on_the_same_dim_frames_is_not_answered(self):
+        # 把泛红段的计数换成 1/1（分数取改字画面中最接近 0/1 的一组），其余证据不变。
+        rows = self.rows(945, 1345)
+        done = [(n, dict(row, active='0.42', done='0.48') if n >= 1128 else row) for n, row in rows]
+        self.assertEqual([n for n, state, _ in read_all(done) if n >= 1128 and state.get('bridged')], [])
+        self.assertNotIn(1168, [n for n, _, action in read_all(done) if action])
+
+    def test_one_continuous_prompt_anywhere_is_answered_at_most_once(self):
+        # 在录像的泛红段里移动一段持续提示：起点、长度、帧距的组合。
+        rows = self.rows(975, 1345)
+        for every in (1, 2, 3):
+            for length in (10, 26, 45, 60):
+                for start in range(985, 1290, 6):
+                    moved = [(n, dict(row, parry=str(int(start <= n < start+length)), dodge='0')) for n, row in rows]
+                    actions = [n for n, _, action in read_all(moved[:3] + moved[3::every]) if action == 'parry']
+                    self.assertLessEqual(len(actions), 1, (every, length, start, actions))
 
     @unittest.skipUnless(HAS_OK, '需要 ok-script')
     def test_four_entries_press_once_per_recorded_prompt(self):
@@ -193,16 +224,39 @@ class BridgeTests(unittest.TestCase):
                 self.assertTrue([t for t in lefts(sim) if t > bright])
 
     def test_every_piece_of_evidence_is_required_in_the_same_frame(self):
-        for kind in 'cehmozt':
+        for kind in 'cehmoztwfgq':
             self.expect(f'6A 3d 6{kind} 10A', [])
+        self.expect('6n 3d 6p 10n', [])      # 本场没有清楚读到过 0/1
         self.expect('6A 3d 6b 10A', [])      # 两种提示同时出现
         self.expect('6A 3d 6k 10A', [])      # 没有「化解」二字
         self.expect('6A 3d 6N 10A', [])      # 没有任何战斗 HUD，只有中央提示
 
     def test_thresholds_of_the_faint_objective_line(self):
-        for light, done, keys in ((.61, .50, ['right']), (.59, .50, []), (.70, .73, ['right']), (.70, .75, [])):
-            with patch.dict(entries.SCENES, {'x': dim(extra=PARRY, light=light, done=done)}):
+        for given, keys in (({'light': .61}, ['right']), ({'light': .59}, []),
+                            ({'active': .46, 'done': .33}, ['right']), ({'active': .44, 'done': .20}, []),
+                            ({'active': .60, 'done': .47}, ['right']), ({'active': .60, 'done': .49}, [])):
+            with patch.dict(entries.SCENES, {'x': dim(extra=PARRY, **given)}):
                 self.expect('6A 3d 6x 10A', keys)
+
+    def test_one_continuous_prompt_is_answered_once_across_page_changes(self):
+        # 衔接到期、画面读不清或短暂没有 HUD，提示一直在：恢复后不再按。
+        for spec in ('6A 30d 30p 6P 10A', '6A 30d 40p 6P 10A', '6A 5P 40p 6P 10A', '6A 5P 16o 6P 10A',
+                     '6A 5P 16h 6P 10A', '6A 5P 20B 6P 10A', '6A 5P 16t 6P 10A'):
+            self.expect(spec, ['right'])
+        self.expect('6A 5D 45v 6D 10A', ['shift'])
+
+    def test_visible_prompt_on_unconfirmed_pages_never_earns_an_answer(self):
+        for spec in ('6A 3d 20o 10A', '6U 20p 10A', '6A 40d 20p 10A'):
+            self.expect(spec, [])
+        self.expect('6A 40d 20p 6P 10A', ['right'])  # 只在读清后响应
+
+    def test_new_prompt_after_page_changes_is_still_answered(self):
+        for spec, keys in (('6A 5P 14d 6P 10A', ['right', 'right']),      # 丢失超过 0.5 秒且期间没有提示
+                           ('6A 5P 4A 6p 10A', ['right', 'right']),       # 已确认消失，新提示在泛红时出现
+                           ('6A 5P 4A 10o 6P 10A', ['right', 'right']),   # 新提示先出现在不能响应的画面
+                           ('6A 5P 3A 20o 6P 10A', ['right', 'right']),   # 闪断后重现已久，读清后补响应
+                           ('6A 6d 4p 4v 4p 10A', ['right', 'shift', 'right'])):
+            self.expect(spec, keys)
 
     def test_unknown_or_single_confirmation_start_is_not_bridged(self):
         for spec in ('12p', '6d 6p', '6U 6p', 'A 6p', '6U A 6d 6p', '6U A 40d A 6p'):
@@ -271,20 +325,20 @@ class PlayerBoundaryTests(unittest.TestCase):
     def test_callers_without_a_clock_keep_full_evidence(self):
         # 旅馆选门等调用方不给时间。
         player = combat.Player()
-        for found in (HUD, HUD, HUD):
+        for found in (CLEAR, CLEAR, CLEAR):
             self.assertEqual(player.step(self.image, self.task, scored_hit(found))['page'], 'combat')
         self.assertEqual(player.step(self.image, self.task, scored_hit(DIM['p']))['page'], 'unknown')
         self.assertEqual(player.reject, '目标行')
 
     def test_training_entry_check_is_unchanged(self):
-        self.assertTrue(combat.training_visible(self.image, scored_hit(HUD)))
+        self.assertTrue(combat.training_visible(self.image, scored_hit(CLEAR)))
         for kind in 'dpv':
             self.assertFalse(combat.training_visible(self.image, scored_hit(DIM[kind])))
 
     def test_ambiguous_faint_match_is_unknown_instead_of_stopping(self):
         player, now = combat.Player(), 0
         for now in (0, .04, .08):
-            player.step(self.image, self.task, scored_hit(HUD), now)
+            player.step(self.image, self.task, scored_hit(CLEAR), now)
         base = scored_hit(DIM['p'])
 
         def hit(name, *box, threshold=.90, scale=1.0):
@@ -296,13 +350,13 @@ class PlayerBoundaryTests(unittest.TestCase):
 
     def confirmed(self, player, image):
         for now in (0, .04, .08):
-            self.assertEqual(player.step(image, self.task, scored_hit(HUD), now)['page'], 'combat')
+            self.assertEqual(player.step(image, self.task, scored_hit(CLEAR), now)['page'], 'combat')
 
     def test_bridged_frame_never_reports_a_ready_skill(self):
         image, player = self.image + 255, combat.Player()
         lit = {**DIM['p'], 'combat_e_lit': (1809, 871)}
         self.confirmed(player, image)
-        self.assertTrue(player.step(image, self.task, scored_hit({**HUD, 'combat_e_lit': (1809, 871)}), .12)['skill_ready'])
+        self.assertTrue(player.step(image, self.task, scored_hit({**CLEAR, 'combat_e_lit': (1809, 871)}), .12)['skill_ready'])
         state = player.step(image, self.task, scored_hit(lit), .16)
         self.assertTrue(state['bridged'] and state['parry'])
         self.assertFalse(state['skill_ready'] or state['ultimate_ready'])
@@ -318,10 +372,21 @@ class PlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(player.step(self.image, self.task, scored_hit(DIM['d']), .12)['page'], 'unknown')
         self.assertEqual(len(calls), 3)
 
+    def test_missing_count_template_or_plain_matcher_is_not_bridged(self):
+        for missing in combat.SINGLE_MARKS:
+            player, hit = combat.Player(), scored_hit(DIM['p'])
+            self.confirmed(player, self.image)
+            score = hit.score
+            hit.score = lambda name, *box: None if name == 'combat_'+missing else score(name, *box)
+            self.assertEqual(player.step(self.image, self.task, hit, .12)['page'], 'unknown', missing)
+        player, hit = combat.Player(), scored_hit(DIM['p'])
+        self.confirmed(player, self.image)
+        del hit.score  # 旅馆选门等只给命中结果的调用方
+        self.assertEqual(player.step(self.image, self.task, hit, .12)['page'], 'unknown')
+
     def test_untimed_fight_is_not_bridged(self):
         self.task.config[combat.SINGLE] = True
-        single = {k: v for k, v in HUD.items() if k != 'combat_clock'}
-        single['combat_single_active'] = (245, 270)
+        single = {k: v for k, v in CLEAR.items() if k != 'combat_clock'}
         player = combat.Player()
         for now in (0, .04, .08):
             self.assertEqual(player.step(self.image, self.task, scored_hit(single), now)['page'], 'combat')

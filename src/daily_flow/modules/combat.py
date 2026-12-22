@@ -127,7 +127,17 @@ def frame_hit(frame, features):
         if scale not in PROMPT_SCALES:
             return None
         return unique_hit(frame, features, feature, threshold, scale=scale)
+
+    def score(name, x, y, r, b):
+        """搜索区内最高匹配分。只供两种样式互相比较，不能单独当作命中。"""
+        name = 'sp_auto_'+name
+        if not features.check_size(frame) or not features.feature_exists(name):
+            return None
+        found = features.find_feature(frame, name, threshold=.01, x=x/1920, y=y/1080,
+                                      to_x=r/1920, to_y=b/1080, limit=1)
+        return float(found[0].confidence) if found else 0.
     hit.scaled = True
+    hit.score = score
     return hit
 
 
@@ -146,10 +156,14 @@ def training_visible(frame, hit):
 
 # 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
 # 才允许这一帧响应中央提示：刚完整确认过战斗、倒计时一直可见、同一 HUD 布局的 E 键和右侧常驻说明仍在、
-# 目标行仍有较弱匹配且不像已完成。只读提示，不恢复普攻、锁敌和 Q/E。数值取自 #76 录像逐帧回放。
-BRIDGE_SECONDS = 1.5   # 距最近一次完整确认的上限。录像中需要衔接的提示最长相隔约 1.4 秒
-DIM_OBJECTIVE = .60    # 泛红时最低约 0.61（5% 分位）；演出和结束后没有目标行的画面最高约 0.36
-DIM_DONE = .74         # 未完成时最高约 0.69；录像中 1/1 出现后约 0.78 以上，比正常的 0.97 更早拒绝
+# 目标行仍有较弱匹配、计数仍像 0/1 而不是 1/1。只读提示，不恢复普攻、锁敌和 Q/E。
+# 数值取自 #76 录像逐帧测量，1/1 的泛红画面由录像帧改字合成，见 tasks/168-combat-page/HANDOFF.md。
+BRIDGE_SECONDS = 1.5   # 距最近一次完整确认的上限。录像中最长需要约 1.37 秒，余量很小
+DIM_OBJECTIVE = .60    # 目标行匹配分由正常的 0.78 放宽到 0.60；演出和结束后没有目标行的画面最高约 0.36
+# 泛红时单看哪一种计数都分不开，须比较两者：0/1 至少 0.45，且比 1/1 高出 0.12。
+# 10/10 中间也含有「0/1」字样，所以只在本场曾清楚读到 0/1 后，按目标行的实际位置比较；其他总数不衔接。
+DIM_ACTIVE = .45
+DIM_MARGIN = .12
 
 
 class Player:
@@ -171,6 +185,7 @@ class Player:
         # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
         self.confirmed = None
         self.last_step = None
+        self.single = False  # 本场曾在目标行清楚时读到 0/1
 
     def step(self, frame, task, hit, now=None):
         """now 为本帧时间，只有战斗循环和战斗回放提供；不提供时不衔接，每帧都须完整证据。"""
@@ -181,21 +196,46 @@ class Player:
             self.confirmed = None  # 断帧期间战斗可能已结束
         self.last_step = now
         recent = self.confirmed if self.confirmed and now - self.confirmed[0] <= BRIDGE_SECONDS else None
-        state = self._read(frame, task, hit, recent[1] if recent and recent[2] else None)
+        state = self._read(frame, task, hit, recent[1] if recent and recent[2] and self.single else None)
         if not self.clock:
             self.confirmed = None  # 倒计时消失：演出、结算、暂停菜单或战斗结束，须重新确认两次
         elif state['page'] == 'combat' and not state.get('bridged'):
             layout = state['layout']
             self.confirmed = now, layout, bool(recent and recent[1] == layout)
+            self.single = self.single or any(hit('combat_'+key, 200, 243, 291, 298, threshold=.89)
+                                             for key in SINGLE_MARKS[:2])
+        if state['page'] == 'unknown':
+            state['sighted'] = self._sighted(task, hit)
         return state
 
     @staticmethod
     def _dim_objective(hit):
+        score = getattr(hit, 'score', None)
         try:
-            return bool(hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE)
-                        and not any(hit('combat_'+key, 54, 235, 395, 308, threshold=DIM_DONE) for key in DONE_MARKS))
+            line = score and hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE)
         except RuntimeError:  # 较低门槛下出现多处匹配：证据不清，按未确认处理
             return False
+        if not line:
+            return False
+        # 计数紧跟在目标行后面，随 HUD 一起晃动。模板原位：目标行中心 (144, 270)，计数左上角 (218, 259)、44×24，
+        # 两张 0/1 模板分别偏右 3 像素和 0 像素。10/10 里的「0/1」至少偏右一个数字，落在区域外。
+        x, y = 218+line[0]-144, 259+line[1]-270
+        marks = [score('combat_'+key, x-2, y-2, x+49, y+26) for key in SINGLE_MARKS]
+        if None in marks:
+            return False
+        active, done = max(marks[:2]), max(marks[2:])
+        return active >= DIM_ACTIVE and active - done >= DIM_MARGIN
+
+    def _sighted(self, task, hit):
+        """页面未确认时仍看得到的中央提示。只用来认出已响应的同一提示还在，不能作为响应依据。"""
+        config = getattr(task, 'config', {})
+        read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
+        try:
+            return tuple(flag for flag, on, read in (
+                ('parry', config.get(OPTIONAL['parry']) is True, center_parry), ('dodge', read_dodge, center_dodge))
+                if on and read(hit))
+        except RuntimeError:
+            return ()
 
     def _read(self, frame, task, hit, bridge):
         """bridge：允许衔接时为已确认的布局，否则为 None。"""
@@ -392,7 +432,8 @@ class Decision:
             self.opening = True
         self.consumed.pop(action, None)
 
-    def interrupt(self):
+    def interrupt(self, now=None, sighted=()):
+        """sighted：页面未确认、但画面中仍看得到的提示。"""
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
@@ -401,17 +442,26 @@ class Decision:
         # 看不到画面的时间不能补足 PROMPT_CLEAR。
         self.prompts = {k: [seen, True, 0, ended, back]
                         for k, (seen, answered, _, ended, back) in self.prompts.items() if answered}
+        # 已响应的提示一直看得到就仍是同一段：续记时间，但不在这类画面上响应，也不为没响应过的提示留证据。
+        for flag in sighted:
+            if self._current(flag, now):
+                self._prompt(flag, {flag: True}, now, True)
 
-    def _prompt(self, flag, state, now, first):
-        """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。first：中断或布局切换后的首帧，不派发。"""
+    def _current(self, flag, now):
+        """未作废的记录。"""
         record = self.prompts.get(flag)
-        sighted = self.sighted.get(flag, float('-inf'))
-        if state[flag]:
-            self.sighted[flag] = now
         if record and (now - record[0] > PROMPT_STALE
                        or record[3] and now - record[0] >= PROMPT_REARM):
             del self.prompts[flag]
             record = None
+        return record
+
+    def _prompt(self, flag, state, now, first):
+        """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。first：中断或布局切换后的首帧，不派发。"""
+        record = self._current(flag, now)
+        sighted = self.sighted.get(flag, float('-inf'))
+        if state[flag]:
+            self.sighted[flag] = now
         if state[flag]:
             if record and record[1]:
                 gap, back = now - record[0], record[4]
@@ -434,6 +484,8 @@ class Decision:
                 return 'hold'
             del self.prompts[flag]
             return None
+        if state.get('bridged'):
+            return 'hold'  # 目标行没读清，不是完整确认的战斗画面，不能用来确认另一类提示已消失
         record[2] += 1
         # 只有此处（确认的战斗画面中看不到提示）能确认消失。恢复普攻后仍保留记录，
         # 到 PROMPT_REARM 才作废，其间重现按同一段处理。
@@ -443,7 +495,7 @@ class Decision:
     def next_action(self, state, config, now):
         if state['page'] != 'combat' or all(state.get(k) for k in OPTIONAL):
             # 化解与闪避同时出现属于矛盾画面，不能作为任一提示的证据。
-            self.interrupt()
+            self.interrupt(now, state.get('sighted', ()))
             return None
         previous, self.previous = self.previous, state
         changed = previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed'))
