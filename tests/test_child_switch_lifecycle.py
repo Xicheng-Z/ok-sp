@@ -50,6 +50,58 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.assertEqual(current._ok_title_wake_clicked_pid, 123)
         self.assertIsNone(current._ok_title_entered_pid)
 
+    def _round_trip_with_new_agent(self, **state):
+        old = self.dm.interaction
+        old._ok_title_entered_pid = 4242
+        old._ok_title_clicked_pid = 4242
+        old._ok_title_wake_clicked_pid = 4242
+        self.client.state["game_pid"] = 4242
+        self.dm.set_capture("WGC")
+        self.dm.do_start()
+        # 宿主模式期间子会话或 agent 重启：新 client、新游戏，游戏 PID 数字恰好相同。
+        self.client = FakeClient()
+        self.client.state.update(game_pid=4242, **state)
+        self.dm.set_capture("ChildSession")
+        self.dm.do_start()
+        new = self.dm.interaction
+        self.assertIsNot(new, old)
+        self.assertIsNot(new.client, old.client)
+        return new
+
+    def test_restarted_agent_with_same_game_pid_does_not_inherit_title_state(self):
+        for changed in ({"agent_pid": 13}, {"session": 3}, {"session": 3, "agent_pid": 13}):
+            with self.subTest(changed=changed):
+                self.client = FakeClient()
+                self.dm.set_capture("ChildSession")
+                self.dm.do_start()
+                new = self._round_trip_with_new_agent(**changed)
+                self.assertIsNone(new._ok_title_entered_pid)
+                self.assertIsNone(new._ok_title_clicked_pid)
+                self.assertIsNone(new._ok_title_wake_clicked_pid)
+                # 未继承旧状态时，标题准备必须重新读取画面，而不是直接跳过。
+                task = SimpleNamespace(next_frame=Mock(side_effect=AssertionError("title prep ran")))
+                with patch.object(rt, "_task_needs_title_entry", return_value=True):
+                    with self.assertRaisesRegex(AssertionError, "title prep ran"):
+                        rt.ensure_title_entered(new, task)
+                task.next_frame.assert_called_once_with()
+
+    def test_same_session_and_agent_restores_title_state_after_new_client(self):
+        new = self._round_trip_with_new_agent()
+        self.assertEqual(new._ok_title_entered_pid, 4242)
+        self.assertEqual(new._ok_title_clicked_pid, 4242)
+        self.assertEqual(new._ok_title_wake_clicked_pid, 4242)
+
+    def test_unknown_agent_identity_does_not_restore_title_state(self):
+        old = self.dm.interaction
+        old._ok_title_entered_pid = 4242
+        self.dm.set_capture("WGC")
+        self.dm.do_start()
+        self.client = FakeClient()
+        self.client.fail_cmd = "ok_probe"
+        self.dm.set_capture("ChildSession")
+        self.dm.do_start()
+        self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+
     def test_queued_switch_blocks_input_but_allows_release(self):
         driver = self.dm.interaction.foreground_input()
         self.dm.set_capture("WGC")

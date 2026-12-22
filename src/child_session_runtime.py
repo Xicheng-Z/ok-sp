@@ -4165,6 +4165,26 @@ def _ok_switch_record_failure(dm, exc=None, *, stage):
     return error
 
 
+def _title_owner(adapter):
+    """(session, agent_pid) reported by the adapter's agent; None when unknown."""
+    try:
+        probe = adapter.client.call('ok_probe')
+    except Exception:
+        return None
+    if not isinstance(probe, dict) or probe.get('error'):
+        return None
+    session, agent_pid = probe.get('session'), probe.get('agent_pid')
+    if any(isinstance(value, bool) for value in (session, agent_pid)):
+        return None
+    try:
+        session, agent_pid = int(session), int(agent_pid)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if session <= 0 or agent_pid <= 0:
+        return None
+    return session, agent_pid
+
+
 def _install_switch_guards(dm):
     if getattr(dm, '_ok_switch_guards', False):
         return
@@ -4182,19 +4202,33 @@ def _install_switch_guards(dm):
     dm._ok_switch_stale_failures = 0
     dm._ok_switch_stale_error = None
 
-    # Keep one-shot reservations across host mode and failed factory attempts.
+    # Keep one-shot reservations across host mode and failed factory attempts,
+    # but only for the same child session and agent. A restarted agent can reuse
+    # a game PID number; inheriting entered_pid there would skip title preparation.
     title_state = {}
+    title_owner = [None]
     title_fields = ("clicked_pid", "clicked_hwnd", "entered_pid", "wake_clicked_pid",
                     "wake_clicked_hwnd", "prompt_seen_pid", "prompt_seen_hwnd",
                     "last_click_receipt", "last_wake_receipt")
 
-    def remember_title():
-        adapter = getattr(dm, "interaction", None)
-        if isinstance(adapter, ChildSessionAdapter):
-            with adapter._lock:
-                for field in title_fields:
-                    name = "_ok_title_" + field
-                    title_state[name] = getattr(adapter, name, None)
+    def title_snapshot(adapter):
+        """Read title state and its (session, agent_pid) owner outside the switch lock."""
+        if not isinstance(adapter, ChildSessionAdapter):
+            return None
+        with adapter._lock:
+            state = {"_ok_title_" + field: getattr(adapter, "_ok_title_" + field, None)
+                     for field in title_fields}
+        if all(value is None for value in state.values()):
+            return state, None
+        return state, _title_owner(adapter)
+
+    def remember_title(adapter, snapshot):
+        if snapshot is None or getattr(dm, "interaction", None) is not adapter:
+            return
+        state, owner = snapshot
+        title_state.clear()
+        title_state.update(state)
+        title_owner[0] = owner
 
     def late_request():
         # Handler still drops duplicate posts after our final sequence check
@@ -4263,6 +4297,8 @@ def _install_switch_guards(dm):
     handler = getattr(dm, 'handler', None)
     if callable(original_do_start) and handler is not None and callable(getattr(handler, 'post', None)):
         def controlled_do_start(*args, **kwargs):
+            leaving = getattr(dm, "interaction", None)
+            snapshot = None if dm._ok_switch_running else title_snapshot(leaving)
             with dm._ok_switch_lock:
                 if dm._ok_switch_running:
                     # One shared do_start may already be applying an older target.
@@ -4270,7 +4306,7 @@ def _install_switch_guards(dm):
                     dm._ok_switch_pending = True
                     return None
                 dm._ok_switch_running = True
-                remember_title()
+                remember_title(leaving, snapshot)
                 seq_before = dm._ok_switch_seq
                 attempt_capture = dm.config.get('capture') if getattr(dm, 'config', None) is not None else None
                 attempt_interaction = dm.config.get('interaction') if getattr(dm, 'config', None) is not None else None
@@ -4320,11 +4356,16 @@ def _install_switch_guards(dm):
                     # current failure, without hiding the original exception below.
                     _ok_switch_record_failure(dm, post_exc, stage=post_failed)
                 raise
+            adapter = getattr(dm, "interaction", None)
+            expected_owner = title_owner[0]
+            new_owner = (_title_owner(adapter) if expected_owner is not None
+                         and isinstance(adapter, ChildSessionAdapter) else None)
             with dm._ok_switch_lock:
                 seq_after = dm._ok_switch_seq
                 pending = bool(dm._ok_switch_pending or seq_after != seq_before)
-                adapter = getattr(dm, "interaction", None)
-                if not pending and isinstance(adapter, ChildSessionAdapter) and title_state:
+                if (not pending and isinstance(adapter, ChildSessionAdapter) and title_state
+                        and getattr(dm, "interaction", None) is adapter
+                        and expected_owner is not None and new_owner == expected_owner):
                     with adapter._lock:
                         for name, value in title_state.items():
                             setattr(adapter, name, value)
