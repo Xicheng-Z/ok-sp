@@ -141,6 +141,19 @@ class WindowSizeTests(unittest.TestCase):
                     self.assertTrue(box[0] <= cx < box[2] and box[1] <= cy < box[3], (cx, cy, box))
                     self.assertEqual(desktop.window_at((sx, sy)), HWND)
 
+    def test_click_is_converted_exactly_once(self):
+        # 识别坐标 → 客户区像素只换算一次；屏幕坐标只再加窗口原点，缩放比例不参与。
+        for size in SIZES + ((2560, 1440), (3840, 2160)):
+            desktop = FakeDesktop(size)
+            driver = make_driver(load_live(desktop), desktop)
+            for point in ((0, 0), (960, 540), (1595, 731), (1919, 1079)):
+                expected = round(point[0] * size[0] / 1920), round(point[1] * size[1] / 1080)
+                if expected[0] >= size[0] or expected[1] >= size[1]:
+                    continue
+                with self.subTest(size=size, point=point):
+                    driver.click_client('mail_entry', point, lambda: None)
+                    self.assertEqual(driver.clicks[-1], desktop.to_screen(HWND, expected))
+
     def test_click_outside_client_is_refused(self):
         desktop = FakeDesktop((1366, 768))
         driver = make_driver(load_live(desktop), desktop)

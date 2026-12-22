@@ -55,6 +55,11 @@ def normalize_frame(frame):
     return cv2.resize(frame, BASE, interpolation=interpolation)
 
 
+def scale_point(point, size):
+    """1920×1080 识别坐标 → 客户区坐标，只作四舍五入换算。越界和尺寸由调用方检查。"""
+    return round(point[0] * size[0] / BASE[0]), round(point[1] * size[1] / BASE[1])
+
+
 def client_point(point, size):
     """沿用原有点击坐标的四舍五入规则，越界时禁止输入。"""
     reason = unsupported_reason(size)
@@ -64,9 +69,7 @@ def client_point(point, size):
             or not all(type(n) is int for n in point)
             or not (0 <= point[0] < BASE[0] and 0 <= point[1] < BASE[1])):
         raise RuntimeError('目标超出识别区域或坐标无效')
-    x, y = point
-    w, h = size
-    return round(x * w / BASE[0]), round(y * h / BASE[1])
+    return scale_point(point, size)
 
 
 # ---- 多比例映射（#44）：客户区 ⇄ 有效画面 ⇄ 1920×1080 识别坐标 ----

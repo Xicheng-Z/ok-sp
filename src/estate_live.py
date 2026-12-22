@@ -17,7 +17,7 @@ from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
-from src.resolution import client_point, supported_size, unsupported_reason
+from src.resolution import client_point, scale_point, supported_size, unsupported_reason
 
 
 # 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
@@ -372,7 +372,7 @@ class LiveInput(PynputInteraction):
         guard()
         self._wait_keys_clear(guard)
         w, h = self.size
-        client = round(x*w/1920), round(y*h/1080)
+        client = scale_point(point, self.size)
         if not (0 <= client[0] < w and 0 <= client[1] < h):
             raise RuntimeError('目标超出实际客户区')
         hover_wait = .045 if action == 'activity_hand' and y in (780, 938, 965) else .09
