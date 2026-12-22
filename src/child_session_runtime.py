@@ -2638,6 +2638,7 @@ TITLE_STILL_TIMEOUT = 8.0
 TITLE_STILL_MIN_FRAMES = 3
 TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
 TITLE_PENDING_UNKNOWN_PID_MESSAGE = '此前已发送过进入游戏的点击，但无法确认当前游戏进程；本次没有重复点击，也不会开始任务。请稍后重新运行任务。'
+TITLE_WAKE_RETRY_UNKNOWN_PID_MESSAGE = '此前已发送过标题唤醒点击，但无法确认当前游戏进程；本次没有点击，也不会开始任务。请稍后重新运行任务。'
 TITLE_RPC_ACK_NOT_ACCEPTANCE_MESSAGE = '子会话标题点击 RPC 成功返回不等于已进入游戏；未在限定时间内确认大世界或主菜单，任务已停止，避免在加载画面盲点。'
 TITLE_STILL_ON_TITLE_MESSAGE = '子会话标题点击 RPC 成功不等于已进入游戏；画面持续停留在标题，本次不会重复点击，也不会开始任务。'
 TITLE_RETURNED_TO_TITLE_MESSAGE = '子会话已短暂出现起始页候选，随后又连续停留在标题；本次不会重复点击，也不会开始任务。'
@@ -3743,6 +3744,50 @@ def _wait_title_prompt_ready(adapter, task, frame=None, evidence=None, *, expect
         time.sleep(TITLE_PROMPT_POLL_SECONDS)
 
 
+def _confirm_after_wake_retry(adapter, task, wake_pid, entered_pid, logger, *, wait=True):
+    """A retry after an interrupted wake-only click, on a non-title (e.g. loading) frame.
+
+    The wake may already be leading into the game. Without this, the retry would
+    start the task on an unconfirmed frame; require the same two-frame start-page
+    confirmation as the wake transition. No input is sent here.
+    """
+    try:
+        probe = adapter.client.call('ok_probe')
+    except Exception:
+        probe = None
+    pid = hwnd = 0
+    if isinstance(probe, dict) and not probe.get('error'):
+        try:
+            raw_pid, raw_hwnd = probe.get('game_pid'), probe.get('hwnd')
+            if not isinstance(raw_pid, bool) and not isinstance(raw_hwnd, bool):
+                pid, hwnd = int(raw_pid or 0), int(raw_hwnd or 0)
+        except (TypeError, ValueError, OverflowError):
+            pid = hwnd = 0
+    if pid <= 0 or hwnd <= 0:
+        adapter._ok_title_entered_pid = None
+        raise RuntimeError(TITLE_WAKE_RETRY_UNKNOWN_PID_MESSAGE)
+    if pid != wake_pid:
+        # The reservation belongs to another game process; this frame is not ours to judge.
+        return False
+    if entered_pid == pid:
+        return False
+    if not wait:
+        return True
+    previous_pending = getattr(adapter, '_ok_title_wait_pending', False)
+    adapter._ok_title_wait_pending = False
+    try:
+        page = _wait_after_title_click(adapter, task, expected_pid=pid, expected_hwnd=hwnd)
+    except RuntimeError:
+        adapter._ok_title_entered_pid = None
+        raise
+    finally:
+        adapter._ok_title_wait_pending = previous_pending
+    logger.info('child session entered task start page=' + str(page) + ' after earlier wake-only click')
+    adapter._ok_title_entered_pid = pid
+    _title_event(adapter, 'visual_confirmed', page=page, pid=pid, after='wake_only_retry')
+    return True
+
+
 def ensure_title_entered(adapter, task=None, *, wait=True):
     """Enter the game once from its title screen, then wait for a task start page.
 
@@ -3780,6 +3825,9 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
     evidence = _observe_title(frame, task)
     _title_event(adapter, 'initial_frame', title=evidence)
     if not evidence.get('recognized'):
+        wake_pid = getattr(adapter, '_ok_title_wake_clicked_pid', None)
+        if wake_pid:
+            return _confirm_after_wake_retry(adapter, task, wake_pid, entered_pid, logger, wait=wait)
         return False
     executor = getattr(task, 'executor', None)
     if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():

@@ -102,6 +102,52 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.dm.do_start()
         self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
 
+    def _retry_on_loading_frame(self, *, game_pid, wait=True):
+        adapter = self.dm.interaction
+        adapter._ok_title_wake_clicked_pid = 88
+        adapter._ok_title_wake_clicked_hwnd = 101
+        # 唤醒点击后任务被中断；切换截图方式往返仍保留唤醒预留。
+        for mode in ("WGC", "ChildSession"):
+            self.dm.set_capture(mode)
+            self.dm.do_start()
+        adapter = self.dm.interaction
+        self.assertEqual(adapter._ok_title_wake_clicked_pid, 88)
+        self.client.state["game_pid"] = game_pid
+        task = SimpleNamespace(next_frame=Mock(return_value=None))
+        loading = {"state": "not_title", "recognized": False}
+        with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                patch.object(rt, "_observe_title", return_value=loading), \
+                patch.object(rt, "_wait_after_title_click", return_value="home") as confirm:
+            result = rt.ensure_title_entered(adapter, task, wait=wait)
+        self.assertNotIn("click", self.client.names())
+        return adapter, result, confirm
+
+    def test_retry_after_interrupted_wake_waits_for_two_frame_confirmation_on_loading_frame(self):
+        adapter, result, confirm = self._retry_on_loading_frame(game_pid=88)
+        self.assertTrue(result)
+        confirm.assert_called_once()
+        self.assertEqual(confirm.call_args.kwargs["expected_pid"], 88)
+        self.assertEqual(confirm.call_args.kwargs["expected_hwnd"], 101)
+        self.assertEqual(adapter._ok_title_entered_pid, 88)
+
+    def test_retry_after_wake_on_other_game_process_keeps_old_behaviour(self):
+        adapter, result, confirm = self._retry_on_loading_frame(game_pid=99)
+        self.assertFalse(result)
+        confirm.assert_not_called()
+        self.assertIsNone(adapter._ok_title_entered_pid)
+
+    def test_retry_after_wake_with_unknown_game_process_stops(self):
+        adapter = self.dm.interaction
+        adapter._ok_title_wake_clicked_pid = 88
+        self.client.state["game_pid"] = 0
+        task = SimpleNamespace(next_frame=Mock(return_value=None))
+        with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                patch.object(rt, "_observe_title", return_value={"recognized": False}), \
+                patch.object(rt, "_wait_after_title_click", side_effect=AssertionError("must not wait")):
+            with self.assertRaises(RuntimeError):
+                rt.ensure_title_entered(adapter, task)
+        self.assertNotIn("click", self.client.names())
+
     def test_queued_switch_blocks_input_but_allows_release(self):
         driver = self.dm.interaction.foreground_input()
         self.dm.set_capture("WGC")
