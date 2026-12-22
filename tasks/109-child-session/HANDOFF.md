@@ -1,11 +1,11 @@
 # 交接
 
-- 下一步：等维护者确认接手方式（替代 PR 或拆分）；确认后即可开替代 PR。需要授权 Windows 实机按下方清单复验
+- 下一步：替代 PR 已开，处理审查意见；需要授权 Windows 实机按下方清单复验
 - 记录时间：2026-12-23
-- 分支与核对过的提交：fork `feat/child-session-109`，基于 xuan06zyx 的 a84ad31；已合并 origin/main 9f7cee2（merge 71bc83a，未变基，作者提交 SHA 与署名不变）
+- 分支与核对过的提交：fork `feat/child-session-109`，基于 xuan06zyx 的 a84ad31；已合并 origin/main 9f7cee2（merge 71bc83a）和 3c70cbc（merge 0a1d436，无冲突），未变基，作者提交 SHA 与署名不变
 - 一行状态：复核意见 1–7 及独立复核的 S1/N1/N2 已在离线环境处理；未做实机验证（N3 按复核意见保持不变）
 - 来源：PR #109 由 xuan06zyx 编写，作者 2026-12-22 在 PR 中说明无法继续维护并交给 yyan160
-- 阻塞或待维护者决定：接手方式；是否接受「忙碌时拒绝切换改为提示并恢复选项」的行为
+- 阻塞或待维护者决定：整体合入还是拆分；是否接受「忙碌时拒绝切换改为提示并恢复选项」的行为
 - 已做改动：
   - `main.py`：`--no-child-session` 与 `-h/--headless` 都走 `connect_host_only()`；`--tools` 才导入 `choose`
   - `src/windows.py`：`choose()` 恢复为 main 版本；删除未使用的 `ensure_host_binding`
@@ -24,14 +24,14 @@
   - 核对无问题：Preview/overview 钩子（#143）不涉及截图切换，本分支的提示不会被识别为待核验拦截；task_settings 只改设置表单；
     发布检查（#150/#154）通过；#156 Box 改动与子会话地产按钮一致
   - 仅记录：`TITLE_ENTRY_TASKS` 仍含 `src.tasks.AutoEstateTask`，GameEstateTask 已不注册，无影响；
-    #159 后战斗的宿主遮挡复核跳过子会话，子会话自身的光标遮挡检查按维护者在 #159 的意见保持硬停止，未改
+    #159 后战斗的宿主遮挡复核跳过子会话，子会话自身的光标遮挡检查仍是硬停止，未改（接手者的选择，待维护者决定）
   - `ChildInputBase` 仍只检查旧地产记录 `configs/estate-pending.txt`（main 同样如此，非本次合并引入）
 - 已核实结论：
   - 上游 `ConnectionPopover._on_capture_picked` 无 try/except（ok-script 3.0.26 源码），测试直接调用该槽函数复现
   - 超时取值以代码为准：`CHILD_START_TIMEOUT=360s`、`TITLE_LOAD_TIMEOUT=300s`、`AUTO_ENTRY_READY/HUD_TIMEOUT=360s`、
     恢复宽限 120s；#109 原描述中的「120 秒」不准确
 - 跑过的检查与结果（Linux，WSL2，`~/ok-sp-dev/bin/oktest both`，合并后）：
-  - plain：136 个文件 2288 项，跳过 448，失败 0；ok：136 个文件 2293 项，跳过 172，失败 0
+  - 合并 3c70cbc 后 plain：141 个文件 2557 项，跳过 470，失败 0；ok：141 个文件 2562 项，跳过 172，失败 0
   - 新测试对 a84ad31 均失败（负对照）；S1/N1/N2 的新测试在 72f4ed3 上失败；各修复的定向变异全部被捕获
   - 独立复核（72f4ed3）未发现必修项；指出的切换后预留丢失可能重复点击已修复
 - 待验证（无实机）：
