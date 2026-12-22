@@ -282,6 +282,60 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(moves(self.run_both(seq(-1., -1., -1.))), [(2, TURN_LEFT)])  # 边界值有效
 
 
+class SearchLimitTests(unittest.TestCase):
+    """维护者 2026-12-22 指引：丢失后停手、重现后重新确认、时限不因重新搜索而延长。"""
+    def run_both(self, observations):
+        plain, flipped = replay(observations), replay([mirror(o) for o in observations])
+        self.assertEqual([MIRROR_ACTION.get(a, a) for a in plain['intents']], flipped['intents'])
+        return plain
+
+    def test_target_back_after_a_short_loss_is_confirmed_again(self):
+        for lost in 'CKNPDR':
+            with self.subTest(lost=lost):
+                same = self.run_both(seq(-.6, -.6, lost, -.6, -.6, -.6))
+                self.assertEqual(moves(same), [(5, TURN_LEFT)])
+                other = self.run_both(seq(-.6, -.6, lost, .6, .6, .6))   # 从另一侧重现，不沿用旧方向
+                self.assertEqual(moves(other), [(5, TURN_RIGHT)])
+
+    def test_loss_after_a_turn_stops_without_repeating_the_old_direction(self):
+        result = self.run_both(seq(-.6, -.6, -.6, *['C']*130))
+        self.assertEqual(moves(result), [(2, TURN_LEFT)])
+        self.assertEqual(result['final'].action, STOP)
+        self.assertTrue(result['final'].release)
+
+    def test_swinging_without_getting_closer_stops_turning(self):
+        # 目标在左右两侧来回、偏移不缩小：每个方向最多一次，随后只等待，到时停手。
+        result = self.run_both(seq(*([-.6]*12 + [.6]*12)*10))
+        self.assertEqual([a for _, a in moves(result)], [TURN_LEFT, TURN_RIGHT])
+        self.assertEqual(result['final'].action, STOP)
+        # 每次都略有靠近的来回纠偏算进展，但仍受次数上限约束。
+        shrinking = [(-1)**(k+1)*(.95-.06*k) for k in range(12) for _ in range(3)]
+        result = self.run_both(seq(*shrinking))
+        self.assertEqual([a for _, a in moves(result)], [TURN_LEFT, TURN_RIGHT]*3)
+        self.assertEqual(result['final'].action, STOP)
+
+    def test_parry_and_flicker_do_not_extend_the_search_limit(self):
+        for breaker in ('P', 'D', 'C', 'R'):
+            with self.subTest(breaker=breaker):
+                # 每 2 帧方向证据就被打断一次，始终凑不满连续证据。
+                observations = seq(*[-.6, -.6, breaker]*80)
+                result = self.run_both(observations)
+                self.assertEqual(moves(result), [])
+                stop = result['intents'].index(STOP)
+                self.assertLessEqual(observations[stop].t, Limits().search_seconds + DT)
+
+    def test_searching_again_never_extends_the_total_limit(self):
+        # 反复「接敌 → 丢失 → 转向 → 再接敌」：每次寻敌重新计次，但总时长只从首帧算起。
+        cycle = ['G', 'C', 'C', -.6, -.6, -.6, 0, 0, 0, 'G']
+        observations = seq(*cycle*250)
+        result = self.run_both(observations)
+        self.assertGreater(result['found'], 100)
+        stop = result['intents'].index(STOP)
+        self.assertAlmostEqual(observations[stop].t, Limits().total_seconds, delta=DT)
+        self.assertEqual(set(result['intents'][stop:]), {STOP})
+        self.assertIn('总时长', result['final'].reason)
+
+
 class ShadowRecorderTests(unittest.TestCase):
     def test_current_state_has_no_direction_so_never_moves(self):
         task = SimpleNamespace(info_set=Mock())
