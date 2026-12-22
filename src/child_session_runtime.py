@@ -2641,6 +2641,7 @@ TITLE_STILL_MIN_FRAMES = 3
 TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
 TITLE_PENDING_UNKNOWN_PID_MESSAGE = '此前已发送过进入游戏的点击，但无法确认当前游戏进程；本次没有重复点击，也不会开始任务。请稍后重新运行任务。'
 TITLE_WAKE_RETRY_UNKNOWN_PID_MESSAGE = '此前已发送过标题唤醒点击，但无法确认当前游戏进程；本次没有点击，也不会开始任务。请稍后重新运行任务。'
+TITLE_WAKE_RETRY_NOT_CONFIRMED_MESSAGE = '此前的标题唤醒点击未确认完成：等待大世界或主菜单超时，或画面仍停留在标题；本次未发送新输入，也不会开始任务。请确认游戏状态后重新运行。'
 CHILD_GAME_PATH_ERROR = ('OK_SP_CHILD_GAME_PATH 必须是存在的 ' + GAME_EXE + ' 完整路径；已忽略该设置。'
                          '本机模式不受影响，ChildSession 不会按此路径自动启动游戏。')
 TITLE_RPC_ACK_NOT_ACCEPTANCE_MESSAGE = '子会话标题点击 RPC 成功返回不等于已进入游戏；未在限定时间内确认大世界或主菜单，任务已停止，避免在加载画面盲点。'
@@ -3755,6 +3756,9 @@ def _confirm_after_wake_retry(adapter, task, wake_pid, entered_pid, logger, *, w
     start the task on an unconfirmed frame; require the same two-frame start-page
     confirmation as the wake transition. No input is sent here.
     """
+    executor = getattr(task, 'executor', None)
+    if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():
+        return False
     try:
         probe = adapter.client.call('ok_probe')
     except Exception:
@@ -3783,6 +3787,10 @@ def _confirm_after_wake_retry(adapter, task, wake_pid, entered_pid, logger, *, w
         page = _wait_after_title_click(adapter, task, expected_pid=pid, expected_hwnd=hwnd)
     except RuntimeError:
         adapter._ok_title_entered_pid = None
+        code = (getattr(adapter, '_ok_title_last_trace', None) or {}).get('code')
+        if code in ('timeout', 'title_persisted', 'returned_to_title'):
+            # The generic messages speak of a title-click RPC; this run sent nothing.
+            raise RuntimeError(TITLE_WAKE_RETRY_NOT_CONFIRMED_MESSAGE) from None
         raise
     finally:
         adapter._ok_title_wait_pending = previous_pending

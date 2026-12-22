@@ -153,6 +153,52 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.assertEqual(confirm.call_args.kwargs["expected_hwnd"], 101)
         self.assertEqual(adapter._ok_title_entered_pid, 88)
 
+    def _wake_retry(self, task, wait_effect):
+        adapter = self.dm.interaction
+        adapter._ok_title_wake_clicked_pid = 88
+        loading = {"state": "not_title", "recognized": False}
+        with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                patch.object(rt, "_observe_title", return_value=loading), \
+                patch.object(rt, "_wait_after_title_click", side_effect=wait_effect) as confirm:
+            try:
+                return adapter, rt.ensure_title_entered(adapter, task), confirm, None
+            except RuntimeError as exc:
+                return adapter, None, confirm, exc
+
+    def test_wake_retry_timeout_reports_that_no_new_input_was_sent(self):
+        for code, message in (("timeout", rt.TITLE_RPC_ACK_NOT_ACCEPTANCE_MESSAGE),
+                              ("title_persisted", rt.TITLE_STILL_ON_TITLE_MESSAGE),
+                              ("returned_to_title", rt.TITLE_RETURNED_TO_TITLE_MESSAGE)):
+            with self.subTest(code=code):
+                def wait(adapter, task, **kwargs):
+                    adapter._ok_title_last_trace = {"code": code}
+                    raise RuntimeError(message)
+                task = SimpleNamespace(next_frame=Mock(return_value=None))
+                adapter, _, _, exc = self._wake_retry(task, wait)
+                self.assertIsNotNone(exc)
+                self.assertIn("唤醒点击", str(exc))
+                self.assertIn("未发送新输入", str(exc))
+                self.assertNotIn("RPC", str(exc))
+                self.assertIsNone(adapter._ok_title_entered_pid)
+                self.assertNotIn("click", self.client.names())
+
+    def test_wake_retry_keeps_safety_stop_message(self):
+        def wait(adapter, task, **kwargs):
+            adapter._ok_title_last_trace = {"code": "safety_stop"}
+            raise RuntimeError("F10 紧急停止")
+        task = SimpleNamespace(next_frame=Mock(return_value=None))
+        _, _, _, exc = self._wake_retry(task, wait)
+        self.assertEqual(str(exc), "F10 紧急停止")
+
+    def test_wake_retry_respects_pause_before_waiting(self):
+        task = SimpleNamespace(next_frame=Mock(return_value=None),
+                               executor=SimpleNamespace(blocked_by_pause=lambda: True))
+        adapter, result, confirm, exc = self._wake_retry(task, AssertionError("must not wait"))
+        self.assertIsNone(exc)
+        self.assertFalse(result)
+        confirm.assert_not_called()
+        self.assertIsNone(adapter._ok_title_entered_pid)
+
     def test_retry_after_wake_on_other_game_process_keeps_old_behaviour(self):
         adapter, result, confirm = self._retry_on_loading_frame(game_pid=99)
         self.assertFalse(result)
