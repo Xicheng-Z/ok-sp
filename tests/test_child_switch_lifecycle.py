@@ -3,8 +3,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-if sys.platform != "win32":
-    raise unittest.SkipTest("Windows framework required")
+from tests.optional_deps import missing
+
+_MISSING = missing("ok.device.capture_methods.child_session")
+if _MISSING:
+    raise unittest.SkipTest(_MISSING)
 
 from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
 from src import child_session_runtime as rt

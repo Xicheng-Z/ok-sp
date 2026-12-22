@@ -5,8 +5,12 @@ from unittest.mock import Mock, patch
 
 import sys
 
-if sys.platform != 'win32':
-    raise unittest.SkipTest('Windows framework required')
+from tests.optional_deps import missing
+
+# src.windows 顶层导入 pywin32、psutil 和 OK 窗口接口。
+_MISSING = missing('win32gui', 'win32process', 'pywintypes', 'psutil', 'ok')
+if _MISSING:
+    raise unittest.SkipTest(_MISSING)
 
 from src import windows
 from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config

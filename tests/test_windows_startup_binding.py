@@ -6,8 +6,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-if sys.platform != 'win32':
-    raise unittest.SkipTest('Windows framework required')
+from tests.optional_deps import missing
+
+# main.main() 与 src.windows / src.estate_live 导入时需要 pywin32、psutil 和 OK 运行库。
+_MISSING = missing('win32gui', 'win32process', 'pywintypes', 'psutil', 'ok')
+if _MISSING:
+    raise unittest.SkipTest(_MISSING)
 
 import main
 from dataclasses import replace

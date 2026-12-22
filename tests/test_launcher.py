@@ -14,6 +14,7 @@ import numpy as np
 from src import child_session_agent as agent
 from src import launcher
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, blocked
+from tests.optional_deps import missing
 
 
 class LauncherTests(unittest.TestCase):
@@ -113,6 +114,7 @@ class LauncherTests(unittest.TestCase):
         driver.click_client.assert_not_called()
         task.sleep.assert_not_called()
 
+    @unittest.skipIf(missing('ok'), '需要 OK 运行库')
     def test_existing_game_preserves_later_launch_in_same_session(self):
         import threading
         from src import child_session_runtime as rt

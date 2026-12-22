@@ -6,6 +6,7 @@ for ok.child_session and restored globals.
 """
 from __future__ import annotations
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -14,6 +15,8 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+
+from tests.optional_deps import missing
 
 from src import child_session_guard as guard
 from src import child_session_agent as wrapper
@@ -255,6 +258,7 @@ class ExactSnapshotTests(Base):
         self.assertEqual(self.host.opened, [])
         self.assertEqual(self.host.killed, [])
 
+    @unittest.skipIf(missing('psutil'), '需要 psutil：process_cls=None 时使用真实 psutil.Process')
     def test_empty_manifest_never_enumerates(self):
         got = guard._close_exact_snapshot(self.agent, [], process_iter=lambda *a: (_ for _ in ()).throw(AssertionError("enum")),
             process_cls=None, session_of=lambda pid: 16, in_child_session=lambda: True,
@@ -649,7 +653,9 @@ class WrapperWiringTests(unittest.TestCase):
             self.assertEqual(reply,{"ok":True}); self.assertTrue(a.exit_event.is_set())
             a.serve_release.set()
         elif ending=="restart":
-            reply,payload=a.handle("restart",{})
+            # CREATE_NO_WINDOW 只在 Windows 的 subprocess 中存在；Popen 已由 fixture 替换。
+            with patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                reply,payload=a.handle("restart",{})
             self.assertEqual(reply,{"ok":True}); self.assertTrue(a.exit_event.is_set())
             self.assertEqual(len(fx.popen),1)
             cmd=fx.popen[0][0][0]

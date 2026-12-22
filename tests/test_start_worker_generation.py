@@ -3,8 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src import child_session_runtime as rt
+from tests.optional_deps import missing
+
+WIN_API = missing('ok.child_session.win_api')
 
 
+@unittest.skipIf(WIN_API, WIN_API)
 class StartWorkerGenerationTests(unittest.TestCase):
     def setUp(self):
         self.status = {"session": 31, "agent": {"exists": True}}

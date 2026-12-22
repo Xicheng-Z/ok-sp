@@ -13,6 +13,7 @@ except ModuleNotFoundError as exc:
 from src import child_session_runtime as rt
 from src.daily_flow.modules.reward_ui import HOME, MENU, OVERLAY
 from tests.test_child_session_runtime import make_adapter
+from tests.optional_deps import missing
 
 
 def title_evidence(**overrides):
@@ -2323,6 +2324,7 @@ class T57AutoEntryTests(unittest.TestCase):
         self.assertNotIn('private', str(trace)); self.assertNotIn('secret', str(trace))
         self.assertEqual(client.clear_calls, 0); self.assertEqual(self.click_calls(), [])
 
+    @unittest.skipIf(missing('ok.child_session.win_api'), '需要 ok.child_session.win_api（导入时依赖 winreg）')
     def test_t63_session_entry_resolves_real_dm_capture_method_and_real_ocr_parser(self):
         adapter, client, window, capture = self._t63_wired_chain()
         rows = []

@@ -11,6 +11,11 @@ import unittest
 from unittest.mock import patch
 
 from src import child_session_agent as wrapper
+from tests.optional_deps import missing
+
+# 真实 agent 模块导入时需要 winreg 等 Windows 运行库。
+NATIVE_AGENT = missing('ok.child_session.agent_server', 'ok.child_session.agent_input',
+                       'ok.child_session.host')
 
 
 class FakeProcess:
@@ -112,6 +117,7 @@ class AgentWindowTitleTests(unittest.TestCase):
                 else: sys.modules[name] = mod
         return fake_server.Agent, fake_server
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_upstream_window_spec_drops_compiled_title_but_keeps_exe_class(self):
         from ok.child_session import host
         from src.windows import connect_unified
@@ -123,6 +129,7 @@ class AgentWindowTitleTests(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(spec)),
                          {"exe": spec["exe"], "hwnd_class": "UnrealWindow", "title": None})
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_installed_real_agent_window_rejects_wrong_titles_same_process_and_class(self):
         Agent, server = self._install_stubbed()
         self.assertEqual(server.Agent.__init__.__name__, "agent_init")
@@ -146,6 +153,7 @@ class AgentWindowTitleTests(unittest.TestCase):
                     self.assertFalse(window._matches(7))
                     self.assertEqual(window.hwnd, 0)
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_installed_real_agent_window_accepts_exact_title_and_trailing_whitespace(self):
         Agent, server = self._install_stubbed()
         from ok.child_session import host
@@ -162,6 +170,7 @@ class AgentWindowTitleTests(unittest.TestCase):
                                               "win32process": procmod, "psutil": ps}):
                     self.assertTrue(window._matches(7))
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_installed_real_agent_window_still_rejects_wrong_exe_class_visibility_and_unreadable(self):
         Agent, server = self._install_stubbed()
         from ok.child_session import host
@@ -261,6 +270,7 @@ class AgentWindowTitleTests(unittest.TestCase):
                 self.assertFalse(getattr(window, "_oksp_strict_game_title", False))
                 self.assertEqual(window._matches(7), ("upstream", spec.get("title"), spec.get("hwnd_class")))
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_no_spec_keeps_upstream_empty_behavior_and_explicit_title_stays_substring(self):
         Agent, server = self._install_stubbed()
         window = self._window({})
@@ -338,6 +348,7 @@ class AgentWindowTitleTests(unittest.TestCase):
             for name, mod in saved.items():
                 if mod is not None: sys.modules[name] = mod
 
+    @unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
     def test_install_links_window_helper_and_preserves_upstream_protocol_and_input(self):
         Agent, server = self._install_stubbed()
         self.assertTrue(getattr(server.GameWindow.configure, "_oksp_strict_title", False))
@@ -357,6 +368,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipIf(NATIVE_AGENT, NATIVE_AGENT)
 class FocusGameWindowTests(unittest.TestCase):
     """Pure in-memory fake Win32 proving local Input subclass reuses native bring_to_front."""
 

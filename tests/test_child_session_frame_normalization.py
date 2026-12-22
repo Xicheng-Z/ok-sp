@@ -6,9 +6,13 @@ import numpy as np
 
 from src import child_session_runtime as rt
 from tests import test_child_session_runtime as fixtures
+from tests.optional_deps import missing
+
+OK_RUNTIME = missing('ok')
 
 
 class ChildFrameTests(unittest.TestCase):
+    @unittest.skipIf(OK_RUNTIME, OK_RUNTIME)
     def test_native_title_to_client_click(self):
         for w, h, expected in ((1280, 720, (640, 440)), (2560, 1440, (1280, 880))):
             with self.subTest(size=(w, h)):
