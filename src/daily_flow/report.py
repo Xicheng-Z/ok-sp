@@ -287,7 +287,8 @@ def _halted(report: 'DailyReport') -> Failure | None:
         elif stop is None and not {f'{name} 结果不明，停止后续自动输入。',
                                    f'超过总超时，未开始「{name}」。'}.intersection(report.notes):
             continue
-        if item.quiet or item.kind is Kind.NOT_RUN:  # 本项自身没有失败，但整轮停在这里
+        if (item.quiet or item.kind is Kind.NOT_RUN  # 本项自身没有失败，但整轮停在这里
+                or item.kind is Kind.PARTIAL and stop is not None):
             action = RETURN_HOME if stop[0] is Kind.UNRECOGNIZED else ''
             said = item.reason if item.kind is Kind.VERIFIED else status_label(module)[1]
             return replace(item, kind=stop[0], reason=f'{stop[1]}（{said}）', action=action)
@@ -309,7 +310,7 @@ def report_failure(report: 'DailyReport') -> Failure:
 
     1. 让整轮停下的那一项（未确认返回、结果不明、手动停止、窗口未恢复、总超时）；
     2. 没有停下时，需要核验的项（提交结果不明、已提交待核验）；
-    3. 其余第一个未完成的项。
+    3. 其余第一个未完成的项，「部分完成」排在真正的失败之后。
     除首行那一项外另有需要核验的项时，首行同时点名，建议先核对它。
     """
     blocked = blocked_by_previous(report)
@@ -319,7 +320,8 @@ def report_failure(report: 'DailyReport') -> Failure:
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
     halted = _record_mid_round(report) or _halted(report)
-    chosen = (halted or next((item for item in started if item.pending), None) or next(iter(started), None))
+    chosen = (halted or next((item for item in started if item.pending), None)
+              or next((item for item in started if item.kind is not Kind.PARTIAL), None) or next(iter(started), None))
     if report.pending and not (chosen and chosen.pending) and not any(item.pending for item in started):
         # 有记录，但没有哪一项写明是它留下的
         named = next((block.file_name for note in report.notes

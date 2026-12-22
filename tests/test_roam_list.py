@@ -1,17 +1,20 @@
 """#169 城中漫游列表的覆盖说明与翻页。只有画面识别和输入是替身，读屏、网关、记录和回执核验都用真实代码。
 
 列表、任务名、滚动幅度和底部表现均为虚构，不代表游戏的真实样子。"""
+import hashlib
+import json
 from pathlib import Path
+import random
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from src.daily import DONE, READY, TODO, UNKNOWN, Item
 from src.daily_flow.actions import WindowLeaseManager, check_task_runtime
-from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import roam_paging as paging
-from src.daily_flow.modules.pc_ui import page
+from src.daily_flow.modules.pc_ui import TODO_TRAINING, page
 from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, MENU, OVERLAY, PC, Profile, Snapshot, Target
 from src.daily_flow.modules.roam import RoamModule, read_roam
 from src.daily_flow.report import DailyReport, result_rows
@@ -175,6 +178,10 @@ class RoamListCase(StageHarness):
             switch.start()
             self.addCleanup(switch.stop)
 
+    def fresh(self):
+        """子用例之间换一套记录、网关和时钟。"""
+        StageHarness.setUp(self)
+
     def world(self, rows, **options):
         world = World(self.clock, rows, **options)
         world.task = self.task
@@ -204,8 +211,12 @@ class PagingRuleTests(unittest.TestCase):
         return tuple(Item(n, '0/1 · 足迹 +20', '前往', state) for n in names)
 
     def view(self, names, total=40, done=(40, 20), state=TODO, all_read=True):
-        payload = (total, (), (), done, self.items(names, state))
-        return page('reward_roam', paging.scroll_targets(payload, all_read), payload)
+        return self.roam((total, (), (), done), self.items(names, state), all_read)
+
+    @staticmethod
+    def roam(payload, items, all_read=True):
+        view = page('reward_roam', paging.scroll_targets(), payload)
+        return paging.RoamView(view.page, view.targets, payload, items, all_read)
 
     def test_switch_is_off_and_no_native_input_accepts_the_scroll_actions(self):
         self.assertIs(paging.SCROLL_ENABLED, False)
@@ -223,7 +234,7 @@ class PagingRuleTests(unittest.TestCase):
                 ('甲乙丙', '乙丁戊', paging.UNCLEAR), ('甲乙丙', '乙乙丁', paging.UNCLEAR),
                 ('', '甲', paging.UNCLEAR), ('甲', '', paging.UNCLEAR)):
             with self.subTest(before=before, after=after):
-                self.assertEqual(paging.movement(self.items(before), self.items(after)), expected)
+                self.assertEqual(paging.movement(self.items(before), self.items(after))[0], expected)
 
     def test_identity_ignores_progress_and_state_but_not_goal_or_reward(self):
         def one(value, state=TODO):
@@ -243,16 +254,18 @@ class PagingRuleTests(unittest.TestCase):
         self.assertEqual(paging.coverage(80, full[1:], ended=True), paging.ENDED)
 
     def test_scroll_precondition(self):
-        rows = self.items('甲乙')
-        self.assertTrue(paging.can_scroll((40, (), (), (40, 20), rows)))
-        for payload in ((40, (('甲', 20),), (), (40, 20), rows), (40, (), (40,), (20,), rows),
-                        (100, (), (), (100, 80, 60, 40, 20), rows), (40, (), (), (40, 20)),
-                        (40, (), (), (40, 20), ()), (40, (), (), (40, 20), self.items('甲甲')),
-                        (40, (), (), (40, 20), self.items('甲', READY)),
-                        (40, (), (), (40, 20), self.items('甲', UNKNOWN))):
-            with self.subTest(payload=payload):
-                self.assertFalse(paging.can_scroll(payload))
-                self.assertEqual(paging.scroll_targets(payload, True), ())
+        rows, plain = self.items('甲乙'), (40, (), (), (40, 20))
+        self.assertTrue(paging.can_scroll(self.roam(plain, rows)))
+        for label, view in (('有可领行', self.roam((40, (('甲', 20),), (), (40, 20)), rows)),
+                            ('有礼盒', self.roam((40, (), (40,), (20,)), rows)),
+                            ('没有缺口', self.roam((100, (), (), (100, 80, 60, 40, 20)), rows)),
+                            ('没有行', self.roam(plain, ())), ('重名', self.roam(plain, self.items('甲甲'))),
+                            ('待领取', self.roam(plain, self.items('甲', READY))),
+                            ('未知', self.roam(plain, self.items('甲', UNKNOWN))),
+                            ('有行未读', self.roam(plain, rows, all_read=False)),
+                            ('普通读数', page('reward_roam', (), plain))):
+            with self.subTest(label):
+                self.assertFalse(paging.can_scroll(view))
 
     def drive(self, *pages, from_top=True, claims=0):
         state = paging.Paging(from_top=from_top, clock=lambda: 0)
@@ -265,26 +278,50 @@ class PagingRuleTests(unittest.TestCase):
             current = after
         return state, steps
 
-    def test_end_needs_the_whole_round_trip(self):
-        state, steps = self.drive('甲乙丙', '乙丙丁', '乙丙丁', '甲乙丙', '乙丙丁', '乙丙丁')
+    TRIP = ('甲乙丙', '乙丙丁', '乙丙丁', '乙丙丁', '甲乙丙', '乙丙丁', '乙丙丁', '乙丙丁')
+
+    def test_end_needs_two_still_scrolls_on_both_sides_of_the_round_trip(self):
+        state, steps = self.drive(*self.TRIP)
         self.assertTrue(state.ended)
-        self.assertEqual(steps, [DOWN, DOWN, UP, DOWN, DOWN])
+        self.assertEqual(steps, [DOWN, DOWN, DOWN, UP, DOWN, DOWN, DOWN])
         self.assertIsNone(state.step(self.view('乙丙丁'), 0))
-        for label, pages in (('只有不动', ('乙丙丁', '乙丙丁', '乙丙丁')),
-                             ('上翻后翻不回来', ('乙丙丁', '乙丙丁', '甲乙丙', '甲乙丙')),
-                             ('翻回后仍能下翻', ('乙丙丁', '乙丙丁', '甲乙丙', '乙丙丁', '丙丁戊')),
-                             ('翻回时到了别的页', ('甲乙丙', '乙丙丁', '乙丙丁', '甲乙丙', '丙丁戊', '丙丁戊'))):
+        for label, pages in (('只有不动', ('乙丙丁',)*5), ('翻回后只有一次不动', self.TRIP[:-1]),
+                             ('翻回后到了别的页', (*self.TRIP[:5], '丙丁戊', '丙丁戊')),
+                             ('翻回后仍能下翻', (*self.TRIP[:7], '丙丁戊')),
+                             ('上翻后翻不回来', (*self.TRIP[:5], '甲乙丙'))):
             with self.subTest(label):
                 self.assertFalse(self.drive(*pages)[0].ended)
-        self.assertFalse(self.drive('乙丙丁', '乙丙丁', '甲乙丙', '乙丙丁', '乙丙丁', from_top=False)[0].ended)
+        self.assertFalse(self.drive(*self.TRIP, from_top=False)[0].ended)
 
-    def test_scroll_that_changes_footprint_or_gifts_is_not_trusted(self):
-        for after in (self.view('乙丙丁', total=60, done=(60, 40, 20)), self.view('乙丙丁', done=(20,))):
+    def test_ambiguous_rows_void_the_end(self):
+        # 只重叠一行时，重名行可以把没重叠的跳页伪装成移动；见过的行又从下方出现也说不清是不是同一行。
+        jump = ('甲乙丙', '丙戊己', '丙戊己', '丙戊己', '甲乙丙', '丙戊己', '丙戊己', '丙戊己')
+        self.assertFalse(self.drive(*jump)[0].ended)
+        again = ('甲乙丙丁', '乙丙丁戊', '丙丁戊甲', '丙丁戊甲', '丙丁戊甲', '乙丙丁戊', '丙丁戊甲', '丙丁戊甲', '丙丁戊甲')
+        self.assertFalse(self.drive(*again)[0].ended)
+        beyond = ('甲乙丙丁', *['乙丙丁戊']*3, '甲乙丙丁', *['丙丁戊己']*3)     # 翻回时越过了原来的页
+        self.assertFalse(self.drive(*beyond)[0].ended)
+
+    def test_still_scrolls_must_be_consecutive(self):
+        state, _ = self.drive('甲乙丙', '甲乙丙', '乙丙丁', '乙丙丁')      # 不动、移动、不动
+        self.assertEqual(state.step(self.view('乙丙丁'), 0), DOWN)
+
+    def test_change_at_the_bottom_stops_the_proof(self):
+        state, _ = self.drive(*self.TRIP[:-1])
+        before, after = self.view('乙丙丁'), self.view('乙丙丁', total=60, done=(60, 40, 20))
+        state.step(before, 0)
+        self.assertFalse(state.landed(before, after))
+        self.assertEqual((state.ended, state.reason), (False, '翻页后足迹或礼盒变化'))
+
+    def test_footprint_or_gift_change_voids_the_end_but_keeps_proved_movement(self):
+        for after, usable in ((self.view('乙丙丁', total=60, done=(60, 40, 20)), True),
+                              (self.view('甲乙丙', total=60, done=(60, 40, 20)), False),
+                              (self.view('甲乙丙', done=(20,)), False)):
             state = paging.Paging(from_top=True, clock=lambda: 0)
             before = self.view('甲乙丙')
             state.step(before, 0)
-            self.assertFalse(state.landed(before, after))
-            self.assertFalse(state.ended)
+            self.assertEqual(state.landed(before, after), usable)
+            self.assertTrue(state.void)
 
     def test_step_refuses_unread_rows_and_used_up_claims(self):
         state = paging.Paging(from_top=True, clock=lambda: 0)
@@ -305,7 +342,9 @@ class CoverageCauseTests(unittest.TestCase):
             with self.subTest(note):
                 cause = note_cause(note)
                 self.assertEqual((cause.kind, cause.reason), (kind, reason))
-        self.assertIsNone(note_cause('达到本轮领取上限，初始 0，足迹 12，距 100 档还差 88，礼盒已领 0/5，未确认剩余列表'))
+        limit = note_cause('达到本轮领取上限，还有 3 项可领任务、60/80/100 档礼盒未领，初始 0，足迹 12，距 100 档还差 88，礼盒已领 0/5')
+        self.assertEqual((limit.kind, limit.reason, limit.action),
+                         (Kind.PARTIAL, '达到本轮领取上限，还有 3 项可领任务、60/80/100 档礼盒未领', '再运行一次一键日常，继续领取剩余项目'))
 
 
 class DefaultOffTests(RoamListCase):
@@ -344,13 +383,82 @@ class DefaultOffTests(RoamListCase):
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 2))
         self.assertCoverage(result, paging.UNCONFIRMED)
 
-    def test_twelve_claims_stay_the_limit(self):
-        world = self.world([ready(f'可领{i:02}', 1) for i in range(15)], total=0)
-        result = self.play(world)
-        self.assertEqual(len(world.clicks), 12)
-        self.assertEqual(result.status, ModuleStatus.PARTIAL)
-        self.assertIn('达到本轮领取上限', result.note)
-        self.assertCoverage(result, paging.UNCONFIRMED)
+    def headline(self, *results):
+        report = DailyReport.create()
+        report.modules += results
+        report.finish('partial')
+        return report.to_observation().headline
+
+    def test_claim_limit_names_what_is_left_and_says_run_again(self):
+        for points, total, done, left in ((1, 0, (), '3 项可领任务'), (5, 40, (40, 20), '60/80/100 档礼盒')):
+            with self.subTest(left):
+                self.fresh()
+                world = self.world([ready(f'可领{i:02}', points) for i in range(15 if points == 1 else 12)]
+                                   + todos(4), total=total, done=done)
+                result = self.play(world)
+                self.assertEqual(len(world.clicks), 12)
+                self.assertEqual(world.sent, ['roam_entry', *['roam_claim']*12, ESC])
+                self.assertEqual(result.status, ModuleStatus.PARTIAL)
+                self.assertNotIn(paging.UNCONFIRMED, result.note)
+                self.assertEqual(self.headline(result), f'一键日常 · 城中漫游/足迹｜部分完成：达到本轮领取上限，还有 {left}未领'
+                                 '｜建议：再运行一次一键日常，继续领取剩余项目')
+
+    def test_limit_with_rows_and_gifts_lists_both(self):
+        world = self.world([ready(f'可领{i:02}', 2) for i in range(15)], total=0)
+        self.assertIn('还有 3 项可领任务、20 档礼盒未领', self.play(world).note)
+
+    def test_real_failure_in_another_module_leads_the_headline(self):
+        roam = self.play(self.world(todos(4), total=40, done=(40, 20)))
+        def other(status, note, **fields):
+            return ModuleResult('detective', status, '侦探行令', EvidenceLevel.PC_TEST, 1, 0, True, note, **fields)
+        failed = other(ModuleStatus.FAILED, '持续未识别页面，已回主界面，可继续下一项')
+        for order in ((roam, failed), (failed, roam)):
+            self.assertIn('侦探行令｜页面未识别：持续未识别页面', self.headline(*order))
+        doubtful = other(ModuleStatus.UNCERTAIN, '领取结果不明，未重试')
+        self.assertIn('侦探行令｜提交结果不明', self.headline(roam, failed, doubtful))
+        self.assertIn('城中漫游/足迹｜部分完成', self.headline(roam, other(ModuleStatus.COMPLETED, '')))
+        report = DailyReport.create()                    # 真正停下整轮的项仍排第一
+        report.modules += [failed, roam]
+        report.notes.append('城中漫游/足迹 未确认返回主界面，停止后续自动模块。')
+        report.finish('not_returned')
+        self.assertIn('城中漫游/足迹｜页面未识别：未确认返回主界面', report.to_observation().headline)
+
+    def random_run(self, seed):
+        """一组可重现的随机列表。返回动作、坐标、状态、记录、读取次数和时钟的摘要，不含说明文字。"""
+        self.fresh()
+        pick = random.Random(seed)
+        total = pick.choice([0, 20, 40, 45, 60, 80, 95, 100, 120])
+        tiers = [t for t in TIER_Y if t <= total]
+        rows = [pick.choice([todo, ready])(f'任务{i:02}', pick.choice([1, 5, 10, 20, 40])) for i in range(pick.randint(1, 16))]
+        world = self.world(rows, total=total, done=tiers if pick.random() < .6 else tiers[1:],
+                           start=pick.choice(['menu', 'roam']), offset=pick.choice([0, 0, 0, 40, 85, PITCH]),
+                           vanish=pick.random() < .6, sweep=pick.choice([1, 1, 2]))
+        fault, at = pick.choice(['']*5 + ['unknown', 'blocked', 'hard']), pick.randint(1, 40)
+        def disturb(w):
+            if fault == 'unknown' and at <= w.reads < at+4:
+                return Snapshot()
+            if w.reads == at and fault in ('blocked', 'hard'):
+                raise (blocked if fault == 'blocked' else hard_stop)('已停止输入。')
+        world.on_read = disturb
+        if pick.random() < .15:
+            self.gateway.deadline = self.clock() + pick.randint(3, 40)
+        sent, send = [], world.send
+        def spy(action, boxes):
+            sent.append((action, [t.point for t in boxes if t.key == action]))
+            send(action, boxes)
+        world.send = spy
+        with WindowLeaseManager().acquire() as lease:
+            result = RoamModule(Profile(execution_scope=PC)).execute(self.task, lease, self.gateway, world, world)
+        facts = (sent, result.status.value, result.actions, result.verified_actions, result.returned_home,
+                 self.journal.has_pending(), world.reads, round(self.clock(), 2))
+        return hashlib.sha256(repr(facts).encode()).hexdigest()[:12]
+
+    def test_default_path_matches_the_recorded_baseline(self):
+        # 基线由 #171 合入前的 main（b6270ac）生成；只比较输入和结果，不比较说明文字。
+        # 有意改变漫游默认行为时，核对差异后在旧、新源码上各跑一次 random_run 再更新。
+        golden = json.loads(Path(__file__).with_name('roam_list_golden.json').read_text(encoding='utf8'))
+        self.assertEqual(len(golden), 80)
+        self.assertEqual([i for i, digest in enumerate(golden) if self.random_run(i) != digest], [])
 
     def test_daily_report_shows_coverage_in_every_view(self):
         for world, expected in ((self.world(todos(4), total=0, start='roam'), paging.UNCONFIRMED),
@@ -398,7 +506,7 @@ class PagingFlowTests(RoamListCase):
     def test_end_is_reported_only_after_round_trip_and_stops_scrolling(self):
         world = self.world(todos(5), total=40, done=(40, 20))
         result = self.play(world)
-        self.assertEqual(world.sent, ['roam_entry', DOWN, DOWN, DOWN, UP, DOWN, DOWN, ESC])
+        self.assertEqual(world.sent, ['roam_entry', *[DOWN]*4, UP, *[DOWN]*3, ESC])
         self.assertCoverage(result, paging.ENDED)
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 0))
         self.assertTrue(result.returned_home)
@@ -411,7 +519,7 @@ class PagingFlowTests(RoamListCase):
 
     def test_ineffective_scroll_is_bounded_and_unconfirmed(self):
         # 列表一开始就不动；以及动过之后滚动失效：都不能当作末尾。
-        for label, working, expected in (('从未移动', 0, [DOWN, UP]), ('中途失效', 1, [DOWN, DOWN, UP])):
+        for label, working, expected in (('从未移动', 0, [DOWN, DOWN, UP]), ('中途失效', 1, [DOWN, DOWN, DOWN, UP])):
             with self.subTest(label):
                 world = self.world(todos(8), total=40, done=(40, 20))
                 world.on_scroll = lambda w, n: 'drop' if n > working else None
@@ -421,11 +529,68 @@ class PagingFlowTests(RoamListCase):
                 self.assertIn('翻页后列表未移动', result.note)
                 self.assertTrue(result.returned_home)
 
-    def test_one_dropped_scroll_does_not_hide_later_rows(self):
-        world = self.world([*todos(5), ready('下方可领')], total=40, done=(40, 20))
-        world.on_scroll = lambda w, n: 'drop' if n == 2 else None
-        self.play(world)
-        self.assertEqual(world.clicks, ['下方可领'])
+    def test_dropped_scrolls_do_not_hide_later_rows(self):
+        for dropped, clicked in (((2,), True), ((2, 5), True), ((2, 3), True), ((2, 3, 6), True)):
+            with self.subTest(dropped=dropped):
+                world = self.world([*todos(6), ready('下方可领')], total=40, done=(40, 20))
+                world.on_scroll = lambda w, n: 'drop' if n in dropped else None
+                result = self.play(world)
+                self.assertEqual(world.clicks == ['下方可领'], clicked)
+                self.assertCoverage(result, paging.UNCONFIRMED)
+
+    def test_entry_through_the_training_tab_never_claims_the_end(self):
+        world = self.world([ready('上方可领'), *todos(6)], total=40, done=(40, 20), start='roam', offset=2*PITCH)
+        landing = page(TODO_TRAINING, (Target('roam_tab', (380, 240)),))
+        world.on_read = lambda w: None if 'roam_tab' in w.sent else landing if 'roam_entry' in w.sent else page(
+            MENU, (Target('roam_entry', (559, 481)),))
+        send = world.send
+        world.send = lambda action, boxes: world.sent.append(action) if action == 'roam_tab' else send(action, boxes)
+        result = self.play(world)
+        self.assertIn(DOWN, world.sent)
+        self.assertCoverage(result, paging.UNCONFIRMED)
+
+    def test_repeated_row_with_an_oversized_scroll_never_claims_the_end(self):
+        rows = [todo('甲'), todo('乙'), todo('丙'), ready('藏'), todo('丁'), todo('丙'), todo('戊'), todo('己')]
+        world = self.world(rows, total=40, done=(40, 20), step=5*PITCH)
+        result = self.play(world)
+        self.assertCoverage(result, paging.UNCONFIRMED)
+
+    def test_flicker_in_an_unrelated_row_does_not_affect_the_receipt(self):
+        for always in (False, True):
+            with self.subTest(always=always):
+                self.fresh()
+                other = todo('任务己')
+                world = self.world([ready('可领'), other, todo('任务庚')], total=40, done=(40, 20))
+                def flicker(w):
+                    if always or w.clicks:
+                        other.name = '任务己' if w.reads % 2 else '任务已'
+                world.on_read = flicker
+                result = self.play(world)
+                self.assertEqual(world.sent, ['roam_entry', 'roam_claim', 'footprint_claim', CLOSE, ESC])
+                self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 2))
+                self.assertIn('还差 40 足迹，可见任务行的读数不稳定，未确认剩余列表', result.note)
+
+    def test_rows_must_settle_again_after_a_claim(self):
+        rows = [*todos(3), ready('下方可领'), *todos(4, 4)]
+        world = self.world(rows, total=40, done=(40, 20))
+        def flicker(w):
+            if w.clicks:
+                rows[2].name = '任务03' if w.reads % 2 else '任务曰3'
+        world.on_read = flicker
+        result = self.play(world)
+        self.assertEqual(self.scrolls(world), [DOWN])
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 2))
+        self.assertIn('可见任务行的读数不稳定，未确认剩余列表', result.note)
+
+    def test_paging_rows_never_enter_equality_or_payload(self):
+        world = self.world(todos(5), total=40, done=(40, 20), start='roam')
+        first = world()
+        world.rows[1].name = '任务已'
+        second = world()
+        self.assertEqual(first, second)
+        self.assertNotEqual(first.listing, second.listing)
+        self.assertFalse(paging.same_list(first, second))
+        self.assertEqual(first.payload, (40, (), (), (40, 20)))
 
     def test_bounce_back_is_not_movement(self):
         # 露出可领行两帧后弹回：两帧相同不算停稳，前面途中的帧也不能凑数。
@@ -438,7 +603,7 @@ class PagingFlowTests(RoamListCase):
                 world.on_scroll = bounce
                 result = self.play(world)
                 self.assertEqual(world.clicks, [])
-                self.assertEqual(self.scrolls(world), [DOWN, UP])
+                self.assertEqual(self.scrolls(world), [DOWN, DOWN, UP])
                 self.assertCoverage(result, paging.UNCONFIRMED)
 
     def test_late_bounce_after_settling_is_caught_before_the_click(self):
@@ -609,15 +774,39 @@ class PagingFlowTests(RoamListCase):
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
 
-    def test_footprint_change_during_scroll_is_never_counted_as_a_claim(self):
-        world = self.world(todos(6), total=30, done=(20,))
-        def grow(w, n):
-            w.total = 35
-        world.on_scroll = grow
-        result = self.play(world)
-        self.assertEqual((result.verified_actions, self.scrolls(world)), (0, [DOWN]))
-        self.assertIn('翻页后足迹或礼盒变化', result.note)
-        self.assertCoverage(result, paging.UNCONFIRMED)
+    def test_change_during_scroll_reports_current_numbers_and_claims_lit_gifts(self):
+        # 滚动途中别处完成了任务：足迹 60，60 档亮起。翻页本身不计领取，礼盒按原流程领。
+        for drop in (False, True):
+            with self.subTest(drop=drop):
+                self.fresh()
+                world = self.world(todos(6), total=40, done=(40, 20))
+                def grow(w, n):
+                    w.total = 60
+                    return 'drop' if drop else None
+                world.on_scroll = grow
+                result = self.play(world)
+                self.assertEqual(world.gifts(), [])
+                self.assertEqual(world.sent.count('footprint_claim'), 1)
+                self.assertEqual(result.verified_actions, 1)
+                self.assertIn('还差 40 足迹', result.note)
+                self.assertIn('足迹 60，距 100 档还差 40，礼盒已领 3/5', result.note)
+                self.assertCoverage(result, paging.UNCONFIRMED)
+
+    def test_rows_on_an_unproved_page_stay_unclaimed_but_numbers_are_current(self):
+        for total, text in ((60, '还差 40 足迹'), (100, '翻页后足迹或礼盒变化，新出现的可领取项目未领')):
+            with self.subTest(total=total):
+                self.fresh()
+                rows = todos(5)
+                world = self.world(rows, total=40, done=(40, 20))
+                def change(w, n):
+                    w.total, rows[1].state = total, READY
+                    return 'drop'
+                world.on_scroll = change
+                result = self.play(world)
+                self.assertEqual(world.clicks, [])
+                self.assertEqual(result.status, ModuleStatus.PARTIAL)
+                self.assertIn(text, result.note)
+                self.assertIn(f'足迹 {total}，', result.note)
 
     def test_driver_without_scroll_support_fails_closed(self):
         world = self.world(todos(6), total=40, done=(40, 20))

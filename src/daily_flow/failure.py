@@ -275,6 +275,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'(?:.+，)?(?P<gap>还差 \d+ 足迹，.+?，未确认剩余列表)(?:，.*)?', Kind.PARTIAL, '{gap}',
      '在游戏内打开城中漫游，手动下翻查看是否还有可领任务'),
     (r'(?:.+，)?(?P<gap>还差 \d+ 足迹，.+?，已查到末尾)(?:，.*)?', Kind.PARTIAL, '{gap}', '需要时手动完成任务补足足迹'),
+    (r'(?:.+，)?(?P<left>达到本轮领取上限，还有 .+?未领)(?:，.*)?', Kind.PARTIAL, '{left}',
+     '再运行一次一键日常，继续领取剩余项目'),
     (r'翻页后页面未稳定，(?:未确认剩余列表)', _U, None, ''),
     (r'未确认返回主界面', _U, None, RETURN_HOME),
     (r'Esc 后未确认离开原页（已补按 (?P<n>\d+) 次）', _U, '按 Esc 后未确认离开原页', RETURN_HOME),

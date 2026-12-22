@@ -103,12 +103,14 @@ def read_roam(frame, task, hit):
     elif ready:
         targets = (Target('footprint_claim', (328, ready[0][1])),)
     payload = (total, tuple((n, v) for n, v, _ in claims), tuple(v for v, _ in ready), tuple(done))
-    if len(done) == len(TIERS) or roam_paging.SCROLL_ENABLED:
-        # 五档均已勾选时仍可能有任务可领。保留同帧可见行，核对领取后列表的变化。翻页也按这些行核对（#169）。
-        marks = [Word('sp_claim', x/1920, y/1080) for _, _, (x, y) in claims]
+    marks = [Word('sp_claim', x/1920, y/1080) for _, _, (x, y) in claims]
+    if len(done) == len(TIERS):
+        # 五档均已勾选时仍可能有任务可领。保留同帧可见行，核对领取后列表的变化。
         payload += (tuple(_list_tasks(rows, marks)),)
-        if roam_paging.SCROLL_ENABLED:
-            targets += roam_paging.scroll_targets(payload, _rows_all_read(rows, marks))
+    if roam_paging.SCROLL_ENABLED:  # 可见行只供翻页核对，不进入 payload（#169）
+        view = page(ROAM, targets + roam_paging.scroll_targets(), payload)
+        return roam_paging.RoamView(view.page, view.targets, payload, tuple(_list_tasks(rows, marks)),
+                                    _rows_all_read(rows, marks))
     return page(ROAM, targets, payload)
 
 
