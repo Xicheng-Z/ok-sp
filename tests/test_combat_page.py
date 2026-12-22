@@ -372,6 +372,24 @@ class PlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(player.step(self.image, self.task, scored_hit(DIM['d']), .12)['page'], 'unknown')
         self.assertEqual(len(calls), 3)
 
+    def test_bridged_frame_does_not_confirm_that_the_other_prompt_ended(self):
+        # 66 毫秒一帧：化解后只有一帧衔接的闪避和一帧完整画面，不够两帧完整确认，化解仍是同一段。
+        base = dict(page='combat', timed=True, layout=0, parry=False, dodge=False,
+                    ultimate_ready=False, skill_ready=False)
+        parry, faint = dict(base, parry=True), dict(base, dodge=True, bridged=True)
+        decision, config = combat.Decision(), {**self.task.config, combat.ATTACK: True}
+        sent = [decision.next_action(state, config, n*.066) for n, state in enumerate(
+            (base, base, parry, parry, faint, base, parry, parry))]
+        self.assertEqual([action for action in sent if action in combat.OPTIONAL], ['parry'])
+
+    def test_ambiguous_prompt_on_an_unconfirmed_page_is_ignored(self):
+        def hit(name, *box, threshold=.90, scale=1.0):
+            if name in PARRY:
+                raise RuntimeError('视觉目标存在多个匹配')
+        hit.scaled = True
+        state = combat.Player().step(self.image, self.task, hit, 0)
+        self.assertEqual((state['page'], state['sighted']), ('unknown', ()))
+
     def test_missing_count_template_or_plain_matcher_is_not_bridged(self):
         for missing in combat.SINGLE_MARKS:
             player, hit = combat.Player(), scored_hit(DIM['p'])
