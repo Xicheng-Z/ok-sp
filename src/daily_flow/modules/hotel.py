@@ -64,12 +64,19 @@ class _TurnController:
         self.px_per_unit = px_per_unit
         self.calibrated = False
 
-    def compute_step(self, offset_px, *, overshot=False):
+    def deadband(self, *, overshot=False, max_deadband=None):
+        band = max(TURN_DEADBAND_PX, round(TURN_MIN_STEP * self.px_per_unit * 0.75))
+        if overshot:
+            band = max(band, TURN_OVERSHOOT_STOP_PX)
+        if max_deadband is not None:
+            band = min(band, max(0, int(max_deadband)))
+        return band
+
+    def compute_step(self, offset_px, *, overshot=False, max_deadband=None):
         if offset_px == 0:
             return 0
-        # 剩余偏差小于最小转向步长对应的死区（或过冲后已足够接近中心）时停止微调，避免 ±30 反复横摆。
-        deadband = max(TURN_DEADBAND_PX, round(TURN_MIN_STEP * self.px_per_unit * 0.75))
-        if abs(offset_px) <= (max(deadband, TURN_OVERSHOOT_STOP_PX) if overshot else deadband):
+        # 剩余偏差小于有效死区时停止微调；当调用方传入当前对齐容差 align_tol 时，死区不得大于该容差，避免零步长循环。
+        if abs(offset_px) <= self.deadband(overshot=overshot, max_deadband=max_deadband):
             return 0
         sign = 1 if offset_px > 0 else -1
         damping = 0.60 if overshot else 0.82
@@ -530,7 +537,22 @@ def run_hotel(task, native, lease, journal):
             return None
         return hotel_special.event_continue(frame,task,hud_visible=raw is not None)
 
-    def propose(frame, hit, raw, reason):
+    def has_hotel_combat_identity(cur_frame, cur_tier):
+        """无房号战斗接手必须具备本局登记、旅馆局内选卡/重塑或当前帧旅馆专属层级证据，配置难度本身不算入住证据。"""
+        if registered:
+            return True
+        if any(k in run.sent for k in ('确认催化剂', '确认礼宾卡', '确认纪念品', '确认催化剂重塑')):
+            return True
+        if cur_tier is not None:
+            return expected is not None and cur_tier == expected
+        if (is_real_frame(cur_frame) and expected is not None
+                and callable(getattr(task, 'ocr', None))):
+            line = ''.join(_read(cur_frame, task, 28, 235, 410, 280))
+            if hotel_entry.LAYER in line:
+                return True
+        return False
+
+    def propose(frame, hit, raw, reason, *, tier=None):
         nonlocal track, door_misses, lock_misses, relocks, search_anchor, stale_turns
         nonlocal room_battle_pending, last_objective, last_page_reject, last_reshape_pair
         nonlocal stale_lock_seen, last_door_progress, last_turn_shift_text
@@ -565,9 +587,9 @@ def run_hotel(task, native, lease, journal):
                 if not authorized:
                     diagnose('难度或接手状态未确认', raw)
                 return None
-            if registered or expected is not None:
+            if has_hotel_combat_identity(frame, tier):
                 return '旅馆战斗', 'combat'
-            diagnose('战斗接手未核实难度档位', raw)
+            diagnose('未核实旅馆登记或房间身份，拒绝接管通用战斗', raw, tier=tier)
             return None
         if not reason:
             choice = free_choice(frame, reason)
@@ -1077,7 +1099,7 @@ def run_hotel(task, native, lease, journal):
                 task.sleep(.12)
                 continue
 
-        action = propose(frame, hit, raw, reason)
+        action = propose(frame, hit, raw, reason, tier=tier)
         if roster_ready_msg:
             return stop(roster_ready_msg)
         if not action:
@@ -1181,7 +1203,7 @@ def run_hotel(task, native, lease, journal):
             current, matcher = sample()
             current_raw, current_tier = hotel_door.room_evidence(current, task)
             current_reason = stop_reason(current, current_raw, current_tier)
-            latest = propose(current, matcher, current_raw, current_reason) if current_reason == reason else None
+            latest = propose(current, matcher, current_raw, current_reason, tier=current_tier) if current_reason == reason else None
             if not _same_step(signature, signature_for(current, current_raw, current_tier, latest)):
                 run.candidate = current_raw
                 task.sleep(.12)
@@ -1510,9 +1532,10 @@ def run_hotel(task, native, lease, journal):
                                 or (target in ('left', 'left_small') and offset >= 0)):
                             task.info_set('旅馆移动反馈', f'动作 {target} 与偏差 {offset:+d}px 方向不一致，停止转向重新核对')
                             break
-                        # 近门不能一次甩出同一门洞的复核范围。
-                        correction = max(-100, min(100, offset)) if portal_mode else offset
-                        step = turn_ctrl.compute_step(correction, overshot=overshot)
+                        # 近门不能一次甩出同一门洞的复核范围；死区上限与当前对齐容差 align_tol 一致，避免零步长死循环。
+                        portal_cap = max(100, align_tol + 1)
+                        correction = max(-portal_cap, min(portal_cap, offset)) if portal_mode else offset
+                        step = turn_ctrl.compute_step(correction, overshot=overshot, max_deadband=align_tol)
                         if step == 0:
                             task.info_set('旅馆移动反馈', f'偏差 {offset:+d}px 进入转向死区，停止微调等待新帧')
                             break

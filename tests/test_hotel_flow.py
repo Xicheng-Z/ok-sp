@@ -854,16 +854,75 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['w', 'hotel_选择催化剂', 'f', 'w'])
         self.assertIn('非免费', msg)
 
+    def test_non_hotel_generic_combat_without_room_or_registration_never_dispatches(self):
+        # 非旅馆通用限时战斗、无房号、固定难度（默认最低=I）：配置难度本身不是入住证据，绝不派发战斗输入，且不误选卡。
+        with patch.object(hotel.hotel_cards, 'cards_action', return_value=('选择催化剂', (960, 512))):
+            msg, actions = self.simulate([scene('battle')] * 4 + [scene('paid')] * 3, count=1)
+        self.assertEqual(actions, [])
+        self.assertIn('非免费', msg)
+
+        # 冲突难度（配置最低=I，但画面显示 III）同样拒绝接管。
+        msg, actions = self.simulate([scene('battle', None, 'III')] * 4 + [scene('paid')] * 3, count=1)
+        self.assertEqual(actions, [])
+        self.assertIn('非免费', msg)
+
     def test_direct_start_in_combat_and_combat_vetoes_card_selection(self):
-        # 直接在隐藏房号的战斗画面启动，应立刻接手战斗并在战后继续选卡。
-        msg, actions = self.simulate([scene('battle'), scene('c'), scene('cc'), scene('paid')])
+        # 1. 已在本局完成登记后，首房开战房号暂时被遮挡 -> 正常接管战斗并继续。
+        msg, actions = self.simulate([scene('register'), scene('battle'), scene('c'), scene('cc'), scene('paid')])
+        self.assertEqual(actions, ['hotel_登记入住难度I', 'combat', 'hotel_选择催化剂', 'f'])
+        self.assertIn('非免费', msg)
+
+        # 2. 明确旅馆专属战斗（无房号但带匹配旅馆层级难度证据） -> 立刻接管战斗并在战后继续选卡。
+        msg, actions = self.simulate([scene('battle', None, 'I'), scene('c'), scene('cc'), scene('paid')])
         self.assertEqual(actions, ['combat', 'hotel_选择催化剂', 'f'])
         self.assertIn('非免费', msg)
 
-        # 同时出现战斗特征时，战斗冲突优先，不误选卡。
+        # 3. 本局已确认过旅馆催化剂（明确局内身份）后无房号开战 -> 正常接管战斗。
+        msg, actions = self.simulate([scene('c'), scene('cc'), scene('battle'), scene('paid')])
+        self.assertEqual(actions, ['hotel_选择催化剂', 'f', 'combat'])
+        self.assertIn('非免费', msg)
+
+        # 4. 明确旅馆战斗同时出现选卡特征时，战斗冲突优先，不误选卡。
         with patch.object(hotel.hotel_cards, 'cards_action', return_value=('选择催化剂', (960, 512))):
-            _, actions = self.simulate([scene('battle'), scene('paid')])
+            _, actions = self.simulate([scene('battle', None, 'I'), scene('paid')])
             self.assertEqual(actions, ['combat'])
+
+        # 5. 实帧无房号且 tier 暂未读出，但左上明确可见「辉煌岁月层级」专属身份 -> 正常接管战斗。
+        import numpy as np
+        real_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        paid_frame = np.full((1080, 1920, 3), 1, dtype=np.uint8)
+        real_frames = iter([real_frame] * 5 + [paid_frame] * 3)
+        real_actions = []
+        window = SimpleNamespace(hwnd=17)
+        task = SimpleNamespace(
+            config={'旅馆难度': '最低'},
+            ocr=Mock(return_value=[]),
+            executor=SimpleNamespace(feature_set=None, method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: next(real_frames, paid_frame),
+            sleep=lambda s: None,
+            check_exit_policy=lambda: None,
+            info_set=lambda k, v: None,
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            send_reward_esc=lambda check: None, click_client=lambda *a: None,
+            activity_keys=lambda *a, **kw: None, hotel_turn=lambda *a: 'turned',
+        )
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel, '_read', side_effect=lambda f, t, *b: ('辉煌岁月层级',) if (f is real_frame and b == (28, 235, 410, 280)) else ()),
+            patch.object(hotel.hotel_door, 'room_evidence', return_value=(None, None)),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f is paid_frame else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'combat' if f is real_frame else 'unknown'})),
+            patch.object(hotel.combat, 'run_combat', side_effect=lambda *a, **kw: real_actions.append('combat') or '返回观察'),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        self.assertEqual(real_actions, ['combat'])
+        self.assertIn('非免费', msg)
 
     def test_direct_start_on_already_selected_real_card_frame_confirms_once_only(self):
         import numpy as np
@@ -1865,6 +1924,96 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(ctrl.compute_step(-22, overshot=True), 0)
         self.assertGreater(ctrl.compute_step(65), 0)
         self.assertLess(ctrl.compute_step(-65), 0)
+
+        # 当传入当前对齐容差 align_tol 时，死区不得大于 align_tol，杜绝高灵敏度或半程校正/过冲零步长循环。
+        fast_ctrl = hotel._TurnController(px_per_unit=1.5)
+        # 原始死区 round(30 * 1.5 * 0.75) = 34 > TURN_CENTER_PX(28) > midpoint(22)
+        self.assertEqual(fast_ctrl.compute_step(28, max_deadband=28), 0)
+        self.assertGreater(fast_ctrl.compute_step(30, max_deadband=28), 0)
+        self.assertLess(fast_ctrl.compute_step(-30, max_deadband=28), 0)
+        self.assertEqual(fast_ctrl.compute_step(22, overshot=True, max_deadband=22), 0)
+        self.assertGreater(fast_ctrl.compute_step(24, overshot=True, max_deadband=22), 0)
+        self.assertLess(fast_ctrl.compute_step(-24, overshot=True, max_deadband=22), 0)
+
+    def test_high_sensitivity_turn_never_stalls_in_zero_step_loop(self):
+        """高灵敏度（原始死区 34px > 半程对齐容差 22px）且偏差 26px 时必须正常转向收敛并前进，不陷入零步长死循环。"""
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        window = SimpleNamespace(hwnd=17)
+        turn_steps = []
+        walks = []
+        room_now = [(2, 8)]
+        # 半程校正容差 align_tol=22，初始门标偏移 +26px（落在 22 < 26 <= 原始死区34 的原零步长死循环区间）
+        aim = hotel.hotel_door.aim_x_for(220)
+        door_x = [aim + 26]
+
+        def step_turn(delta, guard):
+            turn_steps.append(delta)
+            door_x[0] -= round(delta * 1.0)
+            return 'turned'
+
+        def do_walk(keys, dur, guard, release_when=None):
+            walks.append(keys)
+            room_now[0] = (3, 8)
+
+        def door_act(f, t, verified_prompt=True, track=None):
+            track.kind = '战斗门'
+            track.x, track.y = door_x[0], 220
+            track.midpoint_check = True
+            track.door_counts = (1, 0)
+            track.other_counts = (0, 0)
+            track.block_search = False
+            track.door_stage = '首次锁定门标'
+            return track.direction()
+
+        def follow_door(self, f, turning=False, walking=False):
+            self.x, self.y = door_x[0], 220
+            return self.direction(walking=walking)
+
+        task = SimpleNamespace(
+            config={'总超时（秒）': 60, '旅馆难度': '最低'},
+            executor=SimpleNamespace(method=SimpleNamespace(hwnd_window=window), feature_set=None),
+            next_frame=lambda: frame,
+            sleep=lambda s: None,
+            info_set=lambda k, v: None,
+            check_exit_policy=lambda: None,
+            screenshot=lambda *a, **kw: None,
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=17, check=lambda: None,
+            capture=SimpleNamespace(get_frame_for_probe=lambda timeout: frame),
+            send_reward_esc=lambda check: None,
+            click_client=lambda label, pt, check: None,
+            activity_keys=do_walk,
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=step_turn,
+            hotel_reverse_step=lambda check: None,
+        )
+        fast_ctrl = hotel._TurnController(px_per_unit=1.5)
+        fast_ctrl.calibrated = True
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, '_TurnController', return_value=fast_ctrl),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_cards, 'catalyst_reshape_inspect', return_value=(None, None, None)),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda *a: (room_now[0], 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=True),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=door_act),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow', follow_door),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda *a: '换房结束' if room_now[0] == (3, 8) else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ):
+            msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+
+        self.assertIn('换房结束', msg)
+        self.assertTrue(len(turn_steps) >= 1 and turn_steps[0] > 0, f'应发出正向非零转向而非零步长循环: {turn_steps}')
+        self.assertIn(('w',), walks)
 
     def test_todo_entry_transition_rejection_and_ready_card_click(self):
         """待办事项页签切换过渡期给出明确拒绝原因且不盲点，卡片渲染就绪后动态点击主画作区域。"""
