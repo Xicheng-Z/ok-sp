@@ -1,8 +1,10 @@
 """国服 PC 单场战斗。局部视觉判定与独立短按控制。"""
 from sys import exc_info
 from threading import Event, Lock, Timer
+from types import SimpleNamespace
 
 import numpy as np
+from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
 HUD_NEEDS = tuple('combat_' + k for k in (
@@ -347,6 +349,12 @@ class Decision:
         if flag in SkillEvidence.FLAGS:
             self.locked_until[flag] = now + RECEIPT_WINDOW
 
+    def not_sent(self, action):
+        """遮挡使这次按键没有发出：开场锁敌和 Q/E 恢复为未派发。提示由 PROMPT_STALE 作废，无需处理。"""
+        if action == 'lock':
+            self.opening = True
+        self.consumed.pop(action, None)
+
     def interrupt(self):
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
@@ -505,6 +513,27 @@ class SkillEvidence:
                          for flag, label in self.FLAGS.items())
 
 
+class CursorCovered(WindowTemporarilyBlocked):
+    """光标处被其他窗口遮挡，尚未按下或已松开。只有它进入战斗内的有限复核，失焦仍直接停止。"""
+
+
+def _cursor_covered(native):
+    # 子会话由自身检查光标处窗口，不在宿主侧读取。
+    if getattr(native, 'is_child_session', False):
+        return False
+    import win32gui
+    pos = win32gui.GetCursorPos()
+    x, y = win32gui.ScreenToClient(native.target, pos)
+    return (0 <= x < native.size[0] and 0 <= y < native.size[1]
+            and win32gui.WindowFromPoint(pos) != native.target)
+
+
+def _check_manual_skills():
+    import win32api
+    if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
+        raise RuntimeError('检测到手动技能按键，停止战斗任务')
+
+
 def _controller(native, guard, on_attempt=None):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
     # The child-session adapter performs foreground, cursor and manual-key checks
@@ -524,12 +553,12 @@ def _controller(native, guard, on_attempt=None):
             return pair
         native.manual_keys_pressed()
         return child_controller
-    import win32api
     import win32gui
-    if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
-        raise RuntimeError('检测到手动技能按键，停止战斗任务')
+    _check_manual_skills()
     def controller(button):
         if button not in ('left', 'right', 'middle'):
+            if _cursor_covered(native):
+                raise CursorCovered('鼠标所在位置被其他窗口遮挡')
             pair = native._key_controller(button)
         else:
             from pynput import mouse
@@ -541,7 +570,7 @@ def _controller(native, guard, on_attempt=None):
                 in_client = 0 <= x < native.size[0] and 0 <= y < native.size[1]
                 if in_client:
                     if win32gui.WindowFromPoint(pos) != native.target:
-                        raise RuntimeError('鼠标所在位置被其他窗口遮挡，停止战斗任务')
+                        raise CursorCovered('鼠标所在位置被其他窗口遮挡')
                     break
                 if attempt < 3 and hasattr(native, 'move'):
                     cx, cy = native.size[0] // 2, native.size[1] // 2
@@ -560,13 +589,8 @@ def _controller(native, guard, on_attempt=None):
             on_attempt()
         return pair
 
-    def cursor_covered():
-        # 普攻按住期间不再经过上面的按下检查，由 AttackHold 逐帧复查。
-        pos = win32gui.GetCursorPos()
-        x, y = win32gui.ScreenToClient(native.target, pos)
-        return (0 <= x < native.size[0] and 0 <= y < native.size[1]
-                and win32gui.WindowFromPoint(pos) != native.target)
-    controller.cursor_covered = cursor_covered
+    # 普攻按住期间不再经过上面的按下检查，由 AttackHold 逐帧复查。
+    controller.cursor_covered = lambda: _cursor_covered(native)
     return controller
 
 
@@ -574,11 +598,6 @@ def send_action(native, flag, guard, *, on_attempt=None):
     from src.daily_flow.key_runtime import hold_keys
     key, seconds = KEYS[flag]
     hold_keys(_controller(native, guard, on_attempt), (key,), seconds, guard)
-
-
-# 普攻按住时光标处出现遮挡：立即松键，此后至少两帧、且满该时长仍被遮挡才停止任务。
-# 只按帧数时，取帧快则几十毫秒就会停；按键已松开，多等这一会儿不会有输入落到别的窗口。AI 默认值。
-COVER_SECONDS = .15
 
 
 class AttackHold:
@@ -593,8 +612,6 @@ class AttackHold:
         self.restart_at = 0
         self.renew_until = 0
         self.cursor_covered = None
-        self.covered_since = None  # 发现遮挡并松键的时间；非 None 时不得按任何键
-        self.covered_checks = 0
 
     def start(self, native, guard):
         from time import monotonic
@@ -606,9 +623,8 @@ class AttackHold:
                 return False
             if self.release_call is not None:
                 if self.cursor_covered is not None and self.cursor_covered():
-                    self.covered_since, self.covered_checks = monotonic(), 0
                     self._release_locked()
-                    return False
+                    raise CursorCovered('普攻时鼠标所在位置被其他窗口遮挡')
                 self.renew_until = monotonic() + KEYS['attack'][1]
                 return False
             self.renew_until = 0
@@ -661,19 +677,6 @@ class AttackHold:
                     # 若按下调用晚于计时器的松键返回，需在调用结束后再次确保松键。
                     self.release_call = release
                     self._release_locked(release)
-
-    def covered(self):
-        """发现遮挡后每个新帧调用一次。仍被遮挡返回 True，持续遮挡则停止任务。"""
-        from time import monotonic
-        if self.covered_since is None:
-            return False
-        if not self.cursor_covered():
-            self.covered_since = None
-            return False
-        self.covered_checks += 1
-        if self.covered_checks >= 2 and monotonic() - self.covered_since >= COVER_SECONDS:
-            raise RuntimeError('鼠标所在位置被其他窗口遮挡，停止战斗任务')
-        return True
 
     def _release_locked(self, expected=None):
         from time import monotonic
@@ -763,6 +766,37 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
         if monotonic() >= deadline:
             raise RuntimeError('限时战斗任务达到总超时')
         native.check()
+
+    def cover_sleep(seconds):
+        # 等待期间本程序没有按住任何键。逐段检查，急停、手动接管和窗口变化不必等满 2 秒。
+        end = monotonic() + seconds
+        native.point = None
+        if hasattr(native, '_wait_keys_clear'):
+            # 刚松开的普攻可能稍后才在系统中显示为松开，只宽限约 0.25 秒；仍有键按下即为手动接管。
+            native._wait_keys_clear(guard, retries=3)
+        while True:
+            guard()
+            native.clickable()
+            if not getattr(native, 'is_child_session', False):
+                _check_manual_skills()
+            left = end - monotonic()
+            if left <= 0:
+                return
+            task.sleep(min(.05, left))
+
+    # 与咖啡、红藤、骑术共用的有限复核：每 2 秒看一次新画面，最多 3 次。
+    cover_retry = WindowRetry(SimpleNamespace(info_set=task.info_set, sleep=cover_sleep))
+
+    def wait_cover(error):
+        # 战斗进度和提示记录都保留，旧画面不再作证据：恢复后两帧确认才再按键，按键前仍会检查遮挡，
+        # 仍被遮挡就再等一次。总超时照常计时，画面丢失不计等待时间。
+        nonlocal last_pair, last_seen, last_clock
+        attack_hold.stop()
+        decision.interrupt()
+        began = monotonic()
+        cover_retry.pause(error)
+        waited = monotonic() - began
+        last_pair, last_seen, last_clock = last_pair+waited, last_seen+waited, last_clock+waited
 
     attack_hold = AttackHold()
     # 历练寻敌实验：默认关闭；开启也只记录意图，不发送任何输入。旅馆和独立战斗不创建。
@@ -857,8 +891,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     last_pair = now
                 elif now - last_pair > HOTEL_HUD_SECONDS:
                     return HOTEL_HUD_TIMEOUT
-            # 遮挡期间不按任何键，也不用这段画面作证据。发现时已中断旧证据，消失后重新确认两帧。
-            action = None if attack_hold.covered() else decision.next_action(state, options, now)
+            action = decision.next_action(state, options, now)
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
@@ -903,21 +936,30 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
+
+                def attempted():
+                    stamp = monotonic()
+                    evidence.attempted(action, stamp)
+                    decision.attempted(action, stamp)
+
                 started = False
+                try:
+                    if action == 'attack':
+                        started = attack_hold.start(native, guard)
+                    else:
+                        send_action(native, action, guard, on_attempt=attempted)
+                except CursorCovered as error:
+                    decision.not_sent(action)
+                    wait_cover(error)
+                    continue
+                if cover_retry.count:
+                    cover_retry.clear()
+                    task.info_set('窗口遮挡复核', '已恢复，继续当前战斗')
                 if action == 'attack':
-                    started = attack_hold.start(native, guard)
-                    if attack_hold.covered_since is not None:
-                        decision.interrupt()
-                        task.info_set('光标遮挡', '普攻时光标处被其他窗口遮挡，已松键复查')
                     attacks += int(started)
                     held_frames += 1
                     total += int(started)
                 else:
-                    def attempted():
-                        stamp = monotonic()
-                        evidence.attempted(action, stamp)
-                        decision.attempted(action, stamp)
-                    send_action(native, action, guard, on_attempt=attempted)
                     total += 1
                     if action == 'parry':
                         parries += 1

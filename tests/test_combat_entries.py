@@ -16,6 +16,7 @@ from unittest.mock import patch
 try:
     import numpy as np
     from src.daily_flow.modules import combat
+    from src.daily_flow.window_retry import RetryExhausted, WindowTemporarilyBlocked
     from tests.test_combat_parry_timing import DT, Sim, frames
 except ModuleNotFoundError as error:
     if error.name != 'numpy':
@@ -83,6 +84,7 @@ PARRY = {'combat_parry_icon': (960, 705), 'combat_parry_text': (960, 737)}
 DODGE = {'combat_dodge_key': (960, 705), 'combat_dodge_text': (960, 735)}
 SCENES = {
     'A': HUD,                                                       # 战斗，无提示
+    'L': {**HUD, 'combat_lock_hint': (1820, 550)},                  # 右侧有锁敌说明
     'P': {**HUD, **PARRY}, 'D': {**HUD, **DODGE}, 'B': {**HUD, **PARRY, **DODGE},
     'K': {**HUD, 'combat_parry_icon': (960, 705)},                  # 普通右键图标，没有「化解」
     'S': {**HUD, 'combat_dodge_key': (960, 705)},                   # 中央常驻 Shift 键帽，没有「闪避」
@@ -93,15 +95,20 @@ SCENES = {
 
 
 def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at=None, event=None,
-         until=float('inf')):
-    """返回 (sim, 结束信息或异常, 信息栏)。event 在 at 秒发生（until 秒结束）：focus/f10/pause/covered/window/error。"""
+         covers=(), fail_release=0):
+    """返回 (sim, 结束信息或异常, 信息栏)。
+
+    event 自 at 秒起发生：focus/f10/takeover/identity/pause/window/error。covers：[(起, 止)] 光标处被其他窗口遮挡。
+    fail_release：前几次松键抛出异常。
+    """
     sim = Sim()
     pending = iter(sequence)
     scene = ['A']
     shown = Info()
     window = SimpleNamespace(hwnd=7)
     config = config or settings(entry)
-    happened = lambda name: event == name and at <= sim.now < until
+    happened = lambda name: event == name and sim.now >= at
+    covered = lambda: any(start <= sim.now < end for start, end in covers)
     present = lambda key: key.removeprefix('sp_auto_') not in missing and (
         not key.endswith('_prompt') or key.removeprefix('sp_auto_') in local)
     features = SimpleNamespace(feature_exists=present, check_size=lambda frame: True, feature_dict={
@@ -111,20 +118,44 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
 
     def check():
         if happened('focus') or happened('f10'):
-            raise RuntimeError('失焦' if event == 'focus' else '按下 F10')
+            raise (WindowTemporarilyBlocked('失焦') if event == 'focus' else RuntimeError('按下 F10'))
+        if happened('identity'):
+            raise RuntimeError('窗口、进程或客户区发生变化')
 
     def clickable():
         check()
         assert not sim.down, f'{sim.down} 仍按住时又要按键'  # 与真实 clickable 相同：有键按下即拒绝
+        if happened('takeover'):
+            raise RuntimeError('检测到按键或鼠标按下')
 
-    device = SimpleNamespace(press=sim.press, release=sim.release)
+    def sleep(seconds):
+        executor.paused = executor.paused or happened('pause_now')
+        # 循环末尾的短等待已由帧时间表示；其余是遮挡复核的等待，需要让时钟前进。
+        if seconds not in (.02, .065):
+            if happened('error'):
+                raise RuntimeError('等待异常')
+            sim.advance(sim.now + seconds)
+
+    failures = [fail_release]
+
+    def release(button):
+        if failures[0]:
+            failures[0] -= 1
+            raise OSError('松键失败')
+        sim.release(button)
+
+    device = SimpleNamespace(press=sim.press, release=release)
     native = SimpleNamespace(hwnd_window=window, target=7, size=(1920, 1080), point=None, check=check,
-                             clickable=clickable, _key_controller=lambda key: (device, key),
+                             clickable=clickable, _wait_keys_clear=lambda guard, **_: clickable(),
+                             _key_controller=lambda key: (device, key),
                              get_mouse_button=lambda key: key)
 
     def next_frame():
         try:
             moment, scene[0] = next(pending)
+            if sim.now - moment > 1:  # 等待复核期间的画面已经过去
+                while moment < sim.now:
+                    moment, scene[0] = next(pending)
             sim.advance(moment)
         except StopIteration:
             scene[0] = 'C' if entry == '旅馆' else 'W'
@@ -157,9 +188,9 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
 
     system = {'win32api': SimpleNamespace(GetAsyncKeyState=lambda _: 0),
               'win32gui': SimpleNamespace(GetCursorPos=lambda: (960, 540), ScreenToClient=lambda h, p: p,
-                                          WindowFromPoint=lambda p: 99 if happened('covered') else 7),
+                                          WindowFromPoint=lambda p: 99 if covered() else 7),
               'pynput': SimpleNamespace(mouse=SimpleNamespace(Controller=lambda: device))}
-    task = SimpleNamespace(executor=executor, config=config, sleep=lambda _: None, next_frame=next_frame,
+    task = SimpleNamespace(executor=executor, config=config, sleep=sleep, next_frame=next_frame,
                            ocr=ocr, info_set=shown.show)
     hold = combat.AttackHold(timer_factory=sim.timer)
     with patch.dict('sys.modules', system), patch('time.monotonic', side_effect=lambda: sim.now), \
@@ -441,7 +472,7 @@ class HotelSupplementTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
 class ReleaseTests(unittest.TestCase):
-    STOPS = {'focus': '失焦', 'f10': 'F10', 'pause': '暂停', 'covered': '遮挡', 'window': '发生变化', 'error': '取帧异常'}
+    STOPS = {'focus': '失焦', 'f10': 'F10', 'pause': '暂停', 'window': '发生变化', 'identity': '发生变化', 'error': '取帧异常'}
 
     def test_stop_conditions_release_every_key_without_resuming(self):
         # 普攻按住时、右键按住时（0.20 秒派发，按住 0.045 秒）各中断一次。
@@ -453,63 +484,9 @@ class ReleaseTests(unittest.TestCase):
                         self.assertIsInstance(result, RuntimeError)
                         self.assertIn(reason, str(result))
                         self.assertEqual(sim.down, set())
-                        # 遮挡在防御键按住期间不复查，下一次按普攻前才发现；其余情况此后不得再按下。
                         self.assertEqual([e for e in sim.events if e[1] == 'down' and e[0] > at], [])
                         if spec == '30A':
                             self.assertLessEqual(lefts(sim, 'up')[-1]-at, DT)
-
-    def test_brief_cover_releases_then_resumes_on_two_fresh_frames(self):
-        # 0.32 秒那帧发现遮挡。until 之后的首帧只作第一个样本，再下一帧才按下。
-        for until, resumed in ((.34, .40), (.42, .48)):
-            for entry in ENTRIES:
-                with self.subTest(entry=entry, until=until):
-                    sim, result, _ = play(entry, frames('20A'), at=.30, until=until, event='covered')
-                    self.assertNotIsInstance(result, Exception, result)
-                    self.assertEqual(lefts(sim, 'up')[0], .32)
-                    self.assertEqual(lefts(sim), [.04, resumed])
-                    self.assertEqual(sim.down, set())
-
-    def test_nothing_is_pressed_while_covered_and_lasting_cover_stops(self):
-        for spec in ('30A', '9A 20P', '9A 20D'):
-            for entry in ENTRIES:
-                with self.subTest(entry=entry, spec=spec):
-                    sim, result, _ = play(entry, frames(spec), at=.30, event='covered')
-                    self.assertIsInstance(result, RuntimeError)
-                    self.assertIn('遮挡', str(result))
-                    self.assertEqual(sim.events, [(.04, 'down', 'left'), (.32, 'up', 'left')])
-                    self.assertTrue(.46 <= sim.now-1 <= .54, sim.now-1)  # play 结束前又走了 1 秒
-
-    def test_prompt_after_brief_cover_is_answered(self):
-        for entry in ENTRIES:
-            with self.subTest(entry=entry):
-                sim, _, _ = play(entry, frames('9A 5P 10A'), at=.30, until=.34, event='covered')
-                self.assertEqual(answers(sim), [(.40, 'right')])
-
-    def test_failed_release_on_cover_is_retried_and_never_presses_again(self):
-        sim, covered, calls = Sim(), [False], []
-
-        def release(button):
-            calls.append(button)
-            if len(calls) == 1:
-                raise OSError('松键失败')
-            sim.release(button)
-
-        def controller(button):
-            return SimpleNamespace(press=sim.press, release=release), button
-        controller.cursor_covered = lambda: covered[0]
-        hold = combat.AttackHold(timer_factory=sim.timer)
-        with patch('time.monotonic', side_effect=lambda: sim.now), \
-                patch.object(combat, '_controller', return_value=controller):
-            self.assertTrue(hold.start(None, lambda: None))
-            covered[0] = True
-            self.assertFalse(hold.start(None, lambda: None))
-            with self.assertRaisesRegex(RuntimeError, '释放失败'):
-                hold.check()  # run_combat 每帧开头检查，随即退出并由 stop 重试
-            with self.assertRaisesRegex(RuntimeError, '释放失败'):
-                hold.stop()
-        sim.advance(1)
-        self.assertEqual(sim.down, set())
-        self.assertEqual([kind for _, kind, _ in sim.events], ['down', 'up'])
 
     def test_fight_end_and_card_screen_release_and_do_not_resume(self):
         for entry in ENTRIES:
@@ -528,6 +505,160 @@ class ReleaseTests(unittest.TestCase):
                 sim, _, _ = play(entry, sequence)
                 resumed = [t for t in lefts(sim) if t > .3]
                 self.assertEqual(resumed[:1], [round(2.2+DT, 3)])
+
+
+@unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
+class CoverTests(unittest.TestCase):
+    """光标处被其他窗口遮挡：立即松键，沿用 WindowRetry 每 2 秒看一次新画面、最多 3 次。"""
+    LONG = 250  # 帧，10 秒
+
+    def fight(self, entry, spec, covers, **options):
+        sim, result, shown = play(entry, frames(spec), covers=covers, **options)
+        self.assertEqual(sim.down, set())
+        for t, kind, key in sim.events:
+            if kind == 'down':
+                self.assertFalse(any(a <= t < b for a, b in covers), f'遮挡期间按下 {key}：{sim.events}')
+        downs, ups = ([key for _, kind, key in sim.events if kind == k] for k in ('down', 'up'))
+        self.assertEqual(sorted(downs), sorted(ups), '每次按下恰好松开一次')
+        return sim, result, shown
+
+    def test_cover_durations(self):
+        # 0.32 秒发现，此后约每 2 秒看一次新画面，确认两帧、按键前再查遮挡。
+        for length, resumed in ((.1, 2.36), (.5, 2.36), (1, 2.36), (3, 4.40), (7, None)):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, length=length):
+                    sim, result, shown = self.fight(entry, f'{self.LONG}A', [(.3, .3+length)])
+                    self.assertAlmostEqual(lefts(sim, 'up')[0], .32)
+                    if resumed is None:
+                        self.assertIsInstance(result, RetryExhausted)
+                        self.assertEqual(lefts(sim), [.04])
+                        self.assertTrue(6.3 <= sim.now-1 <= 6.5, sim.now-1)  # play 结束前又走了 1 秒
+                    else:
+                        self.assertNotIsInstance(result, Exception, result)
+                        self.assertAlmostEqual(lefts(sim)[1], resumed, delta=2*DT)
+                        self.assertEqual(shown['窗口遮挡复核'], '已恢复，继续当前战斗')
+
+    def test_cover_found_before_a_defence_key_also_waits(self):
+        # 提示出现、普攻已松开时才遮挡：右键和 Shift 都不按，恢复后照常响应新提示。
+        for kind, key in (('P', 'right'), ('D', 'shift')):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, kind=kind):
+                    sim, result, _ = self.fight(entry, f'4A 5{kind} 70A 5{kind} 20A', [(.17, 1.2)])
+                    self.assertNotIsInstance(result, Exception, result)
+                    self.assertEqual([k for _, k in answers(sim)], [key])
+                    self.assertGreater(answers(sim)[0][0], 3)
+
+    def test_opening_lock_blocked_by_cover_is_sent_after_recovery(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                config = dict(settings(entry), **{combat.LOCK_ONCE: True})
+                sim, result, _ = self.fight(entry, '100L', [(0, 1.)], config=config)
+                self.assertNotIsInstance(result, Exception, result)
+                self.assertEqual([key for _, kind, key in sim.events if kind == 'down'][:2], ['middle', 'left'])
+
+    def test_skill_blocked_by_cover_can_be_sent_later(self):
+        for flag, option in combat.SkillEvidence.FLAGS.items():
+            decision = combat.Decision()
+            ready = dict(page='combat', timed=True, layout=0, parry=False, dodge=False,
+                         ultimate_ready=False, skill_ready=False)
+            ready[flag] = True
+            sent = [decision.next_action(ready, {option: True}, t) for t in (0, .05)]
+            decision.not_sent(flag)
+            decision.interrupt()
+            sent += [decision.next_action(ready, {option: True}, t) for t in (2.1, 2.15, 2.2)]
+            self.assertEqual(sent, [None, flag, None, flag, None])
+
+    def test_answered_prompt_is_not_repeated_by_a_cover(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, result, _ = self.fight(entry, '4A 5P 100A', [(.5, 1.5)])
+                self.assertNotIsInstance(result, Exception, result)
+                self.assertEqual([k for _, k in answers(sim)], ['right'])
+
+    def test_intermittent_cover(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry, case='每次复核都碰上遮挡'):
+                _, result, _ = self.fight(entry, f'{self.LONG}A', [(.3, 1.), (2., 3.), (4., 5.), (6., 7.)])
+                self.assertIsInstance(result, RetryExhausted)
+            with self.subTest(entry=entry, case='恢复并成功按键后重新计数'):
+                covers = [(.3+3*i, 1.3+3*i) for i in range(5)]
+                sim, result, _ = self.fight(entry, '450A', covers)
+                self.assertNotIsInstance(result, Exception, result)
+                self.assertEqual(len(lefts(sim)), 6)
+
+    def test_stop_conditions_during_the_wait_stop_at_once(self):
+        stops = {'f10': 'F10', 'takeover': '按键或鼠标', 'identity': '发生变化', 'focus': '失焦',
+                 'pause_now': '暂停', 'error': '异常'}
+        for event, reason in stops.items():
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, event=event):
+                    sim, result, _ = self.fight(entry, f'{self.LONG}A', [(.3, 1.3)], at=1., event=event)
+                    self.assertIsInstance(result, RuntimeError)
+                    self.assertIn(reason, str(result))
+                    self.assertEqual(lefts(sim), [.04])
+                    self.assertLessEqual(sim.now-1, 1.11)  # play 结束前又走了 1 秒
+
+    def test_total_timeout_keeps_running_during_the_wait(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                config = dict(settings(entry), **{'总超时（秒）': 10})
+                sim, result, _ = self.fight(entry, '300A', [(8.5, 20)], config=config)
+                self.assertIn('总超时', str(result))
+                self.assertAlmostEqual(sim.now-1, 10, delta=.1)
+
+    def test_fight_ending_while_covered_sends_nothing_more(self):
+        for entry in ENTRIES:
+            for until in (1.3, 20):  # 遮挡先消失，或一直都在
+                with self.subTest(entry=entry, until=until):
+                    end = 'C' if entry == '旅馆' else 'W'
+                    sim, result, _ = self.fight(entry, f'15A {self.LONG}{end}', [(.3, until)])
+                    self.assertNotIsInstance(result, Exception, result)
+                    self.assertIn('选卡' if entry == '旅馆' else '完成', result)
+                    self.assertEqual(lefts(sim), [.04])
+                    self.assertLess(sim.now-1, 2.5)
+
+    def test_failed_release_on_cover_is_retried_and_never_presses_again(self):
+        sim, covered, calls = Sim(), [False], []
+
+        def release(button):
+            calls.append(button)
+            if len(calls) == 1:
+                raise OSError('松键失败')
+            sim.release(button)
+
+        def controller(button):
+            return SimpleNamespace(press=sim.press, release=release), button
+        controller.cursor_covered = lambda: covered[0]
+        hold = combat.AttackHold(timer_factory=sim.timer)
+        with patch('time.monotonic', side_effect=lambda: sim.now), \
+                patch.object(combat, '_controller', return_value=controller):
+            self.assertTrue(hold.start(None, lambda: None))
+            covered[0] = True
+            with self.assertRaises(WindowTemporarilyBlocked):
+                hold.start(None, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '释放失败'):
+                hold.stop()  # 重试松键，仍报告异常：run_combat 随即停止，不进入复核
+        sim.advance(1)
+        self.assertEqual(sim.down, set())
+        self.assertEqual([kind for _, kind, _ in sim.events], ['down', 'up'])
+
+    def test_failed_release_on_cover_stops_instead_of_waiting(self):
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, result, _ = self.fight(entry, '100A', [(.3, 1.3)], fail_release=1)
+                self.assertIn('释放失败', str(result))
+                self.assertLess(sim.now-1, .4)
+                self.assertEqual(lefts(sim), [.04])
+
+    def test_wait_does_not_count_as_a_lost_fight_or_a_slow_capture(self):
+        # 约 4.4 秒复核结束，画面读不出直到 8.6 秒：不能把等待算进独立战斗 6 秒的丢失上限。
+        for entry in ENTRIES:
+            with self.subTest(entry=entry):
+                sim, result, shown = self.fight(entry, '105A 110U 20A', [(.3, 3.)])
+                self.assertNotIn('消失', str(result))
+                self.assertGreater(lefts(sim)[-1], 8.5)
+                self.assertNotIn('取帧过慢', shown)
+                self.assertIn('间隔超限 0 次', shown['旅馆战斗帧统计' if entry == '旅馆' else '战斗帧统计'])
 
 
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
