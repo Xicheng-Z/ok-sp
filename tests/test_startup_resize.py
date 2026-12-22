@@ -722,6 +722,158 @@ class LateSizeTest(StartHarness):
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class ConsecutiveFrameTest(StartHarness):
+    """两张新帧须连续取自同一窗口、同一尺寸；中间有任何变化都重新计数。"""
+
+    A, B = FULL_HD, (1600, 900)
+    MODES = ((None, True), (FULL_HD, False))   # 自动调窗、--resize
+
+    def scripted(self, size, resize, auto, on_frame, **options):
+        """on_frame(n) 在第 n 次取帧之后执行，返回值不是 None 时代替画面。"""
+        desktop = self.build(size, resize=resize, auto=auto, **options)
+        frame, self.frames = desktop.frame, []
+
+        def grab():
+            shown = (desktop.hwnd, desktop.pid, desktop.size)
+            result = frame()
+            change = on_frame(len(self.frames) + 1)
+            if change is not None:
+                shown = result = None
+            self.frames.append(shown)
+            return result
+        desktop.frame = grab
+        return desktop
+
+    def assert_two_frames_of(self, size):
+        self.assertTrue(self.approved, self.error())
+        self.assertEqual(self.approved[0].size, size)
+        self.assertEqual(self.frames[-2:], [(HWND, 7, size)] * 2)
+
+    def test_another_supported_size_starts_the_count_again(self):
+        # 自动调窗接受任何受支持的尺寸，A 的一帧不能与 B 的一帧相加。
+        for changes, final, count in (({1: self.B}, self.B, 3), ({1: self.B, 2: self.A}, self.A, 4),
+                                      ({1: self.B, 2: self.A, 3: self.B}, self.B, 5)):
+            with self.subTest(changes=changes):
+                desktop = self.scripted(
+                    SMALL, None, True, lambda n: setattr(desktop, 'size', changes.get(n, desktop.size)))
+                self.start()
+                self.assert_two_frames_of(final)
+                self.assertEqual(len(self.frames), count)
+
+    def test_alternating_supported_sizes_never_start(self):
+        for resize, auto in self.MODES:
+            with self.subTest(resize=resize):
+                desktop = self.scripted(SMALL, resize, auto, lambda n: setattr(
+                    desktop, 'size', self.B if desktop.size == self.A else self.A))
+                self.assertFalse(self.start())
+                self.assert_stopped('调窗后未能确认.*(变化|不一致|客户区仍为)')
+                self.assertLess(desktop.now, 60)
+
+    def test_missing_frame_between_two_good_ones_restarts_the_count(self):
+        for resize, auto in self.MODES:
+            with self.subTest(resize=resize):
+                desktop = self.scripted(SMALL, resize, auto, lambda n: False if n == 2 else None)
+                self.start()
+                self.assert_two_frames_of(self.A)
+                self.assertEqual(len(self.frames), 4)
+
+    def test_window_or_capture_gap_between_frames_restarts_the_count(self):
+        def restore(name, value):
+            return lambda desktop: self.at(desktop.now + .3, lambda: setattr(*self.holder(name), value))
+        for name, broken, good in (('iconic', True, False), ('pos_valid', False, True), ('exists', False, True)):
+            for resize, auto in self.MODES:
+                with self.subTest(name=name, resize=resize):
+                    def gap(n):
+                        if n == 1:
+                            setattr(*self.holder(name), broken)
+                            restore(name, good)(desktop)
+                    desktop = self.scripted(SMALL, resize, auto, gap)
+                    ready = self.windows._capture_ready
+                    self.windows._capture_ready = lambda c, w=None: self.window.exists and ready(c, w)
+                    self.start()
+                    self.assert_two_frames_of(self.A)
+                    self.assertEqual(len(self.frames), 3)
+
+    def holder(self, name):
+        return (self.desktop if name == 'iconic' else self.window), name
+
+    def test_device_error_after_confirmation_restarts_the_count(self):
+        for resize, auto in self.MODES:
+            with self.subTest(resize=resize):
+                self.scripted(SMALL, resize, auto, lambda n: None)
+                self.ctrl.check_device_error.side_effect = ['Capture failed', None]
+                self.start()
+                self.assert_two_frames_of(self.A)
+                self.assertEqual(len(self.frames), 4)
+
+    def test_long_device_error_does_not_use_up_the_resize_limit(self):
+        desktop = self.scripted(SMALL, None, True, lambda n: None)
+        self.ctrl.check_device_error.side_effect = lambda: 'busy' if desktop.now < 30 else None
+        self.start()
+        self.assert_two_frames_of(self.A)
+
+    def test_request_losing_its_size_after_confirmation_stops_in_time(self):
+        # 确认两帧后游戏又改成别的尺寸，再调一次后仍被改掉：按宽限时间停止，不等满总时限。
+        desktop = self.scripted(SMALL, FULL_HD, False, lambda n: None, timeout=120.0)
+        self.ctrl.check_device_error.side_effect = lambda: setattr(desktop, 'size', self.B)
+        self.assertFalse(self.start())
+        self.assert_stopped('调窗后.*客户区仍为 1600×900')
+        self.assertEqual(len(desktop.resizes), 2)
+        self.assertLess(desktop.now, 40)
+
+    def test_size_changing_between_the_last_frame_and_the_final_check(self):
+        for size, resize, auto in ((SMALL, None, True), (SMALL, FULL_HD, False), (FULL_HD, None, False)):
+            with self.subTest(size=size, resize=resize):
+                desktop = self.scripted(size, resize, auto, lambda n: None)
+                changes = [self.B]
+                self.ctrl.check_device_error.side_effect = lambda: (
+                    setattr(desktop, 'size', changes.pop()) if changes else None)
+                self.assertTrue(self.start(), self.error())
+                if size == SMALL:
+                    self.assert_two_frames_of(self.A if resize else self.B)
+                    self.assertEqual(len(self.frames), 4)
+                else:   # 没有调窗：不额外取帧，但新尺寸须重新稳定
+                    self.assertEqual((self.approved[0].size, self.frames), (self.B, []))
+                    self.assertGreaterEqual(desktop.now, .9)
+
+    def test_no_request_never_starts_while_the_size_keeps_changing(self):
+        desktop = self.build(self.A, timeout=10.0)
+        wait = self.ctrl.exit_event.wait
+        self.ctrl.exit_event.wait = lambda s: (
+            wait(s), setattr(desktop, 'size', self.B if desktop.size == self.A else self.A))
+        self.assertFalse(self.start())
+        self.assert_stopped('超时')
+
+    def test_unchanged_window_starts_after_exactly_two_frames(self):
+        for resize, auto in self.MODES:
+            with self.subTest(resize=resize):
+                self.scripted(SMALL, resize, auto, lambda n: None)
+                self.start()
+                self.assert_two_frames_of(self.A)
+                self.assertEqual(len(self.frames), 2)
+
+
+class FrameCountRuleTest(unittest.TestCase):
+    @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+    def test_any_identity_or_size_change_restarts_the_count(self):
+        from dataclasses import make_dataclass, replace
+        from src.startup_resize import StartupResize
+        Target = make_dataclass('Target', ('hwnd', 'pid', 'started', 'path', 'size'), frozen=True)
+        first = Target(HWND, 7, 1.0, PATH, FULL_HD)
+        for change in ({'hwnd': OTHER}, {'pid': 8}, {'started': 2.0}, {'path': 'x'}, {'size': (1600, 900)}):
+            with self.subTest(change=change):
+                sizing = StartupResize(None, lambda: True)
+                sizing.resized(FULL_HD, 0.0, .4)
+
+                def confirm(target):
+                    window = SimpleNamespace(hwnd=target.hwnd, width=target.size[0], height=target.size[1])
+                    return sizing.confirm(window, target, lambda: np.zeros((*target.size[::-1], 3), np.uint8))
+                second = replace(first, **change)
+                self.assertEqual([confirm(t) for t in (first, second, first, second, second)],
+                                 [False, False, False, False, True])
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class FocusDuringResizeTest(StartHarness):
     def test_resize_wait_sends_nothing_and_input_layer_still_blocks(self):
         """调窗等待期间游戏在后台且被遮挡：不切前台、不创建输入；开始后由输入层拒绝。"""

@@ -480,9 +480,10 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     communicate.notification.emit(messages[result], '白银之城启动', False, True, 'start', None, None)
             target = verify_client(match)
             if target is None:
-                previous = None
+                previous = None  # 再次出现时按变化处理，重新稳定并重新计帧
             elif target != previous:
                 previous, stable_since = target, now
+                sizing.interrupted()
                 reason = unsupported_reason(target.size) or reason
             elif now - stable_since < stable_for:
                 pass
@@ -523,8 +524,10 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                                 communicate.starting_emulator.emit(True, None, 0)
                                 return True
                         reason = error or '窗口身份已变化，等待再次核验。'
+                        sizing.interrupted(reason)
                 else:
                     reason = '已找到游戏窗口，等待 WGC。请保持窗口可见且未最小化。'
+                    sizing.interrupted(reason)
                     if now >= next_refresh:
                         _clear_stale_selected(manager)
                         manager.do_refresh(True)

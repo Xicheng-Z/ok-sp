@@ -56,24 +56,33 @@ class StartupResize:
         self.reason = ''
         self._reached = False  # 最近一次调窗后，客户区达到过目标
         self._deadline = None
-        self._gate, self._fresh = FrameGate(), 0
+        # 连续新帧数，只对 _counted 这一个窗口和客户区有效。_gate 始终保留上一帧，拒绝重复画面。
+        self._gate, self._fresh, self._counted = FrameGate(), 0, None
 
     def _not_confirmed(self, reason):
         self._fresh = 0
         self.reason = reason
         return False
 
+    def interrupted(self, reason='窗口或客户区仍在变化'):
+        """窗口、客户区或截图状态有变化，或取帧中断：已计的帧作废，须重新连续取得。"""
+        if self.resizes:
+            self._not_confirmed(reason)
+
     def accepts(self, size):
         """--resize 只接受指定尺寸；其余情况接受任何受支持的尺寸。"""
         return size == self.requested if self.requested is not None else supported_size(size)
+
+    def _start_deadline(self, now, stable_for):
+        if self.resizes and self._deadline is None:
+            self._deadline = now + stable_for + CONFIRM_SECONDS
 
     def plan(self, size, now, stable_for):
         """按已核实窗口的客户区决定下一步；BLOCKED 时原因见 reason。"""
         if self.accepts(size):
             if self.requested is not None and not self.resizes:
                 return RESIZE  # 尺寸已符合时原生接口不动窗口，只开启尺寸保持
-            if self.resizes and self._deadline is None:
-                self._deadline = now + stable_for + CONFIRM_SECONDS
+            self._start_deadline(now, stable_for)
             return READY
         if self.resizes:
             if self._reached and self.resizes < MAX_RESIZES:
@@ -82,6 +91,8 @@ class StartupResize:
             self._not_confirmed(f'调窗后客户区仍为 {_text(size)}{wanted}。可能是屏幕放不下或游戏拒绝，请在游戏内调整分辨率')
             if self.requested is None:
                 self._deadline = None  # 自动调窗在正常启动时限内继续等待
+            else:
+                self._start_deadline(now, stable_for)
             return BLOCKED
         if self.requested is not None or self.auto_enabled():
             return RESIZE
@@ -111,6 +122,8 @@ class StartupResize:
         """调过窗时，每次取一张新帧核对，连续 CONFIRM_FRAMES 张一致才返回 True。"""
         if not self.resizes:
             return True
+        if target != self._counted:
+            self._fresh, self._counted = 0, target
         if not self.window_agrees(window, target):
             return False
         try:
@@ -123,9 +136,12 @@ class StartupResize:
             return self._not_confirmed(str(exc))
         self._fresh += 1
         self.reason = '等待调窗后的画面稳定'
-        return self._fresh >= CONFIRM_FRAMES
+        if self._fresh < CONFIRM_FRAMES:
+            return False
+        self._deadline = None  # 已确认；若之后又中断，重新计时
+        return True
 
     def check_deadline(self, now):
         """超过时限仍未确认时停止，不带着旧尺寸继续。"""
-        if self._deadline is not None and now >= self._deadline and self._fresh < CONFIRM_FRAMES:
+        if self._deadline is not None and now >= self._deadline:
             raise RuntimeError(f'调窗后未能确认窗口与截图尺寸一致，未运行任务。{self.reason}')
