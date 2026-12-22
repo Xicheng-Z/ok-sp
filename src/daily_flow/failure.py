@@ -6,58 +6,117 @@
 from dataclasses import dataclass
 from enum import Enum
 import re
+from unicodedata import normalize
+from urllib.parse import unquote
 
 from src.daily import Observation
-from src.daily_flow.journal import classify_block
+from src.daily_flow.journal import PendingOperationError, classify_block
 
 # ---- 脱敏。显示、复制和保存共用。 ----
 HIDDEN, HIDDEN_PATH, HIDDEN_DIGITS = '〈已隐藏〉', '〈本地路径〉', '〈数字已隐藏〉'
 HIDDEN_WORDS, HIDDEN_LONG = '〈识别文字已隐藏〉', '〈长文本已省略〉'
-_RECORD_FILE = re.compile(r'(?<![A-Za-z0-9_.\-\\/])(?:daily-pending[A-Za-z0-9_.-]{0,60}\.json|estate-pending\.txt)'
-                          r'(?![A-Za-z0-9_.\-\\/])')
-_STAMP = re.compile(r'(?<!\d)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?(?!\d)')
-_KEEP = re.compile(f'{_RECORD_FILE.pattern}|{_STAMP.pattern}')
-_LABEL_END = r'[^\s，。；;、）)」|]+'
-_RULES = (
+# 出现这几种说明整句是自由文字，旁边的内容也无法判断，展示时整句不留。
+_FREE_TEXT = (HIDDEN, HIDDEN_WORDS, HIDDEN_LONG)
+_RECORD_FILE = (r'(?<![A-Za-z0-9_.\-\\/])(?:daily-pending[A-Za-z0-9_.-]{0,60}\.json|estate-pending\.txt)'
+                r'(?![A-Za-z0-9_.\-\\/])')
+_STAMP = (r'(?<!\d)20\d\d-[01]\d-[0-3]\d(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)?(?![\d-])')
+_KEEP = re.compile(f'{_RECORD_FILE}|{_STAMP}')
+_CLAUSE = r'[^；;，。\n"\'<>|]{0,400}'  # 路径可能带空格和括号，删到分句为止
+_ID_VALUE = r'(?:\d(?:[ ,._·•-]{0,3}\d){0,40}|[A-Za-z0-9_-]{4,60})'
+# 没有冒号时，后面是状态说明的不当作名字。
+_NOT_STATE = (r'(?!(?:未登录|未知|未确认|未读到|未绑定|未设置|未显示|未通过|已登录|已绑定|失效|异常|错误|不可用|不存在'
+              r'|不一致|无效|为空))')
+_NAME = r'(?:玩家名|玩家昵称|昵称|角色名|用户名|账号名?|帐号名?|username|account)'
+# 每条都限定长度，避免异常长的文字拖住界面。
+_RULES = tuple((re.compile(pattern, re.I), shown) for pattern, shown in (
     # 识别文字没有固定格式：有标注的整段去掉。
-    (re.compile(r'(?:(?<!未)识别到|识别文字|识别结果|识别原文|读到|邮件正文|正文|OCR(?:\s*(?:原文|文字|结果|全文))?)'
-                r'\s*[:：=\s][^；;\n]*', re.I), HIDDEN_WORDS),
-    (re.compile(r'(?:authorization|cookie)\s*[:：=][^；;\n]*', re.I), HIDDEN),
-    (re.compile(r'\bbearer\s+\S+', re.I), HIDDEN),
-    (re.compile(r'(?:access[_-]?token|token|api[_-]?key|secret|password|passwd|密码|密钥|口令|兑换码)'
-                r'\s*[:：=]?\s*[^\s，。；;、）)」\u4e00-\u9fff]+', re.I), HIDDEN),
-    (re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'), HIDDEN),
-    (re.compile(r'\buid\s*[:：=]?\s*[\d\s-]*\d', re.I), HIDDEN),
-    (re.compile(r'(?:玩家名|玩家昵称|昵称|角色名|用户名|账号名?|帐号名?|username|account)(?:\s*[:：=]\s*|\s+)'
-                + _LABEL_END, re.I), HIDDEN),
-    (re.compile(r'玩家\s*[:：=]\s*' + _LABEL_END), HIDDEN),
-    # 盘符路径可能带空格和括号，删到分句为止。
-    (re.compile(r'(?<![A-Za-z])[A-Za-z]:[\\/][^；;，。\n"\'<>|]*'), HIDDEN_PATH),
-    (re.compile(r'~[\\/]\S*'), HIDDEN_PATH),
-    (re.compile(r'[^\s=，。；：、（）()「」]*(?:\\|/[^\s/，。；（）()]*/)[^\s，。；（）()「」]*'), HIDDEN_PATH),
-    (re.compile(r'(?<!\d)\d{3}(?:[ -]\d{3}){2,}(?!\d)'), HIDDEN_DIGITS),
-    (re.compile(r'\d{6,}'), HIDDEN_DIGITS),
-    (re.compile(r'(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}'), HIDDEN),
-)
+    (r'(?:(?<!未)(?:识别到|识别为|识别成|读到)|识别文字|识别结果|识别原文|正文|OCR(?: ?(?:原文|文字|结果|全文))?)'
+     r' ?[:：=“"「『][^；;\n]{0,4000}', HIDDEN_WORDS),
+    (r'(?:(?<!未)(?:识别到|识别为|识别成|读到)|识别文字|识别结果|识别原文|正文|OCR ?(?:原文|文字|结果|全文)) '
+     + _NOT_STATE + r'(?!\d)[^；;\n]{1,4000}', HIDDEN_WORDS),
+    (r'(?:authorization|cookie) ?[:：=][^；;\n]{0,4000}', HIDDEN),
+    (r'\bbearer \S{1,400}', HIDDEN),
+    (r'(?:access[_-]?token|token|api[_-]?key|secret|password|passwd|密码|密钥|口令|兑换码)'
+     r' ?[:：=]? ?[^\s，。；;、）)」\u4e00-\u9fff]{1,400}', HIDDEN),
+    (r'(?<![A-Za-z0-9])(?:(?:sk|pk|rk)-|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza|eyJ)[A-Za-z0-9_.-]{4,400}', HIDDEN),
+    (r'[\w.+-]{1,64} ?(?:@|\(at\)|\[at\]| at ) ?[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,4}', HIDDEN),
+    # 路径
+    (r'file:\S{0,400}|https?://\S{0,400}', HIDDEN_PATH),
+    (r'(?<![A-Za-z])[A-Za-z][:：][\\/]' + _CLAUSE, HIDDEN_PATH),
+    (r'(?<![:/\w])//(?=[\w.])' + _CLAUSE, HIDDEN_PATH),
+    (r'(?<![\w./])/(?=[\w. -]{0,80}[A-Za-z_])(?:(?:home|Users|mnt|root|var|tmp|opt|usr|etc|media|private|data|srv|run'
+     r'|Volumes)(?![A-Za-z])|[\w. -]{1,80}/)' + _CLAUSE, HIDDEN_PATH),
+    (r'(?<![A-Za-z])(?:Users|home)[\\/]' + _CLAUSE, HIDDEN_PATH),
+    (r'(?<![\w~])~(?:[\\/]|[A-Za-z_])' + _CLAUSE, HIDDEN_PATH),
+    (r'(?<![^\s=，。；：、（）()「」\\])[^\s=，。；：、（）()「」\\]{0,80}\\' + _CLAUSE, HIDDEN_PATH),
+    (r'(?:用户目录|主目录) ?[:：=]? ?[^\s，。；;、）)」|]{1,60}', HIDDEN_PATH),
+    # 账号和名字
+    (r'(?:(?:用户|玩家|角色|账号|帐号|游戏) ?ID|(?<![A-Za-z])UID) ?[(（:：=#号为是]{0,3} ?' + _ID_VALUE + r' ?[)）]?', HIDDEN),
+    (r'(?:' + _NAME + r'|玩家) ?[:：=] ?[^，。；;、）)」|\n]{1,60}', HIDDEN),
+    (_NAME + r' ' + _NOT_STATE + r'[^\s，。；;、）)」|]{1,60}', HIDDEN),
+    (r'(?:玩家昵称|昵称|玩家名|角色名)' + _NOT_STATE + r'[^\s，。；;、（）()「」|]{1,60}', HIDDEN),
+))
+# 没有标注的长数字，含用单个分隔符拆开的；带单位且不超过 8 位的是游戏内数量，保留。
+_DIGITS = re.compile(r'(?<![\d/.])\d(?:(?: - |[ ,._·•-])?\d){5,60}(?![\d/])')
+_UNIT = re.compile(r' ?(?:金币|道具|经验|足迹|精力|行程|线索|点|次|秒|分|场|个|枚|张|帧|px|%)')
+_LONG_KEY = re.compile(r'(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}')
 _LONG_RUN = re.compile(r'[^；;，。、：:（）()「」\n]{61,}')
+_ESCAPED = re.compile(r'%[0-9A-Fa-f]{2}')
+_INVISIBLE = re.compile('[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]')
+_DASHES = re.compile('[\u2010-\u2015\u2212]')
+_DISPLAY = frozenset('，：；（）！？')  # 中文标点只影响显示，不折成半角
 DETAIL_LIMIT = 300
+_INPUT_LIMIT = 4000
+
+
+def _fold(text):
+    """全角或变体字母、数字和路径符号折成半角，去掉不可见字符，解开百分号转义，合并连续空格。"""
+    if not text.isascii():
+        text = _DASHES.sub('-', _INVISIBLE.sub('', text))
+        text = ''.join(new if char not in _DISPLAY and not char.isascii() and len(new := normalize('NFKC', char)) == 1
+                       and new.isascii() else char for char in text)
+    for _ in range(3):  # 多次转义也解开
+        if not _ESCAPED.search(text):
+            break
+        text = unquote(text, errors='replace')
+    return re.sub(r'[ \t\u3000]{2,}', ' ', text)
 
 
 def redact(text, limit=None) -> str:
-    """去掉路径、账号、UID、密钥、长数字和识别文字。记录文件名和记录时间保留，供核对使用。"""
+    """去掉路径、账号、UID、密钥、长数字和识别文字。记录文件名、时间、分数和带单位的数量保留。
+
+    没有标注的人名或短识别文字无法识别，由调用方改用已归类的原因。"""
     text = str(text or '')
-    parts, end = [], 0
-    for kept in _KEEP.finditer(text):
-        parts += [_strip(text[end:kept.start()]), kept.group()]
-        end = kept.end()
-    text = ''.join(parts) + _strip(text[end:])
+    if len(text) > _INPUT_LIMIT:
+        text = text[:_INPUT_LIMIT] + '；' + HIDDEN_LONG
+    text = _fold(text)
+    kept = []
+
+    def hold(found):
+        kept.append(found.group())
+        return f'\ue000{chr(0xe100 + len(kept) - 1)}'
+
+    text = _KEEP.sub(hold, re.sub('[\ue000-\uf8ff]', '', text))
+    for pattern, shown in _RULES:
+        text = pattern.sub(shown, text)
+    text = _LONG_KEY.sub(_key, text)
+    text = _DIGITS.sub(_number, text)
+    text = _LONG_RUN.sub(HIDDEN_LONG, text)
+    text = re.sub('\ue000([\ue100-\uf8ff])', lambda found: kept[ord(found.group(1)) - 0xe100], text)
     return text if limit is None or len(text) <= limit else text[:limit - 1] + '…'
 
 
-def _strip(text):
-    for pattern, shown in _RULES:
-        text = pattern.sub(shown, text)
-    return _LONG_RUN.sub(HIDDEN_LONG, text)
+def _key(found):
+    word = found.group()
+    return word if word in _TYPES or word.endswith(('Error', 'Exception')) else HIDDEN
+
+
+def _number(found):
+    digits = sum(char.isdigit() for char in found.group())
+    amount = re.fullmatch(r'\d+|\d{1,3}(?:,\d{3})+', found.group())
+    if amount and digits <= 8 and _UNIT.match(found.string, found.end()):
+        return found.group()
+    return HIDDEN_DIGITS
 
 
 # ---- 状态 ----
@@ -80,6 +139,8 @@ class Kind(str, Enum):
 
 PENDING_KINDS = (Kind.SUBMITTED, Kind.UNCLEAR)
 QUIET_KINDS = (Kind.VERIFIED, Kind.FINISHED)
+NO_RECORD_ACTION = '没有留下待核验记录，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
+NO_RECORD_DAILY = '没有留下待核验记录，重复领取不受保护；先在游戏内核对奖励和消耗，确认前不要再启动'
 PENDING_ACTION = '先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取'
 _ACTIONS = {
     Kind.FOCUS: '把游戏窗口切回前台并移开遮挡，看清停留的画面后再决定是否继续',
@@ -147,6 +208,9 @@ class ResultView(Observation):
     detail: str = ''
     record: str | None = None
     hints: tuple[tuple[str, str], ...] = ()
+    first: str = ''
+    pending: bool = False   # 这次操作可能已发出但没有核验
+    prompted: bool = False  # 随后会有 #143 的受阻提示，详情放进那个窗口
 
 
 @dataclass(frozen=True)
@@ -252,7 +316,8 @@ EXCEPTION = re.compile(r'^\s*(?P<name>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s(?P<text>.*)
 _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
     'RetryExhausted': (Kind.FOCUS, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
-    'PendingOperationError': (Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', PENDING_ACTION),
+    # 出错时可能已点过领取，只凭类型不能说没有提交。
+    'PendingOperationError': (Kind.UNCLEAR, '待核验记录异常，无法确认操作是否已发出', ''),
     'LeaseBusy': (Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动'),
     'UnstableEvidence': (Kind.UNRECOGNIZED, '未取得连续一致的页面', ''),
     'TaskDisabledException': (Kind.TAKEOVER, '任务已手动停止', ''),
@@ -275,7 +340,7 @@ def _match(text) -> Cause | None:
 
 def known_cause(text) -> Cause | None:
     """按已知原文判断，先整句再逐个分句，取最先出现的一条（首次原因）。认不出返回 None。"""
-    text = _TAILS.sub('', str(text or '').strip())
+    text = _TAILS.sub('', str(text or '')[:_INPUT_LIMIT].strip())
     if not text:
         return None
     stage = _STAGE.match(text)
@@ -304,12 +369,17 @@ def type_cause(name) -> Cause | None:
 
 def safe_note(text) -> str:
     """模块说明的展示原文：异常只留已知固定原文或类型名，其余脱敏。"""
-    text = str(text or '')
+    text = str(text or '')[:_INPUT_LIMIT]
     error = EXCEPTION.match(text)
     if error:
         found = known_cause(error['text']) or type_cause(error['name'])
         return found.reason if found else f'运行异常（{redact(error["name"], 40)}）'
-    return redact(text)
+    parts = re.split(r'([；;\n]+)', redact(text))
+    for index in range(0, len(parts), 2):  # 含名字、识别文字的分句整句不留，旁边的字也可能是同一段原文
+        marker = next((mark for mark in _FREE_TEXT if mark in parts[index]), None)
+        if marker:
+            parts[index] = marker
+    return ''.join(parts)
 
 
 def note_cause(note) -> Cause | None:
@@ -330,10 +400,11 @@ def error_cause(error) -> Cause:
 
 
 def _chain(error):
+    """异常本身、明确的起因和处理途中的原异常（__context__），由近到远。"""
     seen = []
-    while error is not None and error not in seen:
+    while error is not None and not any(error is item for item in seen):
         seen.append(error)
-        error = error.__cause__
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
     return seen
 
 
@@ -342,13 +413,27 @@ COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重�
 # claim_once 点击领奖并看完全部新画面后才写这一句，是「已发出」的唯一证据。
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
 COFFEE_RECORD = 'daily-pending-coffee.json'
+_RECORD_BROKEN = Cause(Kind.STOPPED, '待核验记录在领奖期间被改动或无法读取')
 
 
-def coffee_result(outcome, info=None, *, hard_stop=None, kept=False) -> Failure:
+def _claim_began(chain) -> bool:
+    """claim_once 已写下本次领奖记录。只读异常自带的调用现场，不依赖记录文件现在是否还在。"""
+    from src.daily_flow.modules.coffee_reward import claim_once
+    for error in chain:
+        trace = error.__traceback__
+        while trace is not None:
+            if trace.tb_frame.f_code is claim_once.__code__ and trace.tb_frame.f_locals.get('token'):
+                return True
+            trace = trace.tb_next
+    return False
+
+
+def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -> Failure:
     """把 run_activity 的返回文字或抛出的异常整理成统一说明。
 
     info 为本轮任务信息（只取已发出操作后才写入的「当前操作」「活动导航」）；hard_stop 为本轮的手动停止信号；
-    kept 表示本轮新出现了咖啡待核验记录。"""
+    kept 表示本轮新出现、现在仍在的咖啡待核验记录；start 为启动时已有的记录文件名。
+    「未提交」只在能证明没有发出时使用，有疑问一律写「提交结果不明」。"""
     info = info or {}
     done = next((str(info[key]) for key in ('当前操作', '活动导航') if info.get(key)), '')
     step = f'「{redact(done, 24)}」之后' if done else '启动阶段'
@@ -358,20 +443,29 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False) -> Failure:
             found = Cause(Kind.UNKNOWN, safe_note(outcome) or '没有给出原因')
         return _coffee(found, step, kept)
     chain = _chain(outcome)
-    stop = Cause(Kind.TAKEOVER, str(hard_stop)) if hard_stop else None
-    if kept or str(outcome) == COFFEE_KEPT:
-        first = stop or (error_cause(chain[-1]) if len(chain) > 1 else None)
-        sent = any(type(error) is RuntimeError and str(error) == COFFEE_WAITED for error in chain[1:])
+    stop = Cause(Kind.TAKEOVER, str(hard_stop).rstrip('。')) if hard_stop else None
+    if kept or str(outcome) == COFFEE_KEPT or _claim_began(chain):
+        sent = any(type(error) is RuntimeError and str(error) == COFFEE_WAITED for error in chain)
+        origin = [error for error in chain if str(error) != COFFEE_KEPT]
+        broken = [error for error in origin if isinstance(error, PendingOperationError)]
+        first = stop or next((error_cause(error) for error in origin
+                              if not isinstance(error, (PendingOperationError, OSError))
+                              and not any(error is other.__cause__ for other in broken)), None)
+        if first is None and origin:
+            first = _RECORD_BROKEN if broken else error_cause(origin[-1])
         reason = '领奖已点击，未核验到账画面' if sent else '领奖过程中断，无法确认是否已点击'
         return Failure('咖啡工坊', '结算领奖', Kind.SUBMITTED if sent else Kind.UNCLEAR, reason,
+                       '' if kept else NO_RECORD_ACTION,
                        first='' if sent or first is None else f'{first.kind.value}：{first.reason}',
-                       retries=first.retries if first else '', record=COFFEE_RECORD, pending=True)
-    found = stop or error_cause(outcome)
+                       retries=first.retries if first else '', record=COFFEE_RECORD if kept else None, pending=True)
     block = classify_block(str(outcome))
-    if block.kind:
-        return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', PENDING_ACTION,
-                       record=block.file_name, pending=True)
-    return _coffee(found, step, False)
+    if block.kind or any(isinstance(error, PendingOperationError) for error in chain[:1]):
+        if block.file_name and block.file_name in start:  # 启动时就在，本轮因此没有开始
+            return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', PENDING_ACTION,
+                           record=block.file_name, pending=True)
+        return Failure('咖啡工坊', step, Kind.UNCLEAR, '运行中发现待核验记录异常，无法确认相关操作是否已发出',
+                       PENDING_ACTION if block.file_name else NO_RECORD_ACTION, record=block.file_name, pending=True)
+    return _coffee(stop or error_cause(outcome), step, False)
 
 
 def _coffee(found, step, kept):
@@ -385,7 +479,7 @@ def _coffee(found, step, kept):
                    found.action, found.retries)
 
 
-def activity_view(failure, info=None) -> ResultView:
+def activity_view(failure, info=None, *, prompted=False) -> ResultView:
     """独立活动的结果窗口内容。"""
     lines = failure.report().split('\n')
     checked = re.match(r'\d+/\d+', str((info or {}).get('窗口遮挡复核', '')))
@@ -394,4 +488,5 @@ def activity_view(failure, info=None) -> ResultView:
     for key in ('已核验领取', '本轮已核验行程消耗'):
         if info and info.get(key) not in (None, ''):
             lines.append(f'{key}：{redact(info[key], 40)}')
-    return ResultView(failure.task, headline=failure.headline(), detail='\n'.join(lines), record=failure.record)
+    return ResultView(failure.task, headline=failure.headline(), detail='\n'.join(lines), record=failure.record,
+                      first=redact(failure.first, DETAIL_LIMIT), pending=failure.pending, prompted=prompted)

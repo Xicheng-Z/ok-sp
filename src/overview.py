@@ -15,6 +15,7 @@ from src.daily_flow.report import record_summary
 
 PENDING_LINK = 'ok-sp:pending-records'
 DETAIL_LINK, COPY_LINK = 'ok-sp:toggle-detail', 'ok-sp:copy-detail'  # #149：展开、复制脱敏详情
+NO_RECORD_NOW = '现在没有待核验记录，重复领取不受保护。请先在游戏内核对，确认前不要再启动。'
 PENDING_ENTRY = '查看与归档待核验记录'
 PENDING_PAGE_TITLE = '待核验记录'
 UNREADABLE_ENTRY = '待核验记录无法读取，点此查看'
@@ -316,7 +317,7 @@ class BlockedPrompt(QDialog):
     确认框里再按「是」；「取消」或关窗不改任何文件。只读列出记录，不迁移、不解除保护。
     """
 
-    def __init__(self, message, journal=None, lease_manager=None, task=''):
+    def __init__(self, message, journal=None, lease_manager=None, task='', result=None):
         super().__init__(None)
         self.journal = journal
         self.lease_manager = lease_manager
@@ -365,6 +366,8 @@ class BlockedPrompt(QDialog):
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
+        if result is not None:
+            self._add_result(layout, result)
         buttons = QHBoxLayout()
         self.detail_button = QPushButton('查看详情' if self.target is not None else '查看全部记录')
         self.detail_button.clicked.connect(self.view_details)
@@ -381,6 +384,36 @@ class BlockedPrompt(QDialog):
         buttons.addWidget(self.cancel_button)
         layout.addLayout(buttons)
         self.cancel_button.setDefault(True)
+
+    def _add_result(self, layout, result):
+        """本次停止的统一说明（#149）：首行、首次原因，可展开和复制。只读，放在同一窗口里不另弹窗。"""
+        self.outcome = QLabel(result.headline + (f'\n首次原因：{result.first}' if result.first else ''))
+        self.outcome.setWordWrap(True)
+        self.outcome.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.outcome)
+        self.full = QTextEdit()
+        self.full.setReadOnly(True)
+        self.full.setPlainText(result.detail)
+        self.full.setMinimumHeight(140)
+        self.full.hide()
+        self.expand_button = QPushButton('展开诊断')
+        self.copy_button = QPushButton('复制诊断')
+
+        def expand():
+            self.full.setVisible(self.full.isHidden())
+            self.expand_button.setText('展开诊断' if self.full.isHidden() else '收起诊断')
+
+        def copy():
+            QApplication.clipboard().setText(f'{result.headline}\n\n{result.detail}')
+            self.copy_button.setText('已复制')
+        self.expand_button.clicked.connect(expand)
+        self.copy_button.clicked.connect(copy)
+        row = QHBoxLayout()
+        row.addWidget(self.expand_button)
+        row.addWidget(self.copy_button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        layout.addWidget(self.full, 1)
 
     def view_details(self):
         if self.target is None:
@@ -409,7 +442,7 @@ class BlockedPrompt(QDialog):
         return done
 
 
-def show_blocked_prompt(message, journal=None, lease_manager=None, task=''):
+def show_blocked_prompt(message, journal=None, lease_manager=None, task='', result=None):
     """显示（或替换为）最新的受阻提示。只读。
 
     与待核验记录无关的报错不提示；认不出是哪一笔、又确实没有记录时也不提示（读不出时照常提示）。
@@ -417,11 +450,11 @@ def show_blocked_prompt(message, journal=None, lease_manager=None, task=''):
     global _prompt, _queued
     if not classify_block(message).kind:
         return None
-    if _confirming():
-        _queued = (message, journal, lease_manager, task)
+    if confirming():
+        _queued = (message, journal, lease_manager, task, result)
         return _prompt if _prompt is not None and isValid(_prompt) else None
     _queued = None
-    prompt = BlockedPrompt(message, journal, lease_manager, task)
+    prompt = BlockedPrompt(message, journal, lease_manager, task, result)
     if prompt.target is None and not prompt.records_count and not prompt.read_error:
         prompt.deleteLater()
         return None
@@ -436,12 +469,12 @@ def show_blocked_prompt(message, journal=None, lease_manager=None, task=''):
 
 def show_queued_prompt():
     """确认结束后显示期间到达的最新一条受阻通知。"""
-    if _queued is None or _confirming():
+    if _queued is None or confirming():
         return None
     return show_blocked_prompt(*_queued)
 
 
-def _confirming() -> bool:
+def confirming() -> bool:
     return _manager is not None and isValid(_manager) and _manager.confirm_box is not None
 
 
@@ -549,6 +582,10 @@ class Overview(QTextEdit):
         lines = [f'<p><b>{escape(result.headline)}</b></p>',
                  f'<p><a href="{DETAIL_LINK}">{"收起详情" if self._expanded else "展开详情"}</a>　'
                  f'<a href="{COPY_LINK}">{"已复制" if self._copied else "复制诊断"}</a></p>']
+        if result.first and not self._expanded:
+            lines.insert(1, f'<p>首次原因：{escape(result.first)}</p>')
+        if result.pending and pending_count(self.pending_journal) == 0:
+            lines.insert(1, f'<p>{NO_RECORD_NOW}</p>')
         if self._expanded:
             lines.append('<p>' + escape(result.detail).replace('\n', '<br>') + '</p>')
         return lines

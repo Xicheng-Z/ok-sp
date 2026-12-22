@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 from threading import Event
 from types import ModuleType, SimpleNamespace as NS
 import unittest
@@ -259,7 +260,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('· 结算领奖｜已提交待核验：领奖已点击，未核验到账画面', line)
         self.assertIn('「待核验记录」', line)
         self.assertTrue(self.journal.coffee_reward().has_pending())
-        self.assertEqual(self.shown, [])  # #143 的提示直达该笔，不重复弹窗
+        self.assertEqual([view.prompted for view in self.shown], [True])  # 详情交给 #143 的提示，不另弹窗
 
     def test_claim_interrupted_before_the_click_is_unclear_not_submitted(self):
         def on_click(key):
@@ -279,6 +280,100 @@ class CoffeeRunTests(unittest.TestCase):
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), OSError)
         self.assertIn('｜提交结果不明：', line)
         self.assertNotIn('someone', line)
+
+    NO_RECORD = '没有留下待核验记录，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
+
+    def claim(self, hook):
+        """真实 claim_once：hook 在领奖点击送出时改动记录文件。"""
+        path = self.journal.coffee_reward().path
+
+        def on_click(key):
+            if key == 'coffee_claim':
+                hook(path)
+        self.on_click = on_click
+        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID])
+        with self.assertRaises(Exception) as caught:
+            task.run()
+        self.error = caught.exception
+        self.assertEqual(self.clicks, ['coffee_claim'])
+        return task.info['结果']
+
+    def test_a_clicked_claim_is_never_not_submitted_when_its_record_vanishes(self):
+        line = self.claim(Path.unlink)
+        self.assertIsInstance(self.error, PendingOperationError)
+        self.assertIn('· 结算领奖｜提交结果不明：', line)
+        self.assertNotIn('未提交', line)
+        self.assertIn(self.NO_RECORD, line)
+        self.assertEqual(len(self.shown), 1)
+        self.assertIsNone(self.shown[0].record)
+
+    def test_a_clicked_claim_is_doubtful_whatever_the_final_error_is(self):
+        def broken(path):
+            path.unlink()
+            self.enterContext(patch.object(ActionJournal, 'mark_uncertain', side_effect=OSError('disk')))
+        line = self.claim(broken)
+        self.assertIsInstance(self.error, OSError)
+        self.assertIn('· 结算领奖｜提交结果不明：', line)
+        self.assertIn(self.NO_RECORD, line)
+
+    def test_the_original_error_is_found_behind_a_later_record_error(self):
+        def on_click(key):
+            self.journal.coffee_reward().path.unlink()
+            raise blocked('点击位置被遮挡，未点击。')
+        self.on_click = on_click
+        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), PendingOperationError)
+        self.assertIn('｜提交结果不明：', line)
+        self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', self.shown[0].detail)
+
+    def test_a_replaced_record_does_not_read_as_not_submitted(self):
+        def swap(path):
+            data = json.loads(path.read_text(encoding='utf8'))
+            path.write_text(json.dumps({**data, 'token': 'coffee:coffee_reward:1'}), encoding='utf8')
+        line = self.claim(swap)
+        self.assertIn('｜提交结果不明：', line)
+        shown = self.shown[0]
+        self.assertNotIn('未提交', shown.headline + shown.detail)
+        self.assertIn('首次原因：运行停止：待核验记录在领奖期间被改动或无法读取', shown.detail)
+
+    def test_a_new_record_alone_is_enough_for_doubt(self):
+        for outcome in ('未确认活动画面，停止操作', RuntimeError('坐标不一致')):
+            result = failure().coffee_result(outcome, {}, kept=True)
+            self.assertIs(result.kind, failure().Kind.UNCLEAR)
+            self.assertEqual(result.record, 'daily-pending-coffee.json')
+
+    def test_a_corrupted_record_names_the_record_as_first_cause(self):
+        line = self.claim(lambda path: path.write_text('{', encoding='utf8'))
+        self.assertIn('｜提交结果不明：', line)
+        self.assertIn('首次原因：运行停止：待核验记录在领奖期间被改动或无法读取', self.shown[0].detail)
+        self.assertEqual(self.shown[0].record, 'daily-pending-coffee.json')
+
+    def test_a_record_that_was_not_there_at_the_start_is_doubtful(self):
+        message = '存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（待核文件=configs/daily-pending.json（非日志））。'
+        result = failure().coffee_result(PendingOperationError(message), {})
+        self.assertIs(result.kind, failure().Kind.UNCLEAR)
+        result = failure().coffee_result(PendingOperationError(message), {}, start={'daily-pending.json'})
+        self.assertIs(result.kind, failure().Kind.NOT_SUBMITTED)
+        result = failure().coffee_result(PendingOperationError('待核验记录无法读取，保留原记录并停止输入。'), {},
+                                         start={'daily-pending.json'})
+        self.assertIs(result.kind, failure().Kind.UNCLEAR)
+
+    def test_an_old_coffee_record_in_the_shared_file_counts_as_there_at_the_start(self):
+        record = self.journal.coffee_reward()
+        record.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程', mutating=True))
+        record.path.rename(self.journal.path)
+        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
+        self.assertIn('｜未提交：已有操作尚未核验', line)
+
+    def test_first_cause_of_an_interrupted_claim_is_in_the_details(self):
+        def on_click(key):
+            self.check = covered
+            covered()
+
+        def covered():
+            raise blocked('点击位置被遮挡，未点击。')
+        self.on_click = on_click
+        self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), RuntimeError)
+        self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', self.shown[0].detail)
 
     def test_verified_and_free_finish_need_no_window(self):
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID]))
@@ -390,9 +485,9 @@ class DailyTests(unittest.TestCase):
         def covered(gateway):
             return blocked('目标被遮挡，停止点击。')
         view = self.view(self.run_daily(self.popup, covered, ModuleStatus.COMPLETED))
-        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入。），窗口恢复后继续 2/2 次。', view.note)
-        self.assertNotIn('目标被遮挡', view.note)
-        self.assertIn('首次原因：窗口失焦：所选窗口不在前台', view.detail)
+        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后继续 2/2 次。',
+                      view.note)
+        self.assertIn('首次原因：窗口失焦：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击', view.detail)
 
     def test_window_not_back_in_time(self):
         view = self.view(self.run_daily(self.popup, ready=False))
@@ -464,9 +559,49 @@ class DailyTests(unittest.TestCase):
             journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领取', mutating=True))
             return outcome(ModuleStatus.FAILED, '未确认返回主界面。')
         view = self.view(self.run_daily(leave, journal=journal))
-        self.assertIn('｜未提交：已有操作尚未核验，本项没有执行', view.headline)
+        self.assertIn('一键日常 · 邮件｜提交结果不明：这一项之后出现待核验记录，无法确认操作是否已发出', view.headline)
         self.assertEqual(view.record, 'daily-pending.json')
-        self.assertIn('页面未识别：未确认返回主界面', dict(view.hints)['邮件'])
+        self.assertIn('首次原因：页面未识别：未确认返回主界面', view.detail)
+        self.assertIn('未提交：已有操作尚未核验，本项没有执行', dict(view.hints)['城中漫游/足迹'])
+
+    def test_not_submitted_needs_proof_that_the_item_did_not_run(self):
+        for note in ('操作模式检查后有待核验记录', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。',
+                     '待核验记录无法读取，保留原记录并停止输入。',
+                     '存在未核验的日常操作记录，禁止新的自动输入（待核文件=configs/daily-pending.json）'):
+            for status in (ModuleStatus.UNCERTAIN, ModuleStatus.FAILED):
+                with self.subTest(note, status=status):
+                    line = self.view(self.run_daily(outcome(status, note))).headline
+                    self.assertIn('｜提交结果不明：', line)
+                    self.assertNotIn('｜未提交', line)
+        line = self.view(self.run_daily(PendingOperationError('待核验记录与本次回执不匹配，保留原记录。'))).headline
+        self.assertIn('｜提交结果不明：', line)
+
+    def test_an_unverified_claim_comes_before_an_earlier_failure(self):
+        task = NS()
+        steps = [Step('mail', '邮件', 30, outcome(ModuleStatus.FAILED, '未取得连续一致的页面证据，本项已停止')),
+                 Step('roam', '城中漫游/足迹', 40, ModuleResult('roam', ModuleStatus.UNCERTAIN, '城中漫游/足迹',
+                                                          note='未取得连续一致的页面证据，领取结果不明，未重试'))]
+        report = DailyOrchestrator(task, steps, ActionGateway(task, NoPendingJournal()),
+                                   config={'自动执行授权': True}, lease_manager=WindowLeaseManager()).run()
+        self.assertIn('一键日常 · 城中漫游/足迹｜提交结果不明：', self.view(report).headline)
+
+    def test_training_receipt_without_a_verified_match_is_doubtful(self):
+        from src.daily_flow.modules.daily_training import TrainingResult
+        result = TrainingResult('mail', ModuleStatus.FAILED, '历练', EvidenceLevel.LIVE_VERIFIED, 1, 0, True,
+                                '未确认历练下一步，停止操作', submitted_receipts=frozenset({1}),
+                                verified_receipts=frozenset())
+        line = self.view(self.run_daily(result)).headline
+        self.assertIn('｜提交结果不明：', line)
+        self.assertIn('没有留下待核验记录', line)
+
+    def test_a_cause_with_its_own_count_keeps_the_resume_count(self):
+        note = '提交前复读与已确认页面不一致 3 次，未发送，本项已停止'
+        line = self.view(self.run_daily(self.popup, outcome(ModuleStatus.FAILED, note))).headline
+        self.assertIn('（提交前复读 3 次；窗口恢复后继续 1/2 次）', line)
+
+    def test_note_differing_only_by_a_full_stop_is_not_repeated(self):
+        detail = self.view(self.run_daily(outcome(ModuleStatus.FAILED, '某种新的说明。'))).detail
+        self.assertEqual(detail.count('某种新的说明'), 1)
 
     def test_total_timeout_and_grouped_details(self):
         times = iter([0., 0., 700.])
@@ -494,6 +629,38 @@ class DailyTests(unittest.TestCase):
                     self.assertEqual(list(data), list(raw))
                     self.assertEqual([list(m) for m in data['modules']], [list(m) for m in raw['modules']])
                     self.assertEqual(data['modules'][0]['status'], 'failed')
+
+
+class FormatterFailureTests(unittest.TestCase):
+    """展示代码出错时，仍有原来的文字、保存的报告和结果窗口。"""
+
+    def test_every_formatter_failure_keeps_rows_file_and_window(self):
+        from src.daily_flow import report as module
+        from tests import test_daily_result_view as daily
+        for name in ('report_failure', 'module_failures', 'report_detail', 'compact_notes', 'note_cause', 'redact',
+                     'safe_note'):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                entry, emit = daily.load_task()
+                report = DailyReport.create()
+                report.modules.append(ModuleResult('mail', ModuleStatus.FAILED, '邮件', note=SECRETS['windows']))
+                report.notes.append('「邮件」被打断；' + SECRETS['windows'])
+                report.finish('failed')
+                task = entry.DailyUnifiedTask()
+                task.config = dict(task.default_config)
+                save = DailyReport.save
+                broken = patch.object(module, name, side_effect=KeyError('bad'))
+                also = patch.object(entry, name, side_effect=KeyError('bad'), create=True)
+                with patch.object(entry, 'load_local_profiles', return_value={}), broken, also, \
+                        patch.object(entry, 'DailyOrchestrator', lambda *a, **k: NS(run=lambda: report)), \
+                        patch.object(DailyReport, 'save', lambda self: save(self, folder)):
+                    task.run()
+                saved = [path.read_text(encoding='utf8') for path in Path(folder).glob('*.json')]
+                self.assertEqual(len(saved), 1)
+                self.assertNotIn('Some One', saved[0] + repr(emit.call_args) + repr(task.info))
+                emit.assert_called_once()
+                self.assertIn('结果 · 邮件', task.info)
+                self.assertIn('结论', task.info)
+                self.assertIn('任务结果', task.info)
 
 
 # (来源文件, 源码中的原文片段, 实际文字, 状态)。原文变化时这里先失败，不会悄悄变成「原因未确定」。
@@ -557,7 +724,63 @@ SITES = [
 ]
 
 
+# 应隐藏：(文字, 不得残留的片段)。
+LEAK_TABLE = [
+    ('C:\\Users\\Zhang San\\a b.txt', 'San'), ('\\\\server\\share\\Zhang San\\f.txt', 'San'),
+    ('\\\\server\\Zhang San', 'San'), ('//server/share/Zhang San', 'San'), ('目录 /home/zhang san/x', 'san'),
+    ('/mnt/c/Users/zhangsan', 'zhangsan'), ('Users\\zhangsan', 'zhangsan'), ('~zhangsan/ok', 'zhangsan'),
+    ('~zhangsan', 'zhangsan'), ('C%3A%5CUsers%5Czhangsan%5Cx', 'zhangsan'), ('%2Fhome%2Fzhangsan%2Fx', 'zhangsan'),
+    ('%252Fhome%252Fzhangsan', 'zhangsan'), ('file:///C%3A/Users/zhangsan/x', 'zhangsan'),
+    ('Ｃ：＼Users＼zhangsan＼x', 'zhangsan'), ('／home／zhangsan／x', 'zhangsan'), ('C:\\Users/zhang san\\x', 'san'),
+    ('UID(70012)', '70012'), ('UID（70012）', '70012'), ('用户ID：70012', '70012'), ('角色 ID=70012', '70012'),
+    ('ＵＩＤ：７００１２', '７００'), ('UID 7001 2345 6', '2345'), ('UID：１２３ ４５６ ７８９', '７８９'),
+    ('uid' + ' ' * 50 + '70012', '70012'), ('7001 2345 6', '2345'), ('70012-3456', '3456'), ('700,123,456', '123'),
+    ('700.123.456', '123'), ('700_123_456', '123'), ('700·123·456', '123'), ('7001 - 23456', '23456'),
+    ('7001\u200b2345', '2345'), ('缺少 /opt/zhang san/x', 'san'), ('sk-abc123', 'abc123'), ('sk-abcdefghijklmnopqrstuvwxyzabcd', 'abcdefgh'),
+    ('ghp_abcdefghijklmnopqrstuv1234567890', 'abcdefgh'), ('key abcdefghijklmnopqrstuvwxyzabcd', 'abcdefgh'),
+    ('Authorization: Bearer abc.def', 'abc.def'), ('token: abc123', 'abc123'), ('a.b＠c.com', 'c.com'),
+    ('a.b at c.com', 'c.com'), ('昵称夜航星', '夜航星'), ('昵称 夜航星', '夜航星'), ('昵称：未来 之星', '之星'),
+    ('账号 夜航星', '夜航星'), ('识别文字“亲爱的玩家”', '亲爱的'), ('识别为 亲爱的玩家', '亲爱的'), ('OCR原文 亲爱的', '亲爱的'),
+    ('700123456 次', '123456')]
+# 应原样保留的程序文字。
+KEEP_TABLE = [
+    '已核验1/2、领取3/4', '第1/2：进度3/4', '精力 120/300，消耗 40/60/80', '回中/边缘=12/12，无变化=12/12',
+    '消耗 200000 金币', '获得 200,000 金币', '奖励 1234567 经验', '账号 未登录', 'token 失效', '正文 未显示',
+    '识别结果 未通过，读到 3 个目标', '未读到 数字', 'OCR 与原门跟踪位置不一致', '左侧仅识别到 12 名角色，不足 2 人',
+    '2026-12-22 10:30:15', 'v0.0.28-beta.3', '城中漫游/足迹', '香草/榛果/焦糖', 'WindowTemporarilyBlocked',
+    '点击位置 (1298, 990)', '截图 1600×900，需要 16:9', '记录文件 daily-pending-archiving-1734567890123456789-ab12.json']
+
+
 class ClassificationTests(unittest.TestCase):
+    def test_redaction_table(self):
+        for text, leak in LEAK_TABLE:
+            for wrapped in (text, f'未完成：{text}；已停止'):
+                with self.subTest(wrapped):
+                    self.assertNotIn(leak, failure().redact(wrapped))
+        for text in KEEP_TABLE:
+            with self.subTest(text):
+                self.assertEqual(failure().redact(text), text)
+
+    def test_text_around_free_text_is_not_shown(self):
+        shown = failure().safe_note('未完成 昵称 夜航星 金币不足；已停止')
+        self.assertNotIn('金币不足', shown)
+        self.assertIn('已停止', shown)
+
+    def test_very_long_text_is_cut(self):
+        self.assertLess(len(failure().redact('好，' * 5000)), 4100)
+
+    def test_hostile_text_is_handled_quickly(self):
+        cases = ('uid' + ' ' * 4000, 'uid ' * 5000, 'a' * 20000, '/a' * 5000, '//' * 5000, '1 ' * 5000 + 'x', '后' * 5000,
+                 'a-' * 5000, 'a.' * 5000, 'a@' * 5000, '「' * 3000, '\\' * 5000, '%2F' * 5000, '昵称' * 5000,
+                 '（' * 5000, '；' * 5000)
+        for text in cases:
+            with self.subTest(text[:6]):
+                began = time.perf_counter()
+                failure().redact(text)
+                failure().safe_note(text)
+                failure().known_cause(text)
+                self.assertLess(time.perf_counter() - began, 1.5)
+
     def test_known_messages_still_exist_and_keep_their_state(self):
         module = failure()
         for path, fragment, text, kind in SITES:
@@ -670,13 +893,88 @@ class WindowTests(unittest.TestCase):
                     self.assertFalse(cursor.isNull())
                     self.assertLess(view.cursorRect(cursor).bottom(), view.viewport().height())
 
-    def test_kept_record_links_straight_to_that_record(self):
+    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
+    def test_a_kept_claim_offers_first_cause_and_details_in_the_one_prompt(self):
+        """真实路径：CoffeeTask.run → ready 信号 + OK 的报错通知 → Preview → #143 的提示。"""
+        run = CoffeeRunTests('test_claim_interrupted_before_the_click_is_unclear_not_submitted')
+        self.addCleanup(run.doCleanups)
+        run.setUp()
+
+        def on_click(key):
+            raise blocked('点击位置被遮挡，未点击。')
+        run.on_click = on_click
+        run.go(run.task(run.paid_states(), {'领取次数': 1}, [run.READY]), RuntimeError)
+        shown = self.preview()
+        prompts = []
+        real = self.overview.show_blocked_prompt
+
+        def prompt(message, **kwargs):
+            prompts.append(real(message, run.journal, None, **kwargs))
+            return prompts[-1]
+        with patch.object(self.preview_module, 'show_blocked_prompt', prompt):
+            for view in run.shown:
+                shown.ready.emit(None, view)
+            shown._on_notification(str(run.error), '咖啡工坊', True)
+            self.app.processEvents()
+        self.assertEqual(len(prompts), 1)
+        self.assertIsNone(shown.dialog)  # 只有一个窗口
+        box = prompts[0]
+        self.addCleanup(box.close)
+        self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', box.outcome.text())
+        self.assertFalse(box.full.isVisible())
+        box.expand_button.click()
+        self.assertTrue(box.full.isVisible())
+        self.assertIn('状态：提交结果不明', box.full.toPlainText())
+        box.copy_button.click()
+        from PySide6.QtWidgets import QApplication
+        self.assertIn('首次原因：窗口失焦', QApplication.clipboard().text())
+
+    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
+    def test_a_vanished_record_still_gets_a_window(self):
+        run = CoffeeRunTests('test_a_clicked_claim_is_never_not_submitted_when_its_record_vanishes')
+        self.addCleanup(run.doCleanups)
+        run.setUp()
+        run.claim(Path.unlink)
+        shown = self.preview()
+        real = self.overview.show_blocked_prompt
+        with patch.object(self.preview_module, 'show_blocked_prompt',
+                          lambda message, **kwargs: real(message, run.journal, None, **kwargs)):
+            for view in run.shown:
+                shown.ready.emit(None, view)
+            shown._on_notification(str(run.error), '咖啡工坊', True)
+            self.app.processEvents()
+        self.assertIsNotNone(shown.dialog)
+        self.assertIn('没有留下待核验记录', shown.dialog.findChild(self.overview.Overview).toPlainText())
+        shown.dialog.close()
+
+    def test_a_daily_record_that_is_gone_says_so(self):
+        report = DailyReport.create()
+        report.pending = True
+        report.modules.append(outcome(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试'))
+        text = self.show(report.finish('uncertain').to_observation()).toPlainText()
+        self.assertIn('现在没有待核验记录', text)
+
+    def preview(self):
+        from PySide6.QtWidgets import QWidget
+        stub = ModuleType('ok.ui.qt.debug.diagnosis_page')
+        stub.ScreenshotView = QWidget
+        with patch.dict(sys.modules, {'ok.ui.qt.debug.diagnosis_page': stub}):
+            sys.modules.pop('src.preview', None)
+            from src import preview
+        self.addCleanup(sys.modules.pop, 'src.preview', None)
+        self.preview_module = preview
+        shown = preview.Preview(Event())
+        shown.window = QWidget()
+        self.addCleanup(shown.window.deleteLater)
+        return shown
+
+    def test_result_view_links_to_the_record_it_names(self):
         self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
                                                       mutating=True))
         module = failure()
         error = RuntimeError(module.COFFEE_KEPT)
         error.__cause__ = RuntimeError(module.COFFEE_WAITED)
-        view = self.show(self.coffee(error))
+        view = self.show(self.coffee(error, kept=True))
         self.assertIn(self.overview.PENDING_LINK + '#daily-pending-coffee.json', view.toHtml())
         opened = []
         view.open_pending_manager = lambda *a: opened.append(a)

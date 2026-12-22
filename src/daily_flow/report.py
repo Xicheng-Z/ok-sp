@@ -8,8 +8,8 @@ import secrets
 
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.failure import (PENDING_ACTION, SETTINGS, TOTAL_TIMEOUT, Failure, Kind, ResultView, note_cause,
-                                    redact, safe_note)
+from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, SETTINGS, TOTAL_TIMEOUT, Failure, Kind, ResultView,
+                                    note_cause, redact, safe_note)
 from src.daily_flow.journal import BLOCKED, classify_block
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
@@ -76,6 +76,13 @@ def record_summary(record) -> str:
 
 
 def _clean(text: str, limit: int | None = _REASON_LIMIT) -> str:
+    try:
+        return _clean_text(text, limit)
+    except Exception as error:  # 展示代码出错时不显示原文，也不影响保存和其他项目（#149）
+        return f'说明无法显示（{type(error).__name__}）'
+
+
+def _clean_text(text: str, limit: int | None) -> str:
     pending = pending_summary(text)
     if pending:  # 记录提示整段改写，不截断时间。
         return pending
@@ -168,8 +175,20 @@ _FINISHED = (ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
 _NOT_RUN = (ModuleStatus.PENDING, ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)
 
 
-def _resumes(report: 'DailyReport', title: str) -> list[re.Match]:
-    return [found for note in report.notes if (found := _RESUMED.fullmatch(note)) and found['title'] == title]
+def _resumes_in(notes: list[str], title: str) -> list[re.Match]:
+    return [found for note in notes if (found := _RESUMED.fullmatch(note)) and found['title'] == title]
+
+
+def _reasons(resumed: list[re.Match]) -> str:
+    """几次打断的原因：相同的只写一次，首次在前，不同的写在「之后」。"""
+    return '；之后：'.join(dict.fromkeys(found['reason'].rstrip('。') for found in resumed))
+
+
+def _unverified_receipts(module: ModuleResult) -> bool:
+    """历练回执在点击前就登记：有登记而没有核验的，无法排除已经发出。"""
+    submitted = getattr(module, 'submitted_receipts', None) or frozenset()
+    verified = getattr(module, 'verified_receipts', None) or frozenset()
+    return bool(submitted - verified)
 
 
 def _interruption(report: 'DailyReport', title: str) -> tuple[Kind, str] | None:
@@ -189,9 +208,9 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
     """一项最终结果的统一说明。只看状态、已记的说明和编排器备注，认不出的写「原因未确定」。"""
     from src.daily_flow.orchestrator import MAX_RESUMES
     title, note, status = module.display_name(), module.note or '', module.status
-    resumed = _resumes(report, title)
+    resumed = _resumes_in(report.notes, title)
     retries = f'窗口恢复后继续 {resumed[-1]["n"]}/{MAX_RESUMES} 次' if resumed else ''
-    first = f'{Kind.FOCUS.value}：{resumed[0]["reason"]}' if resumed else ''
+    first = f'{Kind.FOCUS.value}：{_reasons(resumed)}' if resumed else ''
 
     def made(kind, reason, action='', step=title, **fields):
         return Failure(TASK, step, kind, reason, action, **{'retries': retries, 'first': first, **fields})
@@ -207,7 +226,8 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         return made(Kind.NOT_RUN, display_reason(module), SETTINGS if '设置无效' in note else '')
     if status is ModuleStatus.UNCERTAIN:
         block = classify_block(note)
-        if module.actions == 0 and block.kind == BLOCKED:
+        if module.actions == 0 and block.kind == BLOCKED and block.file_name and module.note in report.notes:
+            # 编排器在调用模块之前就停下，并把同一句写进整轮备注：本项确实没有执行。
             return made(Kind.NOT_SUBMITTED, '已有操作尚未核验，本项没有执行', PENDING_ACTION, record=block.file_name,
                         pending=True)
         if stop is not None:
@@ -220,19 +240,40 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
         return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True)
+    doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
+    if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
+        known = stop or (cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
+        return made(Kind.UNCLEAR, '待核验记录或回执异常，无法确认操作是否已发出', NO_RECORD_DAILY,
+                    first=first or (f'{known[0].value}：{known[1]}' if known else ''), pending=True)
     if stop is not None:
         return made(stop[0], stop[1])
     if cause is not None:
         step = f'{title}（{cause.step}）' if cause.step else title
-        return made(cause.kind, cause.reason, cause.action, step, retries=cause.retries or retries)
+        return made(cause.kind, cause.reason, cause.action, step, retries='；'.join(filter(None, (cause.retries, retries))))
     if not note.strip() or safe_note(note).startswith('运行异常（') or _BARE_ERROR.fullmatch(
             note.split('，')[0].strip()):
         return made(Kind.UNKNOWN, display_reason(module) if note.strip() else '没有给出原因')
-    return made(Kind.STOPPED, display_reason(module))
+    return made(Kind.STOPPED, display_reason(module).rstrip('。'))
 
 
 def module_failures(report: 'DailyReport') -> list[Failure]:
     return [module_failure(report, module) for module in final_modules(report.modules)]
+
+
+def _record_mid_round(report: 'DailyReport') -> Failure | None:
+    """开始时没有记录，某一项之后才出现：后面的项目没有执行，但前面那一项可能已发出操作。"""
+    previous = None
+    for module in final_modules(report.modules):
+        item = module_failure(report, module)
+        if module.status is ModuleStatus.UNCERTAIN:
+            if item.kind is Kind.NOT_SUBMITTED and item.record and previous is not None:
+                return Failure(TASK, previous.step, Kind.UNCLEAR, '这一项之后出现待核验记录，无法确认操作是否已发出',
+                               PENDING_ACTION, previous.retries, '' if previous.quiet else previous.brief(), item.record,
+                               True)
+            return None
+        if item.kind is not Kind.NOT_RUN:
+            previous = item
+    return None
 
 
 def report_failure(report: 'DailyReport') -> Failure:
@@ -243,6 +284,9 @@ def report_failure(report: 'DailyReport') -> Failure:
                        record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
+    late = _record_mid_round(report)
+    if late is not None:
+        return late
     chosen = (next((item for item in started if item.pending), None)
               or next((item for item in started if item.kind in (Kind.TAKEOVER, Kind.FOCUS)
                        and _interruption(report, item.step)), None)
@@ -280,8 +324,8 @@ def compact_notes(notes: list[str]) -> list[str]:
             shown.setdefault(('note', note), note)
             continue
         key = ('resume', found['title'])
-        reason = shown[key].partition('（首次原因：')[2].rpartition('），窗口恢复后')[0] if key in shown else found['reason']
-        shown[key] = (f'「{found["title"]}」被打断（首次原因：{reason}），窗口恢复后继续 {found["n"]}/{MAX_RESUMES} 次。')
+        reasons = _reasons(_resumes_in(notes, found['title']))
+        shown[key] = (f'「{found["title"]}」被打断（首次原因：{reasons}），窗口恢复后继续 {found["n"]}/{MAX_RESUMES} 次。')
     return list(shown.values())
 
 
@@ -294,7 +338,7 @@ def report_detail(report: 'DailyReport') -> str:
     groups: dict[tuple, list[str]] = {}
     for module, item in zip(final_modules(report.modules), module_failures(report)):
         note, extra = _clean(module.note, None), []
-        if note and note.rstrip('。') != item.reason:
+        if note and note.rstrip('。') != item.reason.rstrip('。'):
             extra.append(f'说明：{redact(note, 300)}')
         if module.verified_actions:
             extra.append(f'已核验：{module.verified_actions} 次')
@@ -361,7 +405,7 @@ class DailyReport:
         blocked, view = _view(self)
         # 旧记录的完整摘要只放在单独的记录行。仍保留保存报告异常等独立提示。
         note = '本轮未执行任何操作。' if blocked else self.summary() + '；' + result_rows(self)[0][1]
-        notes = [text for text in (_clean(text, None) for text in compact_notes(self.notes))
+        notes = [text for text in (_clean(text, None) for text in self._shown_notes())
                  if text and text != blocked]
         if notes:
             note += '；' + '；'.join(dict.fromkeys(notes))
@@ -371,17 +415,32 @@ class DailyReport:
         if blocked:
             detail = blocked.replace('操作 training:training_reward ·', '历练领奖 ·')
             items = (Item(PENDING_ROW, ModuleStatus.UNCERTAIN.value, detail, UNKNOWN, '记录'), *items)
+        plain = Observation('一键日常', items, 'OK BaseTask · 自动执行', note)
+        try:
+            return self._result_view(plain, blocked)
+        except Exception:  # 统一说明出错时退回原来的总览，不丢结果
+            return plain
+
+    def _result_view(self, plain: Observation, blocked: str | None) -> ResultView:
         top = report_failure(self)
         hints = () if blocked else tuple(
             (module.display_name(), f'{item.brief()}｜建议：{item.suggestion()}')
-            for module, item in zip(final_modules(self.modules), module_failures(self)) if not item.quiet and item.kind is not Kind.NOT_RUN and item != top)
-        return ResultView('一键日常', items, 'OK BaseTask · 自动执行', note, headline=top.headline(),
-                          detail=report_detail(self), record=top.record, hints=hints)
+            for module, item in zip(final_modules(self.modules), module_failures(self))
+            if not item.quiet and item.kind is not Kind.NOT_RUN and item != top)
+        return ResultView(plain.page, plain.items, plain.source, plain.note, headline=top.headline(),
+                          detail=report_detail(self), record=top.record, hints=hints,
+                          first=redact(top.first, 300), pending=top.pending)
 
     def as_dict(self) -> dict:
         data = asdict(self)
         data['modules'] = [module.as_dict() for module in self.modules]
         return data
+
+    def _shown_notes(self) -> list[str]:
+        try:
+            return compact_notes(self.notes)
+        except Exception:
+            return self.notes
 
     def saved_dict(self) -> dict:
         """写入文件的内容：字段和格式同 as_dict，说明先脱敏（#149）。"""
@@ -389,7 +448,7 @@ class DailyReport:
         data['notes'] = [_clean(note, None) for note in self.notes]
         for module in data['modules']:
             module['note'] = _clean(module['note'], None)
-            module['title'] = redact(module['title'])
+            module['title'] = _clean(module['title'])
         return data
 
     def save(self, directory: Path | str | None = None) -> Path:

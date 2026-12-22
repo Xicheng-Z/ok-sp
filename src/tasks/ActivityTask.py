@@ -6,7 +6,7 @@ from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.failure import activity_view, coffee_result
-from src.daily_flow.journal import ActionJournal, is_pending_block
+from src.daily_flow.journal import ActionJournal, is_pending_block, list_pending_records
 from src.daily_flow.modules import coffee, vine
 from src.daily_flow.window_retry import INTERRUPTIONS
 
@@ -89,11 +89,13 @@ class CoffeeTask(_ActivityTask):
 
     def on_start(self, journal):
         INTERRUPTIONS.clear()  # 只用于区分本轮是否手动停止；租约内没有其他任务
+        path, names = None, ()
         try:
-            path = journal.coffee_reward().path
-            self._coffee_record = path, path.exists()
-        except OSError:  # 读不出就不据此判断；检查和报错仍由原流程处理
-            self._coffee_record = None, True
+            path = journal.coffee_reward().path  # 旧版写在共用文件里的咖啡记录会先归位，与紧接着的检查相同
+            names = [record.file_name for record in list_pending_records(journal)]
+        except (OSError, ValueError):  # 读不全就当作启动时没有，之后有疑问写「提交结果不明」
+            pass
+        self._coffee_record = path, frozenset(names)
 
     def show_status(self, status):
         self.show_outcome(status)
@@ -101,19 +103,19 @@ class CoffeeTask(_ActivityTask):
     def show_outcome(self, outcome):
         """任务页一行、日志一行和结果窗口用同一份脱敏说明。展示失败不影响任务结果或原异常。"""
         try:
-            started = self._coffee_record is not None
-            path, existed = self._coffee_record or (None, True)
-            result = coffee_result(outcome, self.info, hard_stop=INTERRUPTIONS.hard_stop if started else None,
-                                   kept=started and not existed and path.exists())
+            path, start = self._coffee_record or (None, frozenset())
+            result = coffee_result(outcome, self.info, start=start,
+                                   hard_stop=INTERRUPTIONS.hard_stop if self._coffee_record else None,
+                                   kept=path is not None and path.name not in start and path.exists())
             line = result.headline()
             self.info_set('结果', line)
             self.log_info(line)
-            # 手动停用任务时不弹窗；待核验记录引起的报错由 #143 的提示直达该笔，不重复弹窗。
-            if (type(outcome).__name__ == 'TaskDisabledException' or result.quiet
-                    or isinstance(outcome, BaseException) and is_pending_block(str(outcome))):
+            # 手动停用任务时不弹窗；待核验记录引起的报错会弹出 #143 的提示，详情交给那个窗口。
+            if type(outcome).__name__ == 'TaskDisabledException' or result.quiet:
                 return
             from ok import og
-            og.my_app.ready.emit(None, activity_view(result, self.info))
+            og.my_app.ready.emit(None, activity_view(
+                result, self.info, prompted=isinstance(outcome, BaseException) and is_pending_block(str(outcome))))
         except Exception as error:
             self.log_warning(f'结果说明未显示：{type(error).__name__}', screenshot=False)
 

@@ -225,6 +225,11 @@ class DailyUnifiedTask(BaseTask):
 
     def show_results(self, report):
         # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。
-        self.info_set(HEADLINE, report_failure(report).headline())
+        try:
+            line = report_failure(report).headline()
+        except Exception as error:  # 说明出错时退回原来的摘要，照常显示、保存和弹出结果
+            line = report.summary()
+            self.log_warning(f'结论未能生成：{type(error).__name__}', screenshot=False)
+        self.info_set(HEADLINE, line)
         for key, value in result_rows(report):
             self.info_set(key, value)

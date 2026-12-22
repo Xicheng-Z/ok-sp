@@ -1,12 +1,14 @@
 """通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
-from PySide6.QtCore import QObject, Signal, Slot, Qt
+from dataclasses import replace
+
+from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.vision import private_screenshot
 from src.daily_flow.failure import ResultView
 from src.daily_flow.journal import is_pending_block
 from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
-                          show_blocked_prompt)
+                          confirming, show_blocked_prompt)
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
@@ -19,6 +21,7 @@ class Preview(QObject):
         super().__init__()
         self.dialog = None
         self.pending_page = None
+        self.waiting = None
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
         self.blocked.connect(self.show_blocked, Qt.ConnectionType.QueuedConnection)
 
@@ -54,10 +57,24 @@ class Preview(QObject):
 
     @Slot(str, str)
     def show_blocked(self, message, title):
-        show_blocked_prompt(message, task=title)
+        result, self.waiting = self.waiting, None
+        if result is None:
+            show_blocked_prompt(message, task=title)
+        elif show_blocked_prompt(message, task=title, result=result) is None and not confirming():
+            self.show_result(None, replace(result, prompted=False))  # 记录已不在，提示不会出现
+
+    def show_waiting(self):
+        """受阻提示没有随后到达时，仍用结果窗口显示。"""
+        if self.waiting is not None:
+            result, self.waiting = self.waiting, None
+            self.show_result(None, replace(result, prompted=False))
 
     @Slot(object, object)
     def show_result(self, frame, text):
+        if isinstance(text, ResultView) and text.prompted:  # 详情放进紧接着的 #143 提示，不开第二个窗口（#149）
+            self.waiting = text
+            QTimer.singleShot(2000, self.show_waiting)
+            return
         if self.dialog is not None:
             self.dialog.close()
         dialog = QDialog(self.window)
