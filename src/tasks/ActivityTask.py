@@ -5,8 +5,10 @@ from ok.ui.qt.kit import icon
 from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.failure import activity_view, coffee_result
+from src.daily_flow.journal import ActionJournal, is_pending_block
 from src.daily_flow.modules import coffee, vine
+from src.daily_flow.window_retry import INTERRUPTIONS
 
 
 TIMEOUT = '总超时（秒）'
@@ -34,17 +36,24 @@ class _ActivityTask(BaseTask):
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
+            self.on_start(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
-                self.info_set('结果', status)
-                self.log_info(status)
+                self.show_status(status)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
                     monitors.remove(native)
+
+    def on_start(self, journal):
+        """取得窗口租约后、任何检查和输入之前。只供结果展示记下起始状态。"""
+
+    def show_status(self, status):
+        self.info_set('结果', status)
+        self.log_info(status)
 
 
 class CoffeeTask(_ActivityTask):
@@ -65,6 +74,48 @@ class CoffeeTask(_ActivityTask):
             CLAIMS: '大于 0 时按已核验次数重开当前关，达到次数即停；每笔只允许消耗 20 点行程，须核验到账。',
             NEXT: '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。',
         })
+
+    # #149：只在边界上把返回文字或异常整理成统一说明，不改流程；异常照常抛出，由 OK 和 #143 的提示处理。
+    _coffee_record = None
+
+    def run(self):
+        self._coffee_record = None
+        try:
+            super().run()
+        except Exception as error:
+            if type(error).__name__ != 'FinishedException':  # 助手正在退出时不再显示
+                self.show_outcome(error)
+            raise
+
+    def on_start(self, journal):
+        INTERRUPTIONS.clear()  # 只用于区分本轮是否手动停止；租约内没有其他任务
+        try:
+            path = journal.coffee_reward().path
+            self._coffee_record = path, path.exists()
+        except OSError:  # 读不出就不据此判断；检查和报错仍由原流程处理
+            self._coffee_record = None, True
+
+    def show_status(self, status):
+        self.show_outcome(status)
+
+    def show_outcome(self, outcome):
+        """任务页一行、日志一行和结果窗口用同一份脱敏说明。展示失败不影响任务结果或原异常。"""
+        try:
+            started = self._coffee_record is not None
+            path, existed = self._coffee_record or (None, True)
+            result = coffee_result(outcome, self.info, hard_stop=INTERRUPTIONS.hard_stop if started else None,
+                                   kept=started and not existed and path.exists())
+            line = result.headline()
+            self.info_set('结果', line)
+            self.log_info(line)
+            # 手动停用任务时不弹窗；待核验记录引起的报错由 #143 的提示直达该笔，不重复弹窗。
+            if (type(outcome).__name__ == 'TaskDisabledException' or result.quiet
+                    or isinstance(outcome, BaseException) and is_pending_block(str(outcome))):
+                return
+            from ok import og
+            og.my_app.ready.emit(None, activity_view(result, self.info))
+        except Exception as error:
+            self.log_warning(f'结果说明未显示：{type(error).__name__}', screenshot=False)
 
 
 class VineTask(_ActivityTask):
