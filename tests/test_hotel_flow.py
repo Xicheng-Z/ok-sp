@@ -274,17 +274,50 @@ class HotelFlowTests(unittest.TestCase):
         _, actions_tab = self.simulate([scene('todo_tab')] * 260, count=1)
         self.assertEqual(actions_tab, ['hotel_切换希尔伯特旅馆页签'] * 4)
 
-        _, actions_card = self.simulate(
-            [scene('todo_card')] * 4 + [scene('unknown')] * 60 + [scene('todo_card')] * 60 + [scene('paid')] * 3,
-            count=1,
-        )
-        self.assertEqual(actions_card, ['hotel_点击希尔伯特旅馆卡片'])
+        # 点击卡片后直接黑屏超时 -> 仅点 1 次，文案准确提示“未重复点击”。
+        msg_card_once, actions_card_once = self.simulate([scene('todo_card')] * 4, count=1)
+        self.assertEqual(actions_card_once, ['hotel_点击希尔伯特旅馆卡片'])
+        self.assertIn('未重复点击', msg_card_once)
 
-        _, actions_wagon = self.simulate(
-            [scene('wagon')] * 4 + [scene('unknown')] * 40 + [scene('wagon')] * 40 + [scene('paid')] * 3,
+        # 点击卡片已进入黑屏过渡，即使黑屏后偶发再闪回待办卡片也不重复点击
+        _, actions_card = self.simulate(
+            [scene('todo_card')] * 4 + [scene('unknown')] * 60 + [scene('todo_card')] * 60 + [scene('register')] * 4 + [scene('paid')] * 3,
             count=1,
         )
-        self.assertEqual(actions_wagon, ['f'])
+        self.assertEqual(actions_card.count('hotel_点击希尔伯特旅馆卡片'), 1)
+
+        # 马车按 F 已进入黑屏过场，即使偶发再闪回马车提示也不重复按 F；单次按 F 超时提示“未重复按键”。
+        msg_wagon_once, actions_wagon_once = self.simulate([scene('wagon')] * 4, count=1)
+        self.assertEqual(actions_wagon_once, ['f'])
+        self.assertIn('未重复按键', msg_wagon_once)
+
+        # 马车持续未响应发生重试后超时 -> 最多 1+3=4 次，文案如实体现重试且不得显示“未重复按键”。
+        msg_wagon_retry, actions_wagon_retry = self.simulate([scene('wagon')] * 650, count=1)
+        self.assertEqual(actions_wagon_retry, ['f'] * 4)
+        self.assertIn('重试 3/3', msg_wagon_retry)
+        self.assertNotIn('未重复按键', msg_wagon_retry)
+
+    def test_todo_entry_alternating_card_and_tab_cannot_bypass_retry_limit_or_refresh_timeout(self):
+        """离线复现 ['todo_card', 'todo_tab'] * 8 交替识别：不回切页签、不绕过重试上限、不无限续期超时、文案不误报未重复点击。"""
+        msg, actions = self.simulate([scene(k) for k in ['todo_card', 'todo_tab'] * 8], count=5)
+        self.assertEqual(actions.count('hotel_切换希尔伯特旅馆页签'), 0)
+        self.assertLessEqual(actions.count('hotel_点击希尔伯特旅馆卡片'), 2)
+        self.assertGreaterEqual(actions.count('hotel_点击希尔伯特旅馆卡片'), 1)
+        if actions.count('hotel_点击希尔伯特旅馆卡片') > 1:
+            self.assertNotIn('未重复点击', msg)
+            self.assertIn('重试', msg)
+
+        # 超长持续交替也不得突破 1+3=4 次上限，且 75 秒内正常超时停机。
+        msg_long, actions_long = self.simulate([scene(k) for k in ['todo_card', 'todo_tab'] * 80], count=5)
+        self.assertEqual(actions_long.count('hotel_切换希尔伯特旅馆页签'), 0)
+        self.assertEqual(actions_long.count('hotel_点击希尔伯特旅馆卡片'), 4)
+        self.assertIn('重试 3/3', msg_long)
+        self.assertNotIn('未重复点击', msg_long)
+
+        # 前置阶段交替（menu <-> todo_tab）同样不允许倒退或绕过重试上限。
+        _, actions_pre = self.simulate([scene(k) for k in ['todo_tab', 'menu'] * 30], count=5)
+        self.assertEqual(actions_pre.count('hotel_打开待办事项'), 0)
+        self.assertEqual(actions_pre.count('hotel_切换希尔伯特旅馆页签'), 4)
 
     def test_three_rooms_and_persistent_pages_use_one_run(self):
         initial = [scene(k) for k in ('home','menu','todo_tab','todo_card','wagon','lobby','tier','register')]
