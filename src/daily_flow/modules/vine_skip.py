@@ -7,7 +7,8 @@ from src.daily_flow.ocr import read_region_words as _read
 QUANTITY, DESCRIPTION = (899, 574, 1026, 628), (748, 623, 1176, 669)
 # 退出前整块复读的范围：标题下方到底部按钮。避开右上角行程余额、回合数和左下角 UID。
 PAGE = (300, 225, 1620, 1030)
-HEADING_BOTTOM = 456
+HEADING, HEADING_BOX = '获得道具', (883, 371, 1040, 456)
+HEADING_BOTTOM = HEADING_BOX[3]
 LEFT_BUTTON, RIGHT_BUTTON = (547, 959, 866, 1019), (1055, 959, 1374, 1019)
 # 右侧按钮正上方只会出现领奖费用（两按钮和三按钮布局），此处有任何文字都不退出。
 COST_STRIP = (1055, 891, 1410, 957)
@@ -82,6 +83,9 @@ def _exit_block(frame, task):
     words = _page_words(frame, task)
     labels = [''.join(t for t, rect in sorted(words, key=lambda w: w[1][0]) if _inside(rect, box))
               for box in (LEFT_LABEL, RIGHT_LABEL)]
+    # 指针停在「退出」右侧，可能和它连成一段；多出的一个字不是付费用字时忽略。
+    if len(labels[0]) == 3 and labels[0].startswith('退出') and not _paid(labels[0][2]):
+        labels[0] = '退出'
     if labels != ['退出', '重新挑战']:
         return '整页复读未确认两个按钮'
     # 本轮领奖已核验时，「已领取」只是回执；未领奖却出现它，说明状态不符，仍不点。
@@ -89,6 +93,8 @@ def _exit_block(frame, task):
     for text, rect in words:
         if _inside(rect, LEFT_LABEL) or _inside(rect, RIGHT_LABEL) or claimed and text == '已领取':
             continue
+        if _inside(rect, HEADING_BOX) and set(text) <= set(HEADING):
+            continue                    # 细读已确认的标题；断开后的「获得」不是付费说明里的「可能获得」
         if _paid(text):
             return '付费、确认提示或重复按钮'
         if _inside(rect, LEFT_BUTTON) or _inside(rect, RIGHT_BUTTON):
@@ -115,7 +121,7 @@ def result_action(frame, task, why=None):
         return None
     # 避开标题上沿的金色装饰，防止 OCR 在「竞秘成功」前额外读出 D。
     if (_read(frame, task, 880, 175, 1048, 225) not in (('竞秘成功',), ('竞秘胜利',))
-            or _read(frame, task, 883, 371, 1040, 456) != ('获得道具',)
+            or _read(frame, task, *HEADING_BOX) != (HEADING,)
             or _button_style(frame, 547) != 'dark'):
         return None
     left = ''.join(_read(frame, task, 620, 958, 785, 1020))

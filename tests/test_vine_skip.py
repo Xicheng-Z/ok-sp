@@ -265,6 +265,61 @@ class MultiItemExitTest(unittest.TestCase):
                     patch.object(vine_skip, '_read', new=lambda f, t, *b: other.read(other.base, t, *b)):
                 self.assertIsNone(vine_skip.result_action(page.base, SimpleNamespace(ocr=page.ocr)))
 
+    def reread(self, name, parts, *extra):
+        """细读正常，只有整页复读把已确认的 name 读成 parts（(文字, 在原文中的起始字序)）。"""
+        clean = Page(*row('30'), *extra)
+        field = {'竞秘成功': 'title', '竞秘胜利': 'title', '获得道具': 'heading', '退出': 'left', '重新挑战': 'right'}[name]
+        x, y, size = {'title': (964, 200, 30), 'heading': (961, 413, 32), 'left': (702, 989, 30),
+                      'right': (1216, 989, 30)}[field]
+        words = [(t, x+size*(at+len(t)/2-len(name)/2), y, size) for t, at in parts if t]
+        whole = Page(*row('30'), *extra, *words, **{field: None})
+        with patch.object(vine_skip, '_read', new=lambda f, t, *b: clean.read(clean.base, t, *b)):
+            return vine_skip.result_action(clean.base, SimpleNamespace(ocr=whole.ocr))
+
+    CONFIRMED = ('竞秘成功', '竞秘胜利', '获得道具', '退出', '重新挑战')
+
+    def test_splitting_a_confirmed_text_never_refuses(self):
+        for name in self.CONFIRMED:
+            for i in range(1, len(name)):
+                with self.subTest(name, at=i):
+                    self.assertEqual(self.reread(name, [(name[:i], 0), (name[i:], i)]), 'exit')
+
+    def test_dropping_a_character_only_refuses_for_the_buttons(self):
+        """按钮在整页中须读全，这是整页复读有效的凭据；标题和道具标题已由细读确认。"""
+        refused = set()
+        for name in self.CONFIRMED:
+            for i in range(len(name)):
+                a, b = name[:i], name[i+1:]
+                if self.reread(name, [(a+b, 0)]) is None:
+                    refused.add(a+b)
+                if a and b and self.reread(name, [(a, 0), (b, i+1)]) is None:
+                    refused.add(f'{a} {b}')
+        self.assertEqual(refused, {'退', '出', '新挑战', '重挑战', '重新战', '重新挑', '重 挑战', '重新 战'})
+
+    def test_heading_words_outside_the_heading_still_block(self):
+        for text in ('获得', '可能获得'):
+            for x, y in ((700, 413), (961, 320), (700, 780), (962, 646)):
+                with self.subTest(text=text, x=x, y=y):
+                    self.assertIsNone(Page(*row('30'), (text, x, y, 20)).action())
+
+    def test_paid_text_over_a_confirmed_text_still_blocks(self):
+        for name, at in (('获得道具', (961, 413)), ('退出', (702, 989)), ('重新挑战', (1216, 989))):
+            for text in ('可能获得', '领取', '领取奖励', '消耗:5', '需要', '跳过', '领'):
+                clean, over = Page(*row('30')), Page(*row('30'), (text, *at, 20))
+                for narrow, whole in ((clean, over), (over, clean)):
+                    with self.subTest(name, text=text, whole=whole is over), \
+                            patch.object(vine_skip, '_read', new=lambda f, t, *b: narrow.read(narrow.base, t, *b)):
+                        self.assertIsNone(vine_skip.result_action(clean.base, SimpleNamespace(ocr=whole.ocr)))
+
+    def test_pointer_glyph_merged_into_the_exit_label(self):
+        for glyph in ('A', 'K', '个', '1'):
+            with self.subTest(glyph):
+                self.assertEqual(self.reread('退出', [('退出'+glyph, 0)]), 'exit')
+        for text in ('退出领', '退出消', '退出OK', 'A退出', '退出领取'):
+            with self.subTest(text):
+                self.assertIsNone(self.reread('退出', [(text, 0)]))
+        self.assertIsNone(self.reread('重新挑战', [('重新挑战A', 0)]))
+
     def test_wrong_page_or_buttons_never_exit(self):
         items = row('30', '15', gap=200)
         for name, options in {'失败页': dict(title='竞秘失败'), '回合胜利': dict(title='回合胜利'),
