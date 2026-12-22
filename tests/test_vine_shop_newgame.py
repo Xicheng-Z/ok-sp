@@ -180,14 +180,15 @@ class Game:
     def clues(self, frame, task):
         return None if self.unread else 10 if self.offer else 7
 
+    def action(self, frame, task):
+        return self.frames[id(frame)][1].text.get('result')
+
     def run(self):
-        def result(frame, task):
-            return self.frames[id(frame)][1].text.get('result')
         with patch('src.daily_flow.activities.monotonic', new=lambda: self.now), \
                 patch.object(vine, '_text', new=self.text), \
                 patch.object(vine_shop, '_all_offers', new=lambda *a, **k: (self.offer,) if self.offer else ()), \
                 patch.object(vine_shop, '_clues', new=self.clues), \
-                patch.object(vine_skip, 'result_action', new=result), \
+                patch.object(vine_skip, 'result_action', new=self.action), \
                 patch.object(vine_progress, 'next_stage_ready', new=lambda *a, **k: True), \
                 patch.object(vine_reward, 'claim_once', new=lambda *a, **k: vine_reward.COST), \
                 patch.object(vine_roles, 'next_role_arrow', new=lambda frame: (1848, 533)), \
