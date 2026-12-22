@@ -53,7 +53,7 @@ def _accrual_ok(extra, rates, elapsed: float) -> bool:
 
 def button(action, boxes):
     x, y, r, b = TARGETS[action]
-    points = [(round(a.x+a.width/2), round(a.y+a.height/2)) for a in boxes if a.name == action]
+    points = [a.center() for a in boxes if a.name == action]
     found = [(i, j) for i, j in points if x < i < r and y < j < b]
     return found[0] if len(found) == 1 else None
 

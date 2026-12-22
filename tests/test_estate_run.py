@@ -254,8 +254,8 @@ class EstateRunTests(unittest.TestCase):
         self.show(replace(self.start, balance=EMPTY))
         self.back()
         self.assertEqual(len(self.keys), 6)
-        box = SimpleNamespace(name=BONUS, x=100, y=360, width=60, height=20)
+        box = SimpleNamespace(name=BONUS, center=lambda: (130, 370))
         self.assertEqual(button(BONUS, [box]), (130, 370))
         self.assertIsNone(button(BONUS, [box, box]))
-        box.y = 99
+        box.center = lambda: (130, 109)
         self.assertIsNone(button(BONUS, [box]))

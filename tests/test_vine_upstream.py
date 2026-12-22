@@ -102,7 +102,7 @@ class UpstreamVineTest(unittest.TestCase):
         offer=Offer('默契之冠',(0,0),25,(0,0),(894,475),price=5,category='white',
                     name='默契之冠',owned=5,description='补足同类牌型可信度',capacity=5)
         cards=[{'name':str(i),'description':'所有出牌在满足条件时增加可信度'} for i in range(5)]
-        pos=SimpleNamespace(y=19,height=12,name='知情者5/5')
+        pos=SimpleNamespace(center=lambda: (320,229),name='知情者5/5')
         class Frame(str):
             def __getitem__(self, item):
                 return self if isinstance(item,tuple) else super().__getitem__(item)

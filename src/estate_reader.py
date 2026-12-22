@@ -191,10 +191,10 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         if not preview and not any(a.y > 286 for a in side):
             return reject(MILESTONE)  # 里程碑面板正在重排
         if preview:
-            y = round(preview.y + preview.height/2)
+            x, y = preview.center()
             rewards = tuple(numbers(side, x, y+26, r, y+66) for x, r in [(183, 296), (319, 453)])
             # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
-            if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+            if 350 < y < 460 and 90 < x < 155:
                 patch = image[y-15:y+15, 177:221]
                 dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
                 band = image[y+14:y+31, 78:335].astype('int16')

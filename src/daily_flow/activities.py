@@ -45,6 +45,11 @@ VINE_EXTRA_ROUNDS = 3
 VINE_EXTRA_ROUND_SECONDS = 4.0
 VINE_WAIT_CAP = VINE_WAIT_SECONDS + VINE_EXTRA_ROUNDS * VINE_EXTRA_ROUND_SECONDS
 
+# 会开出新一局的点击 (页面, 按钮)。只是新局证据的一半，另一半见点击处的说明（#147）。
+VINE_NEW_GAME_CLICKS = {('stage', '开始竞秘'), ('result', '重新挑战')}
+VINE_SAME_GAME = '未确认是新局，按同一局保护；由助手开始或重新挑战下一局并确认后自动留档'
+VINE_THIS_GAME = '记录来自本局；由助手开始或重新挑战下一局并确认后自动留档'
+
 
 class _VineRecheckMiss(Exception):
     """回合胜利发送前复核帧仍在同页或过渡（提示闪动、位置微移）：本次不点，继续观察。"""
@@ -164,6 +169,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.info_set('咖啡待核记录', '存在未核验的咖啡 20 行程领奖记录：仅锁定付费领奖，免费刷关可继续')
     vine_new_game_started = False
     vine_new_hand_reads = 0
+    vine_old_record = None
+    vine_archive_failed = False
+    vine_shop_hold = VINE_SAME_GAME
     losses = 0
     role_flow = None
     role_switched = False
@@ -289,6 +297,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
+            # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
+            vine_new_game_started = False
+            if not vine_archive_failed:
+                vine_shop_hold = VINE_SAME_GAME
         if mode == 'vine' and page in ('skip_reward','exit_win'):
             from src.daily_flow.modules.vine import continue_paid, skip_to_next
             paid = (count and page == 'exit_win' and continue_paid(task)
@@ -559,9 +572,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         if mode == 'vine' and vine_new_game_started:
             vine_new_hand_reads = vine_new_hand_reads+1 if page == 'hand' else 0
             if vine_new_hand_reads >= 2:
-                if (hasattr(vine_shop_journal, 'archive_vine_shop_after_new_game')
-                        and vine_shop_journal.archive_vine_shop_after_new_game()):
+                vine_shop_hold = VINE_THIS_GAME
+                if vine_shop_journal.archive_vine_shop_after_new_game(vine_old_record):
                     task.info_set('红藤商店', '已确认新局，旧局待核记录留档，新局可正常购物')
+                elif vine_shop_journal.archive_problem:
+                    vine_archive_failed = True
+                    vine_shop_hold = f'已确认新局，但旧记录未能留档：{vine_shop_journal.archive_problem}'
+                    task.info_set('红藤商店', f'{vine_shop_hold}。保留记录，本局不自动购物')
                 vine_new_game_started = False
         if mode == 'vine' and page == 'hand':
             shop_checked = False
@@ -756,8 +773,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return sample, matcher(sample)
 
                 shop_checked = True
-                if vine_shop_journal.has_pending():
-                    task.info_set('红藤商店', '有旧局内购买未核清，本局不自动补买，继续牌局')
+                if vine_archive_failed or vine_shop_journal.has_pending():
+                    task.info_set('红藤商店', f'有旧局内购买未核清，本局不自动补买，继续牌局（{vine_shop_hold}）')
                     updated = {}
                 else:
                     try:
@@ -781,15 +798,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '结算位置不明确'
                 if label == '重新挑战' and not (955 <= y <= 1020 and (900 <= x <= 1020 or 1150 <= x <= 1260)):
                     return '重试按钮超出已验证区域'
-                labels = task.ocr(frame=frame[y-34:y+34,x-110:x+110,:3], threshold=.86,
-                                  log=False, screenshot=False)
+                labels = task.ocr(frame=frame[:, :, :3], x=(x-110)/1920, y=(y-34)/1080,
+                                  to_x=(x+110)/1920, to_y=(y+34)/1080, threshold=.86)
                 if [b.name.strip() for b in labels] != [label]:
                     return '结算按钮未确认'
                 if label == '下一关':
                     if not (500 <= x <= 1420 and 946 <= y <= 1020):
                         return '下一关按钮超出结算底栏'
-                    nearby = task.ocr(frame=frame[max(0,y-108):y+44, max(0,x-183):x+183,:3],
-                                      threshold=.65, log=False, screenshot=False)
+                    nearby = task.ocr(frame=frame[:, :, :3], x=(x-183)/1920, y=(y-108)/1080,
+                                      to_x=(x+183)/1920, to_y=(y+44)/1080, threshold=.65)
                     if [b.name.strip() for b in nearby] != [label]:
                         return '下一关附近有其他提示，未点击'
             journal.assert_clear()
@@ -900,9 +917,21 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if mode == 'vine' and page == 'round_win':
                     task.info_set('牌局状态', f'已点但未换页，复核后重试 {retried}/{retry_limit}')
             if mode == 'vine':
-                if (page == 'stage' and label == '开始竞秘') or loss_retry:
-                    vine_new_game_started = True
+                # 新局证据（#147），两项都要：
+                # 1. 本次运行点了只在没有进行中牌局时出现的开局按钮：关卡页「开始竞秘」（无继续、进度、
+                #    结算标志），或结算页「重新挑战」（上一局已结算，免费、付费领奖后、末关重复都算）。
+                # 2. 点击之后又从两张独立新帧读到完整手牌（FrameGate 拒绝重复帧），见上方计数。
+                # 重启、跨回合、返回列表、角色相同或切换、余额变化、首回合手牌都不单独作数；
+                # 之后看到续局入口就作废第 1 项，见循环开头。
+                # 玩家手动开局后接手没有第 1 项，按同一局保护。
+                if (page, label) in VINE_NEW_GAME_CLICKS:
+                    # 此刻的记录必属更早的牌局；留档时只认这一份内容。没有旧记录就没有要留档的。
+                    read_id = getattr(vine_shop_journal, 'vine_shop_record_id', None)
+                    vine_old_record = read_id() if callable(read_id) else None
+                    vine_new_game_started = vine_old_record is not None
                     vine_new_hand_reads = 0
+                    vine_archive_failed = False
+                    vine_shop_hold = '新局尚未确认' if vine_new_game_started else VINE_THIS_GAME
                 if hasattr(player, 'after_click'):
                     player.after_click(state)
                 if page in ('win_settle', 'win_summary', 'skip_reward', 'exit_win'):

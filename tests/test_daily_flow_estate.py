@@ -131,9 +131,9 @@ class FakeEstateRun:
 
 def income_boxes():
     return [
-        SimpleNamespace(name=CITY, x=380, y=570, width=40, height=20),
-        SimpleNamespace(name='地产', x=470, y=570, width=60, height=20),
-        SimpleNamespace(name=INCOME, x=345, y=106, width=30, height=12),
+        SimpleNamespace(name=CITY, center=lambda: (400, 580)),
+        SimpleNamespace(name='地产', center=lambda: (500, 580)),
+        SimpleNamespace(name=INCOME, center=lambda: (360, 112)),
     ]
 
 

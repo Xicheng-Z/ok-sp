@@ -76,7 +76,7 @@ class Features:
         if score is None or score < threshold:
             return []
         cx, cy = (box[0]+box[2])//2, (box[1]+box[3])//2
-        return [NS(x=cx-2, y=cy-2, width=4, height=4)]
+        return [NS(x=cx-2, y=cy-2, width=4, height=4, center=lambda: (cx, cy))]
 
 
 def text_of(scene_of):

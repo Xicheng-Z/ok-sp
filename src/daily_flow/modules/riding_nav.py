@@ -55,7 +55,8 @@ def _near(frame, task, hit, track):
     # 接近时字号连续变化，复核两行完整文字，不根据已走时长推测距离。
     if not callable(getattr(task, 'ocr', None)):
         return False
-    seen = task.ocr(frame=frame[110:330, 486:958, :3], threshold=.90, log=False, screenshot=False)
+    seen = task.ocr(frame=frame[:, :, :3], x=486/1920, y=110/1080,
+                    to_x=958/1920, to_y=330/1080, threshold=.90)
     return [''.join(word.name.split()) for word in seen] == [track.title, '皇家骑术竞技赛']
 
 

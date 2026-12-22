@@ -100,8 +100,8 @@ def hotel_center_dodge(frame, task):
         return ''.join(normalize('NFKC', word.name).split()).casefold()
     if text(key) != 'shift' or text(label) != '闪避':
         return False
-    x, y = key.x + key.width/2, key.y + key.height/2
-    u, v = label.x + label.width/2, label.y + label.height/2
+    x, y = key.center()
+    u, v = label.center()
     return (abs(x-160) <= 28 and abs(u-160) <= 28 and abs(x-u) <= 20
             and 42 <= y <= 122 and 106 <= v <= 190 and 32 <= v-y <= 100)
 
@@ -115,34 +115,13 @@ def center_dodge(hit):
 
 def frame_hit(frame, features):
     """run_combat 与回放共用的局部匹配。scale 仅供中央提示的淡入缩放，仍交给 OK 的 find_feature。"""
-    from src.daily_flow.template_match import Feature, unique_hit, valid_point
+    from src.daily_flow.template_match import Feature, unique_hit
 
     def hit(name, x, y, r, b, threshold=.90, scale=1.0):
         feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
-        if scale == 1.0:
-            return unique_hit(frame, features, feature, threshold)
-        if scale not in PROMPT_SCALES or not features.check_size(frame) or not features.feature_exists(feature.name):
+        if scale not in PROMPT_SCALES:
             return None
-        import cv2
-        template = cv2.resize(features.feature_dict[feature.name].mat, None, fx=scale, fy=scale,
-                              interpolation=cv2.INTER_AREA)
-        h, w = frame.shape[:2]
-        if (template.shape[0] > (b-y)*h/1080 or template.shape[1] > (r-x)*w/1920
-                or max(v[0] for v in cv2.meanStdDev(template)[1]) < 5):
-            raise RuntimeError('无效视觉模板')
-        hits = features.find_feature(frame, feature.name, threshold=threshold, x=x/1920, y=y/1080,
-                                     to_x=r/1920, to_y=b/1080, limit=2, template=template) or ()
-        # 与 unique_hit 相同：同一区域多处命中属于冲突画面，越界命中不算。
-        if len(hits) > 1:
-            raise RuntimeError('视觉目标存在多个匹配')
-        if not hits:
-            return None
-        box = hits[0]
-        if (box.width <= 0 or box.height <= 0 or not (x*w/1920 <= box.x and box.x+box.width <= r*w/1920
-                                                         and y*h/1080 <= box.y and box.y+box.height <= b*h/1080)):
-            return None
-        point = (round((box.x+box.width/2)*1920/w), round((box.y+box.height/2)*1080/h))
-        return point if valid_point(point) else None
+        return unique_hit(frame, features, feature, threshold, scale=scale)
     hit.scaled = True
     return hit
 

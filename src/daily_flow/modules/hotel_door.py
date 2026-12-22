@@ -511,8 +511,9 @@ def side_curtain(frame):
 
 def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None, evidence=None):
     raw_words = []
-    for word in task.ocr(frame=frame[top:(230 if near else 500), left:right, :3], threshold=.80,
-                         log=False, screenshot=False) or ():
+    boxes = task.ocr(frame=frame[:, :, :3], x=left/1920, y=top/1080,
+                     to_x=right/1920, to_y=(230 if near else 500)/1080, threshold=.80)
+    for word in boxes or ():
         name = getattr(word, 'name', None)
         if not isinstance(name, str):
             continue
@@ -526,8 +527,8 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None,
         raw_words.append((name, conf_val, x, y, width, height))
 
     def try_add(name, conf_val, x, y, width, height, *, fuzzy=False):
-        center = round(x + width / 2) + left
-        label_y = round(y) + top
+        center = round(x + width / 2)
+        label_y = round(y)
         if not (20 <= width <= 145 and 10 <= height <= 75
                 and max(MIN_LABEL_X, left + 45) <= center <= min(1780, right - 45)
                 and (65 if near else 145) <= label_y <= 440):
@@ -584,8 +585,8 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None,
                     if exact_hit:
                         # 分框合并即使拼出完整字样，仍要求强视觉门洞结构复核。
                         kind = _DOOR_NAMES[merged_name]
-                        center = round(x1 + mw / 2) + left
-                        label_y = round(min(y1, y2)) + top
+                        center = round(x1 + mw / 2)
+                        label_y = round(min(y1, y2))
                         if (max(MIN_LABEL_X, left + 45) <= center <= min(1780, right - 45)
                                 and (65 if near else 145) <= label_y <= 440
                                 and (not near or label_y < 170)

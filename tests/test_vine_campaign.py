@@ -118,10 +118,12 @@ class CampaignTests(unittest.TestCase):
         stage = dict(page='stage', label='开始竞秘', click=(1668,990))
         hand = dict(page='hand', cards=('aR','aB','kG','qR','tY','8Y','5G','3B'), hand_size=8)
         active = [True]
-        def archive():
+        def archive(expected):
+            self.assertEqual(expected, 'old-record')
             active[0] = False
             return True
-        local = NS(has_pending=lambda:active[0],archive_vine_shop_after_new_game=Mock(side_effect=archive))
+        local = NS(has_pending=lambda:active[0],vine_shop_record_id=lambda:'old-record',archive_problem='',
+                   archive_vine_shop_after_new_game=Mock(side_effect=archive))
         self.journal.vine_shop = lambda:local
         self.settings['使用秘密线索升级牌型'] = True
         with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:

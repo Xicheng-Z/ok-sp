@@ -359,7 +359,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
     def test_estate_lock_written_before_click_and_pending_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
-        btn = SimpleNamespace(name=BONUS, x=100, y=390, width=20, height=20)
+        btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
             with patch.object(rt, "LOCK", lock):
@@ -372,7 +372,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.assertTrue(lock.exists())
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaises(RuntimeError):
-                    driver.send(INCOME, (SimpleNamespace(name=INCOME, x=320, y=100, width=20, height=20),))
+                    driver.send(INCOME, (SimpleNamespace(name=INCOME, center=lambda: (330, 110)),))
                 with self.assertRaises(RuntimeError):
                     driver.confirmed(INCOME)
                 self.assertTrue(lock.exists())

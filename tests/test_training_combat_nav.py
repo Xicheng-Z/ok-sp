@@ -320,7 +320,7 @@ class CombatWiringTests(unittest.TestCase):
             executor._last_frame_time += 1
             return image.copy()  # 真实后端每次采集都分配新缓冲区（#69）
 
-        def hit(frame, features, feature, threshold):
+        def hit(frame, features, feature, threshold, *, scale=1.0):
             key = feature.name.removeprefix('sp_auto_combat_')
             if scene[0] == 'combat':
                 if key == 'e_key':

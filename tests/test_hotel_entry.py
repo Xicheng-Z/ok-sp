@@ -114,11 +114,19 @@ class HotelEntryTests(unittest.TestCase):
 
     def test_activity_list_uses_ocr_position_and_only_scrolls_observed_upper_list(self):
         self.words[(103,43,241,91)] = '城中大事'
-        self.task.ocr.return_value = [SimpleNamespace(name=entry.HOTEL,x=10,y=420,width=180,height=30)]
+        self.frame = np.zeros((1080, 1920, 4), np.uint8)
+
+        def read(frame, *, x, y, to_x, to_y, threshold):
+            self.assertEqual(threshold, .80)
+            self.assertEqual(frame.shape, (1080, 1920, 3))
+            self.assertEqual((x, y, to_x, to_y), (74/1920, 138/1080, 306/1920, 978/1080))
+            return labels
+        self.task.ocr = read
+        labels = [SimpleNamespace(name=entry.HOTEL, center=lambda: (174,573))]
         self.assertEqual(self.read(),('选择希尔伯特旅馆',(174,573)))
-        self.task.ocr.return_value = [SimpleNamespace(name='十四日推演'),SimpleNamespace(name='开幕签到')]
+        labels = [SimpleNamespace(name='十四日推演'),SimpleNamespace(name='开幕签到')]
         self.assertEqual(self.read(),('下翻活动列表','scroll'))
-        self.task.ocr.return_value = [SimpleNamespace(name='未知活动')]
+        labels = [SimpleNamespace(name='未知活动')]
         self.assertIsNone(self.read())
 
     def test_nearby_hotel_f_and_unknown_pages_have_distinct_results(self):
