@@ -10,17 +10,17 @@ from tests.optional_deps import missing
 
 # main.main() 与 src.windows / src.estate_live 导入时需要 pywin32、psutil 和 OK 运行库。
 _MISSING = missing('win32gui', 'win32process', 'pywintypes', 'psutil', 'ok')
-if _MISSING:
-    raise unittest.SkipTest(_MISSING)
+# 按缺失依赖逐类跳过；测试入口按模块名加载，模块级 SkipTest 会被当成失败。
+if not _MISSING:
+    import main
+    from dataclasses import replace
+    from ok import og
+    from src.config import GAME_TITLE_RE
+    from src import estate_live as live, windows
+    from src.config import GAME_CLASS, GAME_EXE, MANUAL_TASKS, build_config
 
-import main
-from dataclasses import replace
-from ok import og
-from src.config import GAME_TITLE_RE
-from src import estate_live as live, windows
-from src.config import GAME_CLASS, GAME_EXE, build_config
 
-
+@unittest.skipIf(_MISSING, _MISSING or "")
 class DesktopStartupBindingTest(unittest.TestCase):
     def test_packaged_main_registers_without_game_window_or_sending_input(self):
         app = Mock()
@@ -68,6 +68,7 @@ class DesktopStartupBindingTest(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'win32',
                      '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
+@unittest.skipIf(_MISSING, _MISSING or "")
 class GameDeviceStartTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(live, '_selected', None))
@@ -315,6 +316,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.lock.unlock.assert_called_once_with()
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class WindowsStartupBindingTest(unittest.TestCase):
     def test_packaged_main_opens_directly_without_window_probe_binding_or_dialog(self):
         app = Mock()
@@ -340,14 +342,15 @@ class WindowsStartupBindingTest(unittest.TestCase):
             self.assertIn(['src.tasks.TrainingTask', 'TrainingTask'], config['onetime_tasks'])
         finally:
             os.chdir(Path(__file__).resolve().parent.parent)
+@unittest.skipIf(_MISSING, _MISSING or "")
 class CliChildSessionDefaultTests(unittest.TestCase):
     """Pure-stub main() routing: no real GUI/Start/agent/config/process operations."""
 
     def run_main(self, argv, *, env=None, choose=None, connect=None, from_env=None):
         argv = list(argv)
-        chosen = Mock(return_value={"onetime_tasks": [["src.tasks.AutoEstateTask", "GameEstateTask"]], "route": "choose"}) if choose is None else choose
-        connected = Mock(return_value={"onetime_tasks": [["src.tasks.AutoEstateTask", "GameEstateTask"]], "route": "child"}) if connect is None else connect
-        env_config = Mock(return_value={"onetime_tasks": [["src.tasks.AutoEstateTask", "GameEstateTask"]], "route": "env"}) if from_env is None else from_env
+        chosen = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "choose"}) if choose is None else choose
+        connected = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "child"}) if connect is None else connect
+        env_config = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "env"}) if from_env is None else from_env
         app = Mock()
         create = Mock(return_value=app)
         environment = {"OK_SP_GAME_EXE": ""}
@@ -385,7 +388,7 @@ class CliChildSessionDefaultTests(unittest.TestCase):
         self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
         self.assertNotIn("_ok_initial_capture", config)
         self.assertEqual(self.task_names(config), [
-            "DailyUnifiedTask", "GameEstateTask", "CoffeeTask", "VineTask", "CombatTask", "TrainingTask", "HotelTask"])
+            *[name for _, name in MANUAL_TASKS]])
     def test_upstream_lists_both_once_and_host_only_legacy_config_has_no_child(self):
         from ok.device.DeviceManager import DeviceManager
         def manager(cfg, capture):

@@ -10,10 +10,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import main
+from src.config import MANUAL_TASKS
 
 
 def _config(route):
-    return {'route': route, 'onetime_tasks': [['src.tasks.AutoEstateTask', 'GameEstateTask']]}
+    # 与 build_config 一致：普通入口给出六项手动任务，register_tasks 只按 --combat/--activities 收窄。
+    return {'route': route, 'onetime_tasks': [list(item) for item in MANUAL_TASKS]}
 
 
 class MainCliRoutingTest(unittest.TestCase):
@@ -89,7 +91,7 @@ class MainCliRoutingTest(unittest.TestCase):
         r = self.run_main(['--tools'])
         self.assert_only(r, 'choose')
         r['windows'].choose.assert_called_once_with(tools=True)
-        self.assertEqual(self.names(r['config']), ['GameEstateTask'])
+        self.assertEqual(self.names(r['config']), [name for _, name in MANUAL_TASKS])
         self.assertEqual(r['argv'], [])
 
     def test_combat_and_activities_keep_unified_window_with_filtered_tasks(self):
@@ -110,6 +112,20 @@ class MainCliRoutingTest(unittest.TestCase):
         r['admin'].assert_not_called()
         self.assertEqual(r['argv'], ['-t', 'VineTask'])
 
+
+    def test_retired_estate_and_riding_numbers_stop_before_any_route(self):
+        # main #142：旧地产编号 2 与骑术编号在任何入口前拒绝，子会话入口也一样。
+        for args, message in ((['-t', '2'], '独立地产入口已移除'), (['--child-session', '-t', 'GameEstateTask'], '独立地产入口已移除'),
+                              (['-t', '5'], '骑术任务已移除'), (['--activities', '-t', '3'], '骑术任务已移除')):
+            with self.subTest(args=args):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.run_main(args)
+
+    def test_task_one_keeps_number_for_daily_unified(self):
+        r = self.run_main(['-t', '1'])
+        self.assert_only(r, 'connect_task')
+        self.assertEqual(r['argv'], ['-t', '1'])
+        self.assertEqual(self.names(r['config'])[0], 'DailyUnifiedTask')
 
 if __name__ == '__main__':
     unittest.main()
