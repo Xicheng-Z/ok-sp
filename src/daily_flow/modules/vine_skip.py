@@ -37,9 +37,9 @@ def _button_style(frame, x):
 def _page_words(frame, task):
     """整块只读一次，返回 (文字, (左, 上, 右, 下))，坐标为整页坐标。不分块，避免把数字切成两半。"""
     x, y, r, b = PAGE
-    words = task.ocr(frame=frame[y:b, x:r, :3], threshold=.75, log=False, screenshot=False)
+    words = task.ocr(frame=frame[:, :, :3], x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080, threshold=.75)
     return tuple((''.join(normalize('NFKC', w.name).split()),
-                  (x+int(w.x), y+int(w.y), x+int(w.x+w.width)+1, y+int(w.y+w.height)+1)) for w in words or ())
+                  (int(w.x), int(w.y), int(w.x+w.width)+1, int(w.y+w.height)+1)) for w in words or ())
 
 
 def _inside(rect, box):

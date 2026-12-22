@@ -55,12 +55,10 @@ class Page:
         assert frame is self.base
         return tuple(t for t, _ in self.boxes(*box))
 
-    def ocr(self, frame=None, **kwargs):
-        """整页复读的替身：由裁图在原图中的内存位置还原坐标。"""
-        start = frame.__array_interface__['data'][0]-self.base.__array_interface__['data'][0]
-        y, x = start//(1920*3), start%(1920*3)//3
-        return [SimpleNamespace(name=t, x=l-x, y=u-y, width=r-l, height=d-u)
-                for t, (l, u, r, d) in self.boxes(x, y, x+frame.shape[1], y+frame.shape[0])]
+    def ocr(self, frame=None, x=0, y=0, to_x=1, to_y=1, **kwargs):
+        """区域 OCR 的替身：按相对区域读取，返回整页坐标。"""
+        box = round(x*1920), round(y*1080), round(to_x*1920), round(to_y*1080)
+        return [SimpleNamespace(name=t, x=l, y=u, width=r-l, height=d-u) for t, (l, u, r, d) in self.boxes(*box)]
 
     def action(self):
         with patch.object(vine_skip, '_read', new=self.read):
@@ -151,7 +149,7 @@ class MultiItemExitTest(unittest.TestCase):
             for whole, narrow in ((clean, page), (page, clean)):
                 with self.subTest(name, narrow=narrow is page), \
                         patch.object(vine_skip, '_read', new=lambda f, t, *b: narrow.read(narrow.base, t, *b)):
-                    task = SimpleNamespace(ocr=lambda frame=None, **k: whole.ocr(whole.base[225:1030, 300:1620]))
+                    task = SimpleNamespace(ocr=whole.ocr)
                     self.assertIsNone(vine_skip.result_action(clean.base, task))
 
     def test_whole_page_read_must_confirm_both_buttons(self):
@@ -160,7 +158,7 @@ class MultiItemExitTest(unittest.TestCase):
                             ('重新挑战', '退出'), (None, None)):
             other = Page(left=left, right=right)
             with self.subTest(left=left, right=right), patch.object(vine_skip, '_read', new=page.read):
-                task = SimpleNamespace(ocr=lambda frame=None, **k: other.ocr(other.base[225:1030, 300:1620]))
+                task = SimpleNamespace(ocr=other.ocr)
                 self.assertIsNone(vine_skip.result_action(page.base, task))
 
     def test_close_read_of_either_button_must_also_agree(self):
@@ -212,7 +210,7 @@ class VineSkipTest(unittest.TestCase):
         self.enterContext(patch.object(vine_skip, '_read', side_effect=lambda f,t,*b:self.words.get(b,())))
         # 整页复读只在底部为「退出」「重新挑战」时发生；这里只给出两个按钮。
         self.task = SimpleNamespace(ocr=lambda **k: [SimpleNamespace(name=n, x=x, y=y, width=120, height=30)
-                                                     for n, x, y in (('退出',350,749), ('重新挑战',850,749))])
+                                                     for n, x, y in (('退出',650,974), ('重新挑战',1150,974))])
         self.button(547,False)
         self.button(1055,True)
 

@@ -430,9 +430,7 @@ class SettlementCampaignTests(unittest.TestCase):
             def ocr(self, frame=None, **kwargs):
                 for base, scene in self.frames.values():
                     if hasattr(scene, 'page') and np.may_share_memory(base, frame):
-                        start = (frame.__array_interface__['data'][0]-base.__array_interface__['data'][0])
-                        y, x = start//5760, start % 5760//3
-                        return scene.page.ocr(scene.page.base[y:y+frame.shape[0], x:x+frame.shape[1]])
+                        return scene.page.ocr(frame, **kwargs)
                 return super().ocr(frame, **kwargs)
 
         game = Settlement(self.journal, script, **{'通关后进入下一关': True, vine.RETRY_OPTION: 0, **config})
