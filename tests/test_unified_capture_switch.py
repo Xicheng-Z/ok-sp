@@ -187,31 +187,6 @@ class UnifiedCaptureSwitchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '未发送子会话输入'):
                 adapter.estate_input()
 
-    def test_host_lazy_binding_rejects_child_capture_or_mismatch_and_never_binds_on_import(self):
-        from src import estate_live
-        from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
-        child_capture = ChildSessionCaptureMethod.__new__(ChildSessionCaptureMethod)
-        with patch('src.config.game_window', side_effect=AssertionError('must not probe for child capture')):
-            with self.assertRaisesRegex(RuntimeError, '不是前台截图方式'):
-                windows.ensure_host_binding(child_capture, fresh=True)
-        host_capture = SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=999))
-        target = estate_live.Window(101, 88, 1., 'C:/mock/bin/' + GAME_EXE, 'SilverPalace', GAME_CLASS, (1920, 1080))
-        with patch.object(estate_live, '_selected', None), \
-             patch('src.config.game_window', return_value=(101, 'SilverPalace', GAME_EXE, target.path)) as probe, \
-             patch.object(estate_live.win32process, 'GetWindowThreadProcessId', return_value=(1, 88)), \
-             patch.object(estate_live, 'bind', side_effect=lambda hwnd, title, path, pid: setattr(estate_live, '_selected', target)) as bind:
-            with self.assertRaisesRegex(RuntimeError, '尚未连接到已绑定的游戏窗口'):
-                windows.ensure_host_binding(host_capture, fresh=True)
-            probe.assert_called_once(); bind.assert_called_once_with(101, 'SilverPalace', target.path, 88)
-            # Matching WGC capture proceeds; no extra bind when not fresh and already selected.
-            host_capture.hwnd_window.hwnd = 101
-            windows.ensure_host_binding(host_capture, fresh=False)
-            self.assertEqual(probe.call_count, 1)
-            with patch.object(estate_live, 'bind', wraps=bind) as rebind:
-                with self.assertRaises(RuntimeError):
-                    with patch('src.config.game_window', side_effect=RuntimeError('未找到白银之城')):
-                        windows.ensure_host_binding(host_capture, fresh=True)
-
     def test_create_app_prepares_hooks_and_consumes_initial_capture_without_force(self):
         import importlib
         main = importlib.import_module('main')

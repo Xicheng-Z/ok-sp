@@ -204,30 +204,11 @@ class WindowsFrameworkMatchingTests(unittest.TestCase):
         self.assertEqual(cfg['windows']['exe'], [GAME_EXE])
         self.assertEqual(cfg['windows']['hwnd_class'], GAME_CLASS)
 
-    def test_delayed_host_binding_and_game_window_identity_still_use_raw_trailing_title(self):
+    def test_game_window_identity_still_uses_raw_trailing_title(self):
         raw_title = 'SilverPalace  '
         windows_list = [(555, raw_title, GAME_EXE, 'C:/Mock/' + GAME_EXE)]
         self.assertEqual(app_config.game_window(windows_list, lambda hwnd: GAME_CLASS),
                          (555, raw_title, GAME_EXE, 'C:/Mock/' + GAME_EXE))
-        # ensure_host_binding remains gated by capture hwnd and binds game_window's raw identity title.
-        capture = types.SimpleNamespace(hwnd_window=types.SimpleNamespace(hwnd=555))
-        from src import estate_live
-        with patch.object(estate_live, '_selected', None), \
-             patch('src.windows.win32_window.find_all_visible_windows', return_value=windows_list), \
-             patch('src.windows.win32gui.GetClassName', return_value=GAME_CLASS), \
-             patch('src.windows.win32process.GetWindowThreadProcessId', return_value=(1, 88)), \
-             patch('src.estate_live.Window.identify', return_value=estate_live.Window(555, 88, 1., 'C:/Mock/' + GAME_EXE, raw_title, GAME_CLASS, (1920, 1080))):
-            self.windows.ensure_host_binding(capture, fresh=True)
-            self.assertEqual(estate_live._selected.title, raw_title)
-            self.assertEqual(estate_live._selected.hwnd, 555)
-        wrong = types.SimpleNamespace(hwnd_window=types.SimpleNamespace(hwnd=556))
-        with patch.object(estate_live, '_selected', None), \
-             patch('src.windows.win32_window.find_all_visible_windows', return_value=windows_list), \
-             patch('src.windows.win32gui.GetClassName', return_value=GAME_CLASS), \
-             patch('src.windows.win32process.GetWindowThreadProcessId', return_value=(1, 88)), \
-             patch('src.estate_live.Window.identify', return_value=estate_live.Window(555, 88, 1., 'C:/Mock/' + GAME_EXE, raw_title, GAME_CLASS, (1920, 1080))):
-            with self.assertRaisesRegex(RuntimeError, '尚未连接到已绑定的游戏窗口'):
-                self.windows.ensure_host_binding(wrong, fresh=True)
 
 
 if __name__ == '__main__':

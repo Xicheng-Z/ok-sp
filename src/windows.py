@@ -29,28 +29,6 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
-def ensure_host_binding(capture, *, fresh=True):
-    """Delayed foreground bind for host capture only; refuses ChildSession/other captures."""
-    from src.estate_live import Window, _selected, bind
-    from src.config import game_window
-    from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
-    if capture is None or isinstance(capture, ChildSessionCaptureMethod):
-        raise RuntimeError('当前不是前台截图方式，未发送前台输入。')
-    if fresh or _selected is None:
-        hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
-        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-        bind(hwnd, title, path, pid)
-        import src.estate_live as _live_module
-        if _live_module._selected is None:
-            raise RuntimeError('游戏尚未绑定，未发送输入')
-        selected_hwnd = _live_module._selected.hwnd
-    else:
-        selected_hwnd = _selected.hwnd
-    window = getattr(capture, 'hwnd_window', None)
-    if window is None or getattr(window, 'hwnd', 0) != selected_hwnd:
-        raise RuntimeError('当前截图方式尚未连接到已绑定的游戏窗口，未发送输入')
-
-
 class 地产前台键鼠(只读):
     _fresh_task = False
 
@@ -585,29 +563,21 @@ def install_game_start(app):
     controller._oksp_ui_start = True
 
 
-def choose(tools=False, allow_child_session=True):
-    from PySide6.QtCore import QTimer
+def choose(tools=False):
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
-    app = QApplication.instance()
-    owns_app = app is None
-    if owns_app:
-        app = QApplication([])
-        app.setWindowIcon(QIcon('assets/ok-sp.ico'))
+    app = QApplication([])
+    app.setWindowIcon(QIcon('assets/ok-sp.ico'))
     errors = (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error)
     message = '离线工具和独立测试窗口不会操作游戏。'
-    game_detected = False
     if not tools:
-        # Detection is read-only and does not bind the host game yet. The
-        # foreground connection rechecks the live window only when clicked.
         try:
-            from src.config import game_window
-            game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+            config = connect_game()
         except errors as exc:
             message = str(exc)
         else:
-            game_detected = True
-            message = '已检测到游戏窗口。点击「连接前台游戏」会重新验证窗口；也可点击「子会话启动」或关闭窗口取消。'
+            app.shutdown()
+            return config
 
     dialog = QDialog()
     dialog.setWindowTitle('ok-sp助手 · 本地工具' if tools else 'ok-sp助手 · 等待游戏窗口')
@@ -620,22 +590,14 @@ def choose(tools=False, allow_child_session=True):
     row = QHBoxLayout()
     layout.addLayout(row)
     result = None
-    accepted = False
 
     def run(factory):
-        nonlocal result, accepted
-        if accepted:
-            return
+        nonlocal result
         try:
-            candidate = factory()
+            result = factory()
         except errors as exc:
             status.setText(str(exc))
             return
-        if candidate is None:
-            status.setText('未取得启动配置，未启动。')
-            return
-        accepted = True
-        result = candidate
         dialog.accept()
 
     def show_offline():
@@ -668,15 +630,8 @@ def choose(tools=False, allow_child_session=True):
         button = QPushButton(label)
         button.clicked.connect(action)
         row.addWidget(button)
-    if not tools and allow_child_session:
-        child_session = QPushButton('子会话启动')
-        child_session.setAutoDefault(False)
-        child_session.setToolTip('不依赖宿主游戏窗口，直接以 Child Session 模式启动 ok-sp')
-        child_session.clicked.connect(lambda: run(connect_child_session))
-        row.addWidget(child_session)
-    cleanup = None
     if not tools:
-        from PySide6.QtCore import QElapsedTimer, QLockFile, QStandardPaths, QUrl
+        from PySide6.QtCore import QElapsedTimer, QStandardPaths, QTimer, QUrl
         from PySide6.QtGui import QDesktopServices
         from src.game_start import request_start
 
@@ -687,16 +642,11 @@ def choose(tools=False, allow_child_session=True):
         elapsed = QElapsedTimer()
         lock = _start_lock()
 
-        def release_lock():
-            if lock.isLocked():
-                lock.unlock()
-
         def poll():
-            if accepted or app.activeModalWidget() not in (dialog, None):
+            if app.activeModalWidget() not in (dialog, None):
                 return
             if elapsed.elapsed() >= 120000:
                 timer.stop()
-                release_lock()
                 status.setText('等待游戏窗口超时，未重复启动。请先完成登录或更新，再点「重试连接」。')
                 return
             try:
@@ -707,21 +657,17 @@ def choose(tools=False, allow_child_session=True):
             run(lambda: config)
 
         def start_game():
-            if accepted or not start.isEnabled():
+            if not start.isEnabled():
                 return
             start.setEnabled(False)
-            acquired = False
             try:
                 if not lock.tryLock(0):
                     raise RuntimeError('已有助手正在等待游戏或无法取得启动锁，请手动连接。')
-                acquired = True
                 message = request_start(
                     QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation),
                     psutil.process_iter(['name']),
                     lambda url: QDesktopServices.openUrl(QUrl(url)))
             except errors as exc:
-                if acquired:
-                    release_lock()
                 status.setText(str(exc))
                 return
             status.setText(message + '正在等待窗口。登录、验证码和更新请手动完成。')
@@ -734,20 +680,14 @@ def choose(tools=False, allow_child_session=True):
 
         def finish_wait():
             timer.stop()
-            release_lock()
+            if lock.isLocked():
+                lock.unlock()
 
         dialog.finished.connect(finish_wait)
-        cleanup = finish_wait
-        foreground = QPushButton('连接前台游戏' if game_detected else '重试连接')
-        foreground.setToolTip('点击时重新验证游戏窗口，使用前台 WGC 方式连接' if game_detected else '重新查找并验证游戏窗口')
-        foreground.clicked.connect(lambda: run(connect_game))
-        foreground.setDefault(True)
-        row.addWidget(foreground)
-    try:
-        dialog.exec()
-    finally:
-        if cleanup is not None:
-            cleanup()
-        if owns_app:
-            app.shutdown()
+        retry = QPushButton('重试连接')
+        retry.clicked.connect(lambda: run(connect_game))
+        retry.setDefault(True)
+        row.addWidget(retry)
+    dialog.exec()
+    app.shutdown()
     return result

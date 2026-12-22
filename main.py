@@ -123,7 +123,6 @@ def main():
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
-    from src.windows import choose
     argv = sys.argv
     task_args = argv[1:]
     # 仅消费本项目的开关；-h/--headless 属于框架参数，保留给后续运行时。
@@ -140,6 +139,7 @@ def main():
         if '-h' in argv or '--headless' in argv:
             raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
     if tools:
+        from src.windows import choose
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
@@ -153,11 +153,10 @@ def main():
         config = connect_child_session()
     else:
         headless = '-h' in argv or '--headless' in argv
-        if headless:
+        if headless or no_child_session:
+            # 与默认入口同一个 OK 主界面，只是不提供 ChildSession；不再走等待窗口对话框。
             from src.windows import connect_host_only
             config = connect_host_only()
-        elif no_child_session:
-            config = choose(allow_child_session=False)
         else:
             # Ordinary no-argument GUI: open the same OK window directly, no game probe/dialog.
             from src.windows import connect_unified
