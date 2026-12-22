@@ -6,6 +6,7 @@ from src.daily_flow.modules.reward_cycle import FlowError, PRESEND_REJECTED, Uns
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
+from src.daily_flow.modules import roam_paging
 from src.daily_flow.modules.roam import ReceiptWatch, recheck_reason, receipt_same
 from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
@@ -152,6 +153,9 @@ def recover_pc(module, stable, send, already_exited):
         returned = _recover_after_retry(stable)
         module._esc_unsettled = None
         return returned
+    if getattr(module, '_roam_paged', False) and (
+            INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None):
+        return False  # 漫游翻页后失焦或被接管：不按 Esc（#169，仅启用翻页时出现）。
     routes = {**_RETREAT.get(module.mode, {}), MENU: {HOME}}
     current = stable(lambda v: v.page in routes or v.page == HOME, budget=8)
     if current.page == MENU:
@@ -165,6 +169,28 @@ def recover_pc(module, stable, send, already_exited):
         send(current, ESC)
         current = stable(lambda v: v.page in destinations, budget=18)
     return current.page == HOME
+
+
+def _turn_roam_page(module, current, paging, claims, task, stable, send):
+    """翻一次漫游列表并等新页停稳。返回 (新页, 能否继续)；不翻页时原样返回。翻页不作到账证据。"""
+    key = paging.step(current, claims)
+    if key is None:
+        return current, False
+    module._roam_paged = True
+    send(current, key)
+    task.sleep(roam_paging.SETTLE_SECONDS)
+    last, streak = None, 0
+
+    def settled(view):
+        nonlocal last, streak
+        last, streak = view, streak + 1 if view == last else 1
+        return view.page == ROAM and streak >= roam_paging.SETTLE_FRAMES - 1  # stable 再要求一帧相同
+
+    try:
+        after = stable(settled, budget=roam_paging.SETTLE_BUDGET)
+    except UnstableEvidence as error:
+        raise FlowError(f'翻页后页面未稳定，{roam_paging.UNCONFIRMED}') from error
+    return after, paging.landed(current, after)
 
 
 def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
@@ -235,6 +261,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 raise FlowError(f'上一笔领取已核验；{reason}，未继续点击') from error
         return result
 
+    opened_here = current.page != ROAM  # 本轮自己打开的漫游页才从列表顶部看起（#169）
     if current.page in module.resume_pages:
         notes.append('从已确认的当前页面接手')
     else:
@@ -352,7 +379,10 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     elif current.page == ROAM:
         submitted = set()
         start = current.payload[0]
-        for attempt in range(13):
+        attempt = 0
+        module._roam_paged = False
+        paging = roam_paging.Paging(from_top=opened_here, clock=gateway.clock) if roam_paging.SCROLL_ENABLED else None
+        while True:
             total, rows, gifts, done = current.payload[:4]
             plan = plan_roam(total, rows, gifts, done, pending=gateway.journal.has_pending())
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
@@ -361,8 +391,13 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 raise FlowError('漫游状态冲突或存在待核验记录，已停止')
             identity = plan.next_action
             if not identity:
+                if paging is None:
+                    break
+                current, proceed = _turn_roam_page(module, current, paging, attempt, task, stable, send)
+                if proceed:
+                    continue
                 break
-            if attempt == 12:
+            if attempt == roam_paging.MAX_CLAIMS:
                 partial = True
                 notes.append('达到本轮领取上限')
                 break
@@ -380,19 +415,28 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             if identity in submitted:
                 raise FlowError('目标已操作，本轮不再领取')
             submitted.add(identity)
+            attempt += 1
             before = current
             current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows,
                             watch=ReceiptWatch(before, overlay=not rows))
+            if paging is not None:
+                paging.claim_verified()
             # 一次点击可能领取多行或多档，所有已核验消失的目标都防重。
             remaining = dict(current.payload[1])
             submitted.update('row:'+name for name, _ in rows if name not in remaining)
             submitted.update(f'gift:{tier}' for tier in gifts if tier in current.payload[3])
             if rows and current.payload[0] == total:
                 notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
+        covered = roam_paging.coverage(total, done, ended=paging is not None and paging.ended)
+        tail = '，' + covered
         if total < 100 and not identity:
             partial = True
-            notes.append(f'还差 {100-total} 足迹，当前没有可核验的可领取项目或自动完成路线')
-        notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5')
+            seen = '可见区域没有可领取的项目'
+            if paging is not None and (paging.scrolls or paging.reason):
+                seen = f'已翻页 {paging.scrolls} 次，' + (paging.reason or '查看过的区域没有可领取的项目')
+            notes.append(f'还差 {100-total} 足迹，{seen}，{covered}')
+            tail = ''  # 结果行只显示前 80 字，覆盖情况紧跟缺口写，不重复
+        notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5{tail}')
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),
