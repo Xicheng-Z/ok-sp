@@ -992,12 +992,14 @@ class VineTests(RunCase):
                 self.assertIn(f'｜{kind}：', self.outcome(value))
 
     def test_messages_of_an_unmerged_change_stay_readable(self):
-        """PR #138 尚未合入：新文字按原因未确定显示原句，不误分类。"""
-        for text in ('红藤角色页进度未确认：关卡页续局进度未确认（已读取 12 张新帧仍未恢复），未点击，停止操作',
-                     '「挑战红蔷薇」角色未确认（发送前复核 3 次未通过），未点击，停止操作'):
+        """PR #138 尚未合入：它的两句先归类；再有没见过的文字按原因未确定显示原句。"""
+        for text, kind, count in (
+                ('红藤角色页进度未确认：关卡页续局进度未确认（已读取 12 张新帧仍未恢复），未点击，停止操作', '页面未识别', '已读取 12 张新画面'),
+                ('「挑战红蔷薇」角色未确认（发送前复核 3 次未通过），未点击，停止操作', '识别冲突', '发送前复核 3 次'),
+                ('红藤又有新的说明，停止操作', '原因未确定', '红藤又有新的说明')):
             line = self.outcome(text)
-            self.assertIn('｜原因未确定：', line)
-            self.assertIn(text[:12], line)
+            self.assertIn(f'｜{kind}：', line)
+            self.assertIn(count, line)
 
     def test_every_route_is_redacted(self):
         for secret in SECRETS:
@@ -1034,7 +1036,7 @@ class KnownTextTests(unittest.TestCase):
             with self.subTest(pattern.pattern[:40]):
                 self.assertTrue(runs)
                 missing = [run for run in runs if run.strip('，、「」') not in source
-                           and run != '红藤领奖未提交']  # 由「红藤领奖」和 Claim.text 拼成
+                           and run not in ('红藤领奖未提交', '张新帧仍未恢复')]  # 由 Claim.text 拼成；来自未合入的 #138
                 self.assertEqual(missing, [])
 
 
@@ -1101,7 +1103,8 @@ class KnownTextTests(unittest.TestCase):
         def walk(node, inside, returns):
             for child in ast.iter_child_nodes(node):
                 here = inside or isinstance(child, ast.FunctionDef) and child.name in returns
-                if isinstance(child, ast.Raise) and isinstance(child.exc, ast.Call) and child.exc.args:
+                if (isinstance(child, ast.Raise) and isinstance(child.exc, ast.Call) and child.exc.args
+                        and not getattr(child.exc.func, 'id', '').startswith('_')):  # 下划线开头的只在循环内部接住
                     yield child.lineno, text(child.exc.args[0])
                 elif isinstance(child, ast.Return) and here and child.value is not None:
                     yield child.lineno, text(child.value)
