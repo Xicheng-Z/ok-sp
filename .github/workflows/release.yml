@@ -8,7 +8,7 @@ permissions:
   contents: write
 env:
   # 只对已确认的正式标签发布两个安装包。后续测试标签使用 -beta.N，避免被 Git 启动器当作正式版。
-  RELEASE_CHANNEL: ${{ (github.ref_name == 'v0.0.29' || github.ref_name == 'v0.0.30' || github.ref_name == 'v0.0.31' || github.ref_name == 'v0.0.32' || github.ref_name == 'v0.0.33') && 'stable' || 'beta' }}
+  RELEASE_CHANNEL: ${{ (github.ref_name == 'v0.0.29' || github.ref_name == 'v0.0.30' || github.ref_name == 'v0.0.31' || github.ref_name == 'v0.0.32' || github.ref_name == 'v0.0.33' || github.ref_name == 'v0.0.34') && 'stable' || 'beta' }}
 jobs:
   package:
     if: github.ref_type == 'tag'
