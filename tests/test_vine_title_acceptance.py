@@ -4,12 +4,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+# 按缺失依赖逐类跳过；测试入口按模块名加载，模块级 SkipTest 会被当成失败。
+_MISSING = None
 try:
     from ok.task.exceptions import FinishedException, TaskDisabledException
 except ModuleNotFoundError as exc:
     if exc.name != 'ok' and not (exc.name or '').startswith('ok.'):
         raise
-    raise unittest.SkipTest('OK runtime unavailable') from exc
+    _MISSING = 'OK runtime unavailable'
 from src import child_session_runtime as rt
 from src.daily_flow.modules.reward_ui import HOME, MENU, OVERLAY
 from tests.test_child_session_runtime import make_adapter
@@ -33,6 +35,7 @@ class Task:
         return object()
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class TitleAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -294,6 +297,7 @@ class StrictPointerClient:
         return {'error': 'unknown command ' + cmd}
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class TitlePointerSemanticsTests(unittest.TestCase):
     def setUp(self):
         self.clock = 0.0; self.task = Task(); self.task.executor = SimpleNamespace(feature_set=object(), _last_frame_time=0, blocked_by_pause=lambda: False)
@@ -371,6 +375,7 @@ class TitlePointerSemanticsTests(unittest.TestCase):
         self.assertEqual(client.names().count('click'), 1)
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class TitleFrameTimestampTests(unittest.TestCase):
     """Frame-time continuity on both fresh and pending title waits; fake clock only."""
 
@@ -508,6 +513,7 @@ def static_title_boxes():
     ]
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class TitlePromptEvidenceTests(unittest.TestCase):
     def test_exact_prompt_normalized_and_single_high_confidence_with_real_geometry(self):
         boxes = static_title_boxes() + [prompt_box('  click to Start ', 760, 745, 400, 36, 0.99)]
@@ -560,6 +566,7 @@ class TitlePromptEvidenceTests(unittest.TestCase):
                 self.assertEqual(result['prompt_reason'], 'interference')
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class TitlePromptGateTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -829,6 +836,7 @@ class TitlePromptGateTests(unittest.TestCase):
         self.assertEqual(self.adapter._ok_title_clicked_pid, 77)
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T38TitleGateHardeningTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -1239,6 +1247,7 @@ def wake_evidence(**overrides):
     return evidence
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T46StaticWakeTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -1708,6 +1717,7 @@ class T46StaticWakeTests(unittest.TestCase):
                 self.assertIsNone(getattr(self.adapter, '_ok_title_last_wake_receipt', None))
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T57AutoEntryTests(unittest.TestCase):
     def setUp(self):
         self.adapter, self.client, _ = make_adapter()
@@ -2536,6 +2546,7 @@ class T57AutoEntryTests(unittest.TestCase):
             p = rt._auto_entry_world_probe(blank, None, lambda f: [box('抓取'),box('跳跃'),box('冲刺'),box('召唤马匹')])
             self.assertTrue(p['confirmed']); self.assertEqual(p['via'], 'ocr'); self.assertEqual(p['reason'], 'ocr_confirmed'); self.assertEqual(p['ocr_terms_count'], 4)
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T70AutoEntrySlowForegroundTests(unittest.TestCase):
     """t70: 120s read-only readiness wait, sparse sanitized diagnostics, fresh prompt after recovery."""
 
@@ -2840,6 +2851,7 @@ class T70AutoEntrySlowForegroundTests(unittest.TestCase):
         for private in ('CLICK TO START', '白银之城', '公告', 'private', 'pixels', 'frame_bytes'):
             self.assertNotIn(private, serialized)
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T74RecoveryAndDeadlineTests(unittest.TestCase):
     """t74: discard pre-recovery frames; absolute 900/120/120 deadlines and cancellation after every slow step."""
 
@@ -3198,6 +3210,7 @@ class T74RecoveryAndDeadlineTests(unittest.TestCase):
         self.assertEqual(trace['cancelled_stage'], 'already_world_result')
         self.assertEqual(self.click_calls(), [])
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class T80ColdStartFocusAndRecoveryTests(unittest.TestCase):
     """#109: fake clock only; explicitly-started bounded focus, fresh recovery, no infinite retry."""
 

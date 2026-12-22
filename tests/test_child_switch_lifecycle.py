@@ -6,14 +6,14 @@ from unittest.mock import Mock, patch
 from tests.optional_deps import missing
 
 _MISSING = missing("ok.device.capture_methods.child_session")
-if _MISSING:
-    raise unittest.SkipTest(_MISSING)
+# 按缺失依赖逐类跳过；测试入口按模块名加载，模块级 SkipTest 会被当成失败。
+if not _MISSING:
+    from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
+    from src import child_session_runtime as rt
+    from tests.test_child_session_runtime import FakeClient, FakeWindow
 
-from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
-from src import child_session_runtime as rt
-from tests.test_child_session_runtime import FakeClient, FakeWindow
 
-
+@unittest.skipIf(_MISSING, _MISSING or "")
 class ChildSwitchLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient()

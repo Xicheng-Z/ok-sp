@@ -10,12 +10,11 @@ from tests.optional_deps import missing
 
 # src.windows 顶层导入 pywin32、psutil 和 OK 窗口接口。
 _MISSING = missing('win32gui', 'win32process', 'pywintypes', 'psutil', 'ok')
-if _MISSING:
-    raise unittest.SkipTest(_MISSING)
-
-from src import windows
-from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
-import main as entry
+# 按缺失依赖逐类跳过；测试入口按模块名加载，模块级 SkipTest 会被当成失败。
+if not _MISSING:
+    from src import windows
+    from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
+    import main as entry
 
 
 @contextmanager
@@ -46,6 +45,7 @@ def isolated_manager(config, capture='windows'):
     return dm
 
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class UnifiedCaptureSwitchTests(unittest.TestCase):
     def test_ordinary_noarg_direct_main_no_dialog_no_probe_and_task_flags(self):
         launched = Mock()
@@ -337,6 +337,7 @@ def _real_switching_manager(*, factory=None, child_factory=None, initial='WGC'):
     # Bind fake factories on capture module for child branch and DeviceManager module for host branch.
     return dm, rt, capmod
 
+@unittest.skipIf(_MISSING, _MISSING or "")
 class RealFrameworkSwitchTests(unittest.TestCase):
     """t77: real DeviceManager do_start + fake capture factories/scheduler (offline)."""
 
