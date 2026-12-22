@@ -140,7 +140,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(full["windows"]["capture_method"], ["WGC"])
         self.assertEqual(full["windows"]["interaction"], [地产前台键鼠])
         self.assertEqual(full["_ok_initial_capture"], "ChildSession")
-        self.assertIn(["src.tasks.GameEstateTask", "GameEstateTask"] if False else ["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
+        # main #142: the manual task list no longer registers the retired GameEstateTask.
+        self.assertIn(["src.tasks.DailyUnifiedTask", "DailyUnifiedTask"], full["onetime_tasks"])
+        self.assertNotIn(["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
 
     def test_child_driver_clicks_mapped_point_with_live_guard(self):
         adapter, client, window = make_adapter()
@@ -389,7 +391,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
     def test_estate_lock_written_before_click_and_pending_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
-        btn = SimpleNamespace(name=BONUS, x=100, y=390, width=20, height=20)
+        btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
             with patch.object(rt, "LOCK", lock):
@@ -402,7 +404,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.assertTrue(lock.exists())
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaises(RuntimeError):
-                    driver.send(INCOME, (SimpleNamespace(name=INCOME, x=320, y=100, width=20, height=20),))
+                    driver.send(INCOME, (SimpleNamespace(name=INCOME, center=lambda: (330, 110)),))
                 with self.assertRaises(RuntimeError):
                     driver.confirmed(INCOME)
                 self.assertTrue(lock.exists())

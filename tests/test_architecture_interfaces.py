@@ -50,7 +50,7 @@ class ArchitectureInterfacesTest(unittest.TestCase):
             driver.target = 1
             driver.capture = Mock()
             driver.capture.get_abs_cords.return_value = (110, 400)
-            btn = SimpleNamespace(name=BONUS, x=100, y=390, width=20, height=20)
+            btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
             driver.click.side_effect = lambda **kw: self.assertTrue(lock.exists())
             with patch('src.estate_input.LOCK', lock), \
                  patch('src.estate_input.time.sleep'), \

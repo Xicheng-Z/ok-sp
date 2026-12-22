@@ -126,13 +126,14 @@ def _result(frame, task, hit):
         paid_exit = continue_paid(task) and getattr(task, 'vine_paid_receipt', False) is True
         if skip_to_next(task) or paid_exit:
             from src.daily_flow.modules.vine_skip import result_action
-            action = result_action(frame, task)
+            why = []
+            action = result_action(frame, task, why=why)
             # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
             if action == 'skip' and not paid_exit:
                 return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989)}
             if action == 'exit':
                 return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
-            return {'page':'transition'}
+            return {'page':'transition', 'exit_block':why[0]} if why else {'page':'transition'}
         amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
         if (amount and int(amount[1]) > 1
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
@@ -203,6 +204,9 @@ class Player:
         self.counter_pass = 0
         # 每出现一份与上一份不同的新手牌候选加一，外层据此重新计算有界的第二帧确认窗口。
         self.candidates = 0
+        # 已确认的出牌或弃牌回执数（新手牌两张新帧确认，或出牌后点了回合结束页）。每手只加一次；
+        # 外层在提交时记下当时的值，增加后才把等待上一手的保护交还给正常选牌（#146）。
+        self.receipts = 0
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -247,6 +251,7 @@ class Player:
     def confirm_hand(self, state):
         self.strategy.receipt(state, self.levels)
         self._key = None
+        self.receipts += 1
 
     def new_round(self):
         self.strategy.seen.clear()

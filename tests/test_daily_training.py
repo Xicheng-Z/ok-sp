@@ -14,6 +14,8 @@ from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.window_retry import blocked
 from tests.test_daily_flow_estate import load_task
 
+AUTO = '自动历练'  # 一键日常的历练开关（#142）
+
 try:
     from src.daily_flow.modules import daily_training, training_run as tr
 except ModuleNotFoundError as error:
@@ -33,46 +35,65 @@ class DailyTrainingTests(TestCase):
         self.task.executor.feature_set = Mock()
         self.task.executor.next_frame = lambda: SimpleNamespace(shape=(1080,1920,3))
         self.task.config['自动执行授权'] = True
+        self.task.config[AUTO] = True  # 以下用例都已开启自动历练；默认关闭见下一项
         self.gateway = ActionGateway(self.task, NoPendingJournal())
 
-    def test_dropdown_stays_off_in_new_and_legacy_configs(self):
-        self.assertEqual(self.task.default_config[tr.TARGET], tr.OFF)
-        self.assertEqual(self.task.config_type[tr.TARGET]['options'], [tr.OFF,*tr.training_options.GROUPS])
-        self.assertEqual(self.task.config[tr.RATE], tr.SINGLE)
-        self.assertEqual(self.task.default_config[tr.RUNS],3)
-        self.assertEqual(self.task.default_config[tr.BUDGET],180)
-        self.assertIs(self.task.config[tr.ALLOW], False)
-        self.assertIs(self.task.config[tr.combat.OPTIONAL['parry']], False)
-        for name in (tr.TARGET, tr.ALLOW, tr.RATE):
-            self.task.config.pop(name, None)
-        self.assertNotIn('training', [m.module_id for m in self.task.build_modules()])
-        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE})
+    def test_defaults_keep_training_off_until_switch_target_and_spend_are_all_set(self):
+        self.assertEqual(getattr(tr.training_options, 'AUTO', None), AUTO)
+        default = self.task.default_config
+        self.assertIs(default[AUTO], False)
+        self.assertEqual(self.task.config_type[AUTO]['sub_configs'], {True: [tr.TARGET, tr.ALLOW]})
+        self.assertEqual(default[tr.TARGET], tr.training_options.DEFAULT_GROUP)
+        self.assertEqual(default['日常筹备'], tr.training_options.CHOOSE)
+        self.assertEqual(self.task.config_type[tr.TARGET]['options'], [*tr.training_options.GROUPS])
+        self.assertEqual(default[tr.RATE], tr.SINGLE)
+        self.assertNotIn(tr.RUNS, default)  # 一键日常不设场数
+        self.assertEqual(default[tr.BUDGET], 180)
+        self.assertEqual(default[tr.RESERVE], 0)
+        self.assertIs(default[tr.ALLOW], False)
+        for key in ('城市地产', '邮件', '城中漫游/足迹', '侦探行令', '保存执行报告', tr.combat.ATTACK,
+                    tr.combat.OPTIONAL['parry'], tr.combat.OPTIONAL['dodge']):
+            self.assertIs(default[key], True, key)
+        self.task.config = dict(default, **{'自动执行授权': True, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE,
+                                            tr.ALLOW: True})
+        self.assertNotIn('training', [m.module_id for m in self.task.build_modules()])  # 开关关闭
+        self.task.config[AUTO] = True
+        self.assertIn('training', [m.module_id for m in self.task.build_modules()])
         for allow, rate in ((False,tr.DOUBLE), (True,0), (True,59), (True,61), ('true',tr.SINGLE)):
             self.task.config.update({tr.ALLOW:allow, tr.RATE:rate})
             modules = [m.module_id for m in self.task.build_modules()]
             self.assertNotIn('training', modules)
             self.assertIn('roam', modules)
+        # 旧字典没有开关时，「不刷」仍表示关闭。
+        legacy = {k: v for k, v in self.task.config.items() if k != AUTO}
+        self.task.config = dict(legacy, **{tr.TARGET: tr.OFF, tr.ALLOW: True, tr.RATE: tr.SINGLE})
+        self.assertNotIn('training', [m.module_id for m in self.task.build_modules()])
         self.task.executor.interaction.foreground_input.assert_not_called()
 
     def test_offscreen_description_and_estimate_follow_saved_config(self):
         """不开界面：读取任务说明、选项说明和运行前写入的预计消耗，核对数字与实际策略同源。"""
-        self.assertIn('单倍 30', self.task.description)
-        self.assertNotIn('三场双倍', self.task.description)
-        self.assertIn('单场可填 0，多场必填', self.task.config_description[tr.BUDGET])
-        self.assertNotIn('填 0 只打一场', self.task.config_description[tr.BUDGET])
+        self.assertIn('F10', self.task.description)
+        instructions = getattr(self.task, 'instructions', None) or ''
+        self.assertIn('不设固定场数', instructions)
+        self.assertNotIn('三场', self.task.description + instructions)
+        self.assertIn('填 0 只打一场', self.task.config_tooltip[tr.BUDGET])
         shown = lambda: dict(c.args for c in self.task.info_set.call_args_list)[tr.ESTIMATE]
+        self.task.config = dict(self.task.default_config)
         self.task.build_modules()
         self.assertIn('未启用', shown())
-        selected = {tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE}
-        for change, expected in (({tr.ALLOW:True}, '单倍 30 精力/场 · 计划 3 场 · 预算 180 · 本轮预计最多 3 场、90 精力'),
+        selected = {AUTO: True, tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE}
+        for change, expected in (({tr.ALLOW:True}, '单倍 30 精力/场 · 预算 180 · 本轮预计最多 6 场、180 精力'),
                                  ({tr.ALLOW:True, tr.RATE:tr.DOUBLE}, '最多 3 场、180 精力'),
                                  ({tr.ALLOW:True, tr.RATE:tr.DOUBLE, tr.BUDGET:100}, '最多 1 场、60 精力'),
-                                 ({tr.ALLOW:True, tr.RUNS:1, tr.BUDGET:0}, '最多 1 场、30 精力')):
+                                 ({tr.ALLOW:True, tr.BUDGET:0}, '单场 · 本轮预计最多 1 场、30 精力'),
+                                 ({tr.ALLOW:True, tr.BUDGET:480}, '最多 16 场、480 精力')):
             self.task.config = {**self.task.default_config, '自动执行授权': True, **selected, **change}
             self.assertIn('training', [m.module_id for m in self.task.build_modules()])
             self.assertIn(expected, shown())
             self.assertIn('不是实际扣除', shown())
-        for change, reason in (({tr.ALLOW:False}, '未授权'), ({tr.ALLOW:True, tr.RUNS:3, tr.BUDGET:0}, '总精力预算'),
+            self.assertNotIn('计划', shown())
+        for change, reason in (({tr.ALLOW:False}, '未授权'), ({tr.ALLOW:True, tr.BUDGET:481}, '预算设置无效'),
+                               ({tr.ALLOW:True, tr.BUDGET:True}, '预算设置无效'),
                                ({tr.ALLOW:True, tr.RATE:tr.DOUBLE, tr.BUDGET:30}, '低于单场')):
             self.task.config = {**self.task.default_config, **selected, **change}
             self.task.build_modules()

@@ -185,7 +185,8 @@ class VineReplayTests(unittest.TestCase):
         played = next(i for i, r in enumerate(rows) if r['kind'] == 'action' and r['detail'] == PLAY)
         after = rows[played+1:]
         self.assertEqual(after[0]['kind'], 'waiting')
-        self.assertIn('牌局状态：等待演出，已等 0 秒，期间不点击', [r['detail'] for r in after])
+        # #146：等待上一手回执的日志标明「上一手待确认」。
+        self.assertIn('牌局状态：上一手待确认，等待演出，已等 0 秒，期间不点击', [r['detail'] for r in after])
         old_hand = [r for r in after if r['page'] == 'transition']
         self.assertGreaterEqual(float(old_hand[-1]['last_t_s']), 5.5)
 
@@ -517,7 +518,7 @@ class CombatFeatures:
         point = scene.get(name.removeprefix('sp_auto_'))
         if not point or not (x*1920 <= point[0] <= to_x*1920 and y*1080 <= point[1] <= to_y*1080):
             return []
-        return [NS(x=point[0]-2, y=point[1]-2, width=4, height=4)]
+        return [NS(x=point[0]-2, y=point[1]-2, width=4, height=4, center=lambda: point)]
 
 
 @unittest.skipIf(replay is None, '需要 NumPy 和 OpenCV')

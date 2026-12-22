@@ -187,6 +187,25 @@ def _reacquire(task, sample, track, action, reason):
     return False
 
 
+_ENTRY_JITTER_LABELS = frozenset({'打开待办事项', '切换希尔伯特旅馆页签', '点击希尔伯特旅馆卡片'})
+_ENTRY_STAGE = {
+    '打开主菜单': 1,
+    '打开待办事项': 2,
+    '切换希尔伯特旅馆页签': 3,
+    '点击希尔伯特旅馆卡片': 4,
+    '进入希尔伯特旅馆': 5,
+    '选择辉煌岁月层级': 6,
+}
+
+
+def _entry_stage_for(label):
+    if label in _ENTRY_STAGE:
+        return _ENTRY_STAGE[label]
+    if label.startswith(('选择难度', '登记入住难度')):
+        return 7
+    return None
+
+
 def _same_step(old, new):
     if not old or old[:2] != new[:2]:
         return False
@@ -195,8 +214,9 @@ def _same_step(old, new):
     a, b = old[2], new[2]
     if a == b:
         return True
-    # 允许同一活动行 OCR 框浮动，最终使用新帧坐标。
-    return (a and b and a[0] == b[0] == '选择希尔伯特旅馆'
+    # 允许待办事项入口动态 OCR 框微浮动，最终使用最新帧坐标。
+    return (a and b and a[0] == b[0] and a[0] in _ENTRY_JITTER_LABELS
+            and isinstance(a[1], tuple) and isinstance(b[1], tuple)
             and all(abs(x-y) <= 8 for x,y in zip(a[1], b[1])))
 
 
@@ -254,7 +274,12 @@ def run_hotel(task, native, lease, journal):
     expected = hotel_difficulty.target(task.config, None)
     last_tier_room = None
     previous = last_entry = last_problem = None
-    turns = seeks = steps = scrolls = misses = door_misses = scans = 0
+    turns = seeks = steps = misses = door_misses = scans = 0
+    card_teleporting = card_left_todo = False
+    wagon_entering = wagon_left_prompt = False
+    entry_sent = set()
+    entry_stage = 0
+    last_entry_reject = None
     relocks = lock_misses = 0
     turn_ctrl = _TurnController()
     step_turn = getattr(native, 'hotel_turn_step', None)
@@ -388,8 +413,14 @@ def run_hotel(task, native, lease, journal):
             return None
         return hotel_special.event_continue(frame,task,hud_visible=raw is not None)
 
+    def is_real_frame(cur_frame):
+        shape = getattr(cur_frame, 'shape', ())
+        return len(shape) == 3 and shape[:2] == (1080, 1920) and shape[2] >= 3 and hasattr(cur_frame, '__array_interface__')
+
     def propose(frame, hit, raw, reason):
         nonlocal track, door_misses, lock_misses, relocks, search_anchor, stale_turns
+        nonlocal last_entry_reject
+        last_entry_reject = None
         if raw is not None and raw != run.room:
             if run.room:
                 diagnose('本帧房号变化，等待再次读到', raw)
@@ -412,6 +443,7 @@ def run_hotel(task, native, lease, journal):
             return None
         if not run.room:
             nonlocal roster_ready_msg
+            nonlocal card_teleporting, card_left_todo, wagon_entering, wagon_left_prompt
             if roster_registered:
                 return None  # 选人页已提交登记，等待进房载入，禁止重复点击。
             decision = hotel_roster.roster_action(frame, task, recognizer=get_char_recog())
@@ -437,9 +469,48 @@ def run_hotel(task, native, lease, journal):
             if registered:
                 return None  # 已提交，等待载入或切入选人页。禁止再次点击登记或返回入口。
             action = hotel_entry.entry_action(frame, task, hit)
-            if action and (action[0] == '第一房开启战斗' or
-                           (action[1] == 'esc' and last_entry and last_entry[1] != 'esc')):
+            entry_rej = None
+            if action is None and is_real_frame(frame):
+                entry_rej = hotel_entry.todo_entry_reject_reason(frame, task)
+                if entry_rej:
+                    last_entry_reject = f'待办事项旅馆入口未就绪：{entry_rej}'
+                    diagnose('待办事项旅馆页暂未就绪，等待复核', raw, detail=f'拒绝原因={entry_rej}')
+            if card_teleporting:
+                still_on_todo = (
+                    (action is not None and action[0] in ('切换希尔伯特旅馆页签', '点击希尔伯特旅馆卡片'))
+                    or entry_rej is not None
+                )
+                if not still_on_todo:
+                    card_left_todo = True
+            if wagon_entering and (action is None or action[0] != '进入希尔伯特旅馆'):
+                wagon_left_prompt = True
+            if action and action[0] == '第一房开启战斗':
                 return None
+            if action and action[1] == 'esc' and last_entry and last_entry[1] != 'esc':
+                return None
+            act_stage = _entry_stage_for(action[0]) if action else None
+            if act_stage is not None and entry_stage and act_stage < entry_stage:
+                diagnose('入口阶段已推进，忽略回退识别', raw,
+                         detail=f'已达阶段={entry_stage}，拒绝动作={action[0]}(阶段={act_stage})')
+                return None
+            if card_teleporting and action:
+                if action[0] in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签'):
+                    diagnose('已点击旅馆卡片，等待传送完成', raw,
+                             detail=f'拒绝动作={action[0]}，传送中禁止回切页签或重开菜单')
+                    return None
+                if card_left_todo and action[0] == '点击希尔伯特旅馆卡片':
+                    diagnose('已触发旅馆传送，等待落地', raw,
+                             detail=f'拒绝动作={action[0]}，禁止重复点击卡片')
+                    return None
+            if wagon_entering and action:
+                if action[0] in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', '点击希尔伯特旅馆卡片'):
+                    diagnose('已触发马车入场，等待旅馆大厅', raw,
+                             detail=f'拒绝动作={action[0]}，加载动画期间禁止重开菜单')
+                    return None
+                if wagon_left_prompt and action[0] == '进入希尔伯特旅馆':
+                    diagnose('已进入旅馆入场过渡，禁止重复按F', raw,
+                             detail='拒绝动作=进入希尔伯特旅馆')
+                    return None
             return action
         if not authorized:
             diagnose('难度或接手状态未确认', raw)
@@ -613,6 +684,10 @@ def run_hotel(task, native, lease, journal):
             authorized = True
         last_tier_room = raw if expected and tier == expected else None
         if run.observe(raw):
+            card_teleporting = card_left_todo = False
+            wagon_entering = wagon_left_prompt = False
+            entry_sent.clear()
+            entry_stage = 0
             in_shop_room = shop_wait or track.kind == '补给门'
             if in_shop_room:
                 task.info_set('旅馆补给', '跳过商人，不按 F，直接寻找下一扇门')
@@ -633,7 +708,8 @@ def run_hotel(task, native, lease, journal):
         if run.conflict:
             return stop('房号或总数与已确认进度不符，未继续输入。')
         # 找门保持总上限，不因原地转向反复续期。
-        loading = (registered and not run.room) or (run.door_walked and raw is None)
+        loading = ((registered and not run.room) or (run.door_walked and raw is None)
+                   or card_teleporting or wagon_entering)
         if ((run.door_walked or track.portal) and track.close_approach and raw == run.room
                 and door_misses >= 8 and not run.provisional):
             return stop('近门连续丢失，未确认原门洞或换房，已松键停止扫视。')
@@ -642,6 +718,14 @@ def run_hotel(task, native, lease, journal):
                 return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
             if missing_mode:
                 return stop('未确认简化战斗界面，未发送战斗按键。请先开启简化模式。')
+            if wagon_entering and not run.room:
+                if retries.get('进入希尔伯特旅馆', 0) > 0:
+                    return stop(f'已尝试进入希尔伯特旅馆（重试 {retries["进入希尔伯特旅馆"]}/3），未核实加载完成或旅馆大厅，已停止按键。')
+                return stop('已按 F 进入希尔伯特旅馆，未核实加载完成或旅馆大厅，未重复按键。')
+            if card_teleporting and not run.room:
+                if retries.get('点击希尔伯特旅馆卡片', 0) > 0:
+                    return stop(f'已尝试点击希尔伯特旅馆卡片（重试 {retries["点击希尔伯特旅馆卡片"]}/3），未核实传送到达马车或旅馆大厅，已停止点击。')
+                return stop('已点击希尔伯特旅馆卡片，未核实传送到达马车或旅馆大厅，未重复点击。')
             if registered and not run.room:
                 return stop('已点击登记入住，未核实房间进度，未重复提交。')
             if run.room and run.room[0] == run.room[1]:
@@ -677,8 +761,15 @@ def run_hotel(task, native, lease, journal):
             previous = None
             misses += 1
             if misses == 3:
-                stage = '等待房间进度' if loading else '等待页面稳定'
-                task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
+                if last_entry_reject:
+                    task.info_set('旅馆复核', f'{last_entry_reject}，房间={run.room}，难度={tier or "未读到"}')
+                else:
+                    stage = (
+                        '等待旅馆加载与入场动画' if wagon_entering else
+                        '等待旅馆传送完成' if card_teleporting else
+                        '等待房间进度' if loading else '等待页面稳定'
+                    )
+                    task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
             task.sleep(.12)
             continue
         misses = 0
@@ -693,14 +784,28 @@ def run_hotel(task, native, lease, journal):
             previous = None
             task.sleep(.12)
             continue
-        repeated = ((run.room and not move and not pending_battle and label in run.sent)
-                    or (not run.room and last_entry and label == last_entry[0]))
-        # 只重试明确仍停在原页的无消费操作。确认、登记、旅行、返回均不可重复派发。
-        retryable = (label in ('打开城中大事', '选择希尔伯特旅馆', '选择辉煌岁月层级',
-                                '进入希尔伯特旅馆', '开启旅馆战斗', '靠近随机事件', '对准事件电话', '横移靠近电话', '清空编队')
+        label_stage = None if run.room else _entry_stage_for(label)
+        repeated = (
+            (run.room and not move and not pending_battle and label in run.sent)
+            or (not run.room and (
+                (label_stage is not None and label in entry_sent)
+                or (label_stage is None and last_entry and label == last_entry[0])
+            ))
+        )
+        # 只重试明确仍停在原页的无消费操作。确认、登记、返回不可重复派发；传送与入场加载期间严禁重复点击或连按 F。
+        retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签',
+                               '选择辉煌岁月层级', '开启旅馆战斗', '靠近随机事件',
+                               '对准事件电话', '横移靠近电话', '清空编队')
+                     or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
+                     or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or label.startswith(('选择难度', '上阵', '选中')))
+        retry_cooldown = (
+            6.0 if label == '点击希尔伯特旅馆卡片' else
+            4.0 if label == '进入希尔伯特旅馆' else
+            2.0
+        )
         if repeated and not next_group and (not retryable or retries.get(label, 0) >= 3
-                         or monotonic() - last_sent[label] < 2):
+                         or monotonic() - last_sent[label] < retry_cooldown):
             previous = None
             task.sleep(.12)
             continue
@@ -713,7 +818,7 @@ def run_hotel(task, native, lease, journal):
             continue
         previous = None
 
-        if not run.room and not prepared and label in ('打开主菜单', '打开城中大事'):
+        if not run.room and not prepared and label in ('打开主菜单', '打开待办事项'):
             if not battle_mode.available():
                 return '缺少简化战斗设置模板，未进入旅馆。'
             battle_mode.ensure_simple(task, native, lease, journal)
@@ -723,7 +828,7 @@ def run_hotel(task, native, lease, journal):
 
         # 连续两帧已核对目标。转向和前进用局部跟踪复查，避免第三轮 OCR 让门的位置过期。
         matcher = hit
-        if checkout_move or label == '复核左侧光幕' or (not move and target not in ('scroll', 'combat')):
+        if checkout_move or label == '复核左侧光幕' or (not move and target != 'combat'):
             current, matcher = sample()
             current_raw, current_tier = hotel_door.room_evidence(current, task)
             current_reason = stop_reason(current, current_raw, current_tier)
@@ -768,15 +873,6 @@ def run_hotel(task, native, lease, journal):
                 door_misses = 0
                 track = hotel_door.DoorTrack(compensate=use_step_turn)
                 task.info_set('旅馆补给', '已按一次 Esc，等待房号和选门提示，不购买')
-        elif target == 'scroll':
-            if scrolls >= 8:
-                return stop('未找到旅馆入口，已停止滚动。')
-            moved = native.hotel_scroll(guard, min(3, 8-scrolls),
-                                        lambda: hotel_entry.same_event_list(frame, sample()[0]))
-            if not moved:
-                task.sleep(.08)
-                continue
-            scrolls += moved
         elif checkout_move:
             if target == 'checkout_scan':
                 if checkout_scans >= MAX_SCANS:
@@ -815,6 +911,10 @@ def run_hotel(task, native, lease, journal):
             native.activity_keys(('w',), .55, guard, release_when=phone_lost)
         elif target == 'f':
             native.activity_keys(('f',), .06, guard)
+            if label == '进入希尔伯特旅馆':
+                card_teleporting = card_left_todo = False
+                wagon_entering = True
+                wagon_left_prompt = False
         elif move:
             if (turns >= MAX_TURNS or steps >= MAX_STEPS or remaining_walk <= 0
                     or (label.startswith('寻找') and seeks >= 8)
@@ -1020,9 +1120,16 @@ def run_hotel(task, native, lease, journal):
                             or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
                         raise _ChangedBeforeClick
                     guard()
-                if registering and getattr(native, 'point', None) is not None:
+                if (registering or label in _ENTRY_JITTER_LABELS) and getattr(native, 'point', None) is not None:
                     fresh, matches = sample()
-                    if hotel_entry.entry_action(fresh, task, matches) != action:
+                    latest_entry = hotel_entry.entry_action(fresh, task, matches)
+                    if not latest_entry or latest_entry[0] != label:
+                        raise _ChangedBeforeClick
+                    if label not in _ENTRY_JITTER_LABELS and latest_entry != action:
+                        raise _ChangedBeforeClick
+                    if (label in _ENTRY_JITTER_LABELS
+                            and (not isinstance(latest_entry[1], tuple)
+                                 or any(abs(x - y) > 8 for x, y in zip(latest_entry[1], target)))):
                         raise _ChangedBeforeClick
                     guard()
                 if roster_submitting and getattr(native, 'point', None) is not None:
@@ -1064,6 +1171,13 @@ def run_hotel(task, native, lease, journal):
                     task._hotel_last_choice = run.pending_choice
                     picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
                     run.pending_card = run.pending_names = run.pending_choice = None
+            if label == '点击希尔伯特旅馆卡片':
+                card_teleporting = True
+                card_left_todo = False
+                wagon_entering = wagon_left_prompt = False
+            if label == '选择辉煌岁月层级' or registering or roster_submitting:
+                card_teleporting = card_left_todo = False
+                wagon_entering = wagon_left_prompt = False
             if registering:
                 expected = label.removeprefix('登记入住难度')
                 registered = authorized = True
@@ -1079,7 +1193,18 @@ def run_hotel(task, native, lease, journal):
         if run.room and not move:
             run.sent.add(label)
         elif not run.room:
-            last_entry = None if target == 'scroll' else action
+            last_entry = action
+            if label_stage is not None:
+                entry_sent.add(label)
+                if label_stage > entry_stage:
+                    # 仅在确认实际推进到新导航阶段后，清理已完成前置阶段的重试状态。
+                    for old_label in tuple(entry_sent):
+                        old_stage = _entry_stage_for(old_label)
+                        if old_stage is not None and old_stage < label_stage:
+                            entry_sent.discard(old_label)
+                            retries.pop(old_label, None)
+                            last_sent.pop(old_label, None)
+                    entry_stage = label_stage
         task.info_set('旅馆操作', label)
         if not move:
             last_sent[label] = monotonic()

@@ -211,7 +211,7 @@ class DailyTaskDisplayTests(unittest.TestCase):
         self.enterContext(patch.object(self.module, 'load_local_profiles', return_value={}))
         self.task = self.module.DailyUnifiedTask()
         self.task.config = dict(self.task.default_config)
-        self.task.config.update({TARGET: '日常筹备', '日常筹备': '实战锻炼', ALLOW: False})
+        self.task.config.update({'自动历练': True, TARGET: '日常筹备', '日常筹备': '实战锻炼', ALLOW: False})
         self.seen = []
         outer = self
 

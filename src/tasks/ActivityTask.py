@@ -2,10 +2,18 @@
 from ok import BaseTask
 from ok.ui.qt.kit import icon
 
+from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee, vine
+
+
+TIMEOUT = '总超时（秒）'
+CLAIMS = '领取次数'
+NEXT = '通关后进入下一关'
+LAST = '当前关为末关'
+EXTRA = '末关额外次数'
 
 
 class _ActivityTask(BaseTask):
@@ -14,12 +22,14 @@ class _ActivityTask(BaseTask):
         self.name = self.title
         self.icon = icon('scan')
         self.description = f'从大世界、主菜单、{self.start_page}启动。结算不领取消耗空闲行程的奖励。'
-        self.default_config.update({'领取次数': 0, '通关后进入下一关': True, '当前关为末关': False,
-                                    '末关额外次数': 0, '总超时（秒）': 900})
-        self.config_type['领取次数'] = {'min': 0, 'max': 10}
-        self.config_description['领取次数'] = '0 不领奖。大于 0 时按已核验次数重开当前关，达到次数即停。'
-        self.config_type['末关额外次数'] = {'min': 0, 'max': 30}
-        self.config_type['总超时（秒）'] = {'min': 30, 'max': 7200}
+        self.default_config.update({CLAIMS: 0, NEXT: True, LAST: False, EXTRA: 0, TIMEOUT: 900})
+        self.config_type[CLAIMS] = {'min': 0, 'max': 10}
+        self.config_type[LAST] = {'sub_configs': {True: [EXTRA]}}
+        self.config_type[EXTRA] = {'min': 0, 'max': 30}
+        self.config_type[TIMEOUT] = {'min': 30, 'max': 7200}
+
+    def load_config(self):
+        task_settings.load(self, super().load_config)
 
     def run(self):
         journal = ActionJournal()
@@ -44,11 +54,17 @@ class CoffeeTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '可从咖啡机、营业列表或制作中启动。选中前置关卡后可连续挑战到「理论与实践」。默认不领奖。'
-        self.default_config['总超时（秒）'] = 1800
-        self.config_description['通关后进入下一关'] = '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。'
-        self.config_type['当前关为末关'] = {'sub_configs': {True: ['末关额外次数']}}
-        self.config_description['领取次数'] = '0 不领取。开启后每笔只允许消耗 20 点行程，须核验到账。'
+        self.description = '从咖啡机、营业列表或制作中启动，可连续挑战到「理论与实践」。默认不领奖。按住 F10 停止。'
+        self.instructions = ('可从咖啡机、营业列表或制作中启动。选中前置关卡后可连续挑战到「理论与实践」。'
+                             '默认不领奖；领奖每次消耗 20 点空闲行程，须核验到账。按住 F10 停止。')
+        self.default_config[TIMEOUT] = 1800
+        task_settings.arrange(self, [CLAIMS, NEXT], [LAST, TIMEOUT], descriptions={
+            CLAIMS: '0 不领奖，每次领取消耗 20 点行程。',
+            NEXT: '领取次数为 0 时仍可免费连关。',
+        }, tips={
+            CLAIMS: '大于 0 时按已核验次数重开当前关，达到次数即停；每笔只允许消耗 20 点行程，须核验到账。',
+            NEXT: '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。',
+        })
 
 
 class VineTask(_ActivityTask):
@@ -58,25 +74,38 @@ class VineTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '从大世界、主菜单或当前已解锁挑战启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
+        self.description = '从大世界、主菜单或已解锁挑战启动，优先续局。默认不领奖。按住 F10 停止。'
+        self.instructions = ('从大世界、主菜单或当前已解锁挑战启动，优先续局。默认不领奖；'
+                             '领奖每次消耗 5 点空闲行程，失败结算也会领取。局内线索商店只用本局线索，不刷新、不消耗行程。'
+                             '出售知情者不可撤销。按住 F10 停止。')
         from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
-        self.default_config[POLICY_OPTION] = ES_POLICY
-        self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
-        self.config_description[POLICY_OPTION] = '默认 E_s，可切换其他策略。'
-        self.default_config['使用秘密线索升级牌型'] = True
         from src.daily_flow.modules.vine_sale import SALE_OPTION
-        self.default_config[SALE_OPTION] = True
-        self.config_description[SALE_OPTION] = '仅 E_s 和线索商店同时开启时生效。出售不可撤销。'
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
-        self.default_config[AUTO_ROLE_OPTION] = True
-        self.config_description[AUTO_ROLE_OPTION] = '全部通关后切换下一位已解锁角色。'
-        self.default_config[vine.PAID_ADVANCE_OPTION] = True
-        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利到账后继续，达到领取上限即停。'
-        self.default_config[vine.RETRY_OPTION] = 3
+        from src.daily_flow.modules.vine_shop import OPTION as SHOP_OPTION
+        self.default_config.update({POLICY_OPTION: ES_POLICY, SHOP_OPTION: True, SALE_OPTION: True,
+                                    AUTO_ROLE_OPTION: True, vine.PAID_ADVANCE_OPTION: True, vine.RETRY_OPTION: 3})
+        self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
-        self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
-        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。'
-        self.config_description['使用秘密线索升级牌型'] = '只用本局线索购买，不刷新，不消耗行程。'
+        task_settings.arrange(
+            self, [CLAIMS],
+            [POLICY_OPTION, SHOP_OPTION, SALE_OPTION, AUTO_ROLE_OPTION, vine.PAID_ADVANCE_OPTION,
+             vine.RETRY_OPTION, NEXT, LAST, TIMEOUT],
+            descriptions={
+                CLAIMS: '0 不领奖，每次领取消耗 5 点行程。',
+                POLICY_OPTION: '默认 E_s。',
+                SHOP_OPTION: '只用本局线索，不刷新商店，不消耗行程。',
+                SALE_OPTION: '出售不可撤销。',
+                AUTO_ROLE_OPTION: '全部通关后切换下一位已解锁角色。',
+                vine.PAID_ADVANCE_OPTION: '胜利到账后继续，达到领取次数即停。',
+                vine.RETRY_OPTION: '领取次数为 0 时生效，0 关闭。',
+                NEXT: '免费模式胜利后前往下一关。',
+            },
+            tips={
+                CLAIMS: '失败结算也会领取。大于 0 时按已核验次数重开当前关，达到次数即停。',
+                SALE_OPTION: '仅 E_s 和线索商店同时开启时生效。',
+                vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
+                NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
+            })
 
     def run(self):
         from ok import og

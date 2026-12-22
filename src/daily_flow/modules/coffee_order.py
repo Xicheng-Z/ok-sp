@@ -53,7 +53,7 @@ def recover_addin(frame, features, x):
         if scores[best] < .85 or scores[best] - scores[second] < .12:
             return None, note + '，热水证据不足'
         box, ref = boxes[best], templates[best]
-        patch = frame[box.y:box.y+box.height, box.x:box.x+box.width, :3]
+        patch = box.crop_frame(frame[:, :, :3])
         if patch.shape != ref.shape or patch.shape[0] < 2:
             return None, note + '，热水模板尺寸不符'
         mid = patch.shape[0] // 2
@@ -75,7 +75,7 @@ def recover_addin(frame, features, x):
     a, b = boxes[best], boxes[second]
     if abs(a.x-b.x) > 4 or abs(a.y-b.y) > 4:
         return None, note + '，瓶身位置冲突'
-    patch = frame[a.y:a.y+a.height, a.x:a.x+a.width]
+    patch = a.crop_frame(frame)
     color = _bottle_color(patch)
     refs = {k: _bottle_color(templates[k]) for k in ('nut', 'sugar')}
     if color is None or None in refs.values():

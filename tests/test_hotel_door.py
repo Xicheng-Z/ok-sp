@@ -8,12 +8,29 @@ import numpy as np
 from src.daily_flow.modules import hotel_door
 
 
+class DoorBox(SimpleNamespace):
+    def center(self):
+        return round(self.x+self.width/2), round(self.y+self.height/2)
+
+
+class RegionOCR(Mock):
+    """用原有裁区样例模拟 OK 的整帧返回坐标，Mock 只记录裁区。"""
+
+    def __call__(self, *, frame, x, y, to_x, to_y, **kw):
+        h, w = frame.shape[:2]
+        left, top = round(x*w), round(y*h)
+        crop = frame[top:round(to_y*h), left:round(to_x*w)]
+        words = super().__call__(frame=crop, **kw)
+        return [DoorBox(**{**vars(word), 'x': word.x+left, 'y': word.y+top})
+                for word in words]
+
+
 class HotelDoorTest(unittest.TestCase):
     def setUp(self):
         self.frame = np.zeros((1080,1920,3), dtype=np.uint8)
         self.words = { (20,280,510,335):('选择一扇门进入下一房间',),
                        (30,108,395,281):('1/12','进度','250','辉煌岁月层级难度III') }
-        self.task = SimpleNamespace(ocr=Mock(return_value=[]))
+        self.task = SimpleNamespace(ocr=RegionOCR(return_value=[]))
         self.enterContext(patch.object(hotel_door, '_read', side_effect=lambda f,t,*b:self.words.get(b,())))
 
     def marker(self, center, text='战斗'):
@@ -216,7 +233,7 @@ class HotelDoorTest(unittest.TestCase):
         self.assertIsNone(hotel_door.parse_progress(('本周进度','2/6','辉煌岁月层级难度III')))
 
     def _route_ocr(self, hits, *, ordinary_left_crop_only=False):
-        # Real OCR boxes are relative to the requested crop, not the full frame.
+        # 样例按裁区记录，RegionOCR 将坐标还原至整帧。
         crops = {(360,1560):(320,140), (380,1200):(350,120),
                  (165,1560):(320,65), (360,380):(240,140)}
         def read(frame, **kw):

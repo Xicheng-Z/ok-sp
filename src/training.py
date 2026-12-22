@@ -74,10 +74,9 @@ def refine_target_prices(frame, boxes, read):
     if not _target_page(words) or not any(w.text == TRAIN and w.x < .24 and w.y < .14 for w in words):
         return boxes
     import cv2
-    from copy import copy
     revised = list(boxes)
     for i, box in enumerate(boxes):
-        x, y = box.x + box.width/2, round(box.y + box.height/2)
+        x, y = box.center()
         if not (1340 < x < 1410 and 380 < y < 775 and re.fullmatch(r'[1-9]\d{2}', box.name or '')):
             continue
         if not any(w.text == '前往' and .76 < w.x < .83 and abs(1080*w.y-y) < 15 for w in words):
@@ -85,8 +84,7 @@ def refine_target_prices(frame, boxes, read):
         crop = cv2.resize(frame[y-18:y+18, 1367:1410], None, fx=3, fy=3)
         digits = [b.name or '' for b in read(crop) or ()]
         if len(digits) == 1 and re.fullmatch(r'[1-9]\d', digits[0]) and box.name.endswith(digits[0]):
-            revised[i] = copy(box)
-            revised[i].name = digits[0]
+            revised[i] = box.copy(name=digits[0])
     return revised
 
 

@@ -63,6 +63,7 @@ class ActionJournal:
         self.legacy_path = Path(legacy_path)
         self._local_vine = _local_vine
         self._local_coffee = _local_coffee
+        self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
         self._root = Path(_root) if _root is not None else self.path  # 全局日常记录，用于定位归档异常保护记录
 
     def blocker_paths(self) -> list[Path]:
@@ -123,18 +124,68 @@ class ActionJournal:
         except OSError:
             return  # 无法迁移时仍保留原保护。
 
-    def archive_vine_shop_after_new_game(self):
-        if not self._local_vine or not self.path.is_file():
+    def vine_shop_record_id(self) -> str | None:
+        """当前局内商店记录的内容摘要。没有记录返回 None，读不出返回空串（不与任何内容相符）。"""
+        if not self._local_vine:
+            return None
+        try:
+            return _digest(self.path.read_bytes())
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return ''
+
+    def archive_vine_shop_after_new_game(self, expected: str | None) -> bool:
+        """调用方确认新局后，把旧局的局内商店记录移入留档目录，返回是否移出。
+
+        expected 是开新局时 vine_shop_record_id() 的值：当时没有记录（None）或内容不同就不是那一笔，原样保留。
+        有记录却没有移出时，原因写在 archive_problem；没有记录时为空串。
+        """
+        self.archive_problem = ''
+        if not self._local_vine:
             return False
         try:
-            if not self._is_vine_shop_record(self._read()):
+            data = self.path.read_bytes()
+            if not self._is_vine_shop_record(json.loads(data.decode('utf8'))):
+                self.archive_problem = '记录不是局内商店的升级或出售'
+                return False
+            if expected is None or _digest(data) != expected:
+                self.archive_problem = '记录在开新局后出现或有变化'
                 return False
             history = self.path.parent / 'vine-shop-history'
             history.mkdir(exist_ok=True)
-            self.path.rename(history / f'not-verified-new-game-{time.time_ns()}.json')
+            moved = history / f'not-verified-new-game-{time.time_ns()}-{_name_suffix()}.json'
+            self.path.rename(moved)
+            try:
+                taken = moved.read_bytes()
+            except OSError:
+                taken = None
+            if taken != data:
+                # 核对之后、移出之前被替换（或读不回来）：不能认定移走的是那一笔，放回原位继续保护。
+                self.archive_problem = '记录在留档时被替换或无法复核'
+                if not _put_back(self.path, moved):
+                    self._restore_vine_shop(moved, taken, data)
+                return False
             return True
-        except (OSError, PendingOperationError):
-            return False
+        except FileNotFoundError:
+            pass  # 没有记录
+        except (ValueError, RecursionError):
+            self.archive_problem = '记录已损坏或无法解析'
+        except OSError as error:
+            self.archive_problem = self.archive_problem or f'文件操作失败（{type(error).__name__}）'
+        return False
+
+    def _restore_vine_shop(self, moved: Path, taken: bytes | None, original: bytes) -> None:
+        """硬链接放不回时，在原位独占重建记录，重启后仍阻止商店。绝不覆盖期间新出现的记录。
+
+        移走的内容读不出时改用核对过的原内容，移走的那份留在留档目录。写到一半出错也留下文件继续阻止。
+        """
+        try:
+            _write_new_bytes(self.path, original if taken is None else taken)
+        except FileExistsError:
+            return  # 原位已有更新的记录，由它继续阻止
+        if taken is not None:
+            moved.unlink(missing_ok=True)
 
     def has_pending(self) -> bool:
         self._scope_legacy_records()
@@ -286,6 +337,7 @@ class ActionJournal:
 
 ARCHIVE_DIR_NAME = 'pending-archive'
 _MAX_RECORD_BYTES = 64 * 1024
+_UNREADABLE_STATUS = '记录无法读取'
 _KIND_TEXT = {
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
@@ -356,6 +408,17 @@ class PendingRecord:
     def check_hint(self) -> str:
         return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'
 
+    @property
+    def unreadable(self) -> bool:
+        """文件在但读不出（被占用或没有权限）。与能读出但格式不对的记录不同。"""
+        return self.digest is None and self.status == _UNREADABLE_STATUS
+
+    @property
+    def short_reason(self) -> str:
+        """受阻提示的一行原因：记录类型、操作和时间。只用解析校验过的字段（#143）。"""
+        when = self.created_at.replace('T', ' ')[:16] if self.created_at else '时间不明'
+        return f'{self.title}：{self.operation or self.status} · {when}'
+
 
 @dataclass(frozen=True)
 class ArchiveResult:
@@ -380,7 +443,7 @@ def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, by
     except FileNotFoundError:
         return None, None
     except OSError:
-        return PendingRecord(kind, path.name, None, '', '', '记录无法读取', False,
+        return PendingRecord(kind, path.name, None, '', '', _UNREADABLE_STATUS, False,
                              '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。'), None
     if len(data) > _MAX_RECORD_BYTES:
         return PendingRecord(kind, path.name, None, '', '', '记录格式异常', False,
@@ -406,6 +469,59 @@ def list_pending_records(journal: 'ActionJournal | None' = None) -> list[Pending
     records = [record for kind, path in _record_paths(journal)
                if (record := _snapshot(kind, path)) is not None]
     return records + [_blocker_snapshot(path) for path in journal.blocker_paths()]
+
+
+# ---- 受阻提示定位到具体记录（#143）。只读，不迁移、不改名、不解除任何保护。 ----
+# 只有报错本身写明了记录文件名，才把那一笔当作原因；否则只说无法确定是哪一笔（复核 #143）。
+_RECORD_FILE = re.compile(r'(?<![A-Za-z0-9_.-])(daily-pending[A-Za-z0-9_.-]*\.json|estate-pending\.txt)'
+                          r'(?![A-Za-z0-9_.-])')
+# 已有记录阻止了任务，但报错没写文件名的拦截点（见 tests/test_pending_records.py 的 RAISE_SITES）。
+_BLOCK_PHRASES = ('待核验记录无法读取', '地产待核验记录存在', '上次领取结果未核实', '存在待核验记录', '有待核验记录')
+# 本次提交后结果不明、刚保留了记录。
+_KEPT_PHRASES = ('与本次回执不匹配', '缺少核验证据')
+BLOCKED, KEPT = 'blocked', 'kept'
+
+
+@dataclass(frozen=True)
+class BlockInfo:
+    kind: str  # BLOCKED、KEPT，或空串（与待核验记录无关）
+    file_name: str | None = None  # 报错写明的记录文件名
+
+
+def classify_block(message) -> BlockInfo:
+    """按各拦截点实际写出的报错判断：已有记录阻止（能否认出是哪个文件）、本次刚保留记录，或无关。"""
+    if not isinstance(message, str) or not message:
+        return BlockInfo('')
+    named = _RECORD_FILE.search(message)
+    if named:
+        return BlockInfo(BLOCKED, named.group(1))
+    if ('结果不明' in message and '保留' in message) or any(word in message for word in _KEPT_PHRASES):
+        return BlockInfo(KEPT)
+    if any(word in message for word in _BLOCK_PHRASES):
+        return BlockInfo(BLOCKED)
+    return BlockInfo('')
+
+
+def is_pending_block(message) -> bool:
+    """任务是否因待核验记录停止（已有记录阻止，或本次结果不明而保留了记录）。"""
+    return bool(classify_block(message).kind)
+
+
+def blocking_records(message: str, records: list[PendingRecord]) -> list[PendingRecord]:
+    """报错写明的那一笔记录。报错没写文件名，或写明的文件已不在列表里时返回空，不拿别的记录顶替。"""
+    found = classify_block(message)
+    if found.kind != BLOCKED or not found.file_name:
+        return []
+    return [record for record in records if record.file_name == found.file_name]
+
+
+def read_error_text(error: BaseException) -> str:
+    """列出记录失败时给玩家的可操作说明。"""
+    if isinstance(error, OSError):
+        return (f'无法读取待核验记录（{type(error).__name__}）。请检查 configs 目录有没有读取权限、'
+                '是否被其他程序或杀毒软件占用，处理后刷新。记录保持原样，保护仍有效。')
+    return (f'无法读取待核验记录（{type(error).__name__}）：请从默认日常记录查看。'
+            '记录保持原样，保护仍有效。')
 
 
 def _blocker_snapshot(path: Path) -> PendingRecord:

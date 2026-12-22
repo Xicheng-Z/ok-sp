@@ -347,8 +347,9 @@ def left_curtain(frame):
 
 
 def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None):
-    for word in task.ocr(frame=frame[top:(230 if near else 500),left:right,:3], threshold=.80,
-                         log=False, screenshot=False) or ():
+    boxes = task.ocr(frame=frame[:, :, :3], x=left/1920, y=top/1080,
+                     to_x=right/1920, to_y=(230 if near else 500)/1080, threshold=.80)
+    for word in boxes or ():
         name = getattr(word, 'name', None)
         if not isinstance(name, str):
             continue
@@ -358,10 +359,9 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None)
         values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
         if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
             continue
-        x, y, width, height = values
-        center = round(x+width/2)+left
-        label_y = round(y)+top
-        if not (20 <= width <= 130 and 10 <= height <= 75
+        center = word.center()[0]
+        label_y = word.y
+        if not (20 <= word.width <= 130 and 10 <= word.height <= 75
                 and max(MIN_LABEL_X,left+45) <= center <= min(1780, right-45) and (65 if near else 145) <= label_y <= 440):
             continue
         if near and label_y >= 170:

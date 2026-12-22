@@ -40,7 +40,8 @@ class SyrupTests(TestCase):
         score = self.scores.get(key, 0.)
         if score < threshold:
             return []
-        return [SimpleNamespace(x=self.x-27, y=246, width=54, height=61, confidence=score)]
+        return [SimpleNamespace(x=self.x-27, y=246, width=54, height=61, confidence=score,
+                                crop_frame=lambda image: image[246:307, self.x-27:self.x+27])]
 
     def hit(self, name, *box, threshold):
         key = name.removeprefix('coffee_')

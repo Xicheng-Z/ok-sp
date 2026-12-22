@@ -38,12 +38,12 @@ def same_description(text, card, held):
 def read_sale(frame, task, row, card, held, expected):
     if getattr(frame,'shape',())[:2] != (1080,1920):
         return None
-    x,y = 482,row-27
-    boxes = task.ocr(frame=frame[y:row+27,x:545,:3],threshold=.86,log=False,screenshot=False)
+    boxes = task.ocr(frame=frame[:, :, :3], x=482/1920, y=(row-27)/1080,
+                     to_x=545/1920, to_y=(row+27)/1080, threshold=.86)
     if len(boxes or ()) != 1 or boxes[0].name.strip() not in ('出售','卖出'):
         return None
     box = boxes[0]
-    cx,cy = x+round(box.x+box.width/2), y+round(box.y+box.height/2)
+    cx, cy = box.center()
     if not 487 <= cx <= 535 or abs(cy-row)>25:
         return None
     title = _read(frame,task,cx-20,cy+26,cx+90,cy+60)
@@ -87,8 +87,9 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
             return None
         if not any(offer.matches(a) for a in all_offers(frame,task,hit,include_full=True)):
             return None
-        boxes=task.ocr(frame=frame[204:260,246:405,:3],threshold=.86,log=False,screenshot=False)
-        out=[204+round(b.y+b.height/2)+48 for b in boxes or () if '知情者' in b.name]
+        boxes = task.ocr(frame=frame[:, :, :3], x=246/1920, y=204/1080,
+                         to_x=405/1920, to_y=260/1080, threshold=.86)
+        out = [b.center()[1]+48 for b in boxes or () if '知情者' in b.name]
         return out[0]+index*(63 if capacity<=5 else 55) if len(out)==1 and 245<=out[0]<=310 else None
     if not enabled():
         return None

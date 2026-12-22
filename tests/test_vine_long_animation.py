@@ -58,7 +58,11 @@ class Loop:
             return PLAY
         if len(self.inputs) > 1:
             return DONE
-        return self.views(self.elapsed())
+        view = self.views(self.elapsed())
+        if view.get('page') == 'hand' and view.get('plays') == PLAY['plays'] - 1:
+            # 与真实 Player 相同：提交后出牌次数减一的手牌页才说明本手回执已确认（#146），每手只计一次。
+            self.player.receipts = 1
+        return view
 
     def click(self, key, point, guard):
         guard()
@@ -67,7 +71,7 @@ class Loop:
             self.submitted_at = self.clock.now
 
     def run(self):
-        player = NS(step=Mock(side_effect=self.step), chapter=(1, 8))
+        player = self.player = NS(step=self.step, chapter=(1, 8), receipts=0)
         with patch('src.daily_flow.activities.monotonic', side_effect=lambda: self.clock.now), \
                 acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, NS(assert_clear=Mock()), 'vine',

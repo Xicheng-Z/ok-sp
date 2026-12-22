@@ -167,17 +167,29 @@ class PromptRegionCompatTests(unittest.TestCase):
 
 @unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')
 class DodgeOptionTextTests(unittest.TestCase):
-    def test_option_key_kept_and_description_is_accurate(self):
+    def test_option_renamed_without_outdated_hint_and_old_value_migrates(self):
         from unittest.mock import patch
         from tests.test_combat_task_entry import FakeBaseTask, load_entry
-        # 选项名是已保存配置的键，保持不变；界面说明另行写清随包模板与本地模板的关系。
-        self.assertEqual(combat.OPTIONAL['dodge'], 'Shift 闪避（需本地预警模板）')
+        import importlib.util
+        self.assertIsNotNone(importlib.util.find_spec('src.task_settings'), '缺少共用设置组件')
+        from src import task_settings
+        # #142：旧键名带过时的「需本地预警模板」，改名后旧值在加载时搬到新键。
+        old = 'Shift 闪避（需本地预警模板）'
+        self.assertEqual(combat.OPTIONAL['dodge'], 'Shift 闪避（时缓中央闪避提示）')
+        self.assertEqual(getattr(combat, 'RENAMED', None), {old: combat.OPTIONAL['dodge']})
         with patch.object(FakeBaseTask, 'config_description', {}, create=True):
             task = load_entry().CombatTask()
             text = task.config_description[combat.OPTIONAL['dodge']]
-        self.assertIs(task.default_config[combat.OPTIONAL['dodge']], False)
-        self.assertIn('已随包', text)
-        self.assertIn('本地', text)
+        self.assertIs(task.default_config[combat.OPTIONAL['dodge']], True)
+        self.assertNotIn('本地预警模板', text)
+        self.assertIn('随包', task.config_tooltip[combat.OPTIONAL['dodge']])
+        for saved, expected in ((False, False), (True, True), ('x', True)):
+            config = dict(task.default_config)
+            task_settings.rename({old: saved}, config, combat.RENAMED)
+            self.assertIs(config[combat.OPTIONAL['dodge']], expected)
+        config = dict(task.default_config)  # 新键已保存时不再搬旧值
+        task_settings.rename({old: False, combat.OPTIONAL['dodge']: True}, config, combat.RENAMED)
+        self.assertIs(config[combat.OPTIONAL['dodge']], True)
 
 
 @unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')

@@ -38,7 +38,7 @@ class HotelCombatTests(unittest.TestCase):
                 return self.image
             return self.image.copy()  # 真实后端每次采集都分配新缓冲区（#69）
 
-        def hit(frame, features, feature, threshold):
+        def hit(frame, features, feature, threshold, *, scale=1.0):
             key = feature.name.removeprefix('sp_auto_combat_')
             self.assertNotIn(key, ('e_lit', 'q_key', 'q_lit', 'q_alt'))
             if self.scene == 'parry' and key == 'parry_bright':
@@ -75,13 +75,13 @@ class HotelCombatTests(unittest.TestCase):
     def prepare_defense(self):
         self.task.executor.feature_set.feature_exists.side_effect = (
             lambda key: key != 'sp_auto_combat_dodge_prompt' and key not in {
-                'sp_auto_' + part for part in combat.PARRY_PARTS})
+                'sp_auto_' + part for part in (*combat.PARRY_PARTS, *combat.DODGE_PARTS)})
         self.task.config.update({combat.HOTEL_DODGE: True, combat.OPTIONAL['parry']: True})
         self.image[:] = 15
         self.image[694:716,940:980:3] = 220
         self.image[727:745,944:976:3] = 220
-        self.words = [SimpleNamespace(name='Shift', x=110, y=62, width=100, height=40),
-                      SimpleNamespace(name='闪避', x=120, y=124, width=80, height=40)]
+        self.words = [SimpleNamespace(name='Shift', y=62, center=lambda: (160, 82)),
+                      SimpleNamespace(name='闪避', y=124, center=lambda: (160, 144))]
         self.task.ocr.side_effect = lambda **kw: self.words if self.scene == 'dodge' else ()
 
     def test_hotel_auto_defense_releases_attack_and_sends_once_per_prompt(self):
@@ -143,7 +143,7 @@ class HotelCombatTests(unittest.TestCase):
         self.words[1].name = '化解'
         self.assertFalse(combat.hotel_center_dodge(self.image, self.task))
         self.words[1].name = '闪避'
-        self.words[1].x += 36
+        self.words[1].center = lambda: (196, 144)
         self.assertFalse(combat.hotel_center_dodge(self.image, self.task))
         self.image[:,1700:] = 245
         self.image[:,880:1040] = 0
@@ -223,7 +223,7 @@ class HotelCombatTests(unittest.TestCase):
         self.task.config = dict(self.task.config, **{combat.OPTIONAL['dodge']: True})
         result = self.play([(0, 'combat'), (.05, 'combat'), (.1, 'cards')])
         self.assertIn('选卡', result)
-        self.task.info_set.assert_any_call('闪避提示', '中央 Shift + 闪避文字识别')
+        self.task.info_set.assert_any_call('闪避提示', '随包模板，文字识别补充')
         with self.assertRaisesRegex(
                 RuntimeError, '缺少已核验的预警模板：sp_auto_combat_dodge_prompt'):
             combat.prompt_regions(features, self.task.config)

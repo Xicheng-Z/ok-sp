@@ -3,23 +3,44 @@ from ok import BaseTask
 from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
+from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import battle_mode
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules.combat import ATTACK, DODGE_DESCRIPTION, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
+from src.daily_flow.modules import combat
+from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
+
+TIMEOUT = '总超时（秒）'
 
 
 class CombatTask(BaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
-        self.name = '自动战斗（单场测试）'
-        self.description = '自动检查简化模式。默认长按左键，Q/E 由游戏处理。可开启时缓格挡。按住 F10 停止。'
-        self.default_config.update({ATTACK: True, LOCK_ONCE: False, SINGLE: False, '大招 Q': False, '技能 E': False,
-                                    **dict.fromkeys(OPTIONAL.values(), False), '总超时（秒）': 300})
-        self.config_type['总超时（秒）'] = {'min': 10, 'max': 900}
-        if hasattr(self, 'config_description'):
-            self.config_description[OPTIONAL['dodge']] = DODGE_DESCRIPTION
+        self.name = '自动战斗'
+        self.description = '进入限时战斗后运行，自动检查简化模式。按住 F10 停止。'
+        self.instructions = ('进入限时战斗后运行。会先检查简化模式。默认长按左键普攻，'
+                             '看到时缓中央的化解或闪避提示时按一次右键或 Shift；Q/E 默认交给游戏处理。'
+                             '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
+        # 普攻、格挡、闪避默认开启；开场锁敌、无计时战斗和 Q/E 默认关闭。已保存的选择保持不变。
+        self.default_config.update({ATTACK: True, OPTIONAL['parry']: True, OPTIONAL['dodge']: True,
+                                    LOCK_ONCE: False, SINGLE: False, '大招 Q': False, '技能 E': False,
+                                    TIMEOUT: 300})
+        self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
+        if type(self) is CombatTask:  # 子类改完自身设置后再排
+            self.arrange_settings()
+
+    def arrange_settings(self):
+        task_settings.arrange(
+            self, [ATTACK, OPTIONAL['parry'], OPTIONAL['dodge']],
+            [LOCK_ONCE, SINGLE, '大招 Q', '技能 E', TIMEOUT],
+            descriptions=combat.DESCRIPTIONS, tips=combat.TIPS)
+
+    def load_config(self):
+        task_settings.load(self, super().load_config, self.migrate_config)
+
+    def migrate_config(self, raw, config):
+        return task_settings.rename(raw, config, combat.RENAMED)
 
     def check_exit_policy(self):
         if (getattr(self, 'exit_after_task', False)

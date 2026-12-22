@@ -269,10 +269,11 @@ class DecisionTests(unittest.TestCase):
     def test_press_failure_still_releases_and_failed_preflight_is_not_attempt(self):
         from unittest.mock import Mock, patch
         device, attempt = Mock(), Mock()
-        native = SimpleNamespace(_key_controller=lambda k: (device, k),
+        native = SimpleNamespace(_key_controller=lambda k: (device, k), target=7, size=(1920, 1080),
                                  clickable=lambda: None)
         fake = {'win32api': SimpleNamespace(GetAsyncKeyState=lambda _: 0),
-                'win32gui': SimpleNamespace()}
+                'win32gui': SimpleNamespace(GetCursorPos=lambda: (50, 50), ScreenToClient=lambda h, p: p,
+                                            WindowFromPoint=lambda p: 7)}
         with patch.dict('sys.modules', fake):
             stop = Mock(side_effect=RuntimeError('paused'))
             with self.assertRaisesRegex(RuntimeError, 'paused'):

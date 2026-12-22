@@ -38,9 +38,14 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['custom_tasks'])
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [])
+        # #142：普通手动任务只有六项，按首屏顺序；独立地产入口已移除。
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
-            ['src.tasks.AutoEstateTask', 'GameEstateTask']])
+            ['src.tasks.CombatTask', 'CombatTask'],
+            ['src.tasks.TrainingTask', 'TrainingTask'],
+            ['src.tasks.ActivityTask', 'CoffeeTask'],
+            ['src.tasks.ActivityTask', 'VineTask'],
+            ['src.tasks.HotelTask', 'HotelTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
             ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],

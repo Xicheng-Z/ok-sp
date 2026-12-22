@@ -11,6 +11,7 @@ from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
+from src import task_settings
 from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -20,6 +21,12 @@ from src.daily_flow.report import PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, ins
 
 # 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
 RESUME_WAIT_SECONDS = 60
+TIMEOUT = '总超时（秒）'
+
+
+def migrate_config(raw, config):
+    """#142 前的一键日常：「不刷」改由「自动历练」开关表示，场数折算进预算。只收紧、不放宽消费上限。"""
+    return training_run.migrate_daily(raw, config)
 
 
 class DailyUnifiedTask(BaseTask):
@@ -29,8 +36,12 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = ('从大世界或主菜单开始。历练可按分类选择直达副本，选定副本并授权后，默认最高已解锁难度单倍 30 精力，'
-                            '最多连续三场，预算 180 精力，可选双倍 60，可设预留精力。运行开始时显示本轮预计最多消耗。')
+        self.description = '从大世界或主菜单开始。历练默认关闭，开启并授权后才消耗精力。按住 F10 停止。'
+        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、城中漫游/足迹和侦探行令。'
+                             '历练默认关闭；开启后按分类选择直达副本，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
+                             '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
+                             '每场结算核验后才继续。运行开始时显示本轮预计最多消耗。'
+                             '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         self.default_config.update({
             '城市地产': True,
             '邮件': True,
@@ -38,15 +49,25 @@ class DailyUnifiedTask(BaseTask):
         training_run.configure(self, daily=True)
         self.default_config.update({
             combat.ATTACK: True,
-            combat.OPTIONAL['parry']: False,
+            combat.OPTIONAL['parry']: True,
+            combat.OPTIONAL['dodge']: True,
             '城中漫游/足迹': True,
-            '侦探行令': False,
+            '侦探行令': True,
             '保存执行报告': True,
-            '总超时（秒）': 600,
+            TIMEOUT: 600,
         })
-        self.config_type['总超时（秒）'] = {'min': 60, 'max': 3600}
-        if hasattr(self, 'config_description'):
-            self.config_description[combat.ATTACK] = '仅在本轮主动选择并授权历练时生效。'
+        self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
+        task_settings.arrange(
+            self, [training_run.training_options.AUTO],
+            ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', combat.ATTACK, combat.OPTIONAL['parry'],
+             combat.OPTIONAL['dodge'], '保存执行报告', training_run.RATE, training_run.BUDGET,
+             training_run.RESERVE, TIMEOUT],
+            descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。'},
+            tips=combat.TIPS)
+
+    def load_config(self):
+        # 迁移出错时关闭消费授权，等用户重新确认。
+        task_settings.load(self, super().load_config, migrate_config, {training_run.ALLOW: False})
 
     def build_modules(self):
         try:

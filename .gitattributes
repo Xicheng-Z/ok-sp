@@ -1,2 +1,3 @@
 assets/templates.sha256 -text
 assets/templates/*.png binary
+tools/linux_tests/* text eol=lf
