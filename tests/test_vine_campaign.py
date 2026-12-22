@@ -469,6 +469,20 @@ class SettlementCampaignTests(unittest.TestCase):
                 self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward'])
                 self.assertIn('未确认活动画面', game.result)
 
+    def test_stop_and_status_say_why_the_settlement_was_not_left(self):
+        for word, reason in ((self.cost, '付费'), (('2/15', 1100, 600), '份数')):
+            with self.subTest(reason):
+                game = self.play([*self.ENTER, self.preview(), self.items(('30', 800, 600), word), 'challenge'])
+                self.assertIn('「跳过行程奖励」后未确认活动画面', game.result)
+                self.assertIn(reason, game.result)
+                notes = [v for k, v in game.infos if k == '牌局状态' and reason in v]
+                self.assertEqual(len(notes), 1)          # 同一原因只提示一次
+
+    def test_pointer_left_on_the_button_does_not_stop_the_campaign(self):
+        page = self.items(('30', 960, 600), ('A', 806, 1001, 24))
+        game = self.play([*self.ENTER, self.preview(), page, 'challenge', 'stage'])
+        self.assertEqual(game.keys[-3:], ['exit_win', 'challenge', 'stage'])
+
     def test_page_changing_under_the_pointer_is_not_clicked(self):
         for name, late in {'付费预览': self.preview(), '费用残留': self.items(('30', 960, 600), self.cost),
                            '遮挡': self.items(left=None), '离开': 'challenge'}.items():

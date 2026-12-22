@@ -11,10 +11,16 @@ HEADING_BOTTOM = 456
 LEFT_BUTTON, RIGHT_BUTTON = (547, 959, 866, 1019), (1055, 959, 1374, 1019)
 # 右侧按钮正上方只会出现领奖费用（两按钮和三按钮布局），此处有任何文字都不退出。
 COST_STRIP = (1055, 891, 1410, 957)
-# 「需要耗费空闲行程领取」「消耗」「份」等付费提示和确认弹窗的用字。OCR 可能只读出残句，按单字命中。
-PAID_TEXT = re.compile('[消耗费领取空闲行程需份付购扣]|确定|确认|提示|是否')
-# 份数的分隔符，或数字与其他字符混在一起（2/15、2|15、3O、消耗缺字后的 :5）。首通数量只会是纯数字。
-SHARE_TEXT = re.compile(r'[/\\|:丨]|[0-9][^0-9]|[^0-9][0-9]')
+# 按钮文字的位置，与原读数框相同。指针停在左按钮的 (799,989)，不在其中。
+LEFT_LABEL, RIGHT_LABEL = (620, 958, 785, 1020), (1123, 958, 1310, 1020)
+# 付费提示和确认弹窗。只收两字以上的词，单字会误伤「空白契约」「行动点」一类道具名。
+PAID_TEXT = re.compile('消耗|耗费|领取|取奖|领奖|空闲|行程|需要|购买|[0-9]份|确定|确认|取消|提示|是否|退出|重新挑战|跳过')
+# OCR 可能把付费原文断成几段：整段恰好是原文的一截时也算。「奖励」除外，它可能是首通标签。
+PAID_PHRASES = ('有竞秘奖励需要耗费空闲行程领取,可能获得', '消耗', '领取奖励')
+# 首通数量的写法。每份 5 点、行程上限 300，份数和总份数不超过两位，千分位不会是读错的份数。
+AMOUNT_TEXT = re.compile(r'[×xX+]?[1-9][0-9]{0,5}|[1-9][0-9]{0,2}(,[0-9]{3})+|[1-9][0-9]{0,3}(\.[0-9])?万')
+# 份数的分隔符，或数字与其他字符混在一起（2/15、2|15、3O、消耗缺字后的 :5）。
+SHARE_TEXT = re.compile(r'[/\\|:丨×+]|[0-9][^0-9]|[^0-9][0-9]')
 ROUND_TEXT = re.compile(r'回合[0-9]{1,2}/[0-9]{1,2}')
 
 
@@ -61,9 +67,12 @@ def _whole(box, words):
 
 
 def _plain(words):
-    """只有首通数量：空、每段都是正整数，或一个数量被分成几段。"""
-    return all(re.fullmatch('[1-9][0-9]{0,5}', w) for w in words) or bool(
-        re.fullmatch('[1-9][0-9]{0,5}', ''.join(words)))
+    """只有首通数量：空、每段都是数量，或一个数量被分成几段。"""
+    return all(AMOUNT_TEXT.fullmatch(w) for w in words) or bool(re.fullmatch('[1-9][0-9]{0,5}', ''.join(words)))
+
+
+def _paid(text):
+    return bool(PAID_TEXT.search(text)) or text != '奖励' and any(text in phrase for phrase in PAID_PHRASES)
 
 
 def _exit_block(frame, task):
@@ -71,28 +80,37 @@ def _exit_block(frame, task):
 
     不看道具在哪、有几件、叫什么。首通数量只作为「不是付费份数」的判断，不代表已扣费或已到账。"""
     words = _page_words(frame, task)
-    buttons = [''.join(t for t, rect in sorted(words, key=lambda w: w[1][0]) if _inside(rect, box))
-               for box in (LEFT_BUTTON, RIGHT_BUTTON)]
-    if buttons != ['退出', '重新挑战']:
+    labels = [''.join(t for t, rect in sorted(words, key=lambda w: w[1][0]) if _inside(rect, box))
+              for box in (LEFT_LABEL, RIGHT_LABEL)]
+    if labels != ['退出', '重新挑战']:
         return '整页复读未确认两个按钮'
+    # 本轮领奖已核验时，「已领取」只是回执；未领奖却出现它，说明状态不符，仍不点。
+    claimed = getattr(task, 'vine_paid_receipt', False) is True
     for text, rect in words:
-        if _inside(rect, LEFT_BUTTON) or _inside(rect, RIGHT_BUTTON):
+        if _inside(rect, LEFT_LABEL) or _inside(rect, RIGHT_LABEL) or claimed and text == '已领取':
             continue
-        if PAID_TEXT.search(text) or '退出' in text or '重新挑战' in text:
+        if _paid(text):
             return '付费、确认提示或重复按钮'
+        if _inside(rect, LEFT_BUTTON) or _inside(rect, RIGHT_BUTTON):
+            if len(text) > 1:
+                return '按钮上有其他文字'
+            continue                    # 指针会被读成单个字符
         if _inside(rect, COST_STRIP):
             return '领取按钮上方仍有文字'
-        if rect[1]+rect[3] >= 2*HEADING_BOTTOM and SHARE_TEXT.search(text) and not ROUND_TEXT.fullmatch(text):
+        if (rect[1]+rect[3] >= 2*HEADING_BOTTOM and SHARE_TEXT.search(text)
+                and not (AMOUNT_TEXT.fullmatch(text) or ROUND_TEXT.fullmatch(text))):
             return '份数或无法确认的数字'
     # 份数和领取说明的固定位置再放大细读一遍。先扩框，避免切断旁边的首通数量。
-    for box, reason in ((QUANTITY, '中央数量不是纯数字'), (DESCRIPTION, '领取说明处仍有文字')):
+    for box, reason in ((QUANTITY, '中央数量可能是付费份数'), (DESCRIPTION, '领取说明处仍有文字')):
         if not _plain(_read(frame, task, *_whole(box, words))):
             return reason
     return None
 
 
-def result_action(frame, task):
-    """只返回 skip/exit。调用方须确认领取为零并用新帧复核后点击左按钮。"""
+def result_action(frame, task, why=None):
+    """只返回 skip/exit。调用方须确认领取为零并用新帧复核后点击左按钮。
+
+    why 为列表时，按钮已是「退出」「重新挑战」却不能退出的原因会追加进去，只供提示。"""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
     # 避开标题上沿的金色装饰，防止 OCR 在「竞秘成功」前额外读出 D。
@@ -112,7 +130,10 @@ def result_action(frame, task):
             and cost == f'消耗:{int(preview[1])*5}'
             and '需要耗费空闲行程领取' in description):
         return 'skip'
-    if (left == '退出' and right == '重新挑战' and right_style == 'dark' and not cost
-            and _exit_block(frame, task) is None):
-        return 'exit'
+    if left == '退出' and right == '重新挑战' and right_style == 'dark':
+        block = '仍显示付费消耗' if cost else _exit_block(frame, task)
+        if block is None:
+            return 'exit'
+        if why is not None:
+            why.append(block)
     return None

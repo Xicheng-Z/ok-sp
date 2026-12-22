@@ -60,9 +60,10 @@ class Page:
         box = round(x*1920), round(y*1080), round(to_x*1920), round(to_y*1080)
         return [SimpleNamespace(name=t, x=l, y=u, width=r-l, height=d-u) for t, (l, u, r, d) in self.boxes(*box)]
 
-    def action(self):
+    def action(self, why=None, **task):
         with patch.object(vine_skip, '_read', new=self.read):
-            return vine_skip.result_action(self.base, SimpleNamespace(ocr=self.ocr))
+            args = {} if why is None else {'why': why}
+            return vine_skip.result_action(self.base, SimpleNamespace(ocr=self.ocr, **task), **args)
 
 
 SHARE = ('2/15', 962, 601)
@@ -84,6 +85,8 @@ WORKED = {
     '单件数量分两段': [('30', 940, 600), ('000', 980, 600)],
     '两件，数量都在中央框外': row('30', '30000', gap=240),
     '三件，只有中间在框内': row('5', '30', '1000', gap=170),
+    '数量带加乘号': row('×2', 'x30', '+3', gap=300),
+    '数量带千分位或万': row('1,000', '1.5万', gap=300),
     '回合总数在右上角': [*row('30'), ('回合9/9', 1684, 85)],
 }
 # 改动前被中央数量框或说明框拒绝的布局（#148）。
@@ -115,10 +118,103 @@ class MultiItemExitTest(unittest.TestCase):
                     self.assertEqual(Page(('30', x, y), ('15000', x+130, y)).action(), 'exit')
 
     def test_card_art_names_and_labelled_round_total_are_not_paid_evidence(self):
-        for extra in (('D', 800, 520), ('首通奖励', 860, 500), ('金币', 860, 700), ('回合9/9', 960, 480),
+        for extra in (('D', 800, 520), ('首通奖励', 860, 500), ('奖励', 860, 500), ('金币', 860, 700), ('回合9/9', 960, 480),
                       ('难度II3/8', 960, 300)):
             with self.subTest(extra):
                 self.assertEqual(Page(*row('30', '15', gap=200), extra).action(), 'exit')
+
+    def test_item_names_sharing_a_character_with_paid_text_do_not_block(self):
+        for name in ('空白契约', '行动点', '领主之证', '需求清单', '随机份额', '消毒水', '费洛蒙', '取景框', '扣子'):
+            with self.subTest(name):
+                self.assertEqual(Page(*row('30', '15', gap=200), (name, 860, 700, 20)).action(), 'exit')
+
+    def test_each_paid_or_confirm_word_blocks_on_its_own(self):
+        for word in ('消耗', '耗费', '领取', '取奖', '领奖', '空闲', '行程', '需要', '购买', '3份', '确定', '确认', '取消',
+                     '提示', '是否', '退出', '重新挑战', '跳过'):
+            for y in (320, 780):
+                with self.subTest(word, y=y):
+                    self.assertIsNone(Page(*row('30'), (f'某{word}某', 700, y, 20)).action())
+
+    def test_quantity_forms_that_cannot_be_a_share(self):
+        """一次领奖最多 300 行程、每份 5 点，份数不超过两位，三位一节的千分位不会是读错的份数。"""
+        for text in ('×2', 'x30', '1,000', '+3', '1.5万', '2万'):
+            for x, y in ((960, 600), (820, 600), (962, 646)):
+                with self.subTest(text=text, x=x, y=y):
+                    self.assertEqual(Page((text, x, y)).action(), 'exit')
+        for text in ('1,15', '2.15', '2x15', '1×15', '×', '+', '30+', '3O', '1,00', '1.5'):
+            for x in (960, 820):
+                with self.subTest(text=text, x=x):
+                    self.assertIsNone(Page((text, x, 600)).action())
+
+    def test_pointer_glyph_on_the_left_button_is_ignored(self):
+        """点「跳过」后指针就停在 (799,989)，会被读成单个字符。"""
+        for glyph in ('A', 'K', '个', '1', '/', 'k'):
+            for x in (799, 806, 815):
+                with self.subTest(glyph=glyph, x=x):
+                    self.assertEqual(Page(*row('30'), (glyph, x, 1001, 24)).action(), 'exit')
+
+    def test_other_text_on_a_button_still_blocks(self):
+        for text in ('跳过', '退出', '重新挑战', '领取奖励', '消耗:5', '确认', '领', '取', '消', '奖励', 'OK', '15'):
+            for x in (585, 830, 1090, 1345):
+                with self.subTest(text=text, x=x):
+                    self.assertIsNone(Page(*row('30'), (text, x, 989, 16)).action())
+
+    def test_share_is_checked_from_the_heading_down(self):
+        # 标题与「获得道具」之间的 N/M 可能是关卡进度；以 y=456 为界。
+        for y, action in ((453, 'exit'), (458, None), (480, None), (560, None)):
+            with self.subTest(y=y):
+                self.assertEqual(Page(*row('30'), ('2/15', 700, y, 20)).action(), action)
+
+    def variants(self, phrase):
+        """一次漏读一个字，并可能被分成两段。"""
+        for text in {phrase, *(phrase[:i]+phrase[i+1:] for i in range(len(phrase)))}:
+            yield (text,)
+            yield from ((text[:i], text[i:]) for i in range(1, len(text)))
+
+    def slips(self, phrase, x, y, size=20):
+        found = set()
+        for parts in self.variants(phrase):
+            left, words = x-size*len(phrase)/2, []
+            for part in parts:
+                words.append((part, left+size*len(part)/2, y, size))
+                left += size*len(part)+size
+            if Page(*row('30', y=520), *words).action():
+                found.add(' '.join(parts))
+        return found
+
+    def test_paid_phrases_survive_one_dropped_character_and_one_split(self):
+        for phrase in (SENTENCE[0], '消耗:5', '消耗:10', '领取奖励', '需要耗费空闲行程'):
+            with self.subTest(phrase):
+                self.assertEqual(self.slips(phrase, 800, 760), set())
+
+    def test_known_variants_of_a_guessed_wording_that_slip(self):
+        """「剩余 N 份」只是假设的写法，没有画面依据：漏掉数字后与道具名无法区分。"""
+        self.assertEqual(self.slips('剩余3份', 800, 760), {'剩余份', '剩 余份', '剩余 份', '剩余 3'})
+
+    def test_known_share_variants_that_read_as_plain_quantities(self):
+        """斜线整个漏掉的份数与首通数量无法区分，只能靠费用、说明和按钮文字拦住；main 相同。"""
+        self.assertEqual(self.slips('2/15', 800, 760), {'215', '2 15', '21 5'})
+        for extra in (SENTENCE, COST):
+            self.assertIsNone(Page(('215', 962, 601), extra).action())
+        self.assertIsNone(Page(('215', 962, 601), **PAID).action())
+
+    def test_already_claimed_mark_is_accepted_only_after_a_verified_claim(self):
+        page = Page(*row('5000'), ('已领取', 960, 700, 20))
+        self.assertIsNone(page.action())
+        self.assertEqual(page.action(vine_paid_receipt=True), 'exit')
+        for text in ('领取', '未领取', '已领取,消耗:5', '领取奖励'):
+            with self.subTest(text):
+                self.assertIsNone(Page(*row('5000'), (text, 960, 700, 20)).action(vine_paid_receipt=True))
+
+    def test_reason_is_given_only_when_the_buttons_already_say_exit(self):
+        for page, reason in ((Page(*row('30'), ('消耗', 700, 700)), '付费'), (Page(*row('30'), SHARE), '份数'),
+                             (Page(*row('30')), None), (Page(SHARE, SENTENCE, COST, **PAID), None),
+                             (Page(left=None), None)):
+            why = []
+            page.action(why=why)
+            with self.subTest(reason):
+                self.assertEqual(len(why), int(reason is not None))
+                self.assertIn(reason or '', ''.join(why))
 
     def test_paid_evidence_anywhere_blocks_exit(self):
         items = row('30', '15', gap=200)
@@ -192,6 +288,7 @@ class MultiItemExitTest(unittest.TestCase):
             with self.subTest(missing[0]):
                 self.assertIsNone(Page(*words, **PAID).action())
         self.assertIsNone(Page(*row('30', '15', gap=200), **PAID).action())
+        self.assertIsNone(Page(('3/2', 962, 601), SENTENCE, ('消耗:15', 1217, 932), **PAID).action())
 
 
 class VineSkipTest(unittest.TestCase):

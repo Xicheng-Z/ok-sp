@@ -180,7 +180,7 @@ class Game:
     def clues(self, frame, task):
         return None if self.unread else 10 if self.offer else 7
 
-    def action(self, frame, task):
+    def action(self, frame, task, **kwargs):
         return self.frames[id(frame)][1].text.get('result')
 
     def run(self):

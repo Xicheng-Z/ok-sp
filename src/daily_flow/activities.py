@@ -205,6 +205,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     stage_proposed = None
     stage_selection_sent = False
     waiting_animation = False
+    exit_block = None
     shop_checked = False
     played = False
     checked = False
@@ -443,6 +444,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
         if page in ('unknown', 'transition'):
             previous = None
+            if state.get('exit_block') and state['exit_block'] != exit_block:
+                task.info_set('牌局状态', f"结算页暂不退出：{state['exit_block']}，期间不点击")
+            exit_block = state.get('exit_block')
             # 出牌后人物演出会收起手牌，但牌桌的部分标志仍可能匹配。
             # 此时不消耗手牌重识别次数，也不补点出牌或弃牌。
             awaiting_vine = (mode == 'vine' and last_click is not None
@@ -555,7 +559,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
                         return f'{what}：「{last_click[1]}」后未确认活动画面，已停止'
-                return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
+                detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
+                return ('未确认活动画面，停止操作' if not last_click
+                        else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
