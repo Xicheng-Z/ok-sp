@@ -12,11 +12,11 @@
 
 | 接口 | 实际行为 | 决定 |
 | --- | --- | --- |
-| `StartController.resize_to_requested_size()` core/start_controller.py:486 | 读 `og.ok.args['resize']`。无请求返回 None；尺寸已一致返回 True；否则先 `enforce_size` 再 `try_resize_to(force=True)`。失败只弹提示并返回 False，不抛出，不核对画面 | 使用。只在核实窗口后调用一次，结果由项目重新核对 |
+| `StartController.resize_to_requested_size()` core/start_controller.py:486 | 读 `og.ok.args['resize']`。无请求返回 None；尺寸已一致返回 True；否则先 `enforce_size` 再 `try_resize_to(force=True)`。失败只弹提示并返回 False，不抛出，不核对画面 | 使用。只在核实窗口后调用，至多两次，结果由项目重新核对 |
 | `HwndWindow.try_resize_to(sizes, force)` device/capture_methods/hwnd_window.py:203 | 参数是客户区，内部加边框后设置外框；取第一个连边框放得进主屏幕的尺寸。自动调窗关闭且非 force 返回 False，放不下或外框不符返回 None。会先补标题栏、把窗口移到主屏幕中央，不核对句柄身份 | 使用（自动调窗） |
-| `HwndWindow.enforce_size` / `check_enforced_size` hwnd_window.py:236、256 | 之后由窗口线程持续把尺寸调回去，换窗后仍有效，没有取消接口 | 成功后保留原行为；启动失败时由 `release_enforced_size` 清空 |
+| `HwndWindow.enforce_size` / `check_enforced_size` hwnd_window.py:236、256 | 只登记尺寸，由窗口线程每 0.2 秒检查。须有上次调窗后新取到的帧，且帧和客户区都不对、持续 1 秒、过了间隔（2 秒起，每次加倍，最长 60 秒）才调回；没有人取帧就不动作。不核实窗口身份，换窗后仍有效，没有取消接口 | 允许开始任务时才开启，之后保留原行为；每次开始前和每次调窗后由 `release_enforced_size` 清空。启动阶段游戏改回尺寸时不靠它，由启动流程核实身份后再调一次 |
 | `resize_window` util/win32_window.py:206 | SetWindowPos 外框，最多等 5 秒再等 0.5 秒；不看客户区 | 经上面的接口间接使用 |
-| `supported_resolution` 配置 device/DeviceManager.py:76、start_controller.py:513 | `ratio`、`min_size`、`resize_to`、`force_ratio`。`ratio` 还影响 task/task.py:341 的相对坐标，偏差大于 0.01 才修正 | 使用前两项和 `force_ratio`，不写 `resize_to` |
+| `supported_resolution` 配置 device/DeviceManager.py:76、start_controller.py:513 | `ratio`、`min_size`、`resize_to`、`force_ratio`。`ratio` 还影响 task/task.py:341 的相对坐标，偏差大于 0.01 才修正 | 使用前两项和 `force_ratio`，不写 `resize_to`。只在 `configure` 中为宿主窗口设置，子会话不带 |
 | `check_resolution(frame)` start_controller.py:511 | 由 `check_device_error`（:599）在取到一帧后调用。有 `resize_to` 时会自行调窗，调完不再核对帧就放行；自动调窗关闭时只提示并放行；`force_ratio` 时才返回错误文字 | 只作补充，不能代替项目检查 |
 | `check_frame_and_resolution(ratio, min_size, time_out=8, frame)` task/TaskExecutor.py:294 | 返回 `(是否支持, 'WxH')`。比例相对偏差 1%，有下限没有上限；缺少配置时返回 `(True, '0x0')`；比例不符会保存一张截图 | 经 `check_resolution` 间接使用 |
 | DPI：`SetProcessDpiAwareness(2)` `ok/__init__.py`:816，`get_window_bounds` win32_window.py:84 | 客户区和外框都是物理像素；显示缩放只用于界面，不参与换算 | 不另作缩放 |
