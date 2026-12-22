@@ -1,25 +1,27 @@
 """Regression: follow the packaged app entry through normal window binding."""
 import os
-from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import main
-from src.config import GAME_CLASS, GAME_EXE, GAME_TITLE_RE
+from tests.optional_deps import missing
 
-# 整个文件都在验证 Windows 窗口绑定与 OK 启动控制器：
-# main.main() 与 src.windows / src.estate_live 导入时就需要 pywin32、psutil 和 OK 运行库。
-if sys.platform == 'win32':
+# main.main() 与 src.windows / src.estate_live 导入时需要 pywin32、psutil 和 OK 运行库。
+_MISSING = missing('win32gui', 'win32process', 'pywintypes', 'psutil', 'ok')
+# 按缺失依赖逐类跳过；测试入口按模块名加载，模块级 SkipTest 会被当成失败。
+if not _MISSING:
+    import main
+    from dataclasses import replace
     from ok import og
+    from src.config import GAME_TITLE_RE
     from src import estate_live as live, windows
+    from src.config import GAME_CLASS, GAME_EXE, MANUAL_TASKS, build_config
 
 
-@unittest.skipUnless(sys.platform == 'win32',
-                     '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
-class WindowsStartupBindingTest(unittest.TestCase):
+@unittest.skipIf(_MISSING, _MISSING or "")
+class DesktopStartupBindingTest(unittest.TestCase):
     def test_packaged_main_registers_without_game_window_or_sending_input(self):
         app = Mock()
         qt = Mock()
@@ -66,6 +68,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'win32',
                      '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
+@unittest.skipIf(_MISSING, _MISSING or "")
 class GameDeviceStartTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(live, '_selected', None))
@@ -100,6 +103,26 @@ class GameDeviceStartTest(unittest.TestCase):
 
     def advance(self, seconds):
         self.now += seconds
+
+    def test_unified_start_routes_by_active_backend_and_stops_on_failure(self):
+        dm = self.manager
+        dm.uses_child_session = Mock(return_value=True)
+        native = self.ctrl.start_device = Mock(return_value=True)
+        app = SimpleNamespace(config=windows.connect_unified(), start_controller=self.ctrl)
+        with patch.object(og, "device_manager", dm), patch.object(windows, "_start_game_device", return_value=True) as host:
+            windows.install_game_start(app)
+            self.assertTrue(self.ctrl.start_device(initial_refresh_done=True))
+            native.assert_called_once_with(initial_refresh_done=True)
+            windows._maybe_auto_connect()
+            host.assert_not_called()
+            dm.uses_child_session.return_value = False
+            self.assertTrue(self.ctrl.start_device())
+            host.assert_called_once_with(self.ctrl, initial_refresh_done=False)
+            dm._ok_switch_failed = True
+            with self.assertRaisesRegex(RuntimeError, "切换失败"):
+                self.ctrl.start_device()
+            host.assert_called_once()
+            native.assert_called_once()
 
     def test_gui_hook_connects_native_start_button_without_launching_at_open(self):
         app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
@@ -297,3 +320,245 @@ class GameDeviceStartTest(unittest.TestCase):
         self.ctrl.check_device_error.assert_not_called()
         self.ctrl.cancel_start.assert_called_once_with()
         self.lock.unlock.assert_called_once_with()
+
+
+@unittest.skipIf(_MISSING, _MISSING or "")
+class WindowsStartupBindingTest(unittest.TestCase):
+    def test_packaged_main_opens_directly_without_window_probe_binding_or_dialog(self):
+        app = Mock()
+        try:
+            with patch.object(sys, 'argv', ['main.py']), patch.dict(os.environ, {'OK_SP_GAME_EXE': ''}), \
+                 patch('pyappify.is_package_install', return_value=True), \
+                 patch('pyappify.install_portable_launcher') as install, \
+                 patch.object(windows, 'choose', side_effect=AssertionError('ordinary launch must not show dialog')) as choose, \
+                 patch.object(windows.win32_window, 'find_all_visible_windows', side_effect=AssertionError('must not enumerate host windows')), \
+                 patch.object(windows, 'connect_game', side_effect=AssertionError('must not bind host game')), \
+                 patch.object(live, '_selected', None), patch.object(main, 'create_app', return_value=app) as create:
+                main.main()
+                self.assertEqual(live._selected, None)
+                self.assertEqual(sys.argv, ['main.py'])
+            choose.assert_not_called()
+            install.assert_called_once()
+            app.start.assert_called_once()
+            config = create.call_args.args[0]
+            self.assertEqual(config['windows']['capture_method'], ['WGC'])
+            self.assertEqual(config['windows']['interaction'], [windows.地产前台键鼠])
+            self.assertEqual(config['child_session'], {'resolution': (1920, 1080)})
+            self.assertFalse(config['windows']['start_exe'])
+            self.assertIn(['src.tasks.TrainingTask', 'TrainingTask'], config['onetime_tasks'])
+        finally:
+            os.chdir(Path(__file__).resolve().parent.parent)
+@unittest.skipIf(_MISSING, _MISSING or "")
+class CliChildSessionDefaultTests(unittest.TestCase):
+    """Pure-stub main() routing: no real GUI/Start/agent/config/process operations."""
+
+    def run_main(self, argv, *, env=None, choose=None, connect=None, from_env=None):
+        argv = list(argv)
+        chosen = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "choose"}) if choose is None else choose
+        connected = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "child"}) if connect is None else connect
+        env_config = Mock(return_value={"onetime_tasks": [list(item) for item in MANUAL_TASKS], "route": "env"}) if from_env is None else from_env
+        app = Mock()
+        create = Mock(return_value=app)
+        environment = {"OK_SP_GAME_EXE": ""}
+        if env:
+            environment.update(env)
+        try:
+            with patch.object(sys, "argv", argv), patch.dict(os.environ, environment), \
+                 patch("pyappify.is_package_install", return_value=False), \
+                 patch.object(main.os, "chdir"), \
+                 patch.object(main, "create_app", create), \
+                 patch.object(main, "config_from_env", env_config), \
+                 patch.object(windows, "choose", chosen), \
+                 patch.object(windows, "connect_child_session", connected):
+                try:
+                    main.main()
+                finally:
+                    remaining_argv = list(sys.argv)
+        finally:
+            self.last_argv = list(remaining_argv)
+        return {"argv": remaining_argv, "choose": chosen, "connect": connected, "env": env_config, "create": create, "app": app}
+
+    def task_names(self, config):
+        return [name for _, name in config["onetime_tasks"]]
+
+    def test_gui_without_flags_opens_same_main_directly_no_dialog_or_host_window(self):
+        r = self.run_main(["main.py"])
+        r["choose"].assert_not_called()
+        r["connect"].assert_not_called()
+        r["env"].assert_not_called()
+        config = r["create"].call_args.args[0]
+        self.assertEqual(r["argv"], ["main.py"])
+        r["app"].start.assert_called_once_with()
+        self.assertEqual(config["windows"]["capture_method"], ["WGC"])
+        self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠])
+        self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
+        self.assertNotIn("_ok_initial_capture", config)
+        self.assertEqual(self.task_names(config), [
+            *[name for _, name in MANUAL_TASKS]])
+    def test_upstream_lists_both_once_and_host_only_legacy_config_has_no_child(self):
+        from ok.device.DeviceManager import DeviceManager
+        def manager(cfg, capture):
+            dm = DeviceManager.__new__(DeviceManager)
+            dm.windows_capture_config = cfg['windows']
+            dm.child_session_config = cfg.get('child_session')
+            dm.device_dict = {'pc': {'device': 'windows', 'imei': 'pc'}}
+            dm.config = {'preferred': 'pc', 'capture': capture, 'interaction': ''}
+            dm._temp_capture = None
+            dm._temp_interaction = None
+            return dm
+        unified = windows.connect_unified()
+        dm = manager(unified, 'windows')
+        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
+        self.assertEqual(len(dm.available_capture_methods({'device': 'windows'})), len(set(dm.available_capture_methods({'device': 'windows'}))) )
+        self.assertEqual(dm.available_interaction_methods({'device': 'windows'}), ['地产前台键鼠'])
+        # Re-applying configure() must not re-introduce a duplicate or change configured lists.
+        before = list(unified['windows']['capture_method'])
+        windows.configure(unified)
+        self.assertEqual(unified['windows']['capture_method'], before)
+        self.assertEqual(dm.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
+        dm_child = manager(unified, 'ChildSession')
+        self.assertEqual(dm_child.available_interaction_methods({'device': 'windows'}), ['ChildSession'])
+        self.assertEqual(dm_child.available_capture_methods({'device': 'windows'}), ['WGC', 'ChildSession'])
+        # Explicit legacy host-only config still offers no ChildSession.
+        ordinary = windows.connect_host_only()
+        dm2 = manager(ordinary, 'WGC')
+        self.assertEqual(dm2.available_capture_methods({'device': 'windows'}), ['WGC'])
+        self.assertNotIn('ChildSession', dm2.available_interaction_methods({'device': 'windows'}))
+
+    def test_default_task_flags_use_direct_unified_config_while_tools_and_env_unchanged(self):
+        r = self.run_main(['main.py', '--combat', '--activities', '--combat'])
+        r['choose'].assert_not_called()
+        r['connect'].assert_not_called()
+        self.assertEqual(r['argv'], ['main.py'])
+        self.assertEqual(self.task_names(r['create'].call_args.args[0]), ['CombatTask'])
+        cfg = windows.connect_unified()
+        windows.configure(cfg)
+        self.assertEqual(cfg['windows']['capture_method'], ['WGC'])
+        self.assertEqual(cfg['child_session'], {'resolution': (1920, 1080)})
+        # build_config itself remains host-only for env/tools/diagnostics.
+        legacy = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace')
+        self.assertNotIn('child_session', legacy)
+
+    def test_explicit_child_session_uses_unified_config_and_consumes_duplicates(self):
+        r = self.run_main(["main.py", "--child-session", "--child-session", "--activities", "--activities"])
+        r["connect"].assert_called_once_with()
+        r["choose"].assert_not_called()
+        config = r["create"].call_args.args[0]
+        self.assertEqual(r["argv"], ["main.py"])
+        self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask"])
+
+    def test_explicit_no_child_session_uses_host_only_main_window_and_consumes_flag(self):
+        for extra, expected in (([], "full"), (["--combat"], "combat"), (["--activities"], "activities")):
+            with self.subTest(extra=extra):
+                r = self.run_main(["main.py", "--no-child-session", "--no-child-session"] + extra)
+                r["choose"].assert_not_called()
+                r["connect"].assert_not_called()
+                r["env"].assert_not_called()
+                config = r["create"].call_args.args[0]
+                self.assertNotIn("child_session", config)
+                self.assertEqual(config["windows"]["capture_method"], ["WGC"])
+                self.assertTrue(config["oksp_start_from_ui"])
+                self.assertEqual(r["argv"], ["main.py"])
+                names = self.task_names(config)
+                if expected == "full":
+                    self.assertIn("CombatTask", names)
+                    self.assertIn("CoffeeTask", names)
+                elif expected == "combat":
+                    self.assertEqual(names, ["CombatTask"])
+                else:
+                    self.assertEqual(names, ["CoffeeTask", "VineTask"])
+
+    def test_conflicting_child_session_flags_rejected_before_any_route_or_app(self):
+        choose = Mock(side_effect=AssertionError("must not choose"))
+        connect = Mock(side_effect=AssertionError("must not connect"))
+        env_config = Mock(side_effect=AssertionError("must not read env route"))
+        for argv in (["main.py", "--child-session", "--no-child-session"],
+                     ["main.py", "--no-child-session", "--child-session", "--tools", "--activities"]):
+            with self.subTest(argv=argv):
+                with self.assertRaisesRegex(RuntimeError, "--no-child-session"):
+                    self.run_main(argv, choose=choose, connect=connect, from_env=env_config)
+                self.assertEqual(self.last_argv, ["main.py"])
+        choose.assert_not_called(); connect.assert_not_called(); env_config.assert_not_called()
+
+    def test_explicit_child_session_still_rejects_tools_env_headless_and_hyphen_h(self):
+        cases = [
+            (["main.py", "--child-session", "--tools"], {}, "只读诊断入口"),
+            (["main.py", "--child-session"], {"OK_SP_GAME_EXE": "SilverPalaceClient-Win64-Shipping.exe"}, "只读诊断入口"),
+            (["main.py", "--child-session", "-h"], {}, "需要图形界面"),
+            (["main.py", "--child-session", "--headless"], {}, "需要图形界面"),
+            (["main.py", "--child-session", "--tools", "--headless"], {}, "只读诊断入口"),
+        ]
+        for argv, env, message in cases:
+            with self.subTest(argv=argv, env=env):
+                choose = Mock(side_effect=AssertionError("must not choose"))
+                connect = Mock(side_effect=AssertionError("must not connect"))
+                env_config = Mock(side_effect=AssertionError("must not config env"))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.run_main(argv, env=env, choose=choose, connect=connect, from_env=env_config)
+                choose.assert_not_called(); connect.assert_not_called(); env_config.assert_not_called()
+                self.assertNotIn("--child-session", self.last_argv)
+                self.assertNotIn("--tools", self.last_argv)
+                for flag in ("-h", "--headless"):
+                    if flag in argv:
+                        self.assertIn(flag, self.last_argv)
+
+    def test_tools_env_and_headless_default_keep_original_routes(self):
+        r = self.run_main(["main.py", "--tools", "--tools", "--combat"])
+        r["choose"].assert_called_once_with(tools=True)
+        r["connect"].assert_not_called(); r["env"].assert_not_called()
+        self.assertEqual(r["create"].call_args.args[0]["route"], "choose")
+        self.assertEqual(r["argv"], ["main.py"])
+        r = self.run_main(["main.py", "--activities"], env={"OK_SP_GAME_EXE": "SilverPalaceClient-Win64-Shipping.exe"})
+        r["env"].assert_called_once_with()
+        r["choose"].assert_not_called(); r["connect"].assert_not_called()
+        self.assertEqual(r["create"].call_args.args[0]["route"], "env")
+        self.assertEqual(r["argv"], ["main.py"])
+        for flag in ("-h", "--headless"):
+            with self.subTest(flag=flag):
+                r = self.run_main(["main.py", flag, "--no-child-session", "--activities"])
+                r["choose"].assert_not_called()
+                r["connect"].assert_not_called(); r["env"].assert_not_called()
+                config = r["create"].call_args.args[0]
+                self.assertNotIn('child_session', config)
+                self.assertEqual(config['windows']['capture_method'], ['WGC'])
+                self.assertFalse(config['windows']['start_exe'])
+                self.assertEqual(r["argv"], ["main.py", flag])
+                self.assertEqual(self.task_names(config), ["CoffeeTask", "VineTask"])
+
+    def test_explicit_no_child_with_tools_or_env_stays_on_original_paths(self):
+        r = self.run_main(["main.py", "--no-child-session", "--tools"])
+        r["choose"].assert_called_once_with(tools=True)
+        r["connect"].assert_not_called(); r["env"].assert_not_called()
+        self.assertEqual(r["argv"], ["main.py"])
+        r = self.run_main(["main.py", "--no-child-session"], env={"OK_SP_GAME_EXE": "SilverPalaceClient-Win64-Shipping.exe"})
+        r["env"].assert_called_once_with()
+        r["choose"].assert_not_called(); r["connect"].assert_not_called()
+        self.assertEqual(r["argv"], ["main.py"])
+
+    def test_elevation_receives_original_task_flags(self):
+        for flag in ("--combat", "--activities"):
+            args = [flag, "--task=Task Name", "--no-child-session", flag]
+            with self.subTest(flag=flag), patch("main.ensure_task_admin") as admin, patch("src.launcher.connect_task", return_value=None):
+                result = self.run_main(["main.py", *args])
+                admin.assert_called_once_with(args)
+                self.assertEqual(result["argv"], ["main.py", "--task=Task Name"])
+
+    def test_plain_headless_never_chooses_a_window(self):
+        result = self.run_main(["main.py", "--headless"])
+        result["choose"].assert_not_called()
+        self.assertNotIn("child_session", result["create"].call_args.args[0])
+
+    def test_unrelated_runtime_args_are_preserved_while_project_flags_are_consumed(self):
+        with patch("main.ensure_task_admin"), patch("src.launcher.connect_task", return_value=None) as task:
+            r = self.run_main(["main.py", "--no-child-session", "--headless", "--debug", "-t", "TaskName"])
+        task.assert_called_once_with()
+        r["choose"].assert_not_called()
+        r["connect"].assert_not_called()
+        self.assertEqual(r["argv"], ["main.py", "--headless", "--debug", "-t", "TaskName"])
+
+    def test_explicit_child_route_with_combat_and_activities_flags_registration_contract(self):
+        r = self.run_main(["main.py", "--child-session", "--combat", "--activities", "--combat"])
+        r["connect"].assert_called_once_with()
+        r["choose"].assert_not_called()
+        self.assertEqual(r["argv"], ["main.py"])
+        self.assertEqual(self.task_names(r["create"].call_args.args[0]), ["CombatTask"])

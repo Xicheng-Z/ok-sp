@@ -1,0 +1,23 @@
+# 任务说明
+
+- 需求方：维护者（#97 方向；#118 约定 #87 → #109 → #110 的顺序）
+- 任务卡：Part of #97；接替 PR #109
+- 目标：完成 #109 的子会话统一入口、截图方式切换和输入稳定性改动，处理复核意见后以替代 PR 交给维护者评审
+- 来源：#109 由 xuan06zyx 编写，作者在 PR 中说明无法继续维护，2026-12-22 交给 yyan160 接手。保留作者的原始提交（a84ad31 及之前），本方改动另行提交在其后
+- 分支：fork 上的 `feat/child-session-109`（基于 a84ad31）
+- 执行者（负责 HANDOFF.md）：yyan160
+- 文件边界：`main.py`、`src/windows.py`、`src/child_session_runtime.py`、子会话相关测试、`docs/child-session.md`、`context/architecture.md`
+- 约束与不做的事：
+  - 保留本机模式和原有 CLI 参数，不再维护第二套普通启动流程（维护者 2026-12-21 意见）
+  - 切换失败后不得用旧驱动发送输入
+  - 保留窗口身份、前台、尺寸和焦点检查、任务互斥、F10 与输入释放；只在已确认页面和目标上输入
+  - 不改 site-packages 中的 ok-script；不扩大到无关玩法
+- 已有资料与缺口：作者的离线测试与 PR 描述；本方复核意见见 PR #109 评论。没有实机、真实游戏和跨会话环境
+- 验收标准：
+  - `--no-child-session` 走 `connect_host_only()`，`--tools` 与 main 一致
+  - Linux 两套离线环境全量 0 error、0 failure
+  - 标题状态只在同一 session 和 agent 下恢复；唤醒后重试在加载画面上等待两帧确认
+  - 无效 `OK_SP_CHILD_GAME_PATH` 不中止本机模式；忙碌时拒绝切换不从 Qt 槽函数抛出
+- 所需证据等级：合成测试与离屏界面测试；实机待维护者或授权测试者补
+- 相关笔记：`docs/child-session.md`、`context/architecture.md`「启动入口的协作边界」
+- 交付物：代码、测试、本目录 TASK/HANDOFF、替代 PR 描述草稿

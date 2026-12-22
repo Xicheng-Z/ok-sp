@@ -8,7 +8,11 @@ VERSION = 'v0.0.34'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
-# 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
+# 来自实机核对的客户端标识。真实标题可能带尾部空格（实机见两个空格）。
+# OK win32_window.find_hwnd 对字符串标题严格相等，对非字符串（编译正则）才走 re.search。
+# 统一/host-only 配置传锚定编译正则，保留 exe 与窗口类精确匹配。
+GAME_TITLE = 'SilverPalace'
+GAME_TITLE_PATTERN = re.compile(r'^SilverPalace\s*\Z')
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
 GAME_CLASS = 'UnrealWindow'
 GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')

@@ -225,6 +225,7 @@ def enter_game(interaction, task, *, already_running):
     )
 
     from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.modules.reward_ui import HOME, MENU
     from src.daily_flow.window_retry import (
         INTERRUPTIONS,
         WindowTemporarilyBlocked,
@@ -281,7 +282,7 @@ def enter_game(interaction, task, *, already_running):
                         return
                     already_running = False
                 page = _task_start_page(frame, task)
-                if page and page == previous:
+                if page in (HOME, MENU) and page == previous:
                     driver.check()
                     task.log_info(f"已确认游戏页面 {page}")
                     return

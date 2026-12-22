@@ -45,6 +45,8 @@ class 地产前台键鼠(只读):
     def _new_input(self, driver):
         from ok import og
         initial, self._fresh_task = self._fresh_task, False
+        if _use_child_backend(getattr(og, 'device_manager', None)):
+            raise RuntimeError('子会话模式禁止使用宿主输入。')
         capture = self.capture
         if (initial and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
@@ -60,6 +62,14 @@ class 地产前台键鼠(只读):
     def estate_input(self):
         from src.estate_input import EstateInput
         return self._new_input(EstateInput)
+
+
+# OK DeviceManager.available_capture_methods() always appends ChildSession
+# once when child_session_config is present. Listing 'ChildSession' here as
+# well duplicates that UI option. A falsy placeholder keeps the configured
+# host capture list empty without making OK fall back to its 'windows' host
+# capture entry; upstream filters falsy items before appending ChildSession.
+CHILD_SESSION_CAPTURE_CONFIG = ['']
 
 
 def prepare_desktop():
@@ -103,8 +113,6 @@ def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
         install_child_session()
-        config['windows']['interaction'] = [只读]
-        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
     if config.get('oksp_start_from_ui') and not config.get('child_session'):
@@ -113,25 +121,48 @@ def configure(config):
         config['supported_resolution'] = dict(NATIVE_SUPPORTED_RESOLUTION)
 
 
-def connect_child_session():
-    """Build the opt-in configuration without touching any host game window."""
-    from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE
-    config = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace', child_session=child_session_config())
-    config['windows']['start_exe'] = True
-    config['windows']['capture_method'] = ['ChildSession']
-    config['windows']['interaction'] = [只读]
+def unified_config(*, initial_capture=None, start_exe=False):
+    """One native OK configuration: host captures plus the optional ChildSession.
+
+    The configured list is not the active mode. OK appends ChildSession once
+    when child_session_config is present, so the visible list is exactly WGC,
+    ChildSession. The active mode remains OK's
+    devices config (_active_capture/_temp or saved capture), never forced here.
+    """
+    from src.config import child_session_config
+    config = game_config()
+    config['child_session'] = child_session_config()
+    config['windows']['start_exe'] = bool(start_exe)
+    if initial_capture:
+        config['_ok_initial_capture'] = initial_capture
     return config
 
 
+def connect_unified():
+    """Ordinary no-argument launch: open the same OK window without probing for a game."""
+    return unified_config()
+
+
+def connect_host_only():
+    """Explicit --no-child-session: the same direct GUI with host capture choices only."""
+    return game_config()
+
+
+def connect_child_session():
+    """Explicit --child-session: same unified window, initially active ChildSession."""
+    return unified_config(initial_capture='ChildSession', start_exe=True)
+
+
 def connect_game(*, diagnostics=False):
-    from src.config import build_config, game_window, GAME_CLASS
+    from src.config import build_config, game_window, GAME_CLASS, GAME_TITLE_PATTERN
     from src.estate_live import bind
     hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
     if diagnostics:
         return build_config(exe, GAME_CLASS, title, diagnostics=True)
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
-    config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    # bind/identity keeps the real title; framework matching uses anchored pattern.
+    config = build_config(exe, GAME_CLASS, GAME_TITLE_PATTERN)
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠], start_exe=False)
     return config
 
 
@@ -226,6 +257,12 @@ def _clear_stale_selected(dm):
         config['selected_hwnd'] = 0
 
 
+def _use_child_backend(dm):
+    if getattr(dm, '_ok_switch_failed', False) is True:
+        raise RuntimeError('截图方式切换失败，请先重试。')
+    uses_child = getattr(dm, 'uses_child_session', None)
+    return callable(uses_child) and uses_child() is True
+
 def _maybe_auto_connect():
     from ok import og
     exit_event = getattr(og, 'exit_event', None)
@@ -233,6 +270,8 @@ def _maybe_auto_connect():
         return
     dm = getattr(og, 'device_manager', None)
     if dm is None:
+        return
+    if _use_child_backend(dm):
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
     if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
@@ -555,7 +594,18 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
-    controller.start_device = partial(_start_game_device, controller)
+    if app.config.get('child_session'):
+        native_start = controller.start_device
+
+        def start_device(initial_refresh_done=False):
+            from ok import og
+            if _use_child_backend(og.device_manager):
+                return native_start(initial_refresh_done=initial_refresh_done)
+            return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
+
+        controller.start_device = start_device
+    else:
+        controller.start_device = partial(_start_game_device, controller)
     controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
     controller._oksp_ui_start = True
 

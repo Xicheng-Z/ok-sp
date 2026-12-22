@@ -37,6 +37,8 @@ class FakeClient:
         if cmd == "ok_probe":
             return dict(state)
         if cmd == "move":
+            if getattr(self, "ignore_move", False):
+                return {"ok": True}
             state["cursor_client"] = [kwargs["x"], kwargs["y"]]
             state["cursor_at_point"] = True
             return {"ok": True}
@@ -96,6 +98,31 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
         self.addCleanup(patch.stopall)
 
+    def _run_install_isolated(self, callback, *, runtime=True):
+        """Run the in-process installer with its filesystem/logon-task seams isolated.
+
+        v0.0.32 install() only installs in-process hooks; its one filesystem
+        seam is child_session_paths.configure(). Replace that seam for this
+        call and make any logon-task/state-stamp access fail loudly.
+        """
+        from src import child_session_paths as paths
+        from ok.child_session import host as child_host
+        original_configure = paths.configure
+        was_installed = rt._INSTALLED
+        with patch.object(paths, 'configure', return_value='<isolated child-session state>') as configure, \
+                patch('subprocess.run', side_effect=AssertionError('no external commands during install')):
+            result = callback()
+            self.assertEqual(rt._INSTALLED, was_installed or runtime)
+            if runtime and not was_installed:
+                configure.assert_called_once_with(child_host.project_dir())
+            if runtime and was_installed:
+                configure.assert_not_called()
+            if not runtime:
+                # Agent wrapper installs may call configure once (or return early if already patched).
+                self.assertLessEqual(configure.call_count, 1)
+        self.assertIs(paths.configure, original_configure)
+        return result
+
     def test_opt_in_config_and_default_unchanged(self):
         self.assertNotIn("child_session", build_config("test.exe"))
         cfg = build_config("test.exe", child_session=child_session_config())
@@ -108,7 +135,12 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         full = connect_child_session()
         self.assertIn("child_session", full)
         self.assertTrue(full["windows"]["start_exe"])
-        self.assertEqual(full["windows"]["capture_method"], ["ChildSession"])
+        # Explicit --child-session is the same unified list, with active capture hinted ChildSession.
+        from src.windows import 地产前台键鼠
+        self.assertEqual(full["windows"]["capture_method"], ["WGC"])
+        self.assertEqual(full["windows"]["interaction"], [地产前台键鼠])
+        self.assertEqual(full["_ok_initial_capture"], "ChildSession")
+        # main #142: the manual task list no longer registers the retired GameEstateTask.
         self.assertIn(["src.tasks.DailyUnifiedTask", "DailyUnifiedTask"], full["onetime_tasks"])
         self.assertNotIn(["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
 
@@ -1092,7 +1124,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_auto_start_game_once_after_ready_child_session_and_skip_other_states(self):
         import threading as _threading
-        rt.install()
+        self._run_install_isolated(rt.install)
         spawned = []
         class FakeThread:
             def __init__(self, target=None, name=None, daemon=None):
@@ -1148,7 +1180,6 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 lambda t, s: setattr(t.view, 'is_connected', False),
                 lambda t, s: setattr(t, '_status', {}),
                 lambda t, s: setattr(t, 'settings', {'auto_start_game': False}),
-                lambda t, s: s['agent'].update({'exists': True}),
                 lambda t, s: s.update({'session': None}),
                 lambda t, s: setattr(t, '_ok_autostart_session', 31)):
             t = Tab(); st = {'session': 31, 'agent': {'exists': False}}; t._status = st
@@ -1157,6 +1188,16 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
                 self.assertFalse(rt.maybe_auto_start_child_game(t, st))
             self.assertEqual(spawned, [])
+        # An already-running game window is no longer an early-exit: the same
+        # background worker skips the launcher and auto-enters the existing game.
+        t = Tab(); st = {'session': 31, 'agent': {'exists': True, 'elevated': True}}; t._status = st
+        spawned.clear()
+        with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
+            self.assertTrue(rt.maybe_auto_start_child_game(t, st))
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(spawned[0].name, 'ChildSessionAutoGame-31')
+            self.assertFalse(rt.maybe_auto_start_child_game(t, st))
+            self.assertEqual(len(spawned), 1)
         # Explicit StartController launch in progress: defer to it.
         t = Tab(); st = {'session': 32, 'agent': {'exists': False}}; t._status = st
         spawned.clear()
@@ -1192,8 +1233,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(emitted, [])
 
     def test_child_session_startup_is_manual_not_automatic(self):
+        self._run_install_isolated(rt.install)
         from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
-        rt.install()
         # app launch / periodic refresh: never auto sign in a child session.
         tab = ChildSessionTab.__new__(ChildSessionTab)
         tab._disposed = False; tab._auto_start_checked = False; tab._starting = False
@@ -1297,12 +1338,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(stopped, [True])
         self.assertFalse(tab4._ok_user_connect)
         self.assertIsNone(tab4._ok_consent_generation)
-        # Installed wrappers are present.
-        self.assertEqual(ChildSessionTab.start_session.__name__, 'start_session_manual')
-        self.assertEqual(ChildSessionTab.toggle_session.__name__, 'toggle_session_manual')
-        self.assertEqual(ChildSessionTab._maybe_auto_start.__name__, 'maybe_auto_start_disabled')
-        self.assertEqual(ChildSessionTab._on_start_requested.__name__, 'on_start_requested_wrapper')
-        self.assertEqual(ChildSessionTab._on_disconnected.__name__, 'on_disconnected_reset')
+        native = ChildSessionTab.__base__
+        self.assertEqual(native.__module__, "ok.ui.qt.child_session.child_session_tab")
+        for name in ("start_session", "toggle_session", "_maybe_auto_start",
+                     "_on_start_requested", "_on_disconnected", "_apply_status"):
+            self.assertIsNot(getattr(ChildSessionTab, name), getattr(native, name))
 
     def test_launcher_window_discovery_requires_one_verified_visible_launcher(self):
         from src import child_session_agent as aw
@@ -1417,6 +1457,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         class App:
             def __init__(self, config):
                 self.config = config
+                from ok.task.TaskExecutor import TaskExecutor
+                from ok.core.start_controller import StartController
+                self.task_executor = object.__new__(TaskExecutor)
+                self.app = SimpleNamespace(start_controller=object.__new__(StartController))
+                self.should_init_task_manager_headless = lambda: False
                 self.device_manager = SimpleNamespace(
                     child_session_config=config.get("child_session"), interaction=None,
                     capture_method=None, hwnd_window=None, _temp_capture=None,
@@ -1436,11 +1481,13 @@ class ChildSessionRuntimeTests(unittest.TestCase):
              patch("ok.ui.qt.common.config.cfg", SimpleNamespace(path="exists")), \
              patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
              patch.object(Path, "exists", return_value=True):
-            app = main.create_app(build_config("x.exe", child_session=child_session_config()))
+            app = self._run_install_isolated(lambda: main.create_app(build_config("x.exe", child_session=child_session_config())))
         self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
-        self.assertEqual(app.device_manager._temp_capture, "ChildSession")
-        self.assertEqual(app.device_manager._temp_interaction, "ChildSession")
-        self.assertIs(app.device_manager.win_interaction_class, rt.ChildSessionAdapter)
+        # Unified hooks must not force temp capture/interaction or overwrite the manager class.
+        self.assertIsNone(app.device_manager._temp_capture)
+        self.assertIsNone(app.device_manager._temp_interaction)
+        self.assertFalse(hasattr(app.device_manager, "win_interaction_class"))
+        self.assertTrue(app.device_manager._ok_switch_guards)
 
     def test_main_child_session_flag_skips_host_window_discovery(self):
         import importlib
@@ -1457,7 +1504,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with patch("os.chdir"):
                 main.main()
         config = create.call_args.args[0]
-        self.assertEqual(config["windows"]["capture_method"], ["ChildSession"])
+        self.assertEqual(config["windows"]["capture_method"], ["WGC"])
+        self.assertEqual(config["child_session"], {"resolution": (1920, 1080)})
+        self.assertEqual(config["_ok_initial_capture"], "ChildSession")
         self.assertIn(["src.tasks.ActivityTask", "CoffeeTask"], config["onetime_tasks"])
         self.assertNotIn("--child-session", sys.argv)
         self.assertTrue(launched.get("started"))
@@ -1467,33 +1516,60 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         from ok.child_session import host
         from ok.device.capture_methods.child_session import ChildSessionCaptureMethod, ChildSessionWindow
         from ok.device import DeviceManager as dm_module
-        rt.install()
+        self._run_install_isolated(rt.install)
         self.assertTrue(host.agent_script().endswith("child_session_agent.py"))
         self.assertIs(dm_module.ChildSessionInteraction, rt.ChildSessionAdapter)
         client = FakeClient()
         window = ChildSessionWindow(client, __import__("threading").Event())
-        self.assertEqual(window.visible_monitors, [])
         capture = ChildSessionCaptureMethod(client, window, __import__("threading").Event())
+        rt.ChildSessionAdapter(capture, window, client)
+        self.assertEqual(window.visible_monitors, [])
+        self.assertNotIn("get_frame_for_probe", vars(ChildSessionCaptureMethod))
+        self.assertNotIn("get_frame", vars(ChildSessionCaptureMethod))
         frame = np.zeros((1080, 1920, 3), np.uint8)
         client.frame = lambda: frame
         self.assertIs(capture.get_frame_for_probe(.04), frame)
+        self.assertEqual((capture.width, capture.height), (1920, 1080))
+        client.frame = lambda: np.zeros((360, 640, 4), np.uint8)
+        self.assertEqual(capture.get_frame_for_probe(.04).shape, (360, 640, 3))
+        self.assertEqual((capture.width, capture.height), (640, 360))
+        client.frame = lambda: np.zeros((5, 5, 3), np.uint8)
+        self.assertIsNone(capture.get_frame_for_probe(.04))
         def broken():
             raise OSError("agent lost")
         client.frame = broken
         self.assertIsNone(capture.get_frame_for_probe(.04))
         from src import child_session_agent as agent_wrapper
         from ok.child_session import agent_input, agent_server
-        agent_wrapper._install()
+        self._run_install_isolated(agent_wrapper._install, runtime=False)
         self.assertEqual(agent_input.Input.click.__name__, "safe_click")
         self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
         self.assertEqual(agent_server.Agent.__init__.__name__, "agent_init")
+
+    def test_child_hooks_are_idempotent_and_private_to_one_app(self):
         from ok.core.start_controller import StartController
-        self.assertTrue(callable(getattr(StartController._start_child_session, "__wrapped__", None)))
+        from ok.task.TaskExecutor import TaskExecutor
+        native_start = StartController._start_child_session
+        native_prepare = TaskExecutor._prepare_task_for_run
+        controller = object.__new__(StartController)
+        executor = object.__new__(TaskExecutor)
+        app = SimpleNamespace(task_executor=executor, app=SimpleNamespace(start_controller=controller),
+                              should_init_task_manager_headless=lambda: False)
+        rt.prepare_child_app(app)
+        start, prepare = controller._start_child_session, executor._prepare_task_for_run
+        rt.prepare_child_app(app)
+        self.assertIs(start, controller._start_child_session)
+        self.assertIs(prepare, executor._prepare_task_for_run)
+        self.assertIs(start.__wrapped__, native_start)
+        self.assertIs(prepare.__wrapped__, native_prepare)
+        self.assertIs(StartController._start_child_session, native_start)
+        self.assertIs(TaskExecutor._prepare_task_for_run, native_prepare)
+
 
     def test_agent_wrapper_routes_launcher_commands_without_moving_cursor_for_info(self):
         from src import child_session_agent as aw
         from ok.child_session import agent_server
-        aw._install()
+        self._run_install_isolated(aw._install, runtime=False)
         calls = []
         def fake_control(invoke=False):
             calls.append(invoke)
@@ -1542,6 +1618,265 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     pass
                 thread.join(timeout=2)
             aw._LAUNCHER_THREAD = original_thread
+
+
+
+    def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        calls = []
+        original_call = client.call
+        drift_once = [True]
+        def call(cmd, **kw):
+            result = original_call(cmd, **kw)
+            if cmd == "move":
+                calls.append((cmd, kw))
+            elif cmd == "click":
+                calls.append((cmd, kw))
+                if kw["x"] == 600 and kw["y"] == 460:
+                    client.state["cursor_client"] = [730, 530]
+                    client.state["cursor_at_point"] = False
+            return result
+        client.call = call
+        # Normal absolute click succeeds and releases ownership of the target point.
+        driver.click_client("activity_hand", (600, 460), lambda: None)
+        self.assertIsNone(driver.point)
+        self.assertEqual([(c[0], (c[1].get("x"), c[1].get("y"))) for c in calls if c[0] in ("move", "click")],
+                         [("move", (600, 460)), ("click", (600, 460))])
+        # Idle checks during the animation no longer validate the finished old point.
+        before = len(client.calls)
+        for _ in range(4):
+            self.assertTrue(driver.check())
+            self.assertTrue(driver.clickable())
+        emitted = [cmd for cmd, _ in client.calls[before:] if cmd in ("move", "move_relative", "click", "mouse_down", "mouse_up", "scroll", "swipe", "key_down", "key_up")]
+        self.assertEqual(emitted, [])
+        # The next absolute target is validated freshly and clicked exactly once.
+        driver.click_client("activity_entry", (200, 300), lambda: None)
+        self.assertIsNone(driver.point)
+        clicks = [kw for cmd, kw in client.calls if cmd == "click"]
+        self.assertEqual([(c["x"], c["y"]) for c in clicks], [(600, 460), (200, 300)])
+        adapter.on_destroy()
+
+    def test_t66_click_pending_offset_or_occlusion_rejected_and_point_cleared(self):
+        for field in ("cursor_at_point", "point_clear", "cursor_on_game"):
+            with self.subTest(field=field):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                original_call = client.call
+                def call(cmd, **kw):
+                    result = original_call(cmd, **kw)
+                    if cmd == "move":
+                        client.state[field] = False
+                    return result
+                client.call = call
+                with self.assertRaisesRegex(RuntimeError, "偏移|遮挡|确认|未确认|目标"):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertFalse(any(cmd == "click" for cmd, _ in client.calls))
+                self.assertIsNone(driver.point)
+                adapter.on_destroy()
+        # Non-foreground / F10 / manual input remain blocked before any press and do not clear held safety state.
+        for override, needle in (("foreground", "前台"), ("f10", "F10"), ("manual", "手动")):
+            with self.subTest(block=override):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                if override == "foreground":
+                    client.state["foreground"] = False
+                elif override == "f10":
+                    client.state["down"] = [rt.F10_VK]
+                else:
+                    client.state["down"] = [69]
+                with self.assertRaisesRegex(RuntimeError, needle):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertEqual([cmd for cmd, _ in client.calls if cmd in ("click", "mouse_down", "scroll", "swipe")], [])
+                self.assertIsNone(driver.point)
+                adapter.on_destroy()
+                self.assertEqual(client.state["down"], [rt.F10_VK] if override == "f10" else ([69] if override == "manual" else []))
+
+    def test_t66_drag_press_move_validates_anchor_and_destination_and_releases_on_error(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.state["cursor_client"] = [500, 400]
+        driver.mouse_down(500, 400, key="left")
+        self.assertEqual(driver.point, (500, 400))
+        self.assertEqual(driver._held_buttons, {"left"})
+        # Held drag: moving to the next target validates the anchor and then tracks the new point.
+        driver.move(600, 500)
+        self.assertEqual(driver.point, (600, 500))
+        self.assertIn("mouse_down", client.names())
+        # Cursor drift/occlusion at the held target is rejected by idle/guard check while button remains owned.
+        client.state["cursor_at_point"] = False
+        with self.assertRaisesRegex(RuntimeError, "偏移|遮挡"):
+            driver.check()
+        self.assertEqual(driver._held_buttons, {"left"})
+        adapter.on_destroy()
+        self.assertEqual(driver.point, None)
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.state["down"], [])
+        # Successful drag release clears point and held button; no click RPC used.
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.state["cursor_client"] = [500, 400]
+        driver.mouse_down(500, 400, key="left")
+        driver.move(600, 500)
+        client.state["cursor_client"] = [600, 500]
+        driver.check()
+        driver.mouse_up(key="left")
+        self.assertIsNone(driver.point)
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.names().count("mouse_down"), 1)
+        self.assertEqual(client.names().count("mouse_up"), 1)
+        self.assertNotIn("click", client.names())
+        adapter.on_destroy()
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_pointer_order(self, f10):
+        for cmd, args in (("scroll", (-1,)), ("swipe", (300, 400, 500)), ("mouse_down", ())):
+            with self.subTest(cmd=cmd):
+                adapter, client, _ = make_adapter()
+                self.addCleanup(adapter.on_destroy)
+                driver = adapter.foreground_input()
+                client.state["cursor_at_point"] = False
+                getattr(driver, cmd)(100, 200, *args)
+                i = client.names().index(cmd)
+                self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
+                                                       for name in ("move", "ok_probe")])
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_wake_identity(self, f10):
+        for field in ("game_pid", "hwnd"):
+            adapter, client, _ = make_adapter()
+            self.addCleanup(adapter.on_destroy)
+            task = SimpleNamespace(next_frame=Mock(return_value=object()))
+            def wake(*args, **kwargs):
+                client.state[field] += 1
+                return rt.TITLE_WAKE_TRANSITION
+            with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                 patch.object(rt, "_observe_title", return_value={"recognized": True}), \
+                 patch.object(rt, "_wait_title_prompt_ready", side_effect=wake):
+                with self.assertRaisesRegex(RuntimeError, "窗口已变化"):
+                    rt.ensure_title_entered(adapter, task)
+            task.next_frame.assert_called_once()
+            self.assertFalse(getattr(adapter, "_ok_title_clicked_pid", None))
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_cancel_wait(self, f10):
+        from ok.task.exceptions import TaskDisabledException
+        adapter, _, _ = make_adapter()
+        self.addCleanup(adapter.on_destroy)
+        adapter._ok_auto_entry_active = True
+        adapter._ok_auto_entry_done = Mock()
+        adapter._ok_auto_entry_done.wait.return_value = False
+        check = Mock(side_effect=[None, TaskDisabledException()])
+        executor = SimpleNamespace(current_task=object(), interaction=adapter, check_enabled=check)
+        with patch.object(rt, "ensure_title_entered") as enter:
+            with self.assertRaises(TaskDisabledException):
+                rt.maybe_enter_title_for_executor(executor)
+            enter.assert_not_called()
+        adapter._ok_auto_entry_done.wait.assert_called_once_with(timeout=.1)
+
+    def test_t66_scroll_swipe_strict_target_and_cleanup(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.ignore_move = True
+        client.state["cursor_at_point"] = False
+        before = len(client.calls)
+        with self.assertRaisesRegex(RuntimeError, "滚动目标|遮挡|偏移"):
+            driver.scroll(100, 200, -1)
+        self.assertFalse(any(cmd == "scroll" for cmd, _ in client.calls[before:]))
+        self.assertIsNone(driver.point)
+        client.state["cursor_at_point"] = True
+        client.ignore_move = False
+        client.state["point_clear"] = True
+        driver.scroll(100, 200, -1)
+        self.assertIn("scroll", client.names())
+        self.assertEqual([kw for cmd, kw in client.calls if cmd == "scroll"][-1]["x"], 100)
+        self.assertIsNone(driver.point)
+        # Swipe/drag gesture validates source target and occlusion; failure sends no swipe RPC.
+        client.state["point_clear"] = False
+        before = len(client.calls)
+        with self.assertRaisesRegex(RuntimeError, "拖拽起点|遮挡|确认"):
+            driver.swipe(100, 200, 300, 400, 500)
+        self.assertFalse(any(cmd == "swipe" for cmd, _ in client.calls[before:]))
+        self.assertIsNone(driver.point)
+        client.state["point_clear"] = True
+        driver.swipe(100, 200, 300, 400, 500)
+        self.assertIn("swipe", client.names())
+        self.assertIsNone(driver.point)
+        # Training/hotel scroll loop clears point on normal success and abnormal scroll failure.
+        client.state["cursor_client"] = [1160, 672]
+        client.state["cursor_at_point"] = True
+        client.state["point_clear"] = True
+        guard = Mock()
+        driver.training_scroll((1160, 672), guard)
+        self.assertIsNone(driver.point)
+        adapter.on_destroy()
+
+    def test_t66_reward_estate_and_quick_input_clear_completed_target(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        captured = []
+        def guard():
+            captured.append(driver.point)
+        driver.send_reward_point("training_tab", (600, 230), guard)
+        self.assertIsNone(driver.point)
+        self.assertEqual(len([cmd for cmd, _ in client.calls if cmd == "click"]), 1)
+        client.state["cursor_at_point"] = False
+        self.assertTrue(driver.check())  # reward click finished; idle drift is not a pending target
+        client.state["cursor_at_point"] = True
+        driver.activity_keys(("f",), .06, guard)
+        self.assertIsNone(driver.point)
+        self.assertIn("key_down", client.names())
+        self.assertIn("key_up", client.names())
+        adapter.on_destroy()
+        from ok import Box
+        # Estate send clears point after success and before a second target; drift idle check passes.
+        adapter, client, window = make_adapter()
+        driver = adapter.estate_input()
+        btn = Box(100, 390, 20, 20, name=BONUS)  # button() 用真实 Box 的 center()
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "pending.txt"
+            with patch.object(rt, "LOCK", lock):
+                driver.send(BONUS, (btn,))
+                self.assertIsNone(driver.point)
+                self.assertTrue(lock.exists())
+                client.state["cursor_at_point"] = False
+                self.assertTrue(driver.check())
+                client.state["cursor_at_point"] = True
+                driver.confirmed(BONUS)
+                self.assertIsNone(driver.point)
+        adapter.on_destroy()
+
+
+    def test_t80_launch_wait_timeout_recovers_existing_elevated_window_readonly_without_relaunch(self):
+        from ok.util.logger import Logger
+        cases = [
+            ({"exists": True, "elevated": True, "session": 24}, True),
+            ({"exists": True, "elevated": False, "session": 24}, False),
+            ({"exists": True, "elevated": True, "session": 23}, False),
+            ({"exists": False, "elevated": True, "session": 24}, False),
+            ({}, False),
+        ]
+        for late, expected in cases:
+            with self.subTest(late=late):
+                calls = []
+                class Client:
+                    def call(self, cmd):
+                        calls.append(cmd)
+                        assert cmd == 'window_info'
+                        if len(calls) == 1:
+                            return {'exists': False, 'elevated': True, 'session': 24}
+                        return dict(late)
+                entered = []
+                tab = SimpleNamespace(_ok_autostart_thread=None)
+                with patch.object(rt, 'start_game_via_launcher', return_value=False) as launch, \
+                     patch.object(rt, '_run_auto_entry_for_session', side_effect=lambda t, s, c: entered.append((s, c)) or True), \
+                     patch.object(Logger, 'get_logger', return_value=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)):
+                    rt._run_auto_launch_game(tab, 24, Client(), {'device': 'windows'}, 'D:/Game/SilverPalaceClient-Win64-Shipping.exe')
+                self.assertEqual(launch.call_count, 1)  # one launch attempt, never replayed
+                self.assertEqual(calls.count('window_info'), 2)  # initial + one late read-only check
+                self.assertEqual(len(entered), 1 if expected else 0)
+                if expected:
+                    self.assertEqual(entered[0][0], 24)
 
 
 if __name__ == "__main__":
