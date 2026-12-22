@@ -176,10 +176,11 @@ class Failure:
     record: str | None = None  # 待核验记录文件名（不含路径）
     pending: bool = False
     also: str = ''           # 首行之外还需先核对的项目
+    notice: str = ''         # 已经留档、不能再核对的旧结果
 
     @property
     def quiet(self) -> bool:
-        return self.kind in QUIET_KINDS and not self.pending  # 另有需核验的项目时仍要提示
+        return self.kind in QUIET_KINDS and not self.pending and not self.notice  # 另有需核验的项目时仍要提示
 
     def brief(self) -> str:
         extra = f'（{self.retries}）' if self.retries else ''
@@ -192,13 +193,15 @@ class Failure:
         return f'{place}｜{self.brief()}{also}｜建议：{self.suggestion()}'
 
     def suggestion(self) -> str:
+        if self.notice and self.kind in QUIET_KINDS and not self.pending:
+            return self.notice
         return self.action or _ACTIONS[self.kind]
 
     def lines(self) -> list[str]:
         rows = [('状态', self.kind.value), ('停在', redact(self.step, 60) or '未确定'), ('原因', redact(self.reason, DETAIL_LIMIT)),
                 ('首次原因', redact(self.first, DETAIL_LIMIT)), ('次数', self.retries),
                 ('另需先核对', redact(self.also, DETAIL_LIMIT)),
-                ('待核验记录', self.record or ''), ('建议', self.suggestion())]
+                ('待核验记录', self.record or ''), ('留档', self.notice), ('建议', self.suggestion())]
         return [f'{name}：{value}' for name, value in rows if value]
 
     def report(self) -> str:
@@ -308,6 +311,29 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'到达结算页，未领取。本轮核验消耗 0 点空闲行程', Kind.FINISHED, '到达结算页，未领奖', ''),
     (r'已到末关「理论与实践」结算，未领奖(?:，成绩未确认)?', Kind.FINISHED, None, ''),
     (r'未发现已解锁且未通关的关卡，停止营业', Kind.FINISHED, None, ''),
+    # 窗口绑定、截图尺寸和鼠标
+    (r'从大世界或主菜单开始需先选择领取倍率并允许消耗精力领奖', _N, '未开启「允许消耗精力领奖」，或没有选择领取倍率', SETTINGS),
+    (r'游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行', _N, '游戏权限高于助手', '退出助手，再以管理员身份运行'),
+    (r'(?P<why>客户区.{1,60})。未发送输入，也未改变分辨率', _N, '{why}', '把游戏设为受支持的 16:9 尺寸后再启动'),
+    (r'游戏未绑定，未发送输入', _N, '游戏窗口尚未绑定', '打开游戏窗口，等助手连接后再启动'),
+    (r'未找到白银之城。请打开游戏并保持窗口可见，然后重试连接', _N, '没有找到游戏窗口', '打开游戏并保持窗口可见，再启动'),
+    (r'检测到多个游戏窗口。请只保留一个客户端，然后重试连接', _N, '检测到多个游戏窗口', '只保留一个游戏客户端，再启动'),
+    (r'WGC 正在重连游戏窗口，请等画面稳定后重新运行任务|游戏已重启，请等窗口重新连接后再启动任务|游戏窗口身份不匹配，请重试连接'
+     r'|窗口身份不匹配，未绑定游戏，未发送输入|窗口身份已变化，未发送输入|目标不是可绑定的游戏窗口|滚动窗口、坐标或遮挡状态变化',
+     _S, '游戏窗口正在重连或已经变化', RECONNECT),
+    (r'游戏安装路径已改变，请重新打开助手确认绑定', _S, '游戏安装路径已改变', '重新打开助手并确认绑定'),
+    (r'截图尺寸 .{1,40} 与(?:绑定客户区|有效画面的客户区|客户区) .{1,40} 不一致，停止输入|绑定客户区 .{1,40} 与有效画面 .{1,40} 不一致，停止输入'
+     r'|画面布局由 .{1,60} 变为 .{1,60}，停止输入|此前画面未给出客户区尺寸，无法核对布局，停止输入'
+     r'|已按有效画面校验的任务缺少客户区尺寸，停止输入', _S, '截图尺寸与游戏窗口不一致', RECONNECT),
+    (r'不支持的(?:截图尺寸|游戏客户区)：.{1,60}|(?:客户区.{1,60}|有效区域无效)，停止输入|地产自动操作需要完整的 16:9 客户区',
+     _S, '截图或窗口尺寸不受支持', '把游戏设为受支持的 16:9 尺寸后再启动'),
+    (r'连续多次尝试归位光标仍发生偏移，停止点击|滚动前状态持续变动，停止滚动|启动后游戏客户端已变化，已停止任务。请重新点击开始',
+     _T, None, ''),
+    (r'(?:普攻时)?鼠标所在位置被其他窗口遮挡', _F, None, ''),
+    (r'(?:鼠标|校验期间鼠标|连续校验鼠标|转向落点).{2,40}，未(?:继续)?调整视角', _S, '鼠标位置不稳定或被遮挡，没有转动视角',
+     '移开遮挡、不要移动鼠标，看清画面后再决定是否继续'),
+    (r'窗口操作租约已失效，禁止输入', _S, None, ''),
+    (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),
     (r'(?:已识别目标完成|单目标已完成，停止战斗)，已停止单场任务', Kind.FINISHED, None, ''),
@@ -375,6 +401,19 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      r'|已完成 4 次过冲回转，目标仍不稳定，未领奖', _S, '没有走到奖励交互点，未领奖', '手动走到奖励处领取，或放弃本场奖励'),
     (r'显示计划后队列、倍率、授权、预算或预留精力已变化，未执行；请重新运行', _N, '显示计划后设置已变化，未执行', '确认设置后再启动'),
     (r'历练返回超时', _O, None, RETURN_HOME),
+    (r'本轮精力预算设置无效|连续挑战场数或精力预算设置无效|连续挑战须填写本轮总精力预算|预留精力设置无效（.*）|「.{1,20}」设置无效，请重新勾选'
+     r'|历练队列设置无效（.*），请在设置中重新编辑|历练队列最多 \d+ 项，当前 \d+ 项|历练队列第 \d+ 项无法识别（.*），请删除后从选项中重新添加'
+     r'|已开启「.{1,20}」，但队列为空（.*），请重新添加或关闭队列|.{1,20}需下翻历练列表，每次运行只能下翻一次；队列中.{1,20}只能出现在一处（可相邻多项）'
+     r'|历练队列需先选择领取倍率并开启「.{1,20}」，未执行|本轮精力预算低于单场费用，未入场.*|未授权精力，未确认快速移动'
+     r'|当前历练目标未适配，未执行|未选择可执行的历练目标|请先选择分类和副本|重案回顾目前不自动进入编队', _N, None, SETTINGS),
+    (r'本地历练或战斗模板不完整', _N, None, REINSTALL),
+    (r'精力或授权不足，未(?:切换历练分类|翻动列表|从历练列表出发)|切换难度前精力或授权不足|已续战，但预计剩余精力或授权不足，未领奖', _N, None,
+     '核对精力和「允许消耗精力领奖」，再决定是否继续'),
+    (r'切换历练分类时精力读数变化，未前往|翻页时精力读数变化，未前往|精力读数和上场扣减不符（应剩 .{1,8}），不继续挑战'
+     r'|选中难度与最高已解锁档不符|入场前未确认精力与授权，未进入', _C, None, '在游戏内核对精力和难度，再决定是否继续'),
+    (r'连续挑战未回到本副本入口，不重新传送或接管战斗', _U, None, '手动回到副本入口或大世界，再决定是否继续'),
+    (r'补找转向未确认|本次已下翻历练列表，不重复滚动', _S, None, ''),
+    (r'未取得领取记录', _N, '领取记录没有写成功，本笔未提交', ''),
     (r'未授权消耗精力或领取倍率变化，已停止|历练目标已变化(?:，本轮停止|，未发送)|历练目标或授权已变化|历练倍率或授权变化，本轮停止'
      r'|历练场数、预算或预留精力变化，本轮停止|历练队列、倍率、授权、预算或预留精力变化，本轮停止', _S, None, '确认设置后再启动'),
     # 红藤
@@ -402,6 +441,13 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'结算后角色已切换，未开启另一挑战|未启用或未核验红藤结算后的切关', _S, None, '在游戏内选好角色和关卡，再决定是否继续'),
     (r'红藤切角色已关闭，未再操作|红藤自动切角色已关闭|红藤通关设置已变更，已停止切关|失败重挑战次数已变更，未重开'
      r'|红藤自动卖卡已关闭', _S, None, '确认设置后再启动'),
+    (r'红藤领奖记录缺失，未提交|红藤升级记录缺失，未提交|无法记录出售，未提交', _N, '操作记录没有写成功，本笔未提交', ''),
+    (r'已关闭红藤领奖或预算变化|已关闭秘密线索升级', _S, None, '确认设置后再启动'),
+    (r'领奖页、价格或行程在点击前变化，未提交', _C, '领奖页、价格或行程在点击前变化', ''),
+    (r'整局结算或行程扣减不一致|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
+    (r'未确认连续两帧的道具与行程回执|未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
+     '没有在时限内看到结果画面', ''),
+    (r'升级期间窗口画面无效', _S, None, RECONNECT),
     (r'已核验出售，(?:替换商品变更，未购买|未核验替换商品买入)', _S, '出售已核验，没有买入替换商品', '在本局商店核对库存和线索，再决定是否继续'),
 ))
 # 与上表按同一顺序对应的次数写法。只有原文确实写了次数才显示。
@@ -504,7 +550,22 @@ def error_cause(error) -> Cause:
         found = type_cause(cls.__name__)
         if found:
             return known_cause(str(error)) or found if found.kind is Kind.FOCUS else found
-    return known_cause(str(error)) or Cause(Kind.UNKNOWN, f'没有可识别的原因（{type(error).__name__}）')
+    return known_cause(str(error)) or Cause(Kind.UNKNOWN, _own_sentence(error)
+                                            or f'没有可识别的原因（{type(error).__name__}）')
+
+
+def _own_sentence(error) -> str:
+    """本程序自己写的停止说明，脱敏后显示原句。
+
+    只认从 src 模块抛出的 RuntimeError 和本程序定义的异常；库和系统异常的文字可能带路径或识别内容，只给类型名。"""
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    module = str(trace.tb_frame.f_globals.get('__name__', '')) if trace is not None else ''
+    if not module.startswith('src.') or not (type(error) is RuntimeError or type(error).__module__.startswith('src.')):
+        return ''
+    text = safe_note(str(error).strip().rstrip('。'))
+    return f'{text}（{type(error).__name__}）' if text else ''
 
 
 def _chain(error):
@@ -532,11 +593,18 @@ def with_claims(top, claims, record_left) -> 'Failure':
     """首行不是需核验的那一项时，同时点名并把核对建议放在最前，避免漏看可能已发出的操作。"""
     if not claims:
         return top
-    names = '、'.join(f'「{item.step}」' for item in claims)
-    advice = PENDING_ACTION if record_left else claims[0].suggestion()
-    own = '' if top.pending or top.kind in QUIET_KINDS else f'。然后{top.suggestion()}'
-    return replace(top, action=f'先核对{names}：{advice}{own}', pending=True, record=top.record or claims[0].record,
-                   also='、'.join(f'「{item.step}」{item.kind.value}' for item in claims))
+    # 每一笔都给出自己的核对建议；建议相同的合并，首行那一项也需核验时同样保留。
+    grouped: dict[str, list[str]] = {}
+    for item in [*claims, *([top] if top.pending and not top.also else [])]:
+        advice = PENDING_ACTION if record_left and item is not top else item.suggestion()
+        grouped.setdefault(advice, []).append(f'「{item.step}」')
+    checks = '；再'.join(f'核对{"、".join(names)}：{advice}' for advice, names in grouped.items())
+    if top.also:  # 已经点名过别的项目：两边的建议都保留
+        own = '；再' + top.suggestion().removeprefix('先')
+    else:
+        own = '' if top.pending or top.kind in QUIET_KINDS else f'。然后{top.suggestion()}'
+    return replace(top, action=f'先{checks}{own}', pending=True, record=top.record or claims[0].record,
+                   also='、'.join([*filter(None, [top.also]), *(f'「{item.step}」{item.kind.value}' for item in claims)]))
 
 
 COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重试'

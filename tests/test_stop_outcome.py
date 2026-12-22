@@ -237,7 +237,8 @@ class CombatTests(RunCase):
             self.journal.assert_clear()
         task.run_flow = late
         line = self.finish_late(task)
-        self.assertIn('｜提交结果不明：', line)
+        self.assertIn('｜运行停止：被运行期间出现的「日常操作记录（mail:mail_all）」拦下，没有继续操作', line)
+        self.assertNotIn('未提交', line)
         self.assertIn(CHECK_FIRST, line)
         self.assertTrue(self.shown[-1].prompted)  # 详情放进 #143 的提示
         self.assertEqual(self.shown[-1].record, 'daily-pending.json')
@@ -259,11 +260,55 @@ class CombatTests(RunCase):
             self.journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领取', mutating=True))
             return '已识别目标完成，已停止单场任务'
         task.run_flow = leave
-        self.assertIn('｜提交结果不明：', self.finish(task))
+        line = self.finish(task)  # 战斗自己不写记录：结果照常显示，另外点名那份记录
+        self.assertIn('｜已结束：已识别目标完成', line)
+        self.assertIn('｜另需先核对：「日常操作记录（mail:mail_all）」提交结果不明｜建议：先核对「日常操作记录', line)
+        self.assertNotIn('无需操作', line)
+        self.assertEqual(self.shown[-1].record, 'daily-pending.json')
         self.journal.path.unlink()
+        self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+        task.run_flow = lambda *a: '已识别目标完成，已停止单场任务'
+        self.journal.legacy_path.unlink()
+
+        def estate(*args):
+            self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+            return '已识别目标完成，已停止单场任务'
+        task.run_flow = estate
+        self.assertIn('「地产领取记录（estate-pending.txt）」提交结果不明', self.finish(task))
+        self.journal.legacy_path.unlink()
         line = self.outcome(PendingOperationError('待核验记录无法读取，保留原记录并停止输入。'))
         self.assertIn('｜提交结果不明：', line)
         self.assertNotIn('未提交', line)
+
+    def test_program_written_errors_show_their_sentence(self):
+        cases = [('游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行。', '未提交', '以管理员身份运行'),
+                 ('WGC 正在重连游戏窗口，请等画面稳定后重新运行任务', '运行停止', '重新连上游戏窗口'),
+                 ('游戏已重启，请等窗口重新连接后再启动任务', '运行停止', '重新连上游戏窗口'),
+                 ('客户区 800×600 不是 16:9，请调整为无黑边的 16:9 窗口。未发送输入，也未改变分辨率。', '未提交', '16:9'),
+                 ('截图尺寸 (1, 2) 与绑定客户区 (3, 4) 不一致，停止输入。', '运行停止', '重新连上游戏窗口'),
+                 ('画面布局由 (0, 0)@(1, 2) 变为 (0, 0)@(3, 4)，停止输入。', '运行停止', '重新连上游戏窗口')]
+        for text, kind, advice in cases:
+            with self.subTest(text[:12]):
+                line = self.outcome(RuntimeError(text))
+                self.assertIn(f'｜{kind}：', line)
+                self.assertIn(advice, line.partition('｜建议：')[2])
+
+    def test_an_unlisted_error_from_our_code_shows_a_redacted_sentence(self):
+        task = self.make('CombatTask')
+        self.bind(task, NS(hwnd_window=self.window), NS())
+
+        def raised(text, name='src.daily_flow.modules.new', kind='RuntimeError'):
+            space = {'__name__': name}
+            exec(f'def run(*args):\n    raise {kind}({text!r})', space)  # 从指定模块抛出
+            task.run_flow = space['run']
+            return self.finish(task, Exception)
+        self.assertIn('｜原因未确定：某个新的停止原因（RuntimeError）', raised('某个新的停止原因'))
+        for secret in SECRETS:
+            raised(secret)
+            self.assert_safe(task)
+        self.assertNotIn('金币不足', raised('未完成 昵称 夜航星 金币不足'))
+        for line in (raised('库里的说明', 'numpy.core'), raised('系统说明', kind='OSError'), raised('键', kind='KeyError')):
+            self.assertIn('｜原因未确定：没有可识别的原因（', line)
 
     def test_a_window_that_cannot_open_never_replaces_the_error(self):
         task = self.make('CombatTask')
@@ -489,6 +534,35 @@ class TrainingSingleTests(Training):
         line = self.enter(self.play(missing_templates={A}))
         self.assertIn('｜未提交：本地历练或战斗模板不完整', line)
 
+    def test_permission_off_from_the_open_world_is_a_setting_not_a_bug(self):
+        line = self.enter(self.play(), RuntimeError, **{tr.ALLOW: False})
+        self.assertIn('自动历练 · 启动阶段｜未提交：未开启「允许消耗精力领奖」', line)
+        self.assertIn('｜建议：打开任务设置', line)
+        self.assertEqual(self.game.moves, [])
+
+    def test_another_tasks_record_does_not_change_this_result(self):
+        real = tr.run_training
+
+        def run(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+            return result
+        with patch.object(tr, 'run_training', run):
+            line = self.enter(self.play())
+        self.assertIn('自动历练 · 本轮结束｜已核验：', line)
+        self.assertIn('｜另需先核对：「地产领取记录（estate-pending.txt）」提交结果不明', line)
+        self.journal.legacy_path.unlink()
+        real_queue = tq.run_queue
+
+        def run_queue(*args, **kwargs):
+            result = real_queue(*args, **kwargs)
+            self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+            return result
+        with patch.object(tq, 'run_queue', run_queue):
+            line = self.enter(self.play(), **{tq.ENABLE: True, tr.BUDGET: 60, tq.QUEUE: [queues.item(A, 1)]})
+        self.assertIn('自动历练 · 本轮结束｜已核验：', line)
+        self.assertIn('｜另需先核对：「地产领取记录', line)
+
     def test_type_and_receipt_decide_when_the_text_is_new(self):
         def limit(*args, receipt, **kwargs):
             receipt.planned_runs = 2
@@ -548,6 +622,17 @@ class TrainingQueueTests(Training):
         return self.enter(game or self.play(), error, **{tr.BUDGET: budget, tq.ENABLE: True, tq.QUEUE: [
             queues.item(*entry) for entry in items], **config})
 
+    def test_a_kept_record_is_never_a_normal_end(self):
+        def run(task, native, lease, journal, plan, report, *, prepare):
+            journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '领取', mutating=True))
+            report.items[0].status = 'stopped'
+            report.items[0].note = '预算或剩余精力不足以领取下一场，已停止'
+            report.stop = '第 1 项未打满：预算或剩余精力不足以领取下一场，已停止'
+            return report.text()
+        with patch.object(tq, 'run_queue', run):
+            line = self.queue([(A, 1)])
+        self.assertIn('第 1 项 实战锻炼｜提交结果不明：', line)
+
     def test_all_done(self):
         line = self.queue([(A, 1), (B, 1)])
         self.assertIn('自动历练 · 本轮结束｜已核验：', line)
@@ -588,6 +673,47 @@ class TrainingQueueTests(Training):
         line = self.queue([(A, 1), (B, 1)], self.play(edit_at_item=2), RuntimeError)
         self.assertIn('第 2 项 资金筹集｜运行停止：历练队列、倍率、授权、预算或预留精力变化', line)
 
+    def drift(self):
+        game = self.play()
+        real = game.combat
+
+        def fight(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if game.claims.get(A) == 1:
+                game.energy -= 7
+            return result
+        game.combat = fight
+        return game
+
+    def test_round_prefix_does_not_hide_a_known_cause(self):
+        line = self.queue([(A, 3), (B, 1)], self.drift(), budget=240)
+        self.assertIn('自动历练 · 第 1 项 实战锻炼｜识别冲突：战后精力与预算基线不一致', line)
+        self.assertIn('在游戏内核对精力', line)
+
+    def test_failure_between_items_names_the_next_item(self):
+        def before(task):
+            opened, real = [], tr.open_session
+
+            def open_session(*args, **kwargs):
+                opened.append(1)
+                if len(opened) == 2:
+                    raise RuntimeError('达到活动总超时')
+                return real(*args, **kwargs)
+            patcher = patch.object(tr, 'open_session', open_session)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        line = self.enter(self.play(), RuntimeError, before, **{
+            tr.BUDGET: 120, tq.ENABLE: True, tq.QUEUE: [queues.item(A, 1), queues.item(B, 1)]})
+        self.assertIn('自动历练 · 第 2 项 资金筹集开始前｜等待超时：', line)
+        self.assertIn('已核验 1/2 场', line)
+
+    def test_a_queue_that_only_skipped_did_not_complete(self):
+        line = self.queue([(A, 1), (B, 1)], self.play(unavailable={A, B}))
+        self.assertIn('自动历练 · 本轮结束｜未执行：没有打任何一场，2 项都已跳过：没有副本直达按钮', line)
+        for wrong in ('队列已完成', '无需操作'):
+            self.assertNotIn(wrong, line)
+        self.assertEqual(len(self.shown), 1)
+
     def test_a_new_refusal_text_is_still_not_submitted(self):
         with patch.object(tq, 'run_queue', side_effect=tr.TrainingSkip('未取得队列计划，未执行')):
             self.assertIn('｜未提交：未取得队列计划，未执行', self.queue([(A, 1)]))
@@ -605,6 +731,18 @@ class TrainingQueueTests(Training):
         line = self.enter(game, before=before, **{tr.BUDGET: 120, tq.ENABLE: True, tq.QUEUE: [queues.item(A, 1)]})
         self.assertIn('｜未提交：显示计划后设置已变化', line)
         self.assertEqual(game.moves, [])
+
+    def test_earlier_doubt_and_another_tasks_record_are_both_named(self):
+        def run(task, native, lease, journal, plan, report, *, prepare):
+            report.items[0].status, report.items[0].receipt = 'done', tr.TrainingReceipt(entered=True, submitted=True)
+            report.items[1].status, report.items[1].note = 'stopped', '未确认历练入口或下一页'
+            journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+            return report.text()
+        with patch.object(tq, 'run_queue', run):
+            line = self.queue([(A, 1), (B, 1)])
+        for text in ('「第 1 项 实战锻炼」提交结果不明', '「地产领取记录（estate-pending.txt）」提交结果不明',
+                     '没有留下待核验记录，重复领取不受保护', '处理这一笔，核对前不要重复领取'):
+            self.assertIn(text, line)
 
     def test_an_earlier_doubtful_claim_is_never_hidden(self):
         """执行器目前不会这样继续；万一发生，首行仍要点名前面那一项。"""
@@ -729,6 +867,55 @@ class VineTests(RunCase):
         self.assertIn('｜另需先核对：「局内商店」提交结果不明｜建议：先核对「局内商店」', line)
         self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
 
+    def test_two_uncertain_operations_keep_both_warnings(self):
+        before, _ = self.ready(True)
+        page = dict(page='shop', label='离开商店', click=(1200, 960))
+        with patch.object(vine_shop, 'handle_shop', self.buy), patch('src.daily_flow.activities.point_allowed', lambda *a: True):
+            line = self.play([self.start]*2 + [page]*3 + [dict(page='result', won=True)]*2, vine_reward.RewardUncertain,
+                             [before]*4 + [None]*30, 领取次数=1, **{vine_shop.OPTION: True})
+        self.assertIn('结算领奖｜已提交待核验：', line)
+        advice = line.partition('｜建议：')[2]
+        self.assertTrue(advice.startswith('先核对「局内商店」：先在本局商店核对'), advice)
+        self.assertIn('再核对「结算领奖」：', advice)
+        self.assertIn('核对前不要重复领取', advice)
+
+    def test_shop_doubt_and_another_tasks_record_are_both_named(self):
+        def click(key, point, guard):
+            campaigns.CampaignTests.click(self, key, point, guard)
+            if key == 'vine_upgrade':
+                self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
+        self.native.click_client = click
+        line = self.shop(self.buy, error=vine_shop.VineShopUncertain)
+        self.assertIn('局内商店｜提交结果不明：', line)
+        self.assertIn('「地产领取记录（estate-pending.txt）」', line)
+        self.assertIn('先在本局商店核对', line)
+
+    def new_game(self, error=None, last='已到最后一个挑战角色，不重复循环'):
+        """买入结果不明后在同一次运行里开新局：真实流程把旧记录留档。"""
+        page = dict(page='shop', label='离开商店', click=(1200, 960))
+        lost = dict(self.end)
+        hand = dict(page='hand', label='等待', cards=tuple('12345678'), hand_size=8, selected=(), plays=4, discards=3)
+        with patch.object(vine_shop, 'handle_shop', self.buy), patch('src.daily_flow.activities.point_allowed', lambda *a: True):
+            return self.play([self.start]*2 + [page]*3 + [lost]*3 + [hand]*3 + [dict(page='stuck', label=last)], error,
+                             **{vine_shop.OPTION: True})
+
+    def test_an_archived_purchase_stays_visible_after_a_new_game(self):
+        line = self.new_game()
+        self.assertFalse(self.journal.vine_shop().path.exists())
+        self.assertEqual(len(list((self.dir / 'vine-shop-history').iterdir())), 1)
+        self.assertIn('｜已结束：已到最后一个挑战角色', line)
+        self.assertNotIn('无需操作', line)
+        self.assertIn('旧局商店有 1 笔买卖结果不明，记录已留档', line)
+        self.assertIn('留档：旧局商店有 1 笔买卖结果不明', self.shown[-1].detail)
+        self.shown.clear()
+        self.assertIn('无需操作', self.outcome('已到最后一个挑战角色，不重复循环'))  # 以前留档的不再提
+        self.assertEqual(self.shown, [])
+
+    def test_vine_wording_does_not_mention_coffee(self):
+        line = self.play([dict(page='result', won=True)]*400)
+        self.assertIn('｜未提交：停在结算页，未确认是本次完成的牌局', line)
+        self.assertNotIn('营业', line)
+
     def test_a_normal_end_still_shows_an_uncertain_purchase(self):
         line = self.shop(self.buy, [dict(page='stuck', label='已到最后一个挑战角色，不重复循环')])
         self.assertIn('｜已结束：', line)
@@ -849,6 +1036,98 @@ class KnownTextTests(unittest.TestCase):
                 missing = [run for run in runs if run.strip('，、「」') not in source
                            and run != '红藤领奖未提交']  # 由「红藤领奖」和 Claim.text 拼成
                 self.assertEqual(missing, [])
+
+
+    # (文件, 哪些函数的返回文字会成为任务结果)。raise、stop()、skip() 和 reason= 一律核对。
+    REACHABLE = {
+        'daily_flow/activities.py': ('_play',), 'daily_flow/battle_mode.py': (), 'daily_flow/frame_gate.py': (),
+        'daily_flow/key_runtime.py': (), 'daily_flow/actions.py': (), 'resolution.py': (), 'config.py': (), 'estate_live.py': (),
+        'daily_flow/modules/activity_nav.py': ('navigate',), 'daily_flow/modules/coffee_nav.py': ('check',),
+        'daily_flow/modules/combat.py': ('run_combat',), 'daily_flow/modules/hotel.py': ('stop_reason',),
+        'daily_flow/modules/hotel_special.py': ('stop_reason',), 'daily_flow/modules/hotel_entry.py': (),
+        'daily_flow/modules/hotel_difficulty.py': (), 'daily_flow/modules/hotel_door.py': (),
+        'daily_flow/modules/training_run.py': ('execute', 'run_rounds', 'run_training'),
+        'daily_flow/modules/training_queue.py': (), 'daily_flow/modules/training_nav.py': (),
+        'daily_flow/modules/training_return.py': (), 'daily_flow/modules/training_reward_search.py': (),
+        'daily_flow/modules/vine.py': (), 'daily_flow/modules/vine_nav.py': (), 'daily_flow/modules/vine_roles.py': (),
+        'daily_flow/modules/vine_reward.py': (), 'daily_flow/modules/vine_shop.py': (), 'daily_flow/modules/vine_sale.py': (),
+        'daily_flow/modules/coffee_reward.py': ()}
+    # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
+    GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '六个手动任务走不到', '由类型或记录判断', '由历练回执判断'
+    REVIEWED = {
+        '…：「…」后未确认活动画面，已停止': ['新回合未就绪：「回合开始」后未确认活动画面，已停止'],
+        '…，未点击，停止操作': ['新手牌已确认，但抬起的牌不是本程序所选，未点击，停止操作',
+                       '剩余次数与已确认新手牌不一致（出牌 3、弃牌 2，确认时 4、2），未点击，停止操作'],
+        '红藤领奖…。已核验领取 …/…，已核验消耗 … 点空闲行程': [
+            '红藤领奖未提交：标价或份数与单笔 5 点不符。已核验领取 0/1，已核验消耗 0 点空闲行程'],
+        '…，停止输入。': ['客户区 800×600 过小，至少需要 1280×720，停止输入。', '有效区域无效，停止输入。'],
+        '…。未发送输入，也未改变分辨率。': ['客户区 800×600 不是 16:9，请调整为无黑边的 16:9 窗口。未发送输入，也未改变分辨率。'],
+        '…，已停止单场任务': ['已识别目标完成，已停止单场任务', '单目标已完成，停止战斗，已停止单场任务'],
+        '…，已松键，交回旅馆复核': ['看到战斗失败提示，已松键，交回旅馆复核'],
+        '… …，扣除本场 … 后低于预留 …，…': ['读到余额 60，扣除本场 30 后低于预留 45，未进入',
+                                 '预计余额（未核实） 60，扣除本场 30 后低于预留 45，未领奖'],
+        '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。': DOUBT,
+        '已有任务正在操作游戏窗口，本次未执行。': DOUBT, '红藤升级结果不明，已停止并保留记录，不重试': DOUBT,
+        '出售派发边界未记录': DOUBT, '咖啡工坊领奖结果不明，保留待核验记录，不重试': DOUBT,
+        '咖啡领取次数或剩余行程无效': DOUBT, '本轮已有历练领奖提交，不再重复': DOUBT,
+        '已核验…奖励，通过「再来一次」进入下一场': RECEIPT, '历练成功，已显示双倍奖励并退出。未核对库存或剩余精力': RECEIPT,
+        '已按单倍提交，确认历练成功、获得和退出。未核实实际倍率、数量或剩余精力': RECEIPT,
+        '自动领奖需要关闭「仅测试首圈」': OTHER, '未确认本轮骑术完赛可领奖，已停止': OTHER,
+        '一键日常需从历练列表核对直达传送，未接管现场': OTHER, '子会话当前仅开放已核对的 1920×1080 分辨率': OTHER,
+        '请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。': OTHER, '窗口标题必须是字符串或正则表达式。': OTHER,
+        **dict.fromkeys((
+            'stable_frames 至少为 2，单帧不能决定有效画面', '非法待核验续步', '目标超出识别区域或坐标无效', '未知的停靠方式 …，停止输入。',
+            '目标超出有效画面', '客户区坐标无效', '客户区坐标不在识别范围内', '识别区域无效或越界', '日常目标超出允许区域', '不支持的日常输入',
+            '目标超出客户区', '目标超出实际客户区', '历练视角方向、步长或尺寸不明', '旅馆视角步长或尺寸不明', '旅馆行进微调步长或尺寸不明',
+            '视角调整尺寸不明', '历练滚动位置超出已确认区域', '旅馆滚动范围或目录复核无效', '不支持的操作', '战斗预警需指定已核实的局部区域',
+            '同一技能仍在等待回执，未重复提交', '没有可执行的历练动作'), GUARD)}
+
+    @classmethod
+    def reachable(cls):
+        """源码里会成为任务结果的文字：(位置, 带占位的原文)。占位在匹配时换成数字。"""
+        import ast
+        from src.daily_flow import failure
+        root = Path(failure.__file__).resolve().parents[1]
+
+        def text(node):
+            if isinstance(node, ast.Constant):
+                return node.value if isinstance(node.value, str) else '…'
+            if isinstance(node, ast.JoinedStr):
+                return ''.join(part.value if isinstance(part, ast.Constant) else '…' for part in node.values)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return text(node.left) + text(node.right)
+            return '…'
+
+        def walk(node, inside, returns):
+            for child in ast.iter_child_nodes(node):
+                here = inside or isinstance(child, ast.FunctionDef) and child.name in returns
+                if isinstance(child, ast.Raise) and isinstance(child.exc, ast.Call) and child.exc.args:
+                    yield child.lineno, text(child.exc.args[0])
+                elif isinstance(child, ast.Return) and here and child.value is not None:
+                    yield child.lineno, text(child.value)
+                elif isinstance(child, ast.Call):
+                    if getattr(child.func, 'id', '') in ('stop', 'skip') and child.args:
+                        yield child.lineno, text(child.args[0])
+                    if getattr(child.func, 'id', '') == 'wait':
+                        yield from ((child.lineno, text(word.value)) for word in child.keywords if word.arg == 'reason')
+                yield from walk(child, here, returns)
+        for name, returns in cls.REACHABLE.items():
+            for line, said in walk(ast.parse((root / name).read_text(encoding='utf8')), False, returns):
+                if sum('\u4e00' <= char <= '\u9fff' for char in said) >= 4:
+                    yield f'{name}:{line}', said
+
+    def test_every_reachable_message_is_known_or_reviewed(self):
+        """源码新增的停止文字必须归类，或写进 REVIEWED 说明为什么保留原句。"""
+        from src.daily_flow.failure import known_cause
+        found = dict((said, where) for where, said in self.reachable())
+        self.assertGreater(len(found), 200)
+        unknown = {said: where for said, where in found.items()
+                   if known_cause(said.replace('…', '5')) is None and said not in self.REVIEWED}
+        self.assertEqual(unknown, {}, '未归类的停止文字')
+        self.assertEqual([said for said in self.REVIEWED if said not in found], [], 'REVIEWED 里已不存在的文字')
+        for samples in self.REVIEWED.values():
+            for sample in samples if isinstance(samples, list) else ():
+                self.assertIsNotNone(known_cause(sample), sample)
 
 
 del Training  # 只供继承

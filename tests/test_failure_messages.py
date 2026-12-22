@@ -722,6 +722,13 @@ class HaltPriorityTests(unittest.TestCase):
         broken = self.result('mail', ModuleStatus.FAILED, '待核验记录无法读取，保留原记录并停止输入。')
         view = self.check(self.run_round(training=[self.doubtful()], mail=[broken]), '历练', '提交结果不明')
         self.assertIn('｜另需先核对：「邮件」提交结果不明｜', view.headline)
+        self.assertIn('｜建议：先核对「邮件」、「历练」：没有留下待核验记录', view.headline)
+
+    def test_every_doubtful_claim_before_a_halt_keeps_its_advice(self):
+        broken = self.result('mail', ModuleStatus.FAILED, '待核验记录无法读取，保留原记录并停止输入。')
+        view = self.check(self.run_round(training=[self.doubtful()], mail=[broken], roam=[self.not_returned('roam')]),
+                          '城中漫游/足迹', '页面未识别')
+        self.assertIn('｜建议：先核对「历练」、「邮件」：没有留下待核验记录', view.headline)
 
     def test_total_timeout_names_the_item_it_stopped_before(self):
         now = [0.]

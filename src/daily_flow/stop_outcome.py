@@ -12,15 +12,19 @@ from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS
                                     with_claims)
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
                                     list_pending_records)
-from src.daily_flow.journal_parse import VINE_SHOP
+from src.daily_flow.journal_parse import COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
 SHOP_ACTION = '先在本局商店核对库存和线索，再到主界面左侧「待核验记录」处理这一笔'
 SHOP_NO_RECORD = '没有留下待核验记录；先在本局商店核对库存和线索，再决定是否继续'
 _VINE_START = '停在大世界、主菜单或红藤的关卡选择、牌局画面后再启动'
-_VINE_ACTIONS = {'启动后未认出活动画面': _VINE_START, '未找到活动交互提示，已停止前进': '走到接待员前出现交互提示后再启动',
-                 '活动导航模板不完整': '从红藤的关卡选择页启动，或完整解压、修复安装后重启助手'}
+# 与咖啡共用的原文在红藤里换成自己的说法：原因 → (原因, 建议)。
+_VINE_WORDS = {'启动后未认出活动画面': ('启动后未认出活动画面', _VINE_START),
+               '未找到活动交互提示，已停止前进': ('未找到活动交互提示，已停止前进', '走到接待员前出现交互提示后再启动'),
+               '停在结算页，未确认是本次完成的营业': ('停在结算页，未确认是本次完成的牌局', '在游戏内处理完结算页，回到关卡选择页后再启动'),
+               '活动导航模板不完整': ('活动导航模板不完整', '从红藤的关卡选择页启动，或完整解压、修复安装后重启助手')}
+_HISTORY = 'vine-shop-history'  # 确认新局后，红藤流程把旧局商店记录移到这里（#147）
 
 
 def _records(journal):
@@ -33,6 +37,16 @@ def _records(journal):
         return ()
 
 
+def _archived(journal):
+    """已留档的旧局商店记录文件名，只读。"""
+    if not isinstance(journal, ActionJournal):
+        return frozenset()
+    try:
+        return frozenset(path.name for path in (journal.path.parent / _HISTORY).iterdir())
+    except OSError:
+        return frozenset()
+
+
 def _identity(record):
     return record.digest or record.file_name  # 旧记录换文件名时内容不变，不当作本轮新出现
 
@@ -43,11 +57,12 @@ class Run:
     journal: object = None
     start: tuple = ()
     begun: bool = False
+    history: frozenset = frozenset()
 
     @classmethod
     def begin(cls, journal):
         INTERRUPTIONS.clear()  # 只用于区分本轮是否手动停止；租约内没有其他任务
-        return cls(journal, _records(journal), True)
+        return cls(journal, _records(journal), True, _archived(journal))
 
     def fresh(self):
         old = {_identity(record) for record in self.start}
@@ -91,13 +106,34 @@ def _doubt(task, claim, record, first, *, action='', gone=NO_RECORD_DAILY, retri
                    f'{first.kind.value}：{first.reason}' if first else '', record.file_name if record else None, True)
 
 
-def _settle(task, outcome, run, step, *, claim=None, wrapper=(), actions=None, retries=''):
-    """各任务共用的判断顺序：可能已发出的操作 → 本轮新出现的记录 → 启动时就有的记录 → 普通原因。"""
+def _owner(record):
+    """记录自己的名称，用于点名其他任务留下的那一笔。"""
+    return f'{record.title}（{record.operation}）' if record.operation and record.kind != LEGACY_ESTATE else record.title
+
+
+def _sorted_records(run, own):
+    """本轮新出现的记录：(本任务的, 局内商店的, 其他任务的)。
+
+    地产记录和写明其他模块的记录不是本任务留下的；读不出模块名的按本任务处理，偏向提醒。"""
+    fresh = run.fresh()
+    foreign = [record for record in fresh if record.kind == LEGACY_ESTATE or record.kind in (DAILY, COFFEE)
+               and record.operation and record.operation.partition(':')[0] != own]
+    shop = next((record for record in fresh if record.kind == VINE_SHOP), None)
+    return next((record for record in fresh if record.kind != VINE_SHOP and record not in foreign), None), shop, foreign
+
+
+def _with_foreign(found, foreign):
+    return with_claims(found, [Failure(found.task, _owner(record), Kind.UNCLEAR, '', PENDING_ACTION,
+                                       record=record.file_name, pending=True) for record in foreign], False)
+
+
+def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=None, retries=''):
+    """各任务共用的判断顺序：可能已发出的操作 → 本轮新出现的记录 → 启动时就有的记录 → 普通原因。
+
+    own 是本任务写记录时用的模块名；其他模块的记录不当作本任务的操作，只另外点名。"""
     error = outcome if isinstance(outcome, BaseException) else None
     chain = _chain(error)
-    fresh = run.fresh()
-    shop = next((record for record in fresh if record.kind == VINE_SHOP), None)
-    main = next((record for record in fresh if record.kind != VINE_SHOP), None)
+    main, shop, foreign = _sorted_records(run, own)
     first = first_cause([item for item in chain if type(item).__name__ not in wrapper], run.stop) if error else None
     block = classify_block(str(error)) if error else classify_block('')
     if claim is not None:
@@ -106,6 +142,10 @@ def _settle(task, outcome, run, step, *, claim=None, wrapper=(), actions=None, r
                        gone=SHOP_NO_RECORD if in_shop else NO_RECORD_DAILY, retries=retries)
     elif main is not None:
         found = _doubt(task, Claim(step, what='操作'), main, first, retries=retries)
+    elif error is not None and (named := next((record for record in foreign if record.file_name == block.file_name), None)):
+        found = Failure(task, step, Kind.STOPPED, f'被运行期间出现的「{_owner(named)}」拦下，没有继续操作', PENDING_ACTION,
+                        retries, record=named.file_name, pending=True)
+        foreign.remove(named)
     elif error is not None and (block.kind or isinstance(error, PendingOperationError)):
         if run.blocked_at_start(block.file_name):
             found = Failure(task, step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', PENDING_ACTION, retries,
@@ -115,26 +155,28 @@ def _settle(task, outcome, run, step, *, claim=None, wrapper=(), actions=None, r
                             PENDING_ACTION if block.file_name else NO_RECORD_DAILY, retries, record=block.file_name,
                             pending=True)
     else:
-        found = _plain(task, outcome, run, step, actions or {}, retries)
+        found = _plain(task, outcome, run, step, words, retries)
     if shop is not None and found.step != SHOP:  # 商店结果不明后牌局会继续，不能被后来的结果盖住
-        pending = Failure(task, SHOP, Kind.UNCLEAR, '', SHOP_ACTION, record=shop.file_name, pending=True)
-        found = with_claims(found, [pending], False)
-    return found
+        found = with_claims(found, [Failure(task, SHOP, Kind.UNCLEAR, '', SHOP_ACTION, record=shop.file_name,
+                                            pending=True)], False)
+    return _with_foreign(found, foreign)
 
 
-def _plain(task, outcome, run, step, actions, retries):
+def _plain(task, outcome, run, step, words, retries):
     if isinstance(outcome, BaseException):
         cause = run.stop or error_cause(outcome)
     else:
         cause = known_cause(outcome) or Cause(Kind.UNKNOWN, safe_note(outcome) or '没有给出原因')
-    return _from_cause(task, cause, step, actions, retries)
+    return _from_cause(task, cause, step, words, retries)
 
 
-def _from_cause(task, cause, step, actions=None, retries=''):
+def _from_cause(task, cause, step, words=None, retries=''):
+    if words and cause.reason in words:
+        cause = replace(cause, reason=words[cause.reason][0], action=words[cause.reason][1])
     if cause.step:
         step = f'「{redact(cause.step, 24)}」之后'
     return Failure(task, '本轮结束' if cause.kind in QUIET_KINDS else step, cause.kind, cause.reason,
-                   (actions or {}).get(cause.reason, cause.action), '；'.join(filter(None, (cause.retries, retries))))
+                   cause.action, '；'.join(filter(None, (cause.retries, retries))))
 
 
 def _after(info, *keys):
@@ -187,7 +229,7 @@ def _ended(task, cause, verified, retries):
 
 
 def training_result(task, outcome, info, run, receipt=None):
-    from src.daily_flow.modules.training_run import LimitReached, TrainingSkip
+    from src.daily_flow.modules.training_run import TrainingSkip
     rounds = receipt.rounds if receipt is not None else ()
     planned = receipt.planned_runs if receipt is not None else None
     verified, retries = sum(item.verified for item in rounds), _verified(rounds, planned)
@@ -196,8 +238,14 @@ def training_result(task, outcome, info, run, receipt=None):
     step = (_round_step(rounds, '结算后' if rounds[-1].verified else '领奖前') if entered else
             '入场前' if receipt is not None and info.get('历练导航') else '启动阶段')
     claim = _training_claim(chain, rounds)
-    if claim is not None or run.fresh() or isinstance(outcome, BaseException) and not isinstance(outcome, TrainingSkip):
-        return _settle(task, outcome, run, step, claim=claim, retries=retries)
+    mine, _, foreign = _sorted_records(run, 'training')
+    if claim is not None or mine is not None or isinstance(outcome, BaseException) and not isinstance(outcome, TrainingSkip):
+        return _settle(task, outcome, run, step, own='training', claim=claim, retries=retries)
+    return _with_foreign(_training_end(task, outcome, receipt, step, verified, planned, entered, retries), foreign)
+
+
+def _training_end(task, outcome, receipt, step, verified, planned, entered, retries):
+    from src.daily_flow.modules.training_run import LimitReached
     last = _ROUND.sub('', (str(outcome).strip().splitlines() or [''])[-1], count=1)
     cause = known_cause(last)
     if isinstance(outcome, LimitReached) or (receipt is not None and receipt.limit_reached):
@@ -233,7 +281,7 @@ def queue_items(report, chain=(), run=None, outcome=None):
             if entry is halted and isinstance(outcome, BaseException):
                 cause = run.stop or error_cause(outcome)
             else:
-                cause = known_cause(entry.note)
+                cause = known_cause(_ROUND.sub('', str(entry.note), count=1))
             if cause is None:
                 played = any(item.entered or item.submitted for item in rounds)
                 cause = Cause(Kind.UNKNOWN if played else Kind.NOT_SUBMITTED, safe_note(entry.note) or '没有给出原因')
@@ -250,27 +298,38 @@ def queue_result(task, outcome, info, run, report):
     retries = _verified([part for entry in report.items for part in entry.receipt.rounds], report.planned)
     halted = next((item for item in reversed(items) if item[0].status == 'stopped'), None)
     claims = [item for item in items if item[2] is not None]
-    fresh = run.fresh()
+    fresh, _, foreign = _sorted_records(run, 'training')
     if halted is None and not claims and (error is not None or fresh):
         started = [item for item in items if item[0].status != 'pending']
-        step = started[-1][1].step if started and fresh else '启动阶段'
+        waiting = next((item for item in items if item[0].status == 'pending'), None)
+        # 两项之间出错：有新记录时指向刚做完的那一项，否则指向还没开始的下一项。
+        step = ('启动阶段' if not started else started[-1][1].step if fresh else
+                f'{waiting[1].step}开始前' if waiting else '队列结束后')
         if isinstance(error, TrainingSkip) and not fresh:  # 还没有开始任何一项
             cause = known_cause(str(error)) or Cause(Kind.NOT_SUBMITTED, safe_note(str(error)), action=SETTINGS)
-            return _from_cause(task, cause, step, retries=retries)
-        return _settle(task, outcome, run, step, retries=retries)
+            return _with_foreign(_from_cause(task, cause, step, retries=retries), foreign)
+        return _settle(task, outcome, run, step, own='training', retries=retries)
     top = halted or (claims[0] if claims else None)
-    if top is None or (top[1].kind in QUIET_KINDS and top[2] is None):
+    normal = top is None or (top[1].kind in QUIET_KINDS and top[2] is None and fresh is None)
+    settled = not normal and (top[2] is not None or fresh is not None)  # _settle 已点名其他任务的记录
+    if normal:
         cause = known_cause(report.stop) if report.stop else None
         said = (cause.reason if cause else safe_note(report.stop or '')) or '队列已完成'
-        skipped = sum(entry.status == 'skipped' for entry in report.items)
-        found = _ended(task, said + (f'，跳过 {skipped} 项' if skipped else ''), report.verified, retries)
-    elif top[2] is not None or fresh:
-        found = _settle(task, outcome if error is not None else '', run, top[1].step,
+        skipped = [entry for entry in report.items if entry.status == 'skipped']
+        if skipped and not report.verified:  # 一场都没有打：不能说队列已完成
+            found = Failure(task, '本轮结束', Kind.NOT_RUN,
+                            f'没有打任何一场，{len(skipped)} 项都已跳过：{safe_note(skipped[0].note)}'
+                            + (f'；{said}' if report.stop else ''), '在游戏内确认这些副本能否直接前往，或调整队列', retries)
+            return _with_foreign(found, foreign)
+        found = _ended(task, said + (f'，跳过 {len(skipped)} 项' if skipped else ''), report.verified, retries)
+    elif settled:
+        found = _settle(task, outcome if error is not None else '', run, top[1].step, own='training',
                         claim=top[2] or Claim(top[1].step, what='操作'), retries=retries)
     else:
         found = replace(top[1], task=task, retries=retries)
     others = [failure for _, failure, claim in claims if failure.step != found.step]
-    return with_claims(found, others, bool(fresh))
+    found = with_claims(found, others, bool(fresh))
+    return found if settled else _with_foreign(found, foreign)
 
 
 def queue_lines(report, chain, run, outcome):
@@ -295,8 +354,12 @@ def vine_result(task, outcome, info, run):
           or any(local.get('token') for function in (vine_shop._buy_one, vine_sale.execute_sale)
                  for local, _ in _frames(chain, function))):
         claim = Claim(SHOP, what='购买或出售')
-    return _settle(task, outcome, run, _after(info, '当前操作', '活动导航'), claim=claim, actions=_VINE_ACTIONS,
-                   wrapper=('RewardUncertain', 'VineShopUncertain'))
+    found = _settle(task, outcome, run, _after(info, '当前操作', '活动导航'), own='vine', claim=claim, words=_VINE_WORDS,
+                    wrapper=('RewardUncertain', 'VineShopUncertain'))
+    archived = len(_archived(run.journal) - run.history)
+    if archived:  # 开新局后旧局已不能核对：不当作待处理，但要说明结果仍不明
+        found = replace(found, notice=f'旧局商店有 {archived} 笔买卖结果不明，记录已留档（configs/{_HISTORY}），不影响新局')
+    return found
 
 
 # ---- 任务边界 ----
