@@ -32,6 +32,8 @@ MAX_SCANS = 18
 MAX_RELOCKS = 8
 MAX_REVERSE_STEPS = 3
 TURN_MIN_STEP = 30
+TURN_DEADBAND_PX = 16
+TURN_OVERSHOOT_STOP_PX = 26
 TURN_FIRST_MAX_STEP = 320
 TURN_MAX_STEP = 760
 TURN_MAX_SHIFT_PX = 260.0
@@ -64,6 +66,10 @@ class _TurnController:
 
     def compute_step(self, offset_px, *, overshot=False):
         if offset_px == 0:
+            return 0
+        # 剩余偏差小于最小转向步长对应的死区（或过冲后已足够接近中心）时停止微调，避免 ±30 反复横摆。
+        deadband = max(TURN_DEADBAND_PX, round(TURN_MIN_STEP * self.px_per_unit * 0.75))
+        if abs(offset_px) <= (max(deadband, TURN_OVERSHOOT_STOP_PX) if overshot else deadband):
             return 0
         sign = 1 if offset_px > 0 else -1
         damping = 0.60 if overshot else 0.82
@@ -611,6 +617,11 @@ def run_hotel(task, native, lease, journal):
             if registered:
                 return None  # 已提交，等待载入或切入选人页。禁止再次点击登记或返回入口。
             action = hotel_entry.entry_action(frame, task, hit)
+            if action is None and is_real_frame(frame):
+                entry_rej = hotel_entry.event_page_reject_reason(frame, task)
+                if entry_rej:
+                    last_page_reject = f'城中大事旅馆页前往未就绪：{entry_rej}'
+                    diagnose('城中大事前往暂未就绪，等待复读', raw, detail=f'拒绝原因={entry_rej}')
             if action and (action[0] == '第一房开启战斗' or
                            (action[1] == 'esc' and last_entry and last_entry[1] != 'esc')):
                 return None
@@ -691,8 +702,10 @@ def run_hotel(task, native, lease, journal):
                                 f'候选动作={action[1] if action else "无"}' + (f'；{extra}' if extra else ''))
                 if action:
                     door_misses = 0
-                    # 仅在目标真正重新确认（首次锁定/续跟/模板刷新/短退重锁/光幕跟踪）时清失联记录。
-                    if track.door_stage in ('首次锁定门标', '同一门已续跟', '同门模板已刷新', '短退后重新锁定原门', '同轴门标复核门洞', '光幕连续跟踪'):
+                    # 仅在目标真正重新确认（首次锁定/续跟/模板刷新/短退重锁/光幕跟踪/同轴原门标恢复）时清失联记录。
+                    if track.door_stage in (
+                            '首次锁定门标', '同一门已续跟', '同门模板已刷新', '短退后重新锁定原门',
+                            '同轴门标复核门洞', '同轴原门标恢复对齐', '同轴原门标核实开口前进', '光幕连续跟踪'):
                         lock_misses = 0
                         stale_lock_seen = False
                     if (search_anchor is not None and track.door_stage in ('同一门已续跟', '同门模板已刷新')
@@ -728,7 +741,12 @@ def run_hotel(task, native, lease, journal):
                     # 区分竞争门/冲突、换房中、短暂遮挡与持续遮挡，禁止甩头盲扫。
                     door_misses += 1
                     pinfo = portal_detail_text()
-                    competing = bool(visible or track.block_search
+                    same_door_only = (
+                        visible == 1
+                        and getattr(track, 'same_door_label', None) is not None
+                        and not track.block_search
+                    )
+                    competing = bool((visible and not same_door_only) or track.block_search
                                      or track.reason in ('门槛不唯一', '门标不唯一', '光幕偏离原锁定门'))
                     if (door_misses >= 3 and prompt and raw == run.room
                             and (visible == 1 or not run.door_walked)
@@ -1345,8 +1363,21 @@ def run_hotel(task, native, lease, journal):
                     cur_x = getattr(track, 'x', 960)
                     cur_portal = getattr(track, 'portal', None)
                     portal_w = cur_portal[2] if portal_mode and cur_portal else 0
-                    target_x = ((hotel_door.portal_aim(cur_portal) if portal_w else hotel_door.aim_x_for(getattr(track, 'y', None)))
-                                if use_step_turn else 960)
+                    target_x = (
+                        hotel_door.portal_aim_x(cur_portal, compensate=use_step_turn)
+                        if (portal_mode and cur_portal)
+                        else (hotel_door.aim_x_for(getattr(track, 'y', None)) if use_step_turn else 960)
+                    )
+                    align_tol = (
+                        hotel_door.portal_tolerance(
+                            cur_portal,
+                            compensate=use_step_turn,
+                            kind=track.kind or '',
+                            correct_stall=getattr(track, 'correct_stall', False),
+                        )
+                        if (portal_mode and cur_portal)
+                        else track.direction_margin()
+                    )
                     if target in ('a', 'd'):
                         if not portal_mode or not cur_portal or not track.close_approach:
                             break
@@ -1421,10 +1452,19 @@ def run_hotel(task, native, lease, journal):
                     offset = old_x - target_x
                     before_turn_bg = _static_bg_patch(pre_frame)
                     if use_step_turn:
+                        # 已进入可通行容差或方向与偏差矛盾时立刻停止微调，交由新帧决定前进。
+                        if abs(offset) <= align_tol:
+                            task.info_set('旅馆移动反馈', f'偏差 {offset:+d}px 已在可通行容差 ±{align_tol}px 内，停止微调')
+                            break
+                        if ((target in ('right', 'right_small') and offset <= 0)
+                                or (target in ('left', 'left_small') and offset >= 0)):
+                            task.info_set('旅馆移动反馈', f'动作 {target} 与偏差 {offset:+d}px 方向不一致，停止转向重新核对')
+                            break
                         # 近门不能一次甩出同一门洞的复核范围。
                         correction = max(-100, min(100, offset)) if portal_mode else offset
                         step = turn_ctrl.compute_step(correction, overshot=overshot)
                         if step == 0:
+                            task.info_set('旅馆移动反馈', f'偏差 {offset:+d}px 进入转向死区，停止微调等待新帧')
                             break
                         if portal_mode:
                             portal_adjust_dirs.append('L' if step < 0 else 'R')
@@ -1464,18 +1504,39 @@ def run_hotel(task, native, lease, journal):
                     if use_step_turn:
                         new_x = getattr(track, 'x', old_x)
                         new_portal = getattr(track, 'portal', None)
-                        new_pw = new_portal[2] if portal_mode and new_portal else 0
-                        new_target_x = (hotel_door.portal_aim(new_portal) if new_pw
-                                        else hotel_door.aim_x_for(getattr(track, 'y', None)))
+                        new_target_x = (
+                            hotel_door.portal_aim_x(new_portal, compensate=True)
+                            if (portal_mode and new_portal)
+                            else hotel_door.aim_x_for(getattr(track, 'y', None))
+                        )
+                        new_tol = (
+                            hotel_door.portal_tolerance(
+                                new_portal,
+                                compensate=True,
+                                kind=track.kind or '',
+                                correct_stall=getattr(track, 'correct_stall', False),
+                            )
+                            if (portal_mode and new_portal)
+                            else track.direction_margin()
+                        )
                         new_offset = new_x - new_target_x
                         turn_ctrl.observe(old_x, new_x, step)
                         last_turn_shift_text = f'step={step:+d}(实测{new_x - old_x:+d}px)'
-                        if abs(new_offset) < abs(offset) - 4:
+                        if abs(new_offset) < abs(offset) - 4 or abs(new_offset) <= new_tol:
                             last_door_progress = monotonic()
                         overshot = (old_x - target_x) * new_offset < 0
                         bg_diff = _bg_change(before_turn_bg, _static_bg_patch(next_frame))
                         bg_txt = f'{bg_diff:.1f}' if bg_diff is not None else '未测'
                         if portal_mode:
+                            if abs(new_offset) <= new_tol or (next_action and next_action[1] == 'w'):
+                                ineffective_moves = 0
+                                task.info_set(
+                                    '旅馆移动反馈',
+                                    f'按键=鼠标转向({step:+d})，结果=已进入可通行容差(±{new_tol}px)，背景变化={bg_txt}，偏差={offset:+d}px->{new_offset:+d}px',
+                                )
+                                pre_frame = next_frame
+                                action = next_action
+                                break
                             if abs(new_offset) < abs(offset) - 6:
                                 ineffective_moves = 0
                                 fb_res = '偏差减小（改善）'

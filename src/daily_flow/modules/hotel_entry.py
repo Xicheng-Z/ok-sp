@@ -26,8 +26,39 @@ def _text(frame, task, box):
 
 
 def _bright(frame, box):
-    l,t,r,b = box
-    return int((frame[t:b,l:r,:3].min(axis=2) > 175).sum()) >= 3000
+    l, t, r, b = box
+    patch = frame[t:b, l:r, :3]
+    min_ch = patch.min(axis=2)
+    # 兼容纯白亮底与淡金/米白呼吸光效按钮（如城中大事「前往」按钮），禁用灰底或暗背景仍严格排除。
+    lit = (min_ch > 175) | ((min_ch > 135) & (patch[:, :, 1] > 175) & (patch[:, :, 2] > 185))
+    return int(lit.sum()) >= 3000
+
+
+def _event_hotel_title_visible(frame, task):
+    if _text(frame, task, (1620, 169, 1890, 218)) == HOTEL:
+        return True
+    return HOTEL in _text(frame, task, (1580, 155, 1900, 230))
+
+
+def _event_go_text_visible(frame, task):
+    if _text(frame, task, (1560, 953, 1735, 1026)) == '前往':
+        return True
+    return _text(frame, task, (1520, 945, 1780, 1030)) == '前往'
+
+
+def event_page_reject_reason(frame, task):
+    """城中大事已停留在希尔伯特旅馆详情页但未返回「前往」动作时，给出具体拒绝原因。"""
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920) or task is None:
+        return None
+    if _text(frame, task, EVENT_TITLE) != '城中大事':
+        return None
+    if not _event_hotel_title_visible(frame, task):
+        return None
+    if not _event_go_text_visible(frame, task):
+        return '右下「前往」按钮文字未读到'
+    if not _bright(frame, (1490, 969, 1810, 1007)):
+        return '右下「前往」按钮亮底像素不足'
+    return None
 
 
 def _registration(frame, task):
@@ -112,10 +143,11 @@ def entry_action(frame, task, hit):
         return None
 
     if _text(frame,task,EVENT_TITLE) == '城中大事':
-        if (_text(frame,task,(1620,169,1890,218)) == HOTEL
-                and _text(frame,task,(1560,953,1735,1026)) == '前往'
-                and _bright(frame,(1490,969,1810,1007))):
-            return '前往希尔伯特旅馆', (1650,989)
+        if _event_hotel_title_visible(frame, task):
+            if _event_go_text_visible(frame, task) and _bright(frame,(1490,969,1810,1007)):
+                return '前往希尔伯特旅馆', (1650,989)
+            # 已确认在旅馆详情页，按钮文字或亮底短暂漏读时等待下一帧复核，禁止退回重复点击左侧页签。
+            return None
         return _hotel_in_list(frame,task)
     if ((hit('menu_anchor',250,255,475,355,threshold=.84)
          or _text(frame,task,(402,469,497,497)) == '城中大事')

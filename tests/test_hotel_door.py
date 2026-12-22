@@ -1279,3 +1279,119 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(act, ('对准补给门', 'right'))
         self.assertEqual(track.door_stage, '同一门已续跟')
         self.assertEqual(track.last_turn_dx, 0)
+
+    def test_same_axis_unique_original_label_not_competing_and_recovers_safely(self):
+        """beta.9: 近门短退后唯一同型同轴原门标不计为竞争门；门洞暂失时可恢复对齐，但禁止无开口盲按 W。"""
+        self.tracking_hud()
+        # 1) 同型同轴唯一原门标 + 偏离中心 -> follow_portal 失败时恢复原门标并输出对齐转向
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame, 856, 766, '战斗门')
+        track.portal = (856, 766, 380)
+        track.close_approach = True
+        word_off = SimpleNamespace(name='战斗', x=730 - 320 - 30, y=68 - 65, width=60, height=28, confidence=1.0)
+        self.task.ocr.side_effect = lambda frame, **kw: [word_off] if frame.shape[:2] == (165, 1560) else []
+        with (
+            patch.object(hotel_door, '_battle_marker', return_value=True),
+            patch.object(hotel_door.DoorTrack, 'follow_portal', return_value=None),
+        ):
+            act = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track)
+        self.assertEqual(act, ('对准战斗门', 'left_small'))
+        self.assertFalse(track.block_search)
+        self.assertEqual(track.same_door_label, (730, 68))
+        self.assertEqual(track.door_stage, '同轴原门标恢复对齐')
+
+        # 2) 同型同轴唯一原门标 + 已居中，但下方无实际可通行开口 -> 禁止盲按 W
+        track2 = hotel_door.DoorTrack(compensate=True)
+        track2.lock(self.frame, 816, 766, '战斗门')
+        track2.portal = (856, 766, 380)
+        track2.close_approach = True
+        word_mid = SimpleNamespace(name='战斗', x=816 - 320 - 30, y=68 - 65, width=60, height=28, confidence=1.0)
+        self.task.ocr.side_effect = lambda frame, **kw: [word_mid] if frame.shape[:2] == (165, 1560) else []
+        with (
+            patch.object(hotel_door, '_battle_marker', return_value=True),
+            patch.object(hotel_door.DoorTrack, 'follow_portal', return_value=None),
+            patch.object(hotel_door, '_structural_opening_below', return_value=None),
+        ):
+            act2 = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track2)
+        self.assertIsNone(act2)
+        self.assertFalse(track2.block_search)
+        self.assertEqual(track2.same_door_label, (816, 68))
+        self.assertIn('禁止盲按W', track2.reject_reason)
+
+        # 3) 同型同轴唯一原门标 + 已居中 + 下方核实到实际可通行开口 -> 放行前进 W
+        track3 = hotel_door.DoorTrack(compensate=True)
+        track3.lock(self.frame, 816, 766, '战斗门')
+        track3.portal = (856, 766, 380)
+        track3.close_approach = True
+        with (
+            patch.object(hotel_door, '_battle_marker', return_value=True),
+            patch.object(hotel_door.DoorTrack, 'follow_portal', return_value=None),
+            patch.object(hotel_door, '_structural_opening_below', return_value=(850, 160, 260)),
+        ):
+            act3 = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track3)
+        self.assertEqual(act3, ('靠近战斗门', 'w'))
+        self.assertFalse(track3.block_search)
+        self.assertEqual(track3.door_stage, '同轴原门标核实开口前进')
+
+        # 4) 场上同时存在第二扇竞争门 -> 保持 block_search=True 与停手保护
+        track4 = hotel_door.DoorTrack(compensate=True)
+        track4.lock(self.frame, 856, 766, '战斗门')
+        track4.portal = (856, 766, 380)
+        track4.close_approach = True
+        rival = SimpleNamespace(name='战斗', x=1380 - 320 - 30, y=120 - 65, width=60, height=28, confidence=1.0)
+        self.task.ocr.side_effect = lambda frame, **kw: [word_mid, rival] if frame.shape[:2] == (165, 1560) else []
+        with patch.object(hotel_door, '_battle_marker', return_value=True):
+            act4 = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track4)
+        self.assertIsNone(act4)
+        self.assertTrue(track4.block_search)
+        self.assertIsNone(track4.same_door_label)
+
+    def test_geometric_white_arch_double_door_symmetry_and_false_wall_rejection(self):
+        """beta.9: 材质无关通用门框识别兼容白色石膏拱门+暗双开门+柔和走廊光雾，并排除壁纸墙板与砖墙火焰。"""
+        def make_white_arch_scene():
+            f = np.full((1080, 1920, 3), (52, 56, 60), dtype=np.uint8)
+            # 右侧添加壁纸暗墙板凹槽（通顶无水平门楣下降沿、无门下光雾）——绝不能误认
+            f[0:560, 1340:1580] = (44, 48, 52)
+            # 白色石膏拱门框（中性灰白，无棕色木框色差）
+            f[70:120, 680:1030] = (175, 178, 182)
+            f[120:760, 650:710] = (165, 168, 172)
+            f[120:760, 1000:1060] = (165, 168, 172)
+            # 敞开暗色双开门内洞腔（低纹理深暗）
+            f[120:540, 710:1000] = (28, 32, 36)
+            # 门内亮走廊与柔和金色门槛光雾（低 R-G，非高饱和角色火焰）
+            f[540:780, 725:985] = (92, 138, 166)
+            # 模拟角色烈焰特效遮挡左侧部分区域（高 R-G）
+            self._draw_fiery_avatar_hair(f, x0=540, x1=790, y0=560, y1=1060)
+            return f
+
+        left_arch = make_white_arch_scene()
+        right_arch = np.ascontiguousarray(left_arch[:, ::-1, :])
+
+        p_left = hotel_door.find_near_portal(left_arch, threshold=True, allow_upper_frame=True)
+        self.assertIsNotNone(p_left)
+        self.assertAlmostEqual(p_left[0], 855, delta=35)
+        self.assertIn(hotel_door.last_portal_detail()['source'], ('geometric_frame', 'upper_frame'))
+
+        p_right = hotel_door.find_near_portal(right_arch, threshold=True, allow_upper_frame=True)
+        self.assertIsNotNone(p_right)
+        self.assertAlmostEqual(p_right[0], 1920 - p_left[0], delta=12)
+
+        # 纯砖墙 + 烈焰特效（无任何真实门洞）绝不误认
+        wall = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        self._draw_brick_wall(wall, 120, 1800)
+        self._draw_fiery_avatar_hair(wall, x0=650, x1=1050, y0=560, y1=1075)
+        self.assertIsNone(hotel_door.find_near_portal(wall, threshold=True, allow_upper_frame=True))
+
+    def test_portal_aim_and_direction_unified_for_mid_distance_supply_door(self):
+        """beta.9: 修复 3/8 (853,294,155) 方向判定(792)与转向执行(859)目标不一致导致的反向振荡。"""
+        portal = (853, 294, 155)
+        aim = hotel_door.portal_aim_x(portal, compensate=True)
+        tol = hotel_door.portal_tolerance(portal, compensate=True, kind='补给门')
+        self.assertEqual(aim, 859)
+        self.assertGreaterEqual(tol, 40)
+        self.assertLessEqual(abs(portal[0] - aim), tol)
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '补给门'
+        track.portal = portal
+        track.close_approach = True
+        self.assertEqual(track._portal_direction_for(portal, ref_type='lintel', mutate=False), ('靠近补给门', 'w'))
