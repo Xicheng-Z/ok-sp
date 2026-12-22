@@ -1828,10 +1828,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertIn("key_down", client.names())
         self.assertIn("key_up", client.names())
         adapter.on_destroy()
+        from ok import Box
         # Estate send clears point after success and before a second target; drift idle check passes.
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
-        btn = SimpleNamespace(name=BONUS, x=100, y=390, width=20, height=20)
+        btn = Box(100, 390, 20, 20, name=BONUS)  # button() 用真实 Box 的 center()
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
             with patch.object(rt, "LOCK", lock):
