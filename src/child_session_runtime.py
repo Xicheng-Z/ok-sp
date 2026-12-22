@@ -4283,9 +4283,11 @@ def _install_switch_guards(dm):
     dm._ok_switch_stale_failures = 0
     dm._ok_switch_stale_error = None
 
-    # Keep one-shot reservations across host mode and failed factory attempts,
-    # but only for the same child session and agent. A restarted agent can reuse
-    # a game PID number; inheriting entered_pid there would skip title preparation.
+    # Keep one-shot reservations across host mode and failed factory attempts.
+    # Blocking fields (clicked/wake/prompt_seen/receipts) are always restored: at
+    # worst a reused PID ends in a pending-wait timeout, a safe stop. Only
+    # entered_pid permits action, so it needs the same (session, agent_pid); a
+    # restarted agent can reuse a game PID number and must not skip title preparation.
     title_state = {}
     title_owner = [None]
     title_fields = ("clicked_pid", "clicked_hwnd", "entered_pid", "wake_clicked_pid",
@@ -4299,7 +4301,7 @@ def _install_switch_guards(dm):
         with adapter._lock:
             state = {"_ok_title_" + field: getattr(adapter, "_ok_title_" + field, None)
                      for field in title_fields}
-        if all(value is None for value in state.values()):
+        if state.get("_ok_title_entered_pid") is None:
             return state, None
         return state, _title_owner(adapter)
 
@@ -4452,10 +4454,12 @@ def _install_switch_guards(dm):
                 seq_after = dm._ok_switch_seq
                 pending = bool(dm._ok_switch_pending or seq_after != seq_before)
                 if (not pending and isinstance(adapter, ChildSessionAdapter) and title_state
-                        and getattr(dm, "interaction", None) is adapter
-                        and expected_owner is not None and new_owner == expected_owner):
+                        and getattr(dm, "interaction", None) is adapter):
+                    same_owner = expected_owner is not None and new_owner == expected_owner
                     with adapter._lock:
                         for name, value in title_state.items():
+                            if name == "_ok_title_entered_pid" and not same_owner:
+                                continue
                             setattr(adapter, name, value)
                 dm._ok_switch_pending = False
                 dm._ok_switch_running = False

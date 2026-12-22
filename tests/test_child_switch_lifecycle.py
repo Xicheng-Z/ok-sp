@@ -68,22 +68,29 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.assertIsNot(new.client, old.client)
         return new
 
-    def test_restarted_agent_with_same_game_pid_does_not_inherit_title_state(self):
+    def test_restarted_agent_with_same_game_pid_keeps_reservations_but_not_entered(self):
         for changed in ({"agent_pid": 13}, {"session": 3}, {"session": 3, "agent_pid": 13}):
             with self.subTest(changed=changed):
                 self.client = FakeClient()
                 self.dm.set_capture("ChildSession")
                 self.dm.do_start()
                 new = self._round_trip_with_new_agent(**changed)
+                # 只有放行动作的 entered_pid 需要同一 session 和 agent；
+                # 阻止重复点击的预留总是保留（例如提权重启 agent、游戏进程不变）。
                 self.assertIsNone(new._ok_title_entered_pid)
-                self.assertIsNone(new._ok_title_clicked_pid)
-                self.assertIsNone(new._ok_title_wake_clicked_pid)
-                # 未继承旧状态时，标题准备必须重新读取画面，而不是直接跳过。
-                task = SimpleNamespace(next_frame=Mock(side_effect=AssertionError("title prep ran")))
-                with patch.object(rt, "_task_needs_title_entry", return_value=True):
-                    with self.assertRaisesRegex(AssertionError, "title prep ran"):
-                        rt.ensure_title_entered(new, task)
-                task.next_frame.assert_called_once_with()
+                self.assertEqual(new._ok_title_clicked_pid, 4242)
+                self.assertEqual(new._ok_title_wake_clicked_pid, 4242)
+                task = SimpleNamespace(next_frame=Mock(return_value=None))
+                with patch.object(rt, "_task_needs_title_entry", return_value=True), \
+                        patch.object(rt, "_observe_title", return_value={"recognized": True}), \
+                        patch.object(rt, "_wait_pending_title_click", return_value="home") as pending, \
+                        patch.object(rt, "_wait_title_prompt_ready",
+                                     side_effect=AssertionError("fresh title click flow")) as fresh:
+                    self.assertTrue(rt.ensure_title_entered(new, task))
+                pending.assert_called_once()
+                fresh.assert_not_called()
+                self.assertNotIn("click", self.client.names())
+                self.assertEqual(new._ok_title_entered_pid, 4242)
 
     def test_same_session_and_agent_restores_title_state_after_new_client(self):
         new = self._round_trip_with_new_agent()
@@ -91,26 +98,32 @@ class ChildSwitchLifecycleTests(unittest.TestCase):
         self.assertEqual(new._ok_title_clicked_pid, 4242)
         self.assertEqual(new._ok_title_wake_clicked_pid, 4242)
 
-    def test_unknown_agent_identity_does_not_restore_title_state(self):
-        old = self.dm.interaction
-        old._ok_title_entered_pid = 4242
-        self.dm.set_capture("WGC")
-        self.dm.do_start()
-        self.client = FakeClient()
-        self.client.fail_cmd = "ok_probe"
-        self.dm.set_capture("ChildSession")
-        self.dm.do_start()
-        self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
-        # 离开时就无法确认 agent 身份，同样不恢复。
-        old = self.dm.interaction
-        old._ok_title_entered_pid = 4242
-        self.client.fail_cmd = "ok_probe"
-        self.dm.set_capture("WGC")
-        self.dm.do_start()
-        self.client = FakeClient()
-        self.dm.set_capture("ChildSession")
-        self.dm.do_start()
-        self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+    def test_unknown_agent_identity_keeps_reservations_but_not_entered(self):
+        for fail_on in ("new", "old"):
+            with self.subTest(fail_on=fail_on):
+                self.client = FakeClient()
+                self.dm.set_capture("ChildSession")
+                self.dm.do_start()
+                old = self.dm.interaction
+                old._ok_title_entered_pid = 4242
+                old._ok_title_clicked_pid = 4242
+                old._ok_title_clicked_hwnd = 101
+                old._ok_title_prompt_seen_pid = 4242
+                if fail_on == "old":
+                    self.client.fail_cmd = "ok_probe"
+                self.dm.set_capture("WGC")
+                self.dm.do_start()
+                self.client = FakeClient()
+                if fail_on == "new":
+                    self.client.fail_cmd = "ok_probe"
+                self.dm.set_capture("ChildSession")
+                self.dm.do_start()
+                new = self.dm.interaction
+                self.assertIsNot(new, old)
+                self.assertIsNone(new._ok_title_entered_pid)
+                self.assertEqual(new._ok_title_clicked_pid, 4242)
+                self.assertEqual(new._ok_title_clicked_hwnd, 101)
+                self.assertEqual(new._ok_title_prompt_seen_pid, 4242)
 
     def _retry_on_loading_frame(self, *, game_pid, wait=True):
         adapter = self.dm.interaction
