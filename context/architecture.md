@@ -4,7 +4,8 @@
 
 ## 入口
 
-- `main.py` + `src/config.py`：OK（ok-script 3.0.26）应用入口与配置；`--tools` 进入本地工具，`--child-session` 打开可选的 Windows 子会话。
+- `main.py` + `src/config.py`：OK（ok-script 3.0.26）应用入口与配置。只有一个普通启动流程：无参数直接打开 OK 主界面（`connect_unified()`），截图方式列表含 WGC 与 ChildSession，可在同一界面切换；`--child-session` 只是把初始截图方式设为 ChildSession。`--no-child-session` 与 `-h`/`--headless` 使用同一主界面的宿主配置（`connect_host_only()`，不提供 ChildSession），不再弹出等待窗口对话框。`-t`/`--task` 走命令行任务入口，`--tools` 与 `OK_SP_GAME_EXE` 保留只读诊断入口。路由测试见 `tests/test_main_cli_routing.py`。
+- `src/child_session_runtime.py`：子会话适配器、截图/输入切换保护（`_install_switch_guards`）和标题进入。切换失败后旧驱动不再发送输入；任务运行或自动进入期间拒绝切换并提示。`OK_SP_CHILD_GAME_PATH` 无效时只警告，不影响本机模式。
 - `src/windows.py`：自动绑定游戏窗口；只在自动任务运行时创建带窗口校验的键鼠实例。升级 ok-script 时复核其中替换的窗口元数据查询。
 - `src/tasks/`：OK 原生任务入口（BaseTask），每个文件一项任务，例如 `DailyUnifiedTask.py`（一键日常）、`CombatTask.py`、`TrainingTask.py`、`ActivityTask.py`、`AutoEstateTask.py`。
 
