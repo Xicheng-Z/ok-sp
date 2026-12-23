@@ -22,7 +22,60 @@ def _right_chevron(mask):
                 and lower.mean() <= middle.mean()-2.5)
 
 
-def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint=None):
+GLOW_SHAPES = ('training_mark_close', 'training_reward_side')
+GLOW_BOX = (360, 140, 1560, 435)
+
+
+def _outline(image):
+    """去掉大片光晕，只留图标轮廓这样的细节。"""
+    import cv2
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY).astype('float32')
+    return gray - cv2.GaussianBlur(gray, (0, 0), 4)
+
+
+def glow_marker(frame, templates):
+    """奖励自身强光把图标冲白时，按轮廓找它。两种形态须落在同一处，且明显高于画面其他位置。
+
+    实机 6 帧：图标处 0.77～0.89，其余位置最高 0.32，而原匹配只有 0.49～0.72。"""
+    import cv2
+    x, y, r, b = GLOW_BOX
+    area = _outline(frame[y:b, x:r])
+    points = []
+    for template in templates:
+        best = None
+        for scale in (1., .97, 1.03):
+            shape = template if scale == 1. else cv2.resize(template, None, fx=scale, fy=scale,
+                                                            interpolation=cv2.INTER_AREA)
+            score = cv2.matchTemplate(area, _outline(shape), cv2.TM_CCOEFF_NORMED)
+            _, top, _, at = cv2.minMaxLoc(score)
+            if best is None or top > best[0]:
+                best = top, at, score, shape.shape
+        top, at, score, (h, w) = best[0], best[1], best[2], best[3][:2]
+        if top < .70:
+            return None
+        score = score.copy()
+        cv2.rectangle(score, (at[0]-30, at[1]-30), (at[0]+30, at[1]+30), 0, -1)
+        if score.max() > top - .25:
+            return None
+        points.append((x+at[0]+w//2, y+at[1]+h//2))
+    one, two = points
+    return one if max(abs(p-q) for p, q in zip(one, two)) <= 6 else None
+
+
+def key_inside(frame, template):
+    """左上角 H 键：模板外圈带着原来的背景色，奖励强光一照就对不上。只比不透明的键帽内部，门槛反而提高。"""
+    import cv2
+    # 键帽只有二十多像素，差半个像素就掉分：两边都放大 4 倍再对齐。实机 18 帧在强光内外都是 0.97。
+    area = cv2.resize(frame[25:88, 310:365, :3], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    inner = template[3:-3, 3:-3, :3]
+    return any(cv2.matchTemplate(area, cv2.resize(inner, None, fx=4*s, fy=4*s, interpolation=cv2.INTER_CUBIC),
+                                 cv2.TM_CCOEFF_NORMED).max() >= KEY_INSIDE for s in (1., 1.02, .98))
+
+
+KEY_INSIDE = .93
+
+
+def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint=None, glow=None, bright_key=None):
     def observed(source, point):
         if evidence is not None and point:
             evidence[source] = tuple(map(int, point))
@@ -32,7 +85,9 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         return (find('hud_h',310,25,365,88,.84)
                 and (find('hud_alt',1780,77,1895,135,.81) or find('hud_esc',1780,77,1895,135,.81)))
 
-    original_world = world(hit)
+    # 靠近奖励时光晕会罩到左上角的 H：改比键帽内部，并要求右上角 Alt 很清楚。
+    original_world = world(hit) or bool(
+        bright_key is not None and hit('hud_alt',1780,77,1895,135,.90) and bright_key())
     gray_world = original_world or world(edge_hit)
     # The fallback may only propose a bounded edge turn. It never supplies
     # the movement or claim UI state, and still needs both world HUD anchors.
@@ -123,6 +178,8 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         if close and side_mark and max(abs(a-b) for a,b in zip(close,side_mark)) <= 6:
             observed('near_same_two_shapes', close)
             return Scene('reward_adjacent', reward_marker=close, reward_recovered=True)
+    if not marker and glow is not None:
+        marker = observed('in_frame_glow', glow())
     if not marker:
         return Scene('reward_world')
     dx = marker[0]-960

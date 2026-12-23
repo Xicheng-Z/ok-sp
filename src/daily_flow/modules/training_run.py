@@ -12,7 +12,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
-from src.daily_flow.modules.training_reward_vision import observe_reward_marker
+from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -39,13 +39,15 @@ TURNS = {'reward_'+direction: direction for direction in ('left', 'right', 'left
 
 
 # 近点对齐的合成测试取值，待实机校准（见任务交接）。
-NEAR_SECONDS = 28.          # 每个阶段（开始对齐、近点补位）在近点流程内的累计用时
+NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在近点流程内的累计用时；4K 每步要 1～2 秒，28 秒走不完 11 米
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
 NEAR_AIM_CAP = 6            # 横移跨过目标后改用小幅对准转向（驱动只接受 0.12 秒 A/D），同一场上限
+NEAR_AIM_RENEW = 2          # 对准后又前进这么多次，说明在接近目标，对准次数重新计；总转动仍受 TURN_CAP 限制
+ENERGY_REGEN_MAX = 2        # 一场战斗期间允许的精力自然恢复；只容许增加，减少仍停止
 NEAR_AIM_DIVISOR = 2        # 对准转向的起始除数（small 转幅的一半）；换边后再减半，最小 1/16
 NEAR_JUMP_M = 3             # 相邻确认之间距离变化超过此值，视为读数跳变
 NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横、纵像素）
@@ -61,6 +63,7 @@ class NearBudget:
     spent: float = 0.
     crossings: int = 0
     aims: int = 0
+    aim_walks: int = 0      # 上次对准之后的前进次数
     aim_divisor: int = NEAR_AIM_DIVISOR
     entries: int = 0
     handoffs: int = 0
@@ -464,7 +467,7 @@ def _retry_cta(frame, task):
     return None, None
 
 
-def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None):
+def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
 
@@ -517,7 +520,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if in_run:
         if key:
             return unknown
-        view = observe_reward_marker(frame, hit, edge_hit, marker_evidence, near_hint=near_hint)
+        view = observe_reward_marker(frame, hit, edge_hit, marker_evidence, near_hint=near_hint, glow=glow,
+                                     bright_key=bright_key)
         if view.reward_marker is not None:
             x, y = view.reward_marker
             try:
@@ -880,6 +884,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         search.after_turn(outcome, aimed=True)
                         if outcome == 'turned':
                             near.aims += 1
+                            near.aim_walks = 0
                             task.info_set('历练导航', f'{near.stage}：小幅对准转向 {near.aims}/{NEAR_AIM_CAP}'
                                                       f'（1/{divisor}）')
                         else:
@@ -891,6 +896,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     elif action == 'w':
                         native.activity_keys(('w',), .12, check_budget)
                         near.advances += 1
+                        near.aim_walks += 1
+                        if near.aim_walks >= NEAR_AIM_RENEW:
+                            near.aims = 0
                         next_step = monotonic()+.24
                         if near.advances == 1 or near.advances % 5 == 0:
                             task.info_set('历练导航', f'{near.stage}：对齐后向前 {near.advances}/36；距离 {distance} 米')
@@ -1242,6 +1250,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     view = approach(view, 'reward_walk', 'reward_prompt')
     send(view, True)
     view = wait({'single','double'})
+    if (view.energy is not None and 0 < view.energy-baseline <= ENERGY_REGEN_MAX):
+        task.info_set('历练精力', f'战斗期间自然恢复 {view.energy-baseline} 点，按 {view.energy} 核对')
+        baseline = receipt.energy_before = view.energy
     if view.energy != baseline:
         return f'战后精力与预算基线不一致（应剩 {baseline}，实读 {view.energy}），未提交领取'
     desired, label = ('single', '单倍') if limit == 30 else ('double', '双倍')
@@ -1350,11 +1361,22 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             return unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),
                               threshold, gray=True)
 
+        def glow():
+            names = ['sp_auto_'+k for k in GLOW_SHAPES]
+            if not all(features.feature_exists(k) for k in names):  # 同时触发模板加载
+                return None
+            return glow_marker(frame, [features.feature_dict[k].mat for k in names])
+
+        def bright_key():
+            return (features.feature_exists('sp_auto_hud_h')
+                    and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
+
         evidence = {} if reward else None
         if not reward:
             near_hint = None
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
-                         marker_evidence=evidence, near_hint=near_hint)
+                         marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
+                         bright_key=bright_key if reward else None)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):
             near_hint = view.reward_marker

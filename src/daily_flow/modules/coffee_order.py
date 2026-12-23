@@ -54,6 +54,10 @@ def recover_addin(frame, features, x):
             return None, note + '，热水证据不足'
         box, ref = boxes[best], templates[best]
         patch = box.crop_frame(frame[:, :, :3])
+        from src.template_scale import active
+        if patch.shape != ref.shape and active(frame) and patch.size and patch.ndim == ref.ndim:
+            # 其他分辨率下命中框来自缩放后的模板，按模板尺寸比对壶盖和壶身
+            patch = cv2.resize(patch, ref.shape[1::-1], interpolation=cv2.INTER_AREA)
         if patch.shape != ref.shape or patch.shape[0] < 2:
             return None, note + '，热水模板尺寸不符'
         mid = patch.shape[0] // 2

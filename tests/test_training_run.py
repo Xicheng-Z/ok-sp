@@ -27,13 +27,25 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_small_energy_regen_during_battle_is_accepted(self):
+        receipt = tr.TrainingReceipt()
+        self.play(self.first, 'regen', receipt=receipt)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(receipt.energy_before, 241)
+        for outcome in ('regen_big', 'drop'):
+            with self.subTest(outcome=outcome):
+                self.moves.clear()
+                self.assertIn('基线不一致', self.play(self.first, outcome))
+                self.assertNotIn('training_confirm', self.moves)
+
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None):
         state = [start]
+        regen = {'regen': 1, 'regen_big': 3, 'drop': -1}.get(outcome, 0)
         def one():
-            return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
+            return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy+regen,alternate=(1314,611))
         def two():
-            return tr.Scene('double',(1132,762),energy,alternate=(1314,477))
+            return tr.Scene('double',(1132,762),energy+regen,alternate=(1314,477))
         badge = (self.task.config.get(tr.RATE) == tr.DOUBLE and outcome != 'no_badge') or outcome == 'conflict'
 
         def send(name, point, guard):
@@ -173,7 +185,7 @@ class TrainingRunTest(unittest.TestCase):
             if policy is not None:
                 return tr.run_rounds(policy,self.task,driver,Mock(),self.journal,sample,guard,
                                      target=tr.EXERCISE,direct_only=direct_only,receipt=receipt)
-            return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None)
+            return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None,receipt=receipt)
 
     def test_daily_chain_only_travels_once_and_obeys_verified_budget(self):
         for budget, outcome, count in ((180,None,3),(120,None,2),(180,'wrong_deduction',1)):

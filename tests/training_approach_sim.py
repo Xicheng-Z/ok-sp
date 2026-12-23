@@ -58,6 +58,7 @@ class Trajectory:
     radius: float = 1.2               # 交互提示半径
     cam: float = CAM_BACK             # 镜头在角色身后的距离；0 表示近处透视放大更明显
     no_distance: bool = False         # 距离读数缺失
+    drift: float = 0.                 # 每次 W 后朝向偏移（度，正为右），模拟边走边偏
     # 以下扰动均从第 N 次移动（W/A/D）之后的第一帧开始
     distance_jump: tuple | None = None    # (N, 帧数, 读数)
     occlude: tuple | None = None      # (N, 帧数)：标记被遮挡
@@ -202,6 +203,7 @@ class World:
         if key == 'w':
             self.x += sin(r)*self.t.w_step*scale
             self.z += cos(r)*self.t.w_step*scale
+            self.yaw += self.t.drift
         else:
             s = self.t.strafe*scale*(1 if key == 'd' else -1)
             self.x += cos(r)*s
@@ -234,7 +236,7 @@ def _mirror(t):
     if rival:
         rival = (*rival[:2], [flip(v) for v in rival[2]] if isinstance(rival[2], list) else flip(rival[2]))
     return Trajectory(**{**t.__dict__, 'name': name, 'target': (-t.target[0], t.target[1]),
-                         'yaw': -t.yaw, 'rival': rival, 'script': list(t.script)})
+                         'yaw': -t.yaw, 'drift': -t.drift, 'rival': rival, 'script': list(t.script)})
 
 
 def trajectories(tr):

@@ -21,6 +21,8 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src.template_scale import install as install_template_scale
+    install_template_scale()
     config['global_configs'] = [ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
         description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',

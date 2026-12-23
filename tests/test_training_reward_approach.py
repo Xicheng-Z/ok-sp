@@ -63,6 +63,15 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
                     side = 'right' if label == '右' else 'left'
                     self.assertIn(f'{side}_small:2', r['inputs'])
 
+    def test_aim_budget_renews_while_walking_closer(self):
+        # 2026-12-23 实录：边走边偏，6 次对准用完后停在奖励前。
+        for side in (1, -1):
+            with self.subTest(side=side):
+                r = sim.run(tr, sim.Trajectory('边走边偏', (.7*side, 7.), drift=3.*side, cam=0., strafe=1.2))
+                self.assertReached(r)
+                self.assertGreater(r['turns'], tr.NEAR_AIM_CAP)
+                self.assertLessEqual(r['turns'], 24)
+
     def test_missing_distance_is_not_evidence_of_forward_stall(self):
         # c68ff1b：距离缺失时 None == None 被当作距离不变，正前方直行 3 次 W 后误判无进展。
         r = self.run_named('正前方直行，距离缺失')
