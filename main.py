@@ -86,7 +86,7 @@ def resolve_task_args(argv, *, combat=False, activities=False):
     return True
 
 
-def ensure_task_admin():
+def ensure_task_admin(task_args):
     """保留命令行任务的等待语义和退出码。"""
     import ctypes
     import subprocess
@@ -102,7 +102,7 @@ def ensure_task_admin():
         fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
         lpVerb='runas',
         lpFile=sys.executable,
-        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpParameters=subprocess.list2cmdline([str(script), *task_args]),
         lpDirectory=str(script.parent),
         nShow=1,
     )
@@ -115,35 +115,44 @@ def ensure_task_admin():
         process.Close()
 
 
+def _consume_flag(argv, flag):
+    """移除本项目参数的全部出现，避免泄漏给 OK/Qt 运行时；返回是否出现。"""
+    found = False
+    while flag in argv:
+        argv.remove(flag)
+        found = True
+    return found
+
+
 def main():
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
     from src.windows import choose, game_config
-    child_session = '--child-session' in sys.argv
+    argv = sys.argv
+    task_args = argv[1:]  # 提权后的进程重新解析原始参数
+    # 仅消费本项目的开关；-h/--headless 属于框架参数，保留给后续运行时。
+    child_session = _consume_flag(argv, '--child-session')
+    no_child_session = _consume_flag(argv, '--no-child-session')
+    tools = _consume_flag(argv, '--tools')
+    combat = _consume_flag(argv, '--combat')
+    activities = _consume_flag(argv, '--activities')
+    if child_session and no_child_session:
+        raise RuntimeError('--child-session 与 --no-child-session 不能同时使用')
     if child_session:
-        sys.argv.remove('--child-session')
-        if '--tools' in sys.argv or os.getenv('OK_SP_GAME_EXE', '').strip():
+        if tools or os.getenv('OK_SP_GAME_EXE', '').strip():
             raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
-        if '-h' in sys.argv or '--headless' in sys.argv:
+        if '-h' in argv or '--headless' in argv:
             raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
-    if '--tools' in sys.argv:
-        sys.argv.remove('--tools')
+    if tools:
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
-        task = resolve_task_args(sys.argv, combat='--combat' in sys.argv,
-                                 activities='--activities' in sys.argv)
+        task = resolve_task_args(argv, combat=combat, activities=activities)
         if task and not child_session and sys.platform == 'win32':
-            ensure_task_admin()
-        combat = '--combat' in sys.argv
-        if combat:
-            sys.argv.remove('--combat')
-        activities = '--activities' in sys.argv
-        if activities:
-            sys.argv.remove('--activities')
+            ensure_task_admin(task_args)
         if child_session:
             from src.windows import connect_child_session
             config = connect_child_session()
@@ -166,5 +175,6 @@ if __name__ == '__main__':
         import traceback
         Path('logs').mkdir(exist_ok=True)
         Path('logs/startup.log').write_text(traceback.format_exc(), encoding='utf-8')
-        ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
+        if '-h' not in sys.argv and '--headless' not in sys.argv:
+            ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
         raise
