@@ -68,3 +68,18 @@ python -I tools/offline_replay.py vine 帧目录 --fps 10 --start 12 --end 40 --
 - 对照：`--expect` 读入预期事件 CSV，按顺序找出首个不一致，给出预期、实际和帧号；`--compare action stop` 只比较指定类别。手写文件只需 `kind,page,detail`，`page`、`detail` 留空或写 `*` 表示不比较。直接用上次输出的事件 CSV 时逐项精确比较（空值也要相同），加 `--steps-tolerance N` 还比较合并读帧次数，允许相差 N 以内。一致时退出码 0，不一致时退出码 1。修复前后各跑一次，用前一次的事件 CSV 作预期即可对照。
 - 同一素材、同一参数重复运行，事件 CSV 逐字节相同。事件文件已存在或所在目录不存在时，开始回放前就报错。
 - 红藤回放固定不领奖、不进商店购买；导航按键按真实驱动的按键与时长白名单核对，按住期间时钟前进。
+
+## 开发者：小地图定位离线检查
+
+自动探索（#188）的坐标换算和小地图定位，只读本机文件，未接入任何任务。地图数据包由使用者自备，不随仓库分发；缺失、不完整或版本不符时给出提示，以退出码 2 结束。
+
+```
+python -I tools/explore_replay.py check 数据包目录
+python -I tools/explore_replay.py synth --scale 1.5 --outer 50 --inner 6 [--rotates] [--pack 数据包目录]
+python -I tools/explore_replay.py run 录像.mp4 --pack 数据包目录 --client 0 0 1920 1080 --center X Y --scale S --outer R --inner r --assume-ground [--truth 参考点.csv]
+```
+
+- `check` 核对坐标轴：每个采集点换算后应落在其分区列出的分块内，并与另外七种轴方向对照。
+- `synth` 用同一张地图裁出小地图再加干扰，**数字只反映算法，不代表游戏内效果**。不给 `--pack` 时用代码画的地图。
+- `run` 的素材格式同上一节。`--center` 为小地图中心，`--scale` 为每个画面像素对应的地图像素数，`--outer`、`--inner` 为可用区域和中心箭头的半径，都须由录像测得。不加 `--assume-ground` 时按楼层不明处理，一律未确认。
+- 参考点 CSV：`t_s,u,v,rotation`，单位为秒、地图像素和度；`u,v` 留空表示该时刻不应确认位置。与画面相差 0.05 秒以内才配对。
