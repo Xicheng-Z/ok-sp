@@ -175,6 +175,10 @@ class StoryAssist(Assist, StoryTask):
             self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
 
 
+class _Changed(RuntimeError):
+    """准备点的时候画面已经变了，这一下不点。"""
+
+
 class TravelAssist(Assist):
     quiet = 0.  # 要的就是快：玩家点开地点后马上接着点，不等他停手
     sure = 1    # 按钮按字形核对过，一帧就够
@@ -205,14 +209,34 @@ class TravelAssist(Assist):
         while monotonic() < until:  # 点完接着盯，「确认」一出来就点，不用重新接手
             if self._target is not None:
                 name, point = self._target
-                native.click_client('map_travel', point, guard)
-                self._travel.clicked(monotonic())
-                until, result = monotonic() + FOLLOW, f'已点「{name}」'
+                try:
+                    native.click_client('map_travel', point, self._recheck(name, guard))
+                except _Changed:
+                    pass  # 玩家取消、关掉地图或换了地点：作废，从下一帧重新认
+                else:
+                    self._travel.clicked(monotonic())
+                    until, result = monotonic() + FOLLOW, f'已点「{name}」'
             guard()
             self.next_frame()
             frame = self.picture()
             self._target = None if frame is None else self._travel.look(frame, monotonic())
         return result
+
+    def _recheck(self, name, guard):
+        """点击途中（等玩家松手时、按下前）每次都换新画面核对。第一次调用紧跟着识别，不重复看。"""
+        first = True
+
+        def check():
+            nonlocal first
+            guard()
+            if first:
+                first = False
+                return
+            self.next_frame()
+            frame = self.picture()
+            if frame is None or not self._travel.still(frame, name):
+                raise _Changed('画面已变化，未点击')
+        return check
 
     def wait_for_player(self, error):
         # 没点上不算故障，开关保持打开；按键可能没松开时必须停

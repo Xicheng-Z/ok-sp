@@ -120,6 +120,16 @@ class Travel:
             self.reset()
         return None
 
+    def still(self, frame, name):
+        """按下前用新画面再核对：还是同一个地点、同一个按钮（或同一个确认框）才能点。"""
+        confirm = confirm_button(frame)
+        if name == CONFIRM:
+            return confirm is not None
+        if confirm or not panel_open(frame) or not same_title(self.title, title_mark(frame)):
+            return False
+        button = panel_button(frame)
+        return button is not None and button[0] == name
+
     def _due(self, now):
         return not self.done and self.tries < TRIES and (self.clicked_at is None or now - self.clicked_at >= RETRY)
 

@@ -92,6 +92,16 @@ class MapTravelTests(unittest.TestCase):
             self.assertIsNone(self.look(self.panel()))
         self.click(self.panel(place=2), '前往')
 
+    def test_target_must_still_be_there_before_pressing(self):
+        self.assertEqual(self.look(self.panel())[0], '前往')
+        self.assertTrue(self.travel.still(self.panel(), '前往'))
+        for changed in (self.world(), self.dialog(), self.panel(place=2), self.panel(button='快速移动'),
+                        self.panel(button=None)):
+            self.assertFalse(self.travel.still(changed, '前往'))
+        self.assertTrue(self.travel.still(self.dialog(), '确认'))
+        for changed in (self.world(), self.panel(), self.dialog(question=False)):
+            self.assertFalse(self.travel.still(changed, '确认'))
+
     def test_no_response_is_retried_a_few_times(self):
         clicks = 0
         for _ in range(60):
@@ -128,7 +138,8 @@ class TravelAssistTests(unittest.TestCase):
             info_set = lambda self, key, value: info.update({key: value})
         globals_executor = executor
         task = Task()
-        task._target, task._travel = None, SimpleNamespace(look=MagicMock(), clicked=MagicMock())
+        task._target, task._travel = None, SimpleNamespace(
+            look=MagicMock(), clicked=MagicMock(), still=MagicMock(return_value=True))
         return task, info
 
     def run_task(self, task, looks):
@@ -147,6 +158,21 @@ class TravelAssistTests(unittest.TestCase):
         self.run_task(task, [('前往', (91, 10))])
         self.assertEqual((clicks, info['状态']), ([('map_travel', (91, 10))], '已点「前往」'))
         task._travel.clicked.assert_called_once()
+
+    def test_nothing_is_pressed_when_the_screen_changed_while_waiting(self):
+        """识别后玩家还按着键，等松手期间取消、关地图或换地点：旧坐标作废，不算点过，也不关开关。"""
+        for looks in ([False], [True, True, False]):
+            clicks = []
+
+            def click(name, point, guard):
+                for _ in range(1 + len(looks)):  # 开始、等松手、按下前
+                    guard()
+                clicks.append(point)
+            task, info = self.task(click)
+            task._travel.still.side_effect = looks
+            self.run_task(task, [('前往', (91, 10))])
+            self.assertEqual((clicks, info), ([], {}))
+            task._travel.clicked.assert_not_called()
 
     def test_window_is_checked_again_only_after_an_error(self):
         fail = []
