@@ -135,7 +135,8 @@ class MainCliRoutingTest(unittest.TestCase):
             process = Mock(GetExitCodeProcess=Mock(return_value=7))
             com = types.ModuleType('win32com.shell')
             com.shell, com.shellcon = shell, Mock()
-            fakes = {'win32event': Mock(), 'win32process': process,
+            event = Mock()
+            fakes = {'win32event': event, 'win32process': process,
                      'win32com': types.ModuleType('win32com'), 'win32com.shell': com}
             windll = Mock()
             windll.shell32.IsUserAnAdmin.return_value = 0
@@ -146,8 +147,13 @@ class MainCliRoutingTest(unittest.TestCase):
                 self.assertEqual(stopped.exception.code, 7)
                 self.launcher.connect_task.assert_not_called()
                 script = str(Path(main.__file__).resolve())
-                self.assertEqual(shell.ShellExecuteEx.call_args.kwargs['lpParameters'],
-                                 subprocess.list2cmdline([script, *args]))
+                sent = shell.ShellExecuteEx.call_args.kwargs
+                self.assertEqual(sent['lpParameters'], subprocess.list2cmdline([script, *args]))
+                self.assertEqual((sent['lpVerb'], sent['lpFile'], sent['fMask']),
+                                 ('runas', sys.executable, com.shellcon.SEE_MASK_NOCLOSEPROCESS))
+                # 等提权进程结束后才取退出码。
+                handle = shell.ShellExecuteEx.return_value['hProcess']
+                event.WaitForSingleObject.assert_called_once_with(handle, event.INFINITE)
                 windll.shell32.IsUserAnAdmin.return_value = 1
                 elevated = self.run_main(args, platform='win32', admin=main.ensure_task_admin)[:3]
             self.assertEqual(elevated, self.run_main(args)[:3])
