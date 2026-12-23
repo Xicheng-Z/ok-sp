@@ -37,6 +37,7 @@ MANUAL_TASKS = (
 ASSIST_TASKS = (
     ('src.tasks.AssistTask', 'CombatAssist'),
     ('src.tasks.AssistTask', 'StoryAssist'),
+    ('src.tasks.AssistTask', 'TravelAssist'),
 )
 
 

@@ -1,4 +1,4 @@
-"""实时辅助：开着就一直看画面，出现战斗或剧情才动手，结束后继续等。
+"""实时辅助：开着就一直看画面，出现战斗、剧情或地图上点开的地点才动手，结束后继续等。
 
 玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；F10 停止全部实时辅助。"""
 from time import monotonic
@@ -7,9 +7,9 @@ from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
-from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.actions import acquire_window_lease, check_task_runtime
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, story
+from src.daily_flow.modules import combat, map_travel, story
 from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.tasks.CombatTask import CombatTask
@@ -30,7 +30,9 @@ def f10_down():
 
 
 class Assist(TriggerTask):
-    """两项共用的等待、接手和让开。子类给出 seen(frame) 和 engage(native, lease)。"""
+    """各项共用的等待、接手和让开。子类给出 seen(frame) 和 engage(native, lease)。"""
+    quiet = QUIET
+    _hits = 0
 
     def on_foreground(self):
         import win32gui
@@ -56,10 +58,10 @@ class Assist(TriggerTask):
             self.info_set('状态', '已按 F10 停止实时辅助')
             return False
         frame = self.picture()
-        self._hits = getattr(self, '_hits', 0) + 1 if frame is not None and self.seen(frame) else 0
+        self._hits = self._hits + 1 if frame is not None and self.seen(frame) else 0
         if self._hits < 2:  # 连续两次看到才接手
             return False
-        if player_idle() < QUIET:
+        if player_idle() < self.quiet:
             return False
         self._hits = 0
         INTERRUPTIONS.clear()
@@ -164,3 +166,47 @@ class StoryAssist(Assist, StoryTask):
         self._skips, self._control_since = self._skips or 0, None
         with PlayerInput() as player:
             self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
+
+
+class TravelAssist(Assist):
+    quiet = .3  # 玩家刚点完地点，手一停就可以替他点下一步
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.icon = icon('scan')
+        self.name = '地图快速传送'
+        self.description = ('在地图上点一下传送点，自动点「快速移动」。点任务点等不能直接传送的地点时，'
+                            '自动点「前往」并确认，传到最近的思维图钉。')
+        self.instructions = ('「前往」会按游戏规则把追踪目标换成这个地点。只想看地点说明时请先关掉这一项。'
+                             '同一个地点只处理一次，取消后不会再点。长按 F10 停止。')
+        self.trigger_interval = .15
+        self._travel, self._target = map_travel.Travel(), None
+
+    def seen(self, frame):
+        before, self._target = self._target, self._travel.look(frame, self, monotonic())
+        if self._target is None:
+            return False
+        if self._hits and (before is None or before[0] != self._target[0]
+                           or max(abs(a - b) for a, b in zip(before[1], self._target[1])) > 4):
+            self._hits = 0  # 换了目标，重新数两次
+        return True
+
+    def engage(self, native, lease):
+        name, point = self._target
+
+        def guard():
+            lease.assert_valid()
+            check_task_runtime(self)
+            native.check()
+
+        native.click_client('map_travel', point, guard)
+        self._travel.clicked(monotonic())
+        return f'已点「{name}」'
+
+    def wait_for_player(self, error):
+        # 没点上不算故障，开关保持打开；按键可能没松开时必须停
+        if '释放' in str(error):
+            return False
+        self._travel.clicked(monotonic())
+        self.info_set('状态', f'没点上，请自己点一下：{error}')
+        return True
