@@ -1,4 +1,5 @@
 """Offline tests for the host-side child-session driver. No real agent or desktop input."""
+from contextlib import nullcontext
 import importlib.util
 import sys
 import tempfile
@@ -64,6 +65,7 @@ class LauncherClient:
 def start_parts(calls):
     """单次发送直接交给 call；等窗口只记录为 stable。两者的行为见 tests/test_child_start.py。"""
     return (patch.object(rt, "_send_once", lambda client, identity, cmd, kwargs: client.call(cmd, **kwargs)),
+            patch.object(rt, "_ready_connection", lambda *args: nullcontext()),
             patch("src.child_start.wait_for_window", lambda *args: calls.append(("stable", {})) or (True, None)))
 
 
@@ -832,6 +834,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     return launcher_ok
                 with patch("ok.og", SimpleNamespace(device_manager=dm)), \
                      patch.object(rt, "start_game_via_launcher", fake_launch), \
+                     patch("src.child_start._listen_f10", return_value=None), \
                      patch("src.child_start.request_entry") as entry:
                     result = wrapped(controller, {"device": "windows"}, True)
                 self.assertEqual(result, expected_original)
@@ -950,7 +953,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
              patch.object(rt, 'start_game_via_launcher', wraps=rt.start_game_via_launcher), \
              patch('ok.og', SimpleNamespace(device_manager=SimpleNamespace(**APPLIED, get_exe_path=lambda d: 'D:/Game/' + GAME_EXE))), \
              patch.object(rt.time, 'monotonic', return_value=0.0), \
-             start_parts([])[0], start_parts([])[1], \
+             start_parts([])[0], start_parts([])[1], start_parts([])[2], \
              patch.object(events.communicate.starting_emulator, 'emit', side_effect=lambda *a: emitted.append(a)):
             self.assertTrue(rt.start_game_via_launcher(EndController(), C(), {'device': 'windows'}))
         self.assertEqual(calls, ['launcher_info', 'launcher_start'])

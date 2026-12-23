@@ -13,7 +13,7 @@ from contextlib import contextmanager
 import re
 import time
 
-from src import child_session_runtime as rt
+from src import child_session_runtime as rt, child_start
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
 
@@ -29,6 +29,7 @@ TITLE_TIMEOUT = 8.0      # 标题一直可见、又没有可以点击的目标�
 PROMPT_TIMEOUT = 30.0    # 同上，但已看到过提示、还没有点：提示可能在闪烁
 MIN_FRAMES = 3           # 以上几种较短的上限都至少要有这么多张画面
 POLL = .4
+PAUSE_GAP = .4           # 等待比预定多出这么久才当成暂停；系统计时本身会多出十几毫秒
 MAX_FRAME_AGE = 3.0      # 点击前复核的画面取得后，超过这个时间才轮到点击时重新识别
 PROMPT_DRIFT = 8         # 两张画面中提示中心的最大偏差
 
@@ -153,9 +154,10 @@ def same_view(before, after):
 class TitleEntry:
     """一次任务启动前的标题进入。先读画面，看到标题或读不出画面时才创建输入驱动。"""
 
-    def __init__(self, adapter, task, *, started=False):
-        """started：游戏刚由本程序启动，必须等到标题或大世界、主菜单。"""
-        self.adapter, self.task, self.started = adapter, task, started
+    def __init__(self, adapter, task, *, f10=None):
+        """f10 是调用方从更早就开始的监听，由调用方关闭；没有时自己监听。"""
+        self.adapter, self.task = adapter, task
+        self.f10, self.own_f10 = f10, None
         self.gate = FrameGate()
         self.driver = None
         self.prompt = None          # 上一次看到的提示位置；标题上没有其他变化时，提示闪烁不清空
@@ -168,19 +170,9 @@ class TitleEntry:
 
     def run(self):
         """返回 True 表示已确认进入游戏；False 表示没有遇到标题，任务照常开始。"""
-        started_at = self.adapter._ok_title_started_at
-        if started_at is not None and time.monotonic() - started_at >= START_TIMEOUT:
-            self.adapter._ok_title_started_pid = self.adapter._ok_title_started_at = None  # 早已加载完
-        if self.started or self.adapter._ok_title_started_pid or self.adapter._ok_title_seen_pid:
-            pid, owner = self.current_process()
-            # agent、子会话或窗口更换后，新的游戏进程可能恰好用了相同的 PID，需要重新确认。
-            if (pid, owner) == (self.adapter._ok_title_entered_pid, self.adapter._ok_title_entered_by):
-                return False
-            if self.started:
-                self.mark_started(pid)
-            if pid in (self.adapter._ok_title_started_pid, self.adapter._ok_title_seen_pid):
-                self.open()
         try:
+            if self.known_process():
+                return False
             while True:
                 result = self.step()
                 if result is not None:
@@ -188,6 +180,36 @@ class TitleEntry:
                 self.wait()
         finally:
             self.close()
+
+    def known_process(self):
+        """认出刚启动或出现过标题的进程并绑定。返回 True 表示这个进程已确认进入，任务可以开始。"""
+        started_at = self.adapter._ok_title_started_at
+        if started_at is not None and time.monotonic() - started_at >= START_TIMEOUT:
+            self.adapter._ok_title_started_pid = self.adapter._ok_title_started_at = None  # 早已加载完
+        record, launched = child_start.launch(START_TIMEOUT)
+        if not (launched or self.adapter._ok_title_started_pid or self.adapter._ok_title_seen_pid):
+            return False
+        if launched or self.adapter._ok_title_entered_pid is None:
+            self.listen()
+        pid, owner = self.current_process()
+        if launched and launched[0] == owner[0]:
+            # 启动与能否自动进入无关：即使当时玩家在操作，这个进程也要先确认进入。
+            self.mark_started(pid, launched[1])
+            record.launched = None
+        # agent、子会话或窗口更换后，新的游戏进程可能恰好用了相同的 PID，需要重新确认。
+        if (pid, owner) == (self.adapter._ok_title_entered_pid, self.adapter._ok_title_entered_by):
+            return True
+        if pid in (self.adapter._ok_title_started_pid, self.adapter._ok_title_seen_pid):
+            self.open()
+        return False
+
+    def listen(self):
+        if self.f10 is None:
+            self.f10 = self.own_f10 = child_start.F10Watch()
+
+    def check_f10(self):
+        if self.f10 is not None and self.f10.pressed:
+            raise RuntimeError('按下 F10，停止进入游戏。')
 
     # ---- 记录 ----
     def record(self, name):
@@ -214,19 +236,20 @@ class TitleEntry:
     @contextmanager
     def reserve(self, name):
         """最后一次核验之后、发送之前登记。只有确定没有发出时才撤销。"""
-        self.fresh()
         # 发送期间适配器可能被替换；各适配器共用这份记录，撤销仍写在同一处。
         record, pid = self.adapter._title_record, self.driver.identity.pid
-        with self.adapter._lock:
-            if not self.may_click(name):
-                raise rt.InputNotSent('同一个游戏进程的标题点击已发送过，没有重复点击。')
-            previous, record[name] = record.get(name), pid
-        try:
-            yield
-        except rt.InputNotSent:
-            if record[name] == pid:  # 不清除之后新进程的登记
-                record[name] = previous
-            raise
+        with rt._ready_connection(self.adapter.client, self.driver.identity, 'click'):
+            self.fresh()  # 等连接时也可能按下 F10、停止或过期，连上后再核对
+            with self.adapter._lock:
+                if not self.may_click(name):
+                    raise rt.InputNotSent('同一个游戏进程的标题点击已发送过，没有重复点击。')
+                previous, record[name] = record.get(name), pid
+            try:
+                yield
+            except rt.InputNotSent:
+                if record[name] == pid:  # 不清除之后新进程的登记
+                    record[name] = previous
+                raise
 
     def may_click(self, name):
         if self.record('_ok_title_clicked_pid'):
@@ -361,6 +384,7 @@ class TitleEntry:
 
     def fresh(self):
         """点击前后各步之间：任务已停止时抛出，暂停或画面过期时放弃这次点击。"""
+        self.check_f10()
         executor = self.task.executor
         executor.check_enabled(check_pause=False)
         # OK 暂停单个任务时只标记任务，不标记执行器。
@@ -370,6 +394,7 @@ class TitleEntry:
 
     def open(self):
         if self.driver is None:
+            self.listen()
             try:
                 self.driver = self.adapter._new(False)
             except RuntimeError:
@@ -385,8 +410,9 @@ class TitleEntry:
         if window and not window.get('exists'):
             raise TitleStop(NO_GAME, Kind.STOPPED)
 
-    def mark_started(self, pid):
-        self.adapter._ok_title_started_pid, self.adapter._ok_title_started_at = pid, time.monotonic()
+    def mark_started(self, pid, at=None):
+        self.adapter._ok_title_started_pid = pid
+        self.adapter._ok_title_started_at = time.monotonic() if at is None else at
 
     def must_confirm(self):
         """这个进程刚启动或出现过标题：确认大世界或主菜单后才能开始任务。"""
@@ -407,6 +433,7 @@ class TitleEntry:
 
     def check(self):
         """只读核验窗口、agent、前台、F10 和时限。"""
+        self.check_f10()
         if time.monotonic() >= self.deadline:
             self.give_up(Kind.TIMEOUT)
         self.driver._require_front(self.driver._probe(), check_blocked=False)
@@ -419,7 +446,7 @@ class TitleEntry:
 
     def skip_pause(self, extra):
         """暂停期间不计时，恢复后重新识别。"""
-        if extra > POLL:
+        if extra > PAUSE_GAP:
             self.deadline += extra
             self.restart()
 
@@ -443,6 +470,8 @@ class TitleEntry:
         Logger.get_logger(__name__).info(f'子会话标题进入：{text}')
 
     def close(self):
+        if self.own_f10 is not None:
+            self.own_f10.close()
         driver = self.driver
         if driver is None:
             return
@@ -461,8 +490,11 @@ def ensure_title_entered(adapter, task):
     if not rt._task_needs_title_entry(task):
         return False
     try:
-        return TitleEntry(adapter, task).run()
+        entry = TitleEntry(adapter, task)
+        return entry.run()
     except RuntimeError as error:
+        if entry.f10 is not None and entry.f10.pressed:
+            child_start.drop_waiting(task.executor)
         # 任务的 run() 还没开始，这里补上与其他停止相同的一行说明；原异常照常抛出。
         if isinstance(error, TitleStop):
             kind, reason, action = error.kind, error.reason, error.action

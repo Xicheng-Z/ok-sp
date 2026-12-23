@@ -3,17 +3,31 @@
 启动器、游戏画面、OCR 和等窗口的时间用替身，不连接游戏。
 """
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src import child_session_runtime as rt, child_start, child_title
 from tests import test_child_switch as base
-from tests.child_title_fakes import HAS_OK, PROMPT_POINT, SCENES, WAKE_POINT, boxes
+from tests.child_title_fakes import HAS_OK, PROMPT_POINT, SCENES, WAKE_POINT, F10Keys, boxes
 
 if HAS_OK:
     import numpy as np
     from ok.core.start_controller import StartController
+    from ok.task import TaskExecutor as executor_module
     from ok.task.task import BaseTask
+
+
+class FineClock:
+    """执行器记录画面时间用的时钟。Windows 的系统时间约 16 毫秒才走一格，测试里取帧更快，会被当成重复画面。"""
+    monotonic, sleep = staticmethod(time.monotonic), staticmethod(time.sleep)
+
+    def __init__(self):
+        self.last = 0.
+
+    def time(self):
+        self.last = max(self.last + 1e-6, time.time())
+        return self.last
 
 STARTABLE = {'ok': True, 'launcher_found': True, 'startable': True, 'status': '开始游戏', 'invoked': False}
 RUNNING = {'ok': True, 'launcher_found': True, 'startable': False, 'status': '游戏运行中', 'invoked': False}
@@ -25,7 +39,8 @@ class StartCase(base.ExecutorLoopTests):
     """启动器点击后，游戏窗口在 self.delay 秒后出现，依次显示 self.scenes。"""
 
     def setUp(self):
-        self.reachable = True
+        self.reachable, self.keys = True, F10Keys()
+        self.addCleanup(self.listeners_closed)
         super().setUp()
         self.launcher, self.outcome, self.sent = dict(STARTABLE), {}, []
         self.delay, self.scenes, self.scene, self.appear_at = 0, ['home'], 'black', None
@@ -42,7 +57,9 @@ class StartCase(base.ExecutorLoopTests):
         signals.starting_emulator.emit = lambda done, error, seconds: self.emitted.append(error)
         signals.child_session_connect.emit = self.connect
         clock = SimpleNamespace(monotonic=lambda: self.now, sleep=self.wait)
-        for mocker in (patch('ok.core.start_controller.og', self.og), patch('ok.core.start_controller.communicate', signals),
+        for mocker in (patch.object(child_start, '_listen_f10', self.keys.listen),
+                       patch.object(executor_module, 'time', FineClock()),
+                       patch('ok.core.start_controller.og', self.og), patch('ok.core.start_controller.communicate', signals),
                        patch('ok.core.events.communicate', signals),
                        patch('ok.task.task.og', self.og, create=True),
                        patch.object(StartController, 'check_device_error', return_value=None),
@@ -53,7 +70,7 @@ class StartCase(base.ExecutorLoopTests):
                        patch.object(rt, '_task_start_page',
                                     lambda frame, task: self.scene if self.scene in ('home', 'menu') else None),
                        patch('ok.device.capture_methods.child_session.INFO_TTL', -1),  # 等窗口的时间是模拟的
-                       patch.object(child_start, 'time', clock), patch.object(child_title, 'POLL', .002)):
+                       patch.object(child_start, 'time', clock), patch.object(child_title, 'time', clock), patch.object(child_title, 'POLL', .002)):
             mocker.start()
             self.addCleanup(mocker.stop)
         self.executor.feature_set = None
@@ -62,6 +79,11 @@ class StartCase(base.ExecutorLoopTests):
         type(self.manual).__module__ = 'src.tasks.CombatTask'  # 需要标题进入的任务
         rt.prepare_child_app(SimpleNamespace(task_executor=self.executor,
                                              app=SimpleNamespace(start_controller=self.controller)))
+
+    def listeners_closed(self):
+        for job in self.executor._job_queue:  # 与 OK 退出时相同，取消还没执行的
+            job.future.cancel()
+        self.assertEqual(self.keys.active, [])
 
     # ---- 替身 ----
     def close_game(self):
@@ -141,11 +163,17 @@ class StartCase(base.ExecutorLoopTests):
 
     def start(self, task=None):
         """点「开始」。模糊保持正在取帧时，带任务的开始会被 OK 直接排队，所以先让它停在两次运行之间。"""
-        self.pump._enabled = self.assist._enabled = task is None
-        self.until(lambda: self.executor.current_task is None or task is None)
+        if task is not None:
+            self.stop_triggers()
         result = self.controller.do_start(task)
         self.pump._enabled = self.assist._enabled = True
         return result
+
+    def stop_triggers(self):
+        """没有画面时模糊保持每次会等几秒，期间不会执行 job。"""
+        self.pump._enabled = self.assist._enabled = False
+        self.executor._wake_executor()
+        self.until(lambda: self.executor.current_task is None)
 
     def idle(self):
         """等自动进入结束。job 按提交顺序执行；只看 current_job 会漏掉已取出、还没开始的那一刻。"""
@@ -448,6 +476,175 @@ class WaitTests(StartCase):
         self.assertEqual(self.sent, [])
 
 
+class ShortF10Tests(StartCase):
+    """短按 F10：按下和松开都落在一次等待或命令里，读取按键状态看不到。"""
+
+    def tap_during(self, command, times=1):
+        """在第 times 次执行这条 agent 命令期间短按。"""
+        real, count = self.client.call, [0]
+
+        def call(cmd, **kwargs):
+            if cmd == command:
+                count[0] += 1
+                if count[0] == times:
+                    self.keys.tap()
+            return real(cmd, **kwargs)
+        self.client.call = call
+        self.addCleanup(setattr, self.client, 'call', real)
+
+    def refused(self, commands):
+        """启动停止：没有更多命令，正在等的任务取消，监听关闭。"""
+        other = SimpleNamespace(name='另一个排队的任务', enabled=True)
+        self.controller._add_pending(other)
+        self.assertFalse(self.start(self.manual))
+        self.assertFalse(self.controller.is_task_pending(other))
+        self.assertEqual((self.commands(), self.clicks), (commands, []))
+        self.assertFalse(self.manual.enabled or self.running.is_set())
+        self.assertEqual(self.keys.active, [])
+
+    def test_in_an_agent_command_before_anything_is_sent(self):
+        for command in ('window_info', 'launcher_info', 'ok_clear_stop'):
+            with self.subTest(command=command):
+                self.tap_during(command)
+                self.refused([])
+
+    def test_after_the_launcher_was_opened(self):
+        self.launcher = dict(NO_LAUNCHER)
+        self.tap_during('launch')
+        self.refused(['launch'])
+        self.assertIn('F10', self.emitted[-1])
+
+    def test_in_the_launcher_click(self):
+        self.tap_during('launcher_start')
+        self.delay = 20
+        self.refused(['launcher_start'])
+        self.assertLess(self.now, 5)
+
+    def test_in_a_sleep(self):
+        self.delay = 20
+        self.on_wait = lambda: self.now > 6 and self.keys.tap()
+        self.refused(['launcher_start'])
+        self.assertLess(self.now, 10)
+
+    def test_while_the_command_waits_for_the_connection(self):
+        """另一条命令占着连接：等到之后要重新核对，不能把等待期间已取消的启动发出去。"""
+        for launcher in (NO_LAUNCHER, STARTABLE):
+            with self.subTest(found=launcher['launcher_found']):
+                self.launcher = dict(launcher)
+                real = rt._ready_connection
+
+                def busy(client, identity, cmd):
+                    self.keys.tap()
+                    return real(client, identity, cmd)
+                with patch.object(rt, '_ready_connection', busy):
+                    self.refused([])
+
+    def test_while_ok_waits_for_the_device(self):
+        for error in ('not ready', None):  # 一直没就绪，或正好在这次检查里就绪
+            with self.subTest(error=error):
+                self.sent, self.now = [], self.now + 100
+
+                def check(controller):
+                    self.keys.tap()
+                    return error
+                with patch.object(StartController, 'check_device_error', check):
+                    self.refused(['launcher_start'])
+                self.assertEqual((self.executor.current_job, self.executor._job_queue), (None, []))
+                self.close_game()
+
+    def test_between_the_start_and_the_entry(self):
+        """自动进入还在排队，任务也在等：都不再开始。"""
+        self.scenes, hold, go = ['static'], threading.Event(), threading.Event()
+        self.stop_triggers()
+        self.executor.submit(lambda: hold.set() or go.wait(5))
+        self.assertTrue(hold.wait(5))
+        self.assertTrue(self.start(), self.emitted)
+        self.manual._enabled = True
+        self.keys.tap()
+        go.set()
+        self.idle()
+        self.until(lambda: not self.manual.enabled)
+        self.assertEqual((self.clicks, self.running.is_set()), ([], False))
+        self.assertIn('F10', self.alert.call_args.args[0])
+
+    def test_while_a_task_is_waiting_for_the_entry(self):
+        """自动进入正要让给等待的任务时按下：停止，任务也不再开始。"""
+        self.scenes, sleep, tapped = ['loading'], BaseTask.sleep, []
+
+        def tap(task, seconds):
+            sleep(task, seconds)
+            if self.executor.current_job is not None and not tapped:
+                tapped.append(True)
+                self.shown, self.manual._enabled = ['static'], True
+                self.keys.tap()
+        with patch.object(BaseTask, 'sleep', tap):
+            self.assertTrue(self.start())
+            self.until(lambda: tapped and not self.manual.enabled)
+            self.idle()
+        self.assertEqual((self.clicks, self.running.is_set()), ([], False))
+
+    def test_listener_is_closed_when_the_entry_cannot_be_queued(self):
+        closed = []
+        for submit in (Mock(side_effect=RuntimeError('busy')), Mock(side_effect=AttributeError)):
+            with patch.object(self.executor, 'submit', submit):
+                self.assertIsNone(child_start.request_entry(self.dm, SimpleNamespace(close=lambda: closed.append(1))))
+        self.assertEqual(closed, [1, 1])
+
+    def test_in_the_entry(self):
+        for command, times in (('ok_probe', 1), ('ok_probe', 5), ('ok_clear_stop', 2), ('move', 1)):
+            with self.subTest(command=command, times=times):
+                self.scenes, self.sent = ['static'], []
+                self.now += 100
+                self.tap_during(command, times)
+                self.assertTrue(self.start())
+                self.idle()
+                self.assertEqual(self.clicks, [])
+                self.assertIn('F10', self.alert.call_args.args[0])
+                self.close_game()
+
+    def test_the_automatic_start(self):
+        self.tap_during('launcher_info')
+        tab = self.ready()
+        tab._ok_autostart_thread.join(10)
+        self.idle()
+        self.assertEqual((self.sent, self.keys.active, self.keys.opened), ([], [], 1))
+
+    def test_listener_keeps_only_f10_presses(self):
+        made, pressed = [], []
+
+        class Listener:
+            def __init__(self, win32_event_filter):
+                self.filter, self.stopped = win32_event_filter, False
+                made.append(self)
+
+            def start(self):
+                pass
+            wait = start
+
+            def stop(self):
+                self.stopped = True
+        listen = self.real_listen
+        with patch.dict('sys.modules', pynput=SimpleNamespace(keyboard=SimpleNamespace(Listener=Listener))):
+            listener = listen(lambda: pressed.append(1))
+            for message, code in ((0x101, 0x79), (0x100, 0x78), (0x105, 0x79)):
+                self.assertFalse(listener.filter(message, SimpleNamespace(vkCode=code)))
+            self.assertEqual(pressed, [])
+            for message in (0x100, 0x104):
+                self.assertFalse(listener.filter(message, SimpleNamespace(vkCode=0x79)))
+            self.assertEqual(pressed, [1, 1])
+            with patch.object(child_start, '_listen_f10', listen):
+                watch = child_start.F10Watch()
+                self.assertFalse(watch.pressed)
+                made[-1].filter(0x100, SimpleNamespace(vkCode=0x79))
+                self.assertTrue(watch.pressed)
+                watch.close()
+                watch.close()
+            self.assertTrue(made[-1].stopped)
+        with patch.dict('sys.modules', pynput=None):  # 不能监听时仍可逐次读取
+            self.assertIsNone(listen(lambda: None))
+    real_listen = staticmethod(child_start._listen_f10)
+
+
 class EntryTests(StartCase):
     """启动后自动进入：排在执行器线程上，与任务共用同一份点击记录。"""
     scenes = None
@@ -573,6 +770,86 @@ class EntryTests(StartCase):
                 self.assertIn('松开后启动任务', self.alert.call_args.args[0])
                 self.client.call = real
                 self.client.state['down'] = []
+                self.close_game()
+
+    def test_switch_before_or_during_the_entry_sends_nothing_more(self):
+        """排队时用户选了 WGC：旧适配器还在，但不能再切窗口、清除停止或点击。每条命令之前都要核对。"""
+        self.stop_triggers()
+        # 切换还没执行时，执行器会一直停在两次常驻任务之间。由 job 清空列表：那时没有在遍历它。
+        self.executor.submit(self.executor.trigger_tasks.clear).future.result(15)
+        for moment in ('queued', 'round trip', 'ok_probe', 'window_info', 'front', 'failed refresh', 'F10'):
+            with self.subTest(moment=moment):
+                self.scenes, sent, real = ['static'], [], self.client.call
+                self.open_game()
+                self.client.state['foreground'], self.client.latched = False, False
+                switched, watch = [], SimpleNamespace(pressed=False, close=lambda: None)
+
+                def call(cmd, **kwargs):
+                    if switched:
+                        sent.append(cmd)
+                    reply = real(cmd, **kwargs)
+                    at = {'failed refresh': 'ok_probe', 'F10': 'window_info'}.get(moment, moment)
+                    if cmd == at and self.executor.is_executor_thread() and not switched:
+                        switched.append(True)
+                        if moment == 'failed refresh':
+                            self.break_refresh()
+                        elif moment == 'F10':
+                            watch.pressed = True
+                        else:
+                            self.dm._ok_switch_seq += 1  # 已经选择，刷新还没有执行
+                    return reply
+                self.client.call = call
+                jobs = []
+                with patch.object(self.og.executor, 'submit', lambda fn, name: jobs.append(fn) or SimpleNamespace(
+                        future=SimpleNamespace(add_done_callback=lambda done: None))):
+                    child_start.request_entry(self.dm, watch)
+                if moment == 'queued':
+                    self.dm.set_capture('WGC')
+                    self.assertIsInstance(self.dm.interaction, rt.ChildSessionAdapter)
+                    switched.append(True)
+                elif moment == 'round trip':  # 已经切回来：那次启动的自动进入仍作废
+                    self.switch('WGC')
+                    self.switch('ChildSession')
+                    switched.append(True)
+                self.assertFalse(self.executor.submit(jobs[0]).future.result(15))
+                self.assertTrue(switched)
+                self.assertEqual((set(sent) & {'ok_probe', 'front', 'ok_clear_stop', 'move', 'click'}, self.clicks),
+                                 (set(), []))
+                self.client.call = real
+                self.dm._ok_switch_seq = self.dm._ok_switch_applied_seq
+                self.dm.config.update(capture='ChildSession', interaction='ChildSession')
+                self.dm.handler.queue.clear()
+                self.dm.do_start(notify=False)
+                self.close_game()
+
+    def test_start_is_remembered_even_if_the_entry_could_not_run(self):
+        """自动进入一开始就停止，进程随后超过 2 分钟：加载画面仍不能放行任务。"""
+        for reason in ('key', 'no answer', 'switched'):
+            with self.subTest(reason=reason):
+                self.scenes, real = ['loading'], self.client.call
+                self.now += 100
+
+                def call(cmd, **kwargs):
+                    if cmd == 'ok_probe' and self.executor.current_job is not None:
+                        if reason == 'no answer':
+                            raise OSError('timed out')
+                        if reason == 'switched':
+                            self.dm._ok_switch_seq += 1
+                        return dict(real(cmd, **kwargs), down=[69] if reason == 'key' else [])
+                    return real(cmd, **kwargs)
+                self.client.call = call
+                self.assertTrue(self.start())
+                self.idle()
+                self.client.call = real
+                self.dm._ok_switch_seq = self.dm._ok_switch_applied_seq
+                self.assertEqual(self.client.state['game_age'], 300)
+                self.manual._enabled = True
+                self.executor.enqueue_onetime_task(self.manual)
+                self.until(lambda: self.executor.current_task is self.manual)
+                self.assertFalse(self.running.wait(.3))
+                self.assertEqual(self.dm.interaction._ok_title_started_pid, self.pid)
+                self.manual.disable()
+                self.until(lambda: self.executor.current_task is not self.manual)
                 self.close_game()
 
     def test_agent_that_does_not_answer_is_reported(self):

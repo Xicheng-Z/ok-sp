@@ -18,12 +18,53 @@ REOPEN_AFTER = 60.0      # 刚打开过启动器时，新的请求先等它出�
 ENTRY_JOB = 'child-title-entry'
 
 
+class F10Watch:
+    """从创建到 close() 一直记住按过 F10，短按落在等待或命令执行期间也不会漏掉。用完必须 close()。"""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._listener = _listen_f10(self._event.set)
+
+    @property
+    def pressed(self):
+        if rt._f10_pressed():  # 监听开始前就按住，或监听不可用
+            self._event.set()
+        return self._event.is_set()
+
+    def close(self):
+        listener, self._listener = self._listener, None
+        if listener is not None:
+            listener.stop()
+
+
+def _listen_f10(pressed):
+    """与本机启动相同：只记录 F10 按下，不拦截按键。监听不可用时返回 None，只剩逐次读取。"""
+    def watch(message, key):
+        if message in (0x100, 0x104) and key.vkCode == rt.F10_VK:
+            pressed()
+        return False
+    try:
+        from pynput import keyboard
+        listener = keyboard.Listener(win32_event_filter=watch)
+        listener.start()
+        listener.wait()
+        return listener
+    except Exception as error:
+        _log(f'无法监听 F10，改为逐次读取：{type(error).__name__}')
+        return None
+
+
+class StartStopped(rt.InputNotSent):
+    """发送前已经取消、按过 F10 或断开。没有发送。"""
+
+
 class GameStart:
     """一个设备管理器的启动记录，不随适配器重建丢失。lock 保证手动开始和连接后自动启动不同时进行。"""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.session, self.sent = None, {}  # 命令 -> 发送时间，只对这个子会话有效
+        self.launched = None                # (子会话, 窗口就绪的时间)，等标题进入认领给游戏进程
 
     @classmethod
     def of(cls, dm):
@@ -45,12 +86,22 @@ class GameStart:
         self.sent.pop(cmd, None)
 
 
+def launch(seconds):
+    """(启动记录, launched)：刚由本程序启动、还没有认领给游戏进程的那次启动。"""
+    from ok import og
+    record = getattr(getattr(og, 'device_manager', None), '_ok_game_start', None)
+    launched = record and record.launched
+    if launched and time.monotonic() - launched[1] >= seconds:
+        launched = record.launched = None
+    return record, launched
+
+
 class StartRequest:
     """一次启动请求。同一条命令最多发送一次；没有收到结果也算已发送。"""
 
-    def __init__(self, record, client):
+    def __init__(self, record, client, stopped=lambda: False):
         info = client.agent_info() or {}
-        self.record, self.client, self.sent = record, client, set()
+        self.record, self.client, self.stopped, self.sent = record, client, stopped, set()
         self.identity = SimpleNamespace(agent_pid=info.get('pid'), session=info.get('session'))
 
     def send(self, cmd, **kwargs):
@@ -58,9 +109,12 @@ class StartRequest:
         if cmd in self.sent:
             raise rt.InputNotSent('这次启动已经发送过同一条命令，没有重复发送。')
         self.sent.add(cmd)
-        self.record.note(self.identity.session, cmd)
         try:
-            reply = rt._send_once(self.client, self.identity, cmd, kwargs)
+            with rt._ready_connection(self.client, self.identity, cmd):  # 等连接时也可能取消，连上后再核对
+                if self.stopped():
+                    raise StartStopped('启动已停止，没有发送。')
+                self.record.note(self.identity.session, cmd)
+                reply = rt._send_once(self.client, self.identity, cmd, kwargs)
         except rt.InputUnclear as error:
             _log(f'{cmd} 结果不明，只等待，不重发：{error}')
             return None
@@ -97,26 +151,39 @@ def wait_for_window(client, stopped, timeout=WINDOW_TIMEOUT):
     return False, None
 
 
-def request_entry(dm):
-    """游戏由这里启动后，在 OK 的执行器线程上自动从标题画面进入游戏。不等结果。"""
+def request_entry(dm, f10):
+    """游戏由这里启动后，在 OK 的执行器线程上自动从标题画面进入游戏。不等结果；f10 由这里负责关闭。"""
     from ok import og
-    executor = getattr(og, 'executor', None)
-    if executor is None:
-        return None
+    executor, switch = getattr(og, 'executor', None), getattr(dm, '_ok_switch_seq', 0)
     try:
-        return executor.submit(lambda: enter_after_start(dm, executor), name=ENTRY_JOB)
-    except Exception as error:  # 执行器被独占
+        job = executor.submit(lambda: enter_after_start(dm, executor, switch, f10), name=ENTRY_JOB)
+    except Exception as error:  # 执行器被独占或不存在
         _log(f'没有自动进入游戏：{error}')
+        f10.close()
         return None
+    job.future.add_done_callback(lambda _: f10.close())
+    return job
 
 
-def enter_after_start(dm, executor):
+def enter_after_start(dm, executor, switch, f10):
     from src.child_title import TitleEntry
     adapter = dm.interaction
+
+    def current():
+        """排队期间用户可能切换了截图方式，而旧适配器要到刷新后才换掉。"""
+        return getattr(dm, '_ok_switch_seq', 0) == switch and rt._ok_active_child_adapter(adapter)
+
+    def proceed():
+        if f10.pressed:
+            raise RuntimeError('按下 F10，没有继续进入游戏。')
+        return current()
     if not isinstance(adapter, rt.ChildSessionAdapter):
-        return False  # 已经断开或切换
-    entry = TitleEntry(adapter, _entry_task(executor), started=True)
+        return False
+    entry = TitleEntry(adapter, _entry_task(executor, f10), f10=f10)
     try:
+        # 每条命令之前都重新核对：上一条可能等了很久。
+        if not proceed():
+            return False
         # 先看玩家有没有在操作：切到前台可能模拟按键，清除锁存会抹掉刚按下的 F10。
         probe = adapter.client.try_call('ok_probe')
         if probe is None:
@@ -124,18 +191,31 @@ def enter_after_start(dm, executor):
         if probe.get('down') or probe.get('stopped_before'):
             raise RuntimeError('检测到按键、鼠标操作或安全停止，没有切换窗口。松开后启动任务即可继续进入。')
         window = adapter.hwnd_window
-        if not window.is_foreground():
+        front = window.is_foreground()
+        if not proceed():
+            return False
+        if not front:
             window.bring_to_front()  # 启动器可能还在前面。与 OK 开始任务前的做法相同，只做一次
+            if not proceed():
+                return False
         adapter.on_run()
         return entry.run()
     except RuntimeError as error:
+        if f10.pressed:
+            drop_waiting(executor)
         view = getattr(getattr(dm, '_ok_child_tab', None), 'view', None)
         if getattr(view, 'is_connected', True):  # 用户自己断开子会话时不提示
             rt._switch_user_message(f'自动进入游戏已停止：{error}')
         return False
 
 
-def _entry_task(executor):
+def drop_waiting(executor):
+    """按过 F10：正在等的任务也不再开始，否则会接着点标题。与本机启动相同。"""
+    for task in rt._onetime_tasks(executor):
+        task.disable()
+
+
+def _entry_task(executor, f10):
     """标题进入用到的识别和等待方法来自 OK 的 BaseTask；这个任务不登记，界面上看不到。"""
     from ok import BaseTask
     from ok.task.exceptions import TaskDisabledException
@@ -146,6 +226,8 @@ def _entry_task(executor):
         def sleep(self, seconds):
             super().sleep(seconds)
             self.was_paused = self.was_paused and executor.paused
+            if f10.pressed:
+                return  # 不让给任务，由标题进入停止并取消等待的任务
             # 有任务在等时让给它：它会接着同一份记录进入，界面上也能停止和看到进度。
             if rt._onetime_tasks(executor) or executor.paused and not self.was_paused:
                 raise TaskDisabledException()
