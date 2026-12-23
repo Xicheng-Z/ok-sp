@@ -553,7 +553,8 @@ class AutoStartTests(SwitchCase):
         for mocker in (patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'),
                        patch.dict('sys.modules', {'ok.child_session.win_api': win_api}),
                        patch('ok.child_session.win_api', win_api, create=True),
-                       patch.object(rt._AutoLaunchController, '_wait_until_started_window_stable', return_value=True)):
+                       patch('src.child_start.wait_for_window', return_value=(True, None)),
+                       patch('src.child_start.request_entry')):
             mocker.start()
             self.addCleanup(mocker.stop)
 

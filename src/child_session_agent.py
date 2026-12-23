@@ -253,7 +253,7 @@ def _agent_probe(agent, req):
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
               "match_count": 0, "match_hwnds": [], "target_matches_spec": False,
-              "game_class": "", "game_pid": 0, "game_exe": "", "cursor": None,
+              "game_class": "", "game_pid": 0, "game_exe": "", "game_age": None, "cursor": None,
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
               "point_clear": False, "cursor_at_point": False, "down": []}
     for vk in _VK_LIST:
@@ -293,6 +293,10 @@ def _agent_probe(agent, req):
             game_exe = os.path.basename(psutil.Process(game_pid).exe())
         except Exception:
             game_exe = ""
+        try:
+            result["game_age"] = int(time.time() - psutil.Process(game_pid).create_time())
+        except Exception:
+            pass  # 只用来判断是否刚启动
         result.update({"exists": bool(visible and not iconic and width > 0 and height > 0),
                        "visible": visible, "iconic": iconic,
                        "title": win32gui.GetWindowText(hwnd) or "",

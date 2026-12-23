@@ -17,7 +17,9 @@ from src import child_session_runtime as rt
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
 
-LOAD_TIMEOUT = 300.0     # 开始等待或每次点击后，等到下一步的上限
+LOAD_TIMEOUT = 300.0     # 开始等待、每次点击后，等到下一步的上限
+START_TIMEOUT = 600.0    # 刚启动的游戏第一次出现标题或大世界的上限：首次启动可能要编译着色器
+YOUNG_PROCESS = 120      # 进程启动不到这么多秒时，认不出的画面按加载处理
 AWAY_TIMEOUT = 120.0     # 从未点击过的进程离开标题后，等大世界或主菜单的上限，与本机启动的载入时限相同
 GAME_TIMEOUT = 10.0      # 已认出是游戏内画面、但不是大世界或主菜单时的上限；加载画面不会认成这一类
 ENTERED_TIMEOUT = 60.0   # 同上，但这个进程已点击过：刚进入时可能有奖励或公告弹窗，留时间让玩家关闭
@@ -150,8 +152,9 @@ def same_view(before, after):
 class TitleEntry:
     """一次任务启动前的标题进入。先读画面，看到标题或读不出画面时才创建输入驱动。"""
 
-    def __init__(self, adapter, task):
-        self.adapter, self.task = adapter, task
+    def __init__(self, adapter, task, *, started=False):
+        """started：游戏刚由本程序启动，必须等到标题或大世界、主菜单。"""
+        self.adapter, self.task, self.started = adapter, task, started
         self.gate = FrameGate()
         self.driver = None
         self.prompt = None          # 上一次看到的提示位置；标题上没有其他变化时，提示闪烁不清空
@@ -164,12 +167,14 @@ class TitleEntry:
 
     def run(self):
         """返回 True 表示已确认进入游戏；False 表示没有遇到标题，任务照常开始。"""
-        if self.adapter._ok_title_seen_pid:
+        if self.started or self.adapter._ok_title_started_pid or self.adapter._ok_title_seen_pid:
             pid, owner = self.current_process()
             # agent、子会话或窗口更换后，新的游戏进程可能恰好用了相同的 PID，需要重新确认。
             if (pid, owner) == (self.adapter._ok_title_entered_pid, self.adapter._ok_title_entered_by):
                 return False
-            if pid == self.adapter._ok_title_seen_pid:
+            if self.started:
+                self.adapter._ok_title_started_pid = pid
+            if pid in (self.adapter._ok_title_started_pid, self.adapter._ok_title_seen_pid):
                 self.open()
         try:
             while True:
@@ -243,7 +248,7 @@ class TitleEntry:
         if state == 'title':
             kind, point = title_target(boxes)
             return kind or 'title', point
-        if state in ('game', 'other') and self.record('_ok_title_seen_pid'):
+        if state in ('game', 'other') and self.must_confirm():
             page = rt._task_start_page(frame, self.task)
             if page:
                 return 'page', page
@@ -290,8 +295,14 @@ class TitleEntry:
                 self.confirm_entered()
                 self.note(f'已确认进入游戏（{value}）')
                 return True
-        elif not self.record('_ok_title_seen_pid') and self.last and before is not None:
-            return False  # 连续两张可用画面都不是标题，且这个进程没有出现过标题
+        elif not self.must_confirm() and self.last and before is not None:
+            # 连续两张可用画面都不是标题，且这个进程没有出现过标题。
+            if 'other' not in (kind, before[0]) or not self.just_launched():
+                return False
+            self.open()
+            self.adapter._ok_title_started_pid = self.driver.identity.pid
+            self.extend()
+            return None
         if on_title and self.page_seen:
             if before is not None and before[0] in ON_TITLE:
                 self.give_up(Kind.STOPPED, RETURNED if self.sent() else PAGE_ON_TITLE)
@@ -319,7 +330,8 @@ class TitleEntry:
         if seconds and frames >= MIN_FRAMES and now - since >= seconds:
             self.give_up(Kind.UNRECOGNIZED)
         # 加载画面和认不出的游戏画面分不开：点击过的进程按载入时限等，没点击过的用较短的时限。
-        if situation == 'other' and not self.sent() and now - self.away_since >= AWAY_TIMEOUT:
+        if (situation == 'other' and self.record('_ok_title_seen_pid') and not self.sent()
+                and now - self.away_since >= AWAY_TIMEOUT):
             self.give_up(Kind.UNRECOGNIZED)
 
     # ---- 输入 ----
@@ -355,7 +367,25 @@ class TitleEntry:
         if self.driver is None:
             self.driver = self.adapter._new(False)
             self.last = None
+            self.extend()
             self.note('等待标题画面或大世界、主菜单')
+
+    def must_confirm(self):
+        """这个进程刚启动或出现过标题：确认大世界或主菜单后才能开始任务。"""
+        return self.record('_ok_title_started_pid') or self.record('_ok_title_seen_pid')
+
+    def just_launched(self):
+        """游戏进程是否刚启动，例如玩家自己点了启动器。旧 agent 不提供时间时按不是处理。"""
+        try:
+            age = self.adapter.client.call('ok_probe').get('game_age')
+        except Exception:
+            return False
+        return isinstance(age, int) and age < YOUNG_PROCESS
+
+    def extend(self):
+        """刚启动、还没有出现过标题的进程用较长的上限。"""
+        if self.record('_ok_title_started_pid') and not self.record('_ok_title_seen_pid'):
+            self.deadline = time.monotonic() + START_TIMEOUT
 
     def check(self):
         """只读核验窗口、agent、前台、F10 和时限。"""
@@ -365,7 +395,7 @@ class TitleEntry:
 
     def wait(self):
         started = time.monotonic()
-        seconds = POLL + .13 * (self.streak[2] % 4)  # 间隔略有变化，避免每次都碰上提示闪灭的时候
+        seconds = POLL * (1 + self.streak[2] % 4 / 3)  # 间隔略有变化，避免每次都碰上提示闪灭的时候
         self.task.sleep(seconds)
         self.skip_pause(time.monotonic() - started - seconds)
 

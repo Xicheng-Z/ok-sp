@@ -60,8 +60,11 @@ class EnterTests(TitleCase):
         for scene in ('home', 'menu', 'battle'):
             with self.subTest(scene=scene):
                 self.play(scene)
+                before = self.now
                 self.launch()
-                self.assertEqual(self.game.names(), ['ok_clear_stop'])
+                self.assertLessEqual(len(self.game.names()), 2)
+                self.assertEqual(set(self.game.names()) - {'ok_clear_stop', 'ok_probe'}, set())  # 最多一次只读核验
+                self.assertLess(self.now - before, 2)
 
     def test_tasks_outside_the_list_and_the_host_never_enter(self):
         class Preview(Task):
@@ -281,7 +284,7 @@ class OnceTests(TitleCase):
         self.assertEqual(self.game.clicks, [PROMPT_POINT])
 
     def test_title_appearing_after_the_task_began(self):
-        """任务开始时还是加载画面：运行中不点击，下一次启动才处理，两次点击各一次。"""
+        """认不出的画面放行了任务，随后出现标题：运行中不点击，下一次启动才处理，两次点击各一次。"""
         game = self.play('loading')
         task = self.launch()
         game.show('static')
@@ -441,6 +444,56 @@ class LimitTests(TitleCase):
         self.play('static', 'home', 'static')
         task = self.refuse('没有发送点击')
         self.assertNotIn('又回到', task.info['结果'])
+        self.assertEqual(self.game.clicks, [])
+
+
+class ColdStartTests(TitleCase):
+    """进程刚启动：有画面的加载页不能放行任务。"""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(child_title, 'LOAD_TIMEOUT', 300.))
+        self.frame_cost = 2
+
+    def young(self, *frames, age=20):
+        self.play(*frames)
+        self.game.state['game_age'] = age
+        return self.game
+
+    def test_task_waits_through_a_long_loading_page(self):
+        self.young(*['loading'] * 120, 'static').after = [['prompt'], ['loading', 'home']]
+        self.assertEqual(self.launch().runs, 1)
+        self.assertGreater(self.now, 300)
+        self.assertEqual(self.game.clicks, [WAKE_POINT, PROMPT_POINT])
+        self.assertEqual(self.adapter._ok_title_entered_pid, 88)
+
+    def test_wait_is_bounded_with_advice(self):
+        self.young('loading')
+        self.refuse('回到大世界或主菜单')
+        self.assertTrue(600 < self.now < 620)
+        self.assertEqual(self.game.clicks, [])
+
+    def test_next_task_is_not_released_by_the_loading_page(self):
+        self.start(patch.object(child_title, 'START_TIMEOUT', 30.))
+        self.young('loading')
+        self.refuse('回到大世界或主菜单')
+        self.game.state['game_age'] = 1000
+        self.refuse('回到大世界或主菜单')
+        self.game.show('home')
+        self.launch()
+
+    def test_older_process_or_agent_without_the_time_starts_at_once(self):
+        for age in (child_title.YOUNG_PROCESS, 5000, None):
+            with self.subTest(age=age):
+                before = self.now
+                self.young('loading', age=age)
+                self.launch()
+                self.assertLess(self.now - before, 10)
+
+    def test_young_process_already_in_the_world(self):
+        self.young('home')
+        self.launch()
+        self.assertLess(self.now, 15)
         self.assertEqual(self.game.clicks, [])
 
 

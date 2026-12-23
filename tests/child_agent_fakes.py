@@ -51,6 +51,13 @@ class WireClient:
             self._sock = self._reader = _Wire(self)
             self._agent = info['pid'], info['port']
 
+    def try_call(self, cmd, **kwargs):
+        try:
+            reply = self.call(cmd, **kwargs)
+        except Exception:
+            return None
+        return None if reply.get('error') else reply
+
     def close(self):
         self._sock = self._reader = self._agent = None
 
@@ -72,7 +79,7 @@ class FakeAgentClient(WireClient):
             'agent_pid': 12, 'session': 2, 'elevated': True, 'exists': True, 'hwnd': GAME_HWND,
             'title': 'SilverPalace ', 'width': size[0], 'height': size[1], 'visible': True, 'iconic': False,
             'foreground': True, 'match_count': 1, 'match_hwnds': [GAME_HWND], 'target_matches_spec': True,
-            'game_class': rt.GAME_CLASS, 'game_pid': 88, 'game_exe': rt.GAME_EXE,
+            'game_class': rt.GAME_CLASS, 'game_pid': 88, 'game_exe': rt.GAME_EXE, 'game_age': 1000,
             'cursor_client': [500, 400], 'cursor_inside': True, 'cursor_on_game': True,
             'point_clear': True, 'cursor_at_point': True, 'down': [], 'safety_stop': False,
         }
