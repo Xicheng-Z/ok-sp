@@ -762,6 +762,23 @@ class ExecutorLoopTests(SwitchCase):
         self.fail(f'等待超时：{self.executor.current_task} 暂停={self.executor.paused} {self.dm.interaction} '
                   f'{self.dm.capture_method} 线程={self.executor.thread.is_alive()}')
 
+    def test_capture_lost_just_before_the_foreground_check_keeps_the_assist_on(self):
+        """实时辅助刚取到画面，刷新失败就撤掉了截图方式：算不在前台，不能报错后被框架保存为关闭。"""
+        from src.tasks.AssistTask import Assist
+        checks = []
+
+        def lost(task):
+            with patch.object(self.dm, 'capture_method', None):
+                result = Assist.on_foreground(task)
+            checks.append(1)
+            return result
+        with patch.dict('sys.modules', {'win32gui': SimpleNamespace(GetForegroundWindow=lambda: 0)}), \
+                patch.object(type(self.assist), 'on_foreground', lost):
+            self.until(lambda: len(checks) >= 3 or not self.assist._enabled)
+        self.assertTrue(self.assist._enabled)
+        self.assertEqual(self.assist.config, {'_enabled': True})
+        self.assertFalse(self.fighting.is_set())
+
     def start_fight(self):
         self.fight.set()
         self.assertTrue(self.fighting.wait(5))
