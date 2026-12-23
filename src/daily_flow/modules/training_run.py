@@ -540,7 +540,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
     if locked_detail(frame, hit):
         return _difficulty(frame,task,hit,target,None)
-    return unknown if key else training_targets.recognize(frame, task, hit, target)
+    return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
 
 
 def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None,
@@ -1376,14 +1376,14 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             near_hint = None
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
-                         bright_key=bright_key if reward else None)
+                         bright_key=bright_key)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):
             near_hint = view.reward_marker
         if navigable and not reward and (view.page == 'unknown'
                                          or leaving and view.page in ('open_prompt', 'gate_walk')):
             from src.daily_flow.modules.training_nav import navigation_scene
-            view = navigation_scene(frame, task, features, hit)
+            view = navigation_scene(frame, task, features, hit, bright_key)
         guard()
         if reward:
             try:
