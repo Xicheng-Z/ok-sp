@@ -113,14 +113,17 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
     gateway.journal.assert_clear()
     gate = FrameGate()
 
-    def look():
+    def running():
         lease.assert_valid()
         check_task_runtime(task)
         if gateway.expired():
             raise RuntimeError('超过总超时，停止开箱')
         check()
+
+    def look():
+        running()
         view = recognise(gate.accept(task.next_frame(), task.executor, client_size=driver.size))
-        check()
+        running()  # 识别期间任务可能已停止、超时或失去租约，这张证据就不能再用
         return view
 
     view = look()
@@ -162,8 +165,8 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
             if not track.same(view):
                 break
             state = view.chests[track.index].state if view.page == WORLD else State.UNKNOWN
-            if state is State.UNOPENED and opened:
-                opened = False  # 读数前后矛盾，不采信
+            if state is State.RESTRICTED or (state is State.UNOPENED and opened):
+                opened = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
                 break
             gained = view.reward if view.page == WORLD and view.reward_owner == track.index else UNKNOWN
             hits = {fact: hits.get(fact, 0) + 1 for fact in (state, gained)}

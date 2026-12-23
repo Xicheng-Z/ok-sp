@@ -353,6 +353,21 @@ class ResultTests(Scene):
     def test_opened_then_unopened_is_a_contradiction(self):
         self.assert_kept(self.play([READY], [after(), after(), after(U, U, U)]), opened=False, reward=co.UNKNOWN)
 
+    def test_restricted_after_the_press_is_a_contradiction(self):
+        # 操作前确认是可直接打开的箱子，操作后却读成受限：读数互相矛盾，不能清除记录。
+        got = dict(reward=co.RECEIVED)
+        for name, frames in {
+                '看似已开之后': [after(), after(), after(U, R, U, **got), after(U, R, U, **got)],
+                '已开之前': [after(U, R, U), after(**got), after(**got)],
+                '只出现一帧': [after(), after(), after(U, R, U), after(**got), after(**got)]}.items():
+            with self.subTest(name):
+                self.keyboard = Keyboard()
+                self.journal.path.unlink(missing_ok=True)
+                result = self.play([READY], frames)
+                self.assert_released()
+                self.assertEqual((result.opened, result.pending), (False, True))
+                self.assertTrue(self.journal.has_pending())
+
     def test_opened_survives_later_loss_of_tracking(self):
         self.assert_kept(self.play([READY], [after(), after(), View()]), opened=True, reward=co.UNKNOWN)
 
@@ -445,6 +460,25 @@ class InterruptionTests(Scene):
                     self.play([READY], [after(reward=co.RECEIVED)], on_read=lambda s: s.sent and end(s))
                 self.assert_released()
                 self.assertEqual(self.reads_after, 1)
+                self.assertIn('核验中断', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
+
+    def test_run_ending_while_the_deciding_frame_is_recognised_keeps_the_record(self):
+        # 第二张证据帧还在识别时任务停止、租约失效或超时：这张证据不能用来清除记录。
+        def cancel():
+            raise Stopped
+        for name, end in {'总超时': lambda s: setattr(s.gateway, 'deadline', 0),
+                          '租约失效': lambda s: s.lease.release(),
+                          '任务停止': lambda s: setattr(s.gateway.task, 'check_runtime', cancel)}.items():
+            with self.subTest(name):
+                self.keyboard, self.reads_after = Keyboard(), 0
+                self.lease.release()
+                self.lease = self.leases.acquire()
+                self.addCleanup(self.lease.release)
+                self.journal.path.unlink(missing_ok=True)
+                with self.assertRaises((RuntimeError, Stopped)):
+                    self.play([READY], [after(reward=co.RECEIVED)], on_read=lambda s: s.reads_after == 2 and end(s))
+                self.assert_released()
+                self.assertEqual(self.reads_after, 2)
                 self.assertIn('核验中断', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
 
     def test_lost_lease_or_expired_run_stops_before_the_press(self):
