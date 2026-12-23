@@ -1637,11 +1637,12 @@ class ChildInputPointerTests(unittest.TestCase):
         driver.move(600, 500)
         self.assertEqual(driver.point, (600, 500))
         self.assertIn("mouse_down", client.names())
-        # Cursor drift/occlusion at the held target is rejected by idle/guard check while button remains owned.
+        # Cursor drift/occlusion at the held target is rejected and the button is released at once.
         client.state["cursor_at_point"] = False
         with self.assertRaisesRegex(RuntimeError, "偏移|遮挡"):
             driver.check()
-        self.assertEqual(driver._held_buttons, {"left"})
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.names()[-1], "mouse_up")
         adapter.on_destroy()
         self.assertEqual(driver.point, None)
         self.assertEqual(driver._held_buttons, set())
