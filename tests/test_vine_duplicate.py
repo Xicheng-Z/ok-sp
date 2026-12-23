@@ -187,7 +187,7 @@ class ProtectionTests(unittest.TestCase):
                 self.assertEqual(recog._scan(frame, None, 8), (cards, ()))
 
     def test_unique_hands_never_reach_the_new_check(self):
-        with patch.object(recog, '_corner', new=lambda *a: self.fail('没有重复牌面时不应核对')):
+        with patch.object(recog, '_twin_conflicts', new=lambda *a: self.fail('没有重复牌面时不应核对')):
             cards = ('aR', 'kG', 'qB', 'jY', 'tR', '9B', '8G', '7Y')
             self.assertEqual(read(table(cards, (1, 2))), (cards, (1, 2)))
 
@@ -631,6 +631,7 @@ class ReplaySlotTests(unittest.TestCase):
         self.assertEqual([s['槽'] for s in rows[1]['牌位'] if s['抬起']], [4])
         self.assertEqual(rows[2]['牌位'][1]['改后'], '与第 1 槽牌角明暗不一致')
         self.assertEqual(rows[2]['改后']['原因'], '手牌未读全')
+        self.assertEqual((rows[2]['牌位'][1]['依据'], rows[2]['牌位'][1]['抬起']), ('未采用', None))
 
     def test_disagreeing_template_reading_is_explained(self):
         # 模板匹配与牌角读法不一致：整手判定为未读全时，牌位须指出是哪一槽。

@@ -58,7 +58,7 @@ class RecognitionTests(unittest.TestCase):
                 self.assertEqual(recog.read_hand(frame, _hit(cards, selected), len(cards)),
                                  (cards, selected))
                 self.assertIsNone(recog.read_hand(frame[:-1], _hit(cards, selected), len(cards)))
-        self.assertIsNone(recog.read_hand(frame, _hit(CARDS), 10))
+        self.assertIsNone(recog.read_hand(frame, _hit(CARDS), 12))
         with patch.object(recog, '_templates', return_value=None):
             self.assertIsNone(recog.read_hand(frame, _hit(CARDS), 9))
 
