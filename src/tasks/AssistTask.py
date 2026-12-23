@@ -34,8 +34,8 @@ class Assist(TriggerTask):
 
     def on_foreground(self):
         import win32gui
-        window = self.executor.method.hwnd_window
-        return bool(window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
+        window = getattr(self.executor.method, 'hwnd_window', None)  # 刷新失败会撤掉截图方式
+        return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def picture(self):
         from src.resolution import normalize_frame, unsupported_reason
