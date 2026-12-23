@@ -19,9 +19,13 @@ TWIN_SHIFT = 10     # 两处牌角相对各自牌位的偏移之差（像素）
 TWIN_LEVEL = 20     # 两处牌角墨色、纸色之差（0～255）
 TWIN_DIM = 30       # 墨色与纸色同向变化（整张牌变暗或变亮）时纸色之差的上限；重影透出底色时两者反向
 # 牌顶被上方亮底连成一片时，改由牌角、牌身和牌底判断（#198），见 _rest_state。只在牌顶已超出容差时使用。
+# 实机启用 #198 规则（_rest_state 和 CORNER_LIMIT）的手牌数。只收牌底位置有实机画面依据的张数：
+# 十一张来自上游 before/raised 两张实机图。八、九张只按合成画面核对，实机仍按原规则拒绝，
+# 只在 vine-table 离线试算。停机原图逐槽核对抬起和落下都一致后，才把对应张数加进来。
+LIVE_REST_COUNTS = frozenset({11})
 RAISED_TOP, LOWERED_TOP = 742, 809
 REST_SHIFT = 4      # 牌角离停稳位置的纵向偏移（像素），比牌顶的 10 像素容差更严；移动中的牌会超出
-CORNER_LIMIT = 10   # 牌顶正常时牌角的纵向偏移上限，与牌顶容差相同；普通手牌也核对
+CORNER_LIMIT = 10   # 牌顶正常时牌角的纵向偏移上限，与牌顶容差相同
 REST_PAPER, REST_INK = 225, 90      # 牌角纸色下限、墨色上限，排除半透明重影
 
 
@@ -361,6 +365,8 @@ def _read_slot(frame, hit, count, i, top, templates):
     x = _slot_x(count, i)
     up = top is not None and top < 809 - 15
     if _top_off(top):
+        if count not in LIVE_REST_COUNTS:
+            return None, up, '牌顶不在抬起或落下的位置'
         # 发牌、抬起或落下途中，或亮底接在牌顶上方：只有其他证据一致时才继续。
         rest, why = _rest_state(frame, x, top, templates)
         if rest is None:
@@ -383,7 +389,7 @@ def _read_slot(frame, hit, count, i, top, templates):
         return MASKED, up, ''
     if not rank or not suit:
         return None, up, '点数或花色未读出'
-    if abs(_corner(frame, x, y, templates[prefix][rank])[1]) > CORNER_LIMIT:
+    if count in LIVE_REST_COUNTS and abs(_corner(frame, x, y, templates[prefix][rank])[1]) > CORNER_LIMIT:
         # 上方亮底可使移动中的牌看起来牌顶到位（#198）：牌角须在同一容差内。
         return None, up, '牌顶与牌角位置不一致'
     return rank+suit, up, ''

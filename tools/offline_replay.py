@@ -420,12 +420,19 @@ def table_images(source, box):
         yield index, item
 
 
+OFFLINE_ONLY = '（仅离线，实机未启用）'
+
+
 def table_slots(image, hand_size, hit):
     """逐牌位的读牌结果，不含牌面。改前：牌顶超出容差（#198 之前）或同牌面的牌
     出现第二次（#196 之前）时整手拒绝。"""
+    from unittest.mock import patch
     from src.daily_flow.modules import vine_recog
-    rows, stopped = vine_recog.slot_report(image, hand_size, hit), False
-    for row in rows or ():
+    read = ('已读出', '灰纹牌')
+    live = [row['结果'] for row in vine_recog.slot_report(image, hand_size, hit) or ()]
+    with patch.object(vine_recog, 'LIVE_REST_COUNTS', new=vine_recog.HAND_COUNTS):
+        rows, stopped = vine_recog.slot_report(image, hand_size, hit), False
+    for row, now in zip(rows or (), live):
         after = row.pop('结果')
         before = '未读到（整手已拒绝）' if stopped else after
         if not stopped and after == '牌顶与牌角位置不一致':
@@ -434,7 +441,11 @@ def table_slots(image, hand_size, hit):
             before = '拒绝：牌顶不在抬起或落下的位置'
         elif not stopped and '同牌面' in row:
             before = f"拒绝：与第 {row['同牌面']} 槽牌面相同"
-        stopped = stopped or before not in ('已读出', '灰纹牌')
+        stopped = stopped or before not in read
+        if after in read and now not in read:
+            after += OFFLINE_ONLY
+        elif after not in read and now in read:
+            after = f'{now}（离线规则不采用：{after}，实机未启用）'
         row |= {'改前': before, '改后': after}
     return rows
 
@@ -442,7 +453,8 @@ def table_slots(image, hand_size, hit):
 def table_report(images, features, hand_size=8):
     """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。
 
-    改前指 #187、#196、#198 之前：没有弃牌按钮局部复核，手牌中有两张牌面相同或一张牌顶超出容差时整手拒绝。"""
+    改前指 #187、#196、#198 之前：没有弃牌按钮局部复核，手牌中有两张牌面相同或一张牌顶超出容差时整手拒绝。
+    #198 的规则对所有张数都试算；实机未启用的张数，读得出时标明「仅离线」。"""
     from unittest.mock import patch
     from src.daily_flow.activities import Feature, unique_hit
     from src.daily_flow.modules import vine, vine_recog
@@ -452,7 +464,7 @@ def table_report(images, features, hand_size=8):
             return unique_hit(image, features, Feature(prefix+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
         return hit
 
-    def judge(image, review):
+    def judge(image, review, trial=False):
         hit = matcher(image, 'sp_auto_')
 
         # 没有 OCR：8 张由模板确认，9/11 张按 --hand-size；分数不核对。
@@ -462,15 +474,22 @@ def table_report(images, features, hand_size=8):
             data = vine_recog.read_hand(*args)
             known = [c for c in data[0] if c != vine_recog.MASKED] if data else []
             return data if len(set(known)) == len(known) else None
+        def pick_unraised(cards, *args):
+            # 只核对识别，不评价出牌：不走策略，它在没有比分时不收十一张。
+            up = {i for i, y in enumerate(tops) if y is not None and y < 794}
+            return 'play', (next(i for i, c in enumerate(cards) if c != vine_recog.MASKED and i not in up),), '', 0
+        started = vine_recog._start(image, hand_size)
+        tops = started[0] if started else ()
         player = vine.Player()
+        player.strategy.decide = pick_unraised
         # 单帧没有上一次确认的次数。这里取笔画读数本身，实机还须与应有次数一致。
         known = vine_recog.discard_count(image)
         with patch.object(vine, '_text', new=text), \
                 patch.object(vine.Player, '_known_discards', new=lambda self: known), \
                 (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)), \
                 (nullcontext() if review else patch.object(vine, 'read_hand', new=unique_only)), \
-                (nullcontext() if review else patch.object(vine_recog, '_rest_state', new=lambda *args: (None, ''))), \
-                (nullcontext() if review else patch.object(vine_recog, 'CORNER_LIMIT', new=99)):
+                patch.object(vine_recog, 'LIVE_REST_COUNTS', new=(
+                    vine_recog.HAND_COUNTS if trial else vine_recog.LIVE_REST_COUNTS if review else ())):
             try:
                 state = player.step(image, SimpleNamespace(), hit)
             except RuntimeError as error:
@@ -500,7 +519,10 @@ def table_report(images, features, hand_size=8):
         scores['弃牌次数笔画'] = {'读数': digit and digit[0], '得分': digit and round(float(digit[1]), 4),
                             '阈值': vine_recog.DIGIT_EDGE, '领先': digit and round(float(digit[2]), 4),
                             '领先阈值': vine_recog.DIGIT_MARGIN, '采用': vine_recog.discard_count(image) is not None}
-        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True),
+        after, trial = judge(image, True), judge(image, True, trial=True)
+        if after['判定'] != trial['判定'] == '牌桌已确认':
+            after = dict(trial, 判定=trial['判定']+OFFLINE_ONLY)
+        rows.append({'序号': index, '改前': judge(image, False), '改后': after,
                      '牌位': table_slots(image, hand_size, matcher(image)), '证据': scores})
     if not checked:
         raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))

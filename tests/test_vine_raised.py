@@ -3,6 +3,9 @@
 仅合成测试：画面由清单内的牌角和按钮模板拼成（tests.test_vine_discard.table），再在牌顶上方叠不规则亮块。
 run_activity、vine.Player、FrameGate 均为真实实现，只有画面来源、文字识别、时钟和输入是替身。
 任务卡的停机原图由维护者本地复跑，这里不能代替。
+
+这套规则实机只对 LIVE_REST_COUNTS 中的张数启用。本文件把它对所有张数打开，核对规则本身（即离线试算的结果）；
+实机默认状态见 tests/test_vine_raised_live.py。
 """
 from contextlib import redirect_stdout
 import io
@@ -31,6 +34,12 @@ from tools import offline_replay as replay
 HAND = ('aR', 'kG', 'qB', 'jY', 'tR', '9B', '8G', '7Y')
 RAISED = (2, 3, 4, 5)                                           # 停机图：第 3～6 张抬起
 REPORTED = [808, 809, 742, 729, 742, 742, 809, 809]
+
+
+def setUpModule():
+    trial = patch.object(recog, 'LIVE_REST_COUNTS', new=recog.HAND_COUNTS)
+    trial.start()
+    unittest.addModuleCleanup(trial.stop)
 
 
 def tops(frame, count=8):
