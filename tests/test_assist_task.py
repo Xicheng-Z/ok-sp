@@ -161,8 +161,8 @@ class AssistTests(unittest.TestCase):
 
 
 class AutoPlayTests(unittest.TestCase):
-    def clicks(self, sights):
-        """sights：每帧 (右上角剧情按钮在不在, 圆形按钮状态)。返回点了哪些目标。"""
+    def clicks(self, sights, mode=None, touch_at=None):
+        """sights：每帧 (右上角剧情按钮在不在, 圆形按钮状态)。返回点了哪些目标。touch_at：玩家从这时起在操作。"""
         import numpy as np
         from src.tasks import StoryTask as story_task
         class Over(Exception):
@@ -175,7 +175,7 @@ class AutoPlayTests(unittest.TestCase):
             if current[0] is None:
                 raise Over
             return np.zeros((1080, 1920, 3), np.uint8)
-        task = SimpleNamespace(config={story_task.MODE: story_task.AUTO}, executor=None, next_frame=next_frame,
+        task = SimpleNamespace(config={story_task.MODE: mode or story_task.AUTO}, executor=None, next_frame=next_frame,
                                info_set=lambda *a: None, sleep=lambda s: None, notification=lambda *a, **k: None)
         native = SimpleNamespace(size=(1920, 1080), check=lambda: None,
                                  click_client=lambda name, point, guard: clicked.append(name))
@@ -190,10 +190,40 @@ class AutoPlayTests(unittest.TestCase):
                 self.addCleanup(gate_find.stop)
             gate.return_value.accept = lambda frame, *a, **k: frame
             try:
-                story_task.StoryTask.run_loop(task, native, SimpleNamespace(assert_valid=lambda: None), lost_after=2.)
+                story_task.StoryTask.run_loop(task, native, SimpleNamespace(assert_valid=lambda: None), lost_after=2.,
+                                               player_acting=lambda: touch_at is not None and now[0] >= touch_at)
             except Over:
                 pass
+            except RuntimeError as error:
+                self.assertIsNotNone(touch_at)
+                self.assertTrue(any(word in str(error) for word in module.YIELD))
+                clicked.append('让开')
         return clicked
+
+    def test_player_input_before_a_story_click_yields_without_clicking(self):
+        from src.tasks import StoryTask as story_task
+        for mode, name in ((story_task.SKIP, 'story_skip'), (story_task.AUTO, 'story_auto')):
+            self.assertIn(name, self.clicks([(True, 'off')]*5, mode))
+            # 第一帧已看到按钮，等第二帧确认时玩家动了：不点，直接让开
+            self.assertEqual(self.clicks([(True, 'off')]*5, mode, touch_at=.1), ['让开'])
+
+    def test_resident_story_passes_player_input_to_the_loop(self):
+        seen = []
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            engage = module.StoryAssist.engage
+
+            def run_loop(self, native, lease, lost_after=None, player_acting=None):
+                seen.append(player_acting())
+                watch.touched = True
+                seen.append(player_acting())
+                return 0
+        watch = SimpleNamespace(touched=False)
+        with patch.object(module, 'PlayerInput') as listener:
+            listener.return_value.__enter__.return_value = watch
+            Story().engage(None, None)
+        self.assertEqual(seen, [False, True])
 
     def test_auto_play_is_clicked_only_while_the_story_is_on_screen(self):
         self.assertEqual(self.clicks([(True, 'off')]*5), ['story_auto'])

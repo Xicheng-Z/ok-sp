@@ -44,8 +44,10 @@ class StoryTask(BaseTask):
                 if native in monitors:
                     monitors.remove(native)
 
-    def run_loop(self, native, lease, lost_after=None):
-        """lost_after：剧情按钮消失这么多秒就返回本段跳过的次数；不给则一直等。"""
+    def run_loop(self, native, lease, lost_after=None, player_acting=None):
+        """lost_after：剧情按钮消失这么多秒就返回本段跳过的次数；不给则一直等。
+
+        player_acting 只供实时辅助：玩家在操作时停手让开。"""
         mode = self.config[MODE]
         if mode not in (SKIP, AUTO):
             return f'未知模式：{mode}'
@@ -61,6 +63,8 @@ class StoryTask(BaseTask):
         def guard():
             lease.assert_valid()
             check_task_runtime(self)
+            if player_acting is not None and player_acting():
+                raise RuntimeError('检测到手动操作键盘或鼠标')
             native.check()
 
         while True:
