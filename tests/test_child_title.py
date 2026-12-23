@@ -96,7 +96,7 @@ class EnterTests(TitleCase):
                         self.assertLess(self.now - before, 35)
 
     def test_popup_between_blinks_starts_over(self):
-        for between in ('announcement over prompt', 'server full over static', 'black', 'loading'):
+        for between in ('announcement over prompt', 'server full over static', 'unreadable popup', 'black', 'loading'):
             with self.subTest(between=between):
                 self.play('prompt', 'prompt', between, 'prompt', 'static')
                 self.refuse('没有发送点击')
@@ -445,6 +445,24 @@ class LimitTests(TitleCase):
 
 
 class LastLookTests(TitleCase):
+    def test_popup_without_readable_text_is_not_a_blink(self):
+        """弹窗盖住提示和「白银之城」，自己的字又读不出来：不能当成提示闪灭。"""
+        for frames in (['prompt', 'prompt', 'prompt', 'unreadable popup'],
+                       ['prompt', 'prompt', 'static', 'prompt', 'unreadable popup'],
+                       ['static', 'static', 'static', 'unreadable popup'],
+                       ['static', 'static', 'unreadable popup', 'static', 'unreadable popup'],
+                       ['unreadable popup']):
+            with self.subTest(frames=frames):
+                self.play(*frames)
+                self.refuse('没有发送点击')
+                self.assertEqual(self.game.clicks, [])
+
+    def test_prompt_is_forgotten_after_a_changed_last_look(self):
+        """点击前复核发现画面变了：之后要重新看到两次提示，再复核。"""
+        self.play('prompt', 'prompt', 'prompt', 'unreadable popup', 'prompt', 'prompt', 'black')
+        self.refuse('没有发送点击')
+        self.assertEqual(self.game.clicks, [])
+
     def test_popup_or_change_just_before_the_click(self):
         for scene in ('prompt', 'static'):
             for change in ('announcement over prompt', 'login expired over static', 'black', 'loading'):
@@ -741,7 +759,7 @@ class TargetTests(unittest.TestCase):
         edge = 'CLICK TO START', 1420, 745, 170, 36
         self.assertEqual(self.target(edge)[0], 'confirm')
         self.assertEqual(self.target(edge, ('提示', 1500, 750, 60, 24)), (None, None))
-        for missing in (('批准', '著作'), ('公告', '设置', '登出', '修复')):
+        for missing in (('批准', '著作'), ('公告', '设置', '登出', '修复'), ('白银之城',)):
             base = [item for item in TITLE if not item[0].startswith(missing)]
             self.assertEqual(self.target(base=base), (None, None))
 

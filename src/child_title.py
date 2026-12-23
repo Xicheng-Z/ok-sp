@@ -130,7 +130,8 @@ def title_target(boxes):
                 or any(_overlaps(rect, other, 4) for other in others)):
             return None, None
         return 'confirm', (round((rect[0] + rect[2]) / 2), round((rect[1] + rect[3]) / 2))
-    if unknown or kinds['menu'] < 2 or not kinds['legal'] or not (kinds['title'] or kinds['menu'] >= 3):
+    # 中间的「白银之城」必须读得到：弹窗淡入或文字读不清时，两侧菜单和底部文字仍在，只有它和提示被挡住。
+    if unknown or kinds['menu'] < 2 or not kinds['legal'] or not kinds['title']:
         return None, None
     return 'wake', rt.TITLE_ENTRY_CENTER
 
