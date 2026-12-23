@@ -5,7 +5,6 @@ launch is invoked. The wrapper binding tests use temporary in-memory modules
 for ok.child_session and restored globals.
 """
 from __future__ import annotations
-import os
 import subprocess
 import sys
 import threading
@@ -24,6 +23,17 @@ CFG = [
     "msedgewebview2.exe", "OneDrive.exe", "Weixin.exe", "WeChatAppEx.exe",
     "QQ.exe", "Discord.exe",
 ]
+
+
+# The guard exempts its own PID. In a container the real one is small and could equal
+# a fake target's PID, so the guard sees this fixed PID instead.
+SELF_PID = 4_000_000
+
+
+def fake_self_pid(case):
+    patcher = patch.object(guard, "os", types.SimpleNamespace(getpid=lambda: SELF_PID))
+    patcher.start()
+    case.addCleanup(patcher.stop)
 
 
 class FakeHost:
@@ -96,8 +106,9 @@ class FakeHost:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        fake_self_pid(self)
         self.host = FakeHost()
-        self.self_pid = os.getpid()
+        self.self_pid = SELF_PID
         self.host.add(self.self_pid, "python.exe", 1.0, 16)
         self.logs = []
         self.agent = types.SimpleNamespace(session=16, close_apps=list(CFG),
@@ -547,7 +558,8 @@ class FakeOKFixture:
 
 class WrapperWiringTests(unittest.TestCase):
     def setUp(self):
-        self.host=FakeHost(); self.self_pid=os.getpid()
+        fake_self_pid(self)
+        self.host=FakeHost(); self.self_pid=SELF_PID
         self.host.add(self.self_pid,"python.exe",1.0,16)
         self.host.add(10,"TranslucentTB.exe",10.0,16)
         self.host.add(11,"clash-verge.exe",11.0,1)  # host same-name, never kill
