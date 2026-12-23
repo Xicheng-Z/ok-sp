@@ -79,7 +79,8 @@ python -I tools/explore_replay.py synth --scale 1.5 --outer 50 --inner 6 [--rota
 python -I tools/explore_replay.py run 录像.mp4 --pack 数据包目录 --client 0 0 1920 1080 --center X Y --scale S --outer R --inner r --assume-ground [--truth 参考点.csv]
 ```
 
+- 输出中的「已确认」（confirmed）只表示通过了程序内的规则。阈值未用真实录像校准，**不是移动许可**。
 - `check` 核对坐标轴：每个采集点换算后应落在其分区列出的分块内，并与另外七种轴方向对照。
 - `synth` 用同一张地图裁出小地图再加干扰，**数字只反映算法，不代表游戏内效果**。不给 `--pack` 时用代码画的地图。
-- `run` 的素材格式同上一节。`--center` 为小地图中心，`--scale` 为每个画面像素对应的地图像素数，`--outer`、`--inner` 为可用区域和中心箭头的半径，都须由录像测得。不加 `--assume-ground` 时按楼层不明处理，一律未确认。
+- `run` 的素材格式同上一节。`--center` 为小地图中心，`--scale` 为每个画面像素对应的地图像素数，`--outer`、`--inner` 为可用区域和中心箭头的半径，都须由录像测得；中心量偏几个像素，位置就会跟着偏，且照样确认。不加 `--assume-ground` 时按楼层不明处理，一律未确认。
 - 参考点 CSV：`t_s,u,v,rotation`，单位为秒、地图像素和度；`u,v` 留空表示该时刻不应确认位置。与画面相差 0.05 秒以内才配对。

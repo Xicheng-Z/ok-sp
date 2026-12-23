@@ -2,6 +2,7 @@
 
 数据包不随仓库分发。所有数值都来自用户的表；这里只写表名、字段名和卡面已公开的版本号。
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import math
@@ -22,7 +23,8 @@ MAX_MAP_PIXELS = 100_000_000
 
 
 class PackError(ValueError):
-    """code：missing 缺失、incomplete 不完整、version 版本不符、invalid 内容异常、unsafe 路径不安全。
+    """code：missing 缺失、incomplete 不完整、version 版本不符、invalid 内容异常、unsafe 路径不安全、
+    unreadable 无法访问（权限不足、链接循环、读取出错）。
 
     文字只含文件名或表名，不含本机路径。"""
 
@@ -39,19 +41,31 @@ class Pack:
     images: dict  # {(row, col): Path}
 
 
+@contextmanager
+def _access(what):
+    """所有文件系统调用都放在这里面：系统异常的文字含本机路径，不能原样抛出。"""
+    try:
+        yield
+    except (OSError, RuntimeError):  # Python 3.12 遇到链接循环时抛 RuntimeError
+        raise PackError('unreadable', f'{what} 无法访问，请检查权限和文件是否完好') from None
+
+
 def _folder(root, parts):
+    name = '/'.join(parts)
     folder = root.joinpath(*parts)
-    if not folder.is_dir():
-        raise PackError('incomplete', f'数据包不完整：缺少目录 {"/".join(parts)}')
-    if not folder.resolve().is_relative_to(root):
-        raise PackError('unsafe', f'目录 {"/".join(parts)} 指向数据包之外，已拒绝')
+    with _access(f'目录 {name}'):
+        exists, inside = folder.is_dir(), folder.resolve().is_relative_to(root)
+    if not inside:
+        raise PackError('unsafe', f'目录 {name} 指向数据包之外，已拒绝')
+    if not exists:
+        raise PackError('incomplete', f'数据包不完整：缺少目录 {name}')
     return folder
 
 
 def _exported(folder, stem, suffix):
     """按导出命名「名称__散列_序号.后缀」找唯一文件。"""
     pattern = re.compile(re.escape(stem) + r'__[0-9a-f]+_\d+' + re.escape(suffix), re.I)
-    with os.scandir(folder) as entries:
+    with _access(f'{stem} 所在目录'), os.scandir(folder) as entries:
         names = [e.name for e in entries if pattern.fullmatch(e.name)]
     if not names:
         raise PackError('incomplete', f'数据包不完整：缺少 {stem}{suffix}')
@@ -60,25 +74,29 @@ def _exported(folder, stem, suffix):
     return folder / names[0]
 
 
-def _bytes(root, path, stem, limit):
-    if not path.resolve().is_relative_to(root):
-        raise PackError('unsafe', f'{stem} 指向数据包之外，已拒绝')
-    if not path.is_file():
-        raise PackError('unsafe', f'{stem} 不是普通文件，已拒绝')
-    try:
+def _bytes(root, path, stem, limit, head=None):
+    """读取数据包内的普通文件；给出 head 时只读开头若干字节。"""
+    with _access(stem):
+        inside, regular = path.resolve().is_relative_to(root), path.is_file()
+        if not inside or not regular:
+            raise PackError('unsafe', f'{stem} 不是数据包内的普通文件，已拒绝')
         with path.open('rb') as stream:
-            data = stream.read(limit + 1)
-    except OSError:
-        raise PackError('invalid', f'{stem} 无法读取') from None
+            data = stream.read(head or limit + 1)
     if len(data) > limit:
         raise PackError('invalid', f'{stem} 超过大小上限，已拒绝')
     return data
 
 
+def _unique_keys(pairs):
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError('重复的键')
+    return dict(pairs)
+
+
 def _rows(root, folder, table):
     data = _bytes(root, _exported(folder, table, '.json'), table, MAX_JSON_BYTES)
     try:
-        rows = json.loads(data.decode('utf-8-sig'))['Rows']
+        rows = json.loads(data.decode('utf-8-sig'), object_pairs_hook=_unique_keys)['Rows']
     except (ValueError, KeyError, TypeError, RecursionError):
         raise PackError('invalid', f'{table} 不是可识别的表') from None
     if not isinstance(rows, dict) or not rows or not all(isinstance(r, dict) for r in rows.values()):
@@ -89,11 +107,14 @@ def _rows(root, folder, table):
 def _number(value, what):
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         raise PackError('invalid', f'{what} 不是数值')
+    # float() 还接受下划线、全角数字和首尾空格，这些不会出现在正常导出的表里。
+    if isinstance(value, str) and not re.fullmatch(r'-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?', value):
+        raise PackError('invalid', f'{what} 不是有效数值')
     try:
         number = float(value)
     except (ValueError, OverflowError):
         number = math.nan
-    if not math.isfinite(number):
+    if not (number == 0 or 1e-9 <= abs(number) <= 1e12):
         raise PackError('invalid', f'{what} 不是有效数值')
     return number
 
@@ -159,11 +180,7 @@ def _tiles(rows):
     return tiles
 
 
-def _png_size(root, path, stem):
-    if not path.resolve().is_relative_to(root) or not path.is_file():
-        raise PackError('unsafe', f'{stem} 不是数据包内的普通文件，已拒绝')
-    with path.open('rb') as stream:
-        head = stream.read(24)
+def _png_size(head, stem):
     if len(head) < 24 or head[:8] != b'\x89PNG\r\n\x1a\n' or head[12:16] != b'IHDR':
         raise PackError('invalid', f'{stem} 不是有效的 PNG')
     return struct.unpack('>II', head[16:24])
@@ -181,7 +198,8 @@ def load_pack(root, *, expected_version=SUPPORTED_VERSION):
         exists = False
     if not exists:
         raise PackError('missing', '没有找到地图数据包，请指定资料包的版本目录')
-    root = root.resolve()
+    with _access('数据包目录'):
+        root = root.resolve()
     match = re.search(r'(?<!\d)(\d{8}_\d{6})$', root.name)
     version = match[1] if match else None
     if expected_version is not None and version != expected_version:
@@ -199,7 +217,7 @@ def load_pack(root, *, expected_version=SUPPORTED_VERSION):
     for cell, number in sorted(tiles.items()):
         stem = f'{prefix}_{number}'
         path = _exported(images, stem, '.png')
-        if _png_size(root, path, stem) != size:
+        if _png_size(_bytes(root, path, stem, MAX_PNG_BYTES, head=24), stem) != size:
             raise PackError('version', f'{stem} 的尺寸与配置表不符，可能来自其他版本')
         paths[cell] = path
     return Pack(root, version, grid, paths)
@@ -213,10 +231,14 @@ def load_ground(pack):
     tw, th = pack.grid.tile_size
     ground = np.empty((height, width), np.uint8)
     for (row, col), path in pack.images.items():
-        data = np.frombuffer(_bytes(pack.root, path, '地图分块', MAX_PNG_BYTES), np.uint8)
-        tile = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE) if data.size else None
+        name = f'第 {row} 行第 {col} 列的地图分块'
+        data = _bytes(pack.root, path, name, MAX_PNG_BYTES)
+        # 读取数据包之后文件可能被换掉，解码前再核对一次尺寸，避免解开超大图片。
+        if _png_size(data, name) != pack.grid.tile_size:
+            raise PackError('invalid', f'{name} 在读取后发生变化')
+        tile = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
         if tile is None or tile.shape != (th, tw):
-            raise PackError('invalid', f'第 {row} 行第 {col} 列的地图分块无法解码')
+            raise PackError('invalid', f'{name} 无法解码')
         u, v = pack.grid.tile_to_map(row, col)
         ground[int(v):int(v) + th, int(u):int(u) + tw] = tile
     return ground

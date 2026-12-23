@@ -7,13 +7,14 @@ from math import hypot
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from src.daily_flow.modules.exploration.geo import angle_diff
 from src.daily_flow.modules.exploration.locate import (GROUND, REASONS, Fix, Match, Matcher, MinimapSpec, Rules,
-                                                       Tracker)
+                                                       Tracker, verdict)
 from src.daily_flow.modules.exploration.replay import Look, Sample, evaluate, render, scenario, synthetic_map
 from tests.test_explore_map import write_pack
 from tools import explore_replay
@@ -69,7 +70,7 @@ class MatcherTest(unittest.TestCase):
             covered = np.rot90(crop, side).copy()
             covered[:, :int(crop.shape[1] * .42)] = 90
             covered = np.rot90(covered, -side).copy()
-            self.assertIn(self.fixed.locate(covered).reason, ('covered', 'no_match'))
+            self.assertIn(self.fixed.locate(covered).reason, ('covered', 'ambiguous', 'no_match'))
 
     def test_small_cover_with_high_score_is_still_reported(self):
         # 只盖住两个扇区时整体分数仍过线，靠扇区核对拦下。
@@ -162,6 +163,64 @@ class MatcherTest(unittest.TestCase):
             Matcher(self.ground.astype(np.float32), FIXED)
 
 
+def frame():
+    return np.zeros((101, 101), np.uint8)
+
+
+class ThresholdTest(unittest.TestCase):
+    """默认阈值的边界。放宽任何一项都须先有录像依据，再改这里。"""
+
+    def test_single_frame_verdict(self):
+        good = dict(score=.9, runner_up=.5, used=6, agree=.86)
+        cases = [({}, 'ok'), ({'score': .601, 'runner_up': 0}, 'ok'), ({'score': .599, 'runner_up': -1}, 'no_match'),
+                 ({'used': 5}, 'ambiguous'), ({'agree': .84}, 'covered'),
+                 ({'score': .99, 'runner_up': .885}, 'ok'), ({'score': .99, 'runner_up': .895}, 'ambiguous'),
+                 ({'runner_up': .74}, 'ok'), ({'runner_up': .76}, 'ambiguous')]
+        for change, reason in cases:
+            with self.subTest(change):
+                self.assertEqual(verdict(Rules(), **{**good, **change}), reason)
+
+    def test_weakly_similar_sector_does_not_count_as_matching(self):
+        # 右下一个扇区换成与地图相关系数约 0.25 的内容。
+        ground = synthetic_map(1)
+        crop = render(ground, FIXED, (400, 300, 0), Look(noise=0, icons=0)).astype(np.float32)
+        yy, xx = np.mgrid[:crop.shape[0], :crop.shape[1]] - crop.shape[0] // 2
+        part = (yy > 0) & (xx > yy) & (np.hypot(xx, yy) <= FIXED.outer)
+        other = cv2.GaussianBlur(np.random.default_rng(3).normal(0, 1, crop.shape), (0, 0), 2)[part]
+        own = crop[part] - crop[part].mean()
+        other -= other.mean() + own * (other @ own) / (own @ own)
+        crop[part] = 120 + 25 * (.25 * own / own.std() + .97 * other / other.std())
+        crop = np.clip(crop, 0, 255)
+        self.assertEqual(Matcher(ground, FIXED)._sectors(crop, (400, 300), 0), (8, 7 / 8))
+        self.assertEqual(Matcher(ground, FIXED, Rules(sector_score=.15))._sectors(crop, (400, 300), 0), (8, 1))
+
+    def test_direction_needs_a_clear_lead(self):
+        ground = synthetic_map(1)
+        matcher, crop = Matcher(ground, TURNING), render(ground, TURNING, (400, 300, 47))
+        for gap, known in ((.081, True), (.079, False)):
+            with patch.object(matcher, '_rotation_gap', return_value=gap):
+                match = matcher.locate(crop)
+            self.assertEqual((match.ok, match.rotation is not None), (True, known))
+
+    def test_place_repeated_a_few_pixels_away_counts_as_another_place(self):
+        ground = synthetic_map(1)
+        for x in range(350, 500):  # 在 24 像素外重复，更远处不再完全相同
+            ground[200:400, x] = ground[200:400, x - 24]
+        matcher = Matcher(ground, FIXED)
+        crop = render(ground, FIXED, (401, 300, 0), Look(noise=2, icons=0))
+        self.assertEqual(matcher.locate(crop).reason, 'ambiguous')
+        # 粗搜索只给出一个候选时，仍须在它周围的细级别上发现另一处。
+        with patch.object(matcher, '_coarse', return_value=[(.9, (401.0, 300.0), 0.0)]):
+            self.assertEqual(matcher.locate(crop).reason, 'ambiguous')
+
+    def test_flat_ground_has_no_score(self):
+        matcher = Matcher(synthetic_map(1), FIXED)
+        mask = matcher.masks[matcher.fine]
+        faint = np.random.default_rng(1).normal(0, 1, (200, 200)).astype(np.float32)
+        self.assertTrue(np.isinf(matcher._spread(faint, mask)).all())
+        self.assertTrue(np.isfinite(matcher._spread(faint * 8, mask)).all())
+
+
 class Scripted:
     """按剧本返回匹配结果，并记录每次搜索范围。用于单独核对状态规则。"""
 
@@ -189,7 +248,7 @@ class TrackerTest(unittest.TestCase):
     def see(self, *script, dt=.1, floor=GROUND):
         self.matcher.script[:] = script
         self.now += dt
-        fix = self.tracker.observe(np.zeros((4, 4), np.uint8), self.now, floor)
+        fix = self.tracker.observe(frame(), self.now, floor)
         self.assertEqual(self.matcher.script, [])
         self.assertIn(fix.reason, REASONS)
         if not fix.confirmed:
@@ -210,19 +269,73 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(near, (0, 0))
         self.assertAlmostEqual(radius, 6 + 60 * .1)
 
-    def test_repeated_or_invalid_frames_are_not_evidence(self):
-        frame = np.zeros((8, 8), np.uint8)
+    def test_repeated_frames_are_not_evidence_and_change_nothing(self):
+        first, other = frame(), frame()
         self.matcher.script[:] = [hit(0)]
-        self.tracker.observe(frame, 1.0, GROUND)
-        other = np.zeros((8, 8), np.uint8)
-        for crop, stamp in ((frame, 1.1), (frame[:4, :4], 1.2), (other, 1.0), (other, .5), (other, None),
-                            (other, float('nan')), (None, 1.3), (other[:4], 1.3), (other.astype(float), 1.3)):
+        self.tracker.observe(first, 1.0, GROUND)
+        for crop, stamp in ((first, 1.1), (first[:], 1.2), (other, 1.0), (other, .5)):
             fix = self.tracker.observe(crop, stamp, GROUND)
             self.assertEqual((fix.confirmed, fix.reason), (False, 'stale'))
         self.assertEqual(len(self.matcher.calls), 1)
         self.now = 1.0
         self.assertFalse(self.see(hit(0)).confirmed)
-        self.assertTrue(self.see(hit(0)).confirmed)
+        fix = self.see(hit(0))
+        self.assertTrue(fix.confirmed)
+        self.assertEqual(self.tracker.observe(first, self.now, GROUND).reason, 'stale')
+        self.assertTrue(self.tracker.is_current(fix, self.now))
+
+    def test_invalid_frame_voids_the_position_and_the_count(self):
+        good = frame()
+        cases = {'没有画面': (None, 0), '太小': (good[:60, :60].copy(), 0), '空': (np.zeros((0, 0), np.uint8), 0),
+                 '单通道三维': (good[..., None].copy(), 0), '两通道': (np.zeros((101, 101, 2), np.uint8), 0),
+                 '五通道': (np.zeros((101, 101, 5), np.uint8), 0),
+                 '不是正方形': (np.zeros((101, 103), np.uint8), 0), '浮点': (np.zeros((101, 101)), 0),
+                 '没有时间': (good, None), '时间非数': (good, float('nan')), '无效画面带旧时间': (None, -9)}
+        for name, (crop, offset) in cases.items():
+            for ready in (3, 2):
+                with self.subTest(name, frames=ready):
+                    self.setUp()
+                    fixes = [self.see(hit(0)) for _ in range(ready)]
+                    epoch, calls = self.tracker.epoch, len(self.matcher.calls)
+                    stamp = self.now + .1 + offset if offset is not None and offset == offset else offset
+                    fix = self.tracker.observe(crop, stamp, GROUND)
+                    self.assertEqual((fix.confirmed, fix.reason, fix.position), (False, 'invalid', None))
+                    self.assertEqual(len(self.matcher.calls), calls)
+                    self.assertFalse(self.tracker.is_current(fixes[-1], self.now))
+                    self.assertEqual(self.tracker.epoch, epoch + (ready == 3))
+                    self.now += .1
+                    self.lock()  # 须重新连续三帧
+
+    def test_error_while_matching_voids_the_position(self):
+        old = self.lock()
+        with patch.object(self.matcher, 'locate', side_effect=cv2.error('坏了')), self.assertRaises(cv2.error):
+            self.tracker.observe(frame(), self.now + .1, GROUND)
+        self.assertFalse(self.tracker.is_current(old, self.now))
+        self.now += .1
+        self.lock()
+
+    def test_whole_map_is_checked_after_a_pause_and_at_intervals(self):
+        self.lock()  # 第三帧为全图核对
+        self.assertTrue(self.see(hit(0), dt=.25).confirmed)
+        self.assertNotEqual(self.matcher.calls[-1], (None, None))
+        self.assertTrue(self.see(hit(0), dt=.26).confirmed)
+        self.assertEqual(self.matcher.calls[-1], (None, None))
+        for _ in range(9):
+            self.assertTrue(self.see(hit(0)).confirmed)
+            self.assertNotEqual(self.matcher.calls[-1], (None, None))
+        self.see(hit(0), dt=.11)  # 距上次全图核对满 1 秒
+        self.assertEqual(self.matcher.calls[-1], (None, None))
+
+    def test_whole_map_check_can_void_the_position(self):
+        for match, reason in ((Match('ambiguous', (0.0, 0.0), None, .9, .9), 'ambiguous'), (hit(40), 'jump')):
+            with self.subTest(reason):
+                old = self.lock()
+                calls = len(self.matcher.calls)
+                fix = self.see(match, dt=.3)  # 0.3 秒内上限为 24
+                self.assertEqual((fix.confirmed, fix.reason), (False, reason))
+                self.assertEqual(len(self.matcher.calls), calls + 1)  # 同一帧不重复全图搜索
+                self.assertFalse(self.tracker.is_current(old, self.now))
+                self.tracker.lose()
 
     def test_one_bad_frame_during_recovery_restarts_the_count(self):
         self.see(hit(0)), self.see(hit(0)), self.see(MISS)
@@ -271,8 +384,10 @@ class TrackerTest(unittest.TestCase):
 
     def test_long_gap_restarts(self):
         self.lock()
-        self.assertTrue(self.see(hit(0), dt=1.0).confirmed)
-        fix = self.see(hit(0), dt=1.01)
+        self.now = 2.0  # 避开浮点误差
+        self.tracker._stamp = 1.0
+        self.assertTrue(self.see(hit(0), dt=0).confirmed)
+        fix = self.see(hit(0), dt=1.002)
         self.assertEqual((fix.confirmed, fix.reason), (False, 'gap'))
         self.assertEqual(self.matcher.calls[-1], (None, None))
         self.see(hit(0))
@@ -281,7 +396,7 @@ class TrackerTest(unittest.TestCase):
     def test_position_expires_and_only_the_latest_is_current(self):
         first = self.lock()
         self.assertTrue(self.tracker.is_current(first, first.stamp + .5))
-        self.assertFalse(self.tracker.is_current(first, first.stamp + .51))
+        self.assertFalse(self.tracker.is_current(first, first.stamp + .501))
         self.assertFalse(self.tracker.is_current(first, first.stamp - .01))
         second = self.see(hit(1))
         self.assertFalse(self.tracker.is_current(first, self.now))
@@ -304,6 +419,42 @@ class TrackerTest(unittest.TestCase):
             fix = self.see(hit(0, turn=None))
             self.assertTrue(fix.confirmed)
             self.assertEqual((fix.map_rotation, fix.camera_heading, fix.character_heading), (None,) * 3)
+
+
+def street(period, copies=6):
+    """普通街区中有一段每隔 period 像素重复一次的街道，从 u=300 开始。"""
+    ground = synthetic_map(1)
+    for k in range(1, copies):
+        x = 300 + period * k
+        ground[200:400, x:x + period] = ground[200:400, 300:300 + period]
+    return ground
+
+
+class RepeatingStreetTest(unittest.TestCase):
+    def test_moving_one_period_per_frame_is_never_confirmed_at_the_old_place(self):
+        # 画面每帧都一样，只看附近会以为没有移动。
+        for period in (60, 80, 100):
+            ground = street(period)
+            matcher = Matcher(ground, FIXED)
+            for dt in (.1, .5, .9):
+                with self.subTest(period=period, dt=dt):
+                    rng, tracker, u, now = np.random.default_rng(9), Tracker(matcher), 240.0, 1.0
+                    entered = 300 + 1.6 * period
+                    while u < entered:
+                        tracker.observe(render(ground, FIXED, (u, 300, 0), rng=rng), now, GROUND)
+                        u, now = u + 5, now + .1
+                    for _ in range(2):
+                        u, now = u + period, now + dt
+                        fix = tracker.observe(render(ground, FIXED, (u, 300, 0), rng=rng), now, GROUND)
+                        self.assertFalse(fix.confirmed and abs(fix.position[0] - u) > 8, (u, fix))
+
+    def test_local_search_reports_similar_places_beyond_the_possible_move(self):
+        ground = street(100)
+        crop = render(ground, FIXED, (500, 300, 0))
+        matcher = Matcher(ground, FIXED)
+        self.assertEqual(matcher.locate(crop, (500, 300), 12).reason, 'ambiguous')
+        with self.assertRaises(ValueError):
+            Rules(surround=20)
 
 
 class ReplayTest(unittest.TestCase):
@@ -373,6 +524,20 @@ class ToolTest(unittest.TestCase):
         other = write_pack(self.tmp, '其他')
         self.assertEqual(self.call('check', other)[0], 2)
         self.assertEqual(self.call('check', other, '--any-version')[0], 0)
+
+    def test_unexpected_errors_are_short_and_without_paths(self):
+        for error in (PermissionError(13, 'Permission denied', str(self.tmp)), cv2.error(f'bad {self.tmp}'),
+                      RuntimeError(f'Symlink loop from {self.tmp}')):
+            with patch.object(explore_replay.packs, 'load_pack', side_effect=error):
+                code, out, err = self.call('check', self.tmp)
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('意外错误', err)
+            self.assertNotIn(self.tmp.name, err)
+        with patch.object(explore_replay.packs.os, 'scandir', side_effect=PermissionError(13, 'x', str(self.tmp))):
+            code, _, err = self.call('check', write_pack(self.tmp))
+        self.assertEqual(code, 2)
+        self.assertIn('无法访问', err)
+        self.assertNotIn(self.tmp.name, err)
 
     def test_run_replays_frames_with_reference_points(self):
         ground = synthetic_map(7, 384, 256)

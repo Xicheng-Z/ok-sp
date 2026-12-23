@@ -1,7 +1,8 @@
 """用小地图裁图在灰度大地图上定位（只读）。不取画面、不发输入、不决定能否移动。
 
 真实小地图的比例、形状、是否旋转、箭头和图标都没有素材可核对，因此全部是 MinimapSpec 的必填参数，
-不提供默认值。Rules 的阈值只用合成图试过，接入录像前须重新校准。
+不提供默认值。Rules 的阈值只用合成图试过，接入录像前须重新校准。在用真实录像校准之前，
+「已确认」（confirmed）只表示通过了这里的规则，不是移动许可。
 
 「未确认」时 position 一律为 None；candidate 只供排查，不能用来移动。
 """
@@ -19,7 +20,8 @@ GROUND = 'ground'  # 调用方对楼层的判断；本模块看不出楼层，�
 REASONS = {
     'ok': '已确认',
     'confirming': '等待连续新帧核实',
-    'stale': '重复、过期或无效的画面',
+    'stale': '重复或过期的画面',
+    'invalid': '画面或捕获时间无效',
     'gap': '画面间隔过长',
     'floor': '楼层不明',
     'flat': '黑屏或没有纹理',
@@ -57,6 +59,7 @@ class Rules:
     """判定阈值，均为合成图上的初值。距离单位为地图像素。"""
     score_min: float = 0.60       # 整体相关系数下限
     margin_min: float = 0.10      # 与其他位置的最高相关系数至少相差多少
+    mismatch_ratio: float = 0.40  # 不吻合程度（1－相关系数）至多是次优位置的多少倍；拦住地图外的相似画面
     exclusion: float = 16.0       # 相距超过它才算另一个位置
     sector_score: float = 0.35    # 八个扇区各自的相关系数下限
     sector_ratio: float = 0.85    # 有纹理的扇区中须吻合的比例
@@ -68,11 +71,16 @@ class Rules:
     speed: float = 60.0           # 每秒最大位移
     slack: float = 6.0            # 位移判断的固定余量
     max_gap: float = 1.0          # 相邻画面最大间隔（秒），超过就重新定位
+    track_gap: float = 0.25       # 间隔不超过它才允许只在附近搜索（秒）
+    surround: float = 150.0       # 附近搜索时，在可能位移之外再查这么远有没有相似处
+    global_every: float = 1.0     # 最多隔多久必须全图核对一次（秒）
     max_age: float = 0.5          # 已确认的位置多久后失效（秒）
 
     def __post_init__(self):
         if type(self.confirm_frames) is not int or self.confirm_frames < 2:
             raise ValueError('confirm_frames 至少为 2，单帧不能确认位置')
+        if self.surround <= self.slack + self.speed * self.track_gap:
+            raise ValueError('surround 须大于附近搜索允许的位移，否则查不出相似街区')
 
 
 @dataclass(frozen=True)
@@ -113,6 +121,22 @@ class Fix:
 
 def _disc_sum(window, mask):
     return cv2.matchTemplate(window, mask, cv2.TM_CCORR)
+
+
+def verdict(rules, score, runner_up, used, agree):
+    """单帧能否接受，只看分数。used、agree 为有纹理的扇区数和其中吻合的比例。"""
+    if score < rules.score_min:
+        return 'no_match'
+    if (used < rules.sectors_needed or score - runner_up < rules.margin_min
+            or 1 - score > rules.mismatch_ratio * (1 - runner_up)):
+        return 'ambiguous'
+    return 'ok' if agree >= rules.sector_ratio else 'covered'
+
+
+def usable_crop(crop, spec):
+    return (isinstance(crop, np.ndarray) and crop.dtype == np.uint8
+            and (crop.ndim == 2 or crop.ndim == 3 and crop.shape[2] in (3, 4))
+            and crop.shape[0] == crop.shape[1] >= 2 * spec.outer)
 
 
 class Matcher:
@@ -277,8 +301,8 @@ class Matcher:
             agree += norm > 0 and float((a * b).sum()) / norm >= self.rules.sector_score
         return used, agree / used if used else 0.0
 
-    def _rotation_clear(self, crop, position, rotation):
-        """在同一位置换其他方向比较；圆形广场等处可能分不出方向。"""
+    def _rotation_gap(self, crop, position, rotation):
+        """同一位置上，当前方向比其他方向的最高分高多少；圆形广场等处可能分不出方向。"""
         f, mask = self.coarse, self.masks[self.coarse]
         window, _, _ = self._window(f, position, 1.5 * f)
         spread = self._spread(window, mask)
@@ -289,7 +313,7 @@ class Matcher:
                 own = max(own, score)
             else:
                 other = max(other, score)
-        return own - other >= self.rules.angle_margin
+        return own - other
 
     def _at_edge(self, position):
         """圆形区域须完整落在地图内。真实位置在界外时，最高点会停在边界上，位置不可信。"""
@@ -299,18 +323,21 @@ class Matcher:
         return min(x - half, y - half, w - half - 1 - x, h - half - 1 - y) < 1
 
     def locate(self, crop, near=None, radius=None):
-        """crop 为以小地图中心为中心的正方形裁图（灰度或 BGR，不修改）。near、radius 限定搜索范围。"""
+        """crop 为以小地图中心为中心的正方形裁图（灰度或 BGR，不修改）。
+
+        给出 near、radius 时，位置须在 radius 内，但会一并查到 surround 之外：附近有相似处就不接受。"""
         rules, spec = self.rules, self.spec
+        if not usable_crop(crop, spec):
+            raise ValueError('裁图须为 8 位灰度或 BGR 正方形，且不小于小地图可用区域')
         if crop.ndim == 3:
             crop = cv2.cvtColor(crop[..., :3], cv2.COLOR_BGR2GRAY)
-        if crop.shape[0] < 2 * spec.outer:
-            raise ValueError('裁图小于小地图可用区域')
         crop = crop.astype(np.float32)
         yy, xx = np.mgrid[:crop.shape[0], :crop.shape[1]] - (crop.shape[0] - 1) / 2
         r = np.hypot(xx, yy)
         if crop[(r <= spec.outer) & (r >= spec.inner)].std() < rules.texture_min:
             return Match('flat')
-        refined = [b for b in (self._refine(crop, p) for p in self._coarse(crop, near, radius)) if b]
+        reach = None if near is None else radius + rules.surround
+        refined = [b for b in (self._refine(crop, p) for p in self._coarse(crop, near, reach)) if b]
         if not refined:
             return Match('no_match')
         score, position, rotation = max(refined, key=lambda b: b[0])
@@ -329,18 +356,12 @@ class Matcher:
             others.append(float(surface[away].max()))
         runner_up = max(others, default=0.0)
         used, agree = self._sectors(crop, position, rotation)
-        reason = 'ok'
-        if near is not None and hypot(position[0] - near[0], position[1] - near[1]) > radius:
+        reason = 'edge' if self._at_edge(position) else verdict(rules, score, runner_up, used, agree)
+        if reason == 'ok' and near is not None and hypot(position[0] - near[0], position[1] - near[1]) > radius:
             reason = 'jump'
-        elif self._at_edge(position):
-            reason = 'edge'
-        elif used < rules.sectors_needed or score - runner_up < rules.margin_min:
-            reason = 'ambiguous'
-        elif agree < rules.sector_ratio:
-            reason = 'covered'
         if not spec.rotates:
             rotation = 0.0
-        elif reason != 'ok' or not self._rotation_clear(crop, position, rotation):
+        elif reason != 'ok' or self._rotation_gap(crop, position, rotation) < rules.angle_margin:
             rotation = None
         return Match(reason, position, rotation, score, runner_up, agree)
 
@@ -349,10 +370,12 @@ class Tracker:
     """把单帧匹配变成「已确认」或「未确认」。
 
     - 确认：连续 confirm_frames 个独立新帧，各自全图搜索，位移都在速度上限内。
-    - 确认后只在上一位置附近搜索。任一新帧不合格就立即失锁，旧位置作废，epoch 加一，
-      之后从头确认；失锁期间不使用旧位置。
-    - 重复或过期的画面不算新证据，也不改变状态；已确认的位置过了 max_age 自然失效。
-    - 已知限制：两帧之间（不超过 max_gap）传送到上一位置附近也相似的街区，局部跟踪发现不了。
+    - 确认后，间隔很短时只查附近，附近（surround）有相似处就失锁；间隔超过 track_gap，或距上次
+      全图核对满 global_every，改为全图搜索，全图另有相似处或位移过大也失锁。
+    - 任一新帧不合格或画面无效就立即失锁，旧位置作废，epoch 加一，之后从头确认，不使用旧位置。
+    - 只有同一次捕获的重复画面和过期时间戳不改变状态；已确认的位置过了 max_age 自然失效。
+    - 限制：短间隔内移到 surround 之外的相似街区，最迟要到下一次全图核对才发现。
+      内容相同但时间不同的画面按新帧处理，画面冻结看不出来，移动时须由调用方核对画面确有变化。
     """
 
     def __init__(self, matcher):
@@ -360,6 +383,7 @@ class Tracker:
         self.epoch = 0
         self._fix = None       # 最近一次确认
         self._pending = None   # (位置, 时间, 已连续帧数)
+        self._global_at = None  # 最近一次全图核对的时间
         self._frame = self._stamp = None
 
     @property
@@ -382,27 +406,45 @@ class Tracker:
         return self.rules.slack + self.rules.speed * seconds
 
     def observe(self, crop, stamp, floor=None):
-        """处理一帧。stamp 为该帧的捕获时间（秒，须递增）；floor 只有等于 GROUND 才继续定位。"""
-        if (not isinstance(crop, np.ndarray) or crop.dtype != np.uint8 or crop.ndim not in (2, 3)
-                or crop.shape[0] != crop.shape[1] or _same_capture(crop, self._frame)
-                or _stamp_problem(stamp, self._stamp)):
+        """处理一帧。stamp 为该帧的捕获时间（秒，须递增）；floor 只有等于 GROUND 才继续定位。
+
+        取帧失败时传 None，同样会作废当前位置。"""
+        problem = _stamp_problem(stamp, self._stamp)
+        if problem == 'invalid' or not usable_crop(crop, self.matcher.spec):
+            return self.lose('invalid')
+        if problem or _same_capture(crop, self._frame):
             return Fix(False, 'stale', None, self.epoch)
         previous, self._frame, self._stamp = self._stamp, crop, stamp
+        try:
+            return self._advance(crop, stamp, floor, previous)
+        except Exception:
+            self.lose()  # 匹配出错不能留下旧位置；异常照常抛出，不掩盖问题
+            raise
+
+    def _advance(self, crop, stamp, floor, previous):
         gap = previous is not None and stamp - previous > self.rules.max_gap
         if gap:
             self.lose()
         if floor != GROUND:
             return self.lose('floor')
-        lost = None
+        lost = match = None
         if self._fix is not None:
             old = self._fix
-            match = self.matcher.locate(crop, old.position, self._reach(stamp - old.stamp))
-            if match.ok:
-                self._fix = self._confirm(match, stamp)
+            reach = self._reach(stamp - old.stamp)
+            if stamp - old.stamp > self.rules.track_gap or stamp - self._global_at >= self.rules.global_every:
+                found = match = self.matcher.locate(crop)
+                near = found.ok and self._distance(found.position, old.position) <= reach
+                lost = None if near else 'jump' if found.ok else found.reason
+                if near:
+                    self._global_at = stamp
+            else:
+                found = self.matcher.locate(crop, old.position, reach)
+                lost = None if found.ok else found.reason
+            if lost is None:
+                self._fix = self._confirm(found, stamp)
                 return self._fix
-            lost = match.reason
             self.lose()
-        match = self.matcher.locate(crop)
+        match = match or self.matcher.locate(crop)
         if not match.ok:
             self._pending = None
             return self._unsure(match, lost or match.reason, stamp)
@@ -410,8 +452,7 @@ class Tracker:
         reason = 'jump' if lost else 'gap' if gap else 'confirming'
         if self._pending is not None:
             position, when, seen = self._pending
-            moved = hypot(match.position[0] - position[0], match.position[1] - position[1])
-            if moved <= self._reach(stamp - when):
+            if self._distance(match.position, position) <= self._reach(stamp - when):
                 count = seen + 1
             else:
                 reason = 'jump'
@@ -419,8 +460,13 @@ class Tracker:
         if count < self.rules.confirm_frames:
             return self._unsure(match, reason, stamp)
         self._pending = None
+        self._global_at = stamp
         self._fix = self._confirm(match, stamp)
         return self._fix
+
+    @staticmethod
+    def _distance(a, b):
+        return hypot(a[0] - b[0], a[1] - b[1])
 
     def _unsure(self, match, reason, stamp):
         return Fix(False, reason, stamp, self.epoch, confidence=match.confidence, candidate=match.position)

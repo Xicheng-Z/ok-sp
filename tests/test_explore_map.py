@@ -164,7 +164,9 @@ class PackTest(unittest.TestCase):
 
     def test_malformed_tables(self):
         cases = {
-            '比例为零': {'map_row': {'PixelSizeRate': 0}}, '比例非数': {'map_row': {'PixelSizeRate': 'nan'}},
+            **{f'比例 {v!r}': {'map_row': {'PixelSizeRate': v}} for v in
+               (0, 'nan', '1_0', '１２', ' 2.5', '0x10', '1e-320', 1e-320, 1e300, 10 ** 400, True, None, [2])},
+            '中心过大': {'map_row': {'MapCenterPosInWorld': ['FVector', '1e308', '0', '0']}},
             '中心缺项': {'map_row': {'MapCenterPosInWorld': ['FVector', '1']}},
             '块尺寸为负': {'map_row': {'TileSize': ['FVector2D', '-64', '32']}},
             '块尺寸为小数': {'map_row': {'TileSize': ['FVector2D', '64.5', '32']}},
@@ -187,7 +189,8 @@ class PackTest(unittest.TestCase):
         root = write_pack(self.tmp)
         table = next(root.joinpath(*packs.TABLES).glob('c_maptable__*'))
         good = table.read_bytes()
-        for bad in (b'', b'\xff\xfe', b'[]', b'{"Rows": {}}', b'{"Rows": {"1": 2}}', b'[' * 200_000):
+        for bad in (b'', b'\xff\xfe', b'[]', b'{"Rows": {}}', b'{"Rows": {"1": 2}}', b'[' * 200_000,
+                    good.replace(b'"PixelSizeRate"', b'"PixelSizeRate": 99, "PixelSizeRate"', 1)):
             with self.subTest(bad[:12]):
                 table.write_bytes(bad)
                 self.fails('invalid', root)
@@ -211,6 +214,52 @@ class PackTest(unittest.TestCase):
         image.mkdir()
         self.fails('unsafe', root)
 
+    def test_tile_replaced_after_loading_is_rejected_before_decoding(self):
+        pack = load_pack(write_pack(self.tmp))
+        for image in pack.images.values():
+            image.write_bytes(cv2.imencode('.png', np.zeros((33, 64), np.uint8))[1].tobytes())
+        with patch.object(cv2, 'imdecode', side_effect=AssertionError('不应解码')), \
+                self.assertRaises(PackError) as caught:
+            load_ground(pack)
+        self.assertEqual(caught.exception.code, 'invalid')
+
+    def test_system_errors_never_show_local_paths(self):
+        # 逐一让第 n 次系统调用失败：权限不足，或 Python 3.12 遇到链接循环时的 RuntimeError。
+        root = write_pack(self.tmp)
+        real = {(packs.os, 'scandir'): os.scandir, **{(Path, n): getattr(Path, n) for n in
+                                                      ('resolve', 'is_dir', 'is_file', 'open')}}
+
+        def everything():
+            pack = load_pack(root)
+            load_ground(pack)
+            check_axes(pack)
+
+        for (owner, name), function in real.items():
+            for error in (PermissionError(13, 'Permission denied', str(root)), RuntimeError(f'Symlink loop from {root}')):
+                for fail_at in range(1, 200):
+                    calls = [0]
+
+                    def broken(*args, **kwargs):
+                        calls[0] += 1
+                        if calls[0] == fail_at:
+                            raise error
+                        return function(*args, **kwargs)
+                    with self.subTest(name=name, error=type(error).__name__, fail_at=fail_at):
+                        with patch.object(owner, name, broken):
+                            if self.finishes(everything):
+                                break
+                self.assertGreater(fail_at, 1, f'{name} 没有被调用')
+
+    def finishes(self, action):
+        try:
+            action()
+        except PackError as error:
+            self.assertIn(error.code, ('unreadable', 'missing'))
+            self.assertNotIn(self.tmp.name, str(error))
+            self.assertTrue(error.__suppress_context__ or error.__context__ is None)
+            return False
+        return True
+
     def test_links_leaving_the_pack_are_refused(self):
         root = write_pack(self.tmp)
         for parts, pattern in ((packs.TABLES, 'c_maptable__*'), (packs.IMAGES, 'Part_22__*')):
@@ -230,12 +279,13 @@ class PackTest(unittest.TestCase):
 class IsolationTest(unittest.TestCase):
     """本模块只离线使用：正常启动和任务都不引用它，它也不引用输入、窗口或任务。"""
     PACKAGE = ROOT / 'src/daily_flow/modules/exploration'
-    ALLOWED = {'dataclasses', 'math', 'json', 'os', 'pathlib', 're', 'struct', 'time', 'cv2', 'numpy',
+    ALLOWED = {'dataclasses', 'math', 'json', 'os', 'pathlib', 're', 'contextlib', 'struct', 'time', 'cv2', 'numpy',
                'src.daily_flow.frame_gate'}
 
     def test_nothing_else_mentions_the_package(self):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
         self.assertGreater(len(files), 80)
+        self.assertEqual((self.PACKAGE / '__init__.py').read_bytes(), b'')  # 与其他探索任务共用，保持为空
         users = [p.relative_to(ROOT).as_posix() for p in files if self.PACKAGE not in p.parents
                  and any(word in p.read_text(encoding='utf-8') for word in ('exploration', 'explore_replay'))]
         self.assertEqual(users, [])

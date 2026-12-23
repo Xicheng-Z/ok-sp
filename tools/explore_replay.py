@@ -128,6 +128,9 @@ def main(argv=None):
     except (packs.PackError, ReplayError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
+    except Exception as error:  # 系统或 OpenCV 异常的文字可能含本机路径，只给出类型
+        print(f'意外错误：{type(error).__name__}', file=sys.stderr)
+        return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
