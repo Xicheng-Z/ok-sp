@@ -1464,10 +1464,20 @@ class DoorTrack:
                            if abs(p[0]-x) <= (135 if self.crossing else 90) and abs(p[1]-top) <= 110
                            and width-35 <= p[2] <= width+120]
                 if not matches:
-                    # 人物贴门遮挡可能让门槛碎成偏离块或瞬间偏移，直冲窗口内且无多门竞争时保持 W 冲入。
+                    # 人物贴门遮挡可能让门槛消失或碎成局部偏移块；直冲窗口内仅对消失或仍与原门
+                    # 水平重叠的近邻碎片保持 W，出现与原门明显冲突的远处开口时立即松键复核。
                     if self.crossing and monotonic() < self.cross_until:
-                        self.reason = ''
-                        return '靠近'+self.kind, 'w'
+                        near_fragment = all(
+                            min(x + width / 2, cx + cw / 2) > max(x - width / 2, cx - cw / 2)
+                            and abs(cx - x) <= 180
+                            and abs(cy - top) <= 110
+                            and cw <= width + 120
+                            for cx, cy, cw in openings
+                        )
+                        if near_fragment:
+                            self.reason = ''
+                            return '靠近'+self.kind, 'w'
+                        self.reason = '光幕偏离原锁定门'
                     return None
                 self.portal = max(matches, key=lambda p: p[2])
                 self.x, self.y = self.portal[:2]

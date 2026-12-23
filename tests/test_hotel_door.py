@@ -1318,12 +1318,19 @@ class HotelDoorTest(unittest.TestCase):
             self.assertEqual(track._continue_threshold(self.frame), ('靠近补给门', 'w'))
             self.assertTrue(track.crossing)
             self.assertAlmostEqual(track.cross_until, 11.6)
-        # 遮挡时门槛碎成单块偏移块，直冲窗口内仍保持 W，不得中途松键停下。
-        with (patch.object(hotel_door, '_threshold_openings', return_value=[(650, 620, 180)]),
-              patch.object(hotel_door, 'monotonic', return_value=10.5)):
-            self.assertEqual(track.follow(self.frame, walking=True), ('靠近补给门', 'w'))
+        # 遮挡时门槛碎成仍与原门水平重叠的短时偏移碎片（或窄碎片），直冲窗口内保持 W。
+        for fragment in ((710, 620, 180), (800, 625, 130)):
+            with (patch.object(hotel_door, '_threshold_openings', return_value=[fragment]),
+                  patch.object(hotel_door, 'monotonic', return_value=10.5)):
+                self.assertEqual(track.follow(self.frame, walking=True), ('靠近补给门', 'w'))
+        # 若新帧识别出与原门明显远离/无重叠的独立开口（或纵坐标跳变），须立即松键复核。
+        for unrelated in ((1260, 620, 210), (650, 620, 210), (872, 760, 210)):
+            with (patch.object(hotel_door, '_threshold_openings', return_value=[unrelated]),
+                  patch.object(hotel_door, 'monotonic', return_value=10.55)):
+                self.assertIsNone(track.follow(self.frame, walking=True))
+                self.assertEqual(track.reason, '光幕偏离原锁定门')
         # 但若真出现两扇分离的竞争门，仍须立即急停。
-        with (patch.object(hotel_door, '_threshold_openings', return_value=[(650, 620, 180), (1100, 620, 180)]),
+        with (patch.object(hotel_door, '_threshold_openings', return_value=[(710, 620, 180), (1100, 620, 180)]),
               patch.object(hotel_door, 'monotonic', return_value=10.6)):
             self.assertIsNone(track.follow(self.frame, walking=True))
             self.assertEqual(track.reason, '门槛不唯一')
