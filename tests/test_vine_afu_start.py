@@ -219,6 +219,23 @@ class StepSafetyTests(_Step):
         self.assertNotIn('click', state)
         self.assertEqual(state.get('detail'), '关卡页角色规则与已确认角色不一致')
 
+    def test_stage_rules_naming_another_role_block_the_rose_fallback(self):
+        # #138：已确认红蔷薇，立绘也命中，但规则明确是其他角色：先报冲突，不走立绘兜底点击。
+        player = vine.Player()
+        player.after_click(dict(page='challenge', chapter=(1, 8)))
+        for role in range(2, 7):
+            for resume in (False, True):
+                with self.subTest(role=role, resume=resume):
+                    player._expect_resume = False
+                    state = self.read(stage(1, resume=resume, rules=RULES[role]), player)
+                    self.assertNotIn('click', state)
+                    self.assertEqual((state.get('unconfirmed'), state.get('detail')),
+                                     ('角色', '关卡页角色规则与已确认角色不一致'))
+        # 规则没读出时不算冲突，仍可凭立绘继续；规则就是红蔷薇时照常。
+        for rules in ('', RULES[1]):
+            with self.subTest(rules=rules):
+                self.assertEqual(self.read(stage(1, rules=rules), player).get('label'), '开始竞秘')
+
     def test_stage_resume_without_progress_bar_is_progress_unconfirmed(self):
         player = vine.Player()
         player.after_click(dict(page='challenge', chapter=(2, 3), resuming=True))

@@ -242,6 +242,26 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual([k for k,_ in self.inputs],['activity_round','activity_exit_win'])
         self.assertEqual(claim.call_args.args[-1],10)
 
+    def test_entry_gap_between_paid_claims_keeps_the_verified_total(self):
+        # #138：入口页复核不能改写已核验的累计消耗。两笔各 5 点，中间一帧证据暂缺，仍报 10 点。
+        self.settings.update({'领取次数':2, vine.PAID_ADVANCE_OPTION:True})
+        result=dict(page='result',won=True)
+        exit_win=dict(page='exit_win',label='退出结算，前往下一关',click=(799,989))
+        gap=dict(page='unknown',unconfirmed='角色',where='stage',detail='关卡页角色规则未读出')
+        pick=dict(page='challenge',label='挑战红蔷薇',chapter=(1,8),chapter_progress=(0,8),click=(1680,940))
+        again=dict(pick,chapter_progress=(1,8))
+        stage=dict(page='stage',label='开始竞秘',click=(1668,988))
+        game=[stage]*3+[self.start]*3+[result]*2
+        for gaps in (0,1,3):
+            with self.subTest(gaps=gaps):
+                self.inputs.clear()
+                with patch('src.daily_flow.modules.vine_reward.claim_once',return_value=5) as claim, \
+                        patch('src.daily_flow.modules.vine_progress.next_stage_ready',return_value=True):
+                    text=self.simulate([pick]*3+game+[exit_win]*3+[gap]*gaps+[again]*3+game)
+                self.assertEqual(claim.call_count,2)
+                self.assertIn('已核验领取 2/2，消耗 10 点空闲行程',text)
+                self.assertEqual(self.task.info_set.call_args_list[-1].args,('本轮已核验行程消耗',10))
+
 
 class RewardReasonCampaignTests(unittest.TestCase):
     """#66：真实活动循环、FrameGate、claim_once 与待核记录；只替换 read_reward 的读数。"""

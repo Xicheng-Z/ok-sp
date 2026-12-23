@@ -395,6 +395,10 @@ class Player:
                 return state
 
             stage_rules = _text(frame, task, (455, 900, 817, 978))
+            seen = role_from_rules(stage_rules)
+            if seen is not None and self.chapter is not None and seen != self.chapter[0]:
+                # 规则明确是其他角色：先报冲突，不再凭红蔷薇立绘兜底点击。
+                return entry_gap('stage', '角色', '关卡页角色规则与已确认角色不一致')
             chapter = chapter_from_stage(stage_rules, self.chapter)
             gap = None
             if chapter is not None:
@@ -417,9 +421,6 @@ class Player:
                 return gap
             if gap:
                 return unknown
-            seen = role_from_rules(stage_rules)
-            if seen is not None and self.chapter is not None and seen != self.chapter[0]:
-                return entry_gap('stage', '角色', '关卡页角色规则与已确认角色不一致')
             return entry_gap('stage', '角色', '关卡页角色规则未读出')
         if match(WIN_BANNER[0], *WIN_BANNER[1], threshold=WIN_BANNER[2]):
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。

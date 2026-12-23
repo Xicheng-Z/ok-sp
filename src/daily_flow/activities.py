@@ -424,9 +424,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             # 自己点击后页面可能加载较慢：与原等待同一期限（点击后 18 秒且 18 秒未见已知页面），
             # 只把停止提示换成分项说明；直接在入口页启动且尚未发出输入时才用张数上限。
             direct = last_click is None and not entry_arrived
-            spent = (entry_misses >= VINE_ENTRY_RECHECKS if direct
-                     else waited-changed >= VINE_WAIT_SECONDS and waited-last_seen > 18)
-            if spent:
+            timed_out = (entry_misses >= VINE_ENTRY_RECHECKS if direct
+                         else waited-changed >= VINE_WAIT_SECONDS and waited-last_seen > 18)
+            if timed_out:
                 save = getattr(task, 'screenshot', None)
                 if callable(save):
                     guard()
