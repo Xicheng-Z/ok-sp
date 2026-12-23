@@ -1,16 +1,18 @@
-"""Fully isolated fake-only tests for the exact child-session startup guard.
+"""Isolated tests for the exact child-session startup guard.
 
-No real process API, psutil enumeration, task scheduler, UI, socket, or agent
-launch is invoked. The wrapper binding tests use temporary in-memory modules
-for ok.child_session and restored globals.
+Processes are in-memory fakes; only RealProcessTests touches a real one, a child it
+started itself. The wrapper binding tests use temporary in-memory modules for
+ok.child_session and restored globals.
 """
 from __future__ import annotations
+import importlib.util
 import subprocess
 import sys
 import threading
 import time
 import types
 import unittest
+from contextlib import contextmanager, nullcontext
 from unittest.mock import patch
 
 from src import child_session_guard as guard
@@ -30,10 +32,12 @@ CFG = [
 SELF_PID = 4_000_000
 
 
-def fake_self_pid(case):
-    patcher = patch.object(guard, "os", types.SimpleNamespace(getpid=lambda: SELF_PID))
-    patcher.start()
-    case.addCleanup(patcher.stop)
+def isolate(case, host):
+    """Fixed own PID, and an in-memory stand-in for the Windows process handle."""
+    for patcher in (patch.object(guard, "os", types.SimpleNamespace(getpid=lambda: SELF_PID)),
+                    patch.object(guard, "_pinned", host.pin)):
+        patcher.start()
+        case.addCleanup(patcher.stop)
 
 
 class FakeHost:
@@ -47,11 +51,24 @@ class FakeHost:
         self.next_id = 500
         self.after_iter = None
         self.on_open = None
+        self.pins = []
+        self.pin_errors = {}
+        self.kill_errors = {}
 
-    def add(self, pid, name, created, session=16):
+    @contextmanager
+    def pin(self, pid):
+        if pid in self.pin_errors:
+            raise self.pin_errors[pid]
+        self.pins.append(pid)
+        try:
+            yield
+        finally:
+            self.pins.remove(pid)
+
+    def add(self, pid, name, created, session=16, parent=None):
         with self.lock:
             self.rows[int(pid)] = {"pid": int(pid), "name": name, "created": float(created),
-                                   "session": session, "alive": True}
+                                   "session": session, "alive": True, "parent": parent}
         return pid
 
     def process_iter(self, attrs):
@@ -75,6 +92,8 @@ class FakeHost:
         class P:
             def __init__(self, pid):
                 self.pid = int(pid)
+                if self.pid == SELF_PID:
+                    return  # read only for its ancestors
                 with host.lock:
                     host.opened.append(self.pid)
                     hook = host.on_open
@@ -90,7 +109,17 @@ class FakeHost:
                 return self._row()["name"]
             def create_time(self):
                 return self._row()["created"]
+            def parents(self):
+                found, row = [], self._row()
+                while row["parent"] in host.rows:
+                    row = host.rows[row["parent"]]
+                    found.append(types.SimpleNamespace(pid=row["pid"]))
+                return found
             def kill(self):
+                if self.pid not in host.pins:
+                    raise AssertionError("killed without a pinned PID")
+                if self.pid in host.kill_errors:
+                    raise host.kill_errors[self.pid]
                 with host.lock:
                     host.rows[self.pid]["alive"] = False
                     host.killed.append(self.pid)
@@ -106,8 +135,8 @@ class FakeHost:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        fake_self_pid(self)
         self.host = FakeHost()
+        isolate(self, self.host)
         self.self_pid = SELF_PID
         self.host.add(self.self_pid, "python.exe", 1.0, 16)
         self.logs = []
@@ -292,16 +321,15 @@ class ExactSnapshotTests(Base):
         self.assertEqual(self.host.killed, [])
         self.assertEqual(self.host.opened, [10, 11, 10])
 
-    def test_kill_verify_rechecks_trust_and_cancel_immediately_before_kill(self):
+    def test_kill_happens_only_after_the_final_verify_passes(self):
         self.host.add(10, "TranslucentTB.exe", 10.0, 16)
         record = (10, "TranslucentTB.exe", 10.0)
-        for verify in (lambda: False, lambda: None):
-            got = guard._reverify_and_kill(record, 16, self.host.Process, self.host.session, verify=verify)
-            self.assertIsNone(got)
-            self.assertEqual(self.host.killed, [])
-        got = guard._reverify_and_kill(record, 16, self.host.Process, self.host.session, verify=lambda: True)
-        self.assertEqual(got, "TranslucentTB.exe")
-        self.assertEqual(self.host.killed, [10])
+        for verdict, expected in ((False, None), (None, None), (True, "TranslucentTB.exe")):
+            got = guard._reverify_and_kill(record, 16, self.host.Process, self.host.session, SELF_PID,
+                                           lambda: verdict, self.logs.append)
+            self.assertEqual(got, expected)
+            self.assertEqual(self.host.killed, [10] if expected else [])
+        self.assertEqual(self.host.pins, [])
 
     def test_cleanup_cancelled_mid_snapshot_does_not_kill(self):
         self.host.add(10, "TranslucentTB.exe", 10.0, 16)
@@ -490,6 +518,164 @@ class BoundedStartupCleanupTests(Base):
             self.assertIsNone(self.agent._ok_guard_state.cleanup_thread)
 
 
+class SafetyRuleTests(Base):
+    TARGET = "TranslucentTB.exe"
+
+    def test_name_match_ignores_case_but_not_spaces_paths_or_suffixes(self):
+        self.host.add(10, "TRANSLUCENTTB.EXE", 10.0)
+        for pid, name in enumerate((self.TARGET + " ", " " + self.TARGET, "C:\\x\\" + self.TARGET,
+                                    "TranslucentTB", self.TARGET + ".exe"), 20):
+            self.host.add(pid, name, 20.0)
+        closed, ok = self.close(names=[" translucentTB.exe "])
+        self.assertTrue(ok)
+        self.assertEqual(closed, [(10, "TRANSLUCENTTB.EXE")])
+        self.assertEqual(self.close(names=["C:\\x\\" + self.TARGET])[0], [(22, "C:\\x\\" + self.TARGET)])
+
+    def test_own_ancestors_and_descendants_survive_even_when_listed(self):
+        self.host.add(10, self.TARGET, 1.0)                 # grandparent
+        self.host.add(11, "pythonw.exe", 2.0, parent=10)    # parent
+        self.host.rows[SELF_PID]["parent"] = 11
+        self.host.add(12, self.TARGET, 3.0, parent=SELF_PID)
+        self.host.add(13, self.TARGET, 4.0, parent=12)      # grandchild
+        self.host.add(14, self.TARGET, 5.0, parent=11)      # sibling, not our tree
+        closed, _ = self.close(names=[self.TARGET, "pythonw.exe"])
+        self.assertEqual(closed, [(14, self.TARGET)])
+
+    def test_unreadable_process_tree_means_no_kill(self):
+        self.host.add(10, self.TARGET, 10.0)
+        with patch.object(guard, "_in_own_tree", side_effect=OSError("denied")):
+            self.assertEqual(self.close(names=[self.TARGET]), ([], True))
+        self.assertEqual((self.host.killed, self.host.pins), ([], []))
+        self.assertIn("denied", self.logs[-1])
+
+    def test_console_session_that_cannot_be_read_is_not_trusted(self):
+        self.host.add(10, self.TARGET, 10.0)
+        def broken():
+            raise OSError("no console")
+        for console in (lambda: -1, lambda: 0xFFFFFFFF, lambda: None, lambda: 16, broken):
+            self.assertEqual(self.close(names=[self.TARGET], console=console), ([], False))
+        self.assertEqual((self.host.opened, self.host.enum_threads), ([], []))
+
+    def test_access_denied_skips_only_that_process_is_logged_and_releases_the_handle(self):
+        for pid in (10, 11, 12):
+            self.host.add(pid, self.TARGET, float(pid))
+        self.host.pin_errors[10] = PermissionError("open denied")
+        self.host.kill_errors[11] = PermissionError("kill denied")
+        self.assertEqual(self.close(names=[self.TARGET]), ([(12, self.TARGET)], True))
+        self.assertEqual(self.host.killed, [12])
+        self.assertEqual(self.host.pins, [])
+        self.assertIn("could not close TranslucentTB.exe pid=10: open denied", self.logs)
+        self.assertIn("could not close TranslucentTB.exe pid=11: kill denied", self.logs)
+
+    def test_pid_reused_just_before_the_handle_is_opened_is_not_killed(self):
+        for attr, value in (("created", 99.0), ("name", "Notepad.exe"), ("session", 1)):
+            with self.subTest(attr=attr):
+                self.host.add(10, self.TARGET, 10.0)
+                @contextmanager
+                def late(pid):
+                    self.host.rows[10][attr] = value
+                    with self.host.pin(pid):
+                        yield
+                with patch.object(guard, "_pinned", late):
+                    self.assertEqual(self.close(names=[self.TARGET]), ([], True))
+        self.assertEqual(self.host.killed, [])
+
+    def test_wall_clock_is_never_read(self):
+        self.host.add(10, self.TARGET, 10.0)
+        def wall():
+            raise AssertionError("a clock change must not move the deadline")
+        self.agent.close_apps = [self.TARGET]
+        guard.arm_startup_cleanup(self.agent)
+        with patch.object(guard, "time", types.SimpleNamespace(monotonic=time.monotonic, time=wall)):
+            closed = guard.run_startup_cleanup(
+                self.agent, process_iter=self.host.process_iter, process_cls=self.host.Process,
+                session_of=self.host.session, in_child_session=lambda: True, current_session=lambda: 16,
+                console_session=lambda: 1, interval=0.01, duration=0.05)
+        self.assertEqual(closed, 1)
+        self.assertFalse(any("failed" in line for line in self.logs), self.logs)
+
+    def test_protected_names_in_the_user_list_are_refused_and_reported(self):
+        names = ["svchost.exe", "Explorer.exe", "rdpclip.exe", "Launcher.exe", "SilverPalaceX.exe", "ok-sp.exe"]
+        self.agent.close_apps = names + [self.TARGET]
+        for pid, name in enumerate(names, 10):
+            self.host.add(pid, name, float(pid))
+        state = guard.arm_startup_cleanup(self.agent)
+        self.assertEqual(state.close_names, {self.TARGET.lower()})
+        self.assertTrue(all(name in self.logs[-1] for name in names))
+        self.assertNotIn(self.TARGET, self.logs[-1])
+        self.assertEqual(self.close()[0], [])
+
+    def test_empty_list_returns_at_once(self):
+        self.agent.close_apps = []
+        guard.arm_startup_cleanup(self.agent)
+        def clock():
+            raise AssertionError("no cleanup window is needed")
+        self.assertEqual(guard.run_startup_cleanup(self.agent, monotonic=clock), 0)
+
+    def test_every_upstream_default_name_is_still_closed(self):
+        defaults = ["QQ.exe", "QQMusic.exe", "WeChat.exe", "Weixin.exe", "OneDrive.exe", "Discord.exe",
+                    "Telegram.exe"]
+        self.assertEqual(guard._clean_close_names(defaults), {name.lower() for name in defaults})
+        if sys.platform == "win32":
+            try:
+                from ok.child_session.host import DEFAULT_CLOSE_APPS
+            except ImportError:
+                self.skipTest("需要 ok-script")
+            self.assertEqual(DEFAULT_CLOSE_APPS, defaults)
+
+
+@unittest.skipUnless(importlib.util.find_spec("psutil"), "需要 psutil")
+class RealProcessTests(unittest.TestCase):
+    """The real psutil, only ever offered one child process started by the test itself."""
+    def setUp(self):
+        import psutil
+        self.child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(self.child.wait)
+        self.addCleanup(self.child.kill)
+        self.proc = psutil.Process(self.child.pid)
+        self.proc.info = self.proc.as_dict(["pid", "name", "create_time"])
+        self.agent = types.SimpleNamespace(session=16, close_apps=[self.proc.info["name"]], log=lambda message: None)
+        if sys.platform != "win32":
+            patcher = patch.object(guard, "_pinned", lambda pid: nullcontext())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def close(self):
+        return guard._close_exact_snapshot(
+            self.agent, self.agent.close_apps, process_iter=lambda attrs: [self.proc], session_of=lambda pid: 16,
+            in_child_session=lambda: True, current_session=lambda: 16, console_session=lambda: 1)
+
+    def test_own_child_is_spared_and_the_same_process_outside_the_tree_is_closed(self):
+        self.assertEqual(self.close(), ([], True))
+        self.assertIsNone(self.child.poll())
+        with patch.object(guard, "_in_own_tree", return_value=False):
+            self.assertEqual(self.close(), ([(self.child.pid, self.proc.info["name"])], True))
+        self.child.wait(10)
+
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 进程句柄")
+    def test_windows_handle_is_released_and_a_dead_pid_is_refused(self):
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        def handles():
+            count = wintypes.DWORD()
+            self.assertTrue(kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count)))
+            return count.value
+        with guard._pinned(self.child.pid):
+            pass
+        before = handles()
+        for _ in range(500):
+            with guard._pinned(self.child.pid):
+                pass
+            with self.assertRaises(RuntimeError), guard._pinned(self.child.pid):
+                raise RuntimeError
+        self.assertLess(handles() - before, 100)
+        with self.assertRaises(OSError), guard._pinned(0xFFFFFFF0):
+            self.fail("a PID that does not exist must not be pinned")
+
+
 class FakeOKFixture:
     """Create disposable fake ok.child_session modules and a minimal Agent."""
     def __init__(self, host):
@@ -519,6 +705,7 @@ class FakeOKFixture:
                 self.close_apps=list(fixture.initial_close_apps)
                 self.input=InputBase(); self.serve_started=threading.Event(); self.serve_release=threading.Event()
                 self.thread_name=threading.current_thread().name
+            def close_startup_apps(self): raise AssertionError("upstream cleanup must never run")
             def frame(self): return None
             def handle(self, cmd, req):
                 if cmd=="restart": self.restart(); return {"ok":True},None
@@ -558,8 +745,8 @@ class FakeOKFixture:
 
 class WrapperWiringTests(unittest.TestCase):
     def setUp(self):
-        fake_self_pid(self)
         self.host=FakeHost(); self.self_pid=SELF_PID
+        isolate(self, self.host)
         self.host.add(self.self_pid,"python.exe",1.0,16)
         self.host.add(10,"TranslucentTB.exe",10.0,16)
         self.host.add(11,"clash-verge.exe",11.0,1)  # host same-name, never kill
@@ -584,6 +771,11 @@ class WrapperWiringTests(unittest.TestCase):
             patch.object(guard, "STARTUP_CLEANUP_INTERVAL", 0.005),
             patch.object(wrapper.subprocess, "Popen", side_effect=lambda *a, **k: fx.popen.append((a,k)) or None),
         ]
+        saved=sys.modules.get("src.child_session_guard")
+        sys.modules["src.child_session_guard"]=guard
+        self.addCleanup(lambda: sys.modules.pop("src.child_session_guard",None) if saved is None
+                        else sys.modules.__setitem__("src.child_session_guard",saved))
+        self.patches.append(patch.object(importlib.import_module("src"),"child_session_guard",guard,create=True))
         for p in self.patches: p.start()
         for p in self.patches: self.addCleanup(p.stop)
         wrapper._install()
@@ -591,12 +783,28 @@ class WrapperWiringTests(unittest.TestCase):
 
     def test_actual_install_agent_init_untrusted_disables_upstream_and_starts_nothing(self):
         fx=self._setup_modules(trusted=False)
-        a=fx.MainAgent("project", lambda *a:None)
+        logs=[]
+        a=fx.MainAgent("project", logs.append)
         self.assertEqual(a.close_startup_apps(),0)
+        self.assertEqual(len(logs),1); self.assertIn("disabled",logs[0])
         self.assertIsNone(getattr(a,"_ok_guard_state",None))
         a.serve_release.set()
         self.assertEqual(a.serve(),"served")
         self.assertEqual(self.host.enum_threads,[]); self.assertEqual(self.host.opened,[]); self.assertEqual(self.host.killed,[])
+
+    def test_agent_in_the_console_session_starts_nothing(self):
+        fx=self._setup_modules(trusted=True)
+        with patch.object(guard, "_default_console_session_id", lambda: 16):
+            a=fx.MainAgent("project", lambda *a:None)
+            self.assertEqual(a.close_startup_apps(),0)
+        self.assertEqual(self.host.enum_threads,[]); self.assertEqual(self.host.killed,[])
+
+    def test_guard_failure_never_falls_back_or_breaks_the_agent(self):
+        fx=self._setup_modules(trusted=True)
+        with patch.object(guard, "arm_startup_cleanup", side_effect=RuntimeError("bad list")):
+            a=fx.MainAgent("project", lambda *a:None)
+        self.assertEqual(a.close_startup_apps(),0)
+        self.assertEqual(self.host.enum_threads,[]); self.assertEqual(self.host.killed,[])
 
     def _run_serve_lifecycle(self, ending):
         fx=self._setup_modules(trusted=True)

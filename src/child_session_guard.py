@@ -8,8 +8,9 @@ that loop for the project agent and adds no names of its own:
    session; failed trust means no enumeration and no fallback to the upstream loop;
 2. it closes only exact names from ``close_apps``, captured once per agent. No
    prefixes, families or descendants are added;
-3. protected names and this process are skipped first. Every target is matched by
-   PID, name, creation time and session when found and again right before the kill;
+3. protected names, this process, its ancestors and its descendants are skipped.
+   Every target is matched by PID, name, creation time and session when found and
+   again right before the kill, while an open handle keeps the PID from being reused;
 4. one absolute 180 s monotonic deadline covers enumeration, checks and waits.
    Nothing runs after it: there is no persistent watcher.
 """
@@ -19,6 +20,7 @@ import math
 import os
 import threading
 import time
+from contextlib import contextmanager
 
 # Never terminate these even if the user puts them in close_apps: Windows core,
 # session shell, security/input stacks, drivers/GPU containers and the
@@ -32,6 +34,7 @@ PROTECTED_NAMES = frozenset(name.lower() for name in (
     "startmenuexperiencehost.exe", "searchhost.exe", "searchapp.exe", "searchui.exe",
     "textinputhost.exe", "applicationframehost.exe", "shellexperiencehost.exe",
     "lockapp.exe", "smartscreen.exe", "wmiprvse.exe", "audiodg.exe", "spoolsv.exe",
+    "svchost.exe", "userinit.exe", "logonui.exe", "rdpclip.exe", "rdpinput.exe",
     # security software / HIPS
     "securityhealthsystray.exe", "securityhealthservice.exe", "securityhealthhost.exe",
     "msmpeng.exe", "nissrv.exe", "mpdefendercoreservice.exe", "windefend.exe",
@@ -46,7 +49,7 @@ PROTECTED_NAMES = frozenset(name.lower() for name in (
     # game / launcher / ok-sp itself
     "silverpalaceclient-win64-shipping.exe", "silverpalacelaunchercn.exe",
     "silverpalaceclient.exe", "silverpalacemonitorcn.exe", "epicwebhelper.exe",
-    "ok-sp.exe",
+    "launcher.exe", "ok-sp.exe",
 ))
 PROTECTED_PREFIXES = ("silverpalace", "ok-sp")
 
@@ -63,6 +66,31 @@ def is_protected_name(name):
     if not lowered:
         return False
     return lowered in PROTECTED_NAMES or any(lowered.startswith(prefix) for prefix in PROTECTED_PREFIXES)
+
+
+@contextmanager
+def _pinned(pid):
+    """Hold a process handle: Windows cannot reuse the PID until it is closed."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _in_own_tree(proc, process_cls, self_pid):
+    """True when proc is this process, one of its ancestors or one of its descendants."""
+    return (proc.pid == self_pid
+            or any(parent.pid == self_pid for parent in proc.parents())
+            or any(parent.pid == proc.pid for parent in process_cls(self_pid).parents()))
 
 
 def _valid_create_time(value):
@@ -138,7 +166,8 @@ def trusted_child_session(agent, *, in_child_session=None, current_session=None,
         if current_session() != session:
             return None
         console = console_session()
-        if console is None or int(console) == session:
+        # -1 / 0xFFFFFFFF: no console session is attached right now, so nothing is proven.
+        if console is None or int(console) in (-1, 0xFFFFFFFF, session):
             return None
         self_pid = os.getpid() if current_pid is None else int(current_pid)
         if session_of(self_pid) != session:
@@ -159,7 +188,7 @@ def _snapshot_fields(proc):
         return None
     if pid <= 4 or not isinstance(name, str) or not name.strip():
         return None
-    return pid, name.strip(), created
+    return pid, name, created
 
 
 def _identity_from_snapshot(process_cls, pid, snap_name, snap_created, trusted_session, session_of):
@@ -176,7 +205,7 @@ def _identity_from_snapshot(process_cls, pid, snap_name, snap_created, trusted_s
         return None
     if is_protected_name(fresh_name) or is_protected_name(snap_name):
         return None
-    if fresh_name.strip().lower() != snap_name.strip().lower():
+    if fresh_name.lower() != snap_name.lower():
         return None
     if not _same_create_time(snap_created, fresh_created):
         return None
@@ -185,11 +214,11 @@ def _identity_from_snapshot(process_cls, pid, snap_name, snap_created, trusted_s
             return None
     except Exception:
         return None
-    return pid, fresh_name.strip(), float(fresh_created)
+    return pid, fresh_name, float(fresh_created)
 
 
-def _reverify_and_kill(record, trusted_session, process_cls, session_of, verify=None):
-    """Re-open pid, prove name+creation time+session still match, then kill it.
+def _reverify_and_kill(record, trusted_session, process_cls, session_of, self_pid, verify, log):
+    """Pin pid, prove tree+name+creation time+session still match, then kill it.
 
     Returns the process name when killed, or None when it vanished, changed
     identity (PID reuse), became protected, or anything could not be read.
@@ -198,24 +227,25 @@ def _reverify_and_kill(record, trusted_session, process_cls, session_of, verify=
     if pid <= 4 or is_protected_name(name):
         return None
     try:
-        proc = process_cls(pid)
-        fresh_name = proc.name()
-        if not isinstance(fresh_name, str) or not fresh_name.strip():
-            return None
-        if is_protected_name(fresh_name):
-            return None
-        if fresh_name.strip().lower() != str(name).strip().lower():
-            return None
-        fresh_created = proc.create_time()
-        if not _same_create_time(recorded_created, fresh_created):
-            return None
-        if session_of(pid) != trusted_session:
-            return None
-        if verify is not None and not verify():
-            return None
-        proc.kill()
-        return fresh_name.strip()
-    except Exception:
+        with _pinned(pid):
+            proc = process_cls(pid)
+            if _in_own_tree(proc, process_cls, self_pid):
+                return None
+            fresh_name = proc.name()
+            if not isinstance(fresh_name, str) or is_protected_name(fresh_name):
+                return None
+            if fresh_name.lower() != name.lower():
+                return None
+            if not _same_create_time(recorded_created, proc.create_time()):
+                return None
+            if session_of(pid) != trusted_session:
+                return None
+            if not verify():
+                return None
+            proc.kill()
+            return fresh_name
+    except Exception as exc:
+        log("could not close %s pid=%s: %s" % (name, pid, exc))
         return None
 
 
@@ -291,7 +321,7 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
             if fields is None:
                 continue
             pid, name, created = fields
-            if pid == self_pid or is_protected_name(name) or name.strip().lower() not in names:
+            if pid == self_pid or is_protected_name(name) or name.lower() not in names:
                 continue
             if still_trusted() != trusted:
                 return [], False
@@ -307,15 +337,15 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
             record = _identity_from_snapshot(process_cls, pid, name, created, trusted, session_of)
             if stopped():
                 return [], True
-            if record is not None and record[1].strip().lower() in names and record[0] != self_pid:
-                exact.append((pid, record[1].strip(), record[2]))
+            if record is not None:
+                exact.append(record)
         closed = []
         seen = set()
         for record in exact:
             if stopped():
                 return closed, True
             pid, name, _created = record
-            if pid in seen or pid == self_pid or is_protected_name(name) or name.strip().lower() not in names:
+            if pid in seen:
                 continue
             if still_trusted() != trusted:
                 return closed, False
@@ -328,10 +358,11 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
                     return False
                 trust_lost = still_trusted() != trusted
                 return not trust_lost and not stopped()
-            closed_name = _reverify_and_kill(record, trusted, process_cls, session_of, verify=can_kill)
+            closed_name = _reverify_and_kill(record, trusted, process_cls, session_of, self_pid, can_kill,
+                                             lambda message: _log_safe(agent, message))
             if trust_lost:
                 return closed, False
-            if closed_name is None or closed_name.strip().lower() not in names:
+            if closed_name is None:
                 continue
             seen.add(pid)
             closed.append((pid, closed_name))
@@ -359,6 +390,9 @@ def arm_startup_cleanup(agent):
     """
     state = _GuardState(_clean_close_names(agent.close_apps))
     agent._ok_guard_state = state
+    refused = sorted({str(name).strip() for name in agent.close_apps if is_protected_name(name)})
+    if refused:
+        _log_safe(agent, "protected names in close_apps are never closed: %s" % ", ".join(refused))
     return state
 
 
@@ -372,7 +406,7 @@ def _wait_tick(exit_event, stop_event, timeout):
         stop_event.wait(min(remaining, 0.1))
 
 
-def stop_startup_cleanup(agent, timeout=5.0):
+def stop_startup_cleanup(agent, timeout=2.0):
     """Stop and join only the bounded startup cleanup thread; no watcher exists."""
     state = getattr(agent, "_ok_guard_state", None)
     if not isinstance(state, _GuardState):
@@ -405,7 +439,7 @@ def run_startup_cleanup(agent, *, monotonic=None, process_iter=None, process_cls
     interval = STARTUP_CLEANUP_INTERVAL if interval is None else interval
     duration = STARTUP_CLEANUP_SECONDS if duration is None else duration
     state = getattr(agent, "_ok_guard_state", None)
-    if not isinstance(state, _GuardState):
+    if not isinstance(state, _GuardState) or not state.close_names:
         return 0
     with state.lock:
         if state.cleanup_claimed:

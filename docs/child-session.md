@@ -16,6 +16,17 @@
 - 新进入游戏后若仍停在标题/公告画面（「白银之城」标题、右侧公告/设置/登出等按钮以及底部版号/著作权文字），运行前台游戏任务前会先在子会话内通过受保护的点击在画面中心空白处点击一次进入游戏。点击后等待两帧连续确认项目已识别为大世界或主菜单，再把画面交给任务；加载期间或超过 120 秒仍未确认时停止任务，不在加载画面或未知画面继续盲点。只识别到标题/公告画面才点击；黑帧、已知游戏 HUD/菜单/弹窗或无法确认的画面不发送点击。只对前台游戏任务生效（只读预览/诊断任务不点击）；点击发出后立即按游戏 PID 记录为已点击（即使随后转场超时），同一游戏进程最多自动点击一次。若同一进程的进入点击已发出但尚未确认进入，再次运行任务时不会重复点击、也不会在标题/加载画面直接开始任务：会先等待连续两帧确认大世界/主菜单，确认后才继续执行任务；若 120 秒内仍未确认，会提示本次没有重复点击且任务未开始，需确认游戏已经进入后再运行。若游戏进程 PID 已变化（游戏重启），按新进程重新判断标题画面并可发送一次点击。该能力已用真实截图 OCR 和离线替身验证，真实点击效果仍待实机确认。
 - 宿主 GUI 必须以管理员权限启动；普通 PowerShell 启动的进程为 Low/非提权，RDP 连接会在客户端超时并报 516。该错误不是密码失效，安全日志中也不会出现登录失败。若需要用 PowerShell 启动，请先以管理员身份运行 PowerShell。
 
+## 启动时关闭的程序
+
+子会话登录时，Windows 会把开机自启的程序再开一份。agent 启动后的 180 秒内，每 2 秒检查一次，**强制结束名单里的程序（不会先提示保存）**。这项清理由 ok-script 自带，本项目只把它换成检查更严的实现，不增加任何名字。
+
+- 名单在「Child Session」页设置里的 `Close in the child session`（保存在 `configs/child_session.json` 的 `close_apps`）。默认是 ok-script 给出的 `QQ.exe`、`QQMusic.exe`、`WeChat.exe`、`Weixin.exe`、`OneDrive.exe`、`Discord.exe`、`Telegram.exe`，原因是占内存或会重复登录。
+- 不想关闭某个程序就从名单删掉；清空名单则不关闭任何程序。下次启动子会话 agent 时生效。
+- 只在能确认自己处于子会话时动手，宿主桌面和其他会话里的同名程序不受影响。无法确认时不清理，并在 `logs/child_session_agent.log` 写明。
+- 名字必须完全相同（不分大小写）。结束前保持进程句柄，再次核对 PID、名字、创建时间和会话，任何一项不符或读不到就跳过。
+- 系统、安全软件、输入法、显卡驱动、游戏、启动器和 ok-sp 进程，以及 agent 自己的上下级进程，即使写进名单也不会关闭。
+- 180 秒从 agent 启动算起，重启 agent 会重新计时，期间手动打开的名单内程序也会被关闭。超过 180 秒才自启的程序不处理。
+
 ## 安全边界
 
 每个输入前，宿主驱动向子会话 agent 发送只读 `ok_probe`；agent 不激活窗口、不移动鼠标、不发送输入。宿主校验并通过后才会下发输入：
@@ -35,6 +46,7 @@
 
 - `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径与 `prepare_device_manager()`。
 - `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。
+- `src/child_session_guard.py`：启动清理的判断与执行；agent 包装脚本用它替换框架的 `close_startup_apps`，服务结束时停止。
 - `src/child_session_paths.py`：把宿主与子会话 agent 的端口/令牌状态文件放到项目目录 `.child_session_state`（可用 `OK_SP_CHILD_STATE_DIR` 覆盖）；宿主和 agent 的 `_install()` 都只调用同一个 `configure()`，agent 不会再覆盖成固定目录，因此设置自定义目录时双方读写同一路径。该目录已加入 `.gitignore`，不提交。
 - `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
 - `src/config.py`：`build_config(..., child_session=...)` 和 `child_session_config()`；默认配置不包含 `child_session`。

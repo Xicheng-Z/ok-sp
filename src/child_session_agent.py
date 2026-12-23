@@ -542,10 +542,12 @@ def _install_guard_on_agent(agent):
     agent.close_startup_apps = lambda: 0
     guard = _guard_trusted_agent(agent)
     if guard is None:
+        agent.log("startup app cleanup disabled: child session could not be verified")
         return
     try:
         guard.arm_startup_cleanup(agent)
-    except Exception:
+    except Exception as exc:
+        agent.log(f"startup app cleanup disabled: {exc}")
         return
     agent.close_startup_apps = lambda: guard.run_startup_cleanup(agent)
 
