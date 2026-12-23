@@ -484,6 +484,21 @@ class LastLookTests(TitleCase):
                 self.launch()
                 self.assertEqual(self.game.clicks, [WAKE_POINT])
 
+    def test_prompt_first_seen_in_the_last_look_forbids_waking(self):
+        """准备唤醒时，点击前最后一张才出现提示，随后闪灭：不能再点空白处，提示回来后仍可确认。"""
+        self.play('static', 'static', 'static', 'prompt', 'static')
+        self.refuse('没有发送点击')
+        self.assertEqual(self.game.clicks, [])
+        self.assertEqual(self.adapter._ok_title_prompt_pid, self.game.state['game_pid'])
+        self.play('static', 'static', 'static', 'prompt', 'static', 'static', 'prompt').after = [['home']]
+        self.launch()
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
+
+    def test_prompt_seen_before_the_window_is_bound_forbids_waking(self):
+        self.play('prompt', 'static')
+        self.refuse('没有发送点击')
+        self.assertEqual(self.game.clicks, [])
+
     def test_prompt_is_forgotten_after_a_changed_last_look(self):
         """点击前复核发现画面变了：之后要重新看到两次提示，再复核。"""
         self.play('prompt', 'prompt', 'prompt', 'unreadable popup', 'prompt', 'prompt', 'black')
@@ -585,13 +600,18 @@ class ProcessTests(TitleCase):
         self.refuse('无法确认子会话中的游戏进程')
 
     def test_frame_before_the_window_is_bound_is_not_a_target(self):
-        """第一张标题画面属于旧窗口，绑定到的是新窗口。"""
-        def old(task):
-            self.restart(99, 'static')
-            return task.frame('prompt')
-        self.play(old).after = [['prompt'], ['home']]
+        """第一张标题画面可能属于旧窗口，绑定到的是新窗口：它的提示不算一次看到，只用来禁止点空白处唤醒。"""
+        def switch(*frames):
+            def old(task):
+                self.restart(99, *frames)
+                return task.frame('prompt')
+            self.play(old).after = [['home']]
+        switch('prompt', 'static')  # 新窗口只看到一次提示，不足以确认
+        self.refuse('没有发送点击')
+        self.assertEqual(self.game.clicks, [])
+        switch('static', 'static', 'prompt')
         self.launch()
-        self.assertEqual(self.game.clicks, [WAKE_POINT, PROMPT_POINT])
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
         self.assertEqual(self.adapter._ok_title_entered_pid, 99)
 
 

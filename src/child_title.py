@@ -259,21 +259,26 @@ class TitleEntry:
         except Exception:  # 只用来提前停止，读不清时按其他画面处理
             return False
 
+    def observe(self, kind):
+        """登记本进程出现过的画面。每张读到的画面都要经过这里，点击前最后一张也不例外。"""
+        if kind in ON_TITLE:
+            self.adapter._ok_title_seen_pid = self.driver.identity.pid
+        if kind == 'confirm':
+            self.adapter._ok_title_prompt_pid = self.driver.identity.pid
+        self.page_seen = self.page_seen or kind == 'page'
+
     def step(self):
         view = kind, value = self.look()
         on_title = kind in ON_TITLE
         if self.driver is None and kind not in ('game', 'other'):
             self.open()  # 之前的画面没有绑定窗口，不作为点击依据
-            if on_title:
-                self.adapter._ok_title_seen_pid = self.driver.identity.pid
+            self.observe(kind)
             return None
         if self.driver is not None:
             self.check()  # 在读图和识别之后核验：期间也可能按下 F10、失焦或超时
         before, self.last = self.last, None if kind in ('unreadable', 'failed') else view
-        if on_title:
-            self.adapter._ok_title_seen_pid = self.driver.identity.pid
-            if kind == 'confirm':
-                self.adapter._ok_title_prompt_pid = self.driver.identity.pid
+        if self.driver is not None:
+            self.observe(kind)
         same = before is not None and same_view(before, view)
         if kind == 'confirm':
             same = self.prompt is not None and same_view(('confirm', self.prompt), view)
@@ -281,7 +286,6 @@ class TitleEntry:
         elif kind != 'wake':
             self.prompt = None
         if kind == 'page':
-            self.page_seen = True
             if same:
                 self.confirm_entered()
                 self.note(f'已确认进入游戏（{value}）')
@@ -322,7 +326,7 @@ class TitleEntry:
     def click(self, view, name):
         # 点击前再读一张新画面：弹窗可能刚刚出现。在移动鼠标之前读，免得指针或悬停效果盖住提示。
         latest = self.look()
-        self.page_seen = self.page_seen or latest[0] == 'page'  # 这张不再经过 step()，之后回到标题时仍须停止
+        self.observe(latest[0])  # 这张不再经过 step()
         # 提示正好闪灭时画面是没有其他文字的静止标题，仍可点原来的位置。读图期间暂停过时 last 已清空。
         dimmed = view[0] == 'confirm' and latest[0] == 'wake'
         if self.last is None or not (dimmed or same_view(view, latest)):
