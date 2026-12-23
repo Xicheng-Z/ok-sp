@@ -368,6 +368,34 @@ class RecheckTests(unittest.TestCase):
         self.assertIn('git worktree add', text)
         self.assertIn('在隔离、无个人凭据的环境中执行；否则使用 GitHub Actions', text)
 
+    def test_relative_diff_setting_does_not_hide_changes(self):
+        # diff.relative=true 且 --repo 指向子目录时，git diff 会漏掉目录外的改动，误判为主线未变。
+        head = self.branch('pr', {'src/feature.py': 'from src.core import helper\n'})
+        self.on_main({'src/core.py': 'def helper(value):\n    return value\n'})
+        self.git('config', 'diff.relative', 'true')
+        result = pr_recheck.classify(self.repo / 'tests', self.base, 'main', head, head)
+        self.assertEqual(result['verdict'], 'retest')
+        self.assertIn('interface', result['cases'])
+
+    def test_partial_clone_is_unconfirmed_and_never_fetches(self):
+        head = self.branch('pr', {'src/feature.py': 'from src.core import helper\n'})
+        self.on_main({'src/core.py': 'def helper(value):\n    return value\n'})
+        self.git('config', 'uploadpack.allowFilter', 'true')
+        with TemporaryDirectory() as tmp:
+            clone = Path(tmp) / 'partial'
+            subprocess.run(['git', 'clone', '-q', '--filter=blob:none', '--no-checkout', self.repo.as_uri(),
+                            str(clone)], check=True, capture_output=True)
+
+            def missing():
+                out = subprocess.run(['git', '-C', str(clone), 'rev-list', '--objects', '--all', '--missing=print'],
+                                     check=True, capture_output=True).stdout.decode()
+                return sorted(line for line in out.splitlines() if line.startswith('?'))
+            before = missing()
+            self.assertTrue(before)
+            with self.assertRaises(pr_recheck.Unconfirmed):
+                pr_recheck.classify(clone, self.base, 'origin/main', head, head)
+            self.assertEqual(missing(), before)
+
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         bogus = str(self.repo / 'not-a-repo')

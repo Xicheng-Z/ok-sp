@@ -76,6 +76,8 @@ class Unconfirmed(Exception):
 def git(repo, *args, ok=(0,)):
     env = {k: v for k, v in os.environ.items() if k not in REDIRECT_ENV}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1')
+    # 部分克隆缺少对象时 git 会自动联网补取。两项都设：前者需 git 2.45，后者在旧版本上禁用全部传输。
+    env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='none')
     result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', *args],
                             capture_output=True, env=env)
     if result.returncode not in ok:
@@ -94,7 +96,8 @@ def commit(repo, rev):
 def changed(repo, old, new):
     if old == new:
         return set()
-    _, out = git(repo, 'diff', '--no-renames', '--name-only', '-z', old, new, '--')
+    # --no-relative：不受 diff.relative 配置影响，repo 是子目录时也列出全部改动。
+    _, out = git(repo, 'diff', '--no-relative', '--no-renames', '--name-only', '-z', old, new, '--')
     return {p for p in out.decode('utf-8').split('\0') if p}
 
 
@@ -113,9 +116,10 @@ def module_paths(name):
 
 def imports(repo, rev, path):
     """读取 rev 中 path 导入的仓库文件候选。文件不存在或无法解析时返回空集。"""
-    code, out = git(repo, 'cat-file', 'blob', f'{rev}:{path}', ok=(0, 128))
-    if code:
+    _, blob = git(repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', f'{rev}:{path}', ok=(0, 1))
+    if not blob.strip():
         return set()
+    _, out = git(repo, 'cat-file', 'blob', blob.decode().strip())  # 文件存在但内容不在本地：未确认
     try:
         tree = ast.parse(out)
     except (SyntaxError, ValueError):
