@@ -3,7 +3,8 @@
 Runs inside the Windows child session in place of ok/child_session/agent.py.
 The upstream capture, protocol, launcher helpers and pynput backend stay intact.
 This wrapper only adds strict input preflight, held-key ownership, release on
-input error, and a read-only ok_probe command used by the host driver.
+input error, a read-only ok_probe command used by the host driver, and a stricter
+replacement for the upstream startup-app cleanup (child_session_guard).
 """
 from __future__ import annotations
 
@@ -522,6 +523,33 @@ def _launcher_control(invoke=False):
         return {"ok": False, "reason": "launcher control timed out"}
 
 
+def _guard_trusted_agent(agent):
+    """Return the project exact-name guard only for a trusted live Agent."""
+    try:
+        from src import child_session_guard as guard
+        return guard if guard.trusted_child_session(agent) is not None else None
+    except Exception:
+        return None
+
+
+def _install_guard_on_agent(agent):
+    """Disable upstream cleanup on every wrapped Agent; arm only a trusted one.
+
+    Upstream run() schedules agent.close_startup_apps exactly once before serve().
+    Replacing that target leaves one bounded cleanup thread; after a trust failure
+    it is a no-op, never the unverified upstream loop.
+    """
+    agent.close_startup_apps = lambda: 0
+    guard = _guard_trusted_agent(agent)
+    if guard is None:
+        return
+    try:
+        guard.arm_startup_cleanup(agent)
+    except Exception:
+        return
+    agent.close_startup_apps = lambda: guard.run_startup_cleanup(agent)
+
+
 def _install():
     global _PATCHED
     if _PATCHED:
@@ -684,6 +712,7 @@ def _install():
         self._ok_owned_vk = set()
         original_init(self, *args, **kwargs)
         self.input._probe_agent = self
+        _install_guard_on_agent(self)
     agent_server.Agent.__init__ = agent_init
     original_serve = agent_server.Agent.serve
 
@@ -710,6 +739,9 @@ def _install():
         try:
             return original_serve(self)
         finally:
+            if getattr(self, "_ok_guard_state", None) is not None:
+                from src import child_session_guard as guard
+                guard.stop_startup_cleanup(self)
             worker = getattr(self, "_ok_wgc_worker", None)
             if worker is not None:
                 worker.close()
