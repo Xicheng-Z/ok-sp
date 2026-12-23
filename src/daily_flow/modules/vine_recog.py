@@ -74,6 +74,78 @@ def _templates():
         return templates
 
 
+# 「弃牌」两字的局部复核（#187）。按钮半透明，角色的亮色袖口会透过来，整块模板得分随底色下降。
+# 这里只比较笔画边缘的方向和位置：缓变的底色几乎没有梯度，不影响结果；两字分别核对，取较差的一个，
+# 所以同样含「牌」字的「出牌」不能顶替。合成对照见 tasks/187-vine-discard/HANDOFF.md。
+DISCARD_AT = (650, 675)              # 模板原位置，也是 1080p 下的按钮文字位置
+DISCARD_ROWS = (4, 28)               # 模板内两字所在的行
+DISCARD_COLUMNS = ((5, 28), (27, 50))  # 「弃」「牌」各自的列
+DISCARD_SHIFT = 3                    # 允许的位移（像素）；两字的位移还须一致（相差不超过 1）
+DISCARD_EDGE = .55                   # 边缘相关度下限。合成正例最低约 .57、中位约 .92，「出牌」等反例最高约 .42
+DISCARD_CONTRAST = .30               # 笔画对比度相对模板的下限，排除几乎淡出的按钮
+
+
+def _edges(image):
+    import cv2
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return cv2.merge([cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)])
+
+
+@lru_cache(maxsize=1)
+def _discard_glyphs():
+    """清单内「弃牌」模板的两字边缘。文件缺失或校验不符时返回 None，局部复核随之不成立。"""
+    import cv2
+    import numpy as np
+
+    assets = Path(__file__).resolve().parents[3] / 'assets'
+    name = f'sp_auto_vine_discard_1920x1080_{DISCARD_AT[0]}_{DISCARD_AT[1]}.png'
+    try:
+        raw = (assets / 'templates' / name).read_bytes()
+        if f'{sha256(raw).hexdigest()}  {name}' not in (
+                assets / 'templates.sha256').read_text(encoding='utf8').splitlines():
+            return None
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape != (35, 52, 3):
+            return None
+        edges = _edges(image)
+    except (OSError, ValueError, cv2.error):
+        return None
+    return tuple(edges[slice(*DISCARD_ROWS), slice(*columns)].copy() for columns in DISCARD_COLUMNS)
+
+
+def discard_lettering(frame):
+    """返回 (边缘相关度, 相对对比度)，均取两字中较差者；画面或模板不可用、两字错位时返回 None。"""
+    import cv2
+    import numpy as np
+
+    if (not isinstance(frame, np.ndarray) or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4))
+            or frame.dtype != np.uint8):
+        return None
+    glyphs = _discard_glyphs()
+    if not glyphs:
+        return None
+    left, top = DISCARD_AT
+    pad = DISCARD_SHIFT + 1  # 多取一像素，Sobel 的边界外推不进入比较
+    edges = _edges(frame[top+DISCARD_ROWS[0]-pad:top+DISCARD_ROWS[1]+pad, left-pad:left+52+pad, :3])
+    found = []
+    for (first, last), glyph in zip(DISCARD_COLUMNS, glyphs):
+        area = edges[1:-1, first+1:last+2*pad-1]
+        scores = cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        patch = area[y:y+glyph.shape[0], x:x+glyph.shape[1]]
+        found.append((score, float((patch*glyph).sum() / (glyph*glyph).sum()), x, y))
+    one, two = found
+    if abs(one[2]-two[2]) > 1 or abs(one[3]-two[3]) > 1:
+        return None
+    return min(one[0], two[0]), min(one[1], two[1])
+
+
+def discard_confirmed(frame) -> bool:
+    seen = discard_lettering(frame)
+    return seen is not None and seen[0] >= DISCARD_EDGE and seen[1] >= DISCARD_CONTRAST
+
+
 def _card_top(band, left):
     """检测连续亮边和牌身。只查两个已知牌位附近，排除上方亮按钮。"""
     import numpy as np

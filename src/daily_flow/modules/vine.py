@@ -8,7 +8,7 @@ from src.daily_flow.frame_gate import _same_capture
 from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
-from src.daily_flow.modules.vine_recog import card_center_x, read_hand, selection_matches
+from src.daily_flow.modules.vine_recog import card_center_x, discard_confirmed, read_hand, selection_matches
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -50,6 +50,18 @@ def _one(hit, keys, prefix, region, threshold):
     if value is None and getattr(hit, 'counter_relax', False):
         value = read(relax=True)
     return value
+
+
+def _play_ready(match, active):
+    return match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81)
+
+
+def _discards_left(match):
+    return _one(match, range(5), 'd', (693, 657, 734, 726), .78)
+
+
+def _plays_left(match, active):
+    return _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78)
 
 
 def _text(frame, task, box):
@@ -232,6 +244,8 @@ class Player:
         # 已确认的出牌或弃牌回执数（新手牌两张新帧确认，或出牌后点了回合结束页）。每手只加一次；
         # 外层在提交时记下当时的值，增加后才把等待上一手的保护交还给正常选牌（#146）。
         self.receipts = 0
+        # 本帧「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187），None 未确认。只供诊断。
+        self.discard_basis = None
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -272,6 +286,45 @@ class Player:
     def incomplete_hand(state):
         return state.get('page') == 'unknown' and state.get('reason') in (
             '手牌未读全', '出牌按钮未确认', '出牌或弃牌剩余次数未读全', '我方或对方分数未确认')
+
+    @staticmethod
+    def evidence_gap(state, before):
+        """牌桌只缺 missing 所列证据，且已读出的手牌、抬起位置和次数与 before 一致（#187）。
+
+        只用来决定是否再读新帧；这一帧本身不能授权点击。"""
+        seen = state.get('seen')
+        return (state.get('page') == 'unknown' and bool(state.get('missing')) and isinstance(seen, dict)
+                and all(value is None or value == before.get(key) for key, value in seen.items()))
+
+    @staticmethod
+    def _review_table(frame, match, count):
+        """「弃牌」整块模板未命中时，核对其余牌桌证据和按钮字样（#187）。
+
+        规则弹窗在场，或手牌、出牌按钮与弃牌字样都不成立时返回 None，按原来的未知画面处理。
+        其他证据沿用正常牌桌的模板、阈值和区域。missing 为空才能当作牌桌。"""
+        try:
+            if match('rule', 831, 187, 1095, 326):
+                return None
+            lettering = discard_confirmed(frame)
+            data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
+            active = bool(data and data[1])
+            ready = bool(data and _play_ready(match, active))
+            if not (lettering or ready):
+                return None
+            discards = _discards_left(match) if ready else None
+            plays = _plays_left(match, active) if ready else None
+        except RuntimeError:
+            return None     # 同一目标有多个匹配：证据冲突，不算暂缺
+        missing = [] if lettering else ['弃牌按钮字样']
+        if not data:
+            missing.append('手牌')
+        elif not ready:
+            missing.append('出牌按钮')
+        else:
+            missing += [name for name, value in (('弃牌剩余次数', discards), ('出牌剩余次数', plays)) if value is None]
+        return {'data': data, 'discards': discards, 'plays': plays, 'missing': '、'.join(missing),
+                'seen': {'cards': data[0] if data else None, 'selected': data[1] if data else None,
+                         'discards': discards, 'plays': plays}}
 
     def confirm_hand(self, state):
         self.strategy.receipt(state, self.levels)
@@ -348,7 +401,7 @@ class Player:
             policy = getattr(task, 'config', {}).get(POLICY_OPTION, LOCAL_POLICY)
             self.strategy.policy = policy if policy in POLICIES else LOCAL_POLICY
             self.strategy.role = self.chapter[0] if self.chapter else None
-        self._confirmed = None
+        self._confirmed = self.discard_basis = None
         self.wait_phase = 'transition' if self._submitted else None
         # 上一张新帧的挑战按钮命中点，只在连续读到角色页时保留。
         seen_button, self._challenge_seen = self._challenge_seen, None
@@ -520,14 +573,25 @@ class Player:
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
-        table = (match('order', 282, 853, 431, 946, threshold=.82)
-                 and match('discard', 623, 653, 719, 725, threshold=.81)
-                 and not match('rule', 831, 187, 1095, 326))
+        order = match('order', 282, 853, 431, 946, threshold=.82)
+        discard = order and match('discard', 623, 653, 719, 725, threshold=.81)
+        table = discard and not match('rule', 831, 187, 1095, 326)
+        # 只差「弃牌」整块模板时才局部复核；牌数须按原阈值读出，边缘读数不叠加放宽。
+        review = (self._review_table(frame, match, count)
+                  if order and not discard and count is not None and not edge else None)
+        def gap(missing):
+            return {'page': 'unknown', 'missing': missing, 'seen': review['seen']}
+        if review and not review['missing']:
+            table = True
+        self.discard_basis = 'template' if discard else 'lettering' if review and table else None
         if count is None or not table:
             if self._submitted and table:
                 self.wait_phase = 'count'
-            return carousel_gap if carousel_gap and not table else unknown
-        data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
+            if carousel_gap and not table:
+                return carousel_gap
+            return gap(review['missing']) if review else unknown
+        data = (review['data'] if review else read_hand(frame, match) if count == 8
+                else read_hand(frame, match, count))
         if edge and (not data or any(read_hand(frame, match, n) for n in (9, 11))):
             # 边缘读数只认完整且唯一的八张布局；残牌、模糊或其他张数都不授权。
             if self._submitted:
@@ -537,17 +601,17 @@ class Player:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
         active = bool(raised)
-        if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81):
+        if not review and not _play_ready(match, active):
             return {'page':'unknown','reason':'出牌按钮未确认'}
-        discards = _one(match, range(5), 'd', (693, 657, 734, 726), .78)
-        plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78)
+        discards = review['discards'] if review else _discards_left(match)
+        plays = review['plays'] if review else _plays_left(match, active)
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))
         if not scores and callable(getattr(task, 'ocr', None)):
             scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
             if not scores:
-                return {'page': 'unknown', 'reason': '我方或对方分数未确认'}
+                return gap('我方或对方分数') if review else {'page': 'unknown', 'reason': '我方或对方分数未确认'}
         if scores and self.strategy.policy != LOCAL_POLICY:
             seen_target = scores[1]
             if self._verified_target is None:
@@ -603,6 +667,9 @@ class Player:
             point = (x, 780 if extra else 965)
             label = ('取消' if extra else '选择')+f'第{slot+1}张'
         elif action == 'discard':
+            if review:
+                # 弃牌按钮此时就是点击目标：只认整块模板，局部复核不能授权提交。
+                return gap('弃牌按钮（提交须整块模板确认）')
             if not discards or frame[675:705, 578:617, :3].mean() > 110:
                 return unknown
             point, label = (601, 692), '弃牌'

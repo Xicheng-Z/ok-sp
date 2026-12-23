@@ -385,6 +385,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        lacking = f"（缺少：{state['missing']}）" if state.get('missing') else ''
         if state.get('exit_block') != exit_block:
             # 只在原因变化时写一次。原因还在时，占住下面「等待牌局动画」的提示，不让它盖掉。
             exit_block = state.get('exit_block')
@@ -568,7 +569,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                          and (state.get('plays'), state.get('discards')) != hand_counts)):
             # 新手牌确认到首次点击：自确认起 18 秒封顶，任何画面类型（手牌、未知、过场、有原因的暂缺）都在这里检查。
             # 交替出现的手牌页会刷新 last_seen，不能依赖「18 秒未识别」上限。次数读数不一致的手牌页由下面按原因停止。
-            return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
+            return f'当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止{lacking}'
         if page in ('unknown', 'transition'):
             previous = None
             # 出牌后人物演出会收起手牌，但牌桌的部分标志仍可能匹配。
@@ -677,12 +678,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if rereads:
                         phase = (f'（{VINE_REDEAL_PHASES[redeal]}，等待中复核 {redeal_reviews} 次）'
                                  if redeal else '（当前选牌失败）' if context == '当前选牌' else '')
-                        return f"已重新识别 {rereads} 次，{state.get('reason','未确认红藤画面')}{phase}，停止操作"
+                        return f"已重新识别 {rereads} 次，{state.get('reason','未确认红藤画面')}{phase}{lacking}，停止操作"
                     if context == '当前选牌' and fresh_hand:
-                        return '当前选牌失败：新手牌已确认，选牌画面未恢复，已停止'
+                        return f'当前选牌失败：新手牌已确认，选牌画面未恢复，已停止{lacking}'
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
-                        return f'{what}：「{last_click[1]}」后未确认活动画面，已停止'
+                        return f'{what}：「{last_click[1]}」后未确认活动画面，已停止{lacking}'
                 detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
                 return ('未确认活动画面，停止操作' if not last_click
                         else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
@@ -990,21 +991,34 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         if page == 'hand':
                             # 悬停动画可能让牌角短暂倾斜。只在点选单张前补读，不重发点击，
                             # 已读出的冲突、出牌、弃牌以及页面变化均立即拦截。
-                            if card and player.incomplete_hand(current):
-                                task.info_set('牌局状态', f"悬停时{current['reason']}，重新核对原牌位")
+                            # 只缺弃牌按钮等局部证据、已读出的内容与原决策一致时（#187）同样补读；
+                            # 恢复后仍须与原决策完全相同才点，且只点一次。
+                            def unread(seen):
+                                return player.incomplete_hand(seen) or player.evidence_gap(seen, state)
+                            looked = 0
+                            if card and unread(current):
+                                why = current.get('reason') or f"{current['missing']}未确认"
+                                task.info_set('牌局状态', f'悬停时{why}，重新核对原牌位')
                                 try:
                                     for attempt in range(1, min(3, reread_limit)+1):
+                                        if current.get('missing') and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
+                                            break       # 新手牌到首次点击的期限已到，不再补读
                                         task.sleep(.06)
                                         fresh = read_frame()
                                         # 仅补读期间沿用普通重识别的两档容差，不能影响下一次操作。
                                         player.read_pass = max(read_pass, min(attempt,2))
                                         current = player.step(fresh, task, matcher(fresh))
                                         guard()
-                                        if not player.incomplete_hand(current):
+                                        looked = attempt
+                                        if not unread(current):
                                             break
                                 finally:
                                     player.read_pass = read_pass
                             if current != state:
+                                if current.get('missing'):
+                                    more = f'，已补读 {looked} 张新帧' if looked else ''
+                                    raise RuntimeError(f"红藤点击前牌桌证据不足，未点击（{label}："
+                                                       f"{current['missing']}未确认{more}）")
                                 detail = current.get('reason') or current['page']
                                 raise RuntimeError(f'红藤牌面或选中位置变化，未提交（{label}：{detail}）')
                             return

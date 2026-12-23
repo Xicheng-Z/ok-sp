@@ -5,7 +5,11 @@
 全程替身：不绑定窗口、不调用键鼠、不读写玩家配置与领取记录；不输出截图、原始 OCR、路径或视频，不联网。
 
   python -I tools/offline_replay.py vine  素材 [--fps 10] [--events 事件.csv] [--expect 预期.csv]
+  python -I tools/offline_replay.py vine-table 图片或图片目录 [--hand-size 9]
   python -I tools/offline_replay.py combat 素材.mp4 --client 0 0 1920 1080 [--start 30 --end 60]
+
+vine-table：逐张单帧核对红藤牌桌，给出各项证据得分和「弃牌」局部复核（#187）改前、改后的判定。
+不含动作，也不输出文件名、牌面或分数。
 
 素材：录像文件（.mp4/.mov/.mkv/.avi/.webm），图片目录（按文件名排序，需 --fps），
 或清单 CSV（列 file,t_s；file 为清单所在目录内的相对路径，可重复引用同一张图）。
@@ -380,6 +384,76 @@ def run_vine(frames, features, *, config=None, text=None):
     return recorder, capture
 
 
+TABLE_SCORES = {  # 名称: (模板, 区域, 正常阈值)，与 vine.Player.step 相同
+    '手牌数 8/8': ('size', (897, 979, 1031, 1048), .83), '排序按钮': ('order', (282, 853, 431, 946), .82),
+    '弃牌按钮整块': ('discard', (623, 653, 719, 725), .81), '规则弹窗': ('rule', (831, 187, 1095, 326), .90),
+    '出牌按钮（未激活）': ('play_off', (1164, 657, 1255, 726), .81),
+    '出牌按钮（已激活）': ('play', (1164, 657, 1255, 726), .81),
+    **{f'弃牌次数 {n}': (f'd{n}', (693, 657, 734, 726), .78) for n in range(5)},
+    **{f'出牌次数 {n}（{state}）': (f'{key}{n}', (1228, 657, 1275, 726), .78)
+       for key, state in (('p', '未选牌'), ('a', '已选牌')) for n in range(1, 5)}}
+
+
+def table_images(source, box):
+    """单张图片或图片目录，按文件名排序。只用序号指代，不输出文件名。"""
+    from src.resolution import normalize_frame, unsupported_reason
+    source = Path(source)
+    if source.is_dir():
+        files = sorted(p for p in source.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
+    else:
+        files = [source] if source.is_file() and source.suffix.lower() in IMAGE_SUFFIXES else []
+    if not files:
+        raise ReplayError('vine-table 的素材须为图片，或含 PNG/JPEG/BMP/WebP 图片的目录')
+    for index, path in enumerate(files):
+        where = f'第 {index} 张'
+        image = _imread(_inside(source.resolve() if source.is_dir() else source.resolve().parent, path.resolve(), where))
+        if box is None and image.shape[:2] != CLIENT and not unsupported_reason(image.shape[:2][::-1]):
+            image = normalize_frame(image)      # 与任务读帧时相同的归一化
+        yield index, _client(image, box, where)
+
+
+def table_report(images, features, hand_size=8):
+    """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。"""
+    from unittest.mock import patch
+    from src.daily_flow.activities import Feature, unique_hit
+    from src.daily_flow.modules import vine, vine_recog
+
+    def judge(image, review):
+        def hit(name, x, y, r, b, threshold=.90):
+            return unique_hit(image, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+
+        # 没有 OCR：8 张由模板确认，9/11 张按 --hand-size；分数不核对。
+        def text(frame, task, box):
+            return f'{hand_size}/{hand_size}' if hand_size != 8 and box[:2] == (897, 979) else ''
+        player = vine.Player()
+        with patch.object(vine, '_text', new=text), \
+                (nullcontext() if review else patch.object(vine.Player, '_review_table', new=staticmethod(
+                    lambda *args: None))):
+            try:
+                state = player.step(image, SimpleNamespace(), hit)
+            except RuntimeError as error:
+                state = {'page': 'unknown', 'reason': str(error)}
+        return {'判定': '牌桌已确认' if state['page'] == 'hand' else state['page'],
+                '原因': state.get('reason') or (f"缺少 {state['missing']}" if state.get('missing') else
+                                             '' if state['page'] == 'hand' else '无原因'),
+                '弃牌依据': {'template': '整块模板', 'lettering': '局部字样'}.get(player.discard_basis, '未确认')}
+
+    rows = []
+    for index, image in images:
+        if not rows:
+            _check_templates(features, image, ['sp_auto_'+k for k in vine.NEEDS])
+        scores = {}
+        for name, (key, (x, y, r, b), needed) in TABLE_SCORES.items():
+            found = features.find_feature(image, 'sp_auto_vine_'+key, threshold=-1, limit=1,
+                                          x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080)
+            scores[name] = {'得分': round(float(found[0].confidence), 4) if found else None, '阈值': needed}
+        letters = vine_recog.discard_lettering(image)
+        scores['弃牌字样边缘'] = {'得分': letters and round(float(letters[0]), 4), '阈值': vine_recog.DISCARD_EDGE}
+        scores['弃牌字样对比度'] = {'得分': letters and round(float(letters[1]), 4), '阈值': vine_recog.DISCARD_CONTRAST}
+        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True), '证据': scores})
+    return {'mode': 'vine-table', 'note': '单帧识别对照；分数需 OCR，这里不核对；不代表实机点击', 'images': rows}
+
+
 def _check_templates(features, image, templates):
     """回放开始前核对模板与画面尺寸。失败属于环境问题（退出码 2），不是业务上的停止，不能当作对照基线。"""
     try:
@@ -513,11 +587,12 @@ def _features():
 def main(argv=None, *, features=None, text=None):
     """退出码：0 完成（或与预期一致），1 与预期不一致，2 素材、依赖、参数或其他错误。"""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', choices=('vine', 'combat'))
+    parser.add_argument('mode', choices=('vine', 'vine-table', 'combat'))
     parser.add_argument('source', type=Path, help='录像、图片目录或清单 CSV')
     parser.add_argument('--client', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'),
                         help='1920×1080 客户区裁切框；录像必填')
     parser.add_argument('--fps', type=float, help='图片目录的帧率（帧/秒）')
+    parser.add_argument('--hand-size', type=int, choices=(8, 9, 11), default=8, help='vine-table：手牌数（默认 8）')
     parser.add_argument('--start', type=float, default=0.0, help='起始时间（秒，含）')
     parser.add_argument('--end', type=float, help='结束时间（秒，不含）')
     parser.add_argument('--every', type=int, default=1, help='时间段内每 N 帧取一帧')
@@ -546,6 +621,10 @@ def main(argv=None, *, features=None, text=None):
     ok_log = logging.getLogger('ok')
     was_disabled, ok_log.disabled = ok_log.disabled, True
     try:
+        if args.mode == 'vine-table':
+            _emit(json.dumps(table_report(table_images(args.source, args.client), features or _features(),
+                                          args.hand_size), ensure_ascii=False, indent=1))
+            return 0
         expected = read_expected(args.expect) if args.expect else None
         source_type, frames = open_material(args.source, fps=args.fps, box=args.client)
         frames = select(frames, args.start, args.end, args.every)
