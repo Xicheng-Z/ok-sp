@@ -9,6 +9,7 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.detective import DetectiveModule
+from src.daily_flow.modules import gift
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
 from src import task_settings
@@ -38,7 +39,8 @@ class DailyUnifiedTask(BaseTask):
         self.icon = icon('scan')
         self.name = '一键日常'
         self.description = '从大世界或主菜单开始。历练默认关闭，开启并授权后才消耗精力。按住 F10 停止。'
-        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、城中漫游/足迹和侦探行令。'
+        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、城中漫游/足迹、侦探行令和每日送礼。'
+                             '每日送礼默认关闭，只送背包里已有的礼物，不购买。'
                              '历练默认关闭；开启后按分类选择直达副本，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
                              '每场结算核验后才继续。运行开始时显示本轮预计最多消耗。'
@@ -54,16 +56,24 @@ class DailyUnifiedTask(BaseTask):
             combat.OPTIONAL['dodge']: True,
             '城中漫游/足迹': True,
             '侦探行令': True,
+            gift.ENABLED: False,
+            gift.PEOPLE: 1,
+            gift.EACH: gift.DAILY_LIMIT,
+            gift.ANY: False,
             '保存执行报告': True,
             TIMEOUT: 600,
         })
         self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
+        self.config_type[gift.PEOPLE] = {'min': 1, 'max': 4}
+        self.config_type[gift.EACH] = {'min': 1, 'max': gift.DAILY_LIMIT}
+        self.config_type[gift.ENABLED] = {'sub_configs': {True: [gift.PEOPLE, gift.EACH, gift.ANY]}}
         task_settings.arrange(
             self, [training_run.training_options.AUTO],
-            ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', combat.ATTACK, combat.OPTIONAL['parry'],
+            ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', gift.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
              combat.OPTIONAL['dodge'], '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, TIMEOUT],
-            descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。'},
+            descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。',
+                          **gift.DESCRIPTIONS},
             tips=combat.TIPS)
 
     def load_config(self):
@@ -95,6 +105,7 @@ class DailyUnifiedTask(BaseTask):
             *([DailyTraining(target)] if target != training_run.OFF else []),
             RoamModule(profiles.get('roam')),
             DetectiveModule(profiles.get('detective')),
+            gift.GiftModule(),
         ]
 
     def check_exit_policy(self):
@@ -189,6 +200,7 @@ class DailyUnifiedTask(BaseTask):
         # 一次性手动任务。显式禁用始终优先，旧设置无需迁移。
         config.setdefault('自动执行授权', True)
         config.setdefault('侦探行令', False)
+        config.setdefault(gift.ENABLED, False)
         self.check_runtime()
         self._daily_simple_confirmed = False
         journal = ActionJournal()

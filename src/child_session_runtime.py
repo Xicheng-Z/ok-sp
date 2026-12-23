@@ -753,6 +753,9 @@ class ChildInputBase:
             raise RuntimeError("旅馆滚动范围或目录复核无效")
         return self._scroll_once((190, 740), guard, ticks=ticks, still_list=still_list)
 
+    def option_scroll(self, guard):
+        return self._scroll_once((960, 540), guard)
+
     def _controller(self, key):
         """Return (device, code) with pynput-like press/release used by combat."""
         key = _norm_key(key)

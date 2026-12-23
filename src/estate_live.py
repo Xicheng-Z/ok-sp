@@ -584,6 +584,10 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('旅馆滚动范围或目录复核无效')
         return self._scroll_once((190,740), guard, ticks=ticks, still_list=still_list)
 
+    def option_scroll(self, guard):
+        """大世界里的互动列表下移一项。"""
+        return self._scroll_once((960, 540), guard)
+
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
