@@ -7,7 +7,8 @@
 ## 启用
 
 - 仅当显式传入 `--child-session` 时启用：`ok-sp.exe --child-session`（源码入口为 `python main.py --child-session`）。
-- 不传该参数时，默认窗口绑定、WGC 采集、前台键鼠和 `start_exe=False` 行为保持不变。
+- `--no-child-session` 明确不使用子会话，目前与不传参数相同；不能与 `--child-session` 同时使用。
+- 不传 `--child-session` 时，默认窗口绑定、WGC 采集、前台键鼠和 `start_exe=False` 行为保持不变。
 - 子会话模式不会寻找或绑定宿主桌面上的游戏窗口；它会启用框架 3.0.26 的 ChildSession 采集，并显示框架自带的「Child Session」页。**打开 ok-sp（即使带 `--child-session`）不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
 - 需要 Windows 已开启子会话支持，且宿主程序与子会话内 agent 能使用管理员权限（agent 通过框架启动器在子会话内提权）。已保存的 Windows 登录凭据由上游框架的 Windows 凭据管理器读取；本项目不读取、不记录、不提交凭据。
 - 游戏可执行文件默认由框架从设备配置解析。若没有已知路径，可设置环境变量 `OK_SP_CHILD_GAME_PATH` 为完整路径；文件必须存在且文件名必须为 `SilverPalaceClient-Win64-Shipping.exe`，否则程序在准备阶段报错。
