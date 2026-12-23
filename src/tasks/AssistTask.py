@@ -18,6 +18,7 @@ from src.tasks.StoryTask import NUDGE, StoryTask
 QUIET = 1.         # 玩家松手多少秒后才接手
 FIGHT_LOST = 8.    # 战斗画面消失多少秒算打完；大招演出实测约 6 秒，太短会重复接手并多按一次锁敌
 STORY_LOST = 2.    # 剧情按钮消失多少秒就松手，让自动战斗能接手；这时还不算剧情结束
+FOLLOW = 1.        # 传送点完一下后，再盯多少秒看有没有下一个按钮
 STORY_OVER = 2.    # 回到能操作的画面满多少秒才算剧情真的结束
 # 只让开、不算出错：玩家在操作、窗口被挡或切走、单场到时间、用户暂停。其余错误照常停止并报告。
 YIELD = ('手动', '按键或鼠标', '光标', '鼠标不在', '窗口失焦', '不在前台', '切换到前台', '允许切到前台',
@@ -32,6 +33,9 @@ def f10_down():
 class Assist(TriggerTask):
     """各项共用的等待、接手和让开。子类给出 seen(frame) 和 engage(native, lease)。"""
     quiet = QUIET
+    sure = 2  # 连续看到几次才接手
+    rebind = True  # 每次接手都重新核对游戏窗口（约 0.1 秒）；False 时只在第一次和出错后核对
+    _bound = False
     _hits = 0
 
     def on_foreground(self):
@@ -59,7 +63,7 @@ class Assist(TriggerTask):
             return False
         frame = self.picture()
         self._hits = self._hits + 1 if frame is not None and self.seen(frame) else 0
-        if self._hits < 2:  # 连续两次看到才接手
+        if self._hits < self.sure:
             return False
         if player_idle() < self.quiet:
             return False
@@ -67,8 +71,10 @@ class Assist(TriggerTask):
         INTERRUPTIONS.clear()
         try:
             with acquire_window_lease() as lease:
-                self.executor.interaction.on_run()  # OK 只替普通任务调用；不调就不会绑定游戏窗口
+                if self.rebind or not self._bound:
+                    self.executor.interaction.on_run()  # OK 只替普通任务调用；不调就不会绑定游戏窗口
                 native = self.executor.interaction.foreground_input()
+                self._bound = True
                 try:
                     result = self.engage(native, lease)
                     if result:
@@ -78,6 +84,7 @@ class Assist(TriggerTask):
                     if native in monitors:
                         monitors.remove(native)
         except RuntimeError as error:
+            self._bound = False
             if f10_down():
                 self.executor.pause()
                 self.info_set('状态', '已按 F10 停止实时辅助')
@@ -169,7 +176,9 @@ class StoryAssist(Assist, StoryTask):
 
 
 class TravelAssist(Assist):
-    quiet = .3  # 玩家刚点完地点，手一停就可以替他点下一步
+    quiet = 0.  # 要的就是快：玩家点开地点后马上接着点，不等他停手
+    sure = 1    # 按钮按字形核对过，一帧就够
+    rebind = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -179,29 +188,31 @@ class TravelAssist(Assist):
                             '自动点「前往」并确认，传到最近的思维图钉。')
         self.instructions = ('「前往」会按游戏规则把追踪目标换成这个地点。只想看地点说明时请先关掉这一项。'
                              '同一个地点只处理一次，取消后不会再点。长按 F10 停止。')
-        self.trigger_interval = .15
+        self.trigger_interval = .02
         self._travel, self._target = map_travel.Travel(), None
 
     def seen(self, frame):
-        before, self._target = self._target, self._travel.look(frame, self, monotonic())
-        if self._target is None:
-            return False
-        if self._hits and (before is None or before[0] != self._target[0]
-                           or max(abs(a - b) for a, b in zip(before[1], self._target[1])) > 4):
-            self._hits = 0  # 换了目标，重新数两次
-        return True
+        self._target = self._travel.look(frame, monotonic())
+        return self._target is not None
 
     def engage(self, native, lease):
-        name, point = self._target
-
         def guard():
             lease.assert_valid()
             check_task_runtime(self)
             native.check()
 
-        native.click_client('map_travel', point, guard)
-        self._travel.clicked(monotonic())
-        return f'已点「{name}」'
+        until, result = monotonic() + FOLLOW, None
+        while monotonic() < until:  # 点完接着盯，「确认」一出来就点，不用重新接手
+            if self._target is not None:
+                name, point = self._target
+                native.click_client('map_travel', point, guard)
+                self._travel.clicked(monotonic())
+                until, result = monotonic() + FOLLOW, f'已点「{name}」'
+            guard()
+            self.next_frame()
+            frame = self.picture()
+            self._target = None if frame is None else self._travel.look(frame, monotonic())
+        return result
 
     def wait_for_player(self, error):
         # 没点上不算故障，开关保持打开；按键可能没松开时必须停
