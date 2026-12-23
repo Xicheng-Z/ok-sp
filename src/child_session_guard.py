@@ -41,7 +41,7 @@ PROTECTED_NAMES = frozenset(name.lower() for name in (
     "mssense.exe", "sgrmbroker.exe", "hipsdaemon.exe", "hipstray.exe", "hips.exe",
     "wsctrl.exe", "usysdiag.exe", "360tray.exe", "360safe.exe", "zhudongfangyu.exe",
     # input methods
-    "sogouimebroker.exe", "sgtool.exe", "sogoucloud.exe", "tabtip.exe", "chsf.exe",
+    "sogouimebroker.exe", "sgtool.exe", "sogoucloud.exe", "tabtip.exe", "chsf.exe", "chsime.exe",
     "qqpctray.exe", "qmpersonal.exe", "baidupinyin.exe",
     # drivers / GPU containers / session helpers
     "rtkauduservice64.exe", "rtkauduservice.exe", "nvdisplay.container.exe",
@@ -178,12 +178,12 @@ def trusted_child_session(agent, *, in_child_session=None, current_session=None,
 
 
 def _snapshot_fields(proc):
-    """Extract (pid, name, create_time) from one snapshot object; None if unknown."""
+    """Read (pid, name, create_time) of one listed process; None if unreadable.
+
+    Read one process at a time, so a single failure skips only that process.
+    """
     try:
-        info = proc.info
-        pid = int(info["pid"])
-        name = info.get("name")
-        created = info.get("create_time")
+        pid, name, created = int(proc.pid), proc.name(), proc.create_time()
     except Exception:
         return None
     if pid <= 4 or not isinstance(name, str) or not name.strip():
@@ -267,7 +267,8 @@ def _runtime_psutil():
 
 def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=None, process_cls=None,
                           in_child_session=None, current_session=None, console_session=None,
-                          current_pid=None, cancel=None, deadline=None, monotonic=None):
+                          current_pid=None, cancel=None, deadline=None, monotonic=None,
+                          log=None, listing_failed=None):
     """Close only exact names from the immutable snapshot in the agent's own child session.
 
     Returns (closed, trusted). trusted is False when identity or trust cannot be
@@ -277,7 +278,8 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
     again for exact name, creation time and session immediately before kill.
     With a deadline, the same absolute monotonic cutoff is checked after slow
     enumeration, before each candidate open, and again immediately before kill.
-    Expiry stops further cleanup without marking trust lost.
+    Expiry stops further cleanup without marking trust lost. log receives messages
+    and listing_failed receives the error when processes cannot be listed at all.
     """
     proc_api = _runtime_psutil() if (process_iter is None or process_cls is None) else None
     process_iter = process_iter or proc_api.process_iter
@@ -289,6 +291,8 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
     console_session = console_session or _default_console_session_id
     in_child_session = in_child_session or _default_in_child_session
     clock = monotonic or time.monotonic
+    log = log or (lambda message: _log_safe(agent, message))
+    listing_failed = listing_failed or (lambda exc: log("could not list processes: %s" % (exc,)))
 
     def out_of_time():
         return deadline is not None and clock() >= deadline
@@ -309,9 +313,10 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
     exact = []
     with _CLEANUP_LOCK:
         try:
-            snapshot = list(process_iter(["pid", "name", "create_time"]))
-        except Exception:
-            snapshot = []
+            snapshot = list(process_iter())
+        except Exception as exc:
+            listing_failed(exc)
+            return [], True
         if stopped():
             return [], True
         for raw in snapshot:
@@ -354,19 +359,16 @@ def _close_exact_snapshot(agent, close_names, *, process_iter=None, session_of=N
             trust_lost = False
             def can_kill():
                 nonlocal trust_lost
-                if stopped():
-                    return False
                 trust_lost = still_trusted() != trusted
                 return not trust_lost and not stopped()
-            closed_name = _reverify_and_kill(record, trusted, process_cls, session_of, self_pid, can_kill,
-                                             lambda message: _log_safe(agent, message))
+            closed_name = _reverify_and_kill(record, trusted, process_cls, session_of, self_pid, can_kill, log)
             if trust_lost:
                 return closed, False
             if closed_name is None:
                 continue
             seen.add(pid)
             closed.append((pid, closed_name))
-            _log_safe(agent, "closed startup app %s pid=%s" % (closed_name, pid))
+            log("closed startup app %s pid=%s" % (closed_name, pid))
         return closed, True
 
 
@@ -450,15 +452,32 @@ def run_startup_cleanup(agent, *, monotonic=None, process_iter=None, process_cls
     def cancelled():
         return agent.exit_event.is_set() or state.stop_event.is_set()
 
-    closed = 0
+    logged = set()
+
+    def log_once(message):
+        # A process that cannot be closed is retried every tick but reported once.
+        if message not in logged:
+            logged.add(message)
+            _log_safe(agent, message)
+
+    listing_errors = []
+
+    def listing_failed(exc):
+        if not listing_errors:
+            _log_safe(agent, "could not list processes: %s" % (exc,))
+        listing_errors.append(exc)
+
+    closed = checks = 0
     try:
         deadline = monotonic() + duration
         while monotonic() < deadline and not cancelled():
+            checks += 1
             result, trusted = _close_exact_snapshot(
                 agent, state.close_names, process_iter=process_iter, process_cls=process_cls,
                 session_of=session_of, in_child_session=in_child_session,
                 current_session=current_session, console_session=console_session,
-                cancel=cancelled, deadline=deadline, monotonic=monotonic)
+                cancel=cancelled, deadline=deadline, monotonic=monotonic,
+                log=log_once, listing_failed=listing_failed)
             closed += len(result)
             if not trusted:
                 _log_safe(agent, "startup cleanup stopped: child-session trust lost or unavailable")
@@ -467,7 +486,10 @@ def run_startup_cleanup(agent, *, monotonic=None, process_iter=None, process_cls
             if remaining <= 0:
                 break
             _wait_tick(agent.exit_event, state.stop_event, min(interval, remaining))
-        _log_safe(agent, "startup app cleanup finished, closed %d" % closed)
+        summary = "startup app cleanup finished, closed %d" % closed
+        if listing_errors:
+            summary += "; processes could not be listed in %d of %d checks" % (len(listing_errors), checks)
+        _log_safe(agent, summary)
     except Exception as exc:
         _log_safe(agent, "startup cleanup failed: %s" % (exc,))
     finally:
