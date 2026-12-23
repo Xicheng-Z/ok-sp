@@ -41,8 +41,8 @@ REWARD_AREAS = {
 # 标题的唤醒和确认点击每个游戏进程各一次，用法见 src/child_title.py。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
 # 所以点击还在等应答时断开或切换，旧任务稍后写入的结果也不会丢。读写都在执行器线程，下一个任务总在写入之后。
 # 会放行任务的 _ok_title_entered_pid 和 _ok_title_entered_by 不能放进来：关闭后的适配器才写入的「已进入」不可信。
-TITLE_RECORD = ("_ok_title_started_pid", "_ok_title_seen_pid", "_ok_title_prompt_pid", "_ok_title_wake_pid",
-                "_ok_title_clicked_pid")
+TITLE_RECORD = ("_ok_title_started_pid", "_ok_title_started_at", "_ok_title_seen_pid", "_ok_title_prompt_pid",
+                "_ok_title_wake_pid", "_ok_title_clicked_pid")
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 F10_VK = 0x79
@@ -1222,7 +1222,7 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
     from ok import og
     from ok.core.events import communicate
     from ok.util.logger import Logger
-    from src.child_start import RESEND_AFTER, WINDOW_TIMEOUT, GameStart, StartRequest, wait_for_window
+    from src.child_start import REOPEN_AFTER, RESEND_AFTER, WINDOW_TIMEOUT, GameStart, StartRequest, wait_for_window
     logger = Logger.get_logger(__name__)
 
     def wait(timeout=None):
@@ -1232,8 +1232,11 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
         return ready
     record = GameStart.of(og.device_manager)
     request = StartRequest(record, client)
-    if record.recent(request.identity.session):  # 上一次刚发出：先等它生效
-        if wait(RESEND_AFTER):
+    session = request.identity.session
+    client.try_call("ok_clear_stop")  # 用户刚点了开始；之后再出现的安全停止都是新的
+    remaining = record.remaining(session, "launcher_start", RESEND_AFTER)
+    if remaining:  # 上一次刚发出：先等它生效
+        if wait(remaining):
             return True
         if stopped():
             return False
@@ -1256,6 +1259,9 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
     if info.get("ambiguous"):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
+    remaining = record.remaining(session, "launch", REOPEN_AFTER)
+    if not info.get("launcher_found") and remaining:  # 上一次请求刚打开过，可能还没显示出来
+        info = _wait_for_launcher(client, min(deadline, time.monotonic() + remaining), exit_event, stopped) or {}
     if not info.get("launcher_found"):
         if stopped():
             return False
@@ -1263,6 +1269,7 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
         try:
             reply = request.send("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
             if reply and reply.get("error"):
+                record.forget("launch")
                 raise RuntimeError(reply["error"])
         except Exception as exc:
             logger.error(f"child session launcher launch failed: {exc}")
@@ -1298,6 +1305,10 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
         except Exception as exc:
             logger.error(f"child session launcher_start failed: {exc}")
             _emit_start_error(controller, f"启动游戏失败：{exc}")
+            return False
+        if started and started.get("launcher_found") is False:  # agent 没找到启动器窗口，没有点击
+            record.forget("launcher_start")
+            _emit_start_error(controller, "启动器已关闭，没有点击「开始游戏」。请重新开始。")
             return False
         if started is None or "invoked" not in started:
             # 应答丢失，或 agent 等不到启动器的结果：可能已经点到，只等窗口。
@@ -1730,6 +1741,9 @@ class _Disconnected:
 RECONNECT = '请在连接面板点刷新重试，或换一种截图方式。'
 
 
+AUTO_ENTRY = '正在自动进入游戏'
+
+
 def _ok_switch_busy(dm):
     """当前截图或输入可能仍在使用时返回原因，此时不能切换。"""
     from ok import og
@@ -1741,6 +1755,9 @@ def _ok_switch_busy(dm):
     if default_lease_manager().held:
         return '正在操作游戏'  # 常驻任务只在真正接手时持有窗口租约，等待画面时没有
     if executor is not None:
+        from src.child_start import ENTRY_JOB
+        if getattr(getattr(executor, 'current_job', None), 'name', None) == ENTRY_JOB:
+            return AUTO_ENTRY
         if (getattr(executor, 'current_job', None) is not None
                 or getattr(executor, '_exclusive_owner', None) is not None):
             return '执行器正被占用'
@@ -1814,7 +1831,8 @@ def _install_switch_guards(dm):
                             dm.handler.post(dm.do_start, remove_existing=True)
                     return
             # 从 Qt 槽函数调用，槽里没有 try/except：只提示，不抛出。
-            _switch_rejected(f'{reason}，不能切换{label}。请等它结束，或先停止再切换。')
+            stop = '按 F10 停止' if reason == AUTO_ENTRY else '先停止'
+            _switch_rejected(f'{reason}，不能切换{label}。请等它结束，或{stop}再切换。')
         return guarded
 
     def retire(adapter):

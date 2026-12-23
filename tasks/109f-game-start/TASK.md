@@ -3,7 +3,7 @@
 - 需求方：维护者（#97 方向；#176 评论同意按 A–G 拆分）
 - 任务卡：Part of #97；拆分自 #176（原 #109，作者 xuan06zyx）的切片 F
 - 目标：在子会话里启动游戏、等待慢加载并自动进入；启动命令和标题点击都不重复
-- 分支：`feat/split-f-game-start`，叠在切片 E `feat/split-e-title-entry` 上
+- 分支：`feat/split-f-game-start`
 - 执行者（负责 HANDOFF.md）：yyan160
 - 文件边界：`src/child_start.py`、`src/child_session_runtime.py`（启动部分）、`src/child_title.py`（刚启动的进程）、`src/child_session_agent.py`（只读的进程运行时间）、对应测试、`docs/child-session.md`
 - 约束与不做的事：

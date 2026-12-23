@@ -95,6 +95,7 @@ class FakeAgentClient(WireClient):
         reply['cursor_on_game'] = bool(reply['cursor_inside'] and reply['cursor_on_game'])
         reply['cursor_window'] = reply['hwnd'] if reply['cursor_on_game'] else 999
         reply['foreground_hwnd'] = reply['hwnd'] if reply['foreground'] else 999
+        reply['stopped_before'] = self.latched
         # 真实 agent 只有收到坐标才判断这两项。
         given = x is not None and y is not None
         reply['point_clear'] = bool(given and reply['point_clear'])

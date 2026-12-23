@@ -58,7 +58,7 @@ class LauncherClient:
     def agent_info(self):
         return {"pid": 12, "session": 2}
     def try_call(self, cmd, **kwargs):
-        return None if cmd == "window_info" else self.call(cmd, **kwargs)
+        return None if cmd in ("window_info", "ok_clear_stop") else self.call(cmd, **kwargs)
 
 
 def start_parts(calls):

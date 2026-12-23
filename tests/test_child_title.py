@@ -474,21 +474,44 @@ class ColdStartTests(TitleCase):
         self.assertEqual(self.game.clicks, [])
 
     def test_next_task_is_not_released_by_the_loading_page(self):
-        self.start(patch.object(child_title, 'START_TIMEOUT', 30.))
         self.young('loading')
-        self.refuse('回到大世界或主菜单')
+        self.on_sleep = lambda: self.now > 60 and setattr(self.f10, 'return_value', True)
+        self.refuse('F10')
+        self.on_sleep, self.f10.return_value = None, False
         self.game.state['game_age'] = 1000
+        self.start(patch.object(child_title, 'AWAY_TIMEOUT', 30.))
         self.refuse('回到大世界或主菜单')
+        self.assertTrue(600 < self.now < 620)  # 从启动算起，不是每个任务重新计时
         self.game.show('home')
         self.launch()
 
     def test_older_process_or_agent_without_the_time_starts_at_once(self):
-        for age in (child_title.YOUNG_PROCESS, 5000, None):
+        for age in (child_title.YOUNG_PROCESS, 5000, None, -50):
             with self.subTest(age=age):
                 before = self.now
                 self.young('loading', age=age)
                 self.launch()
                 self.assertLess(self.now - before, 10)
+
+    def test_start_long_ago_no_longer_blocks_an_unknown_page(self):
+        """由本程序启动后一直没有确认进入：10 分钟后，认不出的游戏页面不再被当成加载。"""
+        self.young('loading')
+        with self.assertRaises(RuntimeError):
+            child_title.TitleEntry(self.adapter, Task(self), started=True).run()
+        self.assertTrue(600 < self.now < 620)
+        self.game.state['game_age'] = 3600
+        before = self.now
+        self.assertEqual(self.launch().runs, 1)
+        self.assertLess(self.now - before, 15)
+
+    def test_no_game_window(self):
+        for known in (False, True):
+            with self.subTest(known=known):
+                self.play('black').state.update(exists=False, visible=False, hwnd=0, game_pid=0, match_count=0)
+                if known:
+                    self.adapter._ok_title_seen_pid = 88
+                task = self.refuse('没有看到游戏窗口')
+                self.assertIn('用顶部的「开始」启动游戏', task.info['结果'])
 
     def test_young_process_already_in_the_world(self):
         self.young('home')

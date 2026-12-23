@@ -255,7 +255,8 @@ def _agent_probe(agent, req):
               "match_count": 0, "match_hwnds": [], "target_matches_spec": False,
               "game_class": "", "game_pid": 0, "game_exe": "", "game_age": None, "cursor": None,
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
-              "point_clear": False, "cursor_at_point": False, "down": []}
+              "point_clear": False, "cursor_at_point": False, "down": [],
+              "stopped_before": bool(getattr(agent, "_ok_stop_latch", False))}  # 不含这次核验自己触发的
     for vk in _VK_LIST:
         try:
             if int(win32api.GetAsyncKeyState(vk)) & 0x8000:

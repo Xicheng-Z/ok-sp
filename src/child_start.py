@@ -13,7 +13,9 @@ from src import child_session_runtime as rt
 WINDOW_TIMEOUT = 600.0   # 发出启动后等游戏窗口的总上限，与本机启动相同
 LAUNCH_CHECK = 60.0      # 过了这么久还没有窗口时，开始看启动器是否又回到「开始游戏」
 STABLE_SECONDS = 5.0     # 窗口尺寸保持这么久才算就绪，与 OK 相同
-RESEND_AFTER = 30.0      # 上一次启动刚发出时，新的请求先等它生效，不再点一次
+RESEND_AFTER = 30.0      # 刚点过「开始游戏」时，新的请求先等它生效，不再点一次
+REOPEN_AFTER = 60.0      # 刚打开过启动器时，新的请求先等它出现；超过后才再打开，因为玩家可能关掉了它
+ENTRY_JOB = 'child-title-entry'
 
 
 class GameStart:
@@ -21,15 +23,26 @@ class GameStart:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.session, self.sent_at = None, None
+        self.session, self.sent = None, {}  # 命令 -> 发送时间，只对这个子会话有效
 
     @classmethod
     def of(cls, dm):
         return dm.__dict__.setdefault('_ok_game_start', cls())
 
-    def recent(self, session):
-        return (self.session == session and self.sent_at is not None
-                and time.monotonic() - self.sent_at < RESEND_AFTER)
+    def remaining(self, session, cmd, seconds):
+        """这条命令发出后还要等多久，不用等时为 0。"""
+        if self.session != session or cmd not in self.sent:
+            return 0
+        return max(0, self.sent[cmd] + seconds - time.monotonic())
+
+    def note(self, session, cmd):
+        if self.session != session:
+            self.session, self.sent = session, {}
+        self.sent[cmd] = time.monotonic()
+
+    def forget(self, cmd):
+        """确定没有执行。"""
+        self.sent.pop(cmd, None)
 
 
 class StartRequest:
@@ -45,16 +58,14 @@ class StartRequest:
         if cmd in self.sent:
             raise rt.InputNotSent('这次启动已经发送过同一条命令，没有重复发送。')
         self.sent.add(cmd)
-        if cmd == 'launcher_start':
-            self.record.session, self.record.sent_at = self.identity.session, time.monotonic()
+        self.record.note(self.identity.session, cmd)
         try:
             reply = rt._send_once(self.client, self.identity, cmd, kwargs)
         except rt.InputUnclear as error:
             _log(f'{cmd} 结果不明，只等待，不重发：{error}')
             return None
         except rt.InputNotSent:
-            if cmd == 'launcher_start':
-                self.record.sent_at = None
+            self.record.forget(cmd)
             raise
         return reply if isinstance(reply, dict) else None
 
@@ -93,7 +104,7 @@ def request_entry(dm):
     if executor is None:
         return None
     try:
-        return executor.submit(lambda: enter_after_start(dm, executor), name='child-title-entry')
+        return executor.submit(lambda: enter_after_start(dm, executor), name=ENTRY_JOB)
     except Exception as error:  # 执行器被独占
         _log(f'没有自动进入游戏：{error}')
         return None
@@ -105,11 +116,15 @@ def enter_after_start(dm, executor):
     if not isinstance(adapter, rt.ChildSessionAdapter):
         return False  # 已经断开或切换
     entry = TitleEntry(adapter, _entry_task(executor), started=True)
-    window = adapter.hwnd_window
-    if not window.is_foreground():
-        window.bring_to_front()  # 启动器可能还在前面。与 OK 开始任务前的做法相同，只做一次
-    adapter.on_run()
     try:
+        # 先看玩家有没有在操作：切到前台可能模拟按键，清除锁存会抹掉刚按下的 F10。
+        probe = adapter.client.call('ok_probe')
+        if probe.get('down') or probe.get('stopped_before'):
+            raise RuntimeError('检测到按键、鼠标操作或安全停止，没有切换窗口。松开后启动任务即可继续进入。')
+        window = adapter.hwnd_window
+        if not window.is_foreground():
+            window.bring_to_front()  # 启动器可能还在前面。与 OK 开始任务前的做法相同，只做一次
+        adapter.on_run()
         return entry.run()
     except RuntimeError as error:
         if adapter.client.try_call('ping') is not None:  # 用户断开子会话时不提示

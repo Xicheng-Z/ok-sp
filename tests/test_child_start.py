@@ -118,10 +118,13 @@ class StartCase(base.ExecutorLoopTests):
             return reply
         self.sent.append((cmd, kwargs.get('path')))
         outcome = self.outcome.get(cmd)
+        if outcome == 'closed':
+            self.launcher = dict(NO_LAUNCHER)
+            return dict(NO_LAUNCHER)
         if outcome == 'not found':
             return {'ok': False, 'invoked': False, 'reason': 'launcher window is not in front'}
         if cmd == 'launch':
-            self.launcher = dict(STARTABLE)
+            self.launcher = dict(STARTABLE if outcome != 'slow' else NO_LAUNCHER)
         elif outcome != 'dead':
             self.appear_at = self.now + self.delay
         if outcome == 'lost':
@@ -200,6 +203,60 @@ class OnceTests(StartCase):
         self.outcome = {'launcher_start': 'not found'}
         self.assertFalse(self.start())
         self.assertIn('not in front', self.emitted[-1])
+
+    def test_launcher_closed_before_the_click(self):
+        """agent 没有找到启动器窗口：肯定没有点，不等窗口，马上可以重新开始。"""
+        self.outcome = {'launcher_start': 'closed'}
+        self.assertFalse(self.start())
+        self.assertIn('启动器已关闭', self.emitted[-1])
+        self.assertLess(self.now, 5)
+        self.outcome = {}
+        self.assertTrue(self.start())
+        self.assertEqual(self.commands(), ['launcher_start', 'launch', 'launcher_start'])
+        self.assertLess(self.now, 15)
+
+    def slow_launcher(self):
+        """启动器打开后迟迟不显示；等启动器也使用模拟的时间。"""
+        self.launcher, self.outcome = dict(NO_LAUNCHER), {'launch': 'slow'}
+        real = threading.Event().wait
+
+        def sleep(seconds):
+            real(.001)
+            self.now += seconds
+            self.on_wait()
+        rt.time.sleep.side_effect = sleep
+        self.enterContext(patch.object(rt.time, 'monotonic', lambda: self.now))
+
+    def test_launcher_is_not_opened_again_while_it_is_opening(self):
+        self.slow_launcher()
+        for _ in range(3):
+            began = self.now
+            self.on_wait = lambda: self.commands() and self.now > began + 4 and self.controller.cancel_start()
+            self.assertFalse(self.start())
+        self.assertEqual(self.commands(), ['launch'])
+        self.on_wait = lambda: self.now > 30 and self.launcher.update(STARTABLE)
+        self.scenes = ['home']
+        self.assertTrue(self.start())
+        self.assertEqual(self.commands(), ['launch', 'launcher_start'])
+
+    def test_closed_launcher_is_opened_again_later(self):
+        self.slow_launcher()
+        self.on_wait = lambda: self.commands() and self.controller.cancel_start()
+        self.assertFalse(self.start())
+        self.on_wait, self.outcome = lambda: None, {}
+        self.assertTrue(self.start())
+        self.assertGreater(self.now, child_start.REOPEN_AFTER)
+        self.assertEqual(self.commands(), ['launch', 'launch', 'launcher_start'])
+
+    def test_new_child_session_does_not_wait_for_the_old_start(self):
+        self.outcome = {'launcher_start': 'dead'}
+        self.on_wait = lambda: self.now > 5 and self.controller.cancel_start()
+        self.assertFalse(self.start())
+        self.on_wait, self.outcome = lambda: None, {}
+        self.client.state['session'] = 3
+        self.assertTrue(self.start())
+        self.assertLess(self.now, 15)
+        self.assertEqual(self.commands(), ['launcher_start'] * 2)
 
     def test_agent_replaced_before_sending(self):
         def replaced():
@@ -454,6 +511,42 @@ class EntryTests(StartCase):
         self.until(self.entered)
         self.assertEqual(len(fronts), 1)
 
+    def test_player_input_before_the_entry(self):
+        """玩家按着键，或 agent 刚触发过安全停止：不切到前台，也不清除停止。"""
+        for change in ('key', 'f10', 'latched'):
+            with self.subTest(change=change):
+                sent, open_game, real = [], type(self).open_game, self.client.call
+
+                def opened():
+                    open_game(self)
+                    sent.clear()
+                    self.client.state['foreground'] = False
+                    self.client.state['down'] = {'key': [69], 'f10': [rt.F10_VK], 'latched': []}[change]
+                    self.client.latched = change == 'latched'
+
+                def call(cmd, **kwargs):
+                    sent.append(cmd)
+                    return real(cmd, **kwargs)
+                self.open_game, self.client.call, self.scenes = opened, call, ['static']
+                self.now += 100
+                tab = self.ready()
+                tab._ok_autostart_thread.join(10)
+                self.until(lambda: 'ok_probe' in sent)
+                self.idle()
+                self.assertEqual({'front', 'ok_clear_stop', 'click'} & set(sent), set())
+                self.assertIn('松开后启动任务', self.alert.call_args.args[0])
+                self.client.call = real
+                self.client.state['down'] = []
+                self.close_game()
+
+    def test_switch_refusal_names_f10(self):
+        self.scenes = ['loading']
+        self.assertTrue(self.start())
+        self.until(lambda: self.executor.current_job is not None and self.dm.interaction._drivers)
+        self.assertFalse(self.pick('WGC'))
+        self.assertIn('正在自动进入游戏', self.alert.call_args.args[0])
+        self.assertIn('按 F10', self.alert.call_args.args[0])
+
     def test_task_queued_while_the_pump_runs_and_no_game(self):
         """模糊保持正在运行时，OK 直接排队任务，不经过启动。任务不会在没有游戏时开始，也没有启动命令。"""
         self.until(lambda: self.executor.current_task is self.pump)
@@ -463,6 +556,8 @@ class EntryTests(StartCase):
         if not start_device.called:
             self.until(lambda: not self.manual._enabled, 15)  # OK 取帧等 6 秒
             self.assertFalse(self.running.is_set())
+            self.assertIn('用顶部的「开始」启动游戏', self.manual.info['结果'])
+            self.assertNotIn('原因未确定', self.manual.info['结果'])
         self.assertEqual(self.sent, [])
 
 

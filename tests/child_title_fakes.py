@@ -64,6 +64,8 @@ class Game(FakeAgentClient):
         return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
 
     def call(self, cmd, **kwargs):
+        if cmd == 'window_info':
+            return {'exists': self.state['exists']}
         action = self.replies.get(cmd)
         if action == 'refuse':
             self.calls.append((cmd, kwargs))
