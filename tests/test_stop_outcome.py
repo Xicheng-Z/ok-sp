@@ -199,6 +199,7 @@ class CombatTests(RunCase):
     def test_each_known_ending(self):
         cases = [
             (hard_stop('按下 F10，停止本次前台操作'), '手动接管'), (RuntimeError('检测到手动技能按键，停止战斗任务'), '手动接管'),
+            (RuntimeError('检测到手动操作键盘或鼠标'), '手动接管'),
             (RuntimeError('限时战斗任务达到总超时'), '等待超时'), (RuntimeError('重复的画面对象，停止输入'), '运行停止'),
             (RuntimeError('缺少本地限时战斗模板'), '运行停止'), (RuntimeError('普攻释放失败，停止战斗任务'), '运行停止'),
             (combat.CursorCovered('鼠标所在位置被其他窗口遮挡'), '窗口失焦'),

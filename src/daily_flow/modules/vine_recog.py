@@ -6,12 +6,18 @@ Copyright (c) 2026 Gloaming02. MIT，见 licenses/silverpalace-auto-MIT.txt。
 """
 from functools import lru_cache
 from hashlib import sha256
+from itertools import combinations
 from pathlib import Path
 
 from src.daily_flow.modules.vine_rules import MASKED, RANKS
 
 
 HAND_COUNTS = (8, 9, 11)
+# 两个槽读到同一牌面时的核对（#196），见 _twin_conflict。清单内 26 份实机牌角的墨色、纸色中位数相差不超过 3；
+# 按实机尺寸合成的牌在 720p～4K 归一化后相差不超过 11，悬停倾斜 6° 时偏移不超过 7。
+TWIN_SHIFT = 10     # 两处牌角相对各自牌位的偏移之差（像素）
+TWIN_LEVEL = 20     # 两处牌角墨色、纸色之差（0～255）
+TWIN_DIM = 30       # 墨色与纸色同向变化（整张牌变暗或变亮）时纸色之差的上限；重影透出底色时两者反向
 
 
 def _slot_x(count, i):
@@ -279,7 +285,78 @@ def _gray_card(frame, x, y):
     return all(1.5 < np.abs(np.diff(gray, axis=axis)).mean() < 24 for axis in (0, 1))
 
 
-def _scan(frame, hit, count):
+def _corner(frame, x, y, glyph):
+    """牌角字形的实际位置和明暗：(相对本槽的 x 偏移, y 偏移, 墨色, 纸色)。只用于比较同牌面的两张牌。"""
+    import cv2
+    import numpy as np
+
+    gray = cv2.cvtColor(frame[y-28:y+29, x-33:x+32, :3], cv2.COLOR_BGR2GRAY)
+    _, _, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate((gray < 110).astype(np.uint8), glyph, cv2.TM_CCOEFF_NORMED))
+    h, w = glyph.shape
+    patch = gray[top:top+h, left:left+w]
+    paper = cv2.dilate(glyph, np.ones((3, 3), np.uint8)) == 0      # 去掉笔画边缘的过渡像素
+    return (left + w//2 - 33, top + h//2 - 28,
+            int(np.median(patch[glyph == 1])), int(np.median(patch[paper])))
+
+
+def _twin_conflict(one, other):
+    """两个槽读到同一牌面时，核对它们是否像两张各自完整的实体牌（#196）；没有疑点返回空串。
+
+    每槽的取样窗口互不重叠（牌距不小于 80，窗口宽 65），同一处牌角不可能同时支持两个槽。这里再排除
+    移动中的重影：真实的两张牌各在自己牌位的同一处、明暗相同；重影的位置或明暗会与原牌不同。"""
+    if max(abs(one[0]-other[0]), abs(one[1]-other[1])) > TWIN_SHIFT:
+        return '牌角位置不一致'
+    ink, paper = one[2]-other[2], one[3]-other[3]
+    if abs(ink) > TWIN_LEVEL or abs(paper) > (TWIN_DIM if ink*paper > 0 else TWIN_LEVEL):
+        return '牌角明暗不一致'
+    return ''
+
+
+def _read_slot(frame, hit, count, i, top, templates):
+    """独立读一个牌位，返回 (牌面, 是否抬起, 未读出的原因)。牌面为 None 时整手不能使用。"""
+    x = _slot_x(count, i)
+    up = top is not None and top < 809 - 15
+    if top is not None and abs(top - (742 if up else 809)) > 10:
+        return None, up, '牌顶不在抬起或落下的位置'  # 发牌、抬起或落下途中
+    y, prefix = (764, 's') if up else (827, 'r')
+    suit = _suit(frame, x, y)
+    if top is None and (suit or frame[753:777, x+29:x+62, :3].mean() > 210
+                        or not _gray_card(frame, x, y)):
+        return None, up, '没有牌顶，也不是灰纹牌'
+    rank = _rank(frame, x, y, templates[prefix])
+    if hit is not None:
+        found = [r for r in RANKS if hit(prefix+r, x-33, y-28, x+32, y+29, threshold=.825)]
+        if found != ([rank] if rank else []):
+            return None, up, '牌角两种读法不一致'
+    # 复核另一高度，不能把重影、遮挡或双重牌角解释为成功点选。
+    if _rank(frame, x, 827 if up else 764, templates['r' if up else 's']):
+        return None, up, '上下两处都有牌角'
+    if top is None and not rank:
+        return MASKED, up, ''
+    if not rank or not suit:
+        return None, up, '点数或花色未读出'
+    return rank+suit, up, ''
+
+
+def _twin_conflicts(frame, count, slots, templates):
+    """slots: {槽: (牌面, 是否抬起)}。逐对核对同牌面的牌位，返回 [(前一槽, 后一槽, 原因)]。没有重复牌面时不做任何事。"""
+    groups = {}
+    for i, (face, up) in slots.items():
+        if face != MASKED:
+            groups.setdefault(face, []).append((i, up))
+    found = []
+    for face, members in groups.items():
+        if len(members) < 2:
+            continue
+        corners = [(i, _corner(frame, _slot_x(count, i), 764 if up else 827, templates['s' if up else 'r'][face[0]]))
+                   for i, up in members]
+        found += [(a, b, why) for (a, one), (b, other) in combinations(corners, 2)
+                  if (why := _twin_conflict(one, other))]
+    return found
+
+
+def _start(frame, count):
+    """整手共用的前置检查，返回 (各槽牌顶, 牌角模板) 或 None。"""
     import numpy as np
 
     if (type(count) is not int or count not in HAND_COUNTS or not isinstance(frame, np.ndarray)
@@ -291,38 +368,59 @@ def _scan(frame, hit, count):
     a = frame[720:970]
     band = np.minimum(np.minimum(a[..., 0], a[..., 1]), a[..., 2])
     tops = _layout(band, count)
-    if not tops:
+    return (tops, templates) if tops else None
+
+
+def _scan(frame, hit, count):
+    started = _start(frame, count)
+    if not started:
         return None
+    tops, templates = started
     cards, raised = [], []
     for i, top in enumerate(tops):
-        x = _slot_x(count, i)
-        up = top is not None and top < 809 - 15
-        if top is not None and abs(top - (742 if up else 809)) > 10:
-            return None  # 发牌、抬起或落下途中
-        y, prefix = (764, 's') if up else (827, 'r')
-        suit = _suit(frame, x, y)
-        if top is None and (suit or frame[753:777, x+29:x+62, :3].mean() > 210
-                            or not _gray_card(frame, x, y)):
+        face, up, _ = _read_slot(frame, hit, count, i, top, templates)
+        if face is None:
             return None
-        rank = _rank(frame, x, y, templates[prefix])
-        if hit is not None:
-            found = [r for r in RANKS if hit(prefix+r, x-33, y-28, x+32, y+29, threshold=.825)]
-            if found != ([rank] if rank else []):
-                return None
-        # 复核另一高度，不能把重影、遮挡或双重牌角解释为成功点选。
-        if _rank(frame, x, 827 if up else 764, templates['r' if up else 's']):
-            return None
-        if top is None and not rank:
-            cards.append(MASKED)
-            continue
-        if not rank or not suit or rank+suit in cards:
-            return None
-        cards.append(rank+suit)
+        cards.append(face)
         if up:
             raised.append(i)
     if len(raised) > 5 or count - cards.count(MASKED) < 5:
         return None
+    # 牌面相同不代表同一张牌（#196）：每个牌位是一张实体牌，只有位置和明暗对不上时才拒绝。
+    slots = {i: (face, i in raised) for i, face in enumerate(cards)}
+    if len(set(cards)) != len(cards) and _twin_conflicts(frame, count, slots, templates):
+        return None
     return tuple(cards), tuple(raised)
+
+
+def slot_report(frame, count=8, hit=None):
+    """逐槽诊断，供离线对照；不返回牌面，不授权点击。画面或模板不可用时返回 None。
+
+    hit 与 read_hand 相同；给出时同样核对模板与牌角的两种读法。"""
+    started = _start(frame, count)
+    if not started:
+        return None
+    tops, templates = started
+    rows, slots = [], {}
+    for i, top in enumerate(tops):
+        try:
+            face, up, why = _read_slot(frame, hit, count, i, top, templates)
+        except RuntimeError as error:       # 同一牌角有多个匹配
+            face, up, why = None, False, str(error)
+        row = {'槽': i+1, '牌顶': top, '抬起': up, '结果': '灰纹牌' if face == MASKED else '已读出' if face else why}
+        y, prefix = (764, 's') if up else (827, 'r')
+        if face and face != MASKED:
+            same = next((j for j, seen in slots.items() if seen[0] == face), None)
+            if same is not None:
+                row['同牌面'] = same+1
+            row['牌角'] = dict(zip(('横偏', '纵偏', '墨色', '纸色'), _corner(
+                frame, _slot_x(count, i), y, templates[prefix][face[0]])))
+        if face:
+            slots[i] = face, up
+        rows.append(row)
+    for a, b, why in _twin_conflicts(frame, count, slots, templates):
+        rows[b]['结果'] = f'与第 {a+1} 槽{why}'
+    return rows
 
 
 def read_hand(frame, hit, count=8):

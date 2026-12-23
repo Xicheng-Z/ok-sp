@@ -8,7 +8,8 @@
   python -I tools/offline_replay.py vine-table 图片或图片目录 [--hand-size 9]
   python -I tools/offline_replay.py combat 素材.mp4 --client 0 0 1920 1080 [--start 30 --end 60]
 
-vine-table：逐张单帧核对红藤牌桌，给出各项证据得分和「弃牌」局部复核（#187）改前、改后的判定。
+vine-table：逐张单帧核对红藤牌桌，给出各项证据得分、逐牌位的读牌结果，
+以及「弃牌」局部复核（#187）和重复牌面（#196）改前、改后的判定。
 不含动作，也不输出文件名、牌面或分数。
 
 素材：录像文件（.mp4/.mov/.mkv/.avi/.webm），图片目录（按文件名排序，需 --fps），
@@ -419,25 +420,50 @@ def table_images(source, box):
         yield index, item
 
 
+def table_slots(image, hand_size, hit):
+    """逐牌位的读牌结果，不含牌面。改前：同牌面的牌出现第二次时整手拒绝（#196 之前的规则）。"""
+    from src.daily_flow.modules import vine_recog
+    rows, stopped = vine_recog.slot_report(image, hand_size, hit), False
+    for row in rows or ():
+        after = row.pop('结果')
+        before = '未读到（整手已拒绝）' if stopped else after
+        if not stopped and '同牌面' in row:
+            before = f"拒绝：与第 {row['同牌面']} 槽牌面相同"
+        stopped = stopped or before not in ('已读出', '灰纹牌')
+        row |= {'改前': before, '改后': after}
+    return rows
+
+
 def table_report(images, features, hand_size=8):
-    """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。"""
+    """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。
+
+    改前指 #187、#196 之前：没有弃牌按钮局部复核，且手牌中有两张牌面相同时整手拒绝。"""
     from unittest.mock import patch
     from src.daily_flow.activities import Feature, unique_hit
     from src.daily_flow.modules import vine, vine_recog
 
-    def judge(image, review):
+    def matcher(image, prefix='sp_auto_vine_'):
         def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(image, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return unique_hit(image, features, Feature(prefix+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+        return hit
+
+    def judge(image, review):
+        hit = matcher(image, 'sp_auto_')
 
         # 没有 OCR：8 张由模板确认，9/11 张按 --hand-size；分数不核对。
         def text(frame, task, box):
             return f'{hand_size}/{hand_size}' if hand_size != 8 and box[:2] == (897, 979) else ''
+        def unique_only(*args):
+            data = vine_recog.read_hand(*args)
+            known = [c for c in data[0] if c != vine_recog.MASKED] if data else []
+            return data if len(set(known)) == len(known) else None
         player = vine.Player()
         # 单帧没有上一次确认的次数。这里取笔画读数本身，实机还须与应有次数一致。
         known = vine_recog.discard_count(image)
         with patch.object(vine, '_text', new=text), \
                 patch.object(vine.Player, '_known_discards', new=lambda self: known), \
-                (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)):
+                (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)), \
+                (nullcontext() if review else patch.object(vine, 'read_hand', new=unique_only)):
             try:
                 state = player.step(image, SimpleNamespace(), hit)
             except RuntimeError as error:
@@ -467,7 +493,8 @@ def table_report(images, features, hand_size=8):
         scores['弃牌次数笔画'] = {'读数': digit and digit[0], '得分': digit and round(float(digit[1]), 4),
                             '阈值': vine_recog.DIGIT_EDGE, '领先': digit and round(float(digit[2]), 4),
                             '领先阈值': vine_recog.DIGIT_MARGIN, '采用': vine_recog.discard_count(image) is not None}
-        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True), '证据': scores})
+        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True),
+                     '牌位': table_slots(image, hand_size, matcher(image)), '证据': scores})
     if not checked:
         raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))
     return {'mode': 'vine-table', 'note': '单帧识别对照；分数需 OCR，这里不核对；弃牌次数笔画读数在实机还须与上次确认的次数一致；'
