@@ -55,6 +55,9 @@ def register_tasks(config, *, combat=False, activities=False):
         config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
     elif activities:
         config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
+    if combat or activities:  # 只做单项任务，不带实时辅助
+        from src.config import ASSIST_TASKS
+        config['trigger_tasks'] = [item for item in config.get('trigger_tasks', []) if tuple(item) not in ASSIST_TASKS]
 
 
 # v0.0.33 的外部编号。默认列表顺序已按首屏重排，旧编号一律换成类名，不按新位置解释。

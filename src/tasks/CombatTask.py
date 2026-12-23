@@ -31,6 +31,10 @@ class CombatTask(stop_outcome.StopReport, BaseTask):
                                     TIMEOUT: 300})
         self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
         if type(self) is CombatTask:  # 子类改完自身设置后再排
+            # 页面上由「实时辅助」里的自动战斗代替；命令行 -t 和 --combat 仍可用。
+            from ok import og
+            triggers = (getattr(og, 'config', None) or {}).get('trigger_tasks') or []
+            self.visible = not any(item[1] == 'CombatAssist' for item in triggers)
             self.arrange_settings()
 
     def arrange_settings(self):

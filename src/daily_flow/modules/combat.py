@@ -4,6 +4,7 @@ from threading import Event, Lock, Timer
 from types import SimpleNamespace
 
 import numpy as np
+from src.daily_flow.modules import fight_icon
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
@@ -179,7 +180,9 @@ def _readable(read):
 
 
 class Player:
-    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False):
+    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False,
+                 untimed=False):
+        self.untimed = untimed and not timed_only  # 实时辅助：也接无倒计时的街头、剧情战斗
         self.read_dodge = read_dodge and timed_only
         self.extra_objective = extra_objective
         self.timed_only = timed_only
@@ -278,16 +281,22 @@ class Player:
         if any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
             return dict(base, page='settlement', label='已识别目标完成')
 
+        if self.untimed and fight_icon.cleared(frame):
+            return dict(base, page='cleared', label='敌人已全部击败')
+
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
         timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
         bridged = False
         if timed:
             if not (_timed_objective(hit)
                     or find('boss', 54, 235, 275, 308, .80)
-                    or (self.extra_objective and self.extra_objective(frame))):
+                    or (self.extra_objective and self.extra_objective(frame))
+                    or (self.untimed and fight_icon.visible(frame))):  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
                 bridged = self.bridging = bridge is not None and self._dim_objective(hit)
                 if not bridged:
                     return unknown('目标行')
+        elif self.untimed and fight_icon.visible(frame):
+            pass  # 目标行是「击败敌人」。下面仍须核对 E 键布局和右侧战斗按键，大世界里两样都没有
         else:
             if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
                 return unknown('倒计时')
@@ -337,7 +346,7 @@ class Player:
         dodge |= center_shift
         if parry and dodge:
             return unknown('两种提示同时出现')
-        state = dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
+        state = dict(page='combat', label='限时战斗' if timed else '无倒计时战斗' if self.untimed else '单目标战斗', timed=timed,
                      layout=layout, lock_hint=bool(lock_hint),
                      parry=parry, dodge=dodge)
         if bridged:
@@ -361,6 +370,8 @@ class Player:
 
 
 ATTACK = '左键长按普攻'
+MODE_WAIT = 3.  # 实时辅助开打这么久还没看到「简化模式」就提醒一次，不停手
+CLEARED_LOST = 1.5  # 数字已显示全部击败，图标又消失这么久就算打完，不必等满大招演出的时间
 LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
 OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（时缓中央闪避提示）'}
 # 选项名是已保存配置的键。闪避旧名带过时的「需本地预警模板」，按 #142 改名，任务入口加载时迁移旧值。
@@ -838,8 +849,10 @@ def _hotel_handoff(frame, task):
 
 
 def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
-               allow_manual_skills=True, hotel=False):
-    """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。"""
+               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False):
+    """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。
+
+    untimed、lost_after 只供实时辅助：也接无倒计时战斗；战斗画面消失 lost_after 秒算打完。"""
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate
@@ -859,6 +872,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     shown_prompts = dict(decision.segments)
     attacks = held_frames = 0
     lost = False
+    cleared = 0
+    fight_began = mode_note = None
     read_dodge = slow_shown = False
 
     def guard():
@@ -944,7 +959,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                         task.info_set('闪避提示', '本地预警模板或中央提示' if template else '随包模板，文字识别补充')
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
-                                read_dodge=read_dodge)
+                                read_dodge=read_dodge, untimed=untimed)
 
             hit = frame_hit(frame, features)
 
@@ -1008,13 +1023,32 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if not entered:
                     first_mode = state.get('timed')
                     task.info_set('状态', state.get('label', '限时战斗'))
+                elif untimed and state.get('timed') != first_mode:
+                    first_mode = state.get('timed')  # 倒计时偶尔漏认或晚出现，仍是同一场
                 elif first_mode != state.get('timed'):
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
+                cleared = 0
+                if untimed and mode_note != 'on':
+                    # 边打边看，不等待：看到就记下；战斗中改不了这项设置，没看到也只提醒。
+                    fight_began = fight_began or now
+                    if fight_icon.simple_mode(frame):
+                        mode_note = 'on'
+                        task.info_set('操作模式', '简化模式已开启')
+                    elif mode_note is None and now-fight_began > MODE_WAIT:
+                        mode_note = 'off'
+                        task.info_set('操作模式', '这场没有简化模式（对决强敌都这样），不会自动格挡' if state.get('timed')
+                                      else '没看到简化模式，不会自动格挡，请打完后到战斗设置里打开')
                 last_seen = last_clock = now
                 if lost:
                     task.info_set('战斗识别', '已恢复')
                     lost = False
+            elif state['page'] == 'cleared':
+                # 已松开普攻，什么都不按。又来一波时数字会变，照常接着打。
+                cleared += 1
+                last_seen = now
+                if cleared == 2:
+                    task.info_set('战斗识别', '敌人已全部击败，停手')
             elif hotel:
                 # 外层已确认过本房战斗；进入子循环时也可能恰好在演出或已切到战后页。
                 clock_visible = hit('combat_clock', 870, 140, 999, 214, .74)
@@ -1038,7 +1072,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if not lost:
                     task.info_set('战斗识别', '计时仍在，已松键等候战斗提示恢复')
                     lost = True
-            elif now-last_seen > ((12 if training else 6) if entered else 45):
+            elif now-last_seen > (CLEARED_LOST if entered and cleared >= 2 else
+                                  lost_after or ((12 if training else 6) if entered else 45)):
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
