@@ -8,14 +8,26 @@
 
 - 仅当显式传入 `--child-session` 时启用：`ok-sp.exe --child-session`（源码入口为 `python main.py --child-session`）。
 - `--no-child-session` 明确不使用子会话，目前与不传参数相同；不能与 `--child-session` 同时使用。
-- 不传 `--child-session` 时，默认窗口绑定、WGC 采集、前台键鼠和 `start_exe=False` 行为保持不变。
-- 子会话模式不会寻找或绑定宿主桌面上的游戏窗口；它会启用框架 3.0.26 的 ChildSession 采集，并显示框架自带的「Child Session」页。**打开 ok-sp（即使带 `--child-session`）不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
+- 不传 `--child-session` 时，默认窗口绑定、WGC 采集、前台键鼠和 `start_exe=False` 行为保持不变，截图方式里也没有 ChildSession。
+- `--child-session` 启动后选中 ChildSession，并显示框架自带的「Child Session」页；可以在同一窗口切换到 WGC，见下方「切换截图方式」。使用 ChildSession 时不操作宿主桌面上的游戏窗口。**打开 ok-sp（即使带 `--child-session`）不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
 - 需要 Windows 已开启子会话支持，且宿主程序与子会话内 agent 能使用管理员权限（agent 通过框架启动器在子会话内提权）。已保存的 Windows 登录凭据由上游框架的 Windows 凭据管理器读取；本项目不读取、不记录、不提交凭据。
 - 游戏可执行文件默认由框架从设备配置解析。若没有已知路径，可设置环境变量 `OK_SP_CHILD_GAME_PATH` 为完整路径；文件必须存在且文件名必须为 `SilverPalaceClient-Win64-Shipping.exe`，否则程序在准备阶段报错。
 - 直接启动客户端 exe 没有官方启动器下发的短时 `-Key` 参数，客户端会很快退出。子会话模式的「开始游戏」改为在原官方启动器里点击已经确认的「开始游戏」按钮；启动器未打开时先按 `Launcher.exe` / `SilverPalaceLauncherCN.exe` 规则查找并打开，也可用 `OK_SP_CHILD_LAUNCHER_PATH` 指定官方启动器。启动按钮只有在启动窗口唯一可验证、位于前台、按钮未被遮挡且没有人工按键时才点击；显示「游戏运行中」或「设备校验中」时不会重复点击，也不会改用裸 exe 绕过校验。检测到多个匹配的启动器窗口或某个候选窗口身份无法读取时，会拒绝继续检查/点击并提示先只保留一个启动器窗口，绝不按 `EnumWindows` 的任意顺序选一个点击。
 - 当前只开放 1920×1080。客户区必须可见、非最小化、无黑边且为受支持的 16:9 尺寸。
 - 新进入游戏后若仍停在标题/公告画面（「白银之城」标题、右侧公告/设置/登出等按钮以及底部版号/著作权文字），运行前台游戏任务前会先在子会话内通过受保护的点击在画面中心空白处点击一次进入游戏。点击后等待两帧连续确认项目已识别为大世界或主菜单，再把画面交给任务；加载期间或超过 120 秒仍未确认时停止任务，不在加载画面或未知画面继续盲点。只识别到标题/公告画面才点击；黑帧、已知游戏 HUD/菜单/弹窗或无法确认的画面不发送点击。只对前台游戏任务生效（只读预览/诊断任务不点击）；点击发出后立即按游戏 PID 记录为已点击（即使随后转场超时），同一游戏进程最多自动点击一次。若同一进程的进入点击已发出但尚未确认进入，再次运行任务时不会重复点击、也不会在标题/加载画面直接开始任务：会先等待连续两帧确认大世界/主菜单，确认后才继续执行任务；若 120 秒内仍未确认，会提示本次没有重复点击且任务未开始，需确认游戏已经进入后再运行。若游戏进程 PID 已变化（游戏重启），按新进程重新判断标题画面并可发送一次点击。该能力已用真实截图 OCR 和离线替身验证，真实点击效果仍待实机确认。
 - 宿主 GUI 必须以管理员权限启动；普通 PowerShell 启动的进程为 Low/非提权，RDP 连接会在客户端超时并报 516。该错误不是密码失效，安全日志中也不会出现登录失败。若需要用 PowerShell 启动，请先以管理员身份运行 PowerShell。
+
+## 切换截图方式
+
+用 `--child-session` 启动后，在运行栏的连接面板里选择「WGC」或「ChildSession」，输入方式随截图方式自动配对。
+
+- 任务启动中、运行中、暂停或排队时不能切换，子会话正在连接或自动启动游戏时也不能。此时会弹出提示，选项恢复原样，任务继续使用原来的截图和输入。先停止任务再切换。
+- 从 ChildSession 切走时，先等正在发送的命令结束并松开旧驱动按住的键，再连接宿主窗口。切换过的旧驱动不能再发送输入，切回来也不恢复。连续切换以最后一次选择为准。
+- 使用 ChildSession 时宿主键鼠被拒绝；使用 WGC 时子会话键鼠被拒绝，「Child Session」页的「Start」只连接会话，切回 ChildSession 后才自动启动游戏。
+- 切换失败时断开截图和输入并弹出提示，不会退回旧的方式。在连接面板点刷新或点「开始」重试，也可以换一种截图方式。
+- 切到 WGC 而宿主还没有打开游戏不算失败，显示未连接；点「开始」按默认启动的流程打开游戏。
+- 标题画面的「已点击」记录跨切换保留，同一游戏进程不会因切换再点一次。「已进入」只在同一子会话的同一 agent 内保留，否则重新确认。
+- 选择会保存在 OK 的设备配置里。之后不带 `--child-session` 启动仍使用 WGC。
 
 ## 启动时关闭的程序
 
@@ -33,6 +45,7 @@
 每个输入前，宿主驱动向子会话 agent 发送只读 `ok_probe`；agent 不激活窗口、不移动鼠标、不发送输入。宿主校验并通过后才会下发输入：
 
 - 子会话中存在且只存在一个窗口匹配（exe、窗口类、标题）；当前目标 hwnd 必须匹配，标题必须为 `SilverPalace`（去除尾部空白），exe/class 必须与项目配置一致。
+- 上面的标题由 agent 自己核对：框架只把字符串标题传给 agent，而本项目的标题是正则，不核对时会选中同一程序的其他窗口。
 - 窗口可见、未最小化、客户区尺寸受支持；前台 hwnd 必须等于目标 hwnd，且 agent 具备管理员权限；会话 id、agent pid、游戏 pid、exe、class、标题、尺寸任一变化即停止。
 - 点击、滚动、拖拽和按下前，先在子会话内移动光标再重新探测：光标必须精确位于目标客户区点（或允许的归中容差），落点不能被其他窗口覆盖，鼠标必须位于游戏客户区内。动作完成或中止后不再核验旧坐标，光标随后移动不会误停；战斗普攻等在当前位置按住的操作只要求光标留在游戏内。
 - 每次输入前读取子会话内键盘/鼠标键状态：除本驱动通过 agent 正在按住的键/按钮外，任何其他按下（含手动 E/Q/鼠标、左右 Shift 等）都会停止并锁定；F10 是独立紧急停止，宿主端和子会话端都检查。标题画面的一次进入点击同样经过窗口身份、前台、遮挡、光标落点和手动按键检查；检查不通过则不点击并停止任务。
@@ -47,14 +60,14 @@
 
 ## 实现位置
 
-- `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径与 `prepare_device_manager()`。
+- `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径、切换保护 `_install_switch_guards()` 与 `prepare_device_manager()`。
 - `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。
 - `src/child_session_guard.py`：启动清理的判断与执行；agent 包装脚本用它替换框架的 `close_startup_apps`，服务结束时停止。
 - `src/child_session_paths.py`：把宿主与子会话 agent 的端口/令牌状态文件放到项目目录 `.child_session_state`（可用 `OK_SP_CHILD_STATE_DIR` 覆盖）；宿主和 agent 的 `_install()` 都只调用同一个 `configure()`，agent 不会再覆盖成固定目录，因此设置自定义目录时双方读写同一路径。该目录已加入 `.gitignore`，不提交。
 - `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
 - `src/config.py`：`build_config(..., child_session=...)` 和 `child_session_config()`；默认配置不包含 `child_session`。
-- `src/windows.py`：`connect_child_session()` 在不访问宿主游戏窗口的情况下构造 opt-in 配置。
-- `main.py`：识别 `--child-session`，在 `create_app()` 安装项目钩子并应用临时设备选择（不持久化到用户的普通模式设备配置）。
+- `src/windows.py`：`connect_child_session()` 在默认配置上加入子会话，不访问宿主游戏窗口；`_use_child_backend()` 决定「开始」、自动重连和宿主键鼠是否可用。
+- `main.py`：识别 `--child-session`，在 `create_app()` 安装项目钩子和切换保护，并选中 ChildSession。
 - `src/daily_flow/modules/combat.py`：子会话模式下鼠标/键盘与控制检查全部经由 adapter，不再对子会话 hwnd 调用宿主 `win32gui`/`pynput`。
 - `src/daily_flow/modules/riding_input.py`：骑术手动键守护仅在子会话模式读取子会话 agent 的按键状态；普通宿主模式保留原有 `GetAsyncKeyState` 拦截列表（不把子会话用的 E/Q、鼠标侧键或 F10 扩展进普通模式）。普通模式如由框架设置为停止热键的 F10 仍按框架原有机制处理；本项目没有额外新增普通骑术的 F10 拦截。
 - `src/tasks/AutoEstateTask.py`：子会话不查询宿主进程完整性；改为报告子会话身份、窗口尺寸和 agent 权限。
@@ -75,6 +88,8 @@
 - 打开应用/定时刷新不自动连接子会话；手动 Start 才记录连接同意并按当前 launch generation 绑定，断开/Stop 清空同意；`auto_start_game=false` 可进一步关闭游戏自动启动。
 - `create_app()` 在子会话模式下的钩子/设备选择（用模拟 OK 对象验证）。
 
+`tests/test_child_switch.py` 用真实的 OK 设备管理器和子会话驱动，截图、agent 与宿主输入用替身：切换前后谁能发送、松键与连接的先后、连续切换、切换失败与重试、任务中拒绝、标题点击不重复。`tests/test_unified_capture_switch.py` 核对默认启动不受影响和宿主输入被拒绝，只在 Windows 上运行。
+
 运行：
 
 ```powershell
@@ -93,5 +108,6 @@ python -X utf8 -m unittest tests.test_child_session_runtime -v
 ## 实机验证待办
 
 1. 在真实子会话内执行实际键鼠任务前，先人工确认游戏处于允许操作的界面；不要直接领奖。
-2. 逐个验证：普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键、F10 与失焦停止。
-3. 标题画面一次点击与转场等待目前只用真实截图的 OCR 输出和离线替身验证，仍需在真实子会话内启动游戏后实机确认；其他真实键鼠事件（普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键）、游戏到账、RDP 只读/视图交互、断开重连和不同 Windows 版本也未实测。
+2. 切换：WGC → ChildSession → WGC → ChildSession，每次切换后运行一个短任务；任务运行中切换应弹提示且选项恢复；宿主没有游戏时切到 WGC 再点「开始」。
+3. 逐个验证：普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键、F10 与失焦停止。
+4. 标题画面一次点击与转场等待目前只用真实截图的 OCR 输出和离线替身验证，仍需在真实子会话内启动游戏后实机确认；其他真实键鼠事件（普通任务点击、地产 pending 落盘/核验、战斗长按释放、骑术组合键）、游戏到账、RDP 只读/视图交互、断开重连和不同 Windows 版本也未实测。
