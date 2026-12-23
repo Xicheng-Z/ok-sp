@@ -287,6 +287,7 @@ def render(result):
             '复测方式（任选其一，都须包含当前主线）：',
             f'  本地：git worktree add --detach <临时目录> {result["main"]}',
             f'        git -C <临时目录> merge --no-ff --no-edit {result["head"]}，然后在该目录运行全部测试',
+            '        这会在本机执行 PR 的代码，worktree 不隔离权限：在隔离、无个人凭据的环境中执行；否则使用 GitHub Actions。',
             '  GitHub：须产生新的 pull_request 事件（贡献者推送，或维护者关闭后重新打开 PR），',
             '          并核对新摘要中实际检出提交的第一父提交等于当前主线。',
             '  「Re-run jobs」复用原来的合并提交，不算新组合。',
@@ -302,7 +303,7 @@ def _emit(text):
         sys.stdout.write(text + '\n')
         return
     sys.stdout.flush()
-    buffer.write((text + '\n').encode('utf-8'))
+    buffer.write((text + '\n').encode('utf-8', 'backslashreplace'))
     buffer.flush()
 
 

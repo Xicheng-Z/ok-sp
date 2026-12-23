@@ -351,6 +351,23 @@ class RecheckTests(unittest.TestCase):
                     else:
                         self.assertIn(word, text)
 
+        # 参数里的非 UTF-8 字节也按「未确认」退出，不因输出失败变成「需要复测」。
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding='utf-8')  # 保持引用，避免回收时关闭 raw
+        with contextlib.redirect_stdout(stream):
+            result = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base,
+                                      '--tested-head', head, '--main', 'main', '--head', 'missing-\udcff'])
+        self.assertEqual(result, 2)
+        self.assertIn('未确认', raw.getvalue().decode('utf-8'))
+
+    def test_local_retest_advice_requires_isolation(self):
+        # git worktree 不隔离权限：在本机跑 PR 的全量测试等于执行 PR 的代码。
+        head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        self.on_main({'src/other.py': 'Y = 1\n'})
+        text = pr_recheck.render(self.judge(head))
+        self.assertIn('git worktree add', text)
+        self.assertIn('在隔离、无个人凭据的环境中执行；否则使用 GitHub Actions', text)
+
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         bogus = str(self.repo / 'not-a-repo')
