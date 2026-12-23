@@ -6,7 +6,6 @@
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
-from math import dist
 
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
@@ -17,6 +16,8 @@ WORLD = 'world'
 UNKNOWN, NONE, SHOWN, RECEIVED = 'unknown', 'none', 'shown', 'received'  # 奖励证据
 CONFIRM_FRAMES = 2  # 连续新帧数；发送前网关另取一张
 CONFIRM_BUDGET, VERIFY_BUDGET, INTERVAL = 12, 40, .15  # 初值，待录像校准
+STILL_PIXELS = 4  # 1920×1080 坐标下镜头不动时允许的识别抖动，初值
+EVIDENCE_SECONDS = 1.  # 发送前复读从取帧、识别到交给输入驱动的总时限，初值
 
 
 class State(Enum):
@@ -59,39 +60,27 @@ class Outcome:
     reason: str = ''
 
 
-def follow(old, new):
-    """把上一帧的每个框对应到新一帧，返回新序号；有任何歧义返回 None。
-
-    数量须相同，每个框在自身短边一半的范围内恰有一个新框，且一一对应。画面在两帧之间恰好
-    平移整个间距、同时一出一进时，仅凭位置无法发现，所以跟踪期间不得转动镜头或移动。
-    """
-    if not old or len(old) != len(new):
-        return None
-
-    def centre(box):
-        return box[0] + box[2] / 2, box[1] + box[3] / 2
-    matched = []
-    for box in old:
-        near = [i for i, other in enumerate(new) if dist(centre(box), centre(other)) < min(box[2:]) / 2]
-        if len(near) != 1:
-            return None
-        matched.append(near[0])
-    return tuple(matched) if len(set(matched)) == len(matched) else None
-
-
 class _Track:
-    """跟住开始时选定的那一个。跟丢后不再找回，避免换成旁边的。"""
+    """认定开始时选定的那一个。镜头须全程不动，每一帧都与第一帧比较，跟丢后不再找回。
+
+    箱子数量、次序、每个框的位置和大小（允许差 STILL_PIXELS 像素，不累计）以及其他箱子的状态
+    都不变才算同一场景。只凭这些分不清一种情况：两帧之间镜头平移，使另一个大小相同的箱子恰好
+    落在目标原位（误差在允许范围内），其余各位置上的箱子数量、位置和状态也都与原来相同。
+    只有一个箱子时没有旁边可以对照，只剩目标自己的位置和大小。
+    """
 
     def __init__(self, view, at):
-        self.boxes = tuple(chest.box for chest in view.chests)
-        inside = [i for i, (x, y, w, h) in enumerate(self.boxes) if x <= at[0] < x + w and y <= at[1] < y + h]
+        inside = [i for i, chest in enumerate(view.chests)
+                  if all(low <= point < low + size for low, point, size in zip(chest.box, at, chest.box[2:]))]
         self.index = inside[0] if len(inside) == 1 else None
+        self.first = view.chests
 
-    def move(self, view):
-        boxes = tuple(chest.box for chest in view.chests)
-        matched = None if self.index is None else follow(self.boxes, boxes)
-        self.index = None if matched is None else matched[self.index]
-        self.boxes = boxes
+    def same(self, view):
+        if self.index is not None and not (len(view.chests) == len(self.first) and all(
+                max(abs(a - b) for a, b in zip(old.box, new.box)) <= STILL_PIXELS
+                and (i == self.index or new.state is old.state)
+                for i, (old, new) in enumerate(zip(self.first, view.chests)))):
+            self.index = None
         return self.index is not None
 
 
@@ -102,8 +91,8 @@ def _verdict(view, index, key):
     state, prompt = view.chests[index].state, view.prompt
     if state in (State.OPENED, State.RESTRICTED):
         return state
-    if (state is State.UNOPENED and prompt is not None and prompt.owner == index and prompt.opens_chest
-            and prompt.free and prompt.key == key and view.reward == NONE):
+    if (state is State.UNOPENED and prompt is not None and prompt.owner == index and prompt.opens_chest is True
+            and prompt.free is True and prompt.key == key and view.reward == NONE):
         return 'ready'
     return None
 
@@ -111,11 +100,16 @@ def _verdict(view, index, key):
 def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, check):
     """对 at 处的箱子最多操作一次。recognise(画面) 返回 View；check 在每次读取前后检查急停、失焦和接管。
 
-    异常原样抛出：操作前没有记录，操作后保留记录。只有开箱和到账都确认才清除记录。
+    driver.size 是绑定的客户区尺寸。识别结果的坐标为 1920×1080，同一箱子在 chests 中的次序须固定。
+    确认阶段证据不足时返回未操作的 Outcome；发送前复读不符或过时，由网关抛 RuntimeError，
+    同样没有操作也没有记录。其他异常原样抛出：操作前没有记录，操作后保留记录。
+    只有开箱和到账都确认、且场景与操作前一致，才清除记录。
     """
     action_id = f'open-{target_id}'
     if not target_id or not ID.fullmatch(action_id) or LONG_DIGITS.search(action_id):
         raise ValueError('目标编号无法写入待核验记录')
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError('没有指定按键')
     gateway.journal.assert_clear()
     gate = FrameGate()
 
@@ -125,7 +119,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
         if gateway.expired():
             raise RuntimeError('超过总超时，停止开箱')
         check()
-        view = recognise(gate.accept(task.next_frame(), task.executor))
+        view = recognise(gate.accept(task.next_frame(), task.executor, client_size=driver.size))
         check()
         return view
 
@@ -138,7 +132,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
         if attempt:
             task.sleep(INTERVAL)
             view = look()
-            if not track.move(view):
+            if not track.same(view):
                 return Outcome(target_id, False, reason='目标跟丢，未操作')
         verdict = _verdict(view, track.index, key)
         count = count + 1 if verdict == last else 1
@@ -152,9 +146,10 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
 
     def fresh():
         seen = look()
-        return seen, (seen.chests[track.index].box,) if track.move(seen) else ()
+        return seen, (seen.chests[track.index].box,) if track.same(seen) else ()
 
-    plan = ActionPlan('exploration', action_id, WORLD, key, '同一宝箱由未开变为已开，奖励到账', mutating=True)
+    plan = ActionPlan('exploration', action_id, WORLD, key, '同一宝箱由未开变为已开，奖励到账',
+                      timeout=EVIDENCE_SECONDS, mutating=True)
     token = gateway.dispatch(plan, lease, driver=driver, observe_fresh=fresh,
                              target_ok=lambda seen, boxes: bool(boxes)
                              and _verdict(seen, track.index, key) == 'ready').token
@@ -164,7 +159,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
         for _ in range(VERIFY_BUDGET):
             task.sleep(INTERVAL)
             view = look()
-            if not track.move(view):
+            if not track.same(view):
                 break
             state = view.chests[track.index].state if view.page == WORLD else State.UNKNOWN
             if state is State.UNOPENED and opened:

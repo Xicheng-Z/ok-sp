@@ -14,7 +14,7 @@ from src.daily_flow import key_runtime
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.journal import ActionJournal, PendingOperationError, list_pending_records
 from src.daily_flow.modules.exploration import chest_open as co
-from src.daily_flow.modules.exploration.chest_open import Chest, Prompt, State, View, follow, open_once
+from src.daily_flow.modules.exploration.chest_open import Chest, Prompt, State, View, open_once
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, blocked, hard_stop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,12 +34,18 @@ def view(*states, owner=1, dx=0, xs=XS, page=co.WORLD, reward=co.NONE, reward_ow
 
 U, O, R, X = State.UNOPENED, State.OPENED, State.RESTRICTED, State.UNKNOWN
 READY = view()
+PANS = (10, 60, 81, 100, 110, 115, 125, 140, 159, 165)  # 间距 120
 
 
 def after(*states, reward=co.NONE, owner=1, **kwargs):
     """操作后的画面：没有提示。"""
     seen = view(*(states or (U, O, U)), reward=reward, reward_owner=owner, **kwargs)
     return View(seen.page, seen.chests, None, seen.reward, seen.reward_owner)
+
+
+def panned(pixels, *states, **kwargs):
+    """镜头平移 pixels，同时一个箱子移出、另一个移入：画面里仍是三个，序号 1 已是旁边那个。"""
+    return view(*states, xs=tuple(x - pixels + 120 for x in XS), **kwargs)
 
 
 class Keyboard:
@@ -58,6 +64,7 @@ class Keyboard:
 class Driver:
     """用真实 hold_keys 按键；guard 与实机输入一样在持键期间反复检查。"""
     pending = None
+    size = (1920, 1080)
 
     def __init__(self, scene):
         self.scene, self.boxes = scene, []
@@ -82,6 +89,7 @@ class Scene(unittest.TestCase):
         self.addCleanup(self.lease.release)
         self.keyboard, self.sent, self.fault, self.record_at_send = Keyboard(), False, None, None
         self.reads = self.reads_after = 0
+        self.sleeps, self.shape = [], (1080, 1920, 3)
 
     def check(self):
         if self.fault:
@@ -91,11 +99,11 @@ class Scene(unittest.TestCase):
         """before 为操作前的画面，afterwards 为操作后的画面，各自放完后停在最后一张。"""
         queues = {False: list(before), True: list(afterwards)}
         executor = NS(_last_frame_time=100.0)
-        self.sent, cached = False, NS()
+        self.sent, cached = False, NS(shape=self.shape)
 
         def next_frame():
             executor._last_frame_time += 1
-            return cached if repeat else NS()
+            return cached if repeat else NS(shape=self.shape)
 
         def recognise(frame):
             self.reads += 1
@@ -105,7 +113,7 @@ class Scene(unittest.TestCase):
             if on_read:
                 on_read(self)
             return seen
-        task = NS(next_frame=next_frame, executor=executor, sleep=lambda seconds: None,
+        task = NS(next_frame=next_frame, executor=executor, sleep=self.sleeps.append,
                   check_runtime=lambda: None)
         self.driver = Driver(self)
         self.gateway = ActionGateway(task, self.journal)
@@ -123,38 +131,6 @@ class Scene(unittest.TestCase):
         self.assertEqual(self.keyboard.events, [])
         self.assertFalse(result.pressed or result.opened or result.pending)
         self.assertFalse(self.journal.has_pending())
-
-
-class FollowTests(unittest.TestCase):
-    BOXES = tuple((x, 400, 100, 80) for x in XS)
-
-    def moved(self, dx, boxes=None):
-        return tuple((x + dx, y, w, h) for x, y, w, h in boxes or self.BOXES)
-
-    def test_small_move_keeps_each_identity_whatever_the_order(self):
-        self.assertEqual(follow(self.BOXES, self.moved(15)), (0, 1, 2))
-        self.assertEqual(follow(self.BOXES, self.moved(-15)[::-1]), (2, 1, 0))
-
-    def test_move_near_half_the_spacing_is_refused(self):
-        self.assertIsNone(follow(self.BOXES, self.moved(60)))
-        self.assertIsNone(follow(self.BOXES, self.moved(100)))
-
-    def test_lost_extra_or_duplicate_detection_is_refused(self):
-        self.assertIsNone(follow(self.BOXES, self.BOXES[:2]))
-        self.assertIsNone(follow(self.BOXES, self.BOXES + ((700, 400, 100, 80),)))
-        self.assertIsNone(follow(self.BOXES, self.BOXES[:2] + (self.BOXES[1],)))
-
-    def test_single_target_cannot_jump_by_more_than_its_own_size(self):
-        self.assertEqual(follow(self.BOXES[:1], self.moved(20, self.BOXES[:1])), (0,))
-        self.assertIsNone(follow(self.BOXES[:1], self.moved(45, self.BOXES[:1])))
-
-    def test_two_targets_cannot_become_the_same_one(self):
-        old = ((300, 400, 100, 80), (360, 400, 100, 80))
-        self.assertEqual(follow(old, old), (0, 1))
-        self.assertIsNone(follow(old, ((330, 400, 100, 80), (900, 400, 100, 80))))
-        self.assertIsNone(follow(old, ((335, 400, 100, 80), (395, 400, 100, 80))))
-        # 左边那个附近有两个候选：不挑，直接算跟丢
-        self.assertIsNone(follow(old, ((270, 400, 100, 80), (335, 400, 100, 80))))
 
 
 class BeforePressTests(Scene):
@@ -213,12 +189,32 @@ class BeforePressTests(Scene):
             self.assert_untouched(self.play([view(xs=(300, 380, 540), owner=owner)], at=(390, 440)))
 
     def test_target_lost_while_confirming_does_not_fall_back_to_a_neighbour(self):
-        # 画面平移约一个间距后，原位置上是另一个箱子，提示也指向它。
-        shifted = view(dx=-110)
-        self.assert_untouched(self.play([READY, shifted, shifted, shifted]))
+        for pixels in PANS:
+            with self.subTest(pixels):
+                seen = panned(pixels)
+                self.assert_untouched(self.play([READY, seen, seen, seen], [after(reward=co.RECEIVED)]))
+
+    def test_camera_must_stay_within_a_few_pixels_of_the_first_frame(self):
+        self.assert_untouched(self.play([READY, view(owner=None, dx=3), view(owner=None, dx=6), view(dx=6)]))
+        self.assert_untouched(self.play([READY, View(co.WORLD, tuple(
+            Chest((x, 400, 100, 90), U) for x in XS), READY.prompt, co.NONE)]))
+        self.assertTrue(self.play([READY, view(dx=4)], [after(reward=co.RECEIVED)]).opened)
+
+    def test_any_change_around_the_target_means_lost(self):
+        for name, seen in {'少了一个': view(U, U, xs=XS[:2]), '多了一个': view(U, U, U, U, xs=XS + (900,)),
+                           '次序变了': view(xs=(420, 300, 540)), '旁边变成已开': view(U, U, O),
+                           '旁边读不出': view(X, U, U)}.items():
+            with self.subTest(name):
+                self.assert_untouched(self.play([READY, seen, READY]))
+
+    def test_known_limit_exact_one_spacing_pan_needs_a_neighbour_difference(self):
+        # 仅凭位置分不清：平移量与间距相差几个像素以内、间距和大小相同、状态也相同。接入前须有画面证据补上。
+        self.assertTrue(self.play([READY, panned(120)], [panned(120, U, O, U, reward=co.RECEIVED, reward_owner=1)]).pressed)
+        self.keyboard.events.clear()
+        self.assert_untouched(self.play([view(O, U, U), panned(120, U, U, U)]))
 
     def test_last_fresh_frame_must_still_show_the_same_target_and_prompt(self):
-        for name, last in {'提示换到旁边': view(owner=2), '提示消失': after(U, U, U), '目标跟丢': view(dx=-110),
+        for name, last in {'提示换到旁边': view(owner=2), '提示消失': after(U, U, U), '平移到旁边': panned(100), '旁边变了': view(U, U, O),
                            '少了一个': view(U, U, xs=XS[:2]), '误开菜单': view(page='menu'), '刚变成已开': view(U, O, U),
                            '内容变了': view(opens_chest=False), '按键变了': view(key='e')}.items():
             with self.subTest(name):
@@ -226,6 +222,55 @@ class BeforePressTests(Scene):
                     self.play([READY, READY, last], [after(reward=co.RECEIVED)])
                 self.assertEqual(self.keyboard.events, [])
                 self.assertFalse(self.journal.has_pending())
+
+    def test_pan_between_confirmation_and_the_last_frame_is_refused(self):
+        for pixels in PANS:
+            with self.subTest(pixels), self.assertRaisesRegex(RuntimeError, '本次未发送'):
+                self.play([READY, READY, panned(pixels)], [after(reward=co.RECEIVED)])
+            self.assertEqual((self.keyboard.events, self.journal.has_pending()), ([], False))
+
+    def slow(self, seconds):
+        now = [0.]
+
+        def on_read(scene):
+            scene.gateway.clock = lambda: now[0]
+            now[0] += seconds if scene.reads == 3 else 0
+        self.reads = 0
+        return self.play([READY], [after(reward=co.RECEIVED)], on_read=on_read)
+
+    def test_stale_last_frame_is_not_acted_on(self):
+        with self.assertRaisesRegex(RuntimeError, '动作超时，未发送'):
+            self.slow(1.2)
+        self.assertEqual((self.keyboard.events, self.journal.has_pending()), ([], False))
+        self.assertTrue(self.slow(.5).opened)
+
+    def test_two_confirmations_and_one_last_frame_spaced_in_time(self):
+        self.play([READY], [after(reward=co.RECEIVED)])
+        self.assertEqual(self.reads - self.reads_after, 3)
+        self.assertEqual(self.sleeps, [.15] * 3)  # 两张确认之间一次，核验两次
+
+    def test_position_on_the_edge(self):
+        self.assert_untouched(self.play([READY], at=(520, 440)))
+        self.assert_untouched(self.play([READY], at=(470, 480)))
+        self.assertTrue(self.play([READY], [after(reward=co.RECEIVED)], at=(420, 400)).pressed)
+
+    def test_empty_or_non_text_key_is_refused(self):
+        for bad in ('', ' ', None, 70):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.play([view(key=bad)], key=bad)
+        self.assertEqual((self.keyboard.events, self.reads), ([], 0))
+
+    def test_only_true_counts_as_a_confirmed_fact(self):
+        for bad in ('unknown', 1, None):
+            for fact in ('free', 'opens_chest'):
+                with self.subTest(fact, value=bad):
+                    self.assert_untouched(self.play([view(**{fact: bad})]))
+
+    def test_frame_must_match_the_bound_client_size(self):
+        self.shape = (720, 1280, 3)
+        with self.assertRaisesRegex(RuntimeError, '与绑定客户区'):
+            self.play([READY])
+        self.assertEqual((self.keyboard.events, self.reads), ([], 0))
 
     def test_repeated_frame_object_is_not_a_second_confirmation(self):
         with self.assertRaisesRegex(RuntimeError, '重复画面对象'):
@@ -254,7 +299,7 @@ class ResultTests(Scene):
                            '旁边的变成已开': after(O, U, O), '目标消失': gone, '误开菜单': after(page='menu'),
                            '奖励归属未知': after(U, X, U, reward=co.RECEIVED, owner=None),
                            '奖励属于旁边': after(U, X, U, reward=co.RECEIVED, owner=0),
-                           '画面平移后原位置是旁边已开的': after(U, U, O, dx=-110),
+                           '误开的页面上出现奖励': after(U, X, U, page='reward', reward=co.RECEIVED),
                            '全部未知': View()}.items():
             with self.subTest(name):
                 self.assert_kept(self.play([READY], [seen]), opened=False, reward=co.UNKNOWN)
@@ -270,6 +315,32 @@ class ResultTests(Scene):
                 self.assert_kept(self.play([READY], [seen]), opened=opened, reward=reward)
                 self.keyboard.events.clear()
                 self.journal.path.unlink()
+
+    def test_pan_onto_an_open_neighbour_after_the_press_is_not_success(self):
+        for pixels in PANS:
+            with self.subTest(pixels):
+                seen = panned(pixels, U, O, U, reward=co.RECEIVED, reward_owner=1)
+                self.assert_kept(self.play([view(U, U, O)], [seen]), opened=False, reward=co.UNKNOWN)
+                self.assert_kept_and_reset()
+
+    def test_neighbour_that_was_already_open_proves_nothing(self):
+        self.assert_kept(self.play([view(O, U, U)], [after(O, X, U)]), opened=False, reward=co.UNKNOWN)
+
+    def test_changed_surroundings_after_the_press_are_not_success(self):
+        for name, seen in {'旁边也变了': after(U, O, O, reward=co.RECEIVED),
+                           '正好平移一个间距': panned(120, U, O, U, reward=co.RECEIVED, reward_owner=1)}.items():
+            with self.subTest(name):
+                self.assert_kept(self.play([view(U, U, O) if '平移' in name else READY], [seen]),
+                                 opened=False, reward=co.UNKNOWN)
+                self.assert_kept_and_reset()
+
+    def assert_kept_and_reset(self):
+        self.keyboard.events.clear()
+        self.journal.path.unlink()
+
+    def test_received_is_not_downgraded_by_a_later_display(self):
+        got, shown = after(U, X, U, reward=co.RECEIVED), after(U, X, U, reward=co.SHOWN)
+        self.assert_kept(self.play([READY], [got, got, shown]), opened=False, reward=co.RECEIVED)
 
     def test_single_frame_of_evidence_is_not_enough(self):
         self.assert_kept(self.play([READY], [after(reward=co.RECEIVED), after(U, X, U)]), opened=False,
