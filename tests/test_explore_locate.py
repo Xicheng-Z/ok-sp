@@ -502,6 +502,36 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(result['relock_seconds'], {'count': 1, 'median': 1.0, 'p95': 1.0, 'max': 1.0})
         self.assertTrue(result['relock_pending'])
 
+    def test_sparse_references_do_not_invent_recovery_times(self):
+        class Scripted:
+            def __init__(self, first):
+                self.first = first
+
+            def observe(self, crop, stamp, floor):
+                good = self.first <= stamp and stamp not in (8.0, 9.0)
+                return Fix(good, 'ok' if good else 'no_match', stamp, 0, (0.0, 0.0) if good else None)
+
+        def run(first, known, last=6):
+            return evaluate(Scripted(first), [Sample(float(i), None, 'x', (0, 0, None) if i in known else None,
+                                                     referenced=i in known) for i in range(1, last + 1)])
+        for name, first, known, last, seconds, unmeasured, pending in (
+                ('逐帧都有参考', 3, range(1, 7), 6, [2.0], 0, False),
+                ('首帧和确认后才有参考', 3, (1, 4), 6, [], 1, False),
+                ('一直锁定，只有零星参考', 1, (2, 4, 6), 6, [], 0, False),
+                ('无参考期间失锁又恢复', 1, (2, 4, 10), 10, [], 0, False),
+                ('失锁时有参考，恢复时没有', 1, (2, 7, 8, 11), 11, [], 1, False),
+                ('失锁到恢复都有参考', 1, (2, 7, 8, 9, 10), 10, [2.0], 0, False),
+                ('进入参考时已失锁，起点不明', 1, (2, 9, 10), 10, [], 1, False),
+                ('到最后都没恢复', 1, (2, 7, 8, 9), 9, [], 0, True)):
+            with self.subTest(name):
+                result = run(first, set(known), last)
+                got = result['relock_seconds']
+                self.assertEqual((got or {}).get('count', 0), len(seconds))
+                if seconds:
+                    self.assertEqual(got['max'], seconds[0])
+                self.assertEqual((result['relock_unmeasured'], result['relock_pending']), (unmeasured, pending))
+                self.assertEqual(result['wrong_fixes'], 0)
+
 
 class ToolTest(unittest.TestCase):
     def setUp(self):
@@ -571,6 +601,12 @@ class ToolTest(unittest.TestCase):
         self.assertNotIn(str(self.tmp), out)
         result = json.loads(self.call(*args)[1])  # 没有说明在地面时一律未确认
         self.assertEqual((result['valid_ratio'], result['kinds']['有参考']['reasons']), (0, {'floor': 5}))
+        for text in ('t_s,x,y\n0,1,2\n', 't_s,u\n0,1\n', 'u,v\n1,2\n', 't_s,u,v\n0\n'):  # 缺列不能当成留空
+            truth.write_text(text, encoding='utf-8')
+            with self.subTest(text=text), self.assertRaisesRegex(explore_replay.ReplayError, 't_s,u,v'):
+                explore_replay.read_truth(truth)
+        truth.write_text('t_s,u,v\n0,,\n1,2,3\n', encoding='utf-8')
+        self.assertEqual(explore_replay.read_truth(truth), [(0.0, None), (1.0, (2.0, 3.0, None))])
         truth.write_text('t_s,u,v\n0,1,\n', encoding='utf-8')
         code, _, err = self.call(*args)
         self.assertEqual(code, 2)

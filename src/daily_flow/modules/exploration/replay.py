@@ -136,7 +136,8 @@ def evaluate(tracker, samples, tolerance=8.0):
     """逐帧运行并汇总。tolerance 为位置误差上限（地图像素），超过即算误报，不计入有效比例。"""
     kinds, errors, turns, costs, relocks = {}, [], [], [], []
     wrong = wanted = valid = 0
-    lost_at, was_expected = None, False
+    lost_at, was_expected, was_confirmed = None, False, False
+    blind, unmeasured = False, 0  # 失锁的起点或过程落在没有参考点的画面里，恢复用时无法确定
     for sample in samples:
         begin = time.perf_counter()
         fix = tracker.observe(sample.crop, sample.stamp, sample.floor)
@@ -147,11 +148,22 @@ def evaluate(tracker, samples, tolerance=8.0):
         row['reasons'][fix.reason] = row['reasons'].get(fix.reason, 0) + 1
         wanted += bool(expected)
         # 从画面恢复正常（或位置突变）的第一帧开始计时，到第一次确认为止；开头的首次定位也算一次。
-        if expected and (not was_expected or (not fix.confirmed and lost_at is None)):
-            lost_at = sample.stamp
-        elif not expected:
+        # 没有参考点的画面既不算正常也不算异常：跨过它的恢复用时不统计，另计次数。
+        if expected is None:
+            unmeasured += lost_at is not None
+            blind = blind or lost_at is not None
             lost_at = None
-        was_expected = expected
+        elif not expected:
+            lost_at, blind = None, False
+        elif was_expected is False:
+            lost_at = sample.stamp
+        elif not fix.confirmed and lost_at is None and not blind:
+            if was_expected or was_confirmed:
+                lost_at = sample.stamp
+            else:
+                blind = True
+                unmeasured += 1
+        was_expected, was_confirmed = expected, fix.confirmed
         if not fix.confirmed:
             continue
         row['confirmed'] += 1
@@ -170,7 +182,7 @@ def evaluate(tracker, samples, tolerance=8.0):
             turns.append(angle_diff(fix.map_rotation, sample.truth[2]))
         if lost_at is not None:
             relocks.append(sample.stamp - lost_at)
-            lost_at = None
+        lost_at, blind = None, False
 
     def summary(values):
         if not values:
@@ -180,5 +192,5 @@ def evaluate(tracker, samples, tolerance=8.0):
     return {'frames': sum(k['frames'] for k in kinds.values()), 'expected_frames': wanted,
             'valid_ratio': round(valid / wanted, 4) if wanted else None, 'wrong_fixes': wrong,
             'position_error_px': summary(errors), 'rotation_error_deg': summary(turns),
-            'relock_seconds': summary(relocks), 'relock_pending': lost_at is not None,
+            'relock_seconds': summary(relocks), 'relock_pending': lost_at is not None or blind, 'relock_unmeasured': unmeasured,
             'ms_per_frame': summary(costs), 'kinds': kinds}

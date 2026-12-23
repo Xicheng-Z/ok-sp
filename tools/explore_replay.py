@@ -31,7 +31,12 @@ def read_truth(path):
     rows = []
     try:
         with open(path, encoding='utf-8-sig', newline='') as stream:
-            for row in csv.DictReader(stream):
+            table = csv.DictReader(stream)
+            if not {'t_s', 'u', 'v'} <= set(table.fieldnames or ()):  # 缺列不能当成「留空」
+                raise ValueError
+            for row in table:
+                if row['u'] is None or row['v'] is None:
+                    raise ValueError
                 u, v, turn = ((row.get(k) or '').strip() for k in ('u', 'v', 'rotation'))
                 truth = (float(u), float(v), float(turn) if turn else None) if u or v else None
                 numbers = [float(row['t_s']), *(n for n in truth or () if n is not None)]
