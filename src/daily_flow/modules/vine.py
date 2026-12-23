@@ -5,7 +5,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
-from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
+from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
@@ -390,7 +390,7 @@ class Player:
         playing = old['action'] == 'play'
         if (raised or plays != old['plays'] - int(playing)
                 or discards != old['discards'] - int(not playing)
-                or any(old['cards'][i] in cards for i in old['choice'])
+                or not thrown_gone(old['cards'], old['choice'], cards)
                 or (old['scores'] and (not scores or scores[1] != old['scores'][1]
                     or (scores[0] <= old['scores'][0] if playing else scores[0] != old['scores'][0])))):
             self._receipt = self._receipt_frame = None
