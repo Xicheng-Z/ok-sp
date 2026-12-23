@@ -927,6 +927,12 @@ def _ok_active_child_adapter(adapter):
             and child_selected(dm) and dm._ok_switch_seq == dm._ok_switch_applied_seq)
 
 
+def _child_applied(dm):
+    """选中的是子会话，而且切换已经生效：没有失败，也没有切换在排队。"""
+    return (child_selected(dm) and getattr(dm, "_ok_switch_failed", False) is not True
+            and getattr(dm, "_ok_switch_seq", 0) == getattr(dm, "_ok_switch_applied_seq", 0))
+
+
 def _child_probe_frame(capture, timeout):
     """沿用 OK get_frame 的退出、占用、尺寸和 BGRA 处理；读不到时返回 None。"""
     try:
@@ -1196,6 +1202,8 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if not info.get("launcher_found"):
+        if controller._cancelled():
+            return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
             client.call("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
@@ -1226,6 +1234,8 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if info and info.get("startable"):
+        if controller._cancelled():  # 读取启动器期间可能已断开或切换失败
+            return False
         try:
             started = client.call("launcher_start") or {}
         except Exception as exc:
@@ -1269,6 +1279,10 @@ class _AutoLaunchController:
         if getattr(self.tab, "_disposed", False):
             return True
         if not getattr(getattr(self.tab, "view", None), "is_connected", False):
+            return True
+        # 启动器命令不经过输入驱动，切换失败后也不能再发。
+        from ok import og
+        if not _child_applied(getattr(self.tab, "device_manager", None) or og.device_manager):
             return True
         from ok.child_session import win_api
         return win_api.child_session_id() != self.session_id
@@ -1348,8 +1362,8 @@ def maybe_auto_start_child_game(tab, status):
     if not manual_consent and not task_consent:
         return False
     device_manager = getattr(tab, "device_manager", None) or getattr(og, "device_manager", None)
-    if device_manager is None or not child_selected(device_manager):
-        return False  # 正在使用宿主窗口时不向子会话发送启动操作；切换后下一次状态刷新再启动
+    if device_manager is None or not _child_applied(device_manager):
+        return False  # 正在使用宿主窗口、切换失败或排队时不向子会话发送启动操作；切换生效后下一次状态刷新再启动
     tab._ok_explicit_task_start = False
     session_id = status.get("session")
     info = status.get("agent")

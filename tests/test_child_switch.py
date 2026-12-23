@@ -526,6 +526,81 @@ class FailureTests(SwitchCase):
         self.assertIsInstance(self.dm.capture_method, HostCapture)
 
 
+class AutoStartTests(SwitchCase):
+    """连接后自动启动游戏的命令不经过输入驱动，也要遵守「切换失败或排队时不发送输入」。"""
+
+    def setUp(self):
+        super().setUp()
+        self.sent, self.info = [], {'ok': True, 'launcher_found': True, 'startable': True}
+        self.agent_call, self.client.call = self.client.call, self.call  # 只接管启动器命令
+        self.dm.get_preferred_device = lambda: {'device': 'windows'}
+        self.dm.get_exe_path = lambda device: 'D:/Game/game.exe'
+        self.on_info = lambda: None
+        win_api = SimpleNamespace(child_session_id=lambda: 31)
+        for mocker in (patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'),
+                       patch.dict('sys.modules', {'ok.child_session.win_api': win_api}),
+                       patch('ok.child_session.win_api', win_api, create=True),
+                       patch.object(rt._AutoLaunchController, '_wait_until_started_window_stable', return_value=True)):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+
+    def call(self, cmd, **kwargs):
+        if cmd == 'launcher_info':
+            self.on_info()
+            return dict(self.info)
+        if cmd not in ('launch', 'launcher_start'):
+            return self.agent_call(cmd, **kwargs)
+        self.sent.append(cmd)
+        self.info = {'ok': True, 'launcher_found': True, 'startable': True}
+        return {'invoked': True}
+
+    def ready(self):
+        status = {'session': 31, 'agent': {'exists': False}}
+        tab = SimpleNamespace(_disposed=False, _starting=False, _agent_ready=True, settings={}, _status=status,
+                              _ok_user_connect=True, _ok_consent_generation=None, _launch_generation=None,
+                              view=SimpleNamespace(is_connected=True), device_manager=self.dm)
+        started = rt.maybe_auto_start_child_game(tab, status)
+        if started:
+            tab._ok_autostart_thread.join(5)
+            self.assertFalse(tab._ok_autostart_thread.is_alive())
+        return started
+
+    def fail(self, msg=None):
+        if msg is not None:
+            return super().fail(msg)
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start, notify=False)
+        self.assertTrue(self.dm._ok_switch_failed)
+
+    def test_failed_or_queued_switch_starts_nothing(self):
+        self.switch('ChildSession')
+        self.fail()
+        self.assertFalse(self.ready())
+        self.dm.do_start(notify=False)  # 恢复后，下一次状态刷新照常启动
+        self.dm._ok_switch_seq += 1
+        self.assertFalse(self.ready())
+        self.dm._ok_switch_seq -= 1
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.ready())
+        self.assertEqual(self.sent, ['launcher_start'])
+
+    def test_failure_while_waiting_for_the_launcher_sends_nothing_more(self):
+        for info, before in (({'ok': True, 'launcher_found': True, 'startable': True}, []),
+                             ({'ok': True, 'launcher_found': False}, []),
+                             ({'ok': True, 'launcher_found': False}, ['launch'])):
+            with self.subTest(info=info, before=before):
+                self.dm.do_start(notify=False)
+                self.switch('ChildSession')
+                self.sent, self.info, self.on_info = [], info, lambda: None
+
+                def on_info():
+                    if self.sent == before and not self.dm._ok_switch_failed:
+                        self.fail()
+                self.on_info = on_info
+                self.assertTrue(self.ready())
+                self.assertEqual(self.sent, before)
+
+
 class RefusalTests(SwitchCase):
     def pick(self, name):
         """上游槽函数没有 try/except：拒绝时不能抛出，还要走到刷新选项这一步。"""
