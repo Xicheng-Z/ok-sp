@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 from src.daily_flow.modules.reward_ui import (
     HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, Profile,
     NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
@@ -368,7 +368,8 @@ class RewardModule:
                                reason
                                + ('，领取结果不明，未重试' if pending else
                                   '，已回主界面，可继续下一项' if recovered else
-                                  '，窗口失焦或用户接管，未按 Esc 返回，本项已停止' if interrupted else
+                                  '，窗口失焦或用户接管，未按 Esc 返回，本项已停止'
+                                  if interrupted and INTERRUPTIONS.hard_stop != UNCLEAR_INPUT else
                                   '，本项已停止'))
         finally:
             if staged:

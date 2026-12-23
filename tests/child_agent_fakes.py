@@ -1,7 +1,7 @@
 """子会话 agent 替身：应答字段和拒绝条件与 src/child_session_agent.py 一致，不访问窗口或键鼠。
 
-真实 agent 与客户端代码的端到端用例见 tests/child_agent_e2e.py；两边字段一致由
-tests/test_child_agent_transport.py 核对。
+真实 agent 与客户端代码的端到端用例见 tests/child_agent_e2e.py，两边的应答一致也在那里核对
+（test_fake_agent_answers_like_the_real_one）。
 """
 import json
 import threading

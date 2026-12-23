@@ -1,7 +1,7 @@
 """国服 PC 侦探行令。仅输出已识别页签与黑色一键收取按钮。"""
 from src.daily_flow.modules.reward_ui import Snapshot, Target, HOME, MENU, OVERLAY, ESC
 from src.daily_flow.journal import PendingOperationError
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 from src.daily_flow.modules.reward_cycle import RewardModule, FlowError, PRESEND_REJECTED
 from src.daily_flow.modules.pass_xp import read_pass_xp
 
@@ -110,7 +110,7 @@ def stop_reason(error):
     if isinstance(error, FlowError):
         return str(error)
     if INTERRUPTIONS.hard_stop is not None:
-        return '用户接管或手动停止'
+        return UNCLEAR_INPUT if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT else '用户接管或手动停止'
     if INTERRUPTIONS.blocked is not None:
         return '窗口失焦或被遮挡'
     if isinstance(error, PendingOperationError):

@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
+from src.daily_flow.window_retry import UNCLEAR_INPUT
 
 # ---- 脱敏。显示、复制和保存共用。 ----
 HIDDEN, HIDDEN_PATH, HIDDEN_DIGITS = '〈已隐藏〉', '〈本地路径〉', '〈数字已隐藏〉'
@@ -159,6 +160,7 @@ _ACTIONS = {
     Kind.PARTIAL: '需要时在游戏内手动完成剩余部分',
     Kind.UNKNOWN: '复制诊断反馈，并说明停留的画面；确认游戏状态前不要继续',
 }
+UNCLEAR_ACTION = '先看清游戏停留的画面，确认上一次操作是否生效；涉及领取或消耗时先核对奖励和余额，再决定是否继续'
 TOTAL_TIMEOUT = '在高级设置调大「总超时（秒）」，或减少本轮内容'
 VINE_LIMIT = '需要更久时，在「高级设置 → 总超时（秒）」调大'
 VINE_LIMIT_TOP = '「高级设置 → 总超时（秒）」已是最大值，看清画面后重新启动任务，会接着当前牌局打'
@@ -345,6 +347,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'(?:鼠标|校验期间鼠标|连续校验鼠标|转向落点).{2,40}，未(?:继续)?调整视角', _S, '鼠标位置不稳定或被遮挡，没有转动视角',
      '移开遮挡、不要移动鼠标，看清画面后再决定是否继续'),
     (r'窗口操作租约已失效，禁止输入', _S, None, ''),
+    (UNCLEAR_INPUT + r'|子会话命令 \w+ (?:执行出错，)?结果不明.*|上一次子会话输入结果不明，本驱动不再发送输入',
+     Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
     (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),
@@ -491,6 +495,8 @@ _TYPES = {
     'RetryExhausted': (Kind.FOCUS, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     # 出错时可能已点过领取，只凭类型不能说没有提交。
     'PendingOperationError': (Kind.UNCLEAR, '待核验记录异常，无法确认操作是否已发出', ''),
+    'InputUnclear': (Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
+    'InputNotSent': (Kind.NOT_SUBMITTED, '子会话没有发出这次操作', '查看是否有遮挡、手动操作或子会话断开，再决定是否继续'),
     'LeaseBusy': (Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动'),
     'UnstableEvidence': (Kind.UNRECOGNIZED, '未取得连续一致的页面', ''),
     'TaskDisabledException': (Kind.TAKEOVER, '任务已手动停止', ''),
@@ -535,6 +541,13 @@ def known_cause(text) -> Cause | None:
     return None
 
 
+def stop_cause(text) -> Cause:
+    """本轮停止信号的原因：子会话输入结果不明单列，其余都是手动停止。"""
+    if text == UNCLEAR_INPUT:
+        return known_cause(text)
+    return Cause(Kind.TAKEOVER, str(text).rstrip('。'))
+
+
 def type_cause(name) -> Cause | None:
     known = _TYPES.get(str(name).rpartition('.')[2])
     return Cause(known[0], known[1], '', known[2]) if known else None
@@ -552,7 +565,10 @@ def safe_note(text) -> str:
         marker = next((mark for mark in _FREE_TEXT if mark in parts[index]), None)
         if marker:
             parts[index] = marker
-    return ''.join(parts)
+    text = ''.join(parts)
+    for name in ('InputUnclear', 'InputNotSent'):  # 部分模块只写子会话异常的类型名
+        text = text.replace(name, _TYPES[name][1])
+    return text
 
 
 def note_cause(note) -> Cause | None:
@@ -660,7 +676,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
             found = Cause(Kind.UNKNOWN, safe_note(outcome) or '没有给出原因')
         return _coffee(found, step, kept)
     chain = _chain(outcome)
-    stop = Cause(Kind.TAKEOVER, str(hard_stop).rstrip('。')) if hard_stop else None
+    stop = stop_cause(hard_stop) if hard_stop else None
     if kept or str(outcome) == COFFEE_KEPT or _claim_began(chain):
         sent = any(type(error) is RuntimeError and str(error) == COFFEE_WAITED for error in chain)
         origin = [error for error in chain if str(error) != COFFEE_KEPT]

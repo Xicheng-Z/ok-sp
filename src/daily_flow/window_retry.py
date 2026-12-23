@@ -71,6 +71,8 @@ class InterruptionLog:
 
 
 INTERRUPTIONS = InterruptionLog()
+# 子会话输入已发出但没有收到结果时的停止原因，与用户接管共用 hard_stop，说明里按原文区分。
+UNCLEAR_INPUT = '子会话操作已发出，但没有收到结果，无法确认是否生效'
 
 
 def blocked(message, point=None):
@@ -82,7 +84,7 @@ def blocked(message, point=None):
 
 
 def hard_stop(message):
-    """F10、用户按键或移动鼠标：本轮不再自动继续。"""
+    """F10、用户按键或移动鼠标，或子会话输入结果不明：本轮不再自动继续。"""
     INTERRUPTIONS.hard_stop = message
     return RuntimeError(message)
 

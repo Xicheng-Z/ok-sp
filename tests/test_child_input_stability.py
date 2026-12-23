@@ -87,6 +87,7 @@ class ChildReleaseTests(unittest.TestCase):
             self.addCleanup(mocker.stop)
 
     def make(self):
+        self.addCleanup(rt.INTERRUPTIONS.clear)  # 结果不明会停止整轮，不留给其他测试
         client = AgentClient()
         window = SimpleNamespace(hwnd=0, visible_monitors=[], is_child_session=True)
         capture = SimpleNamespace(client=client, hwnd_window=window, capture_hwnd=0)

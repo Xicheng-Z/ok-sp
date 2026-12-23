@@ -5,7 +5,7 @@
 - 目标：子会话输入不再因旧坐标误停；每次按下前先移动并核验；任何退出路径都松开本驱动按住的键和按钮
 - 分支：`feat/split-b-child-input`
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`src/child_session_runtime.py` 的输入驱动与 `_new`、子会话输入测试、`docs/child-session.md`
+- 文件边界：`src/child_session_runtime.py` 的输入驱动与适配器、`src/daily_flow` 中结果不明时的整轮停止与说明、子会话输入测试、`docs/child-session.md`
 - 约束与不做的事：
   - 不含截图切换校验（切片 C）、标题点击预留与回执（切片 E），不改 agent 与宿主输入
   - 只影响 `--child-session`；默认启动不加载这部分代码

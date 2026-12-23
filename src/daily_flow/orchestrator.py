@@ -23,7 +23,7 @@ from src.daily_flow.journal import ActionJournal, list_pending_records
 from src.daily_flow.journal_parse import (COFFEE, DAILY, VINE_SHOP, is_coffee_reward_record,
                                           is_vine_shop_record)
 from src.daily_flow.report import DailyReport
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 
 # 同一步骤因弹窗或失焦被打断后，最多在窗口恢复后重新进入的次数。
 MAX_RESUMES = 2
@@ -219,6 +219,8 @@ class DailyOrchestrator:
             if INTERRUPTIONS.hard_stop is not None:
                 # 本轮已发生的手动停止信号不能被之后的检查替代，即使 F10 已松开。
                 report.notes.append(f'「{module.title}」：{INTERRUPTIONS.hard_stop}，停止整轮自动输入。')
+                if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT and result.status in _DONE:
+                    result.status = ModuleStatus.UNCONFIRMED  # 有操作结果不明，不能算完成
                 return result, True
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)

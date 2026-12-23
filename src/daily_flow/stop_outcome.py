@@ -9,7 +9,7 @@ import re
 
 from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS, Cause, Failure, Kind,
                                     _chain, activity_view, error_cause, first_cause, known_cause, redact, safe_note,
-                                    with_claims)
+                                    stop_cause, with_claims)
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
                                     list_pending_records)
 from src.daily_flow.journal_parse import COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP
@@ -78,7 +78,7 @@ class Run:
     @property
     def stop(self):
         text = INTERRUPTIONS.hard_stop if self.begun else None
-        return Cause(Kind.TAKEOVER, str(text).rstrip('。')) if text else None
+        return stop_cause(text) if text else None
 
 
 @dataclass(frozen=True)

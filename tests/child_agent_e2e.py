@@ -229,11 +229,12 @@ ACTIONS = {
 
 class RealAgentTests(unittest.TestCase):
     def session(self):
+        rt.INTERRUPTIONS.clear()
         session = Session()
         self.addCleanup(session.close)
         return session
 
-    def short_timeout(self, session, seconds=.5):
+    def short_timeout(self, session, seconds=1.5):
         session.client.close()  # 重新连接后新的超时才生效
         mocker = patch.object(ok_client, 'CALL_TIMEOUT', seconds)
         mocker.start()

@@ -18,6 +18,7 @@ import time
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.resolution import client_point, supported_size, unsupported_reason
 
@@ -224,6 +225,7 @@ class ChildInputBase:
                     raise InputUnclear(f"子会话命令 {cmd} 执行出错，结果不明: {error}")
             except InputUnclear:
                 self._unclear = cmd
+                hard_stop(UNCLEAR_INPUT)  # 迟到的操作可能落在后面的画面上，整轮不再继续
                 raise
         self._stalled.clear()
         return reply
@@ -891,6 +893,8 @@ class ChildSessionAdapter:
         try:
             if og.executor is not None and og.executor.is_executor_thread():
                 self._fresh_task = True
+                if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT:
+                    INTERRUPTIONS.clear()  # 用户重新启动了任务，上一轮的停止到此为止
                 # Clear the previous task's F10/lost-focus latch; if F10 is still
                 # down, the fresh driver check rejects it immediately.
                 try:

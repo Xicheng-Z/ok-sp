@@ -55,6 +55,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
         self.addCleanup(patch.stopall)
+        self.addCleanup(rt.INTERRUPTIONS.clear)
 
     def test_opt_in_config_and_default_unchanged(self):
         self.assertNotIn("child_session", build_config("test.exe"))
@@ -1513,6 +1514,7 @@ class ChildInputPointerTests(unittest.TestCase):
     def setUp(self):
         self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
         self.addCleanup(patch.stopall)
+        self.addCleanup(rt.INTERRUPTIONS.clear)
 
     def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
         adapter, client, window = make_adapter()

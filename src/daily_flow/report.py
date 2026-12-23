@@ -9,8 +9,8 @@ import secrets
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
-                                    TOTAL_TIMEOUT, Failure, Kind, ResultView, note_cause, redact, safe_note,
-                                    with_claims)
+                                    TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
+                                    safe_note, stop_cause, with_claims)
 from src.daily_flow.journal import BLOCKED, classify_block
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
@@ -197,7 +197,8 @@ def _interruption(report: 'DailyReport', title: str) -> tuple[Kind, str] | None:
     head = f'「{title}」'
     for note in report.notes:
         if note.startswith(head + '：') and note.endswith('，停止整轮自动输入。'):
-            return Kind.TAKEOVER, note[len(head) + 1:-len('，停止整轮自动输入。')].rstrip('。')
+            cause = stop_cause(note[len(head) + 1:-len('，停止整轮自动输入。')])
+            return cause.kind, cause.reason
         if note == head + '多次被窗口遮挡或失焦打断，停止整轮自动输入。':
             return Kind.FOCUS, '窗口多次被遮挡或不在前台'
         if note == head + '被打断后窗口未恢复，停止后续自动输入。':
@@ -225,6 +226,9 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         if cause is not None and cause.kind is Kind.TIMEOUT:
             return made(Kind.TIMEOUT, '整轮达到总超时，本项未开始', TOTAL_TIMEOUT)
         return made(Kind.NOT_RUN, display_reason(module), SETTINGS if '设置无效' in note else '')
+    if (stop is not None and stop[0] is Kind.UNCLEAR and status is not ModuleStatus.UNCERTAIN
+            and not _unverified_receipts(module) and not classify_block(note).kind):
+        return made(*stop, UNCLEAR_ACTION)
     if status is ModuleStatus.UNCERTAIN:
         block = classify_block(note)
         if module.actions == 0 and block.kind == BLOCKED and block.file_name and module.note in report.notes:

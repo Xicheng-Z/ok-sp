@@ -108,7 +108,7 @@ class SendOnceTests(unittest.TestCase):
     def test_late_reply_is_not_read_as_the_next_answer(self):
         late = threading.Event()
         server, client, ok_client = self.connect(late)
-        with patch.object(ok_client, 'CALL_TIMEOUT', .2):
+        with patch.object(ok_client, 'CALL_TIMEOUT', 1.5):
             with self.assertRaises(rt.InputUnclear) as caught:
                 rt._send_once(client, 'click', {})
             self.assertTrue(rt._timed_out(caught.exception))
