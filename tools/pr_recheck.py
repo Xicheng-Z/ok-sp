@@ -73,13 +73,37 @@ class Unconfirmed(Exception):
     """git 信息取不到或无法解析，结论写未确认。"""
 
 
+def trusted_git(repo):
+    """PATH 中的 git 绝对路径。Windows 启动裸名程序时先找当前目录，PR 检出里的 git.exe 会被执行，所以自己找，
+    并跳过相对路径、当前目录和待检查仓库内的目录。"""
+    name = 'git.exe' if os.name == 'nt' else 'git'
+    clean = lambda p: os.path.normcase(os.path.realpath(p))
+    here, root = clean(os.getcwd()), clean(repo)
+    parent = root
+    while not os.path.exists(os.path.join(parent, '.git')) and os.path.dirname(parent) != parent:
+        parent = os.path.dirname(parent)
+    if os.path.exists(os.path.join(parent, '.git')):  # --repo 可能是检出中的子目录
+        root = parent
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):
+            continue
+        real = clean(folder)
+        if real in (here, root) or real.startswith(root.rstrip(os.sep) + os.sep):
+            continue
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise Unconfirmed('PATH 中没有可信的 git（已跳过当前目录和待检查仓库）')
+
+
 def git(repo, *args, ok=(0,)):
     env = {k: v for k, v in os.environ.items() if k not in REDIRECT_ENV}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1')
     # 部分克隆缺少对象时 git 会自动联网补取。两项都设：前者需 git 2.45，后者在旧版本上禁用全部传输。
     env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='none')
     # merge.renormalize 会在合并时运行 filter 命令，关闭后只比较已入库的内容。
-    result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', '-c', 'merge.renormalize=false', *args],
+    result = subprocess.run([trusted_git(repo), '-C', str(repo), '-c', 'core.quotepath=false', '-c', 'merge.renormalize=false', *args],
                             capture_output=True, env=env)
     if result.returncode not in ok:
         raise Unconfirmed(f'git {args[0]} 失败：{result.stderr.decode("utf-8", "replace").strip()}')
@@ -99,7 +123,7 @@ def changed(repo, old, new):
         return set()
     # --no-relative：不受 diff.relative 配置影响，repo 是子目录时也列出全部改动。
     _, out = git(repo, 'diff', '--no-relative', '--no-renames', '--name-only', '-z', old, new, '--')
-    return {p for p in out.decode('utf-8').split('\0') if p}
+    return {p for p in out.decode('utf-8', 'surrogateescape').split('\0') if p}
 
 
 def matches(path, patterns):
@@ -169,7 +193,7 @@ def merge_conflicts(repo, main, head):
         names = '、'.join(sorted(set(drivers.decode('utf-8', 'replace').split('\0')) - {''}))
         raise Unconfirmed(f'本机配置了自定义合并驱动（{names}），合并时可能执行 PR 中的脚本；请改用没有该配置的检出')
     code, out = git(repo, 'merge-tree', '--write-tree', '--name-only', '-z', main, head, ok=(0, 1))
-    fields = out.decode('utf-8').split('\0')
+    fields = out.decode('utf-8', 'surrogateescape').split('\0')
     if not fields or not fields[0]:
         raise Unconfirmed('git merge-tree 未给出合并结果')
     tree, names, i = fields[0], set(), 1

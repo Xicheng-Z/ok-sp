@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
@@ -421,6 +422,55 @@ class RecheckTests(unittest.TestCase):
                     self.git('config', '--unset', key)
                 self.git('checkout', '-q', '-f', 'main')
                 self.git('reset', '-q', '--hard', self.base)
+
+    def test_git_is_taken_only_from_absolute_path_entries_outside_the_checkout(self):
+        # Windows 启动裸名 git 时先找当前目录：站在 PR 检出目录里会运行 PR 自带的 git.exe。
+        name = 'git.exe' if os.name == 'nt' else 'git'
+        real = os.path.dirname(shutil.which('git'))
+        planted = self.repo / name
+        planted.write_bytes(b'not git')
+        planted.chmod(0o755)
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.repo)
+        inside = self.repo / 'tests' / 'bin'
+        inside.mkdir()
+        shutil.copy(planted, inside / name)
+        for bad in ('', '.', str(self.repo), str(inside)):
+            with self.subTest(bad=bad), mock.patch.dict(os.environ, {'PATH': os.pathsep.join([bad, real])}):
+                found = pr_recheck.trusted_git(self.repo / 'tests')
+                self.assertTrue(os.path.isabs(found))
+                self.assertTrue(os.path.samefile(os.path.dirname(found), real))
+        with mock.patch.dict(os.environ, {'PATH': str(self.repo)}):
+            with self.assertRaises(pr_recheck.Unconfirmed):
+                pr_recheck.classify(self.repo, self.base, 'main', self.base, self.base)
+        os.chdir(os.path.abspath(os.sep))  # 从根目录运行时，PATH 中的目录都在当前目录之下，仍应可用
+        self.assertTrue(os.path.isabs(pr_recheck.trusted_git(self.repo)))
+        calls = []
+        run = subprocess.run
+        with mock.patch.object(pr_recheck.subprocess, 'run', side_effect=lambda a, **k: calls.append(a[0]) or run(a, **k)):
+            pr_recheck.commit(self.repo, 'main')
+        self.assertTrue(all(os.path.isabs(name) for name in calls) and calls)
+        os.chdir(before)
+
+    @unittest.skipIf(os.name == 'nt' or sys.platform == 'darwin', '文件系统不接受非 UTF-8 文件名')
+    def test_non_utf8_names_do_not_crash(self):
+        head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        for folder, code in ((b'docs', 0), (b'src', 1)):
+            with self.subTest(folder=folder):
+                self.git('checkout', '-q', 'main')
+                with open(os.path.join(os.fsencode(self.repo), folder, b'bad-\xff.txt'), 'wb') as file:
+                    file.write(b'1')
+                self.git('add', '-A')
+                self.git('commit', '-q', '-m', 'x')
+                for extra in ((), ('--json',)):
+                    raw = io.BytesIO()
+                    stream = io.TextIOWrapper(raw, encoding='utf-8')
+                    with contextlib.redirect_stdout(stream):
+                        result = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base, '--main', 'main',
+                                                  '--tested-head', head, '--head', head, *extra])
+                    self.assertEqual(result, code)
+                    self.assertTrue(raw.getvalue().decode('utf-8'))
 
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
