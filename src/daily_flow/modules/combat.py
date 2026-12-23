@@ -4,7 +4,7 @@ from threading import Event, Lock, Timer
 from types import SimpleNamespace
 
 import numpy as np
-from src.daily_flow.modules import fight_icon
+from src.daily_flow.modules import fight_icon, finisher
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
@@ -351,6 +351,8 @@ class Player:
         state = dict(page='combat', label='限时战斗' if timed else '无倒计时战斗' if self.untimed else '单目标战斗', timed=timed,
                      layout=layout, lock_hint=bool(lock_hint),
                      parry=parry, dodge=dodge)
+        if config.get(FINISH) is True and not self.timed_only and not bridged:
+            state['finish'] = finisher.find(frame) is not None
         if bridged:
             state['bridged'] = True
         # 旅馆使用简化模式。保留 E 键布局核验，跳过每帧手动技能亮暗检测。衔接的帧同样不读技能。
@@ -381,23 +383,27 @@ RENAMED = {'Shift 闪避（需本地预警模板）': OPTIONAL['dodge']}
 PARRY_DESCRIPTION = '看到时缓中央的化解提示后按一次右键。'
 DODGE_DESCRIPTION = '看到时缓中央的 Shift 和闪避提示后按一次 Shift。'
 PROMPT_TIP = '识别模板随包提供。同一提示只响应一次，格挡与闪避提示同时出现时都不响应。结果未核验。'
+FINISH = '红圈 F 追击'
+FINISH_GAP = 1.  # 按过一次后至少隔这么久才再按
 # 各任务设置页共用的一行说明和悬停提示。
 DESCRIPTIONS = {
     ATTACK: '无提示时长按左键。',
     OPTIONAL['parry']: PARRY_DESCRIPTION,
     OPTIONAL['dodge']: DODGE_DESCRIPTION,
+    FINISH: '敌人身上出现红圈 F 时按一次 F。',
     '大招 Q': '默认交给游戏处理。',
     '技能 E': '默认交给游戏处理。',
 }
 TIPS = {
     OPTIONAL['parry']: PROMPT_TIP,
     OPTIONAL['dodge']: PROMPT_TIP + '另有本地预警模板时任一命中即响应。',
+    FINISH: '敌人被打崩后出现的追击提示，连续两帧看到才按，让位于格挡和闪避。不核验追击结果。',
     LOCK_ONCE: '开场按一次中键锁敌。',
     SINGLE: '开启后也接管 0/1 单目标战斗，需要单目标模板齐全。',
     '大招 Q': '识别到大招亮起时按一次 Q，不核验释放结果。',
     '技能 E': '识别到技能亮起时按一次 E，不核验释放结果。',
 }
-KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
+KEYS = {'lock': ('middle', .05), 'finish': ('f', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 
 
@@ -444,6 +450,7 @@ class Decision:
         self.consumed = {}
         self.locked_until = {}
         self.until = 0
+        self.finish_after = 0
         self.opening = True
         # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数, 是否已确认消失, 恢复普攻后重现的起点]
         self.prompts = {}
@@ -577,6 +584,11 @@ class Decision:
         if hold:
             # 提示待确认或尚未确认消失：普攻和技能都让位，run_combat 会先松开左键。
             return None
+        if config.get(FINISH) is True and state.get('finish') and now >= self.finish_after:
+            if not previous.get('finish') or now < self.until:
+                return None
+            self.finish_after, self.until = now+FINISH_GAP, now+.16
+            return 'finish'
         for flag, option in (('ultimate_ready', '大招 Q'), ('skill_ready', '技能 E')):
             if config.get(option) is not True or not state[flag]:
                 continue
@@ -870,7 +882,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     entered = False
     first_mode = None
     total = 0
-    parries = dodges = 0
+    parries = dodges = finishes = 0
     shown_prompts = dict(decision.segments)
     attacks = held_frames = 0
     lost = False
@@ -1114,8 +1126,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     elif action == 'dodge':
                         dodges += 1
                         task.info_set('Shift 派发次数', dodges)
+                    elif action == 'finish':
+                        finishes += 1
+                        task.info_set('F 追击次数', finishes)
                 if action != 'attack' or (total == 1 and started):
-                    task.info_set('上次操作意图', {'lock': '中键锁敌', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
+                    task.info_set('上次操作意图', {'lock': '中键锁敌', 'finish': 'F 追击', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
                                              'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
             report = evidence.report()
             if report != last_report:
