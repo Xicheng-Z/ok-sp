@@ -807,6 +807,8 @@ class ChildInputBase:
             allowed = seconds == .06 and release_when is None
         elif keys in (("a",), ("d",)):
             allowed = seconds == .12 and release_when is None
+        elif keys == ("s",):
+            allowed = 0 < seconds <= 1.2 and (release_when is None or callable(release_when))
         elif keys == ("w",) and release_when is not None:
             allowed = callable(release_when) and 0 < seconds <= 6.
         else:
