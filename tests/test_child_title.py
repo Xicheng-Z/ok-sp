@@ -1,4 +1,5 @@
 """子会话任务开始前的标题进入。合成测试，不连接游戏。"""
+from contextlib import contextmanager
 import random
 import threading
 from types import SimpleNamespace
@@ -39,13 +40,19 @@ class EnterTests(TitleCase):
                 self.assertEqual(self.game.clicks, points)
 
     def test_slow_load_and_black_screen(self):
-        self.play('prompt').after = [['black'] * 10 + ['loading'] * 20 + ['home']]
+        self.play('prompt').after = [['black'] * 8 + ['loading'] * 8 + ['home']]
         self.launch()
         self.assertGreater(self.now, 12)
         self.assertEqual(self.game.clicks, [PROMPT_POINT])
 
     def test_black_screen_first_then_title(self):
         self.play(*['black'] * 20, 'static').after = [['prompt'], ['home']]
+        self.launch()
+        self.assertEqual(self.game.clicks, [WAKE_POINT, PROMPT_POINT])
+
+    def test_one_other_picture_is_not_enough_to_start(self):
+        """第一张是加载画面，下一张就是标题：按标题处理，不放行任务。"""
+        self.play('loading', 'static').after = [['prompt'], ['home']]
         self.launch()
         self.assertEqual(self.game.clicks, [WAKE_POINT, PROMPT_POINT])
 
@@ -66,6 +73,35 @@ class EnterTests(TitleCase):
             rt.maybe_enter_title_for_executor(SimpleNamespace(current_task=Task(self), interaction=object()))
         enter.assert_not_called()
 
+    def test_blinking_prompt_is_clicked_once(self):
+        """提示按不同周期闪烁、识别快慢不同，都能点到，而且只点一次提示的位置。"""
+        for ocr in (.2, .6, 1.2):
+            for period, visible in ((1., .5), (1.5, .6), (2., .5), (2., .7), (3., .5), (3., .7), (4., .5)):
+                for phase in range(8):
+                    with self.subTest(ocr=ocr, period=period, visible=visible, phase=phase):
+                        self.play('static').state['point_clear'] = True
+                        self.adapter._ok_title_wake_pid = self.adapter._ok_title_seen_pid = 88
+                        offset, before = period * phase / 8 - self.now, self.now
+
+                        def look(entry):
+                            entry.frame_at = self.now
+                            shown = (self.now + offset) % period < period * visible
+                            self.now += ocr
+                            if self.game.clicks:
+                                return 'page', 'home'
+                            return ('confirm', PROMPT_POINT) if shown else ('wake', WAKE_POINT)
+                        with patch.object(child_title.TitleEntry, 'look', look):
+                            self.launch()
+                        self.assertEqual(self.game.clicks, [PROMPT_POINT])
+                        self.assertLess(self.now - before, 35)
+
+    def test_popup_between_blinks_starts_over(self):
+        for between in ('announcement over prompt', 'server full over static', 'black', 'loading'):
+            with self.subTest(between=between):
+                self.play('prompt', 'prompt', between, 'prompt', 'static')
+                self.refuse('没有发送点击')
+                self.assertEqual(self.game.clicks, [])
+
     def test_blinking_prompt_is_never_replaced_by_waking(self):
         """提示出现过一次就不再点空白处；下一个任务也一样。"""
         self.play('static', 'prompt', 'static')
@@ -76,9 +112,10 @@ class EnterTests(TitleCase):
     def test_prompt_must_stay_in_place(self):
         moved = {'prompt left': (*TITLE, ('CLICK TO START', 700, 752, 419, 21))}
         with patch.dict('tests.child_title_fakes.SCENES', moved):
-            self.play(*['prompt', 'prompt left'] * 40)
-            self.refuse('没有发送点击')
-        self.assertEqual(self.game.clicks, [])
+            for frames in (['prompt', 'prompt left'] * 40, ['prompt', 'prompt', 'prompt left', 'prompt left', 'black']):
+                self.play(*frames)
+                self.refuse('没有发送点击')
+                self.assertEqual(self.game.clicks, [])
 
 
 class FrameTests(TitleCase):
@@ -145,7 +182,7 @@ class FrameTests(TitleCase):
         self.refuse('没有重复点击', task)
 
     def test_frame_too_old_when_the_click_is_due(self):
-        self.ocr_cost = child_title.MAX_FRAME_AGE + 1
+        self.ocr_cost = 4
         self.play('prompt')
         self.refuse('没有发送点击')
         self.assertEqual(self.game.clicks, [])
@@ -277,19 +314,23 @@ class LimitTests(TitleCase):
         self.play(scene)
         self.refuse('处理子会话中的公告、登录或更新提示')
 
-    def refuse_within(self, seconds, *patterns):
-        before, task = self.now, Task(self)
+    @contextmanager
+    def pages(self, task):
+        """submenu 有 Esc 图标，battle 有限时战斗的界面。"""
         task.executor.feature_set = SimpleNamespace(check_size=lambda frame: True, feature_exists=lambda name: False)
-        scene = lambda name: lambda *args: self.scene_task.scene == name  # noqa: E731
-        self.scene_task = task
         with patch('src.daily_flow.template_match.unique_hit',
                    lambda pixels, features, spec, *args, **kwargs:
                    (1, 1) if spec.name == 'sp_auto_hud_esc' and task.scene == 'submenu' else None), \
-                patch('src.daily_flow.modules.combat.training_visible', scene('battle')):
+                patch('src.daily_flow.modules.combat.training_visible', lambda *args: task.scene == 'battle'):
+            yield
+
+    def refuse_within(self, seconds, *patterns, words='公告|登录'):
+        before, task = self.now, Task(self)
+        with self.pages(task):
             self.refuse(patterns[0], task)
         for pattern in patterns:
             self.assertRegex(task.info['结果'], pattern)
-        self.assertNotRegex(task.info['结果'], '公告|登录')
+        self.assertNotRegex(task.info['结果'], words)
         self.assertLess(self.now - before, seconds)
 
     def test_player_walked_into_a_battle_or_a_game_page(self):
@@ -301,6 +342,16 @@ class LimitTests(TitleCase):
                 self.game.show('home')
                 self.launch()
         self.assertEqual(self.game.clicks, [])
+
+    def test_popup_after_our_own_click_leaves_time_to_close_it(self):
+        for scene in ('static', 'prompt'):
+            with self.subTest(scene=scene):
+                self.play(scene).after = [['loading', *['submenu'] * 25, 'home']]
+                task = Task(self)
+                with self.pages(task):
+                    self.launch(task)
+                self.play(scene).after = [['loading', 'submenu']]
+                self.refuse_within(90, '关闭奖励或公告弹窗', '没有重复点击', words='登录')
 
     def test_unknown_page_when_nothing_was_clicked(self):
         self.seen()
