@@ -296,7 +296,7 @@ class VineTests(unittest.TestCase):
         self.assertEqual(vine.choose(cards, 4, 4)[:2], ('discard', (0, 5, 6, 7)))
         self.assertEqual(vine.choose(cards, 4, 4, 20)[:2], ('play', (4, 5)))
         self.assertEqual(vine.choose(cards, 0, 4)[0], 'play')
-        for invalid in (cards[:-1], cards[:-1]+cards[:1]):
+        for invalid in (cards[:-1], cards+cards[:2]):
             with self.assertRaises(ValueError):
                 vine.choose(invalid, 1, 1)
 

@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.34 正式版" src="https://img.shields.io/badge/stable-v0.0.34-238636">
+  <img alt="v0.0.35 正式版" src="https://img.shields.io/badge/stable-v0.0.35-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -30,9 +30,9 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.34 正式版
+### OK-SP v0.0.35 正式版
 
-[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.34/ok-sp-win32-Windows-full-v0.0.34.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.34)
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.35/ok-sp-win32-Windows-full-v0.0.35.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.35)
 
 ### 旧版 v0.0.33 网盘下载
 
@@ -72,7 +72,7 @@
 
 ### 命令行自动启动
 
-任务页的手动任务按一键日常、自动战斗、自动历练、咖啡工坊、红藤秘弈、希尔伯特旅馆排列，顺序不代表命令行编号。旧计划任务沿用 v0.0.33 的编号：`-t 1` 一键日常，`-t 3`、`-t 4` 咖啡工坊和红藤秘弈，`-t 6`、`-t 7`、`-t 8` 自动战斗、自动历练和希尔伯特旅馆。独立地产入口和骑术任务已下线，旧版的 `-t 2`、`-t 5`、`--activities -t 3` 及其任务名会停止并提示调整计划任务，地产收益请用一键日常领取。新建计划可直接用任务类名，例如 `-t TrainingTask`。
+任务页的手动任务按一键日常、自动历练、咖啡工坊、红藤秘弈、希尔伯特旅馆排列，顺序不代表命令行编号。自动战斗在「实时辅助」分类里，是常驻开关；单场的自动战斗只能从命令行启动。旧计划任务沿用 v0.0.33 的编号：`-t 1` 一键日常，`-t 3`、`-t 4` 咖啡工坊和红藤秘弈，`-t 6`、`-t 7`、`-t 8` 自动战斗、自动历练和希尔伯特旅馆。独立地产入口和骑术任务已下线，旧版的 `-t 2`、`-t 5`、`--activities -t 3` 及其任务名会停止并提示调整计划任务，地产收益请用一键日常领取。新建计划可直接用任务类名，例如 `-t TrainingTask`。
 
 普通桌面运行 `python main.py -t 1` 时，若当前权限不足，Windows 会先请求管理员授权。确认后，助手会连接已有游戏，或通过官方启动器启动游戏，再运行一键日常。可搭配 `--combat` 或 `--activities`。带 `-h` 或 `--headless` 时，启动失败只写入 `logs/startup.log`，不弹窗。只想打开游戏时请直接使用官方启动器。
 
@@ -86,7 +86,7 @@
 - **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈](docs/activities.md)。
 - **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 可从大世界、主菜单或「待办事项」进入，也可从旅馆大厅启动。自动选人默认关闭。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 
-> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图仅遮挡左下 UID 区域。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
+> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图会模糊左下 UID 区域，画面有留边时可能遮挡不全。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
 
 ## 反馈与开发
 

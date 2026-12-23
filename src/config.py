@@ -3,7 +3,7 @@ import os
 import re
 
 
-VERSION = 'v0.0.34'
+VERSION = 'v0.0.35'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
@@ -31,6 +31,12 @@ MANUAL_TASKS = (
     ('src.tasks.ActivityTask', 'CoffeeTask'),
     ('src.tasks.ActivityTask', 'VineTask'),
     ('src.tasks.HotelTask', 'HotelTask'),
+)
+
+# 实时辅助：开着就一直看画面，出现对应场景才动手。默认都不开。
+ASSIST_TASKS = (
+    ('src.tasks.AssistTask', 'CombatAssist'),
+    ('src.tasks.AssistTask', 'StoryAssist'),
 )
 
 
@@ -94,7 +100,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
-        'trigger_tasks': [['src.tasks.FramePumpTask', 'FramePumpTask']],
+        'trigger_tasks': [['src.tasks.FramePumpTask', 'FramePumpTask'],
+                          *([] if diagnostics else [list(item) for item in ASSIST_TASKS])],
         **({'child_session': child_session} if child_session is not None else {}),
     }
 
