@@ -477,7 +477,9 @@ def table_report(images, features, hand_size=8):
         def pick_unraised(cards, *args):
             # 只核对识别，不评价出牌：不走策略，它在没有比分时不收十一张。
             up = {i for i, y in enumerate(tops) if y is not None and y < 794}
-            return 'play', (next(i for i, c in enumerate(cards) if c != vine_recog.MASKED and i not in up),), '', 0
+            known = [i for i, c in enumerate(cards) if c != vine_recog.MASKED]
+            # 读得出的牌可能都已抬起，此时用其中一张。
+            return 'play', tuple(([i for i in known if i not in up] or known)[:1]), '', 0
         started = vine_recog._start(image, hand_size)
         tops = started[0] if started else ()
         player = vine.Player()

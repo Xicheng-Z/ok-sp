@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import cv2
+import numpy as np
 
 from src.daily_flow.modules import vine_recog as recog
 from tests.test_vine_discard import FEATURES, scene, step, table
@@ -126,6 +127,21 @@ class OfflineTrialTests(unittest.TestCase):
         row, plain = self.report(bright(table(ELEVEN, RAISED), 3, 729, count=11), table(ELEVEN), size=11)
         self.assertEqual((row['改后']['判定'], row['牌位'][3]['改后']), ('牌桌已确认', '已读出'))
         self.assertEqual(plain['改后']['判定'], '牌桌已确认')
+
+    def test_hand_with_every_readable_card_raised_does_not_stop_the_batch(self):
+        # 五张可读的牌都已抬起，其余都是灰纹牌：没有落下的牌可选，这张和后面的图仍要逐槽列出。
+        cards, raised = HAND[:5]+(recog.MASKED,)*3, (0, 1, 2, 3, 4)
+        frame = table(HAND, raised)
+        y, u = np.indices((154, 83))
+        for slot in (5, 6, 7):
+            x = recog._slot_x(8, slot)
+            frame[790:980, x-16:x+79] = 0
+            frame[814:968, x-10:x+73] = (102 + 40*np.sin(u*.35 + 1.5*np.sin(y*.14)))[..., None]
+        self.assertEqual(read(frame), (cards, raised))
+        rows = self.report(frame, table(HAND, RAISED))
+        self.assertEqual([row['改后']['判定'] for row in rows], ['牌桌已确认']*2)
+        self.assertEqual([s['改后'] for s in rows[0]['牌位']], ['已读出']*5+['灰纹牌']*3)
+        self.assertEqual({s['改后'] for s in rows[1]['牌位']}, {'已读出'})
 
     def test_offline_rejection_of_a_card_read_live_is_shown(self):
         # 亮底使移动中的牌看似到位：实机沿用原规则，离线新规则不采用，两者都写出。
