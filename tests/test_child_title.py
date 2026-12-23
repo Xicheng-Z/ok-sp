@@ -493,6 +493,16 @@ class ColdStartTests(TitleCase):
                 self.launch()
                 self.assertLess(self.now - before, 10)
 
+    def test_late_task_still_gets_a_minimum_wait(self):
+        """快到 10 分钟时才启动的任务，也至少等 2 分钟，不会一开始就放弃。"""
+        self.young('loading')
+        self.on_sleep = lambda: self.now > 550 and setattr(self.f10, 'return_value', True)
+        self.refuse('F10')
+        self.on_sleep, self.f10.return_value = None, False
+        self.game.show(*['loading'] * 30, 'home')
+        self.launch()
+        self.assertTrue(610 < self.now < 660)
+
     def test_start_long_ago_no_longer_blocks_an_unknown_page(self):
         """由本程序启动后一直没有确认进入：10 分钟后，认不出的游戏页面不再被当成加载。"""
         self.young('loading')

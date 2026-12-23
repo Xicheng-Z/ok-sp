@@ -118,7 +118,9 @@ def enter_after_start(dm, executor):
     entry = TitleEntry(adapter, _entry_task(executor), started=True)
     try:
         # 先看玩家有没有在操作：切到前台可能模拟按键，清除锁存会抹掉刚按下的 F10。
-        probe = adapter.client.call('ok_probe')
+        probe = adapter.client.try_call('ok_probe')
+        if probe is None:
+            raise RuntimeError('没有收到子会话的应答，没有操作游戏。确认子会话正常后，启动任务即可继续进入。')
         if probe.get('down') or probe.get('stopped_before'):
             raise RuntimeError('检测到按键、鼠标操作或安全停止，没有切换窗口。松开后启动任务即可继续进入。')
         window = adapter.hwnd_window
@@ -127,7 +129,8 @@ def enter_after_start(dm, executor):
         adapter.on_run()
         return entry.run()
     except RuntimeError as error:
-        if adapter.client.try_call('ping') is not None:  # 用户断开子会话时不提示
+        view = getattr(getattr(dm, '_ok_child_tab', None), 'view', None)
+        if getattr(view, 'is_connected', True):  # 用户自己断开子会话时不提示
             rt._switch_user_message(f'自动进入游戏已停止：{error}')
         return False
 

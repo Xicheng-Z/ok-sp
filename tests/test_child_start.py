@@ -118,6 +118,8 @@ class StartCase(base.ExecutorLoopTests):
             return reply
         self.sent.append((cmd, kwargs.get('path')))
         outcome = self.outcome.get(cmd)
+        if outcome == 'error':
+            return {'error': '找不到文件'}
         if outcome == 'closed':
             self.launcher = dict(NO_LAUNCHER)
             return dict(NO_LAUNCHER)
@@ -146,7 +148,8 @@ class StartCase(base.ExecutorLoopTests):
         return result
 
     def idle(self):
-        self.until(lambda: self.executor.current_job is None and not self.executor._job_queue)
+        """等自动进入结束。job 按提交顺序执行；只看 current_job 会漏掉已取出、还没开始的那一刻。"""
+        self.executor.submit(lambda: None).future.result(15)
 
     def ready(self, session=2):
         """手动连接子会话后，界面收到就绪状态。返回自动启动的线程。"""
@@ -296,25 +299,58 @@ class OnceTests(StartCase):
                 self.close_game()
 
     def test_automatic_and_manual_start_at_the_same_time(self):
-        looked = threading.Event()
+        """两边都准备发送时再放行。有互斥时另一边走不到这里，只多等一会儿；没有互斥时两边都会发送。"""
+        gates = {cmd: threading.Barrier(2) for cmd in COMMANDS}
+        send = child_start.StartRequest.send
 
-        def both():
-            """两边都看到「开始游戏」可点时再继续；有互斥时另一边不会走到这里。"""
-            looked.set()
+        def together(request, cmd, **kwargs):
             try:
-                arrived.wait(.5)
+                gates[cmd].wait(1)
             except threading.BrokenBarrierError:
                 pass
-        arrived, self.on_info = threading.Barrier(2), both
+            return send(request, cmd, **kwargs)
+        controllers = [StartController({'windows': {}}, self.executor.exit_event) for _ in range(2)]
+        for launcher, expected in ((NO_LAUNCHER, ['launch', 'launcher_start']), (STARTABLE, ['launcher_start'])):
+            with self.subTest(expected=expected), patch.object(child_start.StartRequest, 'send', together):
+                self.launcher, self.sent, self.now = dict(launcher), [], self.now + 1000
+                for gate in gates.values():
+                    gate.reset()
+                results = []
+                threads = [threading.Thread(target=lambda each=each: results.append(
+                    rt.start_game_via_launcher(each, self.client, {'device': 'windows'}))) for each in controllers]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(20)
+                self.assertFalse(any(thread.is_alive() for thread in threads))
+                self.assertEqual((results, self.commands()), ([True, True], expected))
+                self.close_game()
+
+    def test_manual_start_joins_the_automatic_one(self):
+        """从两个入口各自开始：连接后的自动启动和顶部的「开始」。"""
         tab = self.ready()
-        self.assertTrue(looked.wait(5))
-        manual = threading.Thread(target=self.start)
-        manual.start()
-        manual.join(10)
+        self.assertTrue(self.start())
         tab._ok_autostart_thread.join(10)
-        self.assertFalse(manual.is_alive() or tab._ok_autostart_thread.is_alive())
         self.assertEqual(self.commands(), ['launcher_start'])
         self.idle()
+
+    def test_record_is_dropped_with_the_child_session(self):
+        record = child_start.GameStart()
+        record.note(2, 'launch')
+        record.note(3, 'launcher_start')
+        self.assertEqual(record.remaining(3, 'launch', 60), 0)
+        self.assertGreater(record.remaining(3, 'launcher_start', 30), 0)
+
+    def test_launcher_that_failed_to_open_can_be_opened_again_at_once(self):
+        self.launcher, self.outcome = dict(NO_LAUNCHER), {'launch': 'error'}
+        self.assertFalse(self.start())
+        self.assertIn('找不到文件', self.emitted[-1])
+        self.outcome = {}
+        waited = []
+        with patch.object(rt, '_wait_for_launcher', side_effect=lambda *args: waited.append(self.commands().count('launch'))
+                          or dict(STARTABLE)):
+            self.assertTrue(self.start())
+        self.assertEqual((self.commands(), waited), (['launch', 'launch', 'launcher_start'], [2]))  # 打开之后才等
 
     def test_window_that_vanishes_is_not_started_by_ok(self):
         """窗口刚稳定就消失：OK 自己会直接启动 EXE，这里不允许。"""
@@ -537,6 +573,29 @@ class EntryTests(StartCase):
                 self.assertIn('松开后启动任务', self.alert.call_args.args[0])
                 self.client.call = real
                 self.client.state['down'] = []
+                self.close_game()
+
+    def test_agent_that_does_not_answer_is_reported(self):
+        for connected in (True, False):  # 用户自己断开时不提示
+            with self.subTest(connected=connected):
+                self.alert.reset_mock()
+                real = self.client.call
+
+                def call(cmd, **kwargs):
+                    if cmd in ('ok_probe', 'ping') and self.client.state['exists']:
+                        raise OSError('timed out')
+                    return real(cmd, **kwargs)
+                self.client.call, self.now = call, self.now + 100
+                self.dm._ok_child_tab = SimpleNamespace(view=SimpleNamespace(is_connected=connected))
+                tab = self.ready()
+                tab._ok_autostart_thread.join(10)
+                self.idle()
+                self.assertEqual(self.alert.called, connected)
+                if connected:
+                    self.assertIn('没有收到子会话的应答', self.alert.call_args.args[0])
+                self.assertEqual(self.clicks, [])
+                self.client.call = real
+                del self.dm._ok_child_tab
                 self.close_game()
 
     def test_switch_refusal_names_f10(self):
