@@ -1,4 +1,5 @@
 """子会话输入驱动的指针核验与释放。替身 agent 按真实 ok_probe 的语义应答，不访问窗口或键鼠。"""
+import importlib.util
 import tempfile
 import threading
 import unittest
@@ -7,43 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src import child_session_runtime as rt
-from src.estate_run import BONUS
+from src.estate_run import BONUS, ESC
+from tests.child_agent_fakes import FakeAgentClient
+
+HAS_OK = importlib.util.find_spec('ok') is not None
 
 
-class StrictPointerClient:
-    """Semantic ok_probe mock: no target gives no cursor/point acceptance."""
-    def __init__(self, size=(1920, 1080)):
-        self.calls = []
-        self.state = {'exists': True, 'visible': True, 'iconic': False, 'hwnd': 101,
-            'match_count': 1, 'match_hwnds': [101], 'target_matches_spec': True,
-            'title': 'SilverPalace ', 'width': size[0], 'height': size[1],
-            'game_pid': 88, 'game_exe': rt.GAME_EXE, 'game_class': rt.GAME_CLASS,
-            'foreground': True, 'elevated': True, 'session': 2, 'agent_pid': 12,
-            'down': [], 'cursor_client': (500, 400), 'cursor_inside': True,
-            'cursor_on_game': True, 'occluded_destination': False, 'drift': 0, 'manual': False}
-    def names(self): return [c[0] for c in self.calls]
-    def call(self, cmd, **kwargs):
-        self.calls.append((cmd, dict(kwargs)))
-        st = self.state
-        if cmd == 'ok_probe':
-            p = dict(st); p['down'] = list(st['down']); p['cursor_client'] = list(st['cursor_client'])
-            x, y = kwargs.get('x'), kwargs.get('y')
-            p['cursor_at_point'] = False; p['point_clear'] = False
-            if x is not None and y is not None:
-                want = (int(round(x + st['drift'])), int(round(y + st['drift'])))
-                p['cursor_at_point'] = tuple(st['cursor_client']) == want
-                p['point_clear'] = not st['occluded_destination']
-            return p
-        if cmd == 'move':
-            if st['manual']: return {'error': 'not sent: manual key/button pressed'}
-            st['cursor_client'] = (kwargs['x'], kwargs['y']); return {'ok': True}
-        if cmd == 'click':
-            if st['manual']: return {'error': 'not sent: manual key/button pressed'}
-            return {'ok': True}
-        if cmd in ('key_down', 'key_up'): return {'ok': True}
-        return {'error': 'unknown command ' + cmd}
-
-
+@unittest.skipUnless(HAS_OK, '需要 ok-script')
 class ChildPointerSemanticsTests(unittest.TestCase):
     def setUp(self):
         self.clock = 0.0;
@@ -55,7 +26,7 @@ class ChildPointerSemanticsTests(unittest.TestCase):
         self.addCleanup(mocker.stop); return mocker.start()
     def advance(self, seconds): self.clock += seconds
     def make(self, size=(1920, 1080)):
-        client = StrictPointerClient(size); window = SimpleNamespace(hwnd=0, visible_monitors=[], is_child_session=True)
+        client = FakeAgentClient(size); window = SimpleNamespace(hwnd=0, visible_monitors=[], is_child_session=True)
         adapter = rt.ChildSessionAdapter(SimpleNamespace(client=client, hwnd_window=window, capture_hwnd=0), window, client)
         return adapter, client
     def test_probe_without_target_never_claims_point_acceptance(self):
@@ -75,24 +46,23 @@ class ChildPointerSemanticsTests(unittest.TestCase):
         self.assertEqual(client.names().count('click'), 1)
     def test_explicit_target_wins_over_stale_self_point(self):
         adapter, client = self.make(); driver = adapter.foreground_input(); driver.point = (111, 222)
-        client.state['cursor_client'] = (333, 444); p = driver._probe(333, 444)
+        client.state['cursor_client'] = [333, 444]; p = driver._probe(333, 444)
         self.assertTrue(p['cursor_at_point']); self.assertTrue(p['point_clear'])
         self.assertEqual([kw for cmd, kw in client.calls if cmd == 'ok_probe'][-1], {'x': 333, 'y': 444})
     def test_occlusion_drift_and_manual_state_never_click(self):
-        for label, change in [('occluded', {'occluded_destination': True}), ('drift', {'drift': 3}), ('manual', {'manual': True})]:
+        for label, change in [('occluded', {'point_clear': False}), ('drift', {'cursor_at_point': False}), ('manual', {'down': [69]})]:
             with self.subTest(label=label):
-                adapter, client = self.make(); client.state.update(change); driver = adapter.foreground_input()
+                adapter, client = self.make(); driver = adapter.foreground_input(); client.state.update(change)
                 with self.assertRaises(RuntimeError): driver.click_client('activity_entry', (960, 660), lambda: None)
                 self.assertEqual([c for c in client.names() if c == 'click'], [])
 
 
-class AgentClient(StrictPointerClient):
-    """在指针语义之外记录物理按下状态。lost 中的命令生效后丢失回执，refused 中的命令不生效。"""
+class AgentClient(FakeAgentClient):
+    """lost 中的命令生效后丢失回执，refused 中的命令不生效且连接中断。"""
 
     def __init__(self):
         super().__init__()
         self.lost, self.refused, self.hooks = {}, {}, {}
-        self.landed = []
 
     def call(self, cmd, **kwargs):
         hook = self.hooks.get(cmd)
@@ -102,32 +72,14 @@ class AgentClient(StrictPointerClient):
             self.refused[cmd] -= 1
             self.calls.append((cmd, dict(kwargs)))
             raise OSError(f'refused {cmd}')
-        reply = self.apply(cmd, kwargs)
+        reply = super().call(cmd, **kwargs)
         if self.lost.get(cmd, 0) > 0:
             self.lost[cmd] -= 1
             raise OSError(f'lost reply {cmd}')
         return reply
 
-    def apply(self, cmd, kwargs):
-        down = self.state['down']
-        if cmd in ('key_down', 'key_up', 'mouse_down', 'mouse_up'):
-            self.calls.append((cmd, dict(kwargs)))
-            vk = rt._vk(kwargs['key'])
-            if cmd.endswith('_down'):
-                down.append(vk)
-                self.landed.append(cmd)
-            elif vk in down:
-                down.remove(vk)
-            return {'ok': True}
-        if cmd in ('scroll', 'swipe', 'move_relative', 'input_text'):
-            self.calls.append((cmd, dict(kwargs)))
-            self.landed.append(cmd)
-            return {'ok': True}
-        if cmd == 'click':
-            self.landed.append(cmd)
-        return super().call(cmd, **kwargs)
 
-
+@unittest.skipUnless(HAS_OK, '需要 ok-script')
 class ChildReleaseTests(unittest.TestCase):
     def setUp(self):
         for mocker in (patch.object(rt.time, 'sleep'), patch.object(rt, '_f10_pressed', return_value=False)):
@@ -167,7 +119,10 @@ class ChildReleaseTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         press(driver)
                     self.assert_released(client, driver)
-                    press(driver)  # 失败后没有残留的「已按住」状态
+                    landed = list(client.landed)
+                    with self.assertRaisesRegex(RuntimeError, '不再发送输入'):
+                        press(driver)  # 结果不明后，本驱动不再发送任何输入
+                    self.assertEqual(client.landed, landed)
 
     def test_agent_error_inside_one_rpc_press_sends_release(self):
         for cmd, button, act in (
@@ -197,7 +152,7 @@ class ChildReleaseTests(unittest.TestCase):
                 driver.send_key_down('w')
                 self.press(driver, 'shift')
                 self.press(driver, 'left')
-                self.assertEqual(sorted(client.state['down']), [1, 16, 87])
+                self.assertEqual(sorted(client.state['down']), [1, 16, 87, 160])
                 if name == 'takeover':
                     client.state['down'].append(69)
                 elif name == 'f10':
@@ -292,8 +247,7 @@ class ChildReleaseTests(unittest.TestCase):
         for name, act in actions.items():
             with self.subTest(name=name):
                 _, client, driver = self.make()
-                original = client.apply
-                client.apply = lambda cmd, kw, o=original: {'ok': True} if cmd == 'move' else o(cmd, kw)
+                client.ignore_move = True
                 with self.assertRaises(RuntimeError):
                     act(driver)
                 self.assertEqual(client.landed, [])
@@ -302,8 +256,7 @@ class ChildReleaseTests(unittest.TestCase):
     def test_estate_claim_writes_no_pending_record_when_the_move_is_ignored(self):
         adapter, client, _ = self.make()
         driver = adapter.estate_input()
-        original = client.apply
-        client.apply = lambda cmd, kw: {'ok': True} if cmd == 'move' else original(cmd, kw)
+        client.ignore_move = True
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / 'pending.txt'
             with patch.object(rt, 'LOCK', lock), patch.object(rt, 'button', return_value=(110, 400)):
@@ -311,7 +264,7 @@ class ChildReleaseTests(unittest.TestCase):
                     driver.send(BONUS, ())
                 self.assertFalse(lock.exists())
                 self.assertEqual((client.landed, driver.pending), ([], None))
-                client.apply = original
+                client.ignore_move = False
                 client.refused['click'] = 1
                 with self.assertRaises(RuntimeError):
                     driver.send(BONUS, ())
@@ -319,9 +272,56 @@ class ChildReleaseTests(unittest.TestCase):
                 self.assertEqual(driver.pending, BONUS)
         self.assert_released(client, driver)
 
+    def estate(self):
+        adapter, client, _ = self.make()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        lock = Path(folder.name) / 'pending.txt'
+        for name, value in (('LOCK', lock), ('button', lambda action, boxes: (110, 400))):
+            mocker = patch.object(rt, name, value)
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        return client, adapter.estate_input(), lock
+
+    def test_target_covered_after_the_move_stops_every_click(self):
+        client, estate, lock = self.estate()
+        _, other, driver = self.make()
+        for client, act in ((client, lambda: estate.send(BONUS, ())),
+                            (other, lambda: driver.click_client('activity_hand', (600, 460), lambda: None)),
+                            (other, lambda: driver._click_at(600, 460))):
+            client.state['point_clear'] = True
+
+            def cover(client=client):
+                client.state['point_clear'] = client.calls[-1][0] != 'move' and client.state['point_clear']
+            client.hooks['ok_probe'] = cover
+            with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                act()
+            self.assertEqual(client.landed, [])
+        self.assertFalse(lock.exists())
+        self.assertIsNone(estate.pending)
+
+    def test_estate_click_that_fails_inside_the_agent_is_released(self):
+        client, driver, lock = self.estate()
+        client.hooks['click'] = lambda: client.state['down'].append(1)
+        client.refused['click'] = 1
+        with self.assertRaises(rt.InputUnclear):
+            driver.send(BONUS, ())
+        self.assert_released(client, driver)
+        self.assertTrue(lock.exists())
+
+    def test_estate_refuses_every_action_while_a_button_is_held(self):
+        for action in (BONUS, ESC):
+            with self.subTest(action=action):
+                client, driver, lock = self.estate()
+                driver.mouse_down(100, 200)
+                with self.assertRaisesRegex(RuntimeError, '已按住'):
+                    driver.send(action, ())
+                self.assertEqual((client.landed, lock.exists()), (['mouse_down'], False))
+                self.assert_released(client, driver)
+
     def test_window_changes_between_move_and_press(self):
         for change in ({'foreground': False}, {'hwnd': 202, 'match_hwnds': [202]},
-                       {'occluded_destination': True}, {'down': [69]}):
+                       {'point_clear': False}, {'down': [69]}):
             for name, act in {'click': lambda d: d.click_client('activity_hand', (600, 460), lambda: None),
                               'mouse_down': lambda d: d.mouse_down(600, 460),
                               'scroll': lambda d: d.scroll(600, 460, -1),
@@ -343,8 +343,7 @@ class ChildReleaseTests(unittest.TestCase):
                 if name == 'window':
                     client.hooks['move'] = lambda: client.state.update(hwnd=202, match_hwnds=[202])
                 elif name == 'ignored':
-                    original = client.apply
-                    client.apply = lambda cmd, kw: {'ok': True} if cmd == 'move' else original(cmd, kw)
+                    client.ignore_move = True
                 else:
                     client.lost['move'] = 1
                 with self.assertRaises(RuntimeError):
@@ -355,9 +354,9 @@ class ChildReleaseTests(unittest.TestCase):
         _, client, driver = self.make()
 
         def lose_focus():
-            client.state['foreground'] = False
-        client.hooks['scroll'] = lose_focus
-        with self.assertRaisesRegex(RuntimeError, '前台'):
+            client.state['foreground'] = 'scroll' not in client.landed
+        client.hooks['ok_probe'] = lose_focus
+        with self.assertRaisesRegex(RuntimeError, '安全停止'):
             driver.hotel_scroll(lambda: None, 3, lambda: True)
         self.assertEqual(client.landed, ['scroll'])
         self.assertIsNone(driver.point)
@@ -404,7 +403,7 @@ class ChildReleaseTests(unittest.TestCase):
     def test_attack_hold_does_not_pin_the_cursor_to_a_pixel(self):
         _, client, driver = self.make()
         device, code = self.press(driver, 'left')
-        client.state['cursor_client'] = (510, 420)
+        client.state['cursor_client'] = [510, 420]
         self.assertTrue(driver.check())
         self.press(driver, 'e')
         device.release(code)

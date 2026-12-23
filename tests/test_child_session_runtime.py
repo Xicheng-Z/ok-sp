@@ -11,71 +11,28 @@ from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
 from src.estate_run import BONUS, ESC, INCOME
 from src import child_session_runtime as rt
 from src.daily_flow.modules.riding_input import _manual_guard
+from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
-class FakeClient:
+class FakeClient(FakeAgentClient):
     def __init__(self):
-        self.calls = []
-        self.state = {
-            "exists": True, "visible": True, "iconic": False, "hwnd": 101,
-            "match_count": 1, "match_hwnds": [101], "target_matches_spec": True,
-            "title": "SilverPalace ", "width": 1920, "height": 1080,
-            "game_pid": 88, "game_exe": GAME_EXE, "game_class": GAME_CLASS,
-            "foreground": True, "elevated": True, "session": 2, "agent_pid": 12,
-            "down": [], "cursor": [500, 400], "cursor_client": [500, 400],
-            "cursor_inside": True, "cursor_on_game": True,
-            "point_clear": True, "cursor_at_point": True,
-        }
+        super().__init__()
         self.fail_cmd = None
         self.on_click = None
         self.closed = False
 
     def call(self, cmd, **kwargs):
-        self.calls.append((cmd, dict(kwargs)))
         if self.fail_cmd == cmd:
+            self.calls.append((cmd, dict(kwargs)))
             raise OSError(f"fake failure in {cmd}")
-        state = self.state
-        if cmd == "ok_probe":
-            return dict(state)
-        if cmd == "move":
-            if getattr(self, "ignore_move", False):
-                return {"ok": True}
-            state["cursor_client"] = [kwargs["x"], kwargs["y"]]
-            state["cursor_at_point"] = True
-            return {"ok": True}
-        if cmd == "click":
-            if self.on_click:
-                self.on_click(cmd, kwargs)
-            return {"ok": True}
-        if cmd == "key_down":
-            vk = rt._KEY_VK.get(kwargs["key"])
-            if vk is not None and vk not in state["down"]:
-                state["down"].append(vk)
-            return {"ok": True}
-        if cmd == "key_up":
-            vk = rt._KEY_VK.get(kwargs["key"])
-            if vk in state["down"]:
-                state["down"].remove(vk)
-            return {"ok": True}
-        if cmd == "mouse_down":
-            vk = rt._BUTTON_VK.get(kwargs["key"], 0)
-            if vk and vk not in state["down"]:
-                state["down"].append(vk)
-            return {"ok": True}
-        if cmd == "mouse_up":
-            vk = rt._BUTTON_VK.get(kwargs["key"], 0)
-            if vk in state["down"]:
-                state["down"].remove(vk)
-            return {"ok": True}
-        if cmd in ("move_relative", "scroll", "swipe", "send_key", "input_text"):
-            return {"ok": True}
-        return {"error": f"unknown command {cmd}"}
+        reply = super().call(cmd, **kwargs)
+        if cmd == "click" and self.on_click and not reply.get("error"):
+            self.on_click(cmd, kwargs)
+        return reply
 
     def close(self):
+        super().close()
         self.closed = True
-
-    def names(self):
-        return [cmd for cmd, _ in self.calls]
 
 
 class FakeWindow:
@@ -140,7 +97,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_foreground_identity_and_manual_input_stop_before_any_input(self):
         for field, value, needle in [
-                ("foreground", False, "不在前台"), ("match_count", 2, "匹配不唯一"),
+                ("foreground", False, "安全停止"), ("match_count", 2, "匹配不唯一"),
                 ("target_matches_spec", False, "身份不明"), ("visible", False, "不可见"),
                 ("elevated", False, "管理员"), ("width", 1280, "客户区"),
                 ("game_exe", "other.exe", "不匹配"), ("title", "Other", "不匹配"),
@@ -208,6 +165,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(client.names()[-2:], ["key_down", "key_up"])
         self.assertEqual(driver._held_keys, set())
         self.assertEqual(client.state["down"], [])
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
         client.fail_cmd = "mouse_down"
         with self.assertRaisesRegex(RuntimeError, "mouse_down"):
             driver.mouse_down(10, 10, key="left")
@@ -388,7 +347,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     driver.send(BONUS, (btn,))
                 self.assertTrue(lock.exists())
                 self.assertEqual(driver.pending, BONUS)
-                with self.assertRaisesRegex(RuntimeError, "尚未核验"):
+                with self.assertRaisesRegex(RuntimeError, "尚未核验|不再发送输入"):
                     driver.send(BONUS, (btn,))
 
     def test_existing_lock_blocks_driver_creation(self):
@@ -1569,7 +1528,6 @@ class ChildInputPointerTests(unittest.TestCase):
                 calls.append((cmd, kw))
                 if kw["x"] == 600 and kw["y"] == 460:
                     client.state["cursor_client"] = [730, 530]
-                    client.state["cursor_at_point"] = False
             return result
         client.call = call
         # Normal absolute click succeeds and releases ownership of the target point.
@@ -1609,7 +1567,7 @@ class ChildInputPointerTests(unittest.TestCase):
                 self.assertIsNone(driver.point)
                 adapter.on_destroy()
         # Non-foreground / F10 / manual input remain blocked before any press and do not clear held safety state.
-        for override, needle in (("foreground", "前台"), ("f10", "F10"), ("manual", "手动")):
+        for override, needle in (("foreground", "安全停止"), ("f10", "F10"), ("manual", "手动")):
             with self.subTest(block=override):
                 adapter, client, window = make_adapter()
                 driver = adapter.foreground_input()
@@ -1670,7 +1628,7 @@ class ChildInputPointerTests(unittest.TestCase):
                 adapter, client, _ = make_adapter()
                 self.addCleanup(adapter.on_destroy)
                 driver = adapter.foreground_input()
-                client.state["cursor_at_point"] = False
+                driver.point = (730, 530)  # 已完成的旧目标，光标已不在那里
                 getattr(driver, cmd)(100, 200, *args)
                 i = client.names().index(cmd)
                 self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
@@ -1696,7 +1654,7 @@ class ChildInputPointerTests(unittest.TestCase):
         # Swipe/drag gesture validates source target and occlusion; failure sends no swipe RPC.
         client.state["point_clear"] = False
         before = len(client.calls)
-        with self.assertRaisesRegex(RuntimeError, "拖拽起点|遮挡|确认"):
+        with self.assertRaisesRegex(RuntimeError, "拖拽起点|遮挡|确认|covered"):
             driver.swipe(100, 200, 300, 400, 500)
         self.assertFalse(any(cmd == "swipe" for cmd, _ in client.calls[before:]))
         self.assertIsNone(driver.point)

@@ -77,6 +77,55 @@ def _key_vks(key):
     return {_KEY_VK[key]}
 
 
+class InputNotSent(RuntimeError):
+    """确定没有产生输入：发送前失败，或 agent 以 ``not sent:`` 拒绝。"""
+
+
+class InputUnclear(RuntimeError):
+    """命令已发出，但不知道是否生效。不得重发。"""
+
+
+# 只读核验和松开可以安全重复，沿用 AgentClient.call 的断线重发。
+_REPEATABLE = ("ok_probe", "key_up", "mouse_up")
+_CLIENT_MEMBERS = ("_lock", "_connect", "_sock", "_reader", "close")
+
+
+def _send_once(client, cmd, kwargs):
+    """发送一次输入命令并返回应答。
+
+    AgentClient.call 在断线或 15 秒超时后会重发同一命令，而 agent 可能已经执行过。
+    ok-script 3.0.26 没有不重发的公开接口，这里直接用它的连接；成员缺失时拒绝发送。
+    """
+    if not all(hasattr(client, name) for name in _CLIENT_MEMBERS):
+        raise InputNotSent(f"子会话命令 {cmd} 未发送：当前 ok-script 版本的连接接口不兼容。")
+    from ok.child_session import protocol
+    with client._lock:
+        try:
+            client._connect()
+        except Exception as exc:
+            client.close()
+            raise InputNotSent(f"子会话命令 {cmd} 未发送，无法连接 agent: {exc}") from exc
+        try:
+            protocol.send_message(client._sock, dict(kwargs, cmd=cmd))
+            return protocol.read_message(client._reader)[0]
+        except BaseException as exc:
+            # 必须断开：迟到的应答不能被当成下一条命令的应答。
+            # 先关读取端，否则异常引用着它，套接字要等异常释放后才真正关闭。
+            client._reader.close()
+            client.close()
+            if not isinstance(exc, Exception):
+                raise
+            raise InputUnclear(f"子会话命令 {cmd} 结果不明，未重发，已停止: {exc}") from exc
+
+
+def _timed_out(exc):
+    while exc is not None:
+        if isinstance(exc, TimeoutError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 @dataclass(frozen=True)
 class WindowIdentity:
     hwnd: int
@@ -103,6 +152,8 @@ class ChildInputBase:
         self._lock = threading.RLock()
         self._held_keys = set()
         self._held_buttons = set()
+        self._stalled = set()  # 松开时 agent 超时未应答的键，恢复应答前不反复等待
+        self._unclear = None  # 结果不明的命令名；之后本驱动不再发送输入
         self._closed = False
         self._training_scrolled = False
         self.point = None
@@ -135,7 +186,10 @@ class ChildInputBase:
 
     @contextmanager
     def _guarded(self):
-        """持锁执行一次输入或核验；任何异常退出都先松开本驱动按住的键和按钮。"""
+        """持锁执行一次输入或核验；异常退出时先松开本驱动按住的键和按钮。
+
+        嵌套时外层不会重复等待：已松开的不再登记，超时未应答的记在 _stalled。
+        """
         with self._lock:
             try:
                 yield
@@ -148,21 +202,46 @@ class ChildInputBase:
     def _call(self, cmd, **kwargs):
         # 关闭后只允许释放：销毁可能发生在另一线程的核验与按下之间。
         if self._closed and cmd not in ("key_up", "mouse_up"):
-            raise RuntimeError("子会话输入驱动已关闭。")
-        try:
-            reply = self.adapter.client.call(cmd, **kwargs)
-        except Exception as exc:
-            raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
-        if not isinstance(reply, dict) or reply.get("error"):
-            raise RuntimeError(f"子会话命令 {cmd} 被拒绝: {reply}")
+            raise InputNotSent("子会话输入驱动已关闭。")
+        if cmd in _REPEATABLE:
+            try:
+                reply = self.adapter.client.call(cmd, **kwargs)
+            except Exception as exc:
+                raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
+            if not isinstance(reply, dict) or reply.get("error"):
+                raise RuntimeError(f"子会话命令 {cmd} 被拒绝: {reply}")
+        else:
+            if self._unclear:
+                raise InputNotSent("上一次子会话输入结果不明，本驱动不再发送输入。")
+            try:
+                reply = _send_once(self.adapter.client, cmd, kwargs)
+                if not isinstance(reply, dict):
+                    raise InputUnclear(f"子会话命令 {cmd} 结果不明: {reply}")
+                error = reply.get("error")
+                if error and str(error).startswith("not sent:"):
+                    raise InputNotSent(f"子会话命令 {cmd} 被拒绝: {error}")
+                if error:
+                    raise InputUnclear(f"子会话命令 {cmd} 执行出错，结果不明: {error}")
+            except InputUnclear:
+                self._unclear = cmd
+                raise
+        self._stalled.clear()
         return reply
+
+    def _own_call(self, held, name, cmd, **kwargs):
+        """按下前先登记。确定未按下时撤销登记，不去松开用户正按着的同一个键。"""
+        held.add(name)
+        try:
+            self._call(cmd, **kwargs)
+        except InputNotSent:
+            held.discard(name)
+            raise
 
     def _press_call(self, cmd, button, **kwargs):
         """agent 在一次命令内按下并松开；失败或回执丢失时视为仍按住，由 _guarded 释放。"""
         if button in self._held_buttons:
             raise RuntimeError(f"鼠标按钮 {button} 已按住，拒绝重复按下")
-        self._held_buttons.add(button)
-        self._call(cmd, **kwargs)
+        self._own_call(self._held_buttons, button, cmd, **kwargs)
         self._held_buttons.discard(button)
 
     def _probe(self, x=None, y=None):
@@ -256,25 +335,29 @@ class ChildInputBase:
     def clickable(self):
         return self.check()
 
-    def release_all(self, suppress=False):
+    def _release_one(self, held, name, cmd):
+        try:
+            self._call(cmd, key=name)
+        except Exception as exc:
+            if _timed_out(exc):
+                self._stalled.add(name)
+            raise
+        held.discard(name)
+
+    def release_all(self, suppress=False, *, retry_stalled=False):
         errors = []
         with self._lock:
-            for key in sorted(self._held_keys):
-                try:
-                    self._call("key_up", key=key)
-                except Exception as exc:
-                    errors.append(exc)
-                else:
-                    self._held_keys.discard(key)
-            for button in sorted(self._held_buttons):
-                try:
-                    self._call("mouse_up", key=button)
-                except Exception as exc:
-                    errors.append(exc)
-                else:
-                    self._held_buttons.discard(button)
-        if not self._held_buttons:
-            self.point = None
+            for held, cmd in ((self._held_keys, "key_up"), (self._held_buttons, "mouse_up")):
+                for name in sorted(held):
+                    if name in self._stalled and not retry_stalled:
+                        errors.append(RuntimeError(f"agent 未应答，{name} 可能仍按住"))
+                        continue
+                    try:
+                        self._release_one(held, name, cmd)
+                    except Exception as exc:
+                        errors.append(exc)
+            if not self._held_buttons:
+                self.point = None
         if errors and not suppress:
             raise RuntimeError(f"子会话按键释放失败: {errors[0]}")
         return not errors
@@ -282,8 +365,8 @@ class ChildInputBase:
     def on_destroy(self):
         self._closed = True
         try:
-            # 之后没有任务再持有这个驱动，失败时立即再试一次。
-            if not self.release_all(suppress=True):
+            # 之后没有任务再持有这个驱动，失败时再试一次；agent 超时未应答的键不再等第二遍。
+            if not self.release_all(suppress=True, retry_stalled=True):
                 self.release_all(suppress=True)
         finally:
             self.point = None
@@ -292,36 +375,26 @@ class ChildInputBase:
         key = _norm_key(key)
         if key in _BUTTON_VK:
             raise RuntimeError("鼠标按钮必须通过 mouse_down/mouse_up 发送")
-        if key in self._held_keys:
-            raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
         with self._guarded():
             self.check()
-            self._held_keys.add(key)
-            primary = None
-            try:
-                self._call("key_down", key=key)
-                done()
-            except BaseException as exc:
-                primary = exc
-                raise
-            finally:
-                try:
-                    self._release_key_locked(key)
-                except BaseException:
-                    if primary is None:
-                        raise
+            if key in self._held_keys:
+                raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
+            self._own_call(self._held_keys, key, "key_down", key=key)
+            done()
+            self._release_key_locked(key)
 
     def _release_key_locked(self, key):
-        with self._guarded():
-            if key in self._held_keys:
-                self._call("key_up", key=key)
-                self._held_keys.discard(key)
+        self._release_locked(self._held_keys, key, "key_up")
 
     def _release_button_locked(self, button):
+        self._release_locked(self._held_buttons, button, "mouse_up")
+
+    def _release_locked(self, held, name, cmd):
         with self._guarded():
-            if button in self._held_buttons:
-                self._call("mouse_up", key=button)
-                self._held_buttons.discard(button)
+            if name in held:
+                if name in self._stalled:
+                    raise RuntimeError(f"子会话按键释放失败: agent 未应答，{name} 可能仍按住")
+                self._release_one(held, name, cmd)
             if not self._held_buttons:
                 self.point = None
 
@@ -333,8 +406,7 @@ class ChildInputBase:
             self.check()
             if key in self._held_keys:
                 raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
-            self._held_keys.add(key)
-            self._call("key_down", key=key)
+            self._own_call(self._held_keys, key, "key_down", key=key)
 
     def send_key_up(self, key):
         key = _norm_key(key)
@@ -460,8 +532,7 @@ class ChildInputBase:
                     probe = self._probe()
                     self._require_front(probe)
                     self._require_pointer(probe)
-                self._held_buttons.add(key)
-                self._call("mouse_down", key=key, x=ix, y=iy)
+                self._own_call(self._held_buttons, key, "mouse_down", key=key, x=ix, y=iy)
             finally:
                 if not self._held_buttons:
                     self.point = None
@@ -647,13 +718,11 @@ class ChildInputBase:
                         if button in driver._held_buttons:
                             raise RuntimeError(f"鼠标按钮 {button} 已按住，拒绝重复按下")
                         # 普攻等按住不依赖具体坐标，不设锚点；按住期间仍要求光标在游戏内。
-                        driver._held_buttons.add(button)
-                        driver._call("mouse_down", key=button, x=-1, y=-1)
+                        driver._own_call(driver._held_buttons, button, "mouse_down", key=button, x=-1, y=-1)
                     else:
                         if key in driver._held_keys:
                             raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
-                        driver._held_keys.add(key)
-                        driver._call("key_down", key=key)
+                        driver._own_call(driver._held_keys, key, "key_down", key=key)
 
             def release(self, code):
                 if mouse:
@@ -709,9 +778,8 @@ class ChildInputBase:
                     self._require_front(probe)
                     if key in self._held_keys:
                         raise RuntimeError(f"按键 {key} 已按住")
-                    self._held_keys.add(key)
                     held.callback(self._release_key_locked, key)
-                    self._call("key_down", key=key)
+                    self._own_call(self._held_keys, key, "key_down", key=key)
             end = monotonic() + float(seconds)
             while monotonic() < end:
                 guard()
@@ -840,7 +908,7 @@ class ChildSessionAdapter:
         # 释放要拿驱动锁，不在适配器锁内进行。
         with self._lock:
             finished = [item for item in self._drivers if item not in monitors]
-        released = [item for item in finished if item.release_all(suppress=True)]
+        released = [item for item in finished if item.release_all(suppress=True, retry_stalled=True)]
         with self._lock:
             self._drivers = [item for item in self._drivers if item not in released]
         driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
@@ -1407,6 +1475,11 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             adapter._ok_title_clicked_hwnd = driver.target
         logger.info('child session title screen entered with guarded center click')
     except Exception as exc:
+        if isinstance(exc, InputUnclear) and driver._unclear == "click" and driver.identity.pid > 0:
+            # 可能已经点到：同样记为已点击，下一个任务只等待，不再点第二次。
+            adapter._ok_title_clicked_pid = driver.identity.pid
+            adapter._ok_title_clicked_hwnd = driver.target
+            adapter._ok_title_entered_pid = None
         if driver is not None:
             try:
                 driver.release_all(suppress=True)
