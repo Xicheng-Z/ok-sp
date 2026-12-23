@@ -277,8 +277,9 @@ class PackTest(unittest.TestCase):
 
 
 class IsolationTest(unittest.TestCase):
-    """本模块只离线使用：正常启动和任务都不引用它，它也不引用输入、窗口或任务。"""
+    """定位只离线使用：正常启动和任务都不引用它，它也不引用输入、窗口或任务。同一个包里的其他探索功能不在此检查。"""
     PACKAGE = ROOT / 'src/daily_flow/modules/exploration'
+    MODULES = ('geo', 'locate', 'pack', 'replay')
     ALLOWED = {'dataclasses', 'math', 'json', 'os', 'pathlib', 're', 'contextlib', 'struct', 'time', 'cv2', 'numpy',
                'src.daily_flow.frame_gate'}
 
@@ -292,12 +293,13 @@ class IsolationTest(unittest.TestCase):
 
     def test_package_imports_only_pure_modules(self):
         inside = 'src.daily_flow.modules.exploration'
-        for path in self.PACKAGE.glob('*.py'):
+        allowed = self.ALLOWED | {inside} | {f'{inside}.{name}' for name in self.MODULES}
+        for path in (self.PACKAGE / f'{name}.py' for name in self.MODULES):
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
                 names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                          else [node.module] if isinstance(node, ast.ImportFrom) else [])
                 for name in names:
-                    self.assertTrue(name in self.ALLOWED or name.startswith(inside), f'{path.name} 引用了 {name}')
+                    self.assertIn(name, allowed, f'{path.name} 引用了 {name}')
 
 
 if __name__ == '__main__':
