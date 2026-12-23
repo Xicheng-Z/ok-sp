@@ -36,6 +36,7 @@ POPUPS = {
 SCENES = {
     'static': TITLE, 'prompt': (*TITLE, PROMPT), 'loading': (('正在载入', 1700, 1000, 120, 30),), 'black': None,
     'home': (('主线任务', 60, 160, 120, 30),), 'menu': (('漫游', 520, 460, 60, 30),),
+    'submenu': (('角色', 200, 80, 80, 30),),  # 有 Esc 图标的游戏内页面
     'overlay': (('点击空白处关闭', 860, 960, 200, 30),), 'battle': (('普通攻击', 1500, 900, 100, 30),),
     **{f'{name} over prompt': (*TITLE, PROMPT, *boxes) for name, boxes in POPUPS.items()},
     **{f'{name} over static': (*TITLE, *boxes) for name, boxes in POPUPS.items()},
@@ -93,7 +94,7 @@ class Executor:
 
 class Task:
     __module__ = 'src.tasks.ActivityTask'
-    name = '咖啡工坊'
+    name, paused = '咖啡工坊', False
 
     def __init__(self, case):
         self.case, self.executor, self.info = case, Executor(), {}
@@ -140,12 +141,12 @@ def enter(adapter, *views):
     clock, left, used = [0.], list(views), []
 
     def look(entry):
-        clock[0] += 3
+        clock[0] += 2
         entry.frame_at = clock[0]
         used.append(left.pop(0) if len(left) > 1 else left[0])
         return used[-1]
     executor = SimpleNamespace(check_enabled=lambda check_pause=True: None, blocked_by_pause=lambda: False)
-    task = SimpleNamespace(executor=executor, sleep=lambda seconds: None, info_set=lambda key, value: None)
+    task = SimpleNamespace(executor=executor, paused=False, sleep=lambda seconds: None, info_set=lambda key, value: None)
     with patch.object(rt, '_task_needs_title_entry', return_value=True), \
             patch.object(child_title.TitleEntry, 'look', look), \
             patch.object(child_title, 'time', SimpleNamespace(monotonic=lambda: clock[0])):

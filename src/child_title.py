@@ -18,10 +18,14 @@ from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
 
 LOAD_TIMEOUT = 300.0     # 开始等待或每次点击后，等到下一步的上限
+AWAY_TIMEOUT = 120.0     # 从未点击过的进程离开标题后，等大世界或主菜单的上限，与本机启动的载入时限相同
+GAME_TIMEOUT = 10.0      # 已认出是游戏内画面、但不是大世界或主菜单时的上限；加载画面不会认成这一类
+FAILED_TIMEOUT = 10.0    # 识别连续出错的上限
+FRAME_TIMEOUT = 6.0      # OK 读一张画面的时限；超出的部分是暂停
 TITLE_TIMEOUT = 8.0      # 标题一直可见、又没有可以点击的目标时的上限
-TITLE_MIN_FRAMES = 3
+MIN_FRAMES = 3           # 以上三种较短的上限都至少要有这么多张画面
 POLL = .4
-MAX_FRAME_AGE = 5.0      # 画面取得后超过这个时间才轮到点击时，重新识别
+MAX_FRAME_AGE = 3.0      # 点击前复核的画面取得后，超过这个时间才轮到点击时重新识别
 PROMPT_DRIFT = 8         # 两张画面中提示中心的最大偏差
 
 # 以下位置和文字来自真实标题画面的识别结果，坐标为 1920×1080。
@@ -41,14 +45,17 @@ KNOWN_TEXT = (
         r'|著作权人:上海乐元素世界科技有限公司出版单位:?上海双盟网络科技有限公司').fullmatch),
     ('version', (500, 900, 1900, 1080), (100, 15), (700, 80), re.compile(r'版本号:?\d+(?:\.\d+){1,4}').fullmatch),
 )
-# (原因, 建议)
+RETURN_FIRST = '先回到大世界或主菜单（仍在加载时等加载完成），再启动任务'
+# (原因, 建议)。give_up 在原因后补上本进程是否点击过。
 UNKNOWN_PROCESS = '无法确认子会话中的游戏进程，没有发送点击', '稍后重新启动任务'
-RETURNED = '进入游戏时又回到了标题画面，没有再次点击', '查看是否需要重新登录或更新，在子会话中手动进入游戏后再启动任务'
-CLICKED = '进入点击已发送过一次，仍未确认大世界或主菜单，没有重复点击', '在子会话中手动进入游戏后再启动任务'
-WOKEN = ('标题画面已唤醒过一次，仍没有可以点击的提示，也未确认大世界或主菜单，没有重复点击',
-         '在子会话中手动进入游戏后再启动任务')
-NOT_CLICKED = ('未确认大世界或主菜单，标题画面也没有可以安全点击的位置，没有发送点击',
-               '处理子会话中的公告、登录或更新提示，进入游戏后再启动任务')
+RETURNED = '进入游戏时又回到了标题画面', '查看是否需要重新登录或更新，在子会话中手动进入游戏后再启动任务'
+PAGE_ON_TITLE = '标题画面与大世界或主菜单先后出现，无法确认当前画面', '看清子会话停留的画面，进入游戏后再启动任务'
+CLICKED = '进入点击已发送过一次，画面仍停在标题', '在子会话中手动进入游戏后再启动任务'
+WOKEN = '标题画面已唤醒过一次，仍没有可以安全点击的提示', '在子会话中手动进入游戏后再启动任务'
+NOT_CLICKED = '标题画面没有可以安全点击的位置', '处理子会话中的公告、登录或更新提示，进入游戏后再启动任务'
+AWAY = '当前不在标题画面，也未确认大世界或主菜单', RETURN_FIRST
+NO_PICTURE = '画面一直是黑屏或读取不到', '看清子会话中的游戏是否正常显示，再启动任务'
+FAILED = '画面识别连续出错，文字识别或模板不可用', '重启助手后再启动任务；仍出现时检查安装是否完整'
 UNCLEAR_ACTION = '看清子会话是否已进入游戏后再启动任务；同一个游戏进程不会再次点击'
 
 
@@ -62,7 +69,7 @@ class TitleStop(RuntimeError):
 
 
 class _Again(RuntimeError):
-    """点击前暂停过或画面已过期。没有点击，重新识别。"""
+    """点击前暂停过、画面变了或已过期。没有点击，重新识别。"""
 
 
 def _rect(box):
@@ -125,6 +132,15 @@ def title_target(boxes):
     return 'wake', rt.TITLE_ENTRY_CENTER
 
 
+ON_TITLE = ('confirm', 'wake', 'title')
+
+
+def same_view(before, after):
+    """两张画面是否同一类别、同一目标；提示中心允许少量偏差。"""
+    return before[0] == after[0] and (before[1] == after[1] or before[0] == 'confirm' and max(
+        abs(a - b) for a, b in zip(before[1], after[1])) <= PROMPT_DRIFT)
+
+
 class TitleEntry:
     """一次任务启动前的标题进入。先读画面，看到标题或读不出画面时才创建输入驱动。"""
 
@@ -133,7 +149,8 @@ class TitleEntry:
         self.gate = FrameGate()
         self.driver = None
         self.last = None            # 上一张可用画面 (类别, 数据)；中间有读不出的画面时清空
-        self.title_since, self.title_frames = None, 0
+        self.streak = None, 0., 0   # 连续处于同一种情形：(情形, 开始时间, 张数)
+        self.away_since = None
         self.page_seen = False
         self.frame_at = 0.
         self.deadline = time.monotonic() + LOAD_TIMEOUT
@@ -141,9 +158,9 @@ class TitleEntry:
     def run(self):
         """返回 True 表示已确认进入游戏；False 表示没有遇到标题，任务照常开始。"""
         if self.adapter._ok_title_seen_pid:
-            pid, agent = self.current_process()
-            # agent 或子会话更换后，新的游戏进程可能恰好用了相同的 PID，需要重新确认。
-            if (pid, agent) == (self.adapter._ok_title_entered_pid, self.adapter._ok_title_entered_by):
+            pid, owner = self.current_process()
+            # agent、子会话或窗口更换后，新的游戏进程可能恰好用了相同的 PID，需要重新确认。
+            if (pid, owner) == (self.adapter._ok_title_entered_pid, self.adapter._ok_title_entered_by):
                 return False
             if pid == self.adapter._ok_title_seen_pid:
                 self.open()
@@ -162,19 +179,19 @@ class TitleEntry:
         return self.driver is not None and getattr(self.adapter, name) == self.driver.identity.pid
 
     def current_process(self):
-        """(游戏 PID, (子会话, agent PID))。只读，不要求窗口在前台。"""
+        """(游戏 PID, (子会话, agent PID, 窗口))。只读，不要求窗口在前台。"""
         try:
             probe = self.adapter.client.call('ok_probe')
-            pid, agent = int(probe['game_pid']), (int(probe['session']), int(probe['agent_pid']))
+            pid, owner = int(probe['game_pid']), tuple(int(probe[key]) for key in ('session', 'agent_pid', 'hwnd'))
         except Exception:
-            pid, agent = 0, ()
-        if pid <= 0 or min(agent) <= 0:
+            pid, owner = 0, ()
+        if pid <= 0 or min(owner) <= 0:
             raise TitleStop(UNKNOWN_PROCESS, Kind.STOPPED)
-        return pid, agent
+        return pid, owner
 
     def confirm_entered(self):
         identity = self.driver.identity
-        self.adapter._ok_title_entered_by = identity.session, identity.agent_pid
+        self.adapter._ok_title_entered_by = identity.session, identity.agent_pid, identity.hwnd
         self.adapter._ok_title_entered_pid = identity.pid
 
     @contextmanager
@@ -203,11 +220,13 @@ class TitleEntry:
 
     # ---- 画面 ----
     def look(self):
-        """读一张新画面。重复、过期、黑屏或识别出错的画面为 unreadable，不计入任何连续判断。"""
+        """读一张新画面，返回 (类别, 数据)。重复、过期、黑屏或识别出错的画面不计入任何连续判断。"""
         from ok.task.exceptions import FinishedException, TaskDisabledException
+        started = time.monotonic()
         try:
-            frame = self.gate.accept(self.task.next_frame(), self.task.executor,
-                                     client_size=self.driver and self.driver.size)
+            frame = self.task.next_frame()
+            self.skip_pause(time.monotonic() - started - FRAME_TIMEOUT)
+            frame = self.gate.accept(frame, self.task.executor, client_size=self.driver and self.driver.size)
         except (FinishedException, TaskDisabledException):
             raise
         except Exception:
@@ -217,66 +236,88 @@ class TitleEntry:
         if state == 'title':
             kind, point = title_target(boxes)
             return kind or 'title', point
-        if state != 'unreadable' and self.record('_ok_title_seen_pid'):
+        if state in ('game', 'other') and self.record('_ok_title_seen_pid'):
             page = rt._task_start_page(frame, self.task)
             if page:
                 return 'page', page
-        return 'other' if state == 'game' else state, None
+            if state == 'other' and self.in_battle(frame):
+                state = 'game'
+        return state, None
+
+    def in_battle(self, frame):
+        from src.daily_flow.modules.combat import frame_hit, training_visible
+        features = getattr(self.task.executor, 'feature_set', None)
+        try:
+            return features is not None and training_visible(frame, frame_hit(frame, features))
+        except Exception:  # 只用来提前停止，读不清时按其他画面处理
+            return False
 
     def step(self):
         view = kind, value = self.look()
-        on_title = kind in ('confirm', 'wake', 'title')
-        if self.driver is None and kind != 'other':
+        on_title = kind in ON_TITLE
+        if self.driver is None and kind not in ('game', 'other'):
             self.open()  # 之前的画面没有绑定窗口，不作为点击依据
             if on_title:
                 self.adapter._ok_title_seen_pid = self.driver.identity.pid
             return None
         if self.driver is not None:
             self.check()  # 在读图和识别之后核验：期间也可能按下 F10、失焦或超时
-        before, self.last = self.last, None if kind == 'unreadable' else view
-        if not on_title:
-            self.title_since, self.title_frames = None, 0
-        same = before is not None and before[0] == kind and (
-            before[1] == value or kind == 'confirm'
-            and max(abs(a - b) for a, b in zip(before[1], value)) <= PROMPT_DRIFT)
+        before, self.last = self.last, None if kind in ('unreadable', 'failed') else view
         if on_title:
-            return self.on_title(kind, value, same, before)
+            self.adapter._ok_title_seen_pid = self.driver.identity.pid
+            if kind == 'confirm':
+                self.adapter._ok_title_prompt_pid = self.driver.identity.pid
+        same = before is not None and same_view(before, view)
         if kind == 'page':
             self.page_seen = True
             if same:
                 self.confirm_entered()
                 self.note(f'已确认进入游戏（{value}）')
                 return True
-        if kind == 'other' and same and not self.record('_ok_title_seen_pid'):
-            return False
-        return None
-
-    def on_title(self, kind, point, same, before):
-        now, pid = time.monotonic(), self.driver.identity.pid
-        self.adapter._ok_title_seen_pid = pid
-        if kind == 'confirm':
-            self.adapter._ok_title_prompt_pid = pid
-        self.title_since = self.title_since or now
-        self.title_frames += 1
-        if self.page_seen:
-            if before is not None and before[0] in ('confirm', 'wake', 'title'):
-                raise TitleStop(RETURNED, Kind.STOPPED)
+        elif not self.record('_ok_title_seen_pid') and self.last and before is not None:
+            return False  # 连续两张可用画面都不是标题，且这个进程没有出现过标题
+        if on_title and self.page_seen:
+            if before is not None and before[0] in ON_TITLE:
+                self.give_up(Kind.STOPPED, RETURNED if self.sent() else PAGE_ON_TITLE)
             return None
         name = {'confirm': '_ok_title_clicked_pid', 'wake': '_ok_title_wake_pid'}.get(kind)
         if name and same and self.may_click(name):
-            self.click(kind, name, point)
-        elif self.title_frames >= TITLE_MIN_FRAMES and now - self.title_since >= TITLE_TIMEOUT:
-            self.give_up(Kind.UNRECOGNIZED)
+            self.click(view, name)
+        else:
+            self.limit('title' if on_title else kind)
         return None
 
+    def limit(self, situation):
+        """同一种情形持续太久时提前停止，不必等到总时限。"""
+        now = time.monotonic()
+        if situation in ('title', 'page'):
+            self.away_since = None
+        elif self.away_since is None:
+            self.away_since = now
+        last, since, frames = self.streak
+        since, frames = (since, frames + 1) if last == situation else (now, 1)
+        self.streak = situation, since, frames
+        seconds = {'title': TITLE_TIMEOUT, 'game': GAME_TIMEOUT, 'failed': FAILED_TIMEOUT}.get(situation)
+        if seconds and frames >= MIN_FRAMES and now - since >= seconds:
+            self.give_up(Kind.UNRECOGNIZED)
+        # 加载画面和认不出的游戏画面分不开：点击过的进程按载入时限等，没点击过的用较短的时限。
+        if situation == 'other' and not self.sent() and now - self.away_since >= AWAY_TIMEOUT:
+            self.give_up(Kind.UNRECOGNIZED)
+
     # ---- 输入 ----
-    def click(self, kind, name, point):
-        self.last = None
+    def click(self, view, name):
+        # 点击前再读一张新画面：弹窗可能刚刚出现。在移动鼠标之前读，免得指针或悬停效果盖住提示。
+        latest = self.look()
+        if self.last is None or not same_view(view, latest):  # 读图期间暂停过时 last 已清空
+            self.last = None
+            return
+        kind, point = latest
         try:
             self.driver.click_client('title_' + kind, point, self.fresh, once=self.reserve(name))
         except _Again:
+            self.last = None
             return
-        self.title_since, self.title_frames = None, 0
+        self.restart()
         self.deadline = time.monotonic() + LOAD_TIMEOUT
         self.note('已点击「CLICK TO START」，等待大世界或主菜单' if kind == 'confirm' else '已唤醒标题画面，等待提示')
 
@@ -284,7 +325,9 @@ class TitleEntry:
         """点击前后各步之间：任务已停止时抛出，暂停或画面过期时放弃这次点击。"""
         executor = self.task.executor
         executor.check_enabled(check_pause=False)
-        if executor.blocked_by_pause() or time.monotonic() - self.frame_at > MAX_FRAME_AGE:
+        # OK 暂停单个任务时只标记任务，不标记执行器。
+        if (self.task.paused or executor.blocked_by_pause()
+                or time.monotonic() - self.frame_at > MAX_FRAME_AGE):
             raise _Again
 
     def open(self):
@@ -302,14 +345,26 @@ class TitleEntry:
     def wait(self):
         started = time.monotonic()
         self.task.sleep(POLL)
-        extra = time.monotonic() - started - POLL
-        if extra > POLL:  # 暂停期间不计时，恢复后重新识别
-            self.deadline += extra
-            self.last, self.title_since, self.title_frames = None, None, 0
+        self.skip_pause(time.monotonic() - started - POLL)
 
-    def give_up(self, kind):
-        raise TitleStop(CLICKED if self.record('_ok_title_clicked_pid') else
-                        WOKEN if self.record('_ok_title_wake_pid') else NOT_CLICKED, kind)
+    def skip_pause(self, extra):
+        """暂停期间不计时，恢复后重新识别。"""
+        if extra > POLL:
+            self.deadline += extra
+            self.restart()
+
+    def restart(self):
+        self.last, self.streak, self.away_since = None, (None, 0., 0), None
+
+    def sent(self):
+        return self.record('_ok_title_clicked_pid') or self.record('_ok_title_wake_pid')
+
+    def give_up(self, kind, message=None):
+        situation = self.streak[0]
+        reason, action = message or {
+            'title': CLICKED if self.record('_ok_title_clicked_pid') else WOKEN if self.sent() else NOT_CLICKED,
+            'failed': FAILED, 'unreadable': NO_PICTURE}.get(situation, AWAY)
+        raise TitleStop((reason + ('，没有重复点击' if self.sent() else '，没有发送点击'), action), kind)
 
     def note(self, text):
         self.task.info_set('进入游戏', text)

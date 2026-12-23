@@ -1436,7 +1436,7 @@ def _task_needs_title_entry(task):
 def _title_screen(frame, task):
     """Read the title/announcement screen from pixels only: (state, OCR boxes).
 
-    state 为 title、game（已知的游戏画面）、other（其他画面）或 unreadable（黑屏、尺寸不对、模板或 OCR 出错）。
+    state 为 title、game（已知的游戏画面）、other（其他画面）unreadable（黑屏、尺寸不对）或 failed（模板或 OCR 出错）。
     """
     if frame is None or getattr(frame, 'shape', (0, 0))[:2] != (1080, 1920):
         return 'unreadable', ()
@@ -1464,14 +1464,14 @@ def _title_screen(frame, task):
                     return 'game', ()
             except Exception:
                 # A broken/ambiguous gameplay guard must not fall through to a click.
-                return 'unreadable', ()
+                return 'failed', ()
     from ok.task.exceptions import FinishedException, TaskDisabledException
     try:
         boxes = task.ocr(frame=pixels, threshold=TITLE_OCR_THRESHOLD, log=False, screenshot=False)
     except (FinishedException, TaskDisabledException):
         raise
     except Exception:
-        return 'unreadable', ()
+        return 'failed', ()
     boxes = tuple(boxes or ())
     texts = []
     for item in boxes:
@@ -1740,7 +1740,7 @@ def _install_switch_guards(dm):
     # request 只保护请求，界面线程不会等待正在执行的 do_start；applying 让切换和刷新逐个执行。
     request, applying = threading.RLock(), threading.RLock()
     original_do_start = dm.do_start
-    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，确认时的 agent），仍有键没松开的旧驱动。
+    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，确认时的会话、agent 和窗口），仍有键没松开的旧驱动。
     title, entered, unreleased = {}, (None, None), []
     nested = False
     dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
@@ -1791,7 +1791,7 @@ def _install_switch_guards(dm):
     def restore_entered(adapter):
         # 「已进入」会放行任务，只在同一会话的同一 agent 内有效：agent 重启后，新游戏进程可能恰好用了相同的 PID。
         pid, owner = entered
-        if owner is not None and owner == _title_owner(adapter):
+        if owner is not None and owner[:2] == _title_owner(adapter):
             adapter._ok_title_entered_pid, adapter._ok_title_entered_by = pid, owner
 
     def stop_tasks(message):

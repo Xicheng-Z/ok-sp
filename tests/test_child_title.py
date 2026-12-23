@@ -264,6 +264,165 @@ class OnceTests(TitleCase):
         self.assertEqual(self.game.clicks, [])
 
 
+class LimitTests(TitleCase):
+    """标题不再可见、识别失败和暂停时的时限与说明。"""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(child_title, 'LOAD_TIMEOUT', 300.))
+        self.frame_cost = 1
+
+    def seen(self, scene='login expired over static'):
+        """登录弹窗挡着标题，任务停止；没有点击过。"""
+        self.play(scene)
+        self.refuse('处理子会话中的公告、登录或更新提示')
+
+    def refuse_within(self, seconds, *patterns):
+        before, task = self.now, Task(self)
+        task.executor.feature_set = SimpleNamespace(check_size=lambda frame: True, feature_exists=lambda name: False)
+        scene = lambda name: lambda *args: self.scene_task.scene == name  # noqa: E731
+        self.scene_task = task
+        with patch('src.daily_flow.template_match.unique_hit',
+                   lambda pixels, features, spec, *args, **kwargs:
+                   (1, 1) if spec.name == 'sp_auto_hud_esc' and task.scene == 'submenu' else None), \
+                patch('src.daily_flow.modules.combat.training_visible', scene('battle')):
+            self.refuse(patterns[0], task)
+        for pattern in patterns:
+            self.assertRegex(task.info['结果'], pattern)
+        self.assertNotRegex(task.info['结果'], '公告|登录')
+        self.assertLess(self.now - before, seconds)
+
+    def test_player_walked_into_a_battle_or_a_game_page(self):
+        for scene in ('battle', 'submenu'):
+            with self.subTest(scene=scene):
+                self.seen()
+                self.game.show(scene)
+                self.refuse_within(15, '先回到大世界或主菜单', '没有发送点击')
+                self.game.show('home')
+                self.launch()
+        self.assertEqual(self.game.clicks, [])
+
+    def test_unknown_page_when_nothing_was_clicked(self):
+        self.seen()
+        self.game.show('loading')
+        self.refuse_within(125, '先回到大世界或主菜单')
+
+    def test_slow_loading_is_not_cut_short(self):
+        for scene in ('static', 'prompt'):
+            with self.subTest(scene=scene):
+                self.play(scene).after = [['loading'] * 150 + ['home']]
+                before = self.now
+                self.launch()
+                self.assertGreater(self.now - before, 200)
+        self.seen()
+        self.game.show(*['loading'] * 60, 'home')  # 玩家手动进入，还在载入
+        self.launch()
+
+    def test_recognition_that_always_fails(self):
+        for scene, clicks in (('static', 0), ('prompt', 1)):
+            with self.subTest(clicks=clicks):
+                game, task = self.play(scene), Task(self)
+                read = task.ocr
+
+                def broken(**kwargs):
+                    if len(game.clicks) == clicks:
+                        raise RuntimeError('ocr')
+                    return read(**kwargs)
+                task.ocr = broken
+                before = self.now
+                self.refuse('画面识别连续出错', task)
+                self.assertLess(self.now - before, 30)
+                self.assertNotRegex(task.info['结果'], '公告|登录')
+                self.assertEqual(len(game.clicks), clicks)
+
+    def test_a_few_recognition_errors_are_tolerated(self):
+        self.play('prompt').after = [['home']]
+        task = Task(self)
+        read, calls = task.ocr, [0]
+
+        def flaky(**kwargs):
+            calls[0] += 1
+            if calls[0] < 5:
+                raise RuntimeError('ocr')
+            return read(**kwargs)
+        task.ocr = flaky
+        self.launch(task)
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
+
+    def test_slow_recognition_needs_several_failures(self):
+        """识别很慢时，两次失败就超过了时限，仍要再看一张。"""
+        self.play('home')
+        self.adapter._ok_title_seen_pid = 88
+        task = Task(self)
+        read, calls = task.ocr, [0]
+
+        def slow(**kwargs):
+            calls[0] += 1
+            if calls[0] <= 2:
+                self.now += child_title.FAILED_TIMEOUT + 1
+                raise RuntimeError('ocr')
+            return read(**kwargs)
+        task.ocr = slow
+        self.launch(task)
+
+    def test_pause_while_reading_a_frame_is_not_counted(self):
+        def pause(scene):
+            def read(task):
+                self.now += 1000
+                return scene and task.frame(scene)
+            return read
+        for scene in ('loading', None):
+            with self.subTest(scene=scene):
+                self.play('prompt').after = [['loading', pause(scene), 'loading', pause(scene), 'home']]
+                self.launch()
+                self.assertEqual(self.game.clicks, [PROMPT_POINT])
+
+    def test_pause_while_reading_breaks_the_streak(self):
+        def paused(task):
+            self.now += 1000
+            return task.frame('prompt')
+        for frames in (['prompt', 'prompt', paused, 'black'], ['prompt', 'prompt', 'prompt', paused, 'black']):
+            self.play(*frames)
+            self.refuse('没有发送点击')
+            self.assertEqual(self.game.clicks, [])
+
+    def test_one_false_page_reading_on_the_title(self):
+        self.play('static', 'home', 'static')
+        task = self.refuse('没有发送点击')
+        self.assertNotIn('又回到', task.info['结果'])
+        self.assertEqual(self.game.clicks, [])
+
+
+class LastLookTests(TitleCase):
+    def test_popup_or_change_just_before_the_click(self):
+        for scene in ('prompt', 'static'):
+            for change in ('announcement over prompt', 'login expired over static', 'black', 'loading'):
+                with self.subTest(scene=scene, change=change):
+                    self.play(scene, scene, scene, change)
+                    self.refuse('没有发送点击')
+                    self.assertEqual(self.game.clicks, [])
+
+    def test_click_uses_a_frame_taken_right_before_it(self):
+        taken, real = [], Task.frame
+
+        def frame(task, scene):
+            taken.append(self.now)
+            return real(task, scene)
+        game = self.play('prompt')
+        game.after = [['home']]
+        landed, call = [], game.call
+
+        def timed(cmd, **kwargs):
+            if cmd == 'click':
+                landed.append(self.now - taken[-1])
+            return call(cmd, **kwargs)
+        game.call = timed
+        with patch.object(Task, 'frame', frame):
+            self.launch()
+        self.assertLess(landed[0], self.ocr_cost + .2)
+        self.assertEqual(len(taken), 6)  # 绑定前一张、连续两张、点击前一张，起始页两张
+
+
 class ProcessTests(TitleCase):
     def enter(self, scenes=('prompt',), after=(['home'],)):
         self.play(*scenes).after = list(after)
@@ -310,6 +469,16 @@ class ProcessTests(TitleCase):
                 self.game.show('prompt')
                 self.refuse('没有重复点击')
                 self.assertEqual(self.game.clicks, [PROMPT_POINT])
+
+    def test_restart_with_the_same_pid_is_not_taken_as_entered(self):
+        """同一个 agent 下新进程恰好用了相同的 PID：窗口句柄不同，重新确认，仍不点击。"""
+        self.enter()
+        self.game.state.update(hwnd=505, match_hwnds=[505])
+        self.game.show('prompt')
+        self.refuse('没有重复点击')
+        self.game.show('home')
+        self.launch()
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
 
     def test_unknown_process_after_an_earlier_title(self):
         self.enter()
@@ -388,7 +557,7 @@ class CancelTests(TitleCase):
 
     def test_stop_f10_and_manual_input_just_before_the_click(self):
         """鼠标移动到位后、按下之前的变化。"""
-        for name in ('stopped', 'paused', 'f10', 'manual', 'focus', 'covered'):
+        for name in ('stopped', 'paused', 'task paused', 'f10', 'manual', 'focus', 'covered'):
             with self.subTest(name=name):
                 game, task = self.play('prompt'), Task(self)
                 self.f10.return_value = False
@@ -397,7 +566,9 @@ class CancelTests(TitleCase):
                 def call(cmd, **kwargs):
                     reply = real(cmd, **kwargs)
                     if cmd == 'move':
-                        if name in ('stopped', 'paused'):
+                        if name == 'task paused':
+                            task.paused = True
+                        elif name in ('stopped', 'paused'):
                             setattr(task.executor, name, True)
                         elif name == 'f10':
                             self.f10.return_value = True
@@ -424,7 +595,7 @@ class CancelTests(TitleCase):
         self.assertEqual((game.clicks, task.runs), ([PROMPT_POINT], 1))
 
     def test_frames_before_and_after_a_pause_are_not_consecutive(self):
-        self.play('prompt', 'prompt', 'prompt', 'black')
+        self.play('prompt', 'prompt', 'prompt', 'prompt', 'black')
         slept = [0]
 
         def paused():
@@ -443,10 +614,10 @@ class CancelTests(TitleCase):
         self.assertEqual((new.call_count, close.call_count), (1, 1))
 
     def test_waiting_is_bounded(self):
-        self.frame_cost = 10
+        self.frame_cost = 5
         self.start(patch.object(child_title, 'LOAD_TIMEOUT', 300.))
-        for scene, after, text in (('prompt', [['loading']], '进入点击已发送过一次'),
-                                   ('static', [['loading']], '已唤醒过一次'), ('black', [], '没有发送点击')):
+        for scene, after, text in (('prompt', [['loading']], '回到大世界或主菜单'),
+                                   ('static', [['loading']], '没有重复点击'), ('black', [], '黑屏')):
             with self.subTest(scene=scene):
                 self.play(scene).after = list(after)
                 before = self.now
