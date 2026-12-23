@@ -72,3 +72,78 @@ class FeatureSetScaleTests(TestCase):
         hits = self.fs.find_feature(self.frame, NAME, threshold=.92)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].name, NAME)
+
+
+@skipIf(FeatureSet is None, '需要 OK 运行库')
+class AmbiguityAcrossScalesTests(TestCase):
+    """两个真实控件在不同比例下各自达到门槛时，仍须按多个目标拒绝。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from src.template_scale import install
+        install()
+        cls.fs = FeatureSet(False, str(ASSETS/'features.json'), 0, 0, template_folder=str(ASSETS/'templates'))
+
+    @classmethod
+    def tearDownClass(cls):
+        from src.template_scale import uninstall
+        uninstall()
+
+    def setUp(self):
+        from src import template_scale
+        template_scale._learned.clear()
+        as_source((3840, 2160))
+
+    def tearDown(self):
+        from src import template_scale
+        template_scale._learned.clear()
+        res._LAST_SOURCE[0] = res.BASE
+
+    def frame(self, name, *copies):
+        import cv2
+        t = cv2.imread(str(next((ASSETS/'templates').glob(name + '_1920x1080_*.png'))))
+        frame = np.random.default_rng(3).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+        for scale, x, y in copies:
+            big = cv2.resize(t, (round(t.shape[1]*scale), round(t.shape[0]*scale)),
+                             interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+            frame[y:y+big.shape[0], x:x+big.shape[1]] = big
+        self.fs.check_size(frame)
+        return frame
+
+    def find(self, frame, name):
+        return unique_hit(frame, self.fs, Feature(name, (380/1920, 280/1080, 980/1920, 480/1080)))
+
+    def test_two_targets_at_different_scales_are_refused(self):
+        for name in (NAME, 'sp_auto_hud_alt'):  # 长条按钮、小图标
+            for one, two in ((.97, 1.03), (1.03, .97), (1., 1.03), (1., .97), (1.01, .9925), (.97, 1.0075)):
+                with self.subTest(name=name, scales=(one, two)):
+                    self.setUp()
+                    first, second = (one, 400, 300), (two, 700, 380)
+                    for alone in (first, second):
+                        self.setUp()
+                        self.assertIsNotNone(self.find(self.frame(name, alone), name))
+                    self.setUp()
+                    with self.assertRaisesRegex(RuntimeError, '多个匹配'):
+                        self.find(self.frame(name, first, second), name)
+
+    def test_learned_scale_does_not_skip_the_check(self):
+        for name in (NAME, 'sp_auto_hud_alt'):
+            with self.subTest(name=name):
+                self.setUp()
+                one = self.frame(name, (.97, 400, 300))
+                self.assertIsNotNone(self.find(one, name))
+                self.assertIsNotNone(self.find(one, name))  # 此时已记住比例
+                with self.assertRaisesRegex(RuntimeError, '多个匹配'):
+                    self.find(self.frame(name, (.97, 400, 300), (1.03, 700, 380)), name)
+
+    def test_same_place_at_several_scales_is_one_target(self):
+        for scale in (.97, .99, 1., 1.0075, 1.03):
+            with self.subTest(scale=scale):
+                self.setUp()
+                frame = self.frame(NAME, (scale, 400, 300))
+                for _ in range(2):
+                    point = self.find(frame, NAME)
+                    self.assertIsNotNone(point)
+                hits = self.fs.find_feature(frame, NAME, threshold=.60, x=380/1920, y=280/1080,
+                                            to_x=980/1920, to_y=480/1080, limit=16)
+                self.assertEqual(len(hits), 1)
