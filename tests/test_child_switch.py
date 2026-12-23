@@ -370,6 +370,78 @@ class StuckKeyTests(SwitchCase):
         self.assertEqual(len(self.dm.interaction._drivers), 1)
 
 
+class ChangeOfMindTests(SwitchCase):
+    """切走时 agent 卡住，用户在松键结束前又选回子会话：框架沿用同一个适配器。"""
+
+    def setUp(self):
+        super().setUp()
+        self.frozen, self.picks, real = True, [], self.client.call
+
+        def call(cmd, **kwargs):
+            if cmd in ('key_up', 'mouse_up'):
+                if self.picks:
+                    self.dm.set_capture(self.picks.pop(0))
+                if self.frozen:
+                    raise TimeoutError('timed out')
+            return real(cmd, **kwargs)
+        driver = self.child()
+        self.adapter = self.dm.interaction
+        driver.send_key_down('w')
+        driver.mouse_down(key='left')
+        self.finish_task(driver)
+        self.client.call = call
+
+    def change_mind(self, *picks):
+        self.picks = list(picks)
+        errors = self.switch('WGC')
+        self.assertEqual(self.picks, [])
+        self.frozen = False
+        return errors
+
+    def next_task(self):
+        """新任务能开始，没有键仍按住，也没有留下旧记录。"""
+        driver = self.dm.interaction.foreground_input()
+        driver.check()
+        self.assertEqual(self.client.state['down'], [])
+        self.assertEqual(self.dm.interaction._drivers, [driver])
+        return driver
+
+    def test_the_same_adapter_still_releases_the_keys(self):
+        self.assertEqual(self.change_mind('ChildSession'), [])
+        self.assertIs(self.dm.interaction, self.adapter)
+        self.assertEqual(self.client.state['down'], [87, 1])
+        self.next_task()
+
+    def test_changing_twice(self):
+        self.assertEqual(self.change_mind('ChildSession', 'WGC'), [])
+        self.assertIsInstance(self.dm.interaction, HostInput)
+        self.switch('ChildSession')
+        self.finish_task(self.next_task())
+        self.switch('WGC')
+        self.switch('ChildSession')
+        self.assertEqual(self.dm.interaction._drivers, [])  # 已松开的不再传下去
+
+    def test_release_that_succeeds_leaves_no_record(self):
+        self.frozen = False
+        self.change_mind('ChildSession')
+        self.assertEqual(self.client.state['down'], [])
+        self.alert.assert_not_called()
+        self.client.state['down'].append(87)  # 之后由用户按住：不能代为松开
+        releases = self.client.names().count('key_up')
+        with self.assertRaisesRegex(RuntimeError, '手动按键'):
+            self.dm.interaction.foreground_input()
+        self.assertEqual(self.client.names().count('key_up'), releases)
+        self.client.state['down'].clear()
+        self.next_task()
+
+    def test_followed_by_a_failed_switch(self):
+        with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
+            self.assertEqual(len(self.change_mind('ChildSession')), 2)  # 正在执行的和排在后面的两次都失败
+            self.assertIsNone(self.dm.interaction)
+        self.dm.do_start(notify=False)
+        self.next_task()
+
+
 class FailureTests(SwitchCase):
     def test_failed_refresh_ends_the_running_task_with_a_reason(self):
         """interaction 为空时 OK 的 sleep 会一直等待，任务必须由切换保护结束。"""

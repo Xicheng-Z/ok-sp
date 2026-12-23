@@ -1859,17 +1859,13 @@ def _install_switch_guards(dm):
             _switch_user_message(f'切换截图方式时没能松开子会话中按住的 {"、".join(names)}。切回子会话后，'
                                  '下一个任务开始前会再次松开；也可以在子会话内按一下再松开。')
 
-    def restore(adapter):
+    def restore_title(adapter):
         # 「已点击」总是保留，最坏是等待超时后停止。「已进入」会放行任务，只在同一会话的同一 agent 内有效：
         # agent 重启后，新游戏进程可能恰好用了相同的 PID。
         same_agent = title.get('owner') is not None and title['owner'] == _title_owner(adapter)
         for name in TITLE_RECORD:
             if name != '_ok_title_entered_pid' or same_agent:
                 setattr(adapter, name, title.get(name))
-        with adapter._lock:
-            adapter._drivers.extend(unreleased)
-        unreleased.clear()
-
     def stop_tasks(message):
         """截图和输入已断开。OK 的 sleep 会一直等输入恢复，所以由这里结束任务。"""
         from ok import og
@@ -1921,8 +1917,13 @@ def _install_switch_guards(dm):
             current = dm.interaction
             if leaving is not None and current is not leaving:
                 retire(leaving)
-            if title and current is not leaving and isinstance(current, ChildSessionAdapter):
-                restore(current)
+            if isinstance(current, ChildSessionAdapter):
+                if title and current is not leaving:
+                    restore_title(current)
+                # 松键卡住时用户又选回子会话，框架会沿用刚关闭的适配器：同样要交还没松开的驱动。
+                with current._lock:
+                    current._drivers.extend(unreleased)
+                unreleased.clear()
             if not ready:  # 设备尚未刷新，或游戏窗口刚变化：框架只选定了设备，没有连接
                 if dm.get_preferred_device() is not None:
                     dm.handler.post(dm.do_start, remove_existing=True)
