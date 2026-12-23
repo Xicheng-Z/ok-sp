@@ -25,6 +25,9 @@ def disc(center=(600, 720), color=None, ring=True, key=True):
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
 class QteTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, qte, '_left', None)  # 放弃标记不留给其它测试
+
     def test_find_needs_key_and_disc(self):
         for center in ((600, 720), (1050, 330), (1440, 720)):
             spot = qte.find(disc(center))
