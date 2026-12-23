@@ -37,8 +37,8 @@ from pathlib import PurePosixPath
 import subprocess
 import sys
 
-# 测试不读取的文件。docs/ 等目录下若出现测试读取的文件，须从这里移除。
-DOC_PATTERNS = ('*.md', 'docs/*', 'context/*', 'tasks/*', '.github/ISSUE_TEMPLATE/*', 'TEST-RESULT.txt')
+# 测试不读取的文件。若出现测试读取的文件，须从这里移除。tasks/ 下只有 *.md 算文档：标注等数据会被测试读取。
+DOC_PATTERNS = ('*.md', 'docs/*', 'context/*', '.github/ISSUE_TEMPLATE/*', 'TEST-RESULT.txt')
 # 全局清单：不靠导入关联，但会改变测试预期（模板数量、摘要、依赖、CI 环境）。
 MANIFEST_PATTERNS = ('assets/templates.sha256', 'assets/templates/*', 'tools/verify_release.py',
                      'requirements*.txt', 'pyappify.yml', '.github/workflows/*', 'tests/__init__.py',

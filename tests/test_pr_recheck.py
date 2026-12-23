@@ -104,6 +104,15 @@ class RecheckTests(unittest.TestCase):
         result = self.judge(head)
         self.assertEqual((result['verdict'], result['cases']), ('none', ['docs_only']))
 
+    def test_task_data_read_by_tests_is_not_docs_only(self):
+        # tests/test_training_signals.py 读取 tasks/ 下的标注 CSV，只改它也可能让测试失败。
+        head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        for name in ('tasks/25-x/signal_labels.csv', 'tasks/25-x/signal_scores.json'):
+            with self.subTest(name=name):
+                self.on_main({name: name})
+                result = self.judge(head)
+                self.assertEqual((result['verdict'], result['cases']), ('retest', ['other_code']))
+
     def test_same_doc_file_is_not_docs_only(self):
         head = self.branch('pr', {'README.md': '说明\n\n补充\n'})
         self.on_main({'README.md': '标题\n\n说明\n'})
@@ -357,10 +366,11 @@ class WorkflowTests(unittest.TestCase):
         # 复测工具只从可信主线检出运行，用 --repo 指向待检查仓库；不给出会运行 PR 副本的相对路径命令。
         self.assertIn('python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>', text)
         self.assertIn('git -C <待检查仓库> fetch', text)
-        guide = (ROOT / 'CONTRIBUTING.md').read_text(encoding='utf-8')
-        self.assertIn('python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>', guide)
+        # fetch 失败时不能接着用旧引用判断。文档不在这里检查：测试读取的文件不能算「只改文档」。
+        fetch = next(line for line in text.splitlines() if 'git -C <待检查仓库> fetch' in line)
+        self.assertIn('&& python -I <可信主线检出>/tools/pr_recheck.py', fetch)
         usage = (ROOT / 'tools/pr_recheck.py').read_text(encoding='utf-8')
-        for source in (text, guide, usage):
+        for source in (text, usage):
             self.assertNotIn('python -I tools/pr_recheck.py', source)
         self.assertLess(text.index('Record tested versions'), text.index('Run offline tests'))
 
