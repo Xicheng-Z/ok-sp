@@ -51,6 +51,23 @@ def _accrual_ok(extra, rates, elapsed: float) -> bool:
     return fractional <= 1
 
 
+def _grown(old, view, elapsed: float) -> bool:
+    """普通收益未被领走，且增量不超过速率允许的自然增长。"""
+    if None in view.amount or None in old.amount or None in old.rate:
+        return False
+    return all(0 <= b - a <= rate * max(elapsed, 0) / 60 + 2 if rate > 0 else a == b
+               for a, b, rate in zip(old.amount, view.amount, old.rate))
+
+
+def _bonus_paid(reward, change, next_ready) -> bool:
+    """余额增量须与奖励一致。下一个里程碑已亮起时，说明上一个确已领走，
+    允许另一栏没变（奖励可能是余额里不显示的道具），但至少一栏须恰好到账。"""
+    if next_ready is not True or len(change) != len(reward) or None in change:
+        return change == reward
+    return (any(r and c == r for r, c in zip(reward, change))
+            and all(c in (0, r) for r, c in zip(reward, change)))
+
+
 def button(action, boxes):
     x, y, r, b = TARGETS[action]
     points = [a.center() for a in boxes if a.name == action]
@@ -197,6 +214,9 @@ class EstateRun:
                 return self._entry_stop(stable, now, '已到城市地产但读数不全' if view == PARTIAL else '')
             if self.pending:
                 self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
+                if self.pending == BONUS and self.before is not None and view.page == ESTATE:
+                    self.notes.append(f'里程碑奖励 {pair(self.before.milestone)}，余额变化 {pair(delta(self.before, view))}，'
+                                      f'下一个预览 {pair(view.milestone)}。')
                 if self.stop_uncertain:
                     self.finished = True
                     return
@@ -255,13 +275,26 @@ class EstateRun:
             if self.partial_count < PARTIAL_FRAMES and now - self.partial_since < PARTIAL_SECONDS:
                 return
             return self._entry_stop(ESTATE, now, f'已到城市地产但读数不全，只读复核 {self.partial_count} 次未补全')
+        missing = [label for label, gone in (('余额', None in view.balance), ('收益', None in view.amount),
+                                             ('速率', None in view.rate), ('阶段', view.stage is None)) if gone]
+        if missing and not self.pending and (view.cooldown is None or view.milestone_ready):
+            # 单项读数偶尔漏掉：先在同一页有限复读，不因两帧没读到就放弃整次领取。
+            if self.partial_since is None:
+                self.partial_since = now
+            self.partial_count += 1
+            if self.partial_count < PARTIAL_FRAMES and now - self.partial_since < PARTIAL_SECONDS:
+                return
         if self.pending == BONUS:
             old = self.before
-            if (view.milestone_ready is not False or view.milestone == old.milestone or
-                    view.amount != old.amount or view.rate != old.rate or view.stage != old.stage or
-                    delta(old, view) != old.milestone):
+            # 领完后下一个里程碑可能立刻可领，普通收益也在按速率增长（2026-12-23 实机），两者都不算异常。
+            # 下一个里程碑的奖励也可能与刚领的相同，此时须两栏余额都恰好到账。
+            if (view.milestone_ready is None or
+                    (view.milestone == old.milestone and delta(old, view) != old.milestone) or
+                    not _grown(old, view, now - self.stage_start) or
+                    view.rate != old.rate or view.stage != old.stage or
+                    not _bonus_paid(old.milestone, delta(old, view), view.milestone_ready)):
                 return
-            self.notes.append('里程碑已核验，余额增加 ' + pair(old.milestone))
+            self.notes.append(f'里程碑已核验，奖励 {pair(old.milestone)}，余额增加 {pair(delta(old, view))}')
             self.pending = self.pending_since = self.settled_at = None
         elif self.pending == INCOME:
             old = self.before
@@ -299,7 +332,7 @@ class EstateRun:
         if ((view.cooldown is None and not view.ready) or None in view.balance + view.amount + view.rate
                 or view.stage is None):
             self.incomplete_evidence = True
-            self.notes.append('收益或基线不完整，未提交。')
+            self.notes.append('收益或基线不完整' + (f'（未读到{"、".join(missing)}）' if missing else '') + '，未提交。')
             return self._leave(now)
         self.before = view
         self.pending = BONUS if view.milestone_ready else INCOME

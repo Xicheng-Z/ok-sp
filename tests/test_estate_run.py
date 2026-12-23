@@ -56,6 +56,17 @@ class EstateRunTests(unittest.TestCase):
         self.back()
         self.assertEqual(self.keys[3:-3], [INCOME])
 
+    def test_missing_stage_is_reread_before_giving_up(self):
+        blind = replace(self.mid, stage=None)
+        self.show(blind, self.mid, self.paid)
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.setUp()
+        self.show(blind, blind, blind, blind)
+        self.back()
+        self.assertEqual(self.keys[3:-3], [])
+        self.assertIn('未读到阶段', self.runflow.report())
+
     def test_uncertain_never_retries(self):
         for first, wrong, key in [(self.start, replace(self.mid, balance=(100, 40)), BONUS),
                                   (self.mid, replace(self.paid, amount=(0, None)), INCOME)]:
@@ -66,6 +77,24 @@ class EstateRunTests(unittest.TestCase):
             self.back()
             self.assertEqual(self.keys[3:-3], [key])
             self.assertIn('结果不明', self.runflow.report())
+
+    def test_next_milestone_ready_right_after_claim(self):
+        """2026-12-23 实机：领完余额到账，下一个里程碑立刻可领，普通收益同时自然增长。"""
+        first = View(ESTATE, (96638, 5468), (106, 6), (74083, 17628), True, None, (20000, 150), 6, True, True)
+        second = replace(first, amount=(96639, 5468), balance=(94083, 17628), milestone=(50000, 30000))
+        third = replace(second, balance=(144083, 47628), milestone=(60000, 40000), milestone_ready=False)
+        self.show(first, first, second, second, third, third)
+        self.assertEqual(self.keys[3:6], [BONUS, BONUS, INCOME])
+
+    def test_next_milestone_has_same_reward(self):
+        """2026-12-23 实机：领到 50,000 / 30,000 后，下一个未达成的里程碑预览仍是 50,000 / 30,000。"""
+        first = View(ESTATE, (98228, 5558), (106, 6), (93993, 17628), True, None, (50000, 30000), 6, True, True)
+        paid = replace(first, amount=(98229, 5558), balance=(143993, 47628), milestone_ready=False)
+        self.show(first, first, paid, paid)
+        self.assertEqual(self.keys[3:5], [BONUS, INCOME])
+        self.setUp()
+        self.show(first, first, replace(paid, balance=first.balance), replace(paid, balance=first.balance))
+        self.assertEqual(self.keys[3:], [BONUS])
 
     def test_milestone_during_cooldown(self):
         first = replace(self.start, available=False, cooldown=150, amount=(0, 0))
@@ -251,7 +280,7 @@ class EstateRunTests(unittest.TestCase):
             self.assertEqual(self.keys.count(INCOME),1)
 
     def test_no_blind_input(self):
-        self.show(replace(self.start, balance=EMPTY))
+        self.show(*[replace(self.start, balance=EMPTY)]*4)  # 先有限复读，仍读不到才放弃
         self.back()
         self.assertEqual(len(self.keys), 6)
         box = SimpleNamespace(name=BONUS, center=lambda: (130, 370))
