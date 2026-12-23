@@ -584,6 +584,12 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('旅馆滚动范围或目录复核无效')
         return self._scroll_once((190,740), guard, ticks=ticks, still_list=still_list)
 
+    def goal_scroll(self, guard, ticks, still_list):
+        """历练页「培养目标」列表。每格检查页面和光标，调用方重读列表，本操作不点选。"""
+        if type(ticks) is not int or not 1 <= ticks <= 3 or not callable(still_list):
+            raise RuntimeError('培养目标滚动范围或列表复核无效')
+        return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
+
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
