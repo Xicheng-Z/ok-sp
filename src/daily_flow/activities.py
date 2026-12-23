@@ -1015,11 +1015,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 finally:
                                     player.read_pass = read_pass
                             if current != state:
-                                if current.get('missing'):
+                                if player.evidence_gap(current, state):
                                     more = f'，已补读 {looked} 张新帧' if looked else ''
                                     raise RuntimeError(f"红藤点击前牌桌证据不足，未点击（{label}："
                                                        f"{current['missing']}未确认{more}）")
-                                detail = current.get('reason') or current['page']
+                                detail = (current.get('reason') or current['page'] if not current.get('missing')
+                                          else '手牌、抬起的牌或剩余次数已变化')
                                 raise RuntimeError(f'红藤牌面或选中位置变化，未提交（{label}：{detail}）')
                             return
                         if page == 'result':

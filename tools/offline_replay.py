@@ -61,7 +61,7 @@ class MaterialEnd(Exception):
 
 # ---------- 素材 ----------
 
-def _imread(path):
+def _imread(path, name=None):
     import cv2
     import numpy as np
     try:
@@ -70,7 +70,7 @@ def _imread(path):
         data = None
     image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data is not None and data.size else None
     if image is None:
-        raise ReplayError(f'无法读取或解码图片：{path.name}')
+        raise ReplayError(f'无法读取或解码图片：{name or path.name}')
     return image
 
 
@@ -395,7 +395,7 @@ TABLE_SCORES = {  # 名称: (模板, 区域, 正常阈值)，与 vine.Player.ste
 
 
 def table_images(source, box):
-    """单张图片或图片目录，按文件名排序。只用序号指代，不输出文件名。"""
+    """单张图片或图片目录，按文件名排序。只用序号指代，不输出文件名。读不出的一张给出 ReplayError，其余照常。"""
     from src.resolution import normalize_frame, unsupported_reason
     source = Path(source)
     if source.is_dir():
@@ -406,10 +406,17 @@ def table_images(source, box):
         raise ReplayError('vine-table 的素材须为图片，或含 PNG/JPEG/BMP/WebP 图片的目录')
     for index, path in enumerate(files):
         where = f'第 {index} 张'
-        image = _imread(_inside(source.resolve() if source.is_dir() else source.resolve().parent, path.resolve(), where))
-        if box is None and image.shape[:2] != CLIENT and not unsupported_reason(image.shape[:2][::-1]):
-            image = normalize_frame(image)      # 与任务读帧时相同的归一化
-        yield index, _client(image, box, where)
+        try:
+            base = source.resolve() if source.is_dir() else source.resolve().parent
+            image = _imread(_inside(base, path.resolve(), where), where)
+            if box is None and image.shape[:2] != CLIENT and not unsupported_reason(image.shape[:2][::-1]):
+                image = normalize_frame(image)      # 与任务读帧时相同的归一化
+            item = _client(image, box, where)
+        except ReplayError as error:
+            item = error
+        except Exception as error:      # 解码库的报错可能带文件名，只给类型
+            item = ReplayError(f'{where}：无法读取（{type(error).__name__}）')
+        yield index, item
 
 
 def table_report(images, features, hand_size=8):
@@ -426,9 +433,11 @@ def table_report(images, features, hand_size=8):
         def text(frame, task, box):
             return f'{hand_size}/{hand_size}' if hand_size != 8 and box[:2] == (897, 979) else ''
         player = vine.Player()
+        # 单帧没有上一次确认的次数。这里取笔画读数本身，实机还须与应有次数一致。
+        known = vine_recog.discard_count(image)
         with patch.object(vine, '_text', new=text), \
-                (nullcontext() if review else patch.object(vine.Player, '_review_table', new=staticmethod(
-                    lambda *args: None))):
+                patch.object(vine.Player, '_known_discards', new=lambda self: known), \
+                (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)):
             try:
                 state = player.step(image, SimpleNamespace(), hit)
             except RuntimeError as error:
@@ -438,9 +447,13 @@ def table_report(images, features, hand_size=8):
                                              '' if state['page'] == 'hand' else '无原因'),
                 '弃牌依据': {'template': '整块模板', 'lettering': '局部字样'}.get(player.discard_basis, '未确认')}
 
-    rows = []
+    rows, checked = [], False
     for index, image in images:
-        if not rows:
+        if isinstance(image, ReplayError):
+            rows.append({'序号': index, '错误': str(image)})
+            continue
+        if not checked:
+            checked = True
             _check_templates(features, image, ['sp_auto_'+k for k in vine.NEEDS])
         scores = {}
         for name, (key, (x, y, r, b), needed) in TABLE_SCORES.items():
@@ -450,8 +463,15 @@ def table_report(images, features, hand_size=8):
         letters = vine_recog.discard_lettering(image)
         scores['弃牌字样边缘'] = {'得分': letters and round(float(letters[0]), 4), '阈值': vine_recog.DISCARD_EDGE}
         scores['弃牌字样对比度'] = {'得分': letters and round(float(letters[1]), 4), '阈值': vine_recog.DISCARD_CONTRAST}
+        digit = vine_recog.discard_digit(image)
+        scores['弃牌次数笔画'] = {'读数': digit and digit[0], '得分': digit and round(float(digit[1]), 4),
+                            '阈值': vine_recog.DIGIT_EDGE, '领先': digit and round(float(digit[2]), 4),
+                            '领先阈值': vine_recog.DIGIT_MARGIN, '采用': vine_recog.discard_count(image) is not None}
         rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True), '证据': scores})
-    return {'mode': 'vine-table', 'note': '单帧识别对照；分数需 OCR，这里不核对；不代表实机点击', 'images': rows}
+    if not checked:
+        raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))
+    return {'mode': 'vine-table', 'note': '单帧识别对照；分数需 OCR，这里不核对；弃牌次数笔画读数在实机还须与上次确认的次数一致；'
+                                          '不代表实机点击', 'images': rows}
 
 
 def _check_templates(features, image, templates):

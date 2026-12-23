@@ -8,6 +8,7 @@ cv2 算法，直接对像素计算，不按场景返回预设得分。run_activi
 from contextlib import redirect_stderr, redirect_stdout
 from functools import lru_cache
 import io
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -104,8 +105,8 @@ def cloth(seed, width=180, height=72):
     return np.clip(side*folds*.85 + .4*np.exp(-((away-8)/1.5)**2), 0, 1)
 
 
-def bleed(frame, light, strength, *, digits=False):
-    """按半透明按钮叠加：底色透过按钮，盖在上面的字透得少一些。默认止于次数数字左侧。"""
+def bleed(frame, light, strength, *, digits=True):
+    """按半透明按钮叠加：底色透过按钮，盖在上面的字透得少一些。默认连次数数字一起盖到，digits=False 止于数字左侧。"""
     out = frame.copy()
     right = 740 if digits else 702
     area = out[653:725, 560:right, :3].astype(np.float32)
@@ -150,6 +151,10 @@ def _table(cards, raised, plays, discards, button):
             area = frame[y:y+35, x:x+52].astype(np.float32)
             frame[y:y+35, x:x+52] = np.clip((area-28)/88*225+27, 0, 255)
     paste(frame, f'd{discards}')
+    if raised and discards in (1, 3, 4):        # 次数同样变白（清单内的 2 就是白字版本，0 是红字）
+        x, y = template('d3')[1:]
+        area = frame[y:y+27, x:x+20].astype(np.float32)
+        frame[y:y+27, x:x+20] = np.clip((area-28)/88*225+27, 0, 255)
     if raised:
         frame[653:725, 1090:1280] = template('play')[0][2, 2]
         paste(frame, 'play')
@@ -163,9 +168,14 @@ def table(cards=H1, raised=(), plays=4, discards=3, button='discard'):
     return _table(tuple(cards), tuple(raised), plays, discards, button).copy()
 
 
-def step(frame, choice=DISCARD3, *, player=None, size='', score='我方1200对方8000', hit=None):
-    player = player or vine.Player()
+def step(frame, choice=DISCARD3, *, known=3, size='', score='我方1200对方8000', hit=None):
+    """单帧判定。known：此前已在深底上由整块模板确认的弃牌次数，None 表示没有确认过。"""
+    player = vine.Player()
     player.strategy.decide = lambda *args: choice
+    if known is not None:
+        before = table(discards=known)
+        with patch.object(vine, '_text', new=lambda frame, task, box: ''):
+            assert player.step(before, NS(), hit_on(before))['discards'] == known
 
     def text(frame, task, box):
         return size if box[:2] == (897, 979) else score if box[0] == 1496 else ''
@@ -175,9 +185,9 @@ def step(frame, choice=DISCARD3, *, player=None, size='', score='我方1200对�
 
 class ReportedFrameTests(unittest.TestCase):
     def test_three_reported_scores_were_reasonless_unknown_and_are_now_read(self):
-        for score, slot, seed in REPORTED:
-            with self.subTest(score=score):
-                frame = bleed_to(table(), score, seed)
+        for (score, slot, seed), digits in product(REPORTED, (True, False)):
+            with self.subTest(score=score, digits=digits):
+                frame = bleed_to(table(), score, seed, digits=digits)
                 hit = hit_on(frame)
                 # 与报告一致：整块「弃牌」低于 .81，手牌数、点数、未激活出牌按钮都达到阈值。
                 self.assertIsNone(hit('vine_discard', *BUTTON, threshold=.81))
@@ -212,7 +222,7 @@ class ReportedFrameTests(unittest.TestCase):
                 with self.subTest(n=len(cards), raised=raised, plays=plays, discards=discards):
                     # 选牌后字是白的，要透得更亮才会低于阈值。
                     frame = bleed_to(table(cards, raised, plays, discards), .70, 3)
-                    state, player = step(frame, ('play', (0, 1, 2), '散证', 30), size=size)
+                    state, player = step(frame, ('play', (0, 1, 2), '散证', 30), size=size, known=discards)
                     self.assertEqual((state.get('page'), state.get('cards'), state.get('selected')),
                                      ('hand', tuple(cards), raised))
                     self.assertEqual((state['plays'], state['discards'], state['hand_size']),
@@ -223,6 +233,51 @@ class ReportedFrameTests(unittest.TestCase):
                 frame = normalize_frame(cv2.resize(bleed_to(table(), .6702, 1), size))
                 self.assertLess(template_score(frame), .81)
                 self.assertTrue(recog.discard_confirmed(frame))
+                self.assertEqual(recog.discard_count(frame), 3)
+
+    def test_covered_digit_is_read_by_strokes_and_never_as_another(self):
+        old = new = total = 0
+        for seed, n in product(range(16), range(5)):
+            frame = bleed_to(table(discards=n), .68, seed)
+            hit = hit_on(frame)
+            old += vine._discards_left(lambda name, *a, **k: hit('vine_'+name, *a, **{'threshold': k['threshold']})) == n
+            read = recog.discard_count(frame)
+            self.assertIn(read, (n, None), (seed, n))
+            new += read == n
+            total += 1
+        self.assertLess(old, total*.8)          # 亮底确实盖到了数字
+        self.assertGreater(new, total*.9)
+
+    def test_same_font_from_the_play_counter_blur_and_partial_cover(self):
+        # 出牌次数是同字体的另一份取样；遮住一部分或模糊后宁可读不出，不能读成别的次数。
+        x, y = template('d3')[1:]
+        for n in range(1, 5):
+            frame = table()
+            paste(frame, f'p{n}', (x, y))
+            self.assertEqual(recog.discard_count(frame), n)
+            for seed in range(4):
+                glow = bleed(frame, cloth(seed), .3)
+                self.assertIn(recog.discard_count(glow), (n, None))
+                soft = glow.copy()
+                soft[640:740, 560:760] = cv2.GaussianBlur(glow[640:740, 560:760], (0, 0), 1.2)
+                self.assertIn(recog.discard_count(soft), (n, None))
+                for cover in (np.s_[y:y+13, x:x+20], np.s_[y+14:y+27, x:x+20], np.s_[y:y+27, x:x+10], np.s_[y:y+27, x+10:x+20]):
+                    part = glow.copy()
+                    part[cover] = 200
+                    self.assertIn(recog.discard_count(part), (n, None), (n, seed, cover))
+
+    def test_thresholds_are_pinned(self):
+        frame = table()
+        for name, seen, wanted in (
+                ('边缘', (.549, 1.), False), ('边缘', (.551, 1.), True),
+                ('对比度', (1., .149), False), ('对比度', (1., .151), True)):
+            with self.subTest(name, seen=seen), patch.object(recog, 'discard_lettering', new=lambda f: seen):
+                self.assertIs(recog.discard_confirmed(frame), wanted)
+        for name, seen, wanted in (
+                ('下限', (2, .599, .4, 1.), None), ('下限', (2, .601, .4, 1.), 2),
+                ('领先', (2, .9, .199, 1.), None), ('领先', (2, .9, .201, 1.), 2), ('对比度', (2, .9, .4, .149), None)):
+            with self.subTest(name, seen=seen), patch.object(recog, 'discard_digit', new=lambda f: seen):
+                self.assertEqual(recog.discard_count(frame), wanted)
 
     def test_many_backgrounds_read_the_button_and_never_accept_another_or_none(self):
         for seed in range(20):
@@ -237,10 +292,11 @@ class ReportedFrameTests(unittest.TestCase):
 
 
 class StillUnknownTests(unittest.TestCase):
-    """亮底本身可以读出；去掉或替换任何一项证据后都不得给出手牌页。"""
+    """亮底本身可以读出；去掉或替换任何一项证据后都不得给出手牌页。亮底连次数一起盖到。"""
+    digits = True
 
     def setUp(self):
-        self.frame = bleed_to(table(), .6702, 1)
+        self.frame = bleed_to(table(), .6702, 1, digits=self.digits)
         self.assertEqual(step(self.frame)[0]['page'], 'hand')
 
     def rejected(self, frame, missing=None, **kw):
@@ -249,7 +305,7 @@ class StillUnknownTests(unittest.TestCase):
         self.assertNotIn('click', state)
         self.assertNotIn('reason', state)       # 主循环仍按原来的未知画面等待
         self.assertEqual(state.get('missing'), missing)
-        self.assertIsNone(player.discard_basis if missing != '我方或对方分数' else None)
+        self.assertIsNone(player.discard_basis)
         return state
 
     def test_each_table_evidence_is_required(self):
@@ -294,6 +350,37 @@ class StillUnknownTests(unittest.TestCase):
                 return real(name, *a, **k)
             self.rejected(f, hit=twice)
 
+    def test_stroke_digit_must_agree_with_the_known_count(self):
+        covered = bleed_to(table(), .68, 6)      # 整块数字模板读不出，笔画读作 3
+        hit = hit_on(covered)
+        self.assertFalse([n for n in range(5) if hit(f'vine_d{n}', 693, 657, 734, 726, threshold=.78)])
+        self.assertEqual(recog.discard_count(covered), 3)
+        self.assertEqual(step(covered, known=3)[0]['page'], 'hand')
+        for known in (None, 0, 1, 2, 4):        # 没有依据或不一致时不采用
+            with self.subTest(known=known):
+                self.rejected(covered, '弃牌剩余次数', known=known)
+        # 已知次数不能代替读数：数字读不清时，即使知道应为 3 也不采用。
+        with patch.object(vine, 'discard_count', new=lambda frame: None):
+            self.rejected(covered, '弃牌剩余次数')
+        # 字样不成立时不读笔画数字。
+        with patch.object(vine, 'discard_confirmed', new=lambda frame: False):
+            self.rejected(covered, '弃牌按钮字样、弃牌剩余次数')
+
+    def test_known_count_follows_submits_and_is_dropped_between_rounds(self):
+        player = step(table())[1]
+        self.assertEqual(player._known_discards(), 3)
+        for action, left in (('discard', 2), ('play', 3)):
+            player._submitted = {'action': action, 'discards': 3}
+            self.assertEqual(player._known_discards(), left)
+        player._submitted = None
+        for keys in (('win_banner', 'win_clue', 'blank'), ('shop', 'refresh', 'next'), ('start', 'goal', 'blank')):
+            player = step(table())[1]
+            page = np.zeros((1080, 1920, 3), np.uint8)
+            for key in keys:
+                paste(page, key)
+            player.step(page, NS(), hit_on(page))
+            self.assertIsNone(player._known_discards(), keys)
+
     def test_absent_replaced_moved_or_faded_button(self):
         light = cloth(1)
         x, y = template('discard')[1:]
@@ -303,8 +390,8 @@ class StillUnknownTests(unittest.TestCase):
             paste(frame, 'discard', (x+dx, y+dy))
             cases[name] = bleed(frame, light, .3)
         faded = table()
-        faded[y:y+35, x:x+52] = (27 + (faded[y:y+35, x:x+52].astype(float)-27)*.2).round()
-        cases['几乎淡出'] = bleed(faded, light, .1)
+        faded[y:y+35, x:x+52] = (27 + (faded[y:y+35, x:x+52].astype(float)-27)*.1).round()
+        cases['几乎淡出'] = bleed(faded, light, .05)
         split = table(button=None)      # 两字各自都在，但相互错开
         glyphs = template('discard')[0]
         split[y:y+35, x-2:x+25] = glyphs[:, :27]
@@ -313,7 +400,7 @@ class StillUnknownTests(unittest.TestCase):
         for name, frame in cases.items():
             with self.subTest(name):
                 self.assertLess(template_score(frame), .81)
-                self.rejected(frame, '弃牌按钮字样')
+                self.rejected(frame, '弃牌按钮字样、弃牌剩余次数' if name == '右移' else '弃牌按钮字样')   # 右移盖到数字
 
     def test_play_lettering_shares_a_glyph_but_never_passes(self):
         # 「出牌」与「弃牌」同有「牌」字：逐像素挪到「牌」字重合，也不能靠一个字通过。
@@ -366,12 +453,12 @@ class StillUnknownTests(unittest.TestCase):
         raised = bleed_to(table(raised=(0, 1, 2)), .70, 3)
         raised[675:705, 578:617] = 27       # 单独核对这条规则，不让亮度检查先拦下
         state = self.rejected_submit(raised, DISCARD3)
-        self.assertEqual(state['missing'], '弃牌按钮（提交须整块模板确认）')
+        self.assertEqual(state['missing'], '弃牌按钮整块模板')
         state, _ = step(raised, ('play', (0, 1, 2), '散证', 30))
         self.assertEqual(state['click'], (1117, 692))
         # 剩余 0 次时即使决策要求弃牌也不给出弃牌点击。
         for frame in (table(raised=(0, 1, 2), discards=0), bleed_to(table(raised=(0, 1, 2), discards=0), .70, 3)):
-            self.assertNotIn('click', step(frame, DISCARD3)[0])
+            self.assertNotIn('click', step(frame, DISCARD3, known=0)[0])
 
     def rejected_submit(self, frame, choice):
         state, _ = step(frame, choice)
@@ -382,6 +469,11 @@ class StillUnknownTests(unittest.TestCase):
     def test_missing_or_altered_template_file_disables_the_check(self):
         with patch.object(recog, '_discard_glyphs', new=lambda: None):
             self.rejected(self.frame, '弃牌按钮字样')
+
+
+class StillUnknownWithClearDigitTests(StillUnknownTests):
+    """同样的反例，亮底止于数字左侧。"""
+    digits = False
 
 
 def scene(frame, cards=H1, **text):
@@ -441,10 +533,6 @@ START = [DISCARD_KEY]        # 首手已抬好牌，第一次输入就是弃牌
 SELECTED = [select(0), select(1), select(2), DISCARD_KEY]
 
 
-def reported(frame):
-    return bleed_to(frame, .6702, 1) if template_score(frame) > .81 else frame
-
-
 class LoopTests(unittest.TestCase):
     def stop(self, test):
         with self.assertRaises(RuntimeError) as caught:
@@ -452,12 +540,18 @@ class LoopTests(unittest.TestCase):
         return str(caught.exception)
 
     def test_persistent_bright_background_matches_the_dark_run(self):
-        light = cloth(1)
+        for seed, digits in ((1, True), (6, True), (1, False)):
+            with self.subTest(seed=seed, digits=digits):
+                self.compare_with_dark(cloth(seed), digits)
+
+    def compare_with_dark(self, light, digits):
         dark = PixelTable([H0, H1, H2], PLAN, max_inputs=7)
         dark.run()
         # 同一块布料一直透着，未选牌时整块模板约 .67，选牌后白字更清楚。
-        strength = next(s for s in np.arange(.05, 1, .01) if template_score(bleed(table(), light, s)) < .672)
-        bright = PixelTable([H0, H1, H2], PLAN, max_inputs=7, glow=lambda f: bleed(f, light, strength))
+        strength = next(s for s in np.arange(.05, 1, .01) 
+                        if template_score(bleed(table(), light, s)) < .672)
+        bright = PixelTable([H0, H1, H2], PLAN, max_inputs=7, 
+                            glow=lambda f: bleed(f, light, strength, digits=digits))
         bright.run()
         self.assertEqual(dark.inputs, START+SELECTED + [select(0), select(1)])
         self.assertEqual(bright.inputs, dark.inputs)
@@ -465,10 +559,10 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(bright.submits(), [DISCARD_KEY]*2)
 
     def test_background_brightens_only_under_the_pointer(self):
-        for score, _, seed in REPORTED:
-            with self.subTest(score=score):
-                t = PixelTable([H0, H1], PLAN, max_inputs=2,
-                               hover=lambda t, n, s: scene(bleed_to(s.base, score, seed), s.cards, **s.text))
+        for (score, _, seed), digits in product(REPORTED, (True, False)):
+            with self.subTest(score=score, digits=digits):
+                t = PixelTable([H0, H1], PLAN, max_inputs=2, hover=lambda t, n, s: scene(
+                    bleed_to(s.base, score, seed, digits=digits), s.cards, **s.text))
                 self.assertIn('确认提示', t.run())
                 self.assertEqual(t.inputs, START+[select(0)])
                 self.assertEqual(len(t.hovers), 1)      # 局部复核当帧成立，不需要等待
@@ -542,7 +636,7 @@ class LoopTests(unittest.TestCase):
         # 按钮读不出的同时牌已经变了：不再补读，变回来也不点。
         t = PixelTable([H0, H1], PLAN, max_inputs=2,
                        hover=lambda t, n, s: scene(blinded(table(raised=(3,))), H1, **s.text) if n == 1 else None)
-        self.assertIn('弃牌按钮字样未确认', self.stop(t))
+        self.assertEqual(self.stop(t), '红藤牌面或选中位置变化，未提交（选择第1张：手牌、抬起的牌或剩余次数已变化）')
         self.assertEqual((t.inputs, len(t.hovers)), (START, 1))
 
     def test_focus_loss_takeover_deadline_and_repeated_frame_during_reread(self):
@@ -629,6 +723,7 @@ class ReplayTableTests(unittest.TestCase):
             self.assertEqual(row['改后'], {'判定': '牌桌已确认', '原因': '', '弃牌依据': '局部字样'})
             self.assertAlmostEqual(row['证据']['弃牌按钮整块']['得分'], score, delta=.002)
             self.assertGreater(row['证据']['弃牌字样边缘']['得分'], .6)
+            self.assertEqual((row['证据']['弃牌次数笔画']['读数'], row['证据']['弃牌次数笔画']['采用']), (3, True))
         self.assertEqual(rows[3]['改前'], rows[3]['改后'])
         self.assertEqual(rows[3]['改后']['弃牌依据'], '整块模板')
         self.assertEqual(rows[4]['改后'], {'判定': 'unknown', '原因': '缺少 弃牌按钮字样', '弃牌依据': '未确认'})
@@ -642,6 +737,31 @@ class ReplayTableTests(unittest.TestCase):
             self.assertEqual(replay.main(['vine-table', folder], features=FEATURES), 2)
         self.assertNotIn(folder, err.getvalue())
 
+    def test_unreadable_images_are_rows_and_only_all_bad_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def run():
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = replay.main(['vine-table', folder], features=FEATURES)
+                for secret in ('secret', folder, 'Traceback'):
+                    self.assertNotIn(secret, out.getvalue()+err.getvalue())
+                return code, out.getvalue(), err.getvalue()
+            (root / 'a-secret.png').write_bytes(b'not an image')
+            (root / 'b-secret.png').mkdir()
+            cv2.imwrite(str(root / 'c-secret.png'), np.zeros((500, 700, 3), np.uint8))
+            (root / 'd-secret.png').write_bytes(b'')
+            code, out, err = run()
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('没有一张图片可以读取', err)
+            cv2.imwrite(str(root / 'e-secret.png'), table())
+            code, out, _ = run()
+            rows = json.loads(out)['images']
+            self.assertEqual(code, 0)
+            self.assertEqual([('错误' in row) for row in rows], [True]*4+[False])
+            self.assertIn('第 0 张', rows[0]['错误'])
+            self.assertEqual(rows[4]['改后']['判定'], '牌桌已确认')
+
     def test_packaged_templates_with_the_real_feature_set(self):
         try:
             import ok.feature.FeatureSet  # noqa: F401
@@ -651,6 +771,7 @@ class ReplayTableTests(unittest.TestCase):
         mine, _ = self.report([bleed_to(table(), .6649, 3), table()])
         self.assertEqual([r['改后'] for r in rows], [r['改后'] for r in mine])
         for real, double in zip(rows, mine):        # 像素替身与 OK 的得分一致
+            self.assertEqual(real['证据'].pop('弃牌次数笔画'), double['证据'].pop('弃牌次数笔画'))
             for name, item in real['证据'].items():
                 self.assertAlmostEqual(item['得分'], double['证据'][name]['得分'], places=3, msg=name)
 

@@ -81,8 +81,16 @@ DISCARD_AT = (650, 675)              # 模板原位置，也是 1080p 下的按�
 DISCARD_ROWS = (4, 28)               # 模板内两字所在的行
 DISCARD_COLUMNS = ((5, 28), (27, 50))  # 「弃」「牌」各自的列
 DISCARD_SHIFT = 3                    # 允许的位移（像素）；两字的位移还须一致（相差不超过 1）
-DISCARD_EDGE = .55                   # 边缘相关度下限。合成正例最低约 .57、中位约 .92，「出牌」等反例最高约 .42
-DISCARD_CONTRAST = .30               # 笔画对比度相对模板的下限，排除几乎淡出的按钮
+DISCARD_EDGE = .55                   # 边缘相关度下限。合成「出牌」等反例最高约 .42；个别复杂背景下真按钮也会低于此值而不认
+DISCARD_CONTRAST = .15               # 笔画对比度相对模板的下限，排除几乎看不见的字
+# 弃牌次数在同一按钮上，亮底盖到数字时整块数字模板同样读不出。按同一办法与 0～4 全部比较，
+# 既要达到下限，又要明显领先第二名；读数还须等于上次确认的次数才采用，见 vine.Player._review_table。
+DIGIT_AT = (704, 678)
+DIGIT_ROWS = (3, 24)
+DIGIT_COLUMNS = (3, 17)              # 只取括号以内
+DIGIT_SHIFT = 2
+DIGIT_EDGE = .60
+DIGIT_MARGIN = .20
 
 
 def _edges(image):
@@ -92,50 +100,64 @@ def _edges(image):
     return cv2.merge([cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)])
 
 
-@lru_cache(maxsize=1)
-def _discard_glyphs():
-    """清单内「弃牌」模板的两字边缘。文件缺失或校验不符时返回 None，局部复核随之不成立。"""
+def _button_edges(key, at, shape):
+    """清单内按钮模板的边缘。文件缺失或校验不符时返回 None，局部复核随之不成立。"""
     import cv2
     import numpy as np
 
     assets = Path(__file__).resolve().parents[3] / 'assets'
-    name = f'sp_auto_vine_discard_1920x1080_{DISCARD_AT[0]}_{DISCARD_AT[1]}.png'
+    name = f'sp_auto_vine_{key}_1920x1080_{at[0]}_{at[1]}.png'
     try:
         raw = (assets / 'templates' / name).read_bytes()
         if f'{sha256(raw).hexdigest()}  {name}' not in (
                 assets / 'templates.sha256').read_text(encoding='utf8').splitlines():
             return None
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        if image is None or image.shape != (35, 52, 3):
-            return None
-        edges = _edges(image)
+        return _edges(image) if image is not None and image.shape == shape else None
     except (OSError, ValueError, cv2.error):
         return None
-    return tuple(edges[slice(*DISCARD_ROWS), slice(*columns)].copy() for columns in DISCARD_COLUMNS)
+
+
+@lru_cache(maxsize=1)
+def _discard_glyphs():
+    edges = _button_edges('discard', DISCARD_AT, (35, 52, 3))
+    if edges is not None:
+        return tuple(edges[slice(*DISCARD_ROWS), slice(*columns)].copy() for columns in DISCARD_COLUMNS)
+
+
+@lru_cache(maxsize=1)
+def _digit_glyphs():
+    """0～4 缺一不可：少一个时不能用剩下最像的数字代替。"""
+    edges = [_button_edges(f'd{n}', DIGIT_AT, (27, 20, 3)) for n in range(5)]
+    if all(e is not None for e in edges):
+        return tuple(e[slice(*DIGIT_ROWS), slice(*DIGIT_COLUMNS)].copy() for e in edges)
+
+
+def _compare(frame, at, rows, columns, shift, glyph):
+    """在 at 附近 shift 像素内找 glyph，返回 (相关度, 相对对比度, x 位移, y 位移)。"""
+    import cv2
+
+    (left, top), pad = at, shift+1      # 多取一像素，Sobel 的边界外推不进入比较
+    area = _edges(frame[top+rows[0]-pad:top+rows[1]+pad, left+columns[0]-pad:left+columns[1]+pad, :3])[1:-1, 1:-1]
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED))
+    patch = area[y:y+glyph.shape[0], x:x+glyph.shape[1]]
+    return score, float((patch*glyph).sum() / (glyph*glyph).sum()), x, y
+
+
+def _full_frame(frame):
+    import numpy as np
+
+    return (isinstance(frame, np.ndarray) and frame.shape in ((1080, 1920, 3), (1080, 1920, 4))
+            and frame.dtype == np.uint8)
 
 
 def discard_lettering(frame):
     """返回 (边缘相关度, 相对对比度)，均取两字中较差者；画面或模板不可用、两字错位时返回 None。"""
-    import cv2
-    import numpy as np
-
-    if (not isinstance(frame, np.ndarray) or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4))
-            or frame.dtype != np.uint8):
-        return None
-    glyphs = _discard_glyphs()
+    glyphs = _discard_glyphs() if _full_frame(frame) else None
     if not glyphs:
         return None
-    left, top = DISCARD_AT
-    pad = DISCARD_SHIFT + 1  # 多取一像素，Sobel 的边界外推不进入比较
-    edges = _edges(frame[top+DISCARD_ROWS[0]-pad:top+DISCARD_ROWS[1]+pad, left-pad:left+52+pad, :3])
-    found = []
-    for (first, last), glyph in zip(DISCARD_COLUMNS, glyphs):
-        area = edges[1:-1, first+1:last+2*pad-1]
-        scores = cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED)
-        _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        patch = area[y:y+glyph.shape[0], x:x+glyph.shape[1]]
-        found.append((score, float((patch*glyph).sum() / (glyph*glyph).sum()), x, y))
-    one, two = found
+    one, two = (_compare(frame, DISCARD_AT, DISCARD_ROWS, columns, DISCARD_SHIFT, glyph)
+                for columns, glyph in zip(DISCARD_COLUMNS, glyphs))
     if abs(one[2]-two[2]) > 1 or abs(one[3]-two[3]) > 1:
         return None
     return min(one[0], two[0]), min(one[1], two[1])
@@ -144,6 +166,24 @@ def discard_lettering(frame):
 def discard_confirmed(frame) -> bool:
     seen = discard_lettering(frame)
     return seen is not None and seen[0] >= DISCARD_EDGE and seen[1] >= DISCARD_CONTRAST
+
+
+def discard_digit(frame):
+    """返回 (最像的次数, 相关度, 领先第二名, 相对对比度)；画面或模板不可用时返回 None。"""
+    glyphs = _digit_glyphs() if _full_frame(frame) else None
+    if not glyphs:
+        return None
+    found = sorted(((*_compare(frame, DIGIT_AT, DIGIT_ROWS, DIGIT_COLUMNS, DIGIT_SHIFT, glyph)[:2], n)
+                    for n, glyph in enumerate(glyphs)), reverse=True)
+    score, contrast, n = found[0]
+    return n, score, score-found[1][0], contrast
+
+
+def discard_count(frame):
+    """按笔画边缘读弃牌次数；不够清楚或与其他数字接近时返回 None。"""
+    seen = discard_digit(frame)
+    if seen and seen[1] >= DIGIT_EDGE and seen[2] >= DIGIT_MARGIN and seen[3] >= DISCARD_CONTRAST:
+        return seen[0]
 
 
 def _card_top(band, left):
