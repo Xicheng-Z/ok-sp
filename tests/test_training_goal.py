@@ -154,6 +154,20 @@ class RunGoalTests(unittest.TestCase):
         self.assertEqual(len(picks), 1)
         self.assertIn('已停止', task.show_outcome.call_args.args[1])
 
+    def test_every_dungeon_of_one_run_shares_the_potion_count(self):
+        from src.tasks import TrainingTask as module
+        seen, potions = [], []
+
+        def run_training(task, *args, potions, target, **kwargs):
+            seen.append((target, potions))
+            raise module.training_run.TargetUnavailable('没有副本直达按钮')
+        task = SimpleNamespace(_potions=potions, config={}, check_exit_policy=Mock(), show_outcome=Mock())
+        with patch.object(module.training_run, 'run_training', run_training):
+            for target in ('资金筹集', '纯化实验'):
+                module.TrainingTask._run_target(task, None, None, Mock(has_pending=lambda: False), target, goal=True)
+        self.assertEqual([t for t, _ in seen], ['资金筹集', '纯化实验'])
+        self.assertTrue(all(p is potions for _, p in seen))
+
     def test_without_permission_nothing_is_read_or_clicked(self):
         picks, task = self.run_goal([None], **{'允许消耗精力领奖': False})
         self.assertEqual(picks, [])

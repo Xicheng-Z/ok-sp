@@ -1414,8 +1414,9 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
 
 
 def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False,
-                 chosen=None):
-    """chosen()：副本不来自下拉框时（如按培养目标选择），返回当前仍有效的目标，供运行中核对设置。"""
+                 chosen=None, potions=None):
+    """chosen()：副本不来自下拉框时（如按培养目标选择），返回当前仍有效的目标，供运行中核对设置。
+    potions：本次运行已用的体力药，换副本再调用时传同一份。"""
     if target not in TARGETS:
         raise RuntimeError('当前历练目标未适配，未执行')
     task.info_set(TARGET, target)
@@ -1441,7 +1442,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     if prepare:
         prepare(task, native, lease, journal, session.sample, session.guard)
     if original_allow:
-        energy_refill.before_training(task, native, journal, session.sample, session.guard, policy)
+        energy_refill.before_training(task, native, journal, session.sample, session.guard, policy, potions)
     return run_rounds(policy, task, native, lease, journal, session.sample, session.guard, target=target,
                       receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe)
 

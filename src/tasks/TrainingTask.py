@@ -12,6 +12,7 @@ from src.tasks.CombatTask import TIMEOUT, CombatTask
 class TrainingTask(CombatTask):
     evidence = ((training_run.EFFECTIVE, '有效场数'), ('历练导航', '最后导航状态'), ('历练补找', '补找'), *CombatTask.evidence)
     _receipt = _queue = None  # 本轮回执和队列进度，只供停止说明读取
+    _potions = None  # 本次运行已用的体力药，按培养目标换副本时合并计数
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -151,7 +152,7 @@ class TrainingTask(CombatTask):
         self._receipt, skipped = receipt, None
         try:
             result = training_run.run_training(self, native, lease, journal, prepare=prepare, target=target,
-                                               receipt=receipt, **({'chosen': chosen} if goal else {}))
+                                               receipt=receipt, potions=self._potions, **({'chosen': chosen} if goal else {}))
         except training_run.TrainingSkip as error:
             if (goal and isinstance(error, training_run.TargetUnavailable) and not journal.has_pending()
                     and not any(r.entered or r.submitted for r in receipt.rounds)):
@@ -174,6 +175,7 @@ class TrainingTask(CombatTask):
     @stop_outcome.reported
     def run(self):
         self._receipt = self._queue = None
+        self._potions = []
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:

@@ -48,7 +48,40 @@ class RefillTest(unittest.TestCase):
             with self.subTest(limit=limit, energy=energy, page=page), patch.object(er, 'refill') as refill, \
                     patch.object(er, 'monotonic', lambda: now[0]):
                 er.before_training(task, native, Mock(), lambda: SimpleNamespace(page=page, energy=energy), Mock(), policy)
-                self.assertEqual(refill.call_args and refill.call_args.args[-1], used)
+                self.assertEqual(refill.call_args and refill.call_args.args[-2], used)
+
+    def test_limit_is_shared_when_moving_to_another_dungeon(self):
+        """第一个副本补过药却不能直达，换下一个时只能用剩下的额度。"""
+        policy = SimpleNamespace(cost=60, budget=240, runs=4, reserve=0)
+        window = SimpleNamespace(hwnd=7)
+        native = SimpleNamespace(size=(1920, 1080), hwnd_window=window, target=7)
+
+        def refill(*args):
+            args[-1].extend(['t']*args[-2])
+        for limit, expected in ((1, [1]), (3, [3]), (4, [3, 1])):
+            used, calls = [], []
+            task = SimpleNamespace(config={er.LIMIT: limit}, info_set=Mock(), sleep=lambda s: None)
+            with self.subTest(limit=limit), patch.object(er, 'refill', side_effect=refill) as mock:
+                for _ in range(3):  # 每次都像刚打开列表一样，余额不够
+                    er.before_training(task, native, Mock(), lambda: SimpleNamespace(page='list', energy=10), Mock(),
+                                       policy, used)
+                calls = [c.args[-2] for c in mock.call_args_list]
+            self.assertEqual((calls, len(used)), (expected, limit))
+
+    def test_potion_counts_once_it_is_pressed_even_if_the_result_is_unknown(self):
+        a, b = er.Refill('choose', 10, 10), er.Refill('amount', 10, 10)
+        used, views, last, now = [], iter([a, a, b, b]), [None], [0.]
+
+        def read(*_):
+            last[0] = next(views, er.Refill())
+            return last[0]
+        task = SimpleNamespace(sleep=lambda s: now.__setitem__(0, now[0]+s), info_set=Mock())
+        journal = Mock(spec=ActionJournal)
+        with patch.object(er, 'read', read), patch.object(er, 'monotonic', lambda: now[0]), \
+                self.assertRaises(RuntimeError):
+            er.refill(task, Mock(), journal, Mock(), Mock(), (1682, 61), 10, 1, used)
+        self.assertEqual(len(used), 1)
+        journal.mark_uncertain.assert_called_once()
 
     def test_mismatched_energy_uses_nothing(self):
         a = er.Refill('choose', 10, 30)

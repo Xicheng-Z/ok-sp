@@ -72,10 +72,13 @@ def bottles(balance, cost, runs, reserve, limit):
     return best
 
 
-def before_training(task, native, journal, sample, guard, policy):
-    """历练开始前在列表页或入场页按计划场数补精力。上限 0、余额够用或读不到余额时什么都不做。"""
-    limit = allowed(task.config)
-    if not limit or policy.cost is None or policy.budget is None:
+def before_training(task, native, journal, sample, guard, policy, used=None):
+    """历练开始前在列表页或入场页按计划场数补精力。上限 0、余额够用或读不到余额时什么都不做。
+
+    used：本次运行已提交的用药，换副本时沿用同一份，合计不超过上限。"""
+    used = [] if used is None else used
+    limit = allowed(task.config) - len(used)
+    if limit <= 0 or policy.cost is None or policy.budget is None:
         return
     until, view = monotonic()+4, None
     while monotonic() < until:
@@ -102,10 +105,10 @@ def before_training(task, native, journal, sample, guard, policy):
             raise RuntimeError('补充精力时窗口或客户区变化')
         return value
     task.info_set('体力药', f'精力 {view.energy}，计划 {runs} 场，准备用 {count} 瓶')
-    refill(task, native, journal, frame, guard, PLUS[view.page], view.energy, count)
+    refill(task, native, journal, frame, guard, PLUS[view.page], view.energy, count, used)
 
 
-def refill(task, native, journal, frame, guard, plus, balance, count):
+def refill(task, native, journal, frame, guard, plus, balance, count, used=None):
     """从带「+」的页面补 count 瓶，返回补充后的精力。frame() 返回一张新画面。
 
     每瓶都写待核记录，并核对药数减 1、精力加 60（容许自然恢复 1 点）；对不上就停，不重试。"""
@@ -140,6 +143,8 @@ def refill(task, native, journal, frame, guard, plus, balance, count):
                                          f'使用 1 瓶稳定剂，使用前 {before.owned} 瓶、精力 {before.energy}', mutating=True))
         if not token:
             raise RuntimeError('未取得体力药使用记录')
+        if used is not None:
+            used.append(token)  # 按下前就记，结果不明也算用过
         try:
             click('energy_confirm', (1131, 719))
             until = monotonic()+10
