@@ -1,12 +1,15 @@
 """WGC 与 ChildSession 互相切换：真实的 OK 设备管理器和子会话驱动，截图、agent 与宿主输入用替身。"""
 import importlib.util
+from pathlib import Path
 import random
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from src import child_session_runtime as rt
+from src.estate_run import BONUS
 from tests.child_agent_fakes import FakeAgentClient
 
 HAS_OK = importlib.util.find_spec('ok') is not None
@@ -639,6 +642,172 @@ class TitleRecordTests(SwitchCase):
                 self.assertEqual(self.enter(), (True, 1))
                 self.assertEqual(self.client.landed, ['click'])
                 self.switch('WGC')
+
+
+class TitleClickInFlightTests(SwitchCase):
+    """标题点击还在等应答时，截图连接断开或被切走。用事件固定先后，不靠等待时间。"""
+
+    def setUp(self):
+        super().setUp()
+        self.switch('ChildSession')
+        self.first = self.dm.interaction
+        self.sent, self.reply, self.closing = threading.Event(), threading.Event(), threading.Event()
+        self.returned, self.record = threading.Event(), threading.Event()
+        self.addCleanup(lambda: [event.set() for event in (self.reply, self.record)])
+        self.outcome, real, build = 'late', self.client.call, self.first._new
+
+        def call(cmd, **kwargs):
+            if cmd != 'click' or self.sent.is_set():
+                return real(cmd, **kwargs)
+            result = {'error': 'not sent: target point is covered'} if self.outcome == 'not sent' else real(cmd, **kwargs)
+            self.sent.set()
+            self.reply.wait(10)
+            if self.outcome == 'lost':
+                raise TimeoutError('timed out')
+            return result
+        self.client.call = call
+
+        def new(estate=False):
+            driver = build(estate)
+            click, destroy = driver.click_client, driver.on_destroy
+
+            def click_client(*args):
+                try:
+                    return click(*args)
+                finally:  # 已有结果，还没有写记录
+                    self.returned.set()
+                    self.record.wait(10)
+
+            def on_destroy():
+                self.closing.set()
+                destroy()
+            driver.click_client, driver.on_destroy = click_client, on_destroy
+            return driver
+        self.first._new = new
+
+    def enter(self):
+        """在标题画面运行一次任务；点击之后一直没有进入。"""
+        task = SimpleNamespace(next_frame=Mock(return_value=object()))
+        try:
+            rt.ensure_title_entered(self.dm.interaction, task)
+        except RuntimeError:
+            pass
+
+    def run_case(self, outcome, *steps, write_last):
+        """steps 在点击等待应答时执行；write_last 为真时，等新适配器装好后旧任务才写记录。"""
+        self.outcome = outcome
+        for mocker in (patch.object(rt, '_task_needs_title_entry', return_value=True),
+                       patch.object(rt, '_title_entry_snapshot', return_value=True),
+                       patch.object(rt, '_wait_after_title_click', side_effect=RuntimeError('loading'))):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        clicking = threading.Thread(target=self.enter)
+        clicking.start()
+        self.assertTrue(self.sent.wait(5))
+        breaking = threading.Thread(target=lambda: [step() for step in steps])
+        breaking.start()
+        self.assertTrue(self.closing.wait(5))  # 旧驱动正在关闭，等这次点击结束
+        self.reply.set()
+        self.assertTrue(self.returned.wait(5))
+        if not write_last:
+            self.record.set()
+            clicking.join(5)
+        breaking.join(5)
+        self.assertFalse(breaking.is_alive())
+        self.assertIsInstance(self.dm.interaction, rt.ChildSessionAdapter)
+        self.assertIsNot(self.dm.interaction, self.first)
+        self.record.set()
+        clicking.join(5)
+        self.assertFalse(clicking.is_alive())
+
+    def broken_refresh(self):
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start, notify=False)
+        self.dm.do_start(notify=False)
+
+    def round_trip(self):
+        self.switch('WGC')
+        self.switch('ChildSession')
+
+    def test_a_click_that_may_have_landed_is_never_repeated(self):
+        for breaking in (self.broken_refresh, self.round_trip):
+            for outcome in ('late', 'lost'):
+                for write_last in (False, True):
+                    with self.subTest(breaking=breaking.__name__, outcome=outcome, write_last=write_last):
+                        self.run_case(outcome, breaking, write_last=write_last)
+                        self.enter()
+                        self.round_trip()
+                        self.enter()
+                        self.assertEqual(self.client.landed, ['click'])
+                    self.doCleanups()
+                    self.setUp()
+
+    def test_a_click_that_was_not_sent_may_be_sent_by_the_next_task(self):
+        for breaking in (self.broken_refresh, self.round_trip):
+            with self.subTest(breaking=breaking.__name__):
+                self.run_case('not sent', breaking, write_last=True)
+                self.assertEqual(self.client.landed, [])
+                self.dm.interaction.client.call('ok_clear_stop')
+                self.enter()
+                self.enter()
+                self.assertEqual(self.client.landed, ['click'])
+            self.doCleanups()
+            self.setUp()
+
+    def test_a_restarted_game_gets_its_own_click(self):
+        self.run_case('late', self.broken_refresh, write_last=True)
+        self.client.state['game_pid'] += 1
+        self.enter()
+        self.enter()
+        self.assertEqual(self.client.landed, ['click', 'click'])
+
+    def test_late_confirmation_on_a_closed_adapter_is_not_trusted(self):
+        """「已进入」会放行任务：旧适配器关闭后才写入的不算，下一个任务重新确认。"""
+        self.round_trip()
+        self.first._ok_title_clicked_pid = self.first._ok_title_entered_pid = 88
+        self.assertEqual(self.dm.interaction._ok_title_clicked_pid, 88)
+        self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+
+
+class EstateInFlightTests(SwitchCase):
+    def test_a_refresh_that_fails_during_the_claim_keeps_the_record(self):
+        """地产记录在点击前已写入磁盘，不随适配器或驱动消失。"""
+        from ok import Box
+        self.switch('ChildSession')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        lock = Path(folder.name, 'pending.txt')
+        sent, reply, closing, real = threading.Event(), threading.Event(), threading.Event(), self.client.call
+
+        def call(cmd, **kwargs):
+            result = real(cmd, **kwargs)
+            if cmd == 'click':
+                sent.set()
+                reply.wait(10)
+            return result
+        self.client.call = call
+        with patch.object(rt, 'LOCK', lock):
+            driver = self.dm.interaction.estate_input()
+            destroy = driver.on_destroy
+            driver.on_destroy = lambda: closing.set() or destroy()
+            claiming = threading.Thread(target=driver.send, args=(BONUS, (Box(100, 390, 20, 20, name=BONUS),)))
+            claiming.start()
+            self.assertTrue(sent.wait(5))
+
+            def refresh():
+                with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+                    self.assertRaises(OSError, self.dm.do_start, notify=False)
+            breaking = threading.Thread(target=refresh)
+            breaking.start()
+            self.assertTrue(closing.wait(5))
+            reply.set()
+            for thread in (claiming, breaking):
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+            self.dm.do_start(notify=False)
+            self.assertTrue(lock.exists())
+            self.assertRaisesRegex(RuntimeError, '未核实', self.dm.interaction.estate_input)
+        self.assertEqual(self.client.landed, ['click'])
 
 
 if __name__ == '__main__':

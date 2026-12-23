@@ -37,8 +37,10 @@ REWARD_AREAS = {
     "pass_track_claim": (1314, 950, 1498, 1025), "pass_tasks_claim": (1314, 950, 1498, 1025),
 }
 
-# 标题点击每个游戏进程只有一次；切换会重建适配器，这些记录要跟着走。
-TITLE_RECORD = ("_ok_title_clicked_pid", "_ok_title_clicked_hwnd", "_ok_title_entered_pid")
+# 标题点击每个游戏进程只有一次。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
+# 所以点击还在等应答时断开或切换，旧任务稍后写入的结果也不会丢。读写都在执行器线程，下一个任务总在写入之后。
+# 会放行任务的 _ok_title_entered_pid 不能放进来：关闭后的适配器才写入的「已进入」不可信。
+TITLE_RECORD = ("_ok_title_clicked_pid", "_ok_title_clicked_hwnd")
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 F10_VK = 0x79
@@ -946,7 +948,7 @@ class ChildSessionAdapter:
         # A title click is one-shot per game process: record it when sent, not
         # only when the following transition has been observed. Otherwise a
         # timeout would allow a second click on the same PID.
-        self._ok_title_clicked_pid = None
+        self._title_record = {}
         self._ok_title_entered_pid = None
 
     @property
@@ -1063,6 +1065,15 @@ class ChildSessionAdapter:
     def bring_to_front(self):
         # Never silently reactivate. The upstream tab/start controller may call this on its own.
         return bool(self.hwnd_window and self.hwnd_window.is_foreground())
+
+
+def _shared_title_field(name):
+    return property(lambda self: self._title_record.get(name),
+                    lambda self, value: self._title_record.__setitem__(name, value))
+
+
+for _name in TITLE_RECORD:
+    setattr(ChildSessionAdapter, _name, _shared_title_field(_name))
 
 
 _INSTALLED = False
@@ -1808,7 +1819,8 @@ def _install_switch_guards(dm):
     # request 只保护请求，界面线程不会等待正在执行的 do_start；applying 让切换和刷新逐个执行。
     request, applying = threading.RLock(), threading.RLock()
     original_do_start = dm.do_start
-    title, unreleased = {}, []  # 随适配器重建传递：标题记录，仍有键没松开的旧驱动
+    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，agent），仍有键没松开的旧驱动。
+    title, entered, unreleased = {}, (None, None), []
     nested = False
     dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
     dm._ok_switch_failed = False
@@ -1838,13 +1850,9 @@ def _install_switch_guards(dm):
         return guarded
 
     def retire(adapter):
-        """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。
-
-        只用于已经接过标题记录的适配器，否则会用空记录覆盖。
-        """
-        with adapter._lock:
-            title.update((name, getattr(adapter, name, None)) for name in TITLE_RECORD)
-        title['owner'] = _title_owner(adapter)
+        """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。"""
+        nonlocal entered
+        entered = adapter._ok_title_entered_pid, _title_owner(adapter)
         close(adapter)
 
     def close(adapter):
@@ -1859,13 +1867,12 @@ def _install_switch_guards(dm):
             _switch_user_message(f'切换截图方式时没能松开子会话中按住的 {"、".join(names)}。切回子会话后，'
                                  '下一个任务开始前会再次松开；也可以在子会话内按一下再松开。')
 
-    def restore_title(adapter):
-        # 「已点击」总是保留，最坏是等待超时后停止。「已进入」会放行任务，只在同一会话的同一 agent 内有效：
-        # agent 重启后，新游戏进程可能恰好用了相同的 PID。
-        same_agent = title.get('owner') is not None and title['owner'] == _title_owner(adapter)
-        for name in TITLE_RECORD:
-            if name != '_ok_title_entered_pid' or same_agent:
-                setattr(adapter, name, title.get(name))
+    def restore_entered(adapter):
+        # 「已进入」会放行任务，只在同一会话的同一 agent 内有效：agent 重启后，新游戏进程可能恰好用了相同的 PID。
+        pid, owner = entered
+        if owner is not None and owner == _title_owner(adapter):
+            adapter._ok_title_entered_pid = pid
+
     def stop_tasks(message):
         """截图和输入已断开。OK 的 sleep 会一直等输入恢复，所以由这里结束任务。"""
         from ok import og
@@ -1918,8 +1925,9 @@ def _install_switch_guards(dm):
             if leaving is not None and current is not leaving:
                 retire(leaving)
             if isinstance(current, ChildSessionAdapter):
-                if title and current is not leaving:
-                    restore_title(current)
+                current._title_record = title
+                if current is not leaving:
+                    restore_entered(current)
                 # 松键卡住时用户又选回子会话，框架会沿用刚关闭的适配器：同样要交还没松开的驱动。
                 with current._lock:
                     current._drivers.extend(unreleased)
