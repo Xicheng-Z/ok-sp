@@ -42,7 +42,7 @@ class MaskedRulesTests(unittest.TestCase):
     def test_insufficient_visible_or_unknown_cards_still_rejected(self):
         base = ['aR','kR','qR','jR','tR','9G','8Y','7B']
         for cards in (
-                base[:7], base+['6B','5Y'], [MASKED]*4+base[:4],
+                base[:7], base+['6B','5Y','4B','3Y'], [MASKED]*4+base[:4],
                 base[:5]+['?',MASKED,MASKED], base[:5]+[None,MASKED,MASKED],
                 base[:5]+['?R',MASKED,MASKED]):
             with self.subTest(cards=cards), self.assertRaises(ValueError):
