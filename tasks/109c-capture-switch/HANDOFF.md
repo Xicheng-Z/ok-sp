@@ -2,7 +2,7 @@
 
 - 下一步：开 PR 等待审查；需要授权的 Windows 实机按下方清单确认
 - 记录时间：2026-12-24
-- 分支与核对过的提交：`feat/split-c-capture-switch`，基于 origin/main a7e091b；代码来源 #176 da6e89b
+- 分支与核对过的提交：`feat/split-c-capture-switch`，已合并 origin/main 35e8139；代码来源 #176 da6e89b
 - 一行状态：离线完成，未做实机验证
 - 来源：第一个提交取自 xuan06zyx 的代码，第二个提交是本方修复
 - 与 #176 的差别：
@@ -16,18 +16,23 @@
   - 新适配器建好后出错，空记录会覆盖「标题已点击」；点击等应答时断开，稍后写入的记录会丢。现在各适配器共用一份记录，不再复制
   - 任务中刷新失败会让 OK 的 sleep 一直等待。现在提示原因并结束任务和排队任务
   - 切换排队期间旧的宿主驱动仍可发送；任务已取出但未设为 `current_task` 的瞬间仍可切换（改查公开的 `task.enabled`）
+- 与主线常驻任务（#162 模糊保持、#204/#205 实时辅助）合并后的修复：
+  - `current_task` 几乎总是常驻任务，不能当作「忙」。普通任务看 `onetime_tasks`；常驻任务看是否持有窗口租约（`default_lease_manager().held`）
+  - 切换失败后 `interaction` 是 `_Disconnected` 而不是 None；它和失效的驱动对常驻任务抛 OK 的停止异常（`refused`），只结束这一次，不会把开关存成关闭
+  - 自动和手动启动游戏的 `launch`、`launcher_start` 在发送前都核对切换已生效
+- 主线已有、不在本切片处理：模糊保持常驻后，`StartController._do_start` 认为另有任务在运行，第二次点「开始」不再刷新、启动游戏；`windows._task_running` 恒为真，WGC 不再自动重连
 - 状态与可发送方（`_install_switch_guards`）：
   - 宿主一侧由 `src.config.host_input_ready` 判断，规则相同；默认启动总是可用
   - `seq == applied` 且未失败：只有当前截图对应的一方；`seq != applied`（排队或执行中）：都不能；`_ok_switch_failed`：都不能
   - 松开（`key_up`/`mouse_up`）始终放行；驱动创建后只要切换过就失效，切回来也不恢复
 - 跑过的检查与结果（Linux，限内存 Docker）：
-  - 全量 ok：144 个文件 2673 项，跳过 121，失败 0；plain：2667 项，跳过 393，1 个文件无法导入（`test_screen_read_privacy`，来自主线 #162，未装 ok-script 时主线同样失败）
-  - 相关模块同一进程运行：1603 项，跳过 113，失败 0
+  - 全量 ok：150 个文件 2864 项，跳过 130；plain：2858 项，跳过 411。失败文件均来自主线，在主线上同样失败，因为 Linux 缺少 pywin32 等模块：`test_assist_task`、`test_hotel_flow`，plain 另有 `test_screen_read_privacy`
+  - 相关模块同一进程运行：1620 项，跳过 113，失败 0
   - 只在 Windows 运行的用例用 win32 替身试跑：剩余 4 项失败与 main 完全相同，都因为 Linux 缺少对应 API
-  - 首轮 22 项、审查修复后 11 项、复审修复后 2 项、标题记录 6 项定向变异全部被捕获
+  - 首轮 22 项、审查修复后 11 项、复审修复后 2 项、标题记录 6 项、常驻任务 10 项定向变异全部被捕获
 - 给后续切片：
   - E：阻止重复点击的字段加进 `TITLE_RECORD` 即成为各适配器共用的记录，照常按属性读写；允许放行的字段（如 `_ok_title_entered_pid`）不要放进去，它由切换保护核对 agent 后传递
-  - F：自动进入期间要在 `_ok_switch_busy` 返回原因；页面对象在 `dm._ok_child_tab`；启动前先判断 `child_selected(dm)`；驱动只经 `adapter._new` 创建
+  - F：启动命令沿用 `start_game_via_launcher` 里的 `stopped()`；自动进入期间要在 `_ok_switch_busy` 返回原因；页面对象在 `dm._ok_child_tab`；启动前先判断 `child_selected(dm)`；驱动只经 `adapter._new` 创建
   - G：默认入口加上 `child_session` 配置后，`create_app` 不能再无条件调用 `activate_initial_capture`；路径配错改为使用时提示
 - 待验证（实机）：WGC → ChildSession → WGC → ChildSession 每次切换后各跑一个短任务；任务中切换的提示和选项恢复；
   宿主没有游戏时切到 WGC 再点「开始」；切换后没有键保持按下；标题不重复点击

@@ -1938,7 +1938,7 @@ def _install_switch_guards(dm):
             adapter._ok_title_entered_pid = pid
 
     def stop_tasks(message):
-        """截图和输入已断开：结束普通任务，后面排队的也没有截图可用。返回是否打断了操作。
+        """截图和输入连接失败：结束普通任务，后面排队的也没有截图可用。返回是否打断了操作。
 
         不停用常驻任务，它们的开关会被保存；正在操作的由 _Disconnected 和失效的驱动结束这一次。
         """
@@ -1955,13 +1955,14 @@ def _install_switch_guards(dm):
         return bool(tasks) or operating
 
     def fail(seq, leaving, cause):
+        stopped = '截图和输入连接失败，已停止正在进行的操作，不会再发送任何输入。' + RECONNECT
+        interrupted = stop_tasks(stopped)  # 先看谁在操作：断开后常驻任务会立刻结束并放开租约
         dm._ok_switch_failed = True
         current, capture, dm.capture_method, dm.interaction = (
             dm.interaction, dm.capture_method, None, _Disconnected())
         from ok.util.logger import Logger
         Logger.get_logger(__name__).error(f'capture switch failed, target={dm._active_capture()}: {cause!r}')
-        stopped = '截图和输入连接失败，已停止正在进行的操作，不会再发送任何输入。' + RECONNECT
-        if stop_tasks(stopped):
+        if interrupted:
             _switch_user_message(stopped)
         elif dm._ok_switch_applied_seq != seq == dm._ok_switch_seq:  # 空闲时刷新失败或已有更新的请求时不弹提示
             _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。' + RECONNECT)
