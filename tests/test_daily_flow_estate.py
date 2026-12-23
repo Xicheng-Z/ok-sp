@@ -11,12 +11,26 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, ModuleStatus
-from src.daily_flow.estate_runner import EstateCycleResult, run_estate_cycle
+from src.daily_flow.estate_runner import run_estate_cycle
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
-from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
 from src.estate import CITY, HOME, MENU, View
 from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
+
+
+ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
+
+
+def install_wait(task, clock):
+    """使用模拟时钟按 OK 的顺序逐帧调用等待条件。"""
+    def wait_until(condition, *, time_out, settle_time, post_action):
+        end = clock() + time_out
+        while clock() < end:
+            task.frame = task.next_frame()
+            if result := condition():
+                return result
+            post_action()
+    task.wait_until = wait_until
 
 
 class Stopped(Exception):
@@ -52,6 +66,7 @@ def load_task():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     obj = module.DailyUnifiedTask()
+    install_wait(obj, lambda: obj.executor._last_frame_time)
     obj.config = dict(obj.default_config)
     return obj, ok.og.my_app.ready.emit
 
@@ -96,37 +111,6 @@ class FakeExecutor:
     def _frame(self):
         self._last_frame_time += 0.01
         return SimpleNamespace(shape=(1080, 1920, 3))
-
-
-class FakeEstateRun:
-    last_income_status_only = None
-
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
-        FakeEstateRun.last_income_status_only = income_status_only
-        self.finished = False
-        self.home = False
-        self.pending = None
-        self.deadline = now + 30
-        self.notes = []
-        self.incomplete_evidence = False
-        self.skipped_cooldown = False
-        self.step = 0
-
-    def tick(self, view, now):
-        if self.step == 0:
-            self.step = 1
-            self.pending = INCOME
-            return INCOME
-        if self.step == 1:
-            self.step = 2
-            self.pending = None
-            return None
-        self.finished = True
-        self.home = True
-        return None
-
-    def report(self, scope):
-        return '城市地产 · ' + scope
 
 
 def income_boxes():
@@ -255,16 +239,14 @@ class DailyUnifiedEstateTests(unittest.TestCase):
 
     def test_authorized_task_uses_fake_executor_driver_and_frames(self):
         task, emit = load_task()
-        driver = FakeDriver()
+        window = FakeLiveWindow()
+        driver = WindowDriver(window)
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
-                patch('src.daily_flow.modules.estate._read_estate',
-                      return_value=(View(HOME), income_boxes(), [])):
+        with patch('src.daily_flow.modules.estate._read_estate', side_effect=lambda *_: window.next_image()):
             task.run()
-        self.assertEqual(driver.sent, [INCOME])
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
         self.assertEqual(driver.confirmations, [INCOME])
-        self.assertIs(FakeEstateRun.last_income_status_only, True)
         observation = emit.call_args.args[1]
         self.assertEqual(len(observation.items), 1)
         self.assertEqual(observation.items[0].name, '城市地产')
@@ -286,15 +268,13 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(window.view.page, HOME)
         self.assertEqual(emit.call_args.args[1].items[0].value, 'completed')
 
-    def test_unstable_or_invalid_menu_does_not_send_input(self):
-        menu = (View(MENU), income_boxes(), [])
-        for second in ((View(HOME), income_boxes(), []), (View(MENU), [], []),
-                       (View(MENU), income_boxes()*2, [])):
+    def test_missing_or_duplicate_menu_button_stops_input(self):
+        for boxes in ([], income_boxes()*2):
             task, _ = load_task()
             driver = FakeDriver()
             task.executor = FakeExecutor(driver)
             configure_estate_only(task)
-            with patch('src.daily_flow.modules.estate._read_estate', side_effect=[menu, second]):
+            with patch('src.daily_flow.modules.estate._read_estate', return_value=(View(MENU), boxes, '')):
                 task.run()
             self.assertEqual(driver.sent, [])
 
@@ -303,22 +283,20 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         driver = FakeDriver()
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
-                patch('src.daily_flow.modules.estate._read_estate',
-                      return_value=(View(CITY), income_boxes(), [])):
+        with patch('src.daily_flow.modules.estate._read_estate', return_value=(View(CITY), income_boxes(), '')):
             task.run()
         self.assertEqual(driver.sent, [])
         observation = emit.call_args.args[1]
         self.assertEqual(observation.items[0].name, '城市地产')
         self.assertEqual(observation.items[0].state, '未知')
 
-    def test_cancel_during_ocr_prevents_input(self):
+    def test_cancel_during_match_prevents_input(self):
         task, _ = load_task()
         driver = FakeDriver()
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
 
-        def cancel(_task, _frame, _threshold):
+        def cancel(_task, _frame):
             task.executor.exit_event.set()
             return View(HOME), income_boxes(), []
 
@@ -418,8 +396,6 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                                 allowed_actions=ESTATE_ALLOWED_ACTIONS)
         self.assertTrue(cycle.incomplete_evidence)
         self.assertTrue(cycle.home)
-        result = EstateModule()._result(cycle, SimpleNamespace(home=True))
-        self.assertEqual(result.status, ModuleStatus.PARTIAL)
 
     def test_fresh_page_changed_before_esc(self):
         driver = FakeDriver()
@@ -427,24 +403,6 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                                 EstateRun(monotonic()), driver, live=True)
         self.assertEqual(driver.sent, [])
         self.assertIn('返回前页面变化', cycle.error)
-
-    def test_incomplete_partial_and_locked_reporting(self):
-        module = EstateModule()
-        flow = SimpleNamespace(home=True)
-        base = dict(report='', home=True, pending=None, actions=0, mutating_actions=0,
-                    verified_actions=0)
-        self.assertEqual(module._result(EstateCycleResult(**base, incomplete_evidence=True), flow).status,
-                         ModuleStatus.UNCONFIRMED)
-        self.assertEqual(module._result(EstateCycleResult(**base, skipped_cooldown=True), flow).status,
-                         ModuleStatus.SKIPPED_COOLDOWN)
-        self.assertEqual(module._result(EstateCycleResult(**base), flow).status,
-                         ModuleStatus.SKIPPED_NO_WORK)
-        self.assertEqual(module._result(EstateCycleResult(
-            **{**base, 'mutating_actions': 1, 'verified_actions': 1}, locked_actions=(BONUS,)), flow).status,
-            ModuleStatus.PARTIAL)
-        self.assertEqual(module._result(EstateCycleResult(
-            **{**base, 'mutating_actions': 1, 'verified_actions': 1}, incomplete_evidence=True), flow).status,
-            ModuleStatus.PARTIAL)
 
     def test_local_journal_ignores_live_pending_files(self):
         tmp = Path(__file__).resolve().parent / '.tmp-local-pending'

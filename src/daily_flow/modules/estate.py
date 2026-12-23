@@ -1,257 +1,206 @@
-"""城市地产自动适配器：复用 EstateRun、EstateSession 和现有 LiveInput。"""
-from dataclasses import dataclass
-from time import monotonic
-from typing import Any
-
+"""一键日常的城市地产。模板命中后直接使用同一帧的按钮。"""
 from src.daily_flow.actions import check_task_runtime
-from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.estate_runner import (
-    EstateCycleResult,
-    estate_error_types,
-    run_estate_cycle,
-)
+from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.estate_runner import estate_error_types
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.modules import pc_ui, reward_ui
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
-from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
-
-# 起始页首次 2 帧不满足时的只读复核轮数（#92），每轮 2 帧。
-START_ROUNDS = 3
-# 保留普通收益限定集合供回归测试。一键日常只用清零及冷却核验普通收益。
-ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
-
-
-@dataclass(frozen=True)
-class _ReturnResume:
-    """本轮已决定不领取、正在返回时被可恢复中断打断（#104）。只在同一轮（同一租约与网关）恢复时使用。"""
-    lease: Any
-    gateway: Any
-    notes: tuple
-    incomplete_evidence: bool
-    skipped_cooldown: bool
-
-
-def _read_estate(task, frame, threshold):
-    from src.tasks.EstateTask import read_estate
-    return read_estate(task, frame, threshold)
+from src.estate import CITY, ESTATE, HOME, MENU, View
+from src.estate_run import BONUS, ESC, INCOME, NEXT_PAGE, TAKEOVER, button
 
 
 class EstateModule:
     module_id = 'estate'
-    title = '城市地产'
-    config_key = '城市地产'
+    title = config_key = '城市地产'
     order = 10
     evidence_level = EvidenceLevel.LIVE_PARTIAL
 
     def __init__(self):
         self._resume = None
 
-    @staticmethod
-    def _next_image(task, driver):
-        gate = FrameGate()
-
-        def next_image():
-            driver.check()
-            frame = task.next_frame()
-            frame = gate.accept(frame, task.executor, client_size=driver.size)
-            from src.resolution import supported_size
-            if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
-                    or task.executor.method.hwnd_window is not driver.hwnd_window
-                    or driver.hwnd_window.hwnd != driver.target):
-                raise RuntimeError('截图或绑定发生变化。')
-            # 拒绝分类由共享执行循环 run_estate_cycle 记录（#90）。
-            return _read_estate(task, frame, .75)
-        return next_image
-
-    @staticmethod
-    def _initial_page(task, next_image, lease) -> tuple[str | None, str]:
-        """点击「城中动向」前的起始页确认（#92）：只读，不发送输入。
-
-        连续两张独立新帧确认同一合法起点（主界面，或入口唯一的主菜单）才返回该页。
-        首次 2 帧不满足时最多再做 3 轮、每轮 2 帧的只读复核，容许切回前台、主界面与
-        主菜单切换和入口迟到。从未满足时返回 (None, 具体缺口)。失焦、切窗或用户接管
-        由 next_image 抛出，原样向上，不做恢复点击。
-        """
-        frames = 2 * (1 + START_ROUNDS)
-        previous, gap = None, '未取得画面'
-        for count in range(1, frames + 1):
-            lease.assert_valid()
-            view, boxes, _ = next_image()
-            check_task_runtime(task)
-            page = view.page
-            legal = page == HOME or (page == MENU and button(CITY, boxes) is not None)
-            if legal and previous == page:
-                return page, ''
-            if page == UNKNOWN:
-                gap = '起始页未知'
-            elif page not in (HOME, MENU):
-                gap = f'当前为{page}，不是主界面或主菜单'
-            elif not legal:
-                gap = '主菜单未读到唯一城中动向入口'
-            elif previous is not None:
-                gap = '主界面与主菜单切换中'
-            else:
-                gap = '仅一帧确认起始页'
-            previous = page if legal else None
-            if count < frames:
-                task.sleep(.2)
-        return None, f'{gap}；读取 {frames} 帧，只读复核 {START_ROUNDS} 轮'
-
-    @staticmethod
-    def _return_page(task, next_image, lease, flow, gateway=None) -> tuple[str | None, str]:
-        """恢复返回前的只读确认：连续两张新帧为同一已确认页面（地产、城中动向、主菜单或主界面）。"""
-        frames = 2 * (1 + START_ROUNDS)
-        previous, gap = None, '未取得画面'
-        expired = getattr(gateway, 'expired', None)
-        for count in range(1, frames + 1):
-            lease.assert_valid()
-            if callable(expired) and expired():
-                raise RuntimeError('超过总超时，未发送输入。')
-            view, _, logs = next_image()
-            check_task_runtime(task)
-            page = flow.observe(view, logs).page
-            legal = page in (ESTATE, CITY, MENU, HOME)
-            if legal and previous == page:
-                return page, ''
-            gap = '当前页面未知' if not legal else '页面切换中' if previous else '仅一帧确认当前页面'
-            previous = page if legal else None
-            if count < frames:
-                task.sleep(.2)
-        return None, f'{gap}；读取 {frames} 帧'
-
-    def _keep_return(self, lease, gateway, flow, cycle):
-        """返回阶段被可恢复中断打断且没有发出领取：记下来，窗口恢复后只继续返回。"""
-        if (INTERRUPTIONS.resumable() and flow.returning and not flow.home and not cycle.pending
-                and cycle.mutating_actions == 0):
-            self._resume = _ReturnResume(
-                lease, gateway, tuple(n for n in cycle.notes if n != cycle.error),
-                cycle.incomplete_evidence, cycle.skipped_cooldown)
-
-    @staticmethod
-    def _record(task, flow):
-        # 脱敏诊断：阶段、拒绝分类和帧数，不含整帧、OCR 原文或个人信息。
-        text = getattr(flow, 'diagnosis', lambda: '')()
-        if text:
-            task.info_set('地产识别诊断', text)
-            task.log_info('城市地产识别诊断：' + text)
-
-    def _result(self, cycle: EstateCycleResult, flow: EstateRun) -> ModuleResult:
-        if cycle.pending:
-            status = ModuleStatus.UNCERTAIN
-            note = cycle.error or '存在未核验提交，停止领取，不重试。'
-        elif cycle.error:
-            status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.FAILED
-            diagnosis = getattr(flow, 'diagnosis', lambda: '')()
-            note = cycle.error + ('；' + diagnosis if diagnosis else '')
-        elif not flow.home:
-            status = ModuleStatus.NOT_RETURNED
-            note = '；'.join((*cycle.notes, '未确认返回主界面。'))
-        elif cycle.incomplete_evidence:
-            status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.UNCONFIRMED
-            note = '；'.join(cycle.notes) or '收益或基线证据不完整。'
-        elif cycle.locked_actions:
-            status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.UNCONFIRMED
-            note = '；'.join(cycle.notes) or '存在未纳入统一入口证据范围的操作，已锁定。'
-        elif cycle.verified_actions < cycle.mutating_actions:
-            status = ModuleStatus.PARTIAL
-            note = '；'.join(cycle.notes) or '部分领取已核验，仍有未完成项目。'
-        elif cycle.mutating_actions == 0:
-            status = ModuleStatus.SKIPPED_COOLDOWN if cycle.skipped_cooldown else ModuleStatus.SKIPPED_NO_WORK
-            note = '；'.join(cycle.notes) or '没有可执行项目。'
-        else:
-            status = ModuleStatus.COMPLETED
-            note = '；'.join(cycle.notes) or '已完成并返回主界面。'
-        return ModuleResult(
-            module_id=self.module_id,
-            title=self.title,
-            status=status,
-            evidence_level=self.evidence_level,
-            actions=cycle.actions,
-            verified_actions=cycle.verified_actions,
-            returned_home=flow.home,
-            note=note,
-        )
-
     def run(self, task, lease, gateway) -> ModuleResult:
-        # 只接受同一轮的返回记录；新一轮（新租约或网关）一律丢弃，照常从起始页开始。
-        resume, self._resume = getattr(self, '_resume', None), None
-        if resume is not None and not (resume.lease is lease and resume.gateway is gateway):
-            resume = None
-        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
-        driver = None
-        errors = estate_error_types()
+        result = ModuleResult(self.module_id, ModuleStatus.FAILED, self.title,
+                              self.evidence_level, returned_home=False)
+        self.task, self.lease, self.gateway = task, lease, gateway
+        self.result, self.gate, self.driver = result, FrameGate(), None
         try:
-            journal = getattr(gateway, 'journal', None)
-            if journal is not None:
-                journal.assert_clear()
-            driver = task.executor.interaction.estate_input()
-            next_image = self._next_image(task, driver)
-            if resume is not None:
-                return self._resume_return(task, lease, gateway, driver, next_image, flow, resume, errors)
-            start, gap = self._initial_page(task, next_image, lease)
-            if start is None:
-                return ModuleResult(
-                    module_id=self.module_id,
-                    title=self.title,
-                    status=ModuleStatus.FAILED,
-                    evidence_level=self.evidence_level,
-                    returned_home=False,
-                    note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
-                )
-            # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。
-            flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
-            flow.expected = start
-            cycle = run_estate_cycle(
-                task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
-                scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},
-                error_types=errors)
-            self._keep_return(lease, gateway, flow, cycle)
-            self._record(task, flow)
-            return self._result(cycle, flow)
-        except errors as error:
-            if resume is not None and INTERRUPTIONS.resumable():
-                self._resume = resume  # 恢复返回途中再次被打断：下次仍只继续返回
-            self._record(task, flow)
-            note = str(error)
-            status = ModuleStatus.UNCERTAIN if any(
-                word in note.lower() for word in ('未核验', '未核实', 'pending')) else ModuleStatus.FAILED
-            return ModuleResult(
-                module_id=self.module_id,
-                title=self.title,
-                status=status,
-                evidence_level=self.evidence_level,
-                returned_home=flow.home,
-                note=note,
-            )
+            gateway.journal.assert_clear()
+            self.driver = task.executor.interaction.estate_input()
+            if self._resume and self._resume[:2] == (lease, gateway):
+                # 返回途中失焦，恢复后只等上一次 Esc 的目标页，不再进地产。
+                _, _, page, result.status, result.note = self._resume
+                current = self.wait_page(page)
+            else:
+                self._resume = None
+                current = self.wait_page(HOME, MENU)
+                current = self.enter_estate(current)
+                if result.status != ModuleStatus.UNCONFIRMED:
+                    current = self.collect(current)
+            self.ensure_home(current)
+            result.returned_home = True
+        except estate_error_types() as error:
+            result.note = str(error)
+            if getattr(self.driver, 'pending', None) or gateway.journal.has_pending():
+                result.status = ModuleStatus.UNCERTAIN
+            elif isinstance(error, TimeoutError):
+                result.status = ModuleStatus.NOT_RETURNED
+            else:
+                result.status = ModuleStatus.PARTIAL if result.verified_actions else ModuleStatus.FAILED
         finally:
-            if driver is not None and hasattr(driver, 'hwnd_window'):
-                monitors = getattr(driver.hwnd_window, 'visible_monitors', ())
-                if driver in monitors:
-                    monitors.remove(driver)
+            if not INTERRUPTIONS.resumable() or result.returned_home:
+                self._resume = None
+            if self.driver is not None:
+                monitors = self.driver.hwnd_window.visible_monitors
+                if self.driver in monitors:
+                    monitors.remove(self.driver)
+            self.task = self.lease = self.gateway = self.gate = self.driver = None
+        return result
 
-    def _resume_return(self, task, lease, gateway, driver, next_image, flow, resume, errors):
-        """同一轮窗口恢复后：不再点城中动向、地产或领取，只从已确认页面逐级 Esc 回主界面。"""
-        page, gap = self._return_page(task, next_image, lease, flow, gateway)
-        if page is None:
-            notes = (*resume.notes, f'窗口恢复后未确认当前页面（{gap}），未发送输入。{TAKEOVER}')
-            return ModuleResult(
-                module_id=self.module_id,
-                title=self.title,
-                status=ModuleStatus.NOT_RETURNED,
-                evidence_level=self.evidence_level,
-                returned_home=False,
-                note='；'.join(notes),
-            )
-        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
-        flow.resume_return(page, monotonic())
-        flow.notes.extend(resume.notes)
-        if '窗口恢复后继续返回，未再进入地产。' not in flow.notes:
-            flow.notes.append('窗口恢复后继续返回，未再进入地产。')
-        flow.incomplete_evidence = resume.incomplete_evidence
-        flow.skipped_cooldown = resume.skipped_cooldown
-        cycle = run_estate_cycle(
-            task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
-            scope='一键日常 · 游戏窗口', allowed_actions=frozenset({ESC}), error_types=errors)
-        self._keep_return(lease, gateway, flow, cycle)
-        self._record(task, flow)
-        return self._result(cycle, flow)
+    def enter_estate(self, current):
+        view, _ = current
+        if view.page == HOME:
+            self.send(ESC, current)
+            current = self.wait_page(MENU)
+        self.send(CITY, current)
+        self.send('地产', self.wait_page(CITY))
+        return self.wait_page(ESTATE, timeout=25)
+
+    def collect(self, current):
+        view, _ = current
+        milestone = view.milestone_ready
+        if milestone:
+            current = self.claim(BONUS, current, lambda v: v.milestone_ready is False)
+            view, _ = current
+        if view.available:
+            current = self.claim(INCOME, current, lambda v: not v.available)
+
+        result = self.result
+        if milestone is None:
+            result.status = ModuleStatus.PARTIAL if result.verified_actions else ModuleStatus.UNCONFIRMED
+            result.note += '里程碑状态不明，跳过。'
+        elif result.verified_actions:
+            result.status = ModuleStatus.COMPLETED
+        else:
+            result.status = ModuleStatus.SKIPPED_COOLDOWN
+            result.note = '普通收益冷却中，跳过。'
+        return current
+
+    def claim(self, action, current, confirmed):
+        self.send(action, current)
+        after = self.wait_page(ESTATE, check=confirmed)
+        self.driver.confirmed(action)
+        self.result.verified_actions += 1
+        self.result.note += f'{action}已确认。'
+        return after
+
+    def ensure_home(self, current):
+        view, _ = current
+        while view.page != HOME:
+            page = NEXT_PAGE[view.page]
+            self.send(ESC, current)
+            self._resume = (self.lease, self.gateway, page, self.result.status, self.result.note)
+            current = self.wait_page(page)
+            view, _ = current
+
+    def send(self, action, current):
+        view, _ = current
+        claim = action in (BONUS, INCOME)
+        plan = ActionPlan(self.module_id, f'estate-{self.result.actions+1}-{action}', view.page, action,
+                          '确认领取状态' if claim else '确认切页', mutating=claim)
+        self.gateway.dispatch(plan, self.lease, driver=self.driver, observe_fresh=lambda: current,
+                              target_ok=lambda _, found: action == ESC or button(action, found) is not None,
+                              driver_managed_pending=True)
+        self.result.actions += 1
+
+    def wait_page(self, *pages, check=None, timeout=10):
+        """只在等待时取帧，未命中不发送输入。"""
+        task, driver = self.task, self.driver
+        last, reason = None, ''
+
+        def match():
+            nonlocal last, reason
+            self.lease.assert_valid()
+            if self.gateway.expired():
+                raise RuntimeError('超过总超时，未发送输入。')
+            driver.check()
+            window = task.executor.method.hwnd_window
+            if window is not driver.hwnd_window or window.hwnd != driver.target:
+                raise RuntimeError('窗口绑定发生变化。')
+            frame = self.gate.accept(task.frame, task.executor, client_size=driver.size)
+            view, boxes, reason = _read_estate(task, frame)
+            check_task_runtime(task)
+            last = view, boxes
+            if reason:
+                task.info_set('地产识别诊断', reason)
+            elif view.page in pages and (check is None or check(view)):
+                return last
+
+        result = task.wait_until(match, time_out=timeout, settle_time=0, post_action=lambda: task.sleep(.15))
+        if self.gateway.expired():
+            raise RuntimeError('超过总超时，未发送输入。')
+        if result:
+            return result
+        if check:
+            raise TimeoutError('领取结果不明，停止领取，不再提交。')
+        if pages == (ESTATE,) and last and last[0].page in (CITY, ESTATE):
+            self.result.status = ModuleStatus.UNCONFIRMED
+            self.result.note = f'读数不全（{reason}），未领取。' if reason else '页面未切换，未领取。'
+            return last
+        raise TimeoutError(f'未确认{"或".join(pages)}，{reason or "页面未切换"}。{TAKEOVER}')
+
+
+def _read_estate(task, image):
+    """模板文件名提供参考位置，所有匹配都使用同一帧。"""
+    from src.estate_reader import _income_flying
+
+    def hit(name, vertical=.02):
+        matches = task.find_feature('sp_auto_estate_' + name, frame=image, threshold=.92,
+                                    horizontal_variance=.02, vertical_variance=vertical, limit=2)
+        if len(matches) > 1:
+            raise RuntimeError(f'地产模板 {name} 匹配不唯一。')
+        return matches[0] if matches else None
+
+    # 复用 PC 界面的主界面判定，task=None 关闭 OCR 回退。
+    pc = pc_ui.read_pc(image, None, task.executor.feature_set, mode='mail')
+    if pc.page not in (pc_ui.HOME, pc_ui.MENU, reward_ui.UNKNOWN):
+        return View(), [], '页面标志不明'
+    home = pc.page == pc_ui.HOME
+    menu, city, title = hit('menu'), hit('city_entry'), hit('title')
+    if sum((home, menu is not None, city is not None, title is not None)) != 1:
+        return View(), [], '页面标志不明'
+    if home:
+        return View(HOME), [], ''
+    if menu:
+        return View(MENU), [menu.copy(name=CITY)], ''
+    if city:
+        return View(CITY), [city.copy(name='地产', y_offset=.046*image.shape[0])], ''
+
+    # 只接受可领和冷却图标恰好命中一个的画面，排除暗场和收益动画。
+    w = image.shape[1]
+    if (image[42:88, 107:227].min(axis=2) > 214).sum() < 60:
+        return View(), [], '页面标志不明'
+    ready, cooldown = hit('ready'), hit('cooldown')
+    if _income_flying(image, ready is not None) or (ready and cooldown):
+        return View(), [], '动画中或领取标志冲突'
+    if not ready and not cooldown:
+        return View(ESTATE), [], '未确认可领或冷却图标'
+    boxes = [ready.copy(name=INCOME, x_offset=.04*w)] if ready else []
+    reward = hit('reward', vertical=.10)
+    if reward:
+        boxes.append(reward.copy(name=BONUS, x_offset=.038*w))
+    point = button(BONUS, boxes)
+    bonus = _milestone_ready(image, point[1]) if point else None
+    return View(ESTATE, available=ready is not None, milestone_ready=bonus), boxes, ''
+
+
+def _milestone_ready(image, y):
+    """只看奖励行的红点和金色高亮，两者不一致时跳过。"""
+    import cv2
+    dots = cv2.countNonZero(cv2.inRange(image[y-15:y+15, 177:221], (0, 0, 175), (100, 110, 255)))
+    band = image[y+14:y+31, 78:335].astype('int16')
+    gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+    if dots > 60 and gold > .06:
+        return True
+    if dots < 6 and gold < .03:
+        return False
+    return None

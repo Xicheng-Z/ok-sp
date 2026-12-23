@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from tests.test_daily_flow_estate import install_wait
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import run_estate_cycle
@@ -543,7 +544,7 @@ class Next:
 
 
 class ModuleHarness(unittest.TestCase):
-    """一键日常地产模块：真实 FrameGate、ActionGateway、EstateRun 和共享循环。"""
+    """一键日常地产模块：真实 FrameGate、ActionGateway 和逐帧等待。"""
 
     def setUp(self):
         INTERRUPTIONS.clear()
@@ -557,9 +558,16 @@ class ModuleHarness(unittest.TestCase):
                                recover_daily=Mock(return_value=None))
         task.executor = Executor(driver, clock, step)
         task.next_frame = task.executor.next_frame
-        self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
-        self.enterContext(patch('src.daily_flow.modules.estate.monotonic', clock))
-        self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=screen.read))
+        install_wait(task, clock)
+
+        def observe(*args):
+            view, found, logs = screen.read(*args)
+            reason = rejection(logs)
+            if reason in estate_run.PAGE_CONFIRMED:
+                view = View(ESTATE)
+            return view, found, reason
+
+        self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=observe))
         return task, driver, clock
 
     def run_module(self, task, total=None, clock=None):
@@ -594,7 +602,7 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(driver.sent, [ESC, CITY, '地产'])
         estate = report.modules[0]
         self.assertEqual(estate.status, ModuleStatus.NOT_RETURNED)
-        self.assertIn(f'入页确认最后拒绝：{TITLE}', estate.note)
+        self.assertIn(TITLE, estate.note)
         self.assertIn(TAKEOVER, estate.note)
         self.assertIn(TITLE, self.diagnosis_logged(task))
         task.recover_daily.assert_called_once()
@@ -608,7 +616,7 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
         self.assertEqual(driver.confirmations, [INCOME])
         self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
-        self.assertTrue(self.diagnosis_logged(task).startswith(diag(DIM, 4, 4)))
+        self.assertEqual(self.diagnosis_logged(task), DIM)
         self.assertEqual(after.runs, 1)
 
     def test_partial_estate_returns_safely_and_continues(self):
@@ -624,13 +632,6 @@ class EntryModuleTests(ModuleHarness):
                 self.assertIn(reason, estate.note)
                 self.assertEqual(after.runs, 1)
                 task.recover_daily.assert_not_called()
-
-    def test_partial_frames_show_incomplete_readings_in_ui(self):
-        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
-        self.run_module(task)
-        shown = [c.args for c in task.info_set.call_args_list if c.args[0] in ('普通收益', '余额')]
-        self.assertTrue(shown)
-        self.assertTrue(all(value == '读数不全' for _, value in shown), shown)
 
     def test_loads_at_8_12_20_seconds_complete_once(self):
         for loads_at in (8, 12, 20):
@@ -661,7 +662,6 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
         self.assertGreaterEqual(clock.t - times['地产'], ENTRY_TOTAL)
         self.assertLess(clock.t - times['地产'], ENTRY_TOTAL + 2 * .55 + 1e-9)
-        self.assertIn('追加复核 3 轮', result.note)
         self.assertIn(TAKEOVER, result.note)
 
     def test_total_timeout_bounds_recheck(self):
@@ -724,35 +724,24 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(driver.sent, [ESC, CITY, '地产'])
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('不在前台', result.note)
-        self.assertIn(f'入页确认最后拒绝：{DIM}', result.note)
+        self.assertIn(DIM, self.diagnosis_logged(task))
         self.assertTrue(INTERRUPTIONS.resumable())
 
-    def test_esc_needs_confirmed_page_on_fresh_frame(self):
-        # 第 7 帧满足只读复核上限，准备按 Esc；按前新帧变暗则不按。
-        script = [(UNKNOWN_VIEW, MILESTONE)] * (PARTIAL_FRAMES + 1) + [(UNKNOWN_VIEW, DIM)]
-        task, driver, clock = self.make(script)
-        result = self.run_module(task)
-        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
-        self.assertEqual(result.status, ModuleStatus.FAILED)
-        self.assertIn('返回前页面变化', result.note)
+    def test_delayed_cooldown_does_not_repeat_claim(self):
+        task, driver, _ = self.make([(READY, None)])
+        original = driver.screen.advance
 
-    def test_rejected_fresh_frame_before_claim_is_diagnosed(self):
-        # Codex（#84）：两帧可领取后，点击前复读变暗而取消；诊断须记下复读帧的分类。
-        task, driver, clock = self.make([(READY, None), (READY, None), (UNKNOWN_VIEW, DIM)])
-        result = self.run_module(task)
-        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
-        self.assertEqual(result.status, ModuleStatus.FAILED)
-        self.assertIn(f'发送前复核最后拒绝：{DIM}', result.note)
-        self.assertIn(DIM, self.diagnosis_logged(task))
+        def advance(action):
+            original(action)
+            if action == INCOME:
+                driver.screen.script = [(READY, None)] * 4 + [(PAID, None)]
+                driver.screen.index = 0
 
-    def test_rejected_fresh_frame_cancelling_exit_reports_its_category(self):
-        # 读数不全准备按 Esc 返回，按前复读变暗：说明写暗场，不写旧的「里程碑」。
-        script = [(UNKNOWN_VIEW, MILESTONE)] * (PARTIAL_FRAMES + 1) + [(UNKNOWN_VIEW, DIM)]
-        task, driver, clock = self.make(script)
+        driver.screen.advance = advance
         result = self.run_module(task)
-        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
-        self.assertIn(f'发送前复核最后拒绝：{DIM}', result.note)
-        self.assertNotIn('最后拒绝：里程碑', result.note)
+        self.assertEqual(driver.sent.count(INCOME), 1)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertTrue(result.returned_home)
 
     def test_unknown_after_claim_keeps_pending_and_stops(self):
         task, driver, clock = self.make([(READY, None)])
@@ -830,100 +819,15 @@ class RunnerEntryTests(unittest.TestCase):
         self.assertNotIn('页面或目标变化', result.error)
 
 
-def no_entry():
-    return [b for b in boxes() if b.name != CITY]
-
-
-def two_entries():
-    return boxes() + [b for b in boxes() if b.name == CITY]
-
-
-START_HOME = (View(HOME), boxes())
-START_MENU = (View(MENU), boxes())
 START_UNKNOWN = (UNKNOWN_VIEW, boxes())
-MENU_NO_ENTRY = (View(MENU), no_entry())
-MENU_TWO_ENTRIES = (View(MENU), two_entries())
-START_FRAMES = 8  # 首次 2 帧 + 最多 3 轮、每轮 2 帧只读复核
 
 
 class InitialPageTests(ModuleHarness):
-    """#92：点击「城中动向」之前的起始页确认。"""
-
-    def start(self, frames, step=.55):
-        task, driver, clock = self.make([(READY, None)], step=step, start=frames)
-        screen, original = driver.screen, driver.screen.advance
-        self.started_after = None
-
-        def advance(action):
-            if self.started_after is None:
-                # 去掉共享循环确认稳定的 2 帧和发送前复读 1 帧
-                self.started_after = screen.reads - 3
-            original(action)
-        screen.advance = advance
-        result = self.run_module(task)
-        return result, driver, driver.screen
-
     def test_short_unknown_then_home(self):
-        result, driver, _ = self.start([START_UNKNOWN, START_HOME, START_HOME])
+        task, driver, _ = self.make([(READY, None)], start=[START_UNKNOWN, (View(HOME), boxes())])
+        result = self.run_module(task)
         self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
-
-    def test_home_switching_to_menu(self):
-        result, driver, _ = self.start([START_HOME, START_MENU, START_MENU])
-        self.assertEqual(driver.sent[:2], [CITY, '地产'])
-        self.assertEqual(result.status, ModuleStatus.COMPLETED)
-
-    def test_menu_entry_arrives_late(self):
-        result, driver, _ = self.start([MENU_NO_ENTRY, MENU_NO_ENTRY, START_MENU, MENU_TWO_ENTRIES,
-                                        START_MENU, START_MENU])
-        self.assertEqual(driver.sent[:2], [CITY, '地产'])
-        # 入口缺失或重复的帧不能与前后帧拼成两帧确认：第 5、6 帧才满足。
-        self.assertEqual(self.started_after, 6)
-
-    def test_last_allowed_round_still_counts(self):
-        frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
-        result, driver, screen = self.start(frames)
-        self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
-
-    def test_slow_start_frames_do_not_eat_the_run_deadline(self):
-        # 每帧约 3 秒：第 7、8 帧才确认主界面，之后导航仍有完整时限。
-        # （每帧超过约 3.3 秒时，导航单步 10 秒时限本身不够，与本卡无关。）
-        for step in (2.5, 3, 3.2):
-            with self.subTest(step=step):
-                frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
-                result, driver, _ = self.start(frames, step=step)
-                self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
-                self.assertEqual(result.status, ModuleStatus.COMPLETED)
-
-    def test_slow_start_failure_keeps_gap(self):
-        result, driver, _ = self.start([START_UNKNOWN] * 20, step=4)
-        self.assertEqual(driver.sent, [])
-        self.assertIn('起始页未知', result.note)
-
-    def test_never_confirmed_keeps_zero_input_with_gap(self):
-        cases = {
-            '起始页未知': [START_UNKNOWN] * 20,
-            '主界面与主菜单切换中': [START_HOME, START_MENU] * 10,
-            '主菜单未读到唯一城中动向入口': [MENU_NO_ENTRY] * 20,
-            '当前为城中动向': [(View(CITY), boxes())] * 20,
-            '仅一帧确认起始页': [START_UNKNOWN] * (START_FRAMES - 1) + [START_HOME] * 5,
-        }
-        for gap, frames in cases.items():
-            with self.subTest(gap=gap):
-                result, driver, screen = self.start(frames)
-                self.assertEqual(driver.sent, [])
-                self.assertEqual(result.status, ModuleStatus.FAILED)
-                self.assertFalse(result.returned_home)
-                self.assertEqual(screen.reads, START_FRAMES)
-                self.assertIn(gap.strip(), result.note)
-                self.assertIn(f'读取 {START_FRAMES} 帧', result.note)
-                self.assertIn('只读复核 3 轮', result.note)
-                self.assertIn('未发送输入', result.note)
-
-    def test_duplicate_menu_entries_never_confirm(self):
-        result, driver, _ = self.start([MENU_TWO_ENTRIES] * 20)
-        self.assertEqual(driver.sent, [])
-        self.assertIn('主菜单未读到唯一城中动向入口', result.note)
 
     def test_focus_loss_or_takeover_during_recheck_stops_without_input(self):
         for make_error, resumable in ((lambda: blocked('所选窗口不在前台，已停止输入。'), True),
@@ -1021,8 +925,8 @@ class ReturnResumeTests(ModuleHarness):
         self.assertEqual(keys, [ESC, ESC, ESC])
         self.assertTrue(run.home)
 
-    def test_resume_page_needs_two_matching_frames(self):
-        # 恢复后第一帧闪过主菜单、随后稳定在城中动向：按城中动向返回，不按单帧判断。
+    def test_resume_waits_for_expected_page(self):
+        # 恢复时跳过主菜单闪帧，继续等上次 Esc 的目标页。
         task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
         task.wait_window_ready = Mock(return_value=True)
 
@@ -1034,13 +938,13 @@ class ReturnResumeTests(ModuleHarness):
         self.assertTrue(report.modules[0].returned_home)
 
     def test_resume_first_step_uses_ten_second_limit(self):
-        # 恢复后确认主菜单，随后画面一直未知：按单步 10 秒收口，不沿用首轮 30 秒。
+        # 恢复后画面一直未知：按单步 10 秒收口，不沿用首轮 30 秒。
         task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
         task.wait_window_ready = Mock(return_value=True)
         marks = {}
 
         def freeze(screen):
-            screen.start = [(View(MENU), boxes()), (View(MENU), boxes()), (UNKNOWN_VIEW, boxes())]
+            screen.start = [(UNKNOWN_VIEW, boxes())]
             marks['at'] = clock()
         fired = self.interrupt(driver, self.returning_at(MENU), then=freeze)
         report, after = self.run_daily(task, clock)
@@ -1286,6 +1190,27 @@ class InspectRejectionTests(unittest.TestCase):
             self.assertNotIn('玩家甲', line)
             self.assertNotIn('UID', line)
         return view, rejection(logs), logs
+
+    def test_daily_income_requires_exactly_one_status_icon(self):
+        from ok import Box
+        from src.daily_flow.modules.estate import _read_estate
+
+        icons = {'title': Box(51, 41, 43, 45), 'ready': Box(277, 103, 35, 23)}
+        def match(key, **kwargs):
+            icon = icons.get(key.removeprefix('sp_auto_estate_'))
+            return [icon] if icon else []
+
+        task = SimpleNamespace(executor=SimpleNamespace(feature_set=None), find_feature=match)
+        view, found, _ = _read_estate(task, self.image())
+        self.assertTrue(view.available)
+        self.assertIsNotNone(estate_run.button(INCOME, found))
+        icons['cooldown'] = Box(204, 103, 31, 23)
+        self.assertEqual(_read_estate(task, self.image())[0], UNKNOWN_VIEW)
+        del icons['ready']
+        view, _, reason = _read_estate(task, self.image())
+        self.assertEqual((view.page, view.available, reason), (ESTATE, False, ''))
+        del icons['cooldown']
+        self.assertTrue(_read_estate(task, self.image())[2])
 
     def test_ready_and_cooldown_pages_have_no_rejection(self):
         view, reason, logs = self.check(self.image(), self.words())
