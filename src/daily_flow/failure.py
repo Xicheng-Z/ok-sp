@@ -497,6 +497,7 @@ _TYPES = {
     'PendingOperationError': (Kind.UNCLEAR, '待核验记录异常，无法确认操作是否已发出', ''),
     'InputUnclear': (Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
     'InputNotSent': (Kind.NOT_SUBMITTED, '子会话没有发出这次操作', '查看是否有遮挡、手动操作或子会话断开，再决定是否继续'),
+    'AgentChanged': (Kind.STOPPED, '子会话或 agent 已更换', '确认子会话里没有按住的键，再重新启动任务'),
     'LeaseBusy': (Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动'),
     'UnstableEvidence': (Kind.UNRECOGNIZED, '未取得连续一致的页面', ''),
     'TaskDisabledException': (Kind.TAKEOVER, '任务已手动停止', ''),
@@ -566,7 +567,7 @@ def safe_note(text) -> str:
         if marker:
             parts[index] = marker
     text = ''.join(parts)
-    for name in ('InputUnclear', 'InputNotSent'):  # 部分模块只写子会话异常的类型名
+    for name in ('InputUnclear', 'InputNotSent', 'AgentChanged'):  # 部分模块只写子会话异常的类型名
         text = text.replace(name, _TYPES[name][1])
     return text
 

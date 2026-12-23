@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from src import child_session_runtime as rt
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.failure import Kind, coffee_result, error_cause, note_cause
+from src.daily_flow.failure import Kind, coffee_result, error_cause, note_cause, safe_note
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import report_failure, result_rows
 from src.daily_flow.actions import WindowLeaseManager
@@ -151,6 +151,7 @@ class WordingTests(unittest.TestCase):
                 cause = note_cause(text)
                 self.assertEqual((cause.kind, cause.reason), (Kind.UNCLEAR, UNCLEAR_INPUT))
         self.assertEqual(note_cause('InputNotSent，本项已停止').kind, Kind.NOT_SUBMITTED)
+        self.assertEqual(safe_note('AgentChanged，本项已停止'), '子会话或 agent 已更换，本项已停止')
 
     def test_standalone_tasks_do_not_call_it_a_takeover(self):
         from src.daily_flow.modules.detective import stop_reason

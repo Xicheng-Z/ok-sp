@@ -86,37 +86,78 @@ class InputUnclear(RuntimeError):
     """命令已发出，但不知道是否生效。不得重发。"""
 
 
-# 只读核验和松开可以安全重复，沿用 AgentClient.call 的断线重发。
-_REPEATABLE = ("ok_probe", "key_up", "mouse_up")
-_CLIENT_MEMBERS = ("_lock", "_connect", "_sock", "_reader", "close")
+class AgentChanged(RuntimeError):
+    """当前 agent 不是驱动创建时核验的那一个。session_changed 表示连子会话也换了。"""
+
+    def __init__(self, session_changed):
+        super().__init__("子会话已更换，不再操作原来的子会话。" if session_changed
+                         else "子会话 agent 已更换，不再操作。")
+        self.session_changed = session_changed
 
 
-def _send_once(client, cmd, kwargs):
-    """发送一次输入命令并返回应答。
+_CLIENT_MEMBERS = ("_lock", "_connect", "_sock", "_reader", "_agent", "agent_info", "close")
+MANUAL_INPUT = "检测到手动按键或鼠标操作，停止子会话输入"
 
-    AgentClient.call 在断线或 15 秒超时后会重发同一命令，而 agent 可能已经执行过。
-    ok-script 3.0.26 没有不重发的公开接口，这里直接用它的连接；成员缺失时拒绝发送。
+
+def _connect_same_agent(client, identity):
+    """连接并确认对端仍是 identity 中的 agent 和子会话。须持有 client._lock，随后在同一连接上发送。"""
+    client._connect()
+    info = client.agent_info() or {}
+    pid, session = info.get("pid"), info.get("session")
+    if pid is None or session is None or client._agent != (pid, info.get("port")):
+        raise RuntimeError("无法确认子会话 agent 身份。")
+    if (pid, session) != (identity.agent_pid, identity.session):
+        raise AgentChanged(session != identity.session)
+
+
+def _exchange(client, cmd, kwargs):
+    from ok.child_session import protocol
+    protocol.send_message(client._sock, dict(kwargs, cmd=cmd))
+    return protocol.read_message(client._reader)[0]
+
+
+def _disconnect(client):
+    # 必须断开：迟到的应答不能被当成下一条命令的应答。
+    # 先关读取端，否则异常引用着它，套接字要等异常释放后才真正关闭。
+    if client._reader is not None:
+        client._reader.close()
+    client.close()
+
+
+def _send_once(client, identity, cmd, kwargs):
+    """向 identity 对应的 agent 发送一次输入命令并返回应答。
+
+    AgentClient.call 在断线或 15 秒超时后会重发同一命令，而 agent 可能已经执行过；重连时也可能换成另一个
+    agent。ok-script 3.0.26 没有不重发的公开接口，这里直接用它的连接；成员缺失时拒绝发送。
     """
     if not all(hasattr(client, name) for name in _CLIENT_MEMBERS):
         raise InputNotSent(f"子会话命令 {cmd} 未发送：当前 ok-script 版本的连接接口不兼容。")
-    from ok.child_session import protocol
     with client._lock:
         try:
-            client._connect()
+            _connect_same_agent(client, identity)
         except Exception as exc:
-            client.close()
+            _disconnect(client)
             raise InputNotSent(f"子会话命令 {cmd} 未发送，无法连接 agent: {exc}") from exc
         try:
-            protocol.send_message(client._sock, dict(kwargs, cmd=cmd))
-            return protocol.read_message(client._reader)[0]
+            return _exchange(client, cmd, kwargs)
         except BaseException as exc:
-            # 必须断开：迟到的应答不能被当成下一条命令的应答。
-            # 先关读取端，否则异常引用着它，套接字要等异常释放后才真正关闭。
-            client._reader.close()
-            client.close()
+            _disconnect(client)
             if not isinstance(exc, Exception):
                 raise
             raise InputUnclear(f"子会话命令 {cmd} 结果不明，未重发，已停止: {exc}") from exc
+
+
+def _send_release(client, identity, cmd, kwargs):
+    """松开可以重复发送，断线后重试一次；每次重连都重新确认仍是按下时的 agent。"""
+    with client._lock:
+        for attempt in (1, 2):
+            try:
+                _connect_same_agent(client, identity)
+                return _exchange(client, cmd, kwargs)
+            except BaseException as exc:
+                _disconnect(client)
+                if attempt == 2 or not isinstance(exc, (OSError, ValueError)):
+                    raise
 
 
 def _timed_out(exc):
@@ -154,6 +195,7 @@ class ChildInputBase:
         self._held_keys = set()
         self._held_buttons = set()
         self._stalled = set()  # 松开时 agent 超时未应答的键，恢复应答前不反复等待
+        self._replaced = None  # 松开时发现 agent 已更换的 AgentChanged；记录保留给适配器处理
         self._unclear = None  # 结果不明的命令名；之后本驱动不再发送输入
         self._closed = False
         self._training_scrolled = False
@@ -204,9 +246,14 @@ class ChildInputBase:
         # 关闭后只允许释放：销毁可能发生在另一线程的核验与按下之间。
         if self._closed and cmd not in ("key_up", "mouse_up"):
             raise InputNotSent("子会话输入驱动已关闭。")
-        if cmd in _REPEATABLE:
+        if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
             try:
-                reply = self.adapter.client.call(cmd, **kwargs)
+                if cmd == "ok_probe":
+                    reply = self.adapter.client.call(cmd, **kwargs)
+                else:
+                    reply = _send_release(self.adapter.client, self.identity, cmd, kwargs)
+            except AgentChanged:
+                raise
             except Exception as exc:
                 raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
             if not isinstance(reply, dict) or reply.get("error"):
@@ -215,7 +262,7 @@ class ChildInputBase:
             if self._unclear:
                 raise InputNotSent("上一次子会话输入结果不明，本驱动不再发送输入。")
             try:
-                reply = _send_once(self.adapter.client, cmd, kwargs)
+                reply = _send_once(self.adapter.client, self.identity, cmd, kwargs)
                 if not isinstance(reply, dict):
                     raise InputUnclear(f"子会话命令 {cmd} 结果不明: {reply}")
                 error = reply.get("error")
@@ -291,7 +338,7 @@ class ChildInputBase:
         allowed = set(allowed_vk)
         for vk in probe.get("down") or []:
             if vk not in allowed:
-                raise RuntimeError("检测到手动按键或鼠标操作，停止子会话输入")
+                raise RuntimeError(MANUAL_INPUT)
 
     def _require_front(self, probe, *, check_blocked=True, held=None):
         self._validate_probe(probe)
@@ -343,8 +390,12 @@ class ChildInputBase:
         except Exception as exc:
             if _timed_out(exc):
                 self._stalled.add(name)
+            self._replaced = exc if isinstance(exc, AgentChanged) else None
             raise
         held.discard(name)
+
+    def held_names(self):
+        return sorted(self._held_keys | self._held_buttons)
 
     def release_all(self, suppress=False, *, retry_stalled=False):
         errors = []
@@ -912,11 +963,29 @@ class ChildSessionAdapter:
         # 释放要拿驱动锁，不在适配器锁内进行。
         with self._lock:
             finished = [item for item in self._drivers if item not in monitors]
-        released = [item for item in finished if item.release_all(suppress=True, retry_stalled=True)]
+        settled, replaced = [], []
+        for item in finished:
+            if item.release_all(suppress=True, retry_stalled=True):
+                settled.append(item)
+            elif item._replaced is not None:
+                # 现在按着的键可能是用户的，不发送松开。原子会话已不在：按键随它消失，直接放弃。
+                # 只换了 agent：键可能仍按着，保留到新驱动确认没有按键为止。
+                (settled if item._replaced.session_changed else replaced).append(item)
+                from ok.util.logger import Logger
+                Logger.get_logger(__name__).warning(
+                    f'{item._replaced} 未松开上次记录的 {"、".join(item.held_names())}')
         with self._lock:
-            self._drivers = [item for item in self._drivers if item not in released]
-        driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
+            self._drivers = [item for item in self._drivers if item not in settled]
+        try:
+            driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
+        except RuntimeError as exc:
+            if replaced and str(exc) == MANUAL_INPUT:
+                names = "、".join(sorted({name for item in replaced for name in item.held_names()}))
+                raise RuntimeError(f"{MANUAL_INPUT}。子会话 agent 已更换，上次按住的 {names} 可能没有松开；"
+                                   "请在子会话内按一下再松开，然后重新启动任务。") from exc
+            raise
         with self._lock:
+            self._drivers = [item for item in self._drivers if item not in replaced]
             self._drivers.append(driver)
         return driver
 
@@ -1500,7 +1569,8 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             if driver in monitors:
                 monitors.remove(driver)
             with adapter._lock:
-                if driver in adapter._drivers:
+                # 仍有未松开的键时留着，下一个驱动创建前再处理。
+                if driver in adapter._drivers and not driver.held_names():
                     adapter._drivers.remove(driver)
     adapter._ok_title_entered_pid = None
     if wait:

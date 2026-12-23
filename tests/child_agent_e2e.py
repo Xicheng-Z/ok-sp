@@ -132,28 +132,8 @@ class Session:
         desk.reset()
         self.lose, self.stall, self.mute, self.seen = {}, {}, set(), []
         self.finish = threading.Event()
-        self.agent = agent_server.Agent(STATE.name, lambda *parts: None)
-        self.agent.window.configure({'exe': rt.GAME_EXE, 'hwnd_class': rt.GAME_CLASS})
-        real = self.agent.handle
-
-        def handle(cmd, req):
-            self.seen.append(cmd)
-            if cmd in self.stall:
-                self.stall[cmd].wait(10)
-            reply = real(cmd, req)
-            if self.lose.get(cmd, 0) > 0:
-                self.lose[cmd] -= 1
-                raise SystemExit
-            if cmd in self.mute:
-                self.finish.wait(10)
-            return reply
-        self.agent.handle = handle
-        self.server = socket.create_server(('127.0.0.1', 0))
-        self.threads, self.conns = [], []
-        self.accepting = threading.Thread(target=self.accept)
-        self.accepting.start()
-        protocol.write_json(protocol.agent_file(STATE.name), {
-            'port': self.server.getsockname()[1], 'token': self.agent.token, 'pid': 1, 'session': 2})
+        self.threads, self.conns, self.listeners = [], [], []
+        self.start_agent(os.getpid(), 2)
         self.client = ok_client.AgentClient(STATE.name)
         window = SimpleNamespace(hwnd=0, visible_monitors=[], is_child_session=True)
         capture = SimpleNamespace(client=self.client, hwnd_window=window, capture_hwnd=0)
@@ -161,23 +141,56 @@ class Session:
         self.driver = self.adapter.foreground_input()
         self.seen.clear()
 
-    def accept(self):
+    def start_agent(self, pid, session):
+        """启动 agent 并写状态文件；再次调用即换成另一个 agent，原有连接断开。"""
+        for conn in self.conns:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.agent = agent_server.Agent(STATE.name, lambda *parts: None)
+        self.agent.window.configure({'exe': rt.GAME_EXE, 'hwnd_class': rt.GAME_CLASS})
+        self.agent.session = session
+        real = self.agent.handle
+
+        def handle(cmd, req):
+            self.seen.append(cmd)
+            if cmd in self.stall:
+                self.stall[cmd].wait(10)
+            reply = real(cmd, req)
+            if cmd == 'ok_probe':
+                reply[0]['agent_pid'] = pid
+            if self.lose.get(cmd, 0) > 0:
+                self.lose[cmd] -= 1
+                raise SystemExit
+            if cmd in self.mute:
+                self.finish.wait(10)
+            return reply
+        self.agent.handle = handle
+        server = socket.create_server(('127.0.0.1', 0))
+        accepting = threading.Thread(target=self.accept, args=(server, self.agent))
+        self.listeners.append((server, accepting))
+        accepting.start()
+        protocol.write_json(protocol.agent_file(STATE.name), {
+            'port': server.getsockname()[1], 'token': self.agent.token, 'pid': pid, 'session': session})
+
+    def accept(self, server, agent):
         while True:
             try:
-                conn, _ = self.server.accept()
+                conn, _ = server.accept()
             except OSError:
                 return
             if self.finish.is_set():
                 conn.close()
                 return
-            thread = threading.Thread(target=self.serve, args=(conn,))
+            thread = threading.Thread(target=self.serve, args=(conn, agent))
             self.conns.append(conn)
             self.threads.append(thread)
             thread.start()
 
-    def serve(self, conn):
+    def serve(self, conn, agent):
         try:
-            self.agent.serve_connection(conn)
+            agent.serve_connection(conn)
         except SystemExit:
             try:
                 conn.shutdown(socket.SHUT_RDWR)
@@ -189,10 +202,11 @@ class Session:
         for event in self.stall.values():
             event.set()
         self.client.close()
-        with socket.create_connection(self.server.getsockname()):
-            pass  # 唤醒 accept
-        self.accepting.join(5)
-        self.server.close()
+        for server, accepting in self.listeners:
+            with socket.create_connection(server.getsockname()):
+                pass  # 唤醒 accept
+            accepting.join(5)
+            server.close()
         for conn in self.conns:
             try:
                 conn.shutdown(socket.SHUT_RDWR)
@@ -204,7 +218,7 @@ class Session:
                 socket.close(fd)
         for thread in self.threads:
             thread.join(5)
-        alive = [thread for thread in (self.accepting, *self.threads) if thread.is_alive()]
+        alive = [thread for thread in (*(item[1] for item in self.listeners), *self.threads) if thread.is_alive()]
         if alive:
             raise AssertionError(f'未结束的线程：{alive}')
 
@@ -383,6 +397,49 @@ class RealAgentTests(unittest.TestCase):
         session.adapter.hwnd_window.visible_monitors.remove(session.driver)
         session.adapter.foreground_input()
         self.assertEqual((desk.down, session.driver._held_keys), (set(), set()))
+
+    def leave_held(self):
+        """上一任务按住 W 后松开失败（agent 未应答），任务已退出。"""
+        session = self.session()
+        hold(session, 'w')
+        real = session.agent.handle
+        session.agent.handle = lambda cmd, req: (
+            ({'error': 'key_up failed'}, None) if cmd == 'key_up' else real(cmd, req))
+        self.assertFalse(session.driver.release_all(suppress=True))
+        session.agent.handle = real
+        session.adapter.hwnd_window.visible_monitors.remove(session.driver)
+        session.seen.clear()
+        return session
+
+    def test_same_agent_gets_the_saved_release(self):
+        session = self.leave_held()
+        session.adapter.foreground_input()
+        self.assertEqual((desk.down, session.driver._held_keys), (set(), set()))
+
+    def test_replacement_agent_leaves_the_users_key_alone(self):
+        pid = os.getpid()
+        for name, new_pid, new_session in (('agent', pid + 1, 2), ('session', pid + 1, 3), ('same pid', pid, 3)):
+            with self.subTest(name=name):
+                session = self.leave_held()
+                log = list(desk.log)
+                session.start_agent(new_pid, new_session)  # desk.down 中的 W 现在由用户按着
+                with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                    session.adapter.foreground_input()
+                self.assertEqual((desk.down, desk.log), ({87}, log))
+                self.assertNotIn('key_up', session.seen)
+                desk.down.clear()
+                second = session.adapter.foreground_input()
+                self.assertEqual(session.adapter._drivers, [second])
+
+    def test_agent_replaced_between_the_check_and_the_release(self):
+        session = self.session()
+        hold(session, 'w')
+        self.assertTrue(session.driver.check())
+        session.start_agent(os.getpid() + 1, 2)
+        with self.assertRaises(rt.AgentChanged):
+            session.driver.send_key_up('w')
+        self.assertEqual(desk.down, {87})
+        self.assertNotIn('key_up', session.seen)
 
     def test_release_works_again_once_the_agent_answers(self):
         session = self.session()

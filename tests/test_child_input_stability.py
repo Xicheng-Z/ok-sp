@@ -144,7 +144,7 @@ class ChildReleaseTests(unittest.TestCase):
     def test_every_failed_check_releases_two_keys_and_a_button(self):
         changes = {
             'focus': {'foreground': False}, 'latched': {'safety_stop': True},
-            'window': {'hwnd': 202, 'match_hwnds': [202]}, 'agent': {'agent_pid': 13},
+            'window': {'hwnd': 202, 'match_hwnds': [202]},
             'gone': {'exists': False}, 'outside': {'cursor_inside': False}, 'covered': {'cursor_on_game': False},
         }
         for name in (*changes, 'takeover', 'f10', 'probe_lost'):
@@ -180,7 +180,7 @@ class ChildReleaseTests(unittest.TestCase):
             with self.subTest(name=name):
                 adapter, client, driver = self.make()
                 driver.mouse_down(100, 200)
-                client.refused['mouse_up'] = 1
+                client.refused['mouse_up'] = 2  # 松开自身会重试一次，两次都失败才算失败
                 if name == 'mouse_up':
                     with self.assertRaisesRegex(RuntimeError, 'mouse_up'):
                         leave(adapter, driver)
@@ -193,7 +193,7 @@ class ChildReleaseTests(unittest.TestCase):
         driver.send_key_down('w')
         driver.send_key_down('d')
         driver.mouse_down(100, 200)
-        client.refused['key_up'] = 1  # 第一个键失败，其余仍要松开
+        client.refused['key_up'] = 2  # 第一个键失败，其余仍要松开
         with self.assertRaisesRegex(RuntimeError, '释放失败'):
             driver.release_all()
         self.assertEqual((driver._held_keys, client.state['down']), ({'d'}, [68]))
@@ -219,7 +219,7 @@ class ChildReleaseTests(unittest.TestCase):
     def test_next_task_releases_keys_the_last_task_could_not(self):
         adapter, client, driver = self.make()
         driver.send_key_down('w')
-        client.refused['key_up'] = 2
+        client.refused['key_up'] = 4
         with self.assertRaises(RuntimeError):
             driver.send_key_up('w')
         self.assertEqual(client.state['down'], [87])
@@ -227,6 +227,102 @@ class ChildReleaseTests(unittest.TestCase):
         second = adapter.foreground_input()
         self.assert_released(client, driver)
         self.assertEqual(adapter._drivers, [second])
+
+    def leave_held(self, key='w'):
+        """上一任务按住 key 后松开失败，任务已退出。"""
+        adapter, client, driver = self.make()
+        self.press(driver, key)
+        client.refused['key_up'] = client.refused['mouse_up'] = 99
+        self.assertFalse(driver.release_all(suppress=True))
+        client.refused.clear()
+        adapter.hwnd_window.visible_monitors.remove(driver)
+        client.calls.clear()
+        return adapter, client, driver
+
+    def test_replaced_agent_never_gets_the_saved_release(self):
+        for key, vk, cmd in (('w', 87, 'key_up'), ('left', 1, 'mouse_up')):
+            for change, said in (({'agent_pid': 13}, '可能没有松开'), ({'session': 3}, '手动按键'),
+                                 ({'agent_pid': 13, 'session': 3}, '手动按键')):
+                with self.subTest(key=key, change=change):
+                    adapter, client, driver = self.leave_held(key)
+                    client.owned.clear()
+                    client.state.update(change)
+                    for _ in range(2):  # 用户一直按着就一直拒绝
+                        with self.assertRaisesRegex(RuntimeError, said):
+                            adapter.foreground_input()
+                    self.assertEqual(client.state['down'], [vk])
+                    self.assertNotIn(cmd, client.names())
+                    client.state['down'].clear()
+                    second = adapter.foreground_input()  # 键已松开：不再受旧记录影响
+                    self.assertEqual(adapter._drivers, [second])
+                    self.assertNotIn(cmd, client.names())
+
+    def test_new_session_drops_the_old_record_at_once(self):
+        adapter, client, driver = self.leave_held()
+        client.state.update(session=3)
+        with self.assertRaisesRegex(RuntimeError, '手动按键'):
+            adapter.foreground_input()
+        self.assertNotIn(driver, adapter._drivers)
+
+    def test_replaced_agent_during_a_task_gets_no_release(self):
+        for change in ({'agent_pid': 13}, {'session': 3}):
+            for name, leave in {'check': lambda a, d: d.check(), 'up': lambda a, d: d.send_key_up('w'),
+                                'release_all': lambda a, d: d.release_all(),
+                                'destroy': lambda a, d: a.on_destroy()}.items():
+                with self.subTest(change=change, name=name):
+                    adapter, client, driver = self.make()
+                    driver.send_key_down('w')
+                    driver.mouse_down(100, 200)
+                    client.state.update(change)
+                    client.calls.clear()
+                    try:
+                        leave(adapter, driver)
+                    except RuntimeError:
+                        pass
+                    else:
+                        self.assertEqual(name, 'destroy')
+                    self.assertFalse({'key_up', 'mouse_up'} & set(client.names()))
+                    self.assertEqual(client.state['down'], [87, 1])
+
+    def test_input_never_reaches_an_agent_that_replaced_the_checked_one(self):
+        _, client, driver = self.make()
+        client.hooks['move'] = lambda: client.state.update(agent_pid=13)
+        with self.assertRaises(RuntimeError):
+            driver.click_client('activity_hand', (600, 460), lambda: None)
+        _, client, driver = self.make()
+
+        def probe(*args):  # 核验通过后、按下之前更换
+            reply = original_probe(*args)
+            client.state.update(agent_pid=13)
+            return reply
+        original_probe, driver._probe = driver._probe, probe
+        with self.assertRaises(rt.InputNotSent):
+            driver.send_key_down('w')
+        self.assertEqual((client.landed, driver._held_keys), ([], set()))
+
+    def test_unreachable_agent_keeps_the_record(self):
+        adapter, client, driver = self.leave_held()
+        client.refused = dict.fromkeys(('ok_probe', 'key_up'), 99)
+        with self.assertRaisesRegex(RuntimeError, 'ok_probe'):
+            adapter.foreground_input()
+        self.assertEqual((driver._held_keys, client.state['down']), ({'w'}, [87]))
+        self.assertIn(driver, adapter._drivers)
+        client.refused = {}
+        adapter.foreground_input()  # 同一 agent 恢复后补松
+        self.assert_released(client, driver)
+
+    def test_title_click_that_could_not_release_is_kept_for_the_next_driver(self):
+        adapter, client, _ = self.make()
+        client.hooks['click'] = lambda: client.state['down'].append(1)
+        client.refused = {'click': 1, 'mouse_up': 99}
+        with patch.object(rt, '_task_needs_title_entry', return_value=True), \
+                patch.object(rt, '_title_entry_snapshot', return_value=True):
+            with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
+                rt.ensure_title_entered(adapter, SimpleNamespace(next_frame=object))
+        self.assertEqual(client.state['down'], [1])
+        client.refused = {}
+        adapter.foreground_input()
+        self.assertEqual(client.state['down'], [])
 
     def test_running_driver_is_not_released_by_a_new_one(self):
         adapter, client, driver = self.make()

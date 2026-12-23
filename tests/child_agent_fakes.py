@@ -40,14 +40,19 @@ class WireClient:
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._sock = self._reader = None
+        self._sock = self._reader = self._agent = None
+
+    def agent_info(self):
+        return {'pid': self.state['agent_pid'], 'port': self.state['agent_pid'], 'session': self.state['session']}
 
     def _connect(self):
-        if self._sock is None:
+        info = self.agent_info()
+        if self._sock is None or self._agent != (info['pid'], info['port']):
             self._sock = self._reader = _Wire(self)
+            self._agent = info['pid'], info['port']
 
     def close(self):
-        self._sock = self._reader = None
+        self._sock = self._reader = self._agent = None
 
 
 def _vks(key):

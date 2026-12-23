@@ -4,9 +4,12 @@ import json
 import socket
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src import child_session_runtime as rt
+
+AGENT = SimpleNamespace(agent_pid=1, session=2)
 
 
 class Server:
@@ -75,7 +78,7 @@ class SendOnceTests(unittest.TestCase):
         from ok.child_session import client as ok_client
         server = Server(*script)
         client = ok_client.AgentClient('unused')
-        client.agent_info = lambda: {'port': server.port, 'token': 't', 'pid': 1}
+        client.agent_info = lambda: {'port': server.port, 'token': 't', 'pid': 1, 'session': 2}
         self.addCleanup(server.close)
         self.addCleanup(client.close)
         return server, client, ok_client
@@ -85,7 +88,7 @@ class SendOnceTests(unittest.TestCase):
         server, client, _ = self.connect()
         for name in rt._CLIENT_MEMBERS:
             self.assertTrue(hasattr(client, name), name)
-        self.assertEqual(rt._send_once(client, 'click', {'x': 1})['for'], 'click')
+        self.assertEqual(rt._send_once(client, AGENT, 'click', {'x': 1})['for'], 'click')
         self.assertEqual(server.seen, [{'x': 1, 'cmd': 'click'}])
         self.assertEqual(client.call('ok_probe')['for'], 'ok_probe')  # 与 call 共用连接
 
@@ -94,14 +97,14 @@ class SendOnceTests(unittest.TestCase):
             with self.subTest(name=name):
                 present = {member: None for member in rt._CLIENT_MEMBERS if member != name}
                 with self.assertRaisesRegex(rt.InputNotSent, '不兼容'):
-                    rt._send_once(type('Client', (), present)(), 'click', {})
+                    rt._send_once(type('Client', (), present)(), AGENT, 'click', {})
 
     def test_lost_or_broken_reply_is_unclear_and_sent_once(self):
         for step in ('drop', 'junk'):
             with self.subTest(step=step):
                 server, client, _ = self.connect(step)
                 with self.assertRaisesRegex(rt.InputUnclear, '未重发'):
-                    rt._send_once(client, 'click', {})
+                    rt._send_once(client, AGENT, 'click', {})
                 self.assertIsNone(client._sock)
                 self.assertEqual([r['cmd'] for r in server.seen], ['click'])
 
@@ -110,22 +113,56 @@ class SendOnceTests(unittest.TestCase):
         server, client, ok_client = self.connect(late)
         with patch.object(ok_client, 'CALL_TIMEOUT', 1.5):
             with self.assertRaises(rt.InputUnclear) as caught:
-                rt._send_once(client, 'click', {})
+                rt._send_once(client, AGENT, 'click', {})
             self.assertTrue(rt._timed_out(caught.exception))
         late.set()
         self.assertEqual(client.call('ok_probe')['for'], 'ok_probe')
         self.assertEqual([r['cmd'] for r in server.seen], ['click', 'ok_probe'])
 
+    def test_release_is_retried_only_on_the_same_agent(self):
+        server, client, _ = self.connect('drop')
+        self.assertEqual(rt._send_release(client, AGENT, 'key_up', {'key': 'w'})['for'], 'key_up')
+        self.assertEqual([r['cmd'] for r in server.seen], ['key_up', 'key_up'])
+
+    def test_reconnect_to_another_agent_gets_nothing(self):
+        for pid, session, session_changed in ((9, 2, False), (1, 3, True), (9, 3, True)):
+            with self.subTest(pid=pid, session=session):
+                old, client, _ = self.connect('drop')
+                new = Server()
+                self.addCleanup(new.close)
+                infos = [{'port': old.port, 'token': 't', 'pid': 1, 'session': 2}]
+                client.agent_info = lambda: infos[-1]
+                real = client.close
+
+                def close():  # 第一次发送断线后，agent 已换成另一个
+                    real()
+                    infos.append({'port': new.port, 'token': 't', 'pid': pid, 'session': session})
+                client._connect()
+                client.close = close
+                with self.assertRaises(rt.AgentChanged) as caught:
+                    rt._send_release(client, AGENT, 'key_up', {'key': 'w'})
+                self.assertEqual(caught.exception.session_changed, session_changed)
+                with self.assertRaises(rt.InputNotSent):
+                    rt._send_once(client, AGENT, 'click', {})
+                self.assertEqual(([r['cmd'] for r in old.seen], new.seen), (['key_up'], []))
+
+    def test_unidentified_agent_gets_nothing(self):
+        server, client, _ = self.connect()
+        client.agent_info = lambda: {'port': server.port, 'token': 't', 'pid': 1}
+        with self.assertRaisesRegex(RuntimeError, '无法确认'):
+            rt._send_release(client, AGENT, 'key_up', {'key': 'w'})
+        self.assertEqual(server.seen, [])
+
     def test_failure_before_sending_is_definite(self):
         from ok.child_session import client as ok_client
         with socket.create_server(('127.0.0.1', 0)) as unused:
             port = unused.getsockname()[1]
-        for info in (None, {'port': port, 'token': 't', 'pid': 1}):
+        for info in (None, {'port': port, 'token': 't', 'pid': 1, 'session': 2}):
             with self.subTest(info=bool(info)):
                 client = ok_client.AgentClient('unused')
                 client.agent_info = lambda info=info: info
                 with self.assertRaisesRegex(rt.InputNotSent, '未发送'):
-                    rt._send_once(client, 'click', {})
+                    rt._send_once(client, AGENT, 'click', {})
 
 
 if __name__ == '__main__':
