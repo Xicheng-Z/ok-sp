@@ -385,7 +385,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
-        lacking = f"（缺少：{state['missing']}）" if state.get('missing') else ''
+        lacking = '，'.join(filter(None, (state.get('missing') and f"缺少：{state['missing']}", state.get('unread'))))
+        lacking = f'（{lacking}）' if lacking else ''
         if state.get('exit_block') != exit_block:
             # 只在原因变化时写一次。原因还在时，占住下面「等待牌局动画」的提示，不让它盖掉。
             exit_block = state.get('exit_block')
@@ -1022,10 +1023,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             if current != state:
                                 if player.evidence_gap(current, state):
                                     more = f'，已补读 {looked} 张新帧' if looked else ''
+                                    # 停止文字按「目标：证据」归类，牌位说明里不再出现冒号。
+                                    slot = (current.get('unread') or '').replace('：', '，')
+                                    lack = current['missing'] + (f'（{slot}）' if slot else '')
                                     raise RuntimeError(f"红藤点击前牌桌证据不足，未点击（{label}："
-                                                       f"{current['missing']}未确认{more}）")
+                                                       f"{lack}未确认{more}）")
                                 detail = (current.get('reason') or current['page'] if not current.get('missing')
                                           else '手牌、抬起的牌或剩余次数已变化')
+                                if current.get('unread'):
+                                    detail += f"，{current['unread']}"
                                 raise RuntimeError(f'红藤牌面或选中位置变化，未提交（{label}：{detail}）')
                             return
                         if page == 'result':

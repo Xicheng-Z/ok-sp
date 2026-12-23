@@ -9,7 +9,7 @@ from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, sco
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
-    card_center_x, discard_confirmed, discard_count, read_hand, selection_matches,
+    card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
@@ -339,6 +339,7 @@ class Player:
         else:
             missing += [name for name, value in (('弃牌剩余次数', discards), ('出牌剩余次数', plays)) if value is None]
         return {'data': data, 'discards': discards, 'plays': plays, 'missing': '、'.join(missing),
+                'unread': '' if data else unread_reason(frame, count, match),
                 'seen': {'cards': data[0] if data else None, 'selected': data[1] if data else None,
                          'discards': discards, 'plays': plays}}
 
@@ -596,7 +597,8 @@ class Player:
         review = (self._review_table(frame, match, count)
                   if order and not discard and count is not None and not edge else None)
         def gap(missing):
-            return {'page': 'unknown', 'missing': missing, 'seen': review['seen']}
+            why = review['unread']
+            return {'page': 'unknown', 'missing': missing, 'seen': review['seen'], **({'unread': why} if why else {})}
         if review and not review['missing']:
             table = True
         if count is None or not table:
@@ -613,7 +615,8 @@ class Player:
                 self.wait_phase = 'count'
             return unknown
         if not data:
-            return {'page': 'unknown', 'reason': '手牌未读全'}
+            why = unread_reason(frame, count, match)
+            return {'page': 'unknown', 'reason': '手牌未读全', **({'unread': why} if why else {})}
         cards, raised = data
         active = bool(raised)
         if not review and not _play_ready(match, active):

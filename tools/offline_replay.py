@@ -9,7 +9,7 @@
   python -I tools/offline_replay.py combat 素材.mp4 --client 0 0 1920 1080 [--start 30 --end 60]
 
 vine-table：逐张单帧核对红藤牌桌，给出各项证据得分、逐牌位的读牌结果，
-以及「弃牌」局部复核（#187）和重复牌面（#196）改前、改后的判定。
+以及「弃牌」局部复核（#187）和重复牌面（#196）、牌顶亮底（#198）改前、改后的判定。
 不含动作，也不输出文件名、牌面或分数。
 
 素材：录像文件（.mp4/.mov/.mkv/.avi/.webm），图片目录（按文件名排序，需 --fps），
@@ -421,13 +421,18 @@ def table_images(source, box):
 
 
 def table_slots(image, hand_size, hit):
-    """逐牌位的读牌结果，不含牌面。改前：同牌面的牌出现第二次时整手拒绝（#196 之前的规则）。"""
+    """逐牌位的读牌结果，不含牌面。改前：牌顶超出容差（#198 之前）或同牌面的牌
+    出现第二次（#196 之前）时整手拒绝。"""
     from src.daily_flow.modules import vine_recog
     rows, stopped = vine_recog.slot_report(image, hand_size, hit), False
     for row in rows or ():
         after = row.pop('结果')
         before = '未读到（整手已拒绝）' if stopped else after
-        if not stopped and '同牌面' in row:
+        if not stopped and after == '牌顶与牌角位置不一致':
+            before = '已读出'
+        elif not stopped and row['依据'] == '牌底、牌角和牌身':
+            before = '拒绝：牌顶不在抬起或落下的位置'
+        elif not stopped and '同牌面' in row:
             before = f"拒绝：与第 {row['同牌面']} 槽牌面相同"
         stopped = stopped or before not in ('已读出', '灰纹牌')
         row |= {'改前': before, '改后': after}
@@ -437,7 +442,7 @@ def table_slots(image, hand_size, hit):
 def table_report(images, features, hand_size=8):
     """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。
 
-    改前指 #187、#196 之前：没有弃牌按钮局部复核，且手牌中有两张牌面相同时整手拒绝。"""
+    改前指 #187、#196、#198 之前：没有弃牌按钮局部复核，手牌中有两张牌面相同或一张牌顶超出容差时整手拒绝。"""
     from unittest.mock import patch
     from src.daily_flow.activities import Feature, unique_hit
     from src.daily_flow.modules import vine, vine_recog
@@ -463,7 +468,9 @@ def table_report(images, features, hand_size=8):
         with patch.object(vine, '_text', new=text), \
                 patch.object(vine.Player, '_known_discards', new=lambda self: known), \
                 (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)), \
-                (nullcontext() if review else patch.object(vine, 'read_hand', new=unique_only)):
+                (nullcontext() if review else patch.object(vine, 'read_hand', new=unique_only)), \
+                (nullcontext() if review else patch.object(vine_recog, '_rest_state', new=lambda *args: (None, ''))), \
+                (nullcontext() if review else patch.object(vine_recog, 'CORNER_LIMIT', new=99)):
             try:
                 state = player.step(image, SimpleNamespace(), hit)
             except RuntimeError as error:

@@ -18,6 +18,11 @@ HAND_COUNTS = (8, 9, 11)
 TWIN_SHIFT = 10     # 两处牌角相对各自牌位的偏移之差（像素）
 TWIN_LEVEL = 20     # 两处牌角墨色、纸色之差（0～255）
 TWIN_DIM = 30       # 墨色与纸色同向变化（整张牌变暗或变亮）时纸色之差的上限；重影透出底色时两者反向
+# 牌顶被上方亮底连成一片时，改由牌角、牌身和牌底判断（#198），见 _rest_state。只在牌顶已超出容差时使用。
+RAISED_TOP, LOWERED_TOP = 742, 809
+REST_SHIFT = 4      # 牌角离停稳位置的纵向偏移（像素），比牌顶的 10 像素容差更严；移动中的牌会超出
+CORNER_LIMIT = 10   # 牌顶正常时牌角的纵向偏移上限，与牌顶容差相同；普通手牌也核对
+REST_PAPER, REST_INK = 225, 90      # 牌角纸色下限、墨色上限，排除半透明重影
 
 
 def _slot_x(count, i):
@@ -312,12 +317,55 @@ def _twin_conflict(one, other):
     return ''
 
 
+def _bottom(frame, x):
+    """牌底位置：落下的牌盖住 955～962 行，抬起的牌已离开。返回 'up'、'down' 或 None（两者都不像）。
+
+    取样与阈值沿用 selection_matches 对十一张牌的下缘核对。"""
+    strip = frame[955:963, x+25:x+55, :3]
+    white = (strip.min(axis=2) > 200).mean()
+    return 'down' if white >= .60 else 'up' if white < .10 else None
+
+
+def _top_off(top):
+    return top is not None and min(abs(top-RAISED_TOP), abs(top-LOWERED_TOP)) > 10
+
+
+def _rest_state(frame, x, top, templates):
+    """牌顶超出容差时，用不受上方亮底影响的证据判断牌是否停稳（#198）。返回 (是否抬起或 None, 冲突说明)。
+
+    只处理「检测到的牌顶偏高」：亮底接在牌顶上方。牌底先给出抬起或落下，牌角须停在该状态的位置、
+    明暗正常，牌头和牌身须从该状态的牌顶开始。任何一项不符都不采用，不参考相邻牌的高度。"""
+    side = _bottom(frame, x)
+    if side is None:
+        return None, '牌顶偏离，牌底位置不明'
+    up = side == 'up'
+    rest, y, group = ((RAISED_TOP, 764, templates['s']) if up else (LOWERED_TOP, 827, templates['r']))
+    if top > rest:
+        return None, '牌顶偏低，与牌底不符'
+    rank = _rank(frame, x, y, group)
+    if not rank:
+        return None, '牌顶偏离，牌底对应的位置没有牌角'
+    _, shift, ink, paper = _corner(frame, x, y, group[rank])
+    if abs(shift) > REST_SHIFT:
+        return None, '牌顶偏离，牌角也不在停稳位置'
+    if ink > REST_INK or paper < REST_PAPER:
+        return None, '牌顶偏离，牌角明暗异常'
+    body = frame[rest:rest+150, x-8:x+84, :3].min(axis=2) > 200
+    if body[:40, :75].mean() < .7 or body.mean() <= .5:
+        return None, '牌顶偏离，牌头或牌身不完整'
+    return up, ''
+
+
 def _read_slot(frame, hit, count, i, top, templates):
     """独立读一个牌位，返回 (牌面, 是否抬起, 未读出的原因)。牌面为 None 时整手不能使用。"""
     x = _slot_x(count, i)
     up = top is not None and top < 809 - 15
-    if top is not None and abs(top - (742 if up else 809)) > 10:
-        return None, up, '牌顶不在抬起或落下的位置'  # 发牌、抬起或落下途中
+    if _top_off(top):
+        # 发牌、抬起或落下途中，或亮底接在牌顶上方：只有其他证据一致时才继续。
+        rest, why = _rest_state(frame, x, top, templates)
+        if rest is None:
+            return None, up, why
+        up = rest
     y, prefix = (764, 's') if up else (827, 'r')
     suit = _suit(frame, x, y)
     if top is None and (suit or frame[753:777, x+29:x+62, :3].mean() > 210
@@ -335,6 +383,9 @@ def _read_slot(frame, hit, count, i, top, templates):
         return MASKED, up, ''
     if not rank or not suit:
         return None, up, '点数或花色未读出'
+    if abs(_corner(frame, x, y, templates[prefix][rank])[1]) > CORNER_LIMIT:
+        # 上方亮底可使移动中的牌看起来牌顶到位（#198）：牌角须在同一容差内。
+        return None, up, '牌顶与牌角位置不一致'
     return rank+suit, up, ''
 
 
@@ -396,7 +447,8 @@ def _scan(frame, hit, count):
 def slot_report(frame, count=8, hit=None):
     """逐槽诊断，供离线对照；不返回牌面，不授权点击。画面或模板不可用时返回 None。
 
-    hit 与 read_hand 相同；给出时同样核对模板与牌角的两种读法。"""
+    hit 与 read_hand 相同；给出时同样核对模板与牌角的两种读法。
+    「牌角」是读到的牌角相对停稳位置的偏移和明暗；没有采用的牌位也列出，便于看出是哪项证据不符。"""
     started = _start(frame, count)
     if not started:
         return None
@@ -407,20 +459,34 @@ def slot_report(frame, count=8, hit=None):
             face, up, why = _read_slot(frame, hit, count, i, top, templates)
         except RuntimeError as error:       # 同一牌角有多个匹配
             face, up, why = None, False, str(error)
-        row = {'槽': i+1, '牌顶': top, '抬起': up, '结果': '灰纹牌' if face == MASKED else '已读出' if face else why}
-        y, prefix = (764, 's') if up else (827, 'r')
+        x = _slot_x(count, i)
+        row = {'槽': i+1, '牌顶': top, '牌底': {'up': '抬起', 'down': '落下'}.get(_bottom(frame, x), '不明'),
+               '抬起': up if face else None,        # 没有读出的牌位不下结论
+               '依据': '未采用' if not face else '牌底、牌角和牌身' if _top_off(top) else '牌顶',
+               '结果': '灰纹牌' if face == MASKED else '已读出' if face else why}
         if face and face != MASKED:
             same = next((j for j, seen in slots.items() if seen[0] == face), None)
             if same is not None:
                 row['同牌面'] = same+1
-            row['牌角'] = dict(zip(('横偏', '纵偏', '墨色', '纸色'), _corner(
-                frame, _slot_x(count, i), y, templates[prefix][face[0]])))
+        for name, y, prefix in (('抬起', 764, 's'), ('落下', 827, 'r')):
+            rank = _rank(frame, x, y, templates[prefix])
+            if rank:
+                row.setdefault('牌角', {})[name] = dict(zip(
+                    ('横偏', '纵偏', '墨色', '纸色'), _corner(frame, x, y, templates[prefix][rank])))
         if face:
             slots[i] = face, up
         rows.append(row)
     for a, b, why in _twin_conflicts(frame, count, slots, templates):
-        rows[b]['结果'] = f'与第 {a+1} 槽{why}'
+        rows[b] |= {'结果': f'与第 {a+1} 槽{why}', '抬起': None, '依据': '未采用'}
     return rows
+
+
+def unread_reason(frame, count=8, hit=None):
+    """手牌未读全时第一个有疑点的牌位和原因，只供停止说明；没有定位到时返回空串。"""
+    for row in slot_report(frame, count, hit) or ():
+        if row['结果'] not in ('已读出', '灰纹牌'):
+            return f"第 {row['槽']} 张：{row['结果']}"
+    return ''
 
 
 def read_hand(frame, hit, count=8):
