@@ -9,7 +9,7 @@ from ok.ui.qt.kit import icon
 from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, story
+from src.daily_flow.modules import combat, qte, story
 from src.daily_flow.player_input import last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.tasks.CombatTask import CombatTask
@@ -123,6 +123,9 @@ class StoryAssist(Assist, StoryTask):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
         if self._skips is not None:
             self.watch_ending(not in_story and story.in_control(frame))
+        if not in_story and qte.find(frame):
+            self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
+            return True
         return in_story
 
     def watch_ending(self, control):

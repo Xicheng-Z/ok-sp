@@ -75,6 +75,16 @@ class AssistTests(unittest.TestCase):
                 for _ in range(2):
                     task.run()
 
+    def test_qte_is_taken_on_first_sight(self):
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen = module.StoryAssist.seen
+        task = Story()
+        with patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module.qte, 'find', return_value=(600, 720)):
+            self.assertTrue(task.seen(None))
+        self.assertEqual(task._hits, 1)  # run 再加一次就够两次
+
     def test_story_ends_only_after_control_is_back(self):
         class Story(Probe, module.StoryAssist):
             _skips = _control_since = _stuck_tick = None
@@ -82,7 +92,8 @@ class AssistTests(unittest.TestCase):
             run_loop = lambda self, *_, **__: 1
         task, now = Story(), [0.]
         with patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
-                patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control:
+                patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control, \
+                patch.object(module.qte, 'find', new=lambda _: None):
             def watch(shown, able, seconds):
                 button.return_value, control.return_value = (1. if shown else 0., None), able
                 for _ in range(int(seconds*5)):
