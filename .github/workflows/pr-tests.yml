@@ -72,7 +72,7 @@ jobs:
             echo "主线前进后用下列命令判断是否需要复测。\`${remote}\` 指上游仓库 $(show "${REPO:-}")，远程名不同时一并修改命令中的远程名。fetch 失败时不要继续，否则会用旧引用判断；Windows PowerShell 5.1 不支持 \`&&\`，请分两步运行并确认 fetch 成功："
             echo
             echo '```'
-            echo "git -C <待检查仓库> fetch ${remote} +main:refs/remotes/${remote}/main ${p1:-} ${p2:-} \"+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-${PR_NUMBER:-<PR 号>}\" && python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库> --remote ${remote} --tested-base ${p1:-<第一父提交>} --tested-head ${p2:-<第二父提交>} --head ${remote}/pr-${PR_NUMBER:-<PR 号>}"
+            echo "git -C <待检查仓库> fetch ${remote} +main:refs/remotes/${remote}/main ${p1:-} ${p2:-} \"+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-${PR_NUMBER:-<PR 号>}\" && python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库> --remote ${remote} --tested-base ${p1:-<第一父提交>} --tested-head ${p2:-<第二父提交>} --head refs/remotes/${remote}/pr-${PR_NUMBER:-<PR 号>}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1

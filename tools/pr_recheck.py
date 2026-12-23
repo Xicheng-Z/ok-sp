@@ -2,7 +2,7 @@
 
   python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>
       --tested-base <检查时的主线> --tested-head <检查时的 PR head>
-      --head <当前 PR head> [--remote origin] [--main <remote>/main] [--json]
+      --head <当前 PR head> [--remote origin] [--main refs/remotes/<remote>/main] [--json]
 
 本脚本须取自可信的上游主线检出。不要运行 PR 检出目录中的副本，那会在本机执行 PR 的代码。
 
@@ -344,15 +344,15 @@ def _emit(text):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='判断主线前进后 PR 是否需在新的合并结果上复测（只读）')
     parser.add_argument('--tested-base', required=True, help='检查时的主线：摘要中实际检出提交的第一父提交')
-    parser.add_argument('--head', required=True, help='当前 PR head')
+    parser.add_argument('--head', required=True, help='当前 PR head，用提交号或 refs/ 开头的完整引用；简写可能选中同名本地分支')
     parser.add_argument('--remote', default='origin', help='指向上游仓库的远程名，默认 origin')
-    parser.add_argument('--main', help='当前主线，默认 <remote>/main（请先按摘要命令 fetch）')
+    parser.add_argument('--main', help='当前主线，默认 refs/remotes/<remote>/main（请先 fetch）')
     parser.add_argument('--tested-head', help='检查时的 PR head：摘要中实际检出提交的第二父提交；缺少时结论为未确认')
     parser.add_argument('--repo', default='.', help='本地仓库路径')
     parser.add_argument('--json', action='store_true', help='输出 JSON')
     args = parser.parse_args(argv)
     try:
-        result = classify(args.repo, args.tested_base, args.main or f'{args.remote}/main', args.head,
+        result = classify(args.repo, args.tested_base, args.main or f'refs/remotes/{args.remote}/main', args.head,
                           args.tested_head)
     except (Unconfirmed, OSError) as error:
         result = {'verdict': 'unconfirmed', 'reasons': [f'未确认：{error}']}

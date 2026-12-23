@@ -472,6 +472,18 @@ class RecheckTests(unittest.TestCase):
                     self.assertEqual(result, code)
                     self.assertTrue(raw.getvalue().decode('utf-8'))
 
+    def test_default_main_is_the_tracking_ref_not_a_local_branch(self):
+        # PR 分支名可以就叫 origin/main；简写会先选中本地分支，把 PR 当成主线。
+        head = self.branch('pr', {'src/feature.py': 'from src.core import helper\n'})
+        upstream = self.on_main({'src/core.py': 'def helper(value):\n    return value\n'})
+        self.git('update-ref', 'refs/remotes/origin/main', upstream)
+        self.git('branch', 'origin/main', self.base)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base, '--tested-head', head,
+                                    '--head', head, '--json'])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())['main'], upstream)
+
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         bogus = str(self.repo / 'not-a-repo')
@@ -503,6 +515,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-', text)
         self.assertIn('--remote ${remote}', text)
         self.assertIn('--tested-head', text)
+        self.assertIn('--head refs/remotes/${remote}/pr-', text)
         # 复测工具只从可信主线检出运行，用 --repo 指向待检查仓库；不给出会运行 PR 副本的相对路径命令。
         self.assertIn('python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>', text)
         self.assertIn('git -C <待检查仓库> fetch', text)

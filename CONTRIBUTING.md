@@ -18,12 +18,12 @@
 - 主线前进后，用下面的固定命令判断是否需要复测。命令只从上游主线的本文件复制，不要复制 PR 摘要里的命令：摘要由 PR 自身的工作流生成，PR 可以改写它。
 
   ```
-  git worktree add --detach <可信主线检出> origin/main
   git -C <待检查仓库> fetch origin +main:refs/remotes/origin/main "+pull/<PR 号>/head:refs/remotes/origin/pr-<PR 号>"
-  python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库> --tested-base <检查时的主线> --tested-head <检查时的 PR head> --head origin/pr-<PR 号>
+  git -C <待检查仓库> worktree add --detach <可信主线检出> refs/remotes/origin/main
+  python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库> --tested-base <检查时的主线> --tested-head <检查时的 PR head> --head refs/remotes/origin/pr-<PR 号>
   ```
 
-  - `origin` 须指向上游。逐条运行，fetch 失败时不要继续。
+  - `origin` 须指向上游。逐条运行，fetch 失败时不要继续。引用须写全 `refs/remotes/`：PR 的分支可以就叫 `origin/main`，简写会选中它。
   - 两个「检查时」的提交须独立核对：PR head 对照 PR 页面该次检查所属的提交，主线对照 Actions 检出步骤日志中的 `Merge <PR head> into <主线>`，并确认都是 40 位提交号，再填入命令。
   - 工具须取自已合入上游主线的版本。不要在 PR 检出目录里运行 PR 自带的副本，PR 改了 `tools/pr_recheck.py` 时也一样，`-I` 不能防止执行被改过的脚本。
   - PR 改了 `.github/workflows/` 时，它自己生成的摘要和绿灯都不能证明复测有效，重新运行后的新摘要也一样。须由维护者审阅工作流改动，并在隔离、无个人凭据的环境中，对包含最新主线的实际合并结果运行测试。
