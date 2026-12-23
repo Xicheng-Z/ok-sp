@@ -13,7 +13,7 @@ import win32security
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 from ok.device.interaction_methods.pynput import PynputInteraction
 
-from src.config import GAME_CLASS, GAME_EXE
+from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
@@ -240,6 +240,10 @@ class LiveInput(PynputInteraction):
         if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
             raise hard_stop('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
+        from ok import og
+        if not host_input_ready(getattr(og, 'device_manager', None)):
+            from src.daily_flow.actions import refused
+            raise refused('WGC 截图目标已切换，停止本次前台操作')
         if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
             raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
 
@@ -584,6 +588,12 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('旅馆滚动范围或目录复核无效')
         return self._scroll_once((190,740), guard, ticks=ticks, still_list=still_list)
 
+    def goal_scroll(self, guard, ticks, still_list):
+        """历练页「培养目标」列表。每格检查页面和光标，调用方重读列表，本操作不点选。"""
+        if type(ticks) is not int or not 1 <= ticks <= 3 or not callable(still_list):
+            raise RuntimeError('培养目标滚动范围或列表复核无效')
+        return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
+
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
@@ -644,6 +654,8 @@ class LiveInput(PynputInteraction):
                        or keys == ('f',) and seconds == 2.2 and callable(release_when))  # QTE 按住
         elif keys in (('a',), ('d',)):
             allowed = seconds == .12 and release_when is None
+        elif keys == ('s',):
+            allowed = 0 < seconds <= 1.2 and (release_when is None or callable(release_when))
         elif keys in (('w',), ('w', 'a'), ('w', 'd')) and release_when is not None:
             allowed = callable(release_when) and 0 < seconds <= 6.
         else:
