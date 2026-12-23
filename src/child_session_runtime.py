@@ -145,6 +145,11 @@ class ChildInputBase:
 
     def _probe(self, x=None, y=None):
         kwargs = {}
+        if x is None and y is None and self.point is not None:
+            # clickable()/check() re-probe after move() while self.point holds the
+            # destination. The agent only returns point_clear/cursor_at_point when
+            # given a target, so without this the destination is never checked.
+            x, y = self.point
         if x is not None and y is not None:
             kwargs = {"x": int(x), "y": int(y)}
         return self._call("ok_probe", **kwargs)
@@ -213,6 +218,8 @@ class ChildInputBase:
             raise RuntimeError("子会话鼠标不在游戏客户区或位置被遮挡，停止输入。")
         if self.point is not None and not probe.get("cursor_at_point"):
             raise RuntimeError("子会话光标偏移或目标被遮挡，停止点击。")
+        if self._held_buttons and self.point is not None and not probe.get("point_clear"):
+            raise RuntimeError("子会话拖拽目标被遮挡，停止输入。")
 
     def check(self):
         with self._lock:
@@ -251,13 +258,18 @@ class ChildInputBase:
                     errors.append(exc)
                 else:
                     self._held_buttons.discard(button)
+        if not self._held_buttons:
+            self.point = None
         if errors and not suppress:
             raise RuntimeError(f"子会话按键释放失败: {errors[0]}")
         return not errors
 
     def on_destroy(self):
         self._closed = True
-        self.release_all(suppress=True)
+        try:
+            self.release_all(suppress=True)
+        finally:
+            self.point = None
 
     def _send_key_hold(self, key, done):
         key = _norm_key(key)
@@ -353,57 +365,122 @@ class ChildInputBase:
     def _click_at(self, x, y, name=None, down_time=.06, key="left"):
         key = self._button(key)
         with self._lock:
-            self.check()
-            self._call("move", x=int(x), y=int(y))
-            self.point = (int(x), int(y))
-            time.sleep(.09)
-            probe = self._probe(x, y)
-            self._require_front(probe)
-            if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
-                raise RuntimeError("子会话点击目标未确认或已被遮挡，停止点击。")
-            self._call("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
+            if not self._held_buttons:
+                self.point = None
+            try:
+                self.check()
+                self._call("move", x=int(x), y=int(y))
+                self.point = (int(x), int(y))
+                time.sleep(.09)
+                probe = self._probe(x, y)
+                self._require_front(probe)
+                if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                    raise RuntimeError("子会话点击目标未确认或已被遮挡，停止点击。")
+                self._call("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
+            finally:
+                if not self._held_buttons:
+                    self.point = None
         return True
 
     def move(self, x, y):
         with self._lock:
+            if not self._held_buttons:
+                # A new absolute move replaces a completed old target without
+                # validating that stale coordinate. During a held drag the anchor
+                # stays validated.
+                self.point = None
             self.check()
             self._call("move", x=int(x), y=int(y))
             self.point = (int(x), int(y))
 
+    def _move_for_action(self, x, y):
+        w, h = self.size
+        if not (0 <= x < w and 0 <= y < h):
+            raise RuntimeError("鼠标目标超出子会话客户区")
+        self._call("move", x=x, y=y)
+        time.sleep(.09)
+        probe = self._probe(x, y)
+        self._require_front(probe)
+        return probe
+
     def scroll(self, x, y, scroll_amount):
         with self._lock:
-            self.check()
-            self._call("scroll", x=int(x), y=int(y), amount=int(scroll_amount))
+            if not self._held_buttons:
+                self.point = None
+            try:
+                self.check()
+                x, y = int(x), int(y)
+                probe = self._move_for_action(x, y)
+                self.point = (x, y)
+                if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                    raise RuntimeError("子会话滚动目标未确认或已被遮挡，停止滚动。")
+                self._call("scroll", x=x, y=y, amount=int(scroll_amount))
+            finally:
+                if not self._held_buttons:
+                    self.point = None
 
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
         with self._lock:
+            if self._held_buttons:
+                raise RuntimeError("鼠标按钮已按住，拒绝重复拖拽")
+            self.point = None
             self.check()
-            self._call("swipe", from_x=int(from_x), from_y=int(from_y), to_x=int(to_x), to_y=int(to_y),
-                       duration=float(duration) / 1000, settle_time=float(settle_time or 0))
+            w, h = self.size
+            src = (int(from_x), int(from_y))
+            dst = (int(to_x), int(to_y))
+            if not (0 <= src[0] < w and 0 <= src[1] < h and 0 <= dst[0] < w and 0 <= dst[1] < h):
+                raise RuntimeError("拖拽目标超出子会话客户区")
+            probe = self._move_for_action(*src)
+            if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                raise RuntimeError("子会话拖拽起点未确认或已被遮挡")
+            self.point = src
+            try:
+                self._call("swipe", from_x=src[0], from_y=src[1], to_x=dst[0], to_y=dst[1],
+                           duration=float(duration) / 1000, settle_time=float(settle_time or 0))
+            finally:
+                self.point = None
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         key = self._button(key)
         with self._lock:
-            self.check()
-            if key in self._held_buttons:
-                raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
-            self._held_buttons.add(key)
             try:
-                self._call("mouse_down", key=key, x=int(x), y=int(y))
-            except BaseException:
+                if key in self._held_buttons:
+                    raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
+                ix, iy = int(x), int(y)
+                if ix >= 0 and iy >= 0:
+                    if not self._held_buttons:
+                        self.point = None
+                    self.check()
+                    probe = self._move_for_action(ix, iy)
+                    if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                        raise RuntimeError("子会话鼠标按下目标未确认或已被遮挡")
+                    self.point = (ix, iy)
+                else:
+                    self.check()
+                self._held_buttons.add(key)
                 try:
-                    self._call("mouse_up", key=key)
-                    self._held_buttons.discard(key)
-                except Exception:
-                    pass
-                raise
+                    self._call("mouse_down", key=key, x=ix, y=iy)
+                except BaseException:
+                    try:
+                        self._call("mouse_up", key=key)
+                        self._held_buttons.discard(key)
+                    except Exception:
+                        pass
+                    raise
+            finally:
+                if not self._held_buttons:
+                    self.point = None
 
     def mouse_up(self, key="left"):
         key = self._button(key)
         with self._lock:
-            if key in self._held_buttons:
-                self._call("mouse_up", key=key)
-                self._held_buttons.discard(key)
+            try:
+                if key in self._held_buttons:
+                    self._call("mouse_up", key=key)
+                    self._held_buttons.discard(key)
+            finally:
+                if not self._held_buttons:
+                    self.point = None
 
     def input_text(self, text):
         with self._lock:
@@ -440,7 +517,18 @@ class ChildInputBase:
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
             raise RuntimeError("目标超出客户区")
+        if self._held_buttons:
+            raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
         self.point = None
+        try:
+            return self._click_client_locked(action, x, y, guard)
+        finally:
+            if not self._held_buttons:
+                # Completed/aborted absolute click no longer owns a pending target;
+                # idle guards/screenshots may see the cursor drift during animations.
+                self.point = None
+
+    def _click_client_locked(self, action, x, y, guard):
         guard()
         self.clickable()
         w, h = self.size
@@ -569,14 +657,26 @@ class ChildInputBase:
                         probe = driver._probe()
                         driver._require_front(probe)
                         driver._require_pointer(probe)
+                        cursor = probe.get("cursor_client")
+                        if not isinstance(cursor, (list, tuple)) or len(cursor) < 2:
+                            raise RuntimeError("子会话鼠标按钮目标不明")
+                        bx, by = int(cursor[0]), int(cursor[1])
+                        probe = driver._probe(bx, by)
+                        driver._require_front(probe)
+                        if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                            raise RuntimeError("子会话鼠标按钮目标未确认或已被遮挡")
                         if button in driver._held_buttons:
                             raise RuntimeError(f"鼠标按钮 {button} 已按住，拒绝重复按下")
+                        driver.point = (bx, by)
                         driver._held_buttons.add(button)
                         try:
                             driver._call("mouse_down", key=button, x=-1, y=-1)
                         except BaseException:
                             try:
                                 driver._call("mouse_up", key=button)
+                                driver._held_buttons.discard(button)
+                                if not driver._held_buttons:
+                                    driver.point = None
                             except Exception:
                                 pass
                             raise
@@ -595,12 +695,16 @@ class ChildInputBase:
 
             def release(self, code):
                 with driver._lock:
-                    if mouse:
-                        if button in driver._held_buttons:
-                            driver._call("mouse_up", key=button)
-                            driver._held_buttons.discard(button)
-                    elif key in driver._held_keys:
-                        driver._release_key_locked(key)
+                    try:
+                        if mouse:
+                            if button in driver._held_buttons:
+                                driver._call("mouse_up", key=button)
+                                driver._held_buttons.discard(button)
+                        elif key in driver._held_keys:
+                            driver._release_key_locked(key)
+                    finally:
+                        if not driver._held_buttons:
+                            driver.point = None
 
         return _Device(), key
 
@@ -675,43 +779,44 @@ class ChildEstateInput(ChildInputBase):
 
     def send(self, action, boxes):
         with self._lock:
-            self.check()
+            if self._held_buttons:
+                raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
             self.point = None
-            if action == ESC:
-                self._press_key("esc", .06)
-                return
-            point = button(action, boxes)
-            if point is None:
-                raise RuntimeError("缺少唯一的目标按钮，未点击。")
-            x, y = point
-            w, h = self.size
-            client = round(x * w / 1920), round(y * h / 1080)
-            self.check()
-            self._call("move", x=client[0], y=client[1])
-            self.point = client
-            time.sleep(.09)
-            self.clickable()
-            probe = self._probe(client[0], client[1])
-            self._require_front(probe)
-            if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
-                raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
-            if action in (BONUS, INCOME):
-                if self.pending is not None:
-                    raise RuntimeError('上一笔提交尚未核验，未点击。')
-                # Must be on disk before the press. Any failure leaves the pending marker.
-                LOCK.parent.mkdir(exist_ok=True)
-                with LOCK.open("x", encoding="utf8") as f:
-                    self.pending = action
-                    f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
-                    f.flush()
-                    os.fsync(f.fileno())
             try:
+                self.check()
+                if action == ESC:
+                    self._press_key("esc", .06)
+                    return
+                point = button(action, boxes)
+                if point is None:
+                    raise RuntimeError("缺少唯一的目标按钮，未点击。")
+                x, y = point
+                w, h = self.size
+                client = round(x * w / 1920), round(y * h / 1080)
+                self.check()
+                self._call("move", x=client[0], y=client[1])
+                self.point = client
+                time.sleep(.09)
+                self.clickable()
+                probe = self._probe(client[0], client[1])
+                self._require_front(probe)
+                if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
+                    raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
+                if action in (BONUS, INCOME):
+                    if self.pending is not None:
+                        raise RuntimeError('上一笔提交尚未核验，未点击。')
+                    # Must be on disk before the press. Any failure leaves the pending marker.
+                    LOCK.parent.mkdir(exist_ok=True)
+                    with LOCK.open("x", encoding="utf8") as f:
+                        self.pending = action
+                        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
+                        f.flush()
+                        os.fsync(f.fileno())
                 self._call("click", x=client[0], y=client[1], key="left", down_time=.06)
-            except Exception:
-                if action not in (BONUS, INCOME):
+                return True
+            finally:
+                if not self._held_buttons:
                     self.point = None
-                raise
-            return True
 
     def confirmed(self, action):
         if self.pending != action:

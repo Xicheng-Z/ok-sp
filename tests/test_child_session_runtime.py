@@ -1,4 +1,5 @@
 """Offline tests for the host-side child-session driver. No real agent or desktop input."""
+import importlib.util
 import sys
 import tempfile
 import unittest
@@ -37,6 +38,8 @@ class FakeClient:
         if cmd == "ok_probe":
             return dict(state)
         if cmd == "move":
+            if getattr(self, "ignore_move", False):
+                return {"ok": True}
             state["cursor_client"] = [kwargs["x"], kwargs["y"]]
             state["cursor_at_point"] = True
             return {"ok": True}
@@ -1542,6 +1545,207 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     pass
                 thread.join(timeout=2)
             aw._LAUNCHER_THREAD = original_thread
+
+
+@unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
+class ChildInputPointerTests(unittest.TestCase):
+    """输入驱动只经过替身 agent，不依赖 Windows，在 Linux 上同样运行。"""
+
+    def setUp(self):
+        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
+        self.addCleanup(patch.stopall)
+
+    def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        calls = []
+        original_call = client.call
+        drift_once = [True]
+        def call(cmd, **kw):
+            result = original_call(cmd, **kw)
+            if cmd == "move":
+                calls.append((cmd, kw))
+            elif cmd == "click":
+                calls.append((cmd, kw))
+                if kw["x"] == 600 and kw["y"] == 460:
+                    client.state["cursor_client"] = [730, 530]
+                    client.state["cursor_at_point"] = False
+            return result
+        client.call = call
+        # Normal absolute click succeeds and releases ownership of the target point.
+        driver.click_client("activity_hand", (600, 460), lambda: None)
+        self.assertIsNone(driver.point)
+        self.assertEqual([(c[0], (c[1].get("x"), c[1].get("y"))) for c in calls if c[0] in ("move", "click")],
+                         [("move", (600, 460)), ("click", (600, 460))])
+        # Idle checks during the animation no longer validate the finished old point.
+        before = len(client.calls)
+        for _ in range(4):
+            self.assertTrue(driver.check())
+            self.assertTrue(driver.clickable())
+        emitted = [cmd for cmd, _ in client.calls[before:] if cmd in ("move", "move_relative", "click", "mouse_down", "mouse_up", "scroll", "swipe", "key_down", "key_up")]
+        self.assertEqual(emitted, [])
+        # The next absolute target is validated freshly and clicked exactly once.
+        driver.click_client("activity_entry", (200, 300), lambda: None)
+        self.assertIsNone(driver.point)
+        clicks = [kw for cmd, kw in client.calls if cmd == "click"]
+        self.assertEqual([(c["x"], c["y"]) for c in clicks], [(600, 460), (200, 300)])
+        adapter.on_destroy()
+
+    def test_t66_click_pending_offset_or_occlusion_rejected_and_point_cleared(self):
+        for field in ("cursor_at_point", "point_clear", "cursor_on_game"):
+            with self.subTest(field=field):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                original_call = client.call
+                def call(cmd, **kw):
+                    result = original_call(cmd, **kw)
+                    if cmd == "move":
+                        client.state[field] = False
+                    return result
+                client.call = call
+                with self.assertRaisesRegex(RuntimeError, "偏移|遮挡|确认|未确认|目标"):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertFalse(any(cmd == "click" for cmd, _ in client.calls))
+                self.assertIsNone(driver.point)
+                adapter.on_destroy()
+        # Non-foreground / F10 / manual input remain blocked before any press and do not clear held safety state.
+        for override, needle in (("foreground", "前台"), ("f10", "F10"), ("manual", "手动")):
+            with self.subTest(block=override):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                if override == "foreground":
+                    client.state["foreground"] = False
+                elif override == "f10":
+                    client.state["down"] = [rt.F10_VK]
+                else:
+                    client.state["down"] = [69]
+                with self.assertRaisesRegex(RuntimeError, needle):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertEqual([cmd for cmd, _ in client.calls if cmd in ("click", "mouse_down", "scroll", "swipe")], [])
+                self.assertIsNone(driver.point)
+                adapter.on_destroy()
+                self.assertEqual(client.state["down"], [rt.F10_VK] if override == "f10" else ([69] if override == "manual" else []))
+
+    def test_t66_drag_press_move_validates_anchor_and_destination_and_releases_on_error(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.state["cursor_client"] = [500, 400]
+        driver.mouse_down(500, 400, key="left")
+        self.assertEqual(driver.point, (500, 400))
+        self.assertEqual(driver._held_buttons, {"left"})
+        # Held drag: moving to the next target validates the anchor and then tracks the new point.
+        driver.move(600, 500)
+        self.assertEqual(driver.point, (600, 500))
+        self.assertIn("mouse_down", client.names())
+        # Cursor drift/occlusion at the held target is rejected by idle/guard check while button remains owned.
+        client.state["cursor_at_point"] = False
+        with self.assertRaisesRegex(RuntimeError, "偏移|遮挡"):
+            driver.check()
+        self.assertEqual(driver._held_buttons, {"left"})
+        adapter.on_destroy()
+        self.assertEqual(driver.point, None)
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.state["down"], [])
+        # Successful drag release clears point and held button; no click RPC used.
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.state["cursor_client"] = [500, 400]
+        driver.mouse_down(500, 400, key="left")
+        driver.move(600, 500)
+        client.state["cursor_client"] = [600, 500]
+        driver.check()
+        driver.mouse_up(key="left")
+        self.assertIsNone(driver.point)
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.names().count("mouse_down"), 1)
+        self.assertEqual(client.names().count("mouse_up"), 1)
+        self.assertNotIn("click", client.names())
+        adapter.on_destroy()
+
+    @patch.object(rt, "_f10_pressed", return_value=False)
+    def test_pr109_pointer_order(self, f10):
+        for cmd, args in (("scroll", (-1,)), ("swipe", (300, 400, 500)), ("mouse_down", ())):
+            with self.subTest(cmd=cmd):
+                adapter, client, _ = make_adapter()
+                self.addCleanup(adapter.on_destroy)
+                driver = adapter.foreground_input()
+                client.state["cursor_at_point"] = False
+                getattr(driver, cmd)(100, 200, *args)
+                i = client.names().index(cmd)
+                self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
+                                                       for name in ("move", "ok_probe")])
+
+    def test_t66_scroll_swipe_strict_target_and_cleanup(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.ignore_move = True
+        client.state["cursor_at_point"] = False
+        before = len(client.calls)
+        with self.assertRaisesRegex(RuntimeError, "滚动目标|遮挡|偏移"):
+            driver.scroll(100, 200, -1)
+        self.assertFalse(any(cmd == "scroll" for cmd, _ in client.calls[before:]))
+        self.assertIsNone(driver.point)
+        client.state["cursor_at_point"] = True
+        client.ignore_move = False
+        client.state["point_clear"] = True
+        driver.scroll(100, 200, -1)
+        self.assertIn("scroll", client.names())
+        self.assertEqual([kw for cmd, kw in client.calls if cmd == "scroll"][-1]["x"], 100)
+        self.assertIsNone(driver.point)
+        # Swipe/drag gesture validates source target and occlusion; failure sends no swipe RPC.
+        client.state["point_clear"] = False
+        before = len(client.calls)
+        with self.assertRaisesRegex(RuntimeError, "拖拽起点|遮挡|确认"):
+            driver.swipe(100, 200, 300, 400, 500)
+        self.assertFalse(any(cmd == "swipe" for cmd, _ in client.calls[before:]))
+        self.assertIsNone(driver.point)
+        client.state["point_clear"] = True
+        driver.swipe(100, 200, 300, 400, 500)
+        self.assertIn("swipe", client.names())
+        self.assertIsNone(driver.point)
+        # Training/hotel scroll loop clears point on normal success and abnormal scroll failure.
+        client.state["cursor_client"] = [1160, 672]
+        client.state["cursor_at_point"] = True
+        client.state["point_clear"] = True
+        guard = Mock()
+        driver.training_scroll((1160, 672), guard)
+        self.assertIsNone(driver.point)
+        adapter.on_destroy()
+
+    def test_t66_reward_estate_and_quick_input_clear_completed_target(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        captured = []
+        def guard():
+            captured.append(driver.point)
+        driver.send_reward_point("training_tab", (600, 230), guard)
+        self.assertIsNone(driver.point)
+        self.assertEqual(len([cmd for cmd, _ in client.calls if cmd == "click"]), 1)
+        client.state["cursor_at_point"] = False
+        self.assertTrue(driver.check())  # reward click finished; idle drift is not a pending target
+        client.state["cursor_at_point"] = True
+        driver.activity_keys(("f",), .06, guard)
+        self.assertIsNone(driver.point)
+        self.assertIn("key_down", client.names())
+        self.assertIn("key_up", client.names())
+        adapter.on_destroy()
+        from ok import Box
+        # Estate send clears point after success and before a second target; drift idle check passes.
+        adapter, client, window = make_adapter()
+        driver = adapter.estate_input()
+        btn = Box(100, 390, 20, 20, name=BONUS)  # button() 用真实 Box 的 center()
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "pending.txt"
+            with patch.object(rt, "LOCK", lock):
+                driver.send(BONUS, (btn,))
+                self.assertIsNone(driver.point)
+                self.assertTrue(lock.exists())
+                client.state["cursor_at_point"] = False
+                self.assertTrue(driver.check())
+                client.state["cursor_at_point"] = True
+                driver.confirmed(BONUS)
+                self.assertIsNone(driver.point)
+        adapter.on_destroy()
 
 
 if __name__ == "__main__":
