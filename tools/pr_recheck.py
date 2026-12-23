@@ -294,6 +294,18 @@ def render(result):
     return '\n'.join(lines)
 
 
+def _emit(text):
+    """结论一律以 UTF-8 写出，做法同 tools/offline_replay.py：Windows 重定向时标准输出常为 cp1252/cp936，
+    -I 下环境变量不生效，直接 print 中文会崩溃，退出码 1 又与「需要复测」相同。"""
+    buffer = getattr(sys.stdout, 'buffer', None)
+    if buffer is None:  # StringIO 等文本流
+        sys.stdout.write(text + '\n')
+        return
+    sys.stdout.flush()
+    buffer.write((text + '\n').encode('utf-8'))
+    buffer.flush()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='判断主线前进后 PR 是否需在新的合并结果上复测（只读）')
     parser.add_argument('--tested-base', required=True, help='检查时的主线：摘要中实际检出提交的第一父提交')
@@ -309,9 +321,9 @@ def main(argv=None):
                           args.tested_head)
     except (Unconfirmed, OSError) as error:
         result = {'verdict': 'unconfirmed', 'reasons': [f'未确认：{error}']}
-        print(json.dumps(result, ensure_ascii=False) if args.json else '\n'.join(result['reasons']))
+        _emit(json.dumps(result, ensure_ascii=False) if args.json else '\n'.join(result['reasons']))
         return EXIT['unconfirmed']
-    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
+    _emit(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
     return EXIT[result['verdict']]
 
 

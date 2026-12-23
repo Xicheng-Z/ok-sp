@@ -332,6 +332,25 @@ class RecheckTests(unittest.TestCase):
                 self.assertIn('workflow_changed', result['cases'])
                 self.assertNotIn('unchanged', result['cases'])
 
+    def test_redirected_output_is_utf8_whatever_the_locale(self):
+        # Windows 管道的标准输出常为 cp1252，-I 下环境变量改不了；崩溃的退出码 1 会被当成「需要复测」。
+        head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
+        cases = ((('--head', head), 0, '无需复测'), (('--head', 'missing'), 2, '未确认'))
+        for args, code, word in cases:
+            for extra in ((), ('--json',)):
+                with self.subTest(code=code, extra=extra):
+                    raw = io.BytesIO()
+                    stream = io.TextIOWrapper(raw, encoding='cp1252')
+                    with contextlib.redirect_stdout(stream):
+                        result = pr_recheck.main(['--repo', str(self.repo), '--tested-base', self.base,
+                                                  '--tested-head', head, '--main', 'main', *args, *extra])
+                    text = raw.getvalue().decode('utf-8')
+                    self.assertEqual(result, code)
+                    if extra:
+                        self.assertIn('verdict', json.loads(text))
+                    else:
+                        self.assertIn(word, text)
+
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
         bogus = str(self.repo / 'not-a-repo')
