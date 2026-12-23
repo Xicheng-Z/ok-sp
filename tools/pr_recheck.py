@@ -1,8 +1,10 @@
 """主线前进后判断 PR 旧的绿灯是否仍然有效（#119）。只读、离线，不推送、不联网、不改分支。
 
-  python -I tools/pr_recheck.py --tested-base <检查时的主线> --tested-head <检查时的 PR head>
-                                --head <当前 PR head> [--remote origin] [--main <remote>/main]
-                                [--repo .] [--json]
+  python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>
+      --tested-base <检查时的主线> --tested-head <检查时的 PR head>
+      --head <当前 PR head> [--remote origin] [--main <remote>/main] [--json]
+
+本脚本须取自可信的上游主线检出。不要运行 PR 检出目录中的副本，那会在本机执行 PR 的代码。
 
 --tested-base 和 --tested-head 取 PR 检查摘要里「实际检出提交」的第一、第二父提交。
 缺少 --tested-head 时无法判断 PR 是否变化，结论为未确认。--remote 指向上游仓库。

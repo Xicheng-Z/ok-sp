@@ -354,6 +354,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('+pull/${PR_NUMBER:-<PR 号>}/head:refs/remotes/${remote}/pr-', text)
         self.assertIn('--remote ${remote}', text)
         self.assertIn('--tested-head', text)
+        # 复测工具只从可信主线检出运行，用 --repo 指向待检查仓库；不给出会运行 PR 副本的相对路径命令。
+        self.assertIn('python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>', text)
+        self.assertIn('git -C <待检查仓库> fetch', text)
+        guide = (ROOT / 'CONTRIBUTING.md').read_text(encoding='utf-8')
+        self.assertIn('python -I <可信主线检出>/tools/pr_recheck.py --repo <待检查仓库>', guide)
+        usage = (ROOT / 'tools/pr_recheck.py').read_text(encoding='utf-8')
+        for source in (text, guide, usage):
+            self.assertNotIn('python -I tools/pr_recheck.py', source)
         self.assertLess(text.index('Record tested versions'), text.index('Run offline tests'))
 
 
