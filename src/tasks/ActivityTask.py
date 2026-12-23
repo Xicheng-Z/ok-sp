@@ -122,7 +122,8 @@ class VineTask(_ActivityTask):
                 SALE_OPTION: '仅 E_s 和线索商店同时开启时生效。',
                 vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
                 NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
-                TIMEOUT: '到时即停，不因重挑战、购物或换回合延长。已保存的值不会自动改动，旧版默认是 900 秒，需要更久时在这里调大。'
+                TIMEOUT: '到时即停，不因重挑战、购物或换回合延长。已保存的值不会自动改动，旧版默认是 900 秒，'
+                         f'可调大到 {self.config_type[TIMEOUT]["max"]} 秒；仍不够时重新启动任务，会接着当前牌局打。'
                          '牌局长时间没有新进展会另行停止，与此项无关。',
             })
 
@@ -140,4 +141,13 @@ class VineTask(_ActivityTask):
         self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
             vine_reward.NEEDS if self.config['领取次数'] else ()) + (
             vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]
+        self.vine_cut_short = False
         super().run()
+        if self.vine_cut_short and (getattr(self, 'exit_after_task', False)
+                                    or getattr(self.executor, 'exit_after_task', False)
+                                    or self.config.get('Exit After Task')):
+            # 正常返回会让 OK 按「完成后退出」关闭游戏。到时或停滞时牌局没有打完，与战斗任务一样改为停用任务；
+            # 结果已经显示，正常打完时仍会退出。
+            from ok.task.exceptions import TaskDisabledException
+            self.log_warning('牌局没有打完，本次不执行完成后退出。', screenshot=False)
+            raise TaskDisabledException()

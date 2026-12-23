@@ -15,13 +15,13 @@ from src.daily_flow import activities, key_runtime
 from src.daily_flow.modules import vine, vine_reward, vine_sale, vine_shop
 from src.daily_flow.window_retry import WindowTemporarilyBlocked, hard_stop
 from tests import test_vine_shop_newgame as shops
-from tests.test_stop_outcome import RunCase
+from tests.test_stop_outcome import RunCase, TaskDisabledException
 from tests.test_vine_receipt import H0, H3, PLAY1, PLAY_KEY, Table
 from tests.test_vine_redeal import BLANK, Scene, text_of
 
 TIMEOUT = '总超时（秒）'
 WHERE = '高级设置 → 总超时（秒）'
-STALL = getattr(activities, 'VINE_STALL_SECONDS', 300)
+STALL = 300     # 写死：上限变大或变小都应由用例发现
 LOSS = {'failed': .9, 'summary_score': .9, 'summary_type': .9, 'summary_blank': .9}
 RESULT = {'items': .9, 'failed': .9, 'cost': .95, 'exit': .95, 'again': .9}
 
@@ -155,9 +155,10 @@ class TimelineTests(LiveCase):
         self.check_timeline(game)
         self.assertEqual(game.inputs[-1], PLAY_KEY)         # 最后一手之后没有任何输入
         self.assertTrue(900 <= game.clock.now < 901, game.clock.now)
-        self.assertIn('「出牌·散证」之后｜运行停止：本次任务总时限已到：已运行 900 秒，上限 900 秒；'
+        self.assertIn('「出牌·散证」之后｜运行停止：本次任务总时限已到：从启动算起已 900 秒，上限 900 秒；'
                       '当前步骤：等待计分与新手牌', line)
-        self.assertIn(WHERE, line)
+        self.assertIn('需要更久时，在「高级设置 → 总超时（秒）」调大', line)
+        self.assertNotIn('最大值', line)
         for wrong in ('停滞', '通关', '胜利', '已核验', '已结束', '无需操作'):
             self.assertNotIn(wrong, line)
         self.assertEqual(len(self.shown), 1)
@@ -342,6 +343,120 @@ class StallTests(StateCase):
         self.assertEqual(len(game.inputs), 2)
 
 
+class LimitTextTests(StateCase):
+    def test_at_the_maximum_the_advice_is_to_start_again(self):
+        # 最大值取自设置项本身，改小它即可触发，不依赖 7200 这个数字。
+        for limit, longest, at_top in ((60, 60, True), (60, 90, False), (90, 60, True)):
+            with self.subTest(limit=limit, longest=longest):
+                real = self.make
+
+                def make(*args, **config):
+                    task = real(*args, **config)
+                    task.config_type[TIMEOUT]['max'] = longest
+                    return task
+                with patch.object(self, 'make', make):
+                    line = self.drive(States(lambda g: dict(HAND, scores=(g.reads, 8000))), **{TIMEOUT: limit})
+                self.assertIn(f'上限 {limit} 秒' + ('（已是最大值）' if at_top else '；'), line)
+                self.assertEqual('重新启动任务' in line, at_top)
+                self.assertEqual('调大' in line, not at_top)
+
+    def test_the_new_default_is_the_maximum(self):
+        line = self.drive(self.paused(0., 7300))
+        self.assertIn('上限 7200 秒（已是最大值）', line)
+        self.assertNotIn('调大', line)
+
+    @staticmethod
+    def paused(at, seconds):
+        """第一次点击后，一次 sleep 内等了 seconds 秒，相当于暂停。"""
+        game = Script([(HAND, at), (dict(HAND, label='选择第2张', selected=(0,), click=(691, 965)), 5.)])
+        real, done = game.sleep, []
+
+        def sleep(wait):
+            real(wait)
+            if game.inputs and not done:
+                done.append(1)
+                game.clock.now += seconds
+        game.sleep = sleep
+        return game
+
+    def test_elapsed_is_real_time_since_start_not_the_limit(self):
+        game = self.paused(0., 3000)
+        line = self.drive(game, **{TIMEOUT: 600})
+        self.assertIn(f'从启动算起已 {game.clock.now:.0f} 秒，上限 600 秒；', line)
+        self.assertGreater(game.clock.now, 3000)
+        self.assertEqual(len(game.inputs), 1)
+
+    def test_limit_reached_while_hovering_does_not_press(self):
+        # 真实驱动移动指针后再调用一次 guard 才按下。
+        for page in (HAND, SUBMIT, ROUND, CHALLENGE, SUMMARY):
+            with self.subTest(page['label']):
+                game, moved = States(lambda g, page=page: page), []
+
+                def click(key, point, guard):
+                    guard()
+                    game.native.point = point
+                    moved.append(key)
+                    game.clock.now = 60.
+                    try:
+                        guard()
+                    finally:
+                        game.native.point = None
+                    game.inputs.append((key, point))
+                game.native.click_client = click
+                line = self.drive(game, **{TIMEOUT: 60})
+                self.assertEqual((len(moved), game.inputs), (1, []))
+                self.assertIn('本次任务总时限已到', line)
+
+    def test_both_stops_save_one_diagnostic_frame(self):
+        saved = []
+        for config, count in (({TIMEOUT: 60}, 1), ({}, 1)):
+            saved.clear()
+            real = self.make
+
+            def make(*args, **options):
+                task = real(*args, **options)
+                task.screenshot = lambda name, frame: saved.append((name, frame.shape))
+                return task
+            with self.subTest(config), patch.object(self, 'make', make):
+                self.drive(States(lambda g: dict(HAND, scores=(g.reads, 8000))), **config)
+                self.assertEqual(saved, [('红藤停止', (1080, 1920, 3))]*count)
+
+
+class ExitAfterTaskTests(StateCase):
+    """OK 把正常返回当作完成并关闭游戏（TaskExecutor.execute）；TaskDisabledException 不会。"""
+
+    def run_with_exit(self, states, flag, **config):
+        real = self.make
+
+        def make(*args, **options):
+            task = real(*args, **options)
+            if flag == 'cli':
+                task.exit_after_task = True
+            elif flag == 'config':
+                task.config['Exit After Task'] = True
+            self.task = task
+            return task
+        with patch.object(self, 'make', make):
+            try:
+                self.drive(states, **config)
+            except TaskDisabledException:
+                return True
+            return False
+
+    def test_only_the_two_early_stops_cancel_the_exit(self):
+        flicker = lambda g: dict(HAND, scores=(g.reads, 8000))  # noqa: E731
+        for flag in ('cli', 'config', None):
+            for name, states, config, text in (
+                    ('总时限', flicker, {TIMEOUT: 60}, '｜运行停止：本次任务总时限已到'),
+                    ('停滞', flicker, {}, '｜等待超时：牌局停滞'),
+                    ('打完', lambda g: dict(page='stuck', label='已到最后一个挑战角色，不重复循环'), {}, '｜已结束：')):
+                with self.subTest(flag=flag, stop=name):
+                    cancelled = self.run_with_exit(States(states), flag, **config)
+                    self.assertEqual(cancelled, flag is not None and name != '打完')
+                    self.assertIn(text, self.task.info['结果'])      # 说明不会被「手动停止」盖掉
+        self.leases.acquire().release()
+
+
 class ProgressTests(StateCase):
     """逐项确认哪些事件清零停滞计时：把上限缩到 40 秒，事件前后各放约 25 秒没有进展的等待。"""
 
@@ -467,7 +582,7 @@ class RealShopTests(shops.NewGameCase):
             game = self.game(script, shops=['ok']*31, **{TIMEOUT: limit})
             result = game.run()
             with self.subTest(limit):
-                self.assertIn(f'本次任务总时限已到：已运行 {limit} 秒，上限 {limit} 秒', result)
+                self.assertIn(f'本次任务总时限已到：从启动算起已 {limit} 秒，上限 {limit} 秒', result)
                 self.assertTrue(limit <= game.now < limit+2, game.now)
                 self.assertGreater(len(game.sales), 1)
                 self.assertIn(('loss', 'activity_result'), game.inputs)
@@ -523,11 +638,32 @@ class LimitReportTests(StateCase):
             task.next_frame, task.sleep, task.ocr = game.capture, game.sleep, game.ocr
             with patch('src.daily_flow.activities.unique_hit', lambda *a: None), \
                     patch('src.daily_flow.activities.monotonic', new=lambda: game.clock.now):
-                line = self.finish(task, activities.VineTimeLimit)
+                line = self.finish(task, activities.VineStop)
         self.assertIn('红藤秘弈 · 局内商店｜提交结果不明：', line)
         self.assertEqual([key for key, _ in game.inputs].count('vine_sell'), 1)
         self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
         self.assertIn('本次任务总时限已到', self.shown[-1].detail)
+
+    def test_limit_during_a_purchase_ends_normally_with_the_record_kept(self):
+        # 与出售不同：_buy_one 把到时转成「购买结果不明」，流程不再购物，下一次取帧时按普通结果停止。
+        def buy(task, native, lease, journal, read, guard, **kwargs):
+            offer = vine_shop.Offer('甲', (0, 0), 9, (0, 0), (894, 475), category='white', name='甲', owned=1)
+            with patch.object(vine_shop, '_shop', lambda hit: False), patch.object(vine_shop, '_clues', lambda *a: None):
+                vine_shop._buy_one(task, native, lease, journal, read, guard, offer, set())
+        game = States(lambda g: SHOP)
+        real = game.native.click_client
+
+        def click(key, point, guard):
+            real(key, point, guard)
+            game.clock.now += 100
+        game.native.click_client = click
+        with patch.object(vine_shop, 'handle_shop', buy):
+            line = self.drive(game, **{TIMEOUT: 60, vine_shop.OPTION: True})
+        self.assertEqual([key for key, _ in game.inputs], ['vine_upgrade'])
+        self.assertTrue(self.journal.vine_shop().has_pending())
+        self.assertIn('｜运行停止：本次任务总时限已到', line)
+        self.assertIn('当前步骤：局内商店｜另需先核对：「局内商店」提交结果不明｜建议：先核对「局内商店」', line)
+        self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
 
     def test_limit_after_a_claim_click_stays_uncertain(self):
         before = vine_reward.Reward('ready', '竞秘失败', 50, (1306, 989))
@@ -573,7 +709,7 @@ class LimitReportTests(StateCase):
                 patch('src.daily_flow.modules.activity_nav.navigate', navigate):
             line = self.finish(task)
         self.assertEqual((down, events), (set(), ['press', 'release']))
-        self.assertIn('本次任务总时限已到：已运行 60 秒，上限 60 秒；当前步骤：启动与导航', line)
+        self.assertIn('本次任务总时限已到：从启动算起已 60 秒，上限 60 秒；当前步骤：启动与导航', line)
 
     def test_other_errors_at_the_limit_are_not_swallowed(self):
         def states(game):

@@ -59,9 +59,16 @@ VINE_SAME_GAME = '未确认是新局，按同一局保护；由助手开始或�
 VINE_THIS_GAME = '记录来自本局；由助手开始或重新挑战下一局并确认后自动留档'
 
 
-class VineTimeLimit(RuntimeError):
-    """红藤到达用户设置的总时限（#178）。unsettled：局内买卖尚未核清，须原样抛出，不当作普通停止。"""
+class VineStop(RuntimeError):
+    """红藤到达总时限或牌局停滞（#178）。松键后由 run_activity 转成普通结果。
+
+    unsettled：出售途中到时且记录未核清，须原样抛出。购买途中到时由商店流程记为结果不明，
+    随后仍按普通结果停止，待核验记录保留。frame 为最后一张画面，供诊断截图。"""
     unsettled = False
+
+    def __init__(self, text, frame=None):
+        super().__init__(text)
+        self.frame = frame
 
 
 class _VineRecheckMiss(Exception):
@@ -72,10 +79,12 @@ class _VineRecheckMiss(Exception):
 VINE_RECHECK_MISSES = 3
 
 
-def _vine_step(pending_hand, last_click, starting, advancing):
+def _vine_step(pending_hand, last_click, starting, advancing, shopping):
     """停止说明里的当前步骤。只写固定名称，不含牌面、分数或识别文字。"""
     if pending_hand is not None:
         return '等待计分与新手牌' if pending_hand[0] == 'plays' else '等待弃牌后的新手牌'
+    if shopping and (last_click is None or last_click[0] == 'round_win'):
+        return '局内商店'
     if last_click is None:
         return '启动与导航' if starting else '识别当前画面'
     if advancing:
@@ -140,17 +149,24 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
     try:
         with ExitStack() as controls:
             return _play(task, native, lease, journal, mode, player_cls, templates, controls)
-    except VineTimeLimit as limit:
-        # 只接住总时限本身，此时按键已释放。提交结果不明等其他异常照常抛出。
-        if limit.unsettled:
+    except VineStop as stop:
+        # 只接住这两种停止，此时按键已释放。提交结果不明等其他异常照常抛出。
+        if stop.unsettled:
             raise
-        return str(limit)
+        task.vine_cut_short = True      # 牌局没有打完：VineTask 据此不执行「完成后退出」
+        save = getattr(task, 'screenshot', None)
+        if callable(save) and stop.frame is not None:
+            # 普通结果不会触发 OK 的错误截图，这里补一张，保存时同样经 screenshot_processor 遮挡。
+            save(name='红藤停止', frame=stop.frame)
+        return str(stop)
 
 
 def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     from src.daily_flow.modules import activity_nav
     started = monotonic()
     time_limit = int(task.config['总超时（秒）'])
+    longest = (getattr(task, 'config_type', None) or {}).get('总超时（秒）', {}).get('max')
+    latest = None
     deadline = started + time_limit
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
@@ -251,6 +267,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         nonlocal idle, idle_tick
         idle, idle_tick = 0., monotonic()
 
+    def vine_stop(text):
+        step = _vine_step(pending_hand, last_click, starting, advancing, shop_checked)
+        return VineStop(f'{text}；当前步骤：{step}', latest)
+
     def guard(holding=False):
         lease.assert_valid()
         if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
@@ -265,13 +285,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             check_task_runtime(task)
         if monotonic() >= deadline:
             if mode == 'vine':
-                raise VineTimeLimit(f'本次任务总时限已到：已运行 {monotonic()-started:.0f} 秒，'
-                                    f'上限 {time_limit} 秒；当前步骤：'
-                                    f'{_vine_step(pending_hand, last_click, starting, advancing)}')
+                top = '（已是最大值）' if longest is not None and time_limit >= longest else ''
+                raise vine_stop(f'本次任务总时限已到：从启动算起已 {monotonic()-started:.0f} 秒，上限 {time_limit} 秒{top}')
             raise RuntimeError('达到活动总超时')
         native.check()
 
     def read_frame():
+        nonlocal latest
         guard()
         raw = task.next_frame()
         frame = gate.accept(raw, task.executor, client_size=native.size)
@@ -283,6 +303,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 or native.hwnd_window.hwnd != native.target):
             h,w=frame.shape[:2]
             raise RuntimeError(f'活动截图 {w}×{h}，客户区 {native.size}。需要受支持的16:9尺寸，窗口重连后请重启任务。')
+        latest = frame
         return frame
 
     def resume_wait(blocked_at):
@@ -347,8 +368,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             tick = monotonic()
             idle, idle_tick = idle + min(tick-idle_tick, VINE_STALL_STEP), tick
             if idle >= VINE_STALL_SECONDS:
-                return (f'牌局停滞：累计 {idle:.0f} 秒没有新进展（停滞上限 {VINE_STALL_SECONDS} 秒）；'
-                        f'当前步骤：{_vine_step(pending_hand, last_click, starting, advancing)}')
+                raise vine_stop(f'牌局停滞：累计 {idle:.0f} 秒没有新进展（停滞上限 {VINE_STALL_SECONDS} 秒）')
             player.read_pass = read_pass
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
@@ -850,8 +870,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     try:
                         updated = handle_shop(task, native, lease, vine_shop_journal, shop_frame, guard,
                                               strategy=player.strategy, on_verified=progressed)
-                    except VineTimeLimit as limit:
-                        limit.unsettled = vine_shop_journal.has_pending()
+                    except VineStop as stop:
+                        stop.unsettled = vine_shop_journal.has_pending()
                         raise
                     except VineShopUncertain:
                         if not vine_shop_journal.has_pending() or journal.has_pending():

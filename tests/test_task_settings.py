@@ -2,6 +2,7 @@
 
 离屏界面测试用 OK 原生的 ConfigForm（需 PySide6 与 ok-script），不连接游戏、不发输入。
 """
+import importlib
 import importlib.util
 import json
 import os
@@ -353,8 +354,32 @@ class SavedConfigTests(unittest.TestCase):
         task = self.load('VineTask')
         self.assertIn('7200', task.config_description[key])
         self.assertIn('旧版默认是 900 秒', task.config_tooltip[key])
+        self.assertIn(f"可调大到 {task.config_type[key]['max']} 秒", task.config_tooltip[key])
         task.config.reset_to_default()  # 用户主动重置才换成新默认
         self.assertEqual(self.load('VineTask').config[key], 7200)
+
+    def test_real_ok_executor_keeps_the_game_open_after_an_early_stop(self):
+        """#178：用 OK 真实的 TaskExecutor.execute 跑一次任务，看它是否按「完成后退出」关闭游戏。"""
+        from unittest.mock import MagicMock
+        import ok.task.TaskExecutor as module
+        from src.tasks import ActivityTask as tasks
+        executor_class = getattr(module, 'TaskExecutor', module)
+        module = importlib.import_module(executor_class.__module__)
+        for cut_short, closed in ((True, 0), (False, 1)):
+            with self.subTest(cut_short=cut_short):
+                task = self.load('VineTask')
+                task.exit_after_task, task.disable = True, lambda: None
+                fake = MagicMock(paused=False, _exclusive_owner=None, _last_frame_time=float('inf'))
+                fake.exit_event.is_set.side_effect = [False, True]
+                fake._pop_job.return_value = None
+                fake.next_task.return_value = (task, False, False)
+                with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
+                        patch.object(tasks._ActivityTask, 'run', lambda self: setattr(self, 'vine_cut_short', cut_short)), \
+                        patch.object(module, 'communicate', MagicMock()), patch.object(module, 'alert_info', MagicMock()), \
+                        patch.object(module, 'prevent_sleeping', MagicMock()), \
+                        patch.object(module, 'time', SimpleNamespace(time=lambda: 0., sleep=lambda seconds: None)):
+                    executor_class.execute(fake)
+                self.assertEqual(fake.device_manager.stop_hwnd.call_count, closed)
 
     def test_vine_run_hints_at_a_saved_old_limit_without_changing_it(self):
         from src.tasks import ActivityTask as module
