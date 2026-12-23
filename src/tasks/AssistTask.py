@@ -10,7 +10,7 @@ from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, story
-from src.daily_flow.player_input import last_input_tick, player_idle
+from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.tasks.CombatTask import CombatTask
 from src.tasks.StoryTask import NUDGE, StoryTask
@@ -47,8 +47,13 @@ class Assist(TriggerTask):
         return frame
 
     def run(self):
-        if not self.on_foreground() or f10_down():
+        if not self.on_foreground():
             self._hits = 0
+            return False
+        if f10_down():  # 等待时按下也一直停着，直到用户重新开始
+            self._hits = 0
+            self.executor.pause()
+            self.info_set('状态', '已按 F10 停止实时辅助')
             return False
         frame = self.picture()
         self._hits = getattr(self, '_hits', 0) + 1 if frame is not None and self.seen(frame) else 0
@@ -89,7 +94,7 @@ class CombatAssist(Assist, CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
-        self.name = '自动战斗'
+        self.name = '自动战斗（常驻）'
         self.description = '开着时，看到战斗就自动打，打完继续等。你一动键盘鼠标就让开，松手约一秒后接着打。'
         self.instructions = ('副本、剧情和街头揭发后的战斗都认；观察路人和按「揭发」仍由你来。'
                              '边打边看有没有开简化模式，没开会提醒，不停手。长按 F10 停止。')
@@ -106,7 +111,9 @@ class CombatAssist(Assist, CombatTask):
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', '看到战斗，接手')
-        result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True)
+        with PlayerInput() as player:
+            result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
+                                       player_acting=lambda: player.touched)
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
 
 

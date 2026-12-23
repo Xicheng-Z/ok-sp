@@ -85,7 +85,8 @@ class StoryTask(BaseTask):
                         # 需要选的选项：两种模式都按 F 选当前项，大世界（无剧情按钮）不按。
                         target = ('option', key_point)
                     elif mode == AUTO:
-                        state, point = story.auto_button(frame)
+                        # 剧情按钮不在时，同一位置可能是别的圆形按钮，不看也不点。
+                        state, point = story.auto_button(frame) if in_story else (None, None)
                         target = ('auto', point) if state == 'off' else None
                     else:
                         score, point = story.skip_button(frame)

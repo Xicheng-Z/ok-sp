@@ -7,6 +7,7 @@ try:
     from src.tasks import AssistTask as module
 except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
+from src.daily_flow import player_input
 from src.daily_flow.window_retry import blocked
 
 
@@ -98,6 +99,79 @@ class AssistTests(unittest.TestCase):
             self.assertEqual(task.info.pop('状态'), '剧情结束，跳过 2 次')
             watch(False, True, 10)
             self.assertNotIn('状态', task.info)  # 只说一次
+
+    def test_f10_while_waiting_pauses_for_good(self):
+        task = Probe()
+        self.assertEqual(self.run_twice(task, f10=(True, True)), (False, False))
+        task.executor.pause.assert_called()  # 暂停后 OK 不再调用触发器，松开 F10 也不会接手
+        self.assertEqual(task.engaged, 0)
+
+
+class AutoPlayTests(unittest.TestCase):
+    def clicks(self, sights):
+        """sights：每帧 (右上角剧情按钮在不在, 圆形按钮状态)。返回点了哪些目标。"""
+        import numpy as np
+        from src.tasks import StoryTask as story_task
+        class Over(Exception):
+            pass
+        now, current, clicked = [0.], [None], []
+        frames = iter(sights)
+        def next_frame():
+            now[0] += .1
+            current[0] = next(frames, None)
+            if current[0] is None:
+                raise Over
+            return np.zeros((1080, 1920, 3), np.uint8)
+        task = SimpleNamespace(config={story_task.MODE: story_task.AUTO}, executor=None, next_frame=next_frame,
+                               info_set=lambda *a: None, sleep=lambda s: None, notification=lambda *a, **k: None)
+        native = SimpleNamespace(size=(1920, 1080), check=lambda: None,
+                                 click_client=lambda name, point, guard: clicked.append(name))
+        with patch.object(story_task, 'monotonic', lambda: now[0]), \
+                patch.object(story_task, 'check_task_runtime'), patch.object(story_task, 'FrameGate') as gate, \
+                patch.object(story_task.story, 'skip_button', lambda f: (1. if current[0][0] else 0., (1840, 78))), \
+                patch.object(story_task.story, 'auto_button', lambda f: (current[0][1], (1735, 78))), \
+                patch.object(story_task.story, 'option_key', lambda f: (0., None)):
+            if hasattr(story_task, 'qte'):
+                gate_find = patch.object(story_task.qte, 'find', lambda f: None)
+                gate_find.start()
+                self.addCleanup(gate_find.stop)
+            gate.return_value.accept = lambda frame, *a, **k: frame
+            try:
+                story_task.StoryTask.run_loop(task, native, SimpleNamespace(assert_valid=lambda: None), lost_after=2.)
+            except Over:
+                pass
+        return clicked
+
+    def test_auto_play_is_clicked_only_while_the_story_is_on_screen(self):
+        self.assertEqual(self.clicks([(True, 'off')]*5), ['story_auto'])
+        # 剧情已经离开，2 秒等待期内同一位置出现相似的圆形按钮：不点
+        self.assertEqual(self.clicks([(True, 'on')]*5 + [(False, 'off')]*40), [])
+
+
+class PlayerInputTests(unittest.TestCase):
+    def item(self, kind, device=1, **data):
+        item = player_input._Input()
+        item.header.type, item.header.device = kind, device
+        part = item.data.mouse if kind == 0 else item.data.keyboard
+        for name, value in data.items():
+            setattr(part, name, value)
+        return item
+
+    def touched(self, *items, step=.01):
+        watch = player_input.PlayerInput()
+        for i, item in enumerate(items):
+            watch.feed(item, 100+i*step)
+        return watch.touched
+
+    def test_keys_buttons_and_mouse_movement_count(self):
+        self.assertTrue(self.touched(self.item(1, key=0x57)))
+        self.assertTrue(self.touched(self.item(0, buttons=1)))
+        self.assertTrue(self.touched(*[self.item(0, x=-3)]*5))
+
+    def test_simulated_input_key_release_tremor_and_hotkeys_do_not_count(self):
+        self.assertFalse(self.touched(self.item(1, device=None, key=0x57), self.item(0, device=None, buttons=1, x=500)))
+        self.assertFalse(self.touched(self.item(1, key=0x57, flags=1), self.item(1, key=0x79)))
+        self.assertFalse(self.touched(*[self.item(0, x=2)]*20, step=.2))
 
 
 if __name__ == '__main__':
