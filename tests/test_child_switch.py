@@ -1,0 +1,457 @@
+"""WGC 与 ChildSession 互相切换：真实的 OK 设备管理器和子会话驱动，截图、agent 与宿主输入用替身。"""
+import importlib.util
+import random
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from src import child_session_runtime as rt
+from tests.child_agent_fakes import FakeAgentClient
+
+HAS_OK = importlib.util.find_spec('ok') is not None
+if HAS_OK:
+    from ok.device import DeviceManager as dm_module
+    from ok.util.handler import ExitEvent, Handler
+
+
+class Scheduler:
+    """ok.util.handler.Handler 的排队规则，由测试决定何时执行。"""
+
+    def __init__(self):
+        self.queue, self.executing = [], None
+
+    def post(self, task, delay=0, remove_existing=False, skip_if_running=False):
+        if remove_existing:
+            self.queue = [item for item in self.queue if item != task]
+        if skip_if_running and self.executing == task:
+            return None
+        self.queue.append(task)
+        return True
+
+    def drain(self):
+        errors = []
+        while self.queue:
+            self.executing = self.queue.pop(0)
+            try:
+                self.executing()
+            except Exception as exc:  # 与 Handler 相同：记录后继续
+                errors.append(exc)
+            finally:
+                self.executing = None
+        return errors
+
+
+class HostCapture:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+    def connected(self):
+        return not self.closed
+
+
+class HostInput:
+    def __init__(self, capture, hwnd_window=None):
+        self.capture = capture
+
+
+@unittest.skipUnless(HAS_OK, '需要 ok-script')
+class SwitchCase(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(rt.INTERRUPTIONS.clear)
+        self.events = []  # 宿主截图的创建，用来核对先后
+        self.host_result = lambda: HostCapture()
+        self.og = SimpleNamespace(executor=SimpleNamespace(current_task=None, current_job=None, _exclusive_owner=None,
+                                                           onetime_task_queue=[]),
+                                  app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)))
+        self.signals = SimpleNamespace(adb_devices=Mock(), overlay_source_changed=Mock())
+        self.alert = Mock()
+        for mocker in (patch('ok.og', self.og), patch.object(rt, '_f10_pressed', return_value=False),
+                       patch.object(rt.time, 'sleep'),
+                       patch.object(dm_module, 'ChildSessionInteraction', rt.ChildSessionAdapter),
+                       patch.object(dm_module, 'update_capture_method', side_effect=self.host_capture),
+                       patch.object(dm_module, 'communicate', self.signals),
+                       patch('ok.core.events.communicate', self.signals),
+                       patch('ok.core.notifications.alert_error', self.alert)):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        self.client = FakeAgentClient()
+        self.dm = self.og.device_manager = self.manager(Scheduler())
+        rt._install_switch_guards(self.dm)
+
+    def manager(self, handler, capture='WGC'):
+        dm = dm_module.DeviceManager.__new__(dm_module.DeviceManager)
+        window = SimpleNamespace(hwnd=0, stop=lambda: None, update_window=lambda *args: None)
+        dm.__dict__.update(
+            windows_capture_config={'exe': ['game.exe'], 'capture_method': ['WGC'], 'interaction': [HostInput]},
+            child_session_config={'resolution': (1920, 1080)}, _child_session_client=self.client,
+            device_dict={'pc': {'device': 'windows', 'imei': 'pc'}}, in_child_session=False,
+            config={'preferred': 'pc', 'capture': capture, 'interaction': 'HostInput'},
+            win_interaction_class=HostInput, interaction=None, capture_method=None, hwnd_window=window,
+            _pc_hwnd_window=None, exit_event=ExitEvent(), handler=handler, global_config=None)
+        return dm
+
+    def host_capture(self, config, current, window, exit_event=None, selected_method=None):
+        self.events.append('host')
+        if current is not None and not isinstance(current, HostCapture):
+            current.close()
+        return self.host_result()
+
+    def switch(self, *targets):
+        for target in targets:
+            self.dm.set_capture(target)
+        return self.dm.handler.drain()
+
+    def child(self):
+        self.assertEqual(self.switch('ChildSession'), [])
+        self.assertIsInstance(self.dm.interaction, rt.ChildSessionAdapter)
+        return self.dm.interaction.foreground_input()
+
+    def assert_dead(self, driver):
+        before = list(self.client.landed)
+        for act in (driver.check, lambda: driver.send_key('w'),
+                    lambda: driver.click_client('activity_hand', (600, 460), lambda: None)):
+            with self.assertRaises(RuntimeError):
+                act()
+        self.assertEqual(self.client.landed, before)
+
+    def finish_task(self, driver):
+        """任务结束时撤销注册。"""
+        driver.hwnd_window.visible_monitors.remove(driver)
+
+
+class SwitchTests(SwitchCase):
+    def test_switching_hands_input_over_completely(self):
+        driver = self.child()
+        driver.click_client('activity_hand', (600, 460), lambda: None)
+        self.finish_task(driver)
+        adapter = self.dm.interaction
+        self.switch('WGC')
+        self.assertIsInstance(self.dm.interaction, HostInput)
+        self.assertIs(self.dm.interaction.capture, self.dm.capture_method)
+        self.assert_dead(driver)
+        for create in (adapter.foreground_input, adapter.estate_input):
+            self.assertRaises(RuntimeError, create)
+        self.assertFalse(adapter.should_capture())
+        host = self.dm.capture_method
+        again = self.child()
+        self.assertTrue(host.closed)
+        again.click_client('activity_hand', (600, 460), lambda: None)
+        self.assertEqual(self.client.landed, ['click', 'click'])
+        self.assert_dead(driver)
+
+    def test_queued_switch_already_blocks_input_but_not_release(self):
+        driver = self.child()
+        driver.send_key_down('w')
+        self.dm.set_capture('WGC')
+        with self.assertRaises(rt.InputNotSent):
+            driver._call('click', x=11, y=22)
+        self.assertFalse(self.dm.interaction.should_capture())
+        driver.send_key_up('w')
+        self.assertEqual(self.client.state['down'], [])
+        self.assertEqual(self.client.landed, ['key_down'])
+
+    def test_held_keys_are_released_before_the_host_connects(self):
+        driver = self.child()
+        driver.send_key_down('w')
+        driver.mouse_down(key='left')
+        self.host_result = lambda: self.events.append(list(self.client.state['down'])) or HostCapture()
+        self.switch('WGC')
+        self.assertEqual(self.events[-1], [])
+        self.assertEqual(driver.held_names(), [])
+
+    def test_input_in_flight_finishes_before_the_host_connects(self):
+        driver = self.child()
+        started, finish = threading.Event(), threading.Event()
+        real = self.client.call
+
+        def slow(cmd, **kwargs):
+            if cmd == 'click':
+                started.set()
+                finish.wait(5)
+                self.events.append('click')
+            return real(cmd, **kwargs)
+        self.client.call = slow
+        clicking = threading.Thread(target=driver.click_client,
+                                    args=('activity_hand', (600, 460), lambda: None))
+        clicking.start()
+        self.assertTrue(started.wait(5))
+        self.dm.set_capture('WGC')
+        applying = threading.Thread(target=self.dm.handler.drain)
+        applying.start()
+        applying.join(.2)
+        self.assertNotIn('host', self.events)
+        finish.set()
+        for thread in (clicking, applying):
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(self.events, ['click', 'host'])
+        self.assert_dead(driver)
+
+    def test_rapid_switches_end_on_the_last_choice(self):
+        old = self.child()
+        self.finish_task(old)
+        for target in ('WGC', 'ChildSession'):
+            self.dm.set_capture(target)
+        self.assertFalse(self.dm.interaction.should_capture())  # 切回来也要等 do_start 完成
+        self.assertRaises(RuntimeError, self.dm.interaction.foreground_input)
+        self.assertEqual(self.switch('WGC', 'ChildSession', 'WGC', 'ChildSession'), [])
+        current = self.dm.interaction.foreground_input()
+        current.send_key('w')
+        self.assert_dead(old)
+        self.assertEqual(self.switch('WGC', 'ChildSession', 'WGC'), [])
+        self.assertIsInstance(self.dm.interaction, HostInput)
+        self.assert_dead(current)
+
+    def test_choice_made_while_switching_is_applied_last(self):
+        picks = ['ChildSession', 'WGC', 'ChildSession']
+
+        def busy_factory():
+            if picks:
+                self.dm.set_capture(picks.pop(0))
+            return HostCapture()
+        self.host_result = busy_factory
+        self.dm.do_start()
+        while picks or self.dm.handler.queue:
+            self.dm.handler.drain()
+            if picks:
+                self.dm.set_capture(picks.pop(0))
+        self.assertEqual(self.dm.config['capture'], 'ChildSession')
+        self.dm.interaction.foreground_input().check()
+
+    def test_random_switches_on_the_real_handler(self):
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                handler = Handler(ExitEvent(), 'switch-test', daemon=True)
+                self.addCleanup(handler.exit_event.set)
+                self.dm = self.og.device_manager = self.manager(handler)
+                rt._install_switch_guards(self.dm)
+                rng, adapters = random.Random(seed), set()
+                for _ in range(30):
+                    target = rng.choice(('WGC', 'ChildSession'))
+                    self.dm.set_capture(target)
+                    if rng.random() < .3:
+                        threading.Event().wait(rng.random() / 200)
+                    if isinstance(self.dm.interaction, rt.ChildSessionAdapter):
+                        adapters.add(self.dm.interaction)
+                idle = threading.Event()
+                handler.post(idle.set)
+                self.assertTrue(idle.wait(5))
+                current = self.dm.interaction
+                self.assertIsInstance(current, rt.ChildSessionAdapter if target == 'ChildSession' else HostInput)
+                live = [item for item in adapters | {current} if isinstance(item, rt.ChildSessionAdapter)
+                        and item.should_capture()]
+                self.assertEqual(live, [current] if target == 'ChildSession' else [])
+
+    def test_refresh_during_a_task_keeps_its_driver(self):
+        """连接面板的刷新按钮在任务运行时也能点。"""
+        driver = self.child()
+        self.og.executor.current_task = object()
+        adapter, seen = self.dm.interaction, []
+        original = self.dm.ensure_hwnd
+        self.dm.ensure_hwnd = lambda *args, **kwargs: seen.append(driver.check()) or original(*args, **kwargs)
+        self.dm.do_start(notify=False)
+        self.assertEqual(seen, [True])
+        self.assertIs(self.dm.interaction, adapter)
+        driver.send_key('w')
+
+    def test_switch_and_refresh_never_run_together(self):
+        """刷新来自「开始」的线程，切换在设备线程；同时执行会各建一个适配器。"""
+        original, running, most = self.dm.ensure_hwnd, [], []
+
+        def slow(*args, **kwargs):
+            running.append(1)
+            most.append(len(running))
+            threading.Event().wait(.03)
+            original(*args, **kwargs)
+            running.pop()
+        self.dm.ensure_hwnd = slow
+        self.dm.set_capture('ChildSession')
+        threads = [threading.Thread(target=run) for run in (self.dm.handler.drain, self.dm.do_start)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(most, [1, 1])
+        self.dm.interaction.foreground_input().check()
+
+    def test_only_the_installed_adapter_may_send(self):
+        self.child()
+        old = self.dm.interaction
+        self.dm.interaction = rt.ChildSessionAdapter(self.dm.capture_method, client=self.client)
+        self.assertFalse(old.should_capture())
+        self.assertRaises(RuntimeError, old.foreground_input)
+
+    def test_one_switch_is_never_half_refused(self):
+        """框架切换截图时会再设置输入方式；中途有任务启动也要完成这一次切换。"""
+        self.child()
+        with patch.object(rt, '_ok_switch_busy', side_effect=[None, '任务正在启动']):
+            self.dm.set_capture('WGC')
+        self.assertEqual((self.dm.config['capture'], self.dm.config['interaction']), ('WGC', 'HostInput'))
+        self.alert.assert_not_called()
+
+    def test_switch_survives_a_device_list_change(self):
+        """宿主游戏窗口出现或关闭会换掉设备编号；框架那一次 do_start 只重新选定设备，不连接。"""
+        self.dm.do_start()
+        self.dm.set_capture('ChildSession')
+        self.dm.device_dict = {'pc_101': {'device': 'windows', 'imei': 'pc_101'}}
+        self.dm.handler.drain()
+        self.dm.interaction.foreground_input().check()
+
+
+class FailureTests(SwitchCase):
+    def test_failed_switch_leaves_nothing_and_a_retry_recovers(self):
+        self.dm.do_start()
+        host = self.dm.capture_method
+        with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
+            self.assertEqual(len(self.switch('ChildSession')), 1)
+            self.assertEqual((self.dm.interaction, self.dm.capture_method), (None, None))
+            self.assertTrue(host.closed)
+            self.assertTrue(self.dm._ok_switch_failed)
+            self.assertEqual(self.alert.call_count, 1)
+            self.assertRaises(OSError, self.dm.do_start, notify=False)
+            self.assertTrue(self.dm._ok_switch_failed)
+        self.dm.do_start(notify=False)  # 连接面板的刷新按钮和「开始」都会执行；界面不会对已选中的项再发一次选择
+        driver = self.dm.interaction.foreground_input()
+        driver.send_key('w')
+        self.assertEqual(self.client.landed, ['key_down'])
+        self.assertFalse(self.dm._ok_switch_failed)
+
+    def test_failed_refresh_closes_the_old_driver_and_releases_its_keys(self):
+        driver = self.child()
+        adapter = self.dm.interaction
+        driver.send_key_down('w')
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start)
+        self.assertEqual(self.client.state['down'], [])
+        self.assert_dead(driver)
+        self.assertRaises(RuntimeError, adapter.foreground_input)
+
+    def test_failure_can_be_left_by_choosing_the_host(self):
+        with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
+            self.switch('ChildSession')
+        self.switch('WGC')
+        self.assertIsInstance(self.dm.interaction, HostInput)
+        self.assertFalse(self.dm._ok_switch_failed)
+
+    def test_switching_to_wgc_without_a_game_is_not_a_failure(self):
+        """宿主没有打开游戏时截图为空。之后要能由「开始」启动游戏，与默认启动相同。"""
+        driver = self.child()
+        self.host_result = lambda: None
+        self.assertEqual(self.switch('WGC'), [])
+        self.assertFalse(self.dm._ok_switch_failed)
+        self.alert.assert_not_called()
+        self.assert_dead(driver)
+        self.host_result = HostCapture
+        self.dm.do_start(notify=False)
+        self.assertIsInstance(self.dm.capture_method, HostCapture)
+
+
+class RefusalTests(SwitchCase):
+    def pick(self, name):
+        """上游槽函数没有 try/except：拒绝时不能抛出，还要走到刷新选项这一步。"""
+        from ok.ui.qt.shell.connection import ConnectionPopover
+        popover = SimpleNamespace(_capture_names=[name], _interaction_names=['HostInput'],
+                                  _refresh_device_state=Mock(), changed=Mock())
+        ConnectionPopover._on_capture_picked(popover, 0)
+        popover._refresh_device_state.assert_called_once_with()
+        ConnectionPopover._on_interaction_picked(popover, 0)
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), '需要 OK 界面模块')
+    def test_busy_switch_is_refused_and_the_driver_stays(self):
+        driver = self.child()
+        adapter, executor = self.dm.interaction, self.og.executor
+        tab = self.dm._ok_child_tab = SimpleNamespace()
+        self.dm._ok_child_tabs = [tab]
+        for owner, name, value in ((executor, 'current_task', object()), (executor, 'current_job', object()),
+                                   (executor, '_exclusive_owner', 'mcp'), (executor, 'onetime_task_queue', [1]),
+                                   (self.og.app.start_controller, 'starting', True),
+                                   (tab, '_starting', True), (tab, '_ok_autostart_running', True)):
+            with self.subTest(name=name):
+                before = getattr(owner, name, None)
+                setattr(owner, name, value)
+                self.alert.reset_mock()
+                self.signals.adb_devices.emit.reset_mock()
+                self.pick('WGC')
+                setattr(owner, name, before)
+                self.assertEqual(self.dm.config['capture'], 'ChildSession')
+                self.assertEqual(self.dm.config['interaction'], 'ChildSession')
+                self.assertEqual(self.dm.handler.queue, [])
+                self.assertIs(self.dm.interaction, adapter)
+                self.assertEqual(self.alert.call_count, 2)
+                self.assertIn('不能切换', self.alert.call_args.args[0])
+                self.assertEqual(self.signals.adb_devices.emit.call_count, 2)
+                driver.send_key('w')
+
+    def test_title_entry_runs_inside_the_task_so_switching_is_refused(self):
+        """标题进入在任务准备阶段执行，此时 current_task 已设置。"""
+        self.child()
+        adapter, task = self.dm.interaction, object()
+        self.og.executor.current_task = task
+        executor = SimpleNamespace(current_task=task, interaction=adapter)
+
+        def enter(*args):
+            self.dm.set_capture('WGC')
+            return True
+        with patch.object(rt, 'ensure_title_entered', side_effect=enter):
+            self.assertTrue(rt.maybe_enter_title_for_executor(executor))
+        self.assertEqual(self.dm.config['capture'], 'ChildSession')
+        self.assertTrue(adapter.should_capture())
+
+
+class TitleRecordTests(SwitchCase):
+    def enter(self, title=True):
+        task = SimpleNamespace(next_frame=Mock(return_value=object()))
+        with patch.object(rt, '_task_needs_title_entry', return_value=True), \
+                patch.object(rt, '_title_entry_snapshot', return_value=title), \
+                patch.object(rt, '_wait_after_title_click', return_value='home') as wait:
+            result = rt.ensure_title_entered(self.dm.interaction, task)
+        return result, wait.call_count
+
+    def test_title_is_clicked_once_across_switches(self):
+        self.switch('ChildSession')
+        with patch.object(rt, '_wait_after_title_click', side_effect=RuntimeError('loading')):
+            task = SimpleNamespace(next_frame=Mock(return_value=object()))
+            with patch.object(rt, '_task_needs_title_entry', return_value=True), \
+                    patch.object(rt, '_title_entry_snapshot', return_value=True):
+                self.assertRaises(RuntimeError, rt.ensure_title_entered, self.dm.interaction, task)
+        self.assertEqual(self.client.landed, ['click'])
+        first = self.dm.interaction
+        self.switch('WGC')
+        self.switch('ChildSession')
+        self.assertIsNot(self.dm.interaction, first)
+        self.assertEqual(self.enter(), (True, 1))  # 只等待，不再点击
+        self.switch('WGC')
+        self.switch('ChildSession')
+        self.assertEqual(self.enter(), (False, 0))  # 已确认进入，直接开始任务
+        self.assertEqual(self.client.landed, ['click'])
+
+    def test_failed_switch_also_keeps_the_record(self):
+        self.switch('ChildSession')
+        self.enter()
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start)
+        self.dm.do_start()
+        self.assertEqual(self.enter(), (False, 0))
+        self.assertEqual(self.client.landed, ['click'])
+
+    def test_another_agent_with_the_same_game_pid_must_confirm_again(self):
+        for changed in ({'agent_pid': 13}, {'session': 3}):
+            with self.subTest(changed=changed):
+                self.client.landed.clear()
+                self.dm.interaction and setattr(self.dm.interaction, '_ok_title_clicked_pid', None)
+                self.client.state.update(agent_pid=12, session=2, game_pid=self.client.state['game_pid'] + 1)
+                self.switch('ChildSession')
+                self.assertEqual(self.enter(), (True, 1))
+                self.switch('WGC')
+                self.client.state.update(changed)
+                self.switch('ChildSession')
+                self.assertEqual(self.enter(), (True, 1))
+                self.assertEqual(self.client.landed, ['click'])
+                self.switch('WGC')
+
+
+if __name__ == '__main__':
+    unittest.main()

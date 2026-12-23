@@ -13,7 +13,7 @@ import win32security
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 from ok.device.interaction_methods.pynput import PynputInteraction
 
-from src.config import GAME_CLASS, GAME_EXE
+from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
@@ -240,7 +240,10 @@ class LiveInput(PynputInteraction):
         if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
             raise hard_stop('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
-        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
+        from ok import og
+        manager = getattr(og, 'device_manager', None)
+        if (getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target)
+                or child_selected(manager) or getattr(manager, '_ok_switch_failed', False) is True):
             raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
 
     def check(self):

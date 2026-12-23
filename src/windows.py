@@ -226,10 +226,10 @@ def _clear_stale_selected(dm):
 
 
 def _use_child_backend(dm):
+    from src.config import child_selected
     if getattr(dm, '_ok_switch_failed', False) is True:
-        raise RuntimeError('截图方式切换失败，请先重试。')
-    uses_child = getattr(dm, 'uses_child_session', None)
-    return callable(uses_child) and uses_child() is True
+        raise RuntimeError('切换截图方式失败。请在连接面板点刷新重试，或换一种截图方式。')
+    return child_selected(dm)
 
 
 def _maybe_auto_connect():

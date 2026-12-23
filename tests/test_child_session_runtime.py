@@ -58,6 +58,7 @@ def fake_manager(config):
     dm.get_preferred_capture = dm._active_capture = lambda: dm.config["capture"]
     dm._active_interaction = lambda: "地产前台键鼠"
     dm.set_capture = lambda capture: dm.config.update(capture=capture)
+    dm.set_interaction = Mock()
     return dm
 
 
@@ -1089,6 +1090,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             def get_preferred_device(self): return self.device
             def get_exe_path(self, device): return 'D:/Game/' + GAME_EXE
             def child_session_client(self): return self.client
+            child_session_config = {'resolution': (1920, 1080)}
+            capture = 'ChildSession'
+            def _active_capture(self): return self.capture
         class Controller:
             starting = False
         class Tab:
@@ -1133,6 +1137,14 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
                 self.assertFalse(rt.maybe_auto_start_child_game(t, st))
             self.assertEqual(spawned, [])
+        # While the host window is in use nothing is launched; switching back starts the game.
+        t = Tab(); st = {'session': 31, 'agent': {'exists': False}}; t._status = st
+        t.device_manager.capture = 'WGC'
+        spawned.clear()
+        with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
+            self.assertFalse(rt.maybe_auto_start_child_game(t, st))
+            t.device_manager.capture = 'ChildSession'
+            self.assertTrue(rt.maybe_auto_start_child_game(t, st))
         # Explicit StartController launch in progress: defer to it.
         t = Tab(); st = {'session': 32, 'agent': {'exists': False}}; t._status = st
         spawned.clear()
@@ -1179,7 +1191,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         tab._launch_generation = 0
         tab.device_manager = SimpleNamespace(
             get_preferred_device=lambda: {'device': 'windows'},
-            uses_child_session=lambda: True,
+            uses_child_session=lambda: True, child_session_config={'resolution': (1920, 1080)},
+            _active_capture=lambda: 'ChildSession',
             get_exe_path=lambda d: 'D:/Game/' + GAME_EXE,
             child_session_client=lambda: SimpleNamespace())
         tab.start_session = Mock(side_effect=AssertionError('must not auto start'))
@@ -1397,7 +1410,6 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 from ok.task.TaskExecutor import TaskExecutor
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
-                self.should_init_task_manager_headless = lambda: False
                 self.device_manager = fake_manager(config)
                 self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"})
         def fake_ok(config):
@@ -1419,7 +1431,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         # The saved mode is switched through the guarded setter, never forced for the whole run.
         self.assertEqual(app.device_manager.config["capture"], "ChildSession")
         self.assertIsNone(app.device_manager._temp_capture)
-        self.assertTrue(app.device_manager._ok_switch_guards)
+        self.assertEqual(app.device_manager._ok_switch_seq, 1)
 
     def test_main_child_session_flag_skips_host_window_discovery(self):
         import importlib
@@ -1476,22 +1488,17 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
         self.assertEqual(agent_server.Agent.__init__.__name__, "agent_init")
 
-    def test_child_hooks_are_idempotent_and_private_to_one_app(self):
+    def test_child_hooks_are_private_to_one_app(self):
         from ok.core.start_controller import StartController
         from ok.task.TaskExecutor import TaskExecutor
         native_start = StartController._start_child_session
         native_prepare = TaskExecutor._prepare_task_for_run
         controller = object.__new__(StartController)
         executor = object.__new__(TaskExecutor)
-        app = SimpleNamespace(task_executor=executor, app=SimpleNamespace(start_controller=controller),
-                              should_init_task_manager_headless=lambda: False)
-        rt.prepare_child_app(app)
-        start, prepare = controller._start_child_session, executor._prepare_task_for_run
-        rt.prepare_child_app(app)
-        self.assertIs(start, controller._start_child_session)
-        self.assertIs(prepare, executor._prepare_task_for_run)
-        self.assertIs(start.__wrapped__, native_start)
-        self.assertIs(prepare.__wrapped__, native_prepare)
+        rt.prepare_child_app(SimpleNamespace(task_executor=executor,
+                                             app=SimpleNamespace(start_controller=controller)))
+        self.assertIs(controller._start_child_session.__wrapped__, native_start)
+        self.assertIs(executor._prepare_task_for_run.__wrapped__, native_prepare)
         self.assertIs(StartController._start_child_session, native_start)
         self.assertIs(TaskExecutor._prepare_task_for_run, native_prepare)
 

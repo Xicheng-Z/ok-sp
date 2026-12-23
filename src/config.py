@@ -107,6 +107,12 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
     return {'resolution': tuple(resolution)}
 
 
+def child_selected(device_manager) -> bool:
+    """当前截图方式是否为子会话。默认启动没有子会话配置，总是 False。"""
+    return (bool(getattr(device_manager, 'child_session_config', None))
+            and device_manager._active_capture() == 'ChildSession')
+
+
 def config_from_env() -> dict:
     return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
                         os.getenv('OK_SP_WINDOW_TITLE', ''), diagnostics=True)
