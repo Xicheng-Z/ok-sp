@@ -5,7 +5,8 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
-from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score, thrown_gone
+from src.daily_flow.modules import vine_rules
+from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
@@ -275,7 +276,7 @@ class Player:
         if self._selecting and cached and cached[0] == pixels:
             return cached[1]
         text = _text(frame, task, box)
-        if text in ('9/9','11/11') or read_scores(text):
+        if (text in HAND_TEXTS and text != '8/8') or read_scores(text):
             self._numbers[box] = pixels, text
         else:
             self._numbers.pop(box, None)
@@ -586,7 +587,8 @@ class Player:
         edge = False
         if count is None:
             size = self._number_text(frame, task, size_box)
-            count = {'9/9': 9, '11/11': 11}.get(size)
+            # 八张只认模板；这里须整串相同，1/10、10/11、未发齐的 7/10 都不算。
+            count = HAND_TEXTS.get(size) if size != '8/8' else None
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
@@ -607,9 +609,14 @@ class Player:
             if carousel_gap and not table:
                 return carousel_gap
             return gap(review['missing']) if review else unknown
+        if count not in vine_rules.LIVE_HAND_COUNTS:
+            # 牌位没有实机画面依据：数量已读准也不给出手牌状态，不会有点击（#193）。
+            # 弃牌按钮受亮底影响时，上面的局部复核已读过牌，结果在这里丢弃。
+            return {'page': 'unknown', 'reason': f'手牌 {count} 张的牌位还没有用实机画面核对，暂不操作',
+                    'unsupported': True}
         data = (review['data'] if review else read_hand(frame, match) if count == 8
                 else read_hand(frame, match, count))
-        if edge and (not data or any(read_hand(frame, match, n) for n in (9, 11))):
+        if edge and (not data or any(read_hand(frame, match, n) for n in HAND_COUNTS if n != 8)):
             # 边缘读数只认完整且唯一的八张布局；残牌、模糊或其他张数都不授权。
             if self._submitted:
                 self.wait_phase = 'count'

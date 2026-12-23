@@ -9,10 +9,9 @@ from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
 
-from src.daily_flow.modules.vine_rules import MASKED, RANKS
+from src.daily_flow.modules.vine_rules import HAND_COUNTS, MASKED, RANKS
 
 
-HAND_COUNTS = (8, 9, 11)
 # 两个槽读到同一牌面时的核对（#196），见 _twin_conflict。清单内 26 份实机牌角的墨色、纸色中位数相差不超过 3；
 # 按实机尺寸合成的牌在 720p～4K 归一化后相差不超过 11，悬停倾斜 6° 时偏移不超过 7。
 TWIN_SHIFT = 10     # 两处牌角相对各自牌位的偏移之差（像素）
@@ -33,6 +32,11 @@ def _slot_x(count, i):
     if count == 11:
         # 上游 v1.0.20 的 before/raised 两张实机图；本项目自有模板复读。
         return round(534 + 80.1*i)
+    if count == 10:
+        # 推算值，尚无十张牌的实机画面（#193）。已知牌距乘张数几乎不变：8×110、9×98、11×80.1，都约 881；
+        # 九张和十一张的首张都在 534。按同一规律由 8、11 张推 9 张，与已知值相差不到 2 像素。
+        # 牌位不符时牌角读不出，整手不用；能读出的偏差范围内，点击点仍在本张牌的可见部分。
+        return round(534 + 88.1*i)
     return 546 + 110*i if count == 8 else 534 + 98*i
 
 
@@ -450,10 +454,58 @@ def _scan(frame, hit, count):
     return tuple(cards), tuple(raised)
 
 
-def slot_report(frame, count=8, hit=None):
+def _drift(frame, count, i, templates):
+    """在半个牌距内找最像的牌角，返回 (横偏, 纵偏, 得分)；都不像时返回 None。
+
+    只供核对推算牌位与画面相差多少，范围比读牌宽，不用于读牌或点击。"""
+    import cv2
+    import numpy as np
+
+    x, reach = _slot_x(count, i), (_slot_x(count, 1)-_slot_x(count, 0))//2
+    best = None
+    for y, prefix in ((764, 's'), (827, 'r')):
+        gray = cv2.cvtColor(frame[y-28:y+29, x-16-reach:x+17+reach, :3], cv2.COLOR_BGR2GRAY)
+        glyph = (gray < 110).astype(np.uint8)
+        for t in templates[prefix].values():
+            _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(glyph, t, cv2.TM_CCOEFF_NORMED))
+            h, w = t.shape
+            if score >= .8 and (best is None or score > best[2]):
+                best = left+w//2-16-reach, top+h//2-28, round(float(score), 3)
+    return best
+
+
+def corner_row(frame):
+    """整排牌角的实际位置，不依赖预定牌位和张数，只供离线核对；不返回牌面。
+
+    「牌角位置」逐个给出牌角中心横坐标、高度和得分；「亮牌行」是牌面亮带的左右边。"""
+    import cv2
+    import numpy as np
+
+    templates = _templates() if _full_frame(frame) else None
+    if not templates:
+        return None
+    left, found = 300, []
+    for name, y, prefix in (('抬起', 764, 's'), ('落下', 827, 'r')):
+        gray = cv2.cvtColor(frame[y-28:y+29, left:1700, :3], cv2.COLOR_BGR2GRAY)
+        glyph = (gray < 110).astype(np.uint8)
+        score = np.max([cv2.matchTemplate(glyph, t, cv2.TM_CCOEFF_NORMED).max(axis=0)
+                        for t in templates[prefix].values()], axis=0)
+        half = next(iter(templates[prefix].values())).shape[1]//2
+        while score.max() >= .8:
+            x = int(score.argmax())
+            found.append({'x': left+x+half, '高度': name, '得分': round(float(score[x]), 3)})
+            score[max(0, x-25):x+26] = -1
+    band = frame[720:970, 300:1700, :3].min(axis=2)
+    columns = np.flatnonzero((band > 215).sum(axis=0) > 60) + 300
+    return {'牌角位置': sorted(found, key=lambda item: item['x']),
+            '亮牌行': [int(columns[0]), int(columns[-1])] if len(columns) else None}
+
+
+def slot_report(frame, count=8, hit=None, measure=False):
     """逐槽诊断，供离线对照；不返回牌面，不授权点击。画面或模板不可用时返回 None。
 
     hit 与 read_hand 相同；给出时同样核对模板与牌角的两种读法。
+    measure 为真时另给「最近牌角」：半个牌距内最像的牌角与预定牌位相差多少，可能是相邻的牌。
     「牌角」是读到的牌角相对停稳位置的偏移和明暗；没有采用的牌位也列出，便于看出是哪项证据不符。"""
     started = _start(frame, count)
     if not started:
@@ -479,6 +531,9 @@ def slot_report(frame, count=8, hit=None):
             if rank:
                 row.setdefault('牌角', {})[name] = dict(zip(
                     ('横偏', '纵偏', '墨色', '纸色'), _corner(frame, x, y, templates[prefix][rank])))
+        if measure:
+            found = _drift(frame, count, i, templates)
+            row['最近牌角'] = dict(zip(('横偏', '纵偏', '得分'), found)) if found else None
         if face:
             slots[i] = face, up
         rows.append(row)
@@ -489,9 +544,12 @@ def slot_report(frame, count=8, hit=None):
 
 def unread_reason(frame, count=8, hit=None):
     """手牌未读全时第一个有疑点的牌位和原因，只供停止说明；没有定位到时返回空串。"""
-    for row in slot_report(frame, count, hit) or ():
+    # 十张牌位是推算的，读不出时写明最近的牌角差多少，便于判断是不是牌位不符。
+    for row in slot_report(frame, count, hit, measure=count == 10) or ():
         if row['结果'] not in ('已读出', '灰纹牌'):
-            return f"第 {row['槽']} 张：{row['结果']}"
+            drift = row.get('最近牌角')
+            moved = f"，最近的牌角横向相差 {drift['横偏']:+d} 像素" if drift else ''
+            return f"第 {row['槽']} 张：{row['结果']}{moved}"
     return ''
 
 
@@ -532,7 +590,7 @@ def selection_matches(frame, before, after) -> bool:
     # after 已通过当前帧的 OK 唯一匹配，再独立重读牌角、花色、灰纹和上下位置。
     if _scan(frame, None, count) != (cards, new):
         return False
-    if count == 11:
+    if count >= 10:
         # 和上游的下缘证据交叉验证；不单靠它接受 OCR 冲突或无牌面。
         for j in range(count):
             if cards[j] == MASKED:

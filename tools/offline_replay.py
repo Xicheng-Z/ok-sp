@@ -427,11 +427,13 @@ def table_slots(image, hand_size, hit):
     """逐牌位的读牌结果，不含牌面。改前：牌顶超出容差（#198 之前）或同牌面的牌
     出现第二次（#196 之前）时整手拒绝。"""
     from unittest.mock import patch
-    from src.daily_flow.modules import vine_recog
+    from src.daily_flow.modules import vine_recog, vine_rules
     read = ('已读出', '灰纹牌')
     live = [row['结果'] for row in vine_recog.slot_report(image, hand_size, hit) or ()]
     with patch.object(vine_recog, 'LIVE_REST_COUNTS', new=vine_recog.HAND_COUNTS):
-        rows, stopped = vine_recog.slot_report(image, hand_size, hit), False
+        rows, stopped = vine_recog.slot_report(image, hand_size, hit, measure=True), False
+    if hand_size not in vine_rules.LIVE_HAND_COUNTS:
+        live = ['实机未启用'] * len(live)
     for row, now in zip(rows or (), live):
         after = row.pop('结果')
         before = '未读到（整手已拒绝）' if stopped else after
@@ -441,6 +443,8 @@ def table_slots(image, hand_size, hit):
             before = '拒绝：牌顶不在抬起或落下的位置'
         elif not stopped and '同牌面' in row:
             before = f"拒绝：与第 {row['同牌面']} 槽牌面相同"
+        if hand_size == 10:
+            before = '未读（改前不支持 10 张）'
         stopped = stopped or before not in read
         if after in read and now not in read:
             after += OFFLINE_ONLY
@@ -454,10 +458,11 @@ def table_report(images, features, hand_size=8):
     """逐张给出牌桌证据得分和改前、改后判定。每张都是新的 Player，不沿用上一张。
 
     改前指 #187、#196、#198 之前：没有弃牌按钮局部复核，手牌中有两张牌面相同或一张牌顶超出容差时整手拒绝。
-    #198 的规则对所有张数都试算；实机未启用的张数，读得出时标明「仅离线」。"""
+    #198 的规则对所有张数都试算；实机未启用的张数，读得出时标明「仅离线」。
+    10 张手牌在 #193 之前不支持，牌位是推算的，实机也未启用。"""
     from unittest.mock import patch
     from src.daily_flow.activities import Feature, unique_hit
-    from src.daily_flow.modules import vine, vine_recog
+    from src.daily_flow.modules import vine, vine_recog, vine_rules
 
     def matcher(image, prefix='sp_auto_vine_'):
         def hit(name, x, y, r, b, threshold=.90):
@@ -465,9 +470,11 @@ def table_report(images, features, hand_size=8):
         return hit
 
     def judge(image, review, trial=False):
+        if hand_size == 10 and not review:
+            return {'判定': 'unknown', '原因': '改前不支持 10 张手牌', '弃牌依据': '未确认'}
         hit = matcher(image, 'sp_auto_')
 
-        # 没有 OCR：8 张由模板确认，9/11 张按 --hand-size；分数不核对。
+        # 没有 OCR：8 张由模板确认，其余按 --hand-size；分数不核对。
         def text(frame, task, box):
             return f'{hand_size}/{hand_size}' if hand_size != 8 and box[:2] == (897, 979) else ''
         def unique_only(*args):
@@ -491,7 +498,9 @@ def table_report(images, features, hand_size=8):
                 (nullcontext() if review else patch.object(vine.Player, '_review_table', new=lambda *args: None)), \
                 (nullcontext() if review else patch.object(vine, 'read_hand', new=unique_only)), \
                 patch.object(vine_recog, 'LIVE_REST_COUNTS', new=(
-                    vine_recog.HAND_COUNTS if trial else vine_recog.LIVE_REST_COUNTS if review else ())):
+                    vine_recog.HAND_COUNTS if trial else vine_recog.LIVE_REST_COUNTS if review else ())), \
+                patch.object(vine_rules, 'LIVE_HAND_COUNTS', new=(
+                    vine_rules.HAND_COUNTS if trial else vine_rules.LIVE_HAND_COUNTS)):
             try:
                 state = player.step(image, SimpleNamespace(), hit)
             except RuntimeError as error:
@@ -524,7 +533,17 @@ def table_report(images, features, hand_size=8):
         after, trial = judge(image, True), judge(image, True, trial=True)
         if after['判定'] != trial['判定'] == '牌桌已确认':
             after = dict(trial, 判定=trial['判定']+OFFLINE_ONLY)
-        rows.append({'序号': index, '改前': judge(image, False), '改后': after,
+        elif hand_size not in vine_rules.LIVE_HAND_COUNTS:
+            after = trial
+        row = vine_recog.corner_row(image)
+        hints, shown = [], scores['手牌数 8/8']
+        eight = shown['得分'] is not None and shown['得分'] >= shown['阈值']
+        if eight != (hand_size == 8):
+            hints.append(f"画面的手牌数{'像是' if eight else '不像'} 8/8，与 --hand-size {hand_size} 不符，请核对张数后重跑")
+        if row and row['牌角位置'] and len(row['牌角位置']) != hand_size:
+            hints.append(f"整排找到 {len(row['牌角位置'])} 个牌角，与 --hand-size {hand_size} 不同。"
+                         '可能是张数不对、有灰纹牌或遮挡，也可能是牌的大小与模板不同；有缺时，列出的第一个不一定是第 1 张')
+        rows.append({'序号': index, '改前': judge(image, False), '改后': after, '提示': hints, **(row or {}),
                      '牌位': table_slots(image, hand_size, matcher(image)), '证据': scores})
     if not checked:
         raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))
@@ -664,13 +683,14 @@ def _features():
 
 def main(argv=None, *, features=None, text=None):
     """退出码：0 完成（或与预期一致），1 与预期不一致，2 素材、依赖、参数或其他错误。"""
+    from src.daily_flow.modules.vine_rules import HAND_COUNTS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('mode', choices=('vine', 'vine-table', 'combat'))
     parser.add_argument('source', type=Path, help='录像、图片目录或清单 CSV')
     parser.add_argument('--client', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'),
                         help='1920×1080 客户区裁切框；录像必填')
     parser.add_argument('--fps', type=float, help='图片目录的帧率（帧/秒）')
-    parser.add_argument('--hand-size', type=int, choices=(8, 9, 11), default=8, help='vine-table：手牌数（默认 8）')
+    parser.add_argument('--hand-size', type=int, choices=HAND_COUNTS, default=8, help='vine-table：手牌数（默认 8）')
     parser.add_argument('--start', type=float, default=0.0, help='起始时间（秒，含）')
     parser.add_argument('--end', type=float, help='结束时间（秒，不含）')
     parser.add_argument('--every', type=int, default=1, help='时间段内每 N 帧取一帧')
