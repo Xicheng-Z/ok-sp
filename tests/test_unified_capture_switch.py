@@ -72,6 +72,11 @@ class UnifiedCaptureTests(unittest.TestCase):
             dm._ok_switch_seq, dm._ok_switch_applied_seq = 2, 1  # 切走又切回，尚未执行
             self.assertRaisesRegex(RuntimeError, '截图目标已切换', late.check)
             self.assertRaisesRegex(RuntimeError, '未发送宿主输入', host.foreground_input)
+            assist = SimpleNamespace()  # 常驻任务改用停止异常，OK 不会关掉它的开关
+            with patch('ok.og.executor', SimpleNamespace(current_task=assist, trigger_tasks=[assist])):
+                from ok.task.exceptions import TaskDisabledException
+                self.assertRaises(TaskDisabledException, late.check)
+                self.assertRaises(TaskDisabledException, host.foreground_input)
             dm._ok_switch_applied_seq = 2
             late._check_binding()
             dm._ok_switch_failed = True  # 切回宿主时失败

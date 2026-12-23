@@ -50,6 +50,9 @@ def make_adapter(client=None):
     return adapter, client, window
 
 
+APPLIED = dict(child_session_config={'resolution': (1920, 1080)}, _active_capture=lambda: 'ChildSession')
+
+
 def fake_manager(config):
     """create_app 用到的设备管理器成员。"""
     dm = SimpleNamespace(child_session_config=config.get("child_session"), interaction=None, capture_method=None,
@@ -915,7 +918,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 return m
         device = {"device": "windows"}
         dm = SimpleNamespace(
-            get_exe_path=lambda d: "D:/Game/Silver Palace/SilverPalace/Binaries/Win64/" + GAME_EXE,
+            **APPLIED, get_exe_path=lambda d: "D:/Game/Silver Palace/SilverPalace/Binaries/Win64/" + GAME_EXE,
             do_refresh=lambda refresh: None,
             hwnd_window=SimpleNamespace(exists=True),
         )
@@ -984,7 +987,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 return True
             def tr(self, m): return m
         device = {"device": "windows"}
-        dm = SimpleNamespace(get_exe_path=lambda d: "D:/Game/SilverPalace/" + GAME_EXE,
+        dm = SimpleNamespace(**APPLIED, get_exe_path=lambda d: "D:/Game/SilverPalace/" + GAME_EXE,
                              do_refresh=lambda refresh: None,
                              hwnd_window=SimpleNamespace(exists=True))
         with patch.object(rt, "find_launcher", return_value="D:/Game/Launcher.exe"), \
@@ -1172,7 +1175,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         import ok.core.events as events
         with patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'), \
              patch.object(rt, 'start_game_via_launcher', wraps=rt.start_game_via_launcher), \
-             patch('ok.og', SimpleNamespace(device_manager=SimpleNamespace(get_exe_path=lambda d: 'D:/Game/' + GAME_EXE))), \
+             patch('ok.og', SimpleNamespace(device_manager=SimpleNamespace(**APPLIED, get_exe_path=lambda d: 'D:/Game/' + GAME_EXE))), \
              patch.object(rt.time, 'monotonic', return_value=0.0), \
              patch.object(events.communicate.starting_emulator, 'emit', side_effect=lambda *a: emitted.append(a)):
             self.assertTrue(rt.start_game_via_launcher(EndController(), C(), {'device': 'windows'}))
@@ -1373,7 +1376,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         ambiguous = {'ok': False, 'launcher_found': True, 'ambiguous': True, 'match_count': 2,
                      'hwnds': [101, 202], 'reason': 'multiple matching launcher windows are visible'}
         emitted = []
-        dm = SimpleNamespace(get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
+        dm = SimpleNamespace(**APPLIED, get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
         import ok.core.events as events
         for reply in (ambiguous, {'ok': True, 'launcher_found': False}):
             calls.clear()

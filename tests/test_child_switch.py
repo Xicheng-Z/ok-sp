@@ -56,10 +56,21 @@ class HostCapture:
     def connected(self):
         return not self.closed
 
+    def get_frame(self, busy_wait=0):
+        return None
+
 
 class HostInput:
     def __init__(self, capture, hwnd_window=None):
         self.capture = capture
+
+    def should_capture(self):
+        return True
+
+    def on_run(self):
+        pass
+
+    on_destroy = on_run
 
 
 @unittest.skipUnless(HAS_OK, '需要 ok-script')
@@ -69,7 +80,7 @@ class SwitchCase(unittest.TestCase):
         self.events = []  # 宿主截图的创建，用来核对先后
         self.host_result = lambda: HostCapture()
         self.og = SimpleNamespace(executor=SimpleNamespace(current_task=None, current_job=None, _exclusive_owner=None,
-                                                           onetime_tasks=[], stop_current_task=Mock()),
+                                                           onetime_tasks=[]),
                                   app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)))
         self.signals = SimpleNamespace(adb_devices=Mock(), overlay_source_changed=Mock())
         self.alert = Mock()
@@ -440,7 +451,7 @@ class ChangeOfMindTests(SwitchCase):
     def test_followed_by_a_failed_switch(self):
         with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
             self.assertEqual(len(self.change_mind('ChildSession')), 2)  # 正在执行的和排在后面的两次都失败
-            self.assertIsNone(self.dm.interaction)
+            self.assertIsInstance(self.dm.interaction, rt._Disconnected)
         self.dm.do_start(notify=False)
         self.next_task()
 
@@ -452,7 +463,7 @@ class FailureTests(SwitchCase):
         task = SimpleNamespace(_enabled=True, enabled=True, paused=False, running=True, sleep_check_interval=-1,
                                info_set=Mock(), unpause=Mock())
         task.disable = lambda: task.__dict__.update(_enabled=False, enabled=False)
-        queued = SimpleNamespace(enabled=True, info_set=Mock())
+        queued = SimpleNamespace(enabled=True, paused=False, info_set=Mock())
         queued.disable = lambda: queued.__dict__.update(enabled=False)
         executor = self.og.executor = TaskExecutor.__new__(TaskExecutor)
         executor.__dict__.update(device_manager=self.dm, exit_event=ExitEvent(), paused=False, current_task=task,
@@ -475,7 +486,7 @@ class FailureTests(SwitchCase):
         self.assertEqual(ended, [True])
         self.assertFalse(queued.enabled)
         self.assertEqual(self.alert.call_count, 1)
-        self.assertIn('已停止任务', self.alert.call_args.args[0])
+        self.assertIn('已停止正在进行的操作', self.alert.call_args.args[0])
         task.info_set.assert_called_once()
         self.assert_dead(driver)
 
@@ -484,7 +495,7 @@ class FailureTests(SwitchCase):
         host = self.dm.capture_method
         with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
             self.assertEqual(len(self.switch('ChildSession')), 1)
-            self.assertEqual((self.dm.interaction, self.dm.capture_method), (None, None))
+            self.assertEqual((type(self.dm.interaction), self.dm.capture_method), (rt._Disconnected, None))
             self.assertTrue(host.closed)
             self.assertTrue(self.dm._ok_switch_failed)
             self.assertEqual(self.alert.call_count, 1)
@@ -617,7 +628,7 @@ class RefusalTests(SwitchCase):
         adapter, executor = self.dm.interaction, self.og.executor
         tab = self.dm._ok_child_tab = SimpleNamespace()
         self.dm._ok_child_tabs = [tab]
-        for owner, name, value in ((executor, 'current_task', object()), (executor, 'current_job', object()),
+        for owner, name, value in ((executor, 'current_job', object()),
                                    (executor, '_exclusive_owner', 'mcp'), 
                                    # 已取出但还没设为 current_task 的任务也是 enabled
                                    (executor, 'onetime_tasks', [SimpleNamespace(enabled=True)]),
@@ -642,8 +653,9 @@ class RefusalTests(SwitchCase):
     def test_title_entry_runs_inside_the_task_so_switching_is_refused(self):
         """标题进入在任务准备阶段执行，此时 current_task 已设置。"""
         self.child()
-        adapter, task = self.dm.interaction, object()
+        adapter, task = self.dm.interaction, SimpleNamespace(enabled=True)
         self.og.executor.current_task = task
+        self.og.executor.onetime_tasks = [task]
         executor = SimpleNamespace(current_task=task, interaction=adapter)
 
         def enter(*args):
@@ -653,6 +665,219 @@ class RefusalTests(SwitchCase):
             self.assertTrue(rt.maybe_enter_title_for_executor(executor))
         self.assertEqual(self.dm.config['capture'], 'ChildSession')
         self.assertTrue(adapter.should_capture())
+
+
+class ExecutorLoopTests(SwitchCase):
+    """真实的 OK 执行器循环：常驻的模糊保持（FramePumpTask）、实时辅助和普通任务。"""
+
+    def setUp(self):
+        super().setUp()
+        from src.tasks import AssistTask
+        from src.tasks.FramePumpTask import FramePumpTask
+        import numpy as np
+        signals = Mock()
+        real_sleep = threading.Event().wait
+        rt.time.sleep.side_effect = lambda seconds: real_sleep(min(seconds, .01))
+        for mocker in (patch('ok.task.TaskExecutor.communicate', signals), patch('ok.task.task.communicate', signals),
+                       patch('ok.task.TaskExecutor.prevent_sleeping'),
+                       patch('ok.device.capture_methods.child_session.ChildSessionCaptureMethod.connected',
+                             return_value=True),
+                       patch.object(AssistTask, 'player_idle', return_value=9),
+                       patch.object(AssistTask, 'f10_down', return_value=False)):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        self.notices, case = signals.notification.emit, self
+        self.fight, self.fighting, self.step = threading.Event(), threading.Event(), ''
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.client.frame = lambda: real_sleep(.001) or frame
+        self.assertEqual(self.switch('ChildSession'), [])
+        executor = self.executor = self.og.executor = TaskExecutor.__new__(TaskExecutor)
+        executor.__dict__.update(
+            device_manager=self.dm, exit_event=ExitEvent(), paused=False, pause_start=0, pause_end_time=0,
+            current_task=None, current_job=None, _exclusive_owner=None, debug_mode=False, scene=None, _frame=None,
+            _last_frame=None, _last_frame_time=0, lock=threading.RLock(), _wake_condition=threading.Condition(),
+            _wake_version=0, _job_queue=[], onetime_tasks=[], onetime_task_queue=[], trigger_task_index=-1,
+            basic_options={'Trigger Interval': 1}, blur_overlay_processor=None, trigger_tasks=[])
+
+        class Fighter(AssistTask.Assist):
+            """接手、租约、让开和报错都用真实的 Assist.run，只替换识别和战斗内容。"""
+            on_foreground = picture = lambda self: True
+
+            def seen(self, frame):
+                return case.fight.is_set()
+
+            def engage(self, native, lease):
+                native.send_key_down('w')
+                while case.fight.is_set():
+                    lease.assert_valid()
+                    if case.step != '只等画面':
+                        native.check()
+                    case.fighting.set()
+                    if case.step == '只检查输入':
+                        rt.time.sleep(.005)
+                    elif case.step == '只等画面':
+                        self.next_frame()
+                    else:
+                        self.sleep(.005)
+                native.send_key_up('w')
+
+        class Manual(AssistTask.CombatTask):
+            def run(self):
+                case.running.set()
+                while True:
+                    self.sleep(.005)
+
+        self.running = threading.Event()
+        self.pump, self.assist = self.task(FramePumpTask, '模糊保持'), self.task(Fighter, '实时辅助')
+        self.manual = self.task(Manual, '普通任务', enabled=False)
+        executor.trigger_tasks, executor.onetime_tasks = [self.pump, self.assist], [self.manual]
+        executor.thread = threading.Thread(target=executor.execute, daemon=True)
+        self.addCleanup(self.finish)
+        executor.thread.start()
+        self.until(lambda: executor.current_task is self.pump)
+
+    def finish(self):
+        self.fight.clear()
+        self.executor.exit_event.set()
+        self.executor.thread.join(5)
+        self.assertFalse(self.executor.thread.is_alive())
+
+    def task(self, kind, name, enabled=True):
+        with patch.object(kind, '__init__', lambda self: None):
+            task = kind()
+        task.__dict__.update(name=name, _enabled=enabled, config={'_enabled': enabled}, trigger_interval=0,
+                             last_trigger_time=0, running=False, _executor=self.og.executor, sleep_check_interval=-1,
+                             last_sleep_check_time=0, in_sleep_check=False, _paused=False, info={}, start_time=0,
+                             exit_after_task=False, _app=SimpleNamespace(tr=str), logger=Mock())
+        return task
+
+    def until(self, condition, seconds=5):
+        tick = threading.Event()
+        for _ in range(int(seconds / .002)):
+            if condition():
+                return
+            tick.wait(.002)
+        self.fail(f'等待超时：{self.executor.current_task} 暂停={self.executor.paused} {self.dm.interaction} '
+                  f'{self.dm.capture_method} 线程={self.executor.thread.is_alive()}')
+
+    def start_fight(self):
+        self.fight.set()
+        self.assertTrue(self.fighting.wait(5))
+
+    def start_manual(self):
+        self.manual._enabled = True
+        self.executor.enqueue_onetime_task(self.manual)
+        self.assertTrue(self.running.wait(5))
+
+    def pick(self, target):
+        self.alert.reset_mock()
+        self.assertEqual(self.switch(target), [])
+        return self.dm.config['capture'] == target
+
+    def break_refresh(self):
+        self.alert.reset_mock()
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start, notify=False)
+
+    def assert_frames(self):
+        """模糊保持仍在取新画面。"""
+        before = self.executor._last_frame_time
+        self.until(lambda: self.executor._last_frame_time > before)
+
+    def assert_triggers_kept(self):
+        for task in (self.pump, self.assist):
+            self.assertEqual((task._enabled, task.config), (True, {'_enabled': True}), task.name)
+
+    def test_idle_triggers_never_block_a_switch(self):
+        for _ in range(20):
+            for target in ('WGC', 'ChildSession'):
+                self.assertTrue(self.pick(target))
+        # OK 只在暂停时允许选择截图方式。还没有画面时暂停，模糊保持会一直停在取帧里，current_task 就是它。
+        def connected(*_):
+            if self.executor.is_executor_thread() and self.executor.current_task is self.pump:
+                self.executor.pause()  # 正在取帧时暂停，不靠时间碰运气
+            return False
+        with patch('ok.device.capture_methods.child_session.ChildSessionCaptureMethod.connected', connected):
+            self.until(lambda: self.executor.paused)
+            self.assertIs(self.executor.current_task, self.pump)
+            self.assertTrue(self.pick('WGC'))
+            self.assertIs(self.executor.current_task, self.pump)
+        self.executor.start()
+        self.assertTrue(self.pick('ChildSession'))
+        self.assert_frames()
+        self.alert.assert_not_called()
+        self.assert_triggers_kept()
+
+    def test_one_time_task_blocks_a_switch(self):
+        self.start_manual()
+        self.assertFalse(self.pick('WGC'))
+        self.executor.pause()
+        self.assertFalse(self.pick('WGC'))
+        self.executor.start()
+        self.manual.disable()
+        self.until(lambda: self.executor.current_task is not self.manual)
+        self.assertTrue(self.pick('WGC'))
+        self.assert_triggers_kept()
+
+    def test_fighting_trigger_blocks_a_switch_until_it_lets_go(self):
+        self.start_fight()
+        self.assertFalse(self.pick('WGC'))
+        self.assertIn('正在操作游戏', self.alert.call_args.args[0])
+        self.fight.clear()
+        self.until(lambda: not rt.default_lease_manager().held)
+        self.assertTrue(self.pick('WGC'))
+        self.assertEqual(self.client.state['down'], [])
+        self.assert_triggers_kept()
+
+    def test_failed_refresh_leaves_idle_triggers_alone(self):
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                if paused:
+                    self.executor.pause()
+                self.break_refresh()
+                self.alert.assert_not_called()  # 没有打断任何操作
+                self.assert_triggers_kept()
+                self.dm.do_start(notify=False)
+                self.executor.start()
+                self.assert_frames()
+        self.notices.assert_not_called()
+
+    def test_failed_refresh_ends_the_one_time_task_only(self):
+        self.start_manual()
+        self.break_refresh()
+        self.until(lambda: self.executor.current_task is not self.manual)
+        self.assertFalse(self.manual._enabled)
+        self.assertIn('已停止正在进行的操作', self.alert.call_args.args[0])
+        self.assert_triggers_kept()
+
+    def test_failed_refresh_ends_the_fight_without_switching_the_assist_off(self):
+        for self.step in ('', '只检查输入', '只等画面') * 3:
+            self.fight.clear()
+            self.until(lambda: not rt.default_lease_manager().held)
+            self.fighting.clear()
+            self.start_fight()
+            self.break_refresh()
+            self.until(lambda: not rt.default_lease_manager().held)
+            self.assertIn('已停止正在进行的操作', self.alert.call_args.args[0])
+            self.assertEqual(self.client.state['down'], [])
+            self.assert_triggers_kept()
+            self.assertTrue(self.pick('WGC'))  # 不会一直占着
+            self.assertTrue(self.pick('ChildSession'))
+        self.step = ''
+        self.fighting.clear()
+        self.assertTrue(self.fighting.wait(5))  # 恢复后自动接着打
+
+    def test_trigger_that_takes_over_during_a_switch_is_not_switched_off(self):
+        """连接还没换好时刚好接手：输入被拒绝，这一次结束，开关不变。"""
+        self.dm._ok_switch_seq += 1
+        with patch.object(rt.ChildSessionAdapter, 'should_capture', return_value=True):
+            self.fight.set()
+            self.until(lambda: self.notices.called)
+        self.assertFalse(self.fighting.is_set())
+        self.assertEqual(self.notices.call_args.args[:2], ('Stopped', '实时辅助'))
+        self.assert_triggers_kept()
+        self.dm._ok_switch_seq -= 1
+        self.assertTrue(self.fighting.wait(5))
 
 
 class TitleRecordTests(SwitchCase):

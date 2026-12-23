@@ -47,7 +47,8 @@ class 地产前台键鼠(只读):
         initial, self._fresh_task = self._fresh_task, False
         from src.config import host_input_ready
         if not host_input_ready(getattr(og, 'device_manager', None)):
-            raise RuntimeError('当前使用子会话，或切换截图方式尚未完成，未发送宿主输入。')
+            from src.daily_flow.actions import refused
+            raise refused('当前使用子会话，或切换截图方式尚未完成，未发送宿主输入。')
         capture = self.capture
         if (initial and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):

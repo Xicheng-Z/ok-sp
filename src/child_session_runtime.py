@@ -16,6 +16,7 @@ import threading
 import time
 
 from src.config import GAME_CLASS, GAME_EXE, child_selected
+from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
@@ -86,6 +87,10 @@ def _key_vks(key):
 
 class InputNotSent(RuntimeError):
     """确定没有产生输入：发送前失败，或 agent 以 ``not sent:`` 拒绝。"""
+
+
+class DriverRetired(InputNotSent):
+    """截图方式已切换或断开，这个驱动不再有效。"""
 
 
 class InputUnclear(RuntimeError):
@@ -243,9 +248,11 @@ class ChildInputBase:
         with self._lock:
             try:
                 yield
-            except BaseException:
+            except BaseException as exc:
                 if self._held_keys or self._held_buttons:
                     self.release_all(suppress=True)
+                if isinstance(exc, DriverRetired):
+                    raise refused(str(exc), DriverRetired) from exc
                 raise
 
     # ---- agent access ----
@@ -253,9 +260,9 @@ class ChildInputBase:
         # 关闭或切换后只允许释放：销毁可能发生在另一线程的核验与按下之间。
         if cmd not in ("key_up", "mouse_up"):
             if self._closed:
-                raise InputNotSent("子会话输入驱动已关闭。")
+                raise DriverRetired("子会话输入驱动已关闭。")
             if self._switch_seq != _switch_seq() or not _ok_active_child_adapter(self.adapter):
-                raise InputNotSent("截图方式已切换或尚未就绪，这个子会话驱动不再发送输入。")
+                raise DriverRetired("截图方式已切换或尚未就绪，这个子会话驱动不再发送输入。")
         if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
             try:
                 if cmd == "ok_probe":
@@ -384,7 +391,7 @@ class ChildInputBase:
     def check(self):
         with self._guarded():
             if self._closed:
-                raise RuntimeError("子会话输入驱动已关闭。")
+                raise DriverRetired("子会话输入驱动已关闭。")
             probe = self._probe()
             self._require_front(probe)
             if self._needs_pointer():
@@ -922,7 +929,7 @@ def _ok_active_child_adapter(adapter):
     dm = getattr(og, "device_manager", None)
     if dm is None:  # 没有设备管理器也就没有可切换的对象
         return True
-    # 切换失败时 dm.interaction 为 None，同样不成立。
+    # 切换失败时 dm.interaction 是 _Disconnected，同样不成立。
     return (dm.interaction is adapter and adapter.capture is dm.capture_method is not None
             and child_selected(dm) and dm._ok_switch_seq == dm._ok_switch_applied_seq)
 
@@ -1002,7 +1009,7 @@ class ChildSessionAdapter:
 
     def _new(self, estate=False):
         if not _ok_active_child_adapter(self):
-            raise RuntimeError("当前未使用子会话截图，或切换尚未完成，未发送子会话输入。")
+            raise refused("当前未使用子会话截图，或切换尚未完成，未发送子会话输入。")
         self._fresh_task = False
         self.hwnd_window = getattr(self.capture, "hwnd_window", self.hwnd_window)
         monitors = getattr(self.hwnd_window, "visible_monitors", ())
@@ -1026,6 +1033,8 @@ class ChildSessionAdapter:
         try:
             driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
         except RuntimeError as exc:
+            if isinstance(exc, DriverRetired):
+                raise refused(str(exc), DriverRetired) from exc
             if replaced and str(exc) == MANUAL_INPUT:
                 names = "、".join(sorted({name for item in replaced for name in item.held_names()}))
                 raise RuntimeError(f"{MANUAL_INPUT}。子会话 agent 已更换，上次按住的 {names} 可能没有松开；"
@@ -1182,7 +1191,16 @@ def start_game_via_launcher(controller, client, device):
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
     exit_event = getattr(controller, "exit_event", None) or threading.Event()
-    if exit_event.is_set() or controller._cancelled():
+
+    def stopped():
+        # 启动器命令不经过输入驱动。读取启动器期间可能断开或切换失败，每次发送前都要核对。
+        if controller._cancelled():
+            return True
+        if _child_applied(og.device_manager):
+            return False
+        _emit_start_error(controller, '截图和输入没有连接，已停止启动游戏。' + RECONNECT)
+        return True
+    if exit_event.is_set() or stopped():
         return False
     timeout = _finite_float(getattr(controller, "start_timeout", CHILD_START_TIMEOUT),
                             CHILD_START_TIMEOUT)
@@ -1202,7 +1220,7 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if not info.get("launcher_found"):
-        if controller._cancelled():
+        if stopped():
             return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
@@ -1211,7 +1229,7 @@ def start_game_via_launcher(controller, client, device):
             logger.error(f"child session launcher launch failed: {exc}")
             _emit_start_error(controller, f"启动白银之城启动器失败：{exc}")
             return False
-        info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+        info = _wait_for_launcher(client, deadline, exit_event, stopped)
         if info and info.get("ambiguous"):
             _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
             return False
@@ -1222,7 +1240,7 @@ def start_game_via_launcher(controller, client, device):
     if info.get("launcher_found") and not info.get("startable"):
         status = info.get("status") or ""
         if "运行中" not in status and "running" not in status.casefold():
-            info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+            info = _wait_for_launcher(client, deadline, exit_event, stopped)
             if info and info.get("ambiguous"):
                 _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
                 return False
@@ -1234,7 +1252,7 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if info and info.get("startable"):
-        if controller._cancelled():  # 读取启动器期间可能已断开或切换失败
+        if stopped():
             return False
         try:
             started = client.call("launcher_start") or {}
@@ -1279,10 +1297,6 @@ class _AutoLaunchController:
         if getattr(self.tab, "_disposed", False):
             return True
         if not getattr(getattr(self.tab, "view", None), "is_connected", False):
-            return True
-        # 启动器命令不经过输入驱动，切换失败后也不能再发。
-        from ok import og
-        if not _child_applied(getattr(self.tab, "device_manager", None) or og.device_manager):
             return True
         from ok.child_session import win_api
         return win_api.child_session_id() != self.session_id
@@ -1776,17 +1790,51 @@ def install():
     _INSTALLED = True
 
 
+def _onetime_tasks(executor):
+    """正在运行或排队的普通任务。排队中、已取出但还没设为 current_task 的都是 enabled。
+
+    常驻任务（TriggerTask）不算：模糊保持、实时辅助会一直轮转，current_task 几乎总是它们。
+    """
+    current = getattr(executor, 'current_task', None)
+    return [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled or task is current]
+
+
+class _Disconnected:
+    """切换失败后代替输入适配器。interaction 为 None 时 OK 的 sleep 会一直等待，正在操作的常驻任务无法结束。"""
+    capture = None
+
+    def should_capture(self):
+        # OK 在取帧和 sleep 时调用。正在操作的任务就此结束，常驻任务的开关不变；只看画面的继续等待重连。
+        if default_lease_manager().held:
+            from ok.task.exceptions import TaskDisabledException
+            raise TaskDisabledException()
+        return True
+
+    def foreground_input(self):
+        raise refused('截图和输入没有连接，未发送输入。' + RECONNECT)
+
+    estate_input = foreground_input
+
+    def on_run(self):
+        pass
+
+    on_destroy = on_run
+
+
+RECONNECT = '请在连接面板点刷新重试，或换一种截图方式。'
+
+
 def _ok_switch_busy(dm):
     """当前截图或输入可能仍在使用时返回原因，此时不能切换。"""
     from ok import og
     if getattr(getattr(getattr(og, 'app', None), 'start_controller', None), 'starting', False):
         return '任务正在启动'
     executor = getattr(og, 'executor', None)
+    if _onetime_tasks(executor):
+        return '任务运行中或正在排队'
+    if default_lease_manager().held:
+        return '正在操作游戏'  # 常驻任务只在真正接手时持有窗口租约，等待画面时没有
     if executor is not None:
-        # 排队中、已取出但还没设为 current_task 的任务都是 enabled。
-        if (getattr(executor, 'current_task', None) is not None
-                or any(task.enabled for task in getattr(executor, 'onetime_tasks', ()))):
-            return '任务运行中或正在排队'
         if (getattr(executor, 'current_job', None) is not None
                 or getattr(executor, '_exclusive_owner', None) is not None):
             return '执行器正被占用'
@@ -1888,30 +1936,33 @@ def _install_switch_guards(dm):
             adapter._ok_title_entered_pid = pid
 
     def stop_tasks(message):
-        """截图和输入已断开。OK 的 sleep 会一直等输入恢复，所以由这里结束任务。"""
+        """截图和输入已断开：结束普通任务，后面排队的也没有截图可用。返回是否打断了操作。
+
+        不停用常驻任务，它们的开关会被保存；正在操作的由 _Disconnected 和失效的驱动结束这一次。
+        """
         from ok import og
         executor = getattr(og, 'executor', None)
-        tasks = [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled]
-        if getattr(executor, 'current_task', None) is None and not tasks:
-            return False
+        tasks = _onetime_tasks(executor)
+        operating = default_lease_manager().held
         for task in tasks:
             if task is executor.current_task:
                 task.info_set('错误', message)
-            task.disable()  # 后面排队的任务也没有截图可用
-        executor.stop_current_task()
-        return True
+            task.disable()
+            if task.paused:
+                task.unpause()  # 与 OK 停止当前任务的做法相同，否则暂停标记会留到下次
+        return bool(tasks) or operating
 
     def fail(seq, leaving, cause):
         dm._ok_switch_failed = True
-        current, capture, dm.capture_method, dm.interaction = dm.interaction, dm.capture_method, None, None
+        current, capture, dm.capture_method, dm.interaction = (
+            dm.interaction, dm.capture_method, None, _Disconnected())
         from ok.util.logger import Logger
         Logger.get_logger(__name__).error(f'capture switch failed, target={dm._active_capture()}: {cause!r}')
-        advice = '请在连接面板点刷新重试，或换一种截图方式。'
-        stopped = '截图和输入连接失败，已停止任务，不会再发送任何输入。' + advice
+        stopped = '截图和输入连接失败，已停止正在进行的操作，不会再发送任何输入。' + RECONNECT
         if stop_tasks(stopped):
             _switch_user_message(stopped)
         elif dm._ok_switch_applied_seq != seq == dm._ok_switch_seq:  # 空闲时刷新失败或已有更新的请求时不弹提示
-            _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。' + advice)
+            _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。' + RECONNECT)
         if leaving is not None:
             retire(leaving)
         if current is not leaving and isinstance(current, ChildSessionAdapter):

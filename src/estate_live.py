@@ -241,8 +241,10 @@ class LiveInput(PynputInteraction):
             raise hard_stop('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
         from ok import og
-        if (getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target)
-                or not host_input_ready(getattr(og, 'device_manager', None))):
+        if not host_input_ready(getattr(og, 'device_manager', None)):
+            from src.daily_flow.actions import refused
+            raise refused('WGC 截图目标已切换，停止本次前台操作')
+        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
             raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
 
     def check(self):
