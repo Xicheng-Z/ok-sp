@@ -59,7 +59,7 @@ class UnifiedCaptureTests(unittest.TestCase):
         late.capture, late.hwnd_window = SimpleNamespace(capture_hwnd=0), None
         late.check_window, late.target = Mock(), 101
         with patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0):
-            for failed, message in ((False, '子会话模式禁止使用宿主输入'), (True, '切换截图方式失败')):
+            for failed, message in ((False, '未发送宿主输入'), (True, '未发送宿主输入')):
                 with self.subTest(failed=failed):
                     dm._ok_switch_failed = failed
                     self.assertRaisesRegex(RuntimeError, message, host.foreground_input)
@@ -68,6 +68,11 @@ class UnifiedCaptureTests(unittest.TestCase):
                     self.assertRaisesRegex(RuntimeError, '截图目标已切换', late.clickable)
             dm._ok_switch_failed = False
             dm.config['capture'] = 'WGC'
+            late._check_binding()
+            dm._ok_switch_seq, dm._ok_switch_applied_seq = 2, 1  # 切走又切回，尚未执行
+            self.assertRaisesRegex(RuntimeError, '截图目标已切换', late.check)
+            self.assertRaisesRegex(RuntimeError, '未发送宿主输入', host.foreground_input)
+            dm._ok_switch_applied_seq = 2
             late._check_binding()
             dm._ok_switch_failed = True  # 切回宿主时失败
             self.assertRaisesRegex(RuntimeError, '截图目标已切换', late.check)

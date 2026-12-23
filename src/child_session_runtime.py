@@ -1040,7 +1040,6 @@ class ChildSessionAdapter:
     def on_destroy(self):
         with self._lock:
             drivers = list(self._drivers)
-            self._drivers.clear()
         for driver in drivers:
             try:
                 driver.on_destroy()
@@ -1052,6 +1051,9 @@ class ChildSessionAdapter:
                     monitors.remove(driver)
                 except Exception:
                     pass
+        with self._lock:
+            # 没能松开的保留记录：切换后由下一个适配器接着处理。
+            self._drivers = [item for item in self._drivers if item.held_names()]
         if hasattr(self, "_client") and self._client is not None:
             try:
                 self._client.close()
@@ -1756,7 +1758,9 @@ def _ok_switch_busy(dm):
         return '任务正在启动'
     executor = getattr(og, 'executor', None)
     if executor is not None:
-        if getattr(executor, 'current_task', None) is not None or getattr(executor, 'onetime_task_queue', None):
+        # 排队中、已取出但还没设为 current_task 的任务都是 enabled。
+        if (getattr(executor, 'current_task', None) is not None
+                or any(task.enabled for task in getattr(executor, 'onetime_tasks', ()))):
             return '任务运行中或正在排队'
         if (getattr(executor, 'current_job', None) is not None
                 or getattr(executor, '_exclusive_owner', None) is not None):
@@ -1804,7 +1808,7 @@ def _install_switch_guards(dm):
     # request 只保护请求，界面线程不会等待正在执行的 do_start；applying 让切换和刷新逐个执行。
     request, applying = threading.RLock(), threading.RLock()
     original_do_start = dm.do_start
-    title = {}
+    title, unreleased = {}, []  # 随适配器重建传递：标题记录，仍有键没松开的旧驱动
     nested = False
     dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
     dm._ok_switch_failed = False
@@ -1834,35 +1838,72 @@ def _install_switch_guards(dm):
         return guarded
 
     def retire(adapter):
-        """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。"""
+        """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。
+
+        只用于已经接过标题记录的适配器，否则会用空记录覆盖。
+        """
         with adapter._lock:
             title.update((name, getattr(adapter, name, None)) for name in TITLE_RECORD)
         title['owner'] = _title_owner(adapter)
-        adapter.on_destroy()
+        close(adapter)
 
-    def restore_title(adapter):
+    def close(adapter):
+        adapter.on_destroy()
+        with adapter._lock:
+            stuck, adapter._drivers = adapter._drivers, []
+        # 子会话已更换时按键随它消失，不必提示；记录留给下一个适配器的 _new 按同样的规则清除。
+        unreleased.extend(stuck)
+        names = sorted({name for item in stuck for name in item.held_names()
+                        if not (item._replaced and item._replaced.session_changed)})
+        if names:
+            _switch_user_message(f'切换截图方式时没能松开子会话中按住的 {"、".join(names)}。切回子会话后，'
+                                 '下一个任务开始前会再次松开；也可以在子会话内按一下再松开。')
+
+    def restore(adapter):
         # 「已点击」总是保留，最坏是等待超时后停止。「已进入」会放行任务，只在同一会话的同一 agent 内有效：
         # agent 重启后，新游戏进程可能恰好用了相同的 PID。
         same_agent = title.get('owner') is not None and title['owner'] == _title_owner(adapter)
         for name in TITLE_RECORD:
             if name != '_ok_title_entered_pid' or same_agent:
                 setattr(adapter, name, title.get(name))
+        with adapter._lock:
+            adapter._drivers.extend(unreleased)
+        unreleased.clear()
+
+    def stop_tasks(message):
+        """截图和输入已断开。OK 的 sleep 会一直等输入恢复，所以由这里结束任务。"""
+        from ok import og
+        executor = getattr(og, 'executor', None)
+        tasks = [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled]
+        if getattr(executor, 'current_task', None) is None and not tasks:
+            return False
+        for task in tasks:
+            if task is executor.current_task:
+                task.info_set('错误', message)
+            task.disable()  # 后面排队的任务也没有截图可用
+        executor.stop_current_task()
+        return True
 
     def fail(seq, leaving, cause):
         dm._ok_switch_failed = True
-        adapters = {id(item): item for item in (leaving, dm.interaction) if isinstance(item, ChildSessionAdapter)}
-        capture, dm.capture_method, dm.interaction = dm.capture_method, None, None
-        for adapter in adapters.values():
-            retire(adapter)
+        current, capture, dm.capture_method, dm.interaction = dm.interaction, dm.capture_method, None, None
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).error(f'capture switch failed, target={dm._active_capture()}: {cause!r}')
+        advice = '请在连接面板点刷新重试，或换一种截图方式。'
+        stopped = '截图和输入连接失败，已停止任务，不会再发送任何输入。' + advice
+        if stop_tasks(stopped):
+            _switch_user_message(stopped)
+        elif dm._ok_switch_applied_seq != seq == dm._ok_switch_seq:  # 空闲时刷新失败或已有更新的请求时不弹提示
+            _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。' + advice)
+        if leaving is not None:
+            retire(leaving)
+        if current is not leaving and isinstance(current, ChildSessionAdapter):
+            close(current)
         if capture is not None:
             try:
                 capture.close()
             except Exception:
                 pass
-        from ok.util.logger import Logger
-        Logger.get_logger(__name__).error(f'capture switch failed, target={dm._active_capture()}: {cause!r}')
-        if dm._ok_switch_applied_seq != seq == dm._ok_switch_seq:  # 刷新失败或已有更新的请求时不弹提示
-            _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。请在连接面板点刷新重试，或换一种截图方式。')
 
     def guarded_do_start(*args, **kwargs):
         with applying:
@@ -1881,7 +1922,7 @@ def _install_switch_guards(dm):
             if leaving is not None and current is not leaving:
                 retire(leaving)
             if title and current is not leaving and isinstance(current, ChildSessionAdapter):
-                restore_title(current)
+                restore(current)
             if not ready:  # 设备尚未刷新，或游戏窗口刚变化：框架只选定了设备，没有连接
                 if dm.get_preferred_device() is not None:
                     dm.handler.post(dm.do_start, remove_existing=True)

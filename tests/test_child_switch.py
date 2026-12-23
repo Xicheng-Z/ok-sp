@@ -12,6 +12,8 @@ from tests.child_agent_fakes import FakeAgentClient
 HAS_OK = importlib.util.find_spec('ok') is not None
 if HAS_OK:
     from ok.device import DeviceManager as dm_module
+    from ok.task.TaskExecutor import TaskExecutor
+    from ok.task.exceptions import TaskDisabledException
     from ok.util.handler import ExitEvent, Handler
 
 
@@ -64,7 +66,7 @@ class SwitchCase(unittest.TestCase):
         self.events = []  # 宿主截图的创建，用来核对先后
         self.host_result = lambda: HostCapture()
         self.og = SimpleNamespace(executor=SimpleNamespace(current_task=None, current_job=None, _exclusive_owner=None,
-                                                           onetime_task_queue=[]),
+                                                           onetime_tasks=[], stop_current_task=Mock()),
                                   app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)))
         self.signals = SimpleNamespace(adb_devices=Mock(), overlay_source_changed=Mock())
         self.alert = Mock()
@@ -292,6 +294,16 @@ class SwitchTests(SwitchCase):
         self.assertEqual((self.dm.config['capture'], self.dm.config['interaction']), ('WGC', 'HostInput'))
         self.alert.assert_not_called()
 
+    def test_switch_arriving_during_a_refresh_still_releases_the_old_driver(self):
+        driver = self.child()
+        driver.send_key_down('w')
+        original, late = self.dm.ensure_hwnd, [lambda: self.dm.set_capture('WGC')]
+        self.dm.ensure_hwnd = lambda *args, **kwargs: late and late.pop()() or original(*args, **kwargs)
+        self.dm.do_start(notify=False)
+        self.assertIsInstance(self.dm.interaction, HostInput)
+        self.assertEqual((self.client.state['down'], driver.held_names()), ([], []))
+        self.assert_dead(driver)
+
     def test_switch_survives_a_device_list_change(self):
         """宿主游戏窗口出现或关闭会换掉设备编号；框架那一次 do_start 只重新选定设备，不连接。"""
         self.dm.do_start()
@@ -301,7 +313,97 @@ class SwitchTests(SwitchCase):
         self.dm.interaction.foreground_input().check()
 
 
+class StuckKeyTests(SwitchCase):
+    """切走时 agent 没有应答：没松开的键不能忘掉，否则切回来会一直被当成人工按键。"""
+
+    def setUp(self):
+        super().setUp()
+        self.frozen, real = False, self.client.call
+
+        def call(cmd, **kwargs):
+            if self.frozen:
+                raise TimeoutError('timed out')
+            return real(cmd, **kwargs)
+        self.client.call = call
+        driver = self.child()
+        driver.send_key_down('w')
+        driver.mouse_down(key='left')
+        self.finish_task(driver)
+        self.frozen = True
+        self.switch('WGC')
+        self.frozen = False
+        self.assertEqual(self.client.state['down'], [87, 1])
+
+    def test_the_next_task_after_switching_back_releases_them(self):
+        self.assertEqual(self.alert.call_count, 1)
+        for text in ('left、w', '没能松开'):
+            self.assertIn(text, self.alert.call_args.args[0])
+        self.switch('ChildSession')
+        self.dm.interaction.foreground_input().check()
+        self.assertEqual(self.client.state['down'], [])
+        self.assertEqual(self.alert.call_count, 1)
+
+    def test_they_survive_a_failed_switch_and_more_switches(self):
+        with patch.object(self.dm, 'child_session_client', side_effect=OSError('boom')):
+            self.switch('ChildSession')
+        self.switch('WGC')
+        self.switch('ChildSession')
+        self.switch('WGC')  # 没有运行任务就又切走：这次 agent 有应答，直接松开
+        self.assertEqual(self.client.state['down'], [])
+        self.switch('ChildSession')
+        self.dm.interaction.foreground_input().check()
+
+    def test_a_replaced_agent_refuses_with_its_own_message(self):
+        self.client.state['agent_pid'] = 13
+        self.switch('ChildSession')
+        with self.assertRaisesRegex(RuntimeError, 'agent 已更换，上次按住的 left、w 可能没有松开'):
+            self.dm.interaction.foreground_input()
+        self.assertEqual(self.client.state['down'], [87, 1])  # 可能是用户按着的，不代为松开
+        self.client.state['down'].clear()
+        self.dm.interaction.foreground_input().check()
+
+    def test_a_replaced_session_drops_the_record(self):
+        self.client.state.update(agent_pid=13, session=3, down=[])
+        self.switch('ChildSession')
+        self.dm.interaction.foreground_input().check()
+        self.assertEqual(self.dm.interaction._drivers[0].held_names(), [])
+        self.assertEqual(len(self.dm.interaction._drivers), 1)
+
+
 class FailureTests(SwitchCase):
+    def test_failed_refresh_ends_the_running_task_with_a_reason(self):
+        """interaction 为空时 OK 的 sleep 会一直等待，任务必须由切换保护结束。"""
+        driver = self.child()
+        task = SimpleNamespace(_enabled=True, enabled=True, paused=False, running=True, sleep_check_interval=-1,
+                               info_set=Mock(), unpause=Mock())
+        task.disable = lambda: task.__dict__.update(_enabled=False, enabled=False)
+        queued = SimpleNamespace(enabled=True, info_set=Mock())
+        queued.disable = lambda: queued.__dict__.update(enabled=False)
+        executor = self.og.executor = TaskExecutor.__new__(TaskExecutor)
+        executor.__dict__.update(device_manager=self.dm, exit_event=ExitEvent(), paused=False, current_task=task,
+                                 current_job=None, debug_mode=False, _exclusive_owner=None, _wake_version=0,
+                                 onetime_tasks=[task, queued], pause_end_time=0, _frame=None, scene=None,
+                                 _wake_condition=threading.Condition())
+        with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
+            self.assertRaises(OSError, self.dm.do_start, notify=False)
+        ended = []
+
+        def sleep():
+            try:
+                executor.sleep(.01)
+            except TaskDisabledException:
+                ended.append(True)
+        waiting = executor.thread = threading.Thread(target=sleep, daemon=True)
+        waiting.start()
+        waiting.join(3)
+        self.addCleanup(executor.exit_event.set)
+        self.assertEqual(ended, [True])
+        self.assertFalse(queued.enabled)
+        self.assertEqual(self.alert.call_count, 1)
+        self.assertIn('已停止任务', self.alert.call_args.args[0])
+        task.info_set.assert_called_once()
+        self.assert_dead(driver)
+
     def test_failed_switch_leaves_nothing_and_a_retry_recovers(self):
         self.dm.do_start()
         host = self.dm.capture_method
@@ -366,7 +468,9 @@ class RefusalTests(SwitchCase):
         tab = self.dm._ok_child_tab = SimpleNamespace()
         self.dm._ok_child_tabs = [tab]
         for owner, name, value in ((executor, 'current_task', object()), (executor, 'current_job', object()),
-                                   (executor, '_exclusive_owner', 'mcp'), (executor, 'onetime_task_queue', [1]),
+                                   (executor, '_exclusive_owner', 'mcp'), 
+                                   # 已取出但还没设为 current_task 的任务也是 enabled
+                                   (executor, 'onetime_tasks', [SimpleNamespace(enabled=True)]),
                                    (self.og.app.start_controller, 'starting', True),
                                    (tab, '_starting', True), (tab, '_ok_autostart_running', True)):
             with self.subTest(name=name):
@@ -435,6 +539,18 @@ class TitleRecordTests(SwitchCase):
             self.assertRaises(OSError, self.dm.do_start)
         self.dm.do_start()
         self.assertEqual(self.enter(), (False, 0))
+        self.assertEqual(self.client.landed, ['click'])
+
+    def test_failure_after_the_new_adapter_exists_keeps_the_record(self):
+        self.switch('ChildSession')
+        self.enter()
+        self.switch('WGC')
+        from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
+        with patch.object(ChildSessionCaptureMethod, 'connected', side_effect=TypeError('boom')):
+            self.assertEqual(len(self.switch('ChildSession')), 1)  # 适配器已经建好，随后出错
+        self.dm.do_start()
+        self.assertEqual(self.dm.interaction._ok_title_clicked_pid, self.client.state['game_pid'])
+        self.enter()
         self.assertEqual(self.client.landed, ['click'])
 
     def test_another_agent_with_the_same_game_pid_must_confirm_again(self):

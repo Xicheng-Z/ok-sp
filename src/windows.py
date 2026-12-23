@@ -45,8 +45,9 @@ class 地产前台键鼠(只读):
     def _new_input(self, driver):
         from ok import og
         initial, self._fresh_task = self._fresh_task, False
-        if _use_child_backend(getattr(og, 'device_manager', None)):
-            raise RuntimeError('子会话模式禁止使用宿主输入。')
+        from src.config import host_input_ready
+        if not host_input_ready(getattr(og, 'device_manager', None)):
+            raise RuntimeError('当前使用子会话，或切换截图方式尚未完成，未发送宿主输入。')
         capture = self.capture
         if (initial and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
