@@ -14,6 +14,7 @@ YELLOW = 40.
 HOLD = 2.2  # 按住最多这么久；没消失就改成连打
 GONE = .4   # 连续这么久看不到才算结束，火光会短暂盖住
 LIMIT = 12.
+GIVE_UP = 'QTE 一直没结束，请自己按一下'
 _KEYCAP = Path(__file__).resolve().parents[3]/'assets/templates/sp_auto_ride_nav_key_1920x1080_927_546.png'
 _ANGLES = np.linspace(0, 2*np.pi, 96, endpoint=False)
 _RADII = np.arange(58, 90)
@@ -71,8 +72,25 @@ def yellow(frame, center):
     return 2*g-b-r >= YELLOW
 
 
+_left = None  # 放弃后留给玩家的圆盘：最后一次看到它的时刻。战斗和剧情两个开关共用
+
+
+def unfinished(frame):
+    """上次没按完的圆盘还在不在。确认消失满 GONE 秒之前都算在，期间不再接手。"""
+    global _left
+    if _left is None:
+        return False
+    now = monotonic()
+    if find(frame):
+        _left = now
+    elif now-_left > GONE:
+        _left = None
+    return _left is not None
+
+
 def play(task, native, read, guard, center):
     """接着按到圆盘消失。read() 给出下一帧。返回说明；玩家自己在按键时返回 None。"""
+    global _left
     began = seen = monotonic()
     taps, mash = 0, False
     task.info_set('状态', '看到 QTE，按 F')
@@ -90,7 +108,8 @@ def play(task, native, read, guard, center):
         native.activity_keys(('f',), HOLD, guard, lambda: look() or mash)
         while monotonic()-seen <= GONE:
             if monotonic()-began > LIMIT:
-                return 'QTE 一直没结束，请自己按一下'
+                _left = monotonic()
+                return GIVE_UP
             taps += 1
             native.activity_keys(('f',), .06, guard)
             look()
