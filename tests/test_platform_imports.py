@@ -42,6 +42,7 @@ NEEDS_PLATFORM = {
     'src.tasks.FramePumpTask': 'OK TriggerTask',
     'src.tasks.HotelTask': 'OK BaseTask',
     'src.tasks.MailReadTask': 'OK BaseTask',
+    'src.tasks.StoryTask': 'OK BaseTask',
     'src.tasks.PreviewTask': 'OK BaseTask',
     'src.tasks.ScreenReadTask': 'OK BaseTask',
     'src.tasks.SignInTask': 'OK BaseTask',

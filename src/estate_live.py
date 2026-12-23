@@ -376,10 +376,14 @@ class LiveInput(PynputInteraction):
         if not (0 <= client[0] < w and 0 <= client[1] < h):
             raise RuntimeError('目标超出实际客户区')
         hover_wait = .045 if action == 'activity_hand' and y in (780, 938, 965) else .09
-        self._settle_cursor(client, hover_wait, guard)
+        down_time, retry_wait = .06, .35
+        if action.startswith('story_'):
+            # 剧情按钮无悬停动画，缩短落位等待、按下时长和光标被晃动后的重试间隔，归位与按键检查照旧。
+            hover_wait, down_time, retry_wait = .02, .04, .1
+        self._settle_cursor(client, hover_wait, guard, retry_wait=retry_wait)
         self._click_tol = self._cursor_tol()
         try:
-            self.click(name=action, down_time=.06)
+            self.click(name=action, down_time=down_time)
         finally:
             self._click_tol = 0
 

@@ -36,6 +36,7 @@ MANUAL_TASKS = (
 # 实时辅助：开着就一直看画面，出现对应场景才动手。默认都不开。
 ASSIST_TASKS = (
     ('src.tasks.AssistTask', 'CombatAssist'),
+    ('src.tasks.AssistTask', 'StoryAssist'),
 )
 
 
