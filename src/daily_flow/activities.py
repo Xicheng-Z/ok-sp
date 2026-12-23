@@ -997,7 +997,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 return player.incomplete_hand(seen) or player.evidence_gap(seen, state)
                             looked = 0
                             if card and unread(current):
-                                why = current.get('reason') or f"{current['missing']}未确认"
+                                gap = current.get('missing')
+                                why = current.get('reason') or f'{gap}未确认'
                                 task.info_set('牌局状态', f'悬停时{why}，重新核对原牌位')
                                 try:
                                     for attempt in range(1, min(3, reread_limit)+1):
@@ -1014,6 +1015,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                             break
                                 finally:
                                     player.read_pass = read_pass
+                                if (gap and current == state and fresh_hand
+                                        and monotonic()-changed > VINE_WAIT_SECONDS):
+                                    # 补读开始时未到期、恢复时已到期：期限不因补读延长。
+                                    raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap}未确认，恢复时已超过点选期限）')
                             if current != state:
                                 if player.evidence_gap(current, state):
                                     more = f'，已补读 {looked} 张新帧' if looked else ''

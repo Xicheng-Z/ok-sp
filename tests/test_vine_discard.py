@@ -680,6 +680,37 @@ class LoopTests(unittest.TestCase):
         self.assertIn('弃牌按钮字样未确认', self.stop(t))
         self.assertEqual((t.inputs, len(t.hovers)), (START, 1))
 
+    def test_evidence_back_after_the_first_click_deadline_is_too_late(self):
+        # 补读开始时未到期，恢复时已过 18 秒：画面与原决策一致也不点；没越过期限时照常点一次。
+        for jump, clicked in ((18.5, False), (1, True)):
+            with self.subTest(jump=jump):
+                t = PixelTable([H0, H1], PLAN, max_inputs=2,
+                               hover=lambda t, n, s: scene(blinded(s.base), s.cards, **s.text) if n == 1 else None)
+                seen = []
+
+                def on_capture(h, seen=seen, jump=jump):
+                    if h.redealt and h.native.point:
+                        seen.append(1)
+                        if len(seen) == 2:
+                            h.clock.now += jump
+                t.on_capture = on_capture
+                if clicked:
+                    t.run()
+                    self.assertEqual(len(t.inputs), len(START)+1)
+                else:
+                    self.assertIn('弃牌按钮字样未确认，恢复时已超过点选期限', self.stop(t))
+                    self.assertEqual(t.inputs, START)
+
+    def test_missing_evidence_reaches_the_player(self):
+        from src.daily_flow.failure import known_cause
+        for text in ('当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止（缺少：弃牌按钮字样）',
+                     '当前选牌失败：新手牌已确认，选牌画面未恢复，已停止（缺少：弃牌按钮字样）',
+                     '「选择第1张」后未确认活动画面，已停止（缺少：弃牌按钮字样）',
+                     '新回合未就绪：「回合开始」后未确认活动画面，已停止（缺少：弃牌按钮字样）'):
+            with self.subTest(text=text):
+                self.assertIn('未确认弃牌按钮字样', known_cause(text).reason)
+                self.assertNotIn('缺少', known_cause(text.split('（缺少')[0]).reason)
+
     def test_submit_is_neither_reread_nor_resent(self):
         for plan, key in ((DISCARD3, DISCARD_KEY), (('play', (0, 1, 2), '散证', 30), PLAY_KEY)):
             with self.subTest(key=key):
