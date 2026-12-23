@@ -362,7 +362,7 @@ class SavedConfigTests(unittest.TestCase):
         """#178：用 OK 真实的 TaskExecutor.execute 跑一次任务，看它是否按「完成后退出」关闭游戏。"""
         from unittest.mock import MagicMock
         import ok.task.TaskExecutor as module
-        from src.tasks import ActivityTask as tasks
+        # 从实例取父类再替换：别的测试会重新导入任务模块，按模块名替换可能换到旧的那份。
         executor_class = getattr(module, 'TaskExecutor', module)
         module = importlib.import_module(executor_class.__module__)
         for cut_short, closed in ((True, 0), (False, 1)):
@@ -374,7 +374,7 @@ class SavedConfigTests(unittest.TestCase):
                 fake._pop_job.return_value = None
                 fake.next_task.return_value = (task, False, False)
                 with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
-                        patch.object(tasks._ActivityTask, 'run', lambda self: setattr(self, 'vine_cut_short', cut_short)), \
+                        patch.object(type(task).__bases__[0], 'run', lambda self: setattr(self, 'vine_cut_short', cut_short)), \
                         patch.object(module, 'communicate', MagicMock()), patch.object(module, 'alert_info', MagicMock()), \
                         patch.object(module, 'prevent_sleeping', MagicMock()), \
                         patch.object(module, 'time', SimpleNamespace(time=lambda: 0., sleep=lambda seconds: None)):
@@ -382,7 +382,6 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(fake.device_manager.stop_hwnd.call_count, closed)
 
     def test_vine_run_hints_at_a_saved_old_limit_without_changing_it(self):
-        from src.tasks import ActivityTask as module
         for saved, hinted in ((900, True), (1200, False), (7200, False)):
             with self.subTest(saved):
                 self.write('VineTask', {'总超时（秒）': saved})
@@ -390,7 +389,7 @@ class SavedConfigTests(unittest.TestCase):
                 shown = {}
                 task.info_set = shown.__setitem__
                 with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
-                        patch.object(module._ActivityTask, 'run', lambda self: None):
+                        patch.object(type(task).__bases__[0], 'run', lambda self: None):
                     task.run()
                 self.assertEqual('高级设置 → 总超时（秒）' in shown.get('总超时提示', ''), hinted)
                 self.assertEqual(task.config['总超时（秒）'], saved)
