@@ -1,5 +1,6 @@
 """WGC 与 ChildSession 互相切换：真实的 OK 设备管理器和子会话驱动，截图、agent 与宿主输入用替身。"""
 import importlib.util
+import itertools
 from pathlib import Path
 import random
 import tempfile
@@ -8,9 +9,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from src import child_session_runtime as rt
+from src import child_session_runtime as rt, child_title
 from src.estate_run import BONUS
 from tests.child_agent_fakes import FakeAgentClient
+from tests.child_title_fakes import CONFIRM, HOME, LOADING, WAKE, enter
 
 HAS_OK = importlib.util.find_spec('ok') is not None
 if HAS_OK:
@@ -661,7 +663,7 @@ class RefusalTests(SwitchCase):
         def enter(*args):
             self.dm.set_capture('WGC')
             return True
-        with patch.object(rt, 'ensure_title_entered', side_effect=enter):
+        with patch('src.child_title.ensure_title_entered', side_effect=enter):
             self.assertTrue(rt.maybe_enter_title_for_executor(executor))
         self.assertEqual(self.dm.config['capture'], 'ChildSession')
         self.assertTrue(adapter.should_capture())
@@ -881,31 +883,39 @@ class ExecutorLoopTests(SwitchCase):
 
 
 class TitleRecordTests(SwitchCase):
-    def enter(self, title=True):
-        task = SimpleNamespace(next_frame=Mock(return_value=object()))
-        with patch.object(rt, '_task_needs_title_entry', return_value=True), \
-                patch.object(rt, '_title_entry_snapshot', return_value=title), \
-                patch.object(rt, '_wait_after_title_click', return_value='home') as wait:
-            result = rt.ensure_title_entered(self.dm.interaction, task)
-        return result, wait.call_count
+    def enter(self):
+        result, looks = enter(self.dm.interaction, CONFIRM, CONFIRM, CONFIRM, HOME, HOME)
+        return result, bool(looks)
 
     def test_title_is_clicked_once_across_switches(self):
         self.switch('ChildSession')
-        with patch.object(rt, '_wait_after_title_click', side_effect=RuntimeError('loading')):
-            task = SimpleNamespace(next_frame=Mock(return_value=object()))
-            with patch.object(rt, '_task_needs_title_entry', return_value=True), \
-                    patch.object(rt, '_title_entry_snapshot', return_value=True):
-                self.assertRaises(RuntimeError, rt.ensure_title_entered, self.dm.interaction, task)
+        self.assertRaises(RuntimeError, enter, self.dm.interaction, CONFIRM, CONFIRM, CONFIRM, LOADING)
         self.assertEqual(self.client.landed, ['click'])
         first = self.dm.interaction
         self.switch('WGC')
         self.switch('ChildSession')
         self.assertIsNot(self.dm.interaction, first)
-        self.assertEqual(self.enter(), (True, 1))  # 只等待，不再点击
+        self.assertEqual(self.enter(), (True, True))  # 只等待，不再点击
         self.switch('WGC')
         self.switch('ChildSession')
-        self.assertEqual(self.enter(), (False, 0))  # 已确认进入，直接开始任务
+        self.assertEqual(self.enter(), (False, False))  # 已确认进入，直接开始任务
         self.assertEqual(self.client.landed, ['click'])
+
+    def test_every_title_record_follows_the_switch(self):
+        """唤醒过、只看到过提示、只看到过标题：切换后同样不重复唤醒，也不放行加载画面。"""
+        for views, clicks in (((WAKE, WAKE, WAKE, LOADING), 1), ((CONFIRM, CONFIRM, LOADING), 0),
+                              ((('title', None),), 0)):
+            with self.subTest(views=views):
+                self.client.landed.clear()
+                self.client.state['game_pid'] += 1
+                self.switch('ChildSession')
+                self.assertRaises(RuntimeError, enter, self.dm.interaction, *views)
+                self.switch('WGC')
+                self.switch('ChildSession')
+                after = (WAKE, WAKE, LOADING) if clicks or views[0] is CONFIRM else (LOADING,)
+                self.assertRaises(RuntimeError, enter, self.dm.interaction, *after)
+                self.assertEqual(len(self.client.landed), clicks)
+                self.switch('WGC')
 
     def test_failed_switch_also_keeps_the_record(self):
         self.switch('ChildSession')
@@ -913,7 +923,7 @@ class TitleRecordTests(SwitchCase):
         with patch.object(self.dm, 'ensure_hwnd', side_effect=OSError('boom')):
             self.assertRaises(OSError, self.dm.do_start)
         self.dm.do_start()
-        self.assertEqual(self.enter(), (False, 0))
+        self.assertEqual(self.enter(), (False, False))
         self.assertEqual(self.client.landed, ['click'])
 
     def test_failure_after_the_new_adapter_exists_keeps_the_record(self):
@@ -929,23 +939,27 @@ class TitleRecordTests(SwitchCase):
         self.assertEqual(self.client.landed, ['click'])
 
     def test_another_agent_with_the_same_game_pid_must_confirm_again(self):
-        for changed in ({'agent_pid': 13}, {'session': 3}):
-            with self.subTest(changed=changed):
+        for changed, before in itertools.product(({'agent_pid': 13}, {'session': 3}), (False, True)):
+            with self.subTest(changed=changed, before=before):
                 self.client.landed.clear()
-                self.dm.interaction and setattr(self.dm.interaction, '_ok_title_clicked_pid', None)
                 self.client.state.update(agent_pid=12, session=2, game_pid=self.client.state['game_pid'] + 1)
                 self.switch('ChildSession')
-                self.assertEqual(self.enter(), (True, 1))
+                self.assertEqual(self.enter(), (True, True))
+                if before:  # agent 在切走之前就已更换
+                    self.client.state.update(changed)
                 self.switch('WGC')
                 self.client.state.update(changed)
                 self.switch('ChildSession')
-                self.assertEqual(self.enter(), (True, 1))
+                self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+                self.assertEqual(self.enter(), (True, True))
                 self.assertEqual(self.client.landed, ['click'])
                 self.switch('WGC')
 
 
 class TitleClickInFlightTests(SwitchCase):
     """标题点击还在等应答时，截图连接断开或被切走。用事件固定先后，不靠等待时间。"""
+
+    view = CONFIRM
 
     def setUp(self):
         super().setUp()
@@ -971,10 +985,10 @@ class TitleClickInFlightTests(SwitchCase):
             driver = build(estate)
             click, destroy = driver.click_client, driver.on_destroy
 
-            def click_client(*args):
+            def click_client(*args, **kwargs):
                 try:
-                    return click(*args)
-                finally:  # 已有结果，还没有写记录
+                    return click(*args, **kwargs)
+                finally:  # 已有结果，旧任务还没有继续
                     self.returned.set()
                     self.record.wait(10)
 
@@ -987,20 +1001,11 @@ class TitleClickInFlightTests(SwitchCase):
 
     def enter(self):
         """在标题画面运行一次任务；点击之后一直没有进入。"""
-        task = SimpleNamespace(next_frame=Mock(return_value=object()))
-        try:
-            rt.ensure_title_entered(self.dm.interaction, task)
-        except RuntimeError:
-            pass
+        self.assertRaises(RuntimeError, enter, self.dm.interaction, self.view, self.view, self.view, LOADING)
 
     def run_case(self, outcome, *steps, write_last):
-        """steps 在点击等待应答时执行；write_last 为真时，等新适配器装好后旧任务才写记录。"""
+        """steps 在点击等待应答时执行；write_last 为真时，等新适配器装好后旧任务才继续。"""
         self.outcome = outcome
-        for mocker in (patch.object(rt, '_task_needs_title_entry', return_value=True),
-                       patch.object(rt, '_title_entry_snapshot', return_value=True),
-                       patch.object(rt, '_wait_after_title_click', side_effect=RuntimeError('loading'))):
-            mocker.start()
-            self.addCleanup(mocker.stop)
         clicking = threading.Thread(target=self.enter)
         clicking.start()
         self.assertTrue(self.sent.wait(5))
@@ -1064,9 +1069,49 @@ class TitleClickInFlightTests(SwitchCase):
     def test_late_confirmation_on_a_closed_adapter_is_not_trusted(self):
         """「已进入」会放行任务：旧适配器关闭后才写入的不算，下一个任务重新确认。"""
         self.round_trip()
-        self.first._ok_title_clicked_pid = self.first._ok_title_entered_pid = 88
+        self.first._ok_title_seen_pid = self.first._ok_title_clicked_pid = self.first._ok_title_entered_pid = 88
+        self.first._ok_title_entered_by = 2, 12
         self.assertEqual(self.dm.interaction._ok_title_clicked_pid, 88)
         self.assertIsNone(self.dm.interaction._ok_title_entered_pid)
+        self.round_trip()
+        self.assertRaises(RuntimeError, enter, self.dm.interaction, LOADING)
+
+    def reserving(self, name):
+        """停在登记之后、得到结果之前。"""
+        entry = child_title.TitleEntry(self.first, SimpleNamespace(executor=SimpleNamespace(
+            check_enabled=lambda check_pause=True: None, blocked_by_pause=lambda: False), info_set=Mock()))
+        entry.open()
+        entry.frame_at = child_title.time.monotonic()
+        self.addCleanup(entry.close)
+        return entry.reserve(name)
+
+    def test_undo_after_the_adapter_was_replaced(self):
+        """确定没有发出时才撤销：写到共用的记录里，只撤销自己的进程。"""
+        for name in ('_ok_title_wake_pid', '_ok_title_clicked_pid'):
+            for later, left in ((None, 77), (99, 99)):
+                with self.subTest(name=name, later=later):
+                    setattr(self.first, name, 77)  # 更早的进程
+                    with self.assertRaises(rt.InputNotSent), self.reserving(name):
+                        self.round_trip()
+                        self.assertIsNot(self.dm.interaction, self.first)
+                        self.assertEqual(getattr(self.dm.interaction, name), 88)
+                        if later:
+                            setattr(self.dm.interaction, name, later)
+                        raise rt.InputNotSent('not sent')
+                    self.assertEqual(getattr(self.dm.interaction, name), left)
+                self.doCleanups()
+                self.setUp()
+
+
+class TitleWakeInFlightTests(TitleClickInFlightTests):
+    """同样的先后，换成唤醒点击。"""
+    view = WAKE
+
+    def test_confirm_is_still_available_once_after_an_unclear_wake(self):
+        self.run_case('lost', self.broken_refresh, write_last=True)
+        for _ in range(2):
+            self.assertRaises(RuntimeError, enter, self.dm.interaction, CONFIRM, CONFIRM, LOADING)
+        self.assertEqual(self.client.landed, ['click', 'click'])  # 唤醒一次、确认一次
 
 
 class EstateInFlightTests(SwitchCase):

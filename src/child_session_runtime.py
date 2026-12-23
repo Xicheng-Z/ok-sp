@@ -9,7 +9,7 @@ with a not-sent error rather than reactivating a window.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import os
 import threading
@@ -38,10 +38,10 @@ REWARD_AREAS = {
     "pass_track_claim": (1314, 950, 1498, 1025), "pass_tasks_claim": (1314, 950, 1498, 1025),
 }
 
-# 标题点击每个游戏进程只有一次。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
+# 标题的唤醒和确认点击每个游戏进程各一次，用法见 src/child_title.py。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
 # 所以点击还在等应答时断开或切换，旧任务稍后写入的结果也不会丢。读写都在执行器线程，下一个任务总在写入之后。
-# 会放行任务的 _ok_title_entered_pid 不能放进来：关闭后的适配器才写入的「已进入」不可信。
-TITLE_RECORD = ("_ok_title_clicked_pid", "_ok_title_clicked_hwnd")
+# 会放行任务的 _ok_title_entered_pid 和 _ok_title_entered_by 不能放进来：关闭后的适配器才写入的「已进入」不可信。
+TITLE_RECORD = ("_ok_title_seen_pid", "_ok_title_prompt_pid", "_ok_title_wake_pid", "_ok_title_clicked_pid")
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 F10_VK = 0x79
@@ -641,7 +641,8 @@ class ChildInputBase:
             raise RuntimeError("日常目标超出允许区域")
         self.click_client(action, point, guard)
 
-    def click_client(self, action, point, guard):
+    def click_client(self, action, point, guard, *, once=None):
+        """once 是包住最后一次按下的上下文管理器：全部核验通过后才进入，用来在发送前登记只能点一次的操作。"""
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
             raise RuntimeError("目标超出客户区")
@@ -649,14 +650,14 @@ class ChildInputBase:
             raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
         self.point = None
         try:
-            return self._click_client_locked(action, x, y, guard)
+            return self._click_client_locked(action, x, y, guard, once or nullcontext())
         finally:
             if not self._held_buttons:
                 # Completed/aborted absolute click no longer owns a pending target;
                 # idle guards/screenshots may see the cursor drift during animations.
                 self.point = None
 
-    def _click_client_locked(self, action, x, y, guard):
+    def _click_client_locked(self, action, x, y, guard, once):
         guard()
         self.clickable()
         w, h = self.size
@@ -674,7 +675,8 @@ class ChildInputBase:
             self._require_front(probe)
             if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
                 raise RuntimeError("子会话点击目标未确认或被遮挡，停止点击。")
-            self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
+            with once:
+                self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
         return True
 
     def _turn_relative(self, step, guard):
@@ -964,7 +966,7 @@ class ChildSessionAdapter:
         # only when the following transition has been observed. Otherwise a
         # timeout would allow a second click on the same PID.
         self._title_record = {}
-        self._ok_title_entered_pid = None
+        self._ok_title_entered_pid = self._ok_title_entered_by = None
 
     @property
     def capture(self):
@@ -1417,8 +1419,6 @@ def maybe_auto_start_child_game(tab, status):
 TITLE_OCR_THRESHOLD = 0.8
 TITLE_ENTRY_CENTER = (960, 660)
 TITLE_LOAD_TIMEOUT = 120.0
-TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
-TITLE_PENDING_UNKNOWN_PID_MESSAGE = '此前已发送过进入游戏的点击，但无法确认当前游戏进程；本次没有重复点击，也不会开始任务。请稍后重新运行任务。'
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
@@ -1433,17 +1433,20 @@ def _task_needs_title_entry(task):
     return getattr(cls, '__module__', '') in TITLE_ENTRY_TASKS
 
 
-def _title_entry_snapshot(frame, task):
-    """Recognize the game's click-to-enter title/announcement screen from pixels only."""
+def _title_screen(frame, task):
+    """Read the title/announcement screen from pixels only: (state, OCR boxes).
+
+    state 为 title、game（已知的游戏画面）、other（其他画面）或 unreadable（黑屏、尺寸不对、模板或 OCR 出错）。
+    """
     if frame is None or getattr(frame, 'shape', (0, 0))[:2] != (1080, 1920):
-        return False
+        return 'unreadable', ()
     import numpy as np
     if getattr(frame, 'ndim', 0) != 3 or frame.shape[2] < 3:
-        return False
+        return 'unreadable', ()
     pixels = frame[..., :3]
     # A black/loading/cutscene frame has no title UI; never click it.
     if float(np.std(pixels)) < 8.0 or float(np.mean(pixels)) < 8.0:
-        return False
+        return 'unreadable', ()
     from src.daily_flow.template_match import Feature, unique_hit
     features = getattr(getattr(task, 'executor', None), 'feature_set', None)
     if features is not None:
@@ -1458,28 +1461,29 @@ def _title_entry_snapshot(frame, task):
                                                      zip(box, (1920, 1080, 1920, 1080))))
             try:
                 if unique_hit(pixels, features, spec, 0.82):
-                    return False
+                    return 'game', ()
             except Exception:
                 # A broken/ambiguous gameplay guard must not fall through to a click.
-                return False
+                return 'unreadable', ()
     from ok.task.exceptions import FinishedException, TaskDisabledException
     try:
         boxes = task.ocr(frame=pixels, threshold=TITLE_OCR_THRESHOLD, log=False, screenshot=False)
     except (FinishedException, TaskDisabledException):
         raise
     except Exception:
-        return False
+        return 'unreadable', ()
+    boxes = tuple(boxes or ())
     texts = []
-    for item in boxes or ():
+    for item in boxes:
         name = getattr(item, 'name', None)
         if isinstance(name, str) and name.strip():
             texts.append(name.strip())
     if not texts:
-        return False
+        return 'other', boxes
     diagnostics = sum(1 for text in texts if any(token in text for token in ('批准文号', '出版物号', '著作权人', '适龄提示')))
     title = sum(1 for text in texts if '白银之城' in text)
     right_edge = 0
-    for item in boxes or ():
+    for item in boxes:
         name = getattr(item, 'name', '').strip() if isinstance(getattr(item, 'name', None), str) else ''
         left = int(getattr(item, 'x', 0) or 0)
         width = int(getattr(item, 'width', 0) or 0)
@@ -1488,7 +1492,14 @@ def _title_entry_snapshot(frame, task):
                 right_edge += 1
     # Real title OCR: 5 right-edge menu labels plus 2 legal lines and the title.
     # Requiring the right-edge menu makes a loading/splash logo insufficient.
-    return right_edge >= 2 and diagnostics >= 1 and (title >= 1 or right_edge >= 3)
+    if right_edge >= 2 and diagnostics >= 1 and (title >= 1 or right_edge >= 3):
+        return 'title', boxes
+    return 'other', boxes
+
+
+def _title_entry_snapshot(frame, task):
+    """本机 -t 启动使用：当前画面是否为可点击进入的标题画面。"""
+    return _title_screen(frame, task)[0] == 'title'
 
 
 def _task_start_page(frame, task):
@@ -1508,167 +1519,13 @@ def _task_start_page(frame, task):
     return view.page if view.page in (HOME, MENU) else None
 
 
-def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_message=None):
-    """Wait until the title has left and two consecutive frames agree on a task start page."""
-    deadline = time.monotonic() + timeout
-    previous = last_frame = None
-    expected_pid = getattr(adapter, '_ok_title_clicked_pid', None)
-    expected_hwnd = getattr(adapter, '_ok_title_clicked_hwnd', None)
-    while time.monotonic() < deadline:
-        if _f10_pressed():
-            raise RuntimeError('按下 F10，停止等待进入游戏。')
-        if getattr(adapter, '_disposed', False):
-            raise RuntimeError('子会话连接已关闭，停止等待进入游戏。')
-        from ok.task.exceptions import FinishedException, TaskDisabledException
-        try:
-            frame = task.next_frame()
-            if frame is None or frame is last_frame:
-                previous = None
-                time.sleep(.4)
-                continue
-            last_frame = frame
-            if _title_entry_snapshot(frame, task):
-                previous = None
-                time.sleep(.4)
-                continue
-            page = _task_start_page(frame, task)
-        except (FinishedException, TaskDisabledException):
-            raise
-        except Exception:
-            page = None
-        if page in ('home', 'menu') and page == previous:
-            if expected_pid:
-                probe = adapter.client.call('ok_probe')
-                if (not isinstance(probe, dict) or probe.get('game_pid') != expected_pid
-                        or (expected_hwnd and probe.get('hwnd') != expected_hwnd)):
-                    raise RuntimeError('等待期间子会话游戏窗口已变化，任务未启动。')
-                if probe.get('safety_stop') or F10_VK in (probe.get('down') or ()) or _f10_pressed():
-                    raise RuntimeError('子会话已安全停止，任务未启动。')
-            return page
-        previous = page
-        time.sleep(.4)
-    raise RuntimeError(error_message or '已从子会话标题画面点击进入，但未在限定时间内确认大世界或主菜单；任务已停止，避免在加载画面盲点。')
-
-
-def ensure_title_entered(adapter, task=None, *, wait=True):
-    """Enter the game once from its title screen, then wait for a task start page.
-
-    No input is sent unless OCR positively identifies the title/announcement
-    screen. The click is the normal guarded ChildInput click: window identity,
-    foreground, uncovered cursor landing point, F10 and manual input are all
-    checked before and after moving the pointer. Non-title frames return False
-    without sending any input so the task can continue its usual reader.
-    """
-    if task is None or not _task_needs_title_entry(task):
-        return False
-    from ok.util.logger import Logger
-    logger = Logger.get_logger(__name__)
-    driver = None
-    clicked_pid = getattr(adapter, '_ok_title_clicked_pid', None)
-    entered_pid = getattr(adapter, '_ok_title_entered_pid', None)
-    if clicked_pid:
-        # A click was already sent by an earlier task on this adapter. Check
-        # the current game PID before touching frames or sending any input.
-        probe = None
-        try:
-            probe = adapter.client.call('ok_probe')
-        except Exception:
-            pass
-        pid = int((probe or {}).get('game_pid') or 0) if isinstance(probe, dict) else 0
-        if pid > 0 and entered_pid == pid:
-            # Entry for this game process is already confirmed: run the task.
-            return False
-        if pid > 0 and clicked_pid == pid:
-            # Same process as the already-clicked title: never click again and
-            # never let the task start against loading/title frames. Wait for a
-            # confirmed start page; if that times out, raise a clear error so
-            # the task does not run.
-            logger.info(f'child session title entry already clicked pid={pid}; waiting for confirmed start page')
-            adapter._ok_title_entered_pid = None
-            page = _wait_after_title_click(adapter, task,
-                                           error_message=TITLE_PENDING_TIMEOUT_MESSAGE)
-            adapter._ok_title_entered_pid = pid
-            logger.info(f'child session title entry confirmed after earlier click page={page}')
-            return True
-        if pid <= 0:
-            # Unconfirmed prior click and the game process cannot be verified.
-            # Do not guess, click again, or start a task in an unknown state.
-            adapter._ok_title_entered_pid = None
-            raise RuntimeError(TITLE_PENDING_UNKNOWN_PID_MESSAGE)
-        # A different game process is running (the game was restarted). Treat
-        # it like a fresh launch: only a positively recognized title screen gets
-        # the one allowed guarded click below.
-    frame = task.next_frame()
-    if not _title_entry_snapshot(frame, task):
-        return False
-    executor = getattr(task, 'executor', None)
-    if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():
-        return False
-    try:
-        probe = adapter.client.call('ok_probe')
-    except Exception:
-        probe = None
-    pid = int((probe or {}).get('game_pid') or 0) if isinstance(probe, dict) else 0
-    if pid > 0 and entered_pid == pid:
-        return False
-    if pid > 0 and clicked_pid == pid:
-        # Defensive: state changed while reading the frame. Re-enter the pending
-        # wait path without sending another click.
-        adapter._ok_title_entered_pid = None
-        page = _wait_after_title_click(adapter, task, error_message=TITLE_PENDING_TIMEOUT_MESSAGE)
-        adapter._ok_title_entered_pid = pid
-        return True
-    try:
-        driver = adapter._new(False)
-        driver.click_client('title_entry', TITLE_ENTRY_CENTER, lambda: True)
-        pid = driver.identity.pid
-        # click_client has dispatched the click. Mark the process immediately so
-        # a later task on the same PID cannot click the title again after a
-        # transition timeout. Confirmation is tracked separately below.
-        if pid > 0:
-            adapter._ok_title_clicked_pid = pid
-            adapter._ok_title_clicked_hwnd = driver.target
-        logger.info('child session title screen entered with guarded center click')
-    except Exception as exc:
-        if isinstance(exc, InputUnclear) and driver._unclear == "click" and driver.identity.pid > 0:
-            # 可能已经点到：同样记为已点击，下一个任务只等待，不再点第二次。
-            adapter._ok_title_clicked_pid = driver.identity.pid
-            adapter._ok_title_clicked_hwnd = driver.target
-            adapter._ok_title_entered_pid = None
-        if driver is not None:
-            try:
-                driver.release_all(suppress=True)
-            except Exception:
-                pass
-        raise RuntimeError(f'子会话标题画面点击失败：{exc}') from exc
-    finally:
-        if driver is not None:
-            try:
-                driver.on_destroy()
-            except Exception:
-                pass
-            monitors = getattr(driver.hwnd_window, 'visible_monitors', ())
-            if driver in monitors:
-                monitors.remove(driver)
-            with adapter._lock:
-                # 仍有未松开的键时留着，下一个驱动创建前再处理。
-                if driver in adapter._drivers and not driver.held_names():
-                    adapter._drivers.remove(driver)
-    adapter._ok_title_entered_pid = None
-    if wait:
-        page = _wait_after_title_click(adapter, task)
-        logger.info(f'child session entered task start page={page}')
-        if pid > 0:
-            adapter._ok_title_entered_pid = pid
-    return True
-
-
 def maybe_enter_title_for_executor(executor):
     """Runs before a one-time task requests its first frame, on the executor thread."""
     task = getattr(executor, 'current_task', None)
     interaction = getattr(executor, 'interaction', None)
     if task is None or not isinstance(interaction, ChildSessionAdapter):
         return False
+    from src.child_title import ensure_title_entered
     return ensure_title_entered(interaction, task)
 
 
@@ -1883,7 +1740,7 @@ def _install_switch_guards(dm):
     # request 只保护请求，界面线程不会等待正在执行的 do_start；applying 让切换和刷新逐个执行。
     request, applying = threading.RLock(), threading.RLock()
     original_do_start = dm.do_start
-    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，agent），仍有键没松开的旧驱动。
+    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，确认时的 agent），仍有键没松开的旧驱动。
     title, entered, unreleased = {}, (None, None), []
     nested = False
     dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
@@ -1916,7 +1773,7 @@ def _install_switch_guards(dm):
     def retire(adapter):
         """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。"""
         nonlocal entered
-        entered = adapter._ok_title_entered_pid, _title_owner(adapter)
+        entered = adapter._ok_title_entered_pid, adapter._ok_title_entered_by
         close(adapter)
 
     def close(adapter):
@@ -1935,7 +1792,7 @@ def _install_switch_guards(dm):
         # 「已进入」会放行任务，只在同一会话的同一 agent 内有效：agent 重启后，新游戏进程可能恰好用了相同的 PID。
         pid, owner = entered
         if owner is not None and owner == _title_owner(adapter):
-            adapter._ok_title_entered_pid = pid
+            adapter._ok_title_entered_pid, adapter._ok_title_entered_by = pid, owner
 
     def stop_tasks(message):
         """截图和输入连接失败：结束普通任务，后面排队的也没有截图可用。返回是否打断了操作。

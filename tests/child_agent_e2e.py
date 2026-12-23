@@ -112,6 +112,7 @@ from ok.child_session import agent_server, client as ok_client, protocol, win_ap
 
 from src import child_session_agent as agent_module, child_session_runtime as rt  # noqa: E402
 from tests.child_agent_fakes import FakeAgentClient  # noqa: E402
+from tests.child_title_fakes import CONFIRM, HOME, enter  # noqa: E402
 
 psutil.Process = lambda pid=None: SimpleNamespace(exe=lambda: rt.GAME_EXE, name=lambda: rt.GAME_EXE)
 win_api.current_session_id = lambda: 2
@@ -317,24 +318,15 @@ class RealAgentTests(unittest.TestCase):
                 driver.confirmed(rt.BONUS)
                 self.assertFalse(lock.exists())
 
-    def title(self, session, wait):
-        task = SimpleNamespace(next_frame=object)
-        with patch.object(rt, '_task_needs_title_entry', return_value=True), \
-                patch.object(rt, '_title_entry_snapshot', return_value=True), \
-                patch.object(rt, '_wait_after_title_click', wait):
-            return rt.ensure_title_entered(session.adapter, task)
-
     def test_unclear_title_click_is_not_repeated_by_the_next_task(self):
         for cmd, expected in (('click', 1), ('move', 0)):
             with self.subTest(cmd=cmd):
                 session = self.session()
                 session.lose[cmd] = 1
-                wait = MagicMock(return_value='home')
-                with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
-                    self.title(session, wait)
-                wait.assert_not_called()
+                self.assertRaises(rt.InputUnclear, enter, session.adapter, CONFIRM)
                 self.assertEqual(desk.log.count(('press', 'left')), expected)
-                self.assertTrue(self.title(session, wait))  # 点击不明只等待；只移动过则可以再点
+                # 点击不明只等待；只移动过则可以再点
+                self.assertTrue(enter(session.adapter, CONFIRM, CONFIRM, CONFIRM, HOME)[0])
                 self.assertEqual(desk.log.count(('press', 'left')), 1)
 
     def test_stalled_click_lands_once_after_the_caller_stopped(self):

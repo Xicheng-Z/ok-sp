@@ -319,23 +319,6 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertNotIn('move', client.names())
         self.assertNotIn('move_relative', client.names())
 
-    def test_title_wait_rejects_repeated_frame_and_replaced_window(self):
-        adapter, client, _ = make_adapter()
-        adapter._ok_title_clicked_pid = 88
-        adapter._ok_title_clicked_hwnd = 101
-        clock = [0.]
-        repeated = object()
-        with patch.object(rt, '_title_entry_snapshot', return_value=False), \
-             patch.object(rt, '_task_start_page', return_value='home'), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda sec: clock.__setitem__(0, clock[0]+sec)):
-            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认'):
-                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=lambda: repeated), timeout=1.5)
-            client.state.update(hwnd=202, match_hwnds=[202])
-            with self.assertRaisesRegex(RuntimeError, '窗口已变化'):
-                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=object), timeout=1.5)
-        self.assertNotIn('click', client.names())
-
     def test_estate_lock_written_before_click_and_pending_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
@@ -549,102 +532,6 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertFalse(rt._task_needs_title_entry(preview()))
         self.assertFalse(rt._task_needs_title_entry(None))
 
-    def test_title_entry_clicks_once_through_guarded_click_client(self):
-        daily = self._foreground_task()[0]
-        adapter, client, window = make_adapter()
-        entered = []
-        class Task(daily):
-            __module__ = daily.__module__
-            def __init__(self): self.frames = 0
-            def next_frame(self):
-                self.frames += 1
-                return object()
-        task = Task()
-        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
-             patch.object(rt, '_wait_after_title_click', side_effect=lambda a, t: entered.append(t) or 'home') as wait:
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-            # Same game process: title cannot be clicked a second time by a later task.
-            self.assertFalse(rt.ensure_title_entered(adapter, task))
-            self.assertEqual(len(entered), 1)
-            self.assertEqual(task.frames, 1)  # confirmed PID returns before reading another frame
-        clicks = [kw for cmd, kw in client.calls if cmd == 'click']
-        moves = [kw for cmd, kw in client.calls if cmd == 'move']
-        self.assertEqual(len(clicks), 1)
-        self.assertEqual((clicks[0]['x'], clicks[0]['y'], clicks[0]['down_time']), (960, 660, 0.06))
-        self.assertEqual((moves[-1]['x'], moves[-1]['y']), (960, 660))
-        probes = [kw for cmd, kw in client.calls if cmd == 'ok_probe']
-        self.assertTrue(any('x' in kw and (kw['x'], kw['y']) == (960, 660) for kw in probes))
-        # Another game process (restarted game) gets one fresh title entry.
-        client.state['game_pid'] = 99
-        with patch.object(rt, '_title_entry_snapshot', return_value=True), patch.object(rt, '_wait_after_title_click', return_value='home'):
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 2)
-        # Non-title frame or ineligible task: no cursor/click/probe input at all.
-        for real_task in (type('Preview', (), {'__module__': 'src.tasks.PreviewTask', 'next_frame': lambda s: object()}),):
-            adapter2, client2, _ = make_adapter()
-            with patch.object(rt, '_title_entry_snapshot', return_value=True):
-                self.assertFalse(rt.ensure_title_entered(adapter2, real_task()))
-            self.assertEqual(client2.calls, [])
-        adapter2, client2, _ = make_adapter()
-        with patch.object(rt, '_title_entry_snapshot', return_value=False):
-            self.assertFalse(rt.ensure_title_entered(adapter2, task))
-        self.assertEqual(client2.calls, [])
-        # Foreground refusal stops before click and does not mark the process entered.
-        adapter3, client3, _ = make_adapter()
-        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
-             patch.object(rt, '_f10_pressed', return_value=False):
-            client3.state['foreground'] = False
-            with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
-                rt.ensure_title_entered(adapter3, task)
-        self.assertFalse(any(cmd == 'click' for cmd in client3.names()))
-        self.assertIsNone(adapter3._ok_title_entered_pid)
-        self.assertEqual(adapter3._drivers, [])
-        self.assertEqual(window.visible_monitors, [])
-        self.assertEqual(client3.state['down'], [])
-        # Manual key state or an occluded landing point also refuses before click.
-        for change in ({'down': [69]}, {'point_clear': False}, {'cursor_on_game': False}):
-            adapter4, client4, _ = make_adapter()
-            client4.state.update(change)
-            with patch.object(rt, '_title_entry_snapshot', return_value=True), patch.object(rt, '_f10_pressed', return_value=False):
-                with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
-                    rt.ensure_title_entered(adapter4, task)
-            self.assertFalse(any(cmd == 'click' for cmd in client4.names()))
-            self.assertIsNone(adapter4._ok_title_entered_pid)
-            self.assertEqual(adapter4._drivers, [])
-
-    def test_title_click_waits_for_two_matching_task_start_pages_and_refuses_timeout(self):
-        daily = self._foreground_task()[0]
-        adapter, client, _ = make_adapter()
-        clock = [0.0]
-        pages = iter(['home', None, 'loading', 'home', 'home'])
-        frames = []
-        class Task(daily):
-            __module__ = daily.__module__
-            def next_frame(self):
-                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
-        task = Task()
-        def fake_page(frame, t):
-            return next(pages) if frame.number else 'home'
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
-             patch.object(rt, '_task_start_page', side_effect=fake_page), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-        self.assertEqual(len(frames), 6)  # title + home/None/loading/home/home
-        self.assertEqual(sum(1 for cmd in client.names() if cmd == 'click'), 1)
-        # Never confirm on one transient frame; stop after bounded waiting without further clicks.
-        adapter2, client2, _ = make_adapter()
-        clock[0] = 0.0; frames.clear()
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
-             patch.object(rt, '_task_start_page', side_effect=lambda f, t: 'home' if f.number == 1 else None), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
-                rt.ensure_title_entered(adapter2, task)
-        self.assertEqual(sum(1 for cmd in client2.names() if cmd == 'click'), 1)
-        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
-        self.assertEqual(adapter2._drivers, [])
-
     def test_executor_prepare_hook_runs_title_entry_only_for_child_session(self):
         seen = []
         def original(executor, is_trigger_task):
@@ -654,7 +541,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         task = SimpleNamespace()
         child = rt.ChildSessionAdapter.__new__(rt.ChildSessionAdapter)
         executor = SimpleNamespace(current_task=task, interaction=child)
-        with patch.object(rt, 'ensure_title_entered', return_value=True) as enter:
+        with patch('src.child_title.ensure_title_entered', return_value=True) as enter:
             self.assertEqual(wrapped(executor, False), 'prepared')
             enter.assert_called_once_with(child, task)
             # on_run preparation happened before the title-screen check.
@@ -664,10 +551,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             enter.assert_not_called()
         self.assertEqual([item[:2] for item in seen], [('prepare', False), ('prepare', True)])
         plain = SimpleNamespace(current_task=task, interaction=object())
-        with patch.object(rt, 'ensure_title_entered') as enter:
+        with patch('src.child_title.ensure_title_entered') as enter:
             self.assertEqual(wrapped(plain, False), 'prepared')
             enter.assert_not_called()
-        with patch.object(rt, 'ensure_title_entered') as enter:
+        with patch('src.child_title.ensure_title_entered') as enter:
             self.assertEqual(wrapped(SimpleNamespace(current_task=None, interaction=child), False), 'prepared')
             enter.assert_not_called()
 
@@ -719,136 +606,6 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     self.assertFalse((project / paths.DIR_NAME).exists())
             finally:
                 protocol.state_dir = old
-
-    def test_title_click_timeout_still_blocks_same_pid_but_allows_new_game_process(self):
-        daily = self._foreground_task()[0]
-        adapter, client, _ = make_adapter()
-        clock = [0.0]
-        frames = []
-        class Task(daily):
-            __module__ = daily.__module__
-            def next_frame(self):
-                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
-        task = Task()
-        # First frame is title; every following frame stays loading (no start page).
-        # This exercises the real _wait_after_title_click timeout path.
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
-             patch.object(rt, '_task_start_page', return_value=None), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
-                rt.ensure_title_entered(adapter, task)
-        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
-        clicks = [kw for cmd, kw in client.calls if cmd == 'click']
-        self.assertEqual(len(clicks), 1)
-        self.assertEqual(adapter._ok_title_clicked_pid, 88)
-        self.assertIsNone(adapter._ok_title_entered_pid)  # sent, but not confirmed
-        # Same PID after a timeout: even if it still looks like the title page, no
-        # second click may be sent. The re-run task waits for the already-clicked
-        # process to reach a confirmed start page, and only then may run.
-        wait_calls = []
-        def pending_wait(a, t, *, error_message=None):
-            wait_calls.append(error_message)
-            return 'home'
-        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
-             patch.object(rt, '_wait_after_title_click', side_effect=pending_wait):
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-            # Once entry is confirmed for this PID, a later task reports already
-            # confirmed and does not wait again or click again.
-            self.assertFalse(rt.ensure_title_entered(adapter, task))
-        self.assertEqual(wait_calls, [rt.TITLE_PENDING_TIMEOUT_MESSAGE])
-        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 1)
-        self.assertEqual(adapter._ok_title_clicked_pid, 88)
-        self.assertEqual(adapter._ok_title_entered_pid, 88)
-        # A restarted game (new PID) gets its own one-shot entry click.
-        client.state['game_pid'] = 99
-        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
-             patch.object(rt, '_wait_after_title_click', return_value='home'):
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 2)
-        self.assertEqual(adapter._ok_title_clicked_pid, 99)
-        self.assertEqual(adapter._ok_title_entered_pid, 99)
-
-    def test_title_click_pending_waits_for_entry_and_timeout_reports_without_click_or_task_run(self):
-        daily = self._foreground_task()[0]
-        # 1) Previously clicked, still on title: next task waits, never clicks again.
-        adapter, client, _ = make_adapter()
-        frames = []
-        class Task(daily):
-            __module__ = daily.__module__
-            def next_frame(self):
-                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
-        task = Task()
-        # First call sends the one click and times out during transition.
-        clock = [0.0]
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
-             patch.object(rt, '_task_start_page', return_value=None), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
-                rt.ensure_title_entered(adapter, task)
-        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
-        self.assertEqual(len([c for c in client.names() if c == 'click']), 1)
-        self.assertEqual(adapter._ok_title_clicked_pid, 88)
-        self.assertIsNone(adapter._ok_title_entered_pid)
-        # Second task starts while title still visible. It waits through loading
-        # until two consecutive frames confirm home/menu; never sends a click.
-        frames.clear(); client.calls.clear(); clock[0] = 1000.0
-        def title_then_start(frame, t):
-            return frame.number == 0
-        with patch.object(rt, '_title_entry_snapshot', side_effect=title_then_start), \
-             patch.object(rt, '_task_start_page', side_effect=lambda f, t: 'home' if f.number >= 4 else None), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            self.assertTrue(rt.ensure_title_entered(adapter, task))
-        self.assertEqual([c for c in client.names() if c == 'click'], [])
-        self.assertEqual(len(frames), 6)  # title, loading x3, home x2
-        self.assertEqual(adapter._ok_title_entered_pid, 88)
-        # 2) Previously clicked and still not confirmed within timeout: explicit message,
-        #    no second click, and the task body is never reached by the executor hook.
-        adapter2, client2, _ = make_adapter()
-        adapter2._ok_title_clicked_pid = 88
-        clock = [0.0]
-        frames.clear()
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: True), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(RuntimeError, '本次没有重复点击'):
-                rt.ensure_title_entered(adapter2, task)
-        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
-        self.assertEqual([c for c in client2.names() if c == 'click'], [])
-        self.assertEqual(client2.names().count('ok_probe'), 1)  # only the initial pid check
-        self.assertIsNone(adapter2._ok_title_entered_pid)
-        # Executor hook with the real pending path: the timeout propagates from
-        # _prepare_task_for_run before TaskExecutor reaches task.run(); no click.
-        class Executor(daily):
-            __module__ = daily.__module__
-            interaction = adapter2
-            def __init__(self, task):
-                self.current_task = task; self.prepared = []; self.ran = []
-            def original_prepare(self, is_trigger): self.prepared.append(is_trigger)
-        executor = Executor(task)
-        wrapped = rt._wrap_prepare_task_for_run(Executor.original_prepare)
-        clock[0] = 2000.0; frames.clear()
-        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: True), \
-             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
-            with self.assertRaisesRegex(RuntimeError, '本次没有重复点击'):
-                wrapped(executor, False)
-                executor.ran.append('task.run')
-        self.assertEqual(executor.prepared, [False])
-        self.assertEqual(executor.ran, [])
-        self.assertEqual([c for c in client2.names() if c == 'click'], [])
-        self.assertIsNone(adapter2._ok_title_entered_pid)
-        # 3) Unconfirmed prior click but no verifiable PID: fail closed without click/wait/start.
-        adapter3, client3, _ = make_adapter()
-        adapter3._ok_title_clicked_pid = 88
-        client3.state['game_pid'] = 0
-        with patch.object(rt, '_wait_after_title_click', side_effect=AssertionError('must not wait without pid')), \
-             patch.object(rt, '_title_entry_snapshot', side_effect=AssertionError('must not OCR/click without pid')):
-            with self.assertRaisesRegex(RuntimeError, '无法确认当前游戏进程'):
-                rt.ensure_title_entered(adapter3, task)
-        self.assertEqual([c for c in client3.names() if c != 'ok_probe'], [])
 
     def test_child_session_state_dir_is_project_local_and_env_overridable(self):
         from src import child_session_paths as paths
