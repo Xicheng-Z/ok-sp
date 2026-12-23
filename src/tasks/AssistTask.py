@@ -31,6 +31,7 @@ def f10_down():
 
 class Assist(TriggerTask):
     """两项共用的等待、接手和让开。子类给出 seen(frame) 和 engage(native, lease)。"""
+    live_assist = True  # 小窗快捷键据此认出实时辅助；只在后台取帧的常驻任务没有这个标记
 
     def on_foreground(self):
         import win32gui

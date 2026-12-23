@@ -51,8 +51,10 @@ def running_task():
 
 
 def assists():
+    """已开启的实时辅助。常驻任务里还有隐藏的取帧任务，不算。"""
     from ok import og
-    return [t for t in getattr(getattr(og, 'executor', None), 'trigger_tasks', None) or () if t.enabled]
+    return [t for t in getattr(getattr(og, 'executor', None), 'trigger_tasks', None) or ()
+            if t.enabled and getattr(t, 'live_assist', False)]
 
 
 def assisting():

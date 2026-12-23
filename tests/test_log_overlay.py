@@ -1,8 +1,9 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src import log_overlay as lo
-from src.overlay_keys import Hotkeys
+from src.overlay_keys import F10, Hotkeys, assisting
 
 
 class LogOverlayTests(unittest.TestCase):
@@ -33,6 +34,30 @@ class LogOverlayTests(unittest.TestCase):
                     patch('src.overlay_keys.assisting', return_value=False), patch.object(keys, 'start') as start:
                 keys.poll(lambda: True)
             self.assertEqual(start.called, on)
+
+    def test_hidden_frame_task_is_not_live_assist(self):
+        """只有取帧任务开着时，长按 F10 是开启一键日常，不是停止。"""
+        class DailyUnifiedTask:
+            name = '一键日常'
+        daily, pump = DailyUnifiedTask(), SimpleNamespace(enabled=True, visible=False)
+        assist = SimpleNamespace(enabled=True, live_assist=True)
+        executor = SimpleNamespace(paused=False, trigger_tasks=[pump], onetime_tasks=[daily], current_task=None,
+                                   pause=Mock())
+        held, now = [False], [0.]
+        win32api = Mock(GetAsyncKeyState=lambda key: 0x8000 if key == F10 and held[0] else 0)
+        with patch.dict('sys.modules', ok=Mock(og=SimpleNamespace(executor=executor)), win32api=win32api,
+                        win32con=Mock()), patch('src.overlay_keys.time.monotonic', lambda: now[0]):
+            keys = Hotkeys(Mock(), lambda: True)
+            with patch.object(keys, 'start') as start:
+                for now[0], held[0] in ((10., False), (10.1, True), (10.9, True), (11., False)):
+                    keys.poll(lambda: True)
+                start.assert_called_once()
+            self.assertFalse(assisting())
+            self.assertIs(keys.next_task(), daily)
+            executor.pause.assert_not_called()
+            executor.trigger_tasks = [pump, assist]
+            self.assertTrue(assisting())
+            self.assertIsNone(keys.next_task())
 
 
 if __name__ == '__main__':
