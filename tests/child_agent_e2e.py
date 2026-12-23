@@ -198,6 +198,10 @@ class Session:
                 conn.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+            # Windows 上 shutdown 唤不醒正在 recv 的线程；makefile 还引用着连接，close 也不会真正关闭。
+            fd = conn.detach()
+            if fd != -1:
+                socket.close(fd)
         for thread in self.threads:
             thread.join(5)
         alive = [thread for thread in (self.accepting, *self.threads) if thread.is_alive()]
