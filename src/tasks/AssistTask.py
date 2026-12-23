@@ -162,4 +162,5 @@ class StoryAssist(Assist, StoryTask):
 
     def engage(self, native, lease):
         self._skips, self._control_since = self._skips or 0, None
-        self._skips += self.run_loop(native, lease, lost_after=STORY_LOST)
+        with PlayerInput() as player:
+            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
