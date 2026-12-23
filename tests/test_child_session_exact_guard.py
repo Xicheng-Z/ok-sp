@@ -541,6 +541,35 @@ class SafetyRuleTests(Base):
         closed, _ = self.close(names=[self.TARGET, "pythonw.exe"])
         self.assertEqual(closed, [(14, self.TARGET)])
 
+    def run_window(self, child=lambda: True, duration=0.05):
+        return guard.run_startup_cleanup(
+            self.agent, process_iter=self.host.process_iter, process_cls=self.host.Process,
+            session_of=self.host.session, in_child_session=child, current_session=lambda: 16,
+            console_session=lambda: 1, interval=0.01, duration=duration)
+
+    def test_own_process_must_really_be_in_the_session(self):
+        self.host.add(10, self.TARGET, 10.0)
+        self.host.rows[SELF_PID]["session"] = 1
+        self.assertEqual(self.close(names=[self.TARGET]), ([], False))
+        self.assertEqual(self.host.enum_threads, [])
+
+    def test_a_second_cleanup_for_the_same_agent_does_nothing(self):
+        self.agent.close_apps = [self.TARGET]
+        guard.arm_startup_cleanup(self.agent)
+        self.host.add(10, self.TARGET, 10.0)
+        self.assertEqual(self.run_window(), 1)
+        self.host.add(11, self.TARGET, 11.0)
+        self.assertEqual(self.run_window(), 0)
+        self.assertEqual(self.host.killed, [10])
+
+    def test_cleanup_does_not_resume_when_lost_trust_comes_back(self):
+        self.agent.close_apps = [self.TARGET]
+        guard.arm_startup_cleanup(self.agent)
+        self.host.add(10, self.TARGET, 10.0)
+        verdicts = iter([False])
+        self.assertEqual(self.run_window(child=lambda: next(verdicts, True)), 0)
+        self.assertEqual(self.host.killed, [])
+
     def test_unreadable_process_tree_means_no_kill(self):
         self.host.add(10, self.TARGET, 10.0)
         with patch.object(guard, "_in_own_tree", side_effect=OSError("denied")):
@@ -587,10 +616,7 @@ class SafetyRuleTests(Base):
         self.agent.close_apps = [self.TARGET]
         guard.arm_startup_cleanup(self.agent)
         with patch.object(guard, "time", types.SimpleNamespace(monotonic=time.monotonic, time=wall)):
-            closed = guard.run_startup_cleanup(
-                self.agent, process_iter=self.host.process_iter, process_cls=self.host.Process,
-                session_of=self.host.session, in_child_session=lambda: True, current_session=lambda: 16,
-                console_session=lambda: 1, interval=0.01, duration=0.05)
+            closed = self.run_window()
         self.assertEqual(closed, 1)
         self.assertFalse(any("failed" in line for line in self.logs), self.logs)
 
