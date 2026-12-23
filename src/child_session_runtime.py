@@ -185,6 +185,11 @@ class ChildInputBase:
     is_child_session = True
 
     def __init__(self, adapter, *, estate=False):
+        if not _ok_active_child_adapter(adapter):
+            raise RuntimeError('当前未启用子会话截图或输入尚未就绪，未发送子会话输入。')
+        from ok import og
+        self._manager = getattr(og, "device_manager", None)
+        self._switch_seq = getattr(self._manager, "_ok_switch_seq", 0)
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
@@ -243,9 +248,16 @@ class ChildInputBase:
 
     # ---- agent access ----
     def _call(self, cmd, **kwargs):
-        # 关闭后只允许释放：销毁可能发生在另一线程的核验与按下之间。
-        if self._closed and cmd not in ("key_up", "mouse_up"):
-            raise InputNotSent("子会话输入驱动已关闭。")
+        # 关闭或切换后只允许释放：销毁可能发生在另一线程的核验与按下之间。
+        if cmd not in ("key_up", "mouse_up"):
+            from ok import og
+            if self._closed:
+                raise InputNotSent("子会话输入驱动已关闭。")
+            if (self.capture is not self.adapter.capture
+                    or self._manager is not getattr(og, "device_manager", None)
+                    or self._switch_seq != getattr(self._manager, "_ok_switch_seq", 0)
+                    or not _ok_active_child_adapter(self.adapter)):
+                raise InputNotSent("子会话输入驱动已失效，未发送输入。")
         if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
             try:
                 if cmd == "ok_probe":
@@ -901,13 +913,45 @@ class ChildEstateInput(ChildInputBase):
         self.pending = None
 
 
+def _ok_active_child_adapter(adapter):
+    """Only the adapter paired with the active ChildSession capture may send input."""
+    from ok import og
+    dm = getattr(og, 'device_manager', None)
+    if dm is None:
+        return True
+    try:
+        from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
+        capture = getattr(dm, 'capture_method', None)
+        if (getattr(dm, "_ok_switch_running", False) or getattr(dm, "_ok_switch_pending", False)
+                or getattr(dm, "_ok_switch_failed", False)
+                or getattr(dm, "_ok_switch_seq", 0) != getattr(dm, "_ok_switch_applied_seq", 0)):
+            return False
+        if getattr(dm, 'interaction', None) is not adapter:
+            return False
+        if not isinstance(capture, ChildSessionCaptureMethod):
+            return False
+        if getattr(adapter, 'capture', None) is not capture:
+            return False
+        return bool(dm.uses_child_session())
+    except Exception:
+        return False
+
+
+def _child_probe_frame(capture, timeout):
+    """Use OK’s exit, busy, geometry and BGRA handling for release probes."""
+    try:
+        return capture.get_frame(busy_wait=timeout)
+    except Exception:
+        return None
+
+
 class ChildSessionAdapter:
     """The object installed as the win interaction for ChildSession."""
 
     def __init__(self, capture, hwnd_window=None, client=None):
         self._client = client
         self.hwnd_window = hwnd_window if hwnd_window is not None else getattr(capture, "hwnd_window", None)
-        self._capture = capture
+        self.capture = capture
         self._fresh_task = False
         self._drivers = []
         self._lock = threading.RLock()
@@ -925,6 +969,11 @@ class ChildSessionAdapter:
     def capture(self, value):
         self._capture = value
         window = getattr(value, "hwnd_window", None)
+        if window is not None and not hasattr(window, "visible_monitors"):
+            window.visible_monitors = []
+        if callable(getattr(value, "get_frame", None)) and not hasattr(value, "get_frame_for_probe"):
+            from types import MethodType
+            value.get_frame_for_probe = MethodType(_child_probe_frame, value)
         if window is not None:
             self.hwnd_window = window
 
@@ -956,6 +1005,8 @@ class ChildSessionAdapter:
             pass
 
     def _new(self, estate=False):
+        if not _ok_active_child_adapter(self):
+            raise RuntimeError('当前未启用子会话截图或输入尚未就绪，未发送子会话输入。')
         self._fresh_task = False
         self.hwnd_window = getattr(self.capture, "hwnd_window", self.hwnd_window)
         monitors = getattr(self.hwnd_window, "visible_monitors", ())
@@ -996,7 +1047,7 @@ class ChildSessionAdapter:
         return self._new(True)
 
     def should_capture(self):
-        return True
+        return _ok_active_child_adapter(self)
 
     def on_destroy(self):
         with self._lock:
@@ -1623,6 +1674,24 @@ def _wrap_start_child_session(original):
     return start_child_session
 
 
+def prepare_child_app(app):
+    """Bind before OK.start(), after OK has created this app’s executor and controller."""
+    from types import MethodType
+    executor = app.task_executor
+    ui = app.headless_app if app.should_init_task_manager_headless() else app.app
+    controller = ui.start_controller
+    if not getattr(controller, "_oksp_child_start", False):
+        start = _wrap_start_child_session(controller._start_child_session.__func__)
+        controller._start_child_session = MethodType(start, controller)
+        controller._oksp_child_start = True
+    # on_run also fires on enqueue and inside HotelTask.run. Only this seam
+    # runs once on the executor before the first frame of a one-time task.
+    if not getattr(executor, "_oksp_child_prepare", False):
+        prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
+        executor._prepare_task_for_run = MethodType(prepare, executor)
+        executor._oksp_child_prepare = True
+
+
 def agent_script():
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "child_session_agent.py"))
 
@@ -1634,155 +1703,419 @@ def install():
         return
     from ok.child_session import host
     from ok.device import DeviceManager as device_manager_module
-    from ok.device.capture_methods import child_session as capture_module
 
     host.agent_script = agent_script
     from ok.child_session.host import project_dir as child_project_dir
     from src.child_session_paths import configure as configure_child_state
     configure_child_state(child_project_dir())
 
-    original_info = capture_module.ChildSessionWindow.info
+    # MainWindow imports this factory lazily. Keep the native QWidget, signals,
+    # login and status handling; never overwrite methods on the framework class.
+    from ok.ui.qt.child_session import child_session_tab
+    NativeTab = child_session_tab.ChildSessionTab
 
-    def info(self, refresh=False):
-        result = original_info(self, refresh)
-        if not hasattr(self, "visible_monitors"):
-            self.visible_monitors = []
-        return result
+    class ProjectChildSessionTab(NativeTab):
+        def _maybe_auto_start(self):
+            # Opening or refreshing the page must not log in to Windows.
+            self._auto_start_checked = True
 
-    capture_module.ChildSessionWindow.info = info
-    original_window_init = capture_module.ChildSessionWindow.__init__
-
-    def window_init(self, *args, **kwargs):
-        self.visible_monitors = []
-        original_window_init(self, *args, **kwargs)
-
-    capture_module.ChildSessionWindow.__init__ = window_init
-
-    def get_frame_for_probe(self, timeout):
-        """Read one fresh frame for a held-key release check; errors/timeouts return None."""
-        try:
-            # The RPC uses the agent socket timeout (15s). Returning the newest frame
-            # is safer than a short host-side deadline that would always expire first.
-            frame = self.client.frame()
-        except Exception:
-            return None
-        if frame is None or getattr(frame, "shape", (0, 0))[0] <= 10 or getattr(frame, "shape", (0, 0))[1] <= 10:
-            return None
-        return frame[:, :, :3] if getattr(frame, "ndim", 0) == 3 and frame.shape[2] == 4 else frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame_for_probe = get_frame_for_probe
-    # get_frame() canonicalizes dimensions on the base class; keep probe frames consistent.
-    original_get = capture_module.ChildSessionCaptureMethod.get_frame
-    def get_frame(self, busy_wait=0):
-        frame = original_get(self, busy_wait)
-        if frame is not None:
-            self._size = (frame.shape[1], frame.shape[0])
-        return frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame = get_frame
-
-    from ok.core.start_controller import StartController
-    StartController._start_child_session = _wrap_start_child_session(
-        StartController._start_child_session)
-
-    try:
-        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
-    except Exception:
-        ChildSessionTab = None
-    if ChildSessionTab is not None:
-        original_apply_status = ChildSessionTab._apply_status
-        original_start_session = ChildSessionTab.start_session
-        original_toggle_session = ChildSessionTab.toggle_session
-        original_maybe_auto_start = getattr(ChildSessionTab, "_maybe_auto_start", None)
-        original_on_start_requested = ChildSessionTab._on_start_requested
-        original_start_requested = getattr(original_start_session, "__wrapped__", None)
-
-        def start_session_manual(self, *args, **kwargs):
-            # Explicit Start/retry-password click (or an explicit task-start signal
-            # which asks this page to connect) is user intent; the game may then
-            # start once the agent is ready. Record the new launch generation after
-            # upstream increments it, so stale consent cannot outlive a disconnect.
+        def start_session(self, ask_password=False):
             self._ok_user_connect = True
             try:
-                result = original_start_session(self, *args, **kwargs)
+                result = NativeTab.start_session(self, ask_password)
             except BaseException:
                 self._ok_user_connect = False
                 self._ok_consent_generation = None
                 raise
-            self._ok_consent_generation = getattr(self, "_launch_generation", None)
+            self._ok_consent_generation = self._launch_generation
             return result
 
-        def maybe_auto_start_disabled(self, *args, **kwargs):
-            # Opening ok-sp with --child-session must not sign in a Windows child
-            # session. Upstream called this from refresh/timer/parent-change; the
-            # explicit Start button and task-start signal call start_session directly.
-            self._auto_start_checked = True
-            return None
-
-        def on_start_requested_wrapper(self, *args, **kwargs):
-            # Starting a foreground task is explicit user intent; note it before
-            # the page connects. This signal is not emitted by startup or refresh.
+        def _on_start_requested(self):
             self._ok_explicit_task_start = True
             try:
-                return original_on_start_requested(self, *args, **kwargs)
+                return NativeTab._on_start_requested(self)
             except BaseException:
                 self._ok_explicit_task_start = False
                 raise
 
-        def apply_status_and_auto_start(self, status):
-            result = original_apply_status(self, status)
+        def _apply_status(self, status):
+            dm = self.device_manager
+            if self not in dm._ok_child_tabs:
+                dm._ok_child_tabs.append(self)
+            result = NativeTab._apply_status(self, status)
             try:
                 maybe_auto_start_child_game(self, status)
             except Exception as exc:
                 from ok.util.logger import Logger
-                Logger.get_logger(__name__).warning(
-                    f"child session auto game start hook failed: {exc}")
+                Logger.get_logger(__name__).warning(f"child session auto game start hook failed: {exc}")
             return result
 
-        def toggle_session_manual(self, *args, **kwargs):
-            # Stop through upstream as before; clear consent because the session
-            # generation changes. Starting delegates back to start_session_manual
-            # through self.start_session(), which records fresh consent.
-            if getattr(self, "view", None) is not None and (getattr(self.view, "is_connected", False) or getattr(self, "_starting", False)):
-                self._ok_user_connect = False
-                self._ok_explicit_task_start = False
-                self._ok_consent_generation = None
-            return original_toggle_session(self, *args, **kwargs)
+        def toggle_session(self):
+            if self.view.is_connected or self._starting:
+                clear_consent(self)
+            return NativeTab.toggle_session(self)
 
-        def on_disconnected_reset(self, *args, **kwargs):
-            # A failed manual login must be retried only if the user asks; do not
-            # auto-enter a new Windows session unprompted.
-            self._ok_user_connect = False
-            self._ok_explicit_task_start = False
-            self._ok_consent_generation = None
-            return original_on_disconnected(self, *args, **kwargs)
+        def _on_disconnected(self, reason):
+            clear_consent(self)
+            return NativeTab._on_disconnected(self, reason)
 
-        original_on_disconnected = ChildSessionTab._on_disconnected
-        ChildSessionTab.start_session = start_session_manual
-        ChildSessionTab.toggle_session = toggle_session_manual
-        if original_maybe_auto_start is not None:
-            ChildSessionTab._maybe_auto_start = maybe_auto_start_disabled
-        ChildSessionTab._on_start_requested = on_start_requested_wrapper
-        ChildSessionTab._apply_status = apply_status_and_auto_start
-        ChildSessionTab._on_disconnected = on_disconnected_reset
+    def clear_consent(tab):
+        tab._ok_user_connect = False
+        tab._ok_explicit_task_start = False
+        tab._ok_consent_generation = None
 
-    from ok.task.TaskExecutor import TaskExecutor
-    TaskExecutor._prepare_task_for_run = _wrap_prepare_task_for_run(
-        TaskExecutor._prepare_task_for_run)
+    child_session_tab.ChildSessionTab = ProjectChildSessionTab
     device_manager_module.ChildSessionInteraction = ChildSessionAdapter
     _INSTALLED = True
 
 
+def _ok_switch_busy(dm):
+    """True while a task/job/auto-entry could still be using the current capture or input."""
+    from ok import og
+    executor = getattr(og, 'executor', None) or getattr(dm, 'executor', None)
+    if executor is not None:
+        if getattr(executor, 'current_task', None) is not None:
+            return '任务运行中'
+        if getattr(executor, 'current_job', None) is not None:
+            return '执行器任务运行中'
+        if getattr(executor, '_exclusive_owner', None) is not None:
+            return '执行器被独占占用'
+    interaction = getattr(dm, 'interaction', None)
+    if getattr(interaction, '_ok_auto_entry_active', False):
+        return '子会话自动进入运行中'
+    if getattr(interaction, '_ok_autostart_running', False):
+        return '子会话自动启动运行中'
+    for tab in getattr(dm, '_ok_child_tabs', ()):
+        if getattr(tab, '_ok_autostart_running', False) or getattr(tab, '_starting', False):
+            return '子会话启动或自动进入运行中'
+    return None
+
+
+def _ok_switch_close_capture(dm):
+    """Close and detach a capture backend that must never be reused."""
+    capture = getattr(dm, 'capture_method', None)
+    try:
+        dm.capture_method = None
+    except Exception:
+        pass
+    if capture is not None:
+        try:
+            capture.close()
+        except Exception:
+            pass
+    # Drop any interaction object holding the closed/stale capture. A later
+    # successful do_start creates a fresh interaction via win_interaction_class.
+    try:
+        dm.interaction = None
+    except Exception:
+        pass
+    return capture
+
+
+def _ok_switch_record_failure(dm, exc=None, *, stage):
+    """Explicitly report a switch failure; old closed backends are never reused."""
+    target_capture = dm.config.get('capture') if getattr(dm, 'config', None) is not None else None
+    error = {'stage': stage, 'capture': target_capture,
+             'interaction': dm.config.get('interaction') if getattr(dm, 'config', None) is not None else None,
+             'error_type': type(exc).__name__ if exc is not None else 'capture_unavailable'}
+    with dm._ok_switch_lock:
+        dm._ok_switch_failed = True
+        dm._ok_switch_error = dict(error)
+        dm._ok_switch_pending = False
+        dm._ok_switch_running = False
+        _ok_switch_close_capture(dm)
+    try:
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).warning(f'capture/interaction switch failed; direct retry required: {error}')
+    except Exception:
+        pass
+    return error
+
+
+def _title_owner(adapter):
+    """(session, agent_pid) reported by the adapter's agent; None when unknown."""
+    try:
+        probe = adapter.client.call('ok_probe')
+    except Exception:
+        return None
+    if not isinstance(probe, dict) or probe.get('error'):
+        return None
+    session, agent_pid = probe.get('session'), probe.get('agent_pid')
+    if any(isinstance(value, bool) for value in (session, agent_pid)):
+        return None
+    try:
+        session, agent_pid = int(session), int(agent_pid)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if session <= 0 or agent_pid <= 0:
+        return None
+    return session, agent_pid
+
+
+def _switch_user_message(message):
+    """Log and show a message in OK's UI; never raises into a Qt slot."""
+    try:
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).warning(message)
+    except Exception:
+        pass
+    try:
+        from ok.core.notifications import alert_error
+        alert_error(message)
+    except Exception:
+        pass
+
+
+def _switch_refresh_ui():
+    """Ask OK's connection popover to re-read the active capture/interaction."""
+    try:
+        from ok.core.events import communicate
+        communicate.adb_devices.emit(True)
+    except Exception:
+        pass
+
+
+def _switch_rejected(message):
+    """A refused switch from the UI: tell the user and revert the picked option."""
+    _switch_user_message(message)
+    _switch_refresh_ui()
+
+
+def _install_switch_guards(dm):
+    if getattr(dm, '_ok_switch_guards', False):
+        return
+    import threading as _threading
+    original_set_capture = getattr(dm, 'set_capture', None)
+    original_set_interaction = getattr(dm, 'set_interaction', None)
+    dm._ok_switch_lock = _threading.RLock()
+    dm._ok_switch_seq = 0
+    dm._ok_switch_running = False
+    dm._ok_switch_pending = False
+    dm._ok_switch_failed = False
+    dm._ok_switch_error = None
+    dm._ok_switch_restarts = 0
+    dm._ok_switch_applied_seq = 0
+    dm._ok_switch_stale_failures = 0
+    dm._ok_switch_stale_error = None
+
+    # Keep one-shot reservations across host mode and failed factory attempts.
+    # Blocking fields (clicked/wake/prompt_seen/receipts) are always restored: at
+    # worst a reused PID ends in a pending-wait timeout, a safe stop. Only
+    # entered_pid permits action, so it needs the same (session, agent_pid); a
+    # restarted agent can reuse a game PID number and must not skip title preparation.
+    title_state = {}
+    title_owner = [None]
+    title_fields = ("clicked_pid", "clicked_hwnd", "entered_pid")
+
+    def title_snapshot(adapter):
+        """Read title state and its (session, agent_pid) owner outside the switch lock."""
+        if not isinstance(adapter, ChildSessionAdapter):
+            return None
+        with adapter._lock:
+            state = {"_ok_title_" + field: getattr(adapter, "_ok_title_" + field, None)
+                     for field in title_fields}
+        if state.get("_ok_title_entered_pid") is None:
+            return state, None
+        return state, _title_owner(adapter)
+
+    def remember_title(adapter, snapshot):
+        if snapshot is None or getattr(dm, "interaction", None) is not adapter:
+            return
+        state, owner = snapshot
+        title_state.clear()
+        title_state.update(state)
+        title_owner[0] = owner
+
+    def late_request():
+        # Handler still drops duplicate posts after our final sequence check
+        # until it clears executing. Coalesce once without skip_if_running.
+        return (not dm._ok_switch_running and getattr(dm, 'handler', None) is not None
+                and getattr(dm, 'do_start', None) is not None
+                and getattr(dm.handler, 'executing', None) == dm.do_start)
+
+    def requeue_late():
+        if dm.handler.post(dm.do_start, remove_existing=True) is False:
+            _ok_switch_record_failure(dm, stage='reschedule_rejected')
+
+    if callable(original_set_capture):
+        def guarded_set_capture(capture, *args, **kwargs):
+            reason = _ok_switch_busy(dm)
+            if reason:
+                # Called from OK's Qt slot, which has no try/except: do not raise.
+                # Keep the current capture and let the popover re-read it.
+                _switch_rejected(f'{reason}，不能切换截图方式；请先停止任务。')
+                return False
+            with dm._ok_switch_lock:
+                before = dm.config.get('capture')
+                retry_after_failure = bool(dm._ok_switch_failed and before == capture)
+                if getattr(dm, "in_child_session", False):
+                    before = dm._active_capture()
+                changed = before != capture and not (
+                    capture == "ChildSession" and not getattr(dm, "child_session_config", True))
+                late = (changed or retry_after_failure) and late_request()
+                if changed or retry_after_failure:
+                    dm._ok_switch_seq += 1
+            result = original_set_capture(capture, *args, **kwargs)
+            # Upstream set_capture is a no-op when the saved target already equals
+            # the requested one. After a failed attempt that target is still saved;
+            # an explicit retry must restart do_start instead of staying dead.
+            if retry_after_failure and dm.config.get('capture') == capture:
+                starter = getattr(dm, 'start', None)
+                if callable(starter):
+                    starter()
+            if late:
+                requeue_late()
+            return result
+        guarded_set_capture._ok_wrapped = original_set_capture
+        dm.set_capture = guarded_set_capture
+    if callable(original_set_interaction):
+        def guarded_set_interaction(interaction, *args, **kwargs):
+            reason = _ok_switch_busy(dm)
+            if reason:
+                _switch_rejected(f'{reason}，不能切换输入方式；请先停止任务。')
+                return False
+            with dm._ok_switch_lock:
+                name = interaction.__name__ if isinstance(interaction, type) else interaction
+                active = getattr(dm, "_active_interaction", None)
+                changed = not callable(active) or active() != name
+                if name == "ChildSession" and not getattr(dm, "child_session_config", True):
+                    changed = False
+                if (changed and callable(active) and dm._active_capture() == "ChildSession"
+                        and dm.child_session_config
+                        and name not in dm.available_interaction_methods({"device": "windows"})):
+                    changed = False
+                if changed:
+                    dm._ok_switch_seq += 1
+                late = changed and late_request()
+            result = original_set_interaction(interaction, *args, **kwargs)
+            if late:
+                requeue_late()
+            return result
+        guarded_set_interaction._ok_wrapped = original_set_interaction
+        dm.set_interaction = guarded_set_interaction
+    original_do_start = getattr(dm, 'do_start', None)
+    handler = getattr(dm, 'handler', None)
+    if callable(original_do_start) and handler is not None and callable(getattr(handler, 'post', None)):
+        def controlled_do_start(*args, **kwargs):
+            leaving = getattr(dm, "interaction", None)
+            snapshot = None if dm._ok_switch_running else title_snapshot(leaving)
+            with dm._ok_switch_lock:
+                if dm._ok_switch_running:
+                    # One shared do_start may already be applying an older target.
+                    # Never run two mode transitions concurrently; coalesce to latest.
+                    dm._ok_switch_pending = True
+                    return None
+                dm._ok_switch_running = True
+                remember_title(leaving, snapshot)
+                seq_before = dm._ok_switch_seq
+                attempt_capture = dm.config.get('capture') if getattr(dm, 'config', None) is not None else None
+                attempt_interaction = dm.config.get('interaction') if getattr(dm, 'config', None) is not None else None
+                dm._ok_switch_pending = False
+            try:
+                result = original_do_start(*args, **kwargs)
+            except BaseException as exc:
+                with dm._ok_switch_lock:
+                    seq_after = dm._ok_switch_seq
+                    superseded = bool(dm._ok_switch_pending or seq_after != seq_before)
+                    dm._ok_switch_pending = False
+                    if not superseded:
+                        dm._ok_switch_running = False
+                if not superseded:
+                    _ok_switch_record_failure(dm, exc, stage='do_start_exception')
+                    raise
+                # The old attempt failed, but a newer target was requested while it
+                # was running. Its failure must not overwrite the newer request:
+                # keep propagating the original exception, detach any partial
+                # backend, and schedule exactly one fresh attempt for the latest
+                # sequence. A failure of that fresh attempt is reported normally
+                # and is not retried again here (no retry loop).
+                stale = {'stage': 'do_start_exception', 'capture': attempt_capture,
+                         'interaction': attempt_interaction, 'error_type': type(exc).__name__}
+                post_exc = None
+                post_failed = None
+                with dm._ok_switch_lock:
+                    dm._ok_switch_stale_failures = int(getattr(dm, '_ok_switch_stale_failures', 0) or 0) + 1
+                    dm._ok_switch_stale_error = dict(stale)
+                    _ok_switch_close_capture(dm)
+                    dm._ok_switch_restarts += 1
+                    try:
+                        posted = handler.post(dm.do_start, remove_existing=True)
+                    except Exception as err:
+                        post_exc = err
+                        post_failed = 'reschedule_exception'
+                    else:
+                        if posted is False:
+                            post_failed = 'reschedule_rejected'
+                    if post_failed:
+                        dm._ok_switch_running = False
+                    else:
+                        dm._ok_switch_pending = True
+                        dm._ok_switch_running = False
+                if post_failed:
+                    # The newer request itself could not be queued. Report that
+                    # current failure, without hiding the original exception below.
+                    _ok_switch_record_failure(dm, post_exc, stage=post_failed)
+                raise
+            adapter = getattr(dm, "interaction", None)
+            expected_owner = title_owner[0]
+            new_owner = (_title_owner(adapter) if expected_owner is not None
+                         and isinstance(adapter, ChildSessionAdapter) else None)
+            with dm._ok_switch_lock:
+                seq_after = dm._ok_switch_seq
+                pending = bool(dm._ok_switch_pending or seq_after != seq_before)
+                if (not pending and isinstance(adapter, ChildSessionAdapter) and title_state
+                        and getattr(dm, "interaction", None) is adapter):
+                    same_owner = expected_owner is not None and new_owner == expected_owner
+                    with adapter._lock:
+                        for name, value in title_state.items():
+                            if name == "_ok_title_entered_pid" and not same_owner:
+                                continue
+                            setattr(adapter, name, value)
+                dm._ok_switch_pending = False
+                dm._ok_switch_running = False
+            if pending:
+                # The framework call began for an older target. Its result is stale
+                # even if the factory returned one; close/invalidate it and coalesce
+                # one fresh do_start for the latest saved target.
+                with dm._ok_switch_lock:
+                    _ok_switch_close_capture(dm)
+                    dm._ok_switch_restarts += 1
+                    dm._ok_switch_pending = True
+                try:
+                    posted = handler.post(dm.do_start, remove_existing=True)
+                except Exception as exc:
+                    _ok_switch_record_failure(dm, exc, stage='reschedule_exception')
+                    return result
+                if posted is False:
+                    _ok_switch_record_failure(dm, None, stage='reschedule_rejected')
+                return result
+            preferred = dm.get_preferred_device() if callable(getattr(dm, 'get_preferred_device', None)) else None
+            if preferred is not None and getattr(dm, 'capture_method', None) is None:
+                _ok_switch_record_failure(dm, None, stage='capture_unavailable')
+                return result
+            with dm._ok_switch_lock:
+                dm._ok_switch_failed = False
+                dm._ok_switch_error = None
+                dm._ok_switch_applied_seq = seq_before
+                dm._ok_switch_pending = False
+            return result
+        controlled_do_start._ok_wrapped = original_do_start
+        dm.do_start = controlled_do_start
+    dm._ok_switch_guards = True
+
+
+def activate_initial_capture(device_manager):
+    """Apply the explicit --child-session preference once through the guarded switch."""
+    if device_manager.get_preferred_capture() != 'ChildSession':
+        device_manager.set_capture('ChildSession')
+
+
 def prepare_device_manager(device_manager):
-    """Force this opt-in app run onto ChildSession capture + project adapter."""
+    """Install per-app dynamic guards; never force temp/saved active mode or global adapter binding."""
     install()
     dm = device_manager
-    dm.win_interaction_class = ChildSessionAdapter
-    # Keep these temporary so opening the app normally later does not inherit the mode.
-    dm._temp_capture = "ChildSession"
-    dm._temp_interaction = "ChildSession"
-    if getattr(dm, "interaction", None) is not None and not isinstance(dm.interaction, ChildSessionAdapter):
-        dm.interaction = ChildSessionAdapter(dm.capture_method or dm.hwnd_window, dm.hwnd_window)
+    _install_switch_guards(dm)
+    dm._ok_child_tabs = []
     configured = dm.child_session_config or {}
     game_path = configured.get("game_path") or os.getenv("OK_SP_CHILD_GAME_PATH", "").strip()
     if game_path:

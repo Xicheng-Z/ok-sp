@@ -25,7 +25,7 @@ class Desktop:
 
     def reset(self):
         self.cursor, self.down, self.log = (500, 400), set(), []
-        self.front, self.covered, self.size = HWND, False, (1920, 1080)
+        self.front, self.covered, self.size, self.title = HWND, False, (1920, 1080), 'SilverPalace '
 
     def under(self, point):
         inside = 0 <= point[0] < self.size[0] and 0 <= point[1] < self.size[1]
@@ -91,7 +91,7 @@ def relative(dx, dy):
 
 stub('win32gui', IsWindow=lambda h: h == HWND, IsWindowVisible=lambda h: True, IsIconic=lambda h: False,
      GetClientRect=lambda h: (0, 0, *desk.size), GetForegroundWindow=lambda: desk.front,
-     GetCursorPos=lambda: desk.cursor, GetWindowText=lambda h: 'SilverPalace ',
+     GetCursorPos=lambda: desk.cursor, GetWindowText=lambda h: desk.title,
      GetClassName=lambda h: 'UnrealWindow', EnumWindows=lambda f, _: f(HWND, None), GetAncestor=lambda h, _: h,
      ScreenToClient=lambda h, p: tuple(p), ClientToScreen=lambda h, p: tuple(p), WindowFromPoint=desk.under)
 stub('win32con', GA_ROOT=2)
@@ -453,6 +453,17 @@ class RealAgentTests(unittest.TestCase):
         desk.down.add(87)
         session.driver.send_key_up('w')
         self.assertEqual((desk.down, session.driver._held_keys), (set(), set()))
+
+    def test_agent_finds_only_the_exact_title(self):
+        """宿主配置的标题是正则，框架不会传给 agent；只比对程序和窗口类会选中同进程的其他窗口。"""
+        session = self.session()
+        self.assertIsNone(session.agent.window.title)
+        for title, found in (('SilverPalace', 1), ('SilverPalace  ', 1), ('SilverPalace Helper', 0), ('', 0)):
+            with self.subTest(title=title):
+                desk.title = title
+                session.agent.window.configure({'exe': [rt.GAME_EXE], 'hwnd_class': rt.GAME_CLASS, 'title': None})
+                self.assertEqual(session.client.call('ok_probe')['match_count'], found)
+                self.assertEqual(session.agent.window.exists, bool(found))
 
     def test_fake_agent_answers_like_the_real_one(self):
         def both(change):
