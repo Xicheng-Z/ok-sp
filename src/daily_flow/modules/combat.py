@@ -277,25 +277,27 @@ class Player:
             if find(key, 700, 120, 1220, 600, .95):
                 return dict(base, page=key, label=label)
 
+        # 实时辅助先认目标行的交叉剑：图标还在就是没打完，不必再逐张比对完成标记和目标文字。
+        # 那几张长条图在非 1080p 客户区要按多种比例各比一遍，4K 实测占每帧识别时间的一半以上。
+        fighting = self.untimed and fight_icon.visible(frame)
         # Matched locally against a verified completion mark, not generic HUD text.
-        if any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
+        if not fighting and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
             return dict(base, page='settlement', label='已识别目标完成')
 
-        if self.untimed and fight_icon.cleared(frame):
+        if fighting and fight_icon.cleared(frame):
             return dict(base, page='cleared', label='敌人已全部击败')
 
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
         timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
         bridged = False
         if timed:
-            if not (_timed_objective(hit)
+            if not (fighting or _timed_objective(hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
                     or find('boss', 54, 235, 275, 308, .80)
-                    or (self.extra_objective and self.extra_objective(frame))
-                    or (self.untimed and fight_icon.visible(frame))):  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
+                    or (self.extra_objective and self.extra_objective(frame))):
                 bridged = self.bridging = bridge is not None and self._dim_objective(hit)
                 if not bridged:
                     return unknown('目标行')
-        elif self.untimed and fight_icon.visible(frame):
+        elif fighting:
             pass  # 目标行是「击败敌人」。下面仍须核对 E 键布局和右侧战斗按键，大世界里两样都没有
         else:
             if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
@@ -849,7 +851,7 @@ def _hotel_handoff(frame, task):
 
 
 def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
-               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False):
+               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False, player_acting=None):
     """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。
 
     untimed、lost_after 只供实时辅助：也接无倒计时战斗；战斗画面消失 lost_after 秒算打完。"""
@@ -882,6 +884,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             exit_policy()
         lease.assert_valid()
         check_key_runtime(task)
+        if player_acting is not None and player_acting():
+            raise RuntimeError('检测到手动操作键盘或鼠标')
         if monotonic() >= deadline:
             raise RuntimeError('限时战斗任务达到总超时')
         native.check()
@@ -927,6 +931,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             nav = training_combat_nav.ShadowRecorder(task)
     previous_frame = None
     last_report = None
+    if untimed:  # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
+        features._draw_boxes_enabled = lambda: False
     try:
         while True:
             guard()
@@ -1115,9 +1121,12 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             if report != last_report:
                 last_report = report
                 task.info_set('技能回执', report)
-            task.sleep(.02 if state['page'] == 'combat' else .065)
+            # 实时辅助：下一轮本来就要等新画面，这里只留出检查暂停的机会（Windows 上 .02 实际约 .03 秒）。
+            task.sleep((.002 if untimed else .02) if state['page'] == 'combat' else .065)
     finally:
         had_error = exc_info()[0] is not None
+        if untimed:
+            vars(features).pop('_draw_boxes_enabled', None)
         try:
             attack_hold.stop()
         except RuntimeError:

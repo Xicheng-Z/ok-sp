@@ -7,6 +7,7 @@ try:
     from src.tasks import AssistTask as module
 except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
+from src.daily_flow import player_input
 from src.daily_flow.window_retry import blocked
 
 
@@ -54,6 +55,38 @@ class AssistTests(unittest.TestCase):
         task.executor.pause.assert_called_once()
         with self.assertRaisesRegex(RuntimeError, '普攻释放失败'):
             self.run_twice(Probe(RuntimeError('普攻释放失败，停止战斗任务')))
+
+    def test_f10_while_waiting_pauses_for_good(self):
+        task = Probe()
+        self.assertEqual(self.run_twice(task, f10=(True, True)), (False, False))
+        task.executor.pause.assert_called()  # 暂停后 OK 不再调用触发器，松开 F10 也不会接手
+        self.assertEqual(task.engaged, 0)
+
+
+class PlayerInputTests(unittest.TestCase):
+    def item(self, kind, device=1, **data):
+        item = player_input._Input()
+        item.header.type, item.header.device = kind, device
+        part = item.data.mouse if kind == 0 else item.data.keyboard
+        for name, value in data.items():
+            setattr(part, name, value)
+        return item
+
+    def touched(self, *items, step=.01):
+        watch = player_input.PlayerInput()
+        for i, item in enumerate(items):
+            watch.feed(item, 100+i*step)
+        return watch.touched
+
+    def test_keys_buttons_and_mouse_movement_count(self):
+        self.assertTrue(self.touched(self.item(1, key=0x57)))
+        self.assertTrue(self.touched(self.item(0, buttons=1)))
+        self.assertTrue(self.touched(*[self.item(0, x=-3)]*5))
+
+    def test_simulated_input_key_release_tremor_and_hotkeys_do_not_count(self):
+        self.assertFalse(self.touched(self.item(1, device=None, key=0x57), self.item(0, device=None, buttons=1, x=500)))
+        self.assertFalse(self.touched(self.item(1, key=0x57, flags=1), self.item(1, key=0x79)))
+        self.assertFalse(self.touched(*[self.item(0, x=2)]*20, step=.2))
 
 
 if __name__ == '__main__':

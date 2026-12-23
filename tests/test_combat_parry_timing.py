@@ -80,7 +80,7 @@ def frames(spec, start=0.):
     return out
 
 
-def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple=None, info=None, timed=True):
+def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple=None, info=None, timed=True, touch_at=None):
     """返回 (sim, 结束信息或异常)。sequence 为 [(时间, 种类)]。"""
     sim = Sim()
     base = dict(page='combat', label='限时战斗', timed=timed, layout=0, ultimate_ready=False,
@@ -139,7 +139,9 @@ def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple
         try:
             result = combat.run_combat(task, native, SimpleNamespace(assert_valid=Mock()),
                                        SimpleNamespace(assert_clear=Mock()),
-                                       **({} if simple is None else dict(untimed=True, lost_after=8.)))
+                                       **({} if simple is None else dict(
+                                           untimed=True, lost_after=8.,
+                                           player_acting=lambda: touch_at is not None and sim.now >= touch_at)))
         except RuntimeError as error:
             result = error
     sim.advance(sim.now + 1)  # 剩余计时器到点也不得再按下
@@ -387,6 +389,21 @@ class DodgeTimingTests(unittest.TestCase):
         self.assertIn('战斗画面消失', result)
         self.assertLess(sim.now, 50*DT + combat.CLEARED_LOST + 1.5)  # 不等满 8 秒
         info.assert_any_call('操作模式', '简化模式已开启')
+
+    def test_player_input_during_held_attack_releases_at_once(self):
+        touch = 20*DT
+        sim, result = run(frames('200A'), simple=True, touch_at=touch)
+        self.assertIsInstance(result, RuntimeError)
+        self.assertIn('手动', str(result))
+        self.assertEqual(sim.down, set())
+        ups = [t for t, kind, button in sim.events if (kind, button) == ('up', 'left')]
+        self.assertLess(max(ups)-touch, 2*DT)
+        self.assertFalse([t for t, kind, _ in sim.events if kind == 'down' and t > touch])
+
+    def test_own_input_does_not_stop_the_fight(self):
+        sim, result = run(frames('60A'), simple=True)
+        self.assertNotIsInstance(result, RuntimeError)
+        self.assertTrue(any(kind == 'down' for _, kind, _ in sim.events))
 
     def test_next_wave_after_all_down_is_fought(self):
         sim, _ = run(frames('10A 20C 20A'), simple=True)
