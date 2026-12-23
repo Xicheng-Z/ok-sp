@@ -374,8 +374,7 @@ class NoDuplicateInputTests(unittest.TestCase):
         self.assertEqual(t.submits(), [DISCARD_KEY])
 
         t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=blank_after_confirm(0, 999), timeout=10)
-        with self.assertRaisesRegex(RuntimeError, '总超时'):
-            t.run()
+        self.assertIn('本次任务总时限已到', t.run())
         self.assertEqual(t.submits(), [DISCARD_KEY])
 
 

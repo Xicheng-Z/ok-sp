@@ -335,6 +335,42 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
 
+    def test_vine_total_limit_default_and_saved_values(self):
+        """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""
+        key = '总超时（秒）'
+        self.assertEqual(self.load('VineTask').config[key], 7200)
+        self.assertEqual(self.load('CoffeeTask').config[key], 1800)
+        self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))[key], 7200)
+        old = {k: v for k, v in make('VineTask').default_config.items() if k != ADVANCED}
+        for saved, expected in ((900, 900), (1200, 1200), (60, 60), (None, 7200)):
+            with self.subTest(saved=saved):
+                self.write('VineTask', {**{k: v for k, v in old.items() if k != key},
+                                        **({} if saved is None else {key: saved})})
+                for _ in range(2):  # 再次启动仍不变
+                    self.assertEqual(self.load('VineTask').config[key], expected)
+                    self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))[key], expected)
+        self.write('VineTask', {**old, key: 900})
+        task = self.load('VineTask')
+        self.assertIn('7200', task.config_description[key])
+        self.assertIn('旧版默认是 900 秒', task.config_tooltip[key])
+        task.config.reset_to_default()  # 用户主动重置才换成新默认
+        self.assertEqual(self.load('VineTask').config[key], 7200)
+
+    def test_vine_run_hints_at_a_saved_old_limit_without_changing_it(self):
+        from src.tasks import ActivityTask as module
+        for saved, hinted in ((900, True), (1200, False), (7200, False)):
+            with self.subTest(saved):
+                self.write('VineTask', {'总超时（秒）': saved})
+                task = self.load('VineTask')
+                shown = {}
+                task.info_set = shown.__setitem__
+                with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
+                        patch.object(module._ActivityTask, 'run', lambda self: None):
+                    task.run()
+                self.assertEqual('高级设置 → 总超时（秒）' in shown.get('总超时提示', ''), hinted)
+                self.assertEqual(task.config['总超时（秒）'], saved)
+                self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))['总超时（秒）'], saved)
+
     def test_old_daily_config_migrates_once_and_keeps_switches_off(self):
         saved = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
                  tr.RUNS: 3, tr.BUDGET: 180, tr.RESERVE: 30, combat.OPTIONAL['parry']: False,

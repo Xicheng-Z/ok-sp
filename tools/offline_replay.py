@@ -35,7 +35,7 @@ KINDS = {'unrecognised': '未识别', 'waiting': '等待', 'recognised': '已识
 EVENT_FIELDS = ('seq', 'kind', 'page', 'detail', 'frame', 't_s', 'last_frame', 'last_t_s', 'steps')
 # 只记录这些固定文案的状态，不记录牌面、分数等 OCR 派生内容。
 STATUS_KEYS = ('牌局状态', '重新识别')
-VINE_CONFIG = {'总超时（秒）': 900, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False,
+VINE_CONFIG = {'总超时（秒）': 7200, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False,
                '领取次数': 0}
 # 不论调用方给出什么配置，回放都不进入领奖与商店购买。
 VINE_FORCED = {'领取次数': 0, '使用秘密线索升级牌型': False}

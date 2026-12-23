@@ -524,7 +524,7 @@ class SettlementCampaignTests(unittest.TestCase):
         # 退出文字隔帧出现，始终没有连续两帧。
         game = self.play([*self.ENTER, self.preview(), [self.items(), self.items(left=None)], 'challenge'])
         self.assertGreater(game.reads, 10)
-        self.assertEqual(game.result, '达到活动总超时')
+        self.assertIn('牌局停滞', game.result)     # #178 前一直等到任务总超时
         self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward'])
 
     def test_settlement_reappearing_after_exit_is_not_clicked_again(self):

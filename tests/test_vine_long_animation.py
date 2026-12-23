@@ -193,8 +193,7 @@ class LongAnimationWaitTests(unittest.TestCase):
         self.assertEqual(loop.inputs, [SUBMIT])
 
         loop = Loop(lambda t: ROUND_WIN if t >= 25 else HIDDEN, timeout=24)
-        with self.assertRaisesRegex(RuntimeError, '总超时'):
-            loop.run()
+        self.assertIn('本次任务总时限已到', loop.run())
         self.assertEqual(loop.inputs, [SUBMIT])
 
 

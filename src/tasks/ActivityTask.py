@@ -16,6 +16,7 @@ CLAIMS = '领取次数'
 NEXT = '通关后进入下一关'
 LAST = '当前关为末关'
 EXTRA = '末关额外次数'
+OLD_VINE_TIMEOUT = 900  # v0.0.34 及以前红藤新配置的默认值
 
 
 class _ActivityTask(stop_outcome.StopReport, BaseTask):
@@ -97,7 +98,8 @@ class VineTask(_ActivityTask):
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
         from src.daily_flow.modules.vine_shop import OPTION as SHOP_OPTION
         self.default_config.update({POLICY_OPTION: ES_POLICY, SHOP_OPTION: True, SALE_OPTION: True,
-                                    AUTO_ROLE_OPTION: True, vine.PAID_ADVANCE_OPTION: True, vine.RETRY_OPTION: 3})
+                                    AUTO_ROLE_OPTION: True, vine.PAID_ADVANCE_OPTION: True, vine.RETRY_OPTION: 3,
+                                    TIMEOUT: 7200})
         self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
         task_settings.arrange(
@@ -113,12 +115,15 @@ class VineTask(_ActivityTask):
                 vine.PAID_ADVANCE_OPTION: '胜利到账后继续，达到领取次数即停。',
                 vine.RETRY_OPTION: '领取次数为 0 时生效，0 关闭。',
                 NEXT: '免费模式胜利后前往下一关。',
+                TIMEOUT: '整轮上限，含重挑战和购物，新配置默认 7200 秒。',
             },
             tips={
                 CLAIMS: '失败结算也会领取。大于 0 时按已核验次数重开当前关，达到次数即停。',
                 SALE_OPTION: '仅 E_s 和线索商店同时开启时生效。',
                 vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
                 NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
+                TIMEOUT: '到时即停，不因重挑战、购物或换回合延长。已保存的值不会自动改动，旧版默认是 900 秒，需要更久时在这里调大。'
+                         '牌局长时间没有新进展会另行停止，与此项无关。',
             })
 
     def describe(self, outcome, info, run):
@@ -128,6 +133,10 @@ class VineTask(_ActivityTask):
         from ok import og
         from src.daily_flow.modules import vine_reward, vine_shop
         self.vine_retry = og.global_config.get_config('高级')
+        if self.config.get(TIMEOUT) == OLD_VINE_TIMEOUT:
+            # 分不清是旧默认还是手动设置：只提示，不改。
+            self.info_set('总超时提示', f'当前 {OLD_VINE_TIMEOUT} 秒，与旧版默认相同，连续挑战可能中途到时。'
+                                        '可在「高级设置 → 总超时（秒）」调整，新配置默认 7200 秒')
         self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
             vine_reward.NEEDS if self.config['领取次数'] else ()) + (
             vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]

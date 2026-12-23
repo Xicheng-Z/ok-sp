@@ -45,10 +45,23 @@ VINE_EXTRA_ROUNDS = 3
 VINE_EXTRA_ROUND_SECONDS = 4.0
 VINE_WAIT_CAP = VINE_WAIT_SECONDS + VINE_EXTRA_ROUNDS * VINE_EXTRA_ROUND_SECONDS
 
+# 牌局停滞上限（#178）：这么久没有已核实的进展就停止，与任务总超时分开计。只有新手牌或回合胜利回执、
+# 购物或领奖核验、新回合首手、切角色核实才清零；点击、换页和画面变化都不算。
+# 取值须大于各分段等待首尾相接的最长一段（失败重开：选牌、提交、统计、结算、开局到首手，约 200 秒），
+# 只兜住分段等待管不到的反复切页和交替画面，不抢先于它们停止。
+VINE_STALL_SECONDS = 300
+# 单次循环最多计入的秒数。OK 暂停或游戏不在前台时等待发生在一次 sleep 内，不算牌局停滞。
+VINE_STALL_STEP = 10
+
 # 会开出新一局的点击 (页面, 按钮)。只是新局证据的一半，另一半见点击处的说明（#147）。
 VINE_NEW_GAME_CLICKS = {('stage', '开始竞秘'), ('result', '重新挑战')}
 VINE_SAME_GAME = '未确认是新局，按同一局保护；由助手开始或重新挑战下一局并确认后自动留档'
 VINE_THIS_GAME = '记录来自本局；由助手开始或重新挑战下一局并确认后自动留档'
+
+
+class VineTimeLimit(RuntimeError):
+    """红藤到达用户设置的总时限（#178）。unsettled：局内买卖尚未核清，须原样抛出，不当作普通停止。"""
+    unsettled = False
 
 
 class _VineRecheckMiss(Exception):
@@ -57,6 +70,18 @@ class _VineRecheckMiss(Exception):
 
 # 回合胜利发送前复核连续未通过的上限；超过即停止，不点击。
 VINE_RECHECK_MISSES = 3
+
+
+def _vine_step(pending_hand, last_click, starting, advancing):
+    """停止说明里的当前步骤。只写固定名称，不含牌面、分数或识别文字。"""
+    if pending_hand is not None:
+        return '等待计分与新手牌' if pending_hand[0] == 'plays' else '等待弃牌后的新手牌'
+    if last_click is None:
+        return '启动与导航' if starting else '识别当前画面'
+    if advancing:
+        return '前往下一关'
+    return {'hand': '选牌', 'round_win': '进入下一回合', 'shop': '进入下一回合', 'round': '等待回合首手',
+            'challenge': '进入牌局', 'stage': '进入牌局', 'tutorial': '教学提示'}.get(last_click[0], '结算')
 
 
 def _vine_win_stage(hit):
@@ -112,13 +137,21 @@ def result_route(state, mode, hit, advance, repeats, marked_last):
 
 
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
-    with ExitStack() as controls:
-        return _play(task, native, lease, journal, mode, player_cls, templates, controls)
+    try:
+        with ExitStack() as controls:
+            return _play(task, native, lease, journal, mode, player_cls, templates, controls)
+    except VineTimeLimit as limit:
+        # 只接住总时限本身，此时按键已释放。提交结果不明等其他异常照常抛出。
+        if limit.unsettled:
+            raise
+        return str(limit)
 
 
 def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     from src.daily_flow.modules import activity_nav
-    deadline = monotonic() + int(task.config['总超时（秒）'])
+    started = monotonic()
+    time_limit = int(task.config['总超时（秒）'])
+    deadline = started + time_limit
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
     advance = task.config['通关后进入下一关'] is True
@@ -210,6 +243,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     played = False
     checked = False
     changed = last_seen = monotonic()
+    # 牌局停滞计时（#178）：idle 为最近一次已核实进展后的累计秒数。
+    idle, idle_tick = 0., changed
+    entering, receipts_seen, round_due = True, 0, True
+
+    def progressed():
+        nonlocal idle, idle_tick
+        idle, idle_tick = 0., monotonic()
 
     def guard(holding=False):
         lease.assert_valid()
@@ -224,6 +264,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         else:
             check_task_runtime(task)
         if monotonic() >= deadline:
+            if mode == 'vine':
+                raise VineTimeLimit(f'本次任务总时限已到：已运行 {monotonic()-started:.0f} 秒，'
+                                    f'上限 {time_limit} 秒；当前步骤：'
+                                    f'{_vine_step(pending_hand, last_click, starting, advancing)}')
             raise RuntimeError('达到活动总超时')
         native.check()
 
@@ -294,6 +338,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
 
         hit = matcher(frame)
         if mode == 'vine':
+            receipts = getattr(player, 'receipts', 0)
+            if receipts > receipts_seen or entering and not starting:
+                # 新的出牌、弃牌或回合胜利回执；或首次确认活动画面（整轮只有一次）。
+                round_due = True
+                progressed()
+            entering, receipts_seen = starting, receipts  # 新一局换 Player，回执从 0 计，不算进展
+            tick = monotonic()
+            idle, idle_tick = idle + min(tick-idle_tick, VINE_STALL_STEP), tick
+            if idle >= VINE_STALL_SECONDS:
+                return (f'牌局停滞：累计 {idle:.0f} 秒没有新进展（停滞上限 {VINE_STALL_SECONDS} 秒）；'
+                        f'当前步骤：{_vine_step(pending_hand, last_click, starting, advancing)}')
             player.read_pass = read_pass
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
@@ -333,6 +388,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     stage_proposed = None
                     stage_selection_sent = False
                     changed = monotonic()
+                    progressed()
                     task.info_set('红藤挑战角色', f'已确认切换到{ROLES[successor[0]][0]}')
                 elif monotonic()-role_flow.since >= 8:
                     return '未确认下一位角色已解锁，不重复点箭头'
@@ -591,6 +647,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 vine_new_game_started = False
         if mode == 'vine' and page == 'hand':
             shop_checked = False
+            if round_due and last_click is not None and last_click[0] == 'round':
+                # 新回合首手。上一手有回执后只计一次，回合页与手牌页来回切换不重复计。
+                round_due = False
+                progressed()
             hand_count = state.get('hand_size', len(state.get('cards', ())))
             if hand_count in (8, 9, 11):
                 task.vine_hand_count = hand_count
@@ -687,6 +747,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 completed += 1
                 spent += cost
                 reward_checked = True
+                progressed()
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
@@ -788,7 +849,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 else:
                     try:
                         updated = handle_shop(task, native, lease, vine_shop_journal, shop_frame, guard,
-                                              strategy=player.strategy)
+                                              strategy=player.strategy, on_verified=progressed)
+                    except VineTimeLimit as limit:
+                        limit.unsettled = vine_shop_journal.has_pending()
+                        raise
                     except VineShopUncertain:
                         if not vine_shop_journal.has_pending() or journal.has_pending():
                             raise

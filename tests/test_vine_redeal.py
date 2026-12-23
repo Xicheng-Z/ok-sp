@@ -298,8 +298,7 @@ class RedealLoopTests(unittest.TestCase):
                 return BLANK
             return one if round((t-17.5)/.2) % 2 == 0 else two
         h = Harness(self, after, timeout=19)
-        with self.assertRaisesRegex(RuntimeError, '总超时'):
-            h.run()
+        self.assertIn('本次任务总时限已到', h.run())
         self.assertEqual(h.inputs, [DISCARD_CLICK])
 
         h = Harness(self, after)

@@ -271,8 +271,8 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 
-def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
-    """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。"""
+def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, on_verified=lambda: None):
+    """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。每笔核验后调用 on_verified。"""
     updated = {}
     blocked = set()
     limit = None
@@ -327,6 +327,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
                                          held=strategy.knowers,all_offers=_all_offers,shop=_shop,
                                          clues=_clues,refund=refund)
                     if balance is not None:
+                        on_verified()
                         strategy.knowers.pop(index)
                         strategy.money=expected_balance=balance
                         frame,hit=sample()
@@ -337,6 +338,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
                         bought,values=_buy_one(task,native,lease,journal,read,guard,found,set(),False)
                         if not bought:
                             raise RuntimeError('已核验出售，未核验替换商品买入')
+                        on_verified()
                         strategy.bought(found)
                         updated.update(values)
                         expected_balance=balance-found.price
@@ -358,6 +360,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
                                   offer, refusal_baseline, full_baseline)
         attempts += 1
         if bought:
+            on_verified()
             if strategy is not None:
                 strategy.bought(offer)
                 if hasattr(strategy, 'latest_levels'):
