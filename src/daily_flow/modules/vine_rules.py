@@ -2,6 +2,12 @@ from collections import Counter
 from itertools import combinations
 
 RANKS = '23456789tjqka'
+# 支持的手牌数，读牌、数量读数、策略、点选和离线对照共用（#193）。新增张数时在 vine_recog._slot_x 补牌位。
+HAND_COUNTS = (8, 9, 10, 11)
+# 实机启用的手牌数：牌位须有该张数的实机画面依据。十张的牌位是按其他张数推算的，只供离线对照；
+# 用真实 10/10 画面核对牌位后，把 10 加进来即可启用。
+LIVE_HAND_COUNTS = (8, 9, 11)
+HAND_TEXTS = {f'{n}/{n}': n for n in HAND_COUNTS}   # 手牌已发齐的数量读数，须整串相同
 MASKED = '??'  # 仅由画面层确认的灰纹遮蔽牌；普通识别失败不能使用。
 # 国服《红藤》录像 270 秒，1 级「传闻 × 可信度」，不含知情者等加成。
 VALUES = {
@@ -109,8 +115,8 @@ def _remainder(cards, ranks, play):
 
 
 def choose(cards, discards, plays, needed=None, levels=None):
-    """八或九个原牌位中只使用可见牌，不选择或猜测灰纹遮蔽牌。"""
-    if len(cards) not in (8, 9) or not 1 <= plays <= 4 or not 0 <= discards <= 4:
+    """支持的手牌数内，原牌位中只使用可见牌，不选择或猜测灰纹遮蔽牌。"""
+    if len(cards) not in HAND_COUNTS or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
     visible = tuple(i for i, card in enumerate(cards) if card != MASKED)
     known = tuple(cards[i] for i in visible)
