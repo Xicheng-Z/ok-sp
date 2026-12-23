@@ -78,7 +78,8 @@ def git(repo, *args, ok=(0,)):
     env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1')
     # 部分克隆缺少对象时 git 会自动联网补取。两项都设：前者需 git 2.45，后者在旧版本上禁用全部传输。
     env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='none')
-    result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', *args],
+    # merge.renormalize 会在合并时运行 filter 命令，关闭后只比较已入库的内容。
+    result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', '-c', 'merge.renormalize=false', *args],
                             capture_output=True, env=env)
     if result.returncode not in ok:
         raise Unconfirmed(f'git {args[0]} 失败：{result.stderr.decode("utf-8", "replace").strip()}')
@@ -162,6 +163,11 @@ def merge_conflicts(repo, main, head):
     退出码 1 即冲突，不论是否列出文件：目录重命名拆分等冲突只出现在信息段，不在冲突文件列表里。
     其他非零退出码由 git() 抛出未确认。
     """
+    # 自定义合并驱动是本机命令，PR 可用 .gitattributes 选中它并替换其脚本；有配置就不执行合并。
+    _, drivers = git(repo, 'config', '--name-only', '-z', '--get-regexp', r'^merge\..*\.driver$', ok=(0, 1))
+    if drivers:
+        names = '、'.join(sorted(set(drivers.decode('utf-8', 'replace').split('\0')) - {''}))
+        raise Unconfirmed(f'本机配置了自定义合并驱动（{names}），合并时可能执行 PR 中的脚本；请改用没有该配置的检出')
     code, out = git(repo, 'merge-tree', '--write-tree', '--name-only', '-z', main, head, ok=(0, 1))
     fields = out.decode('utf-8').split('\0')
     if not fields or not fields[0]:

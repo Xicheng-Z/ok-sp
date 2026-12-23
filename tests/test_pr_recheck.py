@@ -161,7 +161,7 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(code, 3)
 
     def test_merge_tree_reports_unnamed_conflict_generically(self):
-        with mock.patch.object(pr_recheck, 'git', return_value=(1, b'0' * 40 + b'\0')):
+        with mock.patch.object(pr_recheck, 'git', side_effect=[(1, b''), (1, b'0' * 40 + b'\0')]):
             tree, conflicted, names = pr_recheck.merge_conflicts(self.repo, 'a', 'b')
         self.assertEqual((tree, conflicted, names), ('0' * 40, True, []))
         self.assertIn('未列出', pr_recheck.conflict_reason([]))
@@ -395,6 +395,32 @@ class RecheckTests(unittest.TestCase):
             with self.assertRaises(pr_recheck.Unconfirmed):
                 pr_recheck.classify(clone, self.base, 'origin/main', head, head)
             self.assertEqual(missing(), before)
+
+    def test_configured_programs_are_never_run(self):
+        # PR 可用 .gitattributes 选中本机配置的合并驱动或过滤器，并替换它们运行的脚本。
+        for kind, settings in (
+                ('merge', {'merge.project.driver': '{} %A'}),
+                ('filter', {'filter.project.clean': '{}', 'filter.project.smudge': '{}', 'merge.renormalize': 'true'})):
+            with self.subTest(kind=kind):
+                marker = self.repo / f'ran-{kind}'
+                command = f"touch '{marker.as_posix()}'; cat"
+                for key, value in settings.items():
+                    self.git('config', key, value.format(command if kind == 'filter' else f"touch '{marker.as_posix()}' #"))
+                head = self.branch(f'pr-{kind}', {'.gitattributes': f'*.py {kind}=project\n',
+                                                  'src/shared.py': f'a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = "{kind}"\n'})
+                self.on_main({'src/shared.py': f'a = "{kind}"\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n'})
+                self.git('checkout', '-q', f'pr-{kind}')
+                marker.unlink(missing_ok=True)
+                if kind == 'merge':
+                    with self.assertRaisesRegex(pr_recheck.Unconfirmed, 'merge.project.driver'):
+                        self.judge(head)
+                else:
+                    self.assertEqual(self.judge(head)['verdict'], 'retest')
+                self.assertFalse(marker.exists())
+                for key in settings:
+                    self.git('config', '--unset', key)
+                self.git('checkout', '-q', '-f', 'main')
+                self.git('reset', '-q', '--hard', self.base)
 
     def test_git_redirect_variables_are_ignored(self):
         head = self.branch('pr', {'src/feature.py': 'X = 1\n'})
