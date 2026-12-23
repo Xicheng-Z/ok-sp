@@ -39,6 +39,7 @@ SCENES = {
     'submenu': (('角色', 200, 80, 80, 30),),  # 有 Esc 图标的游戏内页面
     'overlay': (('点击空白处关闭', 860, 960, 200, 30),), 'battle': (('普通攻击', 1500, 900, 100, 30),),
     'unreadable popup': TITLE[1:],  # 弹窗的字读不出来：只剩两侧菜单和底部文字
+    'unreadable popup beside prompt': (*TITLE[1:], PROMPT),  # 同上，但弹窗没有盖住提示
     **{f'{name} over prompt': (*TITLE, PROMPT, *boxes) for name, boxes in POPUPS.items()},
     **{f'{name} over static': (*TITLE, *boxes) for name, boxes in POPUPS.items()},
 }

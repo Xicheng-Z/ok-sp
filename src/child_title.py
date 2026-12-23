@@ -104,6 +104,7 @@ def _known(text, rect):
 def title_target(boxes):
     """已识别为标题的画面上可以点击的位置：('confirm', 提示中心)、('wake', 空白处) 或 (None, None)。
 
+    中间的「白银之城」必须读得到：弹窗淡入或文字读不清时，两侧菜单和底部文字仍在，只有中间被挡住。
     确认只认一个完整清晰的提示，且它周围和弹窗区域没有别的文字。唤醒更严格：任何不认识的文字都拒绝。
     """
     kinds, prompts, others, unknown, dialog = Counter(), [], [], False, False
@@ -122,6 +123,8 @@ def title_target(boxes):
         if not kind:
             unknown = True
             dialog = dialog or rect is None or _overlaps(rect, DIALOG_REGION)
+    if not kinds['title']:
+        return None, None
     if prompts:
         text, box, rect = prompts[0]
         if (len(prompts) != 1 or text != PROMPT or dialog or rect is None or not _inside(rect, PROMPT_REGION)
@@ -130,8 +133,7 @@ def title_target(boxes):
                 or any(_overlaps(rect, other, 4) for other in others)):
             return None, None
         return 'confirm', (round((rect[0] + rect[2]) / 2), round((rect[1] + rect[3]) / 2))
-    # 中间的「白银之城」必须读得到：弹窗淡入或文字读不清时，两侧菜单和底部文字仍在，只有它和提示被挡住。
-    if unknown or kinds['menu'] < 2 or not kinds['legal'] or not kinds['title']:
+    if unknown or kinds['menu'] < 2 or not kinds['legal']:
         return None, None
     return 'wake', rt.TITLE_ENTRY_CENTER
 
@@ -320,6 +322,7 @@ class TitleEntry:
     def click(self, view, name):
         # 点击前再读一张新画面：弹窗可能刚刚出现。在移动鼠标之前读，免得指针或悬停效果盖住提示。
         latest = self.look()
+        self.page_seen = self.page_seen or latest[0] == 'page'  # 这张不再经过 step()，之后回到标题时仍须停止
         # 提示正好闪灭时画面是没有其他文字的静止标题，仍可点原来的位置。读图期间暂停过时 last 已清空。
         dimmed = view[0] == 'confirm' and latest[0] == 'wake'
         if self.last is None or not (dimmed or same_view(view, latest)):

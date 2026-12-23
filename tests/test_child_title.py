@@ -457,6 +457,33 @@ class LastLookTests(TitleCase):
                 self.refuse('没有发送点击')
                 self.assertEqual(self.game.clicks, [])
 
+    def test_visible_prompt_does_not_replace_the_title_text(self):
+        """弹窗只盖住「白银之城」、提示仍看得见：确认点击同样不能发送，唤醒之后也一样。"""
+        popup = 'unreadable popup beside prompt'
+        for frames in ([popup], ['prompt', 'prompt', popup], ['prompt', 'prompt', 'prompt', popup],
+                       ['prompt', 'static', 'prompt', popup]):
+            with self.subTest(frames=frames):
+                self.play(*frames)
+                self.refuse('没有发送点击')
+                self.assertEqual(self.game.clicks, [])
+        self.play('static').after = [[popup]]
+        self.refuse('已唤醒过一次')
+        self.assertEqual(self.game.clicks, [WAKE_POINT])
+
+    def test_start_page_in_the_last_look_is_remembered(self):
+        """点击前最后一张画面已是大世界或主菜单，之后又回到标题：与平时看到时一样停止，不再点击。"""
+        for page in ('home', 'menu'):
+            with self.subTest(page=page):
+                self.play('static').after = [['prompt', 'prompt', page, 'prompt']]
+                self.refuse('又回到了标题画面')
+                self.assertEqual(self.game.clicks, [WAKE_POINT])
+                self.play('prompt', 'prompt', 'prompt', page, 'prompt')
+                self.refuse('先后出现')
+                self.assertEqual(self.game.clicks, [])
+                self.play('static').after = [['prompt', 'prompt', page]]  # 留在游戏里则照常开始
+                self.launch()
+                self.assertEqual(self.game.clicks, [WAKE_POINT])
+
     def test_prompt_is_forgotten_after_a_changed_last_look(self):
         """点击前复核发现画面变了：之后要重新看到两次提示，再复核。"""
         self.play('prompt', 'prompt', 'prompt', 'unreadable popup', 'prompt', 'prompt', 'black')
