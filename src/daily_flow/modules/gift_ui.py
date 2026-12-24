@@ -33,11 +33,11 @@ OPTIONS_AREA, TALK_AREA = (1030, 480, 1250, 720), (1400, 530, 1640, 740)
 TITLE_AREA, LEFT_AREA, TODAY_AREA = (90, 42, 260, 88), (1700, 733, 1900, 787), (1620, 785, 1880, 825)
 SUBMIT_AREA = (1390, 960, 1870, 1020)
 CARD_X, CARD_STEP, CARDS = 72, 95, 12
-# 格子上「已选/拥有」的白色笔画：「1」「2」「3」各宽 14，「/」宽 10。
+# 格子上「已选/拥有」的白色笔画，已柔化：「1」「2」「3」各宽 14，「/」宽 10。
 COUNT = Path(__file__).resolve().parents[3]/'assets/templates/sp_auto_gift_count_1920x1080_109_904.png'
-SLASH = .65             # 实测有斜杠 .80 以上，没有时最高 .34
-DIGIT, LEAD = .75, .2   # 实测对的数字 .88 以上，错的最高 .57
-FRAMED = 120            # 选中的格子有一圈米白色边框：实测 146 以上；鼠标停在上面但没选，最高 57
+SLASH = .65             # 连同缩放、锐化、错开半个像素的画面，有斜杠 .82 以上，没有时最高 .45
+DIGIT, LEAD = .7, .2    # 对的数字 .78 以上，比第二像的多 .27 以上；错的最高 .64
+FRAMED = 120            # 选中的格子有一圈米白色边框：146 以上；鼠标停在上面但没选，最高 57
 
 
 @dataclass(frozen=True)
@@ -236,8 +236,9 @@ def picked(frame, card):
     import cv2
     x, y = card.point
     shapes = _strokes()
-    # 只留三个颜色都接近白的部分，礼物的亮处大多就去掉了
+    # 只留三个颜色都接近白的部分，礼物的亮处大多就去掉了；笔画才两像素宽，柔化后差半个像素也对得上
     white = cv2.convertScaleAbs(cv2.subtract(frame[y+4:y+44, x-36:x+39, :3].min(axis=2), 170), alpha=255/65)
+    white = cv2.GaussianBlur(white, (0, 0), .9)
 
     def best(area, shape):
         _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, shape, cv2.TM_CCOEFF_NORMED))

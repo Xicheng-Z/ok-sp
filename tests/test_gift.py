@@ -55,8 +55,7 @@ class GiftPageTests(unittest.TestCase):
             slash = 122 + shift - 13*(len(text)-3)
             for x, y, shape in ((slash, 904, shapes[:, 42:]), *((slash-13 if i == 0 else slash+10+13*(i-2), 904, shapes[:, 14*int(n)-14:14*int(n)])
                                                               for i, n in enumerate(text) if n != '/')):
-                area = frame[y:y+25, x:x+shape.shape[1]]
-                area[:] = np.maximum(area, (light + shape/255.*(250-light))[..., None])
+                frame[y:y+25, x:x+shape.shape[1]][shape > 110] = 250
         return ui.picked(frame, card())
 
     def test_count_is_read_from_the_strokes(self):
