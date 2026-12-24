@@ -39,7 +39,7 @@ class DailyUnifiedTask(BaseTask):
         self.icon = icon('scan')
         self.name = '一键日常'
         self.description = '从大世界或主菜单开始。历练默认关闭，开启并授权后才消耗精力。按住 F10 停止。'
-        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、城中漫游/足迹、侦探行令和每日送礼。'
+        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、每日送礼、城中漫游/足迹和侦探行令。'
                              '每日送礼默认关闭；开启后给同伴送他喜欢的礼物，不够时用古董币买，可以关掉购买或限制花费。'
                              '历练默认关闭；开启后按分类选择直达副本，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
@@ -98,9 +98,9 @@ class DailyUnifiedTask(BaseTask):
             EstateModule(),
             MailModule(profiles.get('mail')),
             *([DailyTraining(target)] if target != training_run.OFF else []),
+            gift.GiftModule(),  # 足迹里有「向任意角色送出1份礼物」，先送再领
             RoamModule(profiles.get('roam')),
             DetectiveModule(profiles.get('detective')),
-            gift.GiftModule(),
         ]
 
     def check_exit_policy(self):
