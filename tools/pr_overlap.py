@@ -400,7 +400,7 @@ def render(result, api, now):
     head += [verdict, '']
     if me:
         head += [f'- 本次 PR：{describe(result, me)}',
-                 f'- 目标分支：{safe(me["base"], 100)}，提交 {short(me["base_sha"])}；本 PR 提交 {short(me["head"])}']
+                 f'- 本 PR 提交 {short(me["head"])}；目标分支 {safe(me["base"], 100)}，GitHub 记录的提交 {short(me["base_sha"])}（可能滞后）']
         if 'mine' in result:
             head.append(f'- 本 PR 涉及 {result["mine"]} 个路径，重命名按新旧两个路径计')
     head.append(f'- 比对时间：{stamp}（北京时间）')
