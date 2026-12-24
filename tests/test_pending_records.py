@@ -1591,8 +1591,11 @@ class PendingRecordsOffscreenTests(Fixture):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import QCoreApplication, QEvent
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+        # 测试里没有事件循环，关掉的窗口一直排队等删除；拖到进程收尾才删，测试全过了进程也可能崩。
+        cls.addClassCleanup(QCoreApplication.sendPostedEvents, None, QEvent.Type.DeferredDelete)
 
     def tearDown(self):
         from shiboken6 import isValid
