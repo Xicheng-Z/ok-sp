@@ -575,10 +575,13 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                         reason = sizing.reason
                         log('WGC 已就绪，等待连续新帧')
                     else:
-                        if cancelled():  # 取帧可能要几秒；原生设备检查有可能移动窗口
-                            return False
+                        # 取帧和设备检查都可能要几秒，原生设备检查还可能移动窗口。停止和超时由循环开头处理。
+                        if cancelled() or time.monotonic() >= deadline:
+                            continue
                         error = controller.check_device_error()
-                        if not error and not cancelled() and time.monotonic() < deadline:
+                        if cancelled() or time.monotonic() >= deadline:
+                            continue
+                        if not error:
                             log('画面已确认，准备交回任务')  # 日志须在最后核对之前写
                             current_window = getattr(manager, 'hwnd_window', None)
                             if (getattr(current_window, 'hwnd', 0) == target.hwnd

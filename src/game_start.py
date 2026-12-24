@@ -171,38 +171,32 @@ def _launcher_windows():
     return found, bool(unreadable)
 
 
-def _related_windows(target):
-    """启动器以外的相关可见窗口，包括无标题、工具窗口、第二个启动器和安装目录下的更新程序。只读。"""
-    import psutil
+def _visible_windows():
+    """所有可见顶层窗口的 (句柄, 进程号)。只读。"""
     import win32gui
     import win32process
 
-    folder = target.exe.parent
-    if re.fullmatch(r'\d+(?:\.\d+)+', folder.name):  # 主程序在版本号目录里，更新程序可能在上一级
-        folder = folder.parent
     found = set()
 
     def collect(hwnd, _):
-        if hwnd == target.hwnd:
-            return True
         try:
-            if not win32gui.IsWindowVisible(hwnd):
-                return True
-            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-            title = win32gui.GetWindowText(hwnd)
+            if win32gui.IsWindowVisible(hwnd):
+                found.add((hwnd, win32process.GetWindowThreadProcessId(hwnd)[1]))
         except Exception:  # 窗口在枚举期间关闭
-            return True
-        try:
-            exe = Path(psutil.Process(pid).exe()).resolve()
-            related = exe.name.casefold() in LAUNCHER_EXES or folder in exe.parents
-        except Exception:
-            related = LAUNCHER_TITLE in title
-        if related:
-            found.add((hwnd, pid))
+            pass
         return True
 
     win32gui.EnumWindows(collect, None)
     return found
+
+
+def _children(pid):
+    """启动器的子进程号；查询失败时返回 None。"""
+    import psutil
+    try:
+        return {child.pid for child in psutil.Process(pid).children()}
+    except Exception:
+        return None
 
 
 def _game_process_present():
@@ -282,7 +276,7 @@ def _owner(hwnd, target):
             return '助手'
         return 'TapTap' if Path(psutil.Process(pid).exe()).name.casefold() == 'taptap.exe' else '其他程序'
     except Exception:
-        return '其他程序'
+        return '读不到来源的程序'
 
 
 def _cover(button, target):
@@ -395,12 +389,13 @@ STATES = {
     'after_popup': '已点击「开始游戏」，启动器出现了弹窗或其他窗口。没有重复点击，请在启动器处理。',
     'after_background': '已点击「开始游戏」，启动器已不在前台，也没有出现游戏窗口。没有重复点击，请切到启动器查看。',
     'after_covered': '已点击「开始游戏」，按钮被挡住或不可见，也没有出现游戏窗口。没有重复点击，请查看启动器。',
-    'after_closed': '已点击「开始游戏」，启动器窗口已关闭，但没有出现游戏窗口。没有重复点击。',
+    'after_closed': '已点击「开始游戏」，启动器窗口已关闭或隐藏，但没有出现游戏窗口。没有重复点击。',
     'after_none': '已点击「开始游戏」，启动器上已没有这个按钮，但没有出现游戏窗口。没有重复点击，请查看启动器。',
+    'after_unknown': '已点击「开始游戏」，没有出现游戏窗口，有些情况读不到。没有重复点击，请查看启动器。',
     'after_unread': '已点击「开始游戏」，之后读不到启动器界面，也没有出现游戏窗口。没有重复点击，请查看启动器。',
     'uncertain': '已尝试点击「开始游戏」，但无法确认结果，也没有出现游戏窗口。没有重复点击，请查看启动器。',
 }
-NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain', 'after_closed', 'after_none', 'after_unread'}  # 正常等待，或点击时已另行提示
+NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain', 'after_closed', 'after_none', 'after_unread', 'after_unknown'}  # 正常等待，或点击时已另行提示
 
 
 # 日志中的阶段说明。其余状态都表示还没有调用。
@@ -408,8 +403,9 @@ AFTER_CALL = {
     'running': '已出现游戏进程，等待游戏窗口', 'closed': '游戏进程出现后又消失',
     'no_effect': '调用已返回，按钮文字未变化，没有游戏进程',
     'after_background': '调用已返回，启动器不在前台', 'after_covered': '调用已返回，按钮被挡住或不可见',
-    'after_popup': '调用已返回，启动器有弹窗或其他窗口', 'after_closed': '调用已返回，启动器窗口已关闭',
+    'after_popup': '调用已返回，启动器有弹窗或其他窗口', 'after_closed': '调用已返回，启动器窗口已关闭或隐藏',
     'after_none': '调用已返回，启动器上没有相关按钮', 'after_unread': '调用已返回，但读不到启动器界面',
+    'after_unknown': '调用已返回，有情况读不到，不能判断有没有效果',
     'invoked': '调用已返回，启动器有变化，等待游戏进程', 'uncertain': '调用结果不明，等待游戏进程',
 }
 SIGNATURE_CHECKS, SIGNATURE_RETRY = 4, 10.0  # 核验没能完成时，隔 10 秒再查，一次启动最多查 4 次
@@ -666,7 +662,7 @@ class LauncherPlay(LauncherGate):
         self.log = log
         self._outcome = ''
         self._called_at = 0.0
-        self._before = set()  # 调用前就有的相关窗口（阴影等），不能解释调用后的情况
+        self._before = set(), set()  # 调用前就有的窗口和启动器子进程，不能解释调用后的情况
         self._ran = False  # 点击后出现过游戏进程
         self._next_poll = not_before
         if time.monotonic() < not_before:
@@ -731,7 +727,7 @@ class LauncherPlay(LauncherGate):
         return self._outcome
 
     def _prepare(self, pattern, api):
-        self._before = _related_windows(self.target)
+        self._before = _visible_windows(), _children(self.target.pid)
         return pattern.QueryInterface(api.IUIAutomationInvokePattern)
 
     def _act(self, prepared, confirm):
@@ -759,24 +755,39 @@ class LauncherPlay(LauncherGate):
     def _look(self):
         """返回 (状态, 按钮文字, 其他情况)。
 
-        只有启动器在前台、没有新的相关窗口、按钮可用且完整可见时，才能写「按钮文字未变化」。"""
+        只有启动器在前台、没有新的相关窗口和子程序、按钮可用且完整可见，并且这些都读得到时，
+        才能写「按钮文字未变化」。读不到的情况写明，不当作没有发生。"""
         import win32gui
         target = self.target
         windows, _ = _launcher_windows()
-        same = [w for w in windows if (w.pid, w.started) == (target.pid, target.started)]
-        present = any(w.hwnd == target.hwnd for w in same)
-        others = len(_related_windows(target) - self._before)
+        identified = any((w.hwnd, w.pid, w.started) == (target.hwnd, target.pid, target.started) for w in windows)
+        gone = self._gone()
+        present = not gone
+        belongs = [self._belongs(hwnd, pid) for hwnd, pid in _visible_windows() - self._before[0]
+                   if hwnd != target.hwnd]
+        others, unknown = belongs.count(True), belongs.count(None)
+        children = _children(target.pid) if present else set()
         front = win32gui.GetForegroundWindow()
         in_front = present and front == target.hwnd
         facts = ['前台是启动器' if in_front else f'前台是{_owner(front, target)}']
         popup = others > 0
         if others:
             facts.append(f'启动器新出现 {others} 个窗口')
-        if not present:
-            facts.append('原来的窗口已关闭')
-            if any(w.titled and w not in same for w in windows):
-                facts.append('出现了新的启动器窗口')
-            return 'after_popup' if popup else 'after_closed', '', facts
+        if unknown:
+            facts.append(f'有 {unknown} 个新窗口读不到来源')
+        if gone:
+            return 'after_popup' if popup else 'after_closed', '', [*facts, gone]
+        started = 0
+        if children is None or self._before[1] is None:
+            unknown += 1
+            facts.append('启动器的子程序查询出错')
+        else:
+            started = len(children - self._before[1])
+        if started:
+            facts.append(f'启动器启动了 {started} 个新程序')
+        if not identified:  # 窗口还在，只是进程或路径读不到，不能说已关闭
+            facts.append('启动器进程读不到或核对不上')
+            return 'after_popup' if popup else 'after_unread', '', facts
         minimized = win32gui.IsIconic(target.hwnd)
         if minimized:
             facts.append('启动器已最小化')
@@ -798,11 +809,52 @@ class LauncherPlay(LauncherGate):
             return 'after_popup', label, facts
         if not labels:
             return 'after_none', '', facts
-        if labels != {PLAY_LABEL} or not enabled or minimized:
+        if labels != {PLAY_LABEL} or not enabled or minimized or started:
             return 'invoked', label, facts
         if cover:
             facts.append(cover)
-        return ('after_background' if not in_front else 'after_covered' if cover else 'no_effect'), label, facts
+        return ('after_background' if not in_front else 'after_covered' if cover
+                else 'after_unknown' if unknown else 'no_effect'), label, facts
+
+    def _gone(self):
+        """原来的窗口已关闭或隐藏时返回说明，仍在时返回空文字。直接查句柄，不受读不到进程影响。"""
+        import win32gui
+        import win32process
+        target = self.target
+        if not win32gui.IsWindow(target.hwnd):
+            return '原来的窗口已关闭'
+        if win32process.GetWindowThreadProcessId(target.hwnd)[1] != target.pid:
+            return '原来的窗口已关闭'  # 句柄已给了别的进程
+        return '' if win32gui.IsWindowVisible(target.hwnd) else '原来的窗口已隐藏'
+
+    def _belongs(self, hwnd, pid):
+        """新窗口是否与这个启动器有关：同一进程、安装目录内、它启动的程序，或另一个已核验的白银之城启动器。
+
+        只有文件名相同不算。读不到来源时返回 None。"""
+        import psutil
+        import win32gui
+        target = self.target
+        if pid == target.pid:
+            return True
+        folder = target.exe.parent
+        if re.fullmatch(r'\d+(?:\.\d+)+', folder.name):  # 主程序在版本号目录里，更新程序可能在上一级
+            folder = folder.parent
+        titled = False
+        try:
+            titled = LAUNCHER_TITLE in win32gui.GetWindowText(hwnd)
+            process = psutil.Process(pid)
+            exe, started = Path(process.exe()).resolve(), process.create_time()
+            if folder in exe.parents or process.ppid() == target.pid and started >= target.started:
+                return True
+            if not titled or exe.name.casefold() not in LAUNCHER_EXES:
+                return False
+            stat = exe.stat()
+            return self._trusted(LauncherWindow(
+                hwnd, pid, started, exe, (stat.st_ino, stat.st_size, stat.st_mtime_ns)))
+        except Exception:
+            if not win32gui.IsWindowVisible(hwnd):
+                return False  # 刚关闭
+            return True if titled else None
 
     def _read_after(self, automation, api):
         root = automation.ElementFromHandle(self.target.hwnd)

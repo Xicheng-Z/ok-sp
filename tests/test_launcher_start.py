@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import DEFAULT, Mock, patch
 
-from src import game_start
+from src import game_start, startup_resize
 from src.config import GAME_CLASS, GAME_EXE
 from tests.test_startup_resize import FULL_HD, StartHarness, np
 
@@ -153,7 +153,10 @@ class World:
         if pid not in self.processes or self.processes[pid].exe is None:
             raise sys.modules['psutil'].Error(pid)
         entry = self.processes[pid]
-        return SimpleNamespace(exe=lambda: str(entry.exe), create_time=lambda: entry.started)
+        children = [SimpleNamespace(pid=child) for child, other in self.processes.items()
+                    if getattr(other, 'parent', 0) == pid]
+        return SimpleNamespace(exe=lambda: str(entry.exe), create_time=lambda: entry.started,
+                               ppid=lambda: getattr(entry, 'parent', 0), children=lambda: children)
 
     def process_iter(self, _fields):
         rows = [SimpleNamespace(info={'name': Path(e.exe).name if e.exe else None}, exe=lambda e=e: str(e.exe))
@@ -897,7 +900,7 @@ class NoSlowStepBeforeTheCallTest(LauncherCase):
     }
 
     def test_change_inside_each_slow_step(self):
-        related, write = game_start._related_windows, game_start.StartLog.write
+        related, write = game_start._visible_windows, game_start.StartLog.write
         for make in (own_label, custom_button):
             for name, change in self.CHANGES.items():
                 for place in ('窗口采样', '取得接口', '写日志'):
@@ -911,8 +914,8 @@ class NoSlowStepBeforeTheCallTest(LauncherCase):
                                 done.append(1)
                                 change(self)
 
-                        def scan(target):
-                            result = related(target)
+                        def scan():
+                            result = related()
                             if place == '窗口采样':
                                 once()
                             return result
@@ -923,7 +926,7 @@ class NoSlowStepBeforeTheCallTest(LauncherCase):
                                 once()
                         if place == '取得接口':
                             self.button.on_query = once
-                        with patch.object(game_start, '_related_windows', scan), \
+                        with patch.object(game_start, '_visible_windows', scan), \
                              patch.object(game_start.StartLog, 'write', log):
                             self.assertFalse(self.start())
                         self.assertEqual((done, self.button.invoked), ([1], 0))
@@ -952,16 +955,16 @@ class NoSlowStepBeforeTheCallTest(LauncherCase):
                 self.assertEqual(self.opened, [])
 
     def test_focus_loss_in_the_scan_allows_a_later_call(self):
-        related, done = game_start._related_windows, []
+        related, done = game_start._visible_windows, []
 
-        def scan(target):
+        def scan():
             if not done:
                 done.append(1)
                 self.world.front = HELPER
                 self.at(self.desktop.now + 5, lambda: setattr(self.world, 'front', MAIN))
-            return related(target)
+            return related()
         self.show(custom_button())
-        with patch.object(game_start, '_related_windows', scan):
+        with patch.object(game_start, '_visible_windows', scan):
             self.assert_started()
         self.assertGreaterEqual(self.clicked_at, 5)
 
@@ -1239,6 +1242,55 @@ class F10AnywhereTest(LauncherCase):
             self.assertFalse(self.start())
         self.assertEqual((calls, self.desktop.resizes), ([1], []))
 
+    def test_cancel_while_checking_the_window_does_not_resize(self):
+        for when in ('核对窗口前', '核对窗口时'):
+            with self.subTest(when):
+                self.start_world(timeout=20, resize=FULL_HD)
+                self.world.game_process = self.world.game_window = True
+                self.desktop.size = (960, 540)
+                name = 'window_agrees' if when == '核对窗口前' else 'identify'
+                owner = self.live.Window if name == 'identify' else startup_resize.StartupResize
+                function = getattr(owner, name)
+
+                def cancel(*args):
+                    if name != 'identify' or sys._getframe(2).f_code.co_name == 'resize_client':
+                        self.cancelled = True
+                    return function(*args)
+                with patch.object(owner, name, cancel):
+                    self.assertFalse(self.start())
+                self.assertTrue(self.cancelled)
+                self.assertEqual(self.desktop.resizes, [])
+
+    def test_stop_or_deadline_around_the_device_check(self):
+        for source in ('F10', '超时'):
+            for place in ('取帧', '设备检查'):
+                with self.subTest(source, place=place):
+                    self.start_world(timeout=20)
+                    self.world.game_process = self.world.game_window = True
+                    self.window.exists = True
+
+                    def change():
+                        if source == 'F10':
+                            self.pressed = True
+                        else:
+                            self.desktop.now += 60
+                    checks = self.ctrl.check_device_error
+                    if place == '设备检查':
+                        checks.side_effect = change
+                    confirm = startup_resize.StartupResize.confirm
+
+                    def slow(*args):
+                        if place == '取帧':
+                            change()
+                        return confirm(*args)
+                    with patch.object(startup_resize.StartupResize, 'confirm', slow):
+                        self.assertFalse(self.start())
+                    self.assertEqual(checks.call_count, int(place == '设备检查'))
+                    self.assertEqual(self.approved, [])
+                    self.assert_stop(source, '', '未调用')
+                    self.assertFalse(any('身份有变化' in line or '准备交回' in line for line in self.stages()),
+                                     self.stages())
+
     def test_cancel_during_the_success_message_is_not_lost(self):
         """OK 收到完成通知的同时玩家取消，也不交回任务。"""
         self.world.game_process = self.world.game_window = True
@@ -1448,6 +1500,7 @@ class StageLogTest(LauncherCase):
 
     def after_call(self, change, timeout=30):
         self.start_world(timeout=timeout)
+        self.world.signature_error = None
         self.show(custom_button())
         self.button.on_invoke = change
         self.assertFalse(self.start())
@@ -1485,8 +1538,13 @@ class StageLogTest(LauncherCase):
         def fail():
             self.button.children[0].on_read = Mock(side_effect=OSError(5, 'D:/secret'))
         cases = [
-            (close, '启动器窗口已关闭（前台是.*原来的窗口已关闭', '启动器窗口已关闭'),
-            (rebuild, '有弹窗或其他窗口（.*原来的窗口已关闭，出现了新的启动器窗口', '弹窗或其他窗口'),
+            (close, '启动器窗口已关闭或隐藏（前台是.*原来的窗口已关闭', '启动器窗口已关闭'),
+            (lambda: setattr(self.world.windows[MAIN], 'visible', False), '启动器窗口已关闭或隐藏（.*原来的窗口已隐藏',
+             '启动器窗口已关闭'),
+            (lambda: (self.world.add(501, 'x/Notepad.exe', title='x', cls='x', visible=False),
+                      setattr(self.world.windows[MAIN], 'pid', 1501)), '启动器窗口已关闭或隐藏（.*原来的窗口已关闭',
+             '启动器窗口已关闭'),
+            (rebuild, '有弹窗或其他窗口（.*新出现 1 个窗口，原来的窗口已关闭', '弹窗或其他窗口'),
             (fail, '读不到启动器界面（.*界面读取出错 .*Error 0x00000005', '读不到启动器界面'),
             (lambda: self.world.windows[MAIN].tree.children.clear(), '没有相关按钮（前台是启动器', '已没有这个按钮'),
             (lambda: setattr(self.button, 'CurrentIsEnabled', False), '启动器有变化.*按钮不可用', '没有出现游戏窗口'),
@@ -1566,6 +1624,101 @@ class StageLogTest(LauncherCase):
         self.assertFalse(self.start())
         self.assertRegex(self.stages()[-1],
                          r'最后阶段：调用已返回，按钮文字未变化，没有游戏进程（按钮显示「开始游戏」，前台是启动器，距上次键鼠操作 \d+ 秒）；')
+
+    def test_other_programs_launcher_windows_do_not_count(self):
+        """只有文件名相同，与这个启动器无关。"""
+        for name, options in {'别的游戏': dict(title='别的游戏'), '无标题': dict(title=''),
+                              '标题相同但签名不符': dict(title=TITLE)}.items():
+            with self.subTest(name):
+                self.start_world(timeout=30)
+                self.show(custom_button())
+                self.world.unsigned.add(self.folder / 'Other/Launcher.exe')
+                self.button.on_invoke = lambda: self.world.add(501, 'Other/Launcher.exe', **options)
+                self.assertFalse(self.start())
+                self.assertRegex(self.stages()[-1], '按钮文字未变化，没有游戏进程（按钮显示「开始游戏」，前台是启动器，距上次')
+        with self.subTest('网页标题含游戏名'):
+            self.start_world(timeout=30)
+            self.show(custom_button())
+            self.button.on_invoke = lambda: self.world.add(501, 'x/Browser.exe', title='白银之城 攻略', cls='Browser')
+            self.assertFalse(self.start())
+            self.assertRegex(self.stages()[-1], '按钮文字未变化')
+            self.assertFalse(any('Browser' in path for path in self.world.signature_checks))
+        with self.subTest('查询时已关闭'):
+            self.start_world(timeout=30)
+            self.show(custom_button())
+            process = sys.modules['psutil'].Process
+
+            def closing(pid):
+                if pid == 1501 and self.world.windows[501].visible:
+                    self.world.windows[501].visible = False
+                    raise sys.modules['psutil'].Error(pid)
+                return process(pid)
+            sys.modules['psutil'].Process = closing
+            self.button.on_invoke = lambda: self.world.add(501, 'x/Notepad.exe', title='x', cls='x')
+            self.assertFalse(self.start())
+            self.assertFalse(any('读不到' in line for line in self.stages()), self.stages())
+        with self.subTest('在前台时写明'):
+            self.after_call(lambda: self.world.add(501, 'Other/Launcher.exe', title='别的游戏', front=True))
+            self.assert_stop('超时', '启动器不在前台（按钮显示「开始游戏」，前台是其他程序，', '已调用')
+
+    def test_programs_started_by_the_launcher(self):
+        def child(window):
+            def start():
+                self.world.processes[88] = SimpleNamespace(
+                    exe=self.world.exe('Elsewhere/Helper.exe'), started=9.0, parent=MAIN + 1000)
+                if window:
+                    self.world.add(501, 'Elsewhere/Helper.exe', title='x', cls='x', pid=88)
+            return start
+        with self.subTest('调用前就有的子程序不算'):
+            self.start_world(timeout=30)
+            self.show(custom_button())
+            child(False)()
+            self.button.on_invoke = None
+            self.assertFalse(self.start())
+            self.assertRegex(self.stages()[-1], '按钮文字未变化')
+        for window, stage in ((True, '有弹窗或其他窗口（.*新出现 1 个窗口'),
+                              (False, '启动器有变化.*启动器启动了 1 个新程序')):
+            with self.subTest(window=window):
+                self.after_call(child(window))
+                self.assert_stop('超时', stage, '已调用')
+
+    def test_unreadable_facts_are_not_treated_as_nothing(self):
+        def unreadable_launcher():
+            self.world.processes[MAIN + 1000].exe = None
+
+        def unreadable_window():
+            self.world.add(501, 'x/Notepad.exe', title='x', cls='x')
+            self.world.processes[1501].exe = None
+
+        def same_title():
+            self.world.add(501, 'x/Notepad.exe', title=TITLE)
+            self.world.processes[1501].exe = None
+
+        def unverified():
+            self.world.signature_error = 2
+            self.world.add(501, NATIVE_EXE)
+        cases = {
+            '启动器进程读不到': (unreadable_launcher, '读不到启动器界面（前台是启动器，.*启动器进程读不到或核对不上'),
+            '窗口没有标题了': (lambda: setattr(self.world.windows[MAIN], 'title', ''), '读不到启动器界面（.*核对不上'),
+            '新窗口读不到来源': (unreadable_window, '有情况读不到，不能判断有没有效果（.*有 1 个新窗口读不到来源'),
+            '读不到进程，又出现了它的新窗口': (
+                lambda: (self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='', cls='x'), unreadable_launcher()),
+                '有弹窗或其他窗口（.*新出现 1 个窗口.*启动器进程读不到'),
+            '同名窗口读不到来源': (same_title, '有弹窗或其他窗口（.*新出现 1 个窗口'),
+            '第二个启动器签名没核完': (unverified, '有情况读不到，不能判断有没有效果（.*有 1 个新窗口读不到来源'),
+        }
+        for name, (change, stage) in cases.items():
+            with self.subTest(name):
+                self.after_call(change)
+                self.assert_stop('超时', stage, '已调用')
+                self.assertFalse(any('已关闭' in line for line in self.stages()), self.stages())
+        with self.subTest('子程序查询出错'):
+            with patch.object(game_start, '_children', lambda pid: None):
+                self.after_call(None)
+            self.assert_stop('超时', '有情况读不到.*启动器的子程序查询出错', '已调用')
+        with self.subTest('前台程序读不到'):
+            self.after_call(lambda: (unreadable_window(), setattr(self.world, 'front', 501)))
+            self.assert_stop('超时', '启动器不在前台（.*前台是读不到来源的程序', '已调用')
 
     def test_versioned_launcher_updater_beside_the_folder(self):
         self.start_world(timeout=30)
