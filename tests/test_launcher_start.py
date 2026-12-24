@@ -1071,14 +1071,14 @@ class StageLogTest(LauncherCase):
         """按钮文字没变，但启动器弹出了登录、更新等窗口：不能当作调用没有效果。"""
         root = lambda: self.world.windows[MAIN]
         cases = {
-            '启动器另有 1 个窗口': lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='登录', front=True),
+            '启动器新出现 1 个窗口': lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='登录', front=True),
             '界面内有模态弹窗': lambda: root().tree.children.append(Element(modal=True)),
             '主窗口被禁用': lambda: setattr(root(), 'enabled', False),
         }
         with self.subTest('主窗口关闭，只剩更新窗口'):
             self.after_call(lambda: (self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='更新', front=True),
                                      self.world.windows.pop(MAIN)))
-            self.assert_stages('正常返回', '启动器有弹窗或其他窗口（前台是.*启动器另有 1 个窗口，原来的窗口已关闭')
+            self.assert_stages('正常返回', '启动器有弹窗或其他窗口（前台是.*启动器新出现 1 个窗口，原来的窗口已关闭')
         for fact, change in cases.items():
             with self.subTest(fact):
                 self.after_call(change)
@@ -1099,7 +1099,7 @@ class StageLogTest(LauncherCase):
             self.button.children[0].on_read = Mock(side_effect=OSError(5, 'D:/secret'))
         cases = [
             (close, '启动器窗口已关闭（前台是.*原来的窗口已关闭', '启动器窗口已关闭'),
-            (rebuild, '启动器窗口已关闭（.*出现了新的启动器窗口', '启动器窗口已关闭'),
+            (rebuild, '有弹窗或其他窗口（.*原来的窗口已关闭，出现了新的启动器窗口', '弹窗或其他窗口'),
             (fail, '读不到启动器界面（.*界面读取出错 .*Error 0x00000005', '读不到启动器界面'),
             (lambda: self.world.windows[MAIN].tree.children.clear(), '没有相关按钮（前台是启动器', '已没有这个按钮'),
             (lambda: setattr(self.button, 'CurrentIsEnabled', False), '启动器有变化.*按钮不可用', '没有出现游戏窗口'),
@@ -1118,14 +1118,83 @@ class StageLogTest(LauncherCase):
         self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='x', cls='Chrome_WidgetWin_1')
         self.button.on_invoke = lambda: setattr(self.world, 'front', TAPTAP)
         self.assertFalse(self.start())
-        self.assert_stages('按钮文字未变化.*前台是TapTap')
+        self.assert_stages('正常返回', '启动器不在前台（按钮显示「开始游戏」，前台是TapTap')
+        self.assertFalse(any('按钮文字未变化' in line for line in self.stages()))
+
+    def test_unchanged_needs_everything_else_normal(self):
+        """「按钮文字未变化」是改用鼠标点击的依据，有其他情况时写成别的阶段。"""
+        def window(exe, front=False, **options):
+            options = {'title': '', 'cls': 'Qt693QWindowToolSaveBits', **options}
+            return lambda: self.world.add(501, exe, front=front, **options)
+
+        def front(exe, **options):
+            return window(exe, True, title='x', cls='Chrome_WidgetWin_1', **options)
+        same = MAIN + 1000
+        rect = lambda element: lambda: setattr(
+            element(), 'CurrentBoundingRectangle', SimpleNamespace(left=0, top=0, right=0, bottom=0))
+        label = lambda: self.button.children[0]
+
+        def cover():
+            self.world.add(501, 'x/Notepad.exe', title='x', cls='Notepad')
+            self.world.cover = 501
+        cases = {
+            '前台是 TapTap': (front('TapTap/TapTap.exe'), '启动器不在前台（.*前台是TapTap'),
+            '前台是助手': (front('ok/pythonw.exe', pid=os.getpid()), '启动器不在前台（.*前台是助手'),
+            '前台是其他程序': (front('x/Notepad.exe'), '启动器不在前台（.*前台是其他程序'),
+            '没有前台窗口': (lambda: setattr(self.world, 'front', 0), '启动器不在前台（.*前台是没有窗口'),
+            '前台是启动器的弹窗': (front(TAPTAP_EXE, pid=same), '有弹窗或其他窗口（.*前台是启动器的其他窗口'),
+            '无标题窗口': (window(TAPTAP_EXE, pid=same), '有弹窗或其他窗口（.*前台是启动器，启动器新出现 1 个窗口'),
+            '第二个启动器': (window(NATIVE_EXE, title=TITLE, cls=QT), '有弹窗或其他窗口（.*新出现 1 个窗口'),
+            '更新程序': (window('TapTap/PC Games/754910/taptap/tools/Update.exe', title='更新'),
+                     '有弹窗或其他窗口（.*新出现 1 个窗口'),
+            '按钮被挡住': (cover, '按钮被挡住或不可见（.*被其他程序挡住'),
+            '按钮不在屏幕内': (lambda: setattr(self.button, 'CurrentIsOffscreen', True),
+                        '按钮被挡住或不可见（.*控件报告不在屏幕内'),
+            '按钮没有位置': (rect(lambda: self.button), '按钮被挡住或不可见（.*按钮没有有效的位置'),
+            '文字不可见': (rect(label), '按钮被挡住或不可见（.*按钮上的文字不可见'),
+        }
+        for name, (change, stage) in cases.items():
+            with self.subTest(name):
+                self.after_call(change)
+                self.assert_stages('正常返回', stage)
+                self.assert_stop('超时', stage, '已调用')
+        with self.subTest('查询恢复后才写未变化'):
+            self.start_world(timeout=40)
+            self.show(custom_button())
+            listing = sys.modules['psutil'].process_iter
+            self.button.on_invoke = lambda: setattr(
+                sys.modules['psutil'], 'process_iter', Mock(side_effect=sys.modules['psutil'].Error('x')))
+            self.at(20, lambda: setattr(sys.modules['psutil'], 'process_iter', listing))
+            self.assertFalse(self.start())
+            self.assert_stages('读不到启动器界面（进程查询出错 PsError', '按钮文字未变化')
+
+    def test_unrelated_or_older_windows_do_not_hide_it(self):
+        """调用前就有的阴影窗口，以及与启动器无关的新窗口，不影响判断。"""
+        self.show(custom_button())
+        self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='')
+        self.world.add(502, TAPTAP_EXE, pid=MAIN + 1000, title='阴影', cls='Qt693QWindowToolSaveBits')
+        self.button.on_invoke = lambda: (
+            self.world.add(503, 'x/Notepad.exe', title='x', cls='Notepad'),
+            self.world.add(504, TAPTAP_EXE, pid=MAIN + 1000, title='', visible=False))
+        self.assertFalse(self.start())
+        self.assertRegex(self.stages()[-1],
+                         r'最后阶段：调用已返回，按钮文字未变化，没有游戏进程（按钮显示「开始游戏」，前台是启动器，距上次键鼠操作 \d+ 秒）；')
+
+    def test_versioned_launcher_updater_beside_the_folder(self):
+        self.start_world(timeout=30)
+        self.show(custom_button(), 'SilverPalaceLauncherCN/1.2.8.0/SilverPalaceLauncherCN.exe')
+        self.button.on_invoke = lambda: self.world.add(
+            501, 'SilverPalaceLauncherCN/Updater.exe', title='x', cls='Updater')
+        self.assertFalse(self.start())
+        self.assert_stages('正常返回', '有弹窗或其他窗口')
 
     def test_failing_process_query_after_the_call_is_noted(self):
         self.show(custom_button())
         self.button.on_invoke = lambda: setattr(
             sys.modules['psutil'], 'process_iter', Mock(side_effect=sys.modules['psutil'].Error('x')))
         self.assertFalse(self.start())
-        self.assert_stages('正常返回', '（读取出错 PsError')
+        self.assert_stages('正常返回', '读不到启动器界面（进程查询出错 PsError')
+        self.assertFalse(any('按钮文字未变化' in line for line in self.stages()))
 
     def test_old_details_do_not_stay(self):
         """之前的拦截原因不会留在之后的阶段里。"""
@@ -1187,12 +1256,60 @@ class StageLogTest(LauncherCase):
     def test_log_total_is_capped_but_the_call_is_always_written(self):
         log, lines = game_start.StartLog(), []
         with patch.object(game_start.StartLog, 'write', lambda self, text: lines.append(text)):
-            for i in range(200):
+            for i in range(200):                     # 第一次出现的阶段都写
                 log('阶段' + chr(0x4E00 + i))
-            self.assertEqual((len(lines), log.skipped), (60, 140))
+            self.assertEqual((len(lines), log.skipped), (200, 0))
+            for i in range(30):                      # 总数已满，重复的不再写
+                log('阶段' + chr(0x4E00 + i))
+            self.assertEqual((len(lines), log.skipped), (200, 30))
             log('调用', True)
             log('之后')
         self.assertEqual(lines[-2:], ['调用', '之后'])
+
+    def test_new_stages_are_written_after_a_long_flapping(self):
+        self.show(custom_button('更新'))
+        wait, flips = self.ctrl.exit_event.wait, [0]
+
+        def flap(seconds):
+            wait(seconds)
+            flips[0] += 1
+            if self.desktop.now < 75:
+                self.world.front = MAIN if flips[0] // 4 % 2 else HELPER
+            else:
+                self.world.front = MAIN
+        self.ctrl.exit_event.wait = flap
+        self.at(80, lambda: setattr(self.button.children[0], 'name', '修复中'))
+        self.at(100, lambda: setattr(self.world.windows[MAIN], 'enabled', False))
+        self.assertFalse(self.start())
+        self.assert_stages('按钮显示「修复中」', '主窗口被禁用')
+        self.assertRegex(self.stages()[-1], '省略重复')
+
+    def test_skipped_lines_do_not_use_up_the_limit(self):
+        log, lines = game_start.StartLog(), []
+        with patch.object(game_start.StartLog, 'write', lambda self, text: lines.append(text)):
+            log('新阶段')
+            for _ in range(100):
+                log('甲')
+                log('乙')
+            log('新阶段')
+        self.assertEqual((lines.count('新阶段'), lines.count('甲'), lines.count('乙'), log.skipped), (2, 3, 3, 194))
+
+    def test_last_input_is_read_before_the_clock(self):
+        clock = [1000]
+
+        def read():
+            clock[0] += 5
+            return clock[0]
+        sys.modules['win32api'].__dict__.update(GetTickCount=read, GetLastInputInfo=read)
+        self.assertEqual(game_start._idle(), '距上次键鼠操作 0 秒')
+
+    def test_resize_timeout_has_its_own_reason(self):
+        self.world.game_process = self.world.game_window = self.window.exists = True
+        self.desktop.size = (960, 540)
+        self.og.ok.args['resize'] = FULL_HD
+        self.desktop.frame_size = (960, 540)
+        self.assertFalse(self.start())
+        self.assert_stop('出错（调窗后未能确认尺寸）', '', '未调用')
 
     def test_hidden_label_is_not_clicked(self):
         def hidden_rect(label):

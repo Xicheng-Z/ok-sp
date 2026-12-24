@@ -334,7 +334,7 @@ def _f10_pressed():
 
 
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
-HINT_SECONDS = {'missing': 15.0, 'running': 30.0, 'no_effect': 10.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
+HINT_SECONDS = {'missing': 15.0, 'running': 30.0, 'no_effect': 10.0, 'after_background': 10.0, 'after_covered': 10.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
 
 def _start_game_device(controller, *, initial_refresh_done=False):
@@ -516,7 +516,10 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             if now >= deadline:
                 stopped_by = '超时'
                 raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
-            sizing.check_deadline(now)
+            try:
+                sizing.check_deadline(now)
+            except RuntimeError as exc:
+                raise StartError(str(exc), '调窗后未能确认尺寸') from exc
             match = find_window()
             if not match and play and confirmed is None:
                 follow_launcher(now)

@@ -168,6 +168,40 @@ def _launcher_windows():
     return found, bool(unreadable)
 
 
+def _related_windows(target):
+    """启动器以外的相关可见窗口，包括无标题、工具窗口、第二个启动器和安装目录下的更新程序。只读。"""
+    import psutil
+    import win32gui
+    import win32process
+
+    folder = target.exe.parent
+    if re.fullmatch(r'\d+(?:\.\d+)+', folder.name):  # 主程序在版本号目录里，更新程序可能在上一级
+        folder = folder.parent
+    found = set()
+
+    def collect(hwnd, _):
+        if hwnd == target.hwnd:
+            return True
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            title = win32gui.GetWindowText(hwnd)
+        except Exception:  # 窗口在枚举期间关闭
+            return True
+        try:
+            exe = Path(psutil.Process(pid).exe()).resolve()
+            related = exe.name.casefold() in LAUNCHER_EXES or folder in exe.parents
+        except Exception:
+            related = LAUNCHER_TITLE in title
+        if related:
+            found.add((hwnd, pid))
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return found
+
+
 def _game_process_present():
     import psutil
     return any((p.info.get('name') or '').casefold() == GAME_EXE.casefold()
@@ -356,6 +390,8 @@ STATES = {
     'invoked': '已点击「开始游戏」，但没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
     'no_effect': '已调用「开始游戏」，但按钮文字没有变化，也没有出现游戏进程。没有重复点击，请手动点击「开始游戏」。',
     'after_popup': '已点击「开始游戏」，启动器出现了弹窗或其他窗口。没有重复点击，请在启动器处理。',
+    'after_background': '已点击「开始游戏」，启动器已不在前台，也没有出现游戏窗口。没有重复点击，请切到启动器查看。',
+    'after_covered': '已点击「开始游戏」，按钮被挡住或不可见，也没有出现游戏窗口。没有重复点击，请查看启动器。',
     'after_closed': '已点击「开始游戏」，启动器窗口已关闭，但没有出现游戏窗口。没有重复点击。',
     'after_none': '已点击「开始游戏」，启动器上已没有这个按钮，但没有出现游戏窗口。没有重复点击，请查看启动器。',
     'after_unread': '已点击「开始游戏」，之后读不到启动器界面，也没有出现游戏窗口。没有重复点击，请查看启动器。',
@@ -368,6 +404,7 @@ NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain', 'after_closed', 'after_none',
 AFTER_CALL = {
     'running': '已出现游戏进程，等待游戏窗口', 'closed': '游戏进程出现后又消失',
     'no_effect': '调用已返回，按钮文字未变化，没有游戏进程',
+    'after_background': '调用已返回，启动器不在前台', 'after_covered': '调用已返回，按钮被挡住或不可见',
     'after_popup': '调用已返回，启动器有弹窗或其他窗口', 'after_closed': '调用已返回，启动器窗口已关闭',
     'after_none': '调用已返回，启动器上没有相关按钮', 'after_unread': '调用已返回，但读不到启动器界面',
     'invoked': '调用已返回，启动器有变化，等待游戏进程', 'uncertain': '调用结果不明，等待游戏进程',
@@ -375,7 +412,7 @@ AFTER_CALL = {
 SIGNATURE_CHECKS, SIGNATURE_RETRY = 4, 10.0  # 核验没能完成时，隔 10 秒再查，一次启动最多查 4 次
 
 
-SAME_STAGE_LINES, STAGE_LINES = 3, 60  # 来回变化时，同一阶段和全部阶段最多写几行；其余只计数
+SAME_STAGE_LINES, STAGE_LINES = 3, 60  # 同一阶段最多写几行；总行数到多少后不再写重复的阶段。没写的只计数
 
 
 def _steady(text):
@@ -396,7 +433,8 @@ def _idle():
     """距上次键盘或鼠标操作的时间，用来区分玩家手动点击和启动器自己变化。只读。"""
     import win32api
     try:
-        return f'距上次键鼠操作 {((win32api.GetTickCount() - win32api.GetLastInputInfo()) & 0xFFFFFFFF) // 1000} 秒'
+        last = win32api.GetLastInputInfo()  # 先读它：反过来时，两次读取之间的操作会算出极大的数
+        return f'距上次键鼠操作 {((win32api.GetTickCount() - last) & 0xFFFFFFFF) // 1000} 秒'
     except Exception:
         return '键鼠操作时间未知'
 
@@ -419,7 +457,7 @@ class StartLog:
         logging.getLogger('ok').info(f'game_start:启动 {self.elapsed:.1f} 秒：{text}')
 
     def __call__(self, text, important=False):
-        """important 用于调用按钮的几步：总会写入，并让之后的阶段重新计数。"""
+        """第一次出现的阶段总会写入，只限制重复的。important 用于调用按钮的几步，之后重新计数。"""
         self.last = text
         key = _steady(text)
         if important:
@@ -427,8 +465,9 @@ class StartLog:
         elif key == self._key:
             return
         self._key = key
-        self._counts[key] = self._counts.get(key, 0) + 1
-        if important or self._counts[key] <= SAME_STAGE_LINES and sum(self._counts.values()) <= STAGE_LINES:
+        written = self._counts.get(key, 0)
+        if important or not written or written < SAME_STAGE_LINES and sum(self._counts.values()) < STAGE_LINES:
+            self._counts[key] = written + 1
             self.write(text)
         else:
             self.skipped += 1
@@ -589,13 +628,17 @@ class LauncherGate:
         if not root.CurrentIsEnabled or not button.CurrentIsEnabled:
             return self._wait('disabled')
         at('可见且未被遮挡')
+        cover = self._hidden(button, automation, api, target, at)
+        return True if not cover else self._wait('covered', detail=cover)
+
+    @staticmethod
+    def _hidden(button, automation, api, target, at=lambda step: None):
+        """按钮和文字完整可见时返回空文字，否则返回原因。"""
         cover = '控件报告不在屏幕内' if button.CurrentIsOffscreen else _cover(button, target)
         if cover:
-            return self._wait('covered', detail=cover)
+            return cover
         at('文字可见')
-        if not label_visible(button, automation, api):
-            return self._wait('covered', detail='按钮上的文字不可见')
-        return True
+        return '' if label_visible(button, automation, api) else '按钮上的文字不可见'
 
 
 class LauncherPlay(LauncherGate):
@@ -607,6 +650,7 @@ class LauncherPlay(LauncherGate):
         self.log = log
         self._outcome = ''
         self._called_at = 0.0
+        self._before = set()  # 调用前就有的相关窗口（阴影等），不能解释调用后的情况
         self._ran = False  # 点击后出现过游戏进程
         self._next_poll = not_before
         if time.monotonic() < not_before:
@@ -643,7 +687,13 @@ class LauncherPlay(LauncherGate):
     def _poll(self, stop):
         error = ''
         try:
-            if _game_process_present():
+            present = _game_process_present()
+        except Exception as exc:
+            if not self.attempted:
+                return self._wait('unread_ui', detail=f'进程查询出错 {_error_name(exc)}')
+            return self._unread(f'进程查询出错 {_error_name(exc)}')
+        try:
+            if present:
                 self._ran = self.attempted
                 return self._wait('running')
             if self.attempted:
@@ -656,8 +706,7 @@ class LauncherPlay(LauncherGate):
             if not self.attempted:
                 return self._wait('unread_ui', detail=error)  # 启动器正在关闭或重建界面，下次重新读取
             if self._outcome:
-                self.detail = f'读取出错 {error}'
-                return None  # 点击结果早已记下，这次只是查看失败
+                return self._unread(f'检查出错 {error}')  # 点击结果早已记下，这次只是查看失败
             self._outcome = 'uncertain'  # 报错时也可能已送达，绝不再点第二次
         took = f'用时 {time.monotonic() - self._called_at:.2f} 秒'
         self.log(f'「开始游戏」调用已正常返回（{took}）' if self._outcome == 'invoked'
@@ -667,10 +716,14 @@ class LauncherPlay(LauncherGate):
 
     def _act(self, pattern, api):
         invoke = pattern.QueryInterface(api.IUIAutomationInvokePattern)
+        self._before = _related_windows(self.target)
         self.attempted = True
         self.log(f'检查全部通过，进入「开始游戏」调用（{self.control}）', True)
         self._called_at = time.monotonic()
         invoke.Invoke()
+
+    def _unread(self, detail):
+        self._wait('uncertain' if self._outcome == 'uncertain' else 'after_unread', detail=detail)
 
     def _after(self):
         """调用之后只读地看启动器有什么变化。不再调用。"""
@@ -682,18 +735,21 @@ class LauncherPlay(LauncherGate):
         self._wait(state, label, '，'.join(facts))
 
     def _look(self):
-        """返回 (状态, 按钮文字, 其他情况)。有弹窗、其他窗口或读取失败时，都不能算「按钮文字未变化」。"""
+        """返回 (状态, 按钮文字, 其他情况)。
+
+        只有启动器在前台、没有新的相关窗口、按钮可用且完整可见时，才能写「按钮文字未变化」。"""
         import win32gui
         target = self.target
         windows, _ = _launcher_windows()
         same = [w for w in windows if (w.pid, w.started) == (target.pid, target.started)]
         present = any(w.hwnd == target.hwnd for w in same)
-        others = len(same) - present
+        others = len(_related_windows(target) - self._before)
         front = win32gui.GetForegroundWindow()
-        facts = ['前台是启动器' if present and front == target.hwnd else f'前台是{_owner(front, target)}']
+        in_front = present and front == target.hwnd
+        facts = ['前台是启动器' if in_front else f'前台是{_owner(front, target)}']
         popup = others > 0
         if others:
-            facts.append(f'启动器另有 {others} 个窗口')
+            facts.append(f'启动器新出现 {others} 个窗口')
         if not present:
             facts.append('原来的窗口已关闭')
             if any(w.titled and w not in same for w in windows):
@@ -706,7 +762,7 @@ class LauncherPlay(LauncherGate):
             popup = True
             facts.append('主窗口被禁用')
         try:
-            modal, labels, enabled = _run_uia(self._read_after)
+            modal, labels, enabled, cover = _run_uia(self._read_after)
         except Exception as exc:
             facts.append(f'界面读取出错 {_error_name(exc)}')
             return 'after_popup' if popup else 'after_unread', '', facts
@@ -720,20 +776,24 @@ class LauncherPlay(LauncherGate):
             return 'after_popup', label, facts
         if not labels:
             return 'after_none', '', facts
-        unchanged = labels == {PLAY_LABEL} and enabled and not minimized
-        return 'no_effect' if unchanged else 'invoked', label, facts
+        if labels != {PLAY_LABEL} or not enabled or minimized:
+            return 'invoked', label, facts
+        if cover:
+            facts.append(cover)
+        return ('after_background' if not in_front else 'after_covered' if cover else 'no_effect'), label, facts
 
     def _read_after(self, automation, api):
         root = automation.ElementFromHandle(self.target.hwnd)
         modal = root.FindFirst(api.TreeScope_Descendants,
                                automation.CreatePropertyCondition(api.UIA_WindowIsModalPropertyId, True))
-        labels, enabled = set(), True
+        labels, enabled, cover = set(), True, ''
         for control in play_controls(root, automation, api):
             if control.CurrentClassName == PLAY_CLASS or is_play_control(control, api):
                 own, inner = control_labels(control, automation, api)
                 labels |= {own, *inner} - {''}
                 enabled = enabled and bool(control.CurrentIsEnabled)
-        return bool(modal), labels, enabled
+                cover = cover or self._hidden(control, automation, api, self.target)
+        return bool(modal), labels, enabled, cover
 
     def _report(self):
         """写明本轮停在哪一步，或调用之后看到了什么。"""
