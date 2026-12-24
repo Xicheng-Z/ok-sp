@@ -24,6 +24,7 @@ from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START
 from src.resolution import normalize_frame
 from tests.test_vine_discard import FEATURES, hit_on, paste, template
 from tests.test_vine_long_animation import AFTER, play_choice
+from tests.test_vine_receipt import DISCARD3, H0 as FIRST, H1 as SECOND, H2 as THIRD, H3 as FOURTH, PLAY1, PLAY_KEY, Table, select
 from tests.test_vine_redeal import H0, Features, Harness, Scene
 from tools import offline_replay as replay
 
@@ -536,6 +537,117 @@ class FlowTests(unittest.TestCase):
                     cause = failure.known_cause(result)
                     self.assertIn(f'没有确认{lack}', cause.reason)
                     self.assertNotIn('手牌', cause.reason)
+
+
+class Lagging(Table):
+    """玩家点掉「回合开始」后，新手牌已发，目标分数仍显示旧值；点选 picks 张后才变成新目标分数。
+
+    hover 为真时在下一次点选的发送前复核里变化；keep 为已点选的牌在变化后是否仍抬起；plan 为新目标分数下的决策。"""
+
+    def __init__(self, policy, *, picks=1, hover=False, keep=True, plan=(0, 1, 2), submit='', first=PLAY1, **kw):
+        super().__init__([FIRST, SECOND, THIRD, FOURTH], {FIRST: first}, gain=7000, **kw)
+        self.task.config[POLICY_OPTION] = policy
+        self.picks, self.hovering, self.keep, self.fresh, self.submit = picks, hover, keep, plan, submit
+        self.dismissed, self.looks, self.played = False, 0, []
+
+    def hand_scene(self):
+        scene = super().hand_scene()
+        # 分数区随读数变化，与真实画面一样不会沿用上一次的文字读数。
+        scene.base[137:181, 1496:1896] = 20+self.target//100
+        return scene
+
+    def current(self):
+        if self.phase == 'round':
+            self.looks += 1
+            if self.looks > 1:
+                self.dismissed, self.phase, self.score, self.plays, self.discards = True, 'hand', 0, 4, 4
+                self.deal(())
+        elif self.dismissed and self.phase == 'hand' and self.target == 8000 and not self.submit:
+            if len(self.raised) >= self.picks and (not self.hovering or self.native.point is not None):
+                self.target = 12000
+                self.raised = self.raised if self.keep else ()
+        return super().current()
+
+    def decide(self, cards, discards, plays, needed, levels):
+        self.decisions.append((cards, needed))
+        if not self.dismissed:
+            return self.plan[cards]
+        return ('play', self.fresh if needed == 12000 else (0, 1, 2), '散证', 30)
+
+    def click(self, key, point, guard):
+        raised, late = self.raised, self.dismissed
+        super().click(key, point, guard)
+        if late and self.inputs[-1] == PLAY_KEY:
+            self.played.append((raised, self.target))
+            self.ended = not self.submit
+            if self.submit:         # 出牌后画面换成别的手牌和目标分数：不是这次出牌的回执
+                self.phase, self.cards, self.raised, self.target = self.submit, THIRD, (), 12000
+                self.looks = 0
+
+
+class DismissedRoundTests(unittest.TestCase):
+    def test_new_target_after_cards_were_picked_on_the_old_one(self):
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            for picks in (1, 2):
+                for hover in (False, True):
+                    for keep in (True, False):
+                        for plan in ((0, 1, 2), (3, 4)):
+                            with self.subTest(policy, picks=picks, hover=hover, keep=keep, plan=plan):
+                                t = Lagging(policy, picks=picks, hover=hover, keep=keep, plan=plan)
+                                self.assertIn('确认提示', t.run())
+                                # 只按新目标分数的决策出一次牌，抬起的恰好是新决策的牌。
+                                self.assertEqual(t.played, [(plan, 12000)])
+                                self.assertEqual(t.submits(), [PLAY_KEY]*2)
+                                self.assertIn((SECOND, 12000), t.decisions)
+                                self.assertEqual(t.player.skipped_rounds, 1)
+                                after = t.inputs[t.inputs.index(PLAY_KEY)+3:]     # 胜利页、商店之后
+                                self.assertEqual(after[:picks], [select(i) for i in range(picks)])
+
+    def test_a_submitted_play_stays_pending_and_is_never_repeated(self):
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            # 出牌后直接换成别的手牌，或玩家又点掉了下一回合的「回合开始」。
+            for then, skipped in (('hand', 0), ('round', 1)):
+                with self.subTest(policy, then=then):
+                    t = Lagging(policy, submit=then)
+                    self.assertIn('停止', t.run())
+                    self.assertEqual(t.played, [((0, 1, 2), 8000)])
+                    self.assertEqual(t.inputs[-1], PLAY_KEY)
+                    self.assertIsNotNone(t.player._submitted)
+                    self.assertEqual(t.player.skipped_rounds, skipped)
+
+    def test_counts_of_a_hand_the_player_finished_himself_are_dropped(self):
+        # 弃牌后的新手牌由玩家自己打完并点到下一回合：不再拿上一手的剩余次数和抬起的牌核对。
+        def taken_over(t):
+            if t.deals == 1 and not t.dismissed and t.phase == 'hand' and t.hand_frame == 2:
+                t.phase = 'round'
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            with self.subTest(policy):
+                t = Lagging(policy, first=DISCARD3, picks=0, fault=taken_over)
+                t.plan[SECOND] = ('play', (0, 1, 2), '散证', 30)
+                self.assertIn('确认提示', t.run())
+                self.assertEqual(t.played, [((0, 1, 2), 12000)])
+
+    def test_both_ways_into_a_round_clear_the_same_things(self):
+        def used():
+            player = vine.Player()
+            player.strategy.seen = ['AS']
+            player.strategy.round, player.strategy.money, player.strategy.target = '3/12', 40, 8000
+            player._selecting = player._confirmed = {'page': 'hand'}
+            player._choice, player._key, player._numbers = ('play',), ('k',), {'box': 1}
+            player._target_probe = player._verified_target = 8000
+            player._round_seen = True
+            return player
+        clicked, skipped = used(), used()
+        clicked.after_click(dict(page='round', click=PROMPT_POINT))
+        skipped.new_round()
+
+        def shown(player):
+            hide = ('strategy', '_audit_run', '_round_clicked')
+            return ({k: v for k, v in vars(player).items() if k not in hide},
+                    {k: v for k, v in vars(player.strategy).items()})
+        self.assertEqual(shown(clicked), shown(skipped))
+        fresh = vine.Player()
+        self.assertEqual(shown(skipped)[0], shown(fresh)[0])
 
 
 class ReplayPromptTests(unittest.TestCase):

@@ -259,6 +259,8 @@ class Player:
         # 见过「回合开始」页而本程序没有点：玩家可能自己点掉了提示，见 _round_changed。换回合后清除，否则保留到下一次
         # 点选单张以外的点击。开头几帧可能仍显示旧目标分数，不能据一帧判断没有换回合。
         self._round_seen = self._round_clicked = False
+        # 没有点到「回合开始」而换了回合的次数。外层据此清空自己记的上一手状态，与点到时相同。
+        self.skipped_rounds = 0
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -360,6 +362,10 @@ class Player:
         self.receipts += 1
 
     def new_round(self):
+        """换到新回合：清空上一手的点选、决策和回合读数。本程序点了「回合开始」或商店的下一回合，
+        以及玩家自己点掉提示后读到新回合，都走这里。已提交的出牌或弃牌不在此清除，由回执处理。"""
+        self._selecting = self._confirmed = self._choice = None
+        self._numbers.clear()
         self.strategy.seen.clear()
         self.strategy.round = self.strategy.money = self.strategy.target = None
         self._target_probe = self._verified_target = None
@@ -707,6 +713,7 @@ class Player:
             # 没有点到「回合开始」就不会走 after_click；沿用旧目标分数时，新回合的手牌会一直不被接受。
             if self._round_changed(frame, task, scores[1]):
                 self.new_round()
+                self.skipped_rounds += 1
         if scores and self.strategy.policy != LOCAL_POLICY:
             seen_target = scores[1]
             if self._verified_target is None:

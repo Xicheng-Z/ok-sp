@@ -282,10 +282,21 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     # 牌局停滞计时（#178）：idle 为最近一次已核实进展后的累计秒数。
     idle, idle_tick = 0., changed
     entering, receipts_seen, round_due = True, 0, True
+    rounds_seen = 0
 
     def progressed():
         nonlocal idle, idle_tick
         idle, idle_tick = 0., monotonic()
+
+    def round_started(clicked):
+        """「回合开始」已过去，清空外层记的上一手状态。本程序点的和玩家自己点掉的都走这里（#241）。
+
+        clicked 为点击时的画面标识；玩家自己点掉时没有，按同一页记。已提交、待确认的出牌或弃牌由调用方处理。"""
+        nonlocal last_click, changed, previous, fresh_hand, hand_counts, own_raised
+        nonlocal rereads, read_pass, retried, recheck_misses, entry_misses
+        last_click, changed, previous = clicked or ('round', '回合开始'), monotonic(), None
+        fresh_hand, hand_counts, own_raised = False, None, None
+        rereads = read_pass = retried = recheck_misses = entry_misses = 0
 
     def vine_stop(text):
         step = _vine_step(pending_hand, last_click, starting, advancing, shop_checked)
@@ -398,6 +409,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        if mode == 'vine':
+            rounds = getattr(player, 'skipped_rounds', 0)
+            if rounds > rounds_seen and pending_hand is None:
+                round_started(None)
+                task.info_set('牌局状态', '「回合开始」已被点掉，按新回合重新读取手牌')
+            rounds_seen = rounds
         lacking = '，'.join(filter(None, (state.get('missing') and f"缺少：{state['missing']}", state.get('unread'))))
         lacking = f'（{lacking}）' if lacking else ''
         if state.get('exit_block') != exit_block:
@@ -1042,6 +1059,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                         and monotonic()-changed > VINE_WAIT_SECONDS):
                                     # 补读开始时未到期、恢复时已到期：期限不因补读延长。
                                     raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap}未确认，恢复时已超过点选期限）')
+                            if getattr(player, 'skipped_rounds', 0) > rounds_seen:
+                                # 复核时才看出已换到新回合：本次不点，回到主循环从头读新手牌。
+                                raise _VineRecheckMiss('已换到新回合')
                             if current != state:
                                 if player.evidence_gap(current, state):
                                     more = f'，已补读 {looked} 张新帧' if looked else ''
@@ -1180,7 +1200,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                      'skip_reward', 'exit_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
-            last_click, changed = identity, monotonic()
+            if mode == 'vine' and page == 'round':
+                round_started(identity)
+            else:
+                last_click, changed = identity, monotonic()
             previous = None
             if page == 'result':
                 if mode == 'vine':
