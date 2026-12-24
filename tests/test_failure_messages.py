@@ -242,6 +242,21 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('· 启动阶段｜识别冲突：咖啡订单或选中状态变化，未点击', line)
         self.assertNotIn('冰块', line + self.shown[0].detail)
 
+    def test_one_unreadable_look_before_a_click_only_looks_again(self):
+        unread = {'page': 'unknown'}
+        half = {**self.BEANS, 'cards': ('ice', '?')}
+        for blink in (unread, {'page': 'transition'}, half):
+            with self.subTest(blink):
+                self.now, self.clicks[:] = 0., []
+                line = self.go(self.task([self.BEANS, self.BEANS, blink, self.BEANS, self.BEANS, self.BEANS, unread]))
+                self.assertEqual(self.clicks, ['activity_beans'])
+                self.assertIn('· 「冰块」之后｜页面未识别：', line)
+
+    def test_looks_that_stay_unreadable_stop_without_a_click(self):
+        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 4))
+        self.assertEqual(self.clicks, [])
+        self.assertIn('识别冲突：发送前复核未通过，没有再点击', line)
+
     def test_waiting_and_total_timeouts(self):
         self.assertIn('· 「咖啡豆与杯型」｜等待超时：画面在时限内没有变化', self.go(self.task([{'page': 'beans'}])))
         self.now = 0.

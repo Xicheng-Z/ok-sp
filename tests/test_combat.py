@@ -64,6 +64,20 @@ class CombatReadTests(unittest.TestCase):
         self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon[..., ::-1]  # 同形状但不是红色
         self.assertEqual(self.detect()['page'], 'unknown')
 
+    def test_swords_are_found_when_flames_paint_the_screen_red(self):
+        import cv2
+        from src.daily_flow.modules import fight_icon
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR).astype(float)
+        for blue, green, red in ((60, 90, 235), (40, 120, 250), (90, 110, 215)):
+            with self.subTest(red=red):
+                self.image[:] = blue, green, red
+                self.assertFalse(fight_icon.visible(self.image))
+                # 实录里大招和敌人的红色滤镜：红色通道几乎全白，图标只在最暗的颜色里还看得清。
+                tinted = icon*.55+np.array((blue, green, red))*.45
+                tinted[..., 2] = np.maximum(tinted[..., 2], red)
+                self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = np.clip(tinted, 0, 255)
+                self.assertTrue(fight_icon.visible(self.image))
+
     def test_red_swords_stand_in_for_unreadable_objective_text(self):
         import cv2
         from src.daily_flow.modules import fight_icon

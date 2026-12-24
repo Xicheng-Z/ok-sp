@@ -180,6 +180,8 @@ class PendingRecordsDialog(QDialog):
         layout.addWidget(intro)
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self.show_detail)
+        self.list.itemSelectionChanged.connect(self.show_detail)  # 高亮取消时当前行不变，也要更新
+        self.list.installEventFilter(self)
         layout.addWidget(self.list, 2)
         self.detail = QLabel()
         self.detail.setWordWrap(True)
@@ -219,13 +221,25 @@ class PendingRecordsDialog(QDialog):
                 self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
             rows = [row for row, record in enumerate(self.records)
                     if previous is not None and record.file_name == previous.file_name]
-            self.list.setCurrentRow(rows[0] if rows else -1)
+            self.pick(rows[0] if rows else -1)
         finally:
             self.list.blockSignals(False)
         self.show_detail()
 
+    def pick(self, row):
+        """选中并高亮第 row 笔，-1 为不选。不选时必须用 setCurrentIndex 明说：只写 setCurrentRow(-1) 的话，
+        窗口打开或切回来、列表得到焦点时，Qt 会把第一笔设为当前行又不高亮。"""
+        self.list.setCurrentIndex(self.list.model().index(row, 0))
+
+    def eventFilter(self, watched, event):
+        """用 Tab 进入列表算玩家选了第一笔；窗口打开或切回来时列表也会得到焦点，那不算。"""
+        if (watched is self.list and event.type() == event.Type.FocusIn and self.selected() is None
+                and event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)):
+            self.pick(0)
+        return super().eventFilter(watched, event)
+
     def clear_selection(self):
-        self.list.setCurrentRow(-1)
+        self.pick(-1)
         self.show_detail()
 
     def select_record(self, file_name) -> bool:
@@ -242,8 +256,9 @@ class PendingRecordsDialog(QDialog):
         return False
 
     def selected(self):
-        row = self.list.currentRow()
-        return self.records[row] if 0 <= row < len(self.records) else None
+        """玩家选中的那一笔，只认高亮的：当前行可能没有高亮，看不出选了哪一笔。"""
+        rows = [self.list.row(item) for item in self.list.selectedItems()]
+        return self.records[rows[0]] if rows else None
 
     def show_detail(self, _row=None):
         record = self.selected()
