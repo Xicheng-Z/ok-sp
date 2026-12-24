@@ -803,6 +803,46 @@ class EveryStepTests(StartCase):
         self.assertTrue(self.running.wait(10))
         self.manual.disable()
 
+    def test_old_record_does_not_cancel_the_new_start(self):
+        """旧的自动进入晚一步才停下时，新的「开始」已经登记了任务。"""
+        old = child_start.begin(self.dm)
+        self.keys.tap()
+        new = child_start.begin(self.dm)
+        self.controller._add_pending(self.manual)
+        self.assertEqual((old.pressed, new.pressed), (True, False))
+        old.stop()
+        self.assertTrue(self.controller.is_task_pending(self.manual))
+        old.release()
+        self.assertEqual(len(self.keys.active), 1)
+        new.release()
+
+    def test_direct_start_without_the_button(self):
+        """命令行直接调用 do_start()：游戏已在运行，在 OK 启用任务之前的检查里按下。"""
+        self.open_game()
+        with patch.object(self.controller, 'check_auto_hdr', self.keys.tap):
+            self.assertFalse(self.controller.do_start(self.manual))
+        self.until(lambda: not self.manual.enabled)
+        self.idle()
+        self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+    def test_f10_before_connecting(self):
+        self.waiting, self.reachable, refresh = None, False, self.dm.do_refresh
+        with patch.object(self.dm, 'do_refresh', lambda current: self.keys.tap() or refresh(current)), \
+                patch.object(rt, '_connect_child_session', return_value=False) as connect:
+            self.press_start(self.manual)
+        connect.assert_not_called()
+
+    def test_task_cancelled_just_before_it_is_prepared(self):
+        def prepare():
+            self.executor.current_task = self.manual
+            try:
+                with self.assertRaises(executor_module.TaskDisabledException):
+                    self.executor._prepare_task_for_run(False)
+            finally:
+                self.executor.current_task = None
+        self.executor.submit(prepare).future.result(15)
+        self.assertEqual(self.calls, [])
+
     def test_listener_is_closed_when_the_waiting_task_is_cancelled(self):
         self.waiting, hold, go = None, threading.Event(), threading.Event()
         self.open_game()
