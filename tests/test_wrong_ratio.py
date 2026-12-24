@@ -8,9 +8,15 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src.connection_check import _client_item
+from src.daily_flow.actions import acquire_window_lease, default_lease_manager
 from src.daily_flow.failure import KNOWN
 from src.startup_resize import AGAIN, SWITCH, WHERE, Room
 from tests.test_startup_resize import FULL_HD, HWND, OTHER, PATH, StartHarness, np
+
+try:
+    from ok.core import start_controller as ok_start  # 先于窗口替身导入真实的 OK
+except ModuleNotFoundError:
+    ok_start = None
 
 WUXGA, QHD = (1920, 1200), (2560, 1440)
 # 屏幕、无边框（游戏里的「全屏」）和有标题栏时应改成的尺寸；None 表示放不下。任务栏 48 像素，标题栏 31 像素
@@ -20,6 +26,7 @@ WRONG = '分辨率不对：现在是 1920×1200，只认 16:9'
 WINDOW = '「显示模式」选「窗口」，「分辨率」选 1920×1080'
 STEPS = WRONG, WHERE, f'{WINDOW}，改好会自动继续'
 OFFER = f'想让助手帮你改，打开「高级」里的「{SWITCH}」'  # 只在开关关着时出现
+WAITING = WRONG, '有任务正在操作游戏，等它让开就帮你改'
 
 
 def room(screen, titled=False, scale=1., origin=(0, 0)):
@@ -182,6 +189,73 @@ class WrongRatioStartTest(StartHarness):
         self.assertIn('「显示模式」选「全屏」，改好会自动继续', self.told()[-2])
         self.assertEqual(self.told()[-1], ('已改成 1366×768，继续',))
 
+    def test_waits_for_a_task_that_is_operating_the_game(self):
+        for released in (20, None):
+            with self.subTest(released=released), acquire_window_lease() as lease:
+                desktop = self.build(WUXGA, screen=WUXGA)
+                self.window.pos_valid = False  # 不靠截图的那一次也要等
+                desktop.after_resize = lambda: setattr(self.window, 'pos_valid', True)
+                if released:
+                    self.at(released, lambda: self.assertEqual(desktop.resizes, []) or lease.release())
+                self.assertEqual(self.start(), bool(released), self.error())
+                self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] if released else [])
+                self.assertEqual(self.told()[:2], [(WRONG,), WAITING])
+        self.assertRegex(self.error(), '超时.*有任务正在操作游戏')
+        self.assertGreater(self.alerts[-1][0], desktop.now - 1, '等的时候一直说明')
+
+    def test_waiting_for_a_task_costs_neither_an_attempt_nor_time(self):
+        """改好后又变了回去，这时有任务接手：等多久都不算没改好，让开后照样能改第二次。"""
+        desktop, leases = self.build(WUXGA, screen=WUXGA, titled=False), []
+
+        def back():
+            desktop.size = WUXGA
+            leases.append(acquire_window_lease())
+            self.addCleanup(leases[0].release)  # 测试失败时也放开，不连累后面的测试
+            self.at(desktop.now + 25, leases[0].release)
+        desktop.after_resize = lambda: leases or self.at(desktop.now + .3, back)
+        self.assertTrue(self.start(), self.error())
+        self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] * 2)
+        self.assertGreater(desktop.now, 30)
+
+    def test_paused_task_that_holds_the_game(self):
+        """暂停的任务不会让开：不动窗口，马上说明先取消它。开关关着时只提醒，玩家自己改好就继续这个任务。"""
+        task, helper = SimpleNamespace(paused=False), SimpleNamespace(paused=False, live_assist=True)
+        for holder in (task, helper):
+            for on in (True, False):
+                with self.subTest(helper=holder is helper, on=on), acquire_window_lease():
+                    desktop = self.build(WUXGA, screen=WUXGA, titled=False)
+                    self.og.executor = SimpleNamespace(paused=True, current_task=holder, onetime_tasks=[task])
+                    self.advanced[SWITCH] = on
+                    if not on:
+                        self.at(12, lambda: setattr(desktop, 'size', FULL_HD))
+                    self.assertEqual(self.start(), not on, self.error())
+                    self.assertEqual(desktop.resizes, [])
+                    self.assertRegex(self.error(), '请先取消已暂停的任务，再点击开始' if on else '^$')
+                    self.assertEqual(desktop.now < 10, on)
+
+    @unittest.skipIf(ok_start is None, '需要 ok-script')
+    def test_second_start_from_the_task_page_is_corrected_too(self):
+        """常驻任务一直在轮转时从任务页再点开始（#259）：真实的 OK 启动控制器先改好尺寸，再启用任务。"""
+        desktop = self.build(FULL_HD, screen=WUXGA, titled=False)
+        self.enterContext(patch.multiple(ok_start, og=self.og, communicate=self.communicate))
+        controller = ok_start.StartController.__new__(ok_start.StartController)  # 不启动它的后台线程
+        controller.__dict__.update(
+            config={}, exit_event=self.ctrl.exit_event, start_timeout=60, window_stable_seconds=5, starting=False,
+            handler=SimpleNamespace(post=lambda job: job()), check_device_error=lambda: None,
+            check_auto_hdr=Mock(), _start_gpu_driver_post_processing_check=Mock())
+        self.windows.install_game_start(SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=controller))
+        task = Mock(enabled=False, paused=False)
+        task.info_clear.side_effect = lambda: desktop.events.append(('run', desktop.size))
+        self.og.app = SimpleNamespace(start_controller=controller, tr=str)
+        self.og.executor = SimpleNamespace(current_task=object(), current_job=None, exclusive_owner=None, paused=False,
+                                           onetime_tasks=[task], get_all_tasks=lambda: [], start=Mock())
+        for size, resizes in ((FULL_HD, []), (WUXGA, [(HWND, FULL_HD)])):
+            desktop.size = size
+            desktop.events.clear()
+            controller.start(task)
+            self.assertEqual((desktop.resizes, self.error()), (resizes, ''))
+            self.assertEqual(desktop.events[-2:], [('approve', HWND, FULL_HD), ('run', FULL_HD)])
+        self.assertEqual(self.told()[-1], ('已改成 1920×1080，继续',))
 
     def test_command_line_start_only_explains(self):
         desktop = self.build(WUXGA, screen=WUXGA)
@@ -217,6 +291,27 @@ class LiveSizeTest(StartHarness):
         self.look(3)
         self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
         self.assertEqual(self.told()[1:], [(WRONG, '正在帮你改成 1920×1080…'), ('已改成 1920×1080，继续',)])
+
+    def test_skips_while_somebody_operates_the_game(self):
+        """别的任务或这个辅助自己正在操作：不动窗口、不报错、不算一次，让开后马上改。"""
+        desktop = self.ready()
+        desktop.size = WUXGA
+        with acquire_window_lease():
+            self.look(20)
+            self.assertEqual((desktop.resizes, self.told()), ([], [(WRONG,), WAITING]))
+            self.assertGreater(self.alerts[-1][0], desktop.now - 1, '等的时候一直说明')
+        for count in (1, 2):
+            self.look(.5 if count == 1 else 8)
+            self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] * count)
+            desktop.size = WUXGA
+
+    def test_window_is_held_during_every_correction(self):
+        desktop, held = self.build(WUXGA, screen=WUXGA, titled=False), []
+        desktop.after_resize = lambda: held.append(default_lease_manager().held)
+        self.assertTrue(self.start(), self.error())
+        desktop.size = WUXGA
+        self.look(8)
+        self.assertEqual((held, default_lease_manager().held), ([True, True], False))
 
     def test_never_fights_with_the_player(self):
         for started_wrong in (False, True):

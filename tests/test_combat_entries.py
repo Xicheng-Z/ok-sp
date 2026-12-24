@@ -87,8 +87,9 @@ SCENES = {
     'A': HUD,                                                       # 战斗，无提示
     'L': {**HUD, 'combat_lock_hint': (1820, 550)},                  # 右侧有锁敌说明
     'P': {**HUD, **PARRY}, 'D': {**HUD, **DODGE}, 'B': {**HUD, **PARRY, **DODGE},
-    'K': {**HUD, 'combat_parry_icon': (960, 705)},                  # 普通右键图标，没有「化解」
-    'S': {**HUD, 'combat_dodge_key': (960, 705)},                   # 中央常驻 Shift 键帽，没有「闪避」
+    # 像提示图标但不到 PROMPT_SOLID，又没有字样：不响应。录像里没有提示的画面最高 0.60。
+    'K': {**HUD, 'combat_parry_icon': (960, 705, .85)},             # 普通右键图标，没有「化解」
+    'S': {**HUD, 'combat_dodge_key': (960, 705, .85)},              # 中央常驻 Shift 键帽，没有「闪避」
     'N': {**PARRY, **DODGE},                                        # 非战斗页面上的同款图标
     'U': {}, 'C': {},                                               # 画面不明；战后选卡
     'W': {'combat_objective_done': (100, 270)},                     # 目标完成

@@ -82,6 +82,10 @@ def fixing(size, goal):
     return *wrong(size), (WARN, f'正在帮你改成 {_text(goal)}…')
 
 
+def waiting(size):
+    return *wrong(size), (WARN, '有任务正在操作游戏，等它让开就帮你改')
+
+
 def fixed(size):
     return ((GOOD, f'已改成 {_text(size)}，继续'),)
 
@@ -152,11 +156,11 @@ class StartupResize:
         """没有 --resize 而尺寸不受支持时：改成 Room.fit，次数见 may_resize；不改时 reason 是给玩家的话。"""
         self.fit = room.fit() if self.may_resize() else None
         self.off = self.fit is not None and not self.allowed()
+        self._deadline = None  # 在正常启动时限内等别的任务让开，或等玩家改好；调窗后重新计时
         if self.fit and not self.off:
             return RESIZE
         what, *steps = (text for _, text in self.stuck(size, room, AGAIN))
         self._not_confirmed(f'{what}。{"，".join(steps)}。')
-        self._deadline = None  # 在正常启动时限内继续等玩家改好
         return BLOCKED
 
     def stuck(self, size, room, then='改好会自动继续'):

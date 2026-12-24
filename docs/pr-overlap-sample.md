@@ -14,8 +14,8 @@
 
 - [#904](https://github.com/Owner/ok-sp/pull/904) <code>refactor&#58; 示例 D，从 B 拆出</code>，作者 <code>author-c</code>
 - 参与比较的提交 `0000038800`
-- #904 正文提到「#902（拆分…」
-- 两者有拆分关系，顺序待确认。后合入的一方请先同步目标分支，避免把已拆出的改动再次带入
+- #904 的正文写有「#902（拆分…」，合并顺序请打开正文核对
+- 可能有拆分关系，顺序待确认。后合入的一方请同步目标分支，避免把已拆出的改动再次带入
 
 - 业务代码 1 个
   - <code>src/daily&#95;flow/new&#95;name&#46;py</code>（重命名）
@@ -24,7 +24,7 @@
 
 - [#903](https://github.com/Owner/ok-sp/pull/903)（草稿） <code>feat&#58; 示例 C，综合调整</code>，作者 <code>author-c</code>
 - 参与比较的提交 `0000038700`
-- 正文没有写明依赖或拆分关系，协调顺序待确认
+- 没有识别到可引用的依赖或拆分关系，协调顺序待确认
 
 - 业务代码 1 个
   - <code>src/daily&#95;flow/activities&#46;py</code>
@@ -35,8 +35,8 @@
 
 - [#901](https://github.com/Owner/ok-sp/pull/901) <code>fix&#58; 示例 A，红藤结算</code>，作者 <code>author-a</code>
 - 参与比较的提交 `0000038500`
-- #902 正文提到「依赖 #901」
-- 按正文，可先处理 #901
+- #902 的正文写有「依赖 #901」，合并顺序请打开正文核对
+- 顺序待确认
 
 - 业务代码 2 个
   - <code>src/daily&#95;flow/activities&#46;py</code>

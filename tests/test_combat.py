@@ -64,6 +64,20 @@ class CombatReadTests(unittest.TestCase):
         self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon[..., ::-1]  # 同形状但不是红色
         self.assertEqual(self.detect()['page'], 'unknown')
 
+    def test_swords_are_found_when_flames_paint_the_screen_red(self):
+        import cv2
+        from src.daily_flow.modules import fight_icon
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR).astype(float)
+        for blue, green, red in ((60, 90, 235), (40, 120, 250), (90, 110, 215)):
+            with self.subTest(red=red):
+                self.image[:] = blue, green, red
+                self.assertFalse(fight_icon.visible(self.image))
+                # 实录里大招和敌人的红色滤镜：红色通道几乎全白，图标只在最暗的颜色里还看得清。
+                tinted = icon*.55+np.array((blue, green, red))*.45
+                tinted[..., 2] = np.maximum(tinted[..., 2], red)
+                self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = np.clip(tinted, 0, 255)
+                self.assertTrue(fight_icon.visible(self.image))
+
     def test_red_swords_stand_in_for_unreadable_objective_text(self):
         import cv2
         from src.daily_flow.modules import fight_icon
@@ -130,6 +144,32 @@ class CombatReadTests(unittest.TestCase):
         image = draw((0, 0, 0), False, 250, 150)  # 冷却数字和灰图标
         self.assertEqual(combat.any_ultimate(image, 0, 0), (False, True))
         self.assertEqual(combat.any_skill(image, 0, 0), (False, True))
+
+    def test_skill_button_is_compared_with_its_key_when_the_screen_is_tinted(self):
+        import cv2
+        def draw(icon, letter, ground=40, ring=40, dx=0, beam=()):
+            image = np.full((1080, 1920, 3), (ground, ground+40, ground+80), np.uint8)
+            cv2.circle(image, (1805+dx, 882), 36, (ring,)*3, -1)
+            cv2.circle(image, (1805+dx, 882), 28, (ground,)*3, -1)
+            cv2.circle(image, (1805+dx, 882), 12, (icon, min(icon+30, 255), min(icon+60, 255)), -1)
+            if beam:
+                cv2.line(image, *beam, (175, 200, 240), 5)
+            cv2.putText(image, 'E', (1761+dx, 905), cv2.FONT_HERSHEY_SIMPLEX, .65, (letter, letter+20, letter+40), 3)
+            return image
+        for name, image, expected in (
+                ('灰姑娘大招期间整个画面偏红：图标 170，键帽字只有 118', draw(170, 118), (True, False)),
+                ('1280×720 时键帽字更暗', draw(155, 76), (True, False)),
+                ('同样的画面，冷却的灰图标', draw(120, 118), (False, True)),
+                ('正常画面里冷却的灰图标', draw(170, 215), (False, True)),
+                ('灰图标后面是亮的背景', draw(170, 118, ground=110, ring=125), (False, True)),
+                ('一道光斜着穿过灰图标', draw(60, 118, beam=((1765, 842), (1845, 922))), (False, True)),
+                ('一道光横着穿过灰图标', draw(60, 118, beam=((1765, 882), (1845, 882))), (False, True)),
+                ('一道光从灰图标旁边擦过', draw(60, 118, beam=((1765, 870), (1845, 878))), (False, True)),
+                ('火光盖住灰图标和圆盘边缘', draw(200, 118, ground=190, ring=190), (False, False)),
+                ('没有键帽字，不是战斗界面', draw(170, 0), (False, True))):
+            with self.subTest(name):
+                self.assertEqual(combat.any_skill(image, 0, 0), expected)
+        self.assertEqual(combat.any_skill(draw(170, 118, dx=-60), -60, 0), (True, False))
 
     def test_lit_skill_is_repeated_only_when_allowed_and_spaced(self):
         for recast, expected in ((True, 3), (False, 1)):
