@@ -708,6 +708,18 @@ class ChildInputBase:
         turn(self, round(step / divisor), guard)
         return "turned"
 
+    def center_cursor(self, units, guard):
+        """约定见 LiveInput.center_cursor。"""
+        x, y = self.size[0] // 2, self.size[1] // 2
+        with self._guarded():
+            guard()
+            self.move(x, y)
+            time.sleep(.07)
+            self.check()
+            self.point = None
+            if not self._probe(x + units, y).get("point_clear"):
+                raise RuntimeError("子会话转向落点被遮挡，未调整视角")
+
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         with self._guarded():

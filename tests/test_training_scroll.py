@@ -129,7 +129,7 @@ class TrainingScrollTests(unittest.TestCase):
     def test_turns_are_the_same_at_every_window_size_and_stay_inside(self):
         """转多少度只跟横移量有关。以前按窗口宽度缩放，1080p 只转 4K 的一半，24 次补找转不满一圈。"""
         sent, pauses = self.pointer(), []
-        self.enterContext(patch('time.sleep', pauses.append))
+        live.time.sleep = pauses.append
         for size in ((3840, 2160), (2560, 1440), (1920, 1080), (1280, 720)):
             self.native.size = size
             for turn, units in ((lambda: self.native.training_turn('right', self.guard), 1000),
@@ -142,7 +142,7 @@ class TrainingScrollTests(unittest.TestCase):
                     self.assertEqual(turn(), 'turned')
                     self.assertEqual(sum(dx for dx, _ in sent), units)
                     self.assertTrue(all(0 <= x < size[0] for _, x in sent), sent)
-                    self.assertEqual(pauses, [.07]*(len(sent)-1))
+                    self.assertEqual(pauses, [.07]*len(sent))   # 每次横移前都隔开
                     self.assertEqual(self.mouse.position, (250+size[0]//2, 125+size[1]//2))
             for step in (420, -1600):
                 with self.subTest(size=size, step=step):
@@ -161,6 +161,25 @@ class TrainingScrollTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.native.training_turn('right', self.guard)
         self.assertEqual(sent, [])
+
+    def test_training_turn_is_not_sent_unless_the_pointer_is_surely_on_the_game(self):
+        sent = self.pointer()
+        for covered, why in ((lambda p: True, '被遮挡'), (lambda p: p[0] > 2000, '转向落点被其他窗口遮挡')):
+            self.owner.side_effect = lambda p: 7 if covered(p) else 42
+            with self.assertRaisesRegex(RuntimeError, why):
+                self.native.training_turn('right_far', self.guard)
+        self.owner.side_effect = None
+        with patch.object(live.win32gui, 'GetCursorPos', return_value=(300, 300)):   # 放不到正中，或一直被人移动
+            with self.assertRaisesRegex(RuntimeError, '归位光标仍发生偏移'):
+                self.native.training_turn('right_far', self.guard)
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k == 1 else 0):
+            with self.assertRaisesRegex(RuntimeError, '持续按下'):
+                self.native.training_turn('right_far', self.guard)
+        self.assertEqual(sent, [])
+        nudged = iter([(300, 300)])                                                  # 被碰了一下：放回正中再转
+        with patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: next(nudged, self.mouse.position)):
+            self.assertEqual(self.native.training_turn('right', self.guard), 'turned')
+        self.assertEqual(sum(dx for dx, _ in sent), 1000)
 
     def test_hotel_turn_step_chunks_large_turn_and_recenters_near_edge(self):
         self.mouse.position = (1210, 665)  # client (960, 540)

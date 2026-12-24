@@ -285,12 +285,19 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         client.calls.clear()
         self.assertEqual(driver.training_turn("left_far", guard), "turned")
         self.assertEqual(turned(), [-959, -959, -959, -123])
-        moves = [(cmd, kw) for cmd, kw in client.calls if cmd in ("move", "move_relative")]
-        self.assertTrue(all(call == ("move", {"x": 960, "y": 540}) for call in moves[::2]))
-        client.state["point_clear"] = False
-        with self.assertRaises(RuntimeError):
-            driver.training_turn("right", guard)
-        client.state["point_clear"] = True
+        self.assertEqual([cmd for cmd in client.names() if cmd.startswith("move")], ["move", "move_relative", "move"]*4)
+        self.assertTrue(all(kw == {"x": 960, "y": 540} for cmd, kw in client.calls if cmd == "move"))
+        client.calls.clear()
+        for field, why in (("point_clear", "covered"), ("cursor_at_point", "光标偏移"), ("cursor_on_game", "不在游戏客户区")):
+            client.state[field] = False
+            with self.assertRaisesRegex(RuntimeError, why):
+                driver.training_turn("right", guard)
+            client.state[field] = True
+        probe = driver._probe
+        with patch.object(driver, "_probe", side_effect=lambda x=None, y=None: dict(probe(x, y), point_clear=x == 960)):
+            with self.assertRaisesRegex(RuntimeError, "落点被遮挡"):
+                driver.training_turn("right", guard)
+        self.assertEqual(turned(), [])
         client.state["cursor_client"] = [960, 540]
         driver.training_scroll((1160, 672), guard)
         with self.assertRaisesRegex(RuntimeError, "不重复"):

@@ -398,9 +398,18 @@ class LiveInput(PynputInteraction):
                 'left_far': -3000, 'right_far': 3000}.get(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
             raise RuntimeError('历练视角方向、步长或尺寸不明')
-        self._wait_keys_clear(guard)
         turn(self, round(step/divisor), guard)
         return 'turned'
+
+    def center_cursor(self, units, guard):
+        """转视角前把光标放到窗口正中，确认停稳、没有按着键，正中和落点都没有被别的窗口盖住；不成立就不转。
+
+        等 .07 秒，两次横移隔得太近会被游戏当成甩鼠标而放大。"""
+        x, y = self.size[0]//2, self.size[1]//2
+        self._settle_cursor((x, y), .07, guard)
+        self.point = None
+        if win32gui.WindowFromPoint(win32gui.ClientToScreen(self.target, (x+units, y))) != self.target:
+            raise RuntimeError('转向落点被其他窗口遮挡，未调整视角')
 
     def hotel_turn_step(self, step, guard):
         """按相对步长分片平滑转动旅馆视角；每片<=60且间隔20ms落入引擎线性区，撞边先安全回位再续发。"""
