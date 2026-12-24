@@ -344,7 +344,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from ok.core.events import communicate
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
-    from src.game_start import LauncherPlay, request_start
+    from src.game_start import LauncherPlay, check_launch_install, request_start
     from src.resolution import RESIZE_TO, supported_size, unsupported_reason
     from src.startup_resize import (BLOCKED, READY, RESIZE, StartupResize, auto_resize_enabled,
                                     release_enforced_size, requested_size)
@@ -353,6 +353,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     locked = False
     lock = None
     play = None
+    game_path = None
     sizing = None
     explained = False
     confirmed = None
@@ -391,6 +392,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         nonlocal confirmed, reason
         if not match:
             return None
+        check_launch_install(game_path, match[3])
         changed = '游戏客户端已变化，已取消本次启动。请确认窗口后重新点击开始。'
         if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
             raise RuntimeError(changed)
@@ -474,7 +476,9 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 raise RuntimeError('另一个助手正在等待白银之城，未重复启动。')
             match = _visible_game()
             if match is None and not cancelled():
-                play = LauncherPlay(not_before=getattr(controller, '_oksp_last_play', -999.0) + 20)
+                game_path = manager.config.get('pc_full_path')
+                play = LauncherPlay(not_before=getattr(controller, '_oksp_last_play', -999.0) + 20,
+                                    game_path=game_path)
                 if time.monotonic() - getattr(controller, '_oksp_last_launch', -999.0) < 20:
                     message = '已发送启动请求，正在等待，未重复启动。'
                 elif play.already_open():
@@ -483,7 +487,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
                         desktop, psutil.process_iter(['name']), dispatch,
-                        game_path=manager.config.get('pc_full_path'),
+                        game_path=game_path,
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )
                 notify(message + '会尝试点击前台官方启动器的「开始游戏」，不处理登录或更新。')
