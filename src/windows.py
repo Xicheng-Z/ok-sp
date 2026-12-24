@@ -227,6 +227,17 @@ def _clear_stale_selected(dm):
         config['selected_hwnd'] = 0
 
 
+def _refresh_monitors(window):
+    """OK 只在创建窗口对象时读一次屏幕范围。之后调高桌面分辨率或接上新屏幕，游戏会一直被当成在屏幕外。"""
+    if not hasattr(window, 'monitors_bounds'):
+        return
+    from ok.device.capture_methods.hwnd_window import get_monitors_bounds
+    try:
+        window.monitors_bounds = get_monitors_bounds()
+    except pywintypes.error:
+        pass  # 屏幕正在切换，下一轮再读
+
+
 def _use_child_backend(dm):
     from src.config import child_selected
     if getattr(dm, '_ok_switch_failed', False) is True:
@@ -557,6 +568,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     sizing.interrupted(reason)
                     if now >= next_refresh:
                         _clear_stale_selected(manager)
+                        _refresh_monitors(window)
                         manager.do_refresh(True)
                         next_refresh = now + 1.0
             communicate.starting_emulator.emit(False, None, max(0, int(deadline - now)))
