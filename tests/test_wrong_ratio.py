@@ -203,6 +203,16 @@ class WrongRatioStartTest(StartHarness):
         self.assertRegex(self.error(), '超时.*有任务正在操作游戏')
         self.assertGreater(self.alerts[-1][0], desktop.now - 1, '等的时候一直说明')
 
+    def test_right_size_does_not_wait(self):
+        """尺寸不对才等。一开始就对，或等的时候玩家自己改好了，别的任务一直占着窗口也照常开始（#274）。"""
+        for size, limit, told in ((FULL_HD, 2, []), (WUXGA, 15, [(WRONG,), WAITING, ('已改成 1920×1080，继续',)])):
+            with self.subTest(size=size), acquire_window_lease():
+                desktop = self.build(size, screen=WUXGA, titled=False)
+                self.at(12, lambda: setattr(desktop, 'size', FULL_HD))
+                self.assertTrue(self.start(), self.error())
+                self.assertEqual((desktop.resizes, self.told()), ([], told))
+                self.assertLess(desktop.now, limit)
+
     def test_waiting_for_a_task_costs_neither_an_attempt_nor_time(self):
         """改好后又变了回去，这时有任务接手：等多久都不算没改好，让开后照样能改第二次。"""
         desktop, leases = self.build(WUXGA, screen=WUXGA, titled=False), []
@@ -230,7 +240,7 @@ class WrongRatioStartTest(StartHarness):
                         self.at(12, lambda: setattr(desktop, 'size', FULL_HD))
                     self.assertEqual(self.start(), not on, self.error())
                     self.assertEqual(desktop.resizes, [])
-                    self.assertRegex(self.error(), '请先取消已暂停的任务，再点击开始' if on else '^$')
+                    self.assertRegex(self.error(), '请先取消已暂停的任务，或关掉实时辅助，再点击开始' if on else '^$')
                     self.assertEqual(desktop.now < 10, on)
 
     @unittest.skipIf(ok_start is None, '需要 ok-script')
@@ -304,6 +314,11 @@ class LiveSizeTest(StartHarness):
             self.look(.5 if count == 1 else 8)
             self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] * count)
             desktop.size = WUXGA
+        with acquire_window_lease():
+            desktop.size = FULL_HD
+            self.alerts.clear()
+            self.look(10)
+            self.assertEqual(self.alerts, [], '尺寸正确时不等，也不提醒')
 
     def test_window_is_held_during_every_correction(self):
         desktop, held = self.build(WUXGA, screen=WUXGA, titled=False), []
