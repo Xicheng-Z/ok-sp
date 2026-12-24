@@ -133,12 +133,17 @@ def _supply_marker(frame, x, y):
         return False
     if y < 55:
         return _lit_portal(frame,x) is not None
-    # 钩索菱形与天平在不同深度，经过仓库中心时会换侧。
+    # 钩索菱形与天平在不同深度，经过仓库中心时会换侧或偏高。
     for start in (x+32,x-85):
         side = frame[y-54:y+6,start:start+53,:3].astype('int16')
         b,g,r = (side[:,:,i] for i in range(3))
         purple = (b > 85) & (b > g+24) & (r > g+8)
         if purple.sum() >= 35:
+            return True
+    hook = frame[max(0, y-130):y+10, max(0, x-140):min(frame.shape[1], x+140), :3].astype('int16')
+    if hook.size:
+        hb, hg, hr = (hook[:, :, i] for i in range(3))
+        if ((hb > 85) & (hb > hg+24) & (hr > hg+8)).sum() >= 40 and _lit_portal(frame, x) is not None:
             return True
     # 钩索离屏后仍有天平和门槛。要求光带正对门名，中间为暗门洞，
     # 光带下方仍有暗边，避免把灯和仓库地板当成入口。
@@ -343,8 +348,8 @@ def _curtain_under_label(frame, x, y):
 
 
 def _opening_under_label(frame, x, y):
-    return any(abs(cx-x) <= max(22, width//4) and cy-y <= 160
-               for cx,cy,width in _gold_openings(frame, x-175, y+16, x+175, 1030, 40, 305))
+    return any(abs(cx-x) <= max(22, width//4) and cy-y <= 165
+               for cx,cy,width in _gold_openings(frame, x-175, y+16, x+175, 1030, 28, 305))
 
 
 _DOOR_NAMES = {'战斗':'战斗门', '精英战斗':'精英门', '菁英战斗':'精英门',
@@ -378,8 +383,15 @@ def _marker(frame, x, y, kind):
     if kind == '补给门' and _supply_marker(frame, x, y):
         return True
     # 电话旁角色可能挡住一半门槛。首领冠徽也有红白配色，须同时有同轴发光入口。
-    if kind == '首领门' and _battle_marker(frame,x,y) and _lit_portal(frame,x):
-        return True
+    if kind == '首领门' and _battle_marker(frame, x, y):
+        if _lit_portal(frame, x):
+            return True
+        sub = frame[y+18:min(frame.shape[0], y+280), max(0, x-80):min(frame.shape[1], x+80), :3].astype('int16')
+        if sub.size:
+            b, g, r = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+            glow = int(((r > 135) & (g > 100) & (r - b > 35)).sum())
+            if glow >= 260 and float((g < 90).mean()) >= 0.45:
+                return True
     if kind == '事件门' and _event_marker(frame, x, y):
         return True
     return _opening_under_label(frame, x, y) or _curtain_under_label(frame,x,y)
@@ -742,7 +754,9 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
             if track.recovering_lock and track.last_seen_x is not None:
                 portal = find_near_portal(frame, threshold=True)
                 if portal and abs(portal[0]-track.last_seen_x) <= 220:
-                    snapshot = track.kind, track.x, track.y, track.portal, track.close_approach, track.recovering_lock
+                    attrs = ('kind', 'x', 'y', 'portal', 'close_approach', 'recovering_lock')
+                    missing = object()
+                    snapshot = tuple(getattr(track, name, missing) for name in attrs)
                     track.kind = track.last_seen_kind or '光幕'
                     track.x, track.y = portal[:2]
                     track.portal = portal
@@ -752,7 +766,12 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
                     if follow:
                         track.door_stage = '脱遮后重见原门洞'
                         return follow
-                    track.kind, track.x, track.y, track.portal, track.close_approach, track.recovering_lock = snapshot
+                    for name, val in zip(attrs, snapshot):
+                        if val is missing:
+                            if hasattr(track, name):
+                                delattr(track, name)
+                        else:
+                            setattr(track, name, val)
                     return None
                 if not (portal and not (seen or any(groups.values())) and track.checked_side):
                     return None

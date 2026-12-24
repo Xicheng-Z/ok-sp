@@ -206,3 +206,17 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(913,533,983,599)] = 'F'
         self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
+
+    def test_entry_falls_back_to_renew_when_saved_run_exists(self):
+        self.frame.fill(0)
+        self.words.update({
+            (100, 29, 297, 98): entry.HOTEL + entry.LAYER,
+            (1430, 97, 1650, 138): entry.LAYER,
+            (1539, 953, 1742, 1026): '终止并结算',
+            (1635, 953, 1850, 1026): '续订客房',
+            (1430, 132, 1565, 174): '难度IV',
+        })
+        self.frame[972:1004, 1520:1580, :3] = (40, 40, 40)
+        self.frame[972:1004, 1648:1688, :3] = (150, 195, 220)
+        self.frame[972:1004, 1792:1832, :3] = (150, 195, 220)
+        self.assertEqual(self.read(), ('续订客房', (1742, 988)))

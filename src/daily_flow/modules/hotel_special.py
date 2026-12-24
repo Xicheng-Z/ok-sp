@@ -29,7 +29,11 @@ def stop_reason(frame, task) -> str | None:
         return None
 
     modal = _read(frame, task, *MODAL_TITLE)
-    if reason := MODALS.get(''.join(modal)):
+    modal_text = ''.join(modal)
+    claim_on = bool((getattr(task, 'config', None) or {}).get(CFG_CLAIM_REWARD, False))
+    if modal_text == '住宿激励' and claim_on:
+        return None
+    if reason := MODALS.get(modal_text):
         return reason
     if ''.join(_read(frame, task, *BATTLE_TITLE)) == '战斗失败':
         return '旅馆战斗失败，未终止结算或重新挑战'
@@ -162,6 +166,225 @@ def event_target(frame, task):
 
 
 EVENT_CONTINUE = ('关闭事件增益展示', (960, 950))
+BONUS_CONTINUE = ('关闭催化剂升级展示', (960, 950))
+BLANK_CONTINUE = ('点击空白处关闭', (960, 950))
+CATALYST_REFORGE = ('确认催化剂重塑', 'f')
+CFG_CLAIM_REWARD = '自动领取宝箱奖励'
+CFG_REWARD_MULT = '领奖倍率'
+REWARD_MULT_SINGLE = '单倍领取'
+REWARD_MULT_DOUBLE = '双倍领取'
+REWARD_MULT_OPTIONS = (REWARD_MULT_SINGLE, REWARD_MULT_DOUBLE)
+CFG_FOUR_FLOOR = '四层速刷'
+
+
+def catalyst_reforge_action(frame, task):
+    """识别「催化剂重塑」确认页，核实免费空费用栏与金色 F 确认按钮后按 F。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) != '催化剂重塑':
+        return None
+    if ''.join(_read(frame, task, 1345, 29, 1479, 87)) != '查看催化剂':
+        return None
+    if _read(frame, task, *CHOICE_COST):
+        return None
+    if ''.join(_read(frame, task, *CHOICE_LABEL)) != 'F确认':
+        return None
+    for x, r in ((1580, 1670), (1764, 1848)):
+        part = frame[972:1005, x:r, :3]
+        b, g, r_ = part.mean(axis=(0, 1))
+        if g <= 170 or r_ <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
+            return None
+    cx, cy = CHOICE_CONFIRM
+    if frame[cy-5:cy+6, cx-6:cx+7, :3].min() < 150:
+        return None
+    key = frame[976:1000, 1677:1703, :3].min(axis=2)
+    x, y, r, b = CHOICE_COST
+    if .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120:
+        return CATALYST_REFORGE
+    return None
+
+
+def blank_overlay_action(frame, task):
+    """通用空白点击关闭展示页（升级/进化 Bonus、事件奖励、连弹道具提示等）。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if any(_read(frame, task, *box) for box in (CHOICE_COST, CHOICE_LABEL)):
+        return None
+    if ''.join(_read(frame, task, *SUMMARY_TITLE)) in ('退房离店', '住宿中止', '战斗失败'):
+        return None
+    bottom = ''.join(_read(frame, task, 560, 840, 1360, 1060))
+    if any(word in bottom for word in ('购买', '确认', '消耗', '领取', '放弃', '退出', '挑战', '兑换')):
+        return None
+    if not any(word in bottom for word in ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白')):
+        return None
+    banner = ''.join(_read(frame, task, 820, 255, 1100, 335)).lower()
+    if 'bonus' in banner:
+        # 催化剂升级/进化页是全屏半透明暗底，背景可能透出上一页的标题残影；
+        # 已确认无费用、无确认按钮、非结算页且底部明确写出「点击空白处关闭」时直接放行。
+        return BONUS_CONTINUE
+    if ''.join(_read(frame, task, *ROOM_TITLE)) in ('纪念品选择', '礼宾卡选择', '催化剂选择', '商店', '补给商店'):
+        return None
+    modal = ''.join(_read(frame, task, *MODAL_TITLE))
+    if modal and any(word in modal for word in ('购买', '确认', '消耗', '提示', '退出', '放弃', '挑战', '兑换')):
+        return None
+    return BLANK_CONTINUE
+
+
+def bonus_continue(frame, task):
+    """催化剂升级展示页（Bonus / 点击空白处关闭），点击下方空白关闭。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if any(_read(frame, task, *box) for box in (MODAL_TITLE, CHOICE_COST, CHOICE_LABEL)):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) in ('纪念品选择', '礼宾卡选择', '催化剂选择', '商店', '补给商店'):
+        return None
+    if ''.join(_read(frame, task, *SUMMARY_TITLE)) in ('退房离店', '住宿中止', '战斗失败'):
+        return None
+    banner = ''.join(_read(frame, task, 820, 255, 1100, 335)).lower()
+    if 'bonus' not in banner:
+        return None
+    bottom = ''.join(_read(frame, task, 800, 850, 1120, 930))
+    if any(word in bottom for word in ('购买', '确认', '消耗', '领取', '放弃', '退出', '挑战', '兑换')):
+        return None
+    if any(word in bottom for word in ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白')):
+        return BONUS_CONTINUE
+    return None
+
+
+def reward_chest_marker(frame, task):
+    """识别 4/12、5/12、12/12 紫色悬浮宝箱「住宿激励」，兼容远近两种尺寸并避开角色蓝发干扰。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not callable(getattr(task, 'ocr', None)):
+        return None
+    import numpy as np
+    l, t, r, b_ = 260, 180, 1760, 620
+    boxes = task.ocr(frame=frame[t:b_, l:r, :3], threshold=.75, log=False, screenshot=False)
+    for word in boxes or ():
+        name = getattr(word, 'name', '')
+        if not isinstance(name, str) or '住宿激励' not in ''.join(name.split()):
+            continue
+        try:
+            cx = round(l + word.x + word.width / 2)
+            y_bot = round(t + word.y + word.height)
+        except (AttributeError, TypeError):
+            continue
+        x0, x1 = max(0, cx - 70), min(1920, cx + 70)
+        y0, y1 = min(1080, y_bot + 10), min(1080, y_bot + 125)
+        if y1 <= y0 or x1 <= x0:
+            continue
+        patch = frame[y0:y1, x0:x1, :3].astype('int16')
+        bb, gg, rr = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        mask = (bb > 125) & (bb > rr + 8) & (bb > gg + 5)
+        if int(mask.sum()) < 200:
+            continue
+        ys, xs = np.where(mask)
+        return int((xs.min() + xs.max()) // 2 + x0), int((ys.min() + ys.max()) // 2 + y0), int(xs.max() - xs.min() + 1)
+    return None
+
+
+def occluded_chest_door(frame, task):
+    """远处「住宿激励」宝箱正好挡住后方金色门洞时，返回宝箱中心以便靠近脱遮（不按 F）。"""
+    marker = reward_chest_marker(frame, task)
+    if not marker:
+        return None
+    cx, cy, width = marker
+    x0, x1 = max(0, cx - 55), min(1920, cx + 55)
+    y0, y1 = max(0, cy - 60), min(1080, cy + 75)
+    patch = frame[y0:y1, x0:x1, :3].astype('int16')
+    if patch.size == 0:
+        return None
+    bb, gg, rr = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    glow = int(((rr > 135) & (gg > 100) & (rr - bb > 35)).sum())
+    return marker if glow >= 450 else None
+
+
+def reward_chest_offset(marker):
+    x, _, width = marker
+    return x - max(710, 960 - round(width * 1.05))
+
+
+def reward_hud_visible(frame, task) -> bool:
+    """检查左侧任务栏是否出现「(可选)消耗精力换取奖励」。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    text = ''.join(_read(frame, task, 30, 290, 410, 400))
+    return '消耗精力' in text or '换取奖励' in text
+
+
+def reward_chest_action(frame, task, *, allow_interact=True):
+    """靠近 4/12、5/12、12/12 的「住宿激励」宝箱；allow_interact=True 时按 F 领奖，False 时抵达即返回 arrived。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) in ('纪念品选择', '礼宾卡选择', '催化剂选择', '商店', '补给商店'):
+        return None
+    inter = reward_interact_action(frame, task)
+    if inter:
+        return inter if allow_interact else ('已抵达紫箱', 'reward_arrived')
+    marker = reward_chest_marker(frame, task)
+    if not marker:
+        return None
+    if not allow_interact and marker[2] >= 130:
+        return '已抵达紫箱', 'reward_arrived'
+    offset = reward_chest_offset(marker)
+    if abs(offset) <= 95:
+        return '靠近住宿激励', 'reward_walk'
+    return '对准住宿激励', 'reward_left' if offset < 0 else 'reward_right'
+
+
+def reward_interact_action(frame, task):
+    """识别 4/12、12/12 等紫色宝箱中央 [F] 领奖交互（开关关闭时不调用）。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) in ('纪念品选择', '礼宾卡选择', '催化剂选择', '商店', '补给商店'):
+        return None
+    label = ''.join(_read(frame, task, 1020, 520, 1340, 600))
+    if not label or any(bad in label for bad in ('购买', '兑换', '支付', '退出', '退房')):
+        return None
+    if not any(ok in label for ok in ('住宿激励', '领取', '领奖', '开启宝箱', '查看奖励', '换取奖励')):
+        return None
+    key = ''.join(_read(frame, task, 913, 530, 983, 600))
+    if key == 'F' or (not key and 'F' in ''.join(_read(frame, task, 870, 505, 1310, 610))):
+        return '领取宝箱奖励', 'f'
+    return None
+
+
+def reward_confirm_action(frame, task):
+    """识别宝箱领奖确认弹窗（仅在开关开启后调用，按 UI「领奖倍率」点击单倍或双倍领取）。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not callable(getattr(task, 'ocr', None)):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) in ('纪念品选择', '礼宾卡选择', '催化剂选择', '商店', '补给商店'):
+        return None
+    body_top = ''.join(_read(frame, task, 420, 260, 1500, 660))
+    if any(bad in body_top for bad in ('购买', '重新挑战', '终止', '退出战斗')):
+        return None
+    if not any(ok in body_top for ok in ('住宿激励', '消耗精力获得住宿激励', '奖励', '获得', '宝箱', '领取')):
+        return None
+    wanted = (getattr(task, 'config', None) or {}).get(CFG_REWARD_MULT, REWARD_MULT_SINGLE)
+    if wanted not in REWARD_MULT_OPTIONS:
+        wanted = REWARD_MULT_SINGLE
+    # 实机弹窗按钮行：左「放弃」，中「x60 单倍领取」，右「x120 双倍领取」。
+    # 严格按设置匹配目标倍率，绝不点「放弃」或误点另一倍率。
+    area = (600, 620, 1480, 980)
+    l, t, r, b = area
+    boxes = task.ocr(frame=frame[t:b, l:r, :3], threshold=.80, log=False, screenshot=False)
+    has_mult_btn = False
+    fallback = None
+    for word in boxes or ():
+        text = getattr(word, 'name', '')
+        if not isinstance(text, str):
+            continue
+        text = ''.join(text.split())
+        try:
+            cx = round(l + word.x + word.width / 2)
+            cy = round(t + word.y + word.height / 2)
+        except (AttributeError, TypeError):
+            continue
+        if text in REWARD_MULT_OPTIONS:
+            has_mult_btn = True
+            if text == wanted:
+                return '确认领取奖励', (cx, cy)
+        elif fallback is None and text in ('确认', '领取', '确定', '换取'):
+            fallback = ('确认领取奖励', (cx, cy))
+    return None if has_mult_btn else fallback
 
 
 def event_continue(frame, task, *, hud_visible=False):
@@ -193,28 +416,168 @@ def event_continue(frame, task, *, hud_visible=False):
     return EVENT_CONTINUE
 
 
+EVENT_OPTIONS_AREA = (1000, 360, 1840, 880)
+EVENT_DIALOGUE_SPEAKER = (565, 816, 840, 868)
+EVENT_DIALOGUE_LINE = (570, 864, 1390, 990)
+EVENT_DIALOGUE_ADVANCE = (960, 1004)
+_EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
+_EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
+_EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
+_EVENT_OPTION_NOISE = frozenset({'', '米', 'F', 'ESC', 'esc'})
+_EVENT_PRICE_ONLY_RE = None
+
+
+def _is_price_or_noise_option(text: str) -> bool:
+    import re
+    global _EVENT_PRICE_ONLY_RE
+    if _EVENT_PRICE_ONLY_RE is None:
+        _EVENT_PRICE_ONLY_RE = re.compile(r'^[0-9０-９xX×/+\-.,，。·:\s]+$')
+    clean = text.strip()
+    if clean in _EVENT_OPTION_NOISE:
+        return True
+    if _EVENT_PRICE_ONLY_RE.fullmatch(clean):
+        return True
+    return any(w in clean for w in _EVENT_DANGER_OPTION_WORDS)
+
+
+def _read_event_options(frame, task) -> list[tuple[str, tuple[int, int]]]:
+    """扫描右侧选项区（x=1000..1840, y=360..880），返回按 y 排序的 (文本, 点击中心) 列表。"""
+    import cv2
+    if not callable(getattr(task, 'ocr', None)):
+        return []
+    l, t, r, b = EVENT_OPTIONS_AREA
+    crop = cv2.resize(frame[t:b, l:r, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    try:
+        boxes = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
+    except Exception:
+        return []
+    from unicodedata import normalize
+    raw_items: list[tuple[int, int, str]] = []
+    for word in boxes or ():
+        name = getattr(word, 'name', '')
+        if not isinstance(name, str):
+            continue
+        text = ''.join(normalize('NFKC', name).split())
+        if not text:
+            continue
+        try:
+            wx = float(word.x) / 2.0 + l
+            wy = float(word.y) / 2.0 + t
+            ww = float(word.width) / 2.0
+            wh = float(word.height) / 2.0
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if wh < 12 or wh > 72 or ww < 14:
+            continue
+        cx = int(round(wx + ww / 2.0))
+        cy = int(round(wy + wh / 2.0))
+        if not (1040 <= cx <= 1820 and 380 <= cy <= 865):
+            continue
+        raw_items.append((cy, cx, text))
+    if not raw_items:
+        return []
+    # 将同一水平行（中心 y 差 <= 22px）的碎词按 x 拼合，并过滤纯图标/纯数字噪音。
+    raw_items.sort(key=lambda item: (item[0], item[1]))
+    rows: list[list[tuple[int, int, str]]] = []
+    for item in raw_items:
+        if rows and abs(item[0] - rows[-1][0][0]) <= 22:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    merged: list[tuple[str, tuple[int, int]]] = []
+    for row in rows:
+        row.sort(key=lambda item: item[1])
+        text = ''.join(part[2] for part in row)
+        if _is_price_or_noise_option(text):
+            continue
+        avg_y = int(round(sum(part[0] for part in row) / len(row)))
+        avg_x = int(round(sum(part[1] for part in row) / len(row)))
+        merged.append((text, (max(1150, min(1760, avg_x)), max(390, min(860, avg_y)))))
+    return merged
+
+
+def _safe_dialogue_line(speaker: str, line: str) -> bool:
+    """安全边界：拒绝含消费/扣费指令及非事件 UI 标题的对白或弹窗。"""
+    if not speaker or not line:
+        return False
+    if any(bad in speaker for bad in _EVENT_REJECT_SPEAKERS):
+        return False
+    if any(w in line for w in _EVENT_DANGER_LINE_WORDS):
+        return False
+    # 「购买」只允许在明确属于随机事件叙事（如死神保险、盲盒）时通过，绝不在商店/确认弹窗放行。
+    if '购买' in line and not any(k in (speaker + line) for k in ('死神保险', '保险推销员', '礼品商店', '盲盒', '意外险', '代金券')):
+        return False
+    return True
+
+
+def _is_known_event_dialogue(speaker: str, line: str) -> bool:
+    """核对是否为希尔伯特旅馆随机事件对白，避免误点无关过场或弹窗。"""
+    from src.daily_flow.modules.hotel_event_strategy import (
+        ALL_SPEAKERS,
+        match_event,
+        normalize_event_text,
+    )
+    norm_sp = normalize_event_text(speaker)
+    if norm_sp in ('希尔伯特旅馆', '你'):
+        return True
+    if norm_sp in ALL_SPEAKERS:
+        return True
+    if any(len(s) >= 2 and (s in norm_sp or norm_sp in s) for s in ALL_SPEAKERS):
+        return True
+    return match_event((), speaker=speaker, line=line) is not None
+
+
 def phone_dialogue(frame, task, room):
-    """只处理本房接通电话后的对白，未知选项留给玩家。"""
+    """处理本房随机事件对白推进与选项决策（覆盖全部 40 事件 / 96 选项）。
+
+    兼容既有 `地狱厨神` 精确行校验测试；遇到其他事件时：
+    - 检测到右侧选项列表（>= 2 个非消费选项）则调用 `hotel_event_strategy.choose_event_option()`，
+      并通过 `task.info_set('旅馆事件策略', choice.reason)` 记录决策原因。
+    - 检测到处于当前房间进度下的已知事件 NPC / 旁白对白时，点击底部推进区推进对话。
+    - 严格拦截商店/消费/精力/确认弹窗等危险页面。
+    """
     if not room or getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
     counter = _read(frame, task, 36, 88, 213, 185)
     if sorted(counter) != sorted(('进度', f'{room[0]}/{room[1]}')):
         return None
-    speaker = ''.join(_read(frame, task, 565, 816, 840, 868))
-    line = ''.join(_read(frame, task, 570, 864, 1390, 990))
-    if not speaker or not line or any(w in line for w in ('消耗','支付','购买','扣除','花费','兑换')):
+    # 若当前是商店/终止确认等已知界面，绝不当作随机事件对白点击。
+    # 仅在模态框或明确商店/其他选卡页标题出现时拦截；注意 FreeSouvenirTests 夹具默认放了 '纪念品选择'
+    # 作为背景标题，因此只对商店和模态弹窗做前置短路。
+    if _read(frame, task, *MODAL_TITLE):
         return None
-    advance = (960, 1004)
+    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
+    if room_title in ('商店', '补给商店'):
+        return None
+    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
+    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
+    if not _safe_dialogue_line(speaker, line):
+        return None
+    advance = EVENT_DIALOGUE_ADVANCE
+
+    # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。
     if speaker == '地狱厨神' and '食肉者狂欢' in line and '减脂沙拉' in line and '您的选择是' in line:
-        # 同一句对白先显示介绍，再显示选项。先核对完整选项区，禁止凭序号猜测。
-        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878)).replace('減','减')
+        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878)).replace('減', '减')
         if rows in ('', '米'):
             return '电话对白·显示套餐选项', advance
         if rows == '食肉者狂欢减脂沙拉':
             first = ''.join(_read(frame, task, 1280, 488, 1710, 554))
-            second = ''.join(_read(frame, task, 1280, 555, 1710, 630)).replace('減','减')
-            if (first, second) == ('食肉者狂欢','减脂沙拉'):
-                return '电话对白·食肉者狂欢', (1430, 521)
+            second = ''.join(_read(frame, task, 1280, 555, 1710, 630)).replace('減', '减')
+            if (first, second) == ('食肉者狂欢', '减脂沙拉'):
+                from src.daily_flow.modules.hotel_event_strategy import choose_event_option
+                choice = choose_event_option(
+                    (first, second),
+                    speaker=speaker,
+                    line=line,
+                    team=getattr(task, '_hotel_team', None),
+                    preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
+                )
+                info_set = getattr(task, 'info_set', None)
+                if callable(info_set):
+                    info_set('旅馆事件策略', choice.reason)
+                target_pt = (1430, 521) if choice.index == 0 else (1430, 592)
+                picked_label = first if choice.index == 0 else second
+                return f'电话对白·{picked_label}', target_pt
         return None
     if speaker == '希尔伯特旅馆' and '客房的座机响了' in line:
         return '电话对白·接听', advance
@@ -226,6 +589,36 @@ def phone_dialogue(frame, task, room):
         return '电话对白·备餐', advance
     if speaker == '希尔伯特旅馆' and '香气扑鼻的烤肉' in line:
         return '电话对白·用餐', advance
+
+    # 2. 通用选项列表检测：拒绝在三选一卡片页上误扫选项；要求 >= 2 个有效选项且无价格/消费确认词。
+    if room_title in ('纪念品选择', '礼宾卡选择', '催化剂选择'):
+        return None
+    option_rows = _read_event_options(frame, task)
+    if len(option_rows) >= 2:
+        option_texts = [text for text, _ in option_rows]
+        from src.daily_flow.modules.hotel_event_strategy import choose_event_option
+        choice = choose_event_option(
+            option_texts,
+            speaker=speaker,
+            line=line,
+            team=getattr(task, '_hotel_team', None),
+            preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
+        )
+        # 安全边界：未知事件且没有任何启发式命中时，不盲点不明按钮。
+        if not choice.used_strategy and not _is_known_event_dialogue(speaker, line):
+            return None
+        picked_text, picked_pt = option_rows[choice.index]
+        # 若所选文本本身带显式危险消费词，放弃自动点击。
+        if any(w in picked_text for w in _EVENT_DANGER_OPTION_WORDS):
+            return None
+        info_set = getattr(task, 'info_set', None)
+        if callable(info_set):
+            info_set('旅馆事件策略', choice.reason)
+        return f'事件选项·{picked_text}', picked_pt
+
+    # 3. 通用事件对白推进：覆盖电话、女仆、客人、贵族、工人等全部已知事件 NPC 与旁白。
+    if _is_known_event_dialogue(speaker, line):
+        return f'事件对白·推进({speaker})', advance
     return None
 
 
@@ -335,12 +728,13 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
                 strategy = choice
 
     # 金色稀有度本身也会亮边，不能单看卡面颜色；同时核对按钮能否确认。
-    def lit_edge(x):
-        edge = light(x, 270, x+32, 403)
+    def lit_edge(x, r):
+        edge = light(x, 270, r, 403)
         # 细白光在缩放后只剩几列。核对沿纵向延伸的高光，排除局部金纹。
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))
-    edges = [lit_edge(x) for x in (338, 654, 784, 1111, 1237, 1577)]
+    edges = [lit_edge(x, r) for x, r in (
+        (338, 370), (654, 686), (784, 816), (1111, 1143), (1237, 1269), (1560, 1609))]
     other_edges = [v for i, v in enumerate(edges) if i // 2 != target_idx]
     if any(other_edges):
         return None
@@ -355,4 +749,81 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
         return '选择纪念品', point
     if button == '确认' and all(target_edges):
         return '确认纪念品', CHOICE_CONFIRM
+    return None
+
+
+def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「保留进度」。"""
+    shape = getattr(frame, 'shape', ())
+    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not callable(getattr(task, 'ocr', None))):
+        return None
+    title = ''.join(_read(frame, task, 40, 40, 380, 160))
+    if '暂停中' not in title:
+        return None
+    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
+    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
+    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
+    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+        return '保留进度', (210, 898)
+    return None
+
+
+ABORT_EXIT = ('退出住宿中止结算', (795, 989))
+
+
+def abort_summary_exit(frame, task):
+    """四层速刷点击「退出战斗」后进入的「住宿中止」结算页，点击左侧「退出」。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *SUMMARY_TITLE)) != '住宿中止':
+        return None
+    if (not _read(frame, task, *MODAL_TITLE)
+            and ''.join(_read(frame, task, 730, 952, 861, 1026)) == '退出'
+            and ''.join(_read(frame, task, 1050, 952, 1220, 1026)) == '重新挑战'):
+        return ABORT_EXIT
+    return None
+
+
+def pause_quit_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「退出战斗」。"""
+    shape = getattr(frame, 'shape', ())
+    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not callable(getattr(task, 'ocr', None))):
+        return None
+    title = ''.join(_read(frame, task, 40, 40, 380, 160))
+    if '暂停中' not in title:
+        return None
+    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
+    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
+    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
+    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+        return '退出战斗', (210, 987)
+    return None
+
+
+def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    """识别「退出战斗」后的二次确认弹窗，仅通过 OCR 定位确认/退出按钮。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not callable(getattr(task, 'ocr', None)):
+        return None
+    body = ''.join(_read(frame, task, 420, 260, 1500, 760))
+    if any(bad in body for bad in ('购买', '重新挑战', '消耗')):
+        return None
+    if not any(ok in body for ok in ('退出', '中止', '结算', '放弃')):
+        return None
+    area = (600, 620, 1480, 980)
+    l, t, r, b = area
+    boxes = task.ocr(frame=frame[t:b, l:r, :3], threshold=.80, log=False, screenshot=False)
+    for word in boxes or ():
+        text = getattr(word, 'name', '')
+        if not isinstance(text, str):
+            continue
+        text = ''.join(text.split())
+        if text in ('确认', '确定', '退出'):
+            try:
+                cx = round(l + word.x + word.width / 2)
+                cy = round(t + word.y + word.height / 2)
+            except (AttributeError, TypeError):
+                continue
+            return '确认退出战斗', (cx, cy)
     return None

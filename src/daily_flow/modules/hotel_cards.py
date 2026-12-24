@@ -103,15 +103,23 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
                 strategy = choice
 
     # 金色礼宾卡悬停时有大片金边，选中才有贯穿两侧的近白色光条。
-    # 金边闪烁时单列高光可超过半数行。冲突检查要求横向相邻的白光，
-    # 确认仍须同一目标两边都发亮，兼容缩放后的细白线。
-    edges = [light(x, 270, r, 403) for x, r in (
-        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1571, 1606))]
+    # 蓝/银色礼宾卡选中光边偏蓝白（min 通道较低但 b/g 通道高亮），兼容两种配色。
+    raw_edges = [frame[270:403, x:r, :3] for x, r in (
+        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1560, 1606))]
+    edges = [raw.min(axis=2) for raw in raw_edges]
     if kind == '礼宾卡':
         white = [edge > 220 for edge in edges]
         bright = [mask.any(axis=1).sum() for mask in white]
         conflict = [(mask[:,:-1] & mask[:,1:]).any(axis=1).sum() for mask in white]
         dark_limit, lit_limit = 50, 65
+        if selected_x is not None and button == '确认' and min(bright[target_idx*2], bright[target_idx*2+1]) <= lit_limit:
+            # 若目标卡是蓝/银色卡且其它卡无明确白光冲突，用蓝白通道复核选中态，避免因配色卡死。
+            other_white = [conflict[i] for i in range(6) if i // 2 != target_idx]
+            if max(other_white) <= dark_limit:
+                b_lit = [((raw[:, :, 0] > 180) & (raw[:, :, 1] > 180)).any(axis=1).sum()
+                         for raw in raw_edges[target_idx*2:target_idx*2+2]]
+                if min(b_lit) >= 10 and max(b_lit) >= 35:
+                    bright[target_idx*2], bright[target_idx*2+1] = lit_limit + 1, lit_limit + 1
     else:
         bright = [(edge > 179).sum() for edge in edges]
         conflict = bright

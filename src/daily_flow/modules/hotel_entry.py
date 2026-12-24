@@ -237,7 +237,10 @@ def entry_action(frame, task, hit):
     header = _text(frame,task,(100,29,297,98))
     if HOTEL in header and TODO_TITLE not in header:
         if LAYER in header:
-            return _registration(frame, task)
+            reg = _registration(frame, task)
+            if reg is not None:
+                return reg
+            return renew_action(frame, task)
         if (_text(frame,task,(1115,947,1350,1011)) == LAYER
                 and '每周报酬' in _text(frame,task,(72,285,235,356))):
             return '选择辉煌岁月层级', (1235,981)
@@ -277,3 +280,44 @@ def room_start(frame, task):
         return False
     # 红毯上孤立的 F 常被 OCR 丢弃。仅在漏读时用完整交互条补证，冲突键不放行。
     return _prompt_key_f(frame, task, '开启战斗')
+
+
+def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | None:
+    """保留进度后的旅馆登记页，严格核对「续订客房」亮金按钮后再点击重进。"""
+    shape = getattr(frame, 'shape', ())
+    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not callable(getattr(task, 'ocr', None))):
+        return None
+    header = _text(frame, task, (100, 29, 297, 98))
+    if HOTEL not in header or LAYER not in header:
+        return None
+    if _text(frame, task, (1430, 97, 1650, 138)) != LAYER:
+        return None
+    if expected:
+        title = _text(frame, task, (1430, 132, 1565, 174))
+        if title in ('', '难度'):
+            title = _text(frame, task, (1428, 134, 1530, 176))
+        if not difficulty.title_matches(frame, title, expected):
+            return None
+    if _text(frame, task, (1635, 953, 1850, 1026)) != '续订客房':
+        return None
+    # 左侧「终止并结算」是深底；只允许点击右侧两翼均亮金的「续订客房」。
+    if frame[972:1004, 1520:1580, :3].min(axis=2).mean() > 110:
+        return None
+    for x0, x1 in ((1648, 1688), (1792, 1832)):
+        wing = frame[972:1004, x0:x1, :3]
+        if wing.min(axis=2).mean() < 115 or wing[:, :, 1].mean() < 155:
+            return None
+    return '续订客房', (1742, 988)
+
+
+def renew_tier(frame, task) -> str | None:
+    """读取续订客房界面当前锁定的难度档位，要求高亮槽与右侧标题一致。"""
+    slots = difficulty.read_slots(frame)
+    if not slots:
+        return None
+    selected, _ = slots
+    title = _text(frame, task, (1430, 132, 1565, 174))
+    if title in ('', '难度'):
+        title = _text(frame, task, (1428, 134, 1530, 176))
+    return selected if difficulty.title_matches(frame, title, selected) else None

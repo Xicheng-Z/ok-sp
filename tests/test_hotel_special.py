@@ -221,3 +221,97 @@ class FreeSouvenirTests(TestCase):
         self.assertIsNone(self.read())
         self.select()
         self.assertIsNone(self.read())
+
+    def test_bonus_evolution_overlay_ignores_faded_background_title(self):
+        self.labels.clear()
+        self.labels.update({
+            (560, 840, 1360, 1060): ('点击空白处关闭',),
+            (820, 255, 1100, 335): ('Bonus',),
+            special.ROOM_TITLE: ('催化剂选择',),
+            special.MODAL_TITLE: ('残影',),
+        })
+        self.assertEqual(special.blank_overlay_action(self.frame, self.task), special.BONUS_CONTINUE)
+        # 若仍存在费用栏或结算标题，必须拒绝关闭。
+        with patch.dict(self.labels, {special.CHOICE_COST: ('60',)}):
+            self.assertIsNone(special.blank_overlay_action(self.frame, self.task))
+        with patch.dict(self.labels, {special.SUMMARY_TITLE: ('退房离店',)}):
+            self.assertIsNone(special.blank_overlay_action(self.frame, self.task))
+        # 普通非 Bonus 空白弹窗仍拒绝遗留的催化剂选择标题。
+        with patch.dict(self.labels, {(820, 255, 1100, 335): ()}):
+            self.assertIsNone(special.blank_overlay_action(self.frame, self.task))
+
+    def test_catalyst_reforge_confirms_with_f_and_rejects_cost(self):
+        self.labels.clear()
+        self.labels.update({
+            special.ROOM_TITLE: ('催化剂重塑',),
+            (1345, 29, 1479, 87): ('查看催化剂',),
+            special.MODAL_TITLE: ('M',),
+            special.CHOICE_LABEL: ('F', '确认'),
+        })
+        self.frame[888:951, 1550:1880] = 30
+        self.frame[972:1005, 1580:1670] = (198, 227, 239)
+        self.frame[972:1005, 1764:1848] = (143, 194, 214)
+        cx, cy = special.CHOICE_CONFIRM
+        self.frame[cy-5:cy+6, cx-6:cx+7] = (190, 220, 235)
+        self.frame[976:1000, 1677:1703] = 200
+        self.frame[976:990, 1677:1703] = 40
+        self.assertEqual(special.catalyst_reforge_action(self.frame, self.task), special.CATALYST_REFORGE)
+        with patch.dict(self.labels, {special.CHOICE_COST: ('60',)}):
+            self.assertIsNone(special.catalyst_reforge_action(self.frame, self.task))
+
+    def test_reward_modal_allows_single_claim_only_when_enabled(self):
+        self.labels.clear()
+        self.labels.update({
+            special.MODAL_TITLE: ('住宿激励',),
+            (420, 260, 1500, 660): ('消耗精力获得住宿激励',),
+        })
+        self.task.ocr = lambda *a, **k: [
+            SimpleNamespace(name='放弃', x=0, y=120, width=56, height=35),
+            SimpleNamespace(name='单倍领取', x=357, y=124, width=97, height=31),
+            SimpleNamespace(name='双倍领取', x=706, y=125, width=97, height=31),
+        ]
+        # 开关关闭：必须停下，不领奖。
+        self.task.config = {special.CFG_CLAIM_REWARD: False}
+        self.assertIn('60/120', special.stop_reason(self.frame, self.task))
+        # 开关开启且默认「单倍领取」：点击单倍领取，绝不点「放弃」或「双倍领取」。
+        self.task.config = {special.CFG_CLAIM_REWARD: True}
+        self.assertIsNone(special.stop_reason(self.frame, self.task))
+        self.assertEqual(special.reward_confirm_action(self.frame, self.task), ('确认领取奖励', (1006, 760)))
+        # 切换「双倍领取」：点击双倍领取；若 OCR 未读到目标倍率则返回 None，不误点单倍领取。
+        self.task.config = {
+            special.CFG_CLAIM_REWARD: True,
+            special.CFG_REWARD_MULT: special.REWARD_MULT_DOUBLE,
+        }
+        self.assertEqual(special.reward_confirm_action(self.frame, self.task), ('确认领取奖励', (1354, 760)))
+        self.task.ocr = lambda *a, **k: [
+            SimpleNamespace(name='放弃', x=0, y=120, width=56, height=35),
+            SimpleNamespace(name='单倍领取', x=357, y=124, width=97, height=31),
+        ]
+        self.assertIsNone(special.reward_confirm_action(self.frame, self.task))
+        with patch.dict(self.labels, {special.CHOICE_LABEL: ('F',)}):
+            self.assertIsNone(special.catalyst_reforge_action(self.frame, self.task))
+
+    def test_pause_quit_action_requires_full_menu(self):
+        self.labels.clear()
+        self.labels.update({
+            (40, 40, 380, 160): ('暂停中',),
+            (100, 770, 360, 845): ('继续',),
+            (100, 855, 360, 935): ('保留进度',),
+            (100, 945, 360, 1020): ('退出战斗',),
+        })
+        self.assertEqual(special.pause_quit_action(self.frame, self.task), ('退出战斗', (210, 987)))
+        with patch.dict(self.labels, {(100, 945, 360, 1020): ('返回',)}):
+            self.assertIsNone(special.pause_quit_action(self.frame, self.task))
+
+    def test_abort_summary_exit_matches_only_left_exit(self):
+        self.labels.clear()
+        self.labels.update({
+            special.SUMMARY_TITLE: ('住宿中止',),
+            (730, 952, 861, 1026): ('退出',),
+            (1050, 952, 1220, 1026): ('重新挑战',),
+        })
+        self.assertEqual(special.abort_summary_exit(self.frame, self.task), special.ABORT_EXIT)
+        with patch.dict(self.labels, {special.SUMMARY_TITLE: ('退房离店',)}):
+            self.assertIsNone(special.abort_summary_exit(self.frame, self.task))
+        with patch.dict(self.labels, {(1050, 952, 1220, 1026): ('确认',)}):
+            self.assertIsNone(special.abort_summary_exit(self.frame, self.task))

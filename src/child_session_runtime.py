@@ -842,7 +842,7 @@ class ChildInputBase:
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ("space",):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
-        elif keys == ("f",):
+        elif keys in (("f",), ("esc",)):
             allowed = seconds == .06 and release_when is None
         elif keys in (("a",), ("d",)):
             allowed = seconds == .12 and release_when is None
