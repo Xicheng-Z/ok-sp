@@ -2711,6 +2711,29 @@ class RecoveryOffscreenTests(Fixture):
         page.open_button.click()
         self.assertEqual(self.overview()._manager.list.count(), 1)
 
+    def test_page_shows_empty_records_and_read_error_states(self):
+        page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertEqual((page.state.tone, page.open_button.isHidden(), page.records_text()), ('success', True, ''))
+        self.write_all()
+        self.write('daily-pending-coffee.json', b'{broken')
+        page.refresh()
+        self.assertEqual((page.state.tone, page.open_button.isHidden()), ('warning', False))
+        rows = list(page.records.rows)
+        self.assertEqual(len(rows), 4)
+        text = page.records_text()
+        for record in _journal_module.list_pending_records(self.journal):
+            for part in (record.title, record.scope, record.status):  # 是什么、挡住什么、什么状态都要看得到
+                self.assertIn(part, text)
+        self.assertEqual({row.control.property('tone') for row in rows}, {'warning', 'danger'})
+        page.refresh()
+        self.assertEqual(page.records.rows, rows)  # 内容没变时不重建，定时刷新不闪
+        page.refresh([], '无法读取待核验记录（PermissionError）。请检查权限。')
+        self.assertEqual((page.state.tone, page.open_button.isHidden(), page.records_text()), ('danger', True, ''))
+        self.assertIn('请检查权限', page.hint.text())
+        page.refresh()
+        self.assertEqual((page.state.tone, len(page.records.rows)), ('warning', 4))
+
     def test_watch_refreshes_page_and_reports_read_errors(self):
         from PySide6.QtWidgets import QLabel
         overview = self.overview()
