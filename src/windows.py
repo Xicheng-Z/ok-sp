@@ -351,7 +351,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from PySide6.QtCore import QStandardPaths
     from ok import og
     from ok.core.events import communicate
-    from src.daily_flow.actions import default_lease_manager
+    from src.daily_flow.actions import LeaseBusy, acquire_window_lease
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
     from src.game_start import LauncherPlay, check_launch_install, request_start
@@ -538,12 +538,17 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 if (getattr(window, 'hwnd', 0) == target.hwnd
                         and getattr(window, 'pos_valid', False)
                         and _capture_ready(capture, window)):
-                    if step == RESIZE and default_lease_manager().held:
-                        reason = '实时辅助正在操作游戏，等它让开后再调整窗口。'
-                    elif step == RESIZE and sizing.window_agrees(window, target):
-                        resize_client(target, window)
-                        previous = None
-                    elif step == RESIZE or not sizing.confirm(
+                    if step == RESIZE:
+                        try:
+                            with acquire_window_lease():  # 调整期间占住窗口，实时辅助不能中途接手
+                                if sizing.window_agrees(window, target):
+                                    resize_client(target, window)
+                                    previous = None
+                                else:
+                                    reason = sizing.reason
+                        except LeaseBusy:
+                            reason = '实时辅助正在操作游戏，等它让开后再调整窗口。'
+                    elif not sizing.confirm(
                             window, target, lambda: capture.get_frame(busy_wait=1)):
                         reason = sizing.reason
                     else:

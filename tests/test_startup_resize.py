@@ -330,6 +330,31 @@ class SmallWindowTest(StartHarness):
                 self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] if released else [])
         self.assertRegex(self.error(), '超时.*实时辅助正在操作游戏')
 
+    def test_a_helper_cannot_take_over_during_the_resize(self):
+        """从核对窗口到调整完成都占住窗口，实时辅助中途接手会被拒绝；之后立即让出。"""
+        from src.daily_flow.actions import LeaseBusy, acquire_window_lease, default_lease_manager
+        from src.startup_resize import StartupResize
+        desktop, tried = self.build(SMALL, resize=FULL_HD), []
+
+        def take():
+            try:
+                acquire_window_lease().release()
+                tried.append('taken')
+            except LeaseBusy:
+                tried.append('busy')
+        agrees = StartupResize.window_agrees
+
+        def checked(sizing, *args):
+            if not desktop.resizes:  # 调整之后的核对不占窗口
+                take()
+            return agrees(sizing, *args)
+        desktop.after_resize = take
+        with patch.object(StartupResize, 'window_agrees', checked):
+            self.assertTrue(self.start(), self.error())
+        self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
+        self.assertEqual(tried, ['busy', 'busy'])  # 核对时、调整刚完成时
+        self.assertFalse(default_lease_manager().held)
+
     def test_a_auto_resize_picks_first_size_that_fits(self):
         for screen, scale, expected in (((2560, 1440), 1, FULL_HD), ((1920, 1080), 1, (1600, 900)),
                                         ((1920, 1080), 1.5, (1600, 900)), ((1536, 864), 1, (1366, 768)),

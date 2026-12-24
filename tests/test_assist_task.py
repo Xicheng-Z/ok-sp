@@ -41,6 +41,17 @@ class AssistTests(unittest.TestCase):
         self.run_twice(task, idle=.2)
         self.assertEqual(task.engaged, 0)
 
+    def test_waits_while_a_start_is_resizing_the_window(self):
+        """启动正在调整窗口时先让开，不当成故障关掉开关；调整完照常接手。"""
+        from src.daily_flow.actions import acquire_window_lease
+        task = Probe()
+        with acquire_window_lease():
+            self.assertEqual(self.run_twice(task), (False, True))
+        self.assertEqual(task.engaged, 0)
+        self.assertIn('先让开', task.info['状态'])
+        self.run_twice(task)
+        self.assertEqual(task.engaged, 1)
+
     def test_player_input_or_covered_window_only_steps_aside(self):
         for error in (blocked('所选窗口不在前台，已停止输入。'), RuntimeError('检测到手动技能按键，停止战斗任务'),
                       RuntimeError('限时战斗任务达到总超时')):
