@@ -91,7 +91,7 @@ class VineTask(_ActivityTask):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或已解锁挑战启动，优先续局。默认不领奖。按住 F10 停止。'
         self.instructions = ('从大世界、主菜单或当前已解锁挑战启动，优先续局。默认不领奖；'
-                             '领奖每次消耗 5 点空闲行程，失败结算也会领取。局内线索商店只用本局线索，不刷新、不消耗行程。'
+                             '「领取次数」按份数计，每份消耗 5 点空闲行程，一次可领多份，失败结算也会领取。局内线索商店只用本局线索，不刷新、不消耗行程。'
                              '出售知情者不可撤销。按住 F10 停止。')
         from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
         from src.daily_flow.modules.vine_sale import SALE_OPTION
@@ -107,7 +107,7 @@ class VineTask(_ActivityTask):
             [POLICY_OPTION, SHOP_OPTION, SALE_OPTION, AUTO_ROLE_OPTION, vine.PAID_ADVANCE_OPTION,
              vine.RETRY_OPTION, NEXT, LAST, TIMEOUT],
             descriptions={
-                CLAIMS: '0 不领奖，每份消耗 5 点行程。',
+                CLAIMS: '按份数计，0 不领奖，每份消耗 5 点行程。',
                 POLICY_OPTION: '默认 E_s。',
                 SHOP_OPTION: '只用本局线索，不刷新商店，不消耗行程。',
                 SALE_OPTION: '出售不可撤销。',

@@ -16,6 +16,8 @@ SHARE_MINUS = None
 MINUS_AREA = (560, 480, 1360, 880)
 # 提交前标价或行程读数短暂缺失时，最多再取几帧新画面复读（#66）。只在未发送领奖前使用。
 REREADS = 3
+# 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
+REGEN = 1
 # 每次点「－」后等待读数更新的新帧数上限。
 ADJUST_READS = 10
 OUTCOMES = ('竞秘失败', '竞秘胜利', '竞秘成功')
@@ -28,7 +30,9 @@ REASONS = {
     'round_win': '当前是回合胜利，不是整局结算',
     'unstable': '整局结算未稳定',
     'energy': '空闲行程不足 5 点',
-    'price': '标价与份数不符（每份 5 点）',
+    'price': '标价与份数不符，每份 5 点',
+    'page': '整页复读与局部读数不一致',
+    'page_missing': '整页复读没有读出份数和标价，无法印证',
     'claimed': '本局奖励已领取',
     'receipt': '提交后回执不明',
     'unknown': '证据不足，无法确认领奖页',
@@ -37,8 +41,8 @@ REASONS = {
     'no_minus': '需要先减少份数，但还没有核对过调整按钮的画面',
     'adjust': '调整份数后读数不符',
 }
-# 仅这两类在提交前复读新帧；其余原因当帧即停。
-TRANSIENT = ('price_missing', 'energy_missing')
+# 仅这几类在提交前复读新帧；其余原因当帧即停。
+TRANSIENT = ('price_missing', 'energy_missing', 'page_missing')
 
 
 class Reason(str):
@@ -90,7 +94,7 @@ class RewardUncertain(RuntimeError):
 
 def _unsent(reason, note=''):
     detail = getattr(reason, 'detail', '')
-    return Claim(0, NOT_SUBMITTED, str(reason), f"{NOT_SUBMITTED}：{REASONS[reason]}{f'（{detail}）' if detail else ''}{note}")
+    return Claim(0, NOT_SUBMITTED, str(reason), f"{NOT_SUBMITTED}：{REASONS[reason]}{f'：{detail}' if detail else ''}{note}")
 
 
 def _round_win(hit):
@@ -113,15 +117,22 @@ def _paid_shares(words):
     return amount // AMOUNT if amount % AMOUNT == 0 else 0
 
 
-def _confirmed_by_page(frame, task, preview):
-    """整页读数印证。单份只在整页读出相反数字时拒绝，沿用原流程；多份须整页也读出完全相同的份数和标价。"""
-    from src.daily_flow.modules.vine_skip import page_preview
-    if not callable(getattr(task, 'ocr', None)):
-        return preview.selected == 1
-    page = page_preview(frame, task)
-    if preview.selected > 1:
-        return page == preview
-    return page.selected in (None, 1) and page.cost in (None, COST)
+def _page_doubt(frame, task, preview):
+    """用整页复读印证局部读数，返回原因代码；印证成立时返回 None。
+
+    局部裁切可能让份数和标价同时少一位，仍然互相对得上（15/15、75 读成 1/15、5）。整页读出不同数字即冲突；
+    多份须份数、总数、标价都读出，单份至少读出份数或标价之一。都没读出只算暂缺，由调用方取新帧。"""
+    from src.daily_flow.modules.vine_skip import Preview, page_preview
+    page = page_preview(frame, task) if callable(getattr(task, 'ocr', None)) else Preview(None, None, None)
+    many = preview.selected > 1
+    pairs = [(preview.selected, page.selected), (preview.cost, page.cost)] + ([(preview.total, page.total)] if many else [])
+    both = f'局部{preview}；整页{page}'
+    if any(other is not None and other != mine for mine, other in pairs):
+        return Reason('page', both)
+    confirmed = [other is not None for _, other in pairs]
+    if not (all(confirmed) if many else any(confirmed)):
+        return Reason('page_missing', both)
+    return None
 
 
 def _preview_reason(frame, task, quantity, read):
@@ -192,14 +203,17 @@ def read_reward(frame, task, hit, *, why=None, many=False):
     if not coin and not failed and energy >= COST:
         from src.daily_flow.modules.vine_skip import FEE, parse_preview, result_action
         quantity = ''.join(_read(frame,task,899,574,1026,628))
-        if (re.fullmatch(r'1/[1-9][0-9]{0,2}',quantity) and result_action(frame,task)=='skip'
-                and _confirmed_by_page(frame, task, parse_preview(quantity, f'消耗:{COST}'))):
-            return Reward('ready',title[0],energy,(1330,989))
-        if re.fullmatch(r'[1-9][0-9]{0,2}/[1-9][0-9]{0,2}', quantity) and not quantity.startswith('1/'):
+        if re.fullmatch(r'1/[1-9][0-9]{0,2}',quantity) and result_action(frame,task)=='skip':
+            reason = _page_doubt(frame, task, parse_preview(quantity, f'消耗:{COST}'))
+            if reason is None:
+                return Reward('ready',title[0],energy,(1330,989))
+        elif re.fullmatch(r'[1-9][0-9]{0,2}/[1-9][0-9]{0,2}', quantity) and not quantity.startswith('1/'):
             shown = parse_preview(quantity, ''.join(_read(frame, task, *FEE)))
-            if shown.agrees and result_action(frame, task) == 'skip' and _confirmed_by_page(frame, task, shown):
-                minus = SHARE_MINUS(frame, task, hit) if SHARE_MINUS else None
-                return Reward('ready', title[0], energy, (1330, 989), shown.selected, shown.total, minus)
+            if shown.agrees and result_action(frame, task) == 'skip':
+                reason = _page_doubt(frame, task, shown)
+                if reason is None:
+                    minus = SHARE_MINUS(frame, task, hit) if SHARE_MINUS else None
+                    return Reward('ready', title[0], energy, (1330, 989), shown.selected, shown.total, minus)
         if why is not None and reason is None:
             reason = _preview_reason(frame, task, quantity, _read)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
@@ -284,6 +298,17 @@ def _reduce(task, native, observe, check, view, goal):
     return view
 
 
+def _receipt(after, expected, risen):
+    """到账画面是否证明恰好领取了预期份数。
+
+    道具数量读出时须恰为预期份数，行程恰好少掉费用，或另外自然恢复了 REGEN 点（含点击前已看到的）。
+    数量写法未识别（shares 为 0）时只认行程恰好少掉费用，不容许自然恢复。"""
+    gained = after.energy - expected.energy
+    if after.shares == expected.shares:
+        return gained in ({REGEN} if risen else {0, REGEN})
+    return after.shares == 0 and gained == risen == 0
+
+
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """返回 Claim：0 为未提交（带原因），正数为已核验的消耗点数（份数 × COST）。
     已提交但未核验时抛出 RewardUncertain。budget 是本轮剩余授权点数。
@@ -357,6 +382,24 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         raise RuntimeError('红藤领奖记录缺失，未提交')
     # 记录已写入：此后任何异常都按已提交待核验处理，保留记录，不重发。
     detail = '提交过程中断'
+    # 空闲行程会自然恢复。从首次读数到核验回执，合计只允许多出 REGEN 点；减少或多出更多都不算。
+    risen = 0
+
+    def unchanged():
+        """点击前复核：份数、标价等读数须与提交依据相同。整页或标价暂时读不出时只取新帧再看。"""
+        nonlocal risen
+        for _ in range(REREADS):
+            why = []
+            now = observe(why)
+            if now is not None or not (why and why[-1] in TRANSIENT):
+                break
+            task.sleep(.06)
+        if now == before:
+            return risen == 0
+        if now == replace(before, energy=before.energy+REGEN):
+            risen = REGEN
+            return True
+        return False
 
     def input_guard():
         nonlocal detail
@@ -364,7 +407,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if not enabled(count):
             detail = '点击前领奖授权或上限变化'
             raise RuntimeError('已关闭红藤领奖或预算变化')
-        if isinstance(getattr(native, 'point', None), tuple) and observe() != before:
+        if isinstance(getattr(native, 'point', None), tuple) and not unchanged():
             detail = '点击前复核画面变化'
             raise RuntimeError('领奖页、价格或行程在点击前变化，未提交')
 
@@ -379,16 +422,14 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         for _ in range(20):
             task.sleep(.10)
             after = observe(**({'many': True} if count > 1 else {}))
-            if count > 1 and after and after.state == 'paid':
-                if after.energy == before.energy:
-                    after = None        # 行程数字还没更新
-                elif after.shares == 0 and after.energy == expected.energy:
-                    after = expected    # 道具数量写法未识别，以行程恰好扣减本次费用为准
-            if after and (after.outcome != before.outcome or
-                          (after.state == 'paid' and (after.energy != expected.energy or after.shares != count))):
+            if count > 1 and after and after.state == 'paid' and (
+                    0 <= after.energy-before.energy <= REGEN                                # 行程数字还没更新
+                    or after.shares == 0 and after.energy == expected.energy+REGEN):        # 道具数量可能还没显示完
+                after = None
+            if after and (after.outcome != before.outcome or after.state == 'paid' and not _receipt(after, expected, risen)):
                 detail = '回执与预期不符（胜负、份数或行程扣减）'
                 raise RuntimeError('整局结算或行程扣减不一致')
-            if after == expected and prior == after:
+            if after and after.state == 'paid' and prior == after:
                 journal.confirm(token, plan.expected_effect)
                 return Claim(before.cost, VERIFIED, None,
                              f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}')

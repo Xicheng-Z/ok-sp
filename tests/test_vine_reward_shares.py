@@ -4,10 +4,12 @@
 时钟和点击是替身，读数按 tests.test_vine_skip.Page 的坐标给出。不证明实机份数、跳过或到账。
 「－」按钮没有画面，默认不启用；减少份数的用例用假的按钮位置核对流程，坐标不代表实机。
 """
+import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -44,7 +46,7 @@ def received(energy, amount='5000'):
 
 
 class Misread(Page):
-    """局部放大读数与整页读数不同的预览：local 只替换局部读到的份数和标价。"""
+    """局部放大读数与整页读数不同的预览：page 是整页读到的内容，local 只替换局部读到的份数和标价。"""
 
     def __init__(self, page, quantity, fee):
         self.__dict__.update(page.__dict__)
@@ -98,7 +100,9 @@ class Settlement(Game):
         if isinstance(page, Dial):
             page = page.page()
         if self.native.point is not None and self.hover:
-            page = self.hover       # 指针已落位、点击发送前取到的画面
+            page = self.hover       # 指针已落位、点击发送前取到的画面，列表为逐帧依次给出
+            if isinstance(page, list):
+                page = page.pop(0) if len(page) > 1 else page[0]
         if page == 'win_summary':           # 整局胜利后的统计页，点击空白进入结算
             page = Page()
             page.marks = dict.fromkeys(('summary_score', 'summary_type', 'summary_blank'), .9)
@@ -165,6 +169,7 @@ class SharesCase(unittest.TestCase):
         self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
 
     def game(self, settings, *pages, after=()):
+        gc.collect()        # 替身之间互相引用，不及时回收会留下大量整帧画面
         game = Settlement(self.journal, [*START, *pages, *after], **{vine.RETRY_OPTION: 0, **settings}).play()
         self.assertEqual(game.keys[:4], START)
         game.keys = game.keys[4:]
@@ -195,8 +200,8 @@ class PreviewTests(unittest.TestCase):
 
     def test_text_carries_both_numbers_the_cost_and_any_disagreement(self):
         for seen, text in ((Preview(15, 15, 75), '已选 15/15 份、标价 75 点空闲行程'),
-                           (Preview(1, 15, 75), '已选 1/15 份、标价 75 点空闲行程（与份数不一致，应为 5 点）'),
-                           (Preview(15, 8, 75), '已选 15/8 份、标价 75 点空闲行程（选中份数超过总份数，读数有误）'),
+                           (Preview(1, 15, 75), '已选 1/15 份、标价 75 点空闲行程，与份数不一致，应为 5 点'),
+                           (Preview(15, 8, 75), '已选 15/8 份、标价 75 点空闲行程，选中份数超过总份数，读数有误'),
                            (Preview(15, 15, None), '已选 15/15 份、标价未读出'),
                            (Preview(None, None, 75), '份数未读出、标价 75 点空闲行程')):
             self.assertEqual(str(seen), text)
@@ -320,8 +325,8 @@ class ClaimTests(SharesCase):
                     self.assertIn(f'应减到 {goal} 份', cause.reason)
 
     def test_unproven_reading_is_not_claimed(self):
-        for page, text in ((preview('1/15', '消耗:75'), '已选 1/15 份、标价 75 点空闲行程（与份数不一致，应为 5 点）'),
-                           (preview('15/15', '消耗:5'), '已选 15/15 份、标价 5 点空闲行程（与份数不一致，应为 75 点）'),
+        for page, text in ((preview('1/15', '消耗:75'), '已选 1/15 份、标价 75 点空闲行程，与份数不一致，应为 5 点'),
+                           (preview('15/15', '消耗:5'), '已选 15/15 份、标价 5 点空闲行程，与份数不一致，应为 75 点'),
                            (preview('15/15', '消耗:15'), '应为 75 点'),
                            (preview('8/8', '消耗:4'), '应为 40 点'), (preview('15/8', '消耗:75'), '选中份数超过总份数'),
                            (preview('1/15', '消耗:5', energy=4), '空闲行程不足 5 点'),
@@ -343,12 +348,119 @@ class ClaimTests(SharesCase):
                            (('18/36', '消耗:90'), ('8/36', '消耗:40')), (('15/15', '消耗:75'), ('1/15', '消耗:75')),
                            (('15/15', '消耗:75'), ('15/15', '消耗:15')), (('15/15', '消耗:75'), ('15/15', '消耗:5')),
                            (('15/15', None), ('1/15', '消耗:5')), ((None, '消耗:75'), ('1/15', '消耗:5')),
-                           ((None, None), ('8/15', '消耗:40')), (('8/15', None), ('8/15', '消耗:40'))):
+                           ((None, None), ('8/15', '消耗:40')), (('8/15', None), ('8/15', '消耗:40')),
+                           # 局部两个数都少一位、整页又什么都没读出：单份也不领取。
+                           ((None, None), ('1/15', '消耗:5'))):
             for count in (1, 10):
                 with self.subTest(true=true, seen=seen, count=count):
                     game = self.game(self.claims(count), Misread(preview(*true), *seen), received(200), after=['challenge'])
                     self.assertEqual(game.keys, [])
                     self.assert_nothing_spent(game)
+
+    def test_disagreement_and_missing_second_reading_are_explained(self):
+        for page, seen, code, text in (
+                (('15/15', '消耗:75'), ('1/15', '消耗:5'), '整页复读与局部读数不一致',
+                 '局部已选 1/15 份、标价 5 点空闲行程；整页已选 15/15 份、标价 75 点空闲行程'),
+                (('8/15', '消耗:45'), ('8/15', '消耗:40'), '整页复读与局部读数不一致', '整页已选 8/15 份、标价 45 点'),
+                ((None, None), ('1/15', '消耗:5'), '整页复读没有读出份数和标价', '已重读 3 次新画面仍未恢复'),
+                (('8/15', None), ('8/15', '消耗:40'), '整页复读没有读出份数和标价', '整页已选 8/15 份、标价未读出')):
+            with self.subTest(page=page, seen=seen):
+                game = self.game(self.claims(10), Misread(preview(*page), *seen), after=['challenge'])
+                self.assertEqual(game.keys, [])
+                self.assertIn(code, game.result)
+                self.assertIn(text, game.result)
+                self.assertEqual(failure.known_cause(game.result).kind, failure.Kind.NOT_SUBMITTED)
+
+    def test_one_confirmed_number_is_enough_for_a_single_share_and_gaps_are_retried(self):
+        single = ('1/15', '消耗:5')
+        for page in (('1/15', None), (None, '消耗:5'), single):
+            with self.subTest(page=page):
+                game = self.game(PAY, Misread(preview(*page), *single), received(235), after=['challenge'])
+                self.assertEqual(game.keys, ['vine_claim'])
+        # 整页有几帧读不出，之后恢复：只取新帧，仍只领取一次。
+        gap, clear = Misread(preview(None, None), *single), preview(*single)
+        for quantity, fee, left, amount in ((*single, 235, '5000'), ('8/8', '消耗:40', 200, '40000')):
+            missing, whole = Misread(preview(None, None), quantity, fee), preview(quantity, fee)
+            with self.subTest(quantity=quantity):
+                game = self.game(self.claims(10), [missing]*2+[whole]*60, received(left, amount), after=['challenge'])
+                self.assertEqual([k for k in game.keys if k == 'vine_claim'], ['vine_claim'])
+                self.assertFalse(self.journal.has_pending())
+        # 点击前复核时恰好有一帧读不出，也只是再取新帧。
+        game = Settlement(self.journal, [*START, clear, received(235)], **PAY)
+        step = game.advance
+        game.advance = lambda: (step(), setattr(game, 'hover', [gap, clear] if game.at == 4 else None))
+        game.play()
+        self.assertEqual(game.keys[4:], ['vine_claim'])
+
+    def test_button_and_icon_characters_beside_the_numbers_are_ignored(self):
+        fee_icon, minus, plus = ('C', 1130, 932, 26), ('－', 905, 601, 26), ('＋', 1019, 601, 26)
+        for quantity, fee, left, amount in (('8/8', '消耗:40', 200, '40000'), ('1/15', '消耗:5', 235, '5000')):
+            for extra in ((minus, plus), (fee_icon,), (minus, plus, fee_icon)):
+                with self.subTest(quantity=quantity, extra=extra):
+                    page = preview(quantity, fee)
+                    page.words += list(extra)
+                    page = Misread(page, quantity, fee)
+                    game = self.game(self.claims(10), page, received(left, amount), after=['challenge'])
+                    self.assertIn('vine_claim', game.keys, game.result)
+        # 数字、像数字的字母和紧挨着的字符都不能忽略。
+        for char, x in (('1', 905), ('O', 905), ('l', 905), ('|', 905), ('5', 1019), ('-', 925), ('C', 996)):
+            with self.subTest(char=char, x=x):
+                page = preview('8/8', '消耗:40')
+                page.words.append((char, x, 601, 26))
+                game = self.game(self.claims(10), Misread(page, '8/8', '消耗:40'), received(200, '40000'), after=['challenge'])
+                self.assertEqual(game.keys, [])
+
+    def test_natural_energy_recovery_of_one_point(self):
+        # 核验回执时多出 1 点：道具数量恰好相符才算到账。
+        for quantity, fee, cost, amount, paid in (('1/15', '消耗:5', 5, '5000', True), ('8/8', '消耗:40', 40, '40000', True),
+                                                  ('8/8', '消耗:40', 40, '', False), ('8/8', '消耗:40', 40, '45000', False),
+                                                  ('1/15', '消耗:5', 5, '30', False)):
+            for rise in (1, 2, -1):
+                with self.subTest(quantity=quantity, amount=amount, rise=rise):
+                    self.setUp()
+                    game = self.game(self.claims(10), preview(quantity, fee), received(240-cost+rise, amount), after=['challenge'])
+                    self.assertEqual(game.keys[0], 'vine_claim')
+                    self.assertEqual(self.journal.has_pending(), not (paid and rise == 1))
+
+    def test_recovery_seen_just_before_the_click_is_used_for_the_receipt(self):
+        for left, amount, paid in ((201, '40000', True), (201, '', False), (200, '40000', False), (202, '40000', False)):
+            with self.subTest(left=left, amount=amount):
+                self.setUp()
+                game = Settlement(self.journal, [*START, preview('8/8', '消耗:40'), received(left, amount)], **self.claims(10))
+                step = game.advance
+                game.advance = lambda: (step(), setattr(game, 'hover', preview('8/8', '消耗:40', energy=241) if game.at == 4 else None))
+                game.play()
+                self.assertIn('vine_claim', game.keys)
+                self.assertEqual(self.journal.has_pending(), not paid)
+
+        # 点击前行程变了别的数值：不是自然恢复，不点击。
+        for energy in (239, 242, 245):
+            with self.subTest(hover=energy):
+                self.setUp()
+                game = Settlement(self.journal, [*START, preview('8/8', '消耗:40'), received(200, '40000')], **self.claims(10))
+                step = game.advance
+                game.advance = lambda: (step(), setattr(game, 'hover', preview('8/8', '消耗:40', energy=energy) if game.at == 4 else None))
+                game.play()
+                self.assertNotIn('vine_claim', game.keys)
+
+    def test_receipt_needs_two_frames_and_waits_for_the_item_count(self):
+        blank = Page()
+        blank.energy = None
+        for pages, paid in (([received(201, '')]*3+[received(201, '40000')]*60, True),
+                            ([received(200, '40000')]+[blank]*200, False)):
+            with self.subTest(paid=paid):
+                self.setUp()
+                game = self.game(self.claims(10), preview('8/8', '消耗:40'), pages, after=['challenge'])
+                self.assertEqual(game.keys[0], 'vine_claim')
+                self.assertEqual(self.journal.has_pending(), not paid)
+
+    def test_remaining_shares_are_announced_after_a_claim(self):
+        game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, '40000'),
+                         after=[*START, preview('8/8', '消耗:40', energy=200), 'challenge'])
+        self.assertIn(('红藤结算', '已核验领取 8 份，剩余 2 份，下一局若选中更多会停手'), game.infos)
+        cause = failure.known_cause(game.result)
+        self.assertIn('应减到 2 份', cause.reason)
+        self.assertIn('在结算页手动减到上述份数后领取', cause.action)
 
     def test_reading_changing_before_the_click_is_not_claimed(self):
         for first, second in ((('1/15', '消耗:5'), ('15/15', '消耗:75')), (('8/15', '消耗:40'), ('9/15', '消耗:45'))):
@@ -381,7 +493,7 @@ class ClaimTests(SharesCase):
         page = preview('8/8', '消耗:5')
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch('src.daily_flow.ocr.read_region_words', new=page.read), \
-                patch.object(vine_reward, '_confirmed_by_page', return_value=True), \
+                patch.object(vine_reward, '_page_doubt', return_value=None), \
                 patch.object(vine_reward, '_energy', return_value=240):
             hit = lambda name, *a, **k: (1, 1) if name == 'vine_items' else None
             self.assertIsNone(vine_reward.read_reward(page.base, None, hit))
@@ -407,6 +519,74 @@ class ClaimTests(SharesCase):
         game = Settlement(self.journal, [*START, preview('1/15', '消耗:5'), received(235)], **self.claims(10)).play()
         self.assertNotIn('vine_claim', game.keys)
         self.assertEqual(self.journal.path.read_bytes(), record)
+
+
+class SafetyNetTests(unittest.TestCase):
+    """逐层核对：前一层算错时，后一层单独也要挡住。"""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+        self.task = NS(config={'领取次数': 10}, sleep=Mock())
+        self.native = Mock()
+        self.reads = 0
+
+    def claim(self, *samples, budget=50):
+        samples = list(samples)
+
+        def read(why=None, **kwargs):
+            self.reads += 1
+            return samples.pop(0) if len(samples) > 1 else samples[0]
+        return CLAIM(self.task, self.native, NS(assert_valid=Mock()), self.journal, read, Mock(), budget)
+
+    def ready(self, shares, energy=240):
+        return vine_reward.Reward('ready', '竞秘成功', energy, CLAIM_POINT, shares, 15)
+
+    def test_cost_limit_holds_even_if_the_goal_is_wrong(self):
+        for shares, budget, energy in ((15, 50, 240), (11, 50, 240), (3, 10, 240)):
+            with self.subTest(shares=shares, budget=budget), patch.object(vine_reward, '_goal', return_value=shares):
+                self.assertEqual(self.claim(self.ready(shares, energy), budget=budget), 0)
+        with patch.object(vine_reward, '_goal', return_value=8):
+            self.assertEqual(self.claim(self.ready(8, 39)), 0)
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_receipt_must_prove_energy_and_shares(self):
+        expected = vine_reward.Reward('paid', '竞秘成功', 200, shares=8)
+        def after(energy, shares):
+            return vine_reward.Reward('paid', '竞秘成功', energy, shares=shares)
+        for energy, shares, risen, good in ((200, 8, 0, True), (201, 8, 0, True), (200, 0, 0, True), (201, 0, 0, False),
+                                            (202, 8, 0, False), (199, 8, 0, False), (165, 8, 0, False), (200, 7, 0, False),
+                                            (200, 9, 0, False), (201, 8, 1, True), (201, 0, 1, False), (200, 8, 1, False),
+                                            (202, 8, 1, False), (200, 0, 1, False)):
+            with self.subTest(energy=energy, shares=shares, risen=risen):
+                self.assertEqual(vine_reward._receipt(after(energy, shares), expected, risen), good)
+
+    def test_pending_record_is_checked_before_reading_anything(self):
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.journal import PendingOperationError
+        self.journal.begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '上一笔', mutating=True))
+        with self.assertRaises(PendingOperationError):
+            self.claim(self.ready(1))
+        self.assertEqual(self.reads, 0)
+        self.native.click_client.assert_not_called()
+
+    def test_without_page_text_nothing_is_confirmed(self):
+        for shares in (1, 8):
+            doubt = vine_reward._page_doubt(None, NS(), Preview(shares, 15, shares*5))
+            self.assertEqual(doubt, 'page_missing')
+
+
+class LoopCapTests(SharesCase):
+    def test_a_claim_larger_than_what_is_left_is_not_counted(self):
+        class Overpaid(Settlement):
+            def claim(self, *args, **kwargs):
+                return 50
+        game = Overpaid(self.journal, [*START, preview('1/15', '消耗:5')], **{**PAY, '领取次数': 5}).play()
+        self.assertIn('奖励或行程未确认', game.result)
+        self.assertFalse([v for k, v in game.infos if k == '已核验领取'])
 
 
 class ReduceTests(SharesCase):

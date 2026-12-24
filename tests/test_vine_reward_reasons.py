@@ -222,6 +222,7 @@ class ReadReasonTest(unittest.TestCase):
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
         self.frame[977:1005, 1194:1242] = 220
         self.task = SimpleNamespace()
+        self.task.ocr = lambda **kwargs: ()      # 整页复读由各用例替换
         self.anchors = {'vine_items', 'vine_failed', 'vine_reward_claim', 'vine_reward_preview',
                         'vine_cost', 'vine_exit', 'vine_again'}
 
@@ -318,11 +319,13 @@ class ReadReasonTest(unittest.TestCase):
                                         fee: (price,) if price else ()})
                 self.assertIsNone(value)
                 self.assertEqual(why[-1:], [code])
-        with patch.object(vine_skip, 'result_action', return_value='skip'):
+        with patch.object(vine_skip, 'result_action', return_value='skip'), \
+                patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
             value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',)})
         self.assertEqual(value, Reward('ready', '竞秘成功', 240, (1330, 989)))
         self.assertEqual(why, [])
-        with patch.object(vine_skip, 'result_action', return_value='skip'):
+        with patch.object(vine_skip, 'result_action', return_value='skip'), \
+                patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
             value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',)}, energy=3)
         self.assertIsNone(value)
         self.assertEqual(why[-1:], ['energy'])

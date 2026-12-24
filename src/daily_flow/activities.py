@@ -825,6 +825,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
                 task.info_set('已核验领取', f'{completed}/{count}')
                 task.info_set('本轮已核验行程消耗', spent)
+                if mode == 'vine' and completed < count:
+                    # 减少份数还不能自动做，提前说明下一局为什么可能停手（#230）。
+                    task.info_set('红藤结算', f'已核验领取 {shares} 份，剩余 {count-completed} 份'
+                                  + ('' if reward.SHARE_MINUS else '，下一局若选中更多会停手'))
                 if completed == count:
                     if mode == 'vine':
                         task.vine_paid_receipt = False

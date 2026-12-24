@@ -46,9 +46,9 @@ class Preview:
         price = '标价未读出' if self.cost is None else f'标价 {self.cost} 点空闲行程'
         text = f'{shares}、{price}'
         if self.selected is not None and self.selected > self.total:
-            return text + '（选中份数超过总份数，读数有误）'
+            return text + '，选中份数超过总份数，读数有误'
         if None not in (self.selected, self.cost) and not self.agrees:
-            return text + f'（与份数不一致，应为 {self.selected*SHARE_COST} 点）'
+            return text + f'，与份数不一致，应为 {self.selected*SHARE_COST} 点'
         return text
 
 
@@ -83,11 +83,26 @@ def _page_words(frame, task):
                   (int(w.x), int(w.y), int(w.x+w.width)+1, int(w.y+w.height)+1)) for w in words or ())
 
 
+# 整页复读时，份数和标价旁边的按钮、图标可能被读成单个字符（－、＋、金币图标）。
+# 像数字或分隔符的字符（O、l、|、S 等）不在此列：它们可能是读错的数字，仍算读数的一部分。
+STRAY = re.compile(r'[^0-9/\\|:丨!OoQDIlSsBZzgqb消耗]')
+STRAY_GAP = 12      # 与最近的读数文字至少相隔这么多像素。同一个数字里的字距只有几像素
+
+
+def _reading(words, box):
+    """box 内的文字按从左到右拼接，去掉与读数明显分开的单个图标字符。"""
+    inside = [(text, rect) for text, rect in words if _inside(rect, box)]
+    kept = [rect for text, rect in inside if not STRAY.fullmatch(text)]
+    def apart(rect):
+        return all(max(rect[0]-k[2], k[0]-rect[2]) >= STRAY_GAP for k in kept)
+    return ''.join(text for text, rect in inside if not (STRAY.fullmatch(text) and apart(rect)))
+
+
 def page_preview(frame, task):
     """整页不裁切地再读一次份数和标价，与局部放大的读数互相印证（#230）。局部裁切漏掉一位数字时这里读得出。"""
     words = sorted(_page_words(frame, task), key=lambda w: w[1][0])
     around = (QUANTITY[0]-30, QUANTITY[1]-10, QUANTITY[2]+30, QUANTITY[3]+10)
-    return parse_preview(*(''.join(t for t, rect in words if _inside(rect, box)) for box in (around, COST_STRIP)))
+    return parse_preview(*(_reading(words, box) for box in (around, COST_STRIP)))
 
 
 def _inside(rect, box):
