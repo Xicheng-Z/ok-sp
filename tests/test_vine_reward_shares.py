@@ -290,7 +290,9 @@ class ClaimTests(SharesCase):
                     self.assertEqual([v for k, v in game.infos if k in ('已核验领取', '本轮已核验行程消耗')],
                                      [f'{shares}/{count}', shares*5])
                     if shares == count:
-                        self.assertIn(f'已核验领取 {count}/{count}，消耗 {count*5} 点空闲行程，末笔道具 {count*5000}', game.result)
+                        self.assertEqual(game.result, f'已核验领取 {count}/{count}，消耗 {count*5} 点空闲行程，末笔道具 {count*5000}'
+                                         if amount not in ('O', '') else
+                                         f'已核验消耗 {count*5} 点空闲行程（{count}/{count} 份），末笔道具数量未读清')
 
     def test_allowance_is_reduced_by_verified_shares_across_games(self):
         settings = {**PAY_NEXT, '领取次数': 10}
@@ -559,6 +561,63 @@ class ClaimTests(SharesCase):
                 self.assertIn('结果不明', game.result)
                 self.assertFalse([v for k, v in game.infos if k == '已核验领取'])
 
+    def test_item_amount_and_energy_decide_what_may_be_said(self):
+        exact, unread, bad = '到账', '只知消耗', '待核'
+        amounts = {1: {'5000': exact, '5,000': exact, '×5000': exact, 'x5000': exact, '30': bad, '4999': bad, '40000': bad,
+                       '500O': bad, '50': bad, '': unread, '×': unread},
+                   8: {'40000': exact, '40,000': exact, '4万': exact, '×40000': exact, 'x40000': exact, '30': bad, '39999': bad,
+                       '5000': bad, '4000O': bad, '4000': bad, '': unread, '×': unread}}
+        for shares, cases in amounts.items():
+            cost = shares*5
+            for amount, wanted in cases.items():
+                for change, energy in (('恰好', 240-cost), ('恢复 1 点', 241-cost), ('不符', 238-cost), ('没扣', 240)):
+                    # 恢复 1 点时须读清数量；行程不符或没扣时一律待核。
+                    outcome = wanted if change == '恰好' else exact if change == '恢复 1 点' and wanted == exact else bad
+                    with self.subTest(shares=shares, amount=amount, energy=change):
+                        self.setUp()
+                        game = self.game(self.claims(shares), preview(f'{shares}/15', f'消耗:{cost}'), received(energy, amount),
+                                         after=['challenge'])
+                        self.assertEqual(game.keys, ['vine_claim'])
+                        self.assertEqual(self.journal.has_pending(), outcome == bad)
+                        verified = [v for k, v in game.infos if k in ('已核验领取', '本轮已核验行程消耗')]
+                        self.assertEqual(verified, [] if outcome == bad else [f'{shares}/{shares}', cost])
+                        if outcome == bad:
+                            self.assertIn('结果不明', game.result)
+                            self.assertNotIn(f'道具 {shares*5000}', game.result)
+                            continue
+                        cause = failure.known_cause(game.result)
+                        self.assertEqual(cause.kind, failure.Kind.VERIFIED)
+                        if outcome == exact:
+                            self.assertEqual(game.result, f'已核验领取 {shares}/{shares}，消耗 {cost} 点空闲行程，末笔道具 {shares*5000}')
+                            self.assertIn('到账画面已核验', cause.reason)
+                        else:
+                            self.assertEqual(game.result, f'已核验消耗 {cost} 点空闲行程（{shares}/{shares} 份），末笔道具数量未读清')
+                            self.assertEqual(cause.reason, game.result)
+                            self.assertEqual(cause.action, '在背包里核对道具是否到账')
+                            self.assertNotIn(str(shares*5000), str(game.infos)+game.result)
+
+    def test_unread_amount_still_reduces_the_allowance_but_is_not_called_received(self):
+        game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, ''),
+                         after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '10000')])
+        self.assertIn(('红藤结算', '已核验消耗 40 点（8 份）；道具数量未读清，剩余 2 份，下一局若选中更多会停手'), game.infos)
+        self.assertEqual(game.result, '已核验领取 10/10，消耗 50 点空闲行程，末笔道具 10000')
+
+    def test_amount_appearing_late_or_changing(self):
+        blank, right, wrong = received(200, ''), received(200, '40000'), received(200, '39999')
+        for name, pages, pending, text in (
+                ('稍后读清', [blank]*4+[right]*60, False, '末笔道具 40000'), ('数字滚动后读清', [wrong]*4+[right]*60, False, '末笔道具 40000'),
+                ('先矛盾后读不到', [wrong]*2+[blank]*60, True, '结果不明'), ('先读不到后矛盾', [blank]*4+[wrong]*60, True, '结果不明'),
+                ('只读清一帧', [right]+[blank]*3+[wrong]*60, True, '结果不明'),
+                ('行程数字稍后才更新', [received(240, '40000')]*3+[right]*60, False, '末笔道具 40000'),
+                ('出现过不符的行程', [received(165, '40000')]+[right]*60, True, '行程扣减'),
+                ('没读到数量且行程来回变', [blank, received(201, '')]*30, True, '结果不明')):
+            with self.subTest(name):
+                self.setUp()
+                game = self.game(self.claims(8), preview('8/8', '消耗:40'), pages, after=['challenge'])
+                self.assertEqual(self.journal.has_pending(), pending)
+                self.assertIn(text, game.result)
+                self.assertNotIn(('已核验领取', '8/8') if pending else None, game.infos)
+
     def test_pending_record_blocks_a_new_claim(self):
         self.game(self.claims(10), preview('8/8', '消耗:40'), received(240, '40000'), after=['challenge'])
         record = self.journal.path.read_bytes()
@@ -602,14 +661,27 @@ class SafetyNetTests(unittest.TestCase):
 
     def test_receipt_must_prove_energy_and_shares(self):
         expected = vine_reward.Reward('paid', '竞秘成功', 200, shares=8)
-        def after(energy, shares):
-            return vine_reward.Reward('paid', '竞秘成功', energy, shares=shares)
-        for energy, shares, risen, good in ((200, 8, 0, True), (201, 8, 0, True), (200, 0, 0, True), (201, 0, 0, False),
-                                            (202, 8, 0, False), (199, 8, 0, False), (165, 8, 0, False), (200, 7, 0, False),
-                                            (200, 9, 0, False), (201, 8, 1, True), (201, 0, 1, False), (200, 8, 1, False),
-                                            (202, 8, 1, False), (200, 0, 1, False)):
+        for energy, shares, risen, proof in (
+                (200, 8, 0, 'exact'), (201, 8, 0, 'exact'), (200, 0, 0, 'unread'), (201, 0, 0, 'wait'), (202, 8, 0, 'energy'),
+                (199, 8, 0, 'energy'), (165, 8, 0, 'energy'), (165, 0, 0, 'energy'), (200, 7, 0, 'amount'), (200, 9, 0, 'amount'),
+                (200, vine_reward.MISMATCH, 0, 'amount'), (201, vine_reward.MISMATCH, 0, 'amount'), (201, 8, 1, 'exact'),
+                (201, 0, 1, 'wait'), (200, 8, 1, 'energy'), (202, 8, 1, 'energy'), (200, 0, 1, 'energy')):
             with self.subTest(energy=energy, shares=shares, risen=risen):
-                self.assertEqual(vine_reward._receipt(after(energy, shares), expected, risen), good)
+                after = vine_reward.Reward('paid', '竞秘成功', energy, shares=shares)
+                self.assertEqual(vine_reward._receipt(after, expected, risen), proof)
+
+    def test_item_amount_is_exact_unread_or_a_contradiction(self):
+        for text, shares in (('40000', 8), ('40,000', 8), ('4万', 8), ('4.0万', 8), ('×40000', 8), ('x40000', 8), ('X40,000', 8),
+                             ('5000', 1), ('5,000', 1), ('0.5万', vine_reward.MISMATCH), ('75000', 15), ('7.5万', 15),
+                             ('', 0), ('O', 0), ('×', 0), ('金币', 0), ('万', 0)):
+            with self.subTest(text):
+                self.assertEqual(vine_reward._paid_shares((text,)), shares)
+        for text in ('30', '39999', '4000', '400O0', '40000O', '4OOOO', '40.000', '4,0000', '04万', '3.9999万', '4万1', '40000/40000',
+                     '-40000', '+40000', '40000金币', '×', ):
+            if text != '×':
+                with self.subTest(text):
+                    self.assertEqual(vine_reward._paid_shares((text,)), vine_reward.MISMATCH)
+        self.assertEqual(vine_reward._paid_shares(('40', '000')), 8)        # 同一数量被分成两段
 
     def test_pending_record_is_checked_before_reading_anything(self):
         from src.daily_flow.contracts import ActionPlan

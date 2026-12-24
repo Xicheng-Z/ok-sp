@@ -802,7 +802,7 @@ class VineTests(RunCase):
             made.step = lambda *a: next(stream, self.done)
             return made
 
-        def read(frame, task, hit, *, why=None):
+        def read(frame, task, hit, *, why=None, **_):
             value = next(values, None)
             if isinstance(value, str):
                 if why is not None:

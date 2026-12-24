@@ -1,5 +1,6 @@
 """红藤整局结算。失败也可能有奖励，桌边回合胜利不能作为整局结算。"""
 from dataclasses import dataclass, replace
+from decimal import Decimal
 import re
 
 from src.daily_flow.contracts import ActionPlan
@@ -18,6 +19,9 @@ MINUS_AREA = (560, 480, 1360, 880)
 REREADS = 3
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
 REGEN = 1
+MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
+# 道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
+UNREAD_FRAMES = 8
 # 每次点「－」后等待读数更新的新帧数上限。
 ADJUST_READS = 10
 OUTCOMES = ('竞秘失败', '竞秘胜利', '竞秘成功')
@@ -61,7 +65,7 @@ class Reward:
     outcome: str
     energy: int
     point: tuple[int, int] | None = None
-    shares: int = 1             # ready 为选中份数；paid 为到账道具折合的份数，0 表示数量未读出
+    shares: int = 1             # ready 为选中份数；paid 为到账道具折合的份数，见 _paid_shares
     total: int | None = None    # 多份预览的可领总数；单份沿用原读数，不填
     minus: tuple[int, int] | None = None
 
@@ -108,13 +112,17 @@ def _round_win(hit):
 
 
 def _paid_shares(words):
-    """到账道具数量折合的份数。整除不了或写法不认识时返回 0（未读出）。"""
+    """到账道具数量折合的份数：0 表示没有读到任何数字，MISMATCH 表示读到了数字却不是整份数。
+
+    只认 40000、40,000、4万、×40000 这几种写法；30、39999、残缺或夹杂其他字符的数字都是矛盾，不能当作没读到。"""
     text = ''.join(words)
-    found = re.fullmatch(r'[×xX]?(?:([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)|([1-9][0-9]{0,3}(?:[.][0-9])?)万)', text)
-    if not found:
+    if not re.search(r'[0-9]', text):
         return 0
-    amount = int(found[1].replace(',', '')) if found[1] else round(float(found[2])*10000)
-    return amount // AMOUNT if amount % AMOUNT == 0 else 0
+    found = re.fullmatch(r'[×xX]?(?:([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)|([1-9][0-9]{0,3}(?:[.][0-9]{1,4})?)万)', text)
+    if not found:
+        return MISMATCH
+    amount = Decimal(found[1].replace(',', '')) if found[1] else Decimal(found[2])*10000
+    return int(amount // AMOUNT) if amount % AMOUNT == 0 else MISMATCH
 
 
 def _page_doubt(frame, task, preview):
@@ -155,7 +163,7 @@ def _preview_reason(frame, task, quantity, read):
 def read_reward(frame, task, hit, *, why=None, many=False):
     """返回 Reward 或 None。why 为列表时，返回 None 前追加一个 REASONS 原因代码；
     额外的诊断识别只在 why 给出且原判断未通过时进行，不改变原读取顺序和返回值。
-    many 为真（刚提交了多份）时，到账道具数量不是单份 5000 也返回，由调用方核对。"""
+    many 为真（刚提交过领取）时，到账道具数量不是单份 5000 也返回，由调用方核对。"""
     from src.daily_flow.ocr import read_region_words as _read
 
     def miss(code):
@@ -299,14 +307,19 @@ def _reduce(task, native, observe, check, view, goal):
 
 
 def _receipt(after, expected, risen):
-    """到账画面是否证明恰好领取了预期份数。
+    """到账画面能证明什么。
 
-    道具数量读出时须恰为预期份数，行程恰好少掉费用，或另外自然恢复了 REGEN 点（含点击前已看到的）。
-    数量写法未识别（shares 为 0）时只认行程恰好少掉费用，不容许自然恢复。"""
+    'exact'   道具数量恰为预期份数，行程恰好少掉费用，或另外自然恢复了 REGEN 点（含点击前已看到的）；
+    'unread'  没有读到道具数量，行程恰好少掉费用，不容许自然恢复：只能证明消耗；
+    'amount'  读到的道具数量不符；'wait' 行程多出恢复的点数，要等道具数量读清；'energy' 行程不符。"""
     gained = after.energy - expected.energy
+    if gained not in ({REGEN} if risen else {0, REGEN}):
+        return 'energy'
     if after.shares == expected.shares:
-        return gained in ({REGEN} if risen else {0, REGEN})
-    return after.shares == 0 and gained == risen == 0
+        return 'exact'
+    if after.shares:
+        return 'amount'
+    return 'wait' if gained else 'unread'
 
 
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
@@ -419,20 +432,33 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         native.click_client('vine_claim', before.point, input_guard)
         detail = REASONS['receipt']
         prior = None
+        unread, conflict = 0, False
         for _ in range(20):
             task.sleep(.10)
-            after = observe(**({'many': True} if count > 1 else {}))
-            if count > 1 and after and after.state == 'paid' and (
-                    0 <= after.energy-before.energy <= REGEN                                # 行程数字还没更新
-                    or after.shares == 0 and after.energy == expected.energy+REGEN):        # 道具数量可能还没显示完
-                after = None
-            if after and (after.outcome != before.outcome or after.state == 'paid' and not _receipt(after, expected, risen)):
-                detail = '回执与预期不符（胜负、份数或行程扣减）'
+            after = observe(many=True)
+            if after and after.outcome != before.outcome:
+                detail = '回执与预期不符（胜负）'
                 raise RuntimeError('整局结算或行程扣减不一致')
-            if after and after.state == 'paid' and prior == after:
+            if not after or after.state != 'paid' or 0 <= after.energy-before.energy <= REGEN:
+                prior, unread = None, 0         # 还没到账，或行程数字还没更新
+                continue
+            proof = _receipt(after, expected, risen)
+            if proof == 'energy':
+                detail = '回执与预期不符（行程扣减）'
+                raise RuntimeError('整局结算或行程扣减不一致')
+            if proof == 'amount':
+                # 数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
+                conflict = True
+                detail = '到账道具数量与份数不符'
+            unread = unread+1 if proof == 'unread' else 0
+            if proof == 'exact' and prior == after:
+                text = f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}'
                 journal.confirm(token, plan.expected_effect)
-                return Claim(before.cost, VERIFIED, None,
-                             f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}')
+                return Claim(before.cost, VERIFIED, None, text)
+            if unread >= UNREAD_FRAMES and not conflict:
+                text = f'{VERIFIED}消耗 {before.cost} 点（{count} 份）；道具数量未读清'
+                journal.confirm(token, text)
+                return Claim(before.cost, VERIFIED, 'amount_unread', text)
             prior = after
         raise RuntimeError('未确认连续两帧的道具与行程回执')
     except Exception as error:

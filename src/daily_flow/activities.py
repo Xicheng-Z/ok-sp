@@ -820,6 +820,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 spent += cost
                 reward_checked = True
                 progressed()
+                # 行程扣减已核验，但道具数量没读到：份数照扣，不写获得了多少道具（#230）。
+                unread_amount = getattr(cost, 'reason', None) == 'amount_unread'
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
@@ -827,11 +829,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 task.info_set('本轮已核验行程消耗', spent)
                 if mode == 'vine' and completed < count:
                     # 减少份数还不能自动做，提前说明下一局为什么可能停手（#230）。
-                    task.info_set('红藤结算', f'已核验领取 {shares} 份，剩余 {count-completed} 份'
+                    task.info_set('红藤结算', (cost.text if unread_amount else f'已核验领取 {shares} 份')
+                                  + f'，剩余 {count-completed} 份'
                                   + ('' if reward.SHARE_MINUS else '，下一局若选中更多会停手'))
                 if completed == count:
                     if mode == 'vine':
                         task.vine_paid_receipt = False
+                    if unread_amount:
+                        return f'已核验消耗 {spent} 点空闲行程（{completed}/{count} 份），末笔道具数量未读清'
                     return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {shares*reward.AMOUNT}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None
