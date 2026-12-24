@@ -246,6 +246,7 @@ class Player:
         self.last_step = None
         self.bridging = False
         self.single = False  # 本场曾在目标行清楚时读到 0/1
+        self.begun = False  # 本场曾同时看到倒计时和目标行的交叉剑
         self.prompted = None  # 上一眼完整确认且只有一种中央提示时的 (时间, 结果)
 
     def _switches(self, task):
@@ -349,7 +350,9 @@ class Player:
         # 那几张长条图在非 1080p 客户区要按多种比例各比一遍，4K 实测占每帧识别时间的一半以上。
         fighting = (self.untimed or self.timed_only) and fight_icon.visible(frame)
         # Matched locally against a verified completion mark, not generic HUD text.
-        if not fighting and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
+        # 打完时倒计时先消失，还在就不必比：4K 下这几张长条图占历练每帧识别时间的三分之一以上。
+        if (not fighting and not find('clock', 870, 140, 999, 214, .74)
+                and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS)):
             return dict(base, page='settlement', label='已识别目标完成')
 
         if fighting and self.untimed and fight_icon.cleared(frame):
@@ -357,6 +360,12 @@ class Player:
 
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
         timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
+        if timed:
+            self.begun = self.begun or fighting
+        elif self.timed_only and self.begun and fighting and not fight_icon.cleared(frame):
+            # 旅馆：倒计时常被火光、闪光或伤害数字盖住一下。这一场已经认过倒计时，
+            # 目标行的交叉剑还在、数字也没到齐，就仍在打，下面照常核对 E 键和右侧按键。
+            timed = self.clock = True
         bridged = False
         if timed:
             if not (fighting or _timed_objective(frame, hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
@@ -974,6 +983,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     attacks = held_frames = 0
     lost = False
     cleared = 0
+    full = None  # 倒计时消失后，上一帧读到的「10/10」
     fight_began = mode_note = None
     read_dodge = slow_shown = False
     qte_turn = False
@@ -1109,6 +1119,13 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             evidence.observe(state, now)
             if nav is not None:
                 nav.record(state, now)
+            # 倒计时消失后，目标行还会留约 2 秒。连续两帧读到同样的「10/10」才算打完；
+            # 演出、「9/10」和读不出时照旧等待。旅馆和实时辅助各有自己的收尾判断。
+            counted, full = full, None
+            if entered and state['page'] == 'unknown' and not (player.clock or hotel or untimed):
+                full = fight_icon.full(frame, task)
+                if full and full == counted:
+                    state = dict(state, page='settlement', label='已识别目标完成')
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
             options = task.config

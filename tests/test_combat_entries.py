@@ -93,6 +93,10 @@ SCENES = {
     'U': {}, 'C': {},                                               # 画面不明；战后选卡
     'W': {'combat_objective_done': (100, 270)},                     # 目标完成
 }
+# 倒计时已消失，其余战斗画面和目标行「击败所有敌人：…」还在。count 由 play 画出笔画并当作文字识别结果。
+SCENES.update({kind: {**{k: v for k, v in HUD.items() if k != 'combat_clock'}, 'count': count}
+               for kind, count in (('T', '10/10'), ('H', '9/10'), ('V', '5/5'))})
+SCENES['G'] = {**HUD, 'count': '10/10'}  # 数字刚到齐，倒计时还在
 
 
 def scene_score(found):
@@ -182,10 +186,14 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
         frame = np.zeros((1080, 1920, 3), np.uint8)
         if 'combat_dodge_text' in SCENES[scene[0]] or 'combat_parry_text' in SCENES[scene[0]]:
             frame[694:716, 940:980:3] = frame[727:745, 944:976:3] = 220  # 供 OCR 前的笔画预检
+        if 'count' in SCENES[scene[0]]:
+            frame[258:282, 78:280:6] = 220  # 供读目标行前的笔画预检
         return frame
 
     def ocr(**_):
         sim.advance(sim.now + ocr_cost)
+        if 'count' in SCENES[scene[0]]:
+            return [SimpleNamespace(name='击败所有敌人：'+SCENES[scene[0]]['count'], x=8)]
         if 'combat_dodge_text' not in SCENES[scene[0]]:
             return ()
         return [SimpleNamespace(name='Shift', x=110, y=62, width=100, height=40, center=lambda: (160, 82)),
@@ -285,6 +293,37 @@ def table():
             sim, _, _ = play(entry, frames(spec), ocr_cost=cost)
             rows.append(dict(sequence=name, entry=entry, **measure(sim, spans(spec))))
     return rows
+
+
+@unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
+class FightEndTests(unittest.TestCase):
+    """打完后倒计时先消失，目标行还写着「10/10」约 2 秒：连续两帧读到就结束，不等满 12 秒。"""
+    def ended(self, entry, spec):
+        """(结束信息, 结束时刻)。序列放完仍没结束时，由末尾的目标完成画面结束。"""
+        sim, result, _ = play(entry, frames(spec))
+        self.assertNotIsInstance(result, Exception, (entry, spec, result))
+        self.assertEqual(sim.down, set(), entry)
+        return result, sim.now-1
+
+    def test_full_count_without_countdown_ends_within_a_moment(self):
+        for entry in ('独立战斗', '独立历练', '一键日常历练'):
+            with self.subTest(entry=entry):
+                result, at = self.ended(entry, '6A 60T')
+                self.assertEqual(result, '已识别目标完成，已停止单场任务')
+                self.assertLess(at, 6*DT + .2)
+
+    def test_anything_less_than_two_equal_looks_keeps_waiting(self):
+        for spec in ('6A 60H', '6A '+'T H '*30, '6A '+'T V '*30, '6A '+'T U '*30, '6A '+'T A '*30):
+            for entry in ('独立战斗', '独立历练', '一键日常历练'):
+                with self.subTest(entry=entry, spec=spec[:10]):
+                    self.assertGreaterEqual(self.ended(entry, spec)[1], len(frames(spec))*DT - .1)
+
+    def test_line_is_not_read_while_the_countdown_shows_nor_in_the_hotel(self):
+        with patch.object(combat.fight_icon, 'full', side_effect=AssertionError('不应读目标行')):
+            for entry, spec in (('独立战斗', '6A 30G'), ('独立历练', '6A 30G'), ('一键日常历练', '6A 30G'),
+                                ('旅馆', '6A 30G 30T')):
+                with self.subTest(entry=entry):
+                    self.ended(entry, spec)
 
 
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
@@ -498,6 +537,30 @@ class SameSequenceTests(unittest.TestCase):
                 state = combat.Player(timed_only=True).step(np.zeros((1080, 1920, 3), np.uint8), SimpleNamespace(config={}), hit, 1.)
                 self.assertEqual(state['page'], page)
                 self.assertEqual(any('objective' in n for n in names), not swords)
+
+    def test_hotel_clock_hidden_for_a_moment_is_the_same_fight(self):
+        # 倒计时常被火光、闪光或伤害数字盖住：本场认过一次以后，交叉剑还在、数字没到齐就照常打，化解提示也照常认。
+        from src.daily_flow.modules import fight_icon
+        task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))
+        for name, begun, swords, cleared, page in (
+                ('盖住一下', True, True, False, 'combat'), ('还没认过倒计时', False, True, False, 'unknown'),
+                ('交叉剑也没了', True, False, False, 'unknown'), ('数字到齐了', True, True, True, 'unknown')):
+            with self.subTest(name), patch.object(fight_icon, 'visible', side_effect=lambda frame: icon[0]), \
+                    patch.object(fight_icon, 'cleared', return_value=cleared):
+                scene, icon, player = dict(SCENES['P']), [True], combat.Player(timed_only=True)
+
+                def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+                    point = scene.get(name) if scale == 1.0 else None
+                    return point[:2] if point and x <= point[0] < r and y <= point[1] < b else None
+                hit.scaled = True
+                frame = np.zeros((1080, 1920, 3), np.uint8)
+                before = player.step(frame, task, hit, 1.) if begun else None
+                del scene['combat_clock']
+                icon[0] = swords
+                state = player.step(frame, task, hit, 1.+combat.SECOND_LOOK+.01)
+                self.assertEqual(state['page'], page)
+                if page == 'combat':
+                    self.assertEqual(state, before)
 
     def test_second_look_expires(self):
         player, names = combat.Player(), []

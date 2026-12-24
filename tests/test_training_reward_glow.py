@@ -9,7 +9,7 @@ except ModuleNotFoundError:
     cv2 = None
 
 from src.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, glow_marker, hud_key, key_inside, observe_reward_marker, prompt_key)
+    GLOW_SHAPES, f_prompt, glow_marker, hud_key, key_inside, observe_reward_marker, prompt_key)
 
 TEMPLATES = Path(__file__).resolve().parents[1] / 'assets' / 'templates'
 
@@ -69,6 +69,25 @@ class KeyInsideTests(unittest.TestCase):
         other = template('hud_h')
         frame[548:548+other.shape[0], 928:928+other.shape[1]] = other
         self.assertFalse(prompt_key(frame, key))  # 同样的键帽，别的字母不算
+
+    def test_hotel_prompts_read_the_key_from_its_picture(self):
+        """孤立的一个 F 文字识别常漏：文字只认提示和任务，按键看图案。同样的键帽换个字母不算，提示不对也不算。"""
+        from unittest.mock import patch
+        from src.daily_flow.modules import hotel_entry, hotel_special
+        prompt, goal = (1050, 537, 1300, 590), (72, 287, 365, 328)
+        rows = ((hotel_entry, hotel_entry.room_start, '开启战斗', '与目标交互后开启战斗', True, False),
+                (hotel_special, hotel_special.event_target, '开启事件', '与目标交互后进行随机事件', ('电话开启随机事件', 'f'), None),
+                (hotel_special, hotel_special.checkout_action, '退房离店', '交互后结算本局', ('退房离店', 'f'), ('走向退房离店', 'checkout_walk')))
+        for module, action, label, objective, pressed, ignored in rows:
+            for key, words, expected in (('training_reward_f', label, pressed), ('hud_h', label, ignored),
+                                         ('training_reward_f', '钩索', ignored)):
+                frame, cap = np.full((1080, 1920, 3), 60, np.uint8), template(key)
+                frame[548:548+cap.shape[0], 928:928+cap.shape[1]] = cap
+                read = {prompt: (words,), goal: (objective,)}
+                with self.subTest(label=label, key=key, words=words), \
+                     patch.object(module, '_read', side_effect=lambda _f, _t, *box: read.get(box, ())):
+                    self.assertEqual(action(frame, object()), expected)
+        self.assertFalse(f_prompt(None) or f_prompt(np.zeros((720, 1280, 3), np.uint8)))
 
     def test_entrance_prompt_needs_its_label_as_well_as_the_key(self):
         from src.daily_flow.modules.training_run import recognize
