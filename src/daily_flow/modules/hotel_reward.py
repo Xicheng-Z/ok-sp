@@ -1,5 +1,5 @@
 """住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；精力扣减和「已获得」都读到才算领到。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 import numpy as np
@@ -9,6 +9,7 @@ from src.daily_flow.modules import hotel_special as special
 from src.daily_flow.ocr import read_region_words as _read
 
 CLAIM = ('核对住宿激励', 'reward_claim')
+TRIES = 3   # 按下前画面变了可以重新核对几次；按下以后不重发
 BODY, GIVE_UP, RECEIVED = (760, 520, 1160, 575), (560, 730, 680, 790), (890, 208, 1030, 262)
 # 倍率（即按钮文字）→ 费用、费用文字的位置、按钮文字的位置
 BUTTONS = {special.REWARD_MULT_SINGLE: (60, (825, 730, 910, 790), (930, 730, 1085, 790)),
@@ -20,6 +21,10 @@ class Offer:
     energy: int
     cost: int
     point: tuple[int, int]
+
+
+class _Changed(Exception):
+    """按下之前弹窗、倍率、费用或精力变了，这一下没有按。"""
 
 
 def _text(frame, task, box):
@@ -86,44 +91,61 @@ def claim_once(task, native, journal, read, guard):
                 or task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE) != multiple):
             raise RuntimeError('领奖设置已变化，未领取住宿激励')
 
-    journal.assert_clear()
-    offer, same = None, 0
-    for _ in range(12):  # 跨过弹窗淡入，隔开的三帧完全一致才算核实
+    def quote():
+        """跨过弹窗淡入，隔开的三帧完全一致才算核实。"""
+        offer, same = None, 0
+        for _ in range(12):
+            check()
+            seen = read_offer(read(), task, multiple)
+            same = same+1 if seen and seen == offer else 0
+            if same == 2:
+                return offer
+            offer = seen
+            task.sleep(.18)
+
+    def last_look():
+        """点击前可能要等玩家松手、等光标落稳。落稳后、按下前换新画面再核对一遍，有变化就不按。"""
         check()
-        seen = read_offer(read(), task, multiple)
-        same = same+1 if seen and seen == offer else 0
-        if same == 2:
-            break
-        offer = seen
-        task.sleep(.18)
-    else:
-        return 0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'
-    left = offer.energy-offer.cost
-    if left < 0:
-        return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'
-    plan = ActionPlan('hotel', 'hotel_reward', 'result', multiple,
-                      f'精力 {offer.energy} → {left}，住宿激励{multiple}', mutating=True)
-    token, clicked = journal.begin(plan), False
-    if not token:
-        raise RuntimeError('住宿激励领奖记录缺失，未提交')
-    try:
-        native.click_client('hotel_'+multiple, offer.point, check)
-        clicked = True
-        for _ in range(40):
-            now = energy(read(), task)
-            if now in (left, left+1):  # 期间可能自然恢复 1 点
-                break
-            if now not in (None, offer.energy, offer.energy+1):
-                raise RuntimeError(f'精力变为 {now}，与费用不符')
-        else:
-            raise RuntimeError('未读到精力扣减')
-        got = 0
-        for _ in range(40):
-            got = got+1 if _text(read(), task, RECEIVED) == '已获得' else 0
-            if got == 2:
-                journal.confirm(token, plan.expected_effect)
-                return offer.cost, ''
-        raise RuntimeError('未读到连续两帧「已获得」')
-    except Exception as error:
-        journal.mark_uncertain(token, '住宿激励领奖未核验：'+type(error).__name__)
-        raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
+        if (getattr(native, 'point', None) is not None
+                and read_offer(read(), task, multiple) not in (offer, replace(offer, energy=offer.energy+1))):
+            raise _Changed
+
+    journal.assert_clear()
+    for _ in range(TRIES):
+        offer = quote()
+        if offer is None:
+            return 0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'
+        left = offer.energy-offer.cost
+        if left < 0:
+            return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'
+        plan = ActionPlan('hotel', 'hotel_reward', 'result', multiple,
+                          f'精力 {offer.energy} → {left}，住宿激励{multiple}', mutating=True)
+        token, clicked = journal.begin(plan), False   # 停止说明从这两个变量看有没有一笔没核对、点没点过
+        if not token:
+            raise RuntimeError('住宿激励领奖记录缺失，未提交')
+        try:
+            native.click_client('hotel_'+multiple, offer.point, last_look)
+            clicked = True
+            for _ in range(40):
+                now = energy(read(), task)
+                if now in (left, left+1):  # 期间可能自然恢复 1 点
+                    break
+                if now not in (None, offer.energy, offer.energy+1):
+                    raise RuntimeError(f'精力变为 {now}，与费用不符')
+            else:
+                raise RuntimeError('未读到精力扣减')
+            got = 0
+            for _ in range(40):
+                got = got+1 if _text(read(), task, RECEIVED) == '已获得' else 0
+                if got == 2:
+                    journal.confirm(token, plan.expected_effect)
+                    return offer.cost, ''
+            raise RuntimeError('未读到连续两帧「已获得」')
+        except _Changed:    # 只在按下前抛出：没有提交，撤回这条记录再重新核对
+            if not journal.withdraw_unsent(token):
+                raise RuntimeError('住宿激励没有点击，但领奖记录未能撤回，请人工核对') from None
+            token = None
+        except Exception as error:
+            journal.mark_uncertain(token, '住宿激励领奖未核验：'+type(error).__name__)
+            raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
+    return 0, '点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理'

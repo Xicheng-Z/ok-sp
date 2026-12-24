@@ -18,10 +18,24 @@ class Counter:
         self.now, self.page, self.shown, self.sold, self.clicks = 0., 'shop', 0, set(), []
         self.step = 0
         self.marked, self.lost = 0., dict(faults.get('lost', {}))   # 「已售罄」晚一点才盖上；前几下点击没被收到
+        self.refused, self.due = dict(faults.get('refused', {})), None   # 按下前画面变了没有按；付款晚到的时刻
 
     def place(self, n):
         kind = self.goods[n][0]
         return 121+173*[g for g in self.goods if g[0] == kind].index(self.goods[n]), ROWS[kind]
+
+    def tick(self, seconds):
+        self.now += seconds
+        if self.due is not None and self.now >= self.due:
+            self.due = None
+            self.pay()
+
+    def pay(self):
+        self.coins -= self.goods[self.shown][2]
+        if not self.faults.get('stuck'):
+            self.sold.add(self.shown)
+        if not self.faults.get('quiet'):     # 有时不弹获得页，直接在货架上盖「已售罄」
+            self.page = 'gained'
 
     def words(self):
         if self.page != 'shop':
@@ -37,6 +51,9 @@ class Counter:
                       ('购买', 1662, 989)]
 
     def click(self, name, point, still):
+        if self.refused.get(name):
+            self.refused[name] -= 1
+            return False
         if not still(self):
             return False
         self.clicks.append((name, point))
@@ -46,10 +63,8 @@ class Counter:
         if name == '商品':
             self.shown = min(range(len(self.goods)), key=lambda n: abs(self.place(n)[0]-point[0])+abs(self.place(n)[1]+100-point[1]))
         elif name == '购买' and not self.faults.get('dead'):
-            self.coins -= self.goods[self.shown][2]
-            if not self.faults.get('stuck'):
-                self.sold.add(self.shown)
-            self.page = 'gained'
+            self.due = self.now+self.faults.get('late', 0.)
+            self.tick(0.)
         elif name in ('关闭', '确认催化剂重塑'):
             steps = ['gained', *self.faults.get('after', ()), 'shop']      # 催化剂买完还会接着弹升级、重塑
             self.step = self.step+1 if self.page != 'gained' or self.step else 1
@@ -74,12 +89,10 @@ class ShopTests(unittest.TestCase):
     def visit(self, counter, mode='生存优先', **kwargs):
         task = NS(config={hotel_policy.MODE: mode}, _hotel_team=None)
         said = []
-        def sleep(seconds):
-            counter.now += seconds
         def look():
-            counter.now += .3
+            counter.tick(.3)
             return counter
-        bought, why = shop.visit(task, look, counter.click, said.append, sleep=sleep, clock=lambda: counter.now, **kwargs)
+        bought, why = shop.visit(task, look, counter.click, said.append, sleep=counter.tick, clock=lambda: counter.now, **kwargs)
         return bought, why, said
 
     def test_buys_the_best_it_can_afford_until_the_coins_run_out(self):
@@ -104,12 +117,31 @@ class ShopTests(unittest.TestCase):
         self.assertIn('没读清', self.visit(Counter(200, goods=(('礼宾卡', '没见过的牌', 10),)))[1])
 
     def test_stops_buying_when_the_result_is_unclear(self):
-        for faults, clicks, reason in (({'dead': True}, 3, '没看到获得页'), ({'stuck': True}, 1, '没确认')):
+        for faults, reason in (({'dead': True}, '没看到结果'), ({'stuck': True}, '没确认'), ({'late': 60.}, '没看到结果'),
+                               ({'lost': {'购买': 1}}, '没看到结果')):
             with self.subTest(faults):
                 counter = Counter(900, **faults)
                 bought, why, _ = self.visit(counter)
-                self.assertEqual((bought, [name for name, _ in counter.clicks].count('购买')), ([], clicks))
+                self.assertEqual((bought, self.paid(counter)), ([], 1))   # 点过一次就不再点，也不买别的
                 self.assertIn(reason, why)
+
+    def paid(self, counter):
+        return [name for name, _ in counter.clicks].count('购买')
+
+    def test_late_or_quiet_payment_is_waited_for_and_clicked_once(self):
+        for faults in ({'late': 2.4}, {'late': 6.}, {'late': 9.}, {'quiet': True}, {'quiet': True, 'late': 6.}):
+            with self.subTest(faults):
+                counter = Counter(320, **faults)
+                bought, why, _ = self.visit(counter, '输出优先')
+                self.assertEqual((bought, why, counter.coins), (['猛火油', '弱点识破'], '剩下的买不起或不需要', 20))
+                self.assertEqual(self.paid(counter), 2)     # 两件各点一次
+
+    def test_a_purchase_that_was_not_pressed_may_be_tried_again(self):
+        for refused, bought, clicks in ((1, ['猛火油', '弱点识破'], 2), (2, ['猛火油', '弱点识破'], 2), (3, ['弱点识破'], 1)):
+            with self.subTest(refused):
+                counter = Counter(320, refused={'购买': refused}, goods=GOODS[1:2]+GOODS[4:5])
+                self.assertEqual(self.visit(counter, '输出优先')[0], bought)
+                self.assertEqual(self.paid(counter), clicks)
 
     def test_upgrade_pages_after_a_catalyst_are_closed_before_the_next_purchase(self):
         counter = Counter(320, after=('bonus', 'reforge'))
@@ -119,7 +151,7 @@ class ShopTests(unittest.TestCase):
                          [('购买', shop.BUY_POINT), ('关闭', shop.CLOSE_POINT), ('关闭', shop.CLOSE_POINT), ('确认催化剂重塑', 'f')]*2)
 
     def test_a_lost_click_is_repeated_and_nothing_is_bought_twice(self):
-        for name in ('商品', '购买', '关闭', '确认催化剂重塑'):
+        for name in ('商品', '关闭', '确认催化剂重塑'):
             with self.subTest(name):
                 counter = Counter(320, lost={name: 1}, after=('reforge',))
                 bought, why, _ = self.visit(counter, '输出优先')

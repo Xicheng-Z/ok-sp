@@ -438,6 +438,7 @@ class HotelTests(RunCase):
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
             ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。精力 11 不够单倍领取的 60，未领取住宿激励。', '已结束'),
             ('住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理', '未提交'),
+            ('点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理', '未提交'),
             ('精力 19 不够单倍领取的 60，未领取住宿激励', '未提交'),
             ('没有走到开启战斗的沙漏旁，已停在本局。', '运行停止'),
             ('没有走到住宿激励宝箱旁，未领奖，已停在本局。', '运行停止'), ('没有走到退房离店旁，已停在末房。', '运行停止'),
@@ -490,6 +491,23 @@ class HotelTests(RunCase):
         self.assertIn('住宿激励', line)
         self.assertIn('领奖已点击，未核验结果', line)
         self.assertEqual(self.shown[-1].record, 'daily-pending.json')
+
+    def test_claim_that_was_not_clicked_is_not_reported_later(self):
+        """按下前弹窗变了，记录已撤回；接着因别的原因停下，不能说还有一笔领奖没核对。"""
+        from src.daily_flow.modules import hotel_reward
+        module = importlib.import_module('src.tasks.HotelTask')
+        task = self.task = self.make('HotelTask', **{module.CFG_RUN_COUNT: 3, '自动领取宝箱奖励': True})
+        point = (1007, 760)
+        self.bind(task, NS(hwnd_window=self.window, point=point, click_client=lambda label, at, guard: guard()), NS())
+        task.sleep = lambda n: None
+        offer = hotel_reward.Offer(79, 60, point)
+        with patch.object(module, 'run_hotel', lambda task, native, lease, journal, receipt: hotel_reward.claim_once(
+                task, native, journal, lambda: None, lambda: None)), \
+             patch.object(hotel_reward, 'read_offer', side_effect=[offer]*3 + [None, RuntimeError('旅馆任务达到总超时')]):
+            line = self.finish(task, RuntimeError)
+        self.assertIn('等待超时', line)
+        self.assertNotIn('住宿激励', line)
+        self.assertFalse(self.shown[-1].record)
 
     def test_evidence_row_is_redacted_before_the_details(self):
         evidence = '没读到选门提示，直接找门；确认房号=(1, 10)，本帧=(1, 10)；'

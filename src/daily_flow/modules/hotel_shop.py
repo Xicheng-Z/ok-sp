@@ -18,6 +18,7 @@ BUY_POINT, CLOSE_POINT = (1662, 989), (960, 950)
 SHORT = '不足'
 MAX_BUYS = 12
 VISIT_SECONDS = 90.
+PAY_SECONDS = 10.    # 点了购买以后，最多等多久看结果
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,7 @@ def visit(task, look, click, note, *, kinds=KINDS, sleep=None, clock=monotonic):
     """已经打开商店。返回 (买到的名字, 离开的原因)。
 
     look() 给一张新画面；click(名称, 坐标或按键, 核对) 动手前会再看一张新画面，核对(画面) 为假就不点并返回 False。
-    看到获得页并且货架显示已售罄才算买到，结果不明就不再买。每件只卖一次，没反应时补点不会多买。"""
+    货架显示已售罄才算买到。购买点下去以后只等结果，不再点第二次；等不到就不再买东西。"""
     from src.daily_flow.modules.hotel_special import blank_overlay_action, catalyst_reforge_action
     sleep = sleep or task.sleep
     until = clock()+VISIT_SECONDS
@@ -138,7 +139,7 @@ def visit(task, look, click, note, *, kinds=KINDS, sleep=None, clock=monotonic):
             sleep(.1)
 
     def press(name, point, still, done, seconds):
-        """点一下等结果；画面还停在点之前的样子就补点，最多 3 次。"""
+        """点一下等结果；画面还停在点之前的样子就补点，最多 3 次。只用于不花钱的点击。"""
         for _ in range(3):
             clicked = click(name, point, still)
             found = wait(done, seconds)
@@ -190,9 +191,18 @@ def visit(task, look, click, note, *, kinds=KINDS, sleep=None, clock=monotonic):
         shown = lambda frame: is_open(frame, task) and selected(frame, task, choice)
         if not shown(look()) and not press('商品', choice.at, lambda frame: is_open(frame, task), shown, 1.5):
             continue   # 右侧没有换成这件，或显示买不起
-        gained = lambda frame: not is_open(frame, task) and blank_overlay_action(frame, task)
-        if not press('购买', BUY_POINT, shown, gained, 2.5):
-            return bought, f'点了购买「{choice.name}」，没看到获得页，不再买'
+
+        def paid(frame):
+            """看得出已经付款：弹出获得页，或者货架上这件已售罄，或者余额正好少了这么多。"""
+            if not is_open(frame, task):
+                return blank_overlay_action(frame, task)
+            return (balance(frame, task) == coins-choice.price
+                    or any(i.name == choice.name and i.sold for i in shelves(frame, task)))
+        # click 返回 False 是按下前画面变了、没有按，才可以再试；按过一次就只等结果。
+        if not any(wait(shown, 1.5) and click('购买', BUY_POINT, shown) for _ in range(3)):
+            continue
+        if not wait(paid, PAY_SECONDS):
+            return bought, f'点了购买「{choice.name}」，没看到结果，不再买'
         if not settle(choice.name):
             return bought, f'没确认「{choice.name}」已售罄，不再买'
         bought.append(choice.name)

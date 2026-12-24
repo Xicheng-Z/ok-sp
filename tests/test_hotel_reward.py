@@ -37,8 +37,17 @@ class ClaimOnceTests(TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.journal = ActionJournal(Path(folder.name)/'pending.json', Path(folder.name)/'estate.txt')
-        self.native = NS(click_client=Mock(side_effect=lambda label, point, guard: guard()))
+        self.pressed = []
+        self.native = NS(point=None, click_client=Mock(side_effect=self.click))
         self.config = {special.CFG_CLAIM_REWARD: True}
+
+    def click(self, label, point, guard):
+        """照真实输入的顺序：先核对，光标落稳后再核对一次，都过了才按下。"""
+        self.native.point = None
+        guard()
+        self.native.point = point
+        guard()
+        self.pressed.append((label, point))
 
     def claim(self, *pages, last=None):
         """依次给出各帧；用完后一直停在 last。"""
@@ -60,13 +69,43 @@ class ClaimOnceTests(TestCase):
         for name, cost, x in ((SINGLE, 60, 1007), (DOUBLE, 120, 1355)):
             with self.subTest(name):
                 self.config[special.CFG_REWARD_MULT] = name
-                self.native.click_client.reset_mock()
-                # 弹窗淡入时先漏读一帧；点击后旧数字还会留一两帧，领取期间也可能恢复 1 点。
-                self.assertEqual(self.claim({}, offer(), offer(), offer(), energy(179), {}, energy(180-cost), GOT, GOT),
-                                 (cost, ''))
-                label, point, _ = self.native.click_client.call_args.args
-                self.assertEqual((self.native.click_client.call_count, label, point), (1, 'hotel_'+name, (x, 760)))
+                self.pressed.clear()
+                # 弹窗淡入时先漏读一帧；按下前再核对一帧；点击后旧数字还会留一两帧，领取期间也可能恢复 1 点。
+                self.assertEqual(self.claim({}, *[offer()]*4, energy(179), {}, energy(180-cost), GOT, GOT), (cost, ''))
+                self.assertEqual(self.pressed, [('hotel_'+name, (x, 760))])
                 self.assertFalse(self.journal.has_pending())
+
+    def test_popup_that_changes_after_the_check_gets_no_click(self):
+        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留待核记录。"""
+        for name, now in (('弹窗关了', {}), ('换成别的弹窗', offer(title='客房寻珍')), ('费用变了', offer(price='x80')),
+                          ('按钮变了', offer(button='')), ('精力少了', offer(119)), ('精力多出不止 1 点', offer(181))):
+            with self.subTest(name):
+                self.native.click_client.reset_mock()
+                spent, reason = self.claim(*[offer()]*3, now, last={})
+                self.assertEqual((spent, self.pressed, self.native.click_client.call_count), (0, [], 1))
+                self.assertIn('没有核对上，未领取', reason)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_one_point_of_recovery_before_the_click_is_fine(self):
+        self.assertEqual(self.claim(*[offer(179)]*3, offer(180), energy(180), energy(120), last=GOT), (60, ''))
+        self.assertEqual(len(self.pressed), 1)
+
+    def test_a_frame_misread_at_the_last_moment_only_starts_the_check_again(self):
+        ready = [offer()]*3
+        self.assertEqual(self.claim(*ready, offer(price=''), *ready, offer(), energy(119), last=GOT), (60, ''))
+        self.assertEqual((len(self.pressed), self.native.click_client.call_count), (1, 2))
+        self.pressed.clear()
+        spent, reason = self.claim(*[*ready, {}]*3, last=offer())     # 一直在变：三次以后停下
+        self.assertEqual((spent, self.pressed), (0, []))
+        self.assertIn('一直在变，没有点击', reason)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_record_that_cannot_be_withdrawn_stops_the_claim(self):
+        with patch.object(self.journal, 'withdraw_unsent', return_value=False), \
+             self.assertRaisesRegex(RuntimeError, '记录未能撤回'):
+            self.claim(*[offer()]*3, last={})
+        self.assertEqual(self.pressed, [])
+        self.assertTrue(self.journal.has_pending())
 
     def test_unknown_price_button_or_page_is_never_clicked(self):
         for changes in ({'price': 'x80'}, {'price': ''}, {'price': 'x600'}, {'button': '领取'}, {'button': ''},
@@ -113,17 +152,17 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(clicks, [('hotel_放弃', (620, 760))]*min(lost+1, 3))
 
     def test_unclear_result_keeps_the_record_and_is_never_resent(self):
-        ready = [offer()]*3
+        ready = [offer()]*4
         for name, after, last in (('弹窗没反应', [], offer()), ('扣减与费用不符', [energy(59)], GOT),
                                   ('没看到扣减', [], GOT), ('没看到已获得', [energy(119)], {})):
             with self.subTest(name):
-                self.native.click_client.reset_mock()
+                self.pressed.clear()
                 with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
                     self.claim(*ready, *after, last=last)
                 self.assertIn('住宿激励领奖未核验', self.journal._read()['uncertain'])
                 with self.assertRaises(PendingOperationError):
                     self.claim(*ready, energy(119), last=GOT)
-                self.native.click_client.assert_called_once()
+                self.assertEqual(len(self.pressed), 1)
                 self.journal.path.unlink()
 
     def test_setting_changed_before_the_click_sends_nothing(self):
