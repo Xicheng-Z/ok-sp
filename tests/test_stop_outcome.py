@@ -1143,9 +1143,10 @@ class KnownTextTests(unittest.TestCase):
         'daily_flow/modules/vine.py': (), 'daily_flow/modules/vine_nav.py': (), 'daily_flow/modules/vine_roles.py': (),
         'daily_flow/modules/vine_reward.py': (), 'daily_flow/modules/vine_shop.py': (), 'daily_flow/modules/vine_sale.py': (),
         'daily_flow/modules/coffee_reward.py': (), 'daily_flow/modules/marker_walk.py': (),
-        'daily_flow/modules/bounty.py': ('finish',)}
+        'daily_flow/modules/bounty.py': ('finish',), 'daily_flow/modules/street_hunt.py': ('finish',),
+        'tasks/StreetHuntTask.py': ()}
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
-    GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '七个手动任务走不到', '由类型或记录判断', '由历练回执判断'
+    GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {
         '换了几个地方环视，都没看到要找的标记，已停下': '旅馆流程换成「没有走到…旁」再显示',
         '画面换了，没有走到要去的东西旁边，已停下': '同上',
@@ -1170,6 +1171,7 @@ class KnownTextTests(unittest.TestCase):
         '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。': DOUBT,
         '已有任务正在操作游戏窗口，本次未执行。': DOUBT, '红藤升级结果不明，已停止并保留记录，不重试': DOUBT,
         '出售派发边界未记录': DOUBT, '咖啡工坊领奖结果不明，保留待核验记录，不重试': DOUBT,
+        '自动刷狼人领奖结果不明，保留待核验记录，不重试': DOUBT,
         '咖啡领取次数或剩余行程无效': DOUBT, '本轮已有历练领奖提交，不再重复': DOUBT,
         '已核验…奖励，通过「再来一次」进入下一场': RECEIPT, '历练成功，已显示双倍奖励并退出。未核对库存或剩余精力': RECEIPT,
         '已按单倍提交，确认历练成功、获得和退出。未核实实际倍率、数量或剩余精力': RECEIPT,

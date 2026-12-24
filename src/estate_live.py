@@ -274,8 +274,9 @@ class LiveInput(PynputInteraction):
         return True
 
     @staticmethod
-    def _any_input_held():
-        return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92))
+    def _any_input_held(ours=None):
+        """有鼠标键或功能键按着。ours 是程序自己正按着的那一个，不算。"""
+        return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92) if k != ours)
 
     def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
         waited = False
@@ -469,8 +470,8 @@ class LiveInput(PynputInteraction):
                 time.sleep(.016)
         return 'turned'
 
-    def view_turn(self, units, guard):
-        """发一次横移转视角，右正左负；按着方向键跑动时也能用。
+    def view_turn(self, units, guard, *, observing=False):
+        """发一次横移转视角，右正左负；按着方向键跑动时也能用。observing 表示程序正按住右键观察。
 
         单独一次横移转多少度只跟移动量有关。隔得太近的几次会被游戏当成甩鼠标而放大，两次之间至少隔 .05 秒。
         """
@@ -478,7 +479,9 @@ class LiveInput(PynputInteraction):
         import win32con
         self.point = None
         guard()
-        self.clickable()
+        self.check()
+        if self._any_input_held(win32con.VK_RBUTTON if observing else None):
+            raise hard_stop('检测到按键或鼠标按下，停止输入。')
         middle = self.size[0]//2, self.size[1]//2
         home = win32gui.ClientToScreen(self.target, middle)
         if tuple(self.capture.get_abs_cords(*middle)) != home:

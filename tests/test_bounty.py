@@ -64,6 +64,10 @@ class ReadingTests(unittest.TestCase):
         self.assertIsNone(ui.confirm(self.frame, self.task))
         self.words = [('确认', 1131, 640), ('是否快速移动到距离最近的思维', 960, 510), ('图钉处并追踪目标？', 960, 545)]
         self.assertEqual(ui.confirm(self.frame, self.task), (1131, 640))
+        self.assertIsNone(ui.nearer(self.frame, self.task))
+        self.words = [('取消', 788, 642), ('确认', 1130, 645), ('当前位置更接近目标点,是否确认使用快速移动?', 960, 530)]
+        self.assertIsNone(ui.confirm(self.frame, self.task))
+        self.assertEqual(ui.nearer(self.frame, self.task), ((788, 642), (1130, 645)))
 
     def test_board_slots(self):
         self.words = [('哈曼特', 540, 675), ('银刃', 1400, 675), ('刷新时间00:04:07', 945, 795)]
@@ -171,6 +175,7 @@ class Game:
         self.left = []
         self.fierce = False         # 目标会自己扑上来，走近就开打
         self.beaten = False         # 打不过
+        self.closer = False         # 人比最近的思维图钉离目标还近
 
     # ---- 画面 ----
     def place(self):
@@ -234,6 +239,8 @@ class Game:
     def on_confirm(self, _):
         if self.page == 'talk':
             self.speak('confirm')
+        elif self.page == 'asked' and self.closer:      # 人比思维图钉离得近，再问一次
+            self.page = 'closer'
         else:
             self.page, self.near, self.steps = 'world', self.map, 0
 
@@ -316,6 +323,7 @@ class Game:
                 name == ui.TRACK and on('panel') or name == (ui.TRAVEL if self.anchored else ui.GOTO) and on('map')
                 or name == ui.FINISH and on('watch') and not self.left) else None,
             'confirm': lambda f, t: (1131, 640) if on('asked') else None,
+            'nearer': lambda f, t: ((788, 642), (1130, 645)) if on('closer') else None,
             'slots': lambda f, t: self.slots() if on('board') else (),
             'accept': lambda f, t: (1097, 714) if on('poster') else None,
             'prompt': lambda f, t, name: (1088, 563) if (
@@ -394,6 +402,12 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(game.log.count('bounty_goto'), 2)
         self.assertEqual(game.log.count('bounty_confirm'), 2)
         self.assertNotIn('bounty_travel', game.log)
+
+    def test_being_nearer_than_the_anchor_is_confirmed_once_more(self):
+        game = Game(held=case('狼来了', 'fight'), anchored=False)
+        game.closer = True
+        self.play(game, **{bounty.LIMIT: 1})
+        self.assertEqual((game.log.count('bounty_goto'), game.log.count('bounty_confirm')), (2, 4))
 
     def test_swallowed_clicks_are_repeated(self):
         names = ('next', 'case', 'portrait', 'back', 'track', 'travel', 'challenge', 'settled', 'board', 'poster', 'accept')
