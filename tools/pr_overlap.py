@@ -222,10 +222,9 @@ def group_of(path):
 
 
 NO_BUDGET = '未检查：剩余请求数不够，优先检查了最近更新的 PR'
-# 顺序提示只认整行吻合的几种写法，其余一律待确认：漏认只是少一条提示，认错会给出相反的顺序。
+# 只引用整行吻合的几种写法。后文随时可能改口，程序看不出来，所以只引用并请人核对，不说谁先谁后。
 # 匹配前先把「#2、#3」这样的编号串换成一个 #，下面的 # 都代表一串编号。
 HEADINGS = {'关联', '关联pr', '依赖', '前置依赖', '合并顺序'}
-KEYWORD = re.compile(r'依赖|拆|叠在|先合|先后')
 REFS = re.compile(r'#[0-9]{1,9}(?: ?[、,，和] ?#[0-9]{1,9})*')
 CARD = re.compile(r'(?:part of|closes|fixes|refs|关联卡?) ?#[。.]?', re.I)
 WORDING = re.compile(
@@ -234,7 +233,8 @@ WORDING = re.compile(
     r'(?P<split>拆分自|拆自) ?[：:]? ?(?:pr ?)?#(?:[（(]原 ?#[）)])?'
     r'(?: ?切片 ?[a-z0-9]{1,3}|[，,] ?切片 ?[a-z0-9]{1,3}[：:][^#]*)?|'
     r'(?:关联 ?(?:pr ?)?[：:]? ?)?(?P<part>#)[（(]拆分项?(?:[，,] ?不会?关闭 ?#)?[）)])[。.]?', re.I)
-MARK, LINKED = re.compile(r'^(?:[-*+]|[0-9]{1,2}[.)]) '), re.compile(r'\[(#[0-9]{1,9})\]\([^()\s]*\)')
+MARK = re.compile(r'^(?:[-*+]|[0-9]{1,2}[.)]) ')
+NUMBER = re.compile('#([0-9]{1,9})')
 LINE = 300  # 更长的行不当作依据
 
 
@@ -242,16 +242,17 @@ def mentions(body, repo):
     """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。
 
     只看顶格的整行，上方到最近的标题之间也只能是认得的行，标题本身和上级标题都要认得，下面紧跟别的文字也不算。
-    其他行同时出现关系字样和某个编号时（例如「没有先后依赖 #2」），该编号不算。各行只扫描一次。"""
+    其他行或标题里又出现某个编号时（例如「更正：不再依赖 #2」），该编号不算。各行只扫描一次。"""
     body = body[:200_000]
     kept, position = [], 0  # 去掉 HTML 注释；没有结束的留着，下面遇到 < 就不再当作依据
     while (start := body.find('<!--', position)) >= 0 and (end := body.find('-->', start)) >= 0:
         kept.append(body[position:start])
         position = end + 3
-    body = (''.join(kept) + body[position:]).replace(f'https://github.com/{repo}/pull/', '#')
+    body, pull = ''.join(kept) + body[position:], f'https://github.com/{repo}/pull/'
+    body = re.sub(rf'\[#([0-9]{{1,9}})\]\({re.escape(pull)}\1\)', r'#\1', body).replace(pull, '#')  # 指向别处的链接不算
     found, refused, headings, usable, last, apart = {}, set(), [], True, [], True
     for line in body.split('\n'):
-        line = line.rstrip()
+        line = line.rstrip(' \t\r')  # 全角空格等不算空行
         if not line:
             apart = True
             continue
@@ -261,11 +262,12 @@ def mentions(body, repo):
             headings = [item for item in headings if item[0] < level]
             headings.append((level, line.strip('# ：:').replace(' ', '').lower() in HEADINGS))
             usable = all(known for _, known in headings)
+            refused.update(map(int, NUMBER.findall(line)))
             continue
         if '<' in line or '```' in line or '~~~' in line:  # 可能在标签或代码块里，不分辨到哪里结束，之后都不当作依据
             headings, usable = [(0, False)], False
         if usable and len(line) <= LINE:
-            text = MARK.sub('', LINKED.sub(r'\1', line.replace('**', '')), 1)
+            text = MARK.sub('', line.replace('**', ''), 1)
             groups, shape = REFS.findall(text), REFS.sub('#', text)
             whole = shape.count('#') == len(groups)  # 排除没有填编号的「依赖 #」
             if whole and (match := WORDING.fullmatch(shape)):
@@ -278,25 +280,20 @@ def mentions(body, repo):
             if CARD.fullmatch(shape):
                 continue
         usable = False
-        refused.update(follows)
-        if '#' in line and KEYWORD.search(line):
-            refused.update(map(int, re.findall('#([0-9]{1,9})', line)))
+        refused.update(follows, map(int, NUMBER.findall(line)))
     return {number: quote for number, quote in found.items() if number not in refused}
 
 
 def relation(me, other):
-    """顺序提示。只依据正文写明的关系，否则待确认。"""
+    """引用正文写明的关系并请人核对。不判断先后。"""
     mine, theirs = me['mentions'].get(other['number']), other['mentions'].get(me['number'])
-    quotes = [f'#{pr["number"]} 正文提到「{found[1]}」' for pr, found in ((me, mine), (other, theirs)) if found]
+    quotes = [f'#{pr["number"]} 的正文写有「{found[1]}」' for pr, found in ((me, mine), (other, theirs)) if found]
     if not quotes:
-        return '', '正文没有明确写出依赖或拆分关系，协调顺序待确认'
-    quoted = '；'.join(quotes)
+        return '', '没有识别到可引用的依赖或拆分关系，协调顺序待确认'
+    quoted = '；'.join(quotes) + '，合并顺序请打开正文核对'
     if any(found and found[0] for found in (mine, theirs)):
-        return quoted, '两者有拆分关系，顺序待确认。后合入的一方请先同步目标分支，避免把已拆出的改动再次带入'
-    if mine and theirs:
-        return quoted, '双方都写了依赖，顺序待确认'
-    first = other if mine else me
-    return quoted, f'按正文，可先处理 #{first["number"]}'
+        return quoted, '可能有拆分关系，顺序待确认。后合入的一方请同步目标分支，避免把已拆出的改动再次带入'
+    return quoted, '双方都写了依赖，顺序待确认' if mine and theirs else '顺序待确认'
 
 
 def inspect(api, repo, number, event_head=''):

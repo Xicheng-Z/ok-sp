@@ -111,6 +111,8 @@ class OverlapCase(unittest.TestCase):
         self.api = overlap.GitHub(REPO, TOKEN, limit=limit, open_url=self.server, sleep=lambda seconds: None, **options)
         self.result = overlap.inspect(self.api, REPO, number)
         self.text = overlap.render(self.result, self.api, NOW)
+        # 任何输出除引用外都不能说谁先合入
+        self.assertNotRegex(re.sub('「[^」]*」', '', self.text), '可先|先处理|先合|先于')
         return self.text
 
     def row(self, number):
@@ -243,20 +245,35 @@ class OrderTest(OverlapCase):
         self.run_check()
         return self.section('与 [#2]')
 
-    def test_only_explicit_references_give_an_order(self):
-        self.assertIn('#1 正文提到「依赖 #2」', self.advice('本 PR 依赖 #2'))
-        self.assertIn('按正文，可先处理 #2', self.text)
-        self.assertIn('按正文，可先处理 #2', self.advice('请先合入 #2。'))
-        self.assertIn('按正文，可先处理 #1', self.advice('', '叠在 PR #1 上'))
-        self.assertIn('#2 正文提到「依赖 #1」', self.advice('', '依赖：#7、#1'))
-        self.assertIn('按正文，可先处理 #2', self.advice('依赖 https://github.com/Owner/ok-sp/pull/2'))
+    def test_explicit_references_are_quoted_without_an_order(self):
+        check = '，合并顺序请打开正文核对'
+        self.assertIn(f'- #1 的正文写有「依赖 #2」{check}\n- 顺序待确认\n', self.advice('本 PR 依赖 #2'))
+        self.assertIn(f'#1 的正文写有「先合入 #2」{check}', self.advice('请先合入 #2。'))
+        self.assertIn(f'- #2 的正文写有「叠在 #1」{check}\n- 顺序待确认\n', self.advice('', '叠在 PR #1 上'))
+        self.assertIn(f'#2 的正文写有「依赖 #1」{check}', self.advice('', '依赖：#7、#1'))
+        self.assertIn(f'#1 的正文写有「依赖 #2」{check}', self.advice('依赖 https://github.com/Owner/ok-sp/pull/2'))
         split = self.advice('拆分自 #2 切片 F')
-        self.assertIn('拆分关系，顺序待确认', split)
+        self.assertIn(f'#1 的正文写有「拆分自 #2」{check}\n- 可能有拆分关系，顺序待确认', split)
         self.assertIn('避免把已拆出的改动再次带入', split)
-        self.assertIn('拆分关系，顺序待确认', self.advice('', '关联 #1（拆分项，不关闭 #1）。'))
-        self.assertIn('#2 正文提到「#1（拆分…」', self.text)
-        self.assertIn('#1 正文提到「先合并 #2」', self.advice('先合并 #2'))
-        self.assertIn('双方都写了依赖，顺序待确认', self.advice('依赖 #2', '依赖 #1'))
+        self.assertIn(f'#2 的正文写有「#1（拆分…」{check}\n- 可能有拆分关系，顺序待确认', self.advice('', '关联 #1（拆分项，不关闭 #1）。'))
+        self.assertIn(f'#1 的正文写有「依赖 #2」；#2 的正文写有「依赖 #1」{check}\n- 双方都写了依赖，顺序待确认', self.advice('依赖 #2', '依赖 #1'))
+
+    def test_no_output_claims_an_order(self):
+        """后文没写编号的改口看不出来，仍会引用，但只请人核对。run_check 对每份摘要都查有没有说谁先合入。"""
+        for later in ('', '\n\n以上关系已取消。', '\n## 已取消', '\n\n更正：请先合入本 PR'):
+            for words in self.WORDS:
+                for mine, theirs in ((words + later, ''), ('', words.replace('#2', '#1') + later), (words + later, words.replace('#2', '#1'))):
+                    self.assertRegex(self.advice(mine, theirs), '」，合并顺序请打开正文核对\n- .*顺序待确认')
+
+    def test_naming_the_number_again_or_linking_elsewhere_is_not_quoted(self):
+        repo = f'https://github.com/{REPO}'
+        for body in ([f'{words}{gap}{later}' for words in self.WORDS for gap in ('\n', '\n\n') for later in (
+                '## 更正：不再依赖 #2', '### #2', '更正：请在 #2 之前合入本 PR', '本 PR 应先于 #2 合入', '#2 要等本 PR 合入后再处理',
+                '#2 已关闭，关系作废', '现在是 #2 基于本 PR', f'见 {repo}/pull/2')]
+                + [f'{words}\n{blank}\n已取消' for words in self.WORDS for blank in '\u3000\xa0\u2028\x0b\x0c\x85']
+                + ['## 先合本 PR，再合 #2\n## 依赖\n依赖 #2', '依赖 [#2](https://github.com/other/repo/pull/2)', f'依赖 [#2]({repo}/pull/9)',
+                   f'依赖 [#2]({repo}/pull/20)', f'依赖 [#2]({repo}/issues/2)', '依赖 [#2](x)', '依赖 #2\n\n依赖 [#2](x)']):
+            self.assertNotIn(2, overlap.mentions(body, REPO), repr(body))
 
     def test_anything_else_is_to_be_confirmed(self):
         for body in ('Closes #2', '见 #2', '不依赖 #2', '无需先合入 #2', '不再依赖 #2', '依赖 #20', '依赖 #2a',
@@ -270,21 +287,21 @@ class OrderTest(OverlapCase):
             with self.subTest(body):
                 section = self.advice(body)
                 self.assertIn('协调顺序待确认', section)
-                self.assertNotIn('正文提到', section)
+                self.assertNotIn('正文写有', section)
 
     def test_recognised_wording(self):
         """认得的写法只有这些，见 WORDING。"""
-        for body in ('依赖 **#2**', '依赖 [#2](https://github.com/Owner/ok-sp/pull/2)', '依赖 **[#2](x)**', '**依赖**：#2',
+        for body in ('依赖 **#2**', '依赖 [#2](https://github.com/Owner/ok-sp/pull/2)', '依赖 **[#2](https://github.com/Owner/ok-sp/pull/2)**', '**依赖**：#2',
                      '- 依赖 #2', '1. 依赖 PR #2', '依赖 #7、#2', '依赖 #2\r\n', '## 关联 PR\n\n依赖 #2', '## 依赖：\n- 依赖 #2',
                      'Part of #253\n依赖 #2', '依赖 #2\nCloses #5', '- 依赖 #7\n- 依赖 #2', '叠在 #2 上，请先合入 #2', '叠在 #2 之上。',
                      '需要先合入 #2 和 #3', '本卡依赖于 #2（原 #7）', '## 别的\n说明\n## 依赖\n依赖 #2', '<!-- 说明 -->\n依赖 #2',
                      '依赖 #2\n\n别的说明。', '依赖 #2\n\n<!-- 说明 -->', '依赖 #2\n\n```\nx\n```'):
             with self.subTest(body):
-                self.assertIn('按正文，可先处理 #2', self.advice(body))
+                self.assertRegex(self.advice(body), '#1 的正文写有「.*#2」，合并顺序请打开正文核对\n- 顺序待确认\n')
         for body in ('Part of #97。拆分自 #2（原 #7），切片 B：子会话输入稳定性，不改别的。', '拆分自 #2，切片 F：说明。',
                      '拆分自 #2（原 #7）', '拆自 #2。', '#2（拆分项）', '关联 PR：#2（拆分项）', '- #2(拆分)', '#2（拆分项，不会关闭 #2）'):
             with self.subTest(body):
-                self.assertIn('拆分关系，顺序待确认', self.advice(body))
+                self.assertIn('可能有拆分关系，顺序待确认', self.advice(body))
 
     WORDS = ('依赖 #2', '依赖：#2', '拆分自 #2', '拆自 #2', '叠在 #2 上', '先合入 #2', '先合并 #2', '#2（拆分项）', '关联 #2（拆分项，不关闭 #2）')
 
@@ -327,20 +344,20 @@ class OrderTest(OverlapCase):
                      '拆分自 #2，切片 B：' + '长' * 300):
             with self.subTest(body):
                 self.advice(body)
-                self.assertNotIn('正文提到', self.text)
+                self.assertNotIn('正文写有', self.text)
 
     def test_wording_of_real_pull_requests(self):
         split = '## 关联\n\n关联 #1（拆分项，不关闭 #1）。\n\n## 问题与改动\n\n不会把测试通过当成到账证据。'
-        self.assertIn('拆分关系，顺序待确认', self.advice('- 部分上游测试依赖 PySide6；无该依赖的系统请用项目 runtime。', split))
+        self.assertIn('可能有拆分关系，顺序待确认', self.advice('- 部分上游测试依赖 PySide6；无该依赖的系统请用项目 runtime。', split))
         for theirs in ('## 关联 PR\n\n- #1：同样修改 `vine.py`，但不是同一段逻辑，没有先后依赖。一方合入后，另一方由我同步主线。',
                        '## 关联 PR\n#1 同样修改 `vine.py`，但不是同一段逻辑，没有先后依赖。一方合入后，另一方由我同步主线。'):
             self.assertIn('协调顺序待确认', self.advice('', theirs))
-            self.assertNotIn('正文提到', self.text)
+            self.assertNotIn('正文写有', self.text)
 
     def test_relation_without_shared_files_is_still_shown(self):
         self.server.add(2, ['src/z.py'])
         self.server.pulls[1]['body'] = '依赖 #2'
-        self.assertIn('#1 正文提到「依赖 #2」', self.run_check())
+        self.assertIn('#1 的正文写有「依赖 #2」，合并顺序请打开正文核对', self.run_check())
 
     def test_hostile_body_is_parsed_quickly(self):
         """GitHub 的正文最长 65536 字。实测都在 50 毫秒内，这里放宽到 1 秒，避免 CI 机器慢时误报。"""
