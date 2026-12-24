@@ -180,7 +180,7 @@ class LayoutTests(unittest.TestCase):
             self.assertIs(config[key], True)
         self.assertEqual((config[vine.RETRY_OPTION], config['当前关为末关'], config['末关额外次数']), (3, False, 0))
         hotel = make('HotelTask').default_config
-        self.assertEqual((hotel['旅馆自动选人'], hotel['旅馆智能选卡']), (True, True))
+        self.assertEqual((hotel['旅馆自动选人'], hotel['旅馆智能选卡']), (False, True))
 
     def test_arrange_rejects_unclassified_or_duplicated_keys(self):
         def task():

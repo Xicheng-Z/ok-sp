@@ -3,7 +3,7 @@
 职责边界：
 - 仅分析 1920×1080 归一化画面并给出下一步单步操作 `(label, (x, y))` 或核验完成的 `TeamState`，
   不直接发送键鼠输入，也不做任何战斗切人操作。
-- 默认由 `pick_step` 配队：主控灰姑娘，再配击破、生存、辅助各一名。只读文字认人，规则在 hotel_lineup。
+- 开启自动选人后由 `pick_step` 配队：主控灰姑娘，再配击破、生存、辅助各一名。只读文字认人，规则在 hotel_lineup。
 - 填了「旅馆目标阵容」时由 `plan_roster_step` 按头像把指定的 1~4 号位放进底部 4 个槽位（1 号为主控），
   若发现槽位错位、顺序不符或存在未知占位，优先点击清空按钮后按 1→4 顺序逐槽填入并逐帧核验。
 """
@@ -70,7 +70,7 @@ class RosterDecision:
 def configure(task) -> None:
     """为旅馆任务注册可选的选人排位配置项（不影响原有配置键）。"""
     task.default_config.update({
-        CFG_AUTO_ROSTER: True,
+        CFG_AUTO_ROSTER: False,
         CFG_LINEUP: '',
         CFG_ELEMENT: '自动',
         CFG_STYLE: '自动',
@@ -79,7 +79,7 @@ def configure(task) -> None:
     task.config_type[CFG_ELEMENT] = {'type': 'drop_down', 'options': list(_ELEMENT_CHOICES)}
     task.config_type[CFG_STYLE] = {'type': 'drop_down', 'options': list(_STYLE_CHOICES)}
     if hasattr(task, 'config_description'):
-        task.config_description[CFG_AUTO_ROSTER] = '没配过队时自动选：主控灰姑娘，队友看练度和优先级。'
+        task.config_description[CFG_AUTO_ROSTER] = '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。'
         task.config_description[CFG_LINEUP] = (
             '按 1~4 号位顺序填写角色名（逗号分隔，如：灰姑娘,汀思黎,馨西亚二世,法索）；留空则自动选人。'
         )
