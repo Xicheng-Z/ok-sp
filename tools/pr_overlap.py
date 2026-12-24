@@ -222,53 +222,91 @@ def group_of(path):
 
 
 NO_BUDGET = '未检查：剩余请求数不够，优先检查了最近更新的 PR'
-# 同一句话里，写法之前有否定、疑问、过去或假设的说法，或之后写明已解除、不成立的，都不当作依据。
-BEFORE = re.compile(r'[不没无勿未非别否]|是否|吗|原来|原先|原本|曾|之前|此前|以前|如果|假如|若|可能|也许|或许')
-AFTER = re.compile(r'[不没无勿未非别否?？]|吗|解除|取消|移除|撤销|撤回|作废|过时')
-SENTENCE = 1000  # 过长的句子不解析
+# 顺序提示只认下面列出的写法，其余一律待确认：说法无法穷举，漏认只是少一条提示，认错会给出相反的顺序。
+HEADINGS = {'关联', '关联pr', '依赖', '前置依赖', '合并顺序', '问题与改动', '改动', '说明', '备注', '概述', '范围'}
+REFS = r'#\d{1,9}(?:\s?[、,，和]\s?#\d{1,9})*'
+CLAUSE = re.compile(
+    # 「拆分自 #N（原 #M），切片 B：说明」：只得出「有拆分关系，顺序待确认」，说明可以随意写，但不能再有编号。
+    rf'(?P<part>拆分自|拆自)\s?(?P<whole>{REFS})(?:\s?[（(]原\s?{REFS}[）)])?[，,]\s?切片\s?[A-Za-z0-9]{{1,3}}[：:][^#]*\Z|'
+    rf'(?:(?:本\s?PR|本卡|本分支)\s?|(?P<own>#\d{{1,9}})\s)?(?:请|必须|需要|需|须)?\s?'
+    rf'(?P<word>依赖于?|拆分自|拆自|叠在|先合入|先合并)\s?[：:]?\s?(?:PR\s?[：:]?\s?)?(?P<refs>{REFS})'
+    rf'(?:\s?之?上|\s?切片\s?[A-Za-z0-9]{{1,3}}|\s?之?后再合[入并]本\s?PR)?(?:\s?[（(]原\s?{REFS}[）)])?'
+    rf'|(?:关联\s?(?:PR\s?)?[：:]?\s?)?(?P<split>{REFS})\s?[（(]拆分项?(?:[，,]\s?不会?关闭\s?{REFS})?[）)]')
+STOP = re.compile(r'\s?[，,。；;.]\s?')
+# 同一编号出现在这些字样后面而又不是上面的写法时（例如「没有先后依赖 #2」），别处的写法也不算。
+LOOSE = (re.compile(rf'(?:依赖|拆分自|拆自|叠在|先合入|先合并|先后)[^#。；;]{{0,20}}({REFS})'),
+         re.compile(rf'({REFS})[^#。；;]{{0,20}}(?:依赖|拆分|拆自|叠在|先合入|先合并|先后)'))
+CARD = re.compile(rf'(?:part of|closes?|fix(?:es)?|resolves?|refs?|关联(?:卡|\s?PR)?)\s?[：:]?\s?{REFS}[。.]?', re.I)
+LINE = 1000  # 更长的行不当作依据
 
 
-def sentences(body):
-    """去掉 HTML 注释和代码后按句拆开。段落内的普通换行仍算同一句，标题、列表、引用和表格各自成句。"""
+def lines_of(body, repo):
+    """去掉 HTML 注释、代码和强调符号，把本仓库的链接换成 #编号，按行给出 (文字, 是否可作依据)。
+
+    列表项、引用和表格各自成行，段落内的换行并成一行。标题和以冒号结尾的上一行可能改变含义，只认固定的几种。"""
     body = re.sub(r'<!--.*?(-->|\Z)', ' ', body[:200_000].replace('\r', ''), flags=re.S)
     body = re.sub(r'(```|~~~).*?(\1|\Z)', '\n\n', body, flags=re.S)
-    body = re.sub(r'`[^`\n]*`', ' ', body)
-    text, apart = [], True
-    for line in body.split('\n'):
-        heading = re.match(r'\s*#{1,6}\s', line)
-        own = heading or not line.strip() or re.match(r'\s*([-*+>|]\s|\||\d+[.)]\s)', line)
-        text += ['\x1e' if apart or own else '\n', line]
-        apart = heading or not line.strip()
-    return [part for part in re.split(r'(?<=[。；;！!？?])|\x1e', ''.join(text)) if part.strip()]
+    body = re.sub(r'`[^`\n]*`', '`', body).replace('**', '').replace('__', '')
+    body = re.sub(r'\[(#\d{1,9}|https://[^\s\[\]()]{1,200})\](?:\([^()\s]{0,200}\))?', r'\1', body)
+    body = re.sub(rf'https://github\.com/{re.escape(repo)}/pull/(\d{{1,9}})', r'#\1', body)
+    result, usable, joined, led = [], True, False, True
+    for raw in body.split('\n'):
+        line = raw.strip()
+        heading = re.fullmatch(r'#{1,6}\s+(.*?)[\s#：:]*', line)
+        if heading or not line:
+            if heading:
+                usable, led = re.sub(r'\s', '', heading[1]).lower() in HEADINGS, True
+            joined = False
+            continue
+        item = re.match(r'(?:[-*+]|\d{1,3}[.)])\s+', line)
+        text = line[item.end():] if item else line
+        if joined and not item and not CARD.fullmatch(text):
+            result[-1][0].append(text)
+        else:
+            result.append(([text], usable and led))
+        joined = not CARD.fullmatch(text)
+        if re.search(r'[：:]$', text):  # 「以下已取消：」会改变后面列表的含义
+            led = re.sub(r'[\s：:]', '', text).lower() in HEADINGS
+        elif not item:
+            led = True
+    lines = [(' '.join(parts), ok) for parts, ok in result]
+    return [(text, ok and len(text) <= LINE) for text, ok in lines]
+
+
+def clauses(text):
+    """从某一句的开头到行末全部是认得的写法时，返回 (起点, 匹配列表)；否则返回 (行末, [])。"""
+    for start in [0, *(match.end() for match in re.finditer(r'[。；;！!]\s*', text))]:
+        found, position = [], start
+        while match := CLAUSE.match(text, position):
+            found.append(match)
+            position = match.end()
+            stop = STOP.match(text, position)
+            position = stop.end() if stop else position
+            if position == len(text):
+                return start, found
+            if not stop:
+                break
+    return len(text), []
 
 
 def mentions(body, repo, own=0):
-    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。
-
-    只认固定写法。有否定、疑问、已解除等说法，或写的是别的 PR 之间的关系时，不当作依据；
-    同一编号在别处被否定过，也不当作依据。"""
-    link = rf'(?:\*\*|__)?\[?(?:#|https://github\.com/{re.escape(repo)}/pull/)'
-    close = r'(?![0-9A-Za-z])(?:\*\*|__)?(?:\](?:\([^()\s]{0,200}\))?(?:\*\*|__)?)?'
-    listed = re.compile(rf'(依赖|拆分自|拆自|叠在|先合入|先合并)[ \t]{{0,3}}(?:于|[：:])?[ \t]{{0,3}}(?:PR[ \t]{{0,3}})?'
-                        rf'({link}\d{{1,9}}{close}(?:[ \t]{{0,3}}[、,，和][ \t]{{0,3}}{link}\d{{1,9}}{close})*)')
-    split = re.compile(rf'(?<![\w/.-]){link}(\d{{1,9}}){close}[ \t]{{0,3}}[（(]拆分')  # 「关联 #N（拆分项…）」
+    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。"""
     found, refused = {}, set()
-    for sentence in sentences(body):
-        if len(sentence) > SENTENCE:
-            continue
-        for pattern in (listed, split):
-            for match in pattern.finditer(sentence):
-                before, after = sentence[:match.start()], sentence[match.end():]
-                if pattern is split:
-                    after = re.sub(r'不(会)?关闭', '', after)
-                numbers = [int(n) for n in re.findall(rf'{link}(\d+)', match[2] if pattern is listed else match[0])]
-                subjects = {int(n) for n in re.findall(rf'{link}(\d{{1,9}})', before)} - {own}
-                if BEFORE.search(before) or AFTER.search(after) or subjects:
-                    refused.update(numbers)
-                    continue
-                for number in numbers:
-                    found.setdefault(number, (True, f'#{number}（拆分…') if pattern is split else
-                                     (match[1].startswith('拆'), f'{match[1]} #{number}'))
+    for text, usable in lines_of(body, repo):
+        start, matches = clauses(text) if usable else (len(text), [])
+        for match in matches:
+            numbers = [int(number) for number in re.findall(
+                r'#(\d+)', match['refs'] or match['split'] or match['whole'])]
+            if match['own'] and int(match['own'][1:]) != own:  # 写的是别的 PR 之间的关系
+                refused.update(numbers)
+                continue
+            word = match['part'] or match['word']
+            for number in numbers:
+                found.setdefault(number, (True, f'#{number}（拆分…') if match['split'] else
+                                 (word.startswith('拆'), f'{word} #{number}'))
+        for pattern in LOOSE:
+            for match in pattern.finditer(text[:start]):
+                refused.update(int(number) for number in re.findall(r'#(\d+)', match[1]))
     return {number: quote for number, quote in found.items() if number not in refused}
 
 

@@ -260,22 +260,57 @@ class OrderTest(OverlapCase):
     def test_anything_else_is_to_be_confirmed(self):
         for body in ('Closes #2', '见 #2', '不依赖 #2', '无需先合入 #2', '不再依赖 #2', '依赖 #20', '依赖 #2a',
                      '依赖 other/repo#2', '依赖 https://github.com/evil/ok-sp/pull/2', '<!-- 依赖 #2 -->', '`依赖 #2`',
-                     '```\n依赖 #2\n```', '<!-- 依赖 #2', '依赖\n#2', '依赖的接口变了 #2',
+                     '```\n依赖 #2\n```', '<!-- 依赖 #2', '依赖\n\n#2', '依赖的接口变了 #2',
                      '关联 #2（见下）', 'other/repo#2（拆分项）', '不要先合入 #2', '请勿先合入 #2', '不需要先合入 #2',
                      '无须依赖 #2', '没有先后依赖 #2', '是否依赖 #2？', '依赖 #2 吗', '依赖 #2?', '原来依赖 #2，现已解除',
                      '依赖 #2（已取消）', '#9 依赖 #2', '#9 和本 PR 都依赖 #2', '如果依赖 #2，请说明', '曾依赖 #2',
                      '依赖 #2。\n\n后来改了，不再依赖 #2。', '这项改动并不\n依赖 #2', '不是 #2（拆分项）', '#2（拆分项，已取消）',
-                     '依赖 #2' + '很长' * 600):
+                     '依赖 #2' + '很长' * 600, '已解除依赖 #2', '禁止先合入 #2', '## 没有依赖\n依赖 #2'):
             with self.subTest(body):
                 section = self.advice(body)
                 self.assertIn('协调顺序待确认', section)
                 self.assertNotIn('正文提到', section)
 
-    def test_common_ways_of_writing_a_number(self):
+    def test_recognised_wording(self):
+        """认得的写法只有这些，见 CLAUSE。"""
         for body in ('依赖 **#2**', '依赖 [#2](https://github.com/Owner/ok-sp/pull/2)', '依赖 **[#2](x)**', '依赖 __#2__、#7',
-                     '- 依赖 #2', '## 没有依赖\n依赖 #2', '不改接口。依赖 #2。', '- 不改接口\n- 依赖 #2', '#1 依赖 #2', '依赖 #2\r\n'):
+                     '**依赖**：#2', '- 依赖 #2', '1. 依赖 PR：#2', '不改接口。依赖 #2。', '- 不改接口\n- 依赖 #2', '#1 依赖 #2',
+                     '依赖\n#2', '依赖 #2\r\n', '## 关联 PR\n\n依赖 #2', '## 依赖：\n- 依赖 #2', 'Part of #253\n依赖 #2', '依赖 #2\nCloses #5',
+                     '叠在 #2 上，请先合入 #2', '叠在 #2 之上。', '需要先合入 #2 和 #3', '本 PR 须先合并 #2 后再合入本 PR。',
+                     '本卡依赖于 #2（原 #7）', '关联 PR：\n- 依赖 #2',
+                     '以下已取消：\n- 依赖 #7\n\n其他说明。\n\n- 依赖 #2'):
             with self.subTest(body):
                 self.assertIn('按正文，可先处理 #2', self.advice(body))
+        for body in ('Part of #97。拆分自 #2（原 #7），切片 B：子会话输入稳定性，不改别的。', '拆分自 #2，切片 F：说明。',
+                     '拆分自 #2（原 #7）', '拆自 #2。', '#2（拆分项）', '关联 PR：#2（拆分项）', '- #2 (拆分)', '#2（拆分项，不会关闭 #2）'):
+            with self.subTest(body):
+                self.assertIn('拆分关系，顺序待确认', self.advice(body))
+
+    def test_any_other_text_around_gives_no_order(self):
+        """认得的写法前后加上任何别的字，都不能给出顺序。"""
+        before = ('已解除 已经解除 禁止 撤销 取消 已取消 避免 曾 曾经 假如 假设 如果 倘若 除非 不再 并非 并不 未 尚未 无 毋 别 勿 请勿 '
+                  '不要 不必 不用 不需要 不应 不会 无需 无须 没有 没有先后 谁说 何必 是否 难道 能否 要不要 原来 原先 本来 之前 以前 过去 '
+                  '可能 也许 据说 误以为 停止 终止 拒绝 反对 移除 删除 废弃 忽略 跳过 改为不 早已不 与其 只有不 仅当 直到 暂不 暂缓 免于 '
+                  '脱离 摆脱 打消 讨论过 他们 上游 别的分支 ~~ > | > ` ( （ “ 「 dont not no').split()
+        after = ('已解除 已取消 已撤销 已作废 的关系已解除 不成立 是错的 有误 吗 ？ ? 么 前请勿合入 之前不要合 的说法不对 已不需要 除外 '
+                 '仅供参考 （已取消） （已解除） （不再需要） （误写） ，现已解除 ，但已取消 。已取消。 ；后来撤销 、已取消 …… ~~ ` x').split()
+        self.assertGreater(len(before), 60)
+        words = ('依赖 #2', '依赖：#2', '拆分自 #2', '拆自 #2', '叠在 #2 上', '先合入 #2', '先合并 #2', '#2（拆分项）', '关联 #2（拆分项，不关闭 #2）')
+        for words_ in words:
+            self.assertIn(2, overlap.mentions(words_, REPO, 1), words_)
+            for text in ([f'{x}{gap}{words_}' for x in before for gap in ('', ' ', '：', '，', '\n', '：\n- ', '：\n\n')]
+                         + [f'{words_}{gap}{x}' for x in after for gap in ('', ' ', '\n')]
+                         + [f'## {x}\n{words_}' for x in before] + [f'{words_}。\n\n{x}{words_}' for x in before]):
+                self.assertEqual(overlap.mentions(text, REPO, 1), {}, repr(text))
+
+    def test_english_and_other_subjects_give_no_order(self):
+        for body in ("don't merge #2 first", 'depends on #2', 'merge #2 first', 'Blocked by #2', '#9 依赖 #2', '#9 与 #2 有依赖',
+                     '依赖 #2。\n\n#2 的依赖已经去掉', '依赖 #2\n\n' + '很长' * 600 + '不再依赖 #2', '> 依赖 #2', '| 依赖 #2 |',
+                     '- [ ] 依赖 #2', '依赖 #2依赖 #7', '依赖 #2 拆分自 #7', '<!--\n\n依赖 #2\n\n-->', '```\n\n依赖 #2\n\n```',
+                     '依赖 #2a', '依赖 #1234567890', '依赖 https://github.com/Owner/ok-sp/pull/20', '不是拆分自 #2，切片 B：说明', '拆分自 #2，切片 B：与 #9 无关', '依赖 #2，切片 B：说明', '依赖 #2 的接口', '依赖 https://github.com/Owner/ok-sp/pull/2/files', '依赖 [这里](#2)'):
+            with self.subTest(body):
+                self.advice(body)
+                self.assertNotIn('正文提到', self.text)
 
     def test_wording_of_real_pull_requests(self):
         split = '## 关联\n\n关联 #1（拆分项，不关闭 #1）。\n\n## 问题与改动\n\n不会把测试通过当成到账证据。'
@@ -292,6 +327,7 @@ class OrderTest(OverlapCase):
 
     def test_hostile_body_is_parsed_quickly(self):
         for body in ('依赖' + ' ' * 200_000, '依赖 ' * 60_000, '<!--' * 50_000, '`' * 199_999, '依赖 #1、' * 40_000, '依赖 #1 ' * 30_000,
+                     ('依赖 #1。' * 140 + 'x\n\n') * 200, 'a\n' * 100_000, '#1' * 100_000, '依赖 #1。' * 30_000 + 'x',
                      '[' * 200_000, '**#2' * 50_000, '\n' * 200_000):
             overlap.mentions(body, REPO)
 
