@@ -554,7 +554,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             seen.append(('prepare', is_trigger_task, executor.current_task))
             return 'prepared'
         wrapped = rt._wrap_prepare_task_for_run(original)
-        task = SimpleNamespace()
+        task = SimpleNamespace(run=lambda: None)
         child = rt.ChildSessionAdapter.__new__(rt.ChildSessionAdapter)
         executor = SimpleNamespace(current_task=task, interaction=child)
         self.enterContext(patch('src.child_start._listen_f10', return_value=None))
