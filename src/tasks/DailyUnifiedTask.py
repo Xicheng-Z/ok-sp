@@ -54,6 +54,7 @@ class DailyUnifiedTask(BaseTask):
             combat.ATTACK: True,
             combat.OPTIONAL['parry']: True,
             combat.OPTIONAL['dodge']: True,
+            combat.FINISH: False,
             '城中漫游/足迹': True,
             '侦探行令': True,
             **gift_plan.DEFAULTS,
@@ -65,7 +66,7 @@ class DailyUnifiedTask(BaseTask):
         task_settings.arrange(
             self, [training_run.training_options.AUTO],
             ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
-             combat.OPTIONAL['dodge'], '保存执行报告', training_run.RATE, training_run.BUDGET,
+             combat.OPTIONAL['dodge'], combat.FINISH, '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, energy_refill.LIMIT, TIMEOUT],
             descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。',
                           **gift_plan.DESCRIPTIONS},
