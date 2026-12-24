@@ -12,7 +12,7 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
-from src.daily_flow.modules.vine_prompt import BLANK, START, lettering_confirmed
+from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -537,10 +537,10 @@ class Player:
             settle = (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
                       and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头')
             if not prompt and not settle and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
-                prompt = BLANK.centre
+                prompt = PROMPT_POINT
             if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
-                return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
+                return {'page': 'round_win', 'click': PROMPT_POINT, 'label': '回合胜利继续'}
             # 末回合显示两个去向。只选桌边左侧结算，避开关卡选择页的提前结算。
             if settle:
                 self._key = None
@@ -614,10 +614,10 @@ class Player:
         if titled or goal:
             point = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
             if not point and goal and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
-                point = BLANK.centre
+                point = PROMPT_POINT
             if titled and goal and point:
                 self._key = None
-                return {'page': 'round', 'click': point, 'label': '回合开始'}
+                return {'page': 'round', 'click': PROMPT_POINT, 'label': '回合开始'}
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)

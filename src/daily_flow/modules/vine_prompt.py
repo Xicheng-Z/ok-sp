@@ -1,8 +1,9 @@
 """红藤「回合开始」标题和「点击空白处继续」提示的第二份证据（#241）。
 
-整块彩色模板把字后面的底图一起比较。继续提示模板约三分之二的差异来自桌面木托盘，对手、镜头或页面一换得分就下降；
-标题在非 1080p 下字的大小与模板差约 2%，得分也会低于门槛。这里只比较笔画边缘，逐字核对，并允许整行略微缩放。
-缓变的底图几乎没有边缘；任何一个字不同都不成立。只作补充证据，页面本身的标志仍由 vine.Player 按原门槛核对。"""
+整块彩色模板把字后面的底图一起比较。合成对照里，继续提示的得分大半来自桌面木托盘，底图一换就下降；标题字号差约 2%
+也会低于门槛。原图的真正原因待维护者用 vine-prompt 离线命令确认。这里只比较笔画边缘，逐字核对，并允许整行略微缩放。
+能区分不同的句子，但不能保证认出每一个形近字（出/击、日/白、外/处、读/续 等个别仍可能通过），
+所以只作补充证据，页面本身的标志仍由 vine.Player 按原门槛核对。"""
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -22,20 +23,26 @@ class Line:
     ocr: tuple          # 整行文字复读的范围
 
 
+# 继续提示整块得分的下限。底图纹理密或对比强时，真提示也会低于它而停手；笔画核对本身不依赖它。
+# 维护者用原图核对后，要放宽只需改这一个数（#241）。
+PROMPT_FLOOR = .50
+# 确认继续提示后点击的位置：模板原位置的中心。两种证据给出同一点，得分在门槛上下跳动时不会当成按钮在移动。
+PROMPT_POINT = (962, 972)
+
 # 继续提示的字样取自结算统计页的同一句话：同字体、同字号，底色是平的，不带木托盘。
-# 只剩文字、底图完全不同时，整块得分约 .52，所以下限取 .50。
+# 底图是纯色时，整块得分约 .48～.52，下限 PROMPT_FLOOR 按此取。
 START = Line('回合开始', ('start', (364, 492), (61, 170, 3)), (10, 50), ((10, 46), (46, 85), (85, 123), (122, 162)),
              (312, 442, 623, 581), (450, 522), .70, .70, (354, 488, 546, 544))
 BLANK = Line('点击空白处继续', ('summary_blank', (875, 987), (33, 171, 3)), (5, 30),
              ((7, 29), (30, 51), (52, 74), (75, 95), (96, 118), (118, 140), (140, 163)),
-             (800, 911, 1143, 1012), (960, 970), .50, .60, (820, 940, 1104, 1000))
+             (800, 911, 1143, 1012), (960, 970), PROMPT_FLOOR, .60, (820, 940, 1104, 1000))
 SCALES = (.97, .985, 1., 1.015, 1.03)
 CONTRAST = .15      # 笔画对比度相对模板的下限，排除几乎看不见的字（与弃牌字样相同）
 OFF = (12, 8)       # 文字中心允许的偏移
 
 
 @lru_cache(maxsize=None)
-def _glyphs(line):
+def _glyphs(line, scales):
     """每个缩放档的整行宽高和 [(笔画边缘, x 偏移)]。模板缺失或校验不符时为 None。"""
     import cv2
     import numpy as np
@@ -44,7 +51,7 @@ def _glyphs(line):
     if image is None:
         return None
     out = []
-    for scale in SCALES:
+    for scale in scales:
         size = round(image.shape[1]*scale), round(image.shape[0]*scale)
         edges = _edges(cv2.resize(image, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC))
         top, bottom, left, right = (round(v*scale) for v in (*line.rows, line.columns[0][0], line.columns[-1][1]))
@@ -54,12 +61,14 @@ def _glyphs(line):
     return tuple(out)
 
 
-def lettering(frame, line):
-    """在 line.region 内找这一行字，返回 (最差一字的边缘相关度, 最差一字的相对对比度, 文字中心)；不可用时为 None。"""
+def lettering(frame, line, scales=None):
+    """在 line.region 内找这一行字，返回 (最差一字的边缘相关度, 最差一字的相对对比度, 文字中心)；不可用时为 None。
+
+    scales 供离线诊断换用其他缩放档，默认 SCALES。"""
     import cv2
     import numpy as np
 
-    sizes = _glyphs(line) if _full_frame(frame) else None
+    sizes = _glyphs(line, scales or SCALES) if _full_frame(frame) else None
     if not sizes:
         return None
     x, y, r, b = line.region

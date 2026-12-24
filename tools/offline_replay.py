@@ -553,6 +553,43 @@ def table_report(images, features, hand_size=8):
                                           '不代表实机点击', 'images': rows}
 
 
+# 整块得分低于门槛时，用这些大小逐一重找文字，区分「字号不同」「底图不同」「没有字」。
+FIT_SCALES = tuple(round(.85+.01*n, 2) for n in range(31))
+
+
+def fit_line(image, line, key, limit):
+    """在 .85～1.15 倍内找文字笔画最像的大小，再把整块模板缩放到该大小重比。返回 (各项数字, 哪种解释相符)。"""
+    import cv2
+    from src.daily_flow.modules import vine_prompt
+    from src.daily_flow.modules.vine_recog import template_image
+    x, y, r, b = line.region
+    area = image[y:b, x:r, :3]
+    whole = template_image(*key)
+    found = [(seen[0], scale) for scale in FIT_SCALES if (seen := vine_prompt.lettering(image, line, (scale,)))]
+    if not found or whole is None:
+        return None, '模板不可用'
+    # 相邻几档得分接近，最高的一档不稳定：取得分接近最高值的各档的平均。
+    edge = max(found)[0]
+    near = [scale for value, scale in found if value >= edge-.10]
+    scale = round(sum(near)/len(near), 3)
+
+    def score(scale):
+        size = round(whole.shape[1]*scale), round(whole.shape[0]*scale)
+        resized = cv2.resize(whole, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        return float(cv2.matchTemplate(area, resized, cv2.TM_CCOEFF_NORMED).max())
+    now, resized = score(1.), score(scale)
+    numbers = {'最像的大小': scale, '该大小的最差一字边缘': round(float(edge), 4), '整块按该大小重比': round(resized, 4)}
+    if now >= limit:
+        return numbers, '整块已达标'
+    if edge < line.edge:
+        return numbers, '没有找到这行字（没显示、被挡住、大小超出 .85～1.15 倍或字体不同）'
+    if abs(scale-1) <= .01:
+        return numbers, '字在且大小相同，底图或颜色不同'
+    if resized >= limit:
+        return numbers, f'字号不同（约 {scale:g} 倍），按该大小重比即达标'
+    return numbers, f'字在，字号约 {scale:g} 倍，按该大小重比仍不达标，底图或颜色也不同'
+
+
 def prompt_report(images, features):
     """逐张核对「回合开始」「竞秘成功」两种提示页（#241）。每张都是新的 Player；没有接 OCR，区域文字一项不核对。
 
@@ -597,7 +634,16 @@ def prompt_report(images, features):
                             '最差一字对比度': seen and round(seen[1], 4), '对比度阈值': vine_prompt.CONTRAST,
                             '位置偏差': seen and [seen[2][i]-line.centre[i] for i in (0, 1)],
                             '整块得分下限': line.near, '成立': vine_prompt.lettering_confirmed(image, line)}
-        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True), '证据': scores})
+        before, after = judge(image, False), judge(image, True)
+        marks = {name: scores[name]['得分'] is not None and scores[name]['得分'] >= scores[name]['阈值'] for name in needed}
+        looks = {'胜利页': marks['胜利横幅'] or marks['线索栏'], '回合开始页': marks['对手得分']}
+        said = []
+        for name, line, key, limit in (('继续提示', blank, ('blank', (858, 949), (45, 209, 3)), vine.WIN_PROMPT[2]),
+                                       ('回合开始', start, start.template, .90)):
+            scores[name+'字样']['大小'], why = fit_line(image, line, key, limit)
+            if name == '继续提示' and any(looks.values()) or looks['回合开始页']:
+                said.append(f'{name}：{why}')
+        rows.append({'序号': index, '说明': '；'.join(said) or '没有这两页的标志', '改前': before, '改后': after, '证据': scores})
     if not checked:
         raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))
     return {'mode': 'vine-prompt', 'note': '单帧识别对照；没有接 OCR，实机还会在字样不成立时复读整句文字；不代表实机点击',

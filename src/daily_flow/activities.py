@@ -1054,6 +1054,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             if current != state or current.get('again') != point or label != '重新挑战':
                                 raise RuntimeError('红藤结算按钮变化，未重开')
                             return
+                        if page == 'round' and current.get('page') == 'hand':
+                            # 复核时玩家已点掉提示、到了手牌：本次不点，回到主循环从头识别手牌。
+                            raise _VineRecheckMiss('页面已换成手牌')
                         if (page in ('round', 'round_win') and not same_entry_action(state, current)
                                 and current.get('page') in (page, 'unknown', 'transition')):
                             # 提示闪动或位置微移：本次不点、继续观察；确认换成其他页才按原规则停止。

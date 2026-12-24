@@ -19,7 +19,7 @@ import numpy as np
 
 from src.daily_flow import failure
 from src.daily_flow.modules import vine, vine_prompt
-from src.daily_flow.modules.vine_prompt import BLANK, START
+from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START
 from src.resolution import normalize_frame
 from tests.test_vine_discard import FEATURES, hit_on, paste, template
 from tests.test_vine_long_animation import AFTER, play_choice
@@ -111,7 +111,7 @@ def step(raw, *, texts=None, before=False, player=None):
 
 # 任务卡的三组：页面、整块提示得分、客户区。
 REPORTED = (('round', .6994, QHD), ('win', .6953, QHD), ('win', .7530, (1920, 1080)))
-CONTINUE = (960, 970)
+CONTINUE = PROMPT_POINT
 RESULT = {'round': 'round', 'win': 'round_win'}
 
 
@@ -157,9 +157,7 @@ class ReportedPageTests(unittest.TestCase):
             with self.subTest(scale=scale):
                 self.assertTrue(vine_prompt.lettering_confirmed(frame, BLANK))
                 with patch.object(vine_prompt, 'SCALES', new=(1.,)):        # 不允许缩放时认不出
-                    vine_prompt._glyphs.cache_clear()
                     self.assertFalse(vine_prompt.lettering_confirmed(frame, BLANK))
-                vine_prompt._glyphs.cache_clear()
 
     def test_text_read_is_the_alternative_and_must_be_the_whole_sentence(self):
         raw = page('round', .70)
@@ -200,9 +198,10 @@ class StillRefusedTests(unittest.TestCase):
                 self.refuse(frame, ('回合开始页', '标题'))
 
     def test_limits_are_pinned(self):
-        for line in (BLANK, START):
+        self.assertEqual((vine_prompt.PROMPT_FLOOR, PROMPT_POINT), (.50, (962, 972)))
+        for line, edge in ((BLANK, .60), (START, .70)):
             x, y = line.centre
-            for seen, wanted in (((line.edge+.01, .16, (x, y)), True), ((line.edge-.01, .9, (x, y)), False),
+            for seen, wanted in (((edge+.01, .16, (x, y)), True), ((edge-.01, .9, (x, y)), False),
                                  ((.9, .14, (x, y)), False), ((.9, .9, (x+12, y-8)), True), ((.9, .9, (x+13, y)), False),
                                  ((.9, .9, (x, y+9)), False), (None, False)):
                 with self.subTest(line.text, seen=seen), patch.object(vine_prompt, 'lettering', new=lambda *a: seen):
@@ -212,6 +211,7 @@ class StillRefusedTests(unittest.TestCase):
         self.refuse(page('round', .70, drop=('goal',)))                 # 没有对手得分栏，标题也只是接近
         self.refuse(page('round', .97, 1., drop=('goal',)), ('回合开始页', '对手得分'))
         self.refuse(page('round', .97, drop=('goal',)))                 # 没有得分栏时不用第二份证据补标题
+        self.refuse(page('round', .70, 1., drop=('goal',)))             # 也不补继续提示
         self.refuse(page('round', .97, drop=('start',)), ('回合开始页', '标题'))
         self.refuse(page('round', .70, drop=('start',)), ('回合开始页', '标题'))
         self.refuse(page('round', .70, drop=('start', 'blank')))        # 只有对手得分栏
@@ -295,7 +295,7 @@ class Flow(Harness):
         self.scenes = {'shop': SHOP, 'hand': hand(), 'end': END,
                        'round': PixelScene(page('round', .70)), 'win': PixelScene(page('win', .70))}
         self.pages, self.at, self.left, self.stay = pages, 0, None, stay
-        self.hover, self.looks = hover, 0
+        self.hover, self.looks, self.reads = hover, 0, 0
 
     def current(self):
         name = self.pages[min(self.at, len(self.pages)-1)]
@@ -307,10 +307,16 @@ class Flow(Harness):
         if self.left is not None:
             gone = self.clock.now-self.left
             if gone < self.stay:
-                return self.scenes[self.pages[self.at-1]]
+                return self.view(self.pages[self.at-1])
             if gone < self.stay+1:
                 return Scene()
-        return self.scenes[name]
+        return self.view(name)
+
+    def view(self, name):
+        """场景为列表时逐帧交替给出。"""
+        scene = self.scenes[name]
+        self.reads += 1
+        return scene[self.reads % len(scene)] if isinstance(scene, list) else scene
 
     def click(self, key, point, guard):
         self.native.point = point
@@ -365,7 +371,7 @@ class FlowTests(unittest.TestCase):
 
     def test_recheck_uses_a_new_frame_and_never_clicks_a_changed_page(self):
         for first in ('round', 'win'):
-            for other in ('hand', 'shop'):
+            for other in ('shop',) if first == 'round' else ('hand', 'shop'):
                 with self.subTest(first, other=other):
                     flow = Flow(self, (first, 'end'), hover=lambda name, n, other=other: other)
                     with self.assertRaisesRegex(RuntimeError, '点击前复核未通过'):
@@ -381,6 +387,35 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(flow.inputs, [])
                 self.assertIn('继续提示未确认（发送前复核 3 次未通过），未点击', result)
                 self.assertIsNotNone(failure.known_cause(result))
+
+    def test_both_proofs_give_the_same_point(self):
+        for kind in ('round', 'win'):
+            for target in (.97, .70):
+                frame = page(kind, target, 1.).copy()
+                frame[900:1040, 700:1200] = np.roll(frame[900:1040, 700:1200], (2, 4), (0, 1))
+                with self.subTest(kind, target=target):
+                    self.assertEqual(step(frame)['click'], PROMPT_POINT)
+
+    def test_score_hovering_around_the_limit_still_clicks_once(self):
+        for kind in ('round', 'win'):
+            high, low = (PixelScene(page(kind, target)) for target in (.80, .74))
+            self.assertGreaterEqual(score(high.base, 'blank', BLANK), .76)
+            self.assertLess(score(low.base, 'blank', BLANK), .76)
+            for shown in ([high, low], [high, high, low, low], [low, low, high, high]):
+                with self.subTest(kind, shown=[scene is high for scene in shown]):
+                    flow = Flow(self, (kind, 'hand', 'end') if kind == 'round' else (kind, 'shop', 'end'))
+                    flow.scenes[kind] = shown
+                    self.assertIn('确认提示', flow.run())
+                    self.assertEqual(flow.inputs, [CLICKS[kind], CLICKS['hand' if kind == 'round' else 'shop']])
+
+    def test_player_dismissing_the_prompt_during_the_recheck_goes_on_with_the_hand(self):
+        def dismissed(name, n):
+            if name == 'round':
+                flow.at += 1
+                return 'hand'
+        flow = Flow(self, ('round', 'hand', 'win', 'end'), hover=dismissed)
+        self.assertIn('确认提示', flow.run())
+        self.assertEqual(flow.inputs, [CLICKS['hand'], CLICKS['win']])
 
     def test_starting_on_a_known_page_never_navigates(self):
         from src.daily_flow.modules import activity_nav
@@ -429,6 +464,31 @@ class ReplayPromptTests(unittest.TestCase):
         self.assertEqual(rows[1]['改前']['原因'], '像回合胜利页，缺少继续提示')
         self.assertEqual(rows[3]['改后'], {'判定': 'unknown', '原因': '像回合胜利页，缺少继续提示'})
         self.assertIn('错误', rows[4])
+
+    def test_explanation_tells_size_background_and_no_words_apart(self):
+        def bigger(frame, scale, line):
+            x, y = line.centre
+            return cv2.warpAffine(frame, np.float32([[scale, 0, x*(1-scale)], [0, scale, y*(1-scale)]]), (1920, 1080),
+                                  flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+        def prompt_only(frame, scale):      # 只缩放提示一带，页面标志不动
+            out = frame.copy()
+            out[900:1040] = bigger(frame, scale, BLANK)[900:1040]
+            return out
+        cases = ((page('win', .97), '继续提示：整块已达标', 1.), (page('win', .70), '继续提示：字在且大小相同，底图或颜色不同', 1.),
+                 (prompt_only(page('win', .97), 1.08), '继续提示：字号不同', 1.08),
+                 (prompt_only(page('win', .97), .92), '继续提示：字号不同', .92),
+                 (prompt_only(page('win', .70), 1.08), '继续提示：字在，字号约', 1.08),
+                 (page('win', .70, order=None), '继续提示：没有找到这行字', None),
+                 (page('round', .97, 1.03), '回合开始：字号不同', None), (page('round', .97, 1.018), '回合开始：字号不同', None),
+                 (page('win', .7530), '继续提示：字在且大小相同，底图或颜色不同', 1.), (page('round', .97, 1.), '回合开始：整块已达标', None),
+                 (np.zeros((1080, 1920, 3), np.uint8), '没有这两页的标志', None))
+        rows = replay.prompt_report(((i, frame) for i, (frame, _, _) in enumerate(cases)), FEATURES)['images']
+        for row, (_, said, scale) in zip(rows, cases):
+            with self.subTest(said):
+                self.assertIn(said, row['说明'])
+                if scale:
+                    self.assertAlmostEqual(row['证据']['继续提示字样']['大小']['最像的大小'], scale, delta=.011)
 
     def test_real_feature_set(self):
         try:
