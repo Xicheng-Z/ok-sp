@@ -7,6 +7,9 @@ import contextlib
 import gc
 import importlib.util
 import io
+import logging
+import os
+import re
 import subprocess
 import sys
 import unittest
@@ -27,7 +30,7 @@ PLAY = '开始游戏'
 API = SimpleNamespace(
     UIA_NamePropertyId='CurrentName', UIA_ControlTypePropertyId='CurrentControlType',
     UIA_ClassNamePropertyId='CurrentClassName', UIA_WindowIsModalPropertyId='modal',
-    UIA_ButtonControlTypeId=50000, UIA_InvokePatternId='invoke', IUIAutomationInvokePattern='pattern',
+    UIA_ButtonControlTypeId=50000, UIA_CustomControlTypeId=50025, UIA_InvokePatternId='invoke', IUIAutomationInvokePattern='pattern',
     TreeScope_Descendants='descendants', TreeScope_Children='children', CUIAutomation8='c', IUIAutomation2='i')
 
 
@@ -84,6 +87,11 @@ def child_label(name=PLAY, **options):
     return Element('', 50000, 'GameStatusButton', Element(name, 50020, 'QLabel'), **options)
 
 
+def custom_button(name=PLAY, **options):
+    """TapTap 实机读到的结构（#227）：自定义控件，文字在 QctrlLabel 上。"""
+    return Element('', 50025, 'GameStatusButton', Element(name, 50020, 'QctrlLabel'), **options)
+
+
 class Automation:
     def __init__(self, world):
         self.world = world
@@ -94,6 +102,9 @@ class Automation:
 
     def CreatePropertyCondition(self, prop, value):
         return lambda e: getattr(e, prop) == value
+
+    def CompareElements(self, a, b):
+        return a is b
 
     def CreateAndCondition(self, a, b):
         return lambda e: a(e) and b(e)
@@ -242,12 +253,41 @@ class LauncherCase(StartHarness):
     def show(self, button, exe=TAPTAP_EXE, *extra, front=True, hwnd=MAIN, **options):
         """打开启动器窗口。点击后 20 秒出现游戏进程，25 秒出现窗口。"""
         def clicked():
+            for element in (button, *button.walk()):
+                element.name = '启动中' if element.name == PLAY else element.name
             self.clicked_at = self.desktop.now
             self.at(self.desktop.now + 20, lambda: setattr(self.world, 'game_process', True))
             self.at(self.desktop.now + 25, lambda: setattr(self.world, 'game_window', True))
         button.on_invoke = clicked
         self.button = button
         return self.world.add(hwnd, exe, Element('', 50032, 'MainWindow', button, *extra), front=front, **options)
+
+    def start(self):
+        """记下这次启动写进 OK 日志的内容。"""
+        records = self.logs = []
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())
+        logger = logging.getLogger('ok')
+        level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            return super().start()
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(level)
+
+    def stages(self):
+        return [line.split('秒：', 1)[1] for line in self.logs if '秒：' in line]
+
+    def assert_stages(self, *patterns):
+        """依次出现，中间可以有其他阶段。"""
+        rest = iter(self.stages())
+        for pattern in patterns:
+            self.assertTrue(any(re.search(pattern, line) for line in rest), (pattern, self.stages()))
+
+    def assert_stop(self, source, stage, called):
+        self.assertRegex(self.stages()[-1], f'^停止，来源：{source}；最后阶段：.*{stage}.*；「开始游戏」{called}$')
 
     def assert_started(self, clicks=1):
         self.assertTrue(self.start(), self.error())
@@ -267,7 +307,7 @@ class HandoverTest(LauncherCase):
     """卡面第一条：从各种起点走到游戏窗口，不重复拉起。"""
 
     def test_no_saved_path_taptap_opens_the_launcher_late(self):
-        for make in (own_label, child_label):
+        for make in (own_label, child_label, custom_button):
             with self.subTest(make.__name__):
                 self.start_world()
                 self.on_open = lambda: self.at(self.desktop.now + 12, lambda: self.show(make()))
@@ -292,7 +332,7 @@ class HandoverTest(LauncherCase):
                 self.assertEqual(self.opened, [])
 
     def test_standalone_path_opens_its_signed_launcher_once(self):
-        for make in (own_label, child_label):
+        for make in (own_label, child_label, custom_button):
             with self.subTest(make.__name__):
                 self.start_world()
                 launcher = self.world.exe(NATIVE_EXE)
@@ -352,6 +392,35 @@ class HandoverTest(LauncherCase):
         wrapper.parent = root
         self.assert_started()
 
+    def test_nested_controls_of_one_action_count_once(self):
+        cases = {
+            '自定义控件包着按钮': (lambda inner: Element('', 50025, 'GameStatusButton', inner), own_label, 'inner'),
+            '按钮包着自定义控件': (lambda inner: Element(PLAY, 50000, 'QPushButton', inner), custom_button, 'outer'),
+            '两层自定义控件': (lambda inner: Element('', 50025, 'GameStatusButton', inner), custom_button, 'outer'),
+        }
+        for name, (wrap, make, expected) in cases.items():
+            with self.subTest(name):
+                self.start_world()
+                inner = make()
+                outer = wrap(inner)
+                self.show(inner if expected == 'inner' else outer)
+                root = self.world.windows[MAIN].tree
+                root.children[:] = [outer]
+                outer.parent = root
+                self.assert_started()
+                self.assertEqual((inner if expected == 'outer' else outer).invoked, 0)
+
+    def test_two_separate_controls_in_one_parent_are_refused(self):
+        for make in (own_label, custom_button):
+            for wrapper in (50025, 50000):
+                with self.subTest(make.__name__, wrapper=wrapper):
+                    self.start_world(timeout=20)
+                    pair = make(), make()
+                    outer = Element('', wrapper, 'GameStatusButton', *pair)
+                    self.show(outer)
+                    self.assert_no_click('没有读到唯一')
+                    self.assertEqual([e.invoked for e in pair], [0, 0])
+
     def test_second_start_does_not_reopen_or_click_again_soon(self):
         self.show(own_label())
         self.button.on_invoke = None
@@ -402,11 +471,11 @@ class RefusalTest(LauncherCase):
 
     def test_other_labels_are_never_clicked(self):
         for text in ('登录', '更新', '修复', '下载中 35%', '游戏运行中', '开始游戏…', '验证码'):
-            for make in (own_label, child_label):
+            for make in (own_label, child_label, custom_button):
                 with self.subTest(text, make=make.__name__):
                     self.start_world(timeout=20)
                     self.show(make(text))
-                    self.assert_no_click(f'当前显示「{text}」' if make is child_label else '没有读到唯一')
+                    self.assert_no_click(f'当前显示「{text}」' if make is not own_label else '没有读到唯一')
 
     def test_conflicting_labels_are_not_ready(self):
         self.start_world(timeout=20)
@@ -416,9 +485,13 @@ class RefusalTest(LauncherCase):
         self.assert_no_click('当前显示「更新中」')
 
     def test_label_beside_a_named_button_blocks_it(self):
-        self.start_world(timeout=20)
-        self.show(own_label(), TAPTAP_EXE, child_label('更新中'))
-        self.assert_no_click('当前显示「更新中」')
+        for kind in (50000, 50025, 50026):
+            with self.subTest(kind):
+                self.start_world(timeout=20)
+                other = child_label('更新中')
+                other.CurrentControlType = kind
+                self.show(own_label(), TAPTAP_EXE, other)
+                self.assert_no_click('当前显示「更新中」')
 
     def test_button_state(self):
         cases = {
@@ -426,7 +499,7 @@ class RefusalTest(LauncherCase):
             '不支持自动点击': dict(invokable=False), '没有读到唯一': dict(pid=9),
         }
         for pattern, options in cases.items():
-            for make in (own_label, child_label):
+            for make in (own_label, child_label, custom_button):
                 with self.subTest(pattern, make=make.__name__):
                     self.start_world(timeout=20)
                     self.show(make(**options))
@@ -441,8 +514,12 @@ class RefusalTest(LauncherCase):
     def test_not_a_button_two_buttons_or_modal(self):
         cases = {
             'text only': (Element(PLAY, 50020, 'QLabel'), (), '没有读到唯一'),
-            'custom': (Element('', 50025, 'GameStatusButton', Element(PLAY, 50020)), (), '没有读到唯一'),
+            'plain custom': (Element(PLAY, 50025, 'QWidget', Element(PLAY, 50020)), (), '没有读到唯一'),
+            'similar class': (Element(PLAY, 50025, 'GameStatusButton2'), (), '没有读到唯一'),
+            'group': (Element('', 50026, 'GameStatusButton', Element(PLAY, 50020)), (), '没有读到唯一'),
             'two': (own_label(), (child_label(),), '没有读到唯一'),
+            'two custom': (custom_button(), (custom_button(),), '没有读到唯一'),
+            'custom and button': (custom_button(), (own_label(),), '没有读到唯一'),
             'no text': (child_label(''), (), '没有读到唯一'),
             'modal': (own_label(), (Element('登录', 50032, 'Login', modal=True),), '有弹窗'),
         }
@@ -669,6 +746,37 @@ class LastMomentTest(LauncherCase):
             self.world.processes[MAIN + 1000] = SimpleNamespace(exe=other, started=9.0)
         self.interleave(swap, '签名')
 
+    def test_custom_control_changes_class(self):
+        """最后一次核对也按同一条规则检查控件类型。"""
+        for moment in (1, 2, 3):
+            with self.subTest(moment):
+                self.start_world(timeout=20)
+                self.show(custom_button())
+                reads = []
+
+                def on_read():
+                    reads.append(1)
+                    if len(reads) == moment:
+                        self.button.CurrentClassName = 'QWidget'
+                self.button.children[0].on_read = on_read
+                self.assert_no_click('没有读到唯一')
+                self.assertGreaterEqual(len(reads), moment)
+
+    def test_class_changes_just_before_the_last_check(self):
+        self.start_world(timeout=20)
+        self.show(custom_button())
+        real, calls = game_start._cover, []
+
+        def cover(*args):
+            calls.append(1)
+            result = real(*args)
+            if len(calls) == 1:
+                self.button.CurrentClassName = 'QWidget'
+            return result
+        with patch.object(game_start, '_cover', cover):
+            self.assert_no_click('没有读到唯一')
+        self.assert_stages('停在「调用前复核」：no_button（控件的进程或类型不符）')
+
     def test_label_changes(self):
         self.interleave(lambda: setattr(self.button, 'name', '更新'), '没有读到唯一|当前显示')
 
@@ -695,7 +803,7 @@ class LastMomentTest(LauncherCase):
             'focus': lambda: setattr(self.world, 'front', HELPER),
             'game': lambda: setattr(self.world, 'game_process', True),
         }
-        real = game_start._exposed
+        real = game_start._cover
         for name, change in changes.items():
             with self.subTest(name):
                 self.start_world(timeout=20)
@@ -708,7 +816,7 @@ class LastMomentTest(LauncherCase):
                     if len(calls) == 2:
                         change()
                     return result
-                with patch.object(game_start, '_exposed', exposed):
+                with patch.object(game_start, '_cover', exposed):
                     self.assertFalse(self.start())
                 self.assertGreaterEqual(len(calls), 2)
                 self.assertEqual(self.button.invoked, 0)
@@ -801,7 +909,7 @@ class OutcomeTest(LauncherCase):
         self.button.on_invoke = None
         self.assertFalse(self.start())
         self.assertEqual(self.button.invoked, 1)
-        self.assertRegex(self.error(), '超时.*已点击「开始游戏」，但没有出现游戏窗口')
+        self.assertRegex(self.error(), '超时.*启动器的按钮没有变化，也没有出现游戏进程')
         self.assertLess(self.desktop.now, 121)
 
     def test_game_closing_after_the_click_is_reported(self):
@@ -865,6 +973,184 @@ class OutcomeTest(LauncherCase):
         self.at(3, lambda: setattr(button.children[0], 'name', PLAY))
         self.assert_started()
         self.assertFalse(any('设备校验中' in text for text in self.notices()))
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class StageLogTest(LauncherCase):
+    """日志能分清停在哪一步，以及谁停止了启动（#227）。"""
+
+    def test_full_start(self):
+        self.on_open = lambda: self.at(self.desktop.now + 5, lambda: self.show(custom_button()))
+        self.assert_started()
+        self.assert_stages(
+            '^开始$', '已请求打开启动器', '停在「启动器签名和窗口身份」：missing', '检查全部通过，进入「开始游戏」调用',
+            '调用已正常返回', '启动器有变化，等待游戏进程（启动器按钮显示「启动中」）', '已出现游戏进程',
+            '已出现游戏窗口，等待稳定', '等待 WGC 就绪', '等待连续新帧', '画面已确认，交回任务')
+        self.assertFalse(any('停止' in line for line in self.stages()))
+
+    def test_blocked_before_the_call(self):
+        """卡面的复测项：每种情况都有自己的停止位置和界面说明。"""
+        def front(owner):
+            def change():
+                exe = {'TapTap': 'TapTap/TapTap.exe', '其他程序': 'x/Notepad.exe'}[owner]
+                self.world.add(TAPTAP, exe, title='x', cls='Chrome_WidgetWin_1', front=True)
+            return change
+
+        def helper():
+            self.world.add(HELPER, 'ok/pythonw.exe', title='x', cls='Qt', pid=os.getpid(), front=True)
+        cases = [
+            ('后台，前台是 TapTap', {}, front('TapTap'), '「前台」：background（前台是TapTap）', '不在前台'),
+            ('后台，前台是助手', {}, helper, '「前台」：background（前台是助手）', '不在前台'),
+            ('后台，前台是其他程序', {}, front('其他程序'), '「前台」：background（前台是其他程序）', '不在前台'),
+            ('遮挡', {}, lambda: (front('TapTap')(), self.__dict__['world'].__dict__.update(front=MAIN, cover=TAPTAP)),
+             '「可见且未被遮挡」：covered（被TapTap挡住）', '被遮挡'),
+            ('报告不在屏幕内', dict(offscreen=True), None, '「可见且未被遮挡」：covered（控件报告不在屏幕内）', '被遮挡'),
+            ('没有位置', {}, lambda: setattr(self.button.CurrentBoundingRectangle, 'right', 100),
+             '「可见且未被遮挡」：covered（按钮没有有效的位置）', '被遮挡'),
+            ('模态弹窗', {}, lambda: self.world.windows[MAIN].tree.children.append(Element(modal=True)),
+             '「弹窗」：popup（界面内有模态弹窗）', '有弹窗'),
+            ('另一个窗口', {}, lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='登录'),
+             '「启动器签名和窗口身份」：popup（启动器还有其他窗口）', '有弹窗'),
+            ('主窗口被禁用', {}, lambda: setattr(self.world.windows[MAIN], 'enabled', False),
+             '「前台」：popup（主窗口被禁用）', '有弹窗'),
+            ('按钮禁用', dict(enabled=False), None, '「可用」：disabled', '暂时不可用'),
+            ('无 Invoke', dict(invokable=False), None, '「Invoke 接口」：no_invoke', '不支持自动点击'),
+            ('其他文字', dict(name='更新'), None, '「按钮文字」：label（按钮显示「更新」）', '当前显示「更新」'),
+        ]
+        for name, options, change, stage, message in cases:
+            with self.subTest(name):
+                self.start_world(timeout=20)
+                self.show(custom_button(**options))
+                if change:
+                    change()
+                self.assert_no_click('超时.*' + message)
+                self.assertIn('尚未调用，停在' + stage, self.stages())
+                self.assert_stop('超时', re.escape(stage), '未调用')
+
+    def test_stage_is_written_on_change_only(self):
+        self.show(custom_button('下载中 1%'))
+        text, progress = self.button.children[0], iter(range(2, 9999))
+        text.on_read = lambda: setattr(text, 'name', f'下载中 {next(progress)}%')
+        self.assertFalse(self.start())
+        self.assertEqual(sum('下载中' in line and '停在' in line for line in self.stages()[:-1]), 1)
+        self.assertLess(len(self.stages()), 6)
+
+    def test_read_error_names_type_and_code_only(self):
+        self.show(custom_button())
+
+        def fail():
+            raise OSError(5, 'denied', 'D:/secret')
+        self.button.children[0].on_read = fail
+        self.assert_no_click('暂时读不到')
+        self.assert_stages('停在「.*」：unread_ui（.*Error 0x00000005）')
+        self.assertNotIn('secret', ''.join(self.logs))
+
+    def test_call_without_any_effect(self):
+        """控件报告支持 Invoke，调用也正常返回，但启动器没有反应。只提示，不再调用。"""
+        self.show(custom_button())
+        self.button.on_invoke = None
+        self.assertFalse(self.start())
+        self.assertEqual(self.button.invoked, 1)
+        self.assert_stages('进入「开始游戏」调用', '调用已正常返回', '按钮仍显示「开始游戏」')
+        self.assert_stop('超时', '按钮仍显示「开始游戏」', '已调用')
+        self.assertRegex(self.error(), '按钮没有变化')
+        self.assertEqual(sum('按钮没有变化' in text for text in self.notices()), 1)
+
+    def test_manual_click_after_a_call_without_effect_continues(self):
+        self.show(custom_button())
+        self.button.on_invoke = None
+        self.at(30, lambda: self.world.__dict__.update(game_process=True, game_window=True))
+        self.assert_started()
+
+    def test_launcher_reacts_but_no_process(self):
+        self.show(custom_button())
+        self.button.on_invoke = lambda: setattr(self.button.children[0], 'name', '启动中')
+        self.assertFalse(self.start())
+        self.assertRegex(self.error(), '已点击「开始游戏」，但没有出现游戏窗口')
+        self.assert_stop('超时', '启动器有变化，等待游戏进程（启动器按钮显示「启动中」）', '已调用')
+
+    def test_unclear_call(self):
+        self.show(custom_button())
+
+        def fail():
+            raise OSError(-2146233083, 'timeout')
+        self.button.on_invoke = fail
+        self.assertFalse(self.start())
+        self.assertEqual(self.button.invoked, 1)
+        self.assert_stages('进入「开始游戏」调用', '结果不明，不再调用：.*Error 0x80131505')
+        self.assert_stop('超时', '', '已调用')
+        self.assertRegex(self.error(), '无法确认结果')
+
+    def test_process_without_window(self):
+        self.show(custom_button())
+        self.button.on_invoke = lambda: self.at(5, lambda: setattr(self.world, 'game_process', True))
+        self.assertFalse(self.start())
+        self.assertRegex(self.error(), '超时.*游戏进程已启动，但还没有出现可用的游戏窗口')
+        self.assert_stop('超时', '已出现游戏进程，等待游戏窗口', '已调用')
+
+    def test_window_without_picture(self):
+        self.show(custom_button())
+        self.manager.do_refresh = Mock()        # 截图始终连不上
+        self.assertFalse(self.start())
+        self.assertRegex(self.error(), '超时.*等待 WGC')
+        self.assert_stop('超时', '等待 WGC 就绪', '已调用')
+        self.start_world()
+        self.show(custom_button())
+        self.desktop.frame = lambda: None       # 连上了但没有画面
+        self.assertFalse(self.start())
+        self.assert_stop('超时', '等待连续新帧', '已调用')
+
+    def test_launcher_window_rebuilt(self):
+        self.show(custom_button('设备校验中'))
+
+        def rebuild():
+            self.world.windows.clear()
+            self.world.processes.clear()
+            self.at(self.desktop.now + 3, lambda: self.show(custom_button(), hwnd=510))
+        self.at(8, rebuild)
+        self.assert_started()
+        self.assert_stages('按钮显示「设备校验中」', 'missing', '进入「开始游戏」调用')
+
+    def test_running_game(self):
+        self.world.game_process = self.world.game_window = True
+        self.show(custom_button())
+        self.assert_started(clicks=0)
+        self.assertFalse(any('调用' in line for line in self.stages()))
+
+    def test_who_stopped_it(self):
+        cases = {
+            '超时': lambda: None,
+            'F10': lambda: setattr(self, 'pressed', True),
+            '用户取消': lambda: setattr(self, 'cancelled', True),
+            '程序退出': lambda: setattr(self.ctrl.exit_event, 'is_set', lambda: True),
+        }
+        for source, stop in cases.items():
+            with self.subTest(source):
+                self.start_world(timeout=30)
+                self.show(custom_button('更新'))
+                self.at(10, stop)
+                self.assertFalse(self.start())
+                self.assert_stop(source, '按钮显示「更新」', '未调用')
+                self.assertEqual(sum('停止，来源' in line for line in self.stages()), 1)
+        self.start_world(shortcut=False)
+        (self.folder / '白银之城.url').unlink()
+        self.assertFalse(self.start())
+        self.assert_stop('出错（RuntimeError）', '开始', '未调用')
+
+    def test_timeout_itself_asks_ok_to_cancel(self):
+        """日志里的 cancel_start requested 由超时处理触发，不能当作玩家取消的证据。"""
+        self.show(custom_button('更新'))
+        self.assertFalse(self.start())
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.assertTrue(120 <= self.desktop.now < 121)
+        self.assert_stop('超时', '', '未调用')
+
+    def test_no_private_text(self):
+        self.show(custom_button(), title='白银之城 - 某玩家')
+        self.assert_started()
+        text = ''.join(self.logs)
+        for private in (str(self.folder), 'taptap://', '某玩家', self.game_path, 'SilverPalace'):
+            self.assertNotIn(private, text)
 
 
 class ReleaseOrderTest(unittest.TestCase):
@@ -949,6 +1235,54 @@ class DiagnosticTest(LauncherCase):
                 self.assertNotIn('某玩家', text)
                 self.assertEqual(self.button.invoked, 0)
 
+    def test_runs_the_same_checks_as_a_start(self):
+        """诊断与启动对同一界面得出同一结论，诊断自己不会触发按钮。"""
+        cases = {
+            '通过': (custom_button, lambda: None), '禁用': (lambda: custom_button(enabled=False), lambda: None),
+            '无 Invoke': (lambda: custom_button(invokable=False), lambda: None),
+            '其他文字': (lambda: custom_button('更新'), lambda: None),
+            '后台': (custom_button, lambda: setattr(self.world, 'front', TAPTAP)),
+            '遮挡': (custom_button, lambda: setattr(self.world, 'cover', TAPTAP)),
+            '普通自定义控件': (lambda: Element(PLAY, 50025, 'QWidget'), lambda: None),
+        }
+        for name, (make, change) in cases.items():
+            with self.subTest(name):
+                self.start_world(timeout=20)
+                self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='x', cls='Chrome_WidgetWin_1')
+                self.show(make())
+                change()
+                text = self.report()
+                self.assertEqual(self.button.invoked, 0)
+                self.button.on_invoke = None
+                self.start()
+                if self.button.invoked:
+                    self.assertIn('结论：全部通过', text)
+                    self.assertIn('  通过：调用前复核', text)
+                    self.assertNotIn('停在：', text)
+                else:
+                    stopped = re.search('停在：(.*?)（', text)[1]
+                    self.assertTrue(any(f'停在「{stopped}」' in line for line in self.stages()), (text, self.stages()))
+                    self.assertNotIn('全部通过', text)
+        self.assertNotIn('停在：调用前复核', text)
+
+    def test_diagnostic_cannot_call_the_button(self):
+        from src import launcher_check
+        self.assertNotIsInstance(launcher_check.LauncherCheck(), game_start.LauncherPlay)
+        self.assertNotIn('Invoke(', Path(launcher_check.__file__).read_text(encoding='utf-8'))
+        with self.assertRaises(NotImplementedError):
+            game_start.LauncherGate()._act(None, API)
+        queried = []
+        self.show(custom_button())
+        self.button.GetCurrentPattern = lambda _: SimpleNamespace(
+            QueryInterface=lambda _: queried.append(1) or SimpleNamespace())  # 没有 Invoke 方法
+        self.assertIn('结论：全部通过', self.report())
+        self.assertTrue(queried)
+
+    def test_running_game_is_reported_first(self):
+        self.world.game_process = True
+        self.show(custom_button())
+        self.assertIn('游戏进程已在运行，启动时不会检查', self.report())
+
     def test_unreadable_interface_lists_control_types_only(self):
         self.show(Element('玩家昵称', 50025, 'QQuickItem'))
         text = self.report()
@@ -994,6 +1328,12 @@ HAS_OK = all(importlib.util.find_spec(name) for name in ('ok', 'PySide6'))
 
 @unittest.skipUnless(HAS_OK, '需要 ok-script 与 PySide6')
 class SavedPathContractTest(unittest.TestCase):
+    def test_ok_writes_the_cancel_line_for_every_caller(self):
+        from ok.core.start_controller import StartController
+        with self.assertLogs('ok', 'INFO') as logs:
+            object.__new__(StartController).cancel_start()
+        self.assertIn('cancel_start requested', logs.output[0])
+
     def test_ok_refresh_saves_the_path_of_the_found_window(self):
         """首次使用后路径由 OK 的 DeviceManager 保存，项目不另写设置。"""
         from ok.device import DeviceManager as module

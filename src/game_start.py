@@ -1,5 +1,6 @@
 """只从已核验的官方国服入口启动。不直接执行游戏客户端或读取进程命令行。"""
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import re
@@ -198,8 +199,16 @@ def _released(client, inspect):
     try:
         return _with_uia_client(client, inspect), ''
     except Exception as exc:
-        failure = type(exc).__name__
+        failure = _error_name(exc)
     return None, failure
+
+
+def _error_name(exc):
+    """错误类型和系统错误码。不含原文，原文可能带路径。"""
+    if isinstance(exc, UiaError):
+        return str(exc)
+    code = getattr(exc, 'winerror', None) or (exc.args[0] if exc.args else None)
+    return type(exc).__name__ + (f' 0x{code & 0xFFFFFFFF:08X}' if type(code) is int else '')
 
 
 def _with_uia_client(client, inspect):
@@ -211,8 +220,26 @@ def _with_uia_client(client, inspect):
     return inspect(automation, api)
 
 
-def _exposed(button, target):
-    """按钮包围框内多点命中测试都属于官方启动器窗口；被任何其他窗口遮挡时不激活。"""
+def _owner(hwnd, target):
+    """窗口属于谁。只分几类，不给出标题、路径或具体程序名。"""
+    import psutil
+    import win32process
+
+    if not hwnd:
+        return '没有窗口'
+    try:
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        if pid == target.pid:
+            return '启动器的其他窗口'
+        if pid == os.getpid():
+            return '助手'
+        return 'TapTap' if Path(psutil.Process(pid).exe()).name.casefold() == 'taptap.exe' else '其他程序'
+    except Exception:
+        return '其他程序'
+
+
+def _cover(button, target):
+    """按钮包围框内多点命中测试都属于官方启动器窗口时返回空文字，否则返回原因。"""
     import win32gui
     import win32process
 
@@ -220,7 +247,7 @@ def _exposed(button, target):
         rect = button.CurrentBoundingRectangle
         left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
         if right - left < 5 or bottom - top < 5:
-            return False
+            return '按钮没有有效的位置'
         # 以不超过 8 像素的间距覆盖整个内框，避免只测中心时漏掉局部覆盖按钮的浮层。
         xs = list(range(left + 1, right - 1, 8))
         ys = list(range(top + 1, bottom - 1, 8))
@@ -230,15 +257,18 @@ def _exposed(button, target):
             ys.append(bottom - 2)
         for y in ys:
             for x in xs:
-                point = (x, y)
-                hit = win32gui.WindowFromPoint(point)
+                hit = win32gui.WindowFromPoint((x, y))
                 if not hit or win32gui.GetAncestor(hit, 2) != target.hwnd:
-                    return False
+                    return f'被{_owner(hit, target)}挡住' if hit else '按钮有一部分在屏幕外'
                 if win32process.GetWindowThreadProcessId(hit)[1] != target.pid:
-                    return False
-        return True
-    except Exception:
-        return False
+                    return '按钮上有其他进程的子窗口'
+        return ''
+    except Exception as exc:
+        return f'遮挡检查出错 {_error_name(exc)}'
+
+
+def _exposed(button, target):
+    return not _cover(button, target)
 
 
 def play_controls(root, automation, api):
@@ -249,6 +279,29 @@ def play_controls(root, automation, api):
         automation.CreatePropertyCondition(api.UIA_NamePropertyId, PLAY_LABEL),
         automation.CreatePropertyCondition(api.UIA_ClassNamePropertyId, PLAY_CLASS)))
     return [found.GetElement(i) for i in range(found.Length)] if found else []
+
+
+def is_play_control(control, api):
+    """可以调用的控件：标准按钮，或 TapTap 实机核实的自定义控件（类名恰为 GameStatusButton）。
+
+    筛选候选和调用前复核共用这一条。"""
+    kind = control.CurrentControlType
+    return (kind == api.UIA_ButtonControlTypeId
+            or kind == api.UIA_CustomControlTypeId and control.CurrentClassName == PLAY_CLASS)
+
+
+def distinct_controls(controls, automation, api):
+    """一层套一层的控件是同一操作，只留一个：有标准按钮时取按钮，否则取最外层。有分开的控件时全部保留。"""
+    inside = {}  # (i, j)：第 i 个在第 j 个里面
+    count = range(len(controls))
+    for j in count:
+        inner = play_controls(controls[j], automation, api)
+        for i in count:
+            inside[i, j] = i != j and any(automation.CompareElements(controls[i], found) for found in inner)
+    if any(i < j and not inside[i, j] and not inside[j, i] for i in count for j in count):
+        return controls
+    kept = [i for i in count if controls[i].CurrentControlType == api.UIA_ButtonControlTypeId] or count
+    return [controls[i] for i in kept if not any(inside[i, j] for j in kept)]
 
 
 def control_labels(control, automation, api):
@@ -271,6 +324,8 @@ STATES = {
     'no_button': '启动器已打开，但没有读到唯一的「开始游戏」按钮。请在启动器处理登录、更新或修复，或手动点击。',
     'label': '启动器已打开，但还不能开始游戏，按钮当前显示「{}」。请在启动器处理。',
     'disabled': '启动器已打开，但「开始游戏」按钮暂时不可用。请查看启动器的提示。',
+    'changed': '启动器窗口刚有变化，正在重新检查。',
+    'interrupted': '检查启动器时已到时限或被取消，没有点击「开始游戏」。',
     'covered': '启动器的「开始游戏」按钮被遮挡或不在屏幕内。请移开挡住它的窗口。',
     'no_invoke': '启动器的「开始游戏」按钮不支持自动点击。请手动点击。',
     'unread_ui': '暂时读不到启动器界面。请手动点击「开始游戏」。',
@@ -278,41 +333,67 @@ STATES = {
     'running': '游戏进程已启动，但还没有出现可用的游戏窗口。若游戏已最小化，请还原。',
     'closed': '游戏启动后又关闭了。没有重复点击，请查看启动器的提示，处理后重新点击开始。',
     'invoked': '已点击「开始游戏」，但没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
+    'no_effect': '已调用「开始游戏」，但启动器的按钮没有变化，也没有出现游戏进程。没有重复点击，请手动点击「开始游戏」。',
     'uncertain': '已尝试点击「开始游戏」，但无法确认结果，也没有出现游戏窗口。没有重复点击，请查看启动器。',
 }
 NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain'}  # 正常等待，或点击时已另行提示
 
 
+# 日志中的阶段说明。其余状态都表示还没有调用。
+AFTER_CALL = {
+    'running': '已出现游戏进程，等待游戏窗口', 'closed': '游戏进程出现后又消失',
+    'no_effect': '调用已返回，但启动器按钮仍显示「开始游戏」，也没有游戏进程',
+    'invoked': '调用已返回，启动器有变化，等待游戏进程', 'uncertain': '调用结果不明，等待游戏进程',
+}
 SIGNATURE_CHECKS, SIGNATURE_RETRY = 4, 10.0  # 核验没能完成时，隔 10 秒再查，一次启动最多查 4 次
 
 
-class LauncherPlay:
-    """找到唯一可信的官方启动器，每次点击助手的开始最多调用一次「开始游戏」。"""
+class StartLog:
+    """一次启动的阶段记录：阶段有变化才写一行日志。只写固定文字，不含账号、路径、窗口标题或启动参数。"""
 
-    def __init__(self, not_before=0.0):
-        self.attempted = False
-        self.state, self.label = 'missing', ''
-        self._outcome = ''
+    def __init__(self):
+        self.began = time.monotonic()
+        self.last = ''
+        self._key = None
+
+    @property
+    def elapsed(self):
+        return time.monotonic() - self.began
+
+    def write(self, text):
+        logging.getLogger('ok').info(f'game_start:启动 {self.elapsed:.1f} 秒：{text}')
+
+    def __call__(self, text):
+        key = re.sub(r'\d+', '', text)  # 进度数字变化不算新的阶段
+        if key != self._key:
+            self._key, self.last = key, text
+            self.write(text)
+
+
+class LauncherGate:
+    """找到唯一可信的官方启动器，逐步核验「开始游戏」。本类只读，全部通过后交给子类的 _act。
+
+    steps 是本轮已开始的检查，最后一项就是停下的地方。启动流程和只读诊断共用这里的筛选与复核。"""
+
+    def __init__(self):
+        self.state, self.label, self.detail = 'missing', '', ''
+        self.steps = []
         self._signed = {}
-        self._ran = False  # 点击后出现过游戏进程
         self._seen = None
-        self._next_poll = not_before
-        if time.monotonic() < not_before:
-            self.state = 'recent'
+
+    def _act(self, pattern, api):
+        """全部通过后执行。pattern 是未转换的通用接口，本身不能触发按钮。"""
+        raise NotImplementedError
 
     @property
     def reason(self):
         return STATES[self.state].format(self.label)
 
-    @property
-    def hint(self):
-        """需要玩家处理的原因及其标识。下载进度等数字变化不算新的原因。"""
-        if self.state in NOT_A_PROBLEM:
-            return None
-        return self.state, re.sub(r'\d+', '', self.label)
+    def _wait(self, state, label='', detail=''):
+        self.state, self.label, self.detail = state, label, detail
 
-    def _wait(self, state, label=''):
-        self.state, self.label = state, label
+    def _at(self, step):
+        self.steps.append(step)
 
     def _trusted(self, window):
         """每个程序文件得出结果后不再核验；None 表示还没能完成。"""
@@ -339,8 +420,133 @@ class LauncherPlay:
             return self._wait('several')
         # 同一进程的其他窗口（登录、更新等）标题不一定含游戏名，也算弹窗。
         if target.owned or sum((window.pid, window.started) == (target.pid, target.started) for window in windows) > 1:
-            return self._wait('popup')
+            return self._wait('popup', detail='启动器还有其他窗口')
         return target
+
+    def _in_front(self, target):
+        import win32gui
+        if win32gui.IsIconic(target.hwnd):
+            self._wait('minimized')
+        elif not win32gui.IsWindowEnabled(target.hwnd):
+            self._wait('popup', detail='主窗口被禁用')  # 模态弹窗会禁用主窗口
+        elif (front := win32gui.GetForegroundWindow()) != target.hwnd:
+            self._wait('background', detail=f'前台是{_owner(front, target)}')
+        else:
+            return True
+        return False
+
+    def check(self, stop):
+        """核验一轮。返回 True 表示全部通过并已执行 _act。"""
+        self.steps = []
+        self._at('启动器签名和窗口身份')
+        target = self.find()
+        if target is None:
+            return False
+        self._at('前台')
+        if not self._in_front(target):
+            return False
+        if stop():
+            return self._wait('interrupted')
+        return _run_uia(lambda automation, api: self._inspect(automation, api, target, stop))
+
+    def _inspect(self, automation, api, target, stop):
+        self._at('读取界面')
+        root = automation.ElementFromHandle(target.hwnd)
+        if not root or root.CurrentProcessId != target.pid:
+            return self._wait('unread_ui', detail='窗口与进程不符')
+        button = self._select(root, automation, api)
+        if button is None or not self._ready(root, button, automation, api, target, self._at):
+            return False
+        self._at('Invoke 接口')
+        pattern = button.GetCurrentPattern(api.UIA_InvokePatternId)
+        if not pattern or not pattern.QueryInterface(api.IUIAutomationInvokePattern):
+            return self._wait('no_invoke')
+        # 调用前全部重查：按钮文字未变、没有弹窗、未被遮挡，启动器窗口没有增减或变化，游戏未启动，仍在前台。
+        self._at('调用前复核')
+        if not self._ready(root, button, automation, api, target):
+            return False
+        if _launcher_windows() != self._seen:
+            return self._wait('changed')
+        if _game_process_present():
+            return self._wait('running')
+        if not self._in_front(target):
+            return False
+        if stop():
+            return self._wait('interrupted')
+        self._act(pattern, api)
+        return True
+
+    def _select(self, root, automation, api):
+        """唯一的「开始游戏」控件。相关控件的文字有任何一处不是「开始游戏」都不算就绪。"""
+        self._at('按钮文字')
+        related = play_controls(root, automation, api)
+        usable = []
+        for control in related:
+            if is_play_control(control, api):
+                usable.append(control)
+            elif control.CurrentClassName != PLAY_CLASS:
+                continue  # 按钮里的文字元素、普通自定义控件等
+            if not self._says_play(control, automation, api):
+                return None
+        self._at('控件类型和候选数')
+        found = distinct_controls(usable, automation, api)
+        if len(found) != 1:
+            kinds = '、'.join(sorted({str(control.CurrentControlType) for control in related})) or '无'
+            return self._wait('no_button', detail=f'可调用的候选 {len(found)} 个，相关控件类型 {kinds}')
+        return found[0]
+
+    def _says_play(self, control, automation, api):
+        own, inner = control_labels(control, automation, api)
+        labels = {own, *inner} - {''}
+        if labels == {PLAY_LABEL}:
+            return True
+        other = ' '.join(sorted(labels - {PLAY_LABEL}))
+        if other:
+            self._wait('label', ' '.join(other.split())[:20])
+        else:
+            self._wait('no_button', detail='按钮没有文字')
+        return False
+
+    def _ready(self, root, button, automation, api, target, at=lambda step: None):
+        modal = automation.CreatePropertyCondition(api.UIA_WindowIsModalPropertyId, True)
+        if not self._says_play(button, automation, api):
+            return False
+        at('弹窗')
+        if root.FindFirst(api.TreeScope_Descendants, modal):
+            return self._wait('popup', detail='界面内有模态弹窗')
+        at('进程和控件类型')
+        if button.CurrentProcessId != target.pid or not is_play_control(button, api):
+            return self._wait('no_button', detail='控件的进程或类型不符')
+        at('可用')
+        if not root.CurrentIsEnabled or not button.CurrentIsEnabled:
+            return self._wait('disabled')
+        at('可见且未被遮挡')
+        cover = '控件报告不在屏幕内' if button.CurrentIsOffscreen else _cover(button, target)
+        if cover:
+            return self._wait('covered', detail=cover)
+        return True
+
+
+class LauncherPlay(LauncherGate):
+    """每次点击助手的开始最多调用一次「开始游戏」。"""
+
+    def __init__(self, not_before=0.0, log=lambda text: None):
+        super().__init__()
+        self.attempted = False
+        self.log = log
+        self._outcome = ''
+        self._ran = False  # 点击后出现过游戏进程
+        self._next_poll = not_before
+        if time.monotonic() < not_before:
+            self.state = 'recent'
+            self.log('20 秒内点击过「开始游戏」，稍后再检查启动器')
+
+    @property
+    def hint(self):
+        """需要玩家处理的原因及其标识。下载进度等数字变化不算新的原因。"""
+        if self.state in NOT_A_PROBLEM:
+            return None
+        return self.state, re.sub(r'\d+', '', self.label)
 
     def already_open(self):
         """已有启动器窗口（包括无法核对来源的）时不再拉起第二个。"""
@@ -357,101 +563,64 @@ class LauncherPlay:
         if now < self._next_poll:
             return None
         self._next_poll = now + 1.0
+        result = self._poll(stop)
+        self._report()
+        return result
+
+    def _poll(self, stop):
+        error = ''
         try:
             if _game_process_present():
                 self._ran = self.attempted
                 return self._wait('running')
             if self.attempted:
-                return self._wait('closed' if self._ran else self._outcome)
-            target = self.find()
-            if target is None or not self._in_front(target) or stop():
-                return None
-            _run_uia(lambda automation, api: self._inspect(automation, api, target, stop))
-            if not self.attempted:
+                return self._after()
+            if not self.check(stop):
                 return None
             self._outcome = 'invoked'
-        except Exception:
+        except Exception as exc:
+            error = _error_name(exc)
             if not self.attempted:
-                return self._wait('unread_ui')  # 启动器正在关闭或重建界面，下次重新读取
+                return self._wait('unread_ui', detail=error)  # 启动器正在关闭或重建界面，下次重新读取
             if self._outcome:
                 return None  # 点击结果早已记下，这次只是查询进程失败
             self._outcome = 'uncertain'  # 报错时也可能已送达，绝不再点第二次
+        self.log('「开始游戏」调用已正常返回' if self._outcome == 'invoked'
+                 else f'「开始游戏」调用报错，结果不明，不再调用：{error}')
         self._wait(self._outcome)
         return self._outcome
 
-    def _in_front(self, target):
-        import win32gui
-        if win32gui.IsIconic(target.hwnd):
-            self._wait('minimized')
-        elif not win32gui.IsWindowEnabled(target.hwnd):
-            self._wait('popup')  # 模态弹窗会禁用主窗口
-        elif win32gui.GetForegroundWindow() != target.hwnd:
-            self._wait('background')
-        else:
-            return True
-        return False
-
-    def _inspect(self, automation, api, target, stop):
-        root = automation.ElementFromHandle(target.hwnd)
-        if not root or root.CurrentProcessId != target.pid:
-            return self._wait('unread_ui')
-        button = self._button(root, automation, api, target)
-        if button is None:
-            return None
-        pattern = button.GetCurrentPattern(api.UIA_InvokePatternId)
-        if not pattern:
-            return self._wait('no_invoke')
+    def _act(self, pattern, api):
         invoke = pattern.QueryInterface(api.IUIAutomationInvokePattern)
-        # 调用前全部重查：按钮文字未变、没有弹窗、未被遮挡，启动器窗口没有增减或变化，游戏未启动，仍在前台。
-        if not self._ready(root, button, automation, api, target) or _launcher_windows() != self._seen:
-            return None
-        if _game_process_present():
-            return self._wait('running')
-        if not self._in_front(target) or stop():
-            return None
         self.attempted = True
+        self.log('检查全部通过，进入「开始游戏」调用')
         invoke.Invoke()
 
-    def _button(self, root, automation, api, target):
-        """唯一的「开始游戏」按钮。相关控件的文字有任何一处不是「开始游戏」都不算就绪。"""
-        buttons = []
-        for control in play_controls(root, automation, api):
-            is_button = control.CurrentControlType == api.UIA_ButtonControlTypeId
-            if not is_button and control.CurrentClassName != PLAY_CLASS:
-                continue  # 按钮里的文字元素等
-            if not self._says_play(control, automation, api):
-                return None
-            if is_button:
-                buttons.append(control)
-        if len(buttons) != 1:
-            return self._wait('no_button')
-        return buttons[0] if self._ready(root, buttons[0], automation, api, target) else None
+    def _after(self):
+        """调用之后只读地看启动器有没有反应，用来区分调用无效和游戏加载慢。不再调用。"""
+        if self._ran:
+            return self._wait('closed')
+        shown = _run_uia(self._labels) if self._outcome == 'invoked' else None
+        if shown == {PLAY_LABEL}:
+            return self._wait('no_effect')
+        detail = f'启动器按钮显示「{" ".join(sorted(shown))[:20]}」' if shown else ''
+        self._wait(self._outcome, detail=detail)
 
-    def _says_play(self, control, automation, api):
-        own, inner = control_labels(control, automation, api)
-        labels = {own, *inner} - {''}
-        if labels == {PLAY_LABEL}:
-            return True
-        other = ' '.join(sorted(labels - {PLAY_LABEL}))
-        if other:
-            self._wait('label', ' '.join(other.split())[:20])
-        else:
-            self._wait('no_button')
-        return False
+    def _labels(self, automation, api):
+        labels = set()
+        for window in self._seen[0]:
+            root = automation.ElementFromHandle(window.hwnd) if window.titled else None
+            for control in play_controls(root, automation, api) if root else ():
+                if control.CurrentClassName == PLAY_CLASS or is_play_control(control, api):
+                    own, inner = control_labels(control, automation, api)
+                    labels |= {own, *inner} - {''}
+        return labels
 
-    def _ready(self, root, button, automation, api, target):
-        modal = automation.CreatePropertyCondition(api.UIA_WindowIsModalPropertyId, True)
-        if not self._says_play(button, automation, api):
-            pass
-        elif root.FindFirst(api.TreeScope_Descendants, modal):
-            self._wait('popup')
-        elif (button.CurrentProcessId != target.pid
-              or button.CurrentControlType != api.UIA_ButtonControlTypeId):
-            self._wait('no_button')
-        elif not root.CurrentIsEnabled or not button.CurrentIsEnabled:
-            self._wait('disabled')
-        elif button.CurrentIsOffscreen or not _exposed(button, target):
-            self._wait('covered')
-        else:
-            return True
-        return False
+    def _report(self):
+        """写明本轮停在哪一步。调用本身的几步已在发生时写入。"""
+        if self.state in ('invoked', 'uncertain') and not self.detail:
+            return
+        text = AFTER_CALL.get(self.state) or (
+            f'尚未调用，停在「{self.steps[-1] if self.steps else "启动器签名和窗口身份"}」：{self.state}')
+        extra = '，'.join(part for part in (self.label and f'按钮显示「{self.label}」', self.detail) if part)
+        self.log(text + (f'（{extra}）' if extra else ''))

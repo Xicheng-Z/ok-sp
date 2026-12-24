@@ -99,7 +99,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.request = self.enterContext(patch('src.game_start.request_start', return_value='已请求启动'))
         # 启动器的识别和点击见 test_launcher_start；这里不得枚举真实桌面的窗口。
         self.play = SimpleNamespace(already_open=Mock(return_value=False), poll=Mock(return_value=None),
-                                    reason='没有发现启动器', hint=None)
+                                    reason='没有发现启动器', hint=None, attempted=False)
         self.make_play = self.enterContext(patch('src.game_start.LauncherPlay', return_value=self.play))
         self.f10 = self.enterContext(patch.object(windows, '_f10_pressed', return_value=False))
         self.events = self.enterContext(patch('ok.core.events.communicate')).starting_emulator.emit

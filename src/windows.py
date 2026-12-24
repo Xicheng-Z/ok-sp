@@ -334,7 +334,7 @@ def _f10_pressed():
 
 
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
-HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
+HINT_SECONDS = {'missing': 15.0, 'running': 30.0, 'no_effect': 10.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
 
 def _start_game_device(controller, *, initial_refresh_done=False):
@@ -344,7 +344,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from ok.core.events import communicate
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
-    from src.game_start import LauncherPlay, request_start
+    from src.game_start import LauncherPlay, StartLog, request_start
     from src.resolution import RESIZE_TO, supported_size, unsupported_reason
     from src.startup_resize import (BLOCKED, READY, RESIZE, StartupResize, auto_resize_enabled,
                                     release_enforced_size, requested_size)
@@ -366,6 +366,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     emergency_stop = threading.Event()
     listener = None
     stop_requested = False
+    log = StartLog()
+    stopped_by = ''  # 停止来源，只记第一个
 
     def watch_f10(message, key):
         # 仅记录 F10 按下，松开不清除。跳过 pynput 的键名转换，不拦截系统按键。
@@ -374,13 +376,18 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return False
 
     def cancelled():
-        nonlocal stop_requested
+        nonlocal stop_requested, stopped_by
         if stop_requested:
             return True
-        if controller.exit_event.is_set() or controller._cancelled():
+        if controller.exit_event.is_set():
+            stopped_by = stopped_by or '程序退出'
+            return True
+        if controller._cancelled():
+            stopped_by = stopped_by or '用户取消'
             return True
         if emergency_stop.is_set() or _f10_pressed():
             stop_requested = True
+            stopped_by = stopped_by or 'F10'
             # 取消整次等待并丢弃排队任务；_cancelled() 负责发出结束启动状态的通知。
             controller.cancel_start()
             controller._cancelled()
@@ -458,6 +465,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return True
 
     try:
+        log('开始')
         if cancelled():
             return False
         listener = keyboard.Listener(win32_event_filter=watch_f10)
@@ -474,11 +482,13 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 raise RuntimeError('另一个助手正在等待白银之城，未重复启动。')
             match = _visible_game()
             if match is None and not cancelled():
-                play = LauncherPlay(not_before=getattr(controller, '_oksp_last_play', -999.0) + 20)
+                play = LauncherPlay(not_before=getattr(controller, '_oksp_last_play', -999.0) + 20, log=log)
                 if time.monotonic() - getattr(controller, '_oksp_last_launch', -999.0) < 20:
                     message = '已发送启动请求，正在等待，未重复启动。'
+                    log('20 秒内请求过打开启动器，没有重复')
                 elif play.already_open():
                     message = '官方启动器已打开。'
+                    log('启动器已打开，没有重复拉起')
                 else:
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
@@ -486,6 +496,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                         game_path=manager.config.get('pc_full_path'),
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )
+                    log('已请求打开启动器' if getattr(controller, '_oksp_last_launch', -999.0) >= log.began
+                        else '启动器或游戏进程已在运行，没有重复拉起')
                 notify(message + '会尝试点击前台官方启动器的「开始游戏」，不处理登录或更新。')
 
         if match:
@@ -494,6 +506,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         while not cancelled():
             now = time.monotonic()
             if now >= deadline:
+                stopped_by = '超时'
                 raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
             sizing.check_deadline(now)
             match = _visible_game()
@@ -501,20 +514,26 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 follow_launcher(now)
             elif not match and confirmed is not None:
                 reason = '游戏窗口出现后又消失了。请确认游戏没有关闭或最小化。'
+                log('游戏窗口出现后又消失')
             target = verify_client(match)
+            if match and target is None:
+                log('已出现游戏窗口，但身份核验未通过')
             if target is None:
                 previous = None  # 再次出现时按变化处理，重新稳定并重新计帧
             elif target != previous:
                 previous, stable_since = target, now
                 sizing.interrupted()
+                log('已出现游戏窗口，等待稳定')
                 reason = unsupported_reason(target.size) or reason
             elif now - stable_since < stable_for:
                 pass
             elif (step := sizing.plan(target.size, now, stable_for)) != READY and sizing.unsettled(
                     target.size, now - stable_since, controller.window_stable_seconds, time.time() - target.started):
                 reason = '等待游戏启动完成、窗口稳定后再处理尺寸。'
+                log('窗口尺寸不受支持，等待稳定后处理')
             elif step == BLOCKED:
                 reason = sizing.reason
+                log('窗口尺寸不受支持，没有调整')
                 if sizing.requested is None and not explained:
                     explained = True
                     notify(reason)
@@ -527,9 +546,11 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     if step == RESIZE and sizing.window_agrees(window, target):
                         resize_client(target, window)
                         previous = None
+                        log('已调整窗口尺寸，等待核对')
                     elif step == RESIZE or not sizing.confirm(
                             window, target, lambda: capture.get_frame(busy_wait=1)):
                         reason = sizing.reason
+                        log('WGC 已就绪，等待连续新帧')
                     else:
                         error = controller.check_device_error()
                         if not error and not cancelled() and time.monotonic() < deadline:
@@ -538,18 +559,23 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                                     and _capture_ready(getattr(manager, 'capture_method', None), current_window)
                                     and verify_client(_visible_game()) == target):
                                 if time.monotonic() >= deadline:
+                                    stopped_by = '超时'
                                     raise RuntimeError('等待白银之城超时，未运行任务。')
                                 if cancelled():
                                     return False
                                 if sizing.requested is not None:
                                     current_window.enforce_size(sizing.requested)
                                 approve_start(target)
+                                stopped_by = '无'
+                                log('画面已确认，交回任务')
                                 communicate.starting_emulator.emit(True, None, 0)
                                 return True
                         reason = error or '窗口身份已变化，等待再次核验。'
+                        log('画面已确认，但设备检查未通过' if error else '画面已确认，但窗口身份有变化')
                         sizing.interrupted(reason)
                 else:
                     reason = '已找到游戏窗口，等待 WGC。请保持窗口可见且未最小化。'
+                    log('已出现游戏窗口，等待 WGC 就绪')
                     sizing.interrupted(reason)
                     if now >= next_refresh:
                         _clear_stale_selected(manager)
@@ -560,7 +586,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return False
     except (RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error) as exc:
         if not cancelled():
-            controller.cancel_start()
+            stopped_by = stopped_by or f'出错（{type(exc).__name__}）'
+            controller.cancel_start()  # OK 在这里写 cancel_start requested，超时和出错也会写，不代表玩家取消
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
     finally:
@@ -568,6 +595,9 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             listener.stop()
         if locked:
             lock.unlock()
+        if stopped_by != '无':
+            called = '已调用' if play and play.attempted else '未调用'
+            log.write(f'停止，来源：{stopped_by or "未知"}；最后阶段：{log.last}；「开始游戏」{called}')
 
 
 def install_game_start(app):

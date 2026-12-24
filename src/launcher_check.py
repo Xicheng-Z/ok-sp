@@ -1,7 +1,8 @@
 """启动器只读诊断（#211）：python -m src.launcher_check
 
 打开官方启动器、先不进入游戏，运行后在倒计时内把启动器切到前台。
-逐个窗口说明各项检查是否通过，以及「开始游戏」控件的结构。只读取，不点击、不切换窗口。
+先走一遍启动时实际使用的筛选和调用前复核，写明停在哪一步，再逐个窗口列出控件结构。
+只读取，不点击、不切换窗口。显示全部通过只说明助手会去调用，不代表启动器对调用有反应。
 输出不含路径、账号和完整标题；「开始游戏」按钮上若是其他文字，会显示前 20 个字。
 
 便携包没有 py 命令，在解压后的 ok-sp 目录打开终端运行（写法与 release.yml 用内置解释器跑测试相同）：
@@ -19,6 +20,33 @@ from src.child_session_agent import LAUNCHER_EXES, LAUNCHER_TITLE
 WAIT_SECONDS = 8
 CONTROL_TYPES = {50000: '按钮', 50006: '图片', 50020: '文字', 50025: '自定义', 50026: '分组',
                  50030: '文档', 50032: '窗口', 50033: '窗格'}
+
+
+class LauncherCheck(game_start.LauncherGate):
+    """与启动流程相同的检查。通过后只记下结果：这里没有触发按钮的代码。"""
+
+    passed = False
+
+    def _act(self, pattern, api):
+        self.passed = True
+
+
+def run_steps():
+    """逐步说明启动流程的检查结果。"""
+    gate, error = LauncherCheck(), ''
+    try:
+        if game_start._game_process_present():
+            return ['启动流程检查：游戏进程已在运行，启动时不会检查或点击启动器']
+        gate.check(lambda: False)
+    except Exception as exc:
+        error = game_start._error_name(exc)
+    lines = ['启动流程检查（与点击开始时相同）：']
+    lines += [f'  通过：{step}' for step in (gate.steps if gate.passed else gate.steps[:-1])]
+    if gate.passed:
+        return lines + ['  结论：全部通过，启动时会调用一次「开始游戏」。本次没有调用']
+    why = '，'.join(part for part in (error or gate.state, gate.detail) if part)
+    return lines + [f'  停在：{gate.steps[-1]}（{why}）', '  后面的检查没有进行',
+                    f'  说明：{"读取启动器界面出错" if error else gate.reason}']
 
 
 def _mark(value):
@@ -108,7 +136,8 @@ def report():
     front = win32gui.GetForegroundWindow()
     rows = candidates()
     lines = [f'ok-sp 启动器诊断（只读）；以管理员身份运行：{admin}；'
-             f'游戏进程在运行：{_mark(game_start._game_process_present())}；候选窗口：{len(rows)} 个']
+             f'游戏进程在运行：{_mark(game_start._game_process_present())}；候选窗口：{len(rows)} 个',
+             *run_steps()]
     for number, (hwnd, title, cls, exe, named) in enumerate(rows, 1):
         checked = game_start.trusted_native_launcher(exe) if named else False
         signed = checked is True
