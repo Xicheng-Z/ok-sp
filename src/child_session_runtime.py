@@ -791,6 +791,9 @@ class ChildInputBase:
             raise RuntimeError("旅馆滚动范围或目录复核无效")
         return self._scroll_once((190, 740), guard, ticks=ticks, still_list=still_list)
 
+    def option_scroll(self, guard):
+        return self._scroll_once((960, 540), guard)
+
     def goal_scroll(self, guard, ticks, still_list):
         if type(ticks) is not int or not 1 <= ticks <= 3 or not callable(still_list):
             raise RuntimeError("培养目标滚动范围或列表复核无效")
