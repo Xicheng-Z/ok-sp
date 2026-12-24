@@ -16,6 +16,7 @@ _Y, _X = np.ogrid[-45:46, -45:46]
 _RADIUS = _X**2 + _Y**2
 _RING = (_RADIUS > 35**2) & (_RADIUS < 44**2)
 RECEIPT_WINDOW = .8
+RECAST_AFTER = 3.  # 实时辅助：按过 Q/E 后图标一直亮着，至少隔这么久才再按
 HOTEL_FRAME_SECONDS = .25
 HOTEL_HUD_SECONDS = 25
 SLOW_FRAMES = 3  # 连续这么多次两帧间隔超过 PROMPT_PAIR 才提示取帧过慢，单次卡顿不提示
@@ -38,6 +39,46 @@ def _ultimate_lit(frame, dx, dy):
         return False
     return sum(np.count_nonzero(orange[a:a+45, b:b+45]) >= 12
                for a in (0, 46) for b in (0, 46)) >= 3
+
+
+_FAR_Y, _FAR_X = np.ogrid[-68:69, -68:69]
+_FAR = np.hypot(_FAR_X, _FAR_Y)
+_SECTOR = ((np.arctan2(_FAR_Y, _FAR_X)+np.pi)*8/np.pi).astype(int) % 16
+
+
+def _patch(frame, x, y, r):
+    """以 (x, y) 为中心、边长 2r+1 的小块；超出画面的部分用边缘像素补齐。"""
+    rows, cols = np.clip(np.arange(y-r, y+r+1), 0, 1079), np.clip(np.arange(x-r, x+r+1), 0, 1919)
+    return frame[np.ix_(rows, cols)][:, :, :3].astype(np.float32)
+
+
+def any_ultimate(frame, dx, dy):
+    """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的彩色光环。返回 (可放, 确认不可放)。
+
+    不看图案和颜色。冷却数字、没充满的细圈和大招后的第二种图案都没有光环。
+    实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。"""
+    icon = _patch(frame, 1694+dx, 975+dy, 68)
+    high, low = icon.max(2), icon.min(2)
+    color = high-low
+
+    def ring(image, a, b):
+        part = (_FAR >= a) & (_FAR < b)
+        return np.bincount(_SECTOR[part], image[part], 16)/np.bincount(_SECTOR[part], minlength=16)
+    glow = float(np.percentile(ring(high, 43, 50)-ring(high, 61, 67), 20))
+    vivid = float(np.percentile(ring(color, 43, 50), 20))
+    white = np.count_nonzero(low[_FAR < 30] > 180)
+    return glow >= 15 and vivid >= 40 and white >= 260, glow < 10 and vivid < 60
+
+
+def any_skill(frame, dx, dy):
+    """任何角色的 E 是否可放：图标亮白，圆盘边缘仍是暗的。返回 (可放, 确认不可放)。
+
+    取最亮的 150 个点（约为图标笔画）的平均：可放 202 以上（1K 184），冷却的灰图标最高 174。"""
+    import cv2
+    low = _patch(frame, 1805+dx, 882+dy, 40).min(2)
+    far = _FAR[28:109, 28:109]
+    light = float(np.sort(cv2.blur(low, (3, 3))[far < 27])[-150:].mean())
+    return light >= 180 and float(np.percentile(low[(far > 30) & (far < 36)], 75)) < 170, light <= 175
 
 
 SINGLE = '允许无计时单目标（0/1）'
@@ -357,6 +398,11 @@ class Player:
         if self.timed_only or bridged:
             return dict(state, ultimate_ready=False, skill_ready=False,
                         ultimate_dim=False, skill_dim=False)
+        if self.untimed:  # 实时辅助：玩家可能用任何角色
+            ultimate, ultimate_dim = any_ultimate(frame, dx, dy)
+            skill, skill_dim = any_skill(frame, dx, dy)
+            return dict(state, ultimate_ready=ultimate, skill_ready=skill,
+                        ultimate_dim=ultimate_dim, skill_dim=skill_dim, recast=True)
         e = right('e_lit', (1775, 834, 1844, 909), .77)
         lit = frame[845+dy:899+dy, 1781+dx:1835+dx, :3].min(axis=2) > 180
         white = np.count_nonzero(lit)
@@ -534,6 +580,10 @@ class Decision:
             self.prompts = {k: v for k, v in self.prompts.items() if v[1]}
         for flag in () if changed else tuple(self.consumed):
             dim = state.get(flag.replace('_ready', '_dim')) is True
+            if (state.get('recast') and state[flag]
+                    and now >= self.locked_until.get(flag, now)+RECAST_AFTER-RECEIPT_WINDOW):
+                del self.consumed[flag]  # 放完仍亮着：能连放，或上次没放出来
+                continue
             if state[flag] or not dim or now < self.locked_until.get(flag, 0):
                 self.consumed[flag] = 0
                 continue
