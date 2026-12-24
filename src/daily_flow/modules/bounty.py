@@ -65,6 +65,7 @@ class BountyRun:
     def __init__(self, task, native, lease, journal, plan):
         self.task, self.native, self.lease, self.journal, self.plan = task, native, lease, journal, plan
         self.gate, self.done = FrameGate(), []
+        self.refused = set()    # 看清过、在跳过名单里的名字
         waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
         self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
@@ -393,7 +394,10 @@ class BountyRun:
         raise RuntimeError('没走到万事公契栏跟前')
 
     def wanted(self, name):
-        return bool(name) and not any(word in name for word in self.plan.skip)
+        """要不要接。名字读错一个字就可能躲过跳过名单，所以看清过一次的，之后读成什么样都不接。"""
+        if any(word in name or ui.same(word, name) for word in self.plan.skip):
+            self.refused.add(name)
+        return bool(name) and not any(ui.same(name, other) for other in self.refused)
 
     def pick(self):
         """板上第一个要做的是第几格；没有时按设置等新的。等不到或不等时返回 None。"""
@@ -421,6 +425,11 @@ class BountyRun:
             self.say(f'等告示板补新悬赏，约 {left:.0f} 秒')
             self.task.sleep(.5)
 
+    def poster(self, frame, name):
+        """点开的海报：(是挑好的 name 又不用跳过, 读到的名字, 「接取悬赏令」的位置)。没打开时为 None。"""
+        seen = ui.offer(frame, self.task)
+        return seen and (self.wanted(seen[0]) and ui.same(seen[0], name), *seen)
+
     def take(self):
         """去告示板接一个，返回名字，停在缉录页；没有可接的返回 None。"""
         task = self.task
@@ -433,22 +442,24 @@ class BountyRun:
             if chosen is None:
                 return None
             index, name = chosen
-            opened, accept = self.act(lambda: self.click('poster', ui.POSTERS[index]), onboard,
-                                      lambda frame: ui.offer(frame, task), f'没有打开「{name}」的悬赏令，或没读出上面的名字')
-            if self.wanted(opened) and ui.same(opened, name):
-                break
-            # 挑好以后板上又变了：这一格已经是别的悬赏，不接，退回去重新挑。
-            self.say(f'点开的是「{opened}」，不是「{name}」，重新挑')
-            self.act(lambda: self.click('back', ui.PANEL_BACK), offered, onboard, f'没有关掉「{opened}」的悬赏令')
-        else:
-            raise RuntimeError(f'点开的悬赏令和告示板上的名字对不上，已重挑 {PICKS} 次，没有接')
-        self.say(f'接下「{name}」')
-        # 再点一次之前也要看名字：等窗口恢复时，开着的可能已经换成别的悬赏。
-        unchanged = lambda frame: (seen := ui.offer(frame, task)) and ui.same(seen[0], opened)
-        self.act(lambda: self.click('accept', accept), unchanged,
-                 lambda frame: (slots := ui.slots(frame, task)) and slots[index].name is None, f'没有确认接到「{name}」')
-        self.open_case()
-        return name
+            opened = lambda frame: self.poster(frame, name)
+            right, seen, accept = self.act(lambda: self.click('poster', ui.POSTERS[index]), onboard, opened,
+                                           f'没有打开「{name}」的悬赏令，或没读出上面的名字')
+            if right:
+                self.say(f'接下「{name}」')
+                taken = lambda frame: (slots := ui.slots(frame, task)) and slots[index].name is None
+                wrong = lambda frame: (found := opened(frame)) and not found[0] and found
+                # 再点一次之前也照新画面核对：等窗口恢复时，开着的可能换了，也可能这次才看清在跳过名单里。
+                end = self.act(lambda: self.click('accept', accept), lambda frame: (found := opened(frame)) and found[0],
+                               lambda frame: taken(frame) or wrong(frame), f'没有确认接到「{name}」')
+                if end is True:
+                    self.open_case()
+                    return name
+                seen = end[1]
+            # 挑好以后板上又变了，或点开才看清在跳过名单里：不接，退回去重新挑。
+            self.say(f'点开的是「{seen}」，' + (f'不是「{name}」' if self.wanted(seen) else '在跳过名单里') + '，重新挑')
+            self.act(lambda: self.click('back', ui.PANEL_BACK), offered, onboard, f'没有关掉「{seen}」的悬赏令')
+        raise RuntimeError(f'点开的悬赏令和告示板上的名字对不上，已重挑 {PICKS} 次，没有接')
 
     def run(self):
         """做到没有可接的，或到了设定的个数。返回本次的结果说明。"""
