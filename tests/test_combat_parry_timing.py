@@ -80,9 +80,12 @@ def frames(spec, start=0.):
     return out
 
 
-def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple=None, info=None, timed=True, touch_at=None):
+def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple=None, info=None, timed=True,
+        qte=None, holder=None, touch_at=None):
     """返回 (sim, 结束信息或异常)。sequence 为 [(时间, 种类)]。"""
     sim = Sim()
+    if holder is not None:
+        holder.append(sim)
     base = dict(page='combat', label='限时战斗', timed=timed, layout=0, ultimate_ready=False,
                 skill_ready=False, skill_dim=False, ultimate_dim=False, lock_hint=False,
                 parry=False, dodge=False)
@@ -135,6 +138,7 @@ def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple
             patch.object(combat, '_controller', side_effect=controller), \
             patch.object(combat, 'prompt_regions', return_value={}), \
             patch.object(combat.fight_icon, 'simple_mode', side_effect=lambda _: simple), \
+            patch.object(combat.qte, 'find', new=qte or (lambda _: None)), \
             patch.object(combat.Player, 'step', side_effect=lambda *_: current[0]):
         try:
             result = combat.run_combat(task, native, SimpleNamespace(assert_valid=Mock()),
@@ -389,6 +393,20 @@ class DodgeTimingTests(unittest.TestCase):
         self.assertIn('战斗画面消失', result)
         self.assertLess(sim.now, 50*DT + combat.CLEARED_LOST + 1.5)  # 不等满 8 秒
         info.assert_any_call('操作模式', '简化模式已开启')
+
+    def test_qte_releases_attack_first_and_only_in_assist(self):
+        for simple, expected in ((True, 1), (None, 0)):
+            spots, down = iter([None]*5+[(600, 720)]), []
+            with patch.object(combat.qte, 'play', side_effect=lambda *a: down.append(set(holder[0].down)) or 'QTE 结束') as play:
+                holder = []
+                run(frames('60A'), simple=simple, qte=lambda _: next(spots, None), holder=holder)
+            self.assertEqual(play.call_count, expected)
+            self.assertEqual(down, [set()]*expected)
+
+    def test_unfinished_qte_hands_the_disc_to_the_player(self):
+        with patch.object(combat.qte, 'play', return_value=combat.qte.GIVE_UP) as play:
+            sim, result = run(frames('60A'), simple=True, qte=lambda _: (600, 720))
+        self.assertEqual((play.call_count, result, sim.down), (1, combat.qte.GIVE_UP, set()))
 
     def test_player_input_during_held_attack_releases_at_once(self):
         touch = 20*DT
