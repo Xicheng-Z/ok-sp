@@ -1212,6 +1212,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
              patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
              patch.object(Path, "exists", return_value=True):
             app = main.create_app(build_config("x.exe", child_session=child_session_config()))
+            shown = main.create_app({**build_config("x.exe"), "oksp_start_from_ui": True})
+        # 从任务页开始的任务先看月卡弹窗；其他入口不装。
+        self.assertEqual(["check_before_tasks" in item.task_executor._prepare_task_for_run.__qualname__
+                          for item in (app, shown)], [False, True])
         self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
         # The saved mode is switched through the guarded setter, never forced for the whole run.
         self.assertEqual(app.device_manager.config["capture"], "ChildSession")
