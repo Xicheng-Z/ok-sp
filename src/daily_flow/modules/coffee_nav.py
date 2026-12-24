@@ -1,5 +1,7 @@
 """简中 PC 咖啡工坊地图与到店导航。仅返回当前画面的动作，交互由原 Player 接管。"""
 
+from src.daily_flow.modules.training_reward_vision import f_prompt, key_inside
+
 NEEDS = tuple('coffee_nav_' + key for key in (
     'map', 'location', 'pin', 'travel', 'cup', 'counter', 'cup_near', 'counter_near',
 ))
@@ -12,6 +14,31 @@ WIDE = (431, 200, 1231, 488)
 STALL_PX, STALL_CAP, ALIGN_CAP, ALIGN_SECONDS = 6, 2, 6, 30
 # 静止画面中同一柜台的识别抖动（像素）：连续两帧在此范围内且方向相同即视为稳定。AI 默认值。
 STEADY_PX = 4
+KEY_BOX, HINT_BOX = (903, 529, 982, 600), (986, 526, 1170, 602)
+
+
+def enter_prompt(frame, task, hit):
+    """柜台前的「F 咖啡工坊」，返回 (F 键, 文字) 的位置。导航停步和进店按 F 共用，免得一边认得、一边认不得。
+
+    整块模板带着透出来的背景，图标和字的间距随分辨率也差一点：4K、2K 只有 0.91～0.92，缩到 720p 时 F 键 0.89。
+    差一点到 0.90 的，再单看键帽内部和「工坊」两个字，门槛 0.93：各种尺寸都在 0.94 以上，别的提示最高 0.51。"""
+    def lettering(frame):
+        features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+        feature = getattr(features, 'feature_dict', {}).get('sp_auto_coffee_enter_hint')
+        return feature is not None and key_inside(frame, feature.mat, HINT_BOX, slice(8, 36), slice(90, 134))
+
+    def find(name, box, near, inside):
+        point = hit(name, *box, threshold=.90)
+        if not point and (point := hit(name, *box, threshold=near)) and not inside(frame):
+            return None
+        return point
+
+    key = find('coffee_enter_key', KEY_BOX, .78, f_prompt)
+    hint = key and find('coffee_enter_hint', HINT_BOX, .85, lettering)
+    if (hint and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
+            and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
+        return key, hint
+    return None
 
 
 def step(frame, task, hit):
@@ -32,14 +59,10 @@ def step(frame, task, hit):
 
     if not hud:
         return None
-    key = hit('coffee_enter_key', 903, 529, 982, 600, threshold=.78)
-    hint = hit('coffee_enter_hint', 986, 526, 1170, 602, threshold=.85)
-    if key or hint:
+    if (hit('coffee_enter_key', *KEY_BOX, threshold=.78)
+            or hit('coffee_enter_hint', *HINT_BOX, threshold=.85)):
         # 提示出现即停止移动。实际按 F 仍由 Player 连续两帧复核，导航层不按键。
-        if (key and hint and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
-                and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
-            return 'ready', None
-        return None
+        return ('ready', None) if enter_prompt(frame, task, hit) else None
 
     # 角色和镜头高度会让整块标记上下移动，店名跟随杯子找。远近两套标记都在同一宽范围里找，
     # 先核对全部可见候选，再决定前进或纠偏：只有一个可靠柜台时才移动。

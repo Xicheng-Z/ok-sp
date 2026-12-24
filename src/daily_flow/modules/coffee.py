@@ -4,6 +4,7 @@ import numpy as np
 from time import monotonic
 
 from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
+from src.daily_flow.modules.coffee_nav import enter_prompt
 from src.daily_flow.modules.coffee_reward import result_view
 from src.daily_flow.modules.coffee_order import (
     BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, SYRUPS as _SYRUPS, recover_addin,
@@ -383,11 +384,8 @@ class Player:
             return {'page': 'foam'}
         # 到店后仅响应同一行的 F 键与咖啡工坊图标、文字，不对其他交互提示按键。
         if not self.entered:
-            hint = find('enter_hint', 986, 526, 1170, 602)
-            key = hint and find('enter_key', 903, 529, 982, 600)
-            if (key and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
-                    and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
-                self.machine = key, hint
+            self.machine = enter_prompt(frame, task, hit)
+            if self.machine:
                 if self.machine == previous_machine:
                     self.entered = True
                     return {'page': 'enter', 'keys': ('f',), 'seconds': .06, 'label': '进入咖啡工坊'}
