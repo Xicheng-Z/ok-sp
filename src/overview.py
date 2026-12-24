@@ -1,10 +1,13 @@
 """在线窗口和离线检查共用的只读 Qt 总览，以及待核验记录的查看和逐笔归档窗口。"""
 from html import escape
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QPainter, QPen
 from shiboken6 import isValid
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                               QPushButton, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QMessageBox, QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget)
+from ok.ui.qt.kit import Button, Card, Label, Pill, SettingGroup, SettingRow, icon, theme
+from ok.ui.qt.kit.theme import set_style_property
 
 from src.rounds import ROUND
 from src.daily import DONE, READY, STATES, TODO, UNKNOWN
@@ -160,6 +163,10 @@ class PendingWatch(QObject):
         return notice
 
 
+def _tone(record):
+    return 'warning' if record.archivable else 'danger'
+
+
 class PendingRecordsDialog(QDialog):
     """只读列出待核验记录；玩家选中一笔并再次确认后才归档该笔。关闭或取消不改变任何文件。"""
 
@@ -171,38 +178,49 @@ class PendingRecordsDialog(QDialog):
         self.read_error = ''
         self.confirm_box = None
         self.setWindowTitle('待核验记录')
-        self.resize(640, 420)
+        self.resize(720, 520)
+        self.setMinimumSize(560, 480)  # 再小会截掉详情里的核对方法
         layout = QVBoxLayout(self)
-        intro = QLabel('领取前写下的记录。结果不明时保留，用来防止重复领取。请先在游戏内核对该笔操作是否已生效；'
-                       f'能确认后才归档。归档把原记录移入 configs/{ARCHIVE_DIR_NAME} 保存，'
-                       '不会领取、重跑或记为到账。')
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(12)
+        layout.addWidget(Label(PENDING_PAGE_TITLE, 'title'))
+        layout.addWidget(Label('领取前写下的记录。结果不明时保留，用来防止重复领取。请先在游戏内核对该笔操作是否已生效；'
+                               f'能确认后才归档。归档把原记录移入 configs/{ARCHIVE_DIR_NAME} 保存，'
+                               '不会领取、重跑或记为到账。', 'secondary', word_wrap=True))
         self.list = QListWidget()
+        self.list.setObjectName('shotList')  # 框架的列表样式：圆角行、悬停和选中底色
+        self.list.setIconSize(QSize(18, 18))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentRowChanged.connect(self.show_detail)
         self.list.itemSelectionChanged.connect(self.show_detail)  # 高亮取消时当前行不变，也要更新
         self.list.installEventFilter(self)
         layout.addWidget(self.list, 2)
-        self.detail = QLabel()
-        self.detail.setWordWrap(True)
+        card = Card(look='inset')
+        card.setMinimumHeight(130)  # 放得下一笔记录的详情，换选时列表不跳动
+        inside = QVBoxLayout(card)
+        inside.setContentsMargins(18, 14, 18, 14)
+        self.detail = Label(word_wrap=True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.detail, 1)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignTop)
+        inside.addWidget(self.detail)
+        layout.addWidget(card, 1)
+        self.status = Label(word_wrap=True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
-        self.refresh_button = QPushButton('刷新')
+        buttons.setSpacing(8)
+        self.refresh_button = Button('刷新', 'refresh', 'subtle')
         self.refresh_button.clicked.connect(self.refresh)
-        self.archive_button = QPushButton('已人工核对，归档所选记录…')
+        self.archive_button = Button('已人工核对，归档所选记录…', variant='primary')
         self.archive_button.clicked.connect(self.archive_selected)
-        close = QPushButton('关闭')
+        close = Button('关闭')
         close.clicked.connect(self.reject)
         buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
         buttons.addWidget(self.archive_button)
         buttons.addWidget(close)
         layout.addLayout(buttons)
+        theme.install(self)
         self.refresh()
 
     def refresh(self):
@@ -218,12 +236,17 @@ class PendingRecordsDialog(QDialog):
         try:
             self.list.clear()
             for record in self.records:
-                self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
+                item = QListWidgetItem(icon('alert', _tone(record)), f'{record.title} · {record.status}')
+                item.setSizeHint(QSize(0, 44))
+                self.list.addItem(item)
             rows = [row for row, record in enumerate(self.records)
                     if previous is not None and record.file_name == previous.file_name]
             self.pick(rows[0] if rows else -1)
         finally:
             self.list.blockSignals(False)
+        self.list.setVisible(bool(self.records))
+        self.list.setMaximumHeight(len(self.records)*44 + 14)  # 列表只占几行的高度，其余留给详情
+        self.status.setVisible(self.status.text() not in ('', self.read_error))  # 读取错误已写在详情里
         self.show_detail()
 
     def pick(self, row):
@@ -263,6 +286,7 @@ class PendingRecordsDialog(QDialog):
     def show_detail(self, _row=None):
         record = self.selected()
         self.archive_button.setEnabled(record is not None and record.archivable)
+        set_style_property(self.detail, 'tone', 'danger' if self.read_error else None)
         if record is None:  # 详情只写选中的那一笔；没选中时不留别的记录的详情
             self.detail.setText(self.read_error or ('请在上面选择一笔记录查看详情。先在游戏内核对，再决定是否归档。'
                                                     if self.records else '当前没有待核验记录。'))
@@ -307,6 +331,7 @@ class PendingRecordsDialog(QDialog):
             return False
         if not confirmed:
             self.status.setText('已取消，记录保持原样。')
+            self.status.show()
             return False
         result = None
         try:
@@ -321,6 +346,7 @@ class PendingRecordsDialog(QDialog):
                        '这不代表到账。')
         self.refresh()
         self.status.setText(message)
+        self.status.show()
         refresh_pages()
         return result is not None
 
@@ -499,6 +525,40 @@ def _forget_prompt(closed=None):
         _prompt = None
 
 
+class StateCard(Card):
+    """待核验页顶部的一行结论。没有记录时是普通卡片，有记录或读不出时整块带警示底色。颜色在画的时候取，换主题后重画。"""
+
+    def __init__(self, row):
+        super().__init__(look='inset')
+        self.tone = 'success'
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(56, 4, 0, 4)  # 左边留给图标
+        layout.addWidget(row)
+        theme.changed.connect(self.update)
+
+    def set_tone(self, tone):
+        self.tone = tone
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        fill, line = theme.color(self.tone), theme.color(self.tone)
+        fill.setAlphaF(.12)
+        line.setAlphaF(.4)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(fill)
+        if self.tone != 'success':
+            painter.setPen(QPen(line, 1))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9.5, 9.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        badge = QRectF(18, (self.height()-40)/2, 40, 40)
+        painter.drawEllipse(badge)
+        name = 'check' if self.tone == 'success' else 'alert'
+        icon(name, self.tone, 2).paint(painter, badge.adjusted(10, 10, -10, -10).toRect())
+        painter.end()
+
+
 class PendingPage(QWidget):
     """主界面左侧的常驻入口（#143）：关闭提示或重启后仍能找到。只读显示，归档在管理窗口里做。"""
 
@@ -507,45 +567,79 @@ class PendingPage(QWidget):
         self.setObjectName('ok_sp_pending_records')
         self.journal = journal
         self.lease_manager = lease_manager
-        layout = QVBoxLayout(self)
-        intro = QLabel('领取前写下的记录。结果不明时保留，用来防止重复领取；它们独立于日志，清空日志或重启不会解除。'
-                       '请先在游戏内核对，再在详情里逐笔归档。归档不代表到账，不会领取或重跑。')
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.summary)
-        self.records = QLabel()
-        self.records.setWordWrap(True)
-        self.records.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.records)
-        buttons = QHBoxLayout()
-        self.open_button = QPushButton(PENDING_ENTRY)
-        self.open_button.clicked.connect(lambda: open_pending_manager(self.journal, self.lease_manager))
-        self.refresh_button = QPushButton('刷新')
+        self.refresh_button = Button('刷新', 'refresh', 'subtle', 'small')
         self.refresh_button.clicked.connect(lambda: self.refresh())
-        buttons.addWidget(self.open_button)
-        buttons.addWidget(self.refresh_button)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
-        layout.addStretch(1)
+        self.open_button = Button(PENDING_ENTRY, variant='primary')
+        self.open_button.clicked.connect(lambda: open_pending_manager(self.journal, self.lease_manager))
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        header.addWidget(Label(PENDING_PAGE_TITLE, 'display'), 1)
+        header.addWidget(self.refresh_button)
+        row = SettingRow('', ' ', self.open_button)  # 说明留空时框架会藏掉那一行，先占位；文字由 refresh 填
+        self.summary, self.hint = row.title_label, row.description_label
+        for label in (self.summary, self.hint):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+        self.state = StateCard(row)
+        self.records = SettingGroup()  # 每笔记录一行
+        self._shown = []
+        view = QWidget()
+        view.setObjectName('scrollContents')
+        column = QVBoxLayout(view)
+        column.setContentsMargins(28, 20, 28, 28)
+        column.setSpacing(8)
+        column.addLayout(header)
+        column.addWidget(Label('自动领取前会先记一笔，没能确认结果的留在这里，防止重复领取。请先在游戏内核对，再逐笔归档；'
+                               '归档不代表奖励已到账。', 'secondary', word_wrap=True))
+        column.addSpacing(4)
+        column.addWidget(self.state)
+        column.addSpacing(4)
+        column.addWidget(self.records)
+        column.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(view)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(scroll)
+        theme.install(self)
         _pages.append(self)
         self.refresh()
 
     def refresh(self, records=None, error=None):
         if records is None and error is None:
             records, error = _status(self.journal)
+        records = records or []
         if error:
-            self.summary.setText(error)
+            tone, (summary, stop, hint) = 'danger', error.partition('。')
+            summary += stop
         elif records:
-            self.summary.setText(f'当前有 {len(records)} 笔待核验记录，会阻止对应的自动领取。')
+            tone, summary = 'warning', f'当前有 {len(records)} 笔待核验记录，会阻止对应的自动领取。'
+            hint = '清空日志或重启不会解除。每笔怎么核对写在详情里，归档前还会再确认一次。'
         else:
-            self.summary.setText('当前没有待核验记录。')
-        self.records.setText('\n'.join(f'· {record.short_reason}（{record.status}）' for record in records or []))
+            tone, summary, hint = 'success', '当前没有待核验记录。', '自动领取不受影响，这里不用处理。'
+        self.state.set_tone(tone)
+        self.summary.setText(summary)
+        self.hint.setText(hint)
+        self.open_button.setVisible(bool(records))
+        self.records.setVisible(bool(records))
+        if records != self._shown:  # 定时刷新时内容没变就不重建
+            self._shown = list(records)
+            for row in self.records.rows:
+                row.setParent(None)
+                row.deleteLater()
+            self.records.rows.clear()
+            for record in records:
+                when = record.created_at.replace('T', ' ')[:16]
+                source = ' · '.join(filter(None, (record.operation, when)))
+                row = SettingRow(record.title, '\n'.join(filter(None, (record.scope, source))),
+                                 Pill(record.status, _tone(record)))
+                row.description_label.setTextFormat(Qt.TextFormat.PlainText)
+                self.records.add_row(row)
 
     def records_text(self):
-        return self.records.text()
+        return '\n'.join(label.text() for row in self.records.rows for label in row.findChildren(QLabel))
 
     def showEvent(self, event):
         super().showEvent(event)
