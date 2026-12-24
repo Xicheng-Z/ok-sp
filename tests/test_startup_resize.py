@@ -298,6 +298,17 @@ class SmallWindowTest(StartHarness):
                 self.assert_order(FULL_HD)
                 self.assertEqual(self.window._enforced_size, FULL_HD)  # 成功后保留 OK 的尺寸保持
 
+    def test_a_start_in_progress_counts_as_running(self):
+        """正在启动时，自动重连不得刷新截图。"""
+        self.build(FULL_HD)
+        self.og.app = SimpleNamespace(start_controller=SimpleNamespace(starting=True))
+        self.og.executor = SimpleNamespace(current_task=None, current_job=None, onetime_tasks=[])
+        self.assertTrue(self.windows._task_running())
+        self.og.app.start_controller.starting = False
+        self.assertFalse(self.windows._task_running())
+        self.og.executor.current_task = object()  # 常驻任务
+        self.assertFalse(self.windows._task_running())
+
     def test_normal_ui_installs_the_full_start_once(self):
         self.build(FULL_HD)
         app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
@@ -317,6 +328,7 @@ class SmallWindowTest(StartHarness):
                         self.at(released, lambda: self.assertEqual(desktop.resizes, []) or lease.release())
                     self.assertEqual(self.start(), bool(released), self.error())
                 self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] if released else [])
+        self.assertRegex(self.error(), '超时.*实时辅助正在操作游戏')
 
     def test_a_auto_resize_picks_first_size_that_fits(self):
         for screen, scale, expected in (((2560, 1440), 1, FULL_HD), ((1920, 1080), 1, (1600, 900)),

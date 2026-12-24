@@ -11,6 +11,7 @@ from tests import test_child_switch as base
 
 if base.HAS_OK:
     from ok.core.start_controller import StartController
+    from ok.task.TaskExecutor import TaskExecutor
     from ok.util import blur as ok_blur
     from src.tasks import FramePumpTask as pump_module
 
@@ -60,13 +61,19 @@ class StartQueueTests(base.ExecutorLoopTests):
         self.until(lambda: self.executor.current_task is not task)
 
     def test_task_start_is_a_full_start_whatever_the_triggers_do(self):
-        self.until(lambda: self.executor.current_task is self.pump)
-        for count in range(1, 21):
-            self.press(self.manual)
-            self.assertEqual((len(self.starts), self.refresh.call_count), (count, count))
-            self.until(lambda: len(self.ran) == count)
-            self.stop(self.manual)
-        self.assert_frames()
+        for blur in (True, False):  # 开启模糊时，current_task 几乎一直是模糊保持
+            self.executor.blur_overlay_processor.enabled = lambda: blur
+            if blur:
+                self.until(lambda: self.executor.current_task is self.pump)
+            for count in range(1, 21):
+                with self.subTest(blur=blur, count=count):
+                    self.press(self.manual)
+                    self.assertEqual((len(self.starts), self.refresh.call_count), (count, count))
+                    self.until(lambda: len(self.ran) == count)
+                    self.stop(self.manual)
+            self.starts.clear()
+            self.ran.clear()
+            self.refresh.reset_mock()
 
     def test_start_while_a_helper_is_fighting(self):
         self.start_fight()
@@ -178,89 +185,45 @@ for _name in [name for name in dir(base.ExecutorLoopTests) if name.startswith('t
 
 @base.unittest.skipUnless(base.HAS_OK, '需要 ok-script')
 class FramePumpTests(base.unittest.TestCase):
-    """模糊保持只取叠加会用到的画面。叠加处理用 OK 的真实代码，时间是模拟的。"""
+    """开启模糊时一直取帧；关闭时不取，只多取一张让 OK 清除遮挡。叠加处理用 OK 的真实代码。"""
 
-    def overlay(self):
-        options = SimpleNamespace(enabled=True, interval=1.)
-        stopped = threading.Event()
-        stopped.set()  # 不让后台线程处理，由这里记录送去处理的画面
-        events = []
-        blur = ok_blur.BlurOverlayProcessor(lambda w, h: [], lambda: options.enabled, None,
-                                            lambda: events.append(('清除', self.now)), stopped,
-                                            interval=lambda: options.interval)
-
-        def submitted(frame):
-            events.append(('更新', self.now))
-            blur.overlay_active = True
-        blur.queue = SimpleNamespace(put_nowait=submitted)
-        return blur, options, events
-
-    def play(self, pump, script, seconds):
-        """每 16 毫秒来一张画面。pump 为空时每张都送，与之前相同。返回 (叠加事件, 取帧数)。"""
-        self.now = 1000.
-        blur, options, events = self.overlay()
-        frames, script = 0, dict(script)
-        if pump:
-            pump.__dict__['_executor'].blur_overlay_processor = blur
-        next_look = 0.
-        with patch.object(ok_blur, 'time', SimpleNamespace(monotonic=lambda: self.now)), \
-                patch.object(pump_module, 'monotonic', lambda: self.now):
-            for step in range(int(seconds / .016)):
-                self.now = 1000. + step * .016
-                for at in [at for at in script if at <= self.now - 1000.]:
-                    script.pop(at)(blur, options)
-                if pump:
-                    if self.now < next_look:
-                        continue
-                    wanted = pump.should_trigger()
-                    next_look = self.now + (0 if wanted else pump.trigger_interval)
-                    if not wanted:
-                        continue
-                frames += 1
-                blur.next_frame(object())
-        return events, frames
-
-    def pump(self):
+    def setUp(self):
+        self.enabled, self.cleared, stopped = True, [], threading.Event()
+        stopped.set()  # 不启动后台处理
+        self.blur = ok_blur.BlurOverlayProcessor(lambda w, h: [], lambda: self.enabled, None,
+                                                 lambda: self.cleared.append(True), stopped)
         with patch.object(pump_module.FramePumpTask, '__init__', lambda task: None):
-            pump = pump_module.FramePumpTask()
-        pump.__dict__.update(_executor=SimpleNamespace(blur_overlay_processor=None), trigger_interval=0, last_trigger_time=0)
-        return pump
+            self.pump = pump_module.FramePumpTask()
+        self.pump.__dict__.update(_executor=SimpleNamespace(blur_overlay_processor=self.blur, trigger_tasks=[self.pump]),
+                                  _enabled=True, trigger_interval=0, last_trigger_time=0)
 
-    SCRIPT = {
-        0.: lambda blur, options: blur.set_visible(True), 3.3: lambda blur, options: blur.set_visible(False),
-        4.1: lambda blur, options: blur.set_visible(True), 5.5: lambda blur, options: setattr(options, 'enabled', False),
-        7.: lambda blur, options: setattr(options, 'enabled', True), 8.: lambda blur, options: setattr(options, 'interval', .25),
-    }
+    def wait(self):
+        """执行器空闲时等多久才再看一次。"""
+        return TaskExecutor.next_trigger_delay(self.pump._executor)
 
-    def test_overlay_is_updated_and_cleared_as_before(self):
-        before, all_frames = self.play(None, self.SCRIPT, 10)
-        after, frames = self.play(self.pump(), self.SCRIPT, 10)
-        self.assertEqual([kind for kind, _ in after][:7], [kind for kind, _ in before][:7])
-        for kind in ('更新', '清除'):
-            old, new = ([at for name, at in events if name == kind] for events in (before, after))
-            self.assertLessEqual(abs(len(old) - len(new)), kind == '更新')
-            for at in old[:-1] if kind == '更新' else old:
-                # 开关「启用模糊」时最多晚 0.2 秒，其余与每次一格的差别相同
-                self.assertLess(min(abs(at - other) for other in new), .25, (kind, at))
-        self.assertGreater(all_frames, 600)
-        self.assertLess(frames, 25)
+    def test_takes_every_frame_while_blur_is_on(self):
+        for visible in (False, True):
+            self.blur.set_visible(visible)
+            self.assertEqual([self.pump.should_trigger() for _ in range(50)], [True] * 50)
 
-    def test_window_shown_again_is_covered_at_once(self):
-        for shown in (1.5, 2.21, 3.337):
-            events, _ = self.play(self.pump(), {0.: lambda blur, options: blur.set_visible(True),
-                                                1.2: lambda blur, options: blur.set_visible(False),
-                                                shown: lambda blur, options: blur.set_visible(True)}, shown + .5)
-            first = min(at for kind, at in events if kind == '更新' and at - 1000. >= shown)
-            self.assertLess(first - 1000. - shown, .06)
+    def test_takes_nothing_while_blur_is_off(self):
+        self.enabled = False
+        self.assertEqual([self.pump.should_trigger() for _ in range(50)], [False] * 50)
+        self.assertLessEqual(self.wait(), .02)  # 开启后很快看到
+        self.enabled = True
+        self.assertTrue(self.pump.should_trigger())
+        self.assertEqual(self.pump.trigger_interval, 0)
 
-    def test_no_frames_when_nothing_needs_them(self):
-        for script in ({0.: lambda blur, options: setattr(options, 'enabled', False)}, {}):  # 关闭模糊，或窗口不可见
-            self.assertEqual(self.play(self.pump(), script, 5), ([], 0))
-        self.assertFalse(self.pump().should_trigger())  # 没有配置遮挡区域
+    def test_one_more_frame_clears_the_overlay_after_switching_off(self):
+        self.blur.set_visible(True)
+        self.blur.overlay_active, self.enabled = True, False
+        self.assertTrue(self.pump.should_trigger())
+        self.blur.next_frame(object())
+        self.assertEqual((self.cleared, self.pump.should_trigger()), ([True], False))
 
-    def test_interval_zero_keeps_every_frame(self):
-        script = {0.: lambda blur, options: (blur.set_visible(True), setattr(options, 'interval', 0))}
-        self.assertEqual(self.play(self.pump(), script, 3), self.play(None, script, 3))
+    def test_no_blur_area_configured(self):
+        self.pump._executor.blur_overlay_processor = None
+        self.assertFalse(self.pump.should_trigger())
 
 
 if __name__ == '__main__':

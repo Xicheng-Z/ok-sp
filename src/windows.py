@@ -351,6 +351,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from PySide6.QtCore import QStandardPaths
     from ok import og
     from ok.core.events import communicate
+    from src.daily_flow.actions import default_lease_manager
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
     from src.game_start import LauncherPlay, check_launch_install, request_start
@@ -427,10 +428,6 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         """只调整刚核实过的窗口。开始调整后换窗一律停止。"""
         nonlocal confirmed, reason
         if cancelled():
-            return
-        from src.daily_flow.actions import default_lease_manager
-        if default_lease_manager().held:
-            reason = '实时辅助正在操作游戏，等它让开后再调整窗口。'
             return
         if verify_client(_visible_game()) != target or window.hwnd != target.hwnd:
             reason = '窗口身份已变化，等待再次核验。'
@@ -541,7 +538,9 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 if (getattr(window, 'hwnd', 0) == target.hwnd
                         and getattr(window, 'pos_valid', False)
                         and _capture_ready(capture, window)):
-                    if step == RESIZE and sizing.window_agrees(window, target):
+                    if step == RESIZE and default_lease_manager().held:
+                        reason = '实时辅助正在操作游戏，等它让开后再调整窗口。'
+                    elif step == RESIZE and sizing.window_agrees(window, target):
                         resize_client(target, window)
                         previous = None
                     elif step == RESIZE or not sizing.confirm(
