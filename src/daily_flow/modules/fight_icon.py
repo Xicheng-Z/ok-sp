@@ -10,6 +10,7 @@ import numpy as np
 
 BOX = (20, 235, 90, 308)  # 1080p 坐标
 SCORE = .70  # 实测 4K 原图及其缩成 2K、1K：战斗中 0.73～1.00，其余约 2600 张最高 0.49
+RED = 20  # 图标范围内红色比蓝、绿的平均值至少高这么多；实测真图标 33 以上
 SLASH = .65  # 斜杠不在原位（两位数、别的文字、被特效盖住）就不判断
 SAME = .75   # 两个字形的相似度：相同 0.76 以上，不同最高 0.68（3 和 5）
 STROKE = .40  # 对齐后单个笔画的最大差：相同多在 0.30 以下，不同 0.48 以上；1/4、3/8 靠它分开
@@ -35,7 +36,14 @@ def _locate(frame):
     if icon is None:
         return None
     x, y, r, b = BOX
-    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(frame[y:b, x:r, :3], icon, cv2.TM_CCOEFF_NORMED))
+    area = frame[y:b, x:r, :3]
+    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED))
+    if score < SCORE:
+        # 火光和红色滤镜把背景染得和红底图标差不多，彩色比对会掉到 0.47；只看三个颜色里最暗的一个仍有 0.70 以上。
+        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area.min(2), icon.min(2), cv2.TM_CCOEFF_NORMED))
+        blue, green, red = area[at[1]:at[1]+icon.shape[0], at[0]:at[0]+icon.shape[1]].mean((0, 1))
+        if red-max(blue, green) < RED:
+            return None
     return (x+at[0], y+at[1]) if score >= SCORE else None
 
 
