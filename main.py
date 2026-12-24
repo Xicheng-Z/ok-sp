@@ -33,7 +33,7 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
-    # 尺寸不对时由 src.windows 自动改，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
+    # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
     app.global_config.config_options[basic_options.name].config_type['Auto Resize Game Window'] = {'hidden': True}
     if first:
         options = app.global_config.get_config(basic_options)

@@ -1,7 +1,7 @@
 """启动阶段的调窗判断（#144）。不导入 Windows 或 OK，调窗与取帧由 src.windows 执行。
 
 顺序：确认不是启动初期的临时窗口 → 核实身份 → 调窗 → 句柄、客户区和连续新帧尺寸一致 → 才允许开始任务。
-尺寸不受支持（如 1920×1200）时直接改成屏幕放得下的标准尺寸，并在游戏画面上方用大白话说明；受支持的尺寸从不改动。
+尺寸不受支持（如 1920×1200）时直接改成屏幕放得下的标准尺寸，并在游戏画面上方用大白话说明；「高级」里关掉后只说明。受支持的尺寸从不改动。
 游戏接受后又改回时，重新核实并只再调一次；游戏拒绝时不重复调整，只告诉玩家怎么改并等尺寸变好。
 """
 from typing import NamedTuple
@@ -86,11 +86,6 @@ def fixed(size):
     return ((GOOD, f'已改成 {_text(size)}，继续'),)
 
 
-def stuck(size, room, then='改好会自动继续'):
-    where, choice = room.advice()
-    return *wrong(size), (INFO, where), (INFO, f'{choice}，{then}')
-
-
 class StartupResize:
     """一次开始点击中的调窗状态。requested 为 --resize 尺寸；没有时只调不受支持的尺寸，目标见 fit。
 
@@ -109,6 +104,7 @@ class StartupResize:
         self.resizes = 0
         self.reason = ''
         self.fit = None  # 没有 --resize 时，下一次调窗的目标和外框（Room.fit）
+        self.off = False  # 本来能改，只是玩家关了开关
         self._reached = False  # 最近一次调窗后，客户区达到过目标
         self._deadline = None
         # 连续新帧数，只对 _counted 这一个窗口和客户区有效。_gate 始终保留上一帧，拒绝重复画面。
@@ -150,19 +146,24 @@ class StartupResize:
 
     def may_resize(self):
         """还能不能再调：调成过又被改回时只再调一次，游戏拒绝过就不再试。"""
-        if self.requested is None and not self.allowed():
-            return False
         return not self.resizes or self._reached and self.resizes < MAX_RESIZES
 
     def correct(self, size, room):
-        """没有 --resize 而尺寸不受支持时：改成 Room.fit，次数见 may_resize；改不了时 reason 是给玩家的话。"""
+        """没有 --resize 而尺寸不受支持时：改成 Room.fit，次数见 may_resize；不改时 reason 是给玩家的话。"""
         self.fit = room.fit() if self.may_resize() else None
-        if self.fit:
+        self.off = self.fit is not None and not self.allowed()
+        if self.fit and not self.off:
             return RESIZE
-        what, where, choice = (text for _, text in stuck(size, room, AGAIN))
-        self._not_confirmed(f'{what}。{where}，{choice}。')
+        what, *steps = (text for _, text in self.stuck(size, room, AGAIN))
+        self._not_confirmed(f'{what}。{"，".join(steps)}。')
         self._deadline = None  # 在正常启动时限内继续等玩家改好
         return BLOCKED
+
+    def stuck(self, size, room, then='改好会自动继续'):
+        """correct 决定不改之后给玩家看的几行：自己怎么改；只是开关关着的话，也写明在哪里打开。"""
+        where, choice = room.advice()
+        lines = *wrong(size), (INFO, where), (INFO, f'{choice}，{then}')
+        return (*lines, (INFO, f'想让助手帮你改，打开「高级」里的「{SWITCH}」')) if self.off else lines
 
     def unsettled(self, size, stable, settle, age):
         """首次调整或提示前，窗口须稳定 settle 秒且进程已过启动初期。系统时钟异常时只看稳定时间。"""

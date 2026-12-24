@@ -134,8 +134,8 @@ def connect_game(*, diagnostics=False):
     try:
         bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
     except AspectMismatch as exc:  # 命令行启动（-t）不调窗，只说清楚怎么办
-        raise RuntimeError(f'{size_problem(exc.window.size)}。请正常打开助手点一次开始，会自动改好；'
-                           '也可以在游戏里改成 16:9 再启动。') from exc
+        raise RuntimeError(f'{size_problem(exc.window.size)}。请在游戏里改成 16:9（如 1920×1080）再启动。'
+                           '「高级」里开着「分辨率不对时自动改」时，也可以正常打开助手点一次开始，助手会帮你改。') from exc
     config = build_config(exe, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
     return config
@@ -409,7 +409,7 @@ class LiveSize:
         from ok import og
         from src.log_overlay import alert
         from src.resolution import supported_size, unsupported_reason
-        from src.startup_resize import RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing, stuck, wrong
+        from src.startup_resize import RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing, wrong
         now = time.monotonic()
         if now < self.next or og.app.start_controller.starting:
             return
@@ -433,7 +433,7 @@ class LiveSize:
             if self.sizing.correct(target.size, room) != RESIZE:
                 if self.sizing.reason != before:
                     _log(f'{unsupported_reason(target.size)}：{room}，已调 {self.sizing.resizes} 次。{self.sizing.reason}')
-                alert(stuck(target.size, room))
+                alert(self.sizing.stuck(target.size, room))
             elif now - self.since < self.settle:
                 alert(wrong(target.size))
             else:
@@ -470,7 +470,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from src.log_overlay import alert
     from src.resolution import supported_size, unsupported_reason
     from src.startup_resize import (AGAIN, BLOCKED, READY, RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing,
-                                    release_enforced_size, requested_size, stuck, switched_on, wrong)
+                                    release_enforced_size, requested_size, switched_on, wrong)
 
     global _live
     manager = og.device_manager
@@ -663,8 +663,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     reason = sizing.reason
                     _log(f'{unsupported_reason(target.size)}：{room}，已调 {sizing.resizes} 次。{reason}')
                 if sizing.requested is None:
-                    tell(stuck(target.size, room))
-                    blocked = stuck(target.size, room, AGAIN)
+                    tell(sizing.stuck(target.size, room))
+                    blocked = sizing.stuck(target.size, room, AGAIN)
             else:
                 window = getattr(manager, 'hwnd_window', None)
                 capture = getattr(manager, 'capture_method', None)

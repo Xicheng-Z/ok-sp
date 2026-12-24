@@ -4,8 +4,11 @@
 """
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.connection_check import _client_item
+from src.daily_flow.failure import KNOWN
 from src.startup_resize import AGAIN, SWITCH, WHERE, Room
 from tests.test_startup_resize import FULL_HD, HWND, OTHER, PATH, StartHarness, np
 
@@ -16,6 +19,7 @@ CASES = ((WUXGA, FULL_HD, FULL_HD), ((2560, 1600), QHD, QHD), ((2880, 1800), QHD
 WRONG = '分辨率不对：现在是 1920×1200，只认 16:9'
 WINDOW = '「显示模式」选「窗口」，「分辨率」选 1920×1080'
 STEPS = WRONG, WHERE, f'{WINDOW}，改好会自动继续'
+OFFER = f'想让助手帮你改，打开「高级」里的「{SWITCH}」'  # 只在开关关着时出现
 
 
 def room(screen, titled=False, scale=1., origin=(0, 0)):
@@ -60,6 +64,14 @@ class RoomTest(unittest.TestCase):
                 self.assertEqual(room(screen, titled).advice(), (WHERE, choice))
         self.assertIn('屏幕太小', room((1024, 768)).advice()[0])
 
+    def test_other_texts_are_true_with_the_switch_on_or_off(self):
+        """诊断页和停止说明不看开关：先写自己怎么改，再写开关开着时助手也会改。"""
+        texts = [_client_item(SimpleNamespace(minimized=False, client=WUXGA), True).suggestion,
+                 *(action for *_, action in KNOWN if '帮你改' in action)]
+        self.assertEqual(len(texts), 3)
+        for text in texts:
+            self.assertRegex(text, f'^在游戏.*改[为成] 16:9.*「高级」里开着「{SWITCH}」时，.*助手也会帮你改')
+
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class WrongRatioStartTest(StartHarness):
@@ -80,9 +92,10 @@ class WrongRatioStartTest(StartHarness):
                     self.assertIsNone(self.window._enforced_size)
 
     def test_screen_that_is_too_small_is_never_touched(self):
-        for titled in (False, True):
-            with self.subTest(titled=titled):
+        for titled, on in ((False, True), (True, True), (True, False)):  # 打开开关也没用，不提它
+            with self.subTest(titled=titled, on=on):
                 desktop = self.build((1024, 768), screen=(1024, 768), titled=titled)
+                self.advanced[SWITCH] = on
                 self.assertFalse(self.start())
                 self.assertEqual(desktop.resizes, [])
                 self.assert_stopped('^分辨率不对：现在是 1024×768，只认 16:9。屏幕太小，放不下最低的 1280×720，'
@@ -119,7 +132,8 @@ class WrongRatioStartTest(StartHarness):
                 self.advanced[SWITCH] = False
                 self.assertFalse(self.start())
                 self.assertEqual((desktop.resizes, desktop.placed, self.approved), ([], [], []))
-                self.assertEqual(self.told(), [(WRONG,), STEPS, (*STEPS[:2], f'{WINDOW}，{AGAIN}')])
+                self.assertEqual(self.told(), [(WRONG,), (*STEPS, OFFER), (*STEPS[:2], f'{WINDOW}，{AGAIN}', OFFER)])
+                self.assertEqual(self.error(), f'{WRONG}。{WHERE}，{WINDOW}，{AGAIN}，{OFFER}。')
         desktop = self.build(WUXGA, screen=QHD, resize=FULL_HD)
         self.advanced[SWITCH] = False
         self.assertTrue(self.start(), self.error())
@@ -171,7 +185,7 @@ class WrongRatioStartTest(StartHarness):
 
     def test_command_line_start_only_explains(self):
         desktop = self.build(WUXGA, screen=WUXGA)
-        with self.assertRaisesRegex(RuntimeError, f'^{WRONG}。请正常打开助手点一次开始，会自动改好'):
+        with self.assertRaisesRegex(RuntimeError, f'^{WRONG}。请在游戏里改成 16:9.*「高级」里开着「{SWITCH}」时'):
             self.windows.connect_game()
         self.assertEqual((desktop.placed, self.alerts), ([], []))
         desktop.size = FULL_HD
@@ -220,7 +234,7 @@ class LiveSizeTest(StartHarness):
         self.advanced[SWITCH] = False
         desktop.size = WUXGA
         self.look(10)
-        self.assertEqual((desktop.resizes, self.told()[-1]), ([], STEPS))
+        self.assertEqual((desktop.resizes, self.told()[-1]), ([], (*STEPS, OFFER)))
         self.advanced[SWITCH] = True
         self.look(2)
         self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
