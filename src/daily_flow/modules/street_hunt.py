@@ -4,7 +4,7 @@
 街上藏着的有狼人、蜡尸、女妖三种，都装成路人在巡逻点附近走动，不一定在。没有固定路线，每一步只看当前画面。
 12-25 在国服实机跑过：4K 全屏和 2K 窗口里揭发并打完八个，4K 下领奖两次；1080p 窗口和夜里还没有跑过。"""
 from dataclasses import dataclass
-from math import inf, sin
+from math import dist, inf, sin
 from time import monotonic
 
 from src.daily_flow.contracts import ActionPlan
@@ -32,6 +32,7 @@ HERE = '身边的可疑人物'      # 还没打开地图就在身边的
 
 DEAREST = 20                # 领一次最多花多少空闲行程；每 1 点换 1000 古董币
 WORTH = 1000
+SAME = 12                   # 两次认出的「领取」相差不到这么多像素，算同一个按钮（12-25 两次实领，光标移上去前后最多差 2）
 AT, GONE = 5, 25            # 离巡逻点这么多米算到了；标记走到约 15 米内会消失，最后读到的在 GONE 以内也算
 LINGER = 25, 90             # 在一个巡逻点附近最少、最多找多少秒，活动范围越大找得越久
 PACES = 15, 60              # 找的时候每趟最少、最多往外走多少米，也看活动范围
@@ -149,17 +150,25 @@ class HuntRun(BountyRun):
         self.native.swipe(*start, *end, 600, .3)
         self.task.sleep(.3)
 
+    def mapped(self):
+        """拖动、点图标之前再看一眼。刚拖完时页名正在淡入淡出，读不到也算；已经是认得的别的页就不算。"""
+        return self.wait(lambda frame: self.place(frame) in (None, street_ui.MAP), 0)
+
     def select(self, here, spot):
-        """在地图上点开 spot 的说明。正中是 here，别的巡逻点在哪算得出来，太远时把它往正中拖。点不开返回 False。"""
+        """在地图上点开 spot 的说明。正中是 here，别的巡逻点在哪算得出来，太远时把它往正中拖。点不开、地图中途关了返回 False。"""
         chosen = lambda frame: street_ui.spot(frame, self.task) == spot
         if here == spot:
             return True
         (x, y), (right, down), panel = street_ui.CENTRE, street_ui.offset(here, spot), True
         while not street_ui.clear(x+right, y+down, panel):
             step = [max(-most, min(most, far)) for most, far in zip(street_ui.DRAG, (right, down))]
+            if not self.mapped():
+                return False
             self.drag(*step)
             right, down, panel = right-step[0], down-step[1], False     # 一拖，右侧的说明就自己关了
         for _ in range(2):
+            if not self.mapped():
+                return False
             self.click('spot', (x+right, y+down))
             if self.wait(chosen, 2.5):
                 return True
@@ -354,7 +363,7 @@ class HuntRun(BountyRun):
                 self.task.info_set('结果 · 抓捕', f'已完成：抓到第 {len(self.done)} 个'      # 小窗里标绿
                                    + (f'：{self.done[-1]}' if kind else f'（在{place}）'))
                 if self.plan.claims:
-                    self.collect()
+                    self.collect(place)
                 return True
         return False
 
@@ -433,9 +442,10 @@ class HuntRun(BountyRun):
                 raise RuntimeError(f'{spot}打了太久还没打完')
 
     # ---- 领奖 ----
-    def collect(self):
-        """打完后外圈变金，指着掉下来的奖励：走过去按 F，核对价钱，领一次。有的不掉奖励；金圈也可能指着别的能捡的东西。"""
-        task = self.task
+    def collect(self, place):
+        """打完后外圈变金，指着掉下来的奖励：走过去按 F，核对价钱，领一次。有的不掉奖励；金圈也可能指着别的能捡的东西。
+        按 F 之前一刻没看到「拾取」就不按，再找一遍；还是捡不到就留在地上，写进结果，接着找下一个。"""
+        task, left = self.task, False
         loot = lambda frame: street_ui.loot(frame, task)
 
         def gilded(frame):      # 人常常就站在奖励跟前，已经能按 F；旁边还有伪装者时外圈是红的
@@ -443,22 +453,25 @@ class HuntRun(BountyRun):
             return loot(frame) or ring is not None and ring.color == GOLD
         for _ in range(TRIES):
             if not self.wait(gilded, 5):
-                return
+                break
             self.say('去拿奖励')
             if not self.wait(loot, 0):
-                end = self.follow(GOLD, lambda frame, ring: loot(frame))
-                if end.action != ARRIVED:
-                    raise RuntimeError(f'没走到奖励跟前：{end.reason}')
+                self.follow(GOLD, lambda frame, ring: loot(frame))
                 for _ in range(4):      # 松开 W 还会滑出一步，走过头就一点点往回退
                     if self.wait(loot, .5):
                         break
                     self.native.activity_keys(('s',), .3, self.guard, release_when=lambda: loot(self.frame()))
+            left = not self.wait(loot, .5)
+            if left:
+                continue
             self.native.activity_keys(('f',), .06, self.guard)
             offer = self.wait(lambda frame: street_ui.offer(frame, task), 4)
             if offer:
                 return self.claim(*offer)
             if not self.wait(self.world, 2):
                 raise RuntimeError('按 F 后没有看到认得的领奖窗口，没有领，请手动处理')
+        if left:
+            self.skipped.append(f'{place}的奖励没捡到（没花空闲行程）')
 
     def claim(self, price, point):
         """窗口里的价钱核对过才来。点一次「领取」，看到到账才算领到；看不清就保留记录并停下，不再点。"""
@@ -468,13 +481,27 @@ class HuntRun(BountyRun):
             raise RuntimeError('领奖窗口上没读到够用的空闲行程，没有领，请手动处理')
         plan = ActionPlan('street', 'street_reward', 'result', 'street_claim', f'空闲行程减少 {price}，获得古董币 {coins}',
                           mutating=True)
-        token = self.journal.begin(plan)
+        token, looked = self.journal.begin(plan), False
+
+        def last_look():
+            """光标落稳以后、按下之前再看一张新画面：窗口、价钱、按钮都还是记下的那个才按。看过这一眼才会按下去。"""
+            nonlocal looked
+            looked = False
+            self.guard()
+            if self.native.point is None:       # 光标还没到
+                return
+            now = street_ui.offer(self.frame(), task)
+            if not now or now[0] != price or dist(now[1], point) > SAME:
+                raise RuntimeError('点「领取」前窗口变了，没有领，请手动处理')
+            looked = True
         try:
-            self.click('claim', point)
+            self.native.click_client(f'{self.KEY}_claim', point, last_look)
             if not self.wait(lambda frame: street_ui.receipt(frame, task, coins), 4) and not self.paid(before-price):
                 raise RuntimeError('点了「领取」没有读到到账')
             self.journal.confirm(token, plan.expected_effect)
         except Exception as error:
+            if not looked and self.journal.withdraw_unsent(token):      # 还没按就停下了，没有这一笔
+                raise
             self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + type(error).__name__)
             raise RuntimeError('自动刷狼人领奖结果不明，保留待核验记录，不重试') from error
         self.claimed.append(price)

@@ -158,6 +158,9 @@ class Street:
         self.breaks = 0                     # 头几次刚对上就又丢了
         self.flees = False                  # 第一次没对上，他就走远了
         self.grasp, self.slide = 2., 0.     # 离奖励多近才有 F 提示；松开 W 后还往前滑多远
+        self.glimpse, self.lit = 1e9, None  # F 提示出现后只亮多少秒；什么时候开始亮的
+        self.button, self.sudden = (1131, 700), {}      # 「领取」在哪；光标移到它上面的那一下，忽然变了什么
+        self.closes = 0                     # 头几次拖动时地图自己关了
         self.taken = None                   # 玩家从什么时候起自己操作
         self.away = None                    # 窗口从什么时候起不在前台
 
@@ -251,12 +254,26 @@ class Street:
         ready = self.revealed()
         watch = LOCK if self.locked and not (ready and self.slips) else AIM
         return NS(page=self.page, ring=self.ring(), mark=self.mark(), place=(self.x, self.y, self.yaw), ready=ready, kind=ready and ready.kind,
-                  told=self.page == 'world' and self.now-self.told < 2, marked=self.page == 'stance' and not self.hid,
-                  loot=self.page == 'world' and any(map(self.near, self.gold)),
+                  told=self.page == 'world' and self.now-self.told < 2, marked=self.page == 'stance' and not self.hid, loot=self.prompt(),
                   watch=watch if self.page == 'world' and self.held == 'right' and self.now-self.raised >= .3 else None)
+
+    def prompt(self):
+        """F 旁边写着「拾取」。"""
+        if self.page != 'world' or not any(map(self.near, self.gold)):
+            return False
+        self.lit = self.now if self.lit is None else self.lit
+        return self.now-self.lit < self.glimpse
 
     # ---- 输入 ----
     def click(self, name, point, guard):
+        """和真的一样：先问一次 guard，光标移过去停稳，按下之前再问一次。"""
+        self.native.point = None
+        guard()
+        self.pass_time(.1)
+        if name == 'street_claim':
+            vars(self).update(self.sudden)
+        self.native.point = point
+        guard()
         self.log.append(name.removeprefix('street_'))
         if name in self.lost:
             self.lost.discard(name)
@@ -270,7 +287,7 @@ class Street:
             self.shift = 0, 0
 
     def on_spot(self, point):
-        assert street_ui.clear(*point, self.panel is not None), point
+        assert self.page == 'map' and street_ui.clear(*point, self.panel is not None), (self.page, point)
         self.panel = next((spot for spot in SPOTS if spot not in self.deaf
                            and max(abs(at-moved-to) for at, moved, to in zip(point, self.shift, self.spot_at(spot))) <= 12), None)
 
@@ -307,6 +324,8 @@ class Street:
         self.panel = None
         if not self.pinned:
             self.shift = tuple(old+(b-a)*1920/SIZE[0] for old, a, b in zip(self.shift, (x1, y1), (x2, y2)))
+        if self.closes:
+            self.closes, self.page = self.closes-1, 'affairs'
         self.pass_time(duration/1000+settle_time)
 
     def esc(self, guard):
@@ -316,6 +335,7 @@ class Street:
     def keys(self, keys, seconds, guard, release_when=None):
         assert self.held is None and driver_accepts(keys, seconds, release_when), keys
         if keys == ('f',):
+            assert self.prompt(), '没有「拾取」也按了 F'
             self.log.append('f')
             return self.take()
         self.held, end = keys[0], self.now+seconds
@@ -419,7 +439,7 @@ class Street:
                              spot=lambda frame, task: self.panel if frame.page == 'map' else None,
                              tracked=lambda frame, task: self.panel == self.tracked if frame.page == 'map' and self.panel else None,
                              kind=lambda frame, task: frame.kind, loot=lambda frame, task: frame.loot,
-                             offer=lambda frame, task: (self.price, (1131, 700)) if frame.page == 'offer' else None,
+                             offer=lambda frame, task: (self.price, self.button) if frame.page == 'offer' else None,
                              receipt=lambda frame, task, coins: frame.told and coins == self.price*1000)),
             (ui, dict(confirm=shown('asked', (1131, 640)), nearer=shown('nearer', ((788, 642), (1130, 645))),
                       outcome=shown('beaten', (ui.BEATEN, (960, 985))), remaining=shown('fight', 1),
@@ -447,8 +467,10 @@ def stage(street):
         for owner, names in ((bounty.BountyRun, dict(frame=frame, guard=lambda run: street.check())), *street.readers()):
             for name, stub in names.items():
                 patches.enter_context(patch.object(owner, name, stub))
-        yield NS(size=SIZE, click_client=street.click, swipe=street.drag, send_reward_esc=street.esc, activity_keys=street.keys,
-                 hotel_turn_step=street.steer, hotel_steer=street.steer, view_turn=street.turn, _check_binding=lambda: None)
+        street.native = NS(size=SIZE, point=None, click_client=street.click, swipe=street.drag, send_reward_esc=street.esc,
+                           activity_keys=street.keys, hotel_turn_step=street.steer, hotel_steer=street.steer, view_turn=street.turn,
+                           _check_binding=lambda: None)
+        yield street.native
 
 
 class Records(unittest.TestCase):
@@ -631,6 +653,12 @@ class FlowTests(Records):
         self.assertEqual(self.play(street), end('选的巡逻点走完一圈了', 14, 0, 0, skipped=skipped))
         self.assertEqual(street.visited, [spot for spot in SPOTS if spot not in street.deaf])
 
+    def test_a_map_that_closes_by_itself_gets_no_click(self):
+        street = Street(wolf(SPOTS[3]))
+        street.closes = 1                   # 去第三个时要拖一次
+        self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 3, 1, 1, skipped=f'。{SPOTS[2]}在地图上点不开'))
+        self.assertEqual(street.visited, [SPOTS[0], SPOTS[1], SPOTS[3]])
+
     def test_a_map_that_does_not_move_loses_only_the_far_spots(self):
         street = Street()
         street.pinned = True
@@ -676,6 +704,16 @@ class FlowTests(Records):
         self.assertEqual(self.play(street, **{hunt.CLAIMS: 1}), end('已领到设定的次数', 1, 1, 1, 1))
         self.assertEqual(street.log.count('f'), 1)
 
+    def test_without_the_prompt_f_is_not_pressed_and_the_hunt_goes_on(self):
+        x, y = SPOTS[0].x+12, SPOTS[0].y+10     # 奖励掉在这里
+        for name, change in (('提示闪一下就没了', dict(glimpse=.15)), ('走不到跟前', dict(walls=[(x-2.5, y-2.5, x+2.5, y+2.5)]))):
+            street = Street(wolf(SPOTS[0]), wolf(SPOTS[1], loot=False))
+            vars(street).update(change)
+            with self.subTest(name):
+                self.assertEqual(self.play(street, **{hunt.LIMIT: 2, hunt.CLAIMS: 1}),
+                                 end('已抓到设定的个数', 2, 2, 2, skipped='。福荣区的奖励没捡到（没花空闲行程）'))
+                self.assertEqual((street.log.count('f'), street.trips), (0, 262))
+
     def test_one_that_leaves_nothing_counts_as_caught_only(self):
         street = Street(wolf(SPOTS[0], loot=False), wolf(SPOTS[1]))
         street.price = 10
@@ -696,6 +734,26 @@ class FlowTests(Records):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual((street.page, street.trips, street.log.count('claim')), ('odd', 262, 0))
         self.assertFalse(self.journal.has_pending())
+
+    def test_a_window_that_changes_just_before_the_press_is_not_clicked(self):
+        for change in (dict(price=10), dict(button=(777, 700)), dict(page='odd'), dict(page='world')):
+            street = Street(wolf(SPOTS[0]))
+            street.sudden = change
+            with self.subTest(change):
+                with self.assertRaisesRegex(RuntimeError, '点「领取」前窗口变了，没有领，请手动处理'):
+                    self.play(street, **{hunt.CLAIMS: 1})
+                self.assertEqual((street.trips, street.log.count('claim')), (262, 0))
+                self.assertFalse(self.journal.has_pending())
+
+    def test_stopping_before_the_press_leaves_no_record(self):
+        for change, reason in ((dict(taken=0.), '检测到手动操作键盘或鼠标'), (dict(away=0.), '所选窗口不在前台')):
+            street = Street(wolf(SPOTS[0]))
+            street.sudden = change
+            with self.subTest(reason):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.play(street, **{hunt.CLAIMS: 1})
+                self.assertEqual((street.trips, street.log.count('claim')), (262, 0))
+                self.assertFalse(self.journal.has_pending())
 
     def test_a_claim_without_a_receipt_keeps_its_record_and_is_not_repeated(self):
         street = Street(wolf(SPOTS[0]))
