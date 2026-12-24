@@ -10,7 +10,12 @@ except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
         raise
     np = None
-from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.actions import ActionGateway
+from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.journal import NoPendingJournal
+from src.daily_flow.modules.roam import RoamModule
+from src.daily_flow.orchestrator import DailyOrchestrator
+from tests.test_daily_flow_estate import load_task
 
 
 def card(liked=True, usable=True):
@@ -387,11 +392,59 @@ class GiftModuleTests(unittest.TestCase):
         self.assertEqual(self.run_module(effect=RuntimeError('停'), given={'甲': 1})[0].note, '停；已送')
         self.assertEqual(self.run_module(effect=RuntimeError('停'), pending=True)[0].status, ModuleStatus.UNCERTAIN)
 
+    def test_a_stopped_round_goes_back_page_by_page(self):
+        for places, back, pressed in (([gift.HOME], True, 0), ([None, 'companions', gift.MENU, gift.HOME], True, 3),
+                                      ([None]*9, False, 8), ([None, RuntimeError('按住 F10')], False, 1)):
+            run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings({}))
+            run.wait, run.back = Mock(side_effect=places), Mock()
+            self.assertEqual((run.retreat(), run.back.call_count), (back, pressed))
+
     def test_bad_settings_send_nothing(self):
         for config in ({rules.PEOPLE: 0}, {rules.EACH: True}, {rules.ORDER: ''}):
             result, _, cls = self.run_module(**config)
             self.assertEqual(result.status, ModuleStatus.NOT_AUTHORIZED)
             cls.assert_not_called()
+
+
+@unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
+class DailyRoundTests(unittest.TestCase):
+    """真的任务设置、模块列表和总调度，只替换送礼与足迹各自的操作。"""
+
+    def play(self, stop=None, home=True, **config):
+        task, _ = load_task()
+        native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+        task.executor.interaction = SimpleNamespace(foreground_input=Mock(return_value=native))
+        task.config.update({'自动执行授权': True, '城市地产': False, '邮件': False, '侦探行令': False, **config})
+        order = []
+
+        def roam(*_, **__):
+            order.append('roam')
+            return ModuleResult('roam', ModuleStatus.COMPLETED, returned_home=True)
+
+        def give():
+            order.append('gift')
+            if stop:
+                raise RuntimeError(stop)
+            return '说明'
+        with patch.object(gift, 'GiftRun') as cls, patch.object(RoamModule, 'run', roam):
+            cls.return_value.configure_mock(given={}, bought={}, actions=0)
+            cls.return_value.run.side_effect, cls.return_value.retreat.return_value = give, home
+            DailyOrchestrator(task, task.build_modules(), ActionGateway(task, NoPendingJournal())).run()
+        return order, cls, task.executor.interaction.foreground_input
+
+    def test_switched_off_by_default_nothing_is_opened_or_bought(self):
+        for config in ({}, {rules.ENABLED: False}):
+            order, cls, native = self.play(**config)
+            self.assertEqual(order, ['roam'])
+            cls.assert_not_called()
+            native.assert_not_called()
+
+    def test_switched_on_it_runs_before_the_footprints(self):
+        self.assertEqual(self.play(**{rules.ENABLED: True})[0], ['gift', 'roam'])
+
+    def test_a_failed_gift_does_not_cost_the_footprints(self):
+        self.assertEqual(self.play('没有打开角色列表', **{rules.ENABLED: True})[0], ['gift', 'roam'])
+        self.assertEqual(self.play('没有打开角色列表', home=False, **{rules.ENABLED: True})[0], ['gift'])
 
 
 if __name__ == '__main__':

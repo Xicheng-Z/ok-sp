@@ -109,6 +109,17 @@ class GiftRun:
                 return
         raise RuntimeError('送礼后没有回到大世界')
 
+    def retreat(self):
+        """中途停下后一页页退回大世界，后面的领足迹才能照常进行。退不回去，或窗口、F10 已叫停时返回 False。"""
+        try:
+            for _ in range(8):
+                if self.wait(self.place, 2) == HOME:
+                    return True
+                self.back()
+        except RuntimeError:
+            pass
+        return False
+
     def person(self, cell, seen):
         """点角色列表的一格，返回名字；这一格没人时返回 None。"""
         def fresh(frame):
@@ -382,7 +393,8 @@ class GiftRun:
 
 
 class GiftModule:
-    module_id, title, config_key, order = 'gift', '每日送礼', ENABLED, 60
+    # 总调度按 order 从小到大执行：排在足迹（40）之前，足迹里的送礼任务当轮就能领。
+    module_id, title, config_key, order = 'gift', '每日送礼', ENABLED, 38
     evidence_level = EvidenceLevel.PC_TEST
 
     def run(self, task, lease, gateway):
@@ -406,7 +418,7 @@ class GiftModule:
             done = '；' + run.summary() if run and (run.given or run.bought) else ''  # 停下前已经买了、送了什么
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, '购买或送礼结果不明，已保留待核记录' + done)
-            return result(ModuleStatus.FAILED, str(error) + done)
+            return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
