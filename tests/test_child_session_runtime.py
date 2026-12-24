@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
 from src.estate_run import BONUS, ESC, INCOME
@@ -557,9 +557,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         task = SimpleNamespace()
         child = rt.ChildSessionAdapter.__new__(rt.ChildSessionAdapter)
         executor = SimpleNamespace(current_task=task, interaction=child)
+        self.enterContext(patch('src.child_start._listen_f10', return_value=None))
         with patch('src.child_title.ensure_title_entered', return_value=True) as enter:
             self.assertEqual(wrapped(executor, False), 'prepared')
-            enter.assert_called_once_with(child, task)
+            enter.assert_called_once_with(child, task, ANY)
             # on_run preparation happened before the title-screen check.
             self.assertIs(seen[-1][1], False)
             enter.reset_mock()
@@ -814,6 +815,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             start_timeout = 60
             exit_event = __import__("threading").Event()
             def _cancelled(self): return False
+            def _wait_until_device_ready(self): return True
             def tr(self, m): return m
         for exists, ping, launcher_ok, expected_original, expected_launcher in [
                 (False, True, True, True, 1),
