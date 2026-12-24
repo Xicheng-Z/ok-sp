@@ -9,6 +9,7 @@ from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import (
     combat,
+    fight_icon,
     hotel_cards,
     hotel_difficulty,
     hotel_door,
@@ -975,7 +976,7 @@ def run_hotel(task, native, lease, journal):
 
         if target == 'combat':
             if not prepared:
-                mode = battle_mode.classify(matcher)
+                mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current))
                 if not mode or mode[0] != 'in_combat':
                     missing_mode = True
                     task.sleep(.12)
