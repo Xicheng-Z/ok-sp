@@ -641,6 +641,9 @@ def prompt_report(images, features):
         for name, line, key, limit in (('继续提示', blank, ('blank', (858, 949), (45, 209, 3)), vine.WIN_PROMPT[2]),
                                        ('回合开始', start, start.template, .90)):
             scores[name+'字样']['大小'], why = fit_line(image, line, key, limit)
+            size = scores[name+'字样']['大小']
+            if name == '继续提示' and size and size['该大小的最差一字边缘'] < line.edge:
+                scores[name]['备注'] = '只是底图'       # 没有找到文字，整块得分来自木托盘
             if name == '继续提示' and any(looks.values()) or looks['回合开始页']:
                 said.append(f'{name}：{why}')
         if after['判定'] == 'unknown':
@@ -649,6 +652,7 @@ def prompt_report(images, features):
             wanted = {'回合胜利页': ('胜利横幅', '线索栏', '继续提示'), '回合开始页': ('回合开始标题', '对手得分', '继续提示')}
             like = [names for (name, names), seen in zip(wanted.items(), looks.values()) if seen] or wanted.values()
             lacking = [f"{name} {scores[name]['得分']}/{scores[name]['阈值']}"
+                       + (f"（{scores[name]['备注']}）" if '备注' in scores[name] else '')
                        for name in dict.fromkeys(n for names in like for n in names) if not shown[name]]
             if lacking:
                 said = (said or ['没有这两页的标志']) + ['未达标：' + '、'.join(lacking)]

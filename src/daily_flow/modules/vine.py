@@ -254,8 +254,9 @@ class Player:
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
         self._page_gap = None
-        # 见过「回合开始」页、还没点击也还没读到之后的手牌：玩家可能自己点掉了提示，见 _round_changed。
-        self._round_seen = False
+        # 见过「回合开始」页而本程序没有点：玩家可能自己点掉了提示，见 _round_changed。换回合后清除，否则保留到下一次
+        # 点选单张以外的点击。开头几帧可能仍显示旧目标分数，不能据一帧判断没有换回合。
+        self._round_seen = self._round_clicked = False
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -378,6 +379,9 @@ class Player:
         page = state['page']
         self._selecting = self._confirmed = None
         self._challenge_sent = page == 'challenge'
+        self._round_clicked = page == 'round'
+        if page != 'hand' or state['click'][1] == 692:
+            self._round_seen = False
         if page in ('challenge', 'stage'):
             self.chapter = state.get('chapter', (1, 8))
         if page == 'challenge':
@@ -630,7 +634,7 @@ class Player:
                 point = PROMPT_POINT
             if titled and goal and point:
                 self._key = None
-                self._round_seen = True
+                self._round_seen = not self._round_clicked      # 点过后页面可能还停留几帧
                 return {'page': 'round', 'click': PROMPT_POINT, 'label': '回合开始'}
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
@@ -697,7 +701,6 @@ class Player:
                 return gap('我方或对方分数') if review else {'page': 'unknown', 'reason': '我方或对方分数未确认'}
         if scores and self._round_seen:
             # 没有点到「回合开始」就不会走 after_click；沿用旧目标分数时，新回合的手牌会一直不被接受。
-            self._round_seen = False
             if self._round_changed(frame, task, scores[1]):
                 self.new_round()
         if scores and self.strategy.policy != LOCAL_POLICY:

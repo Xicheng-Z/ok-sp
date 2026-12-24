@@ -448,6 +448,42 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(flow.inputs, done[:2])
         self.assertIn('停止', result)
 
+    def test_old_target_on_the_first_frames_does_not_settle_the_question(self):
+        # 点掉提示后，开头几帧仍显示（或误读成）旧目标分数。
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            with self.subTest(policy):
+                def dismissed(name, n):
+                    if name == 'round':
+                        flow.at += 1
+                        flow.scenes['next'] = [flow.scenes['hand']] + [hand(12000)]*400
+                        flow.reads = -1
+                        return Scene()
+                flow = Flow(self, ('hand', 'win', 'round', 'next', 'end'), hover=dismissed)
+                flow.task.config[POLICY_OPTION] = policy
+                self.assertIn('确认提示', flow.run())
+                self.assertEqual(flow.inputs, [CLICKS['hand'], CLICKS['win'], CLICKS['hand']])
+
+    def test_flag_ends_with_a_submitted_play_and_never_starts_after_our_own_click(self):
+        raw, player = page('round', .97, 1.), vine.Player()
+
+        def see():
+            with patch.object(vine, '_text', new=lambda *a: ''):
+                return player.step(raw, NS(), hit_on(raw))
+        state = see()
+        self.assertTrue(player._round_seen)
+        player.after_click(dict(page='hand', click=(581, 965)))
+        self.assertTrue(player._round_seen)
+        play = dict(page='hand', click=(1117, 692), action='play', cards=H0, choice=(0, 1, 2), plays=4, discards=3)
+        player.after_click(play)
+        self.assertFalse(player._round_seen)
+        self.assertIs(player._submitted, play)
+        player.after_click(state)
+        see()       # 点过后页面还停留几帧
+        self.assertFalse(player._round_seen)
+        player.after_click(play)
+        see()       # 下一回合的页面
+        self.assertTrue(player._round_seen)
+
     def test_round_state_is_kept_unless_the_round_really_changed(self):
         def read(player, scene, number, policy):
             features = Features(lambda frame: scene)
@@ -521,6 +557,8 @@ class ReplayPromptTests(unittest.TestCase):
             self.assertTrue(row['证据']['继续提示字样']['成立'])
         self.assertEqual(rows[1]['改前']['原因'], '像回合胜利页，缺少继续提示')
         self.assertEqual(rows[3]['改后'], {'判定': 'unknown', '原因': '像回合胜利页，缺少继续提示'})
+        self.assertRegex(rows[3]['说明'], '未达标：继续提示 [0-9.]+/0.76（只是底图）$')
+        self.assertEqual(['备注' in row['证据']['继续提示'] for row in rows[:4]], [False, False, False, True])
         self.assertIn('错误', rows[4])
 
     def test_explanation_tells_size_background_and_no_words_apart(self):
