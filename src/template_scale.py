@@ -82,6 +82,11 @@ def install():
                     b.name = category_name
             if results:
                 return with_others(self, mat, category_name, results, known[0], **kw)
+            if known[0] != 1.:
+                # 中央提示放大着出现，记住的可能是放大途中的比例；停稳后要按原尺寸也认得出，不能等到下次重找。
+                results = original(self, mat, category_name, **kw)
+                if results:
+                    return with_others(self, mat, category_name, results, 1., **kw)
             if monotonic() - known[1] < RECHECK:
                 return results
             known[1] = monotonic()
