@@ -12,7 +12,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, energy_refill, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
-from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker
+from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker, prompt_key
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -472,7 +472,7 @@ def _retry_cta(frame, task):
     return None, None
 
 
-def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None):
+def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
 
@@ -519,7 +519,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if hit('combat_clock',870,140,999,214,.74):
         # 计时器仍在而目标或右侧 HUD 暂时漏检，不接管交互。
         return Scene('battle') if combat.training_visible(frame, hit) else unknown
-    key = mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
+    key = (mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
+           or plain_key is not None and plain_key())
     if key and mark('take', 1021,505,1223,630,.84):
         return Scene('reward_prompt')
     if in_run:
@@ -1379,12 +1380,16 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             return (features.feature_exists('sp_auto_hud_h')
                     and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
 
+        def plain_key():
+            return (features.feature_exists('sp_auto_training_reward_f')
+                    and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
+
         evidence = {} if reward else None
         if not reward:
             near_hint = None
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
-                         bright_key=bright_key)
+                         bright_key=bright_key, plain_key=plain_key)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):
             near_hint = view.reward_marker
