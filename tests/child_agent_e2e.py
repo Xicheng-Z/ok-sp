@@ -244,7 +244,7 @@ ACTIONS = {
     'scroll': ('scroll', [('wheel', -1)], lambda s: s.driver.scroll(600, 460, -1)),
     'training_scroll': ('scroll', [('wheel', -1)], lambda s: s.driver.training_scroll((1160, 672), nothing)),
     'swipe': ('swipe', CLICK, lambda s: s.driver.swipe(600, 460, 700, 460, 60)),
-    'turn': ('move_relative', [('turn', -500)], lambda s: s.driver.training_turn('left_small', nothing)),
+    'turn': ('move_relative', [('turn', -500)], lambda s: s.driver.view_turn(-500, nothing)),
 }
 
 

@@ -271,8 +271,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         driver = adapter.foreground_input()
         client.state["cursor_client"] = [960, 540]
         guard = Mock()
+        def turned():
+            return [kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"]
         self.assertEqual(driver.training_turn("right", guard), "turned")
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move_relative"], [{"dx": 500, "dy": 0}])
+        self.assertEqual(turned(), [959, 41])
         driver.view_turn(-2400, guard)
         self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0}), ("move", {"x": 960, "y": 540})])
         looks = iter((False, True))
@@ -280,18 +282,11 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual([kw["key"] for cmd, kw in client.calls if cmd == "key_down"], ["w", "d"])
         self.assertEqual(client.state["down"], [])
         client.state["cursor_client"] = [10, 540]
-        before = client.names().count("move_relative")
-        original_move = client.call
-        def move_to(cmd, **kw):
-            result = original_move(cmd, **kw)
-            if cmd == "move":
-                client.state["cursor_client"] = [kw["x"], kw["y"]]
-            return result
-        client.call = move_to
-        self.assertEqual(driver.training_turn("left", guard), "recentered")
-        client.call = original_move
-        self.assertEqual(client.names().count("move_relative"), before)
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move"][-1], {"x": 960, "y": 540})
+        client.calls.clear()
+        self.assertEqual(driver.training_turn("left_far", guard), "turned")
+        self.assertEqual(turned(), [-959, -959, -959, -123])
+        moves = [(cmd, kw) for cmd, kw in client.calls if cmd in ("move", "move_relative")]
+        self.assertTrue(all(call == ("move", {"x": 960, "y": 540}) for call in moves[::2]))
         client.state["point_clear"] = False
         with self.assertRaises(RuntimeError):
             driver.training_turn("right", guard)
