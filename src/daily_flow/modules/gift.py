@@ -260,18 +260,31 @@ class GiftRun:
         self.wait(offer, 12, '对话里没看到「赠送礼物」')
         return self.act(press, lambda frame: ui.gift_page(frame, task), '没有打开送礼页', seconds=6, tries=2)
 
+    def add(self, card, before):
+        """点一下格子，返回上面新的「已选」。看清还是原来的件数才再点一次；看不清就停下，再点可能选多。"""
+        seen = lambda frame: ui.picked(frame, card)
+        more = lambda frame: now if (now := seen(frame)) and now.chosen > before else None
+        for _ in range(2):
+            self.click('card', card.point)
+            now = self.wait(more, 2) or self.wait(seen, 1, '看不清选了几件礼物，没有送出')
+            if now.chosen > before:
+                return now
+        raise RuntimeError('没能选中礼物')
+
     def select(self, cards, want):
-        """点选 want 件，不够就有几件选几件。每点一下，格子上的「已选」多一件才算点上。返回选了几件。"""
-        total = 0
+        """点选 want 件，不够就有几件选几件。以格子上写的「已选」为准，不数点了几下。返回 [(格子, 已选)]。"""
+        chosen = []
         for card in cards:
-            now = ui.Picked(0, 1)
-            while total < want and now.chosen < now.owned:
-                def more(frame, chosen=now.chosen+1):
-                    after = ui.picked(frame, self.task, card)
-                    return after if after and after.chosen == chosen else None
-                now = self.act(lambda: self.click('card', card.point), more, '没能选中礼物', seconds=2, tries=2)
-                total += 1
-        return total
+            now = ui.Picked(0, False)
+            while now.chosen < want and not now.full:
+                now = self.add(card, now.chosen)
+            chosen.append((card, now))
+            want -= now.chosen
+            if want <= 0:
+                break
+        if want < 0:
+            raise RuntimeError('礼物选多了，没有送出')
+        return chosen
 
     def give(self, name, page, cards, want):
         """从 cards 里一次选好再送出，每件单独送要多等一段表演。返回送出后的页面。"""
@@ -280,9 +293,13 @@ class GiftRun:
         def ready(frame):
             texts = dict(ui.read(frame, task, ui.SUBMIT_AREA))
             return texts.get('赠送') if '清空选择' in texts else None
-        count = self.select(cards, want)
+        chosen = self.select(cards, want)
+        count = sum(now.chosen for _, now in chosen)
         submit = self.wait(ready, 3, '没能选中礼物')
-        if self.wait(lambda frame: ui.gift_page(frame, task), 3, '选中礼物后读不到次数').today != page.today:
+
+        def checked(frame):
+            return ui.gift_page(frame, task) if all(ui.picked(frame, card) == now for card, now in chosen) else None
+        if self.wait(checked, 3, '选中礼物后没能核对件数和次数，没有送出').today != page.today:
             raise RuntimeError('选中礼物后次数变化，未送出')
         journal = self.gateway.journal
         journal.assert_clear()

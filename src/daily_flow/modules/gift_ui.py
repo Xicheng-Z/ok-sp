@@ -2,6 +2,8 @@
 
 坐标为 1920×1080，取自 4K 实录（未入库）。"""
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 import re
 
 from src.daily_flow.modules.gift_plan import DAILY_LIMIT, Good, plain, who
@@ -31,6 +33,11 @@ OPTIONS_AREA, TALK_AREA = (1030, 480, 1250, 720), (1400, 530, 1640, 740)
 TITLE_AREA, LEFT_AREA, TODAY_AREA = (90, 42, 260, 88), (1700, 733, 1900, 787), (1620, 785, 1880, 825)
 SUBMIT_AREA = (1390, 960, 1870, 1020)
 CARD_X, CARD_STEP, CARDS = 72, 95, 12
+# 格子上「已选/拥有」的白色笔画：「1」「2」「3」各宽 14，「/」宽 10。
+COUNT = Path(__file__).resolve().parents[3]/'assets/templates/sp_auto_gift_count_1920x1080_109_904.png'
+SLASH = .65             # 实测有斜杠 .80 以上，没有时最高 .34
+DIGIT, LEAD = .75, .2   # 实测对的数字 .88 以上，错的最高 .57
+FRAMED = 120            # 选中的格子有一圈米白色边框：实测 146 以上；鼠标停在上面但没选，最高 57
 
 
 @dataclass(frozen=True)
@@ -50,7 +57,7 @@ class GiftPage:
 @dataclass(frozen=True)
 class Picked:
     chosen: int
-    owned: int
+    full: bool              # 这一格有几件就选了几件
 
 
 @dataclass(frozen=True)
@@ -215,11 +222,39 @@ def gift_page(frame, task):
     return GiftPage(int(left[1]), int(today[0][1]), cards(frame))
 
 
-def picked(frame, task, card):
-    """格子右下角的「已选/拥有」，如「2/4」。没选时只写拥有几件，读不出来。"""
+@lru_cache(None)
+def _strokes():
+    import cv2
+    import numpy as np
+    return cv2.imdecode(np.fromfile(COUNT, np.uint8), cv2.IMREAD_GRAYSCALE)
+
+
+def picked(frame, card):
+    """格子右下角的「已选/拥有」，如「2/4」。只写着拥有几件时是选了 0 件；看不清时为 None。
+
+    直接比白字的笔画。文字识别会把斜杠和压在礼物图上的数字认错，同一个画面再读几次也一样错。"""
+    import cv2
     x, y = card.point
-    m = re.fullmatch(r'(\d+)/(\d+)', ''.join(text for text, _ in read(frame, task, (x-28, y+10, x+42, y+37), scale=3)))
-    return Picked(int(m[1]), int(m[2])) if m else None
+    shapes = _strokes()
+    # 只留三个颜色都接近白的部分，礼物的亮处大多就去掉了
+    white = cv2.convertScaleAbs(cv2.subtract(frame[y+4:y+44, x-36:x+39, :3].min(axis=2), 170), alpha=255/65)
+
+    def best(area, shape):
+        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, shape, cv2.TM_CCOEFF_NORMED))
+        return score, at
+
+    def digit(left):
+        cell = white[top:top+22, left-1:left+15]
+        _, (second, _), (first, value) = sorted((best(cell, shapes[1:21, 14*i:14*i+14])[0], i+1) for i in range(3))
+        return value if first >= DIGIT and first-second >= LEAD else None
+    score, (left, top) = best(white[4:37, 17:61], shapes[:, 42:])  # 数字靠右写，拥有两三位数时斜杠往左移
+    left, top = left+17, top+4
+    if score < SLASH:
+        edge = frame[y-32:y+28, x+37:x+46, :3].min(axis=2).max(axis=1)
+        return None if (edge > FRAMED).mean() > .8 else Picked(0, False)
+    chosen = digit(left-13)
+    single = left > 41  # 拥有的是一位数
+    return Picked(chosen, single and digit(left+10) == chosen) if chosen else None
 
 
 def choices(page, any_gift):
