@@ -24,7 +24,7 @@ from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START
 from src.resolution import normalize_frame
 from tests.test_vine_discard import FEATURES, hit_on, paste, template
 from tests.test_vine_long_animation import AFTER, play_choice
-from tests.test_vine_receipt import DISCARD3, H0 as FIRST, H1 as SECOND, H2 as THIRD, H3 as FOURTH, PLAY1, PLAY_KEY, Table, select
+from tests.test_vine_receipt import DISCARD3, H0 as FIRST, H1 as SECOND, H2 as THIRD, H3 as FOURTH, PLAY1, PLAY_KEY, Table, corner_tilt, select
 from tests.test_vine_redeal import H0, Features, Harness, Scene
 from tools import offline_replay as replay
 
@@ -539,22 +539,24 @@ class FlowTests(unittest.TestCase):
                     self.assertNotIn('手牌', cause.reason)
 
 
-class Lagging(Table):
-    """玩家点掉「回合开始」后，新手牌已发，目标分数仍显示旧值；点选 picks 张后才变成新目标分数。
-
-    hover 为真时在下一次点选的发送前复核里变化；keep 为已点选的牌在变化后是否仍抬起；plan 为新目标分数下的决策。"""
-
-    def __init__(self, policy, *, picks=1, hover=False, keep=True, plan=(0, 1, 2), submit='', first=PLAY1, **kw):
-        super().__init__([FIRST, SECOND, THIRD, FOURTH], {FIRST: first}, gain=7000, **kw)
-        self.task.config[POLICY_OPTION] = policy
-        self.picks, self.hovering, self.keep, self.fresh, self.submit = picks, hover, keep, plan, submit
-        self.dismissed, self.looks, self.played = False, 0, []
-
+class Scored(Table):
     def hand_scene(self):
         scene = super().hand_scene()
         # 分数区随读数变化，与真实画面一样不会沿用上一次的文字读数。
         scene.base[137:181, 1496:1896] = 20+self.target//100
         return scene
+
+
+class Lagging(Scored):
+    """玩家点掉「回合开始」后，新手牌已发，目标分数仍显示旧值；点选 picks 张后才变成新目标分数。
+
+    hover 为真时在下一次点选的发送前复核里变化；keep 为已点选的牌在变化后是否仍抬起；plan 为新目标分数下的决策。"""
+
+    def __init__(self, policy, *, picks=1, hover=False, keep=True, plan=(0, 1, 2), submit='', blank=0, first=PLAY1, **kw):
+        super().__init__([FIRST, SECOND, THIRD, FOURTH], {FIRST: first}, gain=7000, **kw)
+        self.task.config[POLICY_OPTION] = policy
+        self.picks, self.hovering, self.keep, self.fresh, self.submit = picks, hover, keep, plan, submit
+        self.dismissed, self.looks, self.played, self.blank = False, 0, [], blank
 
     def current(self):
         if self.phase == 'round':
@@ -581,8 +583,9 @@ class Lagging(Table):
             self.played.append((raised, self.target))
             self.ended = not self.submit
             if self.submit:         # 出牌后画面换成别的手牌和目标分数：不是这次出牌的回执
-                self.phase, self.cards, self.raised, self.target = self.submit, THIRD, (), 12000
-                self.looks = 0
+                self.phase, self.cards, self.raised, self.target = 'anim', THIRD, (), 12000
+                self.next_phase, self.ready_at = self.submit, self.clock.now+self.blank
+                self.looks, self.sent = 0, self.clock.now
 
 
 class DismissedRoundTests(unittest.TestCase):
@@ -627,6 +630,18 @@ class DismissedRoundTests(unittest.TestCase):
                 self.assertIn('确认提示', t.run())
                 self.assertEqual(t.played, [((0, 1, 2), 12000)])
 
+    def test_a_waiting_play_keeps_its_own_deadline_when_the_next_round_page_is_dismissed(self):
+        # 出牌后 15 秒玩家点掉了下一回合的提示：仍按这次出牌的时间等回执，不重新计时。
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            with self.subTest(policy):
+                t = Lagging(policy, submit='round', blank=15)
+                result = t.run()
+                self.assertEqual(t.player.skipped_rounds, 1)
+                self.assertRegex(result, '^出牌或弃牌后')
+                self.assertGreater(t.clock.now-t.sent, 17)
+                self.assertLess(t.clock.now-t.sent, 31)
+                self.assertEqual(t.inputs[-1], PLAY_KEY)
+
     def test_both_ways_into_a_round_clear_the_same_things(self):
         def used():
             player = vine.Player()
@@ -648,6 +663,193 @@ class DismissedRoundTests(unittest.TestCase):
         self.assertEqual(shown(clicked), shown(skipped))
         fresh = vine.Player()
         self.assertEqual(shown(skipped)[0], shown(fresh)[0])
+
+
+class Handover(Scored):
+    """弃牌后的 SECOND 由玩家接手打完，再进入新回合的 THIRD；when 为 None 时改为第一手直接打赢，不经过商店。own 为真时由本程序点掉「回合开始」，否则玩家自己点掉。
+
+    when(t) 为真时玩家接手；blank 为接手到出现「回合开始」的秒数；lag 为真时新回合先仍显示旧目标分数。
+    show(t) 可替换新回合的画面，t.shown 为进入新回合后的读帧数，t.since 为目标分数更新后的秒数。"""
+
+    def __init__(self, policy, when, *, own=False, blank=0, lag=False, show=None):
+        super().__init__([FIRST, SECOND, THIRD, FOURTH],
+                         {FIRST: DISCARD3 if when else PLAY1, SECOND: ('play', (0, 1, 2), '散证', 30),
+                          THIRD: ('play', (2, 3), '成对', 60)}, gain=7000)
+        if not when:
+            self.hands.remove(SECOND)
+        self.task.config[POLICY_OPTION] = policy
+        self.when, self.own, self.blank, self.lag, self.show = when, own, blank, lag, show
+        self.left = self.new_at = self.since = None
+        self.looks = self.shown = 0
+
+    def next_round(self):
+        self.phase, self.score, self.plays, self.discards = 'hand', 0, 4, 4
+        self.new_at = self.clock.now
+        self.deal(())
+        if not self.lag:
+            self.update()
+
+    def update(self):
+        self.target, self.since, self.updated = 12000, 0, self.clock.now
+
+    def current(self):
+        if self.when and self.left is None and self.deals == 1 and self.phase == 'hand' and self.native.point is None and self.when(self):
+            self.left, self.phase, self.next_phase = self.clock.now, 'anim', 'round'
+            self.ready_at = self.clock.now+self.blank
+        if self.phase == 'round' and not self.own:
+            self.looks += 1
+            if self.looks > 1:
+                self.next_round()
+        scene = super().current()
+        if self.new_at is not None and self.phase == 'hand' and scene.cards:
+            self.shown += 1
+            if self.target == 12000:
+                self.since = self.clock.now-self.updated
+            return self.show and self.show(self) or super().current()
+        return scene
+
+    def click(self, key, point, guard):
+        late = self.new_at is not None
+        super().click(key, point, guard)
+        if key == 'activity_round_win':
+            self.phase = 'round'
+        elif key == 'activity_round':
+            self.new_at = self.clock.now
+            self.update()
+        elif late:
+            self.ended = self.inputs[-1] == PLAY_KEY
+
+
+def fresh(t):
+    return t.hand_frame == 2        # 新手牌刚由两张新帧确认，还没有点选
+
+
+def picked(t):
+    return t.raised == (0, 1)       # 已点选两张
+
+
+def unreadable(t):
+    scene = t.hand_scene()          # 弃牌剩余次数读不出
+    scene.marks = {k: v for k, v in scene.marks.items() if k[0] != 'd' or not k[1:].isdigit()}
+    return scene
+
+
+class OuterStateTests(unittest.TestCase):
+    """换回合后，外层记的上一手状态不影响新手牌：本程序点掉和玩家点掉两种情况。
+
+    重试计数 retried 和入口复核 entry_misses 不在此列：换回合后的第一次点击目标必与上一次不同，retried 随即归零；
+    entry_misses 只在入口页使用，回到入口页前必有一次点击将其归零。两者保留旧值也不改变行为。
+    本程序点掉时，除 last_click、changed 外，其余各项在通用的点击处理里已先清空，再清一次只为两条路径保持一致。"""
+
+    def both(self, when, **kw):
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            for own in (False, True):
+                with self.subTest(policy, own=own):
+                    t = Handover(policy, when, own=own, **kw)
+                    result = t.run()
+                    self.assertEqual(t.player.skipped_rounds, 0 if own else 1)
+                    self.assertEqual(('activity_round', PROMPT_POINT) in t.inputs, own)
+                    yield t, result
+
+    def assert_played(self, t, result):
+        self.assertIn('确认提示', result)
+        self.assertEqual(t.inputs[-3:], [select(2), select(3), PLAY_KEY])
+
+    def test_counts_and_cards_raised_in_the_last_hand_are_forgotten(self):      # hand_counts、own_raised
+        for when in (fresh, picked):
+            for t, result in self.both(when):
+                self.assert_played(t, result)
+
+    def test_a_hidden_table_is_reported_as_the_new_round(self):                 # last_click、fresh_hand
+        for when in (fresh, picked):
+            for t, result in self.both(when, show=lambda t: Scene() if t.shown > 1 else None):
+                self.assertRegex(result, '^新回合未就绪：「回合开始」后')
+                self.assertLess(t.clock.now-t.new_at, 20)
+
+    def test_a_late_new_hand_gets_the_full_wait_of_a_new_round(self):           # changed、last_click
+        def late(t):
+            if t.shown > 1 and t.clock.now-t.new_at < 11:
+                return unreadable(t)
+        for t, result in self.both(picked, blank=10, show=late):
+            self.assert_played(t, result)
+            self.assertFalse(t.rereads_seen())
+
+    def reread_then(self, after):
+        """旧目标分数下点选一张后，画面一时读不全而放宽重读；随后目标分数更新，再按 after 给出画面。"""
+        def show(t):
+            if t.target == 8000 and t.raised:
+                t.partial = getattr(t, 'partial', t.clock.now)
+                if t.clock.now-t.partial < .6:
+                    return unreadable(t)
+                t.raised = ()
+                t.update()
+            return after(t) if t.target == 12000 and t.since else None
+        return show
+
+    def test_loosened_rereading_ends_with_the_round(self):                      # rereads、read_pass
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            with self.subTest(policy, field='rereads'):
+                t = Handover(policy, None, lag=True, show=self.reread_then(lambda t: Scene()))
+                self.assertRegex(t.run(), '^新回合未就绪：「回合开始」后')
+                self.assertEqual((t.rereads_seen(), t.player.skipped_rounds), (1, 1))
+            with self.subTest(policy, field='read_pass'):
+                t = Handover(policy, None, lag=True, show=self.reread_then(
+                    lambda t: corner_tilt(t) if t.since < 5 else None))
+                clicks = []
+                t.before_click = lambda t: t.since is not None and clicks.append(t.since)
+                self.assert_played(t, t.run())
+                self.assertGreaterEqual(clicks[0], 5)       # 按原门槛读不出，等到画面清楚才点
+
+    def test_the_first_frame_of_the_new_round_is_confirmed_by_a_second(self):   # previous
+        class Numbered(Handover):
+            number, seen, before = '3/12', 0, None
+
+            def current(self):
+                scene = super().current()
+                if self.new_at is not None and scene.cards:
+                    self.number = '4/12' if self.shown > 1 else '3/12'
+                    if self.number == '4/12' and self.native.point is None and self.before is None:
+                        self.seen += 1
+                return scene
+
+            def run(self):
+                with patch.object(vine, 'read_round', new=lambda text: self.number):
+                    return Harness.run(self)
+        t = Numbered(LOCAL_POLICY, None, lag=True)        # 目标分数相同，只有回合数在第二帧更新
+        t.before_click = lambda t: setattr(t, 'before', t.before or t.new_at and t.seen)
+        t.run()
+        self.assertEqual((t.player.skipped_rounds, t.target), (1, 8000))
+        self.assertEqual(t.before, 2)
+
+    def test_recheck_budget_starts_again_in_a_new_round(self):                  # recheck_misses
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            with self.subTest(policy):
+                flow = Flow(self, ('hand', 'win', 'round', 'next', 'round', 'last', 'end'))
+                flow.task.config[POLICY_OPTION], flow.scenes['last'] = policy, hand(20000)
+                blinks, frames = [], []
+
+                def hover(name, n):
+                    if name == 'round' and len(blinks) < 3:
+                        blinks.append(flow.at)
+                        return Scene()
+
+                real = flow.view
+
+                def view(name):
+                    if name == 'round' and flow.at == 2 and len(blinks) == 2:
+                        flow.at += 1        # 闪动两次后玩家点掉
+                        name = 'next'
+                    if name == 'next':
+                        frames.append(name)
+                        if len(frames) > 1:
+                            flow.at += 1    # 刚读到一帧，玩家又打完了这一手
+                            name = 'round'
+                    return real(name)
+                flow.hover, flow.view = hover, view
+                self.assertIn('确认提示', flow.run())
+                self.assertEqual(blinks, [2, 2, 4])
+                self.assertEqual(flow.inputs[-2:], [CLICKS['round'], CLICKS['hand']])
+                self.assertEqual(flow.player.skipped_rounds, 1)
 
 
 class ReplayPromptTests(unittest.TestCase):
