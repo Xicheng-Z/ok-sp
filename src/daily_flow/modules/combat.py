@@ -707,9 +707,16 @@ def _cursor_covered(native):
             and win32gui.WindowFromPoint(pos) != native.target)
 
 
-def _check_manual_skills():
+def _check_manual_skills(guard=None):
     import win32api
-    if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
+    from time import monotonic, sleep
+    # 实时辅助：玩家碰一下 Q/E 不停手，等松开再继续；按住不放时由 guard 判定为接管。
+    end = monotonic() + getattr(guard, '__dict__', {}).get('tap_grace', 0)
+    while any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
+        if monotonic() < end:
+            guard()
+            sleep(.02)
+            continue
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
 
 
@@ -733,7 +740,7 @@ def _controller(native, guard, on_attempt=None):
         native.manual_keys_pressed()
         return child_controller
     import win32gui
-    _check_manual_skills()
+    _check_manual_skills(guard)
     def controller(button):
         if button not in ('left', 'right', 'middle'):
             if _cursor_covered(native):
@@ -913,7 +920,7 @@ def _hotel_handoff(frame, task):
 
 
 def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
-               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False, player_acting=None):
+               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False, person=None):
     """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。
 
     untimed、lost_after 只供实时辅助：也接无倒计时战斗；战斗画面消失 lost_after 秒算打完。"""
@@ -947,11 +954,13 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             exit_policy()
         lease.assert_valid()
         check_key_runtime(task)
-        if player_acting is not None and player_acting():
+        if person is not None and person.acting():
             raise RuntimeError('检测到手动操作键盘或鼠标')
         if monotonic() >= deadline:
             raise RuntimeError('限时战斗任务达到总超时')
         native.check()
+
+    guard.tap_grace = .6 if person is not None else 0
 
     def cover_sleep(seconds):
         # 等待期间本程序没有按住任何键。逐段检查，急停、手动接管和窗口变化不必等满 2 秒。
@@ -964,7 +973,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             guard()
             native.clickable()
             if not getattr(native, 'is_child_session', False):
-                _check_manual_skills()
+                _check_manual_skills(guard)
             left = end - monotonic()
             if left <= 0:
                 return
@@ -1169,6 +1178,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 started = False
                 try:
                     if action == 'attack':
+                        if person is not None and person.take_click():
+                            attack_hold.stop()
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)

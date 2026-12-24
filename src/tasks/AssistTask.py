@@ -99,7 +99,7 @@ class CombatAssist(Assist, CombatTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动战斗（常驻）'
-        self.description = '开着时，看到战斗就自动打，打完继续等。你一动键盘鼠标就让开，松手约一秒后接着打。'
+        self.description = '开着时，看到战斗就自动打，打完继续等。你持续操作（按住、连按或转视角）就让开，误碰一两下不停；松手约一秒后接着打。'
         self.instructions = ('副本、剧情和街头揭发后的战斗都认；观察路人和按「揭发」仍由你来。'
                              '边打边看有没有开简化模式，没开会提醒，不停手。长按 F10 停止。')
         self.trigger_interval = .3
@@ -117,7 +117,7 @@ class CombatAssist(Assist, CombatTask):
         self.info_set('状态', '看到战斗，接手')
         with PlayerInput() as player:
             result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
-                                       player_acting=lambda: player.touched)
+                                       person=player)
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
 
 

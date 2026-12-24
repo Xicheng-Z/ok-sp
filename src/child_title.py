@@ -30,6 +30,7 @@ PROMPT_TIMEOUT = 30.0    # 同上，但已看到过提示、还没有点：提�
 MIN_FRAMES = 3           # 以上几种较短的上限都至少要有这么多张画面
 POLL = .4
 PAUSE_GAP = .4           # 等待比预定多出这么久才当成暂停；系统计时本身会多出十几毫秒
+MAX_PAUSES = 3           # 连续这么多次等待都超时，之后的算电脑太慢，不再当成暂停
 MAX_FRAME_AGE = 3.0      # 点击前复核的画面取得后，超过这个时间才轮到点击时重新识别
 PROMPT_DRIFT = 8         # 两张画面中提示中心的最大偏差
 
@@ -63,6 +64,7 @@ AWAY = '当前不在标题画面，也未确认大世界或主菜单', RETURN_FI
 OTHER_PAGE = '进入游戏后停在其他页面，未确认大世界或主菜单', '关闭奖励或公告弹窗，回到大世界或主菜单后再启动任务'
 NO_PICTURE = '画面一直是黑屏或读取不到', '看清子会话中的游戏是否正常显示，再启动任务'
 FAILED = '画面识别连续出错，文字识别或模板不可用', '重启助手后再启动任务；仍出现时检查安装是否完整'
+F10_STOP = '按下 F10，停止进入游戏。'
 UNCLEAR_ACTION = '看清子会话是否已进入游戏后再启动任务；同一个游戏进程不会再次点击'
 
 
@@ -154,15 +156,15 @@ def same_view(before, after):
 class TitleEntry:
     """一次任务启动前的标题进入。先读画面，看到标题或读不出画面时才创建输入驱动。"""
 
-    def __init__(self, adapter, task, *, f10=None):
-        """f10 是调用方从更早就开始的监听，由调用方关闭；没有时自己监听。"""
-        self.adapter, self.task = adapter, task
-        self.f10, self.own_f10 = f10, None
+    def __init__(self, adapter, task, f10):
+        """f10 是这次开始的 F10 记录（child_start.F10Watch），由调用方占用和归还。"""
+        self.adapter, self.task, self.f10 = adapter, task, f10
         self.gate = FrameGate()
         self.driver = None
         self.prompt = None          # 上一次看到的提示位置；标题上没有其他变化时，提示闪烁不清空
         self.last = None            # 上一张可用画面 (类别, 数据)；中间有读不出的画面时清空
         self.streak = None, 0., 0   # 连续处于同一种情形：(情形, 开始时间, 张数)
+        self.overruns = 0           # 连续多少次等待都比预定长很多
         self.away_since = None
         self.page_seen = False
         self.frame_at = 0.
@@ -189,8 +191,6 @@ class TitleEntry:
         record, launched = child_start.launch(START_TIMEOUT)
         if not (launched or self.adapter._ok_title_started_pid or self.adapter._ok_title_seen_pid):
             return False
-        if launched or self.adapter._ok_title_entered_pid is None:
-            self.listen()
         pid, owner = self.current_process()
         if launched and launched[0] == owner[0]:
             # 启动与能否自动进入无关：即使当时玩家在操作，这个进程也要先确认进入。
@@ -203,13 +203,9 @@ class TitleEntry:
             self.open()
         return False
 
-    def listen(self):
-        if self.f10 is None:
-            self.f10 = self.own_f10 = child_start.F10Watch()
-
     def check_f10(self):
-        if self.f10 is not None and self.f10.pressed:
-            raise RuntimeError('按下 F10，停止进入游戏。')
+        if self.f10.pressed:
+            raise RuntimeError(F10_STOP)
 
     # ---- 记录 ----
     def record(self, name):
@@ -394,7 +390,6 @@ class TitleEntry:
 
     def open(self):
         if self.driver is None:
-            self.listen()
             try:
                 self.driver = self.adapter._new(False)
             except RuntimeError:
@@ -442,7 +437,10 @@ class TitleEntry:
         started = time.monotonic()
         seconds = POLL * (1 + self.streak[2] % 4 / 3)  # 间隔略有变化，避免每次都碰上提示闪灭的时候
         self.task.sleep(seconds)
-        self.skip_pause(time.monotonic() - started - seconds)
+        extra = time.monotonic() - started - seconds
+        self.overruns = self.overruns + 1 if extra > PAUSE_GAP else 0
+        if self.overruns <= MAX_PAUSES:
+            self.skip_pause(extra)
 
     def skip_pause(self, extra):
         """暂停期间不计时，恢复后重新识别。"""
@@ -470,8 +468,6 @@ class TitleEntry:
         Logger.get_logger(__name__).info(f'子会话标题进入：{text}')
 
     def close(self):
-        if self.own_f10 is not None:
-            self.own_f10.close()
         driver = self.driver
         if driver is None:
             return
@@ -485,23 +481,37 @@ class TitleEntry:
                 self.adapter._drivers.remove(driver)
 
 
-def ensure_title_entered(adapter, task):
+def ensure_title_entered(adapter, task, f10):
     """标题画面处理完并确认进入后返回；不能确认时抛出异常，任务不会开始。"""
     if not rt._task_needs_title_entry(task):
         return False
     try:
-        entry = TitleEntry(adapter, task)
-        return entry.run()
+        return TitleEntry(adapter, task, f10).run()
     except RuntimeError as error:
-        if entry.f10 is not None and entry.f10.pressed:
-            child_start.drop_waiting(task.executor)
-        # 任务的 run() 还没开始，这里补上与其他停止相同的一行说明；原异常照常抛出。
-        if isinstance(error, TitleStop):
-            kind, reason, action = error.kind, error.reason, error.action
-        else:
-            cause = error_cause(error)
-            kind, reason, action = cause.kind, cause.reason, cause.action
-            if kind is Kind.UNCLEAR:
-                action = UNCLEAR_ACTION
-        task.info_set('结果', Failure(getattr(task, 'name', ''), '进入游戏', kind, reason, action).headline())
+        if f10.pressed:
+            f10.stop()
+        report(task, error, f10)
         raise
+
+
+def refuse_f10(task, f10):
+    """任务运行前的准备步骤里按过 F10：不开始。"""
+    if f10.pressed:
+        error = RuntimeError(F10_STOP)
+        f10.stop()
+        report(task, error, f10)
+        raise error
+
+
+def report(task, error, f10):
+    """任务的 run() 还没开始，这里补上与其他停止相同的一行说明；原异常照常抛出。"""
+    if isinstance(error, TitleStop):
+        kind, reason, action = error.kind, error.reason, error.action
+    else:
+        cause = error_cause(error)
+        kind, reason, action = cause.kind, cause.reason, cause.action
+        if kind is Kind.UNCLEAR:
+            action = UNCLEAR_ACTION
+    if f10.pressed and kind is not Kind.UNCLEAR:  # 点击结果不明更需要说明
+        kind, reason, action = Kind.TAKEOVER, '按下 F10，任务没有开始', ''
+    task.info_set('结果', Failure(getattr(task, 'name', ''), '进入游戏', kind, reason, action).headline())

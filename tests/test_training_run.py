@@ -38,6 +38,21 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertIn('基线不一致', self.play(self.first, outcome))
                 self.assertNotIn('training_confirm', self.moves)
 
+    def test_small_energy_regen_before_entry_is_accepted(self):
+        # 列表读到 169，走到入口时自然恢复成 170：照常入场，按 170 核对领奖。
+        start = tr.Scene('list', (1400, 500), 169)
+        self.first = tr.replace(self.first, energy=170)
+        receipt = tr.TrainingReceipt()
+        self.play(start, energy=170, receipt=receipt)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(receipt.energy_before, 170)
+        for seen in (168, 172):
+            with self.subTest(seen=seen):
+                self.moves.clear()
+                self.first = tr.replace(self.first, energy=seen)
+                self.assertEqual(self.play(start, energy=seen), '入场前未确认精力与授权，未进入')
+                self.assertNotIn('training_enter', self.moves)
+
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None):
         state = [start]
@@ -166,6 +181,10 @@ class TrainingRunTest(unittest.TestCase):
             if outcome == 'sweep_flash' and self.moves.count('right_far') == 1 and not flashed[0]:
                 flashed[0] = True
                 return tr.Scene('reward_walk',reward_marker=(950,330))
+            if outcome == 'late_prompt' and state[0].page == 'open_prompt' and self.moves[-1] == 'training_result':
+                shown = seen.setdefault(('exit', len(self.moves)), self.clock()+self.prompt_delay())
+                if self.clock() < shown:
+                    return tr.Scene('world')
             page = state[0].page
             seen[page] = seen.get(page, 0)+1
             if outcome == 'approach' and seen[page] == 3:
@@ -199,6 +218,25 @@ class TrainingRunTest(unittest.TestCase):
             self.assertEqual(self.moves.count('training_enter'),count)
             self.assertEqual(sum(r.verified and r.exited for r in receipt.rounds),count)
             self.assertFalse(self.journal.has_pending())
+
+    def test_next_round_waits_for_entrance_prompt_after_exit(self):
+        # 退出后先看到大世界，入口提示约 1 秒后才出现；一直不出现才算没回到入口。
+        for delay, rounds in ((1., 3), (tr.ENTRANCE_WAIT+10, 1)):
+            with self.subTest(delay=delay):
+                self.moves.clear()
+                now = [0.]
+                self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+                self.task.config.update({tr.RUNS: 3, tr.BUDGET: 180})
+                receipt = tr.TrainingReceipt()
+                self.prompt_delay = lambda: delay
+                self.clock = lambda: now[0]
+                with patch.object(tr, 'monotonic', side_effect=lambda: now[0]):
+                    message = self.play(tr.Scene('list', (872,458), 240), 'late_prompt',
+                                        policy=tr.RunPolicy.read(self.task, daily=True), receipt=receipt)
+                self.assertEqual(self.moves.count('training_confirm'), rounds)
+                self.assertEqual(self.moves.count('training_travel'), 1)
+                self.assertEqual('连续挑战未回到本副本入口' in message, rounds == 1)
+                self.assertFalse(self.journal.has_pending())
 
     def test_lateral_near_reward_uses_left_right_cap_pause_and_rechecks_f(self):
         # absent：按键后标记原位不动，连续 3 次无进展即停止，不再用满 5 次。
