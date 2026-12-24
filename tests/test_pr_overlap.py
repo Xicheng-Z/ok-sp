@@ -144,6 +144,7 @@ class CompareTest(OverlapCase):
         self.assertIn(f'本 PR 提交 `{sha(1)[:10]}`', self.text)
         self.assertIn('2026-12-25 12:00:00（北京时间）', self.text)
         self.assertIn('协调顺序待确认', self.text)
+        self.assertIn('PR 有合并冲突时 GitHub 不会运行本检查，没有看到它不代表没有重叠', self.text)
 
     def test_only_open_pulls_to_the_same_base_and_not_itself(self):
         self.server.add(2, ['src/a.py'], base='release/1')
@@ -184,6 +185,29 @@ class CompareTest(OverlapCase):
         self.assertEqual((len(self.row(2)['common']), len(self.row(999)['common'])), (1, 1))
         self.assertEqual(len(self.result['others']), 132)
         self.assertNotIn('未完整检查', self.text)
+
+    def test_next_page_by_link_or_by_length(self):
+        names = [f'x/{i}.py' for i in range(130)] + ['src/a.py']
+        for link, first in (('', 100), ('<x>; rel="next"', 40)):
+            with self.subTest(link=link):
+                self.server.add(2, names)
+
+                def hook(_count, path, pages=[names[:first], names[first:first + 90], names[first + 90:]]):
+                    if path == '/pulls/2/files':
+                        part = pages.pop(0)
+                        body = json.dumps([{'filename': f, 'status': 'added'} for f in part]).encode()
+                        return Reply(body, self.server.headers(link if pages and pages[0] else ''))
+                self.server.hook = hook
+                self.run_check()
+                self.assertEqual((self.row(2)['why'], list(self.row(2)['common'])), ('', ['src/a.py']))
+
+    def test_patches_are_not_kept(self):
+        kept = []
+        paths_of = overlap.paths_of
+        self.server.add(2, [{'filename': 'src/a.py', 'status': 'modified', 'patch': 'x' * 1000}])
+        with patch.object(overlap, 'paths_of', lambda items: kept.extend(items) or paths_of(items)):
+            self.run_check()
+        self.assertEqual({key for item in kept for key in item}, {'filename', 'previous_filename', 'status'})
 
     def test_closed_pull_is_not_compared(self):
         self.server.pulls[1]['state'] = 'closed'
@@ -237,11 +261,29 @@ class OrderTest(OverlapCase):
         for body in ('Closes #2', '见 #2', '不依赖 #2', '无需先合入 #2', '不再依赖 #2', '依赖 #20', '依赖 #2a',
                      '依赖 other/repo#2', '依赖 https://github.com/evil/ok-sp/pull/2', '<!-- 依赖 #2 -->', '`依赖 #2`',
                      '```\n依赖 #2\n```', '<!-- 依赖 #2', '依赖\n#2', '依赖的接口变了 #2',
-                     '关联 #2（见下）', 'other/repo#2（拆分项）'):
+                     '关联 #2（见下）', 'other/repo#2（拆分项）', '不要先合入 #2', '请勿先合入 #2', '不需要先合入 #2',
+                     '无须依赖 #2', '没有先后依赖 #2', '是否依赖 #2？', '依赖 #2 吗', '依赖 #2?', '原来依赖 #2，现已解除',
+                     '依赖 #2（已取消）', '#9 依赖 #2', '#9 和本 PR 都依赖 #2', '如果依赖 #2，请说明', '曾依赖 #2',
+                     '依赖 #2。\n\n后来改了，不再依赖 #2。', '这项改动并不\n依赖 #2', '不是 #2（拆分项）', '#2（拆分项，已取消）',
+                     '依赖 #2' + '很长' * 600):
             with self.subTest(body):
                 section = self.advice(body)
                 self.assertIn('协调顺序待确认', section)
                 self.assertNotIn('正文提到', section)
+
+    def test_common_ways_of_writing_a_number(self):
+        for body in ('依赖 **#2**', '依赖 [#2](https://github.com/Owner/ok-sp/pull/2)', '依赖 **[#2](x)**', '依赖 __#2__、#7',
+                     '- 依赖 #2', '## 没有依赖\n依赖 #2', '不改接口。依赖 #2。', '- 不改接口\n- 依赖 #2', '#1 依赖 #2', '依赖 #2\r\n'):
+            with self.subTest(body):
+                self.assertIn('按正文，可先处理 #2', self.advice(body))
+
+    def test_wording_of_real_pull_requests(self):
+        split = '## 关联\n\n关联 #1（拆分项，不关闭 #1）。\n\n## 问题与改动\n\n不会把测试通过当成到账证据。'
+        self.assertIn('拆分关系，顺序待确认', self.advice('- 部分上游测试依赖 PySide6；无该依赖的系统请用项目 runtime。', split))
+        for theirs in ('## 关联 PR\n\n- #1：同样修改 `vine.py`，但不是同一段逻辑，没有先后依赖。一方合入后，另一方由我同步主线。',
+                       '## 关联 PR\n#1 同样修改 `vine.py`，但不是同一段逻辑，没有先后依赖。一方合入后，另一方由我同步主线。'):
+            self.assertIn('协调顺序待确认', self.advice('', theirs))
+            self.assertNotIn('正文提到', self.text)
 
     def test_relation_without_shared_files_is_still_shown(self):
         self.server.add(2, ['src/z.py'])
@@ -249,7 +291,8 @@ class OrderTest(OverlapCase):
         self.assertIn('#1 正文提到「依赖 #2」', self.run_check())
 
     def test_hostile_body_is_parsed_quickly(self):
-        for body in ('依赖' + ' ' * 200_000, '依赖 ' * 60_000, '<!--' * 50_000, '`' * 199_999, '依赖 #1、' * 40_000):
+        for body in ('依赖' + ' ' * 200_000, '依赖 ' * 60_000, '<!--' * 50_000, '`' * 199_999, '依赖 #1、' * 40_000, '依赖 #1 ' * 30_000,
+                     '[' * 200_000, '**#2' * 50_000, '\n' * 200_000):
             overlap.mentions(body, REPO)
 
 
@@ -332,10 +375,31 @@ class IncompleteTest(OverlapCase):
         self.assertLessEqual(sum('/pulls/2/files' in url for url, _ in self.server.requests), 30)
 
     def test_own_list_incomplete(self):
-        self.server.add(2, ['src/z.py'])
-        self.server.pulls[1]['changed_files'] = 9
+        def too_many():
+            self.server.pulls[1]['changed_files'] = 3500
+
+        def new_commit():
+            self.server.hook = lambda count, path: count == 6 and self.server.pulls[1]['head'].update(sha=sha(1, 2)) or None
+        for change in (too_many, new_commit):
+            for path in ('src/z.py', 'src/a.py'):
+                with self.subTest(change.__name__, path=path):
+                    self.setUp()
+                    self.server.add(2, [path])
+                    change()
+                    self.run_check()
+                    self.assert_incomplete('本 PR 的文件清单不完整|本 PR 有新提交')
+                    self.assertNotIn('### 没有共同文件的 PR', self.text)
+                    self.assertNotIn('与 0 个', self.text)
+                    if path == 'src/z.py':
+                        self.assertIn('已取得的部分中没有发现共同文件，**不能当作没有重叠**', self.text)
+                        self.assertIn('不能当作没有重叠。', self.section('已取得的部分中没有共同文件的 PR'))
+                    else:
+                        self.assertIn('已发现与 1 个开放 PR 有共同文件', self.text)
+
+    def test_repeated_files_do_not_hide_missing_ones(self):
+        self.server.add(2, ['src/z.py', 'src/z.py', 'src/y.py'])
         self.run_check()
-        self.assert_incomplete('本 PR 的文件清单不完整')
+        self.assert_incomplete('共 3 个文件，只取到 2 个（数量不符）')
 
     def test_other_pulls_are_not_read_without_the_own_list(self):
         for number in range(2, 9):
@@ -601,6 +665,9 @@ class WorkflowTest(unittest.TestCase):
                      'sparse-checkout: tools/pr_overlap.py', 'exec python3 -I -B tools/pr_overlap.py'):
             self.assertIn(line, self.code)
         self.assertNotIn('pull_request.head', self.code)
+        self.assertNotIn('repository:', self.code)
+        self.assertEqual(re.findall(r'runs-on: (.*)', self.code), ['ubuntu-24.04'])
+        self.assertNotIn('container:', self.code)
         self.assertNotIn('merge', self.code)
 
     def test_superseded_runs_are_cancelled_but_title_edits_do_not_cancel(self):

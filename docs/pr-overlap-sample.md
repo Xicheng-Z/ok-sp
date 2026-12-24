@@ -57,4 +57,4 @@
 - [#905](https://github.com/Owner/ok-sp/pull/905) <code>chore&#58; 示例 E</code>，作者 <code>author-d</code>，提交 `0000038900`
 
 ---
-只提示，不阻止合并，也不代表已检查实际冲突。本摘要由 PR 自身的工作流生成，PR 改了 `.github/workflows/` 时不能作准。
+只提示，不阻止合并，也不代表已检查实际冲突。本摘要由 PR 自身的工作流生成，PR 改了 `.github/workflows/` 时不能作准。PR 有合并冲突时 GitHub 不会运行本检查，没有看到它不代表没有重叠。

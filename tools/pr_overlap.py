@@ -130,8 +130,8 @@ class GitHub:
             return Incomplete(f'GitHub 出错（HTTP {code}）', retry=True)
         return Incomplete(f'GitHub 拒绝请求（HTTP {code}）')
 
-    def pages(self, path, most=None):
-        """读完所有页。most 为最多页数。"""
+    def pages(self, path, most=None, keep=lambda item: item):
+        """读完所有页。以 Link 和本页条数两种方式判断有没有下一页。most 为最多页数，keep 只留下需要的字段。"""
         items, page = [], 1
         while True:
             data, more = self.get(f'{path}{"&" if "?" in path else "?"}per_page={PER_PAGE}&page={page}')
@@ -139,7 +139,7 @@ class GitHub:
                 raise Incomplete('返回内容格式不符')
             if more and not data:
                 raise Incomplete('分页中断')
-            items += data
+            items += map(keep, data)
             if not more and len(data) < PER_PAGE or not data:
                 return items
             page += 1
@@ -189,15 +189,23 @@ def paths_of(items):
     return paths
 
 
+def slim(item):
+    """丢掉每个文件的 patch 等内容，只留路径和状态。"""
+    if not isinstance(item, dict):
+        return item
+    return {key: item.get(key) for key in ('filename', 'previous_filename', 'status')}
+
+
 def files_of(api, pr):
     """返回 (路径, 不完整的原因)。拿到一部分也返回，供列出已知的重叠。"""
-    items = api.pages(f'/pulls/{pr["number"]}/files', most=FILE_CAP // PER_PAGE)
+    items = api.pages(f'/pulls/{pr["number"]}/files', most=FILE_CAP // PER_PAGE, keep=slim)
     paths = paths_of(items)
+    names = {item['filename'] for item in items}  # 翻页错位时会有重复，按不同文件名计
     if pr['changed'] is None:
         return paths, '没有给出文件总数，无法核对'
-    if len(items) != pr['changed']:
+    if len(names) != pr['changed']:
         why = f'超过接口上限 {FILE_CAP} 个' if pr['changed'] > FILE_CAP else '数量不符'
-        return paths, f'共 {pr["changed"]} 个文件，只取到 {len(items)} 个（{why}）'
+        return paths, f'共 {pr["changed"]} 个文件，只取到 {len(names)} 个（{why}）'
     return paths, ''
 
 
@@ -214,34 +222,63 @@ def group_of(path):
 
 
 NO_BUDGET = '未检查：剩余请求数不够，优先检查了最近更新的 PR'
-NEGATED = re.compile(r'(不再?|无需|不用|不必|没有|并非|不是|未)\s*$')
+# 同一句话里，写法之前有否定、疑问、过去或假设的说法，或之后写明已解除、不成立的，都不当作依据。
+BEFORE = re.compile(r'[不没无勿未非别否]|是否|吗|原来|原先|原本|曾|之前|此前|以前|如果|假如|若|可能|也许|或许')
+AFTER = re.compile(r'[不没无勿未非别否?？]|吗|解除|取消|移除|撤销|撤回|作废|过时')
+SENTENCE = 1000  # 过长的句子不解析
 
 
-def mentions(body, repo):
-    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。只认固定写法，HTML 注释、代码和否定句不算。"""
-    body = re.sub(r'<!--.*?(-->|\Z)', ' ', body[:200_000], flags=re.S)
-    body = re.sub(r'(```|~~~).*?(\1|\Z)', ' ', body, flags=re.S)
+def sentences(body):
+    """去掉 HTML 注释和代码后按句拆开。段落内的普通换行仍算同一句，标题、列表、引用和表格各自成句。"""
+    body = re.sub(r'<!--.*?(-->|\Z)', ' ', body[:200_000].replace('\r', ''), flags=re.S)
+    body = re.sub(r'(```|~~~).*?(\1|\Z)', '\n\n', body, flags=re.S)
     body = re.sub(r'`[^`\n]*`', ' ', body)
-    link = rf'(?:#|https://github\.com/{re.escape(repo)}/pull/)'
-    found = {}
-    for match in re.finditer(rf'(依赖|拆分自|拆自|叠在|先合入|先合并)[ \t]{{0,3}}(?:于|[：:])?[ \t]{{0,3}}(?:PR[ \t]{{0,3}})?'
-                             rf'({link}\d{{1,9}}\b(?:[ \t]{{0,3}}[、,，和][ \t]{{0,3}}{link}\d{{1,9}}\b)*)', body):
-        if NEGATED.search(body[max(0, match.start() - 8):match.start()]):
+    text, apart = [], True
+    for line in body.split('\n'):
+        heading = re.match(r'\s*#{1,6}\s', line)
+        own = heading or not line.strip() or re.match(r'\s*([-*+>|]\s|\||\d+[.)]\s)', line)
+        text += ['\x1e' if apart or own else '\n', line]
+        apart = heading or not line.strip()
+    return [part for part in re.split(r'(?<=[。；;！!？?])|\x1e', ''.join(text)) if part.strip()]
+
+
+def mentions(body, repo, own=0):
+    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。
+
+    只认固定写法。有否定、疑问、已解除等说法，或写的是别的 PR 之间的关系时，不当作依据；
+    同一编号在别处被否定过，也不当作依据。"""
+    link = rf'(?:\*\*|__)?\[?(?:#|https://github\.com/{re.escape(repo)}/pull/)'
+    close = r'(?![0-9A-Za-z])(?:\*\*|__)?(?:\](?:\([^()\s]{0,200}\))?(?:\*\*|__)?)?'
+    listed = re.compile(rf'(依赖|拆分自|拆自|叠在|先合入|先合并)[ \t]{{0,3}}(?:于|[：:])?[ \t]{{0,3}}(?:PR[ \t]{{0,3}})?'
+                        rf'({link}\d{{1,9}}{close}(?:[ \t]{{0,3}}[、,，和][ \t]{{0,3}}{link}\d{{1,9}}{close})*)')
+    split = re.compile(rf'(?<![\w/.-]){link}(\d{{1,9}}){close}[ \t]{{0,3}}[（(]拆分')  # 「关联 #N（拆分项…）」
+    found, refused = {}, set()
+    for sentence in sentences(body):
+        if len(sentence) > SENTENCE:
             continue
-        for number in re.findall(rf'{link}(\d+)', match[2]):
-            found.setdefault(int(number), (match[1].startswith('拆'), f'{match[1]} #{int(number)}'))
-    for number in re.findall(rf'(?<![\w/.-]){link}(\d{{1,9}})[ \t]{{0,3}}[（(]拆分', body):  # 「关联 #N（拆分项…）」
-        found.setdefault(int(number), (True, f'#{int(number)}（拆分…'))
-    return found
+        for pattern in (listed, split):
+            for match in pattern.finditer(sentence):
+                before, after = sentence[:match.start()], sentence[match.end():]
+                if pattern is split:
+                    after = re.sub(r'不(会)?关闭', '', after)
+                numbers = [int(n) for n in re.findall(rf'{link}(\d+)', match[2] if pattern is listed else match[0])]
+                subjects = {int(n) for n in re.findall(rf'{link}(\d{{1,9}})', before)} - {own}
+                if BEFORE.search(before) or AFTER.search(after) or subjects:
+                    refused.update(numbers)
+                    continue
+                for number in numbers:
+                    found.setdefault(number, (True, f'#{number}（拆分…') if pattern is split else
+                                     (match[1].startswith('拆'), f'{match[1]} #{number}'))
+    return {number: quote for number, quote in found.items() if number not in refused}
 
 
 def relation(me, other, repo):
     """顺序提示。只依据正文写明的关系，否则待确认。"""
-    mine = mentions(me['body'], repo).get(other['number'])
-    theirs = mentions(other['body'], repo).get(me['number'])
+    mine = mentions(me['body'], repo, me['number']).get(other['number'])
+    theirs = mentions(other['body'], repo, other['number']).get(me['number'])
     quotes = [f'#{pr["number"]} 正文提到「{found[1]}」' for pr, found in ((me, mine), (other, theirs)) if found]
     if not quotes:
-        return '', '正文没有写明依赖或拆分关系，协调顺序待确认'
+        return '', '正文没有明确写出依赖或拆分关系，协调顺序待确认'
     quoted = '；'.join(quotes)
     if any(found and found[0] for found in (mine, theirs)):
         return quoted, '两者有拆分关系，顺序待确认。后合入的一方请先同步目标分支，避免把已拆出的改动再次带入'
@@ -253,7 +290,7 @@ def relation(me, other, repo):
 
 def inspect(api, repo, number, event_head=''):
     """返回一次比较的全部结果，不抛出 Incomplete。"""
-    result = {'repo': repo, 'number': number, 'me': None, 'problems': [], 'others': []}
+    result = {'repo': repo, 'number': number, 'me': None, 'problems': [], 'others': [], 'partial': False}
     problems = result['problems']
     try:
         me = result['me'] = pull(api.get(f'/pulls/{number}')[0])
@@ -277,6 +314,7 @@ def inspect(api, repo, number, event_head=''):
         mine, why = files_of(api, me)
         if why:
             problems.append(f'本 PR 的文件清单不完整：{why}')
+            result['partial'] = True
     except Incomplete as exc:
         problems.append(f'本 PR 的文件清单取不全：{exc}')
         blocked = '本 PR 的文件清单取不全'
@@ -322,6 +360,7 @@ def recheck(api, result):
         return
     if (now['head'], now['base'], now['open']) != (me['head'], me['base'], True):
         problems.append('比较期间本 PR 有新提交、更换了目标分支或已关闭，请以下一次检查为准')
+        result['partial'] = True
     elif now['base_sha'] != me['base_sha']:
         problems.append('比较期间目标分支有更新')
     known = {row['number'] for row in result['others']}
@@ -389,8 +428,10 @@ def render(result, api, now):
     overlap = [row for row in others if row['common']]
     if result.get('closed'):
         verdict = '本 PR 已关闭，没有比较。'
-    elif problems or unread:
+    elif (problems or unread) and overlap:
         verdict = f'**未完整检查。** 已发现与 {len(overlap)} 个开放 PR 有共同文件，**可能还有未列出的重叠**，原因见下。'
+    elif problems or unread:
+        verdict = '**未完整检查。** 已取得的部分中没有发现共同文件，**不能当作没有重叠**，原因见下。'
     elif overlap:
         verdict = f'与 {len(overlap)} 个开放 PR 有共同文件，可能需要协调。共同文件不等于实际冲突，可能改的是不同函数。'
     elif others:
@@ -424,13 +465,14 @@ def render(result, api, now):
                        *(f'- {describe(result, row)}，提交 {short(row["head"])}：{row["why"]}' for row in rest), ''])
     clear = [row for row in others if not row['why'] and not row['common']]
     if clear:
-        lines = ['### 没有共同文件的 PR', '', '仅代表文件层面。', '']
+        lines = (['### 已取得的部分中没有共同文件的 PR', '', '本 PR 的文件清单不完整或已变化，不能当作没有重叠。', '']
+                 if result['partial'] else ['### 没有共同文件的 PR', '', '仅代表文件层面。', ''])
         for row in clear:
             quoted = relation(me, row, result['repo'])[0]
             lines.append(f'- {describe(result, row)}，提交 {short(row["head"])}{"。" + quoted if quoted else ""}')
         blocks.append([*lines, ''])
     tail = ['---', '只提示，不阻止合并，也不代表已检查实际冲突。本摘要由 PR 自身的工作流生成，'
-            'PR 改了 `.github/workflows/` 时不能作准。']
+            'PR 改了 `.github/workflows/` 时不能作准。PR 有合并冲突时 GitHub 不会运行本检查，没有看到它不代表没有重叠。']
     return fit(head, blocks, tail)
 
 
