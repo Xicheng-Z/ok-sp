@@ -20,7 +20,7 @@ except ModuleNotFoundError:
     np = None
 
 import src
-from src import log_overlay
+from src import game_start, log_overlay
 from src.config import GAME_CLASS, GAME_EXE
 from src.startup_resize import StartupResize
 
@@ -262,10 +262,11 @@ class StartHarness(unittest.TestCase):
             resize_to_requested_size=Mock(side_effect=native_request),
             exit_event=SimpleNamespace(is_set=lambda: False, wait=self.advance))
         self.og.app = SimpleNamespace(start_controller=self.ctrl)
-        # 只换 src.windows 自己用的时钟。换掉整个进程的 time，别的测试留下的后台线程（快捷键监听）一睡，
+        # 只换开始流程自己用的时钟。换掉整个进程的 time，别的测试留下的后台线程（快捷键监听）一睡，
         # 模拟时间就被它推着走，开始流程会平白超时。
-        self.enterContext(patch.object(self.windows, 'time', SimpleNamespace(
-            time=time.time, monotonic=lambda: desktop.now, sleep=self.sleep)))
+        clock = SimpleNamespace(time=time.time, monotonic=lambda: desktop.now, sleep=self.sleep)
+        for module in (self.windows, game_start):
+            self.enterContext(patch.object(module, 'time', clock))
         self.f10 = self.enterContext(patch.object(self.windows, '_f10_pressed', return_value=False))
         approve = self.live.approve_start
         self.approved = []
