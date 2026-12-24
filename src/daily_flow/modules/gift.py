@@ -1,4 +1,4 @@
-"""每日送礼：选人 → 看他喜欢什么、背包里有几件 → 不够就去内幕交换买 → 回来送。
+"""每日送礼：选人 → 走到他面前，看今天还收得下几件 → 送背包里有的 → 还差几件才去内幕交换买，回来送完。
 
 默认按角色列表从前往后；设置里点了名字就只送给他们。人和礼物都按画面上的名字认，不认图。
 买之前核对名字、件数、总价和余额，余额正好少了这么多才算买到；送出后剩余次数正好少了这么多才算送出。
@@ -257,14 +257,14 @@ class GiftRun:
                 total += 1
         return total
 
-    def give(self, name, page, want):
-        """一次选好再送出，每件单独送要多等一段表演。返回送出后的页面。"""
+    def give(self, name, page, cards, want):
+        """从 cards 里一次选好再送出，每件单独送要多等一段表演。返回送出后的页面。"""
         task = self.task
 
         def ready(frame):
             texts = dict(ui.read(frame, task, ui.SUBMIT_AREA))
             return texts.get('赠送') if '清空选择' in texts else None
-        count = self.select(ui.choices(page, self.plan.any_gift), want)
+        count = self.select(cards, want)
         submit = self.wait(ready, 3, '没能选中礼物')
         if self.wait(lambda frame: ui.gift_page(frame, task), 3, '选中礼物后读不到次数').today != page.today:
             raise RuntimeError('选中礼物后次数变化，未送出')
@@ -287,26 +287,50 @@ class GiftRun:
             raise
         journal.confirm(token, plan.expected_effect)
         self.actions += 1
-        self.given[name] = count
+        self.given[name] = self.given.get(name, 0) + count
         self.say(f'送给{name} {count} 件')
         return after
 
-    def prepare(self, name, notes):
-        """备好这个人的礼物。有东西可送时停在他的侧写页并返回 True。"""
-        plan, liked = self.plan, self.likes(name)
-        owned = sum(item.owned for item in liked)
-        self.say(f'{name}喜欢' + '、'.join(f'{item.name}（有 {item.owned} 件）' for item in liked))
-        if owned >= plan.each or not plan.buy or self.short:
-            self.close_likes(name)
-        else:
-            got, note = self.restock([item.name for item in liked], plan.each - owned)
-            owned += got
-            if note:
-                self.short = True  # 钱不够了，后面的人只送背包里有的
-                notes.append(note)
-            if (owned or plan.any_gift) and self.pick(lambda other: other == name, name) is None:
-                raise RuntimeError(f'买完后在角色列表里没找到{name}')
-        return owned > 0 or plan.any_gift
+    def owns(self, name):
+        """不买的时候先看背包，他喜欢的一件都没有就不用跑一趟。"""
+        liked = self.likes(name)
+        self.close_likes(name)
+        return any(item.owned for item in liked)
+
+    def refill(self, name, need, notes):
+        """离开送礼页去买 need 件，再回到他的送礼页。没有东西可送时停在同谋页，返回 None。"""
+        def find():
+            if self.pick(lambda other: other == name, name) is None:
+                raise RuntimeError(f'在角色列表里没再找到{name}')
+        self.leave()
+        self.open_companions()
+        find()
+        got, note = self.restock([item.name for item in self.likes(name)], need)
+        if note:
+            self.short = True  # 钱不够了，后面的人只送背包里有的
+            notes.append(note)
+        if not got and not self.plan.any_gift:
+            return None
+        find()
+        return self.visit(name)
+
+    def serve(self, name, page, want, notes):
+        """送 want 件：先送背包里有的，还差的买来再送。返回最后看到的送礼页。
+
+        want 是在他的送礼页上看着剩余次数算出来的，所以买来的当天都送得出去。"""
+        any_gift, buying = self.plan.any_gift, self.plan.buy and not self.short
+        cards = ui.choices(page, any_gift and not buying)  # 要买时，不喜欢的留到最后凑数
+        if cards:
+            page = self.give(name, page, cards, want)
+            want -= self.given[name]
+        if buying and want > 0:
+            fresh = self.refill(name, want, notes)
+            if fresh is None:
+                return page
+            page, cards = fresh, ui.choices(fresh, any_gift)
+            if cards:
+                page = self.give(name, page, cards, want)
+        return page
 
     def run(self):
         """返回说明文字。送够人数、当天次数用完或没有更多人时结束。"""
@@ -327,7 +351,7 @@ class GiftRun:
             if self.wait(lambda frame: ui.progress(frame, self.task), 3) is None:
                 notes.append(f'{name}没有默契进度，按已满级跳过')
                 continue
-            if not self.prepare(name, notes):
+            if not (plan.any_gift or plan.buy and not self.short or self.owns(name)):
                 notes.append(f'{name}没有喜欢的礼物')
                 continue
             page = self.visit(name)
@@ -337,11 +361,12 @@ class GiftRun:
                 notes.append(f'{name}今天已送过')
             elif page.today <= 0:
                 notes.append('今天总共能送的次数已用完')
-            elif not ui.choices(page, plan.any_gift):
-                notes.append(f'{name}没有可送的礼物')
             else:
-                served += 1
-                page = self.give(name, page, min(want, page.today))
+                page = self.serve(name, page, min(want, page.today), notes)
+                if name in self.given:
+                    served += 1
+                else:
+                    notes.append(f'{name}没有可送的礼物')
             self.leave()
             away = False
             if page.today <= 0 or (not plan.only and served >= plan.people):

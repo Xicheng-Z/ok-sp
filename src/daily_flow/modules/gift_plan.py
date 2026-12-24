@@ -24,16 +24,16 @@ CONFIG_TYPE = {ENABLED: {'sub_configs': {True: [PEOPLE, EACH, BUY, ONLY, SKIP, A
                ORDER: {'type': 'drop_down', 'options': [BEST, CHEAP]}, RESERVE: _COINS, LIMIT: _COINS,
                ONLY: {'options_available': list(NAMES)}, SKIP: {'options_available': list(NAMES)}}
 DESCRIPTIONS = {
-    ENABLED: '送同伴喜欢的礼物，不够就用古董币买；默认每天最多花 30000。',
+    ENABLED: '送喜欢的礼物，不够就花古董币买；默认每天最多 30000，可关、可限额。',
     PEOPLE: '按角色列表从前往后；没有喜欢的礼物可送的人跳过。',
     EACH: '每人每天最多收 3 件，手动送过的也算在内。',
     ONLY: '不选就按角色列表；选了只送他们，按排好的先后，不看人数。',
     SKIP: '这些人永远跳过。',
-    BUY: '去「内幕交换」补齐喜欢的礼物，只花古董币；关闭只送已有的。',
+    BUY: '确认他今天还能收才去「内幕交换」买，只花古董币；关闭只送已有的。',
     ORDER: '钱不够凑满件数时，自动换便宜的凑满。',
     RESERVE: '买完至少剩这么多。0 表示不留。',
-    LIMIT: '一次运行最多花多少。0 表示不限。',
-    ANY: '关闭时只送带爱心标记的礼物。'}
+    LIMIT: '每次运行最多花多少，再运行会重新算。0 表示不限。',
+    ANY: '关闭时只送带爱心标记的；打开后喜欢的不够才拿别的凑。'}
 
 
 @dataclass(frozen=True)

@@ -121,18 +121,24 @@ class GiftRunTests(unittest.TestCase):
     def play(self, people, coins=0, **config):
         """people: {名字: person}，按角色列表的顺序。每个格子一件；一枚币买一件喜欢的。"""
         run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings(config))
-        names, self.visited, self.asked, now = list(people), [], [], []
-        run.open_companions = run.close_likes = Mock()
+        names, self.visited, self.asked, now, place = list(people), [], [], [], ['世界']
+
+        def go(to, *allowed):
+            self.assertIn(place[0], allowed)
+            place[0] = to
 
         def pick(accept, target=None):
+            go('同谋页', '同谋页')
             now[:] = [next((name for name in names if accept(name)), None)]
             return now[0]
 
-        def wait(check, seconds, missing=None):
-            return people[now[0]].level
+        def likes(name):
+            go('道具说明', '同谋页')
+            return [ui.Stock('喜欢的', people[name].owned)]
 
         def restock(liked, need):
             nonlocal coins
+            go('同谋页', '道具说明')
             self.asked.append((now[0], need))
             got = min(need, coins)
             coins -= got
@@ -141,16 +147,25 @@ class GiftRunTests(unittest.TestCase):
             return got, '' if got == need else '钱不够'
 
         def visit(name):
+            go('送礼页', '同谋页')
             self.visited.append(name)
             return people[name].page
 
-        def give(name, page, want):
-            count = run.given[name] = min(want, len(ui.choices(page, run.plan.any_gift)))
-            return ui.GiftPage(page.left-count, page.today-count, page.cards[count:])
-        run.pick, run.wait, run.restock, run.visit, run.give, run.leave = pick, wait, restock, visit, give, Mock()
-        run.likes = lambda name: [ui.Stock('喜欢的', people[name].owned)]
+        def give(name, page, cards, want):
+            self.assertEqual(place, ['送礼页'])
+            count, rest = min(want, len(cards)), list(page.cards)
+            run.given[name] = run.given.get(name, 0) + count
+            for sent in cards[:count]:
+                rest.remove(sent)
+            people[name].page = ui.GiftPage(page.left-count, page.today-count, tuple(rest))
+            return people[name].page
+        run.pick, run.likes, run.restock, run.visit, run.give = pick, likes, restock, visit, give
+        run.wait = lambda check, seconds, missing=None: people[now[0]].level
+        run.open_companions = lambda: go('同谋页', '世界', '同谋页')
+        run.close_likes = lambda name: go('同谋页', '道具说明')
+        run.leave = lambda: go('世界', '同谋页', '送礼页')
         note = run.run()
-        self.assertEqual(run.leave.call_count, len(self.visited) + ((names and now[0]) not in self.visited))
+        self.assertEqual(place, ['世界'])
         return run.given, note
 
     def pick(self, names, accept, target=None, cells=None):
@@ -176,11 +191,26 @@ class GiftRunTests(unittest.TestCase):
 
     def test_default_buys_what_is_missing_and_gives_three(self):
         given, _ = self.play({'甲': person(card()), '乙': person()}, coins=99)
-        self.assertEqual((given, self.asked, self.visited), ({'甲': 3}, [('甲', 2)], ['甲']))
+        self.assertEqual((given, self.asked, self.visited), ({'甲': 3}, [('甲', 2)], ['甲', '甲']))
+
+    def test_buys_only_what_can_still_be_given_today(self):
+        for left, today, bought in ((3, 12, 3), (1, 10, 1), (3, 2, 2), (0, 9, 0), (3, 0, 0)):
+            given, note = self.play({'甲': person(left=left, today=today)}, coins=99)
+            with self.subTest(left=left, today=today):
+                self.assertEqual(self.asked, [('甲', bought)] if bought else [])
+                self.assertEqual(given, {'甲': bought} if bought else {})
+        self.assertIn('今天总共能送的次数已用完', note)
+
+    def test_running_again_the_same_day_buys_nothing(self):
+        people = {'甲': person(), '乙': person()}
+        self.play(people, coins=99)
+        given, note = self.play(people, coins=99)
+        self.assertEqual((given, self.asked, self.visited), ({}, [], ['甲']))
+        self.assertIn('甲今天已送过', note)
 
     def test_enough_in_the_bag_or_buying_off_never_opens_the_shop(self):
         given, _ = self.play({'甲': person(card(), card(), card())}, coins=99)
-        self.assertEqual((given, self.asked), ({'甲': 3}, []))
+        self.assertEqual((given, self.asked, self.visited), ({'甲': 3}, [], ['甲']))
         given, _ = self.play({'甲': person(card())}, coins=99, **{rules.BUY: False})
         self.assertEqual((given, self.asked), ({'甲': 1}, []))
 
@@ -191,12 +221,15 @@ class GiftRunTests(unittest.TestCase):
 
     def test_stops_shopping_once_the_money_runs_out(self):
         given, note = self.play({'甲': person(), '乙': person(), '丙': person(card())}, coins=0)
-        self.assertEqual((given, self.asked), ({'丙': 1}, [('甲', 3)]))
+        self.assertEqual((given, self.asked, self.visited), ({'丙': 1}, [('甲', 3)], ['甲', '丙']))
         self.assertIn('钱不够', note)
 
     def test_any_gift_still_visits(self):
         given, _ = self.play({'甲': person(card(False))}, **{rules.BUY: False, rules.ANY: True})
         self.assertEqual(given, {'甲': 1})
+        for coins, others in ((99, 0), (1, 2), (0, 2)):  # 要买时先买喜欢的，买不够才拿不喜欢的凑
+            given, _ = self.play({'甲': person(card(False), card(False))}, coins=coins, **{rules.ANY: True})
+            self.assertEqual((given, self.asked), ({'甲': 3 if coins else 2}, [('甲', 3)]))
 
     def test_chosen_people_in_the_chosen_order(self):
         people = {name: person(card(), card(), card()) for name in '甲乙丙'}
@@ -302,7 +335,7 @@ class GiveTests(unittest.TestCase):
                 patch.object(ui, 'gift_page', lambda *_: after if sent else before), \
                 patch.object(gift, 'monotonic', lambda: next(clock)/10):
             try:
-                return run.give('甲', before, want), run, journal, sent, list(chosen.values())
+                return run.give('甲', before, list(cards), want), run, journal, sent, list(chosen.values())
             except RuntimeError as error:
                 return error, run, journal, sent, list(chosen.values())
 
