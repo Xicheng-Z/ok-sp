@@ -286,6 +286,28 @@ class GiftRun:
             raise RuntimeError('礼物选多了，没有送出')
         return chosen
 
+    def sent(self, page, count):
+        """点过「赠送」以后等到有结果，返回送完的页面。这里只会点掉「已获得」，不会再点「赠送」。
+
+        好感升级时要多演约 17 秒，再弹出「已获得」等人点掉，可能不止一页。每点掉一页重新计时。"""
+        def result(frame):
+            if ui.received(frame, self.task):
+                return 'received'
+            after = ui.gift_page(frame, self.task)
+            if after:
+                return after if after.today < page.today else None
+            return HOME if self.place(frame) == HOME else None
+        for _ in range(6):
+            after = self.wait(result, 40, '没看到剩余次数减少')
+            if after == HOME:  # 演完直接回到了大世界，看不到次数
+                return ui.GiftPage(page.left-count, page.today-count, ())
+            if after != 'received':
+                return after
+            self.click('blank', ui.BLANK)
+            self.say('收到回礼')
+            self.task.sleep(1)
+        raise RuntimeError('「已获得」没有关闭')
+
     def give(self, name, page, cards, want):
         """从 cards 里一次选好再送出，每件单独送要多等一段表演。返回送出后的页面。"""
         task = self.task
@@ -308,11 +330,7 @@ class GiftRun:
         token = journal.begin(plan)
         try:
             self.click('submit', submit)
-
-            def done(frame):
-                after = ui.gift_page(frame, task)
-                return after if after and after.today < page.today else None
-            after = self.wait(done, 40, '没看到剩余次数减少')
+            after = self.sent(page, count)
             if (after.today, after.left) != (page.today-count, page.left-count):
                 raise RuntimeError('剩余次数变化不符')
         except Exception as error:

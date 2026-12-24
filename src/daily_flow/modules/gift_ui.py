@@ -176,7 +176,7 @@ def order(frame, task):
 
 
 def received(frame, task):
-    """买完弹出的「已获得」，底部提示点空白处关闭。"""
+    """买完或好感升级后弹出的「已获得」，底部提示点空白处关闭。"""
     return (find(frame, task, GOT_AREA, '已获得') is not None
             and find(frame, task, GOT_HINT_AREA, '点击空白区域关闭') is not None)
 

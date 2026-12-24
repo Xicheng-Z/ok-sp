@@ -343,9 +343,9 @@ class BuyTests(unittest.TestCase):
 class GiveTests(unittest.TestCase):
     PAGE = (3, 12)
 
-    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False):
+    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False):
         """owned: 每个格子有几件。taps: 每次点击让「已选」多几件，没写的都是一件；blind 时点过就看不清；
-        late 时选完以后又多出一件。"""
+        late 时选完以后又多出一件。pages: 送出后先演一段、再弹出「已获得」，一共几次；home 时演完就回到大世界。"""
         journal = Mock(begin=Mock(return_value='t'), assert_clear=Mock())
         run = gift.GiftRun(Mock(), Mock(), Mock(), SimpleNamespace(journal=journal, expired=lambda: False),
                            rules.settings({}))
@@ -353,8 +353,11 @@ class GiveTests(unittest.TestCase):
         chosen, sent, clock, taps = dict.fromkeys(cards, 0), [], iter(range(10_000)), iter(taps)
 
         def click(name, point):
+            nonlocal pages, scene
             if name == 'submit':
                 sent.append(point)
+            elif name == 'blank':
+                pages, scene = pages-1, 300
             else:
                 chosen[next(c for c in cards if c.point == point)] += next(taps, 1)
 
@@ -365,10 +368,18 @@ class GiveTests(unittest.TestCase):
             nonlocal late
             chosen[cards[0]], late = chosen[cards[0]] + late, False
             return [('清空选择', (1488, 988)), ('赠送', (1752, 988))]
+        scene = 300  # 一段表演有多少帧，每帧 0.1 秒
+
+        def received(*_):
+            nonlocal scene
+            scene -= bool(sent and pages)
+            return bool(sent and pages and scene <= 0)
         run.frame, run.click = Mock(), Mock(side_effect=click)
+        run.place = lambda frame: gift.HOME if home and sent and not pages else None
         before = ui.GiftPage(*self.PAGE, cards)
         with patch.object(ui, 'picked', picked), patch.object(ui, 'read', read), \
-                patch.object(ui, 'gift_page', lambda *_: after if sent else before), \
+                patch.object(ui, 'gift_page', lambda *_: before if not sent else None if pages else after), \
+                patch.object(ui, 'received', received), \
                 patch.object(gift, 'monotonic', lambda: next(clock)/10):
             try:
                 return run.give('甲', before, list(cards), want), run, journal, sent, list(chosen.values())
@@ -400,6 +411,26 @@ class GiveTests(unittest.TestCase):
             error, run, journal, sent, _ = self.give(None, owned=(5,), **given)
             self.assertEqual((str(error), run.click.call_count, sent, run.given), (message, clicks, [], {}))
             journal.begin.assert_not_called()
+
+    def clicks(self, run, name):
+        return [call.args[0] for call in run.click.call_args_list].count(name)
+
+    def test_friendship_pages_are_closed_before_the_count_is_checked(self):
+        for pages in (1, 3):  # 每次都先演 30 秒，三次一共比 40 秒长
+            after, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=pages)
+            self.assertEqual((after.today, run.given, len(sent), self.clicks(run, 'blank')), (9, {'甲': 3}, 1, pages))
+            journal.confirm.assert_called_once()
+
+    def test_back_in_the_world_counts_as_given(self):
+        for pages in (0, 1):
+            after, run, journal, sent, _ = self.give(None, pages=pages, home=True)
+            self.assertEqual(((after.left, after.today), run.given, len(sent)), ((0, 9), {'甲': 3}, 1))
+            journal.confirm.assert_called_once()
+
+    def test_a_page_that_never_closes_ends_unclear(self):
+        error, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=99)
+        self.assertEqual((str(error), len(sent), self.clicks(run, 'blank')), ('「已获得」没有关闭', 1, 6))
+        journal.mark_uncertain.assert_called_once()
 
     def test_unclear_result_is_kept_and_never_sent_again(self):
         for after in (None, ui.GiftPage(3, 9, ()), ui.GiftPage(1, 10, ()), ui.GiftPage(2, 11, ())):
