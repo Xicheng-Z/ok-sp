@@ -12,6 +12,7 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
+from src.daily_flow.modules.vine_prompt import BLANK, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -34,6 +35,7 @@ COUNTER_REASON = '出牌或弃牌剩余次数未读全'
 WIN_BANNER = ('win_banner', (301, 454, 597, 562), .83)
 WIN_CLUE = ('win_clue', (1233, 397, 1540, 502), .70)
 WIN_PROMPT = ('blank', (800, 911, 1143, 1012), .76)
+ROUND_GOAL = ('goal', (1190, 467, 1460, 605), .80)       # 回合开始页的对手得分栏
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -249,6 +251,9 @@ class Player:
         self.receipts = 0
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
+        # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
+        self.prompt_basis = {}
+        self._page_gap = None
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -413,7 +418,32 @@ class Player:
         self._submitted = self._receipt = self._receipt_frame = None
         return True
 
+    def _reads(self, frame, task, match, key, line):
+        """整块模板接近但没到门槛时，用同一处的另一种证据确认 line 这行字（#241）。不降低原门槛。
+
+        整块得分须在 line.near 以上，且逐字笔画边缘成立，或区域文字整句相符。规则弹窗在场时不认。
+        文字位置只由第二份证据决定：低门槛下木托盘的格子会让整块模板出现多个匹配，不影响判断。"""
+        try:
+            if not match(key, *line.region, threshold=line.near):
+                return False
+        except RuntimeError:
+            pass
+        if match('rule', 831, 187, 1095, 326):
+            return False
+        basis = ('lettering' if lettering_confirmed(frame, line)
+                 else 'text' if _text(frame, task, line.ocr) == line.text else None)
+        if basis:
+            self.prompt_basis[line.text] = basis
+        return bool(basis)
+
     def step(self, frame, task, hit):
+        """单帧识别。只有回合开始页或回合胜利页的部分证据时，仍为 unknown，另带 gap：(页面, 缺少的证据)。"""
+        self._page_gap = None
+        self.prompt_basis = {}
+        state = self._step(frame, task, hit)
+        return {**state, 'gap': self._page_gap} if state == {'page': 'unknown'} and self._page_gap else state
+
+    def _step(self, frame, task, hit):
         self._audit_log = getattr(getattr(task, 'logger', None), 'info', None)
         if self._key is None:
             policy = getattr(task, 'config', {}).get(POLICY_OPTION, LOCAL_POLICY)
@@ -504,14 +534,18 @@ class Player:
             prompt = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
             if not match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2]):
                 return unknown
+            settle = (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
+                      and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头')
+            if not prompt and not settle and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
+                prompt = BLANK.centre
             if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
                 return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
             # 末回合显示两个去向。只选桌边左侧结算，避开关卡选择页的提前结算。
-            if (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
-                    and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头'):
+            if settle:
                 self._key = None
                 return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
+            self._page_gap = '回合胜利页', '继续提示'
             return unknown
         carousel_gap = None
         if match('title', 56, 24, 318, 111, threshold=.82):
@@ -572,11 +606,21 @@ class Player:
                             'chapter_progress': None, 'role_unlocked': info['unlocked'],
                             'ongoing_run': info['ongoing_run'], 'label': info['reason']}
                 return entry_gap('challenge', '进度', info['reason'], chapter=info['chapter'])
-        if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605, threshold=.80):
-            point = match('blank', 800, 911, 1143, 1012, threshold=.76)
-            if point:
+        # 对手得分栏是回合开始页的专属标志，始终按原门槛；标题和继续提示可由第二份证据补足。
+        titled = match('start', *START.region)
+        goal = match(ROUND_GOAL[0], *ROUND_GOAL[1], threshold=ROUND_GOAL[2])
+        if goal and not titled:
+            titled = self._reads(frame, task, match, 'start', START)
+        if titled or goal:
+            point = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
+            if not point and goal and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
+                point = BLANK.centre
+            if titled and goal and point:
                 self._key = None
                 return {'page': 'round', 'click': point, 'label': '回合开始'}
+            seen = {'标题': titled, '对手得分': goal, '继续提示': point}
+            if sum(map(bool, seen.values())) == 2:
+                self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
         if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
             point = match('next', 1060, 901, 1335, 1037, threshold=.80)
             if point:

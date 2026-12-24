@@ -6,11 +6,13 @@
 
   python -I tools/offline_replay.py vine  素材 [--fps 10] [--events 事件.csv] [--expect 预期.csv]
   python -I tools/offline_replay.py vine-table 图片或图片目录 [--hand-size 9]
+  python -I tools/offline_replay.py vine-prompt 图片或图片目录
   python -I tools/offline_replay.py combat 素材.mp4 --client 0 0 1920 1080 [--start 30 --end 60]
 
 vine-table：逐张单帧核对红藤牌桌，给出各项证据得分、逐牌位的读牌结果，
 以及「弃牌」局部复核（#187）和重复牌面（#196）、牌顶亮底（#198）改前、改后的判定。
 不含动作，也不输出文件名、牌面或分数。
+vine-prompt：逐张单帧核对「回合开始」和「竞秘成功」页的标志、「点击空白处继续」的两种证据，以及改前、改后的判定（#241）。
 
 素材：录像文件（.mp4/.mov/.mkv/.avi/.webm），图片目录（按文件名排序，需 --fps），
 或清单 CSV（列 file,t_s；file 为清单所在目录内的相对路径，可重复引用同一张图）。
@@ -404,7 +406,7 @@ def table_images(source, box):
     else:
         files = [source] if source.is_file() and source.suffix.lower() in IMAGE_SUFFIXES else []
     if not files:
-        raise ReplayError('vine-table 的素材须为图片，或含 PNG/JPEG/BMP/WebP 图片的目录')
+        raise ReplayError('素材须为图片，或含 PNG/JPEG/BMP/WebP 图片的目录')
     for index, path in enumerate(files):
         where = f'第 {index} 张'
         try:
@@ -551,6 +553,57 @@ def table_report(images, features, hand_size=8):
                                           '不代表实机点击', 'images': rows}
 
 
+def prompt_report(images, features):
+    """逐张核对「回合开始」「竞秘成功」两种提示页（#241）。每张都是新的 Player；没有接 OCR，区域文字一项不核对。
+
+    改前指只有整块模板；改后加上逐字笔画边缘。"""
+    from unittest.mock import patch
+    from src.daily_flow.activities import Feature, unique_hit
+    from src.daily_flow.modules import vine, vine_prompt
+    pages = {'round': '回合开始页', 'round_win': '回合胜利页'}
+    start, blank = vine_prompt.START, vine_prompt.BLANK
+    needed = {'胜利横幅': vine.WIN_BANNER, '线索栏': vine.WIN_CLUE, '回合开始标题': ('start', start.region, .90),
+              '对手得分': vine.ROUND_GOAL, '继续提示': vine.WIN_PROMPT}
+
+    def judge(image, second):
+        def hit(name, x, y, r, b, threshold=.90):
+            return unique_hit(image, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+        player = vine.Player()
+        with patch.object(vine, '_text', new=lambda *args: ''), \
+                (nullcontext() if second else patch.object(vine, 'lettering_confirmed', new=lambda *args: False)):
+            try:
+                state = player.step(image, SimpleNamespace(), hit)
+            except RuntimeError as error:
+                return {'判定': 'unknown', '原因': str(error)}
+        gap = state.get('gap')
+        return {'判定': pages.get(state['page'], state['page']), '原因': '像{}，缺少{}'.format(*gap) if gap else ''}
+
+    rows, checked = [], False
+    for index, image in images:
+        if isinstance(image, ReplayError):
+            rows.append({'序号': index, '错误': str(image)})
+            continue
+        if not checked:
+            checked = True
+            _check_templates(features, image, ['sp_auto_'+k for k in vine.NEEDS])
+        scores = {}
+        for name, (key, (x, y, r, b), limit) in needed.items():
+            found = features.find_feature(image, 'sp_auto_vine_'+key, threshold=-1, limit=1,
+                                          x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080)
+            scores[name] = {'得分': round(float(found[0].confidence), 4) if found else None, '阈值': limit}
+        for name, line in (('回合开始字样', start), ('继续提示字样', blank)):
+            seen = vine_prompt.lettering(image, line)
+            scores[name] = {'最差一字边缘': seen and round(float(seen[0]), 4), '阈值': line.edge,
+                            '最差一字对比度': seen and round(seen[1], 4), '对比度阈值': vine_prompt.CONTRAST,
+                            '位置偏差': seen and [seen[2][i]-line.centre[i] for i in (0, 1)],
+                            '整块得分下限': line.near, '成立': vine_prompt.lettering_confirmed(image, line)}
+        rows.append({'序号': index, '改前': judge(image, False), '改后': judge(image, True), '证据': scores})
+    if not checked:
+        raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))
+    return {'mode': 'vine-prompt', 'note': '单帧识别对照；没有接 OCR，实机还会在字样不成立时复读整句文字；不代表实机点击',
+            'images': rows}
+
+
 def _check_templates(features, image, templates):
     """回放开始前核对模板与画面尺寸。失败属于环境问题（退出码 2），不是业务上的停止，不能当作对照基线。"""
     try:
@@ -685,7 +738,7 @@ def main(argv=None, *, features=None, text=None):
     """退出码：0 完成（或与预期一致），1 与预期不一致，2 素材、依赖、参数或其他错误。"""
     from src.daily_flow.modules.vine_rules import HAND_COUNTS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', choices=('vine', 'vine-table', 'combat'))
+    parser.add_argument('mode', choices=('vine', 'vine-table', 'vine-prompt', 'combat'))
     parser.add_argument('source', type=Path, help='录像、图片目录或清单 CSV')
     parser.add_argument('--client', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'),
                         help='1920×1080 客户区裁切框；录像必填')
@@ -722,6 +775,10 @@ def main(argv=None, *, features=None, text=None):
         if args.mode == 'vine-table':
             _emit(json.dumps(table_report(table_images(args.source, args.client), features or _features(),
                                           args.hand_size), ensure_ascii=False, indent=1))
+            return 0
+        if args.mode == 'vine-prompt':
+            _emit(json.dumps(prompt_report(table_images(args.source, args.client), features or _features()),
+                             ensure_ascii=False, indent=1))
             return 0
         expected = read_expected(args.expect) if args.expect else None
         source_type, frames = open_material(args.source, fps=args.fps, box=args.client)

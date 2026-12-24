@@ -1,0 +1,448 @@
+"""#241 「回合开始」「竞秘成功」两页的「点击空白处继续」和标题：整块模板接近门槛时的第二份证据。
+
+仅合成测试：页面由清单内模板按原坐标拼成。继续提示取自真实模板里的字，换掉字后面的木托盘底图，调到任务卡报告的
+得分；标题按 1.8% 的字号偏差缩放。模板匹配直接对像素计算。run_activity、vine.Player、FrameGate 为真实实现，
+画面来源、文字识别、时钟和输入是替身。维护者的 12 张停机图不在这里，不能代替。
+"""
+from contextlib import redirect_stderr, redirect_stdout
+from functools import lru_cache
+import io
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from src.daily_flow import failure
+from src.daily_flow.modules import vine, vine_prompt
+from src.daily_flow.modules.vine_prompt import BLANK, START
+from src.resolution import normalize_frame
+from tests.test_vine_discard import FEATURES, hit_on, paste, template
+from tests.test_vine_long_animation import AFTER, play_choice
+from tests.test_vine_redeal import H0, Features, Harness, Scene
+from tools import offline_replay as replay
+
+QHD = (2560, 1440)
+X, Y = 858, 949         # 继续提示模板的位置
+
+
+def score(frame, key, line):
+    x, y, r, b = line.region
+    return float(cv2.matchTemplate(frame[y:b, x:r, :3], template(key)[0], cv2.TM_CCOEFF_NORMED).max())
+
+
+@lru_cache(maxsize=1)
+def tray():
+    """继续提示模板里的木托盘底图（去掉字），以及字的不透明度。"""
+    image = template('blank')[0]
+    v = image.astype(int)
+    ink = ((v.max(2)-v.min(2) < 60) & (v.min(2) > 95)).astype(np.uint8)
+    ink[:8] = ink[33:] = 0
+    clean = cv2.inpaint(image, cv2.dilate(ink, np.ones((3, 3), np.uint8)), 5, cv2.INPAINT_TELEA)
+    return clean, cv2.GaussianBlur(cv2.dilate(ink, np.ones((2, 2), np.uint8)).astype(np.float32), (0, 0), .6)
+
+
+def hint(frame, mix, order=range(7), strength=1.):
+    """把提示画进 frame。mix 为托盘换位的程度；order 为各字取自原句的第几个字；strength 为字的浓淡。"""
+    clean, ink = tray()
+    wide = cv2.copyMakeBorder(clean, 40, 40, 100, 100, cv2.BORDER_REFLECT_101).astype(np.float32)
+    moved = np.roll(wide, (3, 21), (0, 1))
+    ground = wide*(1-mix) + moved*mix
+    letters, cover = template('blank')[0].astype(np.float32), ink.copy()
+    pitch, left = 21.8, 25
+    for to, source in enumerate(order):
+        a, b = round(left+pitch*to), round(left+pitch*source)
+        letters[:, a:a+22], cover[:, a:a+22] = template('blank')[0][:, b:b+22], ink[:, b:b+22]
+    area = ground[40:85, 100:309]
+    area[:] = area*(1-cover[..., None]*strength) + letters*cover[..., None]*strength
+    frame[Y-34:Y+63, X-70:X+279] = ground[6:103, 30:379].round()
+
+
+@lru_cache(maxsize=None)
+def mixing(target):
+    """使整块提示模板得分接近 target 的托盘换位程度。"""
+    frame, best = np.full((1080, 1920, 3), 25, np.uint8), None
+    for mix in np.linspace(0, 1, 51):
+        hint(frame, mix)
+        gap = abs(score(frame, 'blank', BLANK)-target)
+        best = min(best or (9, 0), (gap, mix))
+    assert best[0] < .02, best
+    return best[1]
+
+
+def shrink(frame, factor):
+    """标题字号比模板大 factor 倍。"""
+    image, x, y = template('start')
+    area = cv2.copyMakeBorder(image, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
+    h, w = area.shape[:2]
+    frame[y-20:y-20+h, x-20:x-20+w] = cv2.warpAffine(
+        area, np.float32([[factor, 0, w/2*(1-factor)], [0, factor, h/2*(1-factor)]]), (w, h),
+        flags=cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+@lru_cache(maxsize=None)
+def page(kind, target=.70, title=1.018, size=(1920, 1080), drop=(), extra=(), order=tuple(range(7)), strength=1.):
+    """原始截图。kind 为 round 或 win；drop 去掉某些标志，extra 另贴某些模板；order 为 None 时没有提示文字。"""
+    frame = np.full((1080, 1920, 3), 25, np.uint8)
+    for key in (('goal',) if kind == 'round' else ('win_banner', 'win_clue')):
+        if key not in drop:
+            paste(frame, key)
+    if kind == 'round' and 'start' not in drop:
+        shrink(frame, title)
+    if 'blank' not in drop:
+        hint(frame, mixing(target), *((order, strength) if order else (range(7), 0.)))
+    for key in extra:
+        paste(frame, key)
+    return frame if size == (1920, 1080) else cv2.resize(frame, size, interpolation=cv2.INTER_CUBIC)
+
+
+def step(raw, *, texts=None, before=False, player=None):
+    frame, player = normalize_frame(raw), player or vine.Player()
+    with patch.object(vine, '_text', new=lambda frame, task, box: (texts or {}).get(box, '')):
+        if before:
+            with patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
+                return player.step(frame, NS(), hit_on(frame))
+        return player.step(frame, NS(), hit_on(frame))
+
+
+# 任务卡的三组：页面、整块提示得分、客户区。
+REPORTED = (('round', .6994, QHD), ('win', .6953, QHD), ('win', .7530, (1920, 1080)))
+CONTINUE = (960, 970)
+RESULT = {'round': 'round', 'win': 'round_win'}
+
+
+class ReportedPageTests(unittest.TestCase):
+    def test_reported_groups_were_unknown_and_are_now_confirmed(self):
+        for kind, target, size in REPORTED:
+            with self.subTest(kind, target=target, size=size):
+                raw = page(kind, target, size=size)
+                frame = normalize_frame(raw)
+                self.assertAlmostEqual(score(frame, 'blank', BLANK), target, delta=.025)
+                self.assertLess(score(frame, 'blank', BLANK), .76)
+                if kind == 'round':
+                    self.assertAlmostEqual(score(frame, 'start', START), .851, delta=.03)
+                self.assertEqual(step(raw, before=True)['page'], 'unknown')
+                state = step(raw)
+                self.assertEqual((state['page'], state['click']), (RESULT[kind], CONTINUE))
+
+    def test_whole_template_mostly_sees_the_tray_not_the_words(self):
+        # 原因：没有字的木托盘也有约 .66～.70，和报告的得分差不多；整块得分分不出有没有字。
+        frame = page('win', .97, order=None)
+        self.assertGreater(score(frame, 'blank', BLANK), .65)
+        self.assertLess(vine_prompt.lettering(frame, BLANK)[0], .3)
+        self.assertEqual(step(frame)['page'], 'unknown')
+
+    def test_full_score_pages_keep_the_original_path(self):
+        for kind in RESULT:
+            frame = page(kind, .97, 1.)
+            with patch.object(vine, 'lettering_confirmed', new=lambda *a: self.fail('达到原门槛时不应再核对')):
+                self.assertEqual(step(frame)['page'], RESULT[kind])
+
+    def test_sizes_and_title_scale(self):
+        for size in ((1280, 720), (1920, 1080), QHD, (3840, 2160)):
+            for title in (.97, .98, 1.02, 1.03):
+                with self.subTest(size=size, title=title):
+                    self.assertEqual(step(page('round', .70, title, size))['page'], 'round')
+                    page.cache_clear()
+
+    def test_prompt_may_be_three_percent_larger_or_smaller(self):
+        cx, cy = BLANK.centre
+        for scale in (.97, 1.03):
+            matrix = np.float32([[scale, 0, cx*(1-scale)], [0, scale, cy*(1-scale)]])
+            frame = cv2.warpAffine(page('win', .70), matrix, (1920, 1080), flags=cv2.INTER_CUBIC)
+            with self.subTest(scale=scale):
+                self.assertTrue(vine_prompt.lettering_confirmed(frame, BLANK))
+                with patch.object(vine_prompt, 'SCALES', new=(1.,)):        # 不允许缩放时认不出
+                    vine_prompt._glyphs.cache_clear()
+                    self.assertFalse(vine_prompt.lettering_confirmed(frame, BLANK))
+                vine_prompt._glyphs.cache_clear()
+
+    def test_text_read_is_the_alternative_and_must_be_the_whole_sentence(self):
+        raw = page('round', .70)
+        with patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
+            good = {BLANK.ocr: BLANK.text, START.ocr: START.text}
+            player = vine.Player()
+            self.assertEqual(step(raw, texts=good, player=player)['page'], 'round')
+            self.assertEqual(player.prompt_basis, {BLANK.text: 'text', START.text: 'text'})
+            for box, text, lack in ((BLANK.ocr, '点击空白处', '继续提示'), (BLANK.ocr, '点击空白处继续领取', '继续提示'),
+                                    (BLANK.ocr, '点击空白处关闭', '继续提示'), (START.ocr, '回合结束', '标题')):
+                state = step(raw, texts={**good, box: text})
+                self.assertEqual((state['page'], state['gap']), ('unknown', ('回合开始页', lack)), text)
+
+
+class StillRefusedTests(unittest.TestCase):
+    def refuse(self, raw, gap=None, **kw):
+        state = step(raw, **kw)
+        self.assertEqual((state['page'], state.get('gap')), ('unknown', gap))
+
+    def test_any_other_character_or_no_words(self):
+        for kind, place in (('round', '回合开始页'), ('win', '回合胜利页')):
+            for order in (None, (0, 1, 2, 3, 4, 5, 5), (0, 1, 2, 3, 4, 6, 6), (0, 0, 2, 3, 4, 5, 6), (0, 1, 3, 3, 4, 5, 6),
+                          (1, 0, 2, 3, 4, 5, 6)):
+                with self.subTest(kind, order=order):
+                    self.refuse(page(kind, .70, order=order), (place, '继续提示'))
+            self.refuse(page(kind, .70, strength=.2), (place, '继续提示'))        # 还在淡入
+            page.cache_clear()
+
+    def test_other_titles_in_the_same_lettering(self):
+        for order in ((0, 1, 2, 2), (0, 1, 3, 3), (0, 0, 2, 3), (1, 1, 2, 3)):
+            frame = page('round', .97, 1.).copy()
+            image, x, y = template('start')
+            for to, source in enumerate(order):
+                (a, b), (c, d) = START.columns[to], START.columns[source]
+                frame[y:y+61, x+a:x+b] = cv2.resize(image[:, c:d], (b-a, 61))
+            with self.subTest(order=order):
+                self.assertGreater(score(frame, 'start', START), START.near)
+                self.refuse(frame, ('回合开始页', '标题'))
+
+    def test_limits_are_pinned(self):
+        for line in (BLANK, START):
+            x, y = line.centre
+            for seen, wanted in (((line.edge+.01, .16, (x, y)), True), ((line.edge-.01, .9, (x, y)), False),
+                                 ((.9, .14, (x, y)), False), ((.9, .9, (x+12, y-8)), True), ((.9, .9, (x+13, y)), False),
+                                 ((.9, .9, (x, y+9)), False), (None, False)):
+                with self.subTest(line.text, seen=seen), patch.object(vine_prompt, 'lettering', new=lambda *a: seen):
+                    self.assertIs(vine_prompt.lettering_confirmed(None, line), wanted)
+
+    def test_page_marks_keep_their_own_thresholds(self):
+        self.refuse(page('round', .70, drop=('goal',)))                 # 没有对手得分栏，标题也只是接近
+        self.refuse(page('round', .97, 1., drop=('goal',)), ('回合开始页', '对手得分'))
+        self.refuse(page('round', .97, drop=('goal',)))                 # 没有得分栏时不用第二份证据补标题
+        self.refuse(page('round', .97, drop=('start',)), ('回合开始页', '标题'))
+        self.refuse(page('round', .70, drop=('start',)), ('回合开始页', '标题'))
+        self.refuse(page('round', .70, drop=('start', 'blank')))        # 只有对手得分栏
+        self.refuse(page('win', .70, drop=('win_banner',)))
+        self.refuse(page('win', .97, drop=('win_clue',)))
+        self.refuse(page('round', .97, drop=('goal', 'start')))         # 只有提示文字
+
+    def test_popups_shop_and_final_choice(self):
+        for kind in RESULT:
+            with self.subTest(kind):
+                self.assertEqual(step(page(kind, .70, extra=('notice',)))['page'], 'stuck')
+                self.refuse(page(kind, .70, extra=('rule',)),
+                            ('回合胜利页', '继续提示') if kind == 'win' else None)
+        # 商店等其他页面出现同一句话：没有本页标志，仍按商店处理。
+        shop = page('win', .70, drop=('win_banner', 'win_clue'), extra=('shop', 'refresh', 'next'))
+        self.assertEqual(step(shop)['page'], 'shop')
+        final = {(602, 930, 804, 1005): '结算', (1100, 935, 1340, 1007): '红藤尽头'}
+        for order in (None, tuple(range(7))):
+            state = step(page('win', .70, order=order), texts=final)
+            self.assertEqual((state['page'], state['click']), ('win_settle', (700, 970)))
+
+    def test_position_floor_and_missing_template(self):
+        frame = page('win', .70)
+        moved = frame.copy()
+        moved[911:1012, 780:1160] = np.roll(frame[911:1012, 780:1160], 16, axis=1)
+        self.refuse(moved, ('回合胜利页', '继续提示'))
+        with patch.object(vine_prompt, 'template_image', new=lambda *a: None):
+            vine_prompt._glyphs.cache_clear()
+            try:
+                self.refuse(frame, ('回合胜利页', '继续提示'))
+            finally:
+                vine_prompt._glyphs.cache_clear()
+        plain = np.full((1080, 1920, 3), 25, np.uint8)
+        for key in ('win_banner', 'win_clue'):
+            paste(plain, key)
+        with patch.object(vine, 'lettering_confirmed', new=lambda *a: self.fail('整块得分过低时不应再核对')):
+            self.refuse(plain, ('回合胜利页', '继续提示'))
+
+
+class PixelScene(Scene):
+    """整张画面按像素识别的场景。"""
+
+    def __init__(self, raw):
+        super().__init__()
+        self.base, self.seen = raw, {}
+
+
+def kept(scene, key, work):
+    """同一张合成画面反复读取时结果相同，只算一次。"""
+    return scene.seen[key] if key in scene.seen else scene.seen.setdefault(key, work())
+
+
+class MixedFeatures(Features):
+    def find_feature(self, frame, name, **kw):
+        scene = self.scene_of(frame)
+        if hasattr(scene, 'seen'):
+            return kept(scene, (name, *sorted(kw.items())), lambda: (
+                FEATURES.find_feature(frame, name, **kw) if FEATURES.feature_exists(name) else []))
+        return super().find_feature(frame, name, **kw)
+
+
+END = Scene(marks={'notice': .95})
+SHOP = Scene(marks={'shop': .9, 'refresh': .9, 'next': .9})
+CLICKS = {'shop': ('activity_shop', (1197, 969)), 'round': ('activity_round', CONTINUE),
+          'win': ('activity_round_win', CONTINUE), 'hand': ('activity_hand', (1117, 692))}
+
+
+def hand():
+    scene = Scene(H0, (0, 1, 2), dict(AFTER, size=.9, play=.9, a4=.93, d3=.9))
+    scene.base[675:705, 1101:1141] = 200        # 出牌按钮亮起
+    return scene
+
+
+class Flow(Harness):
+    """每次点击后先是旧画面 stay 秒、过场 1 秒，再到下一页。hover(页名, 第几次复核) 可替换复核帧。"""
+
+    def __init__(self, test, pages, *, stay=.3, hover=None, size=(1920, 1080), **kw):
+        super().__init__(test, None, size=size, **kw)
+        self.native.point = None
+        self.executor.feature_set = MixedFeatures(self.scene_of)
+        self.scenes = {'shop': SHOP, 'hand': hand(), 'end': END,
+                       'round': PixelScene(page('round', .70)), 'win': PixelScene(page('win', .70))}
+        self.pages, self.at, self.left, self.stay = pages, 0, None, stay
+        self.hover, self.looks = hover, 0
+
+    def current(self):
+        name = self.pages[min(self.at, len(self.pages)-1)]
+        if self.native.point is not None and self.hover:
+            self.looks += 1
+            other = self.hover(name, self.looks)
+            if other:
+                return self.scenes.get(other) or other
+        if self.left is not None:
+            gone = self.clock.now-self.left
+            if gone < self.stay:
+                return self.scenes[self.pages[self.at-1]]
+            if gone < self.stay+1:
+                return Scene()
+        return self.scenes[name]
+
+    def click(self, key, point, guard):
+        self.native.point = point
+        try:
+            guard()
+        finally:
+            self.native.point = None
+        self.inputs.append((key, point))
+        self.at, self.left = self.at+1, self.clock.now
+
+    def make_player(self):
+        self.player = vine.Player()
+        self.player.strategy.decide = play_choice
+        return self.player
+
+    def run(self):
+        check = vine.lettering_confirmed
+
+        def cached(frame, line):
+            return kept(self.scene_of(frame), line, lambda: check(frame, line))
+        with patch.object(vine, 'lettering_confirmed', new=cached):
+            return super().run()
+
+
+class FlowTests(unittest.TestCase):
+    def tearDown(self):
+        page.cache_clear()
+
+    def play(self, *pages, **kw):
+        flow = Flow(self, (*pages, 'end'), **kw)
+        self.assertIn('确认提示', flow.run())
+        self.assertEqual(flow.inputs, [CLICKS[name] for name in pages])
+        return flow
+
+    def test_rounds_continue_from_any_page_with_one_click_each(self):
+        cycle = ('shop', 'round', 'hand', 'win')
+        for first in range(4):
+            order = cycle[first:]+cycle[:first]+cycle[first:first+1]
+            with self.subTest(start=order[0]):
+                self.play(*order)
+        self.play('round', 'hand', 'win', 'shop', size=QHD)
+        # 页面停留 2 秒才切换也不补点。
+        self.play('win', 'shop', 'round', 'hand', stay=1.5)
+
+    def test_same_pages_stopped_before(self):
+        for first in ('round', 'win'):
+            with self.subTest(first), patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
+                flow = Flow(self, (first, 'end'))
+                result = flow.run()
+                self.assertEqual(flow.inputs, [])
+                self.assertIn('继续提示未确认' if first == 'win' else '停止', result)
+
+    def test_recheck_uses_a_new_frame_and_never_clicks_a_changed_page(self):
+        for first in ('round', 'win'):
+            for other in ('hand', 'shop'):
+                with self.subTest(first, other=other):
+                    flow = Flow(self, (first, 'end'), hover=lambda name, n, other=other: other)
+                    with self.assertRaisesRegex(RuntimeError, '点击前复核未通过'):
+                        flow.run()
+                    self.assertEqual(flow.inputs, [])
+            faded = PixelScene(page(first, .70, strength=.2))
+            with self.subTest(first, hint='闪一下'):
+                flow = self.play(first, hover=lambda name, n: faded if n == 1 else None)
+                self.assertEqual(flow.looks, 2)
+            with self.subTest(first, hint='一直没有'):
+                flow = Flow(self, (first, 'end'), hover=lambda name, n: faded)
+                result = flow.run()
+                self.assertEqual(flow.inputs, [])
+                self.assertIn('继续提示未确认（发送前复核 3 次未通过），未点击', result)
+                self.assertIsNotNone(failure.known_cause(result))
+
+    def test_starting_on_a_known_page_never_navigates(self):
+        from src.daily_flow.modules import activity_nav
+        flow = Flow(self, ('win', 'end'))
+        flow.scenes['win'] = PixelScene(page('win', order=None))
+        with patch.object(activity_nav, 'observe', new=lambda *a: self.fail('已认出提示页时不应导航')):
+            self.assertIn('继续提示未确认', flow.run())
+        self.assertEqual(flow.inputs, [])
+
+    def test_stop_says_which_page_and_what_is_missing(self):
+        cases = (('win', dict(order=None), '回合胜利页', '继续提示'), ('round', dict(order=None), '回合开始页', '继续提示'),
+                 ('round', dict(target=.97, drop=('start',)), '回合开始页', '标题'),
+                 ('round', dict(target=.97, title=1., drop=('goal',)), '回合开始页', '对手得分'))
+        for kind, change, place, lack in cases:
+            for lead in ((), ('hand',)) if kind == 'win' else ((), ('shop',)):
+                with self.subTest(place, lack=lack, lead=lead):
+                    flow = Flow(self, (*lead, kind, 'end'))
+                    flow.scenes[kind] = PixelScene(page(kind, **change))
+                    result = flow.run()
+                    self.assertEqual(flow.inputs, [CLICKS[name] for name in lead])
+                    self.assertRegex(result, f'^红藤{place}已出现，{lack}未确认（已等 [0-9]+ 秒），未点击，停止操作$')
+                    self.assertLess(flow.clock.now, 35)         # 等待上限不变
+                    self.assertTrue(any(f'{place}已出现，{lack}未确认' in s for s in flow.statuses()))
+                    cause = failure.known_cause(result)
+                    self.assertIn(f'没有确认{lack}', cause.reason)
+                    self.assertNotIn('手牌', cause.reason)
+
+
+class ReplayPromptTests(unittest.TestCase):
+    def test_report_gives_both_proofs_without_names(self):
+        frames = [page(kind, target, size=size) for kind, target, size in REPORTED] + [page('win', .70, order=None)]
+        with tempfile.TemporaryDirectory() as folder:
+            for i, frame in enumerate(frames):
+                cv2.imwrite(str(Path(folder, f'private-{i}.png')), frame)
+            Path(folder, 'private-9.png').write_bytes(b'no')
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(replay.main(['vine-prompt', folder], features=FEATURES), 0, err.getvalue())
+            self.assertNotIn(folder, out.getvalue())
+        self.assertNotIn('private', out.getvalue())
+        rows = json.loads(out.getvalue())['images']
+        for row, name in zip(rows, ('回合开始页', '回合胜利页', '回合胜利页')):
+            self.assertEqual((row['改前']['判定'], row['改后']['判定']), ('unknown', name))
+            self.assertLess(row['证据']['继续提示']['得分'], .76)
+            self.assertTrue(row['证据']['继续提示字样']['成立'])
+        self.assertEqual(rows[1]['改前']['原因'], '像回合胜利页，缺少继续提示')
+        self.assertEqual(rows[3]['改后'], {'判定': 'unknown', '原因': '像回合胜利页，缺少继续提示'})
+        self.assertIn('错误', rows[4])
+
+    def test_real_feature_set(self):
+        try:
+            import ok.feature.FeatureSet  # noqa: F401
+        except ImportError:
+            self.skipTest('需要 ok-script')
+        with tempfile.TemporaryDirectory() as folder:
+            cv2.imwrite(str(Path(folder, 'a.png')), page('round', .70, size=QHD))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(replay.main(['vine-prompt', folder]), 0, err.getvalue())
+        text = out.getvalue()
+        self.assertEqual(json.loads(text[text.index('{'):])['images'][0]['改后']['判定'], '回合开始页')
+
+
+if __name__ == '__main__':
+    unittest.main()

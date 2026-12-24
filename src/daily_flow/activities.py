@@ -119,6 +119,11 @@ def _vine_win_stage(hit):
     return '横幅或线索未齐' if banner or clue else '等待演出'
 
 
+def _vine_gap(state):
+    """已认出回合开始页或回合胜利页、只差一项证据时的说明（#241）；其他画面为空。"""
+    return '{}已出现，{}未确认'.format(*state['gap']) if state.get('gap') else ''
+
+
 def point_allowed(mode, page, point):
     x,y = point
     if mode == 'vine' and page == 'hand' and y in (780, 938, 965):
@@ -268,6 +273,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     stage_selection_sent = False
     waiting_animation = False
     exit_block = None
+    page_gap = ''
     shop_checked = False
     played = False
     checked = False
@@ -396,6 +402,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.info_set('牌局状态', f'结算页暂不退出：{exit_block}，期间不点击' if exit_block
                           else '结算页画面已变化，继续核对')
             waiting_animation = bool(exit_block)
+        if mode == 'vine' and _vine_gap(state) not in ('', page_gap):
+            page_gap = _vine_gap(state)
+            task.info_set('牌局状态', f'{page_gap}，期间不点击')
+            waiting_animation = True
         if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
             # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
             vine_new_game_started = False
@@ -550,7 +560,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），读取新帧复核 {budget}，期间不点击')
             task.sleep(.3)
             continue
-        if starting and page == 'unknown' and not state.get('reason'):
+        if starting and page == 'unknown' and not state.get('reason') and not state.get('gap'):
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
                 status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
@@ -667,6 +677,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         guard()
                         # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
                         save(name='红藤未识别', frame=frame)
+                    if state.get('gap'):
+                        # 不是手牌超时：页面已认出，写明缺哪一项（#241）。
+                        return f'红藤{_vine_gap(state)}（已等 {now-changed:.0f} 秒），未点击，停止操作'
                     if partial_hand and rereads < reread_limit and redeal_late(now):
                         return redeal_stop()
                     if hand_timeout:
@@ -978,7 +991,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                     native.click_client('activity_'+page, point, coffee_guard)
                 elif (advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle')
-                      or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge', 'round_win'))):
+                      or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge', 'round', 'round_win'))):
                     def still_on_page():
                         guard()
                         if page == 'hand' and redeal_late(monotonic()):
@@ -1041,10 +1054,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             if current != state or current.get('again') != point or label != '重新挑战':
                                 raise RuntimeError('红藤结算按钮变化，未重开')
                             return
-                        if (page == 'round_win' and not same_entry_action(state, current)
-                                and current.get('page') in ('round_win', 'unknown', 'transition')):
+                        if (page in ('round', 'round_win') and not same_entry_action(state, current)
+                                and current.get('page') in (page, 'unknown', 'transition')):
                             # 提示闪动或位置微移：本次不点、继续观察；确认换成其他页才按原规则停止。
-                            raise _VineRecheckMiss()
+                            raise _VineRecheckMiss(f"{current['gap'][1]}未确认" if current.get('gap') else '')
                         if (page in ('challenge', 'stage') and current.get('page') == 'unknown'
                                 and current.get('unconfirmed') and current.get('where') == page):
                             # 入口页发送前复核遇到单帧证据暂缺（#61）：本次不点，按同一上限继续观察。
