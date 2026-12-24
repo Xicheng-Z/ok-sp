@@ -96,6 +96,13 @@ class ReadingTests(unittest.TestCase):
             with self.subTest(name=name, other=other):
                 self.assertEqual((ui.same(name, other), ui.same(other, name)), (same, same))
 
+    def test_all_names_seen_on_the_board_are_told_apart(self):
+        names = ['堕落大哥', '神秘来宾', '放贷者哈曼特', '公司经理马克', '邪恶偷窥者', '非法债主“狼来了”', '安保部员“铁心多莉”', '劫匪头目“银刃”',
+                 '自律机械“玩耍杰克”', '安保队长“西格玛”', '长刀专家“红心”', '扫除专家“终结者”', '吞噬者“强食”', '校园乱党“叛逆三人组”', ui.SECRET]
+        misread = [('邪惡偷窥者', '邪恶偷窥者'), ('安保队张“西格玛”', '安保队长“西格玛”'), ('长刀专家“红心', '长刀专家“红心”')]   # 实际读错过的
+        for seen, name in [*zip(names, names), *misread]:
+            self.assertEqual([other for other in names if ui.same(seen, other)], [name])
+
     def test_tilted_names_are_levelled_before_reading(self):
         """框架会丢掉太斜的字：告示板第一格的名字往右上斜约 14 度，以前一直读不到。"""
         x0, y0, x1, y1 = ui.SLOT_AREAS[0]
