@@ -197,8 +197,8 @@ def _client_item(s, ready):
     detail = f'{w}×{h}，宽高比 {_ratio(size)}'
     if reason:
         return Item('client', '客户区尺寸', FAIL, f'{detail}；{reason}',
-                    '在游戏设置里改为 16:9、无黑边的窗口或全屏，尺寸在 1280×720 至 3840×2160 之间，'
-                    '然后重新检测。助手不会改动分辨率。')
+                    '点开始后助手会自动把游戏窗口改成 16:9。也可以自己在游戏设置里改为 16:9、无黑边的窗口或全屏，'
+                    '尺寸在 1280×720 至 3840×2160 之间，然后重新检测。')
     return Item('client', '客户区尺寸', PASS, detail)
 
 

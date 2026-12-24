@@ -47,7 +47,12 @@ class Assist(TriggerTask):
     def picture(self):
         from src.resolution import normalize_frame, unsupported_reason
         frame = self.frame
-        if frame is None or unsupported_reason(frame.shape[:2][::-1]):
+        if frame is None:
+            return None
+        if unsupported_reason(frame.shape[:2][::-1]):
+            from src.windows import fix_live_size
+            self._bound = False  # 窗口尺寸变了，接手前重新核对
+            fix_live_size()
             return None
         frame = normalize_frame(frame)
         self.executor.feature_set.check_size(frame)
