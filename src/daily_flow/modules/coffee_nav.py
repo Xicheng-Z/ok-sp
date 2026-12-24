@@ -1,6 +1,6 @@
 """简中 PC 咖啡工坊地图与到店导航。仅返回当前画面的动作，交互由原 Player 接管。"""
 
-from src.daily_flow.modules.training_reward_vision import f_prompt, key_inside
+from src.daily_flow.modules.training_reward_vision import key_inside
 
 NEEDS = tuple('coffee_nav_' + key for key in (
     'map', 'location', 'pin', 'travel', 'cup', 'counter', 'cup_near', 'counter_near',
@@ -18,26 +18,28 @@ KEY_BOX, HINT_BOX = (903, 529, 982, 600), (986, 526, 1170, 602)
 
 
 def enter_prompt(frame, task, hit):
-    """柜台前的「F 咖啡工坊」，返回 (F 键, 文字) 的位置。导航停步和进店按 F 共用，免得一边认得、一边认不得。
+    """柜台前的「F 咖啡工坊」，返回 F 键的位置。导航停步和进店按 F 共用，免得一边认得、一边认不得。
 
-    整块模板带着透出来的背景，图标和字的间距随分辨率也差一点：4K、2K 只有 0.91～0.92，缩到 720p 时 F 键 0.89。
-    差一点到 0.90 的，再单看键帽内部和「工坊」两个字，门槛 0.93：各种尺寸都在 0.94 以上，别的提示最高 0.51。"""
-    def lettering(frame):
+    整块模板带着透出来的背景，字的大小和笔画也随窗口变：4K、2K 有 0.91～0.95，真实的 720p 窗口只有 0.86。
+    不到 0.90 的，F 键改比键帽内部，文字直接读：720p 到 4K 都读得出「咖啡工坊」，别的提示读出来是别的字。"""
+    from src.daily_flow.ocr import read_region_words
+    key = hit('coffee_enter_key', *KEY_BOX, threshold=.90)
+    if not key:
         features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-        feature = getattr(features, 'feature_dict', {}).get('sp_auto_coffee_enter_hint')
-        return feature is not None and key_inside(frame, feature.mat, HINT_BOX, slice(8, 36), slice(90, 134))
-
-    def find(name, box, near, inside):
-        point = hit(name, *box, threshold=.90)
-        if not point and (point := hit(name, *box, threshold=near)) and not inside(frame):
-            return None
-        return point
-
-    key = find('coffee_enter_key', KEY_BOX, .78, f_prompt)
-    hint = key and find('coffee_enter_hint', HINT_BOX, .85, lettering)
-    if (hint and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
-            and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
-        return key, hint
+        feature = getattr(features, 'feature_dict', {}).get('sp_auto_coffee_enter_key')
+        if feature is not None and key_inside(frame, feature.mat, KEY_BOX, slice(4, 30), slice(8, 34)):
+            key = hit('coffee_enter_key', *KEY_BOX, threshold=.78)
+    if not key:
+        return None
+    x, y = key
+    hint = hit('coffee_enter_hint', *HINT_BOX, threshold=.90)
+    if hint:
+        named = abs(y-hint[1]) <= 5 and 128 <= hint[0]-x <= 141
+    else:   # 和 F 键同一行，从竖线右边读到最后一个字后面
+        named = (callable(getattr(task, 'ocr', None))
+                 and read_region_words(frame, task, x+109, y-24, x+215, y+24) == ('咖啡工坊',))
+    if named and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175:
+        return key
     return None
 
 

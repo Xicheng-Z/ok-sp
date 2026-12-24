@@ -55,32 +55,37 @@ class CoffeeNavTests(unittest.TestCase):
         self.assertEqual(self.step(prompt), ('ready', None))
         self.assertIsNone(self.step(prompt | {'coffee_enter_hint': (1080, 583)}))
 
-    def test_navigation_and_entry_agree_on_a_prompt_just_below_the_template_limit(self):
-        """缩到 720p 的得分：整块模板差一点到 0.90。原来导航认得、停在柜台前，进店却一直认不得。"""
+    def test_navigation_and_entry_agree_on_a_prompt_below_the_template_limit(self):
+        """真实 720p 窗口的得分：两块模板都只有 0.86。导航停在柜台前，进店也要认得：F 键比键帽内部，文字直接读。"""
         import cv2
         from pathlib import Path
         from types import SimpleNamespace as NS
         from src.daily_flow.modules.coffee import Player
-        folder = Path(__file__).resolve().parents[1]/'assets/templates'
-        key, hint = (cv2.imdecode(np.fromfile(folder/f'sp_auto_coffee_enter_{name}.png', np.uint8), cv2.IMREAD_COLOR)
-                     for name in ('key_1920x1080_924_546', 'hint_1920x1080_1012_544'))
-        areas = (slice(546, 581), slice(924, 966)), (slice(544, 587), slice(1012, 1147))
-        self.frame[areas[0]], self.frame[areas[1]] = key, hint
-        seen = {'hud_h': ((335, 55), .95), 'coffee_enter_key': ((945, 564), .88), 'coffee_enter_hint': ((1080, 566), .89)}
+        path = Path(__file__).resolve().parents[1]/'assets/templates/sp_auto_coffee_enter_key_1920x1080_924_546.png'
+        key = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        cap = slice(546, 581), slice(924, 966)
+        self.frame[cap] = key
+        self.frame[552:568, 1058:1076] = 235
+        seen = {'hud_h': ((335, 55), .95), 'coffee_enter_key': ((945, 564), .86), 'coffee_enter_hint': ((1080, 566), .86)}
+
         def hit(name, x, y, r, b, threshold=.9):
             point, score = seen.get(name, (None, 0))
             return point if score >= threshold else None
-        task = NS(executor=NS(feature_set=NS(feature_dict={'sp_auto_coffee_enter_hint': NS(mat=hint)})))
-        def pages(frame):
+
+        def pages(frame, words):
+            task = NS(executor=NS(feature_set=NS(feature_dict={'sp_auto_coffee_enter_key': NS(mat=key)})),
+                      ocr=lambda **_: [NS(name=words)])
             player = Player()
-            return [player.step(frame, task, hit)['page'] for _ in range(3)]
-        self.assertEqual(nav.step(self.frame, task, hit), ('ready', None))
-        self.assertEqual(pages(self.frame), ['transition', 'enter', 'unknown'])
-        for area in areas:      # 键或字对不上时，两边都不认
-            other = self.frame.copy()
-            other[area] = other[area][:, ::-1]
-            self.assertIsNone(nav.step(other, task, hit))
-            self.assertEqual(pages(other), ['unknown']*3)
+            return nav.step(frame, task, hit), [player.step(frame, task, hit)['page'] for _ in range(3)]
+
+        self.assertEqual(pages(self.frame, '咖啡工坊'), (('ready', None), ['transition', 'enter', 'unknown']))
+        other = self.frame.copy()
+        other[cap] = other[cap][:, ::-1]
+        dark = self.frame.copy()
+        dark[552:568, 1058:1076] = 150      # 还在淡入
+        for frame, words in ((self.frame, '红藤秘弈'), (other, '咖啡工坊'), (dark, '咖啡工坊')):
+            with self.subTest(words=words):
+                self.assertEqual(pages(frame, words), (None, ['unknown']*3))
 
     def test_counter_tracks_vertical_camera_shift_but_never_a_different_column(self):
         for suffix, x, y in [('',841,310), ('_near',822,288), ('',839,420)]:
