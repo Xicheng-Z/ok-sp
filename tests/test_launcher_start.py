@@ -70,8 +70,13 @@ class Element:
     def FindFirst(self, scope, condition):
         return next((e for e in self.walk() if condition(e)), None)
 
+    on_query = staticmethod(lambda: None)
+
     def GetCurrentPattern(self, _pattern):
-        return SimpleNamespace(QueryInterface=lambda _: SimpleNamespace(Invoke=self.invoke)) if self.invokable else None
+        def query(_interface):
+            self.on_query()
+            return SimpleNamespace(Invoke=self.invoke)
+        return SimpleNamespace(QueryInterface=query) if self.invokable else None
 
     def invoke(self):
         self.invoked += 1
@@ -823,6 +828,7 @@ class LastMomentTest(LauncherCase):
                     self.assertFalse(self.start())
                 self.assertGreaterEqual(len(calls), 2)
                 self.assertEqual(self.button.invoked, 0)
+                self.assertFalse(any('进入「开始游戏」调用' in line for line in self.stages()), self.stages())
 
     def test_f10_right_after_opening_taptap(self):
         self.on_open = lambda: (self.show(own_label()), setattr(self, 'pressed', True))
@@ -866,6 +872,183 @@ class LastMomentTest(LauncherCase):
         self.at(10, lambda: (self.close(), self.show(own_label(), hwnd=510)))
         self.assert_started()
         self.assertEqual(first.invoked, 0)
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class NoSlowStepBeforeTheCallTest(LauncherCase):
+    """最后核对与调用之间不能有慢操作：期间按 F10、取消、失焦等都不得再调用（#227）。"""
+
+    def tap_f10(self):
+        watch = self.listener.call_args.kwargs['win32_event_filter']
+        for message in (0x100, 0x101):
+            watch(message, SimpleNamespace(vkCode=0x79))
+
+    def replace_window(self):
+        self.world.processes[9999] = SimpleNamespace(exe=self.world.exe(TAPTAP_EXE), started=9.0)
+        self.world.windows[MAIN].pid = 9999
+
+    CHANGES = {
+        'F10 短按': tap_f10,
+        '取消': lambda self: setattr(self, 'cancelled', True),
+        '超时': lambda self: setattr(self.desktop, 'now', self.desktop.now + 500),
+        '失焦': lambda self: setattr(self.world, 'front', HELPER),
+        '换窗': replace_window,
+        '游戏启动': lambda self: setattr(self.world, 'game_process', True),
+    }
+
+    def test_change_inside_each_slow_step(self):
+        related, write = game_start._related_windows, game_start.StartLog.write
+        for make in (own_label, custom_button):
+            for name, change in self.CHANGES.items():
+                for place in ('窗口采样', '取得接口', '写日志'):
+                    with self.subTest(name, place=place, make=make.__name__):
+                        self.start_world(timeout=20)
+                        self.show(make())
+                        done = []
+
+                        def once():
+                            if not done:
+                                done.append(1)
+                                change(self)
+
+                        def scan(target):
+                            result = related(target)
+                            if place == '窗口采样':
+                                once()
+                            return result
+
+                        def log(log, text):
+                            write(log, text)
+                            if place == '写日志' and '进入「开始游戏」调用' in text:
+                                once()
+                        if place == '取得接口':
+                            self.button.on_query = once
+                        with patch.object(game_start, '_related_windows', scan), \
+                             patch.object(game_start.StartLog, 'write', log):
+                            self.assertFalse(self.start())
+                        self.assertEqual((done, self.button.invoked), ([1], 0))
+                        self.assertRegex(self.stages()[-1], '「开始游戏」未调用$')
+                        self.assertFalse(any('结果不明' in line or '正常返回' in line for line in self.stages()))
+                        if place == '写日志':
+                            self.assert_stages('进入「开始游戏」调用', '最后核对未通过，没有调用')
+
+    def test_game_or_launcher_starting_during_the_signature_check_opens_nothing(self):
+        for name in ('游戏', '启动器', '取消', 'F10 短按'):
+            with self.subTest(name):
+                self.start_world(timeout=20)
+                self.world.exe(NATIVE_EXE)
+                self.manager.config['pc_full_path'] = str(self.world.exe(
+                    'SilverPalaceLauncherCN/Silver Palace/SilverPalace/Binaries/Win64/' + GAME_EXE))
+                run = self.world.run_signature
+
+                def during(command, **options):
+                    if name == '启动器':
+                        self.world.processes[77] = SimpleNamespace(exe=self.world.exe(NATIVE_EXE), started=1.0)
+                    else:
+                        self.CHANGES.get(name, self.CHANGES['游戏启动'])(self)
+                    return run(command, **options)
+                with patch.object(subprocess, 'run', during):
+                    self.assertFalse(self.start())
+                self.assertEqual(self.opened, [])
+
+    def test_focus_loss_in_the_scan_allows_a_later_call(self):
+        related, done = game_start._related_windows, []
+
+        def scan(target):
+            if not done:
+                done.append(1)
+                self.world.front = HELPER
+                self.at(self.desktop.now + 5, lambda: setattr(self.world, 'front', MAIN))
+            return related(target)
+        self.show(custom_button())
+        with patch.object(game_start, '_related_windows', scan):
+            self.assert_started()
+        self.assertGreaterEqual(self.clicked_at, 5)
+
+    # 每种变化最后一次核对之后，到调用之前，只允许这些很快的查询。
+    QUICK = {'IsIconic', 'IsWindowEnabled', 'GetForegroundWindow', 'GetWindowThreadProcessId', 'stop'}
+
+    def test_change_at_every_call_before_the_button(self):
+        """在每一次 Win32、UIA、进程、日志和停止查询时触发变化。以后新增慢操作也会在这里失败。"""
+        calls, armed = [], []
+
+        def probe(name):
+            calls.append(name)
+            if armed == [len(calls)]:
+                armed.clear()
+                self.change()
+
+        def traced(name, function):
+            def call(*args, **kwargs):
+                probe(name)
+                return function(*args, **kwargs)
+            return call
+
+        def read(element, name):
+            if name.startswith('Current') or name in ('FindAll', 'FindFirst', 'GetCurrentPattern'):
+                probe(name)
+            return object.__getattribute__(element, name)
+        flags = SimpleNamespace(stop=False)
+        changes = {
+            '停止': (lambda: setattr(flags, 'stop', True), lambda: setattr(flags, 'stop', False)),
+            '失焦': (lambda: setattr(self.world, 'front', HELPER), lambda: setattr(self.world, 'front', MAIN)),
+            '换窗': (self.replace_window, lambda: setattr(self.world.windows[MAIN], 'pid', MAIN + 1000)),
+            '游戏启动': (lambda: setattr(self.world, 'game_process', True),
+                     lambda: setattr(self.world, 'game_process', False)),
+        }
+        for module, names in (('win32gui', ('EnumWindows', 'IsWindowVisible', 'IsIconic', 'IsWindowEnabled',
+                                            'GetAncestor', 'GetWindow', 'GetClassName', 'GetWindowText',
+                                            'GetForegroundWindow', 'WindowFromPoint')),
+                              ('win32process', ('GetWindowThreadProcessId',)), ('psutil', ('Process', 'process_iter'))):
+            for name in names:
+                setattr(sys.modules[module], name, traced(name, getattr(sys.modules[module], name)))
+        for make in (own_label, custom_button):
+            self.world.windows.clear()
+            self.show(make())
+            button = self.button
+            button.on_invoke = lambda: probe('Invoke')
+            button.CurrentBoundingRectangle.right, button.CurrentBoundingRectangle.bottom = 106, 106
+            Element.on_query = staticmethod(lambda: probe('QueryInterface'))
+            self.addCleanup(setattr, Element, 'on_query', staticmethod(lambda: None))
+
+            def attempt(change=None, at=0):
+                """新的一次启动，在第 at 次查询时触发变化；返回启动对象。"""
+                calls.clear()
+                button.invoked = 0
+                if change:
+                    self.change = change
+                    armed[:] = [at]
+                play = game_start.LauncherPlay(log=lambda text, important=False: probe('log'))
+                play._signed = signed
+                play.poll(stop)
+                armed.clear()
+                return play
+
+            def stop():
+                probe('stop')
+                return flags.stop
+            signed = {}
+            with patch.object(Element, '__getattribute__', read):
+                attempt()
+                total = calls.index('Invoke')
+                self.assertGreater(total, 60)
+                self.assertIn('QueryInterface', calls)
+                for name, (change, undo) in changes.items():
+                    missed = []
+                    for at in range(1, total + 1):
+                        play = attempt(change, at)
+                        if button.invoked:
+                            missed.append(calls[at - 1:calls.index('Invoke')])
+                            self.assertLessEqual(set(missed[-1]), self.QUICK, (make.__name__, name, at))
+                        else:
+                            self.assertFalse(play.attempted, (name, at))
+                            self.assertNotIn(play.state, ('uncertain', 'invoked'))
+                        undo()
+                        if not button.invoked:      # 恢复正常后，同一次启动仍可调用一次
+                            self.desktop.now += 2
+                            play.poll(stop)
+                            self.assertEqual(button.invoked, 1, (name, at))
+                    self.assertLessEqual(len(missed), 6, (name, missed))
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
@@ -1595,7 +1778,7 @@ class DiagnosticTest(LauncherCase):
         self.assertNotIsInstance(launcher_check.LauncherCheck(), game_start.LauncherPlay)
         self.assertNotIn('Invoke(', Path(launcher_check.__file__).read_text(encoding='utf-8'))
         with self.assertRaises(NotImplementedError):
-            game_start.LauncherGate()._act(None, API)
+            game_start.LauncherGate()._act(None, lambda: True)
         queried = []
         self.show(custom_button())
         self.button.GetCurrentPattern = lambda _: SimpleNamespace(

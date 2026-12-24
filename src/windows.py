@@ -428,6 +428,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         if verify_client(_visible_game()) != target or window.hwnd != target.hwnd:
             reason = '窗口身份已变化，等待再次核验。'
             return
+        if cancelled():  # 上面核对窗口期间也可能按下 F10 或取消
+            return
         confirmed = target
         if sizing.requested is not None:
             controller.resize_to_requested_size()
@@ -500,7 +502,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     log('正在打开启动器')
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
-                        desktop, psutil.process_iter(['name']), dispatch,
+                        desktop, lambda: psutil.process_iter(['name']), dispatch,
                         game_path=manager.config.get('pc_full_path'),
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )

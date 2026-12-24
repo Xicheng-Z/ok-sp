@@ -84,8 +84,13 @@ class StartError(RuntimeError):
 
 
 def request_start(desktop, processes, open_url, *, game_path=None, open_launcher=None):
-    """仅请求一次正常启动。已有客户端或启动器时，不再启动第二个。"""
-    for proc in processes:
+    """仅请求一次正常启动。已有客户端或启动器时，不再启动第二个。
+
+    processes 可以是函数，在签名核验之后才查询进程。"""
+    # 签名核验可能要几秒，先做；期间游戏或启动器自己启动的，由后面的进程检查发现。
+    launcher = native_launcher(game_path) if open_launcher else None
+    trusted = trusted_native_launcher(launcher) if launcher is not None else None
+    for proc in processes() if callable(processes) else processes:
         name = (proc.info.get('name') or '').casefold()
         if name == GAME_EXE.casefold():
             return '检测到游戏进程，等待游戏窗口。'
@@ -100,9 +105,7 @@ def request_start(desktop, processes, open_url, *, game_path=None, open_launcher
             if not path or path.endswith(('/pc games/754910/taptap/launcher.exe',
                                           '/silverpalacelaunchercn/launcher.exe')):
                 return '启动器已在运行。请在启动器完成启动、登录或更新。'
-    launcher = native_launcher(game_path) if open_launcher else None
     if launcher is not None:
-        trusted = trusted_native_launcher(launcher)
         if trusted is None:
             raise StartError('没能完成白银之城官方启动器的签名核验，未启动。请稍后重试，或从官方入口打开游戏。',
                              '没能完成启动器签名核验')
@@ -486,8 +489,11 @@ class LauncherGate:
         self._signed = {}
         self._seen = None
 
-    def _act(self, pattern, api):
-        """全部通过后执行。pattern 是未转换的通用接口，本身不能触发按钮。"""
+    def _prepare(self, pattern, api):
+        """最后复核之前要做的慢操作，结果交给 _act。只读诊断没有。"""
+
+    def _act(self, prepared, confirm):
+        """全部通过后执行，返回是否已执行。confirm 是紧挨着执行的最后核对。"""
         raise NotImplementedError
 
     @property
@@ -568,19 +574,29 @@ class LauncherGate:
         pattern = button.GetCurrentPattern(api.UIA_InvokePatternId)
         if not pattern or not pattern.QueryInterface(api.IUIAutomationInvokePattern):
             return self._wait('no_invoke')
+        prepared = self._prepare(pattern, api)
+        # 以下到 _act 之间不能再加慢操作：期间的 F10、取消或失焦会漏掉。
         # 调用前全部重查：按钮文字未变、没有弹窗、未被遮挡，启动器窗口没有增减或变化，游戏未启动，仍在前台。
         self._at('调用前复核')
         if not self._ready(root, button, automation, api, target):
             return False
         if _launcher_windows() != self._seen:
             return self._wait('changed')
+        if not self._confirm(target, stop):
+            return False
+        return self._act(prepared, lambda: self._confirm(target, stop))
+
+    def _confirm(self, target, stop):
+        """游戏未启动，仍是同一个窗口和进程，位于前台，没有停止请求。越快变化的越靠后查。"""
+        import win32process
         if _game_process_present():
             return self._wait('running')
+        if win32process.GetWindowThreadProcessId(target.hwnd)[1] != target.pid:
+            return self._wait('changed')
         if not self._in_front(target):
             return False
         if stop():
             return self._wait('interrupted')
-        self._act(pattern, api)
         return True
 
     def _select(self, root, automation, api):
@@ -714,13 +730,19 @@ class LauncherPlay(LauncherGate):
         self._wait(self._outcome)
         return self._outcome
 
-    def _act(self, pattern, api):
-        invoke = pattern.QueryInterface(api.IUIAutomationInvokePattern)
+    def _prepare(self, pattern, api):
         self._before = _related_windows(self.target)
-        self.attempted = True
+        return pattern.QueryInterface(api.IUIAutomationInvokePattern)
+
+    def _act(self, prepared, confirm):
         self.log(f'检查全部通过，进入「开始游戏」调用（{self.control}）', True)
+        if not confirm():  # 写日志期间也可能按下 F10、取消或失焦
+            self.log('最后核对未通过，没有调用「开始游戏」', True)
+            return False
+        self.attempted = True
         self._called_at = time.monotonic()
-        invoke.Invoke()
+        prepared.Invoke()
+        return True
 
     def _unread(self, detail):
         self._wait('uncertain' if self._outcome == 'uncertain' else 'after_unread', detail=detail)

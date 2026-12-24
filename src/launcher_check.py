@@ -28,8 +28,9 @@ class LauncherCheck(game_start.LauncherGate):
 
     passed = False
 
-    def _act(self, pattern, api):
+    def _act(self, prepared, confirm):
         self.passed = True
+        return True
 
 
 def run_steps():

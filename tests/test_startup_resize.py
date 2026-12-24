@@ -534,6 +534,27 @@ class ResizeGuardTest(StartHarness):
                 self.ctrl.check_device_error.assert_not_called()
                 self.assertIsNone(self.window._enforced_size)
 
+    def test_f10_while_checking_the_window_before_resizing(self):
+        """调窗前每次核对窗口身份时按下 F10，都不得再调窗。"""
+        def run(press_at=0):
+            desktop = self.build(SMALL, resize=FULL_HD)
+            identify, seen = self.live.Window.identify, []
+
+            def check(hwnd):
+                if not desktop.resizes:
+                    seen.append(1)
+                    if len(seen) == press_at:
+                        self.f10.return_value = True
+                return identify(hwnd)
+            with patch.object(self.live.Window, 'identify', check):
+                started = self.start()
+            return started, desktop.resizes, len(seen)
+        started, resizes, count = run()
+        self.assertTrue(started and resizes and count > 1)
+        for press_at in range(1, count + 1):
+            with self.subTest(press_at):
+                self.assertEqual(run(press_at)[:2], (False, []))
+
     def test_short_f10_tap_during_resize_is_latched(self):
         desktop = self.build(SMALL, resize=FULL_HD)
 
