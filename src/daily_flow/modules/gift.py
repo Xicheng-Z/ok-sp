@@ -289,6 +289,7 @@ class GiftRun:
     def sent(self, page, count):
         """点过「赠送」以后等到有结果，返回送完的页面。这里只会点掉「已获得」，不会再点「赠送」。
 
+        剩余次数减少了才算有结果；演完直接回到大世界时看不到次数，也算送出。
         好感升级时要多演约 17 秒，再弹出「已获得」等人点掉，可能不止一页。每点掉一页重新计时。"""
         def result(frame):
             if ui.received(frame, self.task):
@@ -299,7 +300,7 @@ class GiftRun:
             return HOME if self.place(frame) == HOME else None
         for _ in range(6):
             after = self.wait(result, 40, '没看到剩余次数减少')
-            if after == HOME:  # 演完直接回到了大世界，看不到次数
+            if after == HOME:
                 return ui.GiftPage(page.left-count, page.today-count, ())
             if after != 'received':
                 return after
