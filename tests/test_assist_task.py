@@ -76,6 +76,58 @@ class AssistTests(unittest.TestCase):
                 for _ in range(2):
                     task.run()
 
+    def test_qte_is_taken_on_first_sight(self):
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen = module.StoryAssist.seen
+        task = Story()
+        with patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module.qte, 'find', return_value=(600, 720)):
+            self.assertTrue(task.seen(None))
+        self.assertEqual(task._hits, 1)  # run 再加一次就够两次
+
+    def test_unfinished_qte_is_left_alone_until_the_disc_is_gone(self):
+        """真的跑 qte.play：放弃后外层再来多少轮都不接手，圆盘确认消失后才认下一个。"""
+        qte, now, shown, pressed = module.qte, [0.], [True], []
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen, run = module.StoryAssist.seen, module.StoryAssist.run
+
+            def engage(self, native, lease):
+                self.engaged += 1
+                def keys(names, seconds, guard, release_when=None):
+                    pressed.append(names)
+                    now[0] += seconds
+                    if release_when:  # 按住时照常看画面
+                        release_when()
+                return qte.play(self, SimpleNamespace(activity_keys=keys), lambda: None, lambda: None, (600, 720))
+        task = Story()
+        self.addCleanup(setattr, qte, '_left', None)
+        with patch.object(qte, 'monotonic', lambda: now[0]), patch.object(qte, 'yellow', return_value=False), \
+                patch.object(qte, 'find', side_effect=lambda _: (600, 720) if shown[0] else None), \
+                patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module, 'player_idle', return_value=5), patch.object(module, 'f10_down', return_value=False):
+            def rounds(count):
+                for _ in range(count):
+                    task.run()
+                    now[0] += .15
+            rounds(1)
+            self.assertEqual((task.engaged, task.info['状态']), (1, qte.GIVE_UP))
+            count = len(pressed)
+            rounds(20)
+            self.assertEqual((task.engaged, len(pressed)), (1, count))
+            shown[0] = False
+            rounds(1)  # 只是被火光盖住一下
+            shown[0] = True
+            rounds(3)
+            self.assertEqual(task.engaged, 1)
+            shown[0] = False
+            rounds(5)
+            shown[0] = True
+            rounds(1)
+            self.assertEqual(task.engaged, 2)
+
     def test_story_ends_only_after_control_is_back(self):
         class Story(Probe, module.StoryAssist):
             _skips = _control_since = _stuck_tick = None
@@ -83,7 +135,8 @@ class AssistTests(unittest.TestCase):
             run_loop = lambda self, *_, **__: 1
         task, now = Story(), [0.]
         with patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
-                patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control:
+                patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control, \
+                patch.object(module.qte, 'find', new=lambda _: None):
             def watch(shown, able, seconds):
                 button.return_value, control.return_value = (1. if shown else 0., None), able
                 for _ in range(int(seconds*5)):

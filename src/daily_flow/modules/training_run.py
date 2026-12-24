@@ -9,7 +9,7 @@ from src.resolution import supported_size
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
-from src.daily_flow.modules import combat, training_targets, training_options
+from src.daily_flow.modules import combat, energy_refill, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker
@@ -134,16 +134,20 @@ def configure(task, *, daily=False):
     # 旧配置没有此键，OK 补入 0，与原行为相同。
     task.default_config[RESERVE] = 0
     task.config_type[RESERVE] = {'min': 0, 'max': RESERVE_MAX}
+    task.default_config[energy_refill.LIMIT] = 0
+    task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
     if daily:
         task.default_config[training_options.AUTO] = False
         task.config_type[training_options.AUTO] = {'sub_configs': {True: [TARGET, ALLOW]}}
     descriptions = {
         RATE: '单倍 30 精力/场，双倍 60 精力/场。',
         RESERVE: '领奖后至少保留的精力，0 不预留。',
+        energy_refill.LIMIT: '精力不够打完计划场数时用稳定剂补，一瓶 60 精力。',
     }
     tips = {
         RATE: '新配置默认单倍，双倍需手动选择。已保存的选择保持不变。',
         RESERVE: '入场前按已核实余额再限场数，扣费后余额不低于预留。',
+        energy_refill.LIMIT: '每次运行分别计数，只用稳定剂，不用其他货币。用不出多一场时不用。队列暂不使用。',
     }
     if daily:
         descriptions.update({
@@ -1313,7 +1317,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 def open_session(task, native, lease, *, target, settings, navigable=False):
     """一次连续挑战的取帧与守卫。settings() 在设置变化时抛出；队列每项各开一次，识别与守卫不复制。
 
-    返回的 sample(reward=False, *, leaving=False)：leaving 只供独立队列在每次换副本（含第 1 项）的导航阶段使用，
+    返回的 sample(reward=False, *, leaving=False)：leaving 只供独立队列在每次换副本（含第 1 项）和读培养目标列表的导航阶段使用，
     把副本入口的交互提示或靠近画面改按大世界导航识别，不对该入口做任何操作；其他调用方不传。"""
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
@@ -1409,13 +1413,16 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
     return SimpleNamespace(sample=sample, guard=guard, turn_probe=arm_turn_probe)
 
 
-def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False):
+def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False,
+                 chosen=None, potions=None):
+    """chosen()：副本不来自下拉框时（如按培养目标选择），返回当前仍有效的目标，供运行中核对设置。
+    potions：本次运行已用的体力药，换副本再调用时传同一份。"""
     if target not in TARGETS:
         raise RuntimeError('当前历练目标未适配，未执行')
     task.info_set(TARGET, target)
 
     def settings():
-        if training_options.selected(task.config, daily=direct_only) != target:
+        if (chosen() if chosen else training_options.selected(task.config, daily=direct_only)) != target:
             raise RuntimeError('历练目标已变化，本轮停止')
         if cost(task) != original_rate or authorized(task) != original_allow:
             raise RuntimeError('历练倍率或授权变化，本轮停止')
@@ -1434,6 +1441,8 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         raise TrainingSkip('本轮精力预算低于单场费用，未入场' + ('' if direct_only else '；'+TAKEOVER_HINT))
     if prepare:
         prepare(task, native, lease, journal, session.sample, session.guard)
+    if original_allow:
+        energy_refill.before_training(task, native, journal, session.sample, session.guard, policy, potions)
     return run_rounds(policy, task, native, lease, journal, session.sample, session.guard, target=target,
                       receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe)
 

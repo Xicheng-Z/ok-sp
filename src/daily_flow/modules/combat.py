@@ -4,7 +4,7 @@ from threading import Event, Lock, Timer
 from types import SimpleNamespace
 
 import numpy as np
-from src.daily_flow.modules import fight_icon
+from src.daily_flow.modules import fight_icon, qte
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
@@ -877,6 +877,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     cleared = 0
     fight_began = mode_note = None
     read_dodge = slow_shown = False
+    qte_turn = False
 
     def guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
@@ -966,6 +967,20 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
                                 read_dodge=read_dodge, untimed=untimed)
+
+            qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
+            spot = qte.find(frame) if qte_turn else None
+            if spot:
+                attack_hold.stop()
+                decision.interrupt()
+                note = qte.play(task, native, lambda: gate.accept(task.next_frame(), task.executor,
+                                                                  client_size=native.size), guard, spot)
+                if note:
+                    task.info_set('状态', note)
+                if note == qte.GIVE_UP:  # 交给玩家，由外层等圆盘消失
+                    return note
+                last_seen, last_frame = monotonic(), None
+                continue
 
             hit = frame_hit(frame, features)
 

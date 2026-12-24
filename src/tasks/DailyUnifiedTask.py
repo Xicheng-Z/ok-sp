@@ -12,7 +12,7 @@ from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
 from src import task_settings
-from src.daily_flow.modules import combat, training_run
+from src.daily_flow.modules import combat, energy_refill, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
@@ -62,7 +62,7 @@ class DailyUnifiedTask(BaseTask):
             self, [training_run.training_options.AUTO],
             ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', combat.ATTACK, combat.OPTIONAL['parry'],
              combat.OPTIONAL['dodge'], '保存执行报告', training_run.RATE, training_run.BUDGET,
-             training_run.RESERVE, TIMEOUT],
+             training_run.RESERVE, energy_refill.LIMIT, TIMEOUT],
             descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。'},
             tips=combat.TIPS)
 
