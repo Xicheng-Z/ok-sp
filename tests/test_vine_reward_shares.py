@@ -282,16 +282,16 @@ class ClaimTests(SharesCase):
         for quantity, fee, count, left in (('8/8', '消耗:40', 10, 200), ('8/8', '消耗:40', 8, 200), ('10/15', '消耗:50', 10, 190),
                                            ('3/15', '消耗:15', 10, 225)):
             shares = int(quantity.split('/')[0])
-            for amount in (str(shares*5000), f'{shares*5000:,}', f'{shares*0.5:g}万', '×'+str(shares*5000), 'O', ''):
+            for amount in (str(shares*5000), f'{shares*5000:,}', f'{shares*0.5:g}万', '×'+str(shares*5000), '金币', ''):
                 with self.subTest(quantity=quantity, count=count, amount=amount):
                     game = self.game(self.claims(count), preview(quantity, fee), received(left, amount), after=['challenge'])
                     self.assertEqual([k for k in game.keys if k.startswith('vine_')], ['vine_claim'])
                     self.assertFalse(self.journal.has_pending())
                     self.assertEqual([v for k, v in game.infos if k in ('已核验领取', '本轮已核验行程消耗')],
-                                     [f'{shares}/{count}', shares*5])
+                                     [f'{shares}/{count}'+('' if amount not in ('金币', '') else '，其中 1 笔道具数量未读清'), shares*5])
                     if shares == count:
                         self.assertEqual(game.result, f'已核验领取 {count}/{count}，消耗 {count*5} 点空闲行程，末笔道具 {count*5000}'
-                                         if amount not in ('O', '') else
+                                         if amount not in ('金币', '') else
                                          f'已核验消耗 {count*5} 点空闲行程（{count}/{count} 份），其中 1 笔道具数量未读清')
 
     def test_allowance_is_reduced_by_verified_shares_across_games(self):
@@ -567,7 +567,7 @@ class ClaimTests(SharesCase):
         amounts = {1: {'5000': exact, '5,000': bad, '×5000': bad, 'x5000': bad, '30': bad, '4999': bad, '40000': bad,
                        '500O': bad, '50': bad, '': bad, '×': bad},
                    8: {'40000': exact, '40,000': exact, '4万': exact, '×40000': exact, 'x40000': exact, '30': bad, '39999': bad,
-                       '5000': bad, '4000O': bad, '4000': bad, '': unread, '×': unread}}
+                       '5000': bad, '4000O': bad, '4000': bad, 'OOOO': bad, '': unread, '×': unread}}
         for shares, cases in amounts.items():
             cost = shares*5
             for amount, wanted in cases.items():
@@ -581,7 +581,8 @@ class ClaimTests(SharesCase):
                         self.assertEqual(game.keys, ['vine_claim'])
                         self.assertEqual(self.journal.has_pending(), outcome == bad)
                         verified = [v for k, v in game.infos if k in ('已核验领取', '本轮已核验行程消耗')]
-                        self.assertEqual(verified, [] if outcome == bad else [f'{shares}/{shares}', cost])
+                        self.assertEqual(verified, [] if outcome == bad else [
+                            f'{shares}/{shares}'+('，其中 1 笔道具数量未读清' if outcome == unread else ''), cost])
                         if outcome == bad:
                             self.assertIn('结果不明', game.result)
                             self.assertNotIn(f'道具 {shares*5000}', game.result)
@@ -609,21 +610,58 @@ class ClaimTests(SharesCase):
                          after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '')])
         self.assertEqual(game.result, '已核验消耗 50 点空闲行程（10/10 份），其中 2 笔道具数量未读清')
 
+    def test_every_later_line_mentions_the_unread_amount(self):
+        settings, note = {**PAY_NEXT, '领取次数': 10}, '已核验领取 8/10，其中 1 笔道具数量未读清'
+        first = (preview('8/8', '消耗:40'), received(200, ''))
+        # 下一局需要减少份数而停手。
+        game = self.game(settings, *first, after=[*START, preview('3/15', '消耗:15', energy=200), 'challenge'])
+        self.assertIn(note, game.result)
+        self.assertIn(('已核验领取', '8/10，其中 1 笔道具数量未读清'), game.infos)
+        cause = failure.known_cause(game.result)
+        self.assertEqual(cause.kind, failure.Kind.NOT_SUBMITTED)
+        self.assertIn(note, cause.reason)
+        self.assertIn('手动减到', cause.action)
+        # 下一局标价不符而停手。
+        game = self.game(settings, *first, after=[*START, preview('2/15', '消耗:15', energy=200), 'challenge'])
+        self.assertIn(note, failure.known_cause(game.result).reason)
+        # 第二笔结果不明。
+        game = self.game(settings, *first, after=[*START, preview('2/15', '消耗:10', energy=200), received(195, '10000')])
+        self.assertIn('此前'+note, game.result)
+        self.assertTrue(self.journal.has_pending())
+        # 领取后没有「重新挑战」。
+        self.setUp()
+        game = self.game({**PAY, '领取次数': 10}, *first)
+        self.assertEqual(game.result, note+'，未确认重新挑战，停止')
+        self.assertIn(note, failure.known_cause(game.result).reason)
+
     def test_amount_appearing_late_or_changing(self):
         blank, right, wrong = received(200, ''), received(200, '40000'), received(200, '39999')
+        gone = Page()               # 到账画面消失（过场、弹窗）
+        gone.energy = None
         for name, pages, pending, text in (
                 ('稍后读清', [blank]*4+[right]*60, False, '末笔道具 40000'), ('数字滚动后读清', [wrong]*4+[right]*60, False, '末笔道具 40000'),
                 ('先矛盾后读不到', [wrong]*2+[blank]*60, True, '结果不明'), ('先读不到后矛盾', [blank]*4+[wrong]*60, True, '结果不明'),
                 ('只读清一帧', [right]+[blank]*3+[wrong]*60, True, '结果不明'),
                 ('行程数字稍后才更新', [received(240, '40000')]*3+[right]*60, False, '末笔道具 40000'),
                 ('出现过不符的行程', [received(165, '40000')]+[right]*60, True, '行程扣减'),
-                ('没读到数量且行程来回变', [blank, received(201, '')]*30, True, '结果不明')):
+                ('没读到数量且行程来回变', [blank, received(201, '')]*30, True, '结果不明'),
+                ('行程更新前数量已不符，之后读不到', [received(240, '30')]*3+[blank]*60, True, '道具数量与份数不符'),
+                ('恢复 1 点、更新前数量已不符', [received(241, '30')]*3+[blank]*60, True, '道具数量与份数不符'),
+                ('更新前数量不符，之后读清', [received(240, '30')]*3+[right]*60, False, '末笔道具 40000'),
+                ('更新前没读到，之后仍没读到', [received(240, '')]*3+[blank]*60, False, '1 笔道具数量未读清'),
+                ('只有 7 帧没读到', [blank]*7+[gone]*60, True, '结果不明'),
+                ('8 帧没读到', [blank]*8+[gone]*60, False, '1 笔道具数量未读清'),
+                ('画面消失后重新计帧', [blank]*7+[gone]+[blank]*7+[gone]*60, True, '结果不明'),
+                ('画面消失后重新两帧核对', [right, gone]*30, True, '结果不明'),
+                # 已知限制：到账画面出现太晚，或读数一帧有一帧无，都保留待核。
+                ('第 13 帧起才没读到', [gone]*13+[blank]*60, True, '结果不明'),
+                ('读清和读不到交替', [right, blank]*30, True, '结果不明')):
             with self.subTest(name):
                 self.setUp()
                 game = self.game(self.claims(8), preview('8/8', '消耗:40'), pages, after=['challenge'])
                 self.assertEqual(self.journal.has_pending(), pending)
                 self.assertIn(text, game.result)
-                self.assertNotIn(('已核验领取', '8/8') if pending else None, game.infos)
+                self.assertEqual(any(k == '已核验领取' for k, _ in game.infos), not pending)
 
     def test_single_share_receipt_never_waits_for_a_late_energy_number(self):
         # 与原规则相同：数量已是 5000 而行程还没扣减，立即按不符保留待核。
@@ -686,14 +724,14 @@ class SafetyNetTests(unittest.TestCase):
     def test_item_amount_is_exact_unread_or_a_contradiction(self):
         for text, shares in (('40000', 8), ('40,000', 8), ('4万', 8), ('4.0万', 8), ('×40000', 8), ('x40000', 8), ('X40,000', 8),
                              ('5000', 1), ('5,000', 1), ('0.5万', vine_reward.MISMATCH), ('75000', 15), ('7.5万', 15),
-                             ('', 0), ('O', 0), ('×', 0), ('金币', 0), ('万', 0)):
+                             ('', 0), ('×', 0), ('金币', 0), ('万', 0), ('K', 0)):
             with self.subTest(text):
                 self.assertEqual(vine_reward._paid_shares((text,)), shares)
         for text in ('30', '39999', '4000', '400O0', '40000O', '4OOOO', '40.000', '4,0000', '04万', '3.9999万', '4万1', '40000/40000',
-                     '-40000', '+40000', '40000金币', '×', ):
-            if text != '×':
-                with self.subTest(text):
-                    self.assertEqual(vine_reward._paid_shares((text,)), vine_reward.MISMATCH)
+                     '-40000', '+40000', '40000金币',
+                     'O', 'OOOO', '×OOO', 'lO', 'SOOO', 'BZ', 'IO,OOO', 'O万'):
+            with self.subTest(text):
+                self.assertEqual(vine_reward._paid_shares((text,)), vine_reward.MISMATCH)
         self.assertEqual(vine_reward._paid_shares(('40', '000')), 8)        # 同一数量被分成两段
 
     def test_pending_record_is_checked_before_reading_anything(self):

@@ -214,6 +214,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     raced = False
     result_before = None
     spent = completed = unread_claims = 0
+
+    def claimed():
+        """已核验的份数或笔数。红藤有几笔只核验了行程、没读到道具数量时一并写明（#230）。"""
+        return f'{completed}/{count}' + (f'，其中 {unread_claims} 笔道具数量未读清' if unread_claims else '')
+
     features = task.executor.feature_set
     gate = FrameGate()
     window_retry = WindowRetry(task)
@@ -807,15 +812,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 try:
                     cost = reward.claim_once(task, native, lease, claim_journal, reward_frame, guard, budget)
                 except uncertain as error:
-                    raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
+                    raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {claimed()}，'
                                                  f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
                 # 红藤一次可领多份：按已核验的消耗折算份数，不按点击次数（#230）。其他玩法仍是单笔。
                 shares = cost // reward.COST if mode == 'vine' and cost > 0 and cost % reward.COST == 0 else 1
                 if cost != shares*reward.COST or shares > count-completed:
                     if mode == 'vine' and getattr(cost, 'text', ''):
-                        return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'
+                        return (f'红藤领奖{cost.text}。已核验领取 {claimed()}，'
                                 f'已核验消耗 {spent} 点空闲行程')
-                    return f'奖励或行程未确认，已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程'
+                    return f'奖励或行程未确认，已核验领取 {claimed()}，消耗 {spent} 点空闲行程'
                 completed += shares
                 spent += cost
                 reward_checked = True
@@ -826,7 +831,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
-                task.info_set('已核验领取', f'{completed}/{count}')
+                task.info_set('已核验领取', claimed())
                 task.info_set('本轮已核验行程消耗', spent)
                 if mode == 'vine' and completed < count:
                     # 减少份数还不能自动做，提前说明下一局为什么可能停手（#230）。
@@ -858,7 +863,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '未确认咖啡到账后的结算页，停止续局'
                 if not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
                     if now-changed > 5:
-                        return f'已核验领取 {completed}/{count}，未确认重新挑战，停止'
+                        return f'已核验领取 {claimed()}，未确认重新挑战，停止'
                     task.sleep(.12)
                     continue
             elif mode == 'vine' and state.get('won') is False:

@@ -117,7 +117,8 @@ def _paid_shares(words):
     只认 40000、40,000、4万、×40000 这几种写法；30、39999、残缺或夹杂其他字符的数字都是矛盾，不能当作没读到。"""
     text = ''.join(words)
     if not re.search(r'[0-9]', text):
-        return 0
+        # 整段都是像数字的字母，多半是读错的数量，不能当作没读到。
+        return MISMATCH if re.fullmatch(r'[OolISBZ]+', re.sub(r'[×xX,.万]', '', text)) else 0
     found = re.fullmatch(r'[×xX]?(?:([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)|([1-9][0-9]{0,3}(?:[.][0-9]{1,4})?)万)', text)
     if not found:
         return MISMATCH
@@ -440,6 +441,10 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             if after and after.outcome != before.outcome:
                 detail = '回执与预期不符（胜负）'
                 raise RuntimeError('整局结算或行程扣减不一致')
+            if count > 1 and after and after.state == 'paid' and after.shares not in (0, count):
+                # 行程还没更新时也先记下。数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
+                conflict = True
+                detail = '到账道具数量与份数不符'
             if not after or after.state != 'paid' or count > 1 and 0 <= after.energy-before.energy <= REGEN:
                 prior, unread = None, 0         # 还没到账，或行程数字还没更新
                 continue
@@ -447,10 +452,6 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             if proof == 'energy':
                 detail = '回执与预期不符（行程扣减）'
                 raise RuntimeError('整局结算或行程扣减不一致')
-            if proof == 'amount':
-                # 数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
-                conflict = True
-                detail = '到账道具数量与份数不符'
             unread = unread+1 if proof == 'unread' else 0
             if proof == 'exact' and prior == after:
                 text = f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}'
