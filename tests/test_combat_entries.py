@@ -142,7 +142,7 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
     def sleep(seconds):
         executor.paused = executor.paused or happened('pause_now')
         # 循环末尾的短等待已由帧时间表示；其余是遮挡复核的等待，需要让时钟前进。
-        if seconds not in (.02, .065):
+        if seconds not in (.002, .065):
             if happened('error'):
                 raise RuntimeError('等待异常')
             sim.advance(sim.now + seconds)
@@ -439,13 +439,80 @@ class SameSequenceTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertEqual(shown['格挡统计'], '提示 1 段，右键派发 1 次，格挡结果未核验')
 
-    def test_slow_frames_of_one_prompt_count_as_one_segment(self):
-        # 帧距 0.2 秒时配不成对，不响应，但仍是同一段提示。
-        for entry in ENTRIES:
-            with self.subTest(entry=entry):
-                sim, _, shown = play(entry, frames('4A') + [(.2, 'P'), (.4, 'P'), (.6, 'P')] + frames('6A', start=.64))
-                self.assertEqual(answers(sim), [])
-                self.assertEqual(shown['格挡统计'], '提示 1 段，右键派发 0 次，格挡结果未核验')
+    def test_slow_frames_of_one_prompt_are_answered_once(self):
+        # 帧距 0.2 秒：相邻两眼都看到就在第二眼响应，全程算同一段，只响应一次。
+        for kind, key, name in (('P', 'right', '格挡'), ('D', 'shift', '闪避')):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, kind=kind):
+                    sim, _, shown = play(entry, frames('4A') + [(.2, kind), (.4, kind), (.6, kind)] + frames('6A', start=.64))
+                    self.assertEqual(answers(sim), [(.4, key)])
+                    self.assertIn('提示 1 段', shown[name+'统计'])
+
+    def test_slow_sightings_that_are_not_adjacent_still_need_the_short_gap(self):
+        # 中间有一眼没看到：两次看到相隔 0.24 秒，不能当作同一次确认；单独一眼更不算。
+        for sequence in ([(.2, 'P'), (.32, 'A'), (.44, 'P'), (.56, 'A')], [(.2, 'P'), (.4, 'A'), (.6, 'A')]):
+            for entry in ENTRIES:
+                with self.subTest(entry=entry, sequence=sequence):
+                    sim, _, _ = play(entry, frames('4A') + sequence + frames('6A', start=.68))
+                    self.assertEqual(answers(sim), [])
+
+    def test_second_look_reads_only_the_prompts(self):
+        # 看到提示后的下一眼只核对中央提示；提示没了、变了或同时出现两种，都改读整屏。
+        for after, expected in (('P', True), ('A', False), ('D', False), ('B', False)):
+            with self.subTest(after=after):
+                player, scene, names = combat.Player(), ['P'], []
+                task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))
+
+                def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+                    names.append(name)
+                    point = SCENES[scene[0]].get(name) if scale == 1.0 else None
+                    return point[:2] if point and x <= point[0] < r and y <= point[1] < b else None
+                hit.scaled = True
+                frame = np.zeros((1080, 1920, 3), np.uint8)
+                first = player.step(frame, task, hit, 1.)
+                self.assertTrue(first['parry'])
+                names.clear()
+                scene[0] = after
+                second = player.step(frame, task, hit, 1.05)
+                self.assertEqual('combat_clock' not in names, expected)
+                if expected:
+                    self.assertEqual({k: second[k] for k in ('page', 'parry', 'dodge', 'layout', 'timed')},
+                                     {k: first[k] for k in ('page', 'parry', 'dodge', 'layout', 'timed')})
+                    names.clear()  # 只省一眼，第三眼照常读整屏
+                    player.step(frame, task, hit, 1.1)
+                    self.assertIn('combat_clock', names)
+
+    def test_hotel_swords_replace_the_long_strips(self):
+        # 目标行的交叉剑还在：不逐张比对完成标记和目标文字，泛红画面上读不清目标文字也照常出招。
+        from src.daily_flow.modules import fight_icon
+        scene = {k: v for k, v in HUD.items() if k != 'combat_objective'}
+        for swords, page in ((True, 'combat'), (False, 'unknown')):
+            with self.subTest(swords=swords), patch.object(fight_icon, 'visible', return_value=swords), \
+                    patch.object(fight_icon, 'cleared', side_effect=AssertionError('旅馆不看击败数字')):
+                names = []
+
+                def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+                    names.append(name)
+                    point = scene.get(name)
+                    return point if point and x <= point[0] < r and y <= point[1] < b else None
+                state = combat.Player(timed_only=True).step(np.zeros((1080, 1920, 3), np.uint8), SimpleNamespace(config={}), hit, 1.)
+                self.assertEqual(state['page'], page)
+                self.assertEqual(any('objective' in n for n in names), not swords)
+
+    def test_second_look_expires(self):
+        player, names = combat.Player(), []
+        task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))
+
+        def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+            names.append(name)
+            point = SCENES['P'].get(name) if scale == 1.0 else None
+            return point[:2] if point and x <= point[0] < r and y <= point[1] < b else None
+        hit.scaled = True
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        player.step(frame, task, hit, 1.)
+        names.clear()
+        player.step(frame, task, hit, 1.+combat.SECOND_LOOK+.01)
+        self.assertIn('combat_clock', names)
 
 
 @unittest.skipIf(combat is None, '需要 NumPy')
