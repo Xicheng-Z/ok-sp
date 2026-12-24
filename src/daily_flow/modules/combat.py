@@ -183,16 +183,18 @@ def frame_hit(frame, features):
     return hit
 
 
-def _timed_objective(hit):
-    # 同一行的字在浅色天空前会加深描边。两种底色均须同时看到计时器。
-    return (hit('combat_objective', 54, 235, 275, 308, threshold=.67)
+def _timed_objective(frame, hit):
+    # 字的背后正好是浅色柱子或灯时，整行文字对不上；前面的红底交叉剑不透明，不受背景影响。
+    # 同一行的字在浅色天空前会加深描边。几种认法均须同时看到计时器。
+    return (fight_icon.visible(frame)
+            or hit('combat_objective', 54, 235, 275, 308, threshold=.67)
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
 
 def training_visible(frame, hit):
     """历练入口和战斗循环共享同一套限时目标条件。"""
     return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(hit)
+                and _timed_objective(frame, hit)
                 and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
 
 
@@ -332,7 +334,7 @@ class Player:
         timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
         bridged = False
         if timed:
-            if not (fighting or _timed_objective(hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
+            if not (fighting or _timed_objective(frame, hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
                     or find('boss', 54, 235, 275, 308, .80)
                     or (self.extra_objective and self.extra_objective(frame))):
                 bridged = self.bridging = bridge is not None and self._dim_objective(hit)
