@@ -253,6 +253,8 @@ class Player:
         self.discard_basis = None
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
+        # 没有采用第二份证据的原因：{文字: floor 整块得分低于下限 / rule 规则弹窗在场 / words 字样和文字都不成立}。
+        self.prompt_refused = {}
         self._page_gap = None
         # 见过「回合开始」页而本程序没有点：玩家可能自己点掉了提示，见 _round_changed。换回合后清除，否则保留到下一次
         # 点选单张以外的点击。开头几帧可能仍显示旧目标分数，不能据一帧判断没有换回合。
@@ -441,22 +443,24 @@ class Player:
         整块得分须在 line.near 以上，且逐字笔画边缘成立，或区域文字整句相符。规则弹窗在场时不认。
         文字位置只由第二份证据决定：低门槛下木托盘的格子会让整块模板出现多个匹配，不影响判断。"""
         try:
-            if not match(key, *line.region, threshold=line.near):
-                return False
+            floor = match(key, *line.region, threshold=line.near)
         except RuntimeError:
-            pass
-        if match('rule', 831, 187, 1095, 326):
+            floor = True
+        if not floor or match('rule', 831, 187, 1095, 326):
+            self.prompt_refused[line.text] = 'rule' if floor else 'floor'
             return False
         basis = ('lettering' if lettering_confirmed(frame, line)
                  else 'text' if _text(frame, task, line.ocr) == line.text else None)
         if basis:
             self.prompt_basis[line.text] = basis
+        else:
+            self.prompt_refused[line.text] = 'words'
         return bool(basis)
 
     def step(self, frame, task, hit):
         """单帧识别。只有回合开始页或回合胜利页的部分证据时，仍为 unknown，另带 gap：(页面, 缺少的证据)。"""
         self._page_gap = None
-        self.prompt_basis = {}
+        self.prompt_basis, self.prompt_refused = {}, {}
         state = self._step(frame, task, hit)
         return {**state, 'gap': self._page_gap} if state == {'page': 'unknown'} and self._page_gap else state
 

@@ -1,7 +1,7 @@
 # 交接
 
 - 记录时间：2026-12-25
-- 分支与核对过的提交：fix/vine-continue-prompt-241，已合并 origin/main eda0c3e
+- 分支与核对过的提交：fix/vine-continue-prompt-241，已合并 origin/main 58936b0
 - 一行状态：标题和继续提示接近门槛时改用逐字笔画或整句文字复核；仅合成测试，12 张停机原图和实机未验证
 - 下一步具体动作：维护者对原图运行 `python -I tools/offline_replay.py vine-prompt 图片目录`，先看每张的「说明」：
   是字号不同、底图不同，还是没有找到这行字

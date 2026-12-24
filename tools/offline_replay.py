@@ -602,10 +602,23 @@ def prompt_report(images, features):
     needed = {'胜利横幅': vine.WIN_BANNER, '线索栏': vine.WIN_CLUE, '回合开始标题': ('start', start.region, .90),
               '对手得分': vine.ROUND_GOAL, '继续提示': vine.WIN_PROMPT}
 
-    def judge(image, second):
+    def matcher(image, prefix='sp_auto_'):
         def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(image, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return unique_hit(image, features, Feature(prefix+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+        return hit
+
+    def second_proof(image, key, line):
+        """直接问实机所用的 Player._reads：成立时返回空，否则返回不采用的原因。不受页面其他标志影响。"""
         player = vine.Player()
+        with patch.object(vine, '_text', new=lambda *args: ''):
+            try:
+                player._reads(image, SimpleNamespace(), matcher(image, 'sp_auto_vine_'), key, line)
+            except RuntimeError as error:
+                return str(error)
+        return player.prompt_refused.get(line.text, '')
+
+    def judge(image, second):
+        hit, player = matcher(image), vine.Player()
         with patch.object(vine, '_text', new=lambda *args: ''), \
                 (nullcontext() if second else patch.object(vine, 'lettering_confirmed', new=lambda *args: False)):
             try:
@@ -647,13 +660,20 @@ def prompt_report(images, features):
             if name == '继续提示' and any(looks.values()) or looks['回合开始页']:
                 said.append(f'{name}：{why}')
         if after['判定'] == 'unknown':
-            shown = marks | {'回合开始标题': marks['回合开始标题'] or scores['回合开始字样']['成立'],
-                             '继续提示': marks['继续提示'] or scores['继续提示字样']['成立']}
+            why_not = {name: '' if marks[name] else second_proof(image, key, line)
+                       for name, key, line in (('回合开始标题', 'start', start), ('继续提示', 'blank', blank))}
+            shown = marks | {name: not why for name, why in why_not.items()}
+
+            def shortfall(name):
+                got, why = scores[name]['得分'], why_not.get(name)
+                line = {'回合开始标题': start, '继续提示': blank}.get(name)
+                if why == 'floor' and scores[{start: '回合开始字样', blank: '继续提示字样'}[line]]['成立']:
+                    return f'{name}整块 {got}/{line.near:.2f}（字样已核对，低于下限）'
+                note = '有规则弹窗' if why == 'rule' else scores[name].get('备注')
+                return f"{name} {got}/{scores[name]['阈值']}" + (f'（{note}）' if note else '')
             wanted = {'回合胜利页': ('胜利横幅', '线索栏', '继续提示'), '回合开始页': ('回合开始标题', '对手得分', '继续提示')}
             like = [names for (name, names), seen in zip(wanted.items(), looks.values()) if seen] or wanted.values()
-            lacking = [f"{name} {scores[name]['得分']}/{scores[name]['阈值']}"
-                       + (f"（{scores[name]['备注']}）" if '备注' in scores[name] else '')
-                       for name in dict.fromkeys(n for names in like for n in names) if not shown[name]]
+            lacking = [shortfall(name) for name in dict.fromkeys(n for names in like for n in names) if not shown[name]]
             if lacking:
                 said = (said or ['没有这两页的标志']) + ['未达标：' + '、'.join(lacking)]
                 after['原因'] = after['原因'] or said[-1]

@@ -606,6 +606,47 @@ class ReplayPromptTests(unittest.TestCase):
                 for name in passed:
                     self.assertNotIn(name, lacking)
 
+    def test_real_words_below_the_floor_are_listed_with_the_floor(self):
+        texture = cv2.GaussianBlur(np.random.default_rng(3).normal(0, 1, (140, 420, 3)), (0, 0), 14)
+        texture /= texture.std()
+
+        def prompt(kind, target):       # 真实字样，字后面换成纹理底图；纹理越强整块得分越低
+            image, ink, best = template('blank')[0].astype(np.float32), tray()[1][..., None], None
+            for strength in np.arange(0, 60, .5):
+                frame = page(kind, .97, 1.).copy()
+                ground = np.clip(80+texture*strength, 0, 255)
+                ground[49:94, 90:299] = ground[49:94, 90:299]*(1-ink) + image*ink
+                frame[900:1040, 768:1188] = ground.round()
+                gap = abs(score(frame, 'blank', BLANK)-target)
+                if best is None or gap < best[0]:
+                    best = gap, frame
+            self.assertLess(best[0], .006)
+            return best[1]
+
+        def title(target):
+            frames = [page('round', .97, factor) for factor in np.arange(1.03, 1.045, .001)]
+            page.cache_clear()          # 不留着这些整帧
+            frame = min(frames, key=lambda f: abs(score(f, 'start', START)-target))
+            self.assertAlmostEqual(score(frame, 'start', START), target, delta=.006)
+            return frame
+        cases = [(prompt(kind, target), '继续提示', '0.50', target > .5) for kind in ('win', 'round') for target in (.49, .51)]
+        cases += [(title(target), '回合开始标题', '0.70', target > .7) for target in (.69, .71)]
+        rows = replay.prompt_report(((i, case[0]) for i, case in enumerate(cases)), FEATURES)['images']
+        for row, (frame, name, floor, accepted) in zip(rows, cases):
+            with self.subTest(name, accepted=accepted, index=row['序号']):
+                self.assertTrue(row['证据']['继续提示字样' if name == '继续提示' else '回合开始字样']['成立'])
+                self.assertEqual(step(frame)['page'] != 'unknown', accepted)        # 与实机判断一致
+                if accepted:
+                    self.assertNotIn('未达标', row['说明'])
+                else:
+                    self.assertRegex(row['说明'], f'未达标：{name}整块 0[.][0-9]+/{floor}（字样已核对，低于下限）$')
+                    self.assertEqual(row['改后']['判定'], 'unknown')
+
+    def test_rule_popup_is_named(self):
+        frame = page('win', .70, extra=('rule',))
+        row, = replay.prompt_report([(0, frame)], FEATURES)['images']
+        self.assertRegex(row['说明'], '未达标：继续提示 [0-9.]+/0.76（有规则弹窗）$')
+
     def test_real_feature_set(self):
         try:
             import ok.feature.FeatureSet  # noqa: F401
