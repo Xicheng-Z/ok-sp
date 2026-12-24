@@ -43,7 +43,10 @@ class GameStartTests(unittest.TestCase):
 
     def test_existing_game_or_launcher_is_not_started_twice(self):
         self.install()
-        for name, path in ((GAME_EXE.upper(), None), ('launcher.exe', 'D:/TapTap/PC Games/754910/taptap/Launcher.exe')):
+        for name, path in ((GAME_EXE.upper(), None),
+                           ('launcher.exe', 'D:/TapTap/PC Games/754910/taptap/Launcher.exe'),
+                           ('Launcher.exe', 'D:/SilverPalaceLauncherGlobal/Launcher.exe'),
+                           ('SilverPalaceLauncherGlobal.exe', None)):
             self.start(SimpleNamespace(info={'name': name}, exe=lambda: path))
         self.assertFalse(self.sent)
 
@@ -71,6 +74,19 @@ class GameStartTests(unittest.TestCase):
     def test_reuses_native_launcher_process_with_no_window(self):
         proc = SimpleNamespace(info={'name': 'SilverPalaceLauncherCN.exe'})
         self.assertIn('启动器', self.start(proc))
+        self.assertFalse(self.sent)
+
+    def test_missing_global_launcher_does_not_fall_back_to_taptap(self):
+        self.install()
+        root = self.desktop / 'SilverPalaceLauncherGlobal'
+        game = root / 'Silver Palace' / 'SilverPalace' / 'Binaries' / 'Win64' / GAME_EXE
+        game.parent.mkdir(parents=True)
+        game.touch()
+        dispatch = Mock()
+        with self.assertRaisesRegex(RuntimeError, '国际服安装目录'):
+            request_start(self.desktop, (), lambda url: self.sent.append(url) or True,
+                          game_path=game, open_launcher=dispatch)
+        dispatch.assert_not_called()
         self.assertFalse(self.sent)
 
     def test_protocol_error_does_not_retry(self):
@@ -162,6 +178,35 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
             self.assertIsNone(self.play.poll(lambda: False))
             self.assertEqual(activate.call_count, 2)
             startfile.assert_called_once_with(str(self.launcher), cwd=str(self.launcher.parent))
+
+    def test_hidden_launcher_from_another_region_is_not_activated(self):
+        game_path = 'D:/Games/SilverPalaceLauncherCN/Silver Palace/SilverPalace/Binaries/Win64/SilverPalace.exe'
+        play = LauncherPlay(game_path=game_path)
+        hidden_global = LauncherWindow(18, 19, 5.0, Path('D:/Games/SilverPalaceLauncherGlobal/Launcher.exe'), (4, 5, 6))
+
+        def list_windows(*, include_hidden=False):
+            return ([hidden_global], False) if include_hidden else ([], False)
+
+        with patch('src.game_start._launcher_windows', side_effect=list_windows), \
+             patch('src.game_start._activate_launcher_window') as activate, \
+             patch('src.game_start.os.startfile', create=True) as startfile:
+            self.assertIsNone(play.poll(lambda: False))
+            self.assertEqual(play.state, 'missing')
+            activate.assert_not_called()
+            startfile.assert_not_called()
+
+    def test_poll_with_expected_launcher_stops_before_activation_or_ocr(self):
+        unexpected = LauncherWindow(18, 19, 5.0, self.launcher, (4, 5, 6))
+        with patch('src.game_start._launcher_windows', return_value=self.seen), \
+             patch.object(self.play, '_in_front', return_value=True), \
+             patch('src.game_start._activate_launcher_window') as activate, \
+             patch('src.game_start._run_uia') as uia, \
+             patch('src.game_start._ocr_find_play_point') as ocr:
+            self.assertIsNone(self.play.poll(lambda: False, expected=unexpected))
+            self.assertEqual(self.play.state, 'region')
+            activate.assert_not_called()
+            uia.assert_not_called()
+            ocr.assert_not_called()
 
     def test_ocr_fallback_clicks_once_for_uia_no_button_no_invoke_and_unread_ui(self):
         for state in ('no_button', 'no_invoke', 'unread_ui'):
