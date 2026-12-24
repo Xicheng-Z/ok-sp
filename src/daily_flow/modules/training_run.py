@@ -43,6 +43,7 @@ NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在�
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+ENTRANCE_WAIT = 5           # 续战退出后等入口提示的秒数；4K 录像里比大世界画面晚约 1 秒
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
 NEAR_AIM_CAP = 6            # 横移跨过目标后改用小幅对准转向（驱动只接受 0.12 秒 A/D），同一场上限
@@ -1155,6 +1156,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if expected_energy is not None:
         starts.add('world')
     view = wait({'battle'} if from_restart else starts, 6)
+    until = monotonic()+ENTRANCE_WAIT
+    while view.page == 'world' and monotonic() < until:  # 只有续战接受大世界：退出后先看到它，入口提示随后才出现
+        view = wait(starts, 6)
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
         raise NotFromList('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
