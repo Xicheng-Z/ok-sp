@@ -298,6 +298,26 @@ class SmallWindowTest(StartHarness):
                 self.assert_order(FULL_HD)
                 self.assertEqual(self.window._enforced_size, FULL_HD)  # 成功后保留 OK 的尺寸保持
 
+    def test_normal_ui_installs_the_full_start_once(self):
+        self.build(FULL_HD)
+        app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
+        with patch('src.start_queue.install_full_start') as install:
+            self.windows.install_game_start(app)
+            self.windows.install_game_start(app)
+            install.assert_called_once_with(self.ctrl)
+
+    def test_waits_for_a_fighting_helper_before_resizing(self):
+        """实时辅助正在操作游戏时不调整窗口；让开后照常调整，一直不让开就不运行任务。"""
+        from src.daily_flow.actions import acquire_window_lease
+        for released in (8, None):
+            with self.subTest(released=released):
+                desktop = self.build(SMALL, resize=FULL_HD)
+                with acquire_window_lease() as lease:
+                    if released:
+                        self.at(released, lambda: self.assertEqual(desktop.resizes, []) or lease.release())
+                    self.assertEqual(self.start(), bool(released), self.error())
+                self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] if released else [])
+
     def test_a_auto_resize_picks_first_size_that_fits(self):
         for screen, scale, expected in (((2560, 1440), 1, FULL_HD), ((1920, 1080), 1, (1600, 900)),
                                         ((1920, 1080), 1.5, (1600, 900)), ((1536, 864), 1, (1366, 768)),

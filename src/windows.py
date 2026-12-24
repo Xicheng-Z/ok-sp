@@ -211,10 +211,8 @@ def _task_running():
     controller = getattr(getattr(og, 'app', None), 'start_controller', None)
     if getattr(controller, 'starting', False):
         return True
-    if executor is None:
-        return False
-    return (getattr(executor, 'current_task', None) is not None
-            or getattr(executor, 'current_job', None) is not None)
+    from src.start_queue import busy
+    return executor is not None and busy(executor)
 
 
 def _clear_stale_selected(dm):
@@ -430,6 +428,10 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         nonlocal confirmed, reason
         if cancelled():
             return
+        from src.daily_flow.actions import default_lease_manager
+        if default_lease_manager().held:
+            reason = '实时辅助正在操作游戏，等它让开后再调整窗口。'
+            return
         if verify_client(_visible_game()) != target or window.hwnd != target.hwnd:
             reason = '窗口身份已变化，等待再次核验。'
             return
@@ -607,6 +609,8 @@ def install_game_start(app):
     else:
         controller.start_device = partial(_start_game_device, controller)
     controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
+    from src.start_queue import install_full_start
+    install_full_start(controller)
     controller._oksp_ui_start = True
 
 
