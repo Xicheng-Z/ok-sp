@@ -24,7 +24,7 @@ class HotelTask(CombatTask):
                              '礼宾卡、随机事件和免费纪念品。补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
-        for option in (combat.SINGLE, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
+        for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
             self.default_config.pop(option, None)
         hotel_difficulty.configure(self)
         hotel_roster.configure(self)

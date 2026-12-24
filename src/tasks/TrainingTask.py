@@ -34,7 +34,7 @@ class TrainingTask(CombatTask):
         tips = {key: descriptions[key] for key in (ENABLE, QUEUE) if key in descriptions}
         task_settings.arrange(
             self, [training_run.TARGET, training_goal.GOAL, training_run.ALLOW, training_run.RATE, energy_refill.LIMIT],
-            [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.LOCK_ONCE,
+            [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.FINISH, combat.LOCK_ONCE,
              '大招 Q', '技能 E', training_run.RUNS, training_run.BUDGET, training_run.RESERVE,
              ENABLE, QUEUE, TIMEOUT],
             descriptions={**combat.DESCRIPTIONS,
