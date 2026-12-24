@@ -71,15 +71,26 @@ def any_ultimate(frame, dx, dy):
     return glow >= 15 and vivid >= 40 and white >= 260, glow < 10 and vivid < 60
 
 
+_EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
+
+
 def any_skill(frame, dx, dy):
     """任何角色的 E 是否可放：图标亮白，圆盘边缘仍是暗的。返回 (可放, 确认不可放)。
 
-    取最亮的 150 个点（约为图标笔画）的平均：可放 202 以上（1K 184），冷却的灰图标最高 174。"""
+    取最亮的 150 个点（约为图标笔画）的平均：可放 180 以上，冷却的灰图标一般不到 140，背景很亮时到过 174。
+    灰姑娘大招期间整个画面偏红，亮着的图标只剩 141～179，改和旁边一直亮着的「E」键帽字比。
+    背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
+    1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
     low = _patch(frame, 1805+dx, 882+dy, 40).min(2)
-    far = _FAR[28:109, 28:109]
-    light = float(np.sort(cv2.blur(low, (3, 3))[far < 27])[-150:].mean())
-    return light >= 180 and float(np.percentile(low[(far > 30) & (far < 36)], 75)) < 170, light <= 175
+    far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
+    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
+    light = float(np.sort(soft[far < 27])[-150:].mean())
+    key = np.sort(_patch(frame, 1768+dx, 898+dy, 8).min(2), axis=None)
+    letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
+    stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
+    lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
+    return lit and edge < 170, not lit and light <= 175
 
 
 SINGLE = '允许无计时单目标（0/1）'

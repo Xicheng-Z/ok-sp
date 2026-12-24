@@ -182,6 +182,25 @@ class CampaignTests(unittest.TestCase):
            'vine_next_role','activity_challenge'])
         self.assertEqual(self.players[-1].chapter,(2,3))
 
+    def test_next_role_arrow_may_move_by_a_pixel_but_not_away_between_looks(self):
+        from itertools import cycle
+        from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
+        self.settings[AUTO_ROLE_OPTION]=True
+        first=dict(page='challenge',label='挑战红蔷薇',chapter=(1,8),
+                   chapter_progress=(7,8),click=(1680,940))
+        end=dict(page='exit_win',label='退出结算，前往下一关',click=(799,989))
+        done=dict(first,chapter_progress=(8,8))
+        other=dict(first,label='挑战阿芙',chapter=(2,3),chapter_progress=(0,3))
+        game=[first]*3+[dict(page='skip_reward',label='跳过行程奖励',click=(799,989))]*3+[end]*3+[done]*3+[other]*4
+        with patch('src.daily_flow.modules.vine_roles.next_role_arrow',side_effect=cycle(((1848,533),(1849,534)))):
+            self.simulate(game)
+        self.assertEqual([k for k,_ in self.inputs][-2:],['vine_next_role','activity_challenge'])
+        self.inputs.clear()
+        with (patch('src.daily_flow.modules.vine_roles.next_role_arrow',side_effect=cycle(((1848,533),(1848,533),(1858,533)))),
+              self.assertRaisesRegex(RuntimeError,'右箭头')):
+            self.simulate(game)
+        self.assertNotIn('vine_next_role',[k for k,_ in self.inputs])
+
     def test_paid_win_continues_to_exit_only_after_receipt_below_cap(self):
         self.settings.update({'领取次数':2, vine.PAID_ADVANCE_OPTION:True})
         result=dict(page='result',won=True)

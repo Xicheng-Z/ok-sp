@@ -108,6 +108,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.now += seconds
 
     def test_gui_hook_connects_native_start_button_without_launching_at_open(self):
+        self.ctrl._do_start = Mock()
         app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
         with patch.object(windows, '_start_game_device', return_value=True) as start:
             windows.install_game_start(app)

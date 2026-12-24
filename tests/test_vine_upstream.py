@@ -163,7 +163,9 @@ class UpstreamVineTest(unittest.TestCase):
         self.assertIsNone(a.propose(old,None,1))
         self.assertIsNone(a.propose(page(1,8,7),target,2))
         self.assertIsNone(a.propose(old,target,3))
-        self.assertEqual(a.propose(old,target,4),((1,8),target))
+        self.assertIsNone(a.propose(old,(1855,533),3.2))        # 差得多，不是同一处
+        self.assertIsNone(a.propose(old,target,3.4))
+        self.assertEqual(a.propose(old,(1848,534),4),((1,8),(1848,534)))
         a.dispatch((1,8),4)
         self.assertIsNone(a.observe(old))
         self.assertIsNone(a.observe(page(3,3,0)))
@@ -172,6 +174,23 @@ class UpstreamVineTest(unittest.TestCase):
         self.assertIsNone(a.observe(page(2,3,0)))
         self.assertEqual(a.observe(page(2,3,0)),(2,3))
         self.assertIsNone(a.propose(page(6,3,3),target,6))
+
+    def test_role_arrow_is_the_same_when_the_picture_gets_a_little_brighter_or_darker(self):
+        """落点按亮度定：画面稍亮稍暗，箭头边上一排像素就会进出门槛，落点差一个像素。"""
+        import cv2
+        import numpy as np
+        from src.daily_flow.modules.vine_roles import next_role_arrow, same_arrow
+        big = np.full((2160,3840,3),60,np.uint8)
+        cv2.fillPoly(big,[np.array([(3688,1046),(3712,1066),(3688,1086)])],(230,230,230))
+        looks = []
+        for shift in range(-12,13,4):
+            frame = cv2.resize(cv2.GaussianBlur(big,(0,0),4),(1920,1080),interpolation=cv2.INTER_AREA)
+            looks.append(next_role_arrow(np.clip(frame.astype(int)+shift,0,255).astype(np.uint8)))
+        self.assertNotIn(None,looks)
+        self.assertGreater(len(set(looks)),1)
+        self.assertTrue(all(same_arrow(looks[0],other) for other in looks),looks)
+        for other in (None,(looks[0][0]+4,looks[0][1])):
+            self.assertFalse(same_arrow(looks[0],other))
 
     def test_public_role_arrow_crop_if_available(self):
         import os

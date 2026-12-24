@@ -211,10 +211,8 @@ def _task_running():
     controller = getattr(getattr(og, 'app', None), 'start_controller', None)
     if getattr(controller, 'starting', False):
         return True
-    if executor is None:
-        return False
-    return (getattr(executor, 'current_task', None) is not None
-            or getattr(executor, 'current_job', None) is not None)
+    from src.start_queue import busy
+    return executor is not None and busy(executor)
 
 
 def _clear_stale_selected(dm):
@@ -353,6 +351,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from PySide6.QtCore import QStandardPaths
     from ok import og
     from ok.core.events import communicate
+    from src.daily_flow.actions import LeaseBusy, acquire_window_lease
+    from src.start_queue import paused_holder
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
     from src.game_start import LauncherPlay, check_launch_install, request_start
@@ -539,10 +539,25 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 if (getattr(window, 'hwnd', 0) == target.hwnd
                         and getattr(window, 'pos_valid', False)
                         and _capture_ready(capture, window)):
-                    if step == RESIZE and sizing.window_agrees(window, target):
-                        resize_client(target, window)
-                        previous = None
-                    elif step == RESIZE or not sizing.confirm(
+                    if step == RESIZE:
+                        try:
+                            with acquire_window_lease():  # 调整期间占住窗口，实时辅助不能中途接手
+                                if sizing.window_agrees(window, target):
+                                    resize_client(target, window)
+                                    previous = None
+                                else:
+                                    reason = sizing.reason
+                        except LeaseBusy:
+                            if not paused_holder(getattr(og, 'executor', None)):
+                                reason = '有任务正在操作游戏，等它让开后再调整窗口。'
+                            elif not sizing.accepts(target.size):
+                                # 刚按下暂停时，任务可能还在完成一次输入，这时不能改窗口。
+                                raise RuntimeError('需要调整游戏窗口，但已暂停的任务还没有放开游戏。'
+                                                   '请先取消已暂停的任务，再点击开始。')
+                            else:
+                                # 尺寸已经正确：不动窗口，取帧确认后开启尺寸保持，由 OK 继续暂停的任务。
+                                sizing.resized(target.size, now, stable_for)
+                    elif not sizing.confirm(
                             window, target, lambda: capture.get_frame(busy_wait=1)):
                         reason = sizing.reason
                     else:
@@ -607,6 +622,8 @@ def install_game_start(app):
     else:
         controller.start_device = partial(_start_game_device, controller)
     controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
+    from src.start_queue import install_full_start
+    install_full_start(controller)
     controller._oksp_ui_start = True
 
 

@@ -238,7 +238,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     if mode == 'vine':
         from src.daily_flow.modules.vine import COUNTER_REASON, RETRY_OPTION, continue_paid, free_retry
         from src.daily_flow.modules.vine_roles import (AUTO_ROLE_OPTION, ROLES, RoleAdvance,
-                                                      next_role_arrow, same_entry_action)
+                                                      next_role_arrow, same_arrow, same_entry_action)
         role_flow = RoleAdvance()
         loss_limit = task.config.get(RETRY_OPTION, 0)
         task.vine_hand_count = None
@@ -461,7 +461,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         now_state=player.step(recent,task,matcher(recent))
                         if (now_state.get('page')!='challenge' or now_state.get('chapter')!=chapter
                                 or now_state.get('chapter_progress')!=progress
-                                or next_role_arrow(recent)!=arrow):
+                                or not same_arrow(next_role_arrow(recent), arrow)):
                             raise RuntimeError('未复核当前角色通关与右箭头，未切换')
                     native.click_client('vine_next_role',arrow,role_guard)
                     role_flow.dispatch(chapter,monotonic())
