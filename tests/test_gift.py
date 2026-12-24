@@ -442,6 +442,44 @@ class DailyRoundTests(unittest.TestCase):
     def test_switched_on_it_runs_before_the_footprints(self):
         self.assertEqual(self.play(**{rules.ENABLED: True})[0], ['gift', 'roam'])
 
+    def test_nothing_is_pressed_after_a_stop_signal_even_once_the_key_is_up(self):
+        """停手信号只响一下：之后窗口、按键和 F10 都正常，不拦住的话会一路按 Esc 退回去。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, blocked, hard_stop
+        self.addCleanup(INTERRUPTIONS.clear)
+        cases = [(lambda: RuntimeError('没有打开角色列表'), 8, ['gift']),    # 对照：普通失败会退回，按满 8 次仍没回到大世界
+                 (lambda: hard_stop('光标偏移，停止点击。'), 0, ['gift']),
+                 (lambda: hard_stop('按下 F10，停止本次前台操作'), 0, ['gift']),
+                 (lambda: hard_stop(UNCLEAR_INPUT), 0, ['gift']),
+                 (lambda: blocked('窗口被遮挡'), 0, ['gift', 'gift', 'roam'])]     # 遮挡恢复后由总调度从这一项继续
+        for signal, pressed, expected in cases:
+            with self.subTest(str(signal())):
+                order, native = self.interrupted(signal)
+                self.assertEqual(order, expected)
+                self.assertEqual(native.send_reward_esc.call_count, pressed)
+
+    def interrupted(self, signal):
+        """第一次送礼时收到 signal，之后一切正常。退回用的是真的 GiftRun。"""
+        task, _ = load_task()
+        native = Mock(hwnd_window=SimpleNamespace(visible_monitors=[]))
+        task.executor.interaction = SimpleNamespace(foreground_input=lambda: native)
+        task.wait_window_ready = lambda *_: True
+        task.config.update({'自动执行授权': True, '城市地产': False, '邮件': False, '侦探行令': False, rules.ENABLED: True})
+        order, signals = [], [signal]
+
+        def give(_run):
+            order.append('gift')
+            if signals:
+                raise signals.pop()()
+            return '说明'
+
+        def roam(*_, **__):
+            order.append('roam')
+            return ModuleResult('roam', ModuleStatus.COMPLETED, returned_home=True)
+        with patch.object(gift.GiftRun, 'run', give), patch.object(gift.GiftRun, 'wait', lambda *_: None), \
+                patch.object(RoamModule, 'run', roam):
+            DailyOrchestrator(task, task.build_modules(), ActionGateway(task, NoPendingJournal())).run()
+        return order, native
+
     def test_a_failed_gift_does_not_cost_the_footprints(self):
         self.assertEqual(self.play('没有打开角色列表', **{rules.ENABLED: True})[0], ['gift', 'roam'])
         self.assertEqual(self.play('没有打开角色列表', home=False, **{rules.ENABLED: True})[0], ['gift'])

@@ -12,6 +12,7 @@ from src.daily_flow.modules import gift_ui as ui
 from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, alike, budget, purchase, settings
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
 
 COMPANIONS = 'companions'
@@ -110,9 +111,13 @@ class GiftRun:
         raise RuntimeError('送礼后没有回到大世界')
 
     def retreat(self):
-        """中途停下后一页页退回大世界，后面的领足迹才能照常进行。退不回去，或窗口、F10 已叫停时返回 False。"""
+        """中途停下后一页页退回大世界，后面的领足迹才能照常进行。退不回去时返回 False。
+
+        本步骤里只要有过接管、急停或操作结果不明，就算现在按键已松开也不再按键；窗口被遮挡的交给总调度等它恢复。"""
         try:
             for _ in range(8):
+                if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
+                    return False
                 if self.wait(self.place, 2) == HOME:
                     return True
                 self.back()
