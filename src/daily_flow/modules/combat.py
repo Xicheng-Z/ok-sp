@@ -324,7 +324,9 @@ class Player:
         # 那几张长条图在非 1080p 客户区要按多种比例各比一遍，4K 实测占每帧识别时间的一半以上。
         fighting = self.untimed and fight_icon.visible(frame)
         # Matched locally against a verified completion mark, not generic HUD text.
-        if not fighting and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
+        # 打完时倒计时先消失，还在就不必比：4K 下这几张长条图占历练每帧识别时间的三分之一以上。
+        if (not fighting and not find('clock', 870, 140, 999, 214, .74)
+                and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS)):
             return dict(base, page='settlement', label='已识别目标完成')
 
         if fighting and fight_icon.cleared(frame):
@@ -934,6 +936,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     attacks = held_frames = 0
     lost = False
     cleared = 0
+    full = None  # 倒计时消失后，上一帧读到的「10/10」
     fight_began = mode_note = None
     read_dodge = slow_shown = False
     qte_turn = False
@@ -1069,6 +1072,13 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             evidence.observe(state, now)
             if nav is not None:
                 nav.record(state, now)
+            # 倒计时消失后，目标行还会留约 2 秒。连续两帧读到同样的「10/10」才算打完；
+            # 演出、「9/10」和读不出时照旧等待。旅馆和实时辅助各有自己的收尾判断。
+            counted, full = full, None
+            if entered and state['page'] == 'unknown' and not (player.clock or hotel or untimed):
+                full = fight_icon.full(frame, task)
+                if full and full == counted:
+                    state = dict(state, page='settlement', label='已识别目标完成')
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
             options = task.config
