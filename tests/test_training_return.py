@@ -30,6 +30,7 @@ class ReturnTests(TestCase):
             ex._last_frame_time += 1
             return NS(shape=(1080, 1920, 3))
         self.task = NS(executor=ex, check_exit_policy=Mock(), sleep=Mock(), next_frame=frame,
+                       info_set=Mock(),  # 正式任务由 OK BaseTask 提供；恢复后的 DailyTraining 会记录停止原因
                        config={tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.DOUBLE},
                        _daily_simple_confirmed=True)
         self.gateway = ActionGateway(self.task, NoPendingJournal())
@@ -99,7 +100,8 @@ class ReturnTests(TestCase):
             result = self.run_daily([('world', None)]*2, training=AssertionError)
             self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
             self.assertTrue(result.returned_home)
-            self.task.config[tr.ALLOW] = False
+            # 旧 ALLOW 仅归属周本；一键日常由「自动历练」开关授权。
+            self.task.config[tr.training_options.AUTO] = False
             self.assertEqual(self.run_daily([]).status, ModuleStatus.NOT_AUTHORIZED)
         self.assertFalse(self.inputs)
 
