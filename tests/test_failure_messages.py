@@ -254,6 +254,15 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertEqual(self.clicks, [])
         self.assertFalse(self.journal.coffee_reward().has_pending())
 
+    def test_unconfirmed_reward_names_the_item(self):
+        task = self.task(self.paid_states(), {'领取次数': 2})
+        with patch.object(coffee_reward, 'read_reward', lambda *args, why=None: why.append('空闲行程余额')):
+            line = self.go(task)
+        self.assertIn('｜未提交：领奖按钮、价格或行程未确认（空闲行程余额），本笔未提交，已核验领取 0/2', line)
+        self.assertIn('空闲行程余额', task.info['领奖前复核'])
+        self.assertEqual(self.clicks, [])
+        self.assertFalse(self.journal.coffee_reward().has_pending())
+
     def test_submitted_but_not_seen_arriving(self):
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), RuntimeError)
         self.assertEqual(self.clicks, ['coffee_claim'])

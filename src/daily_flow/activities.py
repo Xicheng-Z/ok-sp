@@ -813,6 +813,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'
                                 f'已核验消耗 {spent} 点空闲行程')
+                    if getattr(cost, 'text', ''):
+                        return f'奖励或行程未确认（{cost.text}），已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程'
                     return f'奖励或行程未确认，已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程'
                 completed += 1
                 spent += cost
