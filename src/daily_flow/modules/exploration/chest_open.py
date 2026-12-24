@@ -64,8 +64,8 @@ class Outcome:
     reason: str = ''
 
 
-def _near(a, b):
-    return len(a) == len(b) and max(abs(x - y) for x, y in zip(a, b)) <= STILL_PIXELS
+def _near(a, b, limit=STILL_PIXELS):
+    return len(a) == len(b) and max(abs(x - y) for x, y in zip(a, b)) <= limit
 
 
 def _overlap(a, b):
@@ -92,6 +92,10 @@ class _Track:
                   if all(low <= point < low + size for low, point, size in zip(chest.box, at, chest.box[2:]))]
         self.index = inside[0] if len(inside) == 1 else None
         self.first = view.chests
+        # 两个框几乎重合时，识别抖动后分不清谁是谁（多半是同一个箱子读成两个），不操作。
+        if self.index is not None and any(_near(other.box, self.first[self.index].box, 2 * STILL_PIXELS)
+                                          for other in self.others):
+            self.index = None
 
     def placed(self, view):
         return _alike(self.first, view.chests, self.index)
@@ -184,7 +188,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
     view = look()
     track = _Track(view, at)
     if track.index is None:
-        return Outcome(target_id, False, reason='指定位置没有唯一的宝箱，未操作')
+        return Outcome(target_id, False, reason='指定位置没有唯一、可区分的宝箱，未操作')
     last, count = None, 0
     for attempt in range(CONFIRM_BUDGET):
         if attempt:

@@ -206,6 +206,18 @@ class BeforePressTests(Scene):
         for owner in (0, 1):
             self.assert_untouched(self.play([view(xs=(300, 380, 540), owner=owner)], at=(390, 440)))
 
+    def test_boxes_that_almost_coincide_are_never_pressed(self):
+        """指定位置只落在其中一个框里，但两个框差不到两倍抖动，之后分不清：不操作，也不留记录。"""
+        for shift, pressed in ((1, False), (4, False), (8, False), (9, True)):
+            with self.subTest(shift=shift):
+                xs = (420, 420 + shift)
+                result = self.play([view(U, U, xs=xs)],
+                                   [after(U, O, xs=xs)] * 2 + [after(U, U, xs=xs, reward=co.RECEIVED)] * 4,
+                                   at=(519 + shift, 440))
+                self.assertEqual((result.pressed, result.opened, self.done), (pressed, False, set()))
+                if pressed:  # 分得清时，读成已开后又读成未开仍是矛盾，保留记录
+                    self.assertTrue(result.pending)
+
     def test_target_lost_while_confirming_does_not_fall_back_to_a_neighbour(self):
         for pixels in PANS:
             with self.subTest(pixels):
