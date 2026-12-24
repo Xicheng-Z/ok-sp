@@ -150,27 +150,26 @@ class HuntRun(BountyRun):
         self.native.swipe(*start, *end, 600, .3)
         self.task.sleep(.3)
 
-    def mapped(self):
-        """拖动、点图标之前再看一眼：认得出是地图才行，被盖住或认不出来都不算。说明收起来后不到 0.2 秒就认得出，最多等 2 秒。"""
-        return self.wait(lambda frame: self.place(frame) == street_ui.MAP, 2)
+    def ready(self, shown):
+        """拖动、点图标之前再看一眼：认得出是地图、说明还是 shown 才行。说明收起来后不到 0.2 秒就认得出，最多等 2 秒。"""
+        return self.wait(lambda frame: street_ui.ready(frame, self.task, shown), 2)
 
     def select(self, here, spot):
-        """在地图上点开 spot 的说明。正中是 here，别的巡逻点在哪算得出来，太远时把它往正中拖。点不开、地图中途关了返回 False。"""
+        """在地图上点开 spot 的说明。正中是 here，别的巡逻点在哪算得出来，太远时把它往正中拖。
+        点不开、认不出地图、拖的时候窗口失焦（不知道拖到了哪里）返回 False。"""
         chosen = lambda frame: street_ui.spot(frame, self.task) == spot
         if here == spot:
             return True
-        (x, y), (right, down), panel = street_ui.CENTRE, street_ui.offset(here, spot), True
-        while not street_ui.clear(x+right, y+down, panel):
+        (x, y), (right, down), shown = street_ui.CENTRE, street_ui.offset(here, spot), here
+        while not street_ui.clear(x+right, y+down, shown):
             step = [max(-most, min(most, far)) for most, far in zip(street_ui.DRAG, (right, down))]
-            if not self.mapped():
+            if not self.ready(shown) or not self.send(lambda: self.drag(*step)):
                 return False
-            self.drag(*step)
-            right, down, panel = right-step[0], down-step[1], False     # 一拖，右侧的说明就自己关了
+            right, down, shown = right-step[0], down-step[1], None      # 一拖，右侧的说明就自己关了
         for _ in range(2):
-            if not self.mapped():
+            if not self.ready(shown):
                 return False
-            self.click('spot', (x+right, y+down))
-            if self.wait(chosen, 2.5):
+            if self.send(lambda: self.click('spot', (x+right, y+down))) and self.wait(chosen, 2.5):
                 return True
         return False
 

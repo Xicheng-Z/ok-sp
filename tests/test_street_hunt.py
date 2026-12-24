@@ -47,7 +47,7 @@ class ReadingTests(unittest.TestCase):
     def setUp(self):
         y, x = np.mgrid[0:1080, 0:1920]
         self.frame = np.dstack((x, y, x)).astype(np.uint16)
-        self.light(212)                     # 实录里地图左上角的「探索度」有多亮
+        self.light(212)                     # 实录里地图上「探索度」和说明的标题有多亮
         self.words = []
         self.task = NS(ocr=self.ocr)
 
@@ -57,8 +57,8 @@ class ReadingTests(unittest.TestCase):
                 for text, x, y in self.words if left <= x <= right and top <= y <= bottom]
 
     def light(self, value):
-        x0, y0, x1, y1 = street_ui.MAP_WORD
-        self.frame[y0:y1, x0:x1] = value
+        for x0, y0, x1, y1 in street_ui.MAP_WORD, street_ui.PANEL_WORD:
+            self.frame[y0:y1, x0:x1] = value
 
     def page(self, *words):
         self.words = list(words)
@@ -75,12 +75,22 @@ class ReadingTests(unittest.TestCase):
         self.words = []
         self.assertIsNone(street_ui.onward(self.frame, self.task, MENU))
 
-    def test_a_map_behind_something_else_is_not_the_map(self):
-        for light in 148, 106, 20:          # 压暗到七成、一半；实机弹窗后面的页面。这几种字都还读得出来
+    def test_the_map_must_be_seen_before_it_is_touched(self):
+        spot, area, percent = SPOTS[0], ('福荣区', 162, 50), ('探索度30.25%', 216, 90)
+        panel = [('凶戾狼人', 1480, 61), ('爵区白日大道福荣区', 1504, 134)]
+        for light, edge, words, shown in (
+                (212, False, [area, percent], None),        # 说明收着
+                (212, True, panel, spot),                   # 说明开着
+                (148, False, [area, percent], 'dark'), (106, False, [area, percent], 'dark'), (20, False, [area, percent], 'dark'),
+                (148, True, panel, 'dark'), (106, True, panel, 'dark'), (20, True, panel, 'dark'),      # 压暗了，字还读得出来
+                (212, False, [area], 'covered'), (212, False, panel, 'covered'), (212, True, [], 'covered'),
+                (212, True, [('思维图钉', 1480, 61), ('爵区莫戈街临河区', 1504, 134)], 'other place'),
+                (212, True, [('悬赏缉录', 130, 65), ('安保部员“铁心多莉”', 1520, 61)], 'bounty')):   # 也有那条金线
             self.light(light)
-            self.assertIsNone(self.page(('福荣区', 162, 50), ('探索度30.25%', 216, 90)), light)
-        self.light(212)
-        self.assertIsNone(self.page(('福荣区', 162, 50)))       # 亮着，但不是「探索度」
+            self.words = words
+            with self.subTest(shown=str(shown), light=light, edge=edge), patch.object(street_ui, 'panel_open', lambda frame: edge):
+                self.assertEqual([bool(street_ui.ready(self.frame, self.task, one)) for one in (None, spot, SPOTS[1])],
+                                 [shown is None, shown is spot, False])
 
     def test_spare_trips_are_read_only_from_their_own_line(self):
         for text, left in (('262/300', 262), ('300/300+', 300), ('5/300', 5), ('262', None), ('1262/300', None), ('66/240', None)):
@@ -174,8 +184,10 @@ class Street:
         self.button, self.sudden = (1131, 700), {}      # 「领取」在哪；光标移到它上面的那一下，忽然变了什么
         self.closes = 0                     # 头几次拖动时地图自己关了
         self.fade, self.hazy = 0., -9.      # 拖完以后多少秒认不出地图；认不出到什么时候
+        self.mistaken = False               # 点图标，打开的却是别的地点的说明
         self.taken = None                   # 玩家从什么时候起自己操作
         self.away = None                    # 窗口从什么时候起不在前台
+        self.shaken = set()                 # 头一次做这几个动作时，窗口正好被挡住或失焦
 
     def acting(self):
         return self.taken is not None and self.now >= self.taken
@@ -287,11 +299,17 @@ class Street:
             vars(self).update(self.sudden)
         self.native.point = point
         guard()
+        self.shake(name)
         self.log.append(name.removeprefix('street_'))
         if name in self.lost:
             self.lost.discard(name)
             return
         getattr(self, 'on_'+name.removeprefix('street_'))(point)
+
+    def shake(self, name):
+        if name in self.shaken:
+            self.shaken.discard(name)
+            raise WindowTemporarilyBlocked('点击位置被遮挡，未点击。')
 
     def on_next(self, point):
         self.page = {'menu': 'city', 'city': 'affairs', 'affairs': 'map'}[self.page]
@@ -301,6 +319,9 @@ class Street:
 
     def on_spot(self, point):
         assert self.page == 'map' and street_ui.clear(*point, self.panel is not None), (self.page, point)
+        if self.mistaken:
+            self.panel = '思维图钉'
+            return
         self.panel = next((spot for spot in SPOTS if spot not in self.deaf
                            and max(abs(at-moved-to) for at, moved, to in zip(point, self.shift, self.spot_at(spot))) <= 12), None)
 
@@ -337,6 +358,7 @@ class Street:
         self.panel = None
         if not self.pinned:
             self.shift = tuple(old+(b-a)*1920/SIZE[0] for old, a, b in zip(self.shift, (x1, y1), (x2, y2)))
+        self.shake('street_drag')
         if self.closes:
             self.closes, self.page = self.closes-1, 'affairs'
         self.pass_time(duration/1000+settle_time)
@@ -448,8 +470,8 @@ class Street:
                         can_expose=lambda frame: frame.ready, targeted=lambda frame: frame.marked)),
             (hunt.combat, dict(run_combat=self.combat, _controller=lambda native, guard: None)),
             (hunt.fight_icon, dict(visible=lambda frame: frame.page == 'fight')),
-            (street_ui, dict(page=lambda frame, task: pages.get(frame.page) if self.now >= self.hazy else None,
-                             onward=lambda frame, task, here: (1000, 500),
+            (street_ui, dict(page=lambda frame, task: pages.get(frame.page), onward=lambda frame, task, here: (1000, 500),
+                             ready=lambda frame, task, shown: frame.page == 'map' and self.panel == shown and self.now >= self.hazy,
                              balance=lambda frame, task, area=None: self.trips if frame.page == ('offer' if area else 'city') else None,
                              spot=lambda frame, task: self.panel if frame.page == 'map' else None,
                              tracked=lambda frame, task: self.panel == self.tracked if frame.page == 'map' and self.panel else None,
@@ -698,6 +720,27 @@ class FlowTests(Records):
                 self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[2])]}),
                                  end('选的巡逻点走完一圈了', walked, 0, 0, chosen=1, skipped=skipped))
                 self.assertEqual(street.log.count('spot'), walked)
+
+    def test_another_place_opened_by_mistake_gets_no_second_click(self):
+        """它的说明右下角也有「快速移动」，再点一次可能正好点在上面。"""
+        for spot, here in (SPOTS[1], SPOTS[0]), (SPOTS[2], SPOTS[1]):
+            street = Street(tracked=here)
+            street.mistaken = True
+            with self.subTest(spot=str(spot)):
+                self.assertEqual(self.play(street, **{hunt.WHERE: [str(spot)]}),
+                                 end('选的巡逻点走完一圈了', 0, 0, 0, chosen=1, skipped=f'。{spot}在地图上点不开'))
+                self.assertEqual(street.log.count('spot'), 1)
+
+    def test_a_window_covered_for_a_moment_on_the_map(self):
+        """点图标时被挡住：等一会儿，认出地图再点。拖的时候被打断：不知道拖到了哪里，不点，放弃这个点。"""
+        for name, walked in ('spot', 1), ('drag', 0):
+            with self.subTest(name=name):
+                street = Street(tracked=SPOTS[1])
+                street.shaken = {'street_'+name}
+                skipped = '' if walked else f'。{SPOTS[2]}在地图上点不开'
+                self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[2])]}),
+                                 end('选的巡逻点走完一圈了', walked, 0, 0, chosen=1, skipped=skipped))
+                self.assertEqual((street.log.count('spot'), street.shaken), (walked, set()))
 
     def test_a_map_that_does_not_move_loses_only_the_far_spots(self):
         street = Street()
