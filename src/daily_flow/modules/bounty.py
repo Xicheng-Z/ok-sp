@@ -129,13 +129,13 @@ class BountyRun:
         """做一次动作并等结果 check。刚切页时游戏会吞掉点击：过一会儿原来的画面 still 还在就再做一次，
         已经不在就只等，免得点到下一页上。"""
         self.send(action)
-        end = monotonic() + seconds
+        end, again = monotonic() + seconds, 3
         while monotonic() < end:
             value = self.wait(check, RETRY)
             if value:
                 return value
-            if self.wait(still, .5) and not self.send(action):
-                end = monotonic() + seconds     # 这次没点出去，重新计时
+            if self.wait(still, .5) and not self.send(action) and again:
+                end, again = monotonic() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
         raise RuntimeError(missing)
 
     def click(self, name, point):

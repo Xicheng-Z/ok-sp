@@ -502,7 +502,7 @@ class FlowTests(unittest.TestCase):
                 self.assertLess(game.now, since + 11)       # 一次输入加一次读画面，各等 3 次以内
 
     def test_a_window_that_keeps_flickering_stops_the_run(self):
-        """每次刚恢复又失焦：走路和等画面都只等有限几次，不会一直重来。"""
+        """每次刚恢复又失焦：走路、等画面和重复点击都只来有限几次，不会一直重来。"""
         game = Game(held=case('狼来了'))
         game.walk = Mock(side_effect=[WindowTemporarilyBlocked('所选窗口不在前台，已停止输入。')]*9)
         with self.assertRaisesRegex(RetryExhausted, '已复核 3 次'):
@@ -511,6 +511,18 @@ class FlowTests(unittest.TestCase):
         game, flicker = Game(), iter([False, True]*9)
         game.page, game.away = 'login', lambda: next(flicker)
         with self.assertRaisesRegex(RetryExhausted, '已复核 3 次'):
+            self.play(game)
+        game, tries = Game(['哈曼特']), []
+
+        def useless(name, point, guard, click=game.click):
+            if name != 'bounty_poster':
+                return click(name, point, guard)
+            tries.append(name)
+            self.assertLess(len(tries), 60)
+            if len(tries) % 2:      # 一次被挡住，一次点了没反应
+                raise WindowTemporarilyBlocked('点击位置被遮挡，未点击。')
+        game.click = useless
+        with self.assertRaisesRegex(RuntimeError, '没有打开「哈曼特」的悬赏令'):
             self.play(game)
 
     def test_f10_is_looked_at_every_second_even_while_waiting(self):
