@@ -213,7 +213,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     accelerating = False
     raced = False
     result_before = None
-    spent = completed = 0
+    spent = completed = unread_claims = 0
     features = task.executor.feature_set
     gate = FrameGate()
     window_retry = WindowRetry(task)
@@ -822,6 +822,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 progressed()
                 # 行程扣减已核验，但道具数量没读到：份数照扣，不写获得了多少道具（#230）。
                 unread_amount = getattr(cost, 'reason', None) == 'amount_unread'
+                unread_claims += unread_amount
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
@@ -836,7 +837,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if mode == 'vine':
                         task.vine_paid_receipt = False
                     if unread_amount:
-                        return f'已核验消耗 {spent} 点空闲行程（{completed}/{count} 份），末笔道具数量未读清'
+                        return f'已核验消耗 {spent} 点空闲行程（{completed}/{count} 份），其中 {unread_claims} 笔道具数量未读清'
+                    if unread_claims:
+                        return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {shares*reward.AMOUNT}，'
+                                f'其中 {unread_claims} 笔道具数量未读清')
                     return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {shares*reward.AMOUNT}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None

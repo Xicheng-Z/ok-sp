@@ -292,7 +292,7 @@ class ClaimTests(SharesCase):
                     if shares == count:
                         self.assertEqual(game.result, f'已核验领取 {count}/{count}，消耗 {count*5} 点空闲行程，末笔道具 {count*5000}'
                                          if amount not in ('O', '') else
-                                         f'已核验消耗 {count*5} 点空闲行程（{count}/{count} 份），末笔道具数量未读清')
+                                         f'已核验消耗 {count*5} 点空闲行程（{count}/{count} 份），其中 1 笔道具数量未读清')
 
     def test_allowance_is_reduced_by_verified_shares_across_games(self):
         settings = {**PAY_NEXT, '领取次数': 10}
@@ -563,8 +563,9 @@ class ClaimTests(SharesCase):
 
     def test_item_amount_and_energy_decide_what_may_be_said(self):
         exact, unread, bad = '到账', '只知消耗', '待核'
-        amounts = {1: {'5000': exact, '5,000': exact, '×5000': exact, 'x5000': exact, '30': bad, '4999': bad, '40000': bad,
-                       '500O': bad, '50': bad, '': unread, '×': unread},
+        # 单份沿用原规则：只认 5000，没读到也保留待核；只多了自然恢复 1 点。
+        amounts = {1: {'5000': exact, '5,000': bad, '×5000': bad, 'x5000': bad, '30': bad, '4999': bad, '40000': bad,
+                       '500O': bad, '50': bad, '': bad, '×': bad},
                    8: {'40000': exact, '40,000': exact, '4万': exact, '×40000': exact, 'x40000': exact, '30': bad, '39999': bad,
                        '5000': bad, '4000O': bad, '4000': bad, '': unread, '×': unread}}
         for shares, cases in amounts.items():
@@ -591,7 +592,7 @@ class ClaimTests(SharesCase):
                             self.assertEqual(game.result, f'已核验领取 {shares}/{shares}，消耗 {cost} 点空闲行程，末笔道具 {shares*5000}')
                             self.assertIn('到账画面已核验', cause.reason)
                         else:
-                            self.assertEqual(game.result, f'已核验消耗 {cost} 点空闲行程（{shares}/{shares} 份），末笔道具数量未读清')
+                            self.assertEqual(game.result, f'已核验消耗 {cost} 点空闲行程（{shares}/{shares} 份），其中 1 笔道具数量未读清')
                             self.assertEqual(cause.reason, game.result)
                             self.assertEqual(cause.action, '在背包里核对道具是否到账')
                             self.assertNotIn(str(shares*5000), str(game.infos)+game.result)
@@ -600,7 +601,13 @@ class ClaimTests(SharesCase):
         game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, ''),
                          after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '10000')])
         self.assertIn(('红藤结算', '已核验消耗 40 点（8 份）；道具数量未读清，剩余 2 份，下一局若选中更多会停手'), game.infos)
-        self.assertEqual(game.result, '已核验领取 10/10，消耗 50 点空闲行程，末笔道具 10000')
+        self.assertEqual(game.result, '已核验领取 10/10，消耗 50 点空闲行程，末笔道具 10000，其中 1 笔道具数量未读清')
+        cause = failure.known_cause(game.result)
+        self.assertEqual((cause.kind, cause.reason, cause.action), (failure.Kind.VERIFIED, game.result, '在背包里核对道具是否到账'))
+        # 两笔都没读到。
+        game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, ''),
+                         after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '')])
+        self.assertEqual(game.result, '已核验消耗 50 点空闲行程（10/10 份），其中 2 笔道具数量未读清')
 
     def test_amount_appearing_late_or_changing(self):
         blank, right, wrong = received(200, ''), received(200, '40000'), received(200, '39999')
@@ -617,6 +624,12 @@ class ClaimTests(SharesCase):
                 self.assertEqual(self.journal.has_pending(), pending)
                 self.assertIn(text, game.result)
                 self.assertNotIn(('已核验领取', '8/8') if pending else None, game.infos)
+
+    def test_single_share_receipt_never_waits_for_a_late_energy_number(self):
+        # 与原规则相同：数量已是 5000 而行程还没扣减，立即按不符保留待核。
+        game = self.game(PAY, preview('1/15', '消耗:5'), [received(240)]+[received(235)]*60, after=['challenge'])
+        self.assertTrue(self.journal.has_pending())
+        self.assertIn('行程扣减', game.result)
 
     def test_pending_record_blocks_a_new_claim(self):
         self.game(self.claims(10), preview('8/8', '消耗:40'), received(240, '40000'), after=['challenge'])

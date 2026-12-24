@@ -20,7 +20,7 @@ REREADS = 3
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
 REGEN = 1
 MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
-# 道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
+# 一次领取多份而道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
 UNREAD_FRAMES = 8
 # 每次点「－」后等待读数更新的新帧数上限。
 ADJUST_READS = 10
@@ -163,7 +163,7 @@ def _preview_reason(frame, task, quantity, read):
 def read_reward(frame, task, hit, *, why=None, many=False):
     """返回 Reward 或 None。why 为列表时，返回 None 前追加一个 REASONS 原因代码；
     额外的诊断识别只在 why 给出且原判断未通过时进行，不改变原读取顺序和返回值。
-    many 为真（刚提交过领取）时，到账道具数量不是单份 5000 也返回，由调用方核对。"""
+    many 为真（刚提交了多份）时，到账道具数量不是单份 5000 也返回，由调用方核对。"""
     from src.daily_flow.ocr import read_region_words as _read
 
     def miss(code):
@@ -435,11 +435,12 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         unread, conflict = 0, False
         for _ in range(20):
             task.sleep(.10)
-            after = observe(many=True)
+            # 单份沿用原来的回执规则：只认数量 5000，行程数字没更新也不等；唯一放宽的是自然恢复 1 点。
+            after = observe(**({'many': True} if count > 1 else {}))
             if after and after.outcome != before.outcome:
                 detail = '回执与预期不符（胜负）'
                 raise RuntimeError('整局结算或行程扣减不一致')
-            if not after or after.state != 'paid' or 0 <= after.energy-before.energy <= REGEN:
+            if not after or after.state != 'paid' or count > 1 and 0 <= after.energy-before.energy <= REGEN:
                 prior, unread = None, 0         # 还没到账，或行程数字还没更新
                 continue
             proof = _receipt(after, expected, risen)
@@ -455,7 +456,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 text = f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}'
                 journal.confirm(token, plan.expected_effect)
                 return Claim(before.cost, VERIFIED, None, text)
-            if unread >= UNREAD_FRAMES and not conflict:
+            if count > 1 and unread >= UNREAD_FRAMES and not conflict:
                 text = f'{VERIFIED}消耗 {before.cost} 点（{count} 份）；道具数量未读清'
                 journal.confirm(token, text)
                 return Claim(before.cost, VERIFIED, 'amount_unread', text)

@@ -322,8 +322,9 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'领取次数已变更，停止本轮|已关闭下一关或调整领奖设置，停止自动连关', _S, None, '确认设置后再启动'),
     (r'活动导航模板不完整，请从活动现场启动', _S, '活动导航模板不完整', '从营业列表启动，或' + REINSTALL),
     (r'缺少活动识别模板，.*', _S, '缺少活动识别模板', REINSTALL),
-    (r'已核验消耗 (?P<spent>\d+) 点空闲行程（(?P<n>\d+)/(?P<cap>\d+) 份），末笔道具数量未读清', Kind.VERIFIED,
-     '已核验消耗 {spent} 点空闲行程（{n}/{cap} 份），末笔道具数量未读清', '在背包里核对道具是否到账'),
+    (r'已核验消耗 (?P<spent>\d+) 点空闲行程（(?P<n>\d+)/(?P<cap>\d+) 份），其中 (?P<miss>\d+) 笔道具数量未读清'
+     r'|已核验领取 (?P<done>\d+)/\d+，消耗 (?P<paid>\d+) 点空闲行程，末笔道具 \d+，其中 (?P<some>\d+) 笔道具数量未读清', Kind.VERIFIED,
+     None, '在背包里核对道具是否到账'),
     (r'已核验领取 (?P<n>\d+)/(?P<cap>\d+)，消耗 (?P<spent>\d+) 点空闲行程，末笔道具 \d+', Kind.VERIFIED,
      '领奖到账画面已核验，共消耗 {spent} 点空闲行程', ''),
     (r'竞秘成功，奖励预览(?P<got>.+?)。(?P<why>领取次数为 0 且.+?)，请手动选择领取或跳过', Kind.FINISHED,
