@@ -155,7 +155,8 @@ def _selections(frame, slots):
     for c, r in slots:
         x, y = 1549+145*c, 225+226*r
         # 圆形选中环、方形勾选框都比空白框亮，动画中间态不操作。
-        count = (frame[y-14:y+14, x-14:x+14, :3].min(axis=2) > 142).sum()
+        # 金色反光一明一暗，蓝色分量常掉到 142 以下；绿色分量选中时一直有 350 点以上，没选中不到 60 点。
+        count = (frame[y-14:y+14, x-14:x+14, 1] > 142).sum()
         if count >= 205:
             selected.add((c, r))
         elif count > 50:

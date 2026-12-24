@@ -980,6 +980,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             return
                         if current != state:
                             if page in ('beans', 'extras'):
+                                if (current.get('page') in ('unknown', 'transition')
+                                        or '?' in (*state['cards'], *current.get('cards', ()))):
+                                    # 只是这一眼没读清：本次不点，回去重新看，连续几次都不行才停。
+                                    raise _VineRecheckMiss('订单或勾选一时没读清')
                                 raise RuntimeError('咖啡订单或选中状态变化，未点击')
                             raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                     native.click_client('activity_'+page, point, coffee_guard)
@@ -1086,7 +1090,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 what = str(miss) or '继续提示未确认'
                 if recheck_misses >= VINE_RECHECK_MISSES:
                     return f'「{label}」{what}（发送前复核 {recheck_misses} 次未通过），未点击，停止操作'
-                task.info_set('牌局状态', f'{what}，发送前复核 {recheck_misses} 次未通过，本次不点击')
+                task.info_set('牌局状态' if mode == 'vine' else '咖啡订单复核',
+                              f'{what}，发送前复核 {recheck_misses} 次未通过，本次不点击')
                 task.sleep(.06)
                 continue
             window_retry.clear()
