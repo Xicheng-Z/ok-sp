@@ -1,124 +1,25 @@
-"""每日送礼：主菜单 → 同谋 → 赠礼，从好感最高的同伴开始，把背包里的礼物送出去。
+"""每日送礼：选人 → 看他喜欢什么、背包里有几件 → 不够就去内幕交换买 → 回来送。
 
-不买礼物，不挑人：同谋页本来就按好感排序，从第一个往后找。默认只送带爱心的（对方喜欢的）。
-每次只选一件，提交后「今日可赠送」少一才算送出；没看到就留待核记录，不重送。
-坐标为 1920×1080，取自 4K 实录（未入库）。"""
-from dataclasses import dataclass
+默认按角色列表从前往后；设置里点了名字就只送给他们。人和礼物都按画面上的名字认，不认图。
+买之前核对名字、件数、总价和余额，余额正好少了这么多才算买到；送出后剩余次数正好少了这么多才算送出。
+没看到就留待核记录，不重做。"""
 from time import monotonic
-import re
 
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.modules import gift_ui as ui
+from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, alike, budget, purchase, settings
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.resolution import supported_size
 
-ENABLED, PEOPLE, EACH, ANY = '每日送礼', '每天送几个人', '每人送几个', '不喜欢的也送'
-DESCRIPTIONS = {ENABLED: '从好感最高的同伴开始，送背包里他喜欢的礼物。不购买礼物。',
-                PEOPLE: '没有喜欢的礼物的人会跳过，不占名额。',
-                EACH: '每人每天最多收 3 个，手动送过的也算在内。',
-                ANY: '关闭时只送带爱心标记的礼物。'}
-DAILY_LIMIT = 3             # 每人每天最多收几个（游戏规则）
-HEADS = [(488 + round(120.9 * i), 61) for i in range(8)]  # 同谋页顶部一屏的头像
-ENTRY_AREA = (1070, 575, 1200, 625)
-NAME_AREA, INVITE_AREA = (90, 60, 330, 95), (770, 215, 900, 275)
-INVITE = (822, 285)         # 「赠礼」图标；文字会上下左右浮动，所以点固定位置
-PROMPT_AREA, CONFIRM_AREA = (440, 495, 1480, 560), (1000, 610, 1260, 670)
-OPTIONS_AREA, TALK_AREA = (1030, 480, 1250, 720), (1400, 530, 1640, 740)
-TITLE_AREA, LEFT_AREA, TODAY_AREA = (90, 42, 260, 88), (1700, 733, 1900, 787), (1620, 785, 1880, 825)
-SUBMIT_AREA = (1390, 960, 1870, 1020)
-CARD_X, CARD_STEP, CARDS = 72, 95, 12
-
-
-@dataclass(frozen=True)
-class Card:
-    point: tuple[int, int]
-    liked: bool
-    usable: bool
-
-
-@dataclass(frozen=True)
-class GiftPage:
-    left: int               # 这个人今天还能收几个
-    today: int              # 今天总共还能送几个
-    cards: tuple[Card, ...]
-
-
-def read(frame, task, area, *, scale=1):
-    """一小块里的文字：[(去空白的文字, 中心点)]。"""
-    x0, y0, x1, y1 = area
-    crop = frame[y0:y1, x0:x1, :3]
-    if scale != 1:
-        import cv2
-        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    boxes = task.ocr(frame=crop, threshold=.8, log=False, screenshot=False)
-    return [(re.sub(r'\s', '', b.name), (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
-            for b in boxes]
-
-
-def find(frame, task, area, name):
-    points = [point for text, point in read(frame, task, area) if text == name]
-    return points[0] if len(points) == 1 else None
-
-
-def companion(frame, task):
-    """同谋页当前这个人的名字；页面没加载完时为 None。"""
-    if find(frame, task, INVITE_AREA, '赠礼') is None:
-        return None
-    names = [text for text, _ in read(frame, task, NAME_AREA)]
-    return names[0] if len(names) == 1 else None
-
-
-def prompt(frame, task, name):
-    """「是否…向某某赠送礼物？」的「确认」。人名和问句都对上才给。"""
-    text = ''.join(text for text, _ in read(frame, task, PROMPT_AREA)).rstrip('?？')
-    if not ('是否' in text and text.endswith(f'向{name}赠送礼物')):
-        return None
-    return find(frame, task, CONFIRM_AREA, '确认')
-
-
-def row_selected(frame, y):
-    """互动列表里这一行有没有被选中：选中行上下各有一条金线。"""
-    def line(y0):
-        area = frame[y0:y0+14, 1030:1250, :3].astype(int)
-        return ((area[..., 2] - area[..., 0] > 35) & (area[..., 2] > 150)).mean(axis=1).max()
-    return min(line(y-34), line(y+20)) > .8
-
-
-def cards(frame):
-    """礼物格子。底部有金色或紫色亮条才是能送的，暗的是对方不收；左上角粉红爱心表示喜欢。"""
-    found = []
-    for i in range(CARDS):
-        x = CARD_X + CARD_STEP*i
-        bar = frame[927:932, x+12:x+66, :3].astype(int).mean(axis=(0, 1))
-        light, colour = bar.max(), bar.max() - bar.min()
-        if light < 45 or colour < 15:
-            break
-        heart = frame[866:884, x+14:x+38, :3].astype(int)
-        liked = ((heart[..., 2] > 225) & (abs(heart[..., 1] - 110) < 35) & (abs(heart[..., 0] - 110) < 40)).mean()
-        found.append(Card((x+39, 892), bool(liked > .35), bool(light > 130 and colour > 35)))
-    return tuple(found)
-
-
-def gift_page(frame, task):
-    if find(frame, task, TITLE_AREA, '赠送礼物') is None:
-        return None
-    today = [m for text, _ in read(frame, task, TODAY_AREA) if (m := re.search(r'可赠送[：:](\d+)$', text))]
-    left = re.match(r'(\d)/(\d)', ''.join(text for text, _ in read(frame, task, LEFT_AREA, scale=2)))
-    if len(today) != 1 or left is None or int(left[2]) != DAILY_LIMIT or int(left[1]) > DAILY_LIMIT:
-        return None
-    return GiftPage(int(left[1]), int(today[0][1]), cards(frame))
-
-
-def choose(page, any_gift):
-    """要送的格子。游戏把喜欢的、品质高的排在前面，取第一个能送的。"""
-    return next((card for card in page.cards if card.usable and (card.liked or any_gift)), None)
+COMPANIONS = 'companions'
 
 
 def same(a, b):
     """两帧结果相同。位置允许差几个像素。"""
-    if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 2:
+    if all(isinstance(value, tuple) and len(value) == 2 and all(isinstance(n, int) for n in value) for value in (a, b)):
         return max(abs(x - y) for x, y in zip(a, b)) <= 4
     return a == b
 
@@ -126,10 +27,12 @@ def same(a, b):
 class GiftRun:
     """一轮送礼。每一步都等到画面确认才走下一步；等不到就抛出，由模块报告停在哪里。"""
 
-    def __init__(self, task, native, lease, gateway):
-        self.task, self.native, self.lease, self.gateway = task, native, lease, gateway
+    def __init__(self, task, native, lease, gateway, plan):
+        self.task, self.native, self.lease, self.gateway, self.plan = task, native, lease, gateway, plan
         self.gate = FrameGate()
-        self.given = {}
+        self.given, self.bought, self.spent, self.short = {}, {}, 0, False
+        self.actions = 0  # 买和送各算一次
+        self.cells = {}  # 名字 → 在角色列表的第几格
 
     def guard(self):
         self.lease.assert_valid()
@@ -165,6 +68,9 @@ class GiftRun:
     def click(self, name, point):
         self.native.click_client('gift_' + name, point, self.guard)
 
+    def back(self):
+        self.native.send_reward_esc(self.guard)
+
     def act(self, action, check, missing, *, seconds=3., tries=3):
         """做一次动作并等结果。刚切页时游戏会吞掉点击，没反应再做。只用于不花东西的导航。"""
         for _ in range(tries):
@@ -174,45 +80,157 @@ class GiftRun:
                 return value
         raise RuntimeError(missing)
 
-    def pc_page(self, frame):
-        return read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
+    def say(self, text):
+        self.task.info_set('送礼进度', text)
 
-    def home(self, frame):
-        return self.pc_page(frame) == HOME
+    def place(self, frame):
+        """现在在哪：大世界、主菜单或同谋页，其他画面为 None。"""
+        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
+        if page in (HOME, MENU):
+            return page
+        return COMPANIONS if ui.companion(frame, self.task) else None
 
     def open_companions(self):
+        """从大世界、主菜单或同谋页本身走到同谋页。"""
         task = self.task
-        entry = lambda frame: self.pc_page(frame) == MENU and find(frame, task, ENTRY_AREA, '同谋')
-        self.wait(self.home, 10, '没有回到大世界，未打开主菜单')
-        point = self.act(lambda: self.native.send_reward_esc(self.guard), entry, '主菜单里没找到「同谋」', seconds=5)
-        return self.act(lambda: self.click('companions', point), lambda frame: companion(frame, task),
-                        '没有打开同谋页', seconds=12, tries=2)
+        entry = lambda frame: self.place(frame) == MENU and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
+        place, missing = self.wait(self.place, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
+        if place == COMPANIONS:
+            return
+        point = self.act(self.back, entry, missing, seconds=5) if place == HOME else self.wait(entry, 5, missing)
+        self.act(lambda: self.click('companions', point), lambda frame: ui.companion(frame, task),
+                 '没有打开同谋页', seconds=12, tries=2)
 
-    def person(self, index, seen):
-        """切到第几个人，返回名字；没有更多人时返回 None。"""
-        self.open_companions()
+    def leave(self):
+        """回到大世界。从同谋页要退两次，中间经过主菜单。"""
+        for _ in range(3):
+            self.back()
+            if self.wait(lambda frame: place if (place := self.place(frame)) in (HOME, MENU) else None, 8) == HOME:
+                return
+        raise RuntimeError('送礼后没有回到大世界')
 
-        def other(frame):
-            name = companion(frame, self.task)
+    def person(self, cell, seen):
+        """点角色列表的一格，返回名字；这一格没人时返回 None。"""
+        def fresh(frame):
+            name = ui.roster_name(frame, self.task)
             return name if name and name not in seen else None
         for _ in range(2):
-            self.click('head', HEADS[index])
-            self.task.sleep(1)  # 点第一个人时名字可能还是上次看的那个
-            found = self.wait(other, 4)
-            if found:
-                return found
+            self.click('person', cell)
+            if not seen:
+                self.task.sleep(1)  # 刚点第一个人时，名字可能还是上次看的那个
+            name = self.wait(fresh, 1.5)
+            if name:
+                return name
         return None
+
+    def pick(self, accept, target=None):
+        """在角色列表里从前往后找第一个符合的人，选中后回到同谋页。没有时返回 None。
+
+        target 是要找的名字，见过就先点他上次在的那一格。"""
+        task, seen, found = self.task, [], None
+        self.act(lambda: self.click('roster', ui.ROSTER), lambda frame: ui.roster(frame, task), '没有打开角色列表')
+        for index in dict.fromkeys([self.cells.get(target, 0), *range(len(ui.CELLS))]):
+            name = self.person(ui.CELLS[index], seen)
+            if name is None:
+                break
+            seen.append(name)
+            self.cells[name] = index
+            if accept(name):
+                found = name
+                break
+        self.act(lambda: self.click('back', ui.BACK),
+                 lambda frame: (name := ui.companion(frame, task)) and (found is None or name == found),
+                 '没有从角色列表回到同谋页')
+        return found
+
+    def likes(self, name):
+        """「记录」页的送礼指南：他喜欢的每种礼物和背包里的件数。看完停在道具说明上。"""
+        task = self.task
+        self.act(lambda: self.click('record', ui.RECORD), lambda frame: ui.guide(frame, task),
+                 f'没有打开{name}的送礼指南')
+        found = [self.act(lambda: self.click('liked', ui.LIKED), lambda frame: ui.stock(frame, task),
+                          '没有打开礼物说明')]
+
+        def turned(frame):
+            item = ui.stock(frame, task)
+            return item if item and item.name != found[-1].name else None
+        while True:
+            item = None
+            for _ in range(2):
+                self.click('next', ui.NEXT)
+                if item := self.wait(turned, 1.5):
+                    break
+            if item is None or item.name in [other.name for other in found]:
+                return found  # 翻回第一件，或只有一件
+            found.append(item)
+
+    def close_likes(self, name):
+        task = self.task
+        self.act(lambda: self.click('close', ui.CLOSE), lambda frame: ui.guide(frame, task), '礼物说明没有关闭')
+        self.act(lambda: self.click('profile', ui.PROFILE), lambda frame: ui.companion(frame, task) == name,
+                 '没有回到侧写')
+
+    def restock(self, liked, need):
+        """从道具说明去内幕交换补齐，买完退回同谋页。返回 (买到几件, 说明)。"""
+        task, plan = self.task, self.plan
+        point = self.wait(lambda frame: ui.find(frame, task, ui.TRADE_AREA, '内幕交换'), 3, '礼物说明里没有「内幕交换」')
+        balance = lambda frame: None if (coins := ui.coins(frame, task)) is None else (coins,)
+        self.act(lambda: self.click('trade', point), balance, '没有打开内幕交换', seconds=10, tries=2)
+        known = lambda goods: goods if any(alike(good.name, name) for good, _ in goods for name in liked) else None
+        goods = dict(self.act(lambda: self.click('tab', ui.GIFTS_TAB), lambda frame: known(ui.goods(frame, task)),
+                              '内幕交换里没有他喜欢的礼物', seconds=5))
+        coins = self.wait(balance, 5, '读不到古董币余额')[0]
+        money = budget(coins, plan.reserve, plan.limit, self.spent)
+        orders = purchase(liked, goods, need, money, plan.order)
+        for good, count in orders:
+            coins = self.buy(good, count, goods[good], coins)
+        self.act(self.back, lambda frame: ui.companion(frame, task), '没有从内幕交换回到同谋页', seconds=10, tries=2)
+        got = sum(count for _, count in orders)
+        return got, '' if got == need else f'能花的古董币只有 {money}，少买 {need-got} 件'
+
+    def buy(self, good, count, point, coins):
+        """买一种礼物，返回买完的余额。"""
+        task, cost = self.task, good.price*count
+
+        def form(want):
+            def check(frame):
+                order = ui.order(frame, task)
+                right = order and alike(order.name, good.name) and (order.count, order.total) == (want, good.price*want)
+                return order if right else None
+            return check
+        order = self.act(lambda: self.click('good', point), form(1), f'没有打开{good.name}的兑换窗口')
+        for want in range(2, count+1):
+            order = self.act(lambda: self.click('more', ui.MORE), form(want), '兑换数量没有加上去，没有购买', seconds=2)
+        journal = self.gateway.journal
+        journal.assert_clear()
+        plan = ActionPlan('gift', 'gift_buy', 'gift_shop', 'gift_shop_confirm', f'古董币 {coins} → {coins-cost}',
+                          mutating=True)
+        token = journal.begin(plan)
+        try:
+            self.click('buy', order.confirm)
+            self.wait(lambda frame: ui.received(frame, task), 10, '没看到「已获得」')
+            self.act(lambda: self.click('blank', ui.BLANK), lambda frame: ui.coins(frame, task) == coins-cost,
+                     '古董币变化不符')
+        except Exception as error:
+            journal.mark_uncertain(token, '购买未核验：' + type(error).__name__)
+            raise
+        journal.confirm(token, plan.expected_effect)
+        self.actions += 1
+        self.spent += cost
+        self.bought[good.name] = self.bought.get(good.name, 0) + count
+        self.say(f'买了{good.name} {count} 件，古董币剩 {coins-cost}')
+        return coins - cost
 
     def visit(self, name):
         """从同谋页走到这个人的送礼页。"""
         task = self.task
-        point = self.act(lambda: self.click('invite', INVITE), lambda frame: prompt(frame, task, name),
+        point = self.act(lambda: self.click('invite', ui.INVITE), lambda frame: ui.prompt(frame, task, name),
                          f'没有弹出向{name}送礼的提示')
         self.click('confirm', point)
-        talk = lambda frame: find(frame, task, OPTIONS_AREA, '对话')
+        talk = lambda frame: ui.find(frame, task, ui.OPTIONS_AREA, '对话')
         row = self.wait(talk, 60, f'传送后没看到{name}的互动选项')
         for _ in range(4):
-            if self.wait(lambda frame: talk(frame) and row_selected(frame, row[1]), .8):
+            if self.wait(lambda frame: talk(frame) and ui.row_selected(frame, row[1]), .8):
                 break
             self.native.option_scroll(self.guard)
         else:
@@ -220,77 +238,122 @@ class GiftRun:
         press = lambda: self.native.activity_keys(('f',), .06, self.guard)
 
         def offer(frame):
-            point = find(frame, task, TALK_AREA, '赠送礼物')
-            return point if point and abs(point[1] - 561) < 15 else None  # 第一项，已默认选中
+            point = ui.find(frame, task, ui.TALK_AREA, '赠送礼物')
+            return point if point and ui.row_selected(frame, point[1], ui.TALK_AREA) else None  # 第一项，已默认选中
         press()
         self.wait(offer, 12, '对话里没看到「赠送礼物」')
-        return self.act(press, lambda frame: gift_page(frame, task), '没有打开送礼页', seconds=6, tries=2)
+        return self.act(press, lambda frame: ui.gift_page(frame, task), '没有打开送礼页', seconds=6, tries=2)
 
-    def give(self, name, page, card):
-        """送出一件并核对。返回送出后的页面。"""
+    def select(self, cards, want):
+        """点选 want 件，不够就有几件选几件。每点一下，格子上的「已选」多一件才算点上。返回选了几件。"""
+        total = 0
+        for card in cards:
+            now = ui.Picked(0, 1)
+            while total < want and now.chosen < now.owned:
+                def more(frame, chosen=now.chosen+1):
+                    after = ui.picked(frame, self.task, card)
+                    return after if after and after.chosen == chosen else None
+                now = self.act(lambda: self.click('card', card.point), more, '没能选中礼物', seconds=2, tries=2)
+                total += 1
+        return total
+
+    def give(self, name, page, want):
+        """一次选好再送出，每件单独送要多等一段表演。返回送出后的页面。"""
         task = self.task
 
         def ready(frame):
-            texts = dict(read(frame, task, SUBMIT_AREA))
+            texts = dict(ui.read(frame, task, ui.SUBMIT_AREA))
             return texts.get('赠送') if '清空选择' in texts else None
-        submit = self.act(lambda: self.click('card', card.point), ready, '没能选中礼物', seconds=2)
-        if self.wait(lambda frame: gift_page(frame, task), 3, '选中礼物后读不到次数').today != page.today:
+        count = self.select(ui.choices(page, self.plan.any_gift), want)
+        submit = self.wait(ready, 3, '没能选中礼物')
+        if self.wait(lambda frame: ui.gift_page(frame, task), 3, '选中礼物后读不到次数').today != page.today:
             raise RuntimeError('选中礼物后次数变化，未送出')
         journal = self.gateway.journal
         journal.assert_clear()
         plan = ActionPlan('gift', 'gift_give', 'gift', 'gift_submit',
-                          f'今日可赠送 {page.today} → {page.today-1}', mutating=True)
+                          f'今日可赠送 {page.today} → {page.today-count}', mutating=True)
         token = journal.begin(plan)
         try:
             self.click('submit', submit)
 
             def done(frame):
-                after = gift_page(frame, task)
+                after = ui.gift_page(frame, task)
                 return after if after and after.today < page.today else None
             after = self.wait(done, 40, '没看到剩余次数减少')
-            if (after.today, after.left) != (page.today-1, page.left-1):
+            if (after.today, after.left) != (page.today-count, page.left-count):
                 raise RuntimeError('剩余次数变化不符')
         except Exception as error:
             journal.mark_uncertain(token, '送礼未核验：' + type(error).__name__)
             raise
         journal.confirm(token, plan.expected_effect)
-        self.given[name] = self.given.get(name, 0) + 1
+        self.actions += 1
+        self.given[name] = count
+        self.say(f'送给{name} {count} 件')
         return after
 
-    def leave(self):
-        self.act(lambda: self.native.send_reward_esc(self.guard), self.home, '送礼后没有回到大世界', seconds=8, tries=2)
+    def prepare(self, name, notes):
+        """备好这个人的礼物。有东西可送时停在他的侧写页并返回 True。"""
+        plan, liked = self.plan, self.likes(name)
+        owned = sum(item.owned for item in liked)
+        self.say(f'{name}喜欢' + '、'.join(f'{item.name}（有 {item.owned} 件）' for item in liked))
+        if owned >= plan.each or not plan.buy or self.short:
+            self.close_likes(name)
+        else:
+            got, note = self.restock([item.name for item in liked], plan.each - owned)
+            owned += got
+            if note:
+                self.short = True  # 钱不够了，后面的人只送背包里有的
+                notes.append(note)
+            if (owned or plan.any_gift) and self.pick(lambda other: other == name, name) is None:
+                raise RuntimeError(f'买完后在角色列表里没找到{name}')
+        return owned > 0 or plan.any_gift
 
-    def run(self, people, each, any_gift):
-        """返回说明文字。people 个人都送够、当天次数用完或没有更多人时结束。"""
-        notes, seen, served = [], [], 0
-        for index in range(len(HEADS)):
-            name = self.person(index, seen)
+    def run(self):
+        """返回说明文字。送够人数、当天次数用完或没有更多人时结束。"""
+        plan, notes, done, served, away = self.plan, [], [], 0, False
+        for target in plan.only or [None]*len(ui.CELLS):
+            if target in plan.skip:
+                continue
+            self.open_companions()
+            away = True
+            name = self.pick(lambda other: other == target if target else other not in done and other not in plan.skip,
+                             target)
             if name is None:
-                self.leave()
-                notes.append('同谋页这一屏没有更多人')
+                notes.append(f'角色列表里没有{target}' if target else '角色列表里没有更多人')
+                if target:
+                    continue
                 break
-            seen.append(name)
+            done.append(name)
+            if self.wait(lambda frame: ui.progress(frame, self.task), 3) is None:
+                notes.append(f'{name}没有默契进度，按已满级跳过')
+                continue
+            if not self.prepare(name, notes):
+                notes.append(f'{name}没有喜欢的礼物')
+                continue
             page = self.visit(name)
-            want = each - (DAILY_LIMIT - page.left)  # 今天手动送过的也算
-            empty = not page.cards
-            card = choose(page, any_gift)
+            want = plan.each - (DAILY_LIMIT - page.left)  # 今天手动送过的也算
             if want <= 0:
                 served += 1
                 notes.append(f'{name}今天已送过')
-            elif card is None:
-                notes.append(f'{name}没有可送的礼物' if any_gift else f'{name}没有喜欢的礼物')
+            elif page.today <= 0:
+                notes.append('今天总共能送的次数已用完')
+            elif not ui.choices(page, plan.any_gift):
+                notes.append(f'{name}没有可送的礼物')
             else:
                 served += 1
-                while want > 0 and page.today > 0 and card is not None:
-                    page, want = self.give(name, page, card), want - 1
-                    card = choose(page, any_gift)
+                page = self.give(name, page, min(want, page.today))
             self.leave()
-            if empty:
-                notes.append('背包里没有礼物')
-            if served >= people or empty or page.today <= 0:
+            away = False
+            if page.today <= 0 or (not plan.only and served >= plan.people):
                 break
-        gifts = '、'.join(f'{name} {count} 件' for name, count in self.given.items())
-        return '；'.join(([f'已送{gifts}'] if gifts else []) + notes)
+        if away:
+            self.leave()
+        return self.summary(notes)
+
+    def summary(self, notes=()):
+        listed = lambda counts: '、'.join(f'{name} {count} 件' for name, count in counts.items())
+        return '；'.join(([f'已送{listed(self.given)}'] if self.given else [])
+                        + ([f'买了{listed(self.bought)}，花 {self.spent} 古董币'] if self.bought else []) + [*notes])
 
 
 class GiftModule:
@@ -299,26 +362,26 @@ class GiftModule:
 
     def run(self, task, lease, gateway):
         def result(status, note, home=False):
-            count = sum(run.given.values()) if run else 0
+            count = run.actions if run else 0
             return ModuleResult(self.module_id, status, self.title, self.evidence_level, actions=count,
                                 verified_actions=count, returned_home=home, note=note)
 
         run = None
         lease.assert_valid()
         gateway.journal.assert_clear()
-        people, each, any_gift = (task.config.get(key) for key in (PEOPLE, EACH, ANY))
-        if (type(people) is not int or not 1 <= people <= 4 or type(each) is not int
-                or not 1 <= each <= DAILY_LIMIT or type(any_gift) is not bool):
-            return result(ModuleStatus.NOT_AUTHORIZED, '送礼人数或件数设置无效')
+        plan = settings(task.config)
+        if plan is None:
+            return result(ModuleStatus.NOT_AUTHORIZED, '送礼设置无效')
         native = task.executor.interaction.foreground_input()
         try:
-            run = GiftRun(task, native, lease, gateway)
-            note = run.run(people, each, any_gift)
+            run = GiftRun(task, native, lease, gateway, plan)
+            note = run.run()
             return result(ModuleStatus.COMPLETED if run.given else ModuleStatus.SKIPPED_NO_WORK, note, True)
         except RuntimeError as error:
+            done = '；' + run.summary() if run and (run.given or run.bought) else ''  # 停下前已经买了、送了什么
             if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '送礼结果不明，已保留待核记录')
-            return result(ModuleStatus.FAILED, str(error))
+                return result(ModuleStatus.UNCERTAIN, '购买或送礼结果不明，已保留待核记录' + done)
+            return result(ModuleStatus.FAILED, str(error) + done)
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
