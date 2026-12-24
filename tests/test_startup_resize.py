@@ -8,6 +8,7 @@ ok-script 3.0.26 的真实 HwndWindow / StartController 对照。没有 --resize
 """
 import importlib
 import sys
+import time
 import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
@@ -261,8 +262,10 @@ class StartHarness(unittest.TestCase):
             resize_to_requested_size=Mock(side_effect=native_request),
             exit_event=SimpleNamespace(is_set=lambda: False, wait=self.advance))
         self.og.app = SimpleNamespace(start_controller=self.ctrl)
-        self.enterContext(patch.object(self.windows.time, 'monotonic', lambda: desktop.now))
-        self.enterContext(patch.object(self.windows.time, 'sleep', self.sleep))
+        # 只换 src.windows 自己用的时钟。换掉整个进程的 time，别的测试留下的后台线程（快捷键监听）一睡，
+        # 模拟时间就被它推着走，开始流程会平白超时。
+        self.enterContext(patch.object(self.windows, 'time', SimpleNamespace(
+            time=time.time, monotonic=lambda: desktop.now, sleep=self.sleep)))
         self.f10 = self.enterContext(patch.object(self.windows, '_f10_pressed', return_value=False))
         approve = self.live.approve_start
         self.approved = []
