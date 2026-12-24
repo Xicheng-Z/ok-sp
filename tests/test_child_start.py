@@ -73,6 +73,8 @@ class StartCase(base.ExecutorLoopTests):
                        patch.object(child_start, 'time', clock), patch.object(child_title, 'time', clock), patch.object(child_title, 'POLL', .002)):
             mocker.start()
             self.addCleanup(mocker.stop)
+        for name in ('std', 'mean'):  # 黑屏判断只抽样统计，否则每张整帧画面要二十多毫秒
+            self.enterContext(patch.object(np, name, lambda pixels, real=getattr(np, name): real(pixels[::9, ::7])))
         self.executor.feature_set = None
         self.controller = StartController({'windows': {'start_exe': True}}, self.executor.exit_event)
         self.og.app = SimpleNamespace(start_controller=self.controller, tr=str)
@@ -736,7 +738,10 @@ class EveryStepTests(StartCase):
     def press_start(self, task):
         self.controller.start(task)
         self.passing('点「开始」之后')
-        self.until(lambda: not self.controller.starting, 15)
+        handler = self.controller.handler
+        # starting 清除之后，启动线程还要归还 F10 监听：等它整个执行完，只看 starting 会偶尔早一步。
+        self.until(lambda: not self.controller.starting and (
+            not handler.thread.is_alive() or not (handler.task_queue or handler.executing)), 15)
 
     def begin(self, running, task, target):
         """新的一次开始，在 target 这一步按下。返回是否按过。"""
@@ -817,6 +822,7 @@ class EveryStepTests(StartCase):
     def idle_after(self, task):
         task.disable()
         self.until(lambda: self.executor.current_task is None)
+        self.idle()  # 任务出错时，OK 先清除当前任务，再收尾
         self.assertEqual((self.keys.active, 'run' in task.__dict__), ([], True))
         self.assertEqual(task.run, self.act)  # 换回原来的
 
@@ -981,6 +987,7 @@ class EveryStepTests(StartCase):
         self.open_game()
         self.press_start(self.manual)
         self.until(lambda: not self.manual.enabled and self.executor.current_task is None)
+        self.idle()
         self.assertEqual(stops, [('按下 F10，停止本次前台操作',) * 2] * 2)
         self.assertEqual((self.keys.active, self.dm.interaction._drivers), ([], []))
         self.manual.run = self.act
