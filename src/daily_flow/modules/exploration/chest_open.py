@@ -68,6 +68,10 @@ def _near(a, b):
     return len(a) == len(b) and max(abs(x - y) for x, y in zip(a, b)) <= STILL_PIXELS
 
 
+def _overlap(a, b):
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
 def _alike(old, new, index=None):
     """两组箱子的数量、次序、位置和状态都相同；index 处的状态不比较。"""
     return len(old) == len(new) and all(_near(a.box, b.box) and (i == index or a.state is b.state)
@@ -97,22 +101,32 @@ class _Track:
             self.index = None
         return self.index is not None
 
+    @property
+    def others(self):
+        return self.first[:self.index] + self.first[self.index + 1:]
+
+    def back(self, view):
+        """与目标原来的框重叠的箱子状态，不管其他箱子是否对得上。留在自己位置上的旁边箱子不算。"""
+        return {chest.state for chest in view.chests if _overlap(chest.box, self.first[self.index].box)
+                and not any(_near(chest.box, other.box) for other in self.others)}
+
+    def absent(self, view):
+        return _alike(self.others, view.chests)
+
     def gone(self, view):
-        """只有目标不见了，且能排除遮挡、镜头移动、走远和别的箱子移过来。任何一项未知都不算。"""
+        """目标不见了，且能排除遮挡和别的箱子移过来。调用方已确认大世界页面和镜头未动。"""
         prompt = view.prompt
         elsewhere = view.no_prompt is True if prompt is None else prompt.owner in range(len(view.chests))
-        return (view.page == WORLD and view.still is True and elsewhere
-                and _alike(self.first[:self.index] + self.first[self.index + 1:], view.chests)
+        return (elsewhere and self.absent(view)
                 and any(_near(box, self.first[self.index].box) for box in view.empty))
 
-    def gained(self, view, placed):
-        """归到本目标的奖励证据。看不到目标时，须指明是它原来的位置。"""
+    def gained(self, view, clear):
+        """归到本目标的奖励证据。看不到目标时，须指明是它原来的位置。弹层上看不到地标，只作证据，不作结论。"""
         owner = view.reward_owner
         if isinstance(owner, tuple):
-            ours = _near(owner, self.first[self.index].box) and (
-                view.page == REWARD or view.page == WORLD and view.still is True)
+            ours = (clear or view.page == REWARD) and _near(owner, self.first[self.index].box)
         else:
-            ours = placed and view.page == WORLD and owner == self.index
+            ours = clear and self.placed(view) and owner == self.index
         return view.reward if ours else UNKNOWN
 
 
@@ -135,17 +149,20 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
     driver.size 是绑定的客户区尺寸。识别结果的坐标为 1920×1080，同一箱子在 chests 中的次序须固定。
     确认阶段证据不足时返回未操作的 Outcome；发送前复读不符或过时，由网关抛 RuntimeError，
     同样没有操作也没有记录。其他异常原样抛出：操作前没有记录，操作后保留记录。
-    只有开箱和到账都确认、且场景与操作前一致，才清除记录，并把编号加入 done（调用方的集合）。
-    done 里的编号直接返回，不取画面也不操作。
+    只有开箱和到账都确认，且最后一张是镜头未动、场景与操作前一致的大世界画面，才清除记录，
+    并把编号加入 done（调用方的集合）。done 里的编号直接返回，不取画面也不操作；编号按原样比较，区分大小写。
 
     操作后目标可能留下已开的外观，也可能消失。消失本身从不算打开，还须同时有归到它的奖励。
-    被弹层或特效挡住时在核验次数内继续等，之后须确认镜头没有动，位置相同才算数。
+    操作后的每一张都须确认镜头没有动才算数，弹层上的奖励除外。被挡住时在核验次数内继续等。
+    原位又出现箱子而与已有结论不符时，不看其他箱子，立即按矛盾结束。
     """
     action_id = f'open-{target_id}'
-    if not target_id or not ID.fullmatch(action_id) or LONG_DIGITS.search(action_id):
+    if not isinstance(target_id, str) or not target_id or not ID.fullmatch(action_id) or LONG_DIGITS.search(action_id):
         raise ValueError('目标编号无法写入待核验记录')
     if not isinstance(key, str) or not key.strip():
         raise ValueError('没有指定按键')
+    if not isinstance(done, set):
+        raise ValueError('已处理编号须是集合')
     if target_id in done:
         return Outcome(target_id, False, reason='目标已处理，未操作')
     gateway.journal.assert_clear()
@@ -195,29 +212,28 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
                              target_ok=lambda seen, boxes: bool(boxes)
                              and _verdict(seen, track.index, key) == 'ready').token
 
-    opened = vanished = hidden = False
+    opened = vanished = looked = False  # looked：连续读成已开，不要求镜头确认，只用来发现矛盾
     reward, hits = UNKNOWN, {}
     try:
         for _ in range(VERIFY_BUDGET):
             task.sleep(INTERVAL)
             view = look()
-            placed = track.placed(view)
-            hidden = hidden or not placed  # 有一帧对不上，之后就不能只凭位置相同
-            state = view.chests[track.index].state if placed and view.page == WORLD else State.UNKNOWN
-            if state is State.RESTRICTED or (state is State.UNOPENED and opened) or (vanished and placed):
+            back = track.back(view)
+            if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (vanished and back):
                 opened = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
                 break
-            if hidden and view.still is not True:
-                state, placed = State.UNKNOWN, False
-            facts = state, track.gained(view, placed), track.gone(view)
+            clear = view.page == WORLD and view.still is True
+            state = view.chests[track.index].state if clear and track.placed(view) else State.UNKNOWN
+            facts = state, track.gained(view, clear), clear and track.gone(view), 'looked' if State.OPENED in back else None
             hits = {fact: hits.get(fact, 0) + 1 for fact in facts}
             for level in (SHOWN, RECEIVED):
                 if hits.get(level, 0) >= CONFIRM_FRAMES and reward != RECEIVED:
                     reward = level
+            looked = looked or hits.get('looked', 0) >= CONFIRM_FRAMES
             vanished = vanished or hits.get(True, 0) >= GONE_FRAMES
             opened = (opened or hits.get(State.OPENED, 0) >= CONFIRM_FRAMES
                       or vanished and reward in (SHOWN, RECEIVED))
-            if opened and reward == RECEIVED:
+            if opened and reward == RECEIVED and clear and (track.placed(view) or track.absent(view)):
                 gateway.journal.confirm(token, '同一目标连续新帧由未开变为已开或消失，且奖励到账')
                 done.add(target_id)
                 return Outcome(target_id, True, True, reward, reason='已开，奖励已到账')
@@ -225,7 +241,8 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
         with suppress(Exception):  # 记录仍在，不覆盖原异常
             gateway.journal.mark_uncertain(token, f'核验中断：{type(error).__name__}')
         raise
-    reason = ('已开，奖励未确认到账' if opened else '奖励已到账，开箱状态未确认' if reward == RECEIVED
+    reason = ('已开且奖励已到账，但没有回到可核对的画面' if opened and reward == RECEIVED
+              else '已开，奖励未确认到账' if opened else '奖励已到账，开箱状态未确认' if reward == RECEIVED
               else '目标已消失，没有奖励证据' if vanished else '开箱结果不明')
     gateway.journal.mark_uncertain(token, reason)
     return Outcome(target_id, True, opened, reward, True, f'{reason}，保留待核验记录，不重试')
