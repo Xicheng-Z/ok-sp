@@ -41,7 +41,8 @@ REWARD_AREAS = {
 # 标题的唤醒和确认点击每个游戏进程各一次，用法见 src/child_title.py。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
 # 所以点击还在等应答时断开或切换，旧任务稍后写入的结果也不会丢。读写都在执行器线程，下一个任务总在写入之后。
 # 会放行任务的 _ok_title_entered_pid 和 _ok_title_entered_by 不能放进来：关闭后的适配器才写入的「已进入」不可信。
-TITLE_RECORD = ("_ok_title_seen_pid", "_ok_title_prompt_pid", "_ok_title_wake_pid", "_ok_title_clicked_pid")
+TITLE_RECORD = ("_ok_title_started_pid", "_ok_title_started_at", "_ok_title_seen_pid", "_ok_title_prompt_pid",
+                "_ok_title_wake_pid", "_ok_title_clicked_pid")
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 F10_VK = 0x79
@@ -156,6 +157,20 @@ def _send_once(client, identity, cmd, kwargs):
             if not isinstance(exc, Exception):
                 raise
             raise InputUnclear(f"子会话命令 {cmd} 结果不明，未重发，已停止: {exc}") from exc
+
+
+@contextmanager
+def _ready_connection(client, identity, cmd):
+    """占住到 identity 对应 agent 的连接。先等到其他命令结束并连上，调用方再做发送前的最后核对。"""
+    if not all(hasattr(client, name) for name in _CLIENT_MEMBERS):
+        raise InputNotSent(f"子会话命令 {cmd} 未发送：当前 ok-script 版本的连接接口不兼容。")
+    with client._lock:
+        try:
+            _connect_same_agent(client, identity)
+        except Exception as exc:
+            _disconnect(client)
+            raise InputNotSent(f"子会话命令 {cmd} 未发送，无法连接 agent: {exc}") from exc
+        yield
 
 
 def _send_release(client, identity, cmd, kwargs):
@@ -1196,21 +1211,60 @@ def start_game_via_launcher(controller, client, device):
     reused when already open instead of spawning duplicates.
     """
     from ok import og
-    from ok.core.events import communicate
-    from ok.util.logger import Logger
-    logger = Logger.get_logger(__name__)
+    from src.child_start import GameStart
     exit_event = getattr(controller, "exit_event", None) or threading.Event()
+    f10 = getattr(controller, "_ok_f10", None)
 
     def stopped():
         # 启动器命令不经过输入驱动。读取启动器期间可能断开或切换失败，每次发送前都要核对。
-        if controller._cancelled():
+        if _f10_pressed() or f10 is not None and f10.pressed:
+            _emit_start_error(controller, '按下 F10，已停止启动游戏。')
+            return True
+        if exit_event.is_set() or controller._cancelled():
             return True
         if _child_applied(og.device_manager):
             return False
         _emit_start_error(controller, '截图和输入没有连接，已停止启动游戏。' + RECONNECT)
         return True
-    if exit_event.is_set() or stopped():
-        return False
+    record = GameStart.of(og.device_manager)
+    while not record.lock.acquire(timeout=.5):  # 连接后的自动启动还在进行：等它结束，不同时操作启动器
+        if stopped():
+            return False
+    try:
+        if stopped():
+            return False
+        return _start_game_locked(controller, client, device, exit_event, stopped)
+    finally:
+        record.lock.release()
+
+
+def _start_game_locked(controller, client, device, exit_event, stopped):
+    from ok import og
+    from ok.core.events import communicate
+    from ok.util.logger import Logger
+    from src.child_start import (REOPEN_AFTER, RESEND_AFTER, WINDOW_TIMEOUT, GameStart, StartRequest, StartStopped,
+                                 wait_for_window)
+    logger = Logger.get_logger(__name__)
+
+    def wait(timeout=None):
+        ready, reason = wait_for_window(client, stopped, *([timeout] if timeout else []))
+        if ready:
+            record.launched = session, time.monotonic()
+        if reason and not timeout:
+            _emit_start_error(controller, f"{reason}。请查看子会话中的启动器，处理后再重新开始。")
+        return ready
+    record = GameStart.of(og.device_manager)
+    request = StartRequest(record, client, stopped)
+    session = request.identity.session
+    client.try_call("ok_clear_stop")  # 用户刚点了开始；之后再出现的安全停止都是新的
+    remaining = record.remaining(session, "launcher_start", RESEND_AFTER)
+    if remaining:  # 上一次刚发出：先等它生效
+        if wait(remaining):
+            return True
+        if stopped():
+            return False
+    if (client.try_call("window_info") or {}).get("exists"):
+        return wait()  # 游戏已经在启动，启动器的按钮可能还没变
     timeout = _finite_float(getattr(controller, "start_timeout", CHILD_START_TIMEOUT),
                             CHILD_START_TIMEOUT)
     deadline = time.monotonic() + max(timeout, CHILD_START_TIMEOUT)
@@ -1228,17 +1282,27 @@ def start_game_via_launcher(controller, client, device):
     if info.get("ambiguous"):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
+    remaining = record.remaining(session, "launch", REOPEN_AFTER)
+    if not info.get("launcher_found") and remaining:  # 上一次请求刚打开过，可能还没显示出来
+        info = _wait_for_launcher(client, min(deadline, time.monotonic() + remaining), exit_event, stopped) or {}
     if not info.get("launcher_found"):
         if stopped():
             return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
-            client.call("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
+            reply = request.send("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
+            if reply and reply.get("error"):
+                record.forget("launch")
+                raise RuntimeError(reply["error"])
+        except StartStopped:
+            return False
         except Exception as exc:
             logger.error(f"child session launcher launch failed: {exc}")
             _emit_start_error(controller, f"启动白银之城启动器失败：{exc}")
             return False
         info = _wait_for_launcher(client, deadline, exit_event, stopped)
+        if info is None and stopped():
+            return False  # 说明停止的原因，不说成启动器未就绪
         if info and info.get("ambiguous"):
             _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
             return False
@@ -1250,6 +1314,8 @@ def start_game_via_launcher(controller, client, device):
         status = info.get("status") or ""
         if "运行中" not in status and "running" not in status.casefold():
             info = _wait_for_launcher(client, deadline, exit_event, stopped)
+            if info is None and stopped():
+                return False
             if info and info.get("ambiguous"):
                 _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
                 return False
@@ -1264,11 +1330,20 @@ def start_game_via_launcher(controller, client, device):
         if stopped():
             return False
         try:
-            started = client.call("launcher_start") or {}
+            started = request.send("launcher_start")
+        except StartStopped:
+            return False
         except Exception as exc:
             logger.error(f"child session launcher_start failed: {exc}")
             _emit_start_error(controller, f"启动游戏失败：{exc}")
             return False
+        if started and started.get("launcher_found") is False:  # agent 没找到启动器窗口，没有点击
+            record.forget("launcher_start")
+            _emit_start_error(controller, "启动器已关闭，没有点击「开始游戏」。请重新开始。")
+            return False
+        if started is None or "invoked" not in started:
+            # 应答丢失，或 agent 等不到启动器的结果：可能已经点到，只等窗口。
+            started = {"invoked": True}
         if started.get("ambiguous"):
             reason = started.get("reason") or "启动器目标不唯一"
             logger.warning(f"child session launcher_start ambiguous: {reason}")
@@ -1280,12 +1355,9 @@ def start_game_via_launcher(controller, client, device):
             _emit_start_error(controller, f"启动游戏失败：{reason}")
             return False
         logger.info(f"child session launcher_start invoked point={started.get('point')}")
-    remaining = max(1, int(deadline - time.monotonic()))
     if not getattr(controller, "_ok_silent_start", False):
-        communicate.starting_emulator.emit(False, None, remaining)
-    if not controller._wait_until_started_window_stable():
-        return False
-    return True
+        communicate.starting_emulator.emit(False, None, int(WINDOW_TIMEOUT))
+    return wait()
 
 
 class _AutoLaunchController:
@@ -1310,41 +1382,25 @@ class _AutoLaunchController:
         from ok.child_session import win_api
         return win_api.child_session_id() != self.session_id
 
-    def _wait_until_started_window_stable(self):
-        stable = None
-        since = None
-        deadline = time.monotonic() + self.start_timeout
-        while time.monotonic() < deadline:
-            if self._cancelled():
-                return False
-            try:
-                info = self.client.call("window_info") or {}
-            except Exception:
-                info = {}
-            width, height = int(info.get("width") or 0), int(info.get("height") or 0)
-            if info.get("exists") and width >= 100 and height >= 100:
-                now = time.monotonic()
-                size = (width, height)
-                if size != stable or since is None:
-                    stable, since = size, now
-                elif now - since >= 5.0:
-                    return True
-            else:
-                stable, since = None, None
-            time.sleep(0.25)
-        return False
-
 
 def _run_auto_launch_game(tab, session_id, client, device, game_path):
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
+    from src.child_start import F10Watch, request_entry
+    f10, ok = F10Watch(), False
     try:
         controller = _AutoLaunchController(tab, session_id, client)
+        controller._ok_f10 = f10
         ok = start_game_via_launcher(controller, client, device)
         logger.info(f"child session auto game start session={session_id} ok={ok} path={game_path}")
+        if ok:
+            from ok import og
+            request_entry(og.device_manager, f10)
     except Exception as exc:
         logger.warning(f"child session auto game start session={session_id} failed: {exc}")
     finally:
+        if not ok:
+            f10.close()
         if getattr(tab, "_ok_autostart_thread", None) is threading.current_thread():
             tab._ok_autostart_running = False
 
@@ -1441,7 +1497,7 @@ def _task_needs_title_entry(task):
 def _title_screen(frame, task):
     """Read the title/announcement screen from pixels only: (state, OCR boxes).
 
-    state 为 title、game（已知的游戏画面）、other（其他画面）unreadable（黑屏、尺寸不对）或 failed（模板或 OCR 出错）。
+    state 为 title、game（已知的游戏画面）、other（其他画面）、unreadable（黑屏、尺寸不对）或 failed（模板或 OCR 出错）。
     """
     if frame is None or getattr(frame, 'shape', (0, 0))[:2] != (1080, 1920):
         return 'unreadable', ()
@@ -1544,6 +1600,30 @@ def _wrap_prepare_task_for_run(original):
     return _prepare_task_for_run
 
 
+def _connect_child_session(controller, client):
+    """请界面连接子会话并等 agent 就绪，与 OK 的做法相同。先于 OK 执行，才能在它启动 EXE 之前改走启动器。"""
+    from ok.core.events import communicate
+    communicate.child_session_connect.emit()
+    communicate.starting_emulator.emit(False, None, int(controller.start_timeout))
+    if client.wait_until_reachable(controller.start_timeout, controller.exit_event, controller._cancelled):
+        return True
+    communicate.starting_emulator.emit(
+        True, controller.tr('Child session is not ready. Open the Child Session tab and connect.'), 0)
+    return False
+
+
+def _refuse_native_launch(controller):
+    """OK 只在直接启动 EXE 之前取启动参数。子会话里不允许这样启动：没有启动器的密钥，而且可能刚刚点过启动器。"""
+    from ok import og
+    original = controller._launch_arguments
+
+    def launch_arguments(device):
+        if og.device_manager.uses_child_session():
+            raise RuntimeError('游戏窗口刚出现又消失了，没有再次启动。请查看子会话中的游戏，再重新开始。')
+        return original(device)
+    controller._launch_arguments = launch_arguments
+
+
 def _wrap_start_child_session(original):
     """Wrap upstream child-session start with the launcher-aware path."""
     def start_child_session(self, device, initial_refresh_done=False):
@@ -1551,16 +1631,38 @@ def _wrap_start_child_session(original):
         previous_timeout = getattr(self, "start_timeout", None)
         if isinstance(previous_timeout, (int, float)) and previous_timeout < CHILD_START_TIMEOUT:
             self.start_timeout = CHILD_START_TIMEOUT
+        from src.child_start import F10Watch, request_entry
+        # 从连接子会话到自动进入结束，一直记住 F10；与本机启动相同，按下后排队的任务也取消。
+        f10, handed, cancelled = F10Watch(), False, self._cancelled
+
+        def cancelled_or_f10():
+            if f10.pressed and not self._cancel_requested.is_set():
+                self.cancel_start()
+            return cancelled()
+        self._ok_f10, self._cancelled = f10, cancelled_or_f10
         try:
-            client = og.device_manager.child_session_client()
-            if client.try_call("ping") is not None:
-                og.device_manager.do_refresh(True)
-                window = og.device_manager.hwnd_window
-                if window is None or not window.exists:
-                    if not start_game_via_launcher(self, client, device):
-                        return False
-            return original(self, device, initial_refresh_done)
+            dm, started = og.device_manager, False
+            client = dm.child_session_client()
+            if client.try_call("ping") is None and not _connect_child_session(self, client):
+                return False
+            dm.do_refresh(True)
+            if dm.hwnd_window is None or not dm.hwnd_window.exists:
+                started = start_game_via_launcher(self, client, device)
+                if not started:
+                    if f10.pressed:
+                        self.cancel_start()
+                    return False
+            if not original(self, device, initial_refresh_done) or self._cancelled():
+                return False
+            if started:
+                handed = True
+                request_entry(dm, f10)  # 排在任务前面执行
+            return True
         finally:
+            self._cancelled = cancelled
+            self._ok_f10 = None
+            if not handed:
+                f10.close()
             if previous_timeout is not None:
                 self.start_timeout = previous_timeout
     start_child_session.__wrapped__ = original
@@ -1573,6 +1675,7 @@ def prepare_child_app(app):
     controller, executor = app.app.start_controller, app.task_executor
     start = _wrap_start_child_session(controller._start_child_session.__func__)
     controller._start_child_session = MethodType(start, controller)
+    _refuse_native_launch(controller)
     # on_run also fires on enqueue and inside HotelTask.run. Only this seam
     # runs once on the executor before the first frame of a one-time task.
     prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
@@ -1688,6 +1791,9 @@ class _Disconnected:
 RECONNECT = '请在连接面板点刷新重试，或换一种截图方式。'
 
 
+AUTO_ENTRY = '正在自动进入游戏'
+
+
 def _ok_switch_busy(dm):
     """当前截图或输入可能仍在使用时返回原因，此时不能切换。"""
     from ok import og
@@ -1699,6 +1805,9 @@ def _ok_switch_busy(dm):
     if default_lease_manager().held:
         return '正在操作游戏'  # 常驻任务只在真正接手时持有窗口租约，等待画面时没有
     if executor is not None:
+        from src.child_start import ENTRY_JOB
+        if getattr(getattr(executor, 'current_job', None), 'name', None) == ENTRY_JOB:
+            return AUTO_ENTRY
         if (getattr(executor, 'current_job', None) is not None
                 or getattr(executor, '_exclusive_owner', None) is not None):
             return '执行器正被占用'
@@ -1772,7 +1881,8 @@ def _install_switch_guards(dm):
                             dm.handler.post(dm.do_start, remove_existing=True)
                     return
             # 从 Qt 槽函数调用，槽里没有 try/except：只提示，不抛出。
-            _switch_rejected(f'{reason}，不能切换{label}。请等它结束，或先停止再切换。')
+            stop = '按 F10 停止' if reason == AUTO_ENTRY else '先停止'
+            _switch_rejected(f'{reason}，不能切换{label}。请等它结束，或{stop}再切换。')
         return guarded
 
     def retire(adapter):

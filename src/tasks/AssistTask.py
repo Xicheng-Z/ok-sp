@@ -9,7 +9,7 @@ from ok.ui.qt.kit import icon
 from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, story
+from src.daily_flow.modules import combat, qte, story
 from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.tasks.CombatTask import CombatTask
@@ -31,6 +31,7 @@ def f10_down():
 
 class Assist(TriggerTask):
     """两项共用的等待、接手和让开。子类给出 seen(frame) 和 engage(native, lease)。"""
+    live_assist = True  # 小窗快捷键据此认出实时辅助；只在后台取帧的常驻任务没有这个标记
 
     def on_foreground(self):
         import win32gui
@@ -56,6 +57,9 @@ class Assist(TriggerTask):
             self.info_set('状态', '已按 F10 停止实时辅助')
             return False
         frame = self.picture()
+        if frame is not None and qte.unfinished(frame):  # 没按完的 QTE 留给玩家，消失前不接手
+            self._hits = 0
+            return False
         self._hits = getattr(self, '_hits', 0) + 1 if frame is not None and self.seen(frame) else 0
         if self._hits < 2:  # 连续两次看到才接手
             return False
@@ -130,6 +134,9 @@ class StoryAssist(Assist, StoryTask):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
         if self._skips is not None:
             self.watch_ending(not in_story and story.in_control(frame))
+        if not in_story and qte.find(frame):
+            self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
+            return True
         return in_story
 
     def watch_ending(self, control):

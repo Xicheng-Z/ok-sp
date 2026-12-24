@@ -650,7 +650,8 @@ class LiveInput(PynputInteraction):
         if keys == ('space',):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         elif keys in (('f',), ('1',), ('2',), ('3',)):
-            allowed = seconds == .06 and release_when is None
+            allowed = (seconds == .06 and release_when is None
+                       or keys == ('f',) and seconds == 2.2 and callable(release_when))  # QTE 按住
         elif keys in (('a',), ('d',)):
             allowed = seconds == .12 and release_when is None
         elif keys == ('s',):
