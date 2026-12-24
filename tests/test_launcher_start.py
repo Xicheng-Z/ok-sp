@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import DEFAULT, Mock, patch
@@ -1624,6 +1624,126 @@ class StageLogTest(LauncherCase):
         self.assertFalse(self.start())
         self.assertRegex(self.stages()[-1],
                          r'最后阶段：调用已返回，按钮文字未变化，没有游戏进程（按钮显示「开始游戏」，前台是启动器，距上次键鼠操作 \d+ 秒）；')
+
+    def reaction(self, change, undo, begin=3, end=9):
+        """调用后第 begin 秒出现变化，第 end 秒恢复。"""
+        self.start_world(timeout=30)
+        self.show(custom_button())
+        self.button.on_invoke = lambda: (self.at(self.desktop.now + begin, change),
+                                         self.at(self.desktop.now + end, undo))
+
+    def test_reaction_that_came_and_went_is_remembered(self):
+        """变化恢复后，最后阶段仍写明有过变化：这说明调用有效，不能据此改用鼠标点击。"""
+        label = lambda: self.button.children[0]
+        main = lambda: self.world.windows[MAIN]
+        modal = Element(modal=True)
+
+        def child():
+            self.world.processes[88] = SimpleNamespace(exe=self.world.exe('x/Helper.exe'), started=9.0, parent=MAIN + 1000)
+        cases = {
+            '按钮显示「启动中」': (lambda: setattr(label(), 'name', '启动中'), lambda: setattr(label(), 'name', PLAY)),
+            '按钮消失': (lambda: main().tree.children.clear(), lambda: main().tree.children.append(self.button)),
+            '出现弹窗或其他窗口': (lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='登录'),
+                          lambda: self.world.windows.pop(501)),
+            '出现弹窗或其他窗口 ': (lambda: main().tree.children.append(modal), lambda: main().tree.children.remove(modal)),
+            '按钮不可用': (lambda: setattr(self.button, 'CurrentIsEnabled', False),
+                      lambda: setattr(self.button, 'CurrentIsEnabled', True)),
+            '主窗口被禁用': (lambda: setattr(main(), 'enabled', False), lambda: setattr(main(), 'enabled', True)),
+            '启动新程序': (child, lambda: self.world.processes.pop(88)),
+            '窗口关闭或隐藏': (lambda: setattr(main(), 'visible', False), lambda: setattr(main(), 'visible', True)),
+            '窗口最小化': (lambda: setattr(main(), 'iconic', True), lambda: setattr(main(), 'iconic', False)),
+        }
+        for name, (change, undo) in cases.items():
+            with self.subTest(name):
+                self.reaction(change, undo)
+                self.assertFalse(self.start())
+                self.assertEqual(self.button.invoked, 1)
+                self.assertRegex(self.stages()[-1], f'最后阶段：调用后有过变化（{name.strip()}），现在又恢复（按钮显示「开始游戏」，'
+                                                    r'前台是启动器，距上次键鼠操作 \d+ 秒）；')
+                self.assertRegex(self.error(), '有过变化但又恢复')
+                before = self.stages().index(next(line for line in self.stages() if '现在又恢复' in line))
+                self.assertFalse(any('按钮文字未变化' in line for line in self.stages()[before:]))
+
+    def test_several_reactions_and_other_final_stages(self):
+        label = lambda: self.button.children[0]
+        self.reaction(lambda: setattr(label(), 'name', '启动中 10%'), lambda: setattr(label(), 'name', PLAY))
+        self.at(5, lambda: setattr(label(), 'name', '启动中 20%'))
+        self.at(12, lambda: setattr(self.button, 'CurrentIsEnabled', False))
+        self.at(15, lambda: setattr(self.button, 'CurrentIsEnabled', True))
+        self.assertFalse(self.start())
+        self.assert_stop('超时', '调用后有过变化（按钮显示「启动中 10%」、按钮不可用），现在又恢复', '已调用')
+        for name, change, stage in (
+                ('后台', lambda: setattr(self.world, 'front', HELPER), '启动器不在前台（.*'),
+                ('遮挡', lambda: setattr(self.world, 'cover', HELPER), '按钮被挡住或不可见（.*'),
+                ('读不到', lambda: setattr(self.world.processes[MAIN + 1000], 'exe', None), '读不到启动器界面（.*')):
+            with self.subTest(name):
+                self.reaction(lambda: setattr(label(), 'name', '启动中'), lambda: setattr(label(), 'name', PLAY))
+                self.at(15, change)
+                self.assertFalse(self.start())
+                self.assert_stop('超时', stage + '调用后有过变化：按钮显示「启动中」', '已调用')
+
+    def test_unreadable_moments_are_mentioned_but_are_no_reaction(self):
+        label = lambda: self.button.children[0]
+
+        def hide():
+            self.saved = self.world.processes[MAIN + 1000].exe
+            self.world.processes[MAIN + 1000].exe = None
+
+        def back():
+            self.world.processes[MAIN + 1000].exe = self.saved
+        with self.subTest('只有读不到'):
+            self.reaction(hide, back)
+            self.assertFalse(self.start())
+            self.assertRegex(self.stages()[-1], r'最后阶段：调用已返回，按钮文字未变化，.*前台是启动器，期间有 \d+ 次读不全，距上次')
+        for order in ('先变化后读不到', '先读不到后变化'):
+            with self.subTest(order):
+                first = order == '先变化后读不到'
+                self.reaction(lambda: setattr(label(), 'name', '启动中'), lambda: setattr(label(), 'name', PLAY),
+                              *((3, 6) if first else (10, 13)))
+                self.at(10 if first else 3, hide)
+                self.at(13 if first else 6, back)
+                self.assertFalse(self.start())
+                self.assertRegex(self.stages()[-1], r'最后阶段：调用后有过变化（按钮显示「启动中」），现在又恢复（.*期间有 \d+ 次读不全')
+        with self.subTest('进程查询出错'):
+            self.start_world(timeout=30)
+            self.show(custom_button())
+            listing, failing = sys.modules['psutil'].process_iter, Mock(side_effect=sys.modules['psutil'].Error('x'))
+            self.button.on_invoke = lambda: (
+                self.at(3, lambda: setattr(sys.modules['psutil'], 'process_iter', failing)),
+                self.at(9, lambda: setattr(sys.modules['psutil'], 'process_iter', listing)))
+            self.assertFalse(self.start())
+            self.assertRegex(self.stages()[-1], r'按钮文字未变化，.*期间有 \d+ 次读不全')
+
+    def test_changing_labels_are_capped(self):
+        play = game_start.LauncherPlay()
+        for text in '甲乙丙丁戊己庚':
+            play._react(f'按钮显示「{text}」')
+        self.assertEqual((len(play._reactions), play._reactions[-1]), (6, '等'))
+
+    def test_tooltip_of_the_launcher_is_no_change(self):
+        for cls, stage in (('Qt693QWindowToolTipDropShadowSaveBits', '按钮文字未变化'),
+                           ('Qt693QWindowPopupDropShadowSaveBits', '有弹窗或其他窗口')):
+            with self.subTest(cls):
+                self.start_world(timeout=30)
+                self.show(custom_button())
+                self.button.on_invoke = lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='', cls=cls)
+                self.assertFalse(self.start())
+                self.assert_stop('超时', stage, '已调用')
+
+    def test_install_folder_never_covers_a_whole_drive(self):
+        for exe, folder in {
+            'D:/Launcher.exe': None, 'D:/1.2.8.0/SilverPalaceLauncherCN.exe': 'D:/1.2.8.0',
+            'D:/Games/Launcher.exe': 'D:/Games', 'D:/Games/1.2.8.0/SilverPalaceLauncherCN.exe': 'D:/Games',
+            '//server/share/Launcher.exe': None,
+        }.items():
+            with self.subTest(exe):
+                self.assertEqual(game_start._install_folder(PureWindowsPath(exe)), folder and PureWindowsPath(folder))
+        self.start_world(timeout=30)
+        self.show(custom_button())
+        self.button.on_invoke = lambda: self.world.add(501, 'x/Notepad.exe', title='x', cls='x')
+        with patch.object(game_start, '_install_folder', lambda exe: None):
+            self.assertFalse(self.start())
+        self.assert_stop('超时', '按钮文字未变化', '已调用')
 
     def test_other_programs_launcher_windows_do_not_count(self):
         """只有文件名相同，与这个启动器无关。"""

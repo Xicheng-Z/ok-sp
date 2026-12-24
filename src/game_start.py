@@ -15,6 +15,7 @@ TAPTAP_URL = ('taptap://taptap.com/app?app_id=754910&auto_launch=true'
 
 PLAY_LABEL, PLAY_CLASS = '开始游戏', 'GameStatusButton'
 # Qt 主窗口类名含 Qt 版本号，独立版实测为 Qt693QWindowOwnDCIcon。菜单、提示等小窗口不带 Icon。
+QT_TOOLTIP_RE = re.compile(r'Qt\d+QWindowToolTip')
 LAUNCHER_CLASS_RE = re.compile(r'Qt\d+QWindow\w*Icon')
 
 
@@ -188,6 +189,14 @@ def _visible_windows():
 
     win32gui.EnumWindows(collect, None)
     return found
+
+
+def _install_folder(exe):
+    """启动器的安装目录。主程序在版本号目录里时取上一级。直接放在磁盘根目录时返回 None，不能把整个磁盘都算进去。"""
+    folder = exe.parent
+    if re.fullmatch(r'\d+(?:\.\d+)+', folder.name) and folder.parent != folder.parent.parent:
+        folder = folder.parent
+    return folder if folder != folder.parent else None
 
 
 def _children(pid):
@@ -386,6 +395,7 @@ STATES = {
     'closed': '游戏启动后又关闭了。没有重复点击，请查看启动器的提示，处理后重新点击开始。',
     'invoked': '已点击「开始游戏」，但没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
     'no_effect': '已调用「开始游戏」，但按钮文字没有变化，也没有出现游戏进程。没有重复点击，请手动点击「开始游戏」。',
+    'reverted': '已点击「开始游戏」，启动器有过变化但又恢复，没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
     'after_popup': '已点击「开始游戏」，启动器出现了弹窗或其他窗口。没有重复点击，请在启动器处理。',
     'after_background': '已点击「开始游戏」，启动器已不在前台，也没有出现游戏窗口。没有重复点击，请切到启动器查看。',
     'after_covered': '已点击「开始游戏」，按钮被挡住或不可见，也没有出现游戏窗口。没有重复点击，请查看启动器。',
@@ -401,7 +411,7 @@ NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain', 'after_closed', 'after_none',
 # 日志中的阶段说明。其余状态都表示还没有调用。
 AFTER_CALL = {
     'running': '已出现游戏进程，等待游戏窗口', 'closed': '游戏进程出现后又消失',
-    'no_effect': '调用已返回，按钮文字未变化，没有游戏进程',
+    'no_effect': '调用已返回，按钮文字未变化，没有游戏进程', 'reverted': '调用后有过变化，现在又恢复',
     'after_background': '调用已返回，启动器不在前台', 'after_covered': '调用已返回，按钮被挡住或不可见',
     'after_popup': '调用已返回，启动器有弹窗或其他窗口', 'after_closed': '调用已返回，启动器窗口已关闭或隐藏',
     'after_none': '调用已返回，启动器上没有相关按钮', 'after_unread': '调用已返回，但读不到启动器界面',
@@ -662,6 +672,8 @@ class LauncherPlay(LauncherGate):
         self.log = log
         self._outcome = ''
         self._called_at = 0.0
+        self._reactions = []  # 调用后见过的变化。之后恢复原样也要写明，不能当作没有效果
+        self._misses = 0      # 调用后有几次没能读全
         self._before = set(), set()  # 调用前就有的窗口和启动器子进程，不能解释调用后的情况
         self._ran = False  # 点击后出现过游戏进程
         self._next_poll = not_before
@@ -741,16 +753,34 @@ class LauncherPlay(LauncherGate):
         return True
 
     def _unread(self, detail):
-        self._wait('uncertain' if self._outcome == 'uncertain' else 'after_unread', detail=detail)
+        self._misses += 1
+        self._settle('after_unread', '', [detail])
 
-    def _after(self):
-        """调用之后只读地看启动器有什么变化。不再调用。"""
-        state, label, facts = self._look()
+    def _react(self, text):
+        if _steady(text) not in map(_steady, self._reactions):
+            self._reactions.append(text)
+            self._reactions[5:] = ['等'] if len(self._reactions) > 5 else []
+
+    def _settle(self, state, label, facts):
+        """按调用后见过的所有情况决定阶段，不只看当前这一次。"""
         if self._ran:
             state = 'closed'
         elif self._outcome == 'uncertain':
             state = 'uncertain'
+        elif state == 'no_effect' and self._reactions:
+            state = 'reverted'
+        if self._reactions and state in ('after_background', 'after_covered', 'after_unread', 'after_unknown', 'uncertain'):
+            facts = [*facts, f'调用后有过变化：{"、".join(self._reactions)}']
+        if self._misses and state not in ('after_unread', 'after_unknown'):
+            facts = [*facts, f'期间有 {self._misses} 次读不全']
         self._wait(state, label, '，'.join(facts))
+
+    def _after(self):
+        """调用之后只读地看启动器有什么变化。不再调用。"""
+        state, label, facts = self._look()
+        if state in ('after_unread', 'after_unknown'):
+            self._misses += 1
+        self._settle(state, label, facts)
 
     def _look(self):
         """返回 (状态, 按钮文字, 其他情况)。
@@ -773,9 +803,11 @@ class LauncherPlay(LauncherGate):
         popup = others > 0
         if others:
             facts.append(f'启动器新出现 {others} 个窗口')
+            self._react('出现弹窗或其他窗口')
         if unknown:
             facts.append(f'有 {unknown} 个新窗口读不到来源')
         if gone:
+            self._react('窗口关闭或隐藏')
             return 'after_popup' if popup else 'after_closed', '', [*facts, gone]
         started = 0
         if children is None or self._before[1] is None:
@@ -785,15 +817,18 @@ class LauncherPlay(LauncherGate):
             started = len(children - self._before[1])
         if started:
             facts.append(f'启动器启动了 {started} 个新程序')
+            self._react('启动新程序')
         if not identified:  # 窗口还在，只是进程或路径读不到，不能说已关闭
             facts.append('启动器进程读不到或核对不上')
             return 'after_popup' if popup else 'after_unread', '', facts
         minimized = win32gui.IsIconic(target.hwnd)
         if minimized:
             facts.append('启动器已最小化')
+            self._react('窗口最小化')
         if not win32gui.IsWindowEnabled(target.hwnd):
             popup = True
             facts.append('主窗口被禁用')
+            self._react('主窗口被禁用')
         try:
             modal, labels, enabled, cover = _run_uia(self._read_after)
         except Exception as exc:
@@ -802,9 +837,13 @@ class LauncherPlay(LauncherGate):
         if modal:
             popup = True
             facts.append('界面内有模态弹窗')
+            self._react('出现弹窗或其他窗口')
         if labels and not enabled:
             facts.append('按钮不可用')
+            self._react('按钮不可用')
         label = ' '.join(' '.join(sorted(labels)).split())[:20]
+        if labels != {PLAY_LABEL}:
+            self._react(f'按钮显示「{label}」' if labels else '按钮消失')
         if popup:
             return 'after_popup', label, facts
         if not labels:
@@ -835,16 +874,17 @@ class LauncherPlay(LauncherGate):
         import win32gui
         target = self.target
         if pid == target.pid:
-            return True
-        folder = target.exe.parent
-        if re.fullmatch(r'\d+(?:\.\d+)+', folder.name):  # 主程序在版本号目录里，更新程序可能在上一级
-            folder = folder.parent
+            try:  # Qt 6.9.3 的提示气泡用单独的窗口类，鼠标停在启动器上就会出现，不算变化
+                return not QT_TOOLTIP_RE.match(win32gui.GetClassName(hwnd))
+            except Exception:
+                return bool(win32gui.IsWindowVisible(hwnd))
+        folder = _install_folder(target.exe)
         titled = False
         try:
             titled = LAUNCHER_TITLE in win32gui.GetWindowText(hwnd)
             process = psutil.Process(pid)
             exe, started = Path(process.exe()).resolve(), process.create_time()
-            if folder in exe.parents or process.ppid() == target.pid and started >= target.started:
+            if folder and folder in exe.parents or process.ppid() == target.pid and started >= target.started:
                 return True
             if not titled or exe.name.casefold() not in LAUNCHER_EXES:
                 return False
@@ -873,6 +913,8 @@ class LauncherPlay(LauncherGate):
         """写明本轮停在哪一步，或调用之后看到了什么。"""
         text = AFTER_CALL.get(self.state) or (
             f'尚未调用，停在「{self.steps[-1] if self.steps else "启动器签名和窗口身份"}」：{self.state}')
+        if self.state == 'reverted':
+            text = f'调用后有过变化（{"、".join(self._reactions)}），现在又恢复'
         extra = '，'.join(part for part in (
             self.label and f'按钮显示「{self.label}」', self.detail, self.attempted and _idle()) if part)
         self.log(text + (f'（{extra}）' if extra else ''))
