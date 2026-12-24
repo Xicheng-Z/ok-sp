@@ -43,6 +43,14 @@ def _daily_tab_text(frame, task):
             and read_region_words(frame, task, 64, 90, 296, 156) == ('日常营业',))
 
 
+def _list_title(frame, find, task):
+    # 720p 窗口里每个字都落在整像素上，和整块识别图错开约一个像素，只有 0.87。有营业标签亮着时，直接读出「咖啡工坊」也算。
+    lit = max(frame[101:142, 113:234, :3].mean(), frame[105:138, 368:468, :3].mean()) > 165
+    return find('daily', 41, 24, 284, 102) or (
+        lit and callable(getattr(task, 'ocr', None))
+        and read_region_words(frame, task, 104, 40, 214, 90) == ('咖啡工坊',))
+
+
 def _business(frame, find, task, *, expected=None):
     # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页。
     lit = frame[101:142, 113:234, :3].mean() > 165
@@ -278,7 +286,7 @@ class Player:
                 return {'page': 'transition'}
             return result_view(frame, task, hit) or {'page': 'transition'}
 
-        if find('daily', 41, 24, 284, 102):
+        if _list_title(frame, find, task):
             self.entered = True
             self.order = None
             if self.campaign_level is not None:
