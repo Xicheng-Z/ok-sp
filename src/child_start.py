@@ -19,22 +19,150 @@ ENTRY_JOB = 'child-title-entry'
 
 
 class F10Watch:
-    """从创建到 close() 一直记住按过 F10，短按落在等待或命令执行期间也不会漏掉。用完必须 close()。"""
+    """一次开始的 F10 记录：从点「开始」到进入游戏、任务可以运行，中间每一步都由它记住，短按也不会漏掉。
 
-    def __init__(self):
+    每个环节用 hold() 占用、release() 归还，后一环节先占用，前一环节才归还，中间没有空档。
+    都归还后，只要还有这次开始的任务没轮到，就继续监听，由任务的准备步骤接手；没有任务时关闭。
+    """
+
+    def __init__(self, record):
+        self.record, self.holders = record, 1
         self._event = threading.Event()
-        self._listener = _listen_f10(self._event.set)
+        self._listener, self._closed = _listen_f10(self._event.set), False
 
     @property
     def pressed(self):
-        if rt._f10_pressed():  # 监听开始前就按住，或监听不可用
+        if not self._closed and rt._f10_pressed():  # 监听开始前就按住，或监听不可用
             self._event.set()
         return self._event.is_set()
 
+    def hold(self):
+        with self.record.guard:
+            self.holders += 1
+        return self
+
+    def release(self):
+        with self.record.guard:
+            self.holders -= 1
+            self.settle()
+
+    def settle(self):
+        """没有环节占用、也没有任务在等时关闭。"""
+        with self.record.guard:
+            if self.holders or self._closed or self.record.watch is self and _waiting_tasks():
+                return
+            self._closed = True
+            if self.record.watch is self:
+                self.record.watch = None
+            if self._listener is not None:
+                self._listener.stop()
+
+    def stop(self):
+        """按过 F10：这次开始要运行的任务都取消，与本机启动相同。
+
+        已经重新点过「开始」时，旧的记录不再影响新的任务。
+        """
+        from ok import og
+        with self.record.guard:
+            if self.record.watch is not self:
+                return
+            controller = getattr(getattr(og, 'app', None), 'start_controller', None)
+            if controller is not None:
+                controller.cancel_start()  # OK 还没启用的任务
+            tab = getattr(getattr(og, 'device_manager', None), '_ok_child_tab', None)
+            if tab is not None:  # 连接好以后也不再自动启动游戏
+                tab._ok_explicit_task_start = tab._ok_user_connect = False
+            for task in _waiting_tasks():
+                task.disable()
+                if task.paused:
+                    task.unpause()  # 否则暂停标记会留到下次开始
+
+
+def begin(dm):
+    """用户点了「开始」。正在进行的开始共用一份记录；已经按过 F10 的先取消，再从头记录。"""
+    record = GameStart.of(dm)
+    with record.guard:
+        old = record.watch
+        if old is not None and old.pressed:
+            old.stop()
+            record.watch = None
+            old.settle()
+        return join(dm)
+
+
+def join(dm):
+    """占用正在使用的记录，按过 F10 的也一样；没有时新建。用完必须 release()。"""
+    record = GameStart.of(dm)
+    with record.guard:
+        if record.watch is not None:
+            return record.watch.hold()
+        record.watch = F10Watch(record)
+        return record.watch
+
+
+class RunHandover:
+    """任务准备好之后，由它记住 F10，直到任务自己第一次检查停止（第一次取得子会话输入驱动）。
+
+    OK 准备好任务后还可能取一张画面才调用 run()。run() 开始之前按下，排队的任务也取消；开始之后只停这个任务。
+    任务一直没有取得驱动时，由 OK 收尾时归还。
+    """
+
+    def __init__(self, executor, task, f10):
+        self.executor, self.task, self.f10 = executor, task, f10.hold()
+        self.watching, self.pressed, self.replaced = True, False, task.__dict__.get('run')
+        self.started = False
+        self.run, task.run = task.run, self.start
+
+    def restore(self):
+        if self.task.__dict__.get('run') == self.start:
+            if self.replaced is None:
+                del self.task.run
+            else:
+                self.task.run = self.replaced
+
+    def start(self):
+        from src.child_title import refuse_f10
+        self.restore()
+        refuse_f10(self.task, self.f10)
+        self.started = True
+        self.executor._ok_ready_task = self.task, getattr(self.task, 'start_time', None)
+        return self.run()
+
+    def stopped(self):
+        """每次取得输入驱动时调用。只看到第一次为止有没有按过，按过就一直算停止；之后由任务自己检查。"""
+        if self.watching:
+            self.close()
+            self.pressed = self.f10.pressed
+        return self.pressed
+
     def close(self):
-        listener, self._listener = self._listener, None
-        if listener is not None:
-            listener.stop()
+        self.restore()
+        if self.watching:
+            self.watching = False
+            record = self.f10.record
+            with record.guard:
+                # 任务运行后的 F10 归它自己：没有别的开始在用时，这份记录不留给排在后面的任务。
+                if self.started and self.f10.holders == 1 and record.watch is self.f10:
+                    record.watch = None
+                self.f10.release()
+
+
+def settle(dm):
+    """有任务被取消或结束：不再有任务在等时关闭监听。"""
+    record = getattr(dm, '__dict__', {}).get('_ok_game_start')
+    watch = record and record.watch
+    if watch:
+        watch.settle()
+
+
+def _waiting_tasks():
+    """已启用、还没有准备好运行的普通任务。前一个任务已经在运行时，F10 归它自己处理，排在后面的不算。"""
+    from ok import og
+    executor = getattr(og, 'executor', None)
+    current, ready = getattr(executor, 'current_task', None), getattr(executor, '_ok_ready_task', None)
+    if current is not None and ready == (current, getattr(current, 'start_time', None)):
+        return []
+    return [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled]
 
 
 def _listen_f10(pressed):
@@ -65,10 +193,11 @@ class GameStart:
         self.lock = threading.Lock()
         self.session, self.sent = None, {}  # 命令 -> 发送时间，只对这个子会话有效
         self.launched = None                # (子会话, 窗口就绪的时间)，等标题进入认领给游戏进程
+        self.guard, self.watch = threading.RLock(), None  # 正在使用的 F10 记录
 
     @classmethod
     def of(cls, dm):
-        return dm.__dict__.setdefault('_ok_game_start', cls())
+        return cls() if dm is None else dm.__dict__.setdefault('_ok_game_start', cls())
 
     def remaining(self, session, cmd, seconds):
         """这条命令发出后还要等多久，不用等时为 0。"""
@@ -152,16 +281,17 @@ def wait_for_window(client, stopped, timeout=WINDOW_TIMEOUT):
 
 
 def request_entry(dm, f10):
-    """游戏由这里启动后，在 OK 的执行器线程上自动从标题画面进入游戏。不等结果；f10 由这里负责关闭。"""
+    """游戏由这里启动后，在 OK 的执行器线程上自动从标题画面进入游戏。不等结果；结束前一直占用 f10。"""
     from ok import og
     executor, switch = getattr(og, 'executor', None), getattr(dm, '_ok_switch_seq', 0)
+    f10.hold()
     try:
         job = executor.submit(lambda: enter_after_start(dm, executor, switch, f10), name=ENTRY_JOB)
     except Exception as error:  # 执行器被独占或不存在
         _log(f'没有自动进入游戏：{error}')
-        f10.close()
+        f10.release()
         return None
-    job.future.add_done_callback(lambda _: f10.close())
+    job.future.add_done_callback(lambda _: f10.release())
     return job
 
 
@@ -179,7 +309,7 @@ def enter_after_start(dm, executor, switch, f10):
         return current()
     if not isinstance(adapter, rt.ChildSessionAdapter):
         return False
-    entry = TitleEntry(adapter, _entry_task(executor, f10), f10=f10)
+    entry = TitleEntry(adapter, _entry_task(executor, f10), f10)
     try:
         # 每条命令之前都重新核对：上一条可能等了很久。
         if not proceed():
@@ -202,17 +332,11 @@ def enter_after_start(dm, executor, switch, f10):
         return entry.run()
     except RuntimeError as error:
         if f10.pressed:
-            drop_waiting(executor)
+            f10.stop()
         view = getattr(getattr(dm, '_ok_child_tab', None), 'view', None)
         if getattr(view, 'is_connected', True):  # 用户自己断开子会话时不提示
             rt._switch_user_message(f'自动进入游戏已停止：{error}')
         return False
-
-
-def drop_waiting(executor):
-    """按过 F10：正在等的任务也不再开始，否则会接着点标题。与本机启动相同。"""
-    for task in rt._onetime_tasks(executor):
-        task.disable()
 
 
 def _entry_task(executor, f10):

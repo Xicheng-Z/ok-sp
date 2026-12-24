@@ -248,6 +248,10 @@ class ChildInputBase:
         try:
             # A fresh task checks foreground without activating or moving the cursor.
             self.check()
+            from ok import og
+            handover = getattr(getattr(og, "executor", None), "_ok_run_handover", None)
+            if handover is not None and handover.stopped():  # 任务取得驱动之前按过 F10
+                raise hard_stop("按下 F10，停止本次前台操作")
         except BaseException:
             if self in self.hwnd_window.visible_monitors:
                 self.hwnd_window.visible_monitors.remove(self)
@@ -1248,7 +1252,8 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
 
     def wait(timeout=None):
         ready, reason = wait_for_window(client, stopped, *([timeout] if timeout else []))
-        if ready:
+        # 游戏早已在运行、只是一次刷新没看到窗口时，不能当成刚启动。
+        if ready and ("launcher_start" in request.sent or record.remaining(session, "launcher_start", WINDOW_TIMEOUT)):
             record.launched = session, time.monotonic()
         if reason and not timeout:
             _emit_start_error(controller, f"{reason}。请查看子会话中的启动器，处理后再重新开始。")
@@ -1386,21 +1391,20 @@ class _AutoLaunchController:
 def _run_auto_launch_game(tab, session_id, client, device, game_path):
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
-    from src.child_start import F10Watch, request_entry
-    f10, ok = F10Watch(), False
+    from ok import og
+    from src.child_start import join, request_entry
+    f10 = join(og.device_manager)
     try:
         controller = _AutoLaunchController(tab, session_id, client)
         controller._ok_f10 = f10
         ok = start_game_via_launcher(controller, client, device)
         logger.info(f"child session auto game start session={session_id} ok={ok} path={game_path}")
         if ok:
-            from ok import og
             request_entry(og.device_manager, f10)
     except Exception as exc:
         logger.warning(f"child session auto game start session={session_id} failed: {exc}")
     finally:
-        if not ok:
-            f10.close()
+        f10.release()
         if getattr(tab, "_ok_autostart_thread", None) is threading.current_thread():
             tab._ok_autostart_running = False
 
@@ -1580,22 +1584,36 @@ def _task_start_page(frame, task):
     return view.page if view.page in (HOME, MENU) else None
 
 
-def maybe_enter_title_for_executor(executor):
+def maybe_enter_title_for_executor(executor, f10):
     """Runs before a one-time task requests its first frame, on the executor thread."""
     task = getattr(executor, 'current_task', None)
     interaction = getattr(executor, 'interaction', None)
     if task is None or not isinstance(interaction, ChildSessionAdapter):
         return False
     from src.child_title import ensure_title_entered
-    return ensure_title_entered(interaction, task)
+    return ensure_title_entered(interaction, task, f10)
 
 
 def _wrap_prepare_task_for_run(original):
     def _prepare_task_for_run(self, is_trigger_task):
-        result = original(self, is_trigger_task)
-        if not is_trigger_task:
-            maybe_enter_title_for_executor(self)
-        return result
+        task = getattr(self, 'current_task', None)
+        if is_trigger_task or task is None or not isinstance(getattr(self, 'interaction', None), ChildSessionAdapter):
+            return original(self, is_trigger_task)
+        from ok import og
+        from ok.task.exceptions import TaskDisabledException
+        from src.child_start import RunHandover, join
+        from src.child_title import refuse_f10
+        f10 = join(getattr(og, 'device_manager', None))  # 接过「开始」时就在监听的那一份
+        try:
+            refuse_f10(task, f10)  # OK 接下来会清除子会话里的停止记录
+            if not getattr(task, 'enabled', True):  # 取出后、准备前已经取消
+                raise TaskDisabledException()
+            result = original(self, is_trigger_task)
+            maybe_enter_title_for_executor(self, f10)
+            self._ok_run_handover = RunHandover(self, task, f10)  # OK 可能还要取一张画面才调用 run()
+            return result
+        finally:
+            f10.release()
     _prepare_task_for_run.__wrapped__ = original
     return _prepare_task_for_run
 
@@ -1631,17 +1649,24 @@ def _wrap_start_child_session(original):
         previous_timeout = getattr(self, "start_timeout", None)
         if isinstance(previous_timeout, (int, float)) and previous_timeout < CHILD_START_TIMEOUT:
             self.start_timeout = CHILD_START_TIMEOUT
-        from src.child_start import F10Watch, request_entry
-        # 从连接子会话到自动进入结束，一直记住 F10；与本机启动相同，按下后排队的任务也取消。
-        f10, handed, cancelled = F10Watch(), False, self._cancelled
+        from src.child_start import join, request_entry
+        # 通常接过点「开始」时的那一份；任务直接调用 start_device() 时从这里开始监听。
+        dm, cancelled = og.device_manager, self._cancelled
+        f10 = join(dm)
 
         def cancelled_or_f10():
             if f10.pressed and not self._cancel_requested.is_set():
-                self.cancel_start()
-            return cancelled()
-        self._ok_f10, self._cancelled = f10, cancelled_or_f10
+                f10.stop()
+            return cancelled() or f10.pressed
+        wait_until_ready = self._wait_until_device_ready
+
+        def ready_and_not_cancelled(**kwargs):
+            return wait_until_ready(**kwargs) and not self._cancelled()  # OK 接着就把游戏切到前台
+        self._ok_f10, self._cancelled, self._wait_until_device_ready = f10, cancelled_or_f10, ready_and_not_cancelled
         try:
-            dm, started = og.device_manager, False
+            started = False
+            if self._cancelled():
+                return False
             client = dm.child_session_client()
             if client.try_call("ping") is None and not _connect_child_session(self, client):
                 return False
@@ -1650,23 +1675,57 @@ def _wrap_start_child_session(original):
                 started = start_game_via_launcher(self, client, device)
                 if not started:
                     if f10.pressed:
-                        self.cancel_start()
+                        f10.stop()
                     return False
             if not original(self, device, initial_refresh_done) or self._cancelled():
                 return False
             if started:
-                handed = True
                 request_entry(dm, f10)  # 排在任务前面执行
             return True
         finally:
-            self._cancelled = cancelled
-            self._ok_f10 = None
-            if not handed:
-                f10.close()
+            self._cancelled, self._wait_until_device_ready, self._ok_f10 = cancelled, wait_until_ready, None
+            f10.release()
             if previous_timeout is not None:
                 self.start_timeout = previous_timeout
     start_child_session.__wrapped__ = original
     return start_child_session
+
+
+def _watch_f10_from_start(controller):
+    """从点「开始」起监听 F10，直到 OK 启用任务为止；之后由自动进入和任务的准备步骤接着占用。"""
+    from collections import deque
+    from types import MethodType
+    from src.child_start import begin
+    from src.config import child_selected
+    start, do_start, requests = controller.start.__func__, controller.do_start.__func__, deque()
+
+    def listen():
+        from ok import og
+        dm = getattr(og, 'device_manager', None)
+        return begin(dm) if dm is not None and child_selected(dm) else None  # 本机启动有自己的监听
+
+    def start_with_f10(self, task=None, exit_after=False):
+        f10 = listen()
+        requests.append(f10)  # OK 按顺序在另一个线程执行 do_start()
+        try:
+            return start(self, task, exit_after)
+        except Exception:
+            requests.remove(f10)
+            if f10 is not None:
+                f10.release()
+            raise
+
+    def do_start_with_f10(self, task=None, exit_after=False, from_queue=False):
+        f10 = requests.popleft() if from_queue and requests else listen()
+        if f10 is None:
+            return do_start(self, task, exit_after, from_queue)
+        try:
+            return do_start(self, task, exit_after, from_queue) and not f10.pressed
+        finally:
+            self.starting = False  # 任务已取消时 OK 直接返回，不清除这个标记
+            f10.release()
+    controller.start = MethodType(start_with_f10, controller)
+    controller.do_start = MethodType(do_start_with_f10, controller)
 
 
 def prepare_child_app(app):
@@ -1676,10 +1735,34 @@ def prepare_child_app(app):
     start = _wrap_start_child_session(controller._start_child_session.__func__)
     controller._start_child_session = MethodType(start, controller)
     _refuse_native_launch(controller)
+    _watch_f10_from_start(controller)
     # on_run also fires on enqueue and inside HotelTask.run. Only this seam
     # runs once on the executor before the first frame of a one-time task.
     prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
     executor._prepare_task_for_run = MethodType(prepare, executor)
+    finish = executor._finish_task.__func__
+
+    def _finish_task(self, task, is_trigger_task):
+        """不论任务怎样结束、有没有调用过 run()，OK 都会执行这一步。"""
+        handover = getattr(self, '_ok_run_handover', None)
+        if handover is not None and handover.task is task:
+            self._ok_run_handover = None
+            handover.close()
+        return finish(self, task, is_trigger_task)
+    executor._finish_task = MethodType(_finish_task, executor)
+    # OK 停用任务和退出时调用：没有任务在等了就关闭 F10 监听。
+    for name in ('remove_onetime_task', 'destroy'):
+        setattr(executor, name, MethodType(_settle_f10_after(getattr(executor, name).__func__), executor))
+
+
+def _settle_f10_after(original):
+    def run(self, *args):
+        result = original(self, *args)
+        from ok import og
+        from src.child_start import settle
+        settle(getattr(og, 'device_manager', None))
+        return result
+    return run
 
 
 def agent_script():

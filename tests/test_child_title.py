@@ -73,7 +73,7 @@ class EnterTests(TitleCase):
         self.launch(Preview(self))
         self.assertEqual(self.game.names(), ['ok_clear_stop'])
         with patch.object(child_title, 'ensure_title_entered') as enter:
-            rt.maybe_enter_title_for_executor(SimpleNamespace(current_task=Task(self), interaction=object()))
+            rt.maybe_enter_title_for_executor(SimpleNamespace(current_task=Task(self), interaction=object()), None)
         enter.assert_not_called()
 
     def test_blinking_prompt_is_clicked_once(self):
@@ -192,6 +192,17 @@ class FrameTests(TitleCase):
 
 
 class OnceTests(TitleCase):
+    def test_unclear_click_is_still_reported_when_f10_was_pressed(self):
+        game = self.play('prompt')
+        game.replies, real = {'click': 'lose'}, game.call
+
+        def call(cmd, **kwargs):
+            if cmd == 'click':
+                self.keys.tap()
+            return real(cmd, **kwargs)
+        game.call = call
+        self.assertIn('提交结果不明', self.refuse('结果不明').info['结果'])
+
     def test_unclear_click_is_recorded_and_never_repeated(self):
         for scene, point, record in (('prompt', PROMPT_POINT, '_ok_title_clicked_pid'),
                                      ('static', WAKE_POINT, '_ok_title_wake_pid')):
@@ -237,7 +248,7 @@ class OnceTests(TitleCase):
     def test_two_entries_on_one_adapter_share_the_reservation(self):
         """两个线程同时走到发送前：只有一个能登记并点击。"""
         game = self.play('prompt')
-        entries = [child_title.TitleEntry(self.adapter, Task(self)) for _ in range(2)]
+        entries = [child_title.TitleEntry(self.adapter, Task(self), child_start.join(None)) for _ in range(2)]
         results, barrier = [], threading.Barrier(2)
         for entry in entries:
             entry.open()
@@ -767,7 +778,7 @@ class CancelTests(TitleCase):
                 game, count = self.play('static', 'static', 'loading' if moment == 'loading' else 'static'), [0]
                 before = self.now
                 game.after = [['prompt'], ['home']]
-                real, waiting = game.call, SimpleNamespace(enabled=True, disable=lambda: setattr(waiting, 'enabled', False))
+                real, waiting = game.call, SimpleNamespace(enabled=True, paused=False, disable=lambda: setattr(waiting, 'enabled', False))
 
                 def tap(*args):
                     count[0] += 1
@@ -781,12 +792,12 @@ class CancelTests(TitleCase):
                     return real(cmd, **kwargs)
                 self.on_sleep, self.on_ocr = tap if moment in ('sleep', 'loading') else None, tap if moment == 'ocr' else None
                 game.call, task = call, Task(self)
-                task.executor.onetime_tasks = [waiting]
+                self.og.executor = SimpleNamespace(onetime_tasks=[waiting])
                 self.refuse('F10', task)
                 self.assertEqual(game.clicks, [])
                 self.assertLess(self.now - before, 10)
                 self.assertFalse(waiting.enabled)  # 后面排队的任务不会接着点
-        self.on_sleep = self.on_ocr = None
+        self.on_sleep = self.on_ocr = self.og.executor = None
 
     def test_short_f10_while_waiting_for_the_connection(self):
         """登记和点击前要等其他命令结束：等待期间按下 F10，不登记也不点击。"""
@@ -801,6 +812,23 @@ class CancelTests(TitleCase):
             self.refuse('F10')
         self.assertEqual((taps, game.clicks, self.adapter._ok_title_wake_pid), (['click'], [], None))
 
+    def test_every_wait_overruns(self):
+        """电脑太慢，每次等待都多出很多：不是暂停，仍要点击。"""
+        for late in (.5, 2.):
+            with self.subTest(late=late):
+                game = self.play('prompt')
+                game.after = [['home']]
+                self.on_sleep = lambda: setattr(self, 'now', self.now + late)
+                self.launch()
+                self.assertEqual(game.clicks, [PROMPT_POINT])
+        entry = child_title.TitleEntry(self.adapter, Task(self), child_start.join(None))
+        for extra, count in ((2., 1), (2., 2), (0., 0), (2., 1)):  # 有一次正常就重新计数
+            self.on_sleep = lambda: setattr(self, 'now', self.now + extra)
+            entry.wait()
+            self.assertEqual(entry.overruns, count)
+        entry.f10.release()
+        self.on_sleep = None
+
     def test_long_waits_beyond_the_timer_are_pauses_but_timer_error_is_not(self):
         """系统计时每次多出十几毫秒不是暂停，不能打断连续判断（Windows CI 上出现过）。"""
         for late, clicked in ((.0156, 1), (child_title.PAUSE_GAP + .1, 0)):
@@ -812,7 +840,7 @@ class CancelTests(TitleCase):
 
                 def limit():
                     count[0] += 1
-                    if count[0] > 60:
+                    if count[0] > child_title.MAX_PAUSES + 1:
                         raise TaskDisabledException()
                 self.on_ocr = limit
                 try:
