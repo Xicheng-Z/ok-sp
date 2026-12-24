@@ -555,7 +555,7 @@ class AutoStartTests(SwitchCase):
                        patch('ok.child_session.win_api', win_api, create=True),
                        patch('src.child_start.wait_for_window', return_value=(True, None)),
                        patch('src.child_start._listen_f10', F10Keys().listen),
-                       patch('src.child_start.request_entry', lambda dm, f10: f10.close())):
+                       patch('src.child_start.request_entry', lambda dm, f10: None)):
             mocker.start()
             self.addCleanup(mocker.stop)
 
@@ -666,7 +666,7 @@ class RefusalTests(SwitchCase):
             self.dm.set_capture('WGC')
             return True
         with patch('src.child_title.ensure_title_entered', side_effect=enter):
-            self.assertTrue(rt.maybe_enter_title_for_executor(executor))
+            self.assertTrue(rt.maybe_enter_title_for_executor(executor, None))
         self.assertEqual(self.dm.config['capture'], 'ChildSession')
         self.assertTrue(adapter.should_capture())
 
@@ -1098,7 +1098,8 @@ class TitleClickInFlightTests(SwitchCase):
     def reserving(self, name):
         """停在登记之后、得到结果之前。"""
         entry = child_title.TitleEntry(self.first, SimpleNamespace(executor=SimpleNamespace(
-            check_enabled=lambda check_pause=True: None, blocked_by_pause=lambda: False), paused=False, info_set=Mock()))
+            check_enabled=lambda check_pause=True: None, blocked_by_pause=lambda: False), paused=False, info_set=Mock()),
+                                       SimpleNamespace(pressed=False))
         entry.open()
         entry.frame_at = child_title.time.monotonic()
         self.addCleanup(entry.close)

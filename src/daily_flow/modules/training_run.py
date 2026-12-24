@@ -12,7 +12,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, energy_refill, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
-from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker
+from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker, prompt_key
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -43,6 +43,7 @@ NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在�
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+ENTRANCE_WAIT = 5           # 续战退出后等入口提示的秒数；4K 录像里比大世界画面晚约 1 秒
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
 NEAR_AIM_CAP = 6            # 横移跨过目标后改用小幅对准转向（驱动只接受 0.12 秒 A/D），同一场上限
@@ -476,7 +477,7 @@ def _retry_cta(frame, task):
     return None, None
 
 
-def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None):
+def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
 
@@ -523,7 +524,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if hit('combat_clock',870,140,999,214,.74):
         # 计时器仍在而目标或右侧 HUD 暂时漏检，不接管交互。
         return Scene('battle') if combat.training_visible(frame, hit) else unknown
-    key = mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
+    key = (mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
+           or plain_key is not None and plain_key())
     if key and mark('take', 1021,505,1223,630,.84):
         return Scene('reward_prompt')
     if in_run:
@@ -1160,6 +1162,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if expected_energy is not None:
         starts.add('world')
     view = wait({'battle'} if from_restart else starts, 6)
+    until = monotonic()+ENTRANCE_WAIT
+    while view.page == 'world' and monotonic() < until:  # 只有续战接受大世界：退出后先看到它，入口提示随后才出现
+        view = wait(starts, 6)
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
         raise NotFromList('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
@@ -1384,12 +1389,16 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             return (features.feature_exists('sp_auto_hud_h')
                     and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
 
+        def plain_key():
+            return (features.feature_exists('sp_auto_training_reward_f')
+                    and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
+
         evidence = {} if reward else None
         if not reward:
             near_hint = None
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
-                         bright_key=bright_key)
+                         bright_key=bright_key, plain_key=plain_key)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):
             near_hint = view.reward_marker

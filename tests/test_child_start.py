@@ -221,6 +221,8 @@ class OnceTests(StartCase):
         self.on_wait = lambda: None
         self.assertTrue(self.start())
         self.assertEqual(self.commands(), ['launcher_start'])
+        self.idle()
+        self.assertEqual(self.dm.interaction._ok_title_started_pid, self.pid)  # 仍是由本程序启动的
 
     def test_later_request_may_start_again_when_nothing_came_up(self):
         self.outcome = {'launcher_start': 'dead'}
@@ -584,11 +586,13 @@ class ShortF10Tests(StartCase):
         self.assertEqual((self.clicks, self.running.is_set()), ([], False))
 
     def test_listener_is_closed_when_the_entry_cannot_be_queued(self):
-        closed = []
         for submit in (Mock(side_effect=RuntimeError('busy')), Mock(side_effect=AttributeError)):
             with patch.object(self.executor, 'submit', submit):
-                self.assertIsNone(child_start.request_entry(self.dm, SimpleNamespace(close=lambda: closed.append(1))))
-        self.assertEqual(closed, [1, 1])
+                watch = child_start.begin(self.dm)
+                self.assertIsNone(child_start.request_entry(self.dm, watch))
+                self.assertEqual(len(self.keys.active), 1)
+                watch.release()
+                self.assertEqual(self.keys.active, [])
 
     def test_in_the_entry(self):
         for command, times in (('ok_probe', 1), ('ok_probe', 5), ('ok_clear_stop', 2), ('move', 1)):
@@ -633,16 +637,502 @@ class ShortF10Tests(StartCase):
                 self.assertFalse(listener.filter(message, SimpleNamespace(vkCode=0x79)))
             self.assertEqual(pressed, [1, 1])
             with patch.object(child_start, '_listen_f10', listen):
-                watch = child_start.F10Watch()
+                watch = child_start.join(None)
                 self.assertFalse(watch.pressed)
                 made[-1].filter(0x100, SimpleNamespace(vkCode=0x79))
                 self.assertTrue(watch.pressed)
-                watch.close()
-                watch.close()
+                self.assertFalse(made[-1].stopped)
+                watch.release()
             self.assertTrue(made[-1].stopped)
         with patch.dict('sys.modules', pynput=None):  # 不能监听时仍可逐次读取
             self.assertIsNone(listen(lambda: None))
     real_listen = staticmethod(child_start._listen_f10)
+
+
+class EveryStepTests(StartCase):
+    """从点「开始」到任务可以运行，在每一步都短按一次 F10：之后不再发送命令，任务不运行，也不影响下一次开始。"""
+    first_scene, shown = 'static', None
+    INPUT = {'send_key', 'launch', 'launcher_start', 'front', 'ok_clear_stop', 'move', 'click', 'mouse_down', 'key_down'}
+
+    def setUp(self):
+        super().setUp()
+        self.stop_triggers()
+        self.executor.submit(self.executor.trigger_tasks.clear).future.result(15)
+        executor_module.communicate.screenshot = SimpleNamespace(emit=lambda *args: None)  # Mock 会保留每张截图
+        self.manual.run = self.act
+        self.lock, self.steps, self.target, self.tapped, self.calls = threading.RLock(), [], None, None, []
+        self.unwatched = []
+        real = self.client.call
+
+        def call(cmd, **kwargs):
+            if cmd in self.INPUT:
+                if self.executor.current_task is self.manual and self.shown == ['loading']:
+                    self.shown = ['static']  # 自动进入等加载时让给了任务
+                self.calls.append((threading.get_ident(), cmd))  # 按下时正在执行的这一条不算之后发送
+            self.passing('命令 ' + cmd)
+            reply = real(cmd, **kwargs)
+            self.passing('应答 ' + cmd)
+            return reply
+        self.client.call = call
+        self.on_wait = lambda: self.passing('等待')
+        self.around(self.dm, 'do_refresh', '刷新')
+        for name in ('do_start', '_do_start', 'start_device', '_start_child_session', '_wait_until_device_ready',
+                     'check_auto_hdr', '_start_gpu_driver_post_processing_check', '_mark_task_enabled'):
+            self.around(self.controller, name, name)
+        for name in ('get_all_tasks', 'enqueue_onetime_task', 'start', 'submit', '_run_job', 'next_task', 'reset_scene',
+                     '_prepare_task_for_run', 'next_frame'):
+            self.around(self.executor, name, name)
+        for name in ('hold', 'release'):  # 交接的前后
+            original = getattr(child_start.F10Watch, name)
+            self.start_patch(patch.object(child_start.F10Watch, name, self.stepped(original, name)))
+        self.start_patch(patch.object(BaseTask, 'sleep', self.stepped(BaseTask.sleep, '识别间隔')))
+
+    def act(self):
+        """与前台任务相同：先取得输入驱动，再操作。"""
+        self.passing('任务开始')
+        native = self.executor.interaction.foreground_input()
+        self.running.set()
+        self.calls.append((threading.get_ident(), 'task input'))
+        native.send_key('w')
+        while True:
+            self.manual.sleep(.005)
+
+    def start_patch(self, mocker):
+        mocker.start()
+        self.addCleanup(mocker.stop)
+
+    def stepped(self, original, name):
+        def run(*args, **kwargs):
+            self.passing(name + ' 之前')
+            try:
+                return original(*args, **kwargs)
+            finally:
+                self.passing(name + ' 之后')
+        return run
+
+    def around(self, owner, name, label):
+        self.start_patch(patch.object(owner, name, self.stepped(getattr(owner, name), label)))
+
+    def finished(self):
+        """任务已通过自己的第一次停止检查，或没有任务时已确认进入。之后的 F10 不属于这次开始。"""
+        return self.running.is_set() if self.waiting else self.dm.interaction._ok_title_entered_pid == self.pid
+
+    def passing(self, name):
+        with self.lock:
+            if self.target is None or self.finished():
+                return
+            thread = threading.get_ident()
+            # 反复等待和识别时，这个线程每发出一条命令后只取第一次。
+            step = name, thread == self.executor.thread.ident, tuple(cmd for at, cmd in self.calls if at == thread)
+            if self.tapped is not None or step in self.steps:
+                return
+            self.steps.append(step)
+            if not self.keys.active:
+                self.unwatched.append(step)
+            if step == self.target:
+                self.tapped = len(self.calls)
+                self.keys.tap()
+
+    def press_start(self, task):
+        self.controller.start(task)
+        self.passing('点「开始」之后')
+        self.until(lambda: not self.controller.starting, 15)
+
+    def begin(self, running, task, target):
+        """新的一次开始，在 target 这一步按下。返回是否按过。"""
+        self.close_game()
+        self.now += 1000
+        self.pid += 1  # 上一次确认进入的进程不算这一次
+        self.launcher, self.scenes, self.waiting = dict(NO_LAUNCHER), [self.first_scene], task
+        if running:
+            self.open_game()
+        self.running.clear()
+        self.steps, self.tapped, self.calls, self.unwatched = [], None, [], []
+        self.target = target
+        self.press_start(task)
+        self.until(lambda: self.tapped is not None or self.finished(), 15)
+        if task and self.tapped is None:
+            self.assertTrue(self.running.wait(10))
+            task.disable()
+        self.until(lambda: not self.manual.enabled and self.executor.current_task is None)
+        self.idle()
+        self.target = None
+        return self.tapped is not None
+
+    def every_step(self, running, task):
+        self.assertFalse(self.begin(running, task, 'none'))
+        steps, clicks, missed = self.steps, list(self.clicks), []
+        self.assertEqual(self.unwatched, [])
+        self.assertTrue(not task or {'任务开始', 'next_frame 之前', 'next_frame 之后'} <= {step[0] for step in steps})
+        self.assertEqual(clicks, [] if self.first_scene == 'home' else [WAKE_POINT, PROMPT_POINT])
+        for number, target in enumerate(steps):
+            if not self.begin(running, task, target):
+                missed.append(target)  # 线程先后略有不同，少数步骤不一定再出现
+                continue
+            with self.subTest(step=target):
+                self.assertEqual(self.calls[self.tapped:], [])
+                self.assertFalse(self.running.is_set())
+                self.assertEqual((self.unwatched, self.keys.active), ([], []))
+            if number % 10 == 0:  # 上一次的 F10 不影响这一次
+                self.clicks.clear()
+                self.assertFalse(self.begin(running, task, 'none'))
+                self.assertEqual(self.clicks, clicks)
+        self.assertLess(len(missed), len(steps) * .1, missed)
+
+    def test_start_with_a_task(self):
+        self.every_step(False, self.manual)
+
+    def test_task_takes_over_while_the_game_is_loading(self):
+        self.first_scene = 'loading'
+        self.every_step(False, self.manual)
+
+    def test_task_while_the_player_is_in_the_game(self):
+        self.first_scene = 'home'
+        self.every_step(True, self.manual)
+
+    def test_start_without_a_task(self):
+        self.every_step(False, None)
+
+    def test_task_while_the_game_shows_the_title(self):
+        self.every_step(True, self.manual)
+
+
+    def handover(self, during):
+        """任务准备好之后、第一次检查停止之前执行 during。返回任务是否操作过。"""
+        self.waiting = None
+        self.open_game()
+        frame, done = self.executor.next_frame, []
+
+        def first_frame(**kwargs):
+            if kwargs == {'time_out': 4} and self.executor.current_task is self.manual and not done:
+                done.append(True)
+                during()
+            return frame(**kwargs)
+        with patch.object(self.executor, 'next_frame', first_frame):
+            self.press_start(self.manual)
+            self.until(lambda: done and (self.running.is_set() or not self.manual.enabled), 15)
+            self.idle_after(self.manual)
+        return self.running.is_set()
+
+    def idle_after(self, task):
+        task.disable()
+        self.until(lambda: self.executor.current_task is None)
+        self.assertEqual((self.keys.active, 'run' in task.__dict__), ([], True))
+        self.assertEqual(task.run, self.act)  # 换回原来的
+
+    def test_listener_is_closed_whenever_the_task_does_not_run(self):
+        def disabled():
+            self.manual.disable()
+
+        def broken():
+            raise RuntimeError('取图失败')
+        for during in (disabled, broken):
+            with self.subTest(during=during.__name__):
+                self.assertFalse(self.handover(during))
+                self.assertTrue(self.handover(lambda: None))  # 下一次正常
+                self.running.clear()
+
+    def test_paused_before_the_first_frame(self):
+        def pause():
+            self.executor.pause(self.manual)
+            self.manual._paused = True
+            threading.Thread(target=resume).start()
+
+        def resume():
+            self.until(lambda: self.manual.paused)
+            self.assertEqual(len(self.keys.active), 1)
+            self.keys.tap()
+            self.manual.unpause()
+        self.assertFalse(self.handover(pause))
+        self.assertIn('按下 F10', self.manual.info['结果'])
+
+    def test_exit_before_the_first_frame(self):
+        self.waiting = None
+        self.open_game()
+        with patch.object(self.executor, 'reset_scene', lambda **kwargs: None), \
+                patch.object(self.executor, 'next_frame', side_effect=lambda **kwargs: self.leave()):
+            self.press_start(self.manual)
+            self.executor.thread.join(10)
+        self.assertFalse(self.running.is_set() or self.executor.thread.is_alive())
+        self.assertEqual(self.keys.active, [])
+
+    def test_exit_while_the_task_is_still_queued(self):
+        self.waiting, hold, go = None, threading.Event(), threading.Event()
+        self.open_game()
+        self.executor.submit(lambda: hold.set() or go.wait(5))
+        self.assertTrue(hold.wait(5))
+        self.press_start(self.manual)
+        self.assertEqual(len(self.keys.active), 1)
+        self.executor.exit_event.set()
+        go.set()
+        self.executor.thread.join(10)
+        self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+    def leave(self):
+        self.executor.exit_event.set()
+        raise executor_module.FinishedException()
+
+    def test_f10_of_a_running_task_does_not_cancel_the_next_one(self):
+        """前一个任务已经运行、还没有取得驱动时按下：不论它怎样结束，排在后面的任务照常。"""
+        self.waiting, other = None, self.task(type(self.manual), '前一个任务', enabled=False)
+        self.executor.onetime_tasks.insert(0, other)
+        self.open_game()
+
+        def fail():
+            raise RuntimeError('读不到画面')
+        # 出错和手动停止时，OK 在收尾之前就清除了当前任务。
+        for ending in (fail, lambda: other.sleep(.001), lambda: None):
+            for early in (True, False):  # 后面的任务在它运行之前或之后排队
+                with self.subTest(ending=ending, early=early):
+                    reading, hold, go = threading.Event(), threading.Event(), threading.Event()
+                    other.run = lambda: reading.set() or go.wait(10) and ending()
+                    self.running.clear()
+                    self.executor.submit(lambda: hold.wait(10))
+                    self.press_start(other)
+                    if early:
+                        self.press_start(self.manual)
+                    hold.set()
+                    self.assertTrue(reading.wait(10))
+                    if not early:
+                        self.press_start(self.manual)
+                    self.keys.tap()
+                    if ending is not fail:
+                        other.disable()  # 停止按钮；直接返回时只是没有影响
+                    go.set()
+                    self.assertTrue(self.running.wait(10))
+                    self.idle_after(self.manual)
+
+    def test_f10_before_the_first_task_runs_cancels_both(self):
+        other = self.task(type(self.manual), '后面的任务', enabled=False)
+        other.run = self.running.set
+        self.executor.onetime_tasks.append(other)
+
+        def queue_and_tap():
+            self.press_start(other)
+            self.keys.tap()
+
+        def then_fail():
+            queue_and_tap()
+            raise RuntimeError('取图失败')
+        for during in (queue_and_tap, then_fail):
+            with self.subTest(during=during.__name__):
+                self.assertFalse(self.handover(during))
+                self.until(lambda: not other.enabled and self.executor.current_task is None)
+                self.idle()
+                self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+    def test_ending_task_leaves_other_starts_alone(self):
+        """任务结束时，别的开始还在用同一份记录，或已经换成新的记录：都不受影响。"""
+        record = child_start.GameStart.of(self.dm)
+        for renewed in (False, True):
+            with self.subTest(renewed=renewed):
+                watch = child_start.begin(self.dm)
+                handover = child_start.RunHandover(self.executor, self.manual, watch)
+                handover.started = True
+                self.keys.tap()
+                if renewed:
+                    watch.release()
+                    watch = child_start.begin(self.dm)
+                handover.close()
+                self.assertIs(record.watch, watch)
+                self.assertEqual(watch.pressed, not renewed)
+                watch.release()
+                self.assertIsNone(record.watch)
+
+    def test_start_again_after_pause_and_f10(self):
+        """首帧之前暂停、按 F10，再点一次「开始」就能运行。"""
+        paused, refresh, frame = threading.Event(), self.dm.do_refresh, self.executor.next_frame
+
+        def pause(**kwargs):
+            if not paused.is_set():
+                self.executor.pause(self.manual)
+                self.manual._paused = True
+                paused.set()
+            return frame(**kwargs)
+
+        def refreshed(current=False):
+            self.until(lambda: self.executor.current_task is None)  # 上一次已经停下
+            return refresh(current)
+        self.waiting = None
+        self.open_game()
+        with patch.object(self.executor, 'reset_scene', lambda **kwargs: None), \
+                patch.object(self.executor, 'next_frame', pause):
+            self.press_start(self.manual)
+            self.assertTrue(paused.wait(10))
+            self.keys.tap()
+            with patch.object(self.dm, 'do_refresh', refreshed):
+                self.press_start(self.manual)
+                self.assertTrue(self.running.wait(10))
+        self.assertFalse(self.manual.paused)
+        self.idle_after(self.manual)
+
+    def test_stop_stays_for_the_whole_run(self):
+        """任务的一步捕获了停止异常，又重新取得驱动：仍然停止。下一次开始不受影响。"""
+        stops = []
+
+        def act():
+            self.keys.tap()
+            for _ in range(2):
+                try:
+                    self.executor.interaction.foreground_input()
+                except RuntimeError as error:
+                    stops.append((str(error), rt.INTERRUPTIONS.hard_stop))
+        self.manual.run, self.waiting = act, None
+        self.open_game()
+        self.press_start(self.manual)
+        self.until(lambda: not self.manual.enabled and self.executor.current_task is None)
+        self.assertEqual(stops, [('按下 F10，停止本次前台操作',) * 2] * 2)
+        self.assertEqual((self.keys.active, self.dm.interaction._drivers), ([], []))
+        self.manual.run = self.act
+        self.press_start(self.manual)
+        self.assertTrue(self.running.wait(10))
+        self.idle_after(self.manual)
+
+    def test_later_f10_is_left_to_the_task_itself(self):
+        """第一次检查之后，另一次开始可能还在用同一份记录：之后的 F10 不由这里停止任务。"""
+        watch = child_start.begin(self.dm)
+        handover = child_start.RunHandover(self.executor, self.manual, watch)
+        self.assertFalse(handover.stopped())
+        self.keys.tap()
+        self.assertTrue(watch.pressed)
+        self.assertFalse(handover.stopped())
+        watch.release()
+
+    def test_reason_shown_to_the_player(self):
+        """准备前、准备中、准备后按下，结果都说明是 F10。"""
+        for moment in ('before', 'during', 'after'):
+            with self.subTest(moment=moment):
+                self.manual.info.clear()
+                self.waiting = None
+                self.open_game()
+                if moment == 'after':
+                    self.assertFalse(self.handover(self.keys.tap))
+                else:
+                    owner, name = {'before': (self.executor, 'next_task'), 'during': (rt.ChildSessionAdapter, 'on_run')}[moment]
+                    original = getattr(owner, name)
+
+                    def tap(*args, original=original):
+                        result = original(*args)
+                        if self.manual.enabled:
+                            self.keys.tap()
+                        return result
+                    with patch.object(owner, name, tap):
+                        self.press_start(self.manual)
+                        self.until(lambda: not self.manual.enabled and self.executor.current_task is None)
+                self.assertEqual(self.manual.info['结果'], '普通任务 · 进入游戏｜手动接管：按下 F10，任务没有开始'
+                                                         '｜建议：看清停留的画面，需要继续时再手动启动')
+                self.assertFalse(self.running.is_set())
+
+    def test_skipped_or_failed_start_leaves_nothing_behind(self):
+        hold, go = threading.Event(), threading.Event()
+        self.controller.handler.post(lambda: hold.set() or go.wait(5))
+        self.assertTrue(hold.wait(5))
+        self.controller.start(self.manual)
+        self.controller.cancel_task(self.manual)
+        go.set()
+        self.until(lambda: not self.keys.active)
+        self.assertFalse(self.controller.starting)
+        with patch.object(self.controller.handler, 'post', side_effect=RuntimeError('已退出')):
+            self.assertRaises(RuntimeError, self.controller.start, self.manual)
+        self.assertEqual(self.keys.active, [])
+        self.open_game()
+        self.press_start(self.manual)  # 失败的那次没有留在队列里
+        self.assertTrue(self.running.wait(10))
+        self.idle_after(self.manual)
+
+    def test_new_start_after_a_stopped_one(self):
+        """任务还在排队时按过 F10，没有人检查；再点「开始」只取消旧的。"""
+        self.waiting, hold, go = None, threading.Event(), threading.Event()
+        self.open_game()
+        other = self.task(type(self.manual), '后面的任务', enabled=False)
+        self.executor.onetime_tasks.append(other)
+        self.executor.submit(lambda: hold.set() or go.wait(5))
+        self.assertTrue(hold.wait(5))
+        self.press_start(other)
+        self.assertTrue(other.enabled)
+        self.keys.tap()
+        self.press_start(self.manual)
+        self.assertEqual((other.enabled, self.manual.enabled), (False, True))
+        go.set()
+        self.assertTrue(self.running.wait(10))
+        self.manual.disable()
+
+    def test_old_record_does_not_cancel_the_new_start(self):
+        """旧的自动进入晚一步才停下时，新的「开始」已经登记了任务。"""
+        old = child_start.begin(self.dm)
+        self.keys.tap()
+        new = child_start.begin(self.dm)
+        self.controller._add_pending(self.manual)
+        self.assertEqual((old.pressed, new.pressed), (True, False))
+        old.stop()
+        self.assertTrue(self.controller.is_task_pending(self.manual))
+        old.release()
+        self.assertEqual(len(self.keys.active), 1)
+        new.release()
+
+    def test_direct_start_without_the_button(self):
+        """命令行直接调用 do_start()：游戏已在运行，在 OK 启用任务之前的检查里按下。"""
+        self.open_game()
+        with patch.object(self.controller, 'check_auto_hdr', self.keys.tap):
+            self.assertFalse(self.controller.do_start(self.manual))
+        self.until(lambda: not self.manual.enabled)
+        self.idle()
+        self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+    def test_f10_before_connecting(self):
+        self.waiting, self.reachable, refresh = None, False, self.dm.do_refresh
+        with patch.object(self.dm, 'do_refresh', lambda current: self.keys.tap() or refresh(current)), \
+                patch.object(rt, '_connect_child_session', return_value=False) as connect:
+            self.press_start(self.manual)
+        connect.assert_not_called()
+
+    def test_task_cancelled_just_before_it_is_prepared(self):
+        def prepare():
+            self.executor.current_task = self.manual
+            try:
+                with self.assertRaises(executor_module.TaskDisabledException):
+                    self.executor._prepare_task_for_run(False)
+            finally:
+                self.executor.current_task = None
+        self.executor.submit(prepare).future.result(15)
+        self.assertEqual(self.calls, [])
+
+    def test_listener_is_closed_when_the_waiting_task_is_cancelled(self):
+        self.waiting, hold, go = None, threading.Event(), threading.Event()
+        self.open_game()
+        self.executor.submit(lambda: hold.set() or go.wait(5))
+        self.assertTrue(hold.wait(5))
+        self.press_start(self.manual)
+        self.assertEqual(len(self.keys.active), 1)
+        self.manual.disable()
+        self.assertEqual(self.keys.active, [])
+        go.set()
+
+    def test_f10_belongs_to_a_task_that_is_already_running(self):
+        """前一个任务已经在运行：排在后面的任务不因为它的 F10 取消，监听已关闭。"""
+        self.waiting = None
+        self.open_game()
+        self.press_start(self.manual)
+        self.assertTrue(self.running.wait(10))
+        other = self.task(type(self.manual), '后面的任务', enabled=False)
+        self.executor.onetime_tasks.append(other)
+        self.press_start(other)
+        self.assertEqual((self.keys.active, other.enabled), ([], True))
+        other.disable()
+        self.manual.disable()
+
+    def test_f10_while_connecting_also_stops_the_automatic_start(self):
+        self.waiting, self.reachable = None, False
+        tab = self.dm._ok_child_tab = SimpleNamespace(_ok_explicit_task_start=True, _ok_user_connect=True)
+
+        def connecting(timeout, exit_event, cancelled):
+            self.keys.tap()
+            self.assertTrue(cancelled())
+            return False
+        self.client.wait_until_reachable = connecting
+        self.press_start(self.manual)
+        self.assertEqual((tab._ok_explicit_task_start, tab._ok_user_connect), (False, False))
+        self.assertEqual((self.sent, self.keys.active, self.manual.enabled), ([], [], False))
 
 
 class EntryTests(StartCase):
@@ -782,7 +1272,7 @@ class EntryTests(StartCase):
                 self.scenes, sent, real = ['static'], [], self.client.call
                 self.open_game()
                 self.client.state['foreground'], self.client.latched = False, False
-                switched, watch = [], SimpleNamespace(pressed=False, close=lambda: None)
+                switched, watch = [], SimpleNamespace(pressed=False, hold=lambda: None, stop=lambda: None)
 
                 def call(cmd, **kwargs):
                     if switched:
@@ -851,6 +1341,22 @@ class EntryTests(StartCase):
                 self.manual.disable()
                 self.until(lambda: self.executor.current_task is not self.manual)
                 self.close_game()
+
+    def test_game_that_was_already_running_is_not_recorded_as_started(self):
+        """游戏已运行很久，一次刷新没看到窗口：没有发送启动命令，认不出的画面不按加载处理。"""
+        self.open_game()
+        self.client.state['game_age'], self.shown = 3600, ['loading']
+        missed, real = [], self.client.call
+
+        def call(cmd, **kwargs):
+            if cmd == 'window_info' and not missed:
+                return missed.append(cmd) or {'exists': False}
+            return real(cmd, **kwargs)
+        self.client.call = call
+        self.assertTrue(self.start(self.manual))
+        self.assertTrue(self.running.wait(10))
+        self.assertEqual((len(missed), self.sent, child_start.GameStart.of(self.dm).launched), (1, [], None))
+        self.manual.disable()
 
     def test_agent_that_does_not_answer_is_reported(self):
         for connected in (True, False):  # 用户自己断开时不提示
