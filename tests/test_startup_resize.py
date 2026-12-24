@@ -218,7 +218,9 @@ class StartHarness(unittest.TestCase):
         self.window = HwndDouble(desktop)
         self.communicate = Mock()
         self.listener = Mock()
-        self.og = SimpleNamespace(ok=SimpleNamespace(args={'resize': resize}))
+        self.advanced = {}  # 「高级」设置里存着的值
+        self.og = SimpleNamespace(ok=SimpleNamespace(args={'resize': resize}),
+                                  global_config=SimpleNamespace(get_config=lambda name: self.advanced))
         self.alerts, self.alert_seen = [], False  # 画面上方的提醒：(时刻, 各行)；测试里没有真正显示
         self.enterContext(patch.object(log_overlay, 'alert', self.record_alert))
         stubs = stub_modules(desktop, self.og, self.communicate, self.listener)

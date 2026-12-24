@@ -422,7 +422,7 @@ class LiveSize:
                 self.size = None
                 return
             if (target.pid, target.started) != (self.target.pid, self.target.started):
-                self.sizing = StartupResize()
+                self.sizing = StartupResize(allowed=self.sizing.allowed)
             self.target = target
             if target.size != self.size:
                 self.size, self.since = target.size, now
@@ -470,7 +470,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from src.log_overlay import alert
     from src.resolution import supported_size, unsupported_reason
     from src.startup_resize import (AGAIN, BLOCKED, READY, RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing,
-                                    release_enforced_size, requested_size, stuck, wrong)
+                                    release_enforced_size, requested_size, stuck, switched_on, wrong)
 
     global _live
     manager = og.device_manager
@@ -598,7 +598,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         listener.wait()
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
         original = _visible_game()
-        sizing = StartupResize(requested_size(og), launched=original is None)
+        sizing = StartupResize(requested_size(og), launched=original is None, allowed=lambda: switched_on(og))
         match = original
         if original is None:
             lock = _start_lock()

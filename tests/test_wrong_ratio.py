@@ -3,9 +3,10 @@
 开始流程和实时辅助都用 test_startup_resize 的窗口替身驱动真实的 src.windows；提醒画在哪里、什么时候显示见 test_log_overlay。
 """
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from src.startup_resize import AGAIN, WHERE, Room
+from src.startup_resize import AGAIN, SWITCH, WHERE, Room
 from tests.test_startup_resize import FULL_HD, HWND, OTHER, PATH, StartHarness, np
 
 WUXGA, QHD = (1920, 1200), (2560, 1440)
@@ -110,6 +111,20 @@ class WrongRatioStartTest(StartHarness):
         self.manager.do_refresh.assert_called()
         self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
 
+    def test_switched_off_only_explains(self):
+        self.assertIn(f"'{SWITCH}': True", Path('main.py').read_text(encoding='utf-8'), '「高级」里要有这个开关，默认开')
+        for titled in (False, True):
+            with self.subTest(titled=titled):
+                desktop = self.build(WUXGA, screen=WUXGA, titled=titled)
+                self.advanced[SWITCH] = False
+                self.assertFalse(self.start())
+                self.assertEqual((desktop.resizes, desktop.placed, self.approved), ([], [], []))
+                self.assertEqual(self.told(), [(WRONG,), STEPS, (*STEPS[:2], f'{WINDOW}，{AGAIN}')])
+        desktop = self.build(WUXGA, screen=QHD, resize=FULL_HD)
+        self.advanced[SWITCH] = False
+        self.assertTrue(self.start(), self.error())
+        self.assertEqual(desktop.size, FULL_HD, '--resize 是明确的要求，不受开关影响')
+
     def test_cancelling_stops_at_once(self):
         desktop = self.build(WUXGA, screen=WUXGA, titled=False)
         desktop.resize_works = False
@@ -199,6 +214,16 @@ class LiveSizeTest(StartHarness):
                 self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] * 2, '连同开始时那次最多两次')
                 self.assertEqual(self.told()[-1], STEPS)
                 self.assertGreater(self.alerts[-1][0], desktop.now - 1, '尺寸不对时一直提醒')
+
+    def test_switch_works_while_waiting(self):
+        desktop = self.ready()
+        self.advanced[SWITCH] = False
+        desktop.size = WUXGA
+        self.look(10)
+        self.assertEqual((desktop.resizes, self.told()[-1]), ([], STEPS))
+        self.advanced[SWITCH] = True
+        self.look(2)
+        self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
 
     def test_refusal_is_not_repeated(self):
         desktop = self.ready()

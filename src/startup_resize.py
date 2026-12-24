@@ -18,12 +18,17 @@ MAX_RESIZES = 2         # 首次调整，加改回后的一次；实时辅助等
 READY, RESIZE, BLOCKED = 'ready', 'resize', 'blocked'
 WHERE = '请在游戏里改：按 Esc → 齿轮 → 图像'
 AGAIN = '改好后再点一次开始'
+SWITCH = '分辨率不对时自动改'  # 「高级」里的开关，默认开；关掉后只说明，不动窗口（#144）
 
 
 def requested_size(og):
     """--resize 指定的客户区尺寸；未指定时为 None。"""
     args = getattr(getattr(og, 'ok', None), 'args', None) or {}
     return args.get('resize') or None
+
+
+def switched_on(og):
+    return og.global_config.get_config('高级').get(SWITCH, True)
 
 
 def release_enforced_size(window):
@@ -89,9 +94,10 @@ def stuck(size, room, then='改好会自动继续'):
 class StartupResize:
     """一次开始点击中的调窗状态。requested 为 --resize 尺寸；没有时只调不受支持的尺寸，目标见 fit。
 
-    launched 为 True 表示游戏由本次启动打开：没有调窗也须取得连续新帧（#211）。"""
+    launched 为 True 表示游戏由本次启动打开：没有调窗也须取得连续新帧（#211）。
+    allowed 每次要调之前问一遍玩家的开关，等待中关掉也立刻生效；--resize 是明确的要求，不问。"""
 
-    def __init__(self, requested=None, launched=False):
+    def __init__(self, requested=None, launched=False, allowed=lambda: True):
         if requested is not None:
             requested = tuple(requested)
             reason = unsupported_reason(requested)
@@ -99,6 +105,7 @@ class StartupResize:
                 raise RuntimeError(f'--resize 指定的尺寸不受支持：{reason}。未改动游戏窗口，未运行任务。')
         self.requested = requested
         self.launched = launched
+        self.allowed = allowed
         self.resizes = 0
         self.reason = ''
         self.fit = None  # 没有 --resize 时，下一次调窗的目标和外框（Room.fit）
@@ -143,6 +150,8 @@ class StartupResize:
 
     def may_resize(self):
         """还能不能再调：调成过又被改回时只再调一次，游戏拒绝过就不再试。"""
+        if self.requested is None and not self.allowed():
+            return False
         return not self.resizes or self._reached and self.resizes < MAX_RESIZES
 
     def correct(self, size, room):
