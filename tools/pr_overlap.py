@@ -222,98 +222,71 @@ def group_of(path):
 
 
 NO_BUDGET = '未检查：剩余请求数不够，优先检查了最近更新的 PR'
-# 顺序提示只认下面列出的写法，其余一律待确认：说法无法穷举，漏认只是少一条提示，认错会给出相反的顺序。
-HEADINGS = {'关联', '关联pr', '依赖', '前置依赖', '合并顺序', '问题与改动', '改动', '说明', '备注', '概述', '范围'}
-REFS = r'#\d{1,9}(?:\s?[、,，和]\s?#\d{1,9})*'
-CLAUSE = re.compile(
-    # 「拆分自 #N（原 #M），切片 B：说明」：只得出「有拆分关系，顺序待确认」，说明可以随意写，但不能再有编号。
-    rf'(?P<part>拆分自|拆自)\s?(?P<whole>{REFS})(?:\s?[（(]原\s?{REFS}[）)])?[，,]\s?切片\s?[A-Za-z0-9]{{1,3}}[：:][^#]*\Z|'
-    rf'(?:(?:本\s?PR|本卡|本分支)\s?|(?P<own>#\d{{1,9}})\s)?(?:请|必须|需要|需|须)?\s?'
-    rf'(?P<word>依赖于?|拆分自|拆自|叠在|先合入|先合并)\s?[：:]?\s?(?:PR\s?[：:]?\s?)?(?P<refs>{REFS})'
-    rf'(?:\s?之?上|\s?切片\s?[A-Za-z0-9]{{1,3}}|\s?之?后再合[入并]本\s?PR)?(?:\s?[（(]原\s?{REFS}[）)])?'
-    rf'|(?:关联\s?(?:PR\s?)?[：:]?\s?)?(?P<split>{REFS})\s?[（(]拆分项?(?:[，,]\s?不会?关闭\s?{REFS})?[）)]')
-STOP = re.compile(r'\s?[，,。；;.]\s?')
-# 同一编号出现在这些字样后面而又不是上面的写法时（例如「没有先后依赖 #2」），别处的写法也不算。
-LOOSE = (re.compile(rf'(?:依赖|拆分自|拆自|叠在|先合入|先合并|先后)[^#。；;]{{0,20}}({REFS})'),
-         re.compile(rf'({REFS})[^#。；;]{{0,20}}(?:依赖|拆分|拆自|叠在|先合入|先合并|先后)'))
-CARD = re.compile(rf'(?:part of|closes?|fix(?:es)?|resolves?|refs?|关联(?:卡|\s?PR)?)\s?[：:]?\s?{REFS}[。.]?', re.I)
-LINE = 1000  # 更长的行不当作依据
+# 顺序提示只认整行吻合的几种写法，其余一律待确认：漏认只是少一条提示，认错会给出相反的顺序。
+# 匹配前先把「#2、#3」这样的编号串换成一个 #，下面的 # 都代表一串编号。
+HEADINGS = {'关联', '关联pr', '依赖', '前置依赖', '合并顺序'}
+KEYWORD = re.compile(r'依赖|拆|叠在|先合|先后')
+REFS = re.compile(r'#[0-9]{1,9}(?: ?[、,，和] ?#[0-9]{1,9})*')
+CARD = re.compile(r'(?:part of|closes|fixes|refs|关联卡?) ?#[。.]?', re.I)
+WORDING = re.compile(
+    r'(?:part of #[。.] ?)?(?:(?:本 ?pr|本卡|本分支) ?)?(?:(?:请|必须|需要|需|须) ?)?(?:'
+    r'(?P<order>依赖于?|叠在|先合[入并]) ?[：:]? ?(?:pr ?)?# ?(?:之?上)?(?:[（(]原 ?#[）)])?(?:[，,] ?请?先合[入并] ?#)?|'
+    r'(?P<split>拆分自|拆自) ?[：:]? ?(?:pr ?)?#(?:[（(]原 ?#[）)])?'
+    r'(?: ?切片 ?[a-z0-9]{1,3}|[，,] ?切片 ?[a-z0-9]{1,3}[：:][^#]*)?|'
+    r'(?:关联 ?(?:pr ?)?[：:]? ?)?(?P<part>#)[（(]拆分项?(?:[，,] ?不会?关闭 ?#)?[）)])[。.]?', re.I)
+MARK, LINKED = re.compile(r'^(?:[-*+]|[0-9]{1,2}[.)]) '), re.compile(r'\[(#[0-9]{1,9})\]\([^()\s]*\)')
+LINE = 300  # 更长的行不当作依据
 
 
-def lines_of(body, repo):
-    """去掉 HTML 注释、代码和强调符号，把本仓库的链接换成 #编号，按行给出 (文字, 是否可作依据)。
+def mentions(body, repo):
+    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。
 
-    列表项、引用和表格各自成行，段落内的换行并成一行。标题和以冒号结尾的上一行可能改变含义，只认固定的几种。"""
-    body = re.sub(r'<!--.*?(-->|\Z)', ' ', body[:200_000].replace('\r', ''), flags=re.S)
-    body = re.sub(r'(```|~~~).*?(\1|\Z)', '\n\n', body, flags=re.S)
-    body = re.sub(r'`[^`\n]*`', '`', body).replace('**', '').replace('__', '')
-    body = re.sub(r'\[(#\d{1,9}|https://[^\s\[\]()]{1,200})\](?:\([^()\s]{0,200}\))?', r'\1', body)
-    body = re.sub(rf'https://github\.com/{re.escape(repo)}/pull/(\d{{1,9}})', r'#\1', body)
-    result, usable, joined, led = [], True, False, True
-    for raw in body.split('\n'):
-        line = raw.strip()
-        heading = re.fullmatch(r'#{1,6}\s+(.*?)[\s#：:]*', line)
-        if heading or not line:
-            if heading:
-                usable, led = re.sub(r'\s', '', heading[1]).lower() in HEADINGS, True
-            joined = False
+    只看顶格的整行，上方到最近的标题之间也只能是认得的行，标题本身和上级标题都要认得，下面紧跟别的文字也不算。
+    其他行同时出现关系字样和某个编号时（例如「没有先后依赖 #2」），该编号不算。各行只扫描一次。"""
+    body = body[:200_000]
+    kept, position = [], 0  # 去掉 HTML 注释；没有结束的留着，下面遇到 < 就不再当作依据
+    while (start := body.find('<!--', position)) >= 0 and (end := body.find('-->', start)) >= 0:
+        kept.append(body[position:start])
+        position = end + 3
+    body = (''.join(kept) + body[position:]).replace(f'https://github.com/{repo}/pull/', '#')
+    found, refused, headings, usable, last, apart = {}, set(), [], True, [], True
+    for line in body.split('\n'):
+        line = line.rstrip()
+        if not line:
+            apart = True
             continue
-        item = re.match(r'(?:[-*+]|\d{1,3}[.)])\s+', line)
-        text = line[item.end():] if item else line
-        if joined and not item and not CARD.fullmatch(text):
-            result[-1][0].append(text)
-        else:
-            result.append(([text], usable and led))
-        joined = not CARD.fullmatch(text)
-        if re.search(r'[：:]$', text):  # 「以下已取消：」会改变后面列表的含义
-            led = re.sub(r'[\s：:]', '', text).lower() in HEADINGS
-        elif not item:
-            led = True
-    lines = [(' '.join(parts), ok) for parts, ok in result]
-    return [(text, ok and len(text) <= LINE) for text, ok in lines]
-
-
-def clauses(text):
-    """从某一句的开头到行末全部是认得的写法时，返回 (起点, 匹配列表)；否则返回 (行末, [])。"""
-    for start in [0, *(match.end() for match in re.finditer(r'[。；;！!]\s*', text))]:
-        found, position = [], start
-        while match := CLAUSE.match(text, position):
-            found.append(match)
-            position = match.end()
-            stop = STOP.match(text, position)
-            position = stop.end() if stop else position
-            if position == len(text):
-                return start, found
-            if not stop:
-                break
-    return len(text), []
-
-
-def mentions(body, repo, own=0):
-    """正文中写明的依赖或拆分关系：{编号: (是否拆分, 引用)}。引用只由固定词和编号拼成。"""
-    found, refused = {}, set()
-    for text, usable in lines_of(body, repo):
-        start, matches = clauses(text) if usable else (len(text), [])
-        for match in matches:
-            numbers = [int(number) for number in re.findall(
-                r'#(\d+)', match['refs'] or match['split'] or match['whole'])]
-            if match['own'] and int(match['own'][1:]) != own:  # 写的是别的 PR 之间的关系
-                refused.update(numbers)
+        follows = last if not apart or line[0] in ' \t' else []  # 本行紧跟在依据下面，或缩进在它下面
+        last, apart = [], False
+        if line[0] == '#' and (level := len(line) - len(line.lstrip('#'))) < 7 and line[level:level + 1] in ('', ' '):
+            headings = [item for item in headings if item[0] < level]
+            headings.append((level, line.strip('# ：:').replace(' ', '').lower() in HEADINGS))
+            usable = all(known for _, known in headings)
+            continue
+        if '<' in line or '```' in line or '~~~' in line:  # 可能在标签或代码块里，不分辨到哪里结束，之后都不当作依据
+            headings, usable = [(0, False)], False
+        if usable and len(line) <= LINE:
+            text = MARK.sub('', LINKED.sub(r'\1', line.replace('**', '')), 1)
+            groups, shape = REFS.findall(text), REFS.sub('#', text)
+            whole = shape.count('#') == len(groups)  # 排除没有填编号的「依赖 #」
+            if whole and (match := WORDING.fullmatch(shape)):
+                word = match['order'] or match['split'] or ''
+                target = groups[shape[:match.start(match.lastgroup)].count('#')]
+                last = [int(number) for number in re.findall('[0-9]+', target)]
+                for number in last:
+                    found.setdefault(number, (not match['order'], f'{word} #{number}' if word else f'#{number}（拆分…'))
                 continue
-            word = match['part'] or match['word']
-            for number in numbers:
-                found.setdefault(number, (True, f'#{number}（拆分…') if match['split'] else
-                                 (word.startswith('拆'), f'{word} #{number}'))
-        for pattern in LOOSE:
-            for match in pattern.finditer(text[:start]):
-                refused.update(int(number) for number in re.findall(r'#(\d+)', match[1]))
+            if CARD.fullmatch(shape):
+                continue
+        usable = False
+        refused.update(follows)
+        if '#' in line and KEYWORD.search(line):
+            refused.update(map(int, re.findall('#([0-9]{1,9})', line)))
     return {number: quote for number, quote in found.items() if number not in refused}
 
 
-def relation(me, other, repo):
+def relation(me, other):
     """顺序提示。只依据正文写明的关系，否则待确认。"""
-    mine = mentions(me['body'], repo, me['number']).get(other['number'])
-    theirs = mentions(other['body'], repo, other['number']).get(me['number'])
+    mine, theirs = me['mentions'].get(other['number']), other['mentions'].get(me['number'])
     quotes = [f'#{pr["number"]} 正文提到「{found[1]}」' for pr, found in ((me, mine), (other, theirs)) if found]
     if not quotes:
         return '', '正文没有明确写出依赖或拆分关系，协调顺序待确认'
@@ -460,6 +433,8 @@ def listing(common):
 def render(result, api, now):
     """生成 Markdown 摘要。"""
     me, others, problems = result['me'], result['others'], result['problems']
+    for pr in [me, *others] if me else []:
+        pr['mentions'] = mentions(pr['body'], result['repo'])  # 每个正文只解析一次
     head = ['## PR 文件重叠提示', '']
     stamp = now.astimezone(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')
     unread = [row for row in others if row['why']]
@@ -489,7 +464,7 @@ def render(result, api, now):
         head += ['', '### 未完整检查的原因', '', *(f'- {problem}' for problem in problems)]
     blocks = []
     for row in overlap:
-        quoted, advice = relation(me, row, result['repo'])
+        quoted, advice = relation(me, row)
         lines = [f'### 与 {link(result, row["number"])} 有 {len(row["common"])} 个共同文件', '',
                  f'- {describe(result, row)}', f'- 参与比较的提交 {short(row["head"])}']
         if row['why']:
@@ -506,7 +481,7 @@ def render(result, api, now):
         lines = (['### 已取得的部分中没有共同文件的 PR', '', '本 PR 的文件清单不完整或已变化，不能当作没有重叠。', '']
                  if result['partial'] else ['### 没有共同文件的 PR', '', '仅代表文件层面。', ''])
         for row in clear:
-            quoted = relation(me, row, result['repo'])[0]
+            quoted = relation(me, row)[0]
             lines.append(f'- {describe(result, row)}，提交 {short(row["head"])}{"。" + quoted if quoted else ""}')
         blocks.append([*lines, ''])
     tail = ['---', '只提示，不阻止合并，也不代表已检查实际冲突。本摘要由 PR 自身的工作流生成，'
