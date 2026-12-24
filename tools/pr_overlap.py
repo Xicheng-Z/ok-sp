@@ -517,6 +517,9 @@ def target(args):
 
 
 def main(argv=None, open_url=None, now=None):
+    for stream in (sys.stdout, sys.stderr):  # Windows 控制台可能不是 UTF-8，帮助和参数错误会显示不了中文
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description='列出与其他开放 PR 的共同文件，只读')
     parser.add_argument('--repo')
     parser.add_argument('--pr', type=int)

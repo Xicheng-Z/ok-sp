@@ -618,6 +618,17 @@ class CommandTest(OverlapCase):
             self.assertIn('本次 PR：[#2]', target.read_text(encoding='utf-8'))
         self.assertIn('内部出错', self.main('--repo', REPO)[1])
 
+    def test_help_and_errors_on_a_console_without_chinese(self):
+        """Windows 控制台可能是 cp1252：帮助和参数错误也要能显示中文。"""
+        for args, code, said in ((['--help'], 0, '只读'), (['--pr', 'x'], 2, '--pr')):
+            streams = [io.TextIOWrapper(io.BytesIO(), encoding='cp1252') for _ in range(2)]
+            with patch.object(sys, 'stdout', streams[0]), patch.object(sys, 'stderr', streams[1]):
+                with self.assertRaises(SystemExit) as stop:
+                    overlap.main(args)
+            self.assertEqual(stop.exception.code, code)
+            shown = b''.join((stream.flush(), stream.buffer.getvalue())[1] for stream in streams).decode('utf-8')
+            self.assertIn(said, shown)
+
     def test_isolated_script_needs_nothing_else(self):
         """Actions 中只检出这一个文件，用 -I -B 运行。"""
         with tempfile.TemporaryDirectory() as folder:
