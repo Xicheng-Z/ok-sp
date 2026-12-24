@@ -328,7 +328,67 @@ class SmallWindowTest(StartHarness):
                         self.at(released, lambda: self.assertEqual(desktop.resizes, []) or lease.release())
                     self.assertEqual(self.start(), bool(released), self.error())
                 self.assertEqual(desktop.resizes, [(HWND, FULL_HD)] if released else [])
-        self.assertRegex(self.error(), '超时.*实时辅助正在操作游戏')
+        self.assertRegex(self.error(), '超时.*有任务正在操作游戏')
+
+    def test_paused_task_that_holds_the_game(self):
+        """暂停的任务不会让开。尺寸正确就不动窗口、直接继续；不正确就马上说明原因，不等到时限。"""
+        from src.daily_flow.actions import acquire_window_lease
+        task, helper = SimpleNamespace(paused=False), SimpleNamespace(paused=False, live_assist=True)
+        single = SimpleNamespace(paused=True)  # 只暂停这个任务，执行器没有暂停
+        for holder, paused in ((task, True), (helper, True), (single, False)):
+            for size, resize, auto in ((FULL_HD, FULL_HD, False), ((1280, 720), FULL_HD, False), (SMALL, None, True)):
+                with self.subTest(helper=holder is helper, paused=paused, size=size), acquire_window_lease():
+                    desktop = self.build(size, resize=resize, auto=auto)
+                    self.og.executor = SimpleNamespace(paused=paused, current_task=holder, onetime_tasks=[task, single])
+                    began, right = desktop.now, size == resize
+                    self.assertEqual(self.start(), right, self.error())
+                    self.assertEqual(desktop.resizes, [])
+                    self.assertLess(desktop.now - began, 10)
+                    self.assertEqual(self.window._enforced_size, FULL_HD if right else None)
+                    if not right:
+                        self.assertRegex(self.error(), '请先取消已暂停的任务，再点击开始')
+
+    def test_f10_or_cancel_while_a_paused_task_holds_the_game(self):
+        """按 F10 或取消时照常停止，不继续暂停的任务。"""
+        from src.daily_flow.actions import acquire_window_lease
+        task = SimpleNamespace(paused=False)
+        for stop in (lambda: setattr(self.f10, 'return_value', True), lambda: setattr(self, 'cancelled', True)):
+            with acquire_window_lease():
+                desktop = self.build(FULL_HD, resize=FULL_HD)
+                self.og.executor = SimpleNamespace(paused=True, current_task=task, onetime_tasks=[task])
+                self.at(.5, stop)
+                self.assertFalse(self.start())
+            self.assertEqual((desktop.resizes, self.approved, self.window._enforced_size), ([], [], None))
+
+    def test_running_task_or_other_holder_is_waited_for(self):
+        """没有暂停，或占用窗口的不是执行器里的任务（例如待核验记录窗口）：等它让开。"""
+        from src.daily_flow.actions import acquire_window_lease
+        task, pump = Mock(paused=False), Mock(paused=False, live_assist=False)
+        for current, paused in ((task, False), (None, True), (pump, True)):
+            for size in (SMALL, FULL_HD):
+                with self.subTest(current=current, paused=paused, size=size), acquire_window_lease() as lease:
+                    desktop = self.build(size, resize=FULL_HD)
+                    self.og.executor = SimpleNamespace(paused=paused, current_task=current, onetime_tasks=[task])
+                    self.at(20, lease.release)
+                    self.assertTrue(self.start(), self.error())
+                    self.assertGreaterEqual(desktop.now, 20)
+
+    def test_paused_task_and_a_window_that_changes_later(self):
+        """核对期间游戏自己改了尺寸：不调整，也不继续。"""
+        from src.daily_flow.actions import acquire_window_lease
+        desktop = self.build(FULL_HD, resize=FULL_HD)
+        task, frame = SimpleNamespace(paused=False), desktop.frame
+        self.og.executor = SimpleNamespace(paused=True, current_task=task, onetime_tasks=[task])
+
+        def shrink():
+            result = frame()
+            desktop.size = (1280, 720)
+            return result
+        desktop.frame = shrink
+        with acquire_window_lease():
+            self.assertFalse(self.start())
+        self.assertEqual(desktop.resizes, [])
+        self.assertRegex(self.error(), '请先取消已暂停的任务')
 
     def test_a_helper_cannot_take_over_during_the_resize(self):
         """从核对窗口到调整完成都占住窗口，实时辅助中途接手会被拒绝；之后立即让出。"""

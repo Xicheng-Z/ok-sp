@@ -17,6 +17,13 @@ def busy(executor):
             or default_lease_manager().held)
 
 
+def paused_holder(executor):
+    """窗口租约的持有者是不是一个已暂停的任务。它不会自己让开，点「开始」就是要让它继续。"""
+    current = getattr(executor, 'current_task', None)
+    return (current is not None and bool(getattr(executor, 'paused', False) or getattr(current, 'paused', False))
+            and (current in getattr(executor, 'onetime_tasks', ()) or getattr(current, 'live_assist', False)))
+
+
 def install_full_start(controller):
     """只替换这个启动控制器实例的 _do_start；OK 内部逻辑变化时 tests/test_start_queue.py 会失败。"""
     native = controller._do_start

@@ -124,6 +124,26 @@ class StartQueueTests(base.ExecutorLoopTests):
         self.press(self.manual)
         self.assertEqual((self.manual.paused, len(self.starts), self.ran), (False, 1, [self.manual]))
 
+    def test_run_bar_start_resumes_a_paused_task_once(self):
+        """暂停后点运行栏的「开始」：执行启动步骤，再继续原来的任务，不重新开始，也不丢掉。"""
+        self.press(self.manual)
+        self.until(lambda: self.ran)
+        self.launched = False
+        self.executor.pause()
+        self.press()
+        self.assertEqual((self.executor.paused, self.manual.enabled, self.manual.running), (True, True, True))
+        self.launched = True
+        self.press()
+        self.assertEqual((self.executor.paused, len(self.starts), self.ran), (False, 3, [self.manual]))
+        self.assertIs(self.executor.current_task, self.manual)
+
+    def test_run_bar_start_resumes_a_paused_fight(self):
+        self.start_fight()
+        self.executor.pause()
+        self.press()
+        self.assertEqual((self.executor.paused, len(self.starts), self.assist.enabled), (False, 1, True))
+        self.assertIs(self.executor.current_task, self.assist)
+
     def test_paused_and_idle(self):
         self.executor.pause()
         self.press(self.manual)
