@@ -62,6 +62,21 @@ class CombatReadTests(unittest.TestCase):
         self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon[..., ::-1]  # 同形状但不是红色
         self.assertEqual(self.detect()['page'], 'unknown')
 
+    def test_red_swords_stand_in_for_unreadable_objective_text(self):
+        import cv2
+        from src.daily_flow.modules import fight_icon
+        from src.daily_flow.modules.combat import training_visible
+        self.markers.remove('objective')
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR)
+        self.image[:] = 60
+        self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon
+        hit = lambda name, *a, **kw: (1, 1) if name.removeprefix('combat_') in self.markers else None
+        self.assertTrue(training_visible(self.image, hit))
+        self.assertEqual(self.detect()['page'], 'combat')
+        self.markers.remove('clock')
+        self.assertFalse(training_visible(self.image, hit))
+        self.assertEqual(self.detect()['page'], 'unknown')
+
     def test_equal_kill_count_stops_the_fight_before_the_swords_fade(self):
         import cv2
         from src.daily_flow.modules import fight_icon
