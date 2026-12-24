@@ -151,8 +151,8 @@ class HuntRun(BountyRun):
         self.task.sleep(.3)
 
     def mapped(self):
-        """拖动、点图标之前再看一眼。刚拖完时页名正在淡入淡出，读不到也算；已经是认得的别的页就不算。"""
-        return self.wait(lambda frame: self.place(frame) in (None, street_ui.MAP), 0)
+        """拖动、点图标之前再看一眼：认得出是地图才行，被盖住或认不出来都不算。说明收起来后不到 0.2 秒就认得出，最多等 2 秒。"""
+        return self.wait(lambda frame: self.place(frame) == street_ui.MAP, 2)
 
     def select(self, here, spot):
         """在地图上点开 spot 的说明。正中是 here，别的巡逻点在哪算得出来，太远时把它往正中拖。点不开、地图中途关了返回 False。"""

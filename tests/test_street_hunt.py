@@ -47,6 +47,7 @@ class ReadingTests(unittest.TestCase):
     def setUp(self):
         y, x = np.mgrid[0:1080, 0:1920]
         self.frame = np.dstack((x, y, x)).astype(np.uint16)
+        self.light(212)                     # 实录里地图左上角的「探索度」有多亮
         self.words = []
         self.task = NS(ocr=self.ocr)
 
@@ -54,6 +55,10 @@ class ReadingTests(unittest.TestCase):
         (left, top), (right, bottom) = frame[0, 0, :2].astype(int), frame[-1, -1, :2].astype(int)
         return [NS(name=text, x=x-left-10, y=y-top-5, width=20, height=10)
                 for text, x, y in self.words if left <= x <= right and top <= y <= bottom]
+
+    def light(self, value):
+        x0, y0, x1, y1 = street_ui.MAP_WORD
+        self.frame[y0:y1, x0:x1] = value
 
     def page(self, *words):
         self.words = list(words)
@@ -69,6 +74,13 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(street_ui.onward(self.frame, self.task, here), point)
         self.words = []
         self.assertIsNone(street_ui.onward(self.frame, self.task, MENU))
+
+    def test_a_map_behind_something_else_is_not_the_map(self):
+        for light in 148, 106, 20:          # 压暗到七成、一半；实机弹窗后面的页面。这几种字都还读得出来
+            self.light(light)
+            self.assertIsNone(self.page(('福荣区', 162, 50), ('探索度30.25%', 216, 90)), light)
+        self.light(212)
+        self.assertIsNone(self.page(('福荣区', 162, 50)))       # 亮着，但不是「探索度」
 
     def test_spare_trips_are_read_only_from_their_own_line(self):
         for text, left in (('262/300', 262), ('300/300+', 300), ('5/300', 5), ('262', None), ('1262/300', None), ('66/240', None)):
@@ -161,6 +173,7 @@ class Street:
         self.glimpse, self.lit = 1e9, None  # F 提示出现后只亮多少秒；什么时候开始亮的
         self.button, self.sudden = (1131, 700), {}      # 「领取」在哪；光标移到它上面的那一下，忽然变了什么
         self.closes = 0                     # 头几次拖动时地图自己关了
+        self.fade, self.hazy = 0., -9.      # 拖完以后多少秒认不出地图；认不出到什么时候
         self.taken = None                   # 玩家从什么时候起自己操作
         self.away = None                    # 窗口从什么时候起不在前台
 
@@ -327,6 +340,7 @@ class Street:
         if self.closes:
             self.closes, self.page = self.closes-1, 'affairs'
         self.pass_time(duration/1000+settle_time)
+        self.hazy = self.now+self.fade
 
     def esc(self, guard):
         self.log.append('esc')
@@ -434,7 +448,8 @@ class Street:
                         can_expose=lambda frame: frame.ready, targeted=lambda frame: frame.marked)),
             (hunt.combat, dict(run_combat=self.combat, _controller=lambda native, guard: None)),
             (hunt.fight_icon, dict(visible=lambda frame: frame.page == 'fight')),
-            (street_ui, dict(page=lambda frame, task: pages.get(frame.page), onward=lambda frame, task, here: (1000, 500),
+            (street_ui, dict(page=lambda frame, task: pages.get(frame.page) if self.now >= self.hazy else None,
+                             onward=lambda frame, task, here: (1000, 500),
                              balance=lambda frame, task, area=None: self.trips if frame.page == ('offer' if area else 'city') else None,
                              spot=lambda frame, task: self.panel if frame.page == 'map' else None,
                              tracked=lambda frame, task: self.panel == self.tracked if frame.page == 'map' and self.panel else None,
@@ -658,6 +673,31 @@ class FlowTests(Records):
         street.closes = 1                   # 去第三个时要拖一次
         self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 3, 1, 1, skipped=f'。{SPOTS[2]}在地图上点不开'))
         self.assertEqual(street.visited, [SPOTS[0], SPOTS[1], SPOTS[3]])
+
+    def test_something_unknown_over_the_map_gets_no_drag_and_no_click(self):
+        """地图刚打开、刚拖完，就盖上了一层认不出来的东西。"""
+        for step, spot, drags in (('open_map', SPOTS[2], 0), ('open_map', SPOTS[1], 0), ('drag', SPOTS[2], 1)):     # 去第三个要拖，去第二个不用
+            street = Street(tracked=SPOTS[1] if spot is SPOTS[2] else SPOTS[0])
+            real = getattr(hunt.HuntRun, step)
+
+            def covered(run, *args):
+                result, street.page = real(run, *args), 'unknown'
+                return result
+            with self.subTest(step=step, spot=str(spot)), patch.object(hunt.HuntRun, step, covered):
+                with self.assertRaisesRegex(RuntimeError, '没有认出大世界'):
+                    self.play(street, **{hunt.WHERE: [str(spot)]})
+                self.assertEqual((street.log.count('drag'), street.log.count('spot'), street.visited), (drags, 0, []))
+                self.assertIn(f'地图上点不开{spot}', self.info[hunt.PROGRESS])
+
+    def test_the_click_waits_until_the_map_is_seen_again_but_not_for_long(self):
+        for fade, walked in (.1, 1), (1., 1), (5., 0):      # 实录里拖完以后一直认得出
+            with self.subTest(fade=fade):
+                street = Street(tracked=SPOTS[1])
+                street.fade = fade
+                skipped = '' if walked else f'。{SPOTS[2]}在地图上点不开'
+                self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[2])]}),
+                                 end('选的巡逻点走完一圈了', walked, 0, 0, chosen=1, skipped=skipped))
+                self.assertEqual(street.log.count('spot'), walked)
 
     def test_a_map_that_does_not_move_loses_only_the_far_spots(self):
         street = Street()

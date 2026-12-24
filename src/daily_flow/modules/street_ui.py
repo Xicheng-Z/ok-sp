@@ -5,6 +5,8 @@
 from dataclasses import dataclass
 import re
 
+import numpy as np
+
 from src.daily_flow.modules.bounty_ui import find, read
 from src.daily_flow.modules.map_travel import panel_open
 from src.daily_flow.modules.reward_ui import MENU
@@ -12,6 +14,7 @@ from src.daily_flow.modules.training_reward_vision import f_prompt
 
 CITY, AFFAIRS, MAP = '城中动向', '万能事务', '高危人员地图'
 TITLE_AREA = (20, 10, 520, 110)         # 页名；地图上是区名和「探索度」
+MAP_WORD, LIT = (114, 78, 194, 106), 160        # 「探索度」三个字的位置和亮度：平时 200 以上，弹窗把后面的页面压到 20
 SPOT_AREA = (1350, 30, 1770, 160)       # 地图右侧说明的标题和所在街区，不含下面的介绍
 BALANCE_AREA = (1590, 38, 1720, 84)     # 城中动向页右上角的空闲行程
 # 从哪一页点哪几个字去下一页；高危人员那张卡片点字上方的图
@@ -55,10 +58,18 @@ SPOTS = (Spot('狼人', '福荣区', 1229.5, 450.3, 12), Spot('蜡尸', '丰草�
 
 
 def page(frame, task):
-    """城中动向、万能事务或高危人员地图；其他画面为 None。"""
+    """城中动向、万能事务或高危人员地图；其他画面为 None。
+
+    地图要认得出才算：右侧说明开着时看它左边的金线，收起来时看左上角的「探索度」。被弹窗盖住、压暗，或正在淡入淡出，都是 None。"""
     words = ''.join(text for text, _ in read(frame, task, TITLE_AREA))
     found = next((name for name in (AFFAIRS, CITY) if name in words), None)      # 万能事务页上两个名字都有
-    return found or (MAP if '探索度' in words or panel_open(frame) else None)
+    return found or (MAP if panel_open(frame) or '探索度' in words and lit(frame) else None)
+
+
+def lit(frame):
+    """「探索度」亮着。压暗的字照样读得出来，所以另看它有多亮。"""
+    x0, y0, x1, y1 = MAP_WORD
+    return np.percentile(frame[y0:y1, x0:x1, :3].min(axis=2), 90) >= LIT
 
 
 def onward(frame, task, here):
