@@ -743,6 +743,7 @@ class ExecutorLoopTests(SwitchCase):
     def finish(self):
         self.fight.clear()
         self.executor.exit_event.set()
+        self.executor._wake_executor()  # 否则空闲的执行器要等满 1 秒才看到退出
         self.executor.thread.join(5)
         self.assertFalse(self.executor.thread.is_alive())
 
