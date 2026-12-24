@@ -21,7 +21,7 @@ ADVANCED = '高级设置'
 AUTO = '自动历练'
 
 try:
-    from src.daily_flow.modules import combat, training_options, training_run as tr
+    from src.daily_flow.modules import bounty, combat, training_options, training_run as tr
     from src.daily_flow.modules.training_goal import GOAL, ONLY
 except ModuleNotFoundError as error:
     if error.name != 'numpy':
@@ -47,16 +47,17 @@ def migrate(raw, config):
 def make(name):
     """真实 OK BaseTask 上构造任务；执行器只给日志需要的属性。"""
     from src.tasks.ActivityTask import CoffeeTask, VineTask
+    from src.tasks.BountyTask import BountyTask
     from src.tasks.CombatTask import CombatTask
     from src.tasks.DailyUnifiedTask import DailyUnifiedTask
     from src.tasks.HotelTask import HotelTask
     from src.tasks.TrainingTask import TrainingTask
     cls = {'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
-           'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask}[name]
+           'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask, 'BountyTask': BountyTask}[name]
     return cls(executor=SimpleNamespace(scene=None), app=None)
 
 
-ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTask', 'HotelTask')
+ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTask', 'HotelTask', 'BountyTask')
 
 
 def first_screen():
@@ -69,12 +70,13 @@ def first_screen():
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数'],
         'HotelTask': [hotel, '旅馆自动选人', '旅馆选牌策略'],
+        'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
     }
 
 
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
 class LayoutTests(unittest.TestCase):
-    def test_six_tasks_put_common_settings_first_and_fold_the_rest(self):
+    def test_all_tasks_put_common_settings_first_and_fold_the_rest(self):
         expected = first_screen()
         for name in ORDER:
             with self.subTest(task=name):
@@ -138,7 +140,7 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn('单场测试', task.name)
             self.assertNotIn('最高已解锁）', task.name)
         self.assertEqual([texts[n].name for n in ORDER],
-                         ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）'])
+                         ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）', '自动悬赏'])
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
         self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取消耗 20 点行程。')
         self.assertEqual(vine.config_description['领取次数'], '0 不领奖，每次领取消耗 5 点行程。')

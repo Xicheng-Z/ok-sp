@@ -173,7 +173,7 @@ def enter(adapter, *views):
             patch.object(child_start, '_listen_f10', F10Keys().listen), \
             patch.object(child_title.TitleEntry, 'look', look), \
             patch.object(child_title, 'time', SimpleNamespace(monotonic=lambda: clock[0])):
-        return child_title.ensure_title_entered(adapter, task), len(used)
+        return child_title.ensure_title_entered(adapter, task, child_start.join(None)), len(used)
 
 
 CONFIRM, WAKE, HOME, LOADING = ('confirm', PROMPT_POINT), ('wake', WAKE_POINT), ('page', 'home'), ('other', None)
@@ -190,7 +190,8 @@ class TitleCase(unittest.TestCase):
         self.f10 = self.start(patch.object(rt, '_f10_pressed', return_value=False))
         self.keys = F10Keys()
         self.start(patch.object(child_start, '_listen_f10', self.keys.listen))
-        self.start(patch('ok.og', SimpleNamespace(executor=None)))
+        self.og = SimpleNamespace(executor=None)
+        self.start(patch('ok.og', self.og))
         self.start(patch.object(rt.time, 'sleep', side_effect=self.advance))
         for module in (child_title, child_start):
             self.start(patch.object(module, 'time', SimpleNamespace(monotonic=lambda: self.now)))
@@ -228,7 +229,10 @@ class TitleCase(unittest.TestCase):
         executor.current_task, executor.interaction = task, self.adapter
         self.game.call('ok_clear_stop')
         rt._wrap_prepare_task_for_run(lambda *args: None)(executor, False)
-        task.run()
+        try:
+            task.run()
+        finally:
+            executor._ok_run_handover.close()
         return task
 
     def refuse(self, pattern, task=None):
