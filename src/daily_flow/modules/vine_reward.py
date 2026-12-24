@@ -19,6 +19,8 @@ MINUS_AREA = (560, 480, 1360, 880)
 REREADS = 3
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
 REGEN = 1
+# 到账页的道具数量、金币图标和免费退出按钮。
+AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (856, 436, 1071, 603), (595, 948, 811, 1020)
 MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
 # 一次领取多份而道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
 UNREAD_FRAMES = 8
@@ -161,10 +163,42 @@ def _preview_reason(frame, task, quantity, read):
     return 'unstable'
 
 
+def _seen_amount(frame, task, hit):
+    """到账页证据不全时，单独看道具数量框，返回 _paid_shares 的折合份数；不像到账页或没有数字时为 0。
+
+    只用来发现矛盾，不能证明到账。完整到账页要求的胜负标题、「获得道具」、行程余额、金币、按钮等，缺哪一项都照样看。
+    奖励预览页也有胜负标题和「获得道具」，同一位置还显示份数，所以至少要有一项只在到账页出现的证据：
+    金币图标、免费退出按钮，或「退出」「重新挑战」字样。份数写法、标价或「跳过」「领取奖励」还在时，
+    画面仍是预览或正在切换，数字可能是份数，不算。"""
+    from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL
+    from src.daily_flow.ocr import read_region_words as _read
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return 0
+    words = _read(frame, task, *AMOUNT_BOX)
+    shares = _paid_shares(words)
+    if not shares or re.fullmatch(r'[0-9]{1,3}/[0-9]{1,3}', ''.join(words)):
+        return 0
+    left, right = (''.join(_read(frame, task, *box)) for box in (LEFT_LABEL, RIGHT_LABEL))
+    if '跳过' in left or '领取' in right or '消耗' in ''.join(_read(frame, task, *FEE)):
+        return 0
+    return shares if ('退出' in left or '重新挑战' in right or hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+                      or hit('vine_exit_free', *EXIT_BOX)) else 0
+
+
 def read_reward(frame, task, hit, *, why=None, many=False):
     """返回 Reward 或 None。why 为列表时，返回 None 前追加一个 REASONS 原因代码；
     额外的诊断识别只在 why 给出且原判断未通过时进行，不改变原读取顺序和返回值。
-    many 为真（刚提交了多份）时，到账道具数量不是单份 5000 也返回，由调用方核对。"""
+    many 为真（刚提交了多份）时，到账道具数量不是单份 5000 也返回，由调用方核对；
+    到账页证据不全但读到了数量时返回 state 为 'amount' 的读数，只能用来发现矛盾。"""
+    value = _read_page(frame, task, hit, why, many)
+    if many and value is None:
+        shares = _seen_amount(frame, task, hit)
+        if shares:
+            return Reward('amount', '', -1, shares=shares)
+    return value
+
+
+def _read_page(frame, task, hit, why, many):
     from src.daily_flow.ocr import read_region_words as _read
 
     def miss(code):
@@ -188,7 +222,7 @@ def read_reward(frame, task, hit, *, why=None, many=False):
     claim = hit('vine_reward_claim', 1225, 941, 1387, 1024, threshold=.86)
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
-    coin = hit('vine_reward_coin', 856, 436, 1071, 603, threshold=.88)
+    coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
     reason = None
     if claim and cost and preview and not coin:
         if energy < COST:
@@ -226,9 +260,9 @@ def read_reward(frame, task, hit, *, why=None, many=False):
         if why is not None and reason is None:
             reason = _preview_reason(frame, task, quantity, _read)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
-    if coin and not (claim or cost or preview) and hit('vine_exit_free', 595, 948, 811, 1020):
+    if coin and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
         if _read(frame, task, 883, 371, 1040, 456) == ('获得道具',):
-            amount = _read(frame, task, 894, 578, 1032, 633)
+            amount = _read(frame, task, *AMOUNT_BOX)
             if amount == (str(AMOUNT),):
                 return Reward('paid', title[0], energy)
             if many:
@@ -438,11 +472,11 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             task.sleep(.10)
             # 单份沿用原来的回执规则：只认数量 5000，行程数字没更新也不等；唯一放宽的是自然恢复 1 点。
             after = observe(**({'many': True} if count > 1 else {}))
-            if after and after.outcome != before.outcome:
+            if after and after.state != 'amount' and after.outcome != before.outcome:
                 detail = '回执与预期不符（胜负）'
                 raise RuntimeError('整局结算或行程扣减不一致')
-            if count > 1 and after and after.state == 'paid' and after.shares not in (0, count):
-                # 行程还没更新时也先记下。数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
+            if count > 1 and after and after.state in ('paid', 'amount') and after.shares not in (0, count):
+                # 行程还没更新、或到账页其他证据没读全时也先记下。数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
                 conflict = True
                 detail = '到账道具数量与份数不符'
             if not after or after.state != 'paid' or count > 1 and 0 <= after.energy-before.energy <= REGEN:

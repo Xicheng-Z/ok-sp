@@ -38,11 +38,26 @@ def preview(quantity, fee, *, energy=240, **kw):
     return page
 
 
-def received(energy, amount='5000'):
-    """领取到账后的免费退出页。"""
-    page = Page(*row(amount))
-    page.energy, page.marks = energy, {'items': .9, 'reward_coin': .95, 'exit_free': .95}
+def received(energy, amount='5000', *, marks=None, words=(), **kw):
+    """领取到账后的免费退出页。marks 改动个别模板得分，words 为额外文字。"""
+    page = Page(*row(amount), *words, **kw)
+    page.energy, page.marks = energy, {'items': .9, 'reward_coin': .95, 'exit_free': .95, **(marks or {})}
     return page
+
+
+# 到账页各缺一项证据，其余都在。完整识别会在这一项上提前返回。
+LACKING = {
+    '行程余额': dict(energy=None), '标题': dict(title=''), '标题多读一个字': dict(title='D竞秘成功'),
+    '获得道具模板': dict(marks={'items': 0}), '获得道具文字': dict(heading=''),
+    '失败标志误认': dict(marks={'failed': .95}), '金币图标': dict(marks={'reward_coin': 0}),
+    '退出按钮模板': dict(marks={'exit_free': 0}), '退出文字': dict(left=''), '重新挑战文字': dict(right=''),
+    '领取按钮误认': dict(marks={'reward_claim': .95}), '费用图标误认': dict(marks={'cost': .95}),
+    '预览图标误认': dict(marks={'reward_preview': .95}),
+}
+
+
+def lacking(name, energy, amount):
+    return received(**{'energy': energy, 'amount': amount, **LACKING[name]})
 
 
 class Misread(Page):
@@ -609,6 +624,64 @@ class ClaimTests(SharesCase):
         game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, ''),
                          after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '')])
         self.assertEqual(game.result, '已核验消耗 50 点空闲行程（10/10 份），其中 2 笔道具数量未读清')
+
+    def test_wrong_amount_counts_whatever_else_is_missing(self):
+        """到账页任何一项证据没读到，都不能把已读到的矛盾数量藏起来（#236）。"""
+        blank, right = received(200, ''), received(200, '40000')
+        def play(*pages):
+            self.setUp()
+            script = list(pages)
+            game = self.game({**PAY, '领取次数': 8}, preview('8/8', '消耗:40'), script+[pages[-1]]*60)
+            self.assertEqual([k for k in game.keys if k.startswith('vine_')], ['vine_claim'])
+            return game
+        for name in LACKING:
+            for energy in (240, 241, 200):
+                for amount in ('39999', '30', 'OOOO'):
+                    with self.subTest(name, energy=energy, amount=amount):
+                        game = play(lacking(name, energy, amount), blank)
+                        self.assertTrue(self.journal.has_pending())
+                        self.assertIn('道具数量与份数不符', game.result)
+            with self.subTest(name, then='exact'):
+                game = play(lacking(name, 200, '39999'), right)
+                self.assertFalse(self.journal.has_pending())
+                self.assertIn('末笔道具 40000', game.result)
+            for amount in ('40000', ''):        # 相符或没读到的数量不算矛盾，但证据不全也不能据此核验
+                with self.subTest(name, amount=amount):
+                    game = play(lacking(name, 200, amount), blank)
+                    self.assertFalse(self.journal.has_pending())
+                    self.assertIn('1 笔道具数量未读清', game.result)
+        none = dict(energy=None, amount='39999', title='', heading='', left='', right='')
+        off = {'items': 0, 'reward_coin': 0, 'exit_free': 0}
+        for only in (dict(marks={**off, 'reward_coin': .95}), dict(marks={**off, 'exit_free': .95}),
+                     dict(marks=off, left='退出'), dict(marks=off, right='重新挑战')):
+            with self.subTest('只剩一项到账页证据', **only):
+                play(received(**{**none, **only}), blank)
+                self.assertTrue(self.journal.has_pending())
+        with self.subTest('只有相符数量、一直缺行程'):
+            play(lacking('行程余额', 200, '40000'))
+            self.assertTrue(self.journal.has_pending())
+
+    def test_numbers_from_the_preview_or_a_transition_do_not_spoil_a_good_claim(self):
+        blank = received(200, '')
+        fading = dict(title='', heading='', light=False)
+        old = {
+            '预览还在': preview('8/8', '消耗:40'), '预览缺行程': preview('8/8', '消耗:40', energy=None),
+            '份数漏读斜杠': preview('88', '消耗:40'), '份数剩一半': preview('8', '消耗:40'),
+            '标价已消失': preview('88', None), '按钮已消失': preview('88', '消耗:40', left='', right=''),
+            '只剩数字': preview('88', None, left='', right='', **fading),
+            '只剩份数和标题': preview('8', None, left='', right=''),
+            '新旧画面重叠': received(None, '8/8', marks={'exit_free': 0}, left='跳过', right='领取奖励'),
+            '只剩份数写法': received(None, '8/8', marks={'exit_free': 0}, left='', right=''),
+            '重叠且漏读斜杠': received(None, '88', marks={'exit_free': 0}, left='', right='', words=[('消耗:40', 1217, 932)]),
+        }
+        for name, page in old.items():
+            for energy in (240, None, 200):
+                with self.subTest(name, energy=energy):
+                    self.setUp()
+                    page.energy = energy
+                    game = self.game({**PAY, '领取次数': 8}, preview('8/8', '消耗:40'), [page]*3+[blank]*60)
+                    self.assertFalse(self.journal.has_pending(), game.result)
+                    self.assertIn('1 笔道具数量未读清', game.result)
 
     def test_every_later_line_mentions_the_unread_amount(self):
         settings, note = {**PAY_NEXT, '领取次数': 10}, '已核验领取 8/10，其中 1 笔道具数量未读清'
