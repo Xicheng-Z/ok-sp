@@ -643,6 +643,16 @@ def prompt_report(images, features):
             scores[name+'字样']['大小'], why = fit_line(image, line, key, limit)
             if name == '继续提示' and any(looks.values()) or looks['回合开始页']:
                 said.append(f'{name}：{why}')
+        if after['判定'] == 'unknown':
+            shown = marks | {'回合开始标题': marks['回合开始标题'] or scores['回合开始字样']['成立'],
+                             '继续提示': marks['继续提示'] or scores['继续提示字样']['成立']}
+            wanted = {'回合胜利页': ('胜利横幅', '线索栏', '继续提示'), '回合开始页': ('回合开始标题', '对手得分', '继续提示')}
+            like = [names for (name, names), seen in zip(wanted.items(), looks.values()) if seen] or wanted.values()
+            lacking = [f"{name} {scores[name]['得分']}/{scores[name]['阈值']}"
+                       for name in dict.fromkeys(n for names in like for n in names) if not shown[name]]
+            if lacking:
+                said = (said or ['没有这两页的标志']) + ['未达标：' + '、'.join(lacking)]
+                after['原因'] = after['原因'] or said[-1]
         rows.append({'序号': index, '说明': '；'.join(said) or '没有这两页的标志', '改前': before, '改后': after, '证据': scores})
     if not checked:
         raise ReplayError('没有一张图片可以读取：' + '；'.join(row['错误'] for row in rows))

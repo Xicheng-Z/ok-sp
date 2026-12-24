@@ -19,6 +19,7 @@ import numpy as np
 
 from src.daily_flow import failure
 from src.daily_flow.modules import vine, vine_prompt
+from src.daily_flow.modules.vine_plan import ES_POLICY, LOCAL_POLICY, POLICY_OPTION
 from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START
 from src.resolution import normalize_frame
 from tests.test_vine_discard import FEATURES, hit_on, paste, template
@@ -279,8 +280,8 @@ CLICKS = {'shop': ('activity_shop', (1197, 969)), 'round': ('activity_round', CO
           'win': ('activity_round_win', CONTINUE), 'hand': ('activity_hand', (1117, 692))}
 
 
-def hand():
-    scene = Scene(H0, (0, 1, 2), dict(AFTER, size=.9, play=.9, a4=.93, d3=.9))
+def hand(target=8000):
+    scene = Scene(H0, (0, 1, 2), dict(AFTER, size=.9, play=.9, a4=.93, d3=.9), {'score': f'我方1200对方{target}'})
     scene.base[675:705, 1101:1141] = 200        # 出牌按钮亮起
     return scene
 
@@ -292,7 +293,7 @@ class Flow(Harness):
         super().__init__(test, None, size=size, **kw)
         self.native.point = None
         self.executor.feature_set = MixedFeatures(self.scene_of)
-        self.scenes = {'shop': SHOP, 'hand': hand(), 'end': END,
+        self.scenes = {'shop': SHOP, 'hand': hand(), 'next': hand(12000), 'end': END,
                        'round': PixelScene(page('round', .70)), 'win': PixelScene(page('win', .70))}
         self.pages, self.at, self.left, self.stay = pages, 0, None, stay
         self.hover, self.looks, self.reads = hover, 0, 0
@@ -417,6 +418,63 @@ class FlowTests(unittest.TestCase):
         self.assertIn('确认提示', flow.run())
         self.assertEqual(flow.inputs, [CLICKS['hand'], CLICKS['win']])
 
+    def test_dismissed_round_page_starts_a_new_round_for_every_policy(self):
+        # 第一回合目标 8000，第二回合 12000，第二回合的「回合开始」由玩家点掉，本程序没有点到。
+        def at_recheck(flow, name, n):
+            if name == 'round':
+                flow.at += 1
+                return 'next'
+
+        def in_animation(flow, name, n):        # 复核帧还在过场，手牌稍后才出现
+            if name == 'round':
+                flow.at += 1
+                return Scene()
+
+        def run(policy, dismiss):
+            flow = Flow(self, ('hand', 'win', 'round', 'next', 'end'))
+            flow.hover = lambda name, n: dismiss(flow, name, n)
+            flow.task.config[POLICY_OPTION] = policy
+            return flow, flow.run()
+        done = [CLICKS['hand'], CLICKS['win'], CLICKS['hand']]
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            for dismiss in (at_recheck, in_animation):
+                with self.subTest(policy, dismiss=dismiss.__name__):
+                    flow, result = run(policy, dismiss)
+                    self.assertIn('确认提示', result)
+                    self.assertEqual(flow.inputs, done)
+        # 对照：不重置时，E_s 一直拿旧目标分数核对，新回合的手牌不被接受。
+        with patch.object(vine.Player, '_round_changed', new=lambda *a: False):
+            flow, result = run(ES_POLICY, at_recheck)
+        self.assertEqual(flow.inputs, done[:2])
+        self.assertIn('停止', result)
+
+    def test_round_state_is_kept_unless_the_round_really_changed(self):
+        def read(player, scene, number, policy):
+            features = Features(lambda frame: scene)
+            texts = {(1627, 63, 1741, 107): number, (1496, 137, 1896, 181): scene.text.get('score', '')}
+            with patch.object(vine, '_text', new=lambda frame, task, box: texts.get(box, '')):
+                return player.step(scene.base, NS(config={POLICY_OPTION: policy}), hit_on(scene.base, features))
+        for policy in (ES_POLICY, LOCAL_POLICY):
+            for opened, target, number, reset in ((True, 8000, '回合3/12', False), (True, 8000, '', False),
+                                                  (False, 12000, '回合4/12', False),        # 没有出现过回合开始页
+                                                  (True, 12000, '', True), (True, 8000, '回合4/12', True)):
+                with self.subTest(policy, opened=opened, target=target, number=number):
+                    player = vine.Player()
+                    player.strategy.decide = play_choice
+                    for _ in range(2):
+                        state = read(player, hand(), '回合3/12', policy)
+                    self.assertEqual((state['page'], player.strategy.round), ('hand', '3/12'))
+                    player.strategy.seen = ['AS']
+                    if opened:
+                        raw = page('round', .97, 1.)
+                        with patch.object(vine, '_text', new=lambda *a: ''):
+                            self.assertEqual(player.step(raw, NS(config={POLICY_OPTION: policy}), hit_on(raw))['page'], 'round')
+                    for _ in range(2):
+                        state = read(player, hand(target), number, policy)
+                    self.assertEqual(player.strategy.seen, [] if reset else ['AS'])
+                    accepted = reset or target == 8000 or policy == LOCAL_POLICY
+                    self.assertEqual(state['page'], 'hand' if accepted else 'transition')
+
     def test_starting_on_a_known_page_never_navigates(self):
         from src.daily_flow.modules import activity_nav
         flow = Flow(self, ('win', 'end'))
@@ -489,6 +547,26 @@ class ReplayPromptTests(unittest.TestCase):
                 self.assertIn(said, row['说明'])
                 if scale:
                     self.assertAlmostEqual(row['证据']['继续提示字样']['大小']['最像的大小'], scale, delta=.011)
+
+    def test_unknown_page_names_the_marks_that_failed(self):
+        def blurred(kind, key):
+            frame = page(kind, .97, 1.).copy()
+            image, x, y = template(key)
+            h, w = image.shape[:2]
+            frame[y:y+h, x:x+w] = cv2.GaussianBlur(frame[y:y+h, x:x+w], (0, 0), 6)
+            return frame
+        cases = ((blurred('win', 'win_banner'), '胜利横幅', ('线索栏', '继续提示', '对手得分')),
+                 (blurred('round', 'goal'), '对手得分', ('继续提示',)),
+                 (blurred('round', 'start'), '回合开始标题', ('对手得分', '继续提示', '胜利横幅')))
+        rows = replay.prompt_report(((i, frame) for i, (frame, *_) in enumerate(cases)), FEATURES)['images']
+        for row, (_, failed, passed) in zip(rows, cases):
+            with self.subTest(failed):
+                self.assertEqual(row['改后']['判定'], 'unknown')
+                self.assertTrue(row['改后']['原因'])
+                lacking = row['说明'].split('未达标：')[1]
+                self.assertIn(failed, lacking)
+                for name in passed:
+                    self.assertNotIn(name, lacking)
 
     def test_real_feature_set(self):
         try:

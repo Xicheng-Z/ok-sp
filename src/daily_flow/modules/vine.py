@@ -254,6 +254,8 @@ class Player:
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
         self._page_gap = None
+        # 见过「回合开始」页、还没点击也还没读到之后的手牌：玩家可能自己点掉了提示，见 _round_changed。
+        self._round_seen = False
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -359,6 +361,17 @@ class Player:
         self.strategy.round = self.strategy.money = self.strategy.target = None
         self._target_probe = self._verified_target = None
         self._key = None
+        self._round_seen = False
+
+    def _round_changed(self, frame, task, target):
+        """「回合开始」页被玩家自己点掉后读到手牌：是否真的换了回合（#241）。
+
+        只认与上一回合已知值不同的目标分数或回合数；都相同或没有可比的值时不算，不清空本回合的记录。"""
+        known = self._verified_target or self.strategy.target
+        if known and target != known:
+            return True
+        number = read_round(_text(frame, task, (1627, 63, 1741, 107))) if self.strategy.round else None
+        return bool(number and number != self.strategy.round)
 
     def after_click(self, state):
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
@@ -617,6 +630,7 @@ class Player:
                 point = PROMPT_POINT
             if titled and goal and point:
                 self._key = None
+                self._round_seen = True
                 return {'page': 'round', 'click': PROMPT_POINT, 'label': '回合开始'}
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
@@ -681,6 +695,11 @@ class Player:
             scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
             if not scores:
                 return gap('我方或对方分数') if review else {'page': 'unknown', 'reason': '我方或对方分数未确认'}
+        if scores and self._round_seen:
+            # 没有点到「回合开始」就不会走 after_click；沿用旧目标分数时，新回合的手牌会一直不被接受。
+            self._round_seen = False
+            if self._round_changed(frame, task, scores[1]):
+                self.new_round()
         if scores and self.strategy.policy != LOCAL_POLICY:
             seen_target = scores[1]
             if self._verified_target is None:
