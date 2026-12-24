@@ -192,6 +192,17 @@ class FrameTests(TitleCase):
 
 
 class OnceTests(TitleCase):
+    def test_unclear_click_is_still_reported_when_f10_was_pressed(self):
+        game = self.play('prompt')
+        game.replies, real = {'click': 'lose'}, game.call
+
+        def call(cmd, **kwargs):
+            if cmd == 'click':
+                self.keys.tap()
+            return real(cmd, **kwargs)
+        game.call = call
+        self.assertIn('提交结果不明', self.refuse('结果不明').info['结果'])
+
     def test_unclear_click_is_recorded_and_never_repeated(self):
         for scene, point, record in (('prompt', PROMPT_POINT, '_ok_title_clicked_pid'),
                                      ('static', WAKE_POINT, '_ok_title_wake_pid')):
@@ -810,6 +821,12 @@ class CancelTests(TitleCase):
                 self.on_sleep = lambda: setattr(self, 'now', self.now + late)
                 self.launch()
                 self.assertEqual(game.clicks, [PROMPT_POINT])
+        entry = child_title.TitleEntry(self.adapter, Task(self), child_start.join(None))
+        for extra, count in ((2., 1), (2., 2), (0., 0), (2., 1)):  # 有一次正常就重新计数
+            self.on_sleep = lambda: setattr(self, 'now', self.now + extra)
+            entry.wait()
+            self.assertEqual(entry.overruns, count)
+        entry.f10.release()
         self.on_sleep = None
 
     def test_long_waits_beyond_the_timer_are_pauses_but_timer_error_is_not(self):

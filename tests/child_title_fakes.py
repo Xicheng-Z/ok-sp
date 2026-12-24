@@ -229,7 +229,10 @@ class TitleCase(unittest.TestCase):
         executor.current_task, executor.interaction = task, self.adapter
         self.game.call('ok_clear_stop')
         rt._wrap_prepare_task_for_run(lambda *args: None)(executor, False)
-        task.run()
+        try:
+            task.run()
+        finally:
+            executor._ok_run_handover.close()
         return task
 
     def refuse(self, pattern, task=None):

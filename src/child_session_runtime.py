@@ -248,6 +248,10 @@ class ChildInputBase:
         try:
             # A fresh task checks foreground without activating or moving the cursor.
             self.check()
+            from ok import og
+            handover = getattr(getattr(og, "executor", None), "_ok_run_handover", None)
+            if handover is not None and handover.stopped():  # 任务取得驱动之前按过 F10
+                raise hard_stop("按下 F10，停止本次前台操作")
         except BaseException:
             if self in self.hwnd_window.visible_monitors:
                 self.hwnd_window.visible_monitors.remove(self)
@@ -1597,7 +1601,7 @@ def _wrap_prepare_task_for_run(original):
             return original(self, is_trigger_task)
         from ok import og
         from ok.task.exceptions import TaskDisabledException
-        from src.child_start import join
+        from src.child_start import RunHandover, join
         from src.child_title import refuse_f10
         f10 = join(getattr(og, 'device_manager', None))  # 接过「开始」时就在监听的那一份
         try:
@@ -1606,8 +1610,7 @@ def _wrap_prepare_task_for_run(original):
                 raise TaskDisabledException()
             result = original(self, is_trigger_task)
             maybe_enter_title_for_executor(self, f10)
-            refuse_f10(task, f10)
-            self._ok_ready_task = task, getattr(task, 'start_time', None)  # 之后的 F10 由任务自己处理
+            self._ok_run_handover = RunHandover(self, task, f10)  # OK 可能还要取一张画面才调用 run()
             return result
         finally:
             f10.release()
@@ -1719,6 +1722,7 @@ def _watch_f10_from_start(controller):
         try:
             return do_start(self, task, exit_after, from_queue) and not f10.pressed
         finally:
+            self.starting = False  # 任务已取消时 OK 直接返回，不清除这个标记
             f10.release()
     controller.start = MethodType(start_with_f10, controller)
     controller.do_start = MethodType(do_start_with_f10, controller)
@@ -1736,16 +1740,29 @@ def prepare_child_app(app):
     # runs once on the executor before the first frame of a one-time task.
     prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
     executor._prepare_task_for_run = MethodType(prepare, executor)
-    remove = executor.remove_onetime_task.__func__
+    finish = executor._finish_task.__func__
 
-    def remove_onetime_task(self, task):
-        """OK 停用任务时调用。"""
+    def _finish_task(self, task, is_trigger_task):
+        """不论任务怎样结束、有没有调用过 run()，OK 都会执行这一步。"""
+        handover = getattr(self, '_ok_run_handover', None)
+        if handover is not None and handover.task is task:
+            self._ok_run_handover = None
+            handover.close()
+        return finish(self, task, is_trigger_task)
+    executor._finish_task = MethodType(_finish_task, executor)
+    # OK 停用任务和退出时调用：没有任务在等了就关闭 F10 监听。
+    for name in ('remove_onetime_task', 'destroy'):
+        setattr(executor, name, MethodType(_settle_f10_after(getattr(executor, name).__func__), executor))
+
+
+def _settle_f10_after(original):
+    def run(self, *args):
+        result = original(self, *args)
         from ok import og
         from src.child_start import settle
-        removed = remove(self, task)
         settle(getattr(og, 'device_manager', None))
-        return removed
-    executor.remove_onetime_task = MethodType(remove_onetime_task, executor)
+        return result
+    return run
 
 
 def agent_script():

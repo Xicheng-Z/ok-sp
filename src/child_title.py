@@ -490,7 +490,7 @@ def ensure_title_entered(adapter, task, f10):
     except RuntimeError as error:
         if f10.pressed:
             f10.stop()
-        report(task, error)
+        report(task, error, f10)
         raise
 
 
@@ -499,11 +499,11 @@ def refuse_f10(task, f10):
     if f10.pressed:
         error = RuntimeError(F10_STOP)
         f10.stop()
-        report(task, error)
+        report(task, error, f10)
         raise error
 
 
-def report(task, error):
+def report(task, error, f10):
     """任务的 run() 还没开始，这里补上与其他停止相同的一行说明；原异常照常抛出。"""
     if isinstance(error, TitleStop):
         kind, reason, action = error.kind, error.reason, error.action
@@ -512,4 +512,6 @@ def report(task, error):
         kind, reason, action = cause.kind, cause.reason, cause.action
         if kind is Kind.UNCLEAR:
             action = UNCLEAR_ACTION
+    if f10.pressed and kind is not Kind.UNCLEAR:  # 点击结果不明更需要说明
+        kind, reason, action = Kind.TAKEOVER, '按下 F10，任务没有开始', ''
     task.info_set('结果', Failure(getattr(task, 'name', ''), '进入游戏', kind, reason, action).headline())

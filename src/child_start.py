@@ -98,6 +98,46 @@ def join(dm):
         return record.watch
 
 
+class RunHandover:
+    """任务准备好之后，由它记住 F10，直到任务自己第一次检查停止（第一次取得子会话输入驱动）。
+
+    OK 准备好任务后还可能取一张画面才调用 run()。run() 开始之前按下，排队的任务也取消；开始之后只停这个任务。
+    任务一直没有取得驱动时，由 OK 收尾时归还。
+    """
+
+    def __init__(self, executor, task, f10):
+        self.executor, self.task, self.f10 = executor, task, f10.hold()
+        self.watching, self.pressed, self.replaced = True, False, task.__dict__.get('run')
+        self.run, task.run = task.run, self.start
+
+    def restore(self):
+        if self.task.__dict__.get('run') == self.start:
+            if self.replaced is None:
+                del self.task.run
+            else:
+                self.task.run = self.replaced
+
+    def start(self):
+        from src.child_title import refuse_f10
+        self.restore()
+        refuse_f10(self.task, self.f10)
+        self.executor._ok_ready_task = self.task, getattr(self.task, 'start_time', None)
+        return self.run()
+
+    def stopped(self):
+        """每次取得输入驱动时调用。只看到第一次为止有没有按过，按过就一直算停止；之后由任务自己检查。"""
+        if self.watching:
+            self.close()
+            self.pressed = self.f10.pressed
+        return self.pressed
+
+    def close(self):
+        self.restore()
+        if self.watching:
+            self.watching = False
+            self.f10.release()
+
+
 def settle(dm):
     """有任务被取消或结束：不再有任务在等时关闭监听。"""
     record = getattr(dm, '__dict__', {}).get('_ok_game_start')
