@@ -47,11 +47,16 @@ NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不�
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
 NEAR_AIM_CAP = 6            # 横移跨过目标后改用小幅对准转向（驱动只接受 0.12 秒 A/D），同一场上限
 NEAR_AIM_RENEW = 2          # 对准后又前进这么多次，说明在接近目标，对准次数重新计；总转动仍受 TURN_CAP 限制
-ENERGY_REGEN_MAX = 2        # 一场战斗期间允许的精力自然恢复；只容许增加，减少仍停止
+ENERGY_REGEN_MAX = 2        # 两次读数之间允许的精力自然恢复；只容许增加，减少仍停止
 NEAR_AIM_DIVISOR = 2        # 对准转向的起始除数（small 转幅的一半）；换边后再减半，最小 1/16
 NEAR_JUMP_M = 3             # 相邻确认之间距离变化超过此值，视为读数跳变
 NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横、纵像素）
 NEAR_HANDOFF_CAP = 4        # 同一场近点交回转向的次数
+
+
+def regenerated(before, now):
+    """两次精力读数相同，或只多出自然恢复的几点。"""
+    return before is not None and now is not None and 0 <= now-before <= ENERGY_REGEN_MAX
 
 
 @dataclass
@@ -1175,8 +1180,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('精力或授权不足，未切换历练分类')
         send(view, True)
         view = wait({'list','scroll'})
-        if view.energy != baseline:
+        if not regenerated(baseline, view.energy):
             return skip('切换历练分类时精力读数变化，未前往')
+        baseline = view.energy
     if view.page == 'scroll':
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未翻动列表'), LimitReached)
@@ -1184,8 +1190,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('精力或授权不足，未翻动列表')
         send(view, True)
         view = wait({'list'}, 4, reason='下翻一次后未确认副本按钮')
-        if view.energy != baseline:
+        if not regenerated(baseline, view.energy):
             return skip('翻页时精力读数变化，未前往')
+        baseline = view.energy
     if view.page == 'list':
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未从历练列表出发'), LimitReached)
@@ -1211,7 +1218,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')
     if view.page == 'difficulty':
         if (not can_pay() or view.energy is None or view.energy < limit
-                or (baseline is not None and view.energy != baseline)):
+                or (baseline is not None and not regenerated(baseline, view.energy))):
             return skip('切换难度前精力或授权不足')
         if below_reserve(view.energy):  # 读数冲突已在上面按原因停止
             return skip(reserve_reason(view.energy, '未切换难度'), LimitReached)
@@ -1222,9 +1229,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('选中难度与最高已解锁档不符')
     if view.page == 'enter':
         if (not can_pay() or view.energy is None or view.energy < limit
-                or (baseline is not None and baseline != view.energy)):
+                or (baseline is not None and not regenerated(baseline, view.energy))):
             return skip('入场前未确认精力与授权，未进入')
-        # 与先前读数（列表、难度页或上场扣减后的预计值）一致才称核实；直接从入场页起步只是单次读数。
+        # 与先前读数（列表、难度页或上场扣减后的预计值）一致，或只比列表、难度页多出自然恢复，才称核实；直接从入场页起步只是单次读数。
         confirmed = baseline is not None and (start_page != 'enter' or expected_energy is not None)
         if below_reserve(view.energy):
             return skip(reserve_reason(view.energy, '未进入', '入场前核实余额' if confirmed else '入场页读到余额'), LimitReached)
@@ -1254,7 +1261,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     view = approach(view, 'reward_walk', 'reward_prompt')
     send(view, True)
     view = wait({'single','double'})
-    if (view.energy is not None and 0 < view.energy-baseline <= ENERGY_REGEN_MAX):
+    if view.energy != baseline and regenerated(baseline, view.energy):
         task.info_set('历练精力', f'战斗期间自然恢复 {view.energy-baseline} 点，按 {view.energy} 核对')
         baseline = receipt.energy_before = view.energy
     if view.energy != baseline:
@@ -1263,6 +1270,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != desired:
         send(view, True)
         view = wait({desired})
+        if regenerated(baseline, view.energy):
+            baseline = receipt.energy_before = view.energy
     check_budget()
     if (view.energy != baseline or not view.point
             or not (1040 <= view.point[0] < 1223 and 711 <= view.point[1] < 813)

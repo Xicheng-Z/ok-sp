@@ -38,6 +38,21 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertIn('基线不一致', self.play(self.first, outcome))
                 self.assertNotIn('training_confirm', self.moves)
 
+    def test_small_energy_regen_before_entry_is_accepted(self):
+        # 列表读到 169，走到入口时自然恢复成 170：照常入场，按 170 核对领奖。
+        start = tr.Scene('list', (1400, 500), 169)
+        self.first = tr.replace(self.first, energy=170)
+        receipt = tr.TrainingReceipt()
+        self.play(start, energy=170, receipt=receipt)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(receipt.energy_before, 170)
+        for seen in (168, 172):
+            with self.subTest(seen=seen):
+                self.moves.clear()
+                self.first = tr.replace(self.first, energy=seen)
+                self.assertEqual(self.play(start, energy=seen), '入场前未确认精力与授权，未进入')
+                self.assertNotIn('training_enter', self.moves)
+
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None):
         state = [start]

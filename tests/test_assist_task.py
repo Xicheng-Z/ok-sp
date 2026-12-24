@@ -240,21 +240,49 @@ class PlayerInputTests(unittest.TestCase):
             setattr(part, name, value)
         return item
 
-    def touched(self, *items, step=.01):
+    def acting(self, *items, until=None):
+        """items：(时刻, 输入)。返回最后（或 until 时刻）算不算玩家要接管。"""
         watch = player_input.PlayerInput()
-        for i, item in enumerate(items):
-            watch.feed(item, 100+i*step)
-        return watch.touched
+        for at, item in items:
+            watch.feed(item, 100+at)
+        self.watch = watch
+        return watch.acting(100+(items[-1][0] if until is None else until))
 
-    def test_keys_buttons_and_mouse_movement_count(self):
-        self.assertTrue(self.touched(self.item(1, key=0x57)))
-        self.assertTrue(self.touched(self.item(0, buttons=1)))
-        self.assertTrue(self.touched(*[self.item(0, x=-3)]*5))
+    def tap(self, at, key=0x57, **more):
+        return (at, self.item(1, key=key, **more)), (at+.08, self.item(1, key=key, flags=1, **more))
 
-    def test_simulated_input_key_release_tremor_and_hotkeys_do_not_count(self):
-        self.assertFalse(self.touched(self.item(1, device=None, key=0x57), self.item(0, device=None, buttons=1, x=500)))
-        self.assertFalse(self.touched(self.item(1, key=0x57, flags=1), self.item(1, key=0x79)))
-        self.assertFalse(self.touched(*[self.item(0, x=2)]*20, step=.2))
+    def test_one_or_two_accidental_touches_do_not_take_over(self):
+        self.assertFalse(self.acting(*self.tap(0), until=5))
+        self.assertFalse(self.acting(*self.tap(0), *self.tap(.3, key=0x51), until=5))
+        self.assertFalse(self.acting(*self.tap(0), *self.tap(2), *self.tap(4), until=9))
+        self.assertFalse(self.acting((0, self.item(0, buttons=1)), (.1, self.item(0, buttons=2)), until=5))
+        self.assertFalse(self.acting(*[(i*.01, self.item(0, x=60)) for i in range(10)], until=5))  # 碰到鼠标，一下就停
+        self.assertFalse(self.acting(*[(i*.2, self.item(0, x=60)) for i in range(20)], until=9))  # 断断续续地抖
+
+    def test_holding_repeating_or_turning_takes_over(self):
+        self.assertFalse(self.acting((0, self.item(1, key=0x57)), until=.3))
+        self.assertTrue(self.acting((0, self.item(1, key=0x57)), until=.4))
+        self.assertTrue(self.acting((0, self.item(0, buttons=4)), until=.4))
+        self.assertTrue(self.acting(*self.tap(0), *self.tap(.3), *self.tap(.6)))
+        self.assertTrue(self.acting(*[(i*.01, self.item(0, x=-10)) for i in range(40)]))
+
+    def test_touched_follows_a_key_that_is_still_held(self):
+        watch = player_input.PlayerInput()
+        with patch.object(player_input.time, 'monotonic', side_effect=[100.3, 100.4]):
+            watch.feed(self.item(1, key=0x57), 100)
+            self.assertEqual((watch.touched, watch.touched), (False, True))
+
+    def test_key_repeat_is_one_press(self):
+        self.assertFalse(self.acting(*[(i*.03, self.item(1, key=0x57)) for i in range(8)], until=.3))
+
+    def test_simulated_input_and_hotkeys_do_not_count(self):
+        self.assertFalse(self.acting((0, self.item(1, device=None, key=0x57)),
+                                     *[(i*.01, self.item(0, device=None, buttons=1, x=90)) for i in range(40)], until=5))
+        self.assertFalse(self.acting((0, self.item(1, key=0x79)), until=5))
+
+    def test_left_click_is_reported_once_so_attack_can_be_held_again(self):
+        self.acting((0, self.item(0, buttons=1)), (.1, self.item(0, buttons=2)))
+        self.assertEqual((self.watch.take_click(), self.watch.take_click()), (True, False))
 
 
 if __name__ == '__main__':
