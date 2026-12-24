@@ -141,8 +141,8 @@ class RunHandover:
             self.watching = False
             record = self.f10.record
             with record.guard:
-                # 任务运行后按下的只停它自己：没有别的开始在用时，不留给排在后面的任务。
-                if self.started and self.f10.holders == 1 and self.f10.pressed and record.watch is self.f10:
+                # 任务运行后的 F10 归它自己：没有别的开始在用时，这份记录不留给排在后面的任务。
+                if self.started and self.f10.holders == 1 and record.watch is self.f10:
                     record.watch = None
                 self.f10.release()
 

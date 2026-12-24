@@ -910,10 +910,34 @@ class EveryStepTests(StartCase):
         def queue_and_tap():
             self.press_start(other)
             self.keys.tap()
-        self.assertFalse(self.handover(queue_and_tap))
-        self.until(lambda: not other.enabled and self.executor.current_task is None)
-        self.idle()
-        self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+        def then_fail():
+            queue_and_tap()
+            raise RuntimeError('取图失败')
+        for during in (queue_and_tap, then_fail):
+            with self.subTest(during=during.__name__):
+                self.assertFalse(self.handover(during))
+                self.until(lambda: not other.enabled and self.executor.current_task is None)
+                self.idle()
+                self.assertEqual((self.running.is_set(), self.keys.active), (False, []))
+
+    def test_ending_task_leaves_other_starts_alone(self):
+        """任务结束时，别的开始还在用同一份记录，或已经换成新的记录：都不受影响。"""
+        record = child_start.GameStart.of(self.dm)
+        for renewed in (False, True):
+            with self.subTest(renewed=renewed):
+                watch = child_start.begin(self.dm)
+                handover = child_start.RunHandover(self.executor, self.manual, watch)
+                handover.started = True
+                self.keys.tap()
+                if renewed:
+                    watch.release()
+                    watch = child_start.begin(self.dm)
+                handover.close()
+                self.assertIs(record.watch, watch)
+                self.assertEqual(watch.pressed, not renewed)
+                watch.release()
+                self.assertIsNone(record.watch)
 
     def test_start_again_after_pause_and_f10(self):
         """首帧之前暂停、按 F10，再点一次「开始」就能运行。"""
