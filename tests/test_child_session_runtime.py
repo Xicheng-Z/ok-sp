@@ -554,15 +554,24 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             seen.append(('prepare', is_trigger_task, executor.current_task))
             return 'prepared'
         wrapped = rt._wrap_prepare_task_for_run(original)
-        task = SimpleNamespace(run=lambda: None)
+        run, listener = Mock(), Mock()
+        task = SimpleNamespace(run=run)
         child = rt.ChildSessionAdapter.__new__(rt.ChildSessionAdapter)
         executor = SimpleNamespace(current_task=task, interaction=child)
-        self.enterContext(patch('src.child_start._listen_f10', return_value=None))
+        self.enterContext(patch('src.child_start._listen_f10', return_value=listener))
         with patch('src.child_title.ensure_title_entered', return_value=True) as enter:
             self.assertEqual(wrapped(executor, False), 'prepared')
             enter.assert_called_once_with(child, task, ANY)
             # on_run preparation happened before the title-screen check.
             self.assertIs(seen[-1][1], False)
+            # 准备结束后继续监听 F10；任务结束时恢复原来的 run，并只关闭一次监听。
+            self.assertIsNot(task.run, run)
+            listener.stop.assert_not_called()
+            executor._ok_run_handover.close()
+            executor._ok_run_handover.close()
+            self.assertIs(task.run, run)
+            listener.stop.assert_called_once_with()
+            run.assert_not_called()
             enter.reset_mock()
             self.assertEqual(wrapped(executor, True), 'prepared')
             enter.assert_not_called()
