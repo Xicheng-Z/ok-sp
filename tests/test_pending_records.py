@@ -2523,6 +2523,129 @@ class RecoveryOffscreenTests(Fixture):
         self.assert_detail_matches_selection(dialog)
         self.assertEqual(dialog.list.count(), 2)
 
+    # ---- 只有玩家自己选的才算选中：列表得到焦点时 Qt 会把第一笔设为当前行，但没有高亮 ----
+    def open_manager(self, select=None):
+        manager = self.overview().open_pending_manager(self.journal, self.leases, select)
+        self.app.processEvents()
+        return manager
+
+    def come_back(self, manager):
+        """相当于切到游戏再切回来：窗口重新激活时，Qt 把焦点交还给列表。"""
+        from PySide6.QtCore import Qt
+        manager.activateWindow()
+        self.app.processEvents()
+        manager.list.clearFocus()
+        manager.list.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        self.app.processEvents()
+        self.assertTrue(manager.list.hasFocus())
+
+    def press(self, widget, key):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+        widget.setFocus()
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(widget, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
+
+    def click_row(self, manager, row, ctrl=False):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        view = manager.list.viewport()
+        at = manager.list.visualItemRect(manager.list.item(row)).center()
+        keys = Qt.KeyboardModifier.ControlModifier if ctrl else Qt.KeyboardModifier.NoModifier
+        left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+        for kind, held in ((QEvent.Type.MouseButtonPress, left), (QEvent.Type.MouseButtonRelease, none)):
+            QApplication.sendEvent(view, QMouseEvent(kind, QPointF(at), QPointF(view.mapToGlobal(at)), left, held, keys))
+
+    def assert_picked(self, manager, row):
+        """row 为 None 时什么都没选中，也不能归档。高亮、详情和归档按钮说的必须是同一笔。"""
+        self.assertEqual([manager.list.row(item) for item in manager.list.selectedItems()], [] if row is None else [row])
+        self.assertEqual(manager.selected(), None if row is None else manager.records[row])
+        self.assertEqual(manager.archive_button.isEnabled(), row is not None)
+        self.assert_detail_matches_selection(manager)
+
+    def test_opening_or_coming_back_picks_nothing(self):
+        self.write_scoped()
+        manager = self.open_manager()
+        for moment in ('刚打开', '切回来'):
+            with self.subTest(moment=moment):
+                self.assert_picked(manager, None)
+                self.assertIn('请在上面选择一笔记录', manager.detail.text())
+            self.come_back(manager)
+
+    def test_click_arrow_key_and_tab_each_pick_the_highlighted_record(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+        self.write_scoped()
+
+        def close_button(manager):
+            return next(b for b in manager.findChildren(QPushButton) if b.text() == '关闭')
+        for way, row, act in (
+                ('鼠标点第二笔', 1, lambda m: self.click_row(m, 1)),
+                ('方向键', 0, lambda m: self.press(m.list, Qt.Key.Key_Down)),
+                ('Tab 进列表', 0, lambda m: self.press(close_button(m), Qt.Key.Key_Tab)),
+                ('Shift+Tab 进列表', 0, lambda m: self.press(m.refresh_button, Qt.Key.Key_Backtab))):
+            with self.subTest(way=way):
+                manager = self.open_manager()
+                act(manager)
+                self.assert_picked(manager, row)
+                self.come_back(manager)
+                self.assert_picked(manager, row)  # 切回来仍是玩家选的那一笔
+            manager.close()
+            self.app.processEvents()
+
+    def test_single_record_is_picked_by_arrow_key_and_dropped_with_its_highlight(self):
+        from PySide6.QtCore import Qt
+        self.write('daily-pending.json', daily_record())
+        manager = self.open_manager()
+        self.press(manager.list, Qt.Key.Key_Down)
+        self.assert_picked(manager, 0)
+        self.click_row(manager, 0, ctrl=True)  # 按住 Ctrl 点已选中的会取消高亮
+        self.assert_picked(manager, None)
+
+    def test_prompt_for_record_that_is_gone_keeps_saying_so(self):
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        (self.dir / 'daily-pending-coffee.json').unlink()
+        self.buttons(prompt)['查看详情'].click()
+        self.app.processEvents()
+        manager = self.overview()._manager
+        for moment in ('刚打开', '切回来'):
+            with self.subTest(moment=moment):
+                self.assert_picked(manager, None)
+                self.assertIn('daily-pending-coffee.json 已不在列表中', manager.detail.text())
+            self.come_back(manager)
+
+    def test_prompt_for_existing_record_highlights_it_right_away(self):
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.vine_shop()))
+        self.buttons(prompt)['查看详情'].click()
+        manager = self.overview()._manager
+        row = [record.kind for record in manager.records].index(VINE_SHOP)
+        self.assert_picked(manager, row)
+        self.app.processEvents()
+        self.come_back(manager)
+        self.assert_picked(manager, row)
+
+    def test_nothing_is_picked_again_after_archiving_one(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        manager = self.open_manager()
+        self.click_row(manager, 0)
+        for left, button in ((2, manager.archive_button), (1, self.buttons(prompt)['我已核对，归档此笔'])):
+            with self.subTest(left=left):
+                seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+                button.click()
+                self.settle()
+                self.assertTrue(seen.get('box'))
+                self.assertEqual(manager.list.count(), left)
+                self.assertIn('已归档', manager.status.text())
+                self.assert_picked(manager, None)
+                self.come_back(manager)
+                self.assert_picked(manager, None)
+
     def test_refused_archive_keeps_prompt_and_record_while_task_runs(self):
         from PySide6.QtWidgets import QMessageBox
         self.write_scoped()
