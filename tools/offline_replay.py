@@ -656,7 +656,7 @@ def prompt_report(images, features):
             scores[name+'字样']['大小'], why = fit_line(image, line, key, limit)
             size = scores[name+'字样']['大小']
             if name == '继续提示' and size and size['该大小的最差一字边缘'] < line.edge:
-                scores[name]['备注'] = '只是底图'       # 没有找到文字，整块得分来自木托盘
+                scores[name]['备注'] = '没有认出文字'       # 字没显示、被挡住、大小差太多或是另一句话
             if name == '继续提示' and any(looks.values()) or looks['回合开始页']:
                 said.append(f'{name}：{why}')
         if after['判定'] == 'unknown':

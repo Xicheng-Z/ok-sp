@@ -557,7 +557,7 @@ class ReplayPromptTests(unittest.TestCase):
             self.assertTrue(row['证据']['继续提示字样']['成立'])
         self.assertEqual(rows[1]['改前']['原因'], '像回合胜利页，缺少继续提示')
         self.assertEqual(rows[3]['改后'], {'判定': 'unknown', '原因': '像回合胜利页，缺少继续提示'})
-        self.assertRegex(rows[3]['说明'], '未达标：继续提示 [0-9.]+/0.76（只是底图）$')
+        self.assertRegex(rows[3]['说明'], '未达标：继续提示 [0-9.]+/0.76（没有认出文字）$')
         self.assertEqual(['备注' in row['证据']['继续提示'] for row in rows[:4]], [False, False, False, True])
         self.assertIn('错误', rows[4])
 
