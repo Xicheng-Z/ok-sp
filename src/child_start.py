@@ -74,6 +74,8 @@ class F10Watch:
                 tab._ok_explicit_task_start = tab._ok_user_connect = False
             for task in _waiting_tasks():
                 task.disable()
+                if task.paused:
+                    task.unpause()  # 否则暂停标记会留到下次开始
 
 
 def begin(dm):
@@ -108,6 +110,7 @@ class RunHandover:
     def __init__(self, executor, task, f10):
         self.executor, self.task, self.f10 = executor, task, f10.hold()
         self.watching, self.pressed, self.replaced = True, False, task.__dict__.get('run')
+        self.started = False
         self.run, task.run = task.run, self.start
 
     def restore(self):
@@ -121,6 +124,7 @@ class RunHandover:
         from src.child_title import refuse_f10
         self.restore()
         refuse_f10(self.task, self.f10)
+        self.started = True
         self.executor._ok_ready_task = self.task, getattr(self.task, 'start_time', None)
         return self.run()
 
@@ -135,7 +139,12 @@ class RunHandover:
         self.restore()
         if self.watching:
             self.watching = False
-            self.f10.release()
+            record = self.f10.record
+            with record.guard:
+                # 任务运行后按下的只停它自己：没有别的开始在用时，不留给排在后面的任务。
+                if self.started and self.f10.holders == 1 and self.f10.pressed and record.watch is self.f10:
+                    record.watch = None
+                self.f10.release()
 
 
 def settle(dm):

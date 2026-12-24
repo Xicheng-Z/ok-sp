@@ -778,7 +778,7 @@ class CancelTests(TitleCase):
                 game, count = self.play('static', 'static', 'loading' if moment == 'loading' else 'static'), [0]
                 before = self.now
                 game.after = [['prompt'], ['home']]
-                real, waiting = game.call, SimpleNamespace(enabled=True, disable=lambda: setattr(waiting, 'enabled', False))
+                real, waiting = game.call, SimpleNamespace(enabled=True, paused=False, disable=lambda: setattr(waiting, 'enabled', False))
 
                 def tap(*args):
                     count[0] += 1
