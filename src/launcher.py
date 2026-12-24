@@ -303,6 +303,7 @@ def enter_game(interaction, task, *, already_running):
         WindowTemporarilyBlocked,
         wait_until_ready,
     )
+    from src.monthly_card import MonthlyCard
 
     driver = interaction.foreground_input()
     international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
@@ -326,6 +327,7 @@ def enter_game(interaction, task, *, already_running):
         previous = None
         attempts = 0
         retry_at = 0
+        card = MonthlyCard(task)
 
         gate = FrameGate()
 
@@ -366,9 +368,9 @@ def enter_game(interaction, task, *, already_running):
             try:
                 driver.check()
                 frame = next_frame()
-                # 游戏已运行时，仅在标题页进入登录流程。
+                # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
                 if already_running:
-                    if not title_target(frame):
+                    if not title_target(frame) and not card.target(frame):
                         return
                     already_running = False
                 page = _task_start_page(frame, task)
@@ -377,6 +379,10 @@ def enter_game(interaction, task, *, already_running):
                     task.log_info(f"已确认游戏页面 {page}")
                     return
                 previous = page
+                if not page and card.handle(frame, driver, next_frame):
+                    deadline = max(deadline, card.until)
+                    task.sleep(1)
+                    continue
                 if (
                     not page
                     and attempts < 2
