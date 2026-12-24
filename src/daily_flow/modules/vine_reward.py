@@ -169,15 +169,19 @@ def _seen_amount(frame, task, hit):
     只用来发现矛盾，不能证明到账。完整到账页要求的胜负标题、「获得道具」、行程余额、金币、按钮等，缺哪一项都照样看。
     奖励预览页也有胜负标题和「获得道具」，同一位置还显示份数，所以至少要有一项只在到账页出现的证据：
     金币图标、免费退出按钮，或「退出」「重新挑战」字样。份数写法、标价或「跳过」「领取奖励」还在时，
-    画面仍是预览或正在切换，数字可能是份数，不算。"""
+    画面仍是预览或正在切换，数字可能是份数，不算。
+    份数和总份数各不超过两位：读到四位以上的数字或「万」时不可能是份数，不论画面上还有什么都算。"""
     from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL
     from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
         return 0
     words = _read(frame, task, *AMOUNT_BOX)
     shares = _paid_shares(words)
-    if not shares or re.fullmatch(r'[0-9]{1,3}/[0-9]{1,3}', ''.join(words)):
+    text = ''.join(words)
+    if not shares or re.fullmatch(r'[0-9]{1,3}/[0-9]{1,3}', text):
         return 0
+    if '万' in text or len(re.findall(r'[0-9OolISBZ]', text)) >= 4:
+        return shares
     left, right = (''.join(_read(frame, task, *box)) for box in (LEFT_LABEL, RIGHT_LABEL))
     if '跳过' in left or '领取' in right or '消耗' in ''.join(_read(frame, task, *FEE)):
         return 0

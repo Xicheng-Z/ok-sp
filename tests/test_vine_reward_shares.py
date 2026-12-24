@@ -661,6 +661,25 @@ class ClaimTests(SharesCase):
             play(lacking('行程余额', 200, '40000'))
             self.assertTrue(self.journal.has_pending())
 
+    def test_long_wrong_number_counts_even_with_preview_remnants_or_without_any_sign(self):
+        """四位以上的数字不可能是份数：预览的标价、按钮还没消失，或没有任何到账页证据时也算矛盾。"""
+        blank, off = received(200, ''), {'items': 0, 'reward_coin': 0, 'exit_free': 0}
+        cases = {
+            '标价未消失': dict(energy=None, words=[('消耗:40', 1217, 932)]),
+            '右按钮未消失': dict(energy=None, right='领取奖励'),
+            '左按钮未消失': dict(energy=200, title='', left='跳过'),
+            '没有到账页证据': dict(energy=None, marks=off, left='', right=''),
+            '只剩数字': dict(energy=None, marks=off, title='', heading='', left='', right=''),
+        }
+        for name, page in cases.items():
+            for amount, pending in (('39999', True), ('4OOO0O', True), ('3万', True), ('10/15', False), ('40000', False)):
+                with self.subTest(name, amount=amount):
+                    self.setUp()
+                    game = self.game({**PAY, '领取次数': 8}, preview('8/8', '消耗:40'),
+                                     [received(**page, amount=amount)]*3+[blank]*60)
+                    self.assertEqual([k for k in game.keys if k.startswith('vine_')], ['vine_claim'])
+                    self.assertEqual(self.journal.has_pending(), pending, game.result)
+
     def test_numbers_from_the_preview_or_a_transition_do_not_spoil_a_good_claim(self):
         blank = received(200, '')
         fading = dict(title='', heading='', light=False)
