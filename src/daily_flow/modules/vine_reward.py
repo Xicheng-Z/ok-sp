@@ -32,7 +32,7 @@ REASONS = {
     'energy': '空闲行程不足 5 点',
     'price': '标价与份数不符，每份 5 点',
     'page': '整页复读与局部读数不一致',
-    'page_missing': '整页复读没有读出份数和标价，无法印证',
+    'page_missing': '整页复读没有读清份数和标价，无法印证',
     'claimed': '本局奖励已领取',
     'receipt': '提交后回执不明',
     'unknown': '证据不足，无法确认领奖页',
@@ -121,17 +121,17 @@ def _page_doubt(frame, task, preview):
     """用整页复读印证局部读数，返回原因代码；印证成立时返回 None。
 
     局部裁切可能让份数和标价同时少一位，仍然互相对得上（15/15、75 读成 1/15、5）。整页读出不同数字即冲突；
-    多份须份数、总数、标价都读出，单份至少读出份数或标价之一。都没读出只算暂缺，由调用方取新帧。"""
+    多份须份数、总数、标价都读出；单份至少读出份数或标价之一，另一个只能是完全没有文字。
+    读不全或读出残缺文字只算暂缺，由调用方取新帧。"""
     from src.daily_flow.modules.vine_skip import Preview, page_preview
     page = page_preview(frame, task) if callable(getattr(task, 'ocr', None)) else Preview(None, None, None)
-    many = preview.selected > 1
-    pairs = [(preview.selected, page.selected), (preview.cost, page.cost)] + ([(preview.total, page.total)] if many else [])
+    pairs = [(preview.selected, page.selected), (preview.cost, page.cost), (preview.total, page.total)]
     both = f'局部{preview}；整页{page}'
     if any(other is not None and other != mine for mine, other in pairs):
         return Reason('page', both)
-    confirmed = [other is not None for _, other in pairs]
-    if not (all(confirmed) if many else any(confirmed)):
-        return Reason('page_missing', both)
+    confirmed = [page.selected is not None, page.cost is not None]
+    if page.unclear or not (all(confirmed) if preview.selected > 1 else any(confirmed)):
+        return Reason('page_missing', both + ('，另有认不出的文字' if page.unclear else ''))
     return None
 
 

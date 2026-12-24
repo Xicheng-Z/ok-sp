@@ -1,5 +1,5 @@
 """红藤领取次数为零时，只识别左侧无消耗的跳过或退出，不发送输入。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import re
 from unicodedata import normalize
 
@@ -34,6 +34,7 @@ class Preview:
     selected: int | None
     total: int | None
     cost: int | None
+    unclear: bool = field(default=False, compare=False)     # 读数位置有文字，但不成为份数或标价
 
     @property
     def agrees(self):
@@ -102,7 +103,10 @@ def page_preview(frame, task):
     """整页不裁切地再读一次份数和标价，与局部放大的读数互相印证（#230）。局部裁切漏掉一位数字时这里读得出。"""
     words = sorted(_page_words(frame, task), key=lambda w: w[1][0])
     around = (QUANTITY[0]-30, QUANTITY[1]-10, QUANTITY[2]+30, QUANTITY[3]+10)
-    return parse_preview(*(_reading(words, box) for box in (around, COST_STRIP)))
+    quantity, fee = (_reading(words, box) for box in (around, COST_STRIP))
+    page = parse_preview(quantity, fee)
+    # 「/15」「515」这样的残缺读数不能当作没读到：它可能正是与局部读数不同的证据。
+    return replace(page, unclear=bool(quantity and page.selected is None or fee and page.cost is None))
 
 
 def _inside(rect, box):

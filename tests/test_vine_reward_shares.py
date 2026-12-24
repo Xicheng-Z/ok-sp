@@ -362,8 +362,8 @@ class ClaimTests(SharesCase):
                 (('15/15', '消耗:75'), ('1/15', '消耗:5'), '整页复读与局部读数不一致',
                  '局部已选 1/15 份、标价 5 点空闲行程；整页已选 15/15 份、标价 75 点空闲行程'),
                 (('8/15', '消耗:45'), ('8/15', '消耗:40'), '整页复读与局部读数不一致', '整页已选 8/15 份、标价 45 点'),
-                ((None, None), ('1/15', '消耗:5'), '整页复读没有读出份数和标价', '已重读 3 次新画面仍未恢复'),
-                (('8/15', None), ('8/15', '消耗:40'), '整页复读没有读出份数和标价', '整页已选 8/15 份、标价未读出')):
+                ((None, None), ('1/15', '消耗:5'), '整页复读没有读清份数和标价', '已重读 3 次新画面仍未恢复'),
+                (('8/15', None), ('8/15', '消耗:40'), '整页复读没有读清份数和标价', '整页已选 8/15 份、标价未读出')):
             with self.subTest(page=page, seen=seen):
                 game = self.game(self.claims(10), Misread(preview(*page), *seen), after=['challenge'])
                 self.assertEqual(game.keys, [])
@@ -392,8 +392,30 @@ class ClaimTests(SharesCase):
         game.play()
         self.assertEqual(game.keys[4:], ['vine_claim'])
 
+    def test_garbled_page_text_or_another_total_is_not_ignored_for_a_single_share(self):
+        # 标价读对了，但整页份数残缺或总数不同：可能正是 15/15 读坏的样子，不能只凭标价领取。
+        single = ('1/15', '消耗:5')
+        for page, text in ((('/15', '消耗:5'), '没有读清'), (('515', '消耗:5'), '没有读清'), (('5/05', '消耗:5'), '没有读清'),
+                           (('1/15', '消耗:S'), '没有读清'), (('1/15', '耗:75'), '没有读清'), ((None, '75'), '没有读清'),
+                           (('1/1', '消耗:5'), '不一致'), (('1/8', None), '不一致')):
+            for count in (1, 10):
+                with self.subTest(page=page, count=count):
+                    game = self.game(self.claims(count), Misread(preview(*page), *single), received(235), after=['challenge'])
+                    self.assertEqual(game.keys, [])
+                    self.assert_nothing_spent(game)
+                    self.assertIn('整页复读', game.result)
+                    self.assertIn(text, game.result)
+        # 残缺只出现几帧，之后读清：仍可领取一次。
+        game = self.game(PAY, [Misread(preview('/15', '消耗:5'), *single)]*2+[preview(*single)]*60, received(235), after=['challenge'])
+        self.assertEqual(game.keys, ['vine_claim'])
+        # 只有分开的按钮或图标字符时，仍算没有文字。
+        page = preview(None, '消耗:5')
+        page.words += [('－', 895, 601, 26), ('＋', 1030, 601, 26)]
+        game = self.game(PAY, Misread(page, *single), received(235), after=['challenge'])
+        self.assertEqual(game.keys, ['vine_claim'])
+
     def test_button_and_icon_characters_beside_the_numbers_are_ignored(self):
-        fee_icon, minus, plus = ('C', 1130, 932, 26), ('－', 905, 601, 26), ('＋', 1019, 601, 26)
+        fee_icon, minus, plus = ('C', 1130, 932, 26), ('－', 895, 601, 26), ('＋', 1030, 601, 26)
         for quantity, fee, left, amount in (('8/8', '消耗:40', 200, '40000'), ('1/15', '消耗:5', 235, '5000')):
             for extra in ((minus, plus), (fee_icon,), (minus, plus, fee_icon)):
                 with self.subTest(quantity=quantity, extra=extra):
@@ -442,6 +464,31 @@ class ClaimTests(SharesCase):
                 game.advance = lambda: (step(), setattr(game, 'hover', preview('8/8', '消耗:40', energy=energy) if game.at == 4 else None))
                 game.play()
                 self.assertNotIn('vine_claim', game.keys)
+
+    def test_energy_rising_and_falling_back_before_the_click_is_not_clicked(self):
+        # 驱动在按下前会多次复核：先看到恢复 1 点，再看到又变回去，读数不可信。
+        task, native = NS(config={'领取次数': 10}, sleep=Mock()), NS(point=None)
+        before = vine_reward.Reward('ready', '竞秘成功', 240, CLAIM_POINT, 8, 15)
+        up = vine_reward.replace(before, energy=241)
+        for hovered, clicked in (([before, before], True), ([before, up], True), ([up, up], True), ([up, before], False)):
+            with self.subTest(hovered=[v.energy for v in hovered]):
+                self.setUp()
+                samples, sent = [before]*3+list(hovered), []
+
+                def click(key, point, guard, sent=sent):
+                    guard()
+                    native.point = point
+                    try:
+                        for _ in hovered:
+                            guard()
+                    finally:
+                        native.point = None
+                    sent.append(key)
+                native.click_client = click
+                with self.assertRaises(vine_reward.RewardUncertain):       # 之后没有回执画面
+                    CLAIM(task, native, NS(assert_valid=Mock()), self.journal,
+                          lambda why=None, **k: samples.pop(0) if samples else None, Mock(), 50)
+                self.assertEqual(sent, ['vine_claim'] if clicked else [])
 
     def test_receipt_needs_two_frames_and_waits_for_the_item_count(self):
         blank = Page()
