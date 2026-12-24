@@ -14,7 +14,7 @@ from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMet
 from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE, host_input_ready
-from src.daily_flow.camera_turn import hotel_turn_delta
+from src.daily_flow.camera_turn import check_run, check_view_turn
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, scale_point, supported_size, unsupported_reason
@@ -399,9 +399,6 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('历练视角方向、步长或尺寸不明')
         return self._turn_relative(round(step/divisor), guard)
 
-    def hotel_turn(self, direction, guard):
-        return self._turn_relative(hotel_turn_delta(direction), guard)
-
     def hotel_turn_step(self, step, guard):
         """按相对步长分片平滑转动旅馆视角；每片<=60且间隔20ms落入引擎线性区，撞边先安全回位再续发。"""
         if type(step) is not int or step == 0 or abs(step) > 1600 or not supported_size(self.size):
@@ -462,6 +459,25 @@ class LiveInput(PynputInteraction):
             if i + 1 < len(chunks):
                 time.sleep(.016)
         return 'turned'
+
+    def view_turn(self, units, guard):
+        """发一次横移转视角，右正左负；按着方向键跑动时也能用。
+
+        单独一次横移转多少度只跟移动量有关。隔得太近的几次会被游戏当成甩鼠标而放大，两次之间至少隔 .05 秒。
+        """
+        check_view_turn(units, self.size)
+        import win32con
+        self.point = None
+        guard()
+        self.clickable()
+        middle = self.size[0]//2, self.size[1]//2
+        home = win32gui.ClientToScreen(self.target, middle)
+        if tuple(self.capture.get_abs_cords(*middle)) != home:
+            raise RuntimeError('坐标不一致')
+        if win32gui.WindowFromPoint(home) != self.target:
+            raise blocked('游戏画面中央被遮挡，未转动视角。', middle)
+        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, units, 0, 0, 0)
+        win32api.SetCursorPos(home)  # 游戏只认横移量；光标放回游戏中央，不留在别的窗口上
 
     def hotel_steer(self, step, guard):
         """按住 W 走门期间的轻量单次水平纠偏（<=60），无 sleep 阻塞。"""
@@ -647,15 +663,14 @@ class LiveInput(PynputInteraction):
             self._click_tol = 0
             self.point = None
 
-    def hotel_reverse_step(self, guard):
-        LiveInput._guarded_activity_keys(self, ('s',), .12, guard, None)
-
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         elif keys in (('f',), ('1',), ('2',), ('3',)):
             allowed = (seconds == .06 and release_when is None
                        or keys == ('f',) and seconds == 2.2 and callable(release_when))  # QTE 按住
+        elif keys == ('esc',):
+            allowed = seconds == .06 and release_when is None
         elif keys in (('a',), ('d',)):
             allowed = seconds == .12 and release_when is None
         elif keys == ('s',):
@@ -667,6 +682,17 @@ class LiveInput(PynputInteraction):
         if not allowed:
             raise RuntimeError('不支持的操作')
         LiveInput._guarded_activity_keys(self, keys, seconds, guard, release_when)
+
+    def run(self, keys, seconds, guard, release_when):
+        """按住方向键跑到 release_when 成立或时间到；横着、斜着跑都不带动镜头。"""
+        check_run(keys, seconds, release_when)
+        self.point = None
+        guard()
+        self._wait_keys_clear(guard)
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
+            raise RuntimeError('检测到手动按键，停止活动输入')
+        from src.daily_flow.key_runtime import hold_keys
+        hold_keys(self._key_controller, keys, seconds, guard, release_when)
 
     def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
