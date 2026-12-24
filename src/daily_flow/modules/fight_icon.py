@@ -1,17 +1,22 @@
 """目标行「击败所有敌人：0/2」：左侧的红底交叉剑证明在战斗，右侧两个数字相同证明已打完。
 
 街头揭发和剧情里的战斗没有倒计时，靠图标确认目标是「击败敌人」。图标不透明，模板只取圆内，不含会变的背景。
-最后一个敌人倒下后图标还会留约 2 秒，所以另看数字。不认具体是几，只比较斜杠两边的字形。"""
+最后一个敌人倒下后图标还会留约 2 秒，所以另看数字。cleared 不认具体是几，只比较斜杠两边的字形；两位数由 full 读文字。"""
+import re
 from pathlib import Path
+from unicodedata import normalize
 
 import numpy as np
 
 BOX = (20, 235, 90, 308)  # 1080p 坐标
 SCORE = .70  # 实测 4K 原图及其缩成 2K、1K：战斗中 0.73～1.00，其余约 2600 张最高 0.49
+RED = 20  # 图标范围内红色比蓝、绿的平均值至少高这么多；实测真图标 33 以上
 SLASH = .65  # 斜杠不在原位（两位数、别的文字、被特效盖住）就不判断
 SAME = .75   # 两个字形的相似度：相同 0.76 以上，不同最高 0.68（3 和 5）
 STROKE = .40  # 对齐后单个笔画的最大差：相同多在 0.30 以下，不同 0.48 以上；1/4、3/8 靠它分开
 SIMPLE = .60
+LINE = (72, 250, 338, 294)  # 图标右边的目标文字和数字，四周留出随画面浮动的几像素
+INK = 200
 _ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
 _cache = {}
 
@@ -31,7 +36,14 @@ def _locate(frame):
     if icon is None:
         return None
     x, y, r, b = BOX
-    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(frame[y:b, x:r, :3], icon, cv2.TM_CCOEFF_NORMED))
+    area = frame[y:b, x:r, :3]
+    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED))
+    if score < SCORE:
+        # 火光和红色滤镜把背景染得和红底图标差不多，彩色比对会掉到 0.47；只看三个颜色里最暗的一个仍有 0.70 以上。
+        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area.min(2), icon.min(2), cv2.TM_CCOEFF_NORMED))
+        blue, green, red = area[at[1]:at[1]+icon.shape[0], at[0]:at[0]+icon.shape[1]].mean((0, 1))
+        if red-max(blue, green) < RED:
+            return None
     return (x+at[0], y+at[1]) if score >= SCORE else None
 
 
@@ -64,6 +76,25 @@ def cleared(frame):
         return False
     gap = cv2.blur(_spread(right[y:y+20, x:x+13])-_spread(left), (3, 3))
     return float(np.abs(gap[1:-1, 1:-1]).max()) <= STROKE
+
+
+def full(frame, task):
+    """目标行读作「击败……：10/10」这类两边相同的数字时返回该数字，「9/10」和读不出时为 None。
+
+    最后一击的闪光会盖住交叉剑约 1 秒，字仍读得清，所以不看图标。读一次约 40 毫秒，只在倒计时消失后使用。"""
+    import cv2
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    x, y, r, b = LINE
+    line = frame[y:b, x:r, :3]
+    strokes = cv2.morphologyEx(line.min(2), cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8))
+    if np.count_nonzero(strokes > 45) < INK:
+        return None  # 演出时整行都没有，不必读
+    words = task.ocr(frame=cv2.resize(line, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
+                     threshold=.85, log=False, screenshot=False) or ()
+    text = normalize('NFKC', ''.join(w.name for w in sorted(words, key=lambda w: w.x)))
+    count = re.search(r'击败.*?(\d+)/(\d+)$', ''.join(text.split()))
+    return count[1] if count and count[1] == count[2] != '0' else None
 
 
 def simple_mode(frame):

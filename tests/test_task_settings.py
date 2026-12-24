@@ -98,10 +98,10 @@ class LayoutTests(unittest.TestCase):
         vine_plan = __import__('src.daily_flow.modules.vine_plan', fromlist=['POLICY_OPTION'])
         must = {
             'DailyUnifiedTask': ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', combat.ATTACK,
-                                 combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], '保存执行报告',
+                                 combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.FINISH, '保存执行报告',
                                  tr.RATE, tr.BUDGET, tr.RESERVE, tr.energy_refill.LIMIT, '总超时（秒）'],
-            'CombatTask': [combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
-            'TrainingTask': [combat.ATTACK, tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
+            'CombatTask': [combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
+            'TrainingTask': [combat.ATTACK, combat.FINISH, tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
             'CoffeeTask': ['当前关为末关', '总超时（秒）'],
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',

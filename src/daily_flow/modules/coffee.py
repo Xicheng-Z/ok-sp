@@ -37,13 +37,20 @@ def _stage(frame, task):
     return stages[0] if len(stages) == 1 else None
 
 
+def _daily_tab_text(frame, task):
+    return (callable(getattr(task, 'ocr', None))
+            and read_region_words(frame, task, 64, 90, 296, 156) == ('日常营业',))
+
+
 def _business(frame, find, task, *, expected=None):
     # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页。
-    daily = find('active', 64, 74, 296, 169)
+    lit = frame[101:142, 113:234, :3].mean() > 165
+    # 4K、2K 缩小后笔画比识别图细，整块差一点不到 0.90。白底标签上完整读出「日常营业」同样算选中。
+    daily = lit and (find('active', 64, 74, 296, 169) or _daily_tab_text(frame, task))
     peak = find('peak_tab', 311, 79, 518, 164, .87)
     theory = find('stage', 526, 192, 841, 314)
     peak_title = find('peak_title', 1232, 185, 1532, 305)
-    if daily and not (peak or peak_title) and frame[101:142, 113:234, :3].mean() > 165:
+    if daily and not (peak or peak_title):
         current = LAST if theory else _stage(frame, task)
         if expected is not None and current != expected:
             # 下一关只能是列表中确实亮起、名称相符的紧邻关卡。
@@ -148,7 +155,8 @@ def _selections(frame, slots):
     for c, r in slots:
         x, y = 1549+145*c, 225+226*r
         # 圆形选中环、方形勾选框都比空白框亮，动画中间态不操作。
-        count = (frame[y-14:y+14, x-14:x+14, :3].min(axis=2) > 142).sum()
+        # 金色反光一明一暗，蓝色分量常掉到 142 以下；绿色分量选中时一直有 350 点以上，没选中不到 60 点。
+        count = (frame[y-14:y+14, x-14:x+14, 1] > 142).sum()
         if count >= 205:
             selected.add((c, r))
         elif count > 50:

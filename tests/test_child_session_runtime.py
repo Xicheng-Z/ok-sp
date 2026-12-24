@@ -271,25 +271,33 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         driver = adapter.foreground_input()
         client.state["cursor_client"] = [960, 540]
         guard = Mock()
+        def turned():
+            return [kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"]
         self.assertEqual(driver.training_turn("right", guard), "turned")
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move_relative"], [{"dx": 500, "dy": 0}])
+        self.assertEqual(turned(), [959, 41])
+        driver.view_turn(-2400, guard)
+        self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0}), ("move", {"x": 960, "y": 540})])
+        looks = iter((False, True))
+        driver.run(("w", "d"), 6, guard, lambda: next(looks))
+        self.assertEqual([kw["key"] for cmd, kw in client.calls if cmd == "key_down"], ["w", "d"])
+        self.assertEqual(client.state["down"], [])
         client.state["cursor_client"] = [10, 540]
-        before = client.names().count("move_relative")
-        original_move = client.call
-        def move_to(cmd, **kw):
-            result = original_move(cmd, **kw)
-            if cmd == "move":
-                client.state["cursor_client"] = [kw["x"], kw["y"]]
-            return result
-        client.call = move_to
-        self.assertEqual(driver.training_turn("left", guard), "recentered")
-        client.call = original_move
-        self.assertEqual(client.names().count("move_relative"), before)
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move"][-1], {"x": 960, "y": 540})
-        client.state["point_clear"] = False
-        with self.assertRaises(RuntimeError):
-            driver.training_turn("right", guard)
-        client.state["point_clear"] = True
+        client.calls.clear()
+        self.assertEqual(driver.training_turn("left_far", guard), "turned")
+        self.assertEqual(turned(), [-959, -959, -959, -123])
+        self.assertEqual([cmd for cmd in client.names() if cmd.startswith("move")], ["move", "move_relative", "move"]*4)
+        self.assertTrue(all(kw == {"x": 960, "y": 540} for cmd, kw in client.calls if cmd == "move"))
+        client.calls.clear()
+        for field, why in (("point_clear", "covered"), ("cursor_at_point", "光标偏移"), ("cursor_on_game", "不在游戏客户区")):
+            client.state[field] = False
+            with self.assertRaisesRegex(RuntimeError, why):
+                driver.training_turn("right", guard)
+            client.state[field] = True
+        probe = driver._probe
+        with patch.object(driver, "_probe", side_effect=lambda x=None, y=None: dict(probe(x, y), point_clear=x == 960)):
+            with self.assertRaisesRegex(RuntimeError, "落点被遮挡"):
+                driver.training_turn("right", guard)
+        self.assertEqual(turned(), [])
         client.state["cursor_client"] = [960, 540]
         driver.training_scroll((1160, 672), guard)
         with self.assertRaisesRegex(RuntimeError, "不重复"):
@@ -297,28 +305,12 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         for bad in ((100, 100), (1160, 672.0), (1200, 672)):
             with self.assertRaises(RuntimeError):
                 adapter.foreground_input().training_scroll(bad, guard)
-        for outcome in ("left_small", "right_small", "left", "right"):
-            self.assertEqual(driver.hotel_turn(outcome, guard), "turned")
-        self.assertEqual([kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"][-4:], [-50, 50, -200, 200])
 
-    def test_hotel_sweep_and_reverse_share_guarded_backends(self):
-        from src.estate_live import LiveInput
+    def test_a_short_step_back_is_allowed_a_long_one_is_not(self):
         adapter, client, _ = make_adapter()
         driver = adapter.foreground_input()
-        host = SimpleNamespace(_turn_relative=Mock(return_value='turned'))
         guard = Mock()
-        client.state['cursor_client'] = [600, 540]
-        self.assertEqual(driver.hotel_turn('right_sweep_1000', guard), 'turned')
-        self.assertEqual(LiveInput.hotel_turn(host, 'right_sweep_1000', guard), 'turned')
-        host._turn_relative.assert_called_once_with(1000, guard)
-        self.assertEqual([kw for cmd,kw in client.calls if cmd == 'move_relative'], [{'dx':1000,'dy':0}])
-        for wrong in ('right_sweep_2000','left_sweep_-500','right_sweep_0500'):
-            before = len(client.calls)
-            with self.assertRaises(RuntimeError):
-                driver.hotel_turn(wrong, guard)
-            self.assertEqual(len(client.calls), before)
-        client.calls.clear()
-        driver.hotel_reverse_step(guard)
+        driver.activity_keys(('s',), .12, guard)
         self.assertEqual([cmd for cmd, _ in client.calls if cmd.startswith('key_')], ['key_down','key_up'])
         self.assertEqual([kw['key'] for cmd, kw in client.calls if cmd.startswith('key_')], ['s','s'])
         client.calls.clear()
@@ -331,7 +323,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         driver = adapter.foreground_input()
         client.state.update(hwnd=202, match_hwnds=[202])
         with self.assertRaisesRegex(RuntimeError, '窗口身份'):
-            driver.hotel_turn('right_sweep_500', Mock())
+            driver.view_turn(500, Mock())
         self.assertNotIn('move', client.names())
         self.assertNotIn('move_relative', client.names())
 

@@ -242,6 +242,21 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('· 启动阶段｜识别冲突：咖啡订单或选中状态变化，未点击', line)
         self.assertNotIn('冰块', line + self.shown[0].detail)
 
+    def test_one_unreadable_look_before_a_click_only_looks_again(self):
+        unread = {'page': 'unknown'}
+        half = {**self.BEANS, 'cards': ('ice', '?')}
+        for blink in (unread, {'page': 'transition'}, half):
+            with self.subTest(blink):
+                self.now, self.clicks[:] = 0., []
+                line = self.go(self.task([self.BEANS, self.BEANS, blink, self.BEANS, self.BEANS, self.BEANS, unread]))
+                self.assertEqual(self.clicks, ['activity_beans'])
+                self.assertIn('· 「冰块」之后｜页面未识别：', line)
+
+    def test_looks_that_stay_unreadable_stop_without_a_click(self):
+        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 4))
+        self.assertEqual(self.clicks, [])
+        self.assertIn('识别冲突：发送前复核未通过，没有再点击', line)
+
     def test_waiting_and_total_timeouts(self):
         self.assertIn('· 「咖啡豆与杯型」｜等待超时：画面在时限内没有变化', self.go(self.task([{'page': 'beans'}])))
         self.now = 0.
@@ -251,6 +266,15 @@ class CoffeeRunTests(unittest.TestCase):
     def test_unconfirmed_reward_is_not_submitted(self):
         line = self.go(self.task(self.paid_states(), {'领取次数': 2}, [None]))
         self.assertIn('｜未提交：领奖按钮、价格或行程未确认，本笔未提交，已核验领取 0/2', line)
+        self.assertEqual(self.clicks, [])
+        self.assertFalse(self.journal.coffee_reward().has_pending())
+
+    def test_unconfirmed_reward_names_the_item(self):
+        task = self.task(self.paid_states(), {'领取次数': 2})
+        with patch.object(coffee_reward, 'read_reward', lambda *args, why=None: why.append('空闲行程余额')):
+            line = self.go(task)
+        self.assertIn('｜未提交：领奖按钮、价格或行程未确认（空闲行程余额），本笔未提交，已核验领取 0/2', line)
+        self.assertIn('空闲行程余额', task.info['领奖前复核'])
         self.assertEqual(self.clicks, [])
         self.assertFalse(self.journal.coffee_reward().has_pending())
 
@@ -848,6 +872,8 @@ SITES = [
     ('modules/activity_nav.py', '活动导航模板不完整，请从活动现场启动', None, 'STOPPED'),
     ('modules/activity_nav.py', '未找到活动交互提示，已停止前进', None, 'UNRECOGNIZED'),
     ('modules/activity_nav.py', '活动导航按钮位置异常', None, 'CONFLICT'),
+    ('modules/hotel_roster.py', '秒没有进展，停在「', '选人页 20 秒没有进展，停在「上阵2号位（第1排第5个）」。', 'TIMEOUT'),
+    ('modules/hotel.py', '没有认出现在停在哪个画面', '没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动。', 'UNRECOGNIZED'),
     ('modules/coffee_nav.py', '，已停止以免来回横移', '纠偏后咖啡柜台越过正前方（1→2），已停止以免来回横移', 'STOPPED'),
     ('modules/coffee_nav.py', '纠偏后咖啡柜台偏差增大', '纠偏后咖啡柜台偏差增大（1→2），已停止', 'STOPPED'),
     ('modules/coffee_nav.py', '次无进展', '纠偏连续 3 次无进展（1→2），已停止', 'STOPPED'),
@@ -947,6 +973,11 @@ class ClassificationTests(unittest.TestCase):
                 self.assertIs(found.kind, module.Kind[kind])
                 self.assertNotIn('{', found.reason + found.retries)
 
+    def test_cause_of_an_aborted_round_is_the_cause_inside(self):
+        inner = '保留进度重进超时，已停止输入。'
+        self.assertEqual(failure().known_cause('第 2/3 轮中止：'+inner), failure().known_cause(inner))
+        self.assertIsNotNone(failure().known_cause(inner))
+
     def test_similar_text_is_not_guessed(self):
         for text in ('', '窗口失焦测试', '也许等待超时', '玩家说：总超时了', '已核验领取 很多'):
             self.assertIsNone(failure().known_cause(text), text)
@@ -969,6 +1000,7 @@ class WindowTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from src import overview
         self.app, self.overview = QApplication.instance() or QApplication([]), overview
+        overview.theme.stylesheet()  # 框架用到时才导入样式表；有的用例会把 ok 换成空壳，要先导入
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.journal = ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')

@@ -18,6 +18,7 @@ class CombatReadTests(unittest.TestCase):
         self.player = Player()
         self.image = np.zeros((1080, 1920, 3), dtype=np.uint8)
         self.markers = {'clock', 'objective', 'e_key', 'shift', 'q_key', 'q_lit', 'e_lit'}
+        self.asked = []
         self.dx = 0
 
     def detect(self, config=None):
@@ -25,6 +26,7 @@ class CombatReadTests(unittest.TestCase):
             self.assertTrue(0 <= x < r <= 1920 and 0 <= y < b <= 1080)
             self.assertLessEqual((r-x)*(b-y), 256000)
             key = name.removeprefix('combat_')
+            self.asked.append(key)
             if key in self.markers:
                 return (1768+self.dx, 897) if key == 'e_key' else ((x+r)//2, (y+b)//2)
         return self.player.step(self.image, SimpleNamespace(ocr=None, config=config or {}), hit)
@@ -61,6 +63,20 @@ class CombatReadTests(unittest.TestCase):
             self.markers.add(absent)
         self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon[..., ::-1]  # 同形状但不是红色
         self.assertEqual(self.detect()['page'], 'unknown')
+
+    def test_swords_are_found_when_flames_paint_the_screen_red(self):
+        import cv2
+        from src.daily_flow.modules import fight_icon
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR).astype(float)
+        for blue, green, red in ((60, 90, 235), (40, 120, 250), (90, 110, 215)):
+            with self.subTest(red=red):
+                self.image[:] = blue, green, red
+                self.assertFalse(fight_icon.visible(self.image))
+                # 实录里大招和敌人的红色滤镜：红色通道几乎全白，图标只在最暗的颜色里还看得清。
+                tinted = icon*.55+np.array((blue, green, red))*.45
+                tinted[..., 2] = np.maximum(tinted[..., 2], red)
+                self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = np.clip(tinted, 0, 255)
+                self.assertTrue(fight_icon.visible(self.image))
 
     def test_red_swords_stand_in_for_unreadable_objective_text(self):
         import cv2
@@ -129,6 +145,32 @@ class CombatReadTests(unittest.TestCase):
         self.assertEqual(combat.any_ultimate(image, 0, 0), (False, True))
         self.assertEqual(combat.any_skill(image, 0, 0), (False, True))
 
+    def test_skill_button_is_compared_with_its_key_when_the_screen_is_tinted(self):
+        import cv2
+        def draw(icon, letter, ground=40, ring=40, dx=0, beam=()):
+            image = np.full((1080, 1920, 3), (ground, ground+40, ground+80), np.uint8)
+            cv2.circle(image, (1805+dx, 882), 36, (ring,)*3, -1)
+            cv2.circle(image, (1805+dx, 882), 28, (ground,)*3, -1)
+            cv2.circle(image, (1805+dx, 882), 12, (icon, min(icon+30, 255), min(icon+60, 255)), -1)
+            if beam:
+                cv2.line(image, *beam, (175, 200, 240), 5)
+            cv2.putText(image, 'E', (1761+dx, 905), cv2.FONT_HERSHEY_SIMPLEX, .65, (letter, letter+20, letter+40), 3)
+            return image
+        for name, image, expected in (
+                ('灰姑娘大招期间整个画面偏红：图标 170，键帽字只有 118', draw(170, 118), (True, False)),
+                ('1280×720 时键帽字更暗', draw(155, 76), (True, False)),
+                ('同样的画面，冷却的灰图标', draw(120, 118), (False, True)),
+                ('正常画面里冷却的灰图标', draw(170, 215), (False, True)),
+                ('灰图标后面是亮的背景', draw(170, 118, ground=110, ring=125), (False, True)),
+                ('一道光斜着穿过灰图标', draw(60, 118, beam=((1765, 842), (1845, 922))), (False, True)),
+                ('一道光横着穿过灰图标', draw(60, 118, beam=((1765, 882), (1845, 882))), (False, True)),
+                ('一道光从灰图标旁边擦过', draw(60, 118, beam=((1765, 870), (1845, 878))), (False, True)),
+                ('火光盖住灰图标和圆盘边缘', draw(200, 118, ground=190, ring=190), (False, False)),
+                ('没有键帽字，不是战斗界面', draw(170, 0), (False, True))):
+            with self.subTest(name):
+                self.assertEqual(combat.any_skill(image, 0, 0), expected)
+        self.assertEqual(combat.any_skill(draw(170, 118, dx=-60), -60, 0), (True, False))
+
     def test_lit_skill_is_repeated_only_when_allowed_and_spaced(self):
         for recast, expected in ((True, 3), (False, 1)):
             decision, count = combat.Decision(), 0
@@ -163,6 +205,7 @@ class CombatReadTests(unittest.TestCase):
     def test_confirmed_objective_end_outweighs_remaining_combat_hud(self):
         self.draw_lights()
         self.assertTrue(self.detect()['ultimate_ready'])
+        self.markers.remove('clock')  # 打完时倒计时先消失，其余战斗画面还在
         self.markers.add('objective_done')
         result = self.detect()
         self.assertEqual(result['page'], 'settlement')
@@ -170,6 +213,34 @@ class CombatReadTests(unittest.TestCase):
         self.markers.remove('objective_done')
         self.markers.add('objective_done_2')
         self.assertEqual(self.detect()['page'], 'settlement')
+
+    def test_done_marks_are_compared_only_after_the_countdown_is_gone(self):
+        self.draw_lights()
+        self.assertEqual(self.detect()['page'], 'combat')
+        self.assertFalse(set(self.asked) & set(combat.DONE_MARKS))
+        self.markers.remove('clock')
+        self.detect()
+        self.assertTrue(set(combat.DONE_MARKS) <= set(self.asked))
+
+    def test_objective_count_is_read_as_text(self):
+        from src.daily_flow.modules import fight_icon
+        seen = []
+        def read(text):
+            def ocr(frame, **_):
+                seen.append(frame.shape[:2])
+                return [SimpleNamespace(name=part, x=x) for x, part in text]
+            return fight_icon.full(self.image, SimpleNamespace(ocr=ocr))
+        self.assertIsNone(read([(8, '击败所有敌人：10/10')]))
+        self.assertEqual(seen, [])  # 整行没有笔画就不读
+        self.image[258:282, 78:280:6] = 220
+        for text, count in (('击败所有敌人：10/10', '10'), ('击败所有敌人: 3 / 3', '3'), ('击败所有敌人：９/９', '9'),
+                            ('击败所有敌人：9/10', None), ('击败所有敌人：1/10', None), ('击败所有敌人：10/1', None),
+                            ('击败所有敌人：0/1', None), ('击败所有敌人：0/0', None), ('击败所有敌人：', None),
+                            ('收集线索：3/3', None), ('10/10', None), ('', None)):
+            with self.subTest(text):
+                self.assertEqual(read([(8, text)]), count)
+        self.assertEqual(read([(400, '10/10'), (8, '击败所有敌人：')]), '10')  # 分成两段时按左右顺序拼接
+        self.assertIsNone(fight_icon.full(self.image, SimpleNamespace(ocr=None)))
 
     def test_both_layouts_and_alt_icon(self):
         for self.dx in (0, 60):
