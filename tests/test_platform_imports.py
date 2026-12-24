@@ -27,7 +27,7 @@ NEEDS_PLATFORM = {
     'src.estate_reader': 'OK 模板',
     'src.read_daily': 'OK 模板',
     'src.offline': 'OK 与 Qt 本地工具界面',
-    'src.overview': 'Qt',
+    'src.overview': 'OK 界面组件与 Qt',
     'src.preview': 'OK 调试界面与 Qt',
     'src.tasks.ActivityTask': 'OK BaseTask',
     'src.tasks.AutoEstateTask': 'OK BaseTask、psutil、pywintypes',
