@@ -700,7 +700,7 @@ class TrainingQueueTests(Training):
 
     def test_round_prefix_does_not_hide_a_known_cause(self):
         line = self.queue([(A, 3), (B, 1)], self.drift(), budget=240)
-        self.assertIn('自动历练 · 第 1 项 实战锻炼｜识别冲突：战后精力与预算基线不一致', line)
+        self.assertIn('自动历练 · 第 1 项 实战锻炼｜识别冲突：战后精力与入场基线不一致（应剩 210，实读 203），未提交领取', line)
         self.assertIn('在游戏内核对精力', line)
 
     def test_failure_between_items_names_the_next_item(self):

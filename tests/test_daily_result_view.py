@@ -234,9 +234,10 @@ class DailyTaskDisplayTests(unittest.TestCase):
         return [(k, v) for k, v in self.task.info.items() if k == RESULT_COUNTS or k.startswith(RESULT_PREFIX)]
 
     def test_unauthorised_training_is_shown_between_mail_and_roam(self):
+        # 保留主线的授权门槛：未允许消耗精力时，历练不进入调度但显示跳过原因。
         self.task.config['保存执行报告'] = False
         self.task.run()
-        self.assertNotIn('training', self.seen[0])  # 未授权历练仍不进入调度。
+        self.assertNotIn('training', self.seen[0])
         self.assertEqual(self.rows(), [
             (RESULT_COUNTS, '已完成 2 · 已跳过 1 · 未开始 1 · 待核验 0 · 未完成 0'),
             (RESULT_PREFIX + '城市地产', '已完成'),

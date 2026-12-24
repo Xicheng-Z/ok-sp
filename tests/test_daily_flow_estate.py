@@ -101,8 +101,10 @@ class FakeExecutor:
 class FakeEstateRun:
     last_income_status_only = None
 
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False,
+                 keep_menu=False):
         FakeEstateRun.last_income_status_only = income_status_only
+        self.keep_menu = keep_menu
         self.finished = False
         self.home = False
         self.pending = None
@@ -281,9 +283,9 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         with patch('src.daily_flow.modules.estate._read_estate',
                    side_effect=lambda *_: window.next_image()):
             task.run()
-        self.assertEqual(driver.sent, [CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.sent, [CITY, '地产', INCOME, ESC, ESC])
         self.assertEqual(driver.confirmations, [INCOME])
-        self.assertEqual(window.view.page, HOME)
+        self.assertEqual(window.view.page, MENU)
         self.assertEqual(emit.call_args.args[1].items[0].value, 'completed')
 
     def test_unstable_or_invalid_menu_does_not_send_input(self):
