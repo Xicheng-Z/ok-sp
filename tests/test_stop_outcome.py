@@ -831,7 +831,7 @@ class VineTests(RunCase):
         self.assertIn('红藤秘弈 · 本轮结束｜已核验：', line)
         self.assertEqual(self.shown, [])
         line = self.claim(['price'])
-        self.assertIn('｜未提交：标价或份数与单笔 5 点不符', line)
+        self.assertIn('｜未提交：标价与份数不符（每份 5 点）', line)
         self.assertIn('已核验领取 0/1', line)
         line = self.claim([before]*4 + [None]*30, vine_reward.RewardUncertain)
         self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
@@ -1081,7 +1081,7 @@ class KnownTextTests(unittest.TestCase):
         '…，未点击，停止操作': ['新手牌已确认，但抬起的牌不是本程序所选，未点击，停止操作',
                        '剩余次数与已确认新手牌不一致（出牌 3、弃牌 2，确认时 4、2），未点击，停止操作'],
         '红藤领奖…。已核验领取 …/…，已核验消耗 … 点空闲行程': [
-            '红藤领奖未提交：标价或份数与单笔 5 点不符。已核验领取 0/1，已核验消耗 0 点空闲行程'],
+            '红藤领奖未提交：标价与份数不符（每份 5 点）。已核验领取 0/1，已核验消耗 0 点空闲行程'],
         '本次任务总时限已到：从启动算起已 … 秒，上限 … 秒…': [
             '本次任务总时限已到：从启动算起已 900 秒，上限 900 秒；当前步骤：等待计分与新手牌',
             '本次任务总时限已到：从启动算起已 7203 秒，上限 7200 秒（已是最大值）；当前步骤：局内商店'],

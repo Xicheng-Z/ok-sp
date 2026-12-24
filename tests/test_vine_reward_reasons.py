@@ -304,9 +304,10 @@ class ReadReasonTest(unittest.TestCase):
         fee = (1140, 907, 1295, 957)
         from src.daily_flow.modules import vine_skip
         for quantity, action, price, code in (
-                ('2/3', None, '消耗:10', 'price'),
-                # 多份预览本身即不符，标价暂缺也不当作可复读后按默认数量领取。
-                ('2/3', None, '', 'price'),
+                # 多份预览（#230）：份数与标价相符但页面其他证据不成立、标价不符、标价暂缺，都不领取。
+                ('2/3', None, '消耗:10', 'unstable'),
+                ('2/3', None, '消耗:15', 'price'),
+                ('2/3', None, '', 'price_missing'),
                 ('1/3', None, '消耗:15', 'price'),
                 ('1/3', None, '', 'price_missing'),
                 ('', None, '', 'price_missing'),

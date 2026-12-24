@@ -58,10 +58,10 @@ class VineTests(unittest.TestCase):
         self.assertNotIn('click', read('结算', '红藤尽头'))
 
     def test_success_with_multiple_rewards_never_uses_default_quantity(self):
-        with patch.object(vine, '_text', side_effect=['竞秘成功','15/15','领取奖励']):
+        with patch.object(vine, '_text', side_effect=['竞秘成功','15/15','领取奖励','消耗:75']):
             state = vine._result(None, None, lambda *a,**kw: None)
         self.assertEqual(state['page'], 'stuck')
-        self.assertIn('15 份', state['label'])
+        self.assertIn('已选 15/15 份、标价 75 点', state['label'])
         self.assertNotIn('click', state)
 
     def test_ninth_card_can_complete_best_hand_without_selecting_more_than_five(self):

@@ -809,12 +809,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 except uncertain as error:
                     raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
                                                  f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
-                if cost != reward.COST:
+                # 红藤一次可领多份：按已核验的消耗折算份数，不按点击次数（#230）。其他玩法仍是单笔。
+                shares = cost // reward.COST if mode == 'vine' and cost > 0 and cost % reward.COST == 0 else 1
+                if cost != shares*reward.COST or shares > count-completed:
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'
                                 f'已核验消耗 {spent} 点空闲行程')
                     return f'奖励或行程未确认，已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程'
-                completed += 1
+                completed += shares
                 spent += cost
                 reward_checked = True
                 progressed()
@@ -826,7 +828,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if completed == count:
                     if mode == 'vine':
                         task.vine_paid_receipt = False
-                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}'
+                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {shares*reward.AMOUNT}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None
                 changed = monotonic()
@@ -1116,6 +1118,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     losses = 0
                 if page == 'skip_reward':
                     advancing = 'skipped'
+                    task.info_set('红藤结算', f"{state.get('preview') or '奖励预览'}，领取次数为 0，已点跳过，未领取")
                 elif page == 'exit_win':
                     advancing = 'exited'
                     # 新牌局使用新策略，但角色身份来自刚刚确认过的同一次挑战。
