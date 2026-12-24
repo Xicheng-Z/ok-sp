@@ -241,6 +241,9 @@ class LauncherCase(StartHarness):
         self.lock = qt.QLockFile.return_value
         self.opened = []
         self.on_open = None
+        self.last_input = 0.0            # 玩家最近一次键鼠操作的时间
+        sys.modules['win32api'].__dict__.update(
+            GetTickCount=lambda: int(self.desktop.now * 1000), GetLastInputInfo=lambda: int(self.last_input * 1000))
 
         def startfile(path, **options):
             self.opened.append(path)
@@ -909,7 +912,7 @@ class OutcomeTest(LauncherCase):
         self.button.on_invoke = None
         self.assertFalse(self.start())
         self.assertEqual(self.button.invoked, 1)
-        self.assertRegex(self.error(), '超时.*启动器的按钮没有变化，也没有出现游戏进程')
+        self.assertRegex(self.error(), '超时.*按钮文字没有变化，也没有出现游戏进程')
         self.assertLess(self.desktop.now, 121)
 
     def test_game_closing_after_the_click_is_reported(self):
@@ -983,8 +986,8 @@ class StageLogTest(LauncherCase):
         self.on_open = lambda: self.at(self.desktop.now + 5, lambda: self.show(custom_button()))
         self.assert_started()
         self.assert_stages(
-            '^开始$', '已请求打开启动器', '停在「启动器签名和窗口身份」：missing', '检查全部通过，进入「开始游戏」调用',
-            '调用已正常返回', '启动器有变化，等待游戏进程（启动器按钮显示「启动中」）', '已出现游戏进程',
+            '^开始（助手 v.*，以管理员身份运行：.+）$', '正在打开启动器', '已请求打开启动器', '停在「启动器签名和窗口身份」：missing', '进入「开始游戏」调用（控件类型 50025，类名 GameStatusButton）',
+            r'调用已正常返回（用时 \d+\.\d\d 秒）', '启动器有变化，等待游戏进程（按钮显示「启动中」，前台是启动器，距上次键鼠操作', '已出现游戏进程',
             '已出现游戏窗口，等待稳定', '等待 WGC 就绪', '等待连续新帧', '画面已确认，交回任务')
         self.assertFalse(any('停止' in line for line in self.stages()))
 
@@ -1051,10 +1054,155 @@ class StageLogTest(LauncherCase):
         self.button.on_invoke = None
         self.assertFalse(self.start())
         self.assertEqual(self.button.invoked, 1)
-        self.assert_stages('进入「开始游戏」调用', '调用已正常返回', '按钮仍显示「开始游戏」')
-        self.assert_stop('超时', '按钮仍显示「开始游戏」', '已调用')
-        self.assertRegex(self.error(), '按钮没有变化')
-        self.assertEqual(sum('按钮没有变化' in text for text in self.notices()), 1)
+        self.assert_stages('进入「开始游戏」调用', '调用已正常返回', '按钮文字未变化')
+        self.assert_stop('超时', '按钮文字未变化', '已调用')
+        self.assertRegex(self.error(), '按钮文字没有变化')
+        self.assertEqual(sum('按钮文字没有变化' in text for text in self.notices()), 1)
+
+    def after_call(self, change, timeout=30):
+        self.start_world(timeout=timeout)
+        self.show(custom_button())
+        self.button.on_invoke = change
+        self.assertFalse(self.start())
+        self.assertEqual(self.button.invoked, 1)
+        self.assertFalse(any('按钮文字未变化' in line for line in self.stages()), self.stages())
+
+    def test_popups_after_the_call_are_not_called_unchanged(self):
+        """按钮文字没变，但启动器弹出了登录、更新等窗口：不能当作调用没有效果。"""
+        root = lambda: self.world.windows[MAIN]
+        cases = {
+            '启动器另有 1 个窗口': lambda: self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='登录', front=True),
+            '界面内有模态弹窗': lambda: root().tree.children.append(Element(modal=True)),
+            '主窗口被禁用': lambda: setattr(root(), 'enabled', False),
+        }
+        with self.subTest('主窗口关闭，只剩更新窗口'):
+            self.after_call(lambda: (self.world.add(501, TAPTAP_EXE, pid=MAIN + 1000, title='更新', front=True),
+                                     self.world.windows.pop(MAIN)))
+            self.assert_stages('正常返回', '启动器有弹窗或其他窗口（前台是.*启动器另有 1 个窗口，原来的窗口已关闭')
+        for fact, change in cases.items():
+            with self.subTest(fact):
+                self.after_call(change)
+                self.assert_stages('正常返回', f'启动器有弹窗或其他窗口（按钮显示「开始游戏」，前台是.*{fact}')
+                self.assertRegex(self.error(), '出现了弹窗或其他窗口')
+                self.assertTrue(any('出现了弹窗' in text for text in self.notices()))
+
+    def test_launcher_state_after_the_call(self):
+        def close():
+            self.world.windows.clear()
+            self.world.processes.clear()
+
+        def rebuild():
+            close()
+            self.world.add(510, TAPTAP_EXE, Element('', 50032, '', custom_button()), front=True)
+
+        def fail():
+            self.button.children[0].on_read = Mock(side_effect=OSError(5, 'D:/secret'))
+        cases = [
+            (close, '启动器窗口已关闭（前台是.*原来的窗口已关闭', '启动器窗口已关闭'),
+            (rebuild, '启动器窗口已关闭（.*出现了新的启动器窗口', '启动器窗口已关闭'),
+            (fail, '读不到启动器界面（.*界面读取出错 .*Error 0x00000005', '读不到启动器界面'),
+            (lambda: self.world.windows[MAIN].tree.children.clear(), '没有相关按钮（前台是启动器', '已没有这个按钮'),
+            (lambda: setattr(self.button, 'CurrentIsEnabled', False), '启动器有变化.*按钮不可用', '没有出现游戏窗口'),
+            (lambda: setattr(self.world.windows[MAIN], 'iconic', True), '启动器有变化.*启动器已最小化', '没有出现游戏窗口'),
+            (lambda: setattr(self.button.children[0], 'name', '更新中'), '启动器有变化.*按钮显示「更新中」', '没有出现游戏窗口'),
+        ]
+        for change, stage, message in cases:
+            with self.subTest(stage):
+                self.after_call(change)
+                self.assert_stages('正常返回', stage)
+                self.assertRegex(self.error(), message)
+                self.assertNotIn('secret', ''.join(self.logs))
+
+    def test_front_window_is_noted_when_the_label_stays(self):
+        self.show(custom_button())
+        self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='x', cls='Chrome_WidgetWin_1')
+        self.button.on_invoke = lambda: setattr(self.world, 'front', TAPTAP)
+        self.assertFalse(self.start())
+        self.assert_stages('按钮文字未变化.*前台是TapTap')
+
+    def test_failing_process_query_after_the_call_is_noted(self):
+        self.show(custom_button())
+        self.button.on_invoke = lambda: setattr(
+            sys.modules['psutil'], 'process_iter', Mock(side_effect=sys.modules['psutil'].Error('x')))
+        self.assertFalse(self.start())
+        self.assert_stages('正常返回', '（读取出错 PsError')
+
+    def test_old_details_do_not_stay(self):
+        """之前的拦截原因不会留在之后的阶段里。"""
+        self.show(custom_button(), front=False)
+        self.at(5, lambda: setattr(self.world, 'front', MAIN))
+        self.button.on_invoke = lambda: self.at(5, lambda: setattr(self.world, 'game_process', True))
+        self.assertFalse(self.start())
+        self.assert_stages('background（前台是', '^已出现游戏进程，等待游戏窗口（距上次键鼠操作')
+
+    def test_other_controls_do_not_count_as_the_button(self):
+        """调用之后只看相关按钮，界面上别处同名的文字不算。"""
+        self.start_world(timeout=30)
+        self.show(custom_button(), TAPTAP_EXE, Element(PLAY, 50020, 'QLabel'), Element(PLAY, 50025, 'QWidget'))
+        self.button.on_invoke = lambda: self.world.windows[MAIN].tree.children.remove(self.button)
+        self.assertFalse(self.start())
+        self.assert_stages('正常返回', '没有相关按钮')
+
+    def test_manual_click_can_be_told_from_a_slow_launcher(self):
+        for manual, seconds in ((True, r'[01]'), (False, r'\d\d')):
+            with self.subTest(manual=manual):
+                self.start_world(timeout=60)
+                self.show(custom_button())
+                self.button.on_invoke = None
+
+                def react():
+                    self.button.children[0].name = '启动中'
+                    if manual:
+                        self.last_input = self.desktop.now
+                self.at(20, react)
+                self.assertFalse(self.start())
+                self.assert_stages('按钮文字未变化', f'按钮显示「启动中」，前台是启动器，距上次键鼠操作 {seconds} 秒')
+        del sys.modules['win32api'].GetLastInputInfo
+        self.assertEqual(game_start._idle(), '键鼠操作时间未知')
+
+    def test_log_is_capped(self):
+        self.show(custom_button('启动中'))
+        text, dots = self.button.children[0], [0]
+
+        def animate():
+            dots[0] += 1
+            text.name = '启动中' + '.' * (dots[0] % 4)
+        text.on_read = animate
+        self.assertFalse(self.start())
+        self.assertLess(len(self.stages()), 8, self.stages())
+        self.assertEqual(sum('按钮当前显示' in text for text in self.notices()), 1)
+        self.start_world()
+        self.show(custom_button('更新'))
+        wait, flips = self.ctrl.exit_event.wait, [0]
+
+        def flap(seconds):
+            wait(seconds)
+            flips[0] += 1
+            self.world.front = MAIN if flips[0] // 4 % 2 else HELPER
+        self.ctrl.exit_event.wait = flap
+        self.assertFalse(self.start())
+        self.assertLess(len(self.stages()), 12)
+        self.assertGreater(int(re.search(r'省略重复 (\d+) 行$', self.stages()[-1])[1]), 50)
+
+    def test_log_total_is_capped_but_the_call_is_always_written(self):
+        log, lines = game_start.StartLog(), []
+        with patch.object(game_start.StartLog, 'write', lambda self, text: lines.append(text)):
+            for i in range(200):
+                log('阶段' + chr(0x4E00 + i))
+            self.assertEqual((len(lines), log.skipped), (60, 140))
+            log('调用', True)
+            log('之后')
+        self.assertEqual(lines[-2:], ['调用', '之后'])
+
+    def test_hidden_label_is_not_clicked(self):
+        def hidden_rect(label):
+            label.CurrentBoundingRectangle = SimpleNamespace(left=0, top=0, right=0, bottom=0)
+        for hide in (hidden_rect, lambda label: setattr(label, 'CurrentIsOffscreen', True)):
+            self.start_world(timeout=20)
+            self.show(custom_button())
+            hide(self.button.children[0])
+            self.assert_no_click('被遮挡')
+            self.assert_stages('停在「文字可见」：covered（按钮上的文字不可见）')
 
     def test_manual_click_after_a_call_without_effect_continues(self):
         self.show(custom_button())
@@ -1067,7 +1215,7 @@ class StageLogTest(LauncherCase):
         self.button.on_invoke = lambda: setattr(self.button.children[0], 'name', '启动中')
         self.assertFalse(self.start())
         self.assertRegex(self.error(), '已点击「开始游戏」，但没有出现游戏窗口')
-        self.assert_stop('超时', '启动器有变化，等待游戏进程（启动器按钮显示「启动中」）', '已调用')
+        self.assert_stop('超时', '启动器有变化，等待游戏进程（按钮显示「启动中」', '已调用')
 
     def test_unclear_call(self):
         self.show(custom_button())
@@ -1135,7 +1283,67 @@ class StageLogTest(LauncherCase):
         self.start_world(shortcut=False)
         (self.folder / '白银之城.url').unlink()
         self.assertFalse(self.start())
-        self.assert_stop('出错（RuntimeError）', '开始', '未调用')
+        self.assert_stop('出错（没有可用的 TapTap 桌面快捷方式）', '正在打开启动器', '未调用')
+
+    def test_early_failures_have_their_own_reason(self):
+        def native():
+            self.world.exe(NATIVE_EXE)
+            self.manager.config['pc_full_path'] = str(self.world.exe(
+                'SilverPalaceLauncherCN/Silver Palace/SilverPalace/Binaries/Win64/' + GAME_EXE))
+
+        def bad_signature():
+            native()
+            self.world.unsigned.add(self.folder / NATIVE_EXE)
+
+        def unfinished():
+            native()
+            self.world.signature_error = 2
+
+        def refused():
+            def fail():
+                raise OSError(1155, 'no application', 'D:/secret')
+            self.on_open = fail
+
+        def two_games():
+            path = self.game_path
+            sys.modules['ok.util.win32_window'].find_all_visible_windows = lambda: [
+                (hwnd, 'SilverPalace', GAME_EXE, path) for hwnd in (GAME, GAME)]
+        cases = {
+            '另一个助手正在启动游戏': lambda: setattr(self.lock.tryLock, 'return_value', False),
+            '启动器签名未通过': bad_signature, '没能完成启动器签名核验': unfinished,
+            'OSError 0x00000483': refused, '有多个游戏窗口': two_games,
+        }
+        for why, change in cases.items():
+            with self.subTest(why):
+                self.start_world()
+                change()
+                self.assertFalse(self.start())
+                self.assertRegex(self.stages()[-1], '^停止，来源：出错（' + why)
+                self.assertNotIn('secret', ''.join(self.logs))
+        with self.subTest('TapTap 未接受'):
+            with self.assertRaises(game_start.StartError) as caught:
+                game_start.request_start(self.folder, (), lambda url: False)
+            self.assertEqual(caught.exception.why, 'TapTap 未接受启动请求')
+
+    def test_first_stop_source_is_kept(self):
+        """取消之后程序又退出，仍记为用户取消。"""
+        self.show(custom_button('更新'))
+
+        def native_cancelled():
+            if self.cancelled:
+                self.ctrl.exit_event.is_set = lambda: True
+            return self.cancelled
+        self.ctrl._cancelled = native_cancelled
+        real = game_start._run_uia
+
+        def cancel(inspect):
+            self.cancelled = True
+            return real(inspect)
+        self.button.children[0].name = PLAY
+        with patch.object(game_start, '_run_uia', cancel):
+            self.assertFalse(self.start())
+        self.assert_stop('用户取消', '', '未调用')
+        self.assertEqual(self.button.invoked, 0)
 
     def test_timeout_itself_asks_ok_to_cancel(self):
         """日志里的 cancel_start requested 由超时处理触发，不能当作玩家取消的证据。"""
@@ -1277,6 +1485,13 @@ class DiagnosticTest(LauncherCase):
             QueryInterface=lambda _: queried.append(1) or SimpleNamespace())  # 没有 Invoke 方法
         self.assertIn('结论：全部通过', self.report())
         self.assertTrue(queried)
+
+    def test_failing_process_query_is_reported(self):
+        self.show(custom_button())
+        sys.modules['psutil'].process_iter = Mock(side_effect=sys.modules['psutil'].Error('x'))
+        text = self.report()
+        self.assertIn('停在：查询游戏进程（PsError）', text)
+        self.assertIn('游戏进程在运行：未知', text)
 
     def test_running_game_is_reported_first(self):
         self.world.game_process = True

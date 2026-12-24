@@ -16,6 +16,7 @@ import time
 
 from src import game_start
 from src.child_session_agent import LAUNCHER_EXES, LAUNCHER_TITLE
+from src.config import VERSION
 
 WAIT_SECONDS = 8
 CONTROL_TYPES = {50000: '按钮', 50006: '图片', 50020: '文字', 50025: '自定义', 50026: '分组',
@@ -44,6 +45,8 @@ def run_steps():
     lines += [f'  通过：{step}' for step in (gate.steps if gate.passed else gate.steps[:-1])]
     if gate.passed:
         return lines + ['  结论：全部通过，启动时会调用一次「开始游戏」。本次没有调用']
+    if not gate.steps:
+        return ['启动流程检查：没有进行', f'  停在：查询游戏进程（{error}）']
     why = '，'.join(part for part in (error or gate.state, gate.detail) if part)
     return lines + [f'  停在：{gate.steps[-1]}（{why}）', '  后面的检查没有进行',
                     f'  说明：{"读取启动器界面出错" if error else gate.reason}']
@@ -129,14 +132,14 @@ def report():
     import win32gui
     import win32process
 
-    try:
-        admin = _mark(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        admin = '未知'
     front = win32gui.GetForegroundWindow()
     rows = candidates()
-    lines = [f'ok-sp 启动器诊断（只读）；以管理员身份运行：{admin}；'
-             f'游戏进程在运行：{_mark(game_start._game_process_present())}；候选窗口：{len(rows)} 个',
+    try:
+        running = _mark(game_start._game_process_present())
+    except Exception:
+        running = '未知'
+    lines = [f'ok-sp 启动器诊断（只读）；助手 {VERSION}；以管理员身份运行：{game_start.is_admin()}；'
+             f'游戏进程在运行：{running}；候选窗口：{len(rows)} 个',
              *run_steps()]
     for number, (hwnd, title, cls, exe, named) in enumerate(rows, 1):
         checked = game_start.trusted_native_launcher(exe) if named else False

@@ -344,7 +344,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from ok.core.events import communicate
     from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
-    from src.game_start import LauncherPlay, StartLog, request_start
+    from src.game_start import LauncherPlay, StartError, StartLog, _error_name, is_admin, request_start
+    from src.config import VERSION
     from src.resolution import RESIZE_TO, supported_size, unsupported_reason
     from src.startup_resize import (BLOCKED, READY, RESIZE, StartupResize, auto_resize_enabled,
                                     release_enforced_size, requested_size)
@@ -400,7 +401,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             return None
         changed = '游戏客户端已变化，已取消本次启动。请确认窗口后重新点击开始。'
         if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
-            raise RuntimeError(changed)
+            raise StartError(changed, '游戏客户端已变化')
         try:
             target = Window.identify(match[0])
         except AspectMismatch as exc:
@@ -410,7 +411,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             return None
         if confirmed and (target.pid, target.started, target.path) != (
                 confirmed.pid, confirmed.started, confirmed.path):
-            raise RuntimeError(changed)
+            raise StartError(changed, '游戏客户端已变化')
         if (target.title, target.path) != (match[1], match[3]):
             return None
         # 短暂失联和尺寸变化只重置稳定计时，不解除本次启动的绑定。尺寸不受支持的可能是启动初期的
@@ -435,8 +436,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             window.try_resize_to(list(RESIZE_TO))
         current = verify_client(_visible_game())
         if current is None:
-            raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
+            raise StartError('调窗后无法确认游戏窗口，请重新点击开始。', '调窗后游戏窗口消失')
         sizing.resized(current.size, time.monotonic(), stable_for)
+
+    def find_window():
+        try:
+            return _visible_game()
+        except RuntimeError as exc:
+            raise StartError(str(exc), '有多个游戏窗口') from exc
 
     def notify(message):
         communicate.notification.emit(message, '白银之城启动', False, True, 'start', None, None)
@@ -465,22 +472,22 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return True
 
     try:
-        log('开始')
+        log(f'开始（助手 {VERSION}，以管理员身份运行：{is_admin()}）')
         if cancelled():
             return False
         listener = keyboard.Listener(win32_event_filter=watch_f10)
         listener.start()
         listener.wait()
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
-        original = _visible_game()
+        original = find_window()
         sizing = StartupResize(requested_size(og), lambda: auto_resize_enabled(og), launched=original is None)
         match = original
         if original is None:
             lock = _start_lock()
             locked = lock.tryLock(0)
             if not locked:
-                raise RuntimeError('另一个助手正在等待白银之城，未重复启动。')
-            match = _visible_game()
+                raise StartError('另一个助手正在等待白银之城，未重复启动。', '另一个助手正在启动游戏')
+            match = find_window()
             if match is None and not cancelled():
                 play = LauncherPlay(not_before=getattr(controller, '_oksp_last_play', -999.0) + 20, log=log)
                 if time.monotonic() - getattr(controller, '_oksp_last_launch', -999.0) < 20:
@@ -490,6 +497,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     message = '官方启动器已打开。'
                     log('启动器已打开，没有重复拉起')
                 else:
+                    log('正在打开启动器')
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
                         desktop, psutil.process_iter(['name']), dispatch,
@@ -509,7 +517,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 stopped_by = '超时'
                 raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
             sizing.check_deadline(now)
-            match = _visible_game()
+            match = find_window()
             if not match and play and confirmed is None:
                 follow_launcher(now)
             elif not match and confirmed is not None:
@@ -557,7 +565,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                             current_window = getattr(manager, 'hwnd_window', None)
                             if (getattr(current_window, 'hwnd', 0) == target.hwnd
                                     and _capture_ready(getattr(manager, 'capture_method', None), current_window)
-                                    and verify_client(_visible_game()) == target):
+                                    and verify_client(find_window()) == target):
                                 if time.monotonic() >= deadline:
                                     stopped_by = '超时'
                                     raise RuntimeError('等待白银之城超时，未运行任务。')
@@ -586,7 +594,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return False
     except (RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error) as exc:
         if not cancelled():
-            stopped_by = stopped_by or f'出错（{type(exc).__name__}）'
+            stopped_by = stopped_by or f'出错（{getattr(exc, "why", None) or _error_name(exc)}）'
             controller.cancel_start()  # OK 在这里写 cancel_start requested，超时和出错也会写，不代表玩家取消
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
@@ -597,7 +605,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             lock.unlock()
         if stopped_by != '无':
             called = '已调用' if play and play.attempted else '未调用'
-            log.write(f'停止，来源：{stopped_by or "未知"}；最后阶段：{log.last}；「开始游戏」{called}')
+            skipped = f'；省略重复 {log.skipped} 行' if log.skipped else ''
+            log.write(f'停止，来源：{stopped_by or "未知"}；最后阶段：{log.last}；「开始游戏」{called}{skipped}')
 
 
 def install_game_start(app):
