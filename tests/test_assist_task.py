@@ -56,11 +56,179 @@ class AssistTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '普攻释放失败'):
             self.run_twice(Probe(RuntimeError('普攻释放失败，停止战斗任务')))
 
+    def test_failed_story_click_waits_for_the_mouse_instead_of_switching_off(self):
+        class Story(Probe, module.StoryAssist):
+            _stuck_tick = None
+            log_info = lambda self, text: None
+            run = lambda self: module.StoryAssist.run(self)
+        with patch.object(module, 'last_input_tick', return_value=100) as tick, \
+                patch.object(module, 'player_idle', return_value=5), patch.object(module, 'f10_down', return_value=False):
+            task = Story(RuntimeError('点击目标被遮挡，停止点击。'))
+            for _ in range(6):
+                task.run()
+            self.assertEqual((task.engaged, task.info['状态']), (1, module.NUDGE))  # 没动鼠标就不再空点
+            tick.return_value, task.error = 200, None
+            for _ in range(2):
+                task.run()
+            self.assertEqual((task.engaged, task.info['状态']), (2, '完'))
+            with self.assertRaisesRegex(RuntimeError, '释放'):
+                task.error = RuntimeError('按键释放失败')
+                for _ in range(2):
+                    task.run()
+
+    def test_qte_is_taken_on_first_sight(self):
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen = module.StoryAssist.seen
+        task = Story()
+        with patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module.qte, 'find', return_value=(600, 720)):
+            self.assertTrue(task.seen(None))
+        self.assertEqual(task._hits, 1)  # run 再加一次就够两次
+
+    def test_unfinished_qte_is_left_alone_until_the_disc_is_gone(self):
+        """真的跑 qte.play：放弃后外层再来多少轮都不接手，圆盘确认消失后才认下一个。"""
+        qte, now, shown, pressed = module.qte, [0.], [True], []
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen, run = module.StoryAssist.seen, module.StoryAssist.run
+
+            def engage(self, native, lease):
+                self.engaged += 1
+                def keys(names, seconds, guard, release_when=None):
+                    pressed.append(names)
+                    now[0] += seconds
+                    if release_when:  # 按住时照常看画面
+                        release_when()
+                return qte.play(self, SimpleNamespace(activity_keys=keys), lambda: None, lambda: None, (600, 720))
+        task = Story()
+        self.addCleanup(setattr, qte, '_left', None)
+        with patch.object(qte, 'monotonic', lambda: now[0]), patch.object(qte, 'yellow', return_value=False), \
+                patch.object(qte, 'find', side_effect=lambda _: (600, 720) if shown[0] else None), \
+                patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module, 'player_idle', return_value=5), patch.object(module, 'f10_down', return_value=False):
+            def rounds(count):
+                for _ in range(count):
+                    task.run()
+                    now[0] += .15
+            rounds(1)
+            self.assertEqual((task.engaged, task.info['状态']), (1, qte.GIVE_UP))
+            count = len(pressed)
+            rounds(20)
+            self.assertEqual((task.engaged, len(pressed)), (1, count))
+            shown[0] = False
+            rounds(1)  # 只是被火光盖住一下
+            shown[0] = True
+            rounds(3)
+            self.assertEqual(task.engaged, 1)
+            shown[0] = False
+            rounds(5)
+            shown[0] = True
+            rounds(1)
+            self.assertEqual(task.engaged, 2)
+
+    def test_story_ends_only_after_control_is_back(self):
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            seen, engage = module.StoryAssist.seen, module.StoryAssist.engage
+            run_loop = lambda self, *_, **__: 1
+        task, now = Story(), [0.]
+        with patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control, \
+                patch.object(module.qte, 'find', new=lambda _: None):
+            def watch(shown, able, seconds):
+                button.return_value, control.return_value = (1. if shown else 0., None), able
+                for _ in range(int(seconds*5)):
+                    task.seen(None)
+                    now[0] += .2
+            for _ in range(2):  # 两小段剧情，中间黑屏或无按钮过场很久
+                task.engage(None, None)
+                watch(False, False, 80)
+                watch(False, True, 1)  # 只闪了一下可操作的画面
+                watch(True, False, 1)
+                self.assertNotIn('状态', task.info)
+            watch(False, True, 3)
+            self.assertEqual(task.info.pop('状态'), '剧情结束，跳过 2 次')
+            watch(False, True, 10)
+            self.assertNotIn('状态', task.info)  # 只说一次
+
     def test_f10_while_waiting_pauses_for_good(self):
         task = Probe()
         self.assertEqual(self.run_twice(task, f10=(True, True)), (False, False))
         task.executor.pause.assert_called()  # 暂停后 OK 不再调用触发器，松开 F10 也不会接手
         self.assertEqual(task.engaged, 0)
+
+
+class AutoPlayTests(unittest.TestCase):
+    def clicks(self, sights, mode=None, touch_at=None):
+        """sights：每帧 (右上角剧情按钮在不在, 圆形按钮状态)。返回点了哪些目标。touch_at：玩家从这时起在操作。"""
+        import numpy as np
+        from src.tasks import StoryTask as story_task
+        class Over(Exception):
+            pass
+        now, current, clicked = [0.], [None], []
+        frames = iter(sights)
+        def next_frame():
+            now[0] += .1
+            current[0] = next(frames, None)
+            if current[0] is None:
+                raise Over
+            return np.zeros((1080, 1920, 3), np.uint8)
+        task = SimpleNamespace(config={story_task.MODE: mode or story_task.AUTO}, executor=None, next_frame=next_frame,
+                               info_set=lambda *a: None, sleep=lambda s: None, notification=lambda *a, **k: None)
+        native = SimpleNamespace(size=(1920, 1080), check=lambda: None,
+                                 click_client=lambda name, point, guard: clicked.append(name))
+        with patch.object(story_task, 'monotonic', lambda: now[0]), \
+                patch.object(story_task, 'check_task_runtime'), patch.object(story_task, 'FrameGate') as gate, \
+                patch.object(story_task.story, 'skip_button', lambda f: (1. if current[0][0] else 0., (1840, 78))), \
+                patch.object(story_task.story, 'auto_button', lambda f: (current[0][1], (1735, 78))), \
+                patch.object(story_task.story, 'option_key', lambda f: (0., None)):
+            if hasattr(story_task, 'qte'):
+                gate_find = patch.object(story_task.qte, 'find', lambda f: None)
+                gate_find.start()
+                self.addCleanup(gate_find.stop)
+            gate.return_value.accept = lambda frame, *a, **k: frame
+            try:
+                story_task.StoryTask.run_loop(task, native, SimpleNamespace(assert_valid=lambda: None), lost_after=2.,
+                                               player_acting=lambda: touch_at is not None and now[0] >= touch_at)
+            except Over:
+                pass
+            except RuntimeError as error:
+                self.assertIsNotNone(touch_at)
+                self.assertTrue(any(word in str(error) for word in module.YIELD))
+                clicked.append('让开')
+        return clicked
+
+    def test_player_input_before_a_story_click_yields_without_clicking(self):
+        from src.tasks import StoryTask as story_task
+        for mode, name in ((story_task.SKIP, 'story_skip'), (story_task.AUTO, 'story_auto')):
+            self.assertIn(name, self.clicks([(True, 'off')]*5, mode))
+            # 第一帧已看到按钮，等第二帧确认时玩家动了：不点，直接让开
+            self.assertEqual(self.clicks([(True, 'off')]*5, mode, touch_at=.1), ['让开'])
+
+    def test_resident_story_passes_player_input_to_the_loop(self):
+        seen = []
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            engage = module.StoryAssist.engage
+
+            def run_loop(self, native, lease, lost_after=None, player_acting=None):
+                seen.append(player_acting())
+                watch.touched = True
+                seen.append(player_acting())
+                return 0
+        watch = SimpleNamespace(touched=False)
+        with patch.object(module, 'PlayerInput') as listener:
+            listener.return_value.__enter__.return_value = watch
+            Story().engage(None, None)
+        self.assertEqual(seen, [False, True])
+
+    def test_auto_play_is_clicked_only_while_the_story_is_on_screen(self):
+        self.assertEqual(self.clicks([(True, 'off')]*5), ['story_auto'])
+        # 剧情已经离开，2 秒等待期内同一位置出现相似的圆形按钮：不点
+        self.assertEqual(self.clicks([(True, 'on')]*5 + [(False, 'off')]*40), [])
 
 
 class PlayerInputTests(unittest.TestCase):

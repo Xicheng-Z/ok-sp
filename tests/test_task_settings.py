@@ -22,6 +22,7 @@ AUTO = '自动历练'
 
 try:
     from src.daily_flow.modules import combat, training_options, training_run as tr
+    from src.daily_flow.modules.training_goal import GOAL, ONLY
 except ModuleNotFoundError as error:
     if error.name != 'numpy':
         raise
@@ -64,7 +65,7 @@ def first_screen():
     return {
         'DailyUnifiedTask': [AUTO],
         'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
-        'TrainingTask': [tr.TARGET, tr.ALLOW, tr.RATE],
+        'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数'],
         'HotelTask': [hotel, '旅馆自动选人', '旅馆选牌策略'],
@@ -96,7 +97,7 @@ class LayoutTests(unittest.TestCase):
         must = {
             'DailyUnifiedTask': ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', combat.ATTACK,
                                  combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], '保存执行报告',
-                                 tr.RATE, tr.BUDGET, tr.RESERVE, '总超时（秒）'],
+                                 tr.RATE, tr.BUDGET, tr.RESERVE, tr.energy_refill.LIMIT, '总超时（秒）'],
             'CombatTask': [combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
             'TrainingTask': [combat.ATTACK, tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
             'CoffeeTask': ['当前关为末关', '总超时（秒）'],
@@ -554,7 +555,9 @@ class OffscreenFormTests(unittest.TestCase):
     def test_standalone_training_shows_two_level_dropdowns_without_scrolling_past_combat(self):
         task, form = self.form('TrainingTask')
         shown = self.visible(form)
-        self.assertEqual(shown[:5], [tr.TARGET, training_options.DEFAULT_GROUP, tr.ALLOW, tr.RATE, ADVANCED])
+        self.assertEqual(shown[:8], [tr.TARGET, training_options.DEFAULT_GROUP, GOAL, ONLY, tr.ALLOW, tr.RATE,
+                                     tr.energy_refill.LIMIT, ADVANCED])
+        self.assertEqual((task.config[GOAL], task.config[ONLY]), (True, False))
         self.assertNotIn(combat.ATTACK, shown)
 
 

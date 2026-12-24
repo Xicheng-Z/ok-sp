@@ -36,6 +36,7 @@ MANUAL_TASKS = (
 # 实时辅助：开着就一直看画面，出现对应场景才动手。默认都不开。
 ASSIST_TASKS = (
     ('src.tasks.AssistTask', 'CombatAssist'),
+    ('src.tasks.AssistTask', 'StoryAssist'),
 )
 
 
@@ -111,6 +112,18 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
             and all(type(n) is int for n in resolution) and resolution in ((1920, 1080),)):
         raise ValueError('子会话当前仅开放已核对的 1920×1080 分辨率')
     return {'resolution': tuple(resolution)}
+
+
+def child_selected(device_manager) -> bool:
+    """当前截图方式是否为子会话。默认启动没有子会话配置，总是 False。"""
+    return (bool(getattr(device_manager, 'child_session_config', None))
+            and device_manager._active_capture() == 'ChildSession')
+
+
+def host_input_ready(device_manager) -> bool:
+    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。默认启动总是 True。"""
+    return (not child_selected(device_manager) and getattr(device_manager, '_ok_switch_failed', False) is not True
+            and getattr(device_manager, '_ok_switch_seq', 0) == getattr(device_manager, '_ok_switch_applied_seq', 0))
 
 
 def config_from_env() -> dict:

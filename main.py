@@ -11,9 +11,6 @@ def create_app(config):
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
     from src.windows import configure
-    if config.get('child_session'):
-        from src.child_session_runtime import install as install_child_session
-        install_child_session()
     from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
@@ -24,8 +21,8 @@ def create_app(config):
     from src.template_scale import install as install_template_scale
     install_template_scale()
     config['global_configs'] = [ConfigOption(
-        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
-        description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False},
+        description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
                      '红藤重新识别次数': {'min': 1, 'max': 5},
                      '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
@@ -34,15 +31,17 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
-    if config.get('child_session'):
-        from src.child_session_runtime import prepare_device_manager
-        prepare_device_manager(app.device_manager)
     if first:
         options = app.global_config.get_config(basic_options)
         options['Start/Stop'] = 'None'
         options['Auto Resize Game Window'] = False
         options[CREATE_DESKTOP_SHORTCUT] = False
         options[CREATE_START_MENU_SHORTCUT] = False
+    if config.get('child_session') and app.task_executor is not None:  # 安装路径不支持时 OK 不建执行器
+        from src.child_session_runtime import activate_initial_capture, prepare_child_app, prepare_device_manager
+        prepare_child_app(app)
+        prepare_device_manager(app.device_manager)
+        activate_initial_capture(app.device_manager)
     return app
 
 
