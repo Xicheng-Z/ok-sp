@@ -52,7 +52,11 @@ def step(frame, task, hit):
     hud = hit('hud_h', 310, 25, 365, 88, threshold=.84)
     if title or pin:
         # 左侧活动和右侧详情须同时指向临河区咖啡工坊。按钮按下或地图切换时文字变暗。
-        if hud or not (title and pin and hit('coffee_nav_location', 1341, 106, 1630, 160)):
+        # 4K、2K 窗口里字距和识别图不同，左侧这行和地区行整块都只有 0.905 上下，差一点就不传送，所以再直接读字。
+        from src.daily_flow.ocr import PLACE_LINE, region_is
+        if hud or not (title and (pin or region_is(frame, task, (112, 250, 250, 292), '咖啡工坊'))
+                       and (hit('coffee_nav_location', 1341, 106, 1630, 160)
+                            or region_is(frame, task, PLACE_LINE, '爵区莫戈街临河区'))):
             return None
         travel = hit('coffee_nav_travel', *AREAS['travel'])
         if travel and (frame[962:1018, 1520:1710, :3].min(axis=2) > 177).sum() >= 300:

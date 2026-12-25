@@ -31,3 +31,12 @@ def _words(part, task):
     crop = cv2.resize(part, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     words = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
     return tuple(''.join(normalize('NFKC', w.name).split()) for w in words or ())
+
+
+# 地图右侧详情的地区行：从定位图标右边读起；下边不含那行装饰小字，它在 2K 窗口里会多读出一个「L08」。
+PLACE_LINE = 1412, 112, 1640, 151
+
+
+def region_is(frame, task, area, text):
+    """这一块读出来只有 text 一行。识别图差一点不到门槛时再看一眼用，不降门槛；没有文字识别时算没读到。"""
+    return callable(getattr(task, 'ocr', None)) and read_region_words(frame, task, *area) == (text,)

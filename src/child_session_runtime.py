@@ -1480,7 +1480,8 @@ TITLE_LOAD_TIMEOUT = 120.0
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
-                     'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.AutoEstateTask')
+                     'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.StreetHuntTask',
+                     'src.tasks.AutoEstateTask')
 
 
 def _task_needs_title_entry(task):

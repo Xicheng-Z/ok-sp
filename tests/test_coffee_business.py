@@ -78,6 +78,22 @@ class BusinessTest(unittest.TestCase):
         self.frame[101:142, 113:234] = 60    # 没选中的标签是黑底，读出文字也不算
         self.assertNotIn('click', self.step('daily', 'start'))
 
+    def test_dark_daily_tab_is_read_when_its_picture_scores_just_below(self):
+        """实机 1280×720：打开时停在峰值营业，变暗的「日常营业」整块只有 0.88，切不回日常营业。"""
+        peak = 'daily', 'peak_tab', 'peak_title', 'start'
+        self.frame[105:138, 368:468] = 220
+        self.task.ocr = Mock(return_value=[NS(name='日常营业')])
+        view = self.step(*peak)
+        self.assertEqual((view['page'], view['label']), ('stage', '切换至日常营业'))
+        self.assertTrue(119 <= view['click'][0] <= 238 and 101 <= view['click'][1] <= 146)
+        for words in ([], ['峰值营业'], ['日常']):
+            self.task.ocr.return_value = [NS(name=w) for w in words]
+            self.assertNotIn('click', self.step(*peak))
+        self.task.ocr.return_value = [NS(name='日常营业')]
+        self.assertNotIn('click', self.step('daily', 'peak_tab', 'start'))
+        self.frame[105:138, 368:468] = 60    # 峰值营业没亮着：页面还在切换
+        self.assertNotIn('click', self.step(*peak))
+
     def test_list_title_is_read_when_a_small_window_shifts_its_letters(self):
         """实机 1280×720：列表开着，标题「咖啡工坊」整块只有 0.87，等了 18 秒停下。"""
         self.frame[101:142, 113:234] = 220
