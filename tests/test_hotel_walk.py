@@ -264,7 +264,7 @@ class TurnTest(unittest.TestCase):
             room = next(r for r in sim.cases() if r.name == name)
             for heals in (True, False):
                 with self.subTest(room=name, heals=heals):
-                    self.rate.known = False
+                    self.rate.__init__()
                     if at:
                         self.rate.learn(1, sim.RATE)
                     result = sim.run(replace(room, jump=at, heals=heals), rate=self.rate)
@@ -272,6 +272,18 @@ class TurnTest(unittest.TestCase):
                     self.assertLessEqual(result.seconds, 14)
                     if not at:                    # 走到一半才碰的，剩下的路可能不用再转
                         self.assertAlmostEqual(self.rate.value, sim.RATE*(1 if heals else 4.2), delta=.001)
+
+    def test_rates_met_before_are_used_at_once(self):
+        """30 帧时恢复动作常常不管用，比例在两种之间变来变去。两种都量定过以后，转一下就认得出，不再花时间恢复。"""
+        room = next(r for r in sim.cases() if r.name == '第 2 间打完朝左看')
+        for start, now in ((1, 4.2), (4.2, 1)):
+            with self.subTest(start=start):
+                self.rate.settled = [sim.RATE, 4.2*sim.RATE]
+                self.rate.learn(1, start*sim.RATE)
+                result = sim.run(replace(room, gain=now, heals=False), rate=self.rate)
+                self.assertTrue(result.passed, result.reason)
+                self.assertFalse([u for action, u in result.calls if action == 'turn' and abs(u) == 2])
+                self.assertAlmostEqual(self.rate.value, now*sim.RATE, delta=.001)
 
     def test_one_measurement_for_door_and_thing(self):
         for room in (sim.hall('空房间直走', gain=4.2), sim.with_thing('退房离店', 3, 5, gain=4.2)):

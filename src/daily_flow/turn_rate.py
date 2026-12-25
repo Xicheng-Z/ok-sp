@@ -21,9 +21,14 @@ TOP, BOTTOM, LEFT, RIGHT = 60, 480, 380, 1800       # 只比这一块：没有�
 
 
 class TurnRate:
-    """现在每个鼠标单位转多少度。known 表示这次运行里量过。"""
+    """现在每个鼠标单位转多少度。known 表示这次运行里量过；settled 是以前先恢复、再量定的几种比例。"""
     def __init__(self):
-        self.value, self.known = START, False
+        self.value, self.known, self.settled = START, False, []
+
+    @property
+    def usual(self):
+        """现在的比例就是以前量定过的某一种。"""
+        return any(abs(self.value/v-1) < .15 for v in self.settled)
 
     def units(self, degrees):
         """要转 degrees 度该发多少单位，右正左负。"""
@@ -97,16 +102,19 @@ def calm(native, guard, wait=time.sleep):
 def measure(native, picture, guard, wait=time.sleep, *, steady=True):
     """站着不动时先让游戏恢复，再原地转一小下、转回来，量出比例记进 TURN。量不出来返回 False，比例不变。
 
-    30 帧时有一半恢复不了，还在放大就再来，最多三次；最后仍在放大，也已经按放大后的比例量好，照样转得准。
+    30 帧时常常恢复不了，好好的也可能被弄成放大。所以还在放大就再来，最多三次；最后仍在放大，也已经按放大后的
+    比例量好，照样转得准。现在记着的是量定过的比例时，先不恢复、只量一下，还是某一种量定过的就接着用。
     picture() 取一张刚截到的 1920×1080 画面。页面被挡住时返回 None，立即停止测量。
     steady 为 False 时不恢复，只量刚才那一下是按什么比例转的。一次约 1.4 秒。"""
-    for _ in range(3 if steady else 1):
-        if steady:
+    for i in range(0 if TURN.usual or not steady else 1, 4 if steady else 1):       # 0 是先只量一下
+        if i:
             calm(native, guard, wait)
         if not _probe(native, picture, guard, wait):
             return False
-        if TURN.value < FASTEST:
+        if TURN.usual or i and TURN.value < FASTEST:
             break
+    if steady and not TURN.usual:
+        TURN.settled.append(TURN.value)
     return True
 
 

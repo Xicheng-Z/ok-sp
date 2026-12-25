@@ -751,14 +751,14 @@ def _walk(native, see, guard, walker, note, wait):
             return None
         expected = units*rate.value
         angle = turn_rate.turned(before, after)
-        # 差得多，多半是玩家刚碰过鼠标。先按这一下实际转的记账，下一步再恢复、重新量。
+        # 差得多，多半是玩家刚碰过鼠标。先按这一下实际转的记账；不是量定过的比例，下一步再恢复、重新量。
         if angle is None and abs(expected) <= 25:
+            rate.known = False
             after = measure(steady=False)
-            ready = rate.known = False
+            ready = rate.known = rate.known and rate.usual
             return after
         if angle is not None and abs(angle-expected) > max(1.5, .2*abs(expected)):
-            rate.learn(units, angle)
-            ready = rate.known = False
+            ready = rate.known = rate.learn(units, angle) and rate.usual
         return after
 
     def turn(before, units):

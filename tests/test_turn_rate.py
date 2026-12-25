@@ -106,6 +106,24 @@ class TurnTest(unittest.TestCase):
             self.assertTrue(tr.measure(self, lambda: view(self.yaw), lambda: None, lambda t: None))
             self.assertEqual(steps.count(tr.PROBE), 1)
 
+    def test_settled_rates(self):
+        """记着的是量定过的比例：先只量一下，还是量定过的某一种就不恢复。记着的不是，或量出来都不像，才去恢复。"""
+        for value, now, calms in ((.0064, .0064, 0), (.0064, .027, 0), (.015, .027, 3), (.0064, .054, 3)):
+            with self.subTest(value=value, now=now), patch.object(tr, 'TURN', tr.TurnRate()):
+                tr.TURN.settled = [.0064, .027]
+                tr.TURN.learn(1, value)
+                self.yaw, steps = 0., []
+
+                def move(units, guard):
+                    steps.append(units)
+                    self.yaw += units*now
+
+                self.view_turn = move
+                self.assertTrue(tr.measure(self, lambda: view(self.yaw), lambda: None, lambda t: None))
+                self.assertAlmostEqual(tr.TURN.value, now, delta=.03*now)
+                self.assertEqual(sum(abs(s) == 2 for s in steps)//len(CALM), calms if now == .054 else min(calms, 1))
+                self.assertEqual(len(tr.TURN.settled), 3 if now == .054 else 2)
+
     def test_measure_what_just_happened(self):
         steps = []
         self.view_turn = lambda units, guard: steps.append(units)
