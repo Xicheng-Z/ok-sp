@@ -209,7 +209,7 @@ class UpdateNoticeTests(unittest.TestCase):
         self.api.update_to_version = lambda version, exit_event: package_update._package_plan(folder, package, version, 5)
         results = []
         self.card._update_finished.connect(results.append)
-        self.wait_for(self.card.check_button.click)  # 更新失败后，框架要先检查一次才能再点「更新」
+        self.check()
         installed = [(ssl.PEM_cert_to_DER_cert(root.read_text()), 'x509_asn', True) for root in windows]
         urllib.request.install_opener(None)
         with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), patch.dict(os.environ, no_proxy='*'), \
@@ -246,8 +246,9 @@ class UpdateNoticeTests(unittest.TestCase):
                     successful, _ = self.update_from(url, windows=roots, bundled=roots[0])
                 self.assertFalse(successful)
                 self.assertEqual(requests, [])
-                self.assertIn(update_notice.CERTIFICATE_TIP, self.card.status_label.text())
+                self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
                 self.assertNotIn('SSL', self.card.status_label.text())
+                self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
                 self.assertIn('CERTIFICATE_VERIFY_FAILED', logged.output[-1])
         self.assertFalse(self.card.download_button.isHidden())
         with patch('ok.ui.qt.about.UpdateCard.QDesktopServices') as desktop:
@@ -261,6 +262,15 @@ class UpdateNoticeTests(unittest.TestCase):
             self.wait_for(self.card.update_button.click)
         self.api.update_to_version.assert_called_once()
         self.assertIn('HTTP Error 404', self.card.status_label.text())
+        self.assertFalse(self.card.notes_edit.text())
+
+    def test_manual_check_is_tried_again_and_explained_too(self):
+        self.api.get_version_list.side_effect = RuntimeError('[SSL: CERTIFICATE_VERIFY_FAILED]')
+        with self.assertLogs('ok', 'ERROR'):
+            self.wait_for(self.card.check_button.click)
+        self.assertEqual(self.api.get_version_list.call_count, 2)
+        self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
+        self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
 
     def test_launcher_or_checkout_does_not_fetch(self):
         self.api.is_package_install.return_value = False

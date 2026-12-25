@@ -6,9 +6,11 @@ from types import SimpleNamespace
 
 log = logging.getLogger('ok')
 RELEASES = 'https://github.com/Xicheng-Z/ok-sp/releases/latest'
-CERTIFICATE_TIP = ('没能确认更新网站的身份（证书没通过验证）。可能是代理、加速器或杀毒软件换掉了证书，或电脑日期不对，'
-                   '处理后点「检查更新」再试。还不行就点「下载」，用浏览器从发布页下载新版。'
-                   '有 Mirror酱 CDK 的也可以在下面换更新源。')
+CERTIFICATE_FAILED = '更新网站的证书没有通过验证'
+CERTIFICATE_HELP = r"""• 可能是代理、加速器或杀毒软件换掉了证书，也可能是电脑日期不对，处理后再试一次。
+• 有 Mirror酱 CDK 的，可以在下面换更新源。
+• 还不行就点「下载」，用浏览器从发布页下载新版，解压到新文件夹，不要覆盖旧的。
+• 设置和记录在旧文件夹的 data\apps\ok-sp\working\configs，退出助手后复制到新文件夹的同一位置。"""
 
 
 def _with_bundled_roots(operation):
@@ -30,16 +32,16 @@ def _with_bundled_roots(operation):
 
 
 def _verified(operation):
-    """证书没通过时多认一份根证书再试一次，还不行才换成玩家看得懂的说明。别的错误照旧。"""
+    """证书没通过时多认一份根证书再试一次，还不行才报给玩家。别的错误照旧。"""
     for attempt in (operation, lambda: _with_bundled_roots(operation)):
         try:
             return attempt()
         except Exception as exc:
-            if 'CERTIFICATE_VERIFY_FAILED' not in str(exc):
+            if 'CERTIFICATE_VERIFY_FAILED' not in str(exc):  # PyAppify 只留下文字，没有原来的错误类型
                 raise
-            log.warning('更新网站的证书没有通过验证，%s', exc)
+            log.warning('%s，%s', CERTIFICATE_FAILED, exc)
             error = exc
-    raise RuntimeError(CERTIFICATE_TIP) from error
+    raise RuntimeError(CERTIFICATE_FAILED) from error
 
 
 def _check(about):
@@ -115,9 +117,15 @@ def install(window):
             return
         card.update_to_selected_version()
 
+    def explain(result):
+        if result[1] == CERTIFICATE_FAILED:
+            card._set_notes(CERTIFICATE_HELP)
+
     # 手动检查和更新都经过框架的这一个后台入口。
     background = card._run_in_background
     card._run_in_background = lambda operation, *args: background(lambda: _verified(operation), *args)
+    card._versions_loaded.connect(explain)
+    card._update_finished.connect(explain)
     card.download_url = RELEASES  # 检查或更新失败时，框架会在提示旁边显示「下载」
     window._startup_update_check = check_once
     card.new_version_available.disconnect(window._show_new_version_toast)
