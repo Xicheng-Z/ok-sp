@@ -88,6 +88,23 @@ class FreeSouvenirTests(TestCase):
         self.frame[976:1000, 1679:1699] = 28
         self.labels[(1660,955,1790,1019)] = ('F','确认')
 
+    def test_blank_hints(self):
+        self.labels.clear()
+        bottom = (560, 840, 1360, 1060)
+        for action, box, expected in (
+                (special.blank_overlay_action, bottom, special.BLANK_CONTINUE),
+                (special.event_continue, bottom, special.EVENT_CONTINUE),
+                (special.bonus_continue, (800, 850, 1120, 930), special.BONUS_CONTINUE)):
+            if action == special.bonus_continue:
+                self.labels[820, 255, 1100, 335] = ('Bonus',)
+            for hint in ('点击空白处关闭', '点击空自处关闭', '点击空白区域关闭', '点击空自区域关闭',
+                         '点击空白处继续', '点击空自处继续', '点击任意处关闭', '暴击率提升点击空自处关闭'):
+                self.labels[box] = (hint,)
+                self.assertEqual(action(self.frame, self.task), expected, (action, hint))
+            for hint in ('点击空自处查看', '点击空自处关闲', '点去空自处关闭', '点击空自外关闭', '点击空处关闭'):
+                self.labels[box] = (hint,)
+                self.assertIsNone(action(self.frame, self.task), (action, hint))
+
     def test_event_overlay_needs_dismiss_prompt_or_obtained_title(self):
         self.labels.clear()
         self.assertIsNone(special.event_continue(self.frame,self.task))
