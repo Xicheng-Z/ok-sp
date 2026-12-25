@@ -2,6 +2,7 @@
 from sys import exc_info
 from threading import Event, Lock, Timer
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import numpy as np
 from src.daily_flow.modules import fight_icon, finisher, qte
@@ -845,9 +846,16 @@ def _controller(native, guard, on_attempt=None):
     return controller
 
 
+class Attack(NamedTuple):
+    """轮到普攻时，调用方指定的按键。长按和左键普攻共用同一个松键计时器。"""
+    key: str
+    label: str
+    hold: bool = False
+
+
 def send_action(native, flag, guard, *, on_attempt=None):
     from src.daily_flow.key_runtime import hold_keys
-    key, seconds = KEYS[flag]
+    key, seconds = (flag.key, .05) if isinstance(flag, Attack) else KEYS[flag]
     hold_keys(_controller(native, guard, on_attempt), (key,), seconds, guard)
 
 
@@ -863,6 +871,7 @@ class AttackHold:
         self.restart_at = 0
         self.renew_until = 0
         self.cursor_covered = None
+        self.button = 'left'
 
     def start(self, native, guard):
         from time import monotonic
@@ -880,7 +889,7 @@ class AttackHold:
                 return False
             self.renew_until = 0
             controller = _controller(native, guard)
-            device, code = controller('left')
+            device, code = controller(self.button)
             self.cursor_covered = getattr(controller, 'cursor_covered', None)
             release = lambda: device.release(code)
             expired = Event()
@@ -985,10 +994,11 @@ def _hotel_handoff(frame, task):
 
 
 def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
-               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False, person=None):
+               allow_manual_skills=True, hotel=False, lost_after=None, untimed=False, person=None, choose_attack=None):
     """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。
 
-    untimed、lost_after 只供实时辅助：也接无倒计时战斗；战斗画面消失 lost_after 秒算打完。"""
+    untimed、lost_after 只供实时辅助：也接无倒计时战斗；战斗画面消失 lost_after 秒算打完。
+    只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。"""
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate
@@ -1157,6 +1167,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             options = task.config
             if hotel or not allow_manual_skills:
                 options = dict(options, **{'大招 Q': False, '技能 E': False})
+            if choose_attack is not None:
+                options = dict(options, **{ATTACK: True})
             if hotel:
                 options[OPTIONAL['dodge']] = read_dodge
             # OK 的 sleep/next_frame 可能等到恢复后才返回。长时间断帧前的识别不能作第二帧依据。
@@ -1182,7 +1194,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
                     task.info_set(label, shown_prompts[flag])
-            if action != 'attack':
+            if action == 'attack' and choose_attack is not None:
+                action = choose_attack(frame, state, now)
+            custom = isinstance(action, Attack)
+            button = action.key if custom and action.hold else 'left' if action == 'attack' else None
+            if not button or button != attack_hold.button:
                 attack_hold.stop()
             if state['page'] == 'combat':
                 if not entered:
@@ -1250,9 +1266,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
 
                 started = False
                 try:
-                    if action == 'attack':
+                    if button:
                         if person is not None and person.take_click():
                             attack_hold.stop()
+                        attack_hold.button = button
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)
@@ -1263,9 +1280,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if cover_retry.count:
                     cover_retry.clear()
                     task.info_set('窗口遮挡复核', '已恢复，继续当前战斗')
-                if action == 'attack':
-                    attacks += int(started)
-                    held_frames += 1
+                if button:
+                    if button == 'left':
+                        attacks += int(started)
+                        held_frames += 1
                     total += int(started)
                 else:
                     total += 1
@@ -1278,9 +1296,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     elif action == 'finish':
                         finishes += 1
                         task.info_set('F 追击次数', finishes)
-                if action != 'attack' or (total == 1 and started):
-                    task.info_set('上次操作意图', {'lock': '中键锁敌', 'finish': 'F 追击', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
-                                             'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
+                if not button or (total == 1 and started):  # 按住的键一场要按几百次，只记第一次
+                    task.info_set('上次操作意图', action.label if custom else {
+                        'lock': '中键锁敌', 'finish': 'F 追击', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
+                        'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
             report = evidence.report()
             if report != last_report:
                 last_report = report
