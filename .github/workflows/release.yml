@@ -22,6 +22,7 @@ jobs:
       sha256: ${{ steps.verified.outputs.sha256 }}
       portable: ${{ steps.portable.outputs.artifact-id }}
       extra: ${{ steps.extra.outputs.artifact-id }}
+      notes: ${{ steps.notes.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -99,7 +100,8 @@ jobs:
           path: pyappify_dist/ok-sp-win32-Windows-full-${{ env.RELEASE_TAG }}.zip
           compression-level: 0
           if-no-files-found: error
-      - name: 保存其余发布附件和说明
+      # 附件和说明分开传：一起传时，下载后的位置会随两者的公共目录变。
+      - name: 保存其余发布附件
         id: extra
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -108,8 +110,14 @@ jobs:
             pyappify_dist/ok-sp-win32-Windows-setup-*.exe
             pyappify_dist/ok-sp-win32-Windows-update.json
             pyappify_dist/SHA256SUMS.txt
-            pyappify_release_notes.md
           compression-level: 0
+          if-no-files-found: error
+      - name: 保存更新说明
+        id: notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notes-${{ github.run_attempt }}
+          path: pyappify_release_notes.md
           if-no-files-found: error
 
   parts:
@@ -151,8 +159,8 @@ jobs:
           if ($LASTEXITCODE) { throw '包内测试失败' }
 
   publish:
+    name: 复核附件，推送标签时才发布
     needs: [package, parts]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
@@ -163,6 +171,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          # 演练时取指定标签的源码来核对；推送标签时留空，就是触发发布的那个提交。
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -171,6 +181,23 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.package.outputs.extra }}
+          path: pyappify_dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.notes }}
+          path: .
+      - name: 核对附件和说明的位置
+        shell: pwsh
+        run: |
+          $names = @("ok-sp-win32-Windows-full-$env:RELEASE_TAG.zip", 'ok-sp-win32-Windows-update.json', 'SHA256SUMS.txt')
+          if ($env:RELEASE_CHANNEL -eq 'stable') {
+            $number = $env:RELEASE_TAG.Substring(1)
+            $names += "ok-sp-win32-Windows-setup-$number.exe", "ok-sp-win32-Windows-setup-$number-http-update.exe"
+          }
+          $folder = (Resolve-Path pyappify_dist).Path
+          $found = @(Get-ChildItem $folder -Recurse -Force -File | ForEach-Object { [IO.Path]::GetRelativePath($folder, $_.FullName) })
+          if (Compare-Object $names $found) { throw "附件不全或位置不对：$($found -join '，')" }
+          if (-not (Get-Item pyappify_release_notes.md).Length) { throw '更新说明是空的' }
       - name: 确认与测试包一致并复核全部附件
         shell: pwsh
         env:
@@ -178,8 +205,9 @@ jobs:
         run: |
           $archive = "pyappify_dist/ok-sp-win32-Windows-full-$env:RELEASE_TAG.zip"
           if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $env:EXPECTED) { throw '便携包摘要不符' }
-          python tools/verify_release.py --check-only pyappify_dist --version "$env:GITHUB_REF_NAME"
+          python tools/verify_release.py --check-only pyappify_dist --version "$env:RELEASE_TAG"
       - name: 发布已核对的附件
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -193,6 +221,7 @@ jobs:
             gh release create $env:GITHUB_REF_NAME --verify-tag --latest --title "ok-sp $env:GITHUB_REF_NAME 正式版" --notes-file pyappify_release_notes.md @assets
           } else { throw '发布通道不对' }
       - name: 同步到 Mirror酱
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

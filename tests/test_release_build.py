@@ -1,8 +1,10 @@
 """发布时只打一次包，四组包内测试都通过后才发布。"""
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -40,7 +42,49 @@ class WorkflowTests(unittest.TestCase):
         for item in ('stable-versions.txt', 'Copy-Item tools/release_cache.py', 'BUILD_RULES='):
             self.assertLess(self.build.index(item), switch)
         self.assertLess(switch, self.build.index('--preflight'))
-        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'", self.publish)
+        self.assertIn("ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}", self.publish)
+        # 演练也走到下载和复核，只有两个往外发的步骤限定推送标签时才运行。
+        head, *steps = re.split(r'\n(?=      - )', self.publish)
+        self.assertNotIn('if:', head)
+        limited = [step for step in steps if "\n        if: github.event_name == 'push' && github.ref_type == 'tag'\n" in step]
+        self.assertEqual(limited, steps[-2:])
+        self.assertEqual([step for step in steps if 'GH_TOKEN:' in step], limited)
+
+    def test_attachments_and_notes_are_downloaded_to_fixed_places(self):
+        def places(action, field):
+            return dict(re.findall(rf'uses: actions/{action}-artifact@\S+\n        with:\n          {field}\n'
+                                   r'          path: (\|\n(?: {12}.+\n)+|.+\n)', self.publish if action == 'download' else self.build))
+        got = places('download', r'artifact-ids: \$\{\{ needs\.package\.outputs\.(\w+) \}\}')
+        self.assertEqual({k: v.strip() for k, v in got.items()}, {'portable': 'pyappify_dist', 'extra': 'pyappify_dist', 'notes': '.'})
+        sent = places('upload', r'name: (\w+)-\$\{\{ github\.run_attempt \}\}')
+        self.assertEqual(set(sent), set(got))
+        for name, lines in sent.items():  # 同一份里的文件都在同一个文件夹，下载后不会多套一层
+            with self.subTest(name):
+                folders = {str(Path(line.strip()).parent) for line in lines.strip('|\n').splitlines()}
+                self.assertEqual(folders, {got[name].strip()})
+
+    @unittest.skipUnless(shutil.which('pwsh'), '本机没有 PowerShell 7')
+    def test_misplaced_or_missing_files_stop_before_publishing(self):
+        script = re.search(r'- name: 核对附件和说明的位置\n        shell: pwsh\n        run: \|\n((?: {10}.*\n)+)', self.publish)[1]
+        script = "$ErrorActionPreference = 'stop'\n" + re.sub(r'(?m)^ {10}', '', script)
+        name = 'pyappify_dist/ok-sp-win32-Windows-'
+        beta = [name + 'full-v1.2.3-beta.1.zip', name + 'update.json', 'pyappify_dist/SHA256SUMS.txt', 'pyappify_release_notes.md']
+        stable = [name + 'full-v1.2.3.zip', *beta[1:], name + 'setup-1.2.3.exe', name + 'setup-1.2.3-http-update.exe']
+        cases = {'stable': (stable, 'v1.2.3', True), 'beta': (beta, 'v1.2.3-beta.1', True),
+                 'nested': (stable[:1] + ['pyappify_dist/' + item for item in stable[1:]], 'v1.2.3', False),
+                 'no notes': ([item for item in stable if 'notes' not in item], 'v1.2.3', False),
+                 'no installer': (stable[:-1], 'v1.2.3', False), 'extra': ([*stable, 'pyappify_dist/other.txt'], 'v1.2.3', False)}
+        def run(files, tag):
+            with TemporaryDirectory() as folder:
+                for item in files:
+                    path = Path(folder, item)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('x', encoding='utf-8')
+                return subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', script], cwd=folder, capture_output=True,
+                                      env={**os.environ, 'RELEASE_TAG': tag, 'RELEASE_CHANNEL': 'beta' if 'beta' in tag else 'stable'}).returncode == 0
+        with ThreadPoolExecutor() as pool:
+            results = dict(zip(cases, pool.map(lambda case: run(*case[:2]), cases.values())))
+        self.assertEqual(results, {name: case[2] for name, case in cases.items()})
 
     def test_only_publish_can_write_and_requires_all_tests(self):
         self.assertIn('permissions:\n  contents: read', self.build)
