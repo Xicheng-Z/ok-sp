@@ -19,6 +19,7 @@ from src.daily_flow.camera_turn import RUN_LIMITS
 from src.daily_flow.modules.marker_walk import ARRIVED, LOOK, STOP, TURN, Intent, stop, wrap
 
 PASSED = 'passed'
+GONE = 'gone'            # 读不到房号了，也没见它变成下一间：可能走过去了，也可能只是一时读不出
 
 KINDS = '战斗门', '精英门', '首领门', '补给门', '事件门'     # 几扇门都看得到时先走哪种
 FIGHTS = KINDS[:3]                                           # 看到这几种就直接去，不再环视
@@ -152,6 +153,7 @@ class DoorWalker:
     learns = True                                # 门标的远近算得准，看转角对不对就改 rate
     unseen = stop('换了几个地方环视，都没看到门标，已停下')
     left = Intent(PASSED, '已离开这间房')
+    unsure = Intent(GONE, '读不到房号，停下看看在哪')
 
     def __init__(self):
         self.at, self.ran = (0., 0.), (0., 0.)   # 镜头跟着的位置；同样按时间推算、但不用门标校正的位置
@@ -184,6 +186,7 @@ class DoorWalker:
         self.counted = self.clear = None         # 房号从什么时候起变成下一间；从什么时候起算过了门、又没被挡住
         self.light = None                        # 在哪里碰到门口的光
         self.sent, self.stale = Intent(LOOK, ''), 0
+        self.missing, self.missing_since = 0, 0.
         self.seen = False                        # 看到过这间房的房号
 
     # ---- 记住的位置 ----
@@ -371,7 +374,17 @@ class DoorWalker:
             return self._send(LOOK, '画面没有更新')
         self.stale = 0
         if not look.here and self.seen and self.ran != (0., 0.):         # 还没走动就看不到，只是没认出来
-            return self._end(self.left)
+            if not self.missing:
+                self.missing_since = look.t
+            self.missing += 1
+            if self.missing >= 3 and look.t >= self.missing_since + .35:
+                if self.counted is None and self.unsure:         # 不当作走过去了：房号又出现时可以接着走
+                    self.missing = 0
+                    self._send(LOOK, self.unsure.reason)
+                    return self.unsure
+                return self._end(self.left)
+        else:
+            self.missing = 0
         self.seen |= look.here
         if last is None:
             self.start = look.t
@@ -383,6 +396,8 @@ class DoorWalker:
         self._notice(look)
         if look.next and self._through(look):
             return self._end(self.left)
+        if self.missing and not look.doors and not look.prompt:
+            return self._send(LOOK, '没看到标记，停下重新认')
         return self._next(look, walking)
 
     def _next(self, look, walking):
@@ -576,7 +591,7 @@ class ThingWalker(DoorWalker):
     所以快到时每次只点一下键（约走一米），停稳了再看：脸朝着它还没有提示就是还远，再点一下；
     不然先退到一米半以外，再朝它点。"""
     unseen = stop('换了几个地方环视，都没看到要找的标记，已停下')
-    left = stop('画面换了，没有走到要去的东西旁边，已停下')
+    left, unsure = stop('画面换了，没有走到要去的东西旁边，已停下'), None
     drift, learns = .4, False
 
     def __init__(self, kind, seconds=25.):
@@ -684,7 +699,8 @@ class ThingWalker(DoorWalker):
 
 
 def walk_through(native, see, guard, walker=None, note=None, wait=time.sleep):
-    """照 DoorWalker 的决定走到门、穿过去，返回 PASSED 或 STOP。
+    """照 DoorWalker 的决定走到门、穿过去，返回 PASSED、STOP 或 GONE。GONE 时由调用处看画面：
+    还是原来的房号，就用同一个 see 和 walker 再调用一次，接着走；是别的画面，就是走过去了。
 
     see(door) 取一张新画面并认成 Look；取不到时可抛异常，按键由 native.run 退出时松开。
     guard 与其他任务相同，用户接管、失焦或 F10 时抛异常。note(text) 在换做法时收到一句进度。"""
@@ -702,7 +718,7 @@ def walk_to(native, see, guard, kind, walker=None, note=None, wait=time.sleep, s
 def _walk(native, see, guard, walker, note, wait):
     said = None
     intent = walker.decide(see(walker.door))
-    while intent.action not in (PASSED, ARRIVED, STOP):
+    while intent.action not in (PASSED, ARRIVED, STOP, GONE):
         guard()
         if note and intent.reason != said:
             said = intent.reason
@@ -715,7 +731,7 @@ def _walk(native, see, guard, walker, note, wait):
             if left:
                 wait(.07)
         if intent.action in (TURN, LOOK):
-            wait(SETTLE)
+            wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
         following = None
         if intent.action in RUNS:
             def release():

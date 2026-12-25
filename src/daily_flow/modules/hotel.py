@@ -26,7 +26,7 @@ from src.daily_flow.modules import (
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import START, DoorEyes
-from src.daily_flow.modules.hotel_walk import ARRIVED, PASSED, walk_through, walk_to
+from src.daily_flow.modules.hotel_walk import ARRIVED, GONE, PASSED, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.window_retry import wait_until_ready
@@ -183,6 +183,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     door_kind = None  # 正跟着走的是哪种门，进房后用来认补给房和第四层精英房
     walked_in = False  # 这间房是这一趟从门走进来的
     passes = 0
+    halted = None  # 走到一半读不到房号而停下的那一趟
     step_turn = getattr(native, 'hotel_turn_step', None)
     use_step_turn = callable(step_turn)
     retries = {}
@@ -349,16 +350,26 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return eyes.shop
 
     def walk():
+        """走到门、穿过去。上一趟只是一时读不到房号，就接着走，不从头找门，也不算又走了一趟。"""
+        nonlocal halted, passes
         onward = run.room and (run.room[0]+1, run.room[1])
-        eyes = DoorEyes(lambda: sample()[0], task, shop=supply_room(),
-                        ahead=lambda frame: hotel_door.counter(frame, task) == onward)
+        if halted is None or monotonic()-changed > 10:
+            halted = (DoorEyes(lambda: sample()[0], task, shop=supply_room(),
+                               ahead=lambda frame: hotel_door.counter(frame, task) == onward), DoorWalker())
+            passes += 1
+        eyes, walker = halted
 
         def see(door=None):
             nonlocal door_kind
             door_kind = door.kind if door else door_kind
             return eyes(door)
         run.door_walked = True  # 找门时也会挪动，可能没看到门标就退进了下一间
-        return walk_through(native, see, guard, note=lambda text: task.info_set('旅馆寻路', text))
+        end = walk_through(native, see, guard, walker, lambda text: task.info_set('旅馆寻路', text))
+        if end.action == GONE:
+            task.info_set('旅馆寻路', end.reason)
+        else:
+            halted = None
+        return end
 
     def wait_for(seen, seconds):
         """等到 seen(画面) 成立，返回它的结果；到时间还不成立就算没有。"""
@@ -686,8 +697,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return event
                 # 右越肩视角下电话易被角色头/帽挡住。用左转镜头把后方图标甩到右侧空旷区，比横移 D 有效得多。
                 if (phone_nudges < 4 and not answered
-                        and getattr(frame, 'shape', ())[:2] == (1080, 1920)
-                        and ''.join(_read(frame, task, 72, 287, 365, 328)) == '与目标交互后进行随机事件'
+                        and hotel_special.event_waiting(frame, task)
                         and not ''.join(_read(frame, task, 920, 540, 970, 585))
                         and not ''.join(_read(frame, task, 1050, 537, 1300, 590))):
                     if phone_miss_since is None:
@@ -799,7 +809,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             reward_done = False
             cleared_frames = 0
             in_fourth_elite = room == (5, 12) and door_kind == '精英门'
-            door_kind, passes = None, 0
+            door_kind, passes, halted = None, 0, None
             by_hand = by_hand and TAKEN_OVER
             if not run.sent:
                 retries.clear()
@@ -913,8 +923,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if save_action and now - reenter_last_action >= .6:
                     native.click_client('hotel_保留进度', save_action[1], guard)
                     reenter_state = 'saved'
+                    reenter_button, reenter_retries, reenter_misses = save_action, 0, 0
                     reenter_deadline = now + LOAD_SECONDS
-                    reenter_last_action = now
+                    reenter_last_action = monotonic()
                     task.info_set('旅馆重进', '已点击「保留进度」，等待返回旅馆界面')
                     task.sleep(.45)
                 elif now - reenter_last_action >= 3.5:
@@ -932,8 +943,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if renew and now - reenter_last_action >= .6:
                     native.click_client('hotel_续订客房', renew[1], guard)
                     reenter_state = 'renew_sent'
+                    reenter_button, reenter_retries, reenter_misses = renew, 0, 0
                     reenter_deadline = now + LOAD_SECONDS
-                    reenter_last_action = now
+                    reenter_last_action = monotonic()
                     task.info_set('旅馆重进', '已点击「续订客房」，等待回到房间')
                     task.sleep(.60)
                     continue
@@ -943,11 +955,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     reenter_last_action = now
                     task.sleep(.45)
                     continue
-                task.sleep(.18)
-                continue
-            if reenter_state == 'renew_sent':
+            elif reenter_state == 'renew_sent':
                 if raw == reenter_room and (hotel_door.room_prompt(frame, task) or hotel_entry.room_start(frame, task)
-                                            or hotel_entry.start_waiting(frame, task, True)):
+                                            or hotel_entry.start_waiting(frame, task, True)
+                                            or hotel_special.event_waiting(frame, task)):
                     walked_in = False
                     reenter_state = None
                     reenter_room = None
@@ -958,8 +969,20 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task.info_set('旅馆重进', f'已重新进入 {raw[0]}/{raw[1]}，重新开始寻路')
                     task.sleep(.25)
                     continue
-                task.sleep(.18)
-                continue
+            if reenter_button:
+                button = (hotel_special.pause_save_action(frame, task) if reenter_state == 'saved'
+                          else hotel_entry.renew_action(frame, task, expected=expected))
+                reenter_misses = 0 if button == reenter_button else reenter_misses+1
+                if reenter_misses >= 2:                # 那一页变过了，就是点上了：回执再慢也只等，不再点
+                    reenter_button = None
+                elif not reenter_misses and reenter_retries < 3 and now - reenter_last_action >= 2.:
+                    label, point = button              # 点了以后那一页一直原样没动，才是没点上
+                    native.click_client('hotel_'+label, point, guard)
+                    reenter_retries += 1
+                    reenter_last_action = monotonic()
+                    task.info_set('旅馆重进', f'「{label}」没点上，再点一次')
+            task.sleep(.18)
+            continue
 
         if run.conflict:
             return stop('房号或总数与已确认进度不符，未继续输入。')
@@ -1317,17 +1340,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 wagon_entering = True
                 wagon_left_prompt = False
         elif target == 'door':
-            if passes >= MAX_PASSES:
+            if passes >= MAX_PASSES and halted is None:
                 message = '几次走过门口仍在原来的房间，已停下。'
                 if try_reenter('几次走过门口仍在原来的房间') or wait_by_hand(message):
                     continue
                 return stop(message)
             task.info_set('旅馆操作', label)
             end = walk()
-            passes += 1
-            run.passed = end.action == PASSED
+            # 只是读不到房号还不算换了房：又读到原来的就接着走，读到下一间的、或开打了才算。
+            run.passed, run.next_seen = end.action in (PASSED, GONE), end.action == PASSED
             changed = monotonic()
-            if end.action == PASSED or try_reenter(end.reason) or wait_by_hand(end.reason):
+            if run.passed or try_reenter(end.reason) or wait_by_hand(end.reason):
                 continue  # 走过去后马上取新画面，下一间可能一进门就开打
             frame, _ = sample()
             return stop(end.reason)

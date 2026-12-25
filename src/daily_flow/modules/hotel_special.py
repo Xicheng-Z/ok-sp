@@ -113,11 +113,15 @@ def healed(frame, task):
     return '已恢复100%' in ''.join(_read(frame, task, 700, 130, 1220, 185))
 
 
+def event_waiting(frame, task):
+    """这间是随机事件，还没开始。"""
+    return (getattr(frame, 'shape', ())[:2] == (1080,1920)
+            and ''.join(_read(frame,task,72,287,365,328)) == '与目标交互后进行随机事件')
+
+
 def event_target(frame, task):
     """只按当前任务提示接近蓝色目标，不把事件门或商人当交互点。"""
-    if getattr(frame, 'shape', ())[:2] != (1080,1920):
-        return None
-    if ''.join(_read(frame,task,72,287,365,328)) != '与目标交互后进行随机事件':
+    if not event_waiting(frame, task):
         return None
     option = ''.join(_read(frame,task,1050,537,1300,590))
     if option == '开启事件' and f_prompt(frame):
