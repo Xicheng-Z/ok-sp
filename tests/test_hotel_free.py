@@ -8,7 +8,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from src.daily_flow import stop_outcome
+from src.daily_flow import failure, stop_outcome
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal, archive_pending_record, list_pending_records
@@ -86,7 +86,7 @@ class LobbyTests(unittest.TestCase):
         if point == free.CORNER:
             self.assertIn(self.here, ('level', WEEKLY, POINTS))
             self.here = 'lobby'
-        elif point == (1235, 981):
+        elif point == (1080, 981):
             self.assertEqual(self.here, 'lobby')
             self.here = 'level'
         elif self.here == 'lobby':
@@ -134,10 +134,49 @@ class LobbyTests(unittest.TestCase):
         frame[765:790, 280:350] = 0
         self.assertFalse(free.rewards(frame, POINTS)[0])
 
+    def sliding_lobby(self, visible, returns=2):
+        self.here, self.dots = 'level', {POINTS}
+        read = self.read
+
+        def slide():
+            frame = read()
+            if self.here == 'lobby' and self.actions.count(free.CORNER) == returns and not next(visible, True):
+                frame[30:90, 1815:1875] = 0
+            return frame
+
+        self.read = slide
+        return self.collect()
+
+    def test_wait_before_opening_points(self):
+        note = self.sliding_lobby(iter([True, False, True, True]), returns=1)
+        self.assertEqual(note, '积分兑换已领取')
+        self.assertEqual(self.actions.count(free.ENTRIES[POINTS]), 1)
+
+    def test_wait_for_two_lobby_frames_after_points(self):
+        note = self.sliding_lobby(iter([True, False, True, True]))
+        self.assertEqual(note, '积分兑换已领取')
+        self.assertEqual(self.here, 'level')
+        self.assertEqual(self.actions.count(CELLS[POINTS]), 1)
+        self.assertEqual(self.actions.count((1080, 981)), 1)
+
+    def test_unsteady_lobby_keeps_claim_result_without_clicking(self):
+        note = self.sliding_lobby(iter([True, False] * 16))
+        self.assertEqual(note, '积分兑换已领取，旅馆大厅画面未稳定，已停手')
+        self.assertIs(failure.known_cause(note.split('，', 1)[1]).kind, failure.Kind.TIMEOUT)
+        self.assertEqual(self.here, 'lobby')
+        self.assertEqual(self.actions, [free.CORNER, free.ENTRIES[POINTS], CELLS[POINTS],
+                                        free.gift_ui.BLANK, free.CORNER])
+        self.assertFalse(list_pending_records(self.journal))
+
+    def test_level_click_avoids_covering_the_text(self):
+        self.here = 'level'
+        self.collect()
+        self.assertLess(self.actions[-1][0], 1115)
+
     def test_nothing_returns_to_the_original_level(self):
         self.here = 'level'
         self.collect()
-        self.assertEqual(self.actions, [free.CORNER, (1235, 981)])
+        self.assertEqual(self.actions, [free.CORNER, (1080, 981)])
 
     def test_one_or_both_and_two_popups(self):
         for items in ((WEEKLY,), (POINTS,), (WEEKLY, POINTS)):
@@ -151,7 +190,7 @@ class LobbyTests(unittest.TestCase):
                     expected.extend([free.ENTRIES[item], CELLS[item]])
                     expected.extend([(960, 991)] * (2 if item == WEEKLY else 1))
                     expected.append(free.CORNER)
-                self.assertEqual(self.actions, expected + [(1235, 981)])
+                self.assertEqual(self.actions, expected + [(1080, 981)])
                 self.assertEqual(list_pending_records(self.journal), [])
 
     def test_receipt_then_lobby_without_dot(self):
