@@ -47,6 +47,7 @@ REGISTER_FALLBACK_POINT = (1558, 988)
 LOAD_SECONDS = 90.  # 退出、保留进度或续订后要读图，实测 15~33 秒
 PAGE_SECONDS = 1.5  # 去旅馆的路上停在别的页面这么久，就按 Esc 退一层；刚切页时字还没出来，不能马上退
 MAX_PAGES = 8  # 最多退几层
+MARK_SECONDS = 2.  # 进门后房号先出来，录像里过了 0.75 秒才显示门标和餐桌上的字；多留些余量，最多等这么久
 HAND_SECONDS = 180.  # 走不进下一扇门时，停手等玩家自己走进去这么久
 HAND_NOTE = ((log_overlay.WARN, '请手动走进下一扇门'),
              (log_overlay.INFO, '进门后松手就接着打（最多等 3 分钟）'))
@@ -321,28 +322,36 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return '确认' + kind, hotel_special.CHOICE_CONFIRM
         return None
 
+    def supply_room():
+        """这间是不是补给房，不知道时返回 None。打过、选过牌的不是：大厅里补给门的标记挂得低，光看画面会当成商人。"""
+        return True if in_shop_room else False if run.sent or run.room in receipt.won else None
+
     def exit_visible(frame, raw):
         # 没读到选门提示时，只有选完牌或在补给房里才去找门。
         shop = in_shop_room or shop_wait
         picked = run.sent & {'确认催化剂', '确认礼宾卡', '确认纪念品'}
         if not (shop or picked) or run.pending_card or run.provisional or raw != run.room or raw[0] >= raw[1]:
             return False
-        look = DoorEyes(lambda: frame, task)()
+        look = DoorEyes(lambda: frame, task, shop=supply_room())()
         # 门名压在任务栏上时提示和门都读不到。这间已经打完、等一会儿也没有别的页面，就去找门。
         done = shop or run.sent & {'旅馆战斗', '电话开启随机事件'}
         return look.here and bool(look.doors or done and monotonic()-changed > QUIET_SECONDS)
 
     def shop_visible(frame):
+        """这间是不是补给房。刚进门、门标和餐桌上的字都还没显示时返回 None。"""
         if not check_shop or run.sent or run.door_walked or supplied or run.room in receipt.won:
             return False
         # DoorEyes 会记住见过的商人和餐桌，每张画面要分开认。
         eyes = DoorEyes(lambda: frame, task)
-        eyes()
+        look = eyes()
+        if not eyes.shop and not look.doors and taken-changed < MARK_SECONDS:
+            return None
         return eyes.shop
 
     def walk():
         onward = run.room and (run.room[0]+1, run.room[1])
-        eyes = DoorEyes(lambda: sample()[0], task, ahead=lambda frame: hotel_door.counter(frame, task) == onward)
+        eyes = DoorEyes(lambda: sample()[0], task, shop=supply_room(),
+                        ahead=lambda frame: hotel_door.counter(frame, task) == onward)
 
         def see(door=None):
             nonlocal door_kind
@@ -751,6 +760,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return stop(by_hand)
             log_overlay.alert(HAND_NOTE, 4.)  # 用大字显示在游戏画面上；任务一停，几秒后自己收起
         frame, hit = sample()
+        taken = monotonic()
         battle = battle_view(frame, hit)
         # 找门途中被挤进下一间、没看着走过门时，开打前仍要读房号。
         cards = None if battle else hotel_cards.picking(frame, task)  # 选牌页没有房号，也不会有别的停止原因
@@ -1137,6 +1147,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         if not _same_step(previous, signature):
             saw_shop = action == NEXT_DOOR and shop_visible(frame)
+            if saw_shop is None:
+                previous = None
+                task.sleep(.09)
+                continue
             if move:
                 diagnose('动作尚未连续两帧一致', raw, tier=tier,
                          detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
@@ -1145,9 +1159,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         previous = None
 
-        # 直接用核对选门提示的两帧，只有一帧看到就照常走门。
+        # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
         if action == NEXT_DOOR:
-            if saw_shop and shop_visible(frame):
+            shop = shop_visible(frame)
+            if shop is None or shop != saw_shop and taken-changed < MARK_SECONDS:
+                task.sleep(.09)
+                continue
+            if shop and saw_shop:
                 in_shop_room = True
                 label, target = SUPPLY
                 task.info_set('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
@@ -1229,7 +1247,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 reward_done = True
                 receipt.claimed[run.room] = spent
                 changed = monotonic()
-                task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，精力扣减 {spent} 已核对')
+                task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
                 continue
             if target == 'reward_none':
                 reward_done = True
