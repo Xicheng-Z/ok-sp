@@ -16,7 +16,7 @@ body:
       description: 与 AGENTS.md 的优先级一致
       options:
         - P0 自动战斗、自动历练、一键日常
-        - P1 咖啡工坊、骑术、地产派遣
+        - P1 咖啡工坊、地产派遣
         - P2 红藤秘弈策略及其他扩展
     validations:
       required: true

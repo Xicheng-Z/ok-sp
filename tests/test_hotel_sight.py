@@ -139,6 +139,8 @@ class DoorEyesTests(unittest.TestCase):
     def test_half_of_the_name_is_enough(self):
         look = self.see(view((ELITE, 560, 320, 17, (LEFT,)), (SHOP, 960, 370, 17, (RIGHT,)), (EVENT, 1450, 330, 17, (LEFT,))))
         self.assertDoors(look, ('精英门', 560, 320), ('补给门', 960, 370), ('事件门', 1450, 330))
+        self.setUp()
+        self.assertDoors(self.see(view((BOSS, 960, 330, 17, (RIGHT,)))), ('首领门', 960, 330))
 
     def test_only_an_icon_is_not_enough(self):
         self.assertDoors(self.see(view((SHOP, 960, 330, 18, (LEFT, RIGHT)))))
@@ -165,6 +167,13 @@ class DoorEyesTests(unittest.TestCase):
             self.assertDoors(self.see(view(*others)))                        # 只有别的东西
             self.setUp()
             self.assertDoors(self.see(view((row, 960, y, letter))))          # 找门时都不算门
+
+    def test_exit_at_the_other_end_of_the_hall(self):
+        """12-25 实机：四十米左右的「退房离店」每个字不到十像素。"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                self.setUp('退房离店')
+                self.assertDoors(self.see(view((LEAVE, 868, 344, 9.5), size=size)), ('退房离店', 868, 344))
 
     def test_shop_means_the_merchant_and_not_a_door(self):
         self.setUp('补给商店')

@@ -154,6 +154,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     page_since, pages_closed = None, 0  # 停在别的页面上多久了，已经退了几层
     last_entry_reject = None
     door_kind = None  # 正跟着走的是哪种门，进房后用来认补给房和第四层精英房
+    walked_in = False  # 这间房是这一趟从门走进来的
     passes = 0
     step_turn = getattr(native, 'hotel_turn_step', None)
     use_step_turn = callable(step_turn)
@@ -608,7 +609,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return None
             if not run.door_walked and hotel_entry.room_start(frame, task):
                 return '开启旅馆战斗', 'f'
-            if not run.door_walked and not reason and hotel_entry.start_waiting(frame, task):
+            if (not run.door_walked and not reason and hotel_entry.start_waiting(
+                    frame, task, not walked_in and monotonic()-changed > 2)):
                 return '走向开战点', 'start'
             answered = '电话开启随机事件' in run.sent
             # F 没被收到时，对白没开始，F 提示也还在。
@@ -704,8 +706,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if raw and expected and tier == expected and last_tier_room == raw:
             authorized = True
         last_tier_room = raw if expected and tier == expected else None
+        before = run.room
         if run.observe(raw) or battle == 'on' and raw is None and run.enter_next():
             room = run.room
+            walked_in = bool(before)
             card_teleporting = card_left_todo = False
             wagon_entering = wagon_left_prompt = False
             entry_sent.clear()
@@ -865,7 +869,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.sleep(.18)
                 continue
             if reenter_state == 'renew_sent':
-                if raw == reenter_room and hotel_door.room_prompt(frame, task):
+                if raw == reenter_room and (hotel_door.room_prompt(frame, task) or hotel_entry.room_start(frame, task)
+                                            or hotel_entry.start_waiting(frame, task, True)):
+                    walked_in = False
                     reenter_state = None
                     reenter_room = None
                     run.door_walked = run.passed = False

@@ -147,6 +147,15 @@ class ShopPageTests(unittest.TestCase):
             with self.task(*page[:missing], *page[missing+1:]):
                 self.assertIsNone(ui.order(None, None))
 
+    def test_received_page_allows_one_misread_character(self):
+        title = ('已获得', 960, 232)
+        for hint, seen in (('点击空白区域关闭', True), ('点击空自区域关闭', True), ('点击空自区城关闭', False),
+                           ('点击空白区域', False)):
+            with self.subTest(hint), self.task(title, (hint, 960, 990)):
+                self.assertEqual(ui.received(None, None), seen)
+        with self.task(('点击空白区域关闭', 960, 990)):
+            self.assertFalse(ui.received(None, None))
+
     def test_maxed_people_have_no_progress(self):
         with self.task(('(400/1200)', 685, 440)):
             self.assertEqual(ui.progress(None, None), (400, 1200))

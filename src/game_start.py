@@ -1,5 +1,6 @@
 """只从已核验的官方入口启动。不直接执行游戏客户端或读取进程命令行。"""
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,8 @@ import time
 
 from src.child_session_agent import LAUNCHER_EXES, LAUNCHER_TITLE
 from src.config import GAME_EXE
+
+logger = logging.getLogger(__name__)
 
 TAPTAP_URL = ('taptap://taptap.com/app?app_id=754910&auto_launch=true'
               '&ch_src=desktop---&game_type=pc&platform=pc')
@@ -18,6 +21,13 @@ GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
 # Qt 主窗口类名含 Qt 版本号，独立版实测为 Qt693QWindowOwnDCIcon。菜单、提示等小窗口不带 Icon。
 LAUNCHER_CLASS_RE = re.compile(r'Qt\d+QWindow\w*Icon')
+_LAUNCHER_MIN_SIZE = (400, 250)
+_OCR_MIN_SCORE = 0.75
+_OCR_BOTTOM_RATIO = 0.50
+_MAX_ACTIVATE_ATTEMPTS = 4
+_ACTIVATE_WAIT = 0.25
+_CURSOR_TOLERANCE_PX = 8
+_OCR_FALLBACK_STATES = frozenset({'no_button', 'no_invoke', 'unread_ui'})
 
 
 def validate_shortcut(path):
@@ -157,8 +167,8 @@ class LauncherWindow:
     titled: bool = True  # 标题含「白银之城」。同一发行者的其他游戏签名和文件名都可能相同
 
 
-def _launcher_windows():
-    """枚举可见的启动器窗口，不依赖保存的路径。只核对窗口类和进程文件名，标题和签名由调用方判断。
+def _launcher_windows(*, include_hidden=False):
+    """枚举启动器窗口，不依赖保存的路径。只核对窗口类和进程文件名，标题和签名由调用方判断。
 
     返回 (窗口列表, 是否有标题相符但读不到进程的窗口)。无标题的窗口是阴影、托盘等辅助窗口，不计。"""
     import psutil
@@ -171,9 +181,15 @@ def _launcher_windows():
     def collect(hwnd, _):
         title = ''
         try:
-            if (not win32gui.IsWindowVisible(hwnd)
-                    or not LAUNCHER_CLASS_RE.fullmatch(win32gui.GetClassName(hwnd))):
+            visible = bool(win32gui.IsWindowVisible(hwnd))
+            if not visible and not include_hidden:
                 return True
+            if not LAUNCHER_CLASS_RE.fullmatch(win32gui.GetClassName(hwnd)):
+                return True
+            if not visible:
+                left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                if (right - left) < _LAUNCHER_MIN_SIZE[0] or (bottom - top) < _LAUNCHER_MIN_SIZE[1]:
+                    return True
             title = win32gui.GetWindowText(hwnd).strip()
             if not title:
                 return True
@@ -188,13 +204,254 @@ def _launcher_windows():
             found.append(LauncherWindow(hwnd, pid, process.create_time(), exe,
                                         (stat.st_ino, stat.st_size, stat.st_mtime_ns),
                                         bool(win32gui.GetWindow(hwnd, 4)), titled))
-        except (OSError, ValueError, RuntimeError, psutil.Error, pywintypes.error):
+        except (OSError, ValueError, RuntimeError, AttributeError, psutil.Error, pywintypes.error):
             if LAUNCHER_TITLE in title:
                 unreadable.append(hwnd)
         return True
 
     win32gui.EnumWindows(collect, None)
     return found, bool(unreadable)
+
+
+def _activate_launcher_window(target):
+    """尝试还原并前置已核验的官方启动器窗口。返回 'foreground' / 'shown' / 'reopen' / None。"""
+    import pywintypes
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+
+    hwnd = target.hwnd
+    try:
+        if not hasattr(win32gui, 'ShowWindow') or not hasattr(win32gui, 'SetForegroundWindow'):
+            return None
+        if not win32gui.IsWindowVisible(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        else:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        if not win32gui.IsWindowVisible(hwnd):
+            return 'reopen'
+        if win32gui.GetForegroundWindow() == hwnd:
+            return 'foreground'
+        try:
+            win32gui.BringWindowToTop(hwnd)
+            win32gui.SetForegroundWindow(hwnd)
+        except pywintypes.error:
+            fg = win32gui.GetForegroundWindow()
+            cur_tid = win32api.GetCurrentThreadId()
+            fg_tid = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+            tgt_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+            attached_fg = False
+            attached_tgt = False
+            try:
+                if fg_tid and fg_tid != cur_tid:
+                    win32process.AttachThreadInput(cur_tid, fg_tid, True)
+                    attached_fg = True
+                if tgt_tid and tgt_tid != cur_tid:
+                    win32process.AttachThreadInput(cur_tid, tgt_tid, True)
+                    attached_tgt = True
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE if win32gui.IsIconic(hwnd) else win32con.SW_SHOW)
+                win32gui.SetForegroundWindow(hwnd)
+            except pywintypes.error:
+                pass
+            finally:
+                if attached_tgt:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, tgt_tid, False)
+                    except pywintypes.error:
+                        pass
+                if attached_fg:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, fg_tid, False)
+                    except pywintypes.error:
+                        pass
+        return 'foreground' if win32gui.GetForegroundWindow() == hwnd else 'shown'
+    except (AttributeError, OSError, pywintypes.error):
+        return None
+
+
+def _capture_launcher_rect(hwnd):
+    """截取前台启动器窗口画面（BGR ndarray）和屏幕外框。"""
+    import numpy as np
+    from PIL import ImageGrab
+    import pywintypes
+    import win32gui
+
+    try:
+        if (not hwnd or not win32gui.IsWindow(hwnd)
+                or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
+            return None
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if (right - left) < _LAUNCHER_MIN_SIZE[0] or (bottom - top) < _LAUNCHER_MIN_SIZE[1]:
+            return None
+        image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        rgb = np.asarray(image)
+        if rgb.ndim != 3 or rgb.shape[2] < 3:
+            return None
+        bgr = rgb[:, :, :3][:, :, ::-1].copy()
+        return bgr, (left, top, right, bottom)
+    except (AttributeError, OSError, ValueError, RuntimeError, pywintypes.error):
+        return None
+
+
+def _get_ocr_lib(*, allow_init=False):
+    try:
+        from ok import og
+        executor = getattr(og, 'executor', None)
+        if executor is None:
+            return None
+        loaded = getattr(executor, '_ocr_lib', None)
+        if isinstance(loaded, dict) and 'default' in loaded:
+            return loaded['default']
+        if allow_init:
+            return executor.ocr_lib('default')
+        return None
+    except Exception:
+        return None
+
+
+def _extract_play_box(detections, width, height):
+    """从 OCR 检测框中定位下半区唯一的「开始游戏」按钮中心（图像坐标）。
+
+    返回 (中心, 未定位的原因)。原因会写进日志，只含数量和置信度，不带读到的其他文字（可能有账号信息）。"""
+    matches = []
+    scores = []
+    for item in detections or ():
+        if not item or len(item) < 2:
+            continue
+        points, rec = item[0], item[1]
+        if not points or not rec or len(rec) < 2:
+            continue
+        text, score = rec[0], rec[1]
+        if not isinstance(text, str):
+            continue
+        try:
+            score = float(score)
+        except (TypeError, ValueError):
+            continue
+        xs = [float(pt[0]) for pt in points]
+        ys = [float(pt[1]) for pt in points]
+        cx = sum(xs) / len(xs)
+        cy = sum(ys) / len(ys)
+        norm = ''.join(text.split())
+        if norm == PLAY_LABEL and 0 <= cx < width and height * _OCR_BOTTOM_RATIO <= cy < height:
+            scores.append(round(score, 2))
+            if score >= _OCR_MIN_SCORE:
+                matches.append((cx, cy))
+    if len(matches) != 1:
+        return None, f'读到 {len(scores)} 处，置信度 {scores}' if scores else '没有读到'
+    return matches[0], None
+
+
+def _ocr_find_play_point(target, *, allow_init=False):
+    """返回 (屏幕坐标, 截图时的窗口矩形, 未定位的原因)。坐标只在窗口仍是这个矩形时有效。"""
+    captured = _capture_launcher_rect(target.hwnd)
+    if captured is None:
+        return None, None, None
+    frame, rect = captured
+    left, top, right, bottom = rect
+    ocr_lib = _get_ocr_lib(allow_init=allow_init)
+    if ocr_lib is None:
+        return None, rect, 'ocr_not_ready'
+    img_h, img_w = frame.shape[:2]
+    y_offset = int(img_h * _OCR_BOTTOM_RATIO)
+    crop = frame[y_offset:, :]
+    result = ocr_lib.ocr(crop)
+    detections = result[0] if result else []
+    shifted = []
+    for item in detections or ():
+        if item and len(item) >= 2 and item[0]:
+            shifted.append(([[pt[0], pt[1] + y_offset] for pt in item[0]], item[1]))
+    center, reason = _extract_play_box(shifted, img_w, img_h)
+    if center is None:
+        return None, rect, reason
+    rect_w, rect_h = right - left, bottom - top
+    sx = left + round(center[0] * rect_w / img_w)
+    sy = top + round(center[1] * rect_h / img_h)
+    return (sx, sy), rect, None
+
+
+def _window_rect(hwnd):
+    import pywintypes
+    import win32gui
+
+    try:
+        return win32gui.GetWindowRect(hwnd)
+    except (AttributeError, OSError, pywintypes.error):
+        return None
+
+
+def _point_belongs_to_window(hwnd, point, pid=None):
+    import pywintypes
+    import win32gui
+    import win32process
+
+    try:
+        hit = win32gui.WindowFromPoint(point)
+        if not hit or win32gui.GetAncestor(hit, 2) != hwnd:
+            return False
+        if pid is not None and win32process.GetWindowThreadProcessId(hit)[1] != pid:
+            return False
+        return True
+    except (AttributeError, OSError, pywintypes.error):
+        return False
+
+
+def _user_input_busy():
+    try:
+        import win32api
+        # 鼠标按下或 Esc / F10 按下时不抢焦点或鼠标
+        return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 27, 0x79))
+    except Exception:
+        return False
+
+
+def _click_screen_point(hwnd, point, *, rect, pid=None):
+    """在识别出的位置点一次。rect 是识别时的窗口矩形，移动光标前和按下前都要与现在相同，否则返回 False 重新识别。"""
+    import win32api
+    import win32con
+    import win32gui
+
+    if _user_input_busy():
+        logger.info('跳过点击: 检测到鼠标按键或 Esc/F10 按下')
+        return False
+    if win32gui.GetForegroundWindow() != hwnd:
+        logger.info('跳过点击: 启动器不在前台')
+        return False
+    if not _point_belongs_to_window(hwnd, point, pid):
+        logger.info(f'跳过点击: 目标点 {point} 被其他窗口遮挡')
+        return False
+    if _window_rect(hwnd) != rect:
+        logger.info('跳过点击: 识别期间启动器移动或改变了大小')
+        return False
+    win32api.SetCursorPos(point)
+    time.sleep(0.02)
+    if _user_input_busy():
+        logger.info('跳过点击: 移动后检测到鼠标按键或 Esc/F10 按下')
+        return False
+    if win32gui.GetForegroundWindow() != hwnd:
+        logger.info('跳过点击: 移动后启动器失去前台焦点')
+        return False
+    cur = win32gui.GetCursorPos()
+    if (abs(cur[0] - point[0]) > _CURSOR_TOLERANCE_PX
+            or abs(cur[1] - point[1]) > _CURSOR_TOLERANCE_PX):
+        logger.info(f'跳过点击: 光标偏移 cur={cur} target={point}')
+        return False
+    if not _point_belongs_to_window(hwnd, cur, pid):
+        logger.info(f'跳过点击: 落点 {cur} 被其他窗口遮挡')
+        return False
+    if _window_rect(hwnd) != rect:
+        logger.info('跳过点击: 按下前启动器移动或改变了大小')
+        return False
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    try:
+        time.sleep(0.03)
+    finally:
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return True
 
 
 def _game_process_present():
@@ -339,6 +596,10 @@ class LauncherPlay:
         self._ran = False  # 点击后出现过游戏进程
         self._seen = None
         self._next_poll = not_before
+        self._activate_attempts = 0
+        self._reopen_attempted = False
+        self._ocr_polls = 0
+        self._last_ocr_log = None
         if time.monotonic() < not_before:
             self.state = 'recent'
 
@@ -365,6 +626,16 @@ class LauncherPlay:
             self._signed[key] = result, count + 1, time.monotonic() + SIGNATURE_RETRY
         return result
 
+    def _region_matches(self, target):
+        """保存过安装路径时，只接受与它同一区服、同一安装目录的启动器。"""
+        if not self.game_path or not (_global_install(self.game_path) or _global_launcher(target.exe)):
+            return True
+        expected = native_launcher(self.game_path)
+        if not expected or not _global_launcher(expected) or not _global_launcher(target.exe):
+            return False
+        root = target.exe.parent.parent if target.exe.name.casefold() == GLOBAL_EXE else target.exe.parent
+        return root == expected.parent
+
     def find(self):
         """返回唯一可信启动器的主窗口。没有、有多个或有弹窗时返回 None，并记下原因。"""
         windows, unreadable = self._seen = _launcher_windows()
@@ -382,13 +653,8 @@ class LauncherPlay:
         # 同一进程的其他窗口（登录、更新等）标题不一定含游戏名，也算弹窗。
         if target.owned or sum((window.pid, window.started) == (target.pid, target.started) for window in windows) > 1:
             return self._wait('popup')
-        if self.game_path and (_global_install(self.game_path) or _global_launcher(target.exe)):
-            expected = native_launcher(self.game_path)
-            if not expected or not _global_launcher(expected) or not _global_launcher(target.exe):
-                return self._wait('region')
-            root = target.exe.parent.parent if target.exe.name.casefold() == GLOBAL_EXE else target.exe.parent
-            if root != expected.parent:
-                return self._wait('region')
+        if not self._region_matches(target):
+            return self._wait('region')
         return target
 
     def already_open(self):
@@ -399,6 +665,86 @@ class LauncherPlay:
             return self.find() is not None or self.state not in ('missing', 'untrusted')
         except Exception:
             return False  # request_start 仍会按进程检查
+
+    def _try_activate_target(self, target, stop):
+        if self._activate_attempts >= _MAX_ACTIVATE_ATTEMPTS or stop() or _user_input_busy():
+            return None
+        if _game_process_present():
+            return None
+        state = _activate_launcher_window(target)
+        if state is None:
+            return None
+        self._activate_attempts += 1
+        logger.info(
+            f'尝试唤起官方启动器窗口 hwnd={target.hwnd} pid={target.pid} '
+            f'state={state} ({self._activate_attempts}/{_MAX_ACTIVATE_ATTEMPTS})'
+        )
+        if state == 'reopen' and not self._reopen_attempted:
+            self._reopen_attempted = True
+            if self._trusted(target) is True:
+                try:
+                    os.startfile(str(target.exe), cwd=str(target.exe.parent))
+                    logger.info(f'官方启动器处于隐藏托盘，已再次请求单实例唤起: {target.exe}')
+                except OSError as exc:
+                    logger.warning(f'单实例唤起官方启动器失败: {exc}')
+        self._next_poll = time.monotonic() + _ACTIVATE_WAIT
+        return None
+
+    def _try_activate_hidden(self, stop):
+        if self._activate_attempts >= _MAX_ACTIVATE_ATTEMPTS or stop() or _user_input_busy():
+            return None
+        windows, unreadable = _launcher_windows(include_hidden=True)
+        if unreadable:
+            return None
+        checks = [(window, self._trusted(window)) for window in windows if window.titled and not window.owned]
+        if any(result is None for _, result in checks):
+            return None
+        trusted = [window for window, result in checks if result]
+        if not trusted:
+            return None
+        target = trusted[0]
+        if any((window.pid, window.started) != (target.pid, target.started) for window in trusted):
+            return None
+        if not self._region_matches(target):
+            return None
+        return self._try_activate_target(target, stop)
+
+    def _try_ocr_click(self, target, stop):
+        if _game_process_present():
+            return self._wait('running')
+        if stop() or not self._in_front(target) or _launcher_windows() != self._seen:
+            return None
+        self._ocr_polls += 1
+        point, rect, info = _ocr_find_play_point(target, allow_init=self._ocr_polls >= 4)
+        if point is None:
+            if info and info != self._last_ocr_log:
+                self._last_ocr_log = info
+                logger.info(f'启动器 OCR 暂未定位唯一「开始游戏」: {info}')
+            return None
+        if _game_process_present():
+            return self._wait('running')
+        if stop() or not self._in_front(target) or _launcher_windows() != self._seen:
+            return None
+        if not _point_belongs_to_window(target.hwnd, point, target.pid):
+            logger.info(f'启动器「开始游戏」坐标 {point} 被其他窗口遮挡，本次跳过')
+            return None
+        self.attempted = True
+        try:
+            clicked = _click_screen_point(target.hwnd, point, rect=rect, pid=target.pid)
+        except Exception as exc:
+            logger.warning(f'点击启动器「开始游戏」失败 {point}: {exc}')
+            self._outcome = 'uncertain'
+            self._wait(self._outcome)
+            return self._outcome
+        if not clicked:
+            # 尚未执行鼠标按下，允许下轮再检
+            self.attempted = False
+            logger.info('点击前检测到窗口移动、焦点变化或键鼠占用，取消本次点击')
+            return None
+        logger.info(f'已通过 OCR 点击官方启动器「开始游戏」 hwnd={target.hwnd} point={point}')
+        self._outcome = 'invoked'
+        self._wait(self._outcome)
+        return self._outcome
 
     def poll(self, stop, *, expected=None):
         """未就绪时可以反复调用。只有真正调用过按钮才返回 'invoked' 或 'uncertain'。"""
@@ -415,12 +761,34 @@ class LauncherPlay:
             target = self.find()
             if expected is not None and target != expected:
                 return self._wait('region')
-            if target is None or not self._in_front(target) or stop():
+            if target is None:
+                if self.state == 'missing':
+                    self._try_activate_hidden(stop)
                 return None
-            _run_uia(lambda automation, api: self._inspect(automation, api, target, stop))
-            if not self.attempted:
+            if not self._in_front(target):
+                if self.state in ('minimized', 'background'):
+                    self._try_activate_target(target, stop)
                 return None
-            self._outcome = 'invoked'
+            if stop():
+                return None
+            try:
+                _run_uia(lambda automation, api: self._inspect(automation, api, target, stop))
+            except Exception as exc:
+                if self.attempted:
+                    if self._outcome:
+                        return None
+                    self._outcome = 'uncertain'
+                    self._wait(self._outcome)
+                    return self._outcome
+                logger.warning(f'启动器 UIA 查询失败，尝试 OCR 回退: {exc}')
+                self._wait('unread_ui')
+            if self.attempted:
+                self._outcome = 'invoked'
+                self._wait(self._outcome)
+                return self._outcome
+            if self.state in _OCR_FALLBACK_STATES and not stop():
+                return self._try_ocr_click(target, stop)
+            return None
         except Exception:
             if not self.attempted:
                 return self._wait('unread_ui')  # 启动器正在关闭或重建界面，下次重新读取
