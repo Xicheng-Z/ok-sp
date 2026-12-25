@@ -680,7 +680,7 @@ class LimitReportTests(StateCase):
             self.drive(game, 领取次数=1, **{TIMEOUT: 60})
         line = self.task.info['结果']
         self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
-        self.assertTrue(self.journal.has_pending())
+        self.assertTrue(self.journal.for_module('vine').has_pending())
         self.assertEqual([key for key, _ in game.inputs].count('vine_claim'), 1)
 
     def test_limit_while_a_key_is_held_releases_it(self):

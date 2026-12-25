@@ -318,6 +318,7 @@ class VineShopPendingScopeTest(unittest.TestCase):
             p=root/'pending.json'
             a=ActionJournal(p,root/'estate.txt')
             record={'module_id':'vine','action_id':'shop_upgrade','target_key':'vine_upgrade',
+                    'expected_effect':'升级','created_at':'2026-12-19T20:00:00+08:00',
                     'expected_page':'shop','token':'vine:shop_upgrade:123','uncertain':'结果未知'}
             p.write_text(json.dumps(record),encoding='utf8')
             self.assertFalse(a.has_pending())
@@ -346,6 +347,6 @@ class VineShopPendingScopeTest(unittest.TestCase):
             a=ActionJournal(p,Path(td)/'estate.txt')
             a.begin(ActionPlan('vine','reward','result','vine_claim','行程',mutating=True))
             self.assertTrue(a.has_pending())
-            self.assertFalse(a.vine_shop().has_pending())
+            self.assertTrue(a.vine_shop().has_pending())
             p.write_text('{',encoding='utf8')
             self.assertTrue(a.has_pending())

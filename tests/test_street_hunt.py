@@ -844,7 +844,12 @@ class FlowTests(Records):
         with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，保留待核验记录，不重试'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
-        self.assertIn('自动刷狼人领奖', self.journal.pending_message())
+        self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())
+        self.assertTrue(self.journal.coffee_reward().has_pending())
+        self.assertFalse(self.journal.has_pending())
+        with self.assertRaisesRegex(RuntimeError, 'daily-pending-street'):
+            self.play(street, **{hunt.CLAIMS: 1})
+        self.assertEqual(street.log.count('claim'), 1)
 
     def test_a_receipt_that_was_missed_is_replaced_by_the_balance(self):
         street = Street(wolf(SPOTS[0]))

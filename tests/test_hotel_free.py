@@ -9,11 +9,13 @@ import cv2
 import numpy as np
 
 from src.daily_flow import stop_outcome
-from src.daily_flow.actions import WindowLeaseManager
+from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal, archive_pending_record, list_pending_records
 from src.daily_flow.modules import hotel_entry, hotel_free as free
 from src.daily_flow.modules.hotel_free import POINTS, WEEKLY
 from src.daily_flow.orchestrator import DailyOrchestrator
+from tests.test_daily_flow import FakeModule
 
 
 GOLD = (130, 190, 225)
@@ -179,11 +181,14 @@ class LobbyTests(unittest.TestCase):
     def test_daily_does_not_treat_free_rewards_as_blocking(self):
         self.mode, self.dots = 'lost', {POINTS}
         self.collect()
-        for auth, expected in ((True, 'no_work'), (None, 'not_authorized')):
-            report = DailyOrchestrator(self.task, [], NS(journal=self.journal), config={'自动执行授权': auth}).run()
-            self.assertEqual(report.overall_status, expected)
-            self.assertFalse(report.pending)
-        self.assertIn('积分兑换', '，'.join(report.notes))
+        mail = FakeModule('mail', '邮件')
+        for auth, calls in ((None, 0), (True, 1)):
+            report = DailyOrchestrator(self.task, [mail], ActionGateway(self.task, self.journal),
+                                       config={'自动执行授权': auth}, lease_manager=WindowLeaseManager()).run()
+            self.assertEqual(mail.calls, calls)
+            self.assertIn('旅馆积分兑换', '，'.join(report.notes))
+        self.assertIs(report.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertEqual(report.lock_note, '已锁定旅馆积分兑换，其他项目已继续执行')
         self.assertTrue(self.journal.for_module(POINTS).has_pending())
 
     def test_wrong_reward_in_file_cannot_be_archived(self):

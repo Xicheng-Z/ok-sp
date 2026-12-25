@@ -34,7 +34,8 @@ class HotelEntryTests(unittest.TestCase):
                              ('选择一扇门进入下一房间', False), ('交互后结算本局', False), ('', False)):
             with self.subTest(text):
                 self.words = {line: text}
-                self.assertIs(entry.start_waiting(self.frame, self.task), starts)  # 还没走到沙漏旁
+                self.assertIs(entry.start_waiting(self.frame, self.task, True), starts)  # 还没走到沙漏旁
+                self.assertIs(entry.start_waiting(self.frame, self.task, False), text == '与目标交互后开启战斗')
                 self.words.update({prompt: '开启战斗', (870,505,1310,610): 'F开启战斗'})
                 self.assertIs(entry.room_start(self.frame, self.task), starts)
                 self.words.update({key: 'F', (49,111,160,187): '进度1/12', (50,238,370,276): entry.LAYER+'难度III'})

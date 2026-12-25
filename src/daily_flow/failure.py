@@ -227,6 +227,7 @@ class ResultView(Observation):
     first: str = ''
     pending: bool = False   # 这次操作可能已发出但没有核验
     prompted: bool = False  # 随后会有 #143 的受阻提示，详情放进那个窗口
+    locked_files: tuple[str, ...] = ()  # 一键日常逐笔列出的记录
 
 
 @dataclass(frozen=True)
@@ -712,7 +713,8 @@ def with_claims(top, claims, record_left) -> 'Failure':
         own = '；再' + top.suggestion().removeprefix('先')
     else:
         own = '' if top.pending or top.kind in QUIET_KINDS else f'。然后{top.suggestion()}'
-    return replace(top, action=f'先{checks}{own}', pending=True, record=top.record or claims[0].record,
+    record = top.record if top.pending or len(claims) != 1 else claims[0].record
+    return replace(top, action=f'先{checks}{own}', pending=True, record=record,
                    also='、'.join([*filter(None, [top.also]), *(f'「{item.step}」{item.kind.value}' for item in claims)]))
 
 
