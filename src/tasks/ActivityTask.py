@@ -8,7 +8,7 @@ from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.failure import COFFEE_RECORD, coffee_result
 from src.daily_flow.journal import ActionJournal, classify_block
-from src.daily_flow.modules import coffee, vine
+from src.daily_flow.modules import coffee, coffee_idle, vine
 
 
 TIMEOUT = '总超时（秒）'
@@ -80,6 +80,39 @@ class CoffeeTask(_ActivityTask):
         name = classify_block(str(outcome)).file_name
         if run.blocked_at_start(name):
             start.add(name)  # 启动后才迁移的旧记录，也可能来自共用空闲行程的其他项目。
+        return coffee_result(outcome, info, start=start,
+                             hard_stop=run.stop and run.stop.reason,
+                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+
+
+class CoffeeIdleTask(_ActivityTask):
+    """五杯一轮提前结算，循环消耗空闲行程直到不足 20。"""
+    title, mode = '速清空闲行程', 'coffee'
+    player = coffee_idle.IdlePlayer
+    start_page = '大世界、主菜单或咖啡工坊'
+    templates = coffee.templates(required_only=True)
+    idle_clear = True
+    max_claims = coffee_idle.MAX_CLAIMS
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for key in (NEXT, LAST, EXTRA):
+            self.default_config.pop(key, None)
+            self.config_type.pop(key, None)
+        # 次数由余额动态决定；隐藏上限只用于复用通用的已核验领取预算。
+        self.default_config[CLAIMS] = coffee_idle.MAX_CLAIMS
+        self.config_type[CLAIMS] = {'min': coffee_idle.MAX_CLAIMS, 'max': coffee_idle.MAX_CLAIMS, 'hidden': True}
+        self.default_config[TIMEOUT] = 3600
+        self.config_type[TIMEOUT] = {'min': 30, 'max': 7200}
+        self.description = '从大世界、主菜单或咖啡工坊启动，每轮做满 5 杯后提前结束、领取奖励并重新挑战，直到空闲行程不足 20 再退出。'
+        self.instructions = ('任务会自行走到咖啡工坊。每轮只做 5 杯，提前结束经营并核验一次 20 点空闲行程领奖；'
+                             '到账后重新挑战，余额不足 20 时点退出。按住 F10 停止。')
+        self.config_description[TIMEOUT] = '整轮上限，含导航和多轮五杯；默认 3600 秒。'
+
+    def describe(self, outcome, info, run):
+        start = {record.file_name for record in run.start}
+        if run.blocked_at_start(COFFEE_RECORD):
+            start.add(COFFEE_RECORD)
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
                              kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))

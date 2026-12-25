@@ -132,7 +132,9 @@ def _claimable(value):
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """read 每次使用新的游戏帧，须接受关键字 why（见 read_reward）。
     只返回已核验的消耗，结果不明时停机并保留记录。未提交时返回 0，text 为没有确认的那一项。"""
-    if not claim_allowed(task.config, budget, COST):
+    max_count = getattr(task, 'max_claims', 10)
+    task._coffee_last_energy = None
+    if not claim_allowed(task.config, budget, COST, max_count=max_count):
         return 0
     scope = journal.coffee_reward() if hasattr(journal, 'coffee_reward') else journal
     retry = WindowRetry(task)
@@ -159,7 +161,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         task.sleep(.15)
     else:
         return Claim(0, NOT_SUBMITTED, None, missing)
-    if not claim_allowed(task.config, budget, COST):
+    if not claim_allowed(task.config, budget, COST, max_count=max_count):
         return 0
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
                       f'空闲行程 {before.energy} → {before.energy-COST}，获得道具 {AMOUNT}', mutating=True)
@@ -169,7 +171,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     try:
         def input_guard():
             check()
-            if not claim_allowed(task.config, budget, COST):
+            if not claim_allowed(task.config, budget, COST, max_count=max_count):
                 raise RuntimeError('咖啡领取次数或剩余行程无效')
 
         input_guard()
@@ -181,6 +183,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             if verified(before, after):
                 if after == previous:
                     scope.confirm(token, plan.expected_effect)
+                    task._coffee_last_energy = after.energy
                     return COST
                 previous = after
             else:
