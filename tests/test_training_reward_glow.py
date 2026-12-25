@@ -9,7 +9,8 @@ except ModuleNotFoundError:
     cv2 = None
 
 from src.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, f_prompt, glow_marker, hud_key, key_inside, observe_reward_marker, prompt_key)
+    GLOW_SHAPES, f_prompt, glow_marker, hud_key, key_inside, mark_shape, observe_reward_marker, prompt_key)
+from src.resolution import normalize_frame
 
 TEMPLATES = Path(__file__).resolve().parents[1] / 'assets' / 'templates'
 
@@ -43,6 +44,21 @@ class KeyInsideTests(unittest.TestCase):
         noise = np.random.default_rng(1).integers(0, 255, (1080, 1920, 3), np.uint8)
         self.assertFalse(key_inside(noise, key))
         self.assertFalse(key_inside(self.frame(cv2.flip(cv2.transpose(key), 0)[:key.shape[0], :key.shape[1]], None), key))
+
+    def test_small_window_is_compared_at_its_own_sharpness(self):
+        """720p 窗口的画面放大后字边发虚，模板不跟着柔化就只有 0.90，过不了 0.93。"""
+        from src import resolution
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        frame = np.full((1080, 1920, 3), 60, np.uint8)
+        key = template('training_reward_f')
+        frame[548:548+key.shape[0], 928:928+key.shape[1]] = key
+
+        def small(frame):
+            frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+            return resolution.normalize_frame(cv2.GaussianBlur(frame, (0, 0), .7))
+
+        self.assertTrue(f_prompt(small(frame)))
+        self.assertFalse(f_prompt(small(frame[:, ::-1])))
 
     def test_hud_key_covers_a_washed_out_border_only(self):
         from types import SimpleNamespace
@@ -121,6 +137,73 @@ class GlowMarkerTests(unittest.TestCase):
         twice = frame.copy()
         twice[250:250+h, 1200:1200+w] = one  # 两处一样像时不选
         self.assertIsNone(glow_marker(twice, [one, one]))
+
+
+@unittest.skipIf(cv2 is None, '需要 opencv')
+class MarkShapeTests(unittest.TestCase):
+    """图标正好压在白衣服上（2026-12-25 实机）。布料用亮底加褶皱合成。"""
+    LEFT, RIGHT, INSIDE = (155, 300, 372, 585), (1548, 300, 1765, 585), (328, 140, 1592, 435)
+
+    def cloth(self, folds):
+        # 4K 画面：白布上有深浅不一的褶皱和细黑边
+        x, y = np.meshgrid(np.arange(3840), np.arange(2160))
+        shade = 228+14*np.sin(x/21+y/47)+8*np.sin(x/6-y/13)
+        if folds:
+            shade[(x+y//2) % 90 < 4] = 70
+        return cv2.merge([shade.clip(0, 255).astype(np.uint8)]*3)
+
+    def with_icon(self, frame, x, y):
+        # 只贴图标本身，模板四周原来的画面不贴。黑线和黑边是半透明的，取 0.8 时和实机压在白布上一样深
+        icon = cv2.resize(template('training_mark'), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        white = (cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY) > 165).astype(np.uint8)
+        body = cv2.dilate(cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)), np.ones((5, 5), np.uint8))
+        solid = np.where(white, 1., .8*body)[..., None]
+        h, w = body.shape
+        place = frame[2*y-h//2:2*y-h//2+h, 2*x-w//2:2*x-w//2+w]
+        place[:] = icon*solid + place*(1-solid)
+        return frame
+
+    def sizes(self, frame):
+        for height in (2160, 1440, 1080):
+            yield height, normalize_frame(frame if height == 2160 else cv2.resize(
+                frame, (height*16//9, height), interpolation=cv2.INTER_AREA))
+
+    def test_icon_on_white_cloth_is_found_at_every_size(self):
+        icon = template('training_mark')
+        for box, x, y in ((self.RIGHT, 1653, 449), (self.LEFT, 268, 452), (self.INSIDE, 960, 220)):
+            for height, frame in self.sizes(self.with_icon(self.cloth(True), x, y)):
+                with self.subTest(x=x, height=height):
+                    whole = cv2.matchTemplate(frame[y-30:y+30, x-40:x+40], icon, cv2.TM_CCOEFF_NORMED).max()
+                    self.assertLess(whole, .72)  # 连背景一起比，低于最宽松的门槛
+                    found = mark_shape(frame, icon, box)
+                    self.assertIsNotNone(found)
+                    self.assertLessEqual(max(abs(found[0]-x), abs(found[1]-y)), 2)
+
+    def test_cloth_flat_areas_and_other_icons_are_not_the_marker(self):
+        icon = template('training_mark')
+        key = self.cloth(False)
+        cap = cv2.resize(template('hud_h'), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        key[900:900+cap.shape[0], 3280:3280+cap.shape[1]] = cap
+        for name, picture in (('cloth', self.cloth(True)), ('flat', np.full((2160, 3840, 3), 235, np.uint8)), ('key', key)):
+            for height, frame in self.sizes(picture):
+                for box in (self.LEFT, self.RIGHT, self.INSIDE):
+                    with self.subTest(name=name, height=height, box=box):
+                        self.assertIsNone(mark_shape(frame, icon, box))
+
+    def test_shape_decides_only_when_the_other_comparisons_find_nothing(self):
+        def read(at=None, **hits):
+            hits.update(hud_h=(335, 54), hud_alt=(1838, 104))
+
+            def shape(box):
+                return at if at and box[0]+22 <= at[0] <= box[2]-22 and box[1] <= at[1] < box[3] else None
+            return observe_reward_marker(None, lambda key, *_: hits.get(key), shape=shape)
+        for at, page in (((1653, 449), 'reward_right_edge'), ((268, 452), 'reward_left_edge'),
+                         ((360, 335), 'reward_left_far'), ((1565, 338), 'reward_right_far'),
+                         ((1200, 260), 'reward_right_small'), ((960, 220), 'reward_walk'), (None, 'reward_world')):
+            with self.subTest(at=at):
+                view = read(at)
+                self.assertEqual((view.page, view.reward_edge or view.reward_marker), (page, at))
+        self.assertEqual(read((960, 220), training_mark=(700, 300)).reward_marker, (700, 300))
 
 
 if __name__ == '__main__':

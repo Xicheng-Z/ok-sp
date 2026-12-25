@@ -27,6 +27,7 @@ ORDER_NAME_AREA, ORDER_TITLE_AREA = (835, 330, 1330, 374), (475, 270, 620, 312)
 COUNT_AREA, TOTAL_AREA, ORDER_CONFIRM_AREA = (840, 572, 1090, 612), (1190, 572, 1430, 612), (1060, 738, 1200, 788)
 GOT_AREA, GOT_HINT_AREA = (874, 205, 1046, 260), (814, 965, 1106, 1015)
 PROMPT_AREA, CONFIRM_AREA = (440, 495, 1480, 560), (1000, 610, 1260, 670)
+BANNER_AREA = (600, 138, 1330, 181)         # 顶部提示，夹在两条金线之间，约停 3 秒
 OPTIONS_AREA, TALK_AREA = (1030, 480, 1250, 720), (1400, 530, 1640, 740)
 TITLE_AREA, LEFT_AREA, TODAY_AREA = (90, 42, 260, 88), (1700, 733, 1900, 787), (1620, 785, 1880, 825)
 SUBMIT_AREA = (1390, 960, 1870, 1020)
@@ -180,6 +181,18 @@ def prompt(frame, task, name):
     if not ('是否' in text and text.endswith(f'向{name}赠送礼物')):
         return None
     return find(frame, task, CONFIRM_AREA, '确认')
+
+
+def banner(frame, task):
+    """顶部提示的文字，如「某某已被任务占用，请取消任务追踪后再试」。没有提示时为空。"""
+    text = ''.join(text for text, _ in sorted(read(frame, task, BANNER_AREA), key=lambda found: found[1]))
+    return text if len(re.findall('[\u4e00-\u9fff]', text)) >= 4 else ''
+
+
+def occupied(text, name):
+    """顶部提示是不是说这个人被任务占用。名字也要对上：上一个人的提示可能还没消失。"""
+    before, said, _ = plain(text).partition('已被任务占用')
+    return bool(said) and who(before) == name
 
 
 def row_selected(frame, y, area=OPTIONS_AREA):

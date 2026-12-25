@@ -12,7 +12,8 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, energy_refill, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
-from src.daily_flow.modules.training_reward_vision import GLOW_SHAPES, glow_marker, key_inside, observe_reward_marker, prompt_key
+from src.daily_flow.modules.training_reward_vision import (
+    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key)
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -477,7 +478,8 @@ def _retry_cta(frame, task):
     return None, None
 
 
-def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None):
+def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None,
+              shape=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
 
@@ -532,7 +534,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         if key:
             return unknown
         view = observe_reward_marker(frame, hit, edge_hit, marker_evidence, near_hint=near_hint, glow=glow,
-                                     bright_key=bright_key)
+                                     bright_key=bright_key, shape=shape)
         if view.reward_marker is not None:
             x, y = view.reward_marker
             try:
@@ -941,12 +943,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         moves = turns = recentered = 0
         last_walk = None
         turned_after_walk = False
-        recent_turn = None
+        # 战后第一次接近前还没有转过：下一帧丢标时，也按指引所在一侧原地重读、继续补找。
+        recent_turn = (TURNS.get(view.page, 'right_far'), monotonic()) if reward else None
         last_motion = None
         turn_cap = None
         overshoots = 0
         last_edge, edge_streak = None, 0
-        settling = False  # 当前 view 是转向后窗口或重读确认的，确认后尚未发输入
+        settling = reward  # 当前 view 是战后首读、补找、转向后窗口或重读确认的，确认后尚未发输入
 
         def reread(seed=None):
             # 转向后的短窗口内没有连续两帧同一指引（短暂丢标、屏边转入画面、方向切换只得一帧），
@@ -1385,6 +1388,10 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
                 return None
             return glow_marker(frame, [features.feature_dict[k].mat for k in names])
 
+        def shape(box):
+            return (features.feature_exists('sp_auto_training_mark')
+                    and mark_shape(frame, features.feature_dict['sp_auto_training_mark'].mat, box))
+
         def bright_key():
             return (features.feature_exists('sp_auto_hud_h')
                     and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
@@ -1398,6 +1405,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             near_hint = None
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
+                         shape=shape if reward else None,
                          bright_key=bright_key, plain_key=plain_key)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):

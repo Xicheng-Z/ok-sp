@@ -1000,6 +1000,7 @@ class WindowTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from src import overview
         self.app, self.overview = QApplication.instance() or QApplication([]), overview
+        overview.theme.stylesheet()  # 框架用到时才导入样式表；有的用例会把 ok 换成空壳，要先导入
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.journal = ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')

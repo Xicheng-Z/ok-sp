@@ -55,6 +55,38 @@ class CoffeeNavTests(unittest.TestCase):
         self.assertEqual(self.step(prompt), ('ready', None))
         self.assertIsNone(self.step(prompt | {'coffee_enter_hint': (1080, 583)}))
 
+    def test_navigation_and_entry_agree_on_a_prompt_below_the_template_limit(self):
+        """真实 720p 窗口的得分：两块模板都只有 0.86。导航停在柜台前，进店也要认得：F 键比键帽内部，文字直接读。"""
+        import cv2
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from src.daily_flow.modules.coffee import Player
+        path = Path(__file__).resolve().parents[1]/'assets/templates/sp_auto_coffee_enter_key_1920x1080_924_546.png'
+        key = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        cap = slice(546, 581), slice(924, 966)
+        self.frame[cap] = key
+        self.frame[552:568, 1058:1076] = 235
+        seen = {'hud_h': ((335, 55), .95), 'coffee_enter_key': ((945, 564), .86), 'coffee_enter_hint': ((1080, 566), .86)}
+
+        def hit(name, x, y, r, b, threshold=.9):
+            point, score = seen.get(name, (None, 0))
+            return point if score >= threshold else None
+
+        def pages(frame, words):
+            task = NS(executor=NS(feature_set=NS(feature_dict={'sp_auto_coffee_enter_key': NS(mat=key)})),
+                      ocr=lambda **_: [NS(name=words)])
+            player = Player()
+            return nav.step(frame, task, hit), [player.step(frame, task, hit)['page'] for _ in range(3)]
+
+        self.assertEqual(pages(self.frame, '咖啡工坊'), (('ready', None), ['transition', 'enter', 'unknown']))
+        other = self.frame.copy()
+        other[cap] = other[cap][:, ::-1]
+        dark = self.frame.copy()
+        dark[552:568, 1058:1076] = 150      # 还在淡入
+        for frame, words in ((self.frame, '红藤秘弈'), (other, '咖啡工坊'), (dark, '咖啡工坊')):
+            with self.subTest(words=words):
+                self.assertEqual(pages(frame, words), (None, ['unknown']*3))
+
     def test_counter_tracks_vertical_camera_shift_but_never_a_different_column(self):
         for suffix, x, y in [('',841,310), ('_near',822,288), ('',839,420)]:
             label = 'coffee_nav_counter'+suffix
