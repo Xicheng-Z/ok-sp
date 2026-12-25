@@ -694,6 +694,9 @@ class Player:
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
+            # 2560×1440 窗口缩回来后三个字各偏约一个像素，模板只有 .80。文字也读成 8/8 时两种读法一致，牌数已经确认，
+            # 和模板达到 .83 时同样处理：可以用弃牌按钮的局部复核和次数的文字兜底，也不必再比其他张数的布局。
+            edge = edge and size != '8/8'
         order = match('order', 282, 853, 431, 946, threshold=.82)
         discard = order and match('discard', 623, 653, 719, 725, threshold=.81)
         table = discard and not match('rule', 831, 187, 1095, 326)
