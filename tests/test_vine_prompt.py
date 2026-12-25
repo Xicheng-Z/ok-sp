@@ -539,6 +539,65 @@ class FlowTests(unittest.TestCase):
                     self.assertNotIn('手牌', cause.reason)
 
 
+class NarrowClueTests(unittest.TestCase):
+    """玩家反馈（12-25）：窗口模式每次打赢回合，都停在「竞秘成功」页等新手牌，最后报新手牌没有恢复。
+
+    他的截图还原成 1080p 后，横幅 .93、继续提示 .94 都够，只有线索栏标题「[秘密线索]获得」是 .57（门槛 .70）：
+    这行字比模板窄约 3.4%，按该大小重比为 .93。这里按同样的比例画出这一页。"""
+    LETTERS = ((14, 43), (43, 70), (70, 98), (97, 126), (137, 165), (165, 192))     # 模板里各字的列范围，不含括号
+
+    def tearDown(self):
+        page.cache_clear()
+
+    def won(self, factor=.966, size=(1920, 1080), order=range(6), extra=()):
+        """order 为各字取自原来的第几个字；为 None 时只有底条，没有字。"""
+        frame = page('win', .97, drop=('win_clue',), extra=extra).copy()
+        whole, x, y = template('win_clue')
+        image = whole.copy()
+        if order is None:
+            image[8:39] = image[7:8]
+        for (a, b), source in zip(self.LETTERS, order or ()):
+            c, d = self.LETTERS[source]
+            image[7:38, a:b] = cv2.resize(whole[7:38, c:d], (b-a, 31))
+        h, w = image.shape[:2]
+        frame[y:y+h, x:x+w] = cv2.warpAffine(
+            image, np.float32([[factor, 0, w/2*(1-factor)], [0, factor, h/2*(1-factor)]]), (w, h),
+            flags=cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        return frame if size == (1920, 1080) else cv2.resize(
+            frame, size, interpolation=cv2.INTER_AREA if size[0] < 1920 else cv2.INTER_CUBIC)
+
+    def flow(self):
+        flow = Flow(self, ('hand', 'win', 'shop', 'end'))
+        flow.scenes['win'] = PixelScene(self.won())
+        return flow, flow.run()
+
+    def test_page_is_recognised_at_every_window_size(self):
+        for size in ((1280, 720), (1920, 1080), QHD, (3840, 2160)):
+            for factor in (.96, .966, 1.035):
+                with self.subTest(size=size, factor=factor):
+                    raw = self.won(factor, size)
+                    self.assertLess(score(normalize_frame(raw), 'win_clue', NS(region=vine.WIN_CLUE[1])), vine.WIN_CLUE[2])
+                    state = step(raw)
+                    self.assertEqual((state['page'], state.get('click')), ('round_win', CONTINUE))
+
+    def test_play_goes_on_from_this_page(self):
+        flow, result = self.flow()
+        self.assertIn('确认提示', result)
+        self.assertEqual(flow.inputs, [CLICKS[name] for name in ('hand', 'win', 'shop')])
+
+    def test_whole_template_alone_waited_for_a_new_hand(self):
+        with patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
+            flow, result = self.flow()
+        self.assertEqual(flow.inputs, [CLICKS['hand']])
+        self.assertEqual(failure.known_cause(result).reason, '出牌或弃牌后，新手牌没有在时限内恢复')
+
+    def test_other_words_empty_bar_and_popup_are_refused(self):
+        for order in (None, (1, 0, 2, 3, 4, 5), (0, 1, 3, 2, 4, 5), (0, 1, 2, 3, 5, 4), (0, 0, 2, 3, 4, 5), (0, 1, 2, 3, 4, 4)):
+            with self.subTest(order=order):
+                self.assertEqual(step(self.won(order=order)), {'page': 'unknown'})
+        self.assertEqual(step(self.won(extra=('rule',))), {'page': 'unknown'})
+
+
 class Scored(Table):
     def hand_scene(self):
         scene = super().hand_scene()

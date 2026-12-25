@@ -13,7 +13,7 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
-from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START, lettering_confirmed
+from src.daily_flow.modules.vine_prompt import BLANK, CLUE, PROMPT_POINT, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -588,7 +588,8 @@ class Player:
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
             prompt = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
-            if not match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2]):
+            if not (match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2])
+                    or self._reads(frame, task, match, WIN_CLUE[0], CLUE)):
                 return unknown
             settle = (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
                       and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头')
