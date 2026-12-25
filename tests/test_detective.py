@@ -641,11 +641,18 @@ class DetectiveOrchestratorTests(StageHarness):
         self.assertEqual(report.verified_count, 1)
         self.assertFalse(report.pending)
 
-    def test_pending_claim_stops_round_without_recovery(self):
+    def pending_claim(self, back):
         calls = []
-        report, later = self.run_daily([MENU_VIEW], [TASKS_READY], [U],
-                                       recover=lambda *a: calls.append(a) or 'home')
-        self.assertEqual(later.ran, 0)
-        self.assertEqual(calls, [])
+        report, later = self.run_daily([MENU_VIEW], [TASKS_READY], [U], recover=lambda *a: calls.append(a) or back)
+        self.assertEqual(len(calls), 1)
         self.assertTrue(report.pending)
+        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
         self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])
+        self.assertTrue(self.journal.for_module('detective').has_pending())
+        return later
+
+    def test_pending_claim_locks_itself_and_the_round_goes_on_from_home(self):
+        self.assertEqual(self.pending_claim('home').ran, 1)
+
+    def test_pending_claim_stops_round_when_home_is_not_confirmed(self):
+        self.assertEqual(self.pending_claim(None).ran, 0)

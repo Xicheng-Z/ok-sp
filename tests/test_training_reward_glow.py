@@ -105,6 +105,27 @@ class KeyInsideTests(unittest.TestCase):
                     self.assertEqual(action(frame, object()), expected)
         self.assertFalse(f_prompt(None) or f_prompt(np.zeros((720, 1280, 3), np.uint8)))
 
+    def test_rim_of_the_key_is_not_compared(self):
+        """键帽外沿会透进后面的亮底：外沿全亮了，中间的字没变，就还是 F；字成了 E 就不是。"""
+        from src import resolution
+        from src.daily_flow.modules.training_reward_vision import button_key
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        f = template('training_reward_f')
+        e = f.copy()
+        e[20:25, 16:25] = f[7:12, 16:25][::-1]  # 脚上也有一横，就成了 E
+        for check, x, y, size in (f_prompt, 928, 548, 1.), (button_key, 1675, 975, .9):
+            for name, key in ('F', f), ('E', e):
+                cap = np.full_like(key, 235)
+                cap[4:28, 5:29] = key[4:28, 5:29]
+                cap = cv2.resize(cap, None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
+                frame = np.full((1080, 1920, 3), 50, np.uint8)
+                frame[y:y+cap.shape[0], x:x+cap.shape[1]] = cap
+                for width in (3840, 2560, 1920, 1280):
+                    window = cv2.resize(frame, (width, width*9//16),
+                                        interpolation=cv2.INTER_CUBIC if width > 1920 else cv2.INTER_AREA)
+                    with self.subTest(check=check.__name__, key=name, width=width):
+                        self.assertEqual(check(normalize_frame(window)), name == 'F')
+
     def test_gold_confirm_reads_the_key_from_its_picture(self):
         """2K 窗口里金色「F 确认」常只读出「确认」，停着不动就一直是这样。这时看键帽图案，两种页面、各种窗口大小都一样。"""
         from unittest.mock import patch

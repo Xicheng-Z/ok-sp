@@ -100,7 +100,8 @@ class Scene(unittest.TestCase):
         self.addCleanup(INTERRUPTIONS.clear)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.journal = ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')
+        self.root = ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')
+        self.journal = self.root.for_module('exploration')
         self.leases = WindowLeaseManager()
         self.lease = self.leases.acquire()
         self.addCleanup(self.lease.release)
@@ -134,7 +135,7 @@ class Scene(unittest.TestCase):
         task = NS(next_frame=next_frame, executor=executor, sleep=self.sleeps.append,
                   check_runtime=lambda: None)
         self.driver = Driver(self)
-        self.gateway = ActionGateway(task, self.journal)
+        self.gateway = ActionGateway(task, self.root)
         return open_once(task, self.gateway, self.lease, self.driver, recognise,
                          target_id=target_id, at=at, key=key, check=self.check, done=self.done)
 
@@ -320,7 +321,8 @@ class ResultTests(Scene):
     def assert_kept(self, result, *, opened, reward):
         self.assertEqual((result.pressed, result.opened, result.reward, result.pending), (True, opened, reward, True))
         self.assert_released()
-        record, = list_pending_records(self.journal)
+        record, = list_pending_records(self.root)
+        self.assertEqual(record.kind, 'exploration')
         self.assertEqual(record.operation, 'exploration:open-box-2')
         self.assertTrue(record.archivable)
         self.assertIn('结果不明', record.status)

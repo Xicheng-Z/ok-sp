@@ -55,12 +55,16 @@ class CombatTask(stop_outcome.StopReport, BaseTask):
     def describe(self, outcome, info, run):
         return stop_outcome.combat_result(self.name, outcome, info, run)
 
+    def task_journal(self, journal):
+        return journal
+
     @stop_outcome.reported
     def run(self):
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal)
+            journal = self.task_journal(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:

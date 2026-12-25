@@ -220,13 +220,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     window_retry = WindowRetry(task)
     player = player_cls()
     vine_shop_journal = journal.vine_shop() if mode == 'vine' and hasattr(journal, 'vine_shop') else journal
-    coffee_reward_journal = (journal.coffee_reward()
-                             if mode == 'coffee' and hasattr(journal, 'coffee_reward') else journal)
-    if mode == 'coffee':
-        if count:
-            coffee_reward_journal.assert_clear()
-        elif coffee_reward_journal is not journal and coffee_reward_journal.has_pending():
-            task.info_set('咖啡待核记录', '存在未核验的咖啡 20 行程领奖记录：仅锁定付费领奖，免费刷关可继续')
+    if count and hasattr(journal, 'for_module'):
+        journal = journal.for_module(mode)
+        journal.assert_clear()
+    elif mode == 'coffee' and hasattr(journal, 'coffee_reward') and journal.coffee_reward().has_pending():
+        task.info_set('咖啡待核记录', '空闲行程有待核验记录，已锁定付费领奖，免费刷关可继续')
     vine_new_game_started = False
     vine_new_hand_reads = 0
     vine_old_record = None
@@ -808,11 +806,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return reward.read_reward(sample, task, matcher(sample), **kwargs)
 
                 budget = (count-completed) * reward.COST
-                claim_journal = coffee_reward_journal if mode == 'coffee' else journal
                 # 红藤：已提交待核验时补上此前的已核验数，不把本笔计为零消耗（#66）。
                 uncertain = reward.RewardUncertain if mode == 'vine' else ()
                 try:
-                    cost = reward.claim_once(task, native, lease, claim_journal, reward_frame, guard, budget)
+                    cost = reward.claim_once(task, native, lease, journal, reward_frame, guard, budget)
                 except uncertain as error:
                     raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
                                                  f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
