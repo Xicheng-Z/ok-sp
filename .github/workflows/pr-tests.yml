@@ -12,10 +12,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  offline:
-    name: Windows x64 / Python 3.12
+  parts:
+    name: Windows 离线测试（第 ${{ matrix.part }} 组）
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        # 按文件名末尾分开耗时长的红藤测试，每组仍由 unittest 按文件名排序。
+        include:
+          - part: 1
+            pattern: 'test*[!o-z][de].py'
+          - part: 2
+            pattern: 'test*[o-z][de].py'
+          - part: 3
+            pattern: 'test*t.py'
+          - part: 4
+            pattern: 'test*[!det].py'
+    # 各组只写自己的结果，汇总时能发现少跑的组。
+    outputs:
+      part1: ${{ matrix.part == 1 && steps.tests.outcome || '' }}
+      part2: ${{ matrix.part == 2 && steps.tests.outcome || '' }}
+      part3: ${{ matrix.part == 3 && steps.tests.outcome || '' }}
+      part4: ${{ matrix.part == 4 && steps.tests.outcome || '' }}
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -24,6 +43,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Record tested versions
+        if: matrix.part == 1
         # 只读记录本次检查覆盖的提交（#119），写入检查摘要；取不到的写「未确认」。
         shell: bash
         continue-on-error: true
@@ -80,9 +100,27 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - name: Check core logic without dependencies
+        if: matrix.part == 1
         run: python -S -m unittest tests.test_resolution tests.test_daily_plan -v
       - name: Install locked Windows dependencies
         run: |
           python -m pip install --only-binary=:all: --require-hashes -r requirements.txt
       - name: Run offline tests
-        run: python -m unittest discover -s tests -v
+        id: tests
+        run: python -m unittest discover -s tests -p '${{ matrix.pattern }}' -v
+
+  offline:
+    name: Windows x64 / Python 3.12
+    needs: parts
+    if: always()
+    runs-on: windows-2022
+    timeout-minutes: 2
+    steps:
+      - name: 确认各组全部通过
+        shell: bash
+        run: |
+          test "${{ needs.parts.result }}" = success
+          test "${{ needs.parts.outputs.part1 }}" = success
+          test "${{ needs.parts.outputs.part2 }}" = success
+          test "${{ needs.parts.outputs.part3 }}" = success
+          test "${{ needs.parts.outputs.part4 }}" = success
