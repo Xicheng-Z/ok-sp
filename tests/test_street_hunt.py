@@ -601,6 +601,16 @@ class FlowTests(Records):
                         angle, units = street.observed[2]
                         self.assertLess(abs(angle-units*street.rate*aim-10), 10)
 
+    def test_someone_walking_nearby_does_not_throw_the_aim_off(self):
+        """按住右键时人自己也在走，尖角的变化不全是转出来的。算错一次倍数，下一下就会甩出去一百多度。"""
+        for pace in ((1.2, 0.), (0., -1.2), (1.1, 1.1)):
+            for right in (-7, -4, 4, 7):
+                with self.subTest(pace=pace, right=right):
+                    street = Street()
+                    street.people.append(wolf(street, right, 3, pace=pace))
+                    self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 0, 1, 1))
+                    self.assertLess(max(abs(units*street.rate) for _, units in street.observed), 45)
+
     def test_first_walk_to_a_patrol_point_uses_the_measurement(self):
         street = Street(wolf(SPOTS[0]))
         street.rate *= 4.2

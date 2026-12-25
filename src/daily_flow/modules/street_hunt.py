@@ -84,7 +84,7 @@ class HuntRun(BountyRun):
         self.claimed, self.poor = [], False
         self.met, self.wary = 0, False      # 在这个巡逻点追过几次；正在走路找人，有敌人扑上来要停下
         self.sure = None                    # 转角核对过没有：None 还没有，False 是两张画面比不出来，照原来的比例转
-        self.aim_factor = None              # 按住右键时，同样的移动量转的是平时的几倍
+        self.aim_factor, self.aimed = 1., []        # 按住右键时，同样的移动量转的是平时的几倍；最近几次转了多少、尖角变了多少
         self.panel = None                   # 能揭发时的画面，右侧写着他是哪一种
 
     def frame(self):
@@ -422,6 +422,7 @@ class HuntRun(BountyRun):
         press = combat._controller(self.native, self.guard)
         begin = turned = monotonic()
         locked = ready = struck = previous = None
+        self.aimed = []
 
         def scan():
             """看一张画面，说可以松开右键没有。对上人时不转，又丢了就接着扫。同一张画面里既对着人又写着「揭发」才按左键。"""
@@ -444,24 +445,36 @@ class HuntRun(BountyRun):
             if locked:
                 locked, begin = None, now
             ring = read_ring(frame)         # 对着人的时候小地图不显示，认不出外圈就不转
-            if ring and ring.angle is not None and now-turned >= PACE:
-                # 观察瞄准有自己的灵敏度。只比尖角，第一次至少试转 4 度。
-                if previous:
-                    angle, expected = previous
-                    factor = wrap(angle-ring.angle)/expected
-                    self.aim_factor = min(9., max(.15, factor))
-                error = wrap(ring.angle-SWEEP[0]-SWEEP[1]*sin(now-begin))
-                step = .8*error if self.aim_factor else (4 if error >= 0 else -4)
-                units = max(-20000, min(20000, turn_rate.TURN.units(step/(self.aim_factor or 1.))))
-                if units:
-                    self.native.view_turn(units, self.guard, observing=True)
-                previous = (ring.angle, units*turn_rate.TURN.value) if 4 <= abs(step) <= 30 else None
-                turned = now
+            if ring and ring.angle is not None:
+                if now-turned >= PACE:
+                    if previous and now-previous[0] >= .3:
+                        self.learn_aim(previous[2], wrap(previous[1]-ring.angle))
+                    step = .8*wrap(ring.angle-SWEEP[0]-SWEEP[1]*sin(now-begin))
+                    if len(self.aimed) < 3:         # 头两下转小一点，倍数还没有核对过
+                        step = max(-12., min(12., step))
+                    units = max(-20000, min(20000, turn_rate.TURN.units(step/self.aim_factor)))
+                    if units:
+                        self.native.view_turn(units, self.guard, observing=True)
+                    turned, previous = now, (now, ring.angle, units*turn_rate.TURN.value)
+                elif not previous:                  # 刚按下还没转，这段时间尖角的变化都是人自己走出来的
+                    previous = now, ring.angle, 0.
             return now-begin >= SWEEP[2]
         hold_keys(press, ('right',), 2*SWEEP[2]+LOCKED, self.guard, scan)
         if struck and ready:        # 按着右键点没有反应，就松开马上再点一次：12-23 成功的那次是这样点的
             hold_keys(press, ('left',), .08, self.guard)
         return bool(struck and self.provoke())
+
+    def learn_aim(self, turned, moved):
+        """观察瞄准有自己的灵敏度，先当它和平时一样。人自己也在走，尖角每次都会多变一点，只看一次会算错：
+        和转得最不一样的那次相减，差得明显才改。往小里改会让下一下转得更多，要转得够多才算数。"""
+        self.aimed = [*self.aimed[-3:], (turned, moved)]
+        other = max(self.aimed, key=lambda one: abs(one[0]-turned))
+        more, seen = turned-other[0], moved-other[1]
+        if abs(more) < 2 or abs(seen-self.aim_factor*more) < 6:
+            return
+        times = seen/more
+        if times > self.aim_factor or times > .1 and abs(more) >= 12:
+            self.aim_factor = min(9., times)
 
     def provoke(self):
         """揭发以后有的自己现形动手，有的接着走路，几秒没人打他这场就散了：红标锁在正中就打，逼他现形。没打起来返回 False。"""
