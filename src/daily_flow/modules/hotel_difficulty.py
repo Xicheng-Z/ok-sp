@@ -4,29 +4,35 @@ import numpy as np
 
 MODE = '旅馆难度'
 OFFSET = 'X（降低档数）'
-OPTIONS = ('最低', '最高', '最高-X')
 TIERS = ('I', 'II', 'III', 'IV', 'V')
+FIXED = {'难度 ' + tier: tier for tier in TIERS}
+OPTIONS = ('最低', *FIXED, '最高', '最高-X')
 CENTERS = (99, 383, 666, 949, 1232)
 
 
 def configure(task):
     task.default_config.update({MODE: OPTIONS[0], OFFSET: 1})
     task.config_type[MODE] = {'type': 'drop_down', 'options': list(OPTIONS),
-                              'sub_configs': {OPTIONS[2]: [OFFSET]}}
+                              'sub_configs': {'最高-X': [OFFSET]}}
     task.config_type[OFFSET] = {'min': 1, 'max': len(TIERS)-1}
-    task.config_description[MODE] = '按本次登记页已解锁的档位选择。最高-X 最低降到难度 I。'
+    task.config_description[MODE] = '可直接选难度 I～V。还没解锁时改打已解锁的最高难度。'
 
 
 def target(config, highest):
     mode = config.get(MODE, OPTIONS[0])
     if mode == OPTIONS[0]:
         return 'I'
+    chosen = FIXED.get(mode)
+    if chosen and highest is None:
+        return chosen  # 从房间启动时，按所选难度核对。
     if highest not in TIERS:
         return None
-    if mode == OPTIONS[1]:
+    if chosen:
+        return TIERS[min(TIERS.index(chosen), TIERS.index(highest))]
+    if mode == '最高':
         return highest
     offset = config.get(OFFSET, 1)
-    if mode == OPTIONS[2] and type(offset) is int and 1 <= offset < len(TIERS):
+    if mode == '最高-X' and type(offset) is int and 1 <= offset < len(TIERS):
         return TIERS[max(0, TIERS.index(highest)-offset)]
     return None
 

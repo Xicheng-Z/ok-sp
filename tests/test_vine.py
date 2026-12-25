@@ -356,3 +356,76 @@ class VineTests(unittest.TestCase):
                     self.assertEqual(result['label'], action)
             with patch.object(vine, 'read_hand', return_value=None):
                 self.assertEqual(player.step(frame, None, hit), {'page':'unknown', 'reason':'手牌未读全'})
+
+    def test_button_count_ocr_fallback_checks_brightness_and_conflict(self):
+        from types import SimpleNamespace
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[675:705, 1101:1141] = 200  # 亮按钮 = active
+        fake_task = SimpleNamespace(ocr=lambda **kw: [])
+        player = vine.Player()
+        cards = ('kR', 'qR', 'jG', 'tB', '9Y', '9G', '7Y', '3B')
+
+        def make_hit(*marks, size_edge=False):
+            def hit(name, *region, **kw):
+                short = name.removeprefix('vine_')
+                if short == 'size' and size_edge:
+                    return (1, 1) if kw.get('threshold', .9) <= vine.SIZE_EDGE else None
+                return (1, 1) if short in marks else None
+            return hit
+
+        def fake_text(_f, _t, box):
+            if box == (1120, 653, 1310, 725):
+                return '出牌(3)'
+            if box == (570, 653, 760, 725):
+                return '弃牌(3)'
+            if box[0] == 1496:
+                return '0/150'
+            return ''
+
+        with patch.object(vine, 'read_hand', return_value=(cards, (0, 1, 2, 3, 4))), \
+                patch.object(vine, '_text', side_effect=fake_text), \
+                patch.object(vine, 'read_scores', return_value=(0, 150)):
+            # 正例：play 和 a* 模板未命中，亮按钮 + OCR 出牌(3) 可通过
+            res = player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3'))
+            self.assertEqual(res['page'], 'hand')
+            self.assertEqual(res['plays'], 3)
+            # 反例：亮度不匹配（暗按钮却有抬起牌）
+            frame[675:705, 1101:1141] = 20
+            self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3')),
+                             {'page': 'unknown', 'reason': '出牌按钮未确认'})
+            frame[675:705, 1101:1141] = 200
+            # 反例：反向出牌按钮模板（play_off）命中时拒绝 OCR 兜底
+            self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3', 'play_off')),
+                             {'page': 'unknown', 'reason': '出牌按钮未确认'})
+            # 反例：弃牌数字模板多数字冲突（d2 与 d3 同时命中）时拒绝 OCR 兜底
+            self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd2', 'd3')),
+                             {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'})
+            # 反例：模板读到的出牌次数（a2=2）与 OCR（出牌(3)）矛盾时拒绝
+            self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3', 'a2')),
+                             {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'})
+            # 反例：size 仅在 SIZE_EDGE 边缘阈值命中时（edge=True）不叠加 OCR 兜底
+            with patch.object(vine, 'read_hand', side_effect=lambda _f, _m, n=8: (cards, (0, 1, 2, 3, 4)) if n == 8 else None):
+                self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3', size_edge=True)),
+                                 {'page': 'unknown', 'reason': '出牌按钮未确认'})
+
+    def test_shop_page_uses_4k_header_threshold(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        seen = {}
+
+        def hit(name, *region, **kw):
+            short = name.removeprefix('vine_')
+            seen[short] = kw.get('threshold')
+            if short == 'shop':
+                return (500, 240) if kw.get('threshold', .9) <= .84 else None
+            if short == 'refresh':
+                return (740, 960)
+            if short == 'next':
+                return (1200, 960)
+            return None
+
+        res = vine.Player().step(frame, None, hit)
+        self.assertEqual(seen.get('shop'), .84)
+        self.assertEqual(res['page'], 'shop')
+        self.assertEqual(res['click'], (1200, 960))
