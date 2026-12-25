@@ -92,7 +92,7 @@ class KeyInsideTests(unittest.TestCase):
         from src.daily_flow.modules import hotel_entry, hotel_special
         prompt, goal = (1050, 537, 1300, 590), (72, 287, 365, 328)
         rows = ((hotel_entry, hotel_entry.room_start, '开启战斗', '与目标交互后开启战斗', True, False),
-                (hotel_special, hotel_special.event_target, '开启事件', '与目标交互后进行随机事件', ('电话开启随机事件', 'f'), None),
+                (hotel_special, hotel_special.event_target, '开启事件', '与目标交互后进行随机事件', ('电话开启随机事件', 'f'), ('走向随机事件', 'event')),
                 (hotel_special, hotel_special.checkout_action, '退房离店', '交互后结算本局', ('退房离店', 'f'), ('走向退房离店', 'checkout_walk')))
         for module, action, label, objective, pressed, ignored in rows:
             for key, words, expected in (('training_reward_f', label, pressed), ('hud_h', label, ignored),
