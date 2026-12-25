@@ -78,6 +78,21 @@ class BusinessTest(unittest.TestCase):
         self.frame[101:142, 113:234] = 60    # 没选中的标签是黑底，读出文字也不算
         self.assertNotIn('click', self.step('daily', 'start'))
 
+    def test_list_title_is_read_when_a_small_window_shifts_its_letters(self):
+        """实机 1280×720：列表开着，标题「咖啡工坊」整块只有 0.87，等了 18 秒停下。"""
+        self.frame[101:142, 113:234] = 220
+        self.frame[912:952, 1613:1725] = 220
+        page = 'active', 'stage', 'start'
+        self.task.ocr = Mock(return_value=[NS(name='咖啡工坊')])
+        self.assertEqual(self.step(*page)['label'], '理论与实践 · 开始制作')
+        for words in ([], ['咖啡'], ['酒店经营']):
+            self.task.ocr.return_value = [NS(name=w) for w in words]
+            self.assertEqual(self.step(*page), {'page': 'unknown'})
+        self.task.ocr = Mock(return_value=[NS(name='咖啡工坊')])
+        self.frame[101:142, 113:234] = 60    # 没有亮着的营业标签：制作画面不为它多读字
+        self.assertEqual(self.step(*page), {'page': 'unknown'})
+        self.task.ocr.assert_not_called()
+
     def test_activity_dispatches_existing_start_once_for_selected_prerequisite(self):
         from src.daily_flow.activities import run_activity
 

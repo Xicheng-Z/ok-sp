@@ -3,6 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from src.daily_flow.modules.training_vision import Scene
+from src.resolution import BASE, source_size
 
 
 def _right_chevron(mask):
@@ -100,6 +101,9 @@ MARK_SHAPE = .90
 def key_inside(frame, template, area=(310, 25, 365, 88), rows=slice(3, -3), cols=slice(3, -3)):
     """键帽模板外圈带着原来的背景色，换了背景就对不上。只比不透明的键帽内部，门槛反而提高。默认找左上角 H 键。"""
     import cv2
+    if source_size()[0] < BASE[0]:
+        # 小窗口的画面是放大来的，字边发虚：模板也柔化一下再比，门槛不变。真实 720p 窗口里 F 键的得分升 0.02 以上。
+        template = cv2.GaussianBlur(template, (0, 0), .65)
     # 键帽只有二十多像素，差半个像素就掉分：两边都放大 4 倍再对齐。实机 18 帧在强光内外都是 0.97。
     x, y, r, b = area
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)

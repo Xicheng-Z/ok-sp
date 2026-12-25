@@ -45,6 +45,21 @@ class KeyInsideTests(unittest.TestCase):
         self.assertFalse(key_inside(noise, key))
         self.assertFalse(key_inside(self.frame(cv2.flip(cv2.transpose(key), 0)[:key.shape[0], :key.shape[1]], None), key))
 
+    def test_small_window_is_compared_at_its_own_sharpness(self):
+        """720p 窗口的画面放大后字边发虚，模板不跟着柔化就只有 0.90，过不了 0.93。"""
+        from src import resolution
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        frame = np.full((1080, 1920, 3), 60, np.uint8)
+        key = template('training_reward_f')
+        frame[548:548+key.shape[0], 928:928+key.shape[1]] = key
+
+        def small(frame):
+            frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+            return resolution.normalize_frame(cv2.GaussianBlur(frame, (0, 0), .7))
+
+        self.assertTrue(f_prompt(small(frame)))
+        self.assertFalse(f_prompt(small(frame[:, ::-1])))
+
     def test_hud_key_covers_a_washed_out_border_only(self):
         from types import SimpleNamespace
         key = template('hud_h')
