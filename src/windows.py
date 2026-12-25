@@ -126,11 +126,16 @@ def connect_child_session():
 
 def connect_game(*, diagnostics=False):
     from src.config import build_config, game_window, GAME_CLASS
-    from src.estate_live import bind
+    from src.estate_live import AspectMismatch, bind
+    from src.resolution import size_problem
     hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
     if diagnostics:
         return build_config(exe, GAME_CLASS, title, diagnostics=True)
-    bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
+    try:
+        bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
+    except AspectMismatch as exc:  # 命令行启动（-t）不调窗，只说清楚怎么办
+        raise RuntimeError(f'{size_problem(exc.window.size)}。请在游戏里改成 16:9（如 1920×1080）再启动。'
+                           '「高级」里开着「分辨率不对时自动改」时，也可以正常打开助手点一次开始，助手会帮你改。') from exc
     config = build_config(exe, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
     return config
@@ -342,6 +347,116 @@ def _f10_pressed():
     return bool(win32api.GetAsyncKeyState(0x79) & 0x8000)
 
 
+def _identify(match):
+    """核实窗口身份。客户区不是 16:9 时身份同样已经核实，可以调窗。"""
+    from src.estate_live import AspectMismatch, Window
+    try:
+        return Window.identify(match[0])
+    except AspectMismatch as exc:
+        return exc.window
+
+
+def _window_room(hwnd):
+    """窗口的边框、所在屏幕和去掉任务栏后的区域，都是物理像素。"""
+    import win32api
+    import win32con
+    from src.startup_resize import Room
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    x, y = win32gui.ClientToScreen(hwnd, (0, 0))
+    _, _, width, height = win32gui.GetClientRect(hwnd)
+    info = win32api.GetMonitorInfo(win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST))
+    return Room((x-left, y-top, right-x-width, bottom-y-height), info['Monitor'], info['Work'])
+
+
+RESIZE_SECONDS = 2.0  # 调窗后最多等这么久让客户区变成目标尺寸
+
+
+def _fit_window(target, fit, room, cancelled):
+    """把刚核实过的游戏窗口改成 fit 给出的尺寸和位置。游戏拒绝时不报错，由调用方重新核实客户区。"""
+    import win32con
+    goal, rect = fit
+    _log(f'客户区 {target.size} 不受支持，改成 {goal}：{room}，外框 {rect}')
+    try:
+        if win32gui.GetWindowPlacement(target.hwnd)[1] == win32con.SW_SHOWMAXIMIZED:
+            win32gui.ShowWindow(target.hwnd, win32con.SW_RESTORE)  # 最大化的窗口不还原就改尺寸，状态会错乱
+        win32gui.SetWindowPos(target.hwnd, 0, *rect, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+        until = time.monotonic() + RESIZE_SECONDS
+        while win32gui.GetClientRect(target.hwnd)[2:] != goal and time.monotonic() < until and not cancelled():
+            time.sleep(.05)
+        _log(f'调窗后客户区 {win32gui.GetClientRect(target.hwnd)[2:]}')
+    except pywintypes.error as exc:
+        _log(f'调窗失败：{exc}')
+
+
+def _log(text):
+    import logging
+    logging.getLogger('ok').info(f'windows:{text}')
+
+
+class LiveSize:
+    """实时辅助等待时，玩家在游戏里把分辨率改得不对：先提醒，稳定后改一次。
+
+    沿用这次开始用掉的调窗次数，合计最多 MAX_RESIZES 次，之后只提醒，不和玩家来回争；游戏重启后重新计数。"""
+
+    def __init__(self, target, sizing, settle):
+        self.target, self.sizing, self.settle = target, sizing, settle
+        self.size, self.since, self.next = None, 0., 0.
+
+    def check(self):
+        """看到尺寸不受支持的画面时由任务执行线程调用。"""
+        from ok import og
+        from src.daily_flow.actions import LeaseBusy, acquire_window_lease
+        from src.log_overlay import alert
+        from src.resolution import supported_size, unsupported_reason
+        from src.startup_resize import RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing, waiting, wrong
+        now = time.monotonic()
+        if now < self.next or og.app.start_controller.starting:
+            return
+        self.next = now + .25
+        try:
+            match = _visible_game()
+            target = _identify(match) if match else None
+            if (target is None or (target.title, target.path) != (match[1], match[3])
+                    or target.path != self.target.path or supported_size(target.size)):
+                self.size = None
+                return
+            if (target.pid, target.started) != (self.target.pid, self.target.started):
+                self.sizing = StartupResize(allowed=self.sizing.allowed)
+            self.target = target
+            if target.size != self.size:
+                self.size, self.since = target.size, now
+            if 0 <= time.time() - target.started < STARTUP_SECONDS:
+                return  # 可能还是启动初期的临时窗口
+            room = _window_room(target.hwnd)
+            before = self.sizing.reason
+            if self.sizing.correct(target.size, room) != RESIZE:
+                if self.sizing.reason != before:
+                    _log(f'{unsupported_reason(target.size)}：{room}，已调 {self.sizing.resizes} 次。{self.sizing.reason}')
+                alert(self.sizing.stuck(target.size, room))
+            elif now - self.since < self.settle:
+                alert(wrong(target.size))
+            else:
+                with acquire_window_lease():  # 和开始时一样，改的时候别人不能接手
+                    alert(fixing(target.size, self.sizing.fit[0]), 4.)
+                    _fit_window(target, self.sizing.fit, room, _f10_pressed)
+                    size = win32gui.GetClientRect(target.hwnd)[2:]
+                    self.sizing.resized(size, time.monotonic(), 0.)  # 不再核实身份：核实失败就漏记这一次了
+                if supported_size(size):
+                    alert(fixed(size), 5.)
+        except LeaseBusy:  # 有任务正在操作游戏，也可能就是这个辅助自己正在点：这次不改，也不算一次
+            alert(waiting(target.size))
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error):
+            self.size = None  # 窗口正在切换或刚关闭，下次再看
+
+
+_live = None  # 最近一次允许开始的窗口
+
+
+def fix_live_size():
+    if _live is not None:
+        _live.check()
+
+
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
 HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
@@ -352,21 +467,25 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from ok import og
     from ok.core.events import communicate
     from src.daily_flow.actions import LeaseBusy, acquire_window_lease
+    from src.estate_live import approve_start
     from src.start_queue import paused_holder
-    from src.estate_live import AspectMismatch, Window, approve_start
     from pynput import keyboard
     from src.game_start import LauncherPlay, check_launch_install, request_start
-    from src.resolution import RESIZE_TO, supported_size, unsupported_reason
-    from src.startup_resize import (BLOCKED, READY, RESIZE, StartupResize, auto_resize_enabled,
-                                    release_enforced_size, requested_size)
+    from src.log_overlay import alert
+    from src.resolution import supported_size, unsupported_reason
+    from src.startup_resize import (AGAIN, BLOCKED, READY, RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing,
+                                    release_enforced_size, requested_size, switched_on, waiting, wrong)
 
+    global _live
     manager = og.device_manager
     locked = False
     lock = None
     play = None
     game_path = None
     sizing = None
-    explained = False
+    room = None  # 尺寸不受支持时窗口能放多大
+    told = False  # 已在画面上方提醒过尺寸不对
+    blocked = ()  # 调不了、正在等玩家改时，等到最后仍要显示的提醒
     confirmed = None
     previous = None
     stable_since = 0.0
@@ -400,7 +519,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         return False
 
     def verify_client(match):
-        nonlocal confirmed, reason
+        nonlocal confirmed, reason, room
         if not match:
             return None
         check_launch_install(game_path, match[3])
@@ -408,9 +527,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
             raise RuntimeError(changed)
         try:
-            target = Window.identify(match[0])
-        except AspectMismatch as exc:
-            target = exc.window  # 身份已核实，只是比例不符：可以调窗
+            target = _identify(match)
+            room = None if sizing.requested or supported_size(target.size) else _window_room(match[0])
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
             reason = str(exc)
             return None
@@ -438,11 +556,17 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             controller.resize_to_requested_size()
             release_enforced_size(window)  # 保持线程不核实身份，等允许开始时再开启
         else:
-            window.try_resize_to(list(RESIZE_TO))
+            tell(fixing(target.size, sizing.fit[0]), 4.)
+            _fit_window(target, sizing.fit, room, cancelled)
         current = verify_client(_visible_game())
         if current is None:
             raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
         sizing.resized(current.size, time.monotonic(), stable_for)
+
+    def tell(lines, seconds=2.):
+        nonlocal told
+        told = True
+        alert(lines, seconds)
 
     def notify(message):
         communicate.notification.emit(message, '白银之城启动', False, True, 'start', None, None)
@@ -478,7 +602,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         listener.wait()
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
         original = _visible_game()
-        sizing = StartupResize(requested_size(og), lambda: auto_resize_enabled(og), launched=original is None)
+        sizing = StartupResize(requested_size(og), launched=original is None, allowed=lambda: switched_on(og))
         match = original
         if original is None:
             lock = _start_lock()
@@ -509,7 +633,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         while not cancelled():
             now = time.monotonic()
             if now >= deadline:
-                raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
+                if not blocked:
+                    raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
+                if not alert(blocked, 20.):
+                    raise RuntimeError(reason)
+                controller.cancel_start()  # 画面上方已写明怎么改，不再弹错误提示
+                communicate.starting_emulator.emit(True, None, 0)
+                return False
+            blocked = ()
             sizing.check_deadline(now)
             match = _visible_game()
             if not match and play and confirmed is None:
@@ -525,24 +656,29 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                 reason = unsupported_reason(target.size) or reason
             elif now - stable_since < stable_for:
                 pass
-            elif (step := sizing.plan(target.size, now, stable_for)) != READY and sizing.unsettled(
-                    target.size, now - stable_since, controller.window_stable_seconds, time.time() - target.started):
+            elif (step := sizing.plan(target.size, now, stable_for, room)) != READY and sizing.unsettled(
+                    target.size, now - stable_since, controller.window_stable_seconds,
+                    age := time.time() - target.started):
                 reason = '等待游戏启动完成、窗口稳定后再处理尺寸。'
+                if sizing.requested is None and not 0 <= age < STARTUP_SECONDS:
+                    tell(wrong(target.size))
             elif step == BLOCKED:
-                reason = sizing.reason
-                if sizing.requested is None and not explained:
-                    explained = True
-                    notify(reason)
+                if reason != sizing.reason:
+                    reason = sizing.reason
+                    _log(f'{unsupported_reason(target.size)}：{room}，已调 {sizing.resizes} 次。{reason}')
+                if sizing.requested is None:
+                    tell(sizing.stuck(target.size, room))
+                    blocked = sizing.stuck(target.size, room, AGAIN)
             else:
                 window = getattr(manager, 'hwnd_window', None)
                 capture = getattr(manager, 'capture_method', None)
+                own = step == RESIZE and sizing.requested is None  # 不靠截图；窗口太大、伸出屏幕时也要能改回来
                 if (getattr(window, 'hwnd', 0) == target.hwnd
-                        and getattr(window, 'pos_valid', False)
-                        and _capture_ready(capture, window)):
+                        and (own or getattr(window, 'pos_valid', False) and _capture_ready(capture, window))):
                     if step == RESIZE:
                         try:
                             with acquire_window_lease():  # 调整期间占住窗口，实时辅助不能中途接手
-                                if sizing.window_agrees(window, target):
+                                if own or sizing.window_agrees(window, target):
                                     resize_client(target, window)
                                     previous = None
                                 else:
@@ -557,6 +693,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                                                    '请先取消已暂停的任务，或关掉实时辅助，再点击开始。')
                             else:
                                 reason = '有任务正在操作游戏，等它让开后再调整窗口。'
+                                if own:
+                                    tell(waiting(target.size))
                     elif not sizing.confirm(
                             window, target, lambda: capture.get_frame(busy_wait=1)):
                         reason = sizing.reason
@@ -573,6 +711,10 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                                     return False
                                 if sizing.requested is not None:
                                     current_window.enforce_size(sizing.requested)
+                                _live = None if sizing.requested else LiveSize(
+                                    target, sizing, controller.window_stable_seconds)
+                                if told:
+                                    alert(fixed(target.size), 5.)
                                 approve_start(target)
                                 communicate.starting_emulator.emit(True, None, 0)
                                 return True

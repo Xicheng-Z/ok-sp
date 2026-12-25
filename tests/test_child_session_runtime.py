@@ -1196,7 +1196,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
                 self.device_manager = fake_manager(config)
-                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"})
+                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
+                                                     config_options={"ok-sp": SimpleNamespace(config_type={})})
         def fake_ok(config):
             seen["config"] = config
             from ok.child_session import host
@@ -1217,6 +1218,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(app.device_manager.config["capture"], "ChildSession")
         self.assertIsNone(app.device_manager._temp_capture)
         self.assertEqual(app.device_manager._ok_switch_seq, 1)
+        # 尺寸不对时一律自动改，框架自己的开关不再起作用，不显示。
+        self.assertEqual(app.global_config.config_options["ok-sp"].config_type,
+                         {"Auto Resize Game Window": {"hidden": True}})
 
     def test_main_child_session_flag_skips_host_window_discovery(self):
         import importlib

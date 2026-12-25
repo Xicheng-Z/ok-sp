@@ -402,7 +402,9 @@ class Player:
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
             if count_mark(SINGLE_MARKS[2:]):
                 return dict(base, page='settlement', label='单目标已完成，停止战斗')
-            if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
+            # 计数模板带着背景，4K、2K 下只有约四分之一的画面对得上；先直接读左右两个数字。
+            if not fight_icon.single(frame) and not (
+                    find('objective', 54, 235, 275, 308, .67) and count_mark(SINGLE_MARKS[:2])):
                 return unknown('单目标')
         key = find('e_key', 1740, 870, 1855, 928, .71)
         if not key:
