@@ -11,6 +11,15 @@ from tests import test_training_cost_display as display
 from tests import test_training_run as base  # 不导入测试类本身，避免重复运行
 
 tr = display.tr
+from src.daily_flow import consumption_plan as cp
+
+
+def _new_daily(**change):
+    """新版一键日常配置：带「历练精力消耗」等新 UI 键才按消耗计划分派。"""
+    config = {cp.TRAIN_MODE_KEY: cp.MODE_ALL,
+              cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config(('凶手的执意',))}
+    config.update(change)
+    return config
 
 
 def _ok_config():
@@ -50,10 +59,11 @@ class ReservePolicyTests(unittest.TestCase):
 
     def test_old_config_policy_is_unchanged(self):
         # 旧配置没有预留键：策略与原三元组相等，预留 0 不影响任何判断。
-        # 一键日常自 #142 起不设场数，只按预算：180 精力单倍最多 6 场，残留的场数键不起作用。
+        # 不含新 UI 键的一键日常沿用 v0.0.37 官方语义：不设场数，只按预算；残留的场数键不起作用。
         for daily, saved, old in (
                 (False, {tr.ALLOW: True, tr.RATE: tr.DOUBLE}, (60, 1, 60)),
                 (False, {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 60}, (30, 3, 60)),
+                (False, {tr.RATE: tr.SINGLE}, (30, 1, 30)),
                 (True, {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 180}, (30, 6, 180)),
                 (True, {tr.ALLOW: True, tr.RATE: tr.DOUBLE, tr.BUDGET: 180}, (60, 3, 180)),
                 (True, {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.BUDGET: 0}, (30, 1, 30)),
@@ -68,6 +78,22 @@ class ReservePolicyTests(unittest.TestCase):
                 for balance in range(0, 241, 15):
                     self.assertEqual(policy.keeps_reserve(balance), balance >= policy.cost)
 
+    def test_new_plan_policy_ignores_round_count_budget_and_reserve(self):
+        # 含新 UI 键的一键日常才走消耗计划：按领奖页实际余额双倍优先逐场付费，旧场数/预算/预留/倍率键不参与。
+        expected = tr.RunPolicy(30, tr.AUTO_DAILY_RUNS, 30 * tr.AUTO_DAILY_RUNS, 0, True)
+        config = _new_daily(**{tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 5, tr.BUDGET: 180, tr.RESERVE: 45})
+        daily = tr.RunPolicy.read(SimpleNamespace(config=config), daily=True)
+        self.assertEqual(daily, expected)
+        # 去掉新键就是旧的独立/旧日常字典，仍按官方语义读取自己的场数、预算和预留。
+        legacy = {k: v for k, v in config.items() if k not in (cp.TRAIN_MODE_KEY, cp.TRAIN_ALL_PLAN_KEY)}
+        self.assertEqual(tr.RunPolicy.read(SimpleNamespace(config=legacy)), tr.RunPolicy(30, 5, 180, 45))
+        for change in ({tr.RUNS: 1}, {tr.RUNS: 3}, {tr.RUNS: 8}, {tr.RUNS: 99}, {tr.RUNS: '3'},
+                       {tr.BUDGET: 0}, {tr.BUDGET: 480}, {tr.RATE: tr.DOUBLE}, {tr.RESERVE: 240}):
+            with self.subTest(change=change):
+                self.assertEqual(tr.RunPolicy.read(SimpleNamespace(config={**config, **change}), daily=True), expected)
+        for balance in (240, 135, 75, 60):
+            self.assertEqual(daily.remaining(0, balance), min(tr.AUTO_DAILY_RUNS, balance // 30))
+
     def test_invalid_reserve_gives_reason(self):
         for value in (-1, 241, '45', True, 4.5, None):
             with self.subTest(value=value):
@@ -78,6 +104,17 @@ class ReservePolicyTests(unittest.TestCase):
                     plan = tr.estimate(config, daily=daily)
                     self.assertIn('预留精力设置无效', plan.reason)
                     self.assertNotIn('最多', plan.text())
+        # 含新 UI 键的一键日常才不读取旧预留键：非法旧值也不影响消耗计划提示。
+        for mode, expected_reason in ((cp.MODE_NONE, '未选择精力消耗方式'), (cp.MODE_ALL, None)):
+            config = _new_daily(**{**self.task.config, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.RESERVE: None})
+            config[cp.TRAIN_MODE_KEY] = mode
+            with self.subTest(mode=mode):
+                plan = tr.estimate(config, daily=True)
+                if expected_reason:
+                    self.assertIn(expected_reason, plan.text())
+                else:
+                    self.assertIn('全部消耗', plan.text())
+                self.assertNotIn('预留', plan.text())
         # 设置变化：运行中 guard 用策略相等判断，改预留同样停止。
         self.assertNotEqual(self.policy(**{tr.RESERVE: 0}), self.policy(**{tr.RESERVE: 45}))
 
@@ -85,7 +122,8 @@ class ReservePolicyTests(unittest.TestCase):
         base = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True}
         tail = '（上限，不是实际扣除；实际以每场结算核对为准）'
         daily_tail = '（上限，不是实际扣除；按实际余额、预算和预留逐场核对，每场结算核验后才继续）'
-        # 独立入口的文字取自 origin/main（预留键加入前）的 estimate 输出；一键日常自 #142 起只按预算。
+        # 独立入口的文字取自 origin/main（预留键加入前）的 estimate 输出；
+        # 不含新 UI 键的一键日常沿用 v0.0.37 官方文字：只按预算，残留场数键不显示。
         golden = (
             (True, {**base, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 180},
              '单倍 30 精力/场 · 预算 180 · 本轮预计最多 6 场、180 精力' + daily_tail),
@@ -104,12 +142,52 @@ class ReservePolicyTests(unittest.TestCase):
             with self.subTest(config=config):
                 self.assertEqual(tr.estimate(config, daily=daily).text(), text)
                 self.assertEqual(tr.estimate({**config, tr.RESERVE: 0}, daily=daily).text(), text)
-        shown = tr.estimate({**golden[0][1], tr.RESERVE: 45}, daily=True)
-        self.assertEqual((shown.max_runs, shown.max_energy, shown.reserve), (6, 180, 45))
-        self.assertTrue(shown.text().startswith(golden[0][2]))
+        # 旧字典的一键日常仍显示预留与已核实余额说明。
+        daily = tr.estimate({**golden[0][1], tr.RESERVE: 45}, daily=True)
+        self.assertEqual((daily.max_runs, daily.max_energy, daily.reserve), (6, 180, 45))
+        self.assertTrue(daily.text().startswith(golden[0][2]))
+        self.assertIn('预留 45 精力', daily.text())
+        self.assertIn('已核实余额', daily.text())
+        self.assertNotIn('剩余', daily.text())
+        # 独立入口仍显示预留与已核实余额说明。
+        shown = tr.estimate({tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 5, tr.BUDGET: 180, tr.RESERVE: 45})
+        self.assertEqual((shown.max_runs, shown.max_energy, shown.reserve), (5, 150, 45))
         self.assertIn('预留 45 精力', shown.text())
         self.assertIn('已核实余额', shown.text())
         self.assertNotIn('剩余', shown.text())  # 运行前没有余额，不写任何剩余量
+
+    def test_new_plan_estimate_shows_only_consumption_plan_text(self):
+        base = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True}
+        # 含新 UI 键：即使旧配置残留 RESERVE=45、RATE/RUNS/BUDGET，也只显示新的消耗计划提示。
+        new_config = _new_daily(**{**base, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 180, tr.RESERVE: 45})
+        daily = tr.estimate(new_config, daily=True)
+        self.assertEqual((daily.max_runs, daily.max_energy, daily.reserve), (0, 0, 0))
+        self.assertIn('全部消耗 · 已选 1 个副本', daily.text())
+        self.assertIn('余额≥60按双倍扣60，30–59按单倍扣30', daily.text())
+        self.assertNotIn('预留', daily.text())
+        self.assertNotIn('本轮预计最多', daily.text())
+        # 次数消耗：按清单与领取倍率试算，不读旧预算字段。
+        count_config = {cp.TRAIN_MODE_KEY: cp.MODE_COUNT, cp.RATE_KEY: cp.RATE_AUTO,
+                        cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config((('凶手的执意', 90),)),
+                        tr.RUNS: 99, tr.BUDGET: 480, tr.RESERVE: 60}
+        count_shown = tr.estimate(count_config, daily=True)
+        self.assertIn('次数消耗', count_shown.text())
+        self.assertIn('预计 90 精力', count_shown.text())
+        self.assertNotIn('预留', count_shown.text())
+        self.assertNotIn('本轮预计最多', count_shown.text())
+        # 未选择：不承诺场数。
+        unselected = tr.estimate({**new_config, cp.TRAIN_MODE_KEY: cp.MODE_NONE}, daily=True)
+        self.assertIn('未选择精力消耗方式', unselected.text())
+        self.assertEqual((unselected.max_runs, unselected.max_energy), (0, 0))
+        # 新键只在 daily=True 时走新语义：同字典去掉新键作为旧日常/独立入口，文字保持官方原样。
+        legacy = {k: v for k, v in new_config.items() if k not in (cp.TRAIN_MODE_KEY, cp.TRAIN_ALL_PLAN_KEY)}
+        self.assertEqual(tr.estimate(legacy, daily=True).text(),
+                         '单倍 30 精力/场 · 预算 180 · 本轮预计最多 6 场、180 精力'
+                         '（上限，不是实际扣除；按实际余额、预算和预留逐场核对，每场结算核验后才继续）'
+                         ' · 预留 45 精力：入场前按已核实余额再限场数，扣费后余额不低于预留')
+        self.assertEqual(tr.estimate(legacy).text(),
+                         '单倍 30 精力/场 · 计划 3 场 · 预算 180 · 本轮预计最多 3 场、90 精力'
+                         '（上限，不是实际扣除；实际以每场结算核对为准） · 预留 45 精力：入场前按已核实余额再限场数，扣费后余额不低于预留')
 
     def test_run_rounds_calls_match_origin_main_for_reserve_zero(self):
         # 下表由 origin/main（aed4a42，预留键加入前）的 run_rounds 用同一替身录得：
@@ -192,50 +270,42 @@ class ReserveRunTests(unittest.TestCase):
                            policy=tr.RunPolicy.read(self.task, daily=daily))
         return result, receipt
 
-    def test_card_example_both_entries(self):
-        for daily in (False, True):
-            for rate, count, energy in ((tr.SINGLE, 3, 90), (tr.DOUBLE, 1, 60)):
-                with self.subTest(daily=daily, rate=rate):
-                    result, receipt = self.chain(daily, rate, 45, 135)
-                    self.assertEqual(self.moves.count('training_confirm'), count)
-                    self.assertEqual(self.moves.count('training_enter'), count)
-                    self.assertEqual(self.moves.count('training_travel'), 1)
-                    self.assertEqual([r.energy_before for r in receipt.rounds if r.submitted],
-                                     [135 - i*(30 if rate == tr.SINGLE else 60) for i in range(count)])
-                    self.assertEqual(sum(r.verified and r.exited for r in receipt.rounds), count)
-                    # 一键日常不设场数，计划场数按预算折算；两者都因预留停止，日常记为正常到达上限。
-                    fee = 30 if rate == tr.SINGLE else 60
-                    self.assertEqual(receipt.planned_runs, 180 // fee if daily else 5)
-                    self.assertIs(getattr(receipt, 'limit_reached', None), True)
-                    # 有效场数在首场入场前按已核实余额给出；停止原因写明是预计值。
-                    shown = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == tr.EFFECTIVE]
-                    self.assertEqual(len(shown), count)  # 每场入场前按核实余额更新
-                    self.assertTrue(all(f'{count} 场 · 预计最多消耗 {energy} 精力' in text for text in shown))
-                    self.assertIn('第 1 场入场前核实余额 135', shown[0])
-                    last = result.splitlines()[-1]
-                    left = 135 - count*(30 if rate == tr.SINGLE else 60)
-                    self.assertEqual(last, f'预计剩余精力 {left}（未核实）扣除下一场 '
-                                           f'{30 if rate == tr.SINGLE else 60} 后低于预留 45，已停止')
-                    self.assertNotIn('核实余额 ' + str(left), result)
-                    self.assertFalse(self.journal.has_pending())
+    def test_card_example_standalone_entry(self):
+        # 预留只在独立入口生效：余额 135、预留 45、上限 5 场时单倍最多 3 场、双倍最多 1 场。
+        # 一键日常已取消预留/预算，按领奖页实读余额逐场付费（覆盖见 test_daily_training_budget.py）。
+        for rate, count, energy in ((tr.SINGLE, 3, 90), (tr.DOUBLE, 1, 60)):
+            with self.subTest(rate=rate):
+                result, receipt = self.chain(False, rate, 45, 135)
+                self.assertEqual(self.moves.count('training_confirm'), count)
+                self.assertEqual(self.moves.count('training_enter'), count)
+                self.assertEqual(self.moves.count('training_travel'), 1)
+                self.assertEqual([r.energy_before for r in receipt.rounds if r.submitted],
+                                 [135 - i*(30 if rate == tr.SINGLE else 60) for i in range(count)])
+                self.assertEqual(sum(r.verified and r.exited for r in receipt.rounds), count)
+                fee = 30 if rate == tr.SINGLE else 60
+                self.assertEqual(receipt.planned_runs, 5)
+                self.assertIs(getattr(receipt, 'limit_reached', None), True)
+                # 有效场数在首场入场前按已核实余额给出；停止原因写明是预计值。
+                shown = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == tr.EFFECTIVE]
+                self.assertEqual(len(shown), count)  # 每场入场前按核实余额更新
+                self.assertTrue(all(f'{count} 场 · 预计最多消耗 {energy} 精力' in text for text in shown))
+                self.assertIn('第 1 场入场前核实余额 135', shown[0])
+                last = result.splitlines()[-1]
+                left = 135 - count*fee
+                self.assertEqual(last, f'预计剩余精力 {left}（未核实）扣除下一场 '
+                                       f'{fee} 后低于预留 45，已停止')
+                self.assertNotIn('核实余额 ' + str(left), result)
+                self.assertFalse(self.journal.has_pending())
 
     def test_balance_equal_to_reserve_or_below_sends_no_input(self):
-        for daily in (False, True):
-            for reserve, balance in ((45, 45), (240, 135), (45, 74)):
-                for start in (None, tr.Scene('enter', (1675, 987), balance, 4)):
-                    if daily and start is not None:
-                        continue  # 一键日常只从历练列表开始
-                    with self.subTest(daily=daily, reserve=reserve, balance=balance, start=start):
-                        if daily:
-                            with self.assertRaisesRegex(tr.TrainingSkip, f'低于预留 {reserve}') as caught:
-                                self.chain(daily, tr.SINGLE, reserve, balance, start=start)
-                            # 核实余额后因预留拒绝属于正常上限，单独分类（#142 审查 N2）。
-                            self.assertEqual(type(caught.exception).__name__, 'LimitReached')
-                        else:
-                            result, receipt = self.chain(daily, tr.SINGLE, reserve, balance, start=start)
-                            self.assertIn(f'低于预留 {reserve}', result)
-                            self.assertFalse(receipt.entered)
-                        self.assertEqual(self.moves, [])
+        # 独立入口：余额等于或低于预留、或扣费后不足预留时不发任何输入。
+        for reserve, balance in ((45, 45), (240, 135), (45, 74)):
+            for start in (None, tr.Scene('enter', (1675, 987), balance, 4)):
+                with self.subTest(reserve=reserve, balance=balance, start=start):
+                    result, receipt = self.chain(False, tr.SINGLE, reserve, balance, start=start)
+                    self.assertIn(f'低于预留 {reserve}', result)
+                    self.assertFalse(receipt.entered)
+                    self.assertEqual(self.moves, [])
 
     def test_exact_boundary_runs_one_round(self):
         result, receipt = self.chain(False, tr.SINGLE, 45, 75)
@@ -255,49 +325,21 @@ class ReserveRunTests(unittest.TestCase):
         self.assertEqual(self.moves.count('training_retry'), 2)
         self.assertEqual(self.moves.count('training_enter'), 1)
 
-    def test_daily_never_uses_retry_button_even_without_reserve(self):
-        # #151 维护者审查：结算页读不到实际余额，一键日常预留 0 也不点「再来一次」，每场退回入口核实后再进。
-        for rate, budget, balance, count in ((tr.SINGLE, 150, 240, 5), (tr.DOUBLE, 240, 240, 4)):
-            with self.subTest(rate=rate):
-                result, receipt = self.chain(True, rate, 0, balance, outcome='retry', budget=budget)
-                self.assertEqual(self.moves.count('training_retry'), 0)
-                self.assertEqual(self.moves.count('training_result'), count)
-                self.assertEqual(self.moves.count('training_enter'), count)
-                self.assertEqual(self.moves.count('training_confirm'), count)
-                self.assertGreater(count, 3)
-                self.assertFalse(any(r.restarted for r in receipt.rounds))
-                self.assertFalse(self.journal.has_pending())
-
-    def test_daily_retry_button_with_low_or_unread_balance_does_not_start_another_round(self):
-        # 预计余额 105，入场页实际低于单场费用、低于预计、高于预计或读不到：不续战、不入场。
-        self.addCleanup(setattr, self, 'reentry', None)
-        for seen in (0, 29, 75, 106, None):
-            with self.subTest(seen=seen):
-                self.reentry = (seen,)
-                result, receipt = self.chain(True, tr.SINGLE, 0, 135, outcome='retry', budget=120)
-                self.assertEqual(self.moves.count('training_retry'), 0)
-                self.assertEqual(self.moves.count('training_enter'), 1)
-                self.assertEqual(self.moves.count('combat'), 1)
-                self.assertEqual(self.moves.count('training_confirm'), 1)
-                self.assertIn('扣减不符', result)
-                self.assertFalse(getattr(receipt, 'limit_reached', False))  # 读数不符不算正常到达上限
-                self.assertFalse(self.journal.has_pending())
-
     def test_unexpected_balance_between_rounds_stops_without_resubmitting(self):
-        # 上场没有按预期扣减（或期间余额变化）：下一场入场前读数与预计不符，不入场、不重复提交。
-        for daily in (False, True):
-            with self.subTest(daily=daily):
-                result, receipt = self.chain(daily, tr.SINGLE, 45, 135, outcome='wrong_deduction')
-                self.assertEqual(self.moves.count('training_confirm'), 1)
-                self.assertEqual(self.moves.count('training_enter'), 1)
-                self.assertIn('扣减不符', result)
-                self.assertFalse(self.journal.has_pending())
+        # 独立入口：上场没有按预期扣减（或期间余额变化），下一场入场前读数与预计不符，不入场、不重复提交。
+        # 自定一键日常按领奖页实读余额核对，超容错时不提交本轮领取（覆盖见 test_daily_training_budget.py）。
+        result, receipt = self.chain(False, tr.SINGLE, 45, 135, outcome='wrong_deduction')
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves.count('training_enter'), 1)
+        self.assertIn('扣减不符', result)
+        self.assertFalse(self.journal.has_pending())
 
-    def test_reentry_balance_must_match_estimate_before_reserve_is_trusted(self):
-        # 下一场退回入口：读数低于预计（期间被花掉）、高于预计（恢复或未扣）或疑似错读时都不入场。
+    def test_reentry_balance_below_or_above_tolerance_is_not_trusted(self):
+        # 自定义自然回复容错：只接受预计值到预计值+2；低于预计（被花掉）、超过 +2（疑似未扣/错读）
+        # 或读不到余额时都不入场。+1/+2 的自然恢复按自定规则放行（见 test_training_run.py）。
         self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
         for page in ('difficulty', 'enter'):
-            for seen in (95, 104, 106, 501, None):
+            for seen in (95, 104, 108, 501, None):
                 with self.subTest(page=page, seen=seen):
                     clicks = []
                     driver = SimpleNamespace(click_client=lambda *a: clicks.append(a),
@@ -307,7 +349,8 @@ class ReserveRunTests(unittest.TestCase):
                         result = tr.execute(self.task, driver, Mock(), self.journal, lambda reward=False: view,
                                             lambda: None, receipt=tr.TrainingReceipt(), expected_energy=105,
                                             reserve=45)
-                    self.assertIn('扣减不符', result)
+                    self.assertIn('上场扣减', result)
+                    self.assertIn('不继续挑战', result)
                     self.assertEqual(clicks, [])
                     fight.assert_not_called()
 
@@ -322,7 +365,7 @@ class ReserveRunTests(unittest.TestCase):
         self.assertEqual(self.moves, ['combat'])
         self.assertFalse(receipt.submitted)
         self.assertIn('未领取或放弃奖励', result)
-        # 未授权：预留与场数设置都不读取，仍只打当前场。
+        # 独立入口（v0.36 旧语义）：未授权时不消费，预留与场数设置都不读取，仍只打当前场。
         self.moves.clear()
         self.task.config.update({tr.ALLOW: False, tr.RESERVE: 240})
         policy = tr.RunPolicy.read(self.task)
@@ -408,7 +451,7 @@ class ReserveRunTests(unittest.TestCase):
         self.assertEqual(clicks, [])
 
     def test_daily_has_no_round_count_but_shares_budget_and_reserve_rules(self):
-        # 一键日常忽略场数键，只按预算；预算、预留和余额的判断与独立入口相同。
+        # 不含新 UI 键的一键日常保持 v0.0.37 官方语义：忽略场数键，只按预算；预算、预留和余额的判断与独立入口相同。
         config = {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 5, tr.BUDGET: 180, tr.RESERVE: 45}
         daily = tr.RunPolicy.read(SimpleNamespace(config=config), daily=True)
         standalone = tr.RunPolicy.read(SimpleNamespace(config=config))
@@ -422,6 +465,24 @@ class ReserveRunTests(unittest.TestCase):
         self.assertIn('预算 180 · 本轮预计最多 6 场、180 精力',
                       tr.estimate({**config, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE}, daily=True).text())
 
+    def test_daily_new_plan_ignores_round_count_budget_and_reserve(self):
+        # 含新 UI 键的一键日常不再有场数/预算/预留/倍率：固定按领奖页实际余额双倍优先逐场付费。
+        config = _new_daily(**{tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 5, tr.BUDGET: 180, tr.RESERVE: 45})
+        daily = tr.RunPolicy.read(SimpleNamespace(config=config), daily=True)
+        expected = tr.RunPolicy(30, tr.AUTO_DAILY_RUNS, 30 * tr.AUTO_DAILY_RUNS, 0, True)
+        self.assertEqual(daily, expected)
+        for change in ({tr.RUNS: 1}, {tr.RUNS: 3}, {tr.RUNS: 8}, {tr.RUNS: 99}, {tr.RUNS: '3'},
+                       {tr.BUDGET: 0}, {tr.BUDGET: 480}, {tr.RATE: tr.DOUBLE}, {tr.RESERVE: 240}):
+            with self.subTest(change=change):
+                self.assertEqual(tr.RunPolicy.read(SimpleNamespace(config={**config, **change}), daily=True), expected)
+        for balance in (240, 135, 75, 60):
+            self.assertEqual(daily.remaining(0, balance), min(tr.AUTO_DAILY_RUNS, balance // 30))
+        shown = tr.estimate({**config, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE}, daily=True)
+        self.assertIn('全部消耗 · 已选 1 个副本', shown.text())
+        self.assertIn('余额≥60按双倍扣60，30–59按单倍扣30', shown.text())
+        self.assertNotIn('预算', shown.text())
+        self.assertNotIn('预留', shown.text())
+
 
 @unittest.skipIf(tr is None, '需要 NumPy')
 class ReserveDisplayTests(display.StandaloneTrainingDisplayTests):
@@ -429,17 +490,21 @@ class ReserveDisplayTests(display.StandaloneTrainingDisplayTests):
     test_new_config_is_single_and_description_matches = None
     test_estimate_is_shown_before_training_and_reasons_block_promise = None
 
-    def test_both_tasks_offer_reserve_setting_with_safe_default(self):
+    def test_standalone_offers_reserve_setting_with_safe_default(self):
         from tests.test_daily_flow_estate import load_task
         daily = load_task()[0]
-        for task in (self.task, daily):
-            self.assertEqual(task.default_config[tr.RESERVE], 0)
-            self.assertEqual(task.config_type[tr.RESERVE], {'min': 0, 'max': 240})
-            self.assertIn('0 不预留', task.config_description[tr.RESERVE])
-            self.assertLessEqual(len(task.config_description[tr.RESERVE]), 40)
-            self.assertIn('预留精力', getattr(task, 'instructions', None) or '')
-        keys = list(self.task.default_config)
+        task = self.task
+        self.assertEqual(task.default_config[tr.RESERVE], 0)
+        self.assertEqual(task.config_type[tr.RESERVE], {'min': 0, 'max': 240})
+        self.assertIn('0 不预留', task.config_description[tr.RESERVE])
+        self.assertLessEqual(len(task.config_description[tr.RESERVE]), 40)
+        self.assertIn('预留精力', getattr(task, 'instructions', None) or '')
+        keys = list(task.default_config)
         self.assertEqual(keys.index(tr.RESERVE), keys.index(tr.BUDGET)+1)
+        # 一键日常自定按领奖页实读余额逐场付费，不再生成或展示场数/预算/预留配置。
+        for legacy in (tr.RUNS, tr.BUDGET, tr.RESERVE):
+            self.assertNotIn(legacy, daily.default_config)
+            self.assertNotIn(legacy, daily.config_description)
 
     def test_estimate_and_stop_reason_shown(self):
         def train(task, *args, receipt, **kwargs):
@@ -455,14 +520,27 @@ class ReserveDisplayTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(info[tr.VERIFIED], '1/5')
         self.assertIn('低于预留 45', info[tr.STOP])
 
-    def test_daily_shows_same_estimate(self):
+    def test_daily_shows_consumption_plan_estimate_not_legacy_reserve(self):
         from tests.test_daily_flow_estate import load_task
+        from src.daily_flow import consumption_plan as cp
         daily = load_task()[0]
         daily.config.update({'自动历练': True, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE,
                              tr.ALLOW: True, tr.RESERVE: 45})
         daily.build_modules()
         shown = dict(c.args for c in daily.info_set.call_args_list)[tr.ESTIMATE]
-        self.assertIn('预留 45 精力', shown)
+        # 一键日常的预计来自新的消耗计划；旧预留/授权/预算键不参与。未选择消耗方式时不承诺任何场数。
+        self.assertIn('未选择精力消耗方式', shown)
+        self.assertNotIn('预留 45 精力', shown)
+        self.assertEqual(shown, tr.estimate(daily.config, daily=True).text())
+        # 选择「全部消耗」清单后展示计划本身：只说明按当时余额自动选倍率与分配规则，不承诺固定场数或预留。
+        daily.config[cp.TRAIN_MODE_KEY] = cp.MODE_ALL
+        daily.config[cp.TRAIN_ALL_PLAN_KEY] = cp.training_all_to_config(('凶手的执意',))
+        self.assertTrue(cp.training_plan(daily.config).ok)
+        daily.build_modules()
+        shown = dict(c.args for c in daily.info_set.call_args_list)[tr.ESTIMATE]
+        self.assertIn('全部消耗', shown)
+        self.assertIn('余额≥60按双倍扣60，30–59按单倍扣30', shown)
+        self.assertNotIn('预留 45 精力', shown)
         self.assertEqual(shown, tr.estimate(daily.config, daily=True).text())
 
 
@@ -472,13 +550,12 @@ class ReserveSavedConfigTests(unittest.TestCase):
 
     def test_old_json_gains_zero_reserve_and_keeps_everything_else(self):
         Config = _ok_config()
-        for daily, saved in ((False, {tr.ALLOW: True, tr.RATE: tr.DOUBLE}),
-                             (False, {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 60}),
-                             (True, {tr.ALLOW: True, tr.RATE: tr.DOUBLE, tr.RUNS: 3, tr.BUDGET: 180,
-                                     tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE})):
-            with self.subTest(daily=daily, saved=saved):
+        # 只有独立入口还有预留配置键；一键日常已移除该键，旧 json 不再补入或使用。
+        for saved in ({tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+                      {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 60}):
+            with self.subTest(saved=saved):
                 holder = SimpleNamespace(default_config={}, config_type={}, config_description={})
-                tr.configure(holder, daily=daily)
+                tr.configure(holder, daily=False)
                 folder = self.enterContext(TemporaryDirectory())
                 Path(folder, 'T.json').write_text(json.dumps(saved, ensure_ascii=False), encoding='utf-8')
                 loaded = dict(Config('T', holder.default_config, folder=folder))
@@ -487,9 +564,9 @@ class ReserveSavedConfigTests(unittest.TestCase):
                     if key in holder.default_config:
                         self.assertEqual(loaded[key], value)
                 without = {k: v for k, v in loaded.items() if k != tr.RESERVE}
-                self.assertEqual(tr.RunPolicy.read(SimpleNamespace(config=loaded), daily=daily),
-                                 tr.RunPolicy.read(SimpleNamespace(config=without), daily=daily))
-                self.assertEqual(tr.estimate(loaded, daily=daily).text(), tr.estimate(without, daily=daily).text())
+                self.assertEqual(tr.RunPolicy.read(SimpleNamespace(config=loaded)),
+                                 tr.RunPolicy.read(SimpleNamespace(config=without)))
+                self.assertEqual(tr.estimate(loaded).text(), tr.estimate(without).text())
 
 
 if __name__ == '__main__':

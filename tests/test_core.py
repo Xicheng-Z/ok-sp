@@ -46,6 +46,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
             ['src.tasks.CombatTask', 'CombatTask'],
+            ['src.tasks.WeeklyReviewTask', 'WeeklyReviewTask'],
             ['src.tasks.TrainingTask', 'TrainingTask'],
             ['src.tasks.ActivityTask', 'CoffeeTask'],
             ['src.tasks.ActivityTask', 'VineTask'],
