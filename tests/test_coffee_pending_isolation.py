@@ -320,7 +320,7 @@ class VineSwitchesAndRoleFirstStageTests(unittest.TestCase):
                 self.config_type = {}
                 self.config_description = {}
 
-        with patch('src.tasks.ActivityTask.BaseTask.__init__', DummyBase.__init__), \
+        with patch('src.tasks.ActivityTask.BaseSPTask.__init__', DummyBase.__init__), \
                 patch('src.tasks.ActivityTask.icon', return_value=None):
             vt = VineTask()
             ct = CoffeeTask()

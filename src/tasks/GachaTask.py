@@ -1,5 +1,5 @@
 """「抽卡总结」页的「一键导入」。不在任务列表里，只由那一页启动。"""
-from ok import BaseTask
+from src.tasks.BaseSPTask import BaseSPTask
 
 from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
@@ -9,7 +9,7 @@ from src.gacha import PROBLEMS, importer
 from src.gacha.records import Store
 
 
-class GachaTask(stop_outcome.StopReport, BaseTask):
+class GachaTask(stop_outcome.StopReport, BaseSPTask):
     order = None  # 页面交来的一次导入
 
     def __init__(self, *args, **kwargs):

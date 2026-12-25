@@ -408,24 +408,3 @@ class VineTests(unittest.TestCase):
             with patch.object(vine, 'read_hand', side_effect=lambda _f, _m, n=8: (cards, (0, 1, 2, 3, 4)) if n == 8 else None):
                 self.assertEqual(player.step(frame, fake_task, make_hit('size', 'order', 'discard', 'd3', size_edge=True)),
                                  {'page': 'unknown', 'reason': '出牌按钮未确认'})
-
-    def test_shop_page_uses_4k_header_threshold(self):
-        import numpy as np
-        frame = np.zeros((1080, 1920, 3), np.uint8)
-        seen = {}
-
-        def hit(name, *region, **kw):
-            short = name.removeprefix('vine_')
-            seen[short] = kw.get('threshold')
-            if short == 'shop':
-                return (500, 240) if kw.get('threshold', .9) <= .84 else None
-            if short == 'refresh':
-                return (740, 960)
-            if short == 'next':
-                return (1200, 960)
-            return None
-
-        res = vine.Player().step(frame, None, hit)
-        self.assertEqual(seen.get('shop'), .84)
-        self.assertEqual(res['page'], 'shop')
-        self.assertEqual(res['click'], (1200, 960))

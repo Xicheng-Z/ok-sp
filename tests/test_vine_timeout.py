@@ -620,7 +620,7 @@ class LimitReportTests(StateCase):
                     patch.object(vine_sale, 'read_sale', lambda *a: vine_sale.Sale((900, 480), 2)):
                 vine_sale.execute_sale(task, native, lease, journal, read, guard, offer=offer, index=0,
                                        held=[{'name': '甲'}, {'name': '乙'}], all_offers=lambda *a, **k: [offer],
-                                       shop=lambda hit: True, clues=lambda *a: 9, refund=2)
+                                       shop=lambda *a: True, clues=lambda *a: 9, refund=2)
         game = Script([(SHOP, 0.)]*2)
         real = game.native.click_client
 
