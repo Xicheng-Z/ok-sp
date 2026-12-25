@@ -264,7 +264,7 @@ class HotelFlowTests(unittest.TestCase):
         message, actions = self.simulate([scene('lobby')]*900, count=1)
         self.assertEqual(actions, ['hotel_选择辉煌岁月层级']*4)
         self.assertEqual(message, '点了几次「辉煌岁月层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
-        self.assertLess(self.taken[-1], 12)
+        self.assertLess(self.taken[-1], 20)
 
     def test_stop_hands_raw_frame_to_task_screenshot(self):
         """ok-script 保存时会经 blur_area 模糊；这里交原始帧，不做预处理。"""

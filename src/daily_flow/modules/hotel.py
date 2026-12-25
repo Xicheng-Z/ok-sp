@@ -1184,8 +1184,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.sleep(.12)
                 continue
         if (label in hotel_entry.OPEN_LEVEL and repeated and retries.get(label, 0) >= retry_limit
-                and monotonic() - last_sent[label] >= retry_cooldown):
-            return stop(f'点了几次「{chosen}层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
+                and monotonic() - last_sent[label] >= 10.):  # 慢的电脑打开登记页要好几秒
+            return stop(f'点了几次「{label[2:]}」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
         if repeated and not next_group and (
                 (not retryable and not register_retry)
                 or retries.get(label, 0) >= retry_limit
