@@ -13,6 +13,7 @@ from src.daily_flow.modules import combat, map_travel, qte, story
 from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.tasks.AxisTask import AxisAssist
+from src.tasks.BaseSPTask import BaseSPTask
 from src.tasks.CombatTask import CombatTask
 from src.tasks.StoryTask import NUDGE, StoryTask
 
@@ -261,7 +262,7 @@ class _Changed(RuntimeError):
     """准备点的时候画面已经变了，这一下不点。"""
 
 
-class TravelAssist(Assist):
+class TravelAssist(Assist, BaseSPTask):
     quiet = 0.  # 要的就是快：玩家点开地点后马上接着点，不等他停手
     sure = 1    # 按钮按字形核对过，一帧就够
     rebind = False

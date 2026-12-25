@@ -304,15 +304,13 @@ class VineShopTest(unittest.TestCase):
         self.assertEqual(self.task.vine_hand_count, 9)
         self.assertFalse(self.journal.has_pending())
 
-    def test_shop_header_and_empty_slot_use_4k_thresholds(self):
+    def test_empty_slot_uses_4k_threshold(self):
         seen = {}
 
         def hit(name, x, y, r, b, threshold=.9):
             seen[name] = threshold
             if name == 'vine_notice':
                 return None
-            if name == 'vine_shop':
-                return (500, 240) if threshold <= .84 else None
             if name in self.marks:
                 return (1, 1)
             if self.phase == 'empty' and name == 'vine_shop_empty' and (x, y) in ((592, 522), (1132, 522)):
@@ -323,9 +321,8 @@ class VineShopTest(unittest.TestCase):
                     ('vine_shop_buy', 851, 672): (894, 697)}.get((name, x, y))
 
         self.phase = 'offer'
-        self.assertTrue(self.shop._shop(hit))
-        self.assertEqual(seen.get('vine_shop'), .84)
-        self.assertFalse(self.shop._shop(lambda name, *a, **kw: None if name == 'vine_shop' else hit(name, *a, **kw)))
+        self.assertTrue(self.shop._shop(self.frame, hit))
+        self.assertFalse(self.shop._shop(self.frame, lambda name, *a, **kw: None if name == 'vine_shop' else hit(name, *a, **kw)))
 
         offer = self.shop.Offer('同族', (15, 3), 30, (0, 222), (894, 697), name='同心拉格')
         stream = iter([('empty', 27), ('empty', 27)])

@@ -47,6 +47,7 @@ def load_task():
     errors.FinishedException, errors.TaskDisabledException = Exiting, Stopped
     kit.icon = lambda name: name
     with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}):
+        sys.modules.pop('src.tasks.BaseSPTask', None)
         file = Path(src.__file__).parent / 'tasks' / 'DailyUnifiedTask.py'
         spec = importlib.util.spec_from_file_location('test_daily_unified_entry', file)
         module = importlib.util.module_from_spec(spec)

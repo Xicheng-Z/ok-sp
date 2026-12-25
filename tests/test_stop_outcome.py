@@ -35,7 +35,7 @@ FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '�
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
 CHECK_FIRST = '先在游戏内核对'
-STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
+STUBS = ('src.tasks.BaseSPTask', 'src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
          'src.tasks.StreetHuntTask')
 
 
@@ -1091,7 +1091,7 @@ class VineTests(RunCase):
             with patch.object(vine_sale, 'stock', lambda *a: (2, 2)), \
                     patch.object(vine_sale, 'read_sale', lambda *a: vine_sale.Sale((900, 480), 2)):
                 vine_sale.execute_sale(task, native, lease, journal, read, guard, offer=offer, index=0, held=held,
-                                       all_offers=lambda *a, **k: [offer], shop=lambda hit: True,
+                                       all_offers=lambda *a, **k: [offer], shop=lambda *a: True,
                                        clues=lambda *a: 9, refund=2)
         line = self.shop(sell, error=RuntimeError)
         self.assertIn('红藤秘弈 · 局内商店｜提交结果不明：', line)
@@ -1213,6 +1213,13 @@ class KnownTextTests(unittest.TestCase):
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {
+        # 退出结果是动态文字，分别核对零消费、已到账及各个停手位置。
+        '已核验领取 …/…，消耗 … 点空闲行程；剩余 …/300，…': [
+            '已核验领取 0/15，消耗 0 点空闲行程；剩余 19/300，已点击「退出」',
+            '已核验领取 2/2，消耗 40 点空闲行程；剩余 151/300，已点击「退出」',
+            '已核验领取 0/15，消耗 0 点空闲行程；剩余 19/300，未确认跳过并退出',
+            '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认营业列表',
+            '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认退出提示'],
         '换了几个地方环视，都没看到要找的标记，已停下': '旅馆流程换成「没有走到…旁」再显示',
         '画面换了，没有走到要去的东西旁边，已停下': '同上',
         '走了 … 秒还没有出现 F 提示，已停下': '同上',

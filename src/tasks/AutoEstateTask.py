@@ -1,6 +1,7 @@
 from time import monotonic
 
-from ok import BaseTask, og
+from ok import og
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 import psutil
 import pywintypes
@@ -15,7 +16,7 @@ from src.estate_run import EstateRun
 from src.tasks.EstateTask import read_estate
 
 
-class AutoEstateTask(BaseTask):
+class AutoEstateTask(BaseSPTask):
     scope = '独立窗口'
     live = False
 
