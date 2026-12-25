@@ -53,8 +53,8 @@ class Shop:
                 'full': top + prize + [(1277, 937, '消耗:'), (1346, 937, str(self.cost)), (618, 990, '跳过并退出'),
                                        (960, 990, '重新挑战'), (1298, 989, '领取奖励')],
                 'paid': top + [(962, 600, str(self.cost*1000)), (705, 989, '退出'), (1213, 989, '重新挑战')],
-                'leaving': [(960, 405, '结束经营'), (960, 500, '是否结束当前的日常营业关卡？'),
-                            (788, 640, '取消'), (1131, 640, '确认')]}[self.page]
+                'leaving': [(960, 405, '结束经营'), (960, 530, '是否退出咖啡工坊?'),
+                            (788, 640, '返回'), (1131, 640, '退出')]}[self.page]
 
     def frame(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
@@ -227,7 +227,7 @@ class CoffeePriceTest(unittest.TestCase):
             shop.energy, claims = energy, int(energy == 20)
             shop.go('full' if cleared else 'first')
             self.assertEqual(shop.run(idle=True), f'已核验领取 {claims}/15，消耗 {20*claims} 点空闲行程；'
-                                                  f'剩余 {energy-20*claims}/300，已点击退出确认')
+                                                  f'剩余 {energy-20*claims}/300，已点击「退出」')
             self.assertEqual(shop.clicks, [*clicks, ('leaving', (1131, 640))])
             self.assertEqual((shop.claimed, shop.pending), ([20]*claims, False))
 
