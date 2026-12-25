@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.daily_flow.modules import combat, hotel, reward_ui
+from tests.test_combat_entries import combat_clock
 
 
 class HotelCombatTests(unittest.TestCase):
@@ -16,6 +17,7 @@ class HotelCombatTests(unittest.TestCase):
         self.native = SimpleNamespace(hwnd_window=self.window, target=7, size=(1920, 1080), check=Mock())
         executor = SimpleNamespace(feature_set=Mock(), method=SimpleNamespace(hwnd_window=self.window),
                                    check_enabled=Mock(), _last_frame_time=1.)
+        executor.feature_set.check_size = lambda frame: True
         self.task = SimpleNamespace(executor=executor, info_set=Mock(), sleep=Mock(), ocr=Mock(return_value=()),
                                     config={'总超时（秒）': 90, combat.ATTACK: True,
                                             combat.SINGLE: True, '技能 E': True, '大招 Q': True})
@@ -62,13 +64,11 @@ class HotelCombatTests(unittest.TestCase):
                     ('cards', (1345, 29, 1479, 87)): ('查看催化剂',)}.get((self.scene, region), ())
 
         self.task.next_frame = capture
-        with (patch('time.monotonic', side_effect=lambda: self.now),
+        with (combat_clock(lambda: self.now, lambda n: setattr(self, 'now', self.now+n)),
               patch.object(combat, 'AttackHold', return_value=hold),
               patch.object(combat, '_controller', return_value=lambda k: (device, k)),
-              patch('src.daily_flow.key_runtime.monotonic', side_effect=lambda: self.now),
-              patch('src.daily_flow.key_runtime.sleep', side_effect=lambda n: setattr(self, 'now', self.now+n)),
-              patch('src.daily_flow.template_match.unique_hit', side_effect=hit),
-              patch('src.daily_flow.ocr.read_region_words', side_effect=read)):
+              patch('src.daily_flow.template_match.unique_hit', new=hit),
+              patch('src.daily_flow.ocr.read_region_words', new=read)):
             return combat.run_combat(self.task, self.native, SimpleNamespace(assert_valid=Mock()),
                                      SimpleNamespace(assert_clear=Mock()), hotel=True)
 
