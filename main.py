@@ -35,6 +35,10 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
+    if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
+        # 无界面模式不会触发 Preview.on_show_main_window。
+        from src.windows import install_game_start
+        install_game_start(app.headless_app)
     # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
     app.global_config.config_options[basic_options.name].config_type['Auto Resize Game Window'] = {'hidden': True}
     if first:
@@ -66,7 +70,7 @@ def register_tasks(config, *, combat=False, activities=False):
 
 
 # v0.0.33 的外部编号。默认列表顺序已按首屏重排，旧编号一律换成类名，不按新位置解释。
-LEGACY_NUMBERS = {1: 'DailyUnifiedTask', 3: 'CoffeeTask', 4: 'VineTask',
+LEGACY_NUMBERS = {3: 'CoffeeTask', 4: 'VineTask',
                   6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}
 LEGACY_NAMES = {'自动战斗（单场测试）': 'CombatTask', '自动历练（最高已解锁）': 'TrainingTask'}
 RIDING = ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）')
@@ -74,7 +78,7 @@ ESTATE = ('GameEstateTask', 'AutoEstateTask', '自动地产收益领取', '自�
 
 
 def resolve_task_args(argv, *, combat=False, activities=False):
-    """保留 v0.0.33 的外部编号和旧任务名，防止旧计划任务因列表变化而启动另一项。"""
+    """保留专项和旧任务映射，普通桌面编号 1 留给启动任务，防止旧计划任务因列表变化而启动另一项。"""
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('-t', '--task')
@@ -89,7 +93,7 @@ def resolve_task_args(argv, *, combat=False, activities=False):
     if name in ESTATE or (not combat and not activities and number == 2):
         raise RuntimeError('独立地产入口已移除，地产收益请用一键日常领取。请删除或调整旧计划任务。未启动游戏。')
     target = LEGACY_NAMES.get(name)
-    if not combat and not activities and number in LEGACY_NUMBERS and number != 1:
+    if not combat and not activities and number in LEGACY_NUMBERS:
         target = LEGACY_NUMBERS[number]
     if target:
         argv[:] = [*rest, '--task', target]
@@ -166,13 +170,14 @@ def main():
         if child_session:
             from src.windows import connect_child_session
             config = connect_child_session()
-        elif task:
-            from src.launcher import connect_task
-            config = connect_task()
         else:
             config = game_config()
         if config:
             register_tasks(config, combat=combat, activities=activities)
+            if not child_session:
+                # 专项入口保留原有编号，普通桌面的第一项只启动并登录。
+                tasks = config['onetime_tasks']
+                tasks.insert(len(tasks) if combat or activities else 0, ['src.tasks.LauncherTask', 'LauncherTask'])
     if config:
         create_app(config).start()
 

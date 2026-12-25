@@ -110,13 +110,28 @@ class GameDeviceStartTest(unittest.TestCase):
     def test_gui_hook_connects_native_start_button_without_launching_at_open(self):
         self.ctrl._do_start = Mock()
         app = SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=self.ctrl)
-        with patch.object(windows, '_start_game_device', return_value=True) as start:
-            windows.install_game_start(app)
-            windows.install_game_start(app)
-            start.assert_not_called()
-            self.assertTrue(self.ctrl.start_exe)
-            self.assertTrue(self.ctrl.start_device(initial_refresh_done=True))
-            start.assert_called_once_with(self.ctrl, initial_refresh_done=True)
+        native = self.ctrl.start_device = Mock()
+        windows.install_game_start(app)
+        self.assertIs(self.ctrl.start_device, native)
+        self.assertFalse(self.ctrl.start_exe)
+
+    def test_login_task_uses_connection_result_and_blocks_daily_on_failure(self):
+        from src.tasks.LauncherTask import LauncherTask
+        executor, daily = Mock(), Mock()
+        task = LauncherTask(executor, SimpleNamespace(start_controller=self.ctrl))
+        executor.onetime_tasks = [task, daily]
+        executor.paused = False
+        task._enabled = True
+        self.assertTrue(task.enable_after_start)
+        window = executor.interaction.capture.hwnd_window
+        window.is_foreground.return_value = False
+        with patch('src.tasks.LauncherTask.enter_game', side_effect=RuntimeError) as login:
+            with self.assertRaises(RuntimeError):
+                task.run()
+            login.assert_called_once_with(executor.interaction, task, already_running=True)
+        executor.interaction.on_run.assert_called_once_with()
+        window.bring_to_front.assert_called_once_with()
+        daily.disable.assert_called_once()
 
     def first_binding(self, target):
         row = (target.hwnd, target.title, GAME_EXE, target.path)
