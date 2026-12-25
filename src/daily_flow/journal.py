@@ -12,7 +12,7 @@ import time
 
 from src.daily_flow.contracts import ActionPlan
 # 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
-from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP,
+from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, HOTEL_FREE, LEGACY_ESTATE, VINE_SHOP,
                                           BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
                                           LEGACY_LINE as _LEGACY_LINE, LONG_DIGITS as _LONG_DIGITS,
                                           MAX_OFFSET as _MAX_OFFSET, UNSENT_FIELDS as _UNSENT_FIELDS,
@@ -86,6 +86,12 @@ class ActionJournal:
         return _matching(self._root.parent, _list_names(self._root.parent),
                          self._root.stem + GUARD_INFIX + '*.json')
 
+    def for_module(self, module_id):
+        if module_id not in HOTEL_FREE:
+            return self
+        path = self._root.with_name(self._root.stem + '-' + module_id.replace('_', '-') + '.json')
+        return ActionJournal(path, self.legacy_path, _root=self._root)
+
     def vine_shop(self):
         if self._local_vine:
             return self
@@ -106,7 +112,7 @@ class ActionJournal:
     def _scope_legacy_records(self):
         # 只迁移明确属于局内红藤商店或咖啡 20 行程领奖的既有记录，原样保留不清除、不归档。
         # 其他消费、损坏或未知记录不迁移，仍阻断全局自动输入。
-        if self._local_vine or self._local_coffee or not self.path.is_file():
+        if self.path != self._root or not self.path.is_file():
             return
         try:
             record = self._read()
@@ -339,6 +345,7 @@ ARCHIVE_DIR_NAME = 'pending-archive'
 _MAX_RECORD_BYTES = 64 * 1024
 _UNREADABLE_STATUS = '记录无法读取'
 _KIND_TEXT = {
+    **{kind: (f'旅馆{name}记录', f'只锁定旅馆的{name}。') for kind, name in HOTEL_FREE.items()},
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
     VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
@@ -348,6 +355,7 @@ _KIND_TEXT = {
 }
 # 按动作给核对提示；动作名取自各模块实际写入的 ActionPlan。
 _ACTION_CHECK = {
+    **{kind + ':claim': f'在旅馆大厅打开「{name}」，查看奖励是否已打勾。' for kind, name in HOTEL_FREE.items()},
     'coffee:coffee_reward': '咖啡工坊 20 行程领奖：查看空闲行程是否已少 20、奖励道具是否已到账。',
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
@@ -459,16 +467,17 @@ def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, by
 
 def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
     base = journal.path
-    if journal._local_coffee or journal._local_vine:
+    if journal.path != journal._root:
         raise ValueError('请从默认日常记录列出全部待核验记录')
     return [(DAILY, base),
             (COFFEE, base.with_name(base.stem + '-coffee.json')),
             (VINE_SHOP, base.with_name(base.stem + '-vine-shop.json')),
+            *((kind, journal.for_module(kind).path) for kind in HOTEL_FREE),
             (LEGACY_ESTATE, journal.legacy_path)]
 
 
 def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
-    """只读列出日常、咖啡、红藤商店和地产（estate-pending.txt）四类记录。不触发旧记录迁移。"""
+    """只读列出各项待核验记录。不触发旧记录迁移。"""
     journal = journal or ActionJournal()
     records = [record for kind, path in _record_paths(journal)
                if (record := _snapshot(kind, path)) is not None]

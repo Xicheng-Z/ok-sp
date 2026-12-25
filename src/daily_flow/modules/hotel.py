@@ -15,6 +15,7 @@ from src.daily_flow.modules import (
     hotel_difficulty,
     hotel_door,
     hotel_entry,
+    hotel_free,
     hotel_reward,
     hotel_roster,
     hotel_team,
@@ -767,6 +768,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
             outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
             if outside_frames >= 2:
                 receipt.left = True
+                if receipt.complete and receipt.collect_free:
+                    note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
+                    chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
+                    return f'旅馆已完成，{note}。{chest}'
                 return leaving
             if monotonic() > leave_deadline:
                 return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')

@@ -20,7 +20,7 @@ from src.daily_flow.contracts import (
     ModuleStatus,
 )
 from src.daily_flow.journal import ActionJournal, list_pending_records
-from src.daily_flow.journal_parse import (COFFEE, DAILY, VINE_SHOP, is_coffee_reward_record,
+from src.daily_flow.journal_parse import (COFFEE, DAILY, HOTEL_FREE, VINE_SHOP, is_coffee_reward_record,
                                           is_vine_shop_record)
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
@@ -84,7 +84,7 @@ class DailyOrchestrator:
         """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖。
 
         严格只读：不调用 has_pending / pending_message，它们会把 daily-pending.json 里的旧咖啡或红藤记录
-        改名迁移到各自作用域。这里按 list_pending_records 只读列出四类记录和保护记录，并按迁移规则判断
+        改名迁移到各自作用域。这里按 list_pending_records 只读列出各项记录和保护记录，并按迁移规则判断
         daily-pending.json 中的记录迁移后是否仍阻止一键日常，与正常运行时的判断一致。
         """
         journal = self.actions.journal
@@ -99,7 +99,7 @@ class DailyOrchestrator:
         for record in list_pending_records(journal):
             if record.kind == DAILY and moves:
                 scoped.append(replace(record, kind=moves))  # 正常运行时会先迁移到该作用域。
-            elif record.kind in (COFFEE, VINE_SHOP):
+            elif record.kind in (COFFEE, VINE_SHOP) or record.kind in HOTEL_FREE:
                 scoped.append(record)
             else:
                 blocking.append(record)

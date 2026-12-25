@@ -9,6 +9,8 @@ import re
 
 DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE, BLOCKER = 'daily', 'coffee', 'vine_shop', 'legacy_estate', 'blocker'
 
+HOTEL_FREE = {'hotel_weekly': '每周报酬', 'hotel_points': '积分兑换'}
+
 # begin 写入的完整字段；多一个（如 updated_at、overlay_close_attempted）或少一个都不撤销。
 UNSENT_FIELDS = frozenset({'token', 'module_id', 'action_id', 'target_key', 'expected_page',
                            'expected_effect', 'created_at', 'uncertain'})
@@ -85,6 +87,9 @@ def json_record_fields(kind: str, data: bytes):
         valid = is_coffee_reward_record(record)
     elif valid and kind == VINE_SHOP:
         valid = is_vine_shop_record(record)
+    elif valid and kind in HOTEL_FREE:
+        valid = (module_id, action_id, record['expected_page'], record['target_key']) == (
+            kind, 'claim', HOTEL_FREE[kind], 'reward')
     if not valid:
         return '', created, BAD_FORMAT, refusal
     status = '结果不明（运行时已标记）' if record['uncertain'] else '已提交，未见核验回执'

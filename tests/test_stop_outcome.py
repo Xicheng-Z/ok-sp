@@ -471,7 +471,21 @@ class HotelTests(RunCase):
                 with patch.object(module, 'run_hotel', run):
                     line = self.finish(task)
                 self.assertEqual(len(played), 3 if done else 1)
+                self.assertEqual([r.collect_free for r in played], [False, False, True] if done else [False])
                 self.assertIn('已完成 3/3 轮旅馆' if done else '没有走到住宿激励宝箱旁', line)
+
+    def test_hotel_free_rewards_off(self):
+        task = self.task = self.make('HotelTask', **{'领取旅馆免费奖励': False})
+        self.bind(task, NS(hwnd_window=self.window), NS())
+
+        def run(task, native, lease, journal, receipt):
+            self.assertFalse(receipt.collect_free)
+            receipt.left = True
+            receipt.won.add((12, 12))
+            receipt.skipped.add((12, 12))
+            return '已点击退房结算页退出，未操作奖励或重新挑战。'
+        with patch.object(importlib.import_module('src.tasks.HotelTask'), 'run_hotel', run):
+            self.assertIn('已结束', self.finish(task))
 
     def test_unclear_reward_names_the_record_and_never_starts_another_round(self):
         from src.daily_flow.modules import hotel_reward
