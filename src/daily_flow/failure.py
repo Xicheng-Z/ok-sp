@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
 from src.daily_flow.window_retry import UNCLEAR_INPUT
+from src.gacha import PROBLEMS as GACHA_PROBLEMS
 
 # ---- 脱敏。显示、复制和保存共用。 ----
 HIDDEN, HIDDEN_PATH, HIDDEN_DIGITS = '〈已隐藏〉', '〈本地路径〉', '〈数字已隐藏〉'
@@ -171,6 +172,7 @@ RECONNECT = '等助手重新连上游戏窗口且画面正常后再启动'
 RATIO = ('在游戏里改成 16:9（如 1920×1080）再启动；「高级」里开着「分辨率不对时自动改」时，'
          '再点一次开始，助手也会帮你改')
 REINSTALL = '完整解压或修复安装后重启助手'
+IMPORT_AGAIN = '回到大世界，再点「一键导入」'
 
 
 @dataclass(frozen=True)
@@ -464,6 +466,17 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '手动打开一次「城中动向 → 万能事务 → 侦破高危人员」，看看有没有解锁'),
     (r'没有打开高危人员地图|点了「(?:领取|取消|追踪)」没有(?:读到到账|反应)', _O, None, ''),
     (r'自动刷狼人只能在前台运行，不支持子会话', _N, None, '切换到前台的截图方式后再启动'),
+    # 抽卡总结
+    *((re.escape(what), _S, None, todo) for what, todo in GACHA_PROBLEMS.values()),
+    (r'抽卡记录导入完成，新增 \d+ 条', Kind.FINISHED, None, ''),
+    (r'没有认出大世界、主菜单或破幕页，没有读抽卡记录', _U, '没有认出大世界、主菜单或破幕页', IMPORT_AGAIN),
+    (r'主菜单里没找到「破幕」|破幕页上没找到「破幕记录」图标|破幕记录里没有(?:读出 UID|认出正在看的卡池)', _U, None, IMPORT_AGAIN),
+    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
+    (r'破幕记录中途关掉了', _S, None, IMPORT_AGAIN),
+    (r'游戏一直提示「网络繁忙」：停在「.{1,8}」第 \d+ 页', _S, None, '过几分钟再点「一键导入」'),
+    (r'有卡池没有读出来：(?:「.{1,8}」第 1 页(?:没有显示出来)；?)+', Kind.PARTIAL, None, '还没抽过的卡池不用管；抽过的，再点一次「一键导入」'),
+    (r'有卡池没有读出来：.+', Kind.PARTIAL, None, IMPORT_AGAIN),
+    (r'破幕记录里的 UID 前后不一致', _C, None, IMPORT_AGAIN),
     # 历练
     (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, ''),
     (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:低于预留 \d+|不足)，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, ''),

@@ -53,8 +53,26 @@ class Preview(QObject):
             else:
                 self.pending_page = page
                 self.pending_watch.page = page
+            self._add_gacha_page(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
+
+    def _add_gacha_page(self, window):
+        """抽卡总结：第一次点开时才搭页面、读记录，不拖慢启动。"""
+        try:
+            from ok.ui.qt.shell.lazy_page import LazyPage
+            from src.gacha import TITLE
+            page = LazyPage(self._gacha_page)
+            page.setObjectName('ok_sp_gacha_page')
+            window.add_page(page, 'layers', TITLE, 'run')
+        except Exception:  # 这一页加不上不影响其他任务
+            from ok.util.logger import Logger
+            Logger.get_logger(__name__).exception('抽卡总结页没有加载')
+
+    @staticmethod
+    def _gacha_page():
+        from src.gacha.page import GachaPage
+        return GachaPage()
 
     def _on_notification(self, message, title=None, error=False, *_args, **_kwargs):
         """任务因待核验记录报错停止时，转到主线程弹出直达该笔记录的提示（#143）。只读。"""

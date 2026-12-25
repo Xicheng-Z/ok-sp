@@ -245,7 +245,8 @@ class WrongRatioStartTest(StartHarness):
 
     @unittest.skipIf(ok_start is None, '需要 ok-script')
     def test_second_start_from_the_task_page_is_corrected_too(self):
-        """常驻任务一直在轮转时从任务页再点开始（#259）：真实的 OK 启动控制器先改好尺寸，再启用任务。"""
+        """常驻任务轮转时再次启动（#259），启动任务须先调好尺寸，业务任务才能执行。"""
+        from src.tasks import LauncherTask as launcher
         desktop = self.build(FULL_HD, screen=WUXGA, titled=False)
         self.enterContext(patch.multiple(ok_start, og=self.og, communicate=self.communicate))
         controller = ok_start.StartController.__new__(ok_start.StartController)  # 不启动它的后台线程
@@ -254,15 +255,26 @@ class WrongRatioStartTest(StartHarness):
             handler=SimpleNamespace(post=lambda job: job()), check_device_error=lambda: None,
             check_auto_hdr=Mock(), _start_gpu_driver_post_processing_check=Mock())
         self.windows.install_game_start(SimpleNamespace(config={'oksp_start_from_ui': True}, start_controller=controller))
-        task = Mock(enabled=False, paused=False)
-        task.info_clear.side_effect = lambda: desktop.events.append(('run', desktop.size))
         self.og.app = SimpleNamespace(start_controller=controller, tr=str)
-        self.og.executor = SimpleNamespace(current_task=object(), current_job=None, exclusive_owner=None, paused=False,
-                                           onetime_tasks=[task], get_all_tasks=lambda: [], start=Mock())
+        queue = []
+        executor = self.og.executor = Mock(current_task=object(), current_job=None, exclusive_owner=None, paused=False)
+        executor.enqueue_onetime_task.side_effect = queue.append
+        start = launcher.LauncherTask(executor, self.og.app)
+        task = Mock(enabled=False, paused=False, executor=executor, enable_after_start=False)
+        task.run.side_effect = lambda: desktop.events.append(('run', desktop.size))
+        executor.onetime_tasks = [start, task]
+        executor.get_all_tasks.return_value = executor.onetime_tasks
+        self.enterContext(patch.object(launcher, '_start_game_device', self.windows._start_game_device))
+        self.enterContext(patch.object(launcher, 'enter_game'))
         for size, resizes in ((FULL_HD, []), (WUXGA, [(HWND, FULL_HD)])):
             desktop.size = size
             desktop.events.clear()
             controller.start(task)
+            self.assertEqual(queue, [start, task])
+            while queue:
+                current = queue.pop(0)
+                current.run()
+                current._enabled = False
             self.assertEqual((desktop.resizes, self.error()), (resizes, ''))
             self.assertEqual(desktop.events[-2:], [('approve', HWND, FULL_HD), ('run', FULL_HD)])
         self.assertEqual(self.told()[-1], ('已改成 1920×1080，继续',))

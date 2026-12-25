@@ -35,6 +35,9 @@ MANUAL_TASKS = (
     ('src.tasks.StreetHuntTask', 'StreetHuntTask'),
 )
 
+# 只由左侧自己的页面启动的任务，不出现在任务列表里；页面一直在，所以哪种启动方式都带着。
+PAGE_TASKS = (('src.tasks.GachaTask', 'GachaTask'),)
+
 # 实时辅助：开着就一直看画面，出现对应场景才动手。默认都不开。
 ASSIST_TASKS = (
     ('src.tasks.AssistTask', 'CombatAssist'),
@@ -93,7 +96,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [list(item) for item in MANUAL_TASKS] if not diagnostics else [
+        'onetime_tasks': [list(item) for item in (*MANUAL_TASKS, *PAGE_TASKS)] if not diagnostics else [
                           ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],

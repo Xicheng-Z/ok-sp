@@ -16,8 +16,8 @@ class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
         from main import register_tasks
         activities = ['CoffeeTask', 'VineTask']
-        manual = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', *activities, 'HotelTask', 'BountyTask', 'StreetHuntTask']
-        for flags, names in [({}, manual), ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
+        manual = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', *activities, 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GachaTask']
+        for flags, names in [({}, manual), ({'activities':True}, [*activities, 'GachaTask']), ({'combat':True}, ['CombatTask', 'GachaTask'])]:
             config = build_config('test.exe')
             with patch.object(Path, 'glob', return_value=iter(())):
                 register_tasks(config, **flags)
