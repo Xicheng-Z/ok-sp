@@ -5,6 +5,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
+from src.daily_flow.ocr import blank_hint
 from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
@@ -456,7 +457,7 @@ class Player:
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
                     and not match('cost', 1200, 891, 1410, 967)
                     and (failed or _text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利'))):
-                if not prompt and _text(frame, task, (779, 975, 1139, 1045)) == '点击空白处继续':
+                if not prompt and blank_hint(_text(frame, task, (779, 975, 1139, 1045)), '点击空白处继续'):
                     prompt = (960, 1004)
                 if prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021:
                     self._key = None
