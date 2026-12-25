@@ -24,6 +24,7 @@ class HotelTask(CombatTask):
                              '按设置选择辉煌岁月难度，优先走战斗门，并按主控与流派智能选择催化剂、'
                              '礼宾卡、随机事件和免费纪念品。补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
+                             '走不进下一扇门时停手等 3 分钟，手动走进去再松开键盘鼠标，就自动接着打。'
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
             self.default_config.pop(option, None)
