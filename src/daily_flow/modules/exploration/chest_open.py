@@ -169,6 +169,15 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
         raise ValueError('已处理编号须是集合')
     if target_id in done:
         return Outcome(target_id, False, reason='目标已处理，未操作')
+    root = gateway.journal
+    gateway.journal = root.for_module('exploration')
+    try:
+        return _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key, check, done)
+    finally:
+        gateway.journal = root
+
+
+def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key, check, done):
     gateway.journal.assert_clear()
     gate = FrameGate()
 

@@ -21,6 +21,41 @@ LONG_DIGITS = re.compile(r'\d{6,}')
 CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}')
 MAX_OFFSET = 14 * 3600
 
+# 只有模块、动作、页面和目标都对得上，才能把记录移出全局保护。
+_CLAIMS = {
+    'mail': {('reward_mail', 'mail_all'), ('reward_mail', 'mail_claim')},
+    'signin': {('reward_sign', 'signin_claim'), ('reward_events', 'calendar_claim')},
+    'roam': {('reward_roam', 'roam_claim'), ('reward_roam', 'footprint_claim')},
+    'detective': {('pass_track', 'pass_track_claim'), ('pass_tasks', 'pass_tasks_claim')},
+}
+_OPERATIONS = {
+    'gift': {('gift_buy', 'gift_shop', 'gift_shop_confirm'), ('gift_give', 'gift', 'gift_submit')},
+    'training': {('training_reward', 'single', 'training_confirm'), ('training_reward', 'double', 'training_confirm'),
+                 ('training_restart', 'result', 'training_retry'), ('energy_potion', 'amount', 'energy_confirm')},
+    'hotel': {('hotel_reward', 'result', '单倍领取'), ('hotel_reward', 'result', '双倍领取')},
+    'riding': {('riding_reward', 'result', 'riding_claim')},
+    'street': {('street_reward', 'result', 'street_claim')},
+    'vine': {('vine_reward', 'result', 'vine_claim')},
+    'estate': {('income', '城市地产', '当前可领取'), ('bonus', '城市地产', '可获得奖励')},
+}
+
+
+def record_kind(record):
+    """调用前已核对完整字段和令牌。"""
+    if is_vine_shop_record(record):
+        return VINE_SHOP
+    if is_coffee_reward_record(record):
+        return COFFEE
+    module, action = record['module_id'], record['action_id']
+    page, target = record['expected_page'], record['target_key']
+    if module in _CLAIMS and re.fullmatch(module + r'-[1-9]\d{0,4}', action) and (page, target) in _CLAIMS[module]:
+        return module
+    if (action, page, target) in _OPERATIONS.get(module, ()):
+        return module
+    if module == 'exploration' and action.startswith('open-') and action[5:] and page == 'world' and target.strip():
+        return module
+    return DAILY
+
 
 def valid_time(value) -> bool:
     """格式与 begin 写出的一致，且是真实存在的日期时间，时区偏移不超过 ±14:00。"""
@@ -63,7 +98,7 @@ def json_record_fields(kind: str, data: bytes):
     refusal = '记录字段不完整、格式不对或与所在文件类型不符，不能在助手内归档；请保留原记录并联系维护者。'
     try:
         record = json.loads(data.decode('utf8'))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return '', '', BAD_FORMAT, '记录不是有效的 JSON，无法核对身份，不能在助手内归档。'
     if not isinstance(record, dict):
         return '', '', BAD_FORMAT, refusal
@@ -81,10 +116,8 @@ def json_record_fields(kind: str, data: bytes):
              and not LONG_DIGITS.search(module_id + ':' + action_id)
              and re.fullmatch(re.escape(f'{module_id}:{action_id}:') + r'\d{1,20}', token)
              and record['target_key'] and record['expected_page'])
-    if valid and kind == COFFEE:
-        valid = is_coffee_reward_record(record)
-    elif valid and kind == VINE_SHOP:
-        valid = is_vine_shop_record(record)
+    if valid and kind != DAILY:
+        valid = record_kind(record) == kind
     if not valid:
         return '', created, BAD_FORMAT, refusal
     status = '结果不明（运行时已标记）' if record['uncertain'] else '已提交，未见核验回执'

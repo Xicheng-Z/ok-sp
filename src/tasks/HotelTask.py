@@ -98,6 +98,9 @@ class HotelTask(CombatTask):
         if self._hotel_deadline is not None and monotonic() >= self._hotel_deadline:
             raise RuntimeError('旅馆任务达到总超时')
 
+    def task_journal(self, journal):
+        return journal.for_module('hotel') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else journal
+
     def run_flow(self, native, lease, journal):
         total = max(1, min(99, int(self.config.get(CFG_RUN_COUNT, 1) or 1)))
         timeout = int(self.config['总超时（秒）'])

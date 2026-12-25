@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 from src import update_notice
 
 try:
-    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication, QWidget
     from ok.ui.qt.about.UpdateCard import UpdateCard
     from ok.ui.qt.kit import Toast
@@ -44,18 +43,16 @@ class UpdateNoticeTests(unittest.TestCase):
         self.enterContext(patch('ok.og', SimpleNamespace(executor=self.executor)))
         update_notice.install(window)
 
-    def wait_for(self, action, signal):
-        loop = QEventLoop()
-        signal.connect(loop.quit)
-        QTimer.singleShot(3000, loop, loop.quit)
+    def wait_for(self, action):
         action()
-        if self.card._busy:
-            loop.exec()
-        signal.disconnect(loop.quit)
+        for thread in threading.enumerate():
+            if thread.name == 'pyappify-update':
+                thread.join(3)  # 后台线程结束时，该通知的都已排进队列，再一次处理完
+        self.app.processEvents()
         self.assertFalse(self.card._busy)
 
     def check(self):
-        self.wait_for(self.window._startup_update_check, self.card._versions_loaded)
+        self.wait_for(self.window._startup_update_check)
 
     def test_running_game_and_task_check_once_and_only_open_about(self):
         task = self.executor.current_task = SimpleNamespace(enabled=True)
@@ -117,7 +114,7 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertEqual(self.card.status_label.text(), status)
         self.assertFalse(self.card.status_label.toolTip())
         self.api.get_version_list.side_effect = None
-        self.wait_for(self.card.check_button.click, self.card._versions_loaded)
+        self.wait_for(self.card.check_button.click)
         self.api.get_version_list.assert_called_with(release_only=False, exit_event=self.card.exit_event)
         self.assertTrue(self.card.update_button.isEnabled())
         self.assertFalse(self.window.findChildren(Toast))
@@ -134,7 +131,7 @@ class UpdateNoticeTests(unittest.TestCase):
         self.api.update_to_version.assert_not_called()
         self.assertTrue(assist.enabled)
         assist.enabled = False
-        self.wait_for(self.card.update_button.click, self.card._update_finished)
+        self.wait_for(self.card.update_button.click)
         self.api.update_to_version.assert_called_once_with('v0.0.10', exit_event=self.card.exit_event)
 
     def test_launcher_or_checkout_does_not_fetch(self):
