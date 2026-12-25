@@ -65,7 +65,6 @@ class HotelTask(CombatTask):
              combat.HOTEL_DODGE, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
-                hotel_difficulty.MODE: '按登记页已解锁的档位选择。',
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
                 hotel_policy.MODE: '牌名不全或不在现行表时选中间。',
                 CFG_FREE: '最后一轮退房后领每周报酬和积分兑换，不动会员特权。',

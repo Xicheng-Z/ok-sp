@@ -302,6 +302,17 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('非免费',msg)
         self.assertEqual(actions,['f'])
 
+    def test_fixed_tier_checks_room_against_choice_or_registered_fallback(self):
+        mode = {'旅馆难度': '难度 V'}
+        msg, actions = self.simulate([scene('start', (1, 9), 'III')], config=mode)
+        self.assertIn('目标难度 V', msg)
+        self.assertEqual(actions, [])
+        msg, actions = self.simulate([scene('hard')]*4 + [scene('start', (1, 9), 'III'),
+                                     scene('battle'), scene('door', (1, 9), 'III'), scene('battle'),
+                                     scene('start', (2, 9), 'II')], config=mode)
+        self.assertIn('combat', actions)
+        self.assertIn('目标难度 III', msg)
+
     def test_retry_only_reversible_operations(self):
         msg, actions = self.simulate([scene('tier')]*22+[scene('register')]*8+[scene('lobby')]*3)
         self.assertEqual(actions,['hotel_选择难度I']*4+['hotel_登记入住难度I'])
