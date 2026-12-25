@@ -54,7 +54,7 @@ class MainCliRoutingTest(unittest.TestCase):
         return config['route'], [name for _, name in config['onetime_tasks']], rest, admin
 
     def test_routes_and_arguments_left_for_ok(self):
-        combat, activities = ['CombatTask', 'GachaTask'], ['CoffeeTask', 'VineTask', 'GachaTask']  # 「抽卡总结」页一直在
+        combat, activities = ['CombatTask', 'GachaTask'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask']  # 「抽卡总结」页一直在
         for args, route, tasks, rest in (
                 ([], 'game_config', ['LauncherTask', *MANUAL], []),
                 (['-e'], 'game_config', ['LauncherTask', *MANUAL], ['-e']),
@@ -90,7 +90,7 @@ class MainCliRoutingTest(unittest.TestCase):
                                  ('game_config', ['LauncherTask', *MANUAL], ['--task', name]))
 
     def test_child_session_route_never_elevates_the_host(self):
-        for args, tasks, rest in (([], MANUAL, []), (['--activities'], ['CoffeeTask', 'VineTask', 'GachaTask'], []),
+        for args, tasks, rest in (([], MANUAL, []), (['--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask'], []),
                                   (['-t', '6'], MANUAL, ['--task', 'CombatTask'])):
             with self.subTest(args=args):
                 *result, admin = self.run_main(['--child-session', *args], platform='win32')
