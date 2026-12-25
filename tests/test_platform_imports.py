@@ -37,6 +37,7 @@ NEEDS_PLATFORM = {
     'src.tasks.AutoEstateTask': 'OK BaseTask、psutil、pywintypes',
     'src.tasks.BountyTask': 'OK BaseTask',
     'src.tasks.GachaTask': 'OK BaseTask',
+    'src.tasks.StreetHuntTask': 'OK BaseTask',
     'src.tasks.CombatTask': 'OK BaseTask',
     'src.tasks.ConnectionCheckTask': 'OK BaseTask',
     'src.tasks.DailyInspectionTask': 'OK BaseTask',

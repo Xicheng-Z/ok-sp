@@ -45,6 +45,21 @@ class KeyInsideTests(unittest.TestCase):
         self.assertFalse(key_inside(noise, key))
         self.assertFalse(key_inside(self.frame(cv2.flip(cv2.transpose(key), 0)[:key.shape[0], :key.shape[1]], None), key))
 
+    def test_small_window_is_compared_at_its_own_sharpness(self):
+        """720p 窗口的画面放大后字边发虚，模板不跟着柔化就只有 0.90，过不了 0.93。"""
+        from src import resolution
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        frame = np.full((1080, 1920, 3), 60, np.uint8)
+        key = template('training_reward_f')
+        frame[548:548+key.shape[0], 928:928+key.shape[1]] = key
+
+        def small(frame):
+            frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+            return resolution.normalize_frame(cv2.GaussianBlur(frame, (0, 0), .7))
+
+        self.assertTrue(f_prompt(small(frame)))
+        self.assertFalse(f_prompt(small(frame[:, ::-1])))
+
     def test_hud_key_covers_a_washed_out_border_only(self):
         from types import SimpleNamespace
         key = template('hud_h')
@@ -89,6 +104,37 @@ class KeyInsideTests(unittest.TestCase):
                      patch.object(module, '_read', side_effect=lambda _f, _t, *box: read.get(box, ())):
                     self.assertEqual(action(frame, object()), expected)
         self.assertFalse(f_prompt(None) or f_prompt(np.zeros((720, 1280, 3), np.uint8)))
+
+    def test_gold_confirm_reads_the_key_from_its_picture(self):
+        """2K 窗口里金色「F 确认」常只读出「确认」，停着不动就一直是这样。这时看键帽图案，两种页面、各种窗口大小都一样。"""
+        from unittest.mock import patch
+        from src import resolution
+        from src.daily_flow.modules import hotel_special as special
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        f = template('training_reward_f')
+        e = f.copy()
+        e[20:25, 16:25] = f[7:12, 16:25][::-1]  # 脚上也有一横，就成了 E
+
+        def button(key, light, width):
+            frame = np.full((1080, 1920, 3), 30, np.uint8)
+            frame[958:1016, 1560:1870] = 186, 218, 238
+            if key is not None:
+                cap = cv2.resize(key, None, fx=.9, fy=.9, interpolation=cv2.INTER_AREA)
+                frame[975:975+cap.shape[0], 1675:1675+cap.shape[1]] = cap
+            frame = cv2.resize((frame*light).astype(np.uint8), (width, width*9//16),
+                               interpolation=cv2.INTER_CUBIC if width > 1920 else cv2.INTER_AREA)
+            return normalize_frame(frame)
+
+        pages = (('催化剂选择', lambda frame: special.choice_button(frame, object(), '催化剂'), '确认'),
+                 ('催化剂重塑', lambda frame: special.catalyst_reforge_action(frame, object()), special.CATALYST_REFORGE))
+        keys = ('F', f, 1., True), ('E', e, 1., False), ('H', template('hud_h'), 1., False), ('没有键', None, 1., False), ('半亮', f, .6, False)
+        for title, action, pressed in pages:
+            words = {special.ROOM_TITLE: (title,), (1345, 29, 1479, 87): ('查看催化剂',), special.CHOICE_LABEL: ('确认',)}
+            for name, key, light, lit in keys:
+                for width in (3840, 2560, 1920, 1280):
+                    with self.subTest(title=title, key=name, width=width), \
+                         patch.object(special, '_read', side_effect=lambda _f, _t, *box: words.get(box, ())):
+                        self.assertEqual(action(button(key, light, width)), pressed if lit else None)
 
     def test_entrance_prompt_needs_its_label_as_well_as_the_key(self):
         from src.daily_flow.modules.training_run import recognize

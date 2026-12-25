@@ -61,6 +61,7 @@ def settings(config):
 
 class BountyRun:
     """一轮悬赏。每一步都等到画面确认才走下一步；等不到就抛出，由任务报告停在哪里。"""
+    NAME, KEY = '自动悬赏', 'bounty'
 
     def __init__(self, task, native, lease, journal, plan):
         self.task, self.native, self.lease, self.journal, self.plan = task, native, lease, journal, plan
@@ -78,7 +79,7 @@ class BountyRun:
         window = self.task.executor.method.hwnd_window
         if (not supported_size(self.native.size) or window is not self.native.hwnd_window
                 or window.hwnd != self.native.target):
-            raise RuntimeError('自动悬赏时窗口或客户区变化')
+            raise RuntimeError(f'{self.NAME}时窗口或客户区变化')
 
     def pause(self, seconds):
         """等窗口恢复的几秒里也一直看着 F10。窗口还不能用，其余检查留到恢复后取新画面时做。"""
@@ -140,7 +141,7 @@ class BountyRun:
         raise RuntimeError(missing)
 
     def click(self, name, point):
-        self.native.click_client('bounty_' + name, point, self.guard)
+        self.native.click_client(f'{self.KEY}_{name}', point, self.guard)
 
     def say(self, text):
         self.task.info_set(PROGRESS, text)
@@ -238,19 +239,31 @@ class BountyRun:
 
     # ---- 路上 ----
     def travel(self, name, still):
-        """点 still 找到的按钮打开地图，再点「快速移动」；附近没有时点「前往」去最近的思维图钉。回到大世界后返回。"""
-        task = self.task
-
-        def offered(frame):
-            return next(((name, point) for name in (ui.TRAVEL, ui.GOTO) if (point := ui.button(frame, task, name))), None)
+        """点 still 找到的按钮打开地图，再传送过去。"""
         opener = self.wait(still, 5, '目标说明里没有「追踪调查」' if name == 'track' else '悬赏缉录里没有「前往万事公契栏」')
-        way, point = self.act(lambda: self.click(name, opener), still, offered, '地图上没有「快速移动」或「前往」')
+        self.depart(*self.act(lambda: self.click(name, opener), still, self.offered, '地图上没有「快速移动」或「前往」'))
+
+    def offered(self, frame):
+        """地图右下角是「快速移动」还是「前往」，以及它的位置。"""
+        return next(((name, point) for name in (ui.TRAVEL, ui.GOTO) if (point := ui.button(frame, self.task, name))), None)
+
+    def depart(self, way, point):
+        """在地图上点「快速移动」；附近没有时点「前往」去最近的思维图钉。回到大世界后返回。"""
         if way == ui.GOTO:
-            asked = lambda frame: ui.confirm(frame, task)
-            confirm = self.act(lambda: self.click('goto', point), offered, asked, '点了「前往」没有出现确认框')
+            asked = lambda frame: ui.confirm(frame, self.task)
+            confirm = self.act(lambda: self.click('goto', point), self.offered, asked, '点了「前往」没有出现确认框')
             self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
+            again = lambda frame: ui.nearer(frame, self.task)
+            buttons = self.wait(again, 1.5)
+            if buttons:
+                return self.already_near(again, *buttons)
         else:
-            self.act(lambda: self.click('travel', point), offered, lambda frame: offered(frame) is None, '点了「快速移动」没有反应')
+            self.act(lambda: self.click('travel', point), self.offered, lambda frame: self.offered(frame) is None, '点了「快速移动」没有反应')
+        self.wait(self.world, 60, '传送后没有回到大世界')
+
+    def already_near(self, asked, cancel, confirm):
+        """人比最近的思维图钉离目标还近，游戏又问了一次：照样传送过去。"""
+        self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
         self.wait(self.world, 60, '传送后没有回到大世界')
 
     def approach(self, panel):
@@ -290,6 +303,11 @@ class BountyRun:
     def fighting(self, frame):
         return ui.remaining(frame, self.task) is not None
 
+    def revive(self, point):
+        """战斗失败的结算上点「复苏」，回到大世界。"""
+        self.act(lambda: self.click('revive', point), lambda frame: ui.outcome(frame, self.task), self.world,
+                 '战斗失败后点了「复苏」没有反应', seconds=60)
+
     def fight(self, panel):
         """宣战并打完。对方已经动手时不用再宣战。"""
         task = self.task
@@ -307,8 +325,7 @@ class BountyRun:
             if result is None:
                 raise RuntimeError(f'和「{panel.name}」打完后没看到结算，请看看停在哪里')
             if result[0] == ui.BEATEN:
-                self.act(lambda: self.click('revive', result[1]), lambda frame: ui.outcome(frame, task), self.world,
-                         '战斗失败后点了「复苏」没有反应', seconds=60)
+                self.revive(result[1])
                 raise RuntimeError(f'没打过「{panel.name}」，已复苏回到大世界，悬赏还留着')
             if result != AGAIN:
                 break

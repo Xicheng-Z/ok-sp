@@ -206,6 +206,14 @@ def bounty_result(task, outcome, info, run):
     return found
 
 
+def hunt_result(task, outcome, info, run):
+    from src.daily_flow.modules.street_hunt import DONE, PROGRESS
+    found = _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'), own='street')
+    if found.kind == Kind.FINISHED and info.get(DONE):
+        found = replace(found, kind=Kind.VERIFIED, retries=f'抓到 {info[DONE]}')
+    return found
+
+
 def gacha_result(task, outcome, info, run):
     from src.gacha.importer import PROGRESS
     return _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))

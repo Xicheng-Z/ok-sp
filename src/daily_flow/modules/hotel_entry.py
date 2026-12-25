@@ -11,6 +11,7 @@ from src.daily_flow.modules.training_reward_vision import f_prompt, hud_key
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
 TODO_TITLE = '待办事项'
+START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
 NO_TEAM = '配置阵容·难度'  # 目标档位还没配队
 LEAVE_PAGE = '关掉当前页面', 'esc'
 _TODO_SIBLINGS = ('城中漫游', '历练', '假想实验', '作战范式')
@@ -278,7 +279,7 @@ def entry_action(frame, task, hit):
             return '进入希尔伯特旅馆', 'f'
         if (re.fullmatch(r'1/[1-9][0-9]*', _text(frame,task,(49,111,160,187)).replace('进度',''))
                 and LAYER in _text(frame,task,(50,238,370,276))
-                and _text(frame,task,(72,287,365,328)) == '与目标交互后开启战斗'):
+                and _text(frame,task,(72,287,365,328)) in START_LINES):
             return '第一房开启战斗', 'f'
         return None
 
@@ -313,7 +314,7 @@ def outside_run(frame, task, hit):
 def room_start(frame, task):
     """This is not a generic F action; the runtime also binds it to the room counter."""
     if (_text(frame, task, (1050,537,1300,590)) != '开启战斗'
-            or _text(frame, task, (72,287,365,328)) != '与目标交互后开启战斗'):
+            or _text(frame, task, (72,287,365,328)) not in START_LINES):
         return False
     # 红毯上孤立的 F 常被 OCR 丢弃。仅在漏读时用完整交互条补证，冲突键不放行。
     return _prompt_key_f(frame, task, '开启战斗')
@@ -322,7 +323,7 @@ def room_start(frame, task):
 def start_waiting(frame, task):
     """这间要走到沙漏旁按 F 才开打，现在还没有 F 提示。"""
     return (getattr(frame, 'shape', ())[:2] == (1080, 1920)
-            and _text(frame, task, (72,287,365,328)) == '与目标交互后开启战斗'
+            and _text(frame, task, (72,287,365,328)) in START_LINES
             and not _text(frame, task, (913,533,983,599)) and not _text(frame, task, (1050,537,1300,590)))
 
 

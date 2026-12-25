@@ -32,6 +32,7 @@ MANUAL_TASKS = (
     ('src.tasks.ActivityTask', 'VineTask'),
     ('src.tasks.HotelTask', 'HotelTask'),
     ('src.tasks.BountyTask', 'BountyTask'),
+    ('src.tasks.StreetHuntTask', 'StreetHuntTask'),
 )
 
 # 只由左侧自己的页面启动的任务，不出现在任务列表里；页面一直在，所以哪种启动方式都带着。
