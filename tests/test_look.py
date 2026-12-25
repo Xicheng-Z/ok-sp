@@ -1,5 +1,6 @@
 """新界面：不该接时不接，接到一半出错时全部还原，拖动改的顺序真的存进设置。离屏运行，不碰游戏。"""
 import ctypes
+import gc
 import importlib.util
 import os
 from pathlib import Path
@@ -85,6 +86,28 @@ class LookTests(unittest.TestCase):
             self.assertFalse(look.install())
         self.assertNotEqual(seen[0][0], self.before[0])  # 出错之前确实已经换了一批
         self.assertUntouched()
+
+    def test_widgets_drawn_before_the_rollback_go_back_to_the_original(self):
+        """Qt 会记住控件画过时用的函数。还原以后再画要走原来的，不能去找已经回收的，那样整个程序会崩。"""
+        from PySide6.QtWidgets import QWidget
+        seen = []
+
+        class Box(QWidget):
+            def paintEvent(self, _event):
+                seen.append('原来的')
+
+        look._undo.append(lambda: None)
+        look._patch(Box, 'paintEvent', lambda old: lambda box, event: seen.append('新的'))
+        box = Box()
+        self.addCleanup(box.deleteLater)
+        box.grab()
+        self.assertEqual(set(seen), {'新的'})
+        with patch.object(look, '_log'):
+            look.uninstall()
+        gc.collect()
+        seen.clear()
+        box.grab()
+        self.assertEqual(set(seen), {'原来的'})
 
     def test_dragged_order_is_saved_and_can_be_undone(self):
         from ok import og
