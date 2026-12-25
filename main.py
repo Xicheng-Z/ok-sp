@@ -21,7 +21,9 @@ def create_app(config):
     from src.template_scale import install as install_template_scale
     install_template_scale()
     config['global_configs'] = [ConfigOption(
-        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False},
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
+                       '分辨率不对时自动改': True},
+        config_description={'分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。'},
         description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
                      '红藤重新识别次数': {'min': 1, 'max': 5},
@@ -31,6 +33,8 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
+    # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
+    app.global_config.config_options[basic_options.name].config_type['Auto Resize Game Window'] = {'hidden': True}
     if first:
         options = app.global_config.get_config(basic_options)
         options['Start/Stop'] = 'None'

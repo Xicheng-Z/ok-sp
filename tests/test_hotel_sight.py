@@ -1,5 +1,6 @@
 """旅馆里看标记的合成测试。标记、按键和左上角的字用识别模板画到假的室内画面上，不含游戏截图，不能代替实机画面。"""
 from functools import lru_cache
+from unittest.mock import patch
 import unittest
 
 import cv2
@@ -55,8 +56,8 @@ def unknown_fight(x, y, size):
     return ((FIGHT, x, y, size, (LEFT, RIGHT)), (ELITE, x, y, size, (LEFT, SWORDS)), (GIFT, x-2*size, y, size, (LEFT, SWORDS)))
 
 
-def hud(image, number='4', behind=None, dx=0, prompt=True):
-    """左上角的房间号和「选择一扇门进入下一房间」，字都有黑边；behind 是字后面的亮度。"""
+def hud(image, number='4', behind=None, dx=0, prompt=True, gap=0.):
+    """左上角的房间号和「选择一扇门进入下一房间」，字都有黑边；behind 是字后面的亮度，gap 是每个字比模板多隔多远。"""
     k = image.shape[1]/1920
     if behind is not None:
         image[round(140*k):round(340*k), :round(330*k)] = behind
@@ -64,7 +65,9 @@ def hud(image, number='4', behind=None, dx=0, prompt=True):
         for wide, colour in ((6, 0), (3, shade)):
             cv2.putText(image, text, (round((x+dx)*k), round(180*k)), cv2.FONT_HERSHEY_SIMPLEX, 1.1*k, (colour,)*3, round(wide*k))
     if prompt:
-        paint(image, sight._picture(sight.PROMPT), (78+dx)*k, 294*k, k, True)
+        for n in range(11):
+            left, right = round(2+20.4*n), round(22.4+20.4*n)
+            paint(image, sight._picture(sight.PROMPT)[:, left:right], (78+dx+left+gap*n)*k, 294*k, k, True)
 
 
 def view(*marks, size=(1920, 1080), key=None, **words):
@@ -222,6 +225,14 @@ class DoorEyesTests(unittest.TestCase):
             with self.subTest(behind=behind, dx=dx):
                 self.assertTrue(self.see(view(behind=behind, dx=dx)).here)
 
+    def test_here_with_the_letter_spacing_of_every_window_size(self):
+        """真的 1080p 窗口里整句比 4K 缩小的短 5 像素，1366×768 的长 6 像素。整句一起比只有三成像，人就站着不走。"""
+        for size, gap in (((1920, 1080), -.5), ((2560, 1440), -.2), ((1366, 768), .6), ((1280, 720), .5)):
+            with self.subTest(size=size, gap=gap):
+                self.setUp()
+                self.assertTrue(self.see(view(size=size, gap=gap)).here)
+                self.assertFalse(self.see(view(size=size, gap=gap, number='5')).here)
+
     def test_here_ends_with_the_next_room_or_another_page(self):
         self.see(view())
         self.assertFalse(self.see(view(number='5')).here)                    # 提示不变，房间号变了
@@ -232,14 +243,18 @@ class DoorEyesTests(unittest.TestCase):
         self.assertFalse(self.see(np.full((1080, 1920, 3), 255, np.uint8)).here)
 
     def test_the_next_number_does_not_hide_the_door(self):
-        """脚碰到门槛房号就变，人可能还在门外：门标照样要认，另外说明房号已经变了。"""
-        self.eyes.ahead = lambda frame: self.number == '5'
-        for number, words, expected in (('4', {}, (True, False)), ('5', {}, (True, True)),
-                                        ('5', {'prompt': False}, (True, True)), ('6', {}, (False, False))):
-            self.number = number
-            look = self.see(view((FIGHT, 900, 170, 23), number=number, **words))
-            self.assertEqual((look.here, look.next), expected)
-            self.assertDoors(look, ('战斗门', 900, 170))
+        """脚碰到门槛房号就变，人可能还在门外：门标照样要认，另外说明房号已经变了。
+
+        图没比上时看读到的字：还读得出房号，又不是下一间的，就还在这间房。"""
+        self.eyes.ahead = lambda frame: self.read == (5, 12)
+        gone = {'prompt': False}
+        with patch.object(sight, 'counter', lambda frame, task: self.read):
+            for number, words, self.read, expected in (
+                    ('4', {}, None, (True, False)), ('5', {}, (5, 12), (True, True)), ('5', gone, (5, 12), (True, True)),
+                    ('4', gone, (4, 12), (True, False)), ('4', gone, None, (False, False))):
+                look = self.see(view((FIGHT, 900, 170, 23), number=number, **words))
+                self.assertEqual((look.here, look.next), expected)
+                self.assertDoors(look, ('战斗门', 900, 170))
 
     def test_here_for_things_needs_only_the_room_number(self):
         self.setUp('退房离店')
