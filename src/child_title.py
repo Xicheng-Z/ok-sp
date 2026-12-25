@@ -4,7 +4,7 @@
 提示出现后点一次提示确认。连续两张新画面都是大世界或都是主菜单，才算已进入并开始任务。
 点击前先登记进程号，结果不明也算已点击；记录由先后各个适配器共用（TITLE_RECORD），切换截图方式后仍有效。
 
-本机 -t 启动使用 src/launcher.py 的 enter_game，两边只共用画面识别。
+普通桌面启动使用 src/launcher.py 的 enter_game，两边只共用画面识别。
 """
 from __future__ import annotations
 

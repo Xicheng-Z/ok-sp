@@ -13,12 +13,14 @@ import time
 import cv2
 import numpy as np
 
+from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_walk import Door, Look
 from src.daily_flow.modules.training_reward_vision import f_prompt
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
 MARKS = 'sp_auto_hotel_marks_1920x1080_0_0.png'        # 每行一种标记，字高 48，名字中心在 (132, 140)
 PROMPT = 'sp_auto_hotel_prompt_1920x1080_78_294.png'   # 「选择一扇门进入下一房间」，字和描边以外为 0
+WORDS = (0, 45), (61, 104), (103, 147), (181, 228)     # 其中「选择」「扇门」「进入」「房间」各占哪几列
 KEY = 'sp_auto_training_reward_f_1920x1080_928_548.png'   # 交互提示的 F 键
 ROW, FULL = 164, 48
 KIND = ('战斗门', '精英门', '首领门', '精英门', '补给门', '事件门',     # 各行是什么，第四行是「战斗·困难」
@@ -34,7 +36,7 @@ PARTS = ({HEAD: (82, 183), ICON: MIDDLE}, NAME, {HEAD: (33, 132), TAIL: (132, 23
 DRAWN = {(LONG, TAIL): 1, (LONG, ICON): 0}             # 前两个字不认，后两个字和图标用别的行的图
 FIGHT = {0: HEAD, 1: TAIL, 2: TAIL, 3: HEAD, LONG: TAIL}   # 哪几行的哪一块是「战斗」
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .70；像七成时要另一块也认准
-SIZES = [11.5*1.16**i for i in range(11)]              # 每个字 11～54 像素；门标在进门以前到不了 40，只试前九个
+SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
 TOP = 500                                              # 标记都在这一行以上
 
 
@@ -160,6 +162,20 @@ def _search(white, words, sizes):
     return marks
 
 
+def _prompt_line(line):
+    """「选择一扇门进入下一房间」有多像、向右偏多少。
+
+    窗口大小不同，字距也不同（1080p 时整句短 5 像素），整句一起比会错开，所以每两个字各比各的，取第三像的。"""
+    prompt = _picture(PROMPT)
+    found = []
+    for x, r in WORDS:
+        word = prompt[:, x:r]
+        score, at, _ = _match(line[:, x:r+64], word, (word > 0).astype(np.uint8))
+        found.append((score, round(at-(r-x-1)/2)-32))
+    score = sorted(found)[1][0]
+    return score, next(shift for s, shift in found if s >= score)       # 靠左的字离房号近，偏得一样多
+
+
 def _person(mark):
     """「补给商店」也挂在商人头上，只有门标的一半高：同样大小的字，位置更低。字小于 20 时离得远，分不清，当成门。"""
     slant = 960/(960**2+(mark.x-960)**2)**.5            # 偏在一边的字会显得更大、更高
@@ -174,6 +190,8 @@ def _prompt(frame):
 
 
 def _row(kind):
+    if kind == START:
+        return 0                                          # 沙漏头上写的是「战斗」
     return SHOP if kind == '补给商店' else KIND.index(kind)
 
 
@@ -185,7 +203,7 @@ class DoorEyes:
     """
 
     def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None):
-        self.capture, self.kind, self.clock, self.ahead = capture, kind, clock, ahead
+        self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
         self.count = 0
         self.number = None                  # 开始时左上角的房间号
         self.shop = False                   # 这间房里有商人，「补给商店」不是门
@@ -205,6 +223,8 @@ class DoorEyes:
         doors = tuple(Door(self.kind or KIND[m.row], m.x, m.y, m.size) for m in seen)
         here = self._here(frame)
         onward = not here and self.ahead is not None and self.ahead(frame)
+        if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
+            here = counter(frame, self.task) is not None
         return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), None, frame,
                     prompt=self.kind is not None and _prompt(frame), next=onward)
 
@@ -213,7 +233,7 @@ class DoorEyes:
         """整幅上半部里认出的标记。"""
         white = _white(frame[:TOP])
         white[100:345, :330] = 0                          # 左上角的字另看
-        marks = _search(white, words, SIZES if self.kind else SIZES[:9])
+        marks = _search(white, words, SIZES if self.kind else SIZES[1:10])
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         if self.kind == '补给商店':
             return merchant
@@ -227,7 +247,7 @@ class DoorEyes:
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
-        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
+        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
         return [m for m in marks if m.row != TABLE]
 
     def _follow(self, frame, door):
@@ -253,11 +273,9 @@ class DoorEyes:
         white = _white(frame[142:325, 10:350])            # 转视角时这些字会一起左右晃
         shift = 0
         if self.kind is None:
-            prompt = _picture(PROMPT)
-            score, x, _ = _match(white[149:180, 36:328], prompt, (prompt > 0).astype(np.uint8))
+            score, shift = _prompt_line(white[149:180, 36:328])
             if score < .6:
                 return False
-            shift = round(x-(prompt.shape[1]-1)/2)-32
         strip = np.maximum(white[:46], 120)
         if self.number is None:
             core = strip[1:45, 37+shift:99+shift]         # 房间号是纯白的，「/12」是灰的

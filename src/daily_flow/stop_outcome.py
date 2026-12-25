@@ -12,7 +12,7 @@ from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS
                                     stop_cause, with_claims)
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
                                     list_pending_records)
-from src.daily_flow.journal_parse import COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP
+from src.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
@@ -114,12 +114,14 @@ def _owner(record):
 def _sorted_records(run, own):
     """本轮新出现的记录：(本任务的, 局内商店的, 其他任务的)。
 
-    地产记录和写明其他模块的记录不是本任务留下的；读不出模块名的按本任务处理，偏向提醒。"""
+    先看本项文件。只有全局记录没有写明模块时，才按本任务处理，偏向提醒。"""
     fresh = run.fresh()
-    foreign = [record for record in fresh if record.kind == LEGACY_ESTATE or record.kind in (DAILY, COFFEE)
-               and record.operation and record.operation.partition(':')[0] != own]
+    main = next((record for record in fresh if record.kind == own), None)
+    if main is None:
+        main = next((record for record in fresh if record.kind == DAILY
+                     and (not record.operation or record.operation.partition(':')[0] == own)), None)
     shop = next((record for record in fresh if record.kind == VINE_SHOP), None)
-    return next((record for record in fresh if record.kind != VINE_SHOP and record not in foreign), None), shop, foreign
+    return main, shop, [record for record in fresh if record not in (main, shop)]
 
 
 def _with_foreign(found, foreign):
@@ -195,7 +197,10 @@ def hotel_result(task, outcome, info, run):
     chain = _chain(outcome if isinstance(outcome, BaseException) else None)
     claim = next((Claim('住宿激励', local['clicked']) for local, _ in _frames(chain, claim_once)
                   if local.get('token')), None)
-    return _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim)
+    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim)
+    if result.pending and isinstance(outcome, str) and '旅馆已完成，' in outcome:
+        return replace(result, step='退房后领取免费奖励', reason=outcome)
+    return result
 
 
 def bounty_result(task, outcome, info, run):
@@ -203,6 +208,14 @@ def bounty_result(task, outcome, info, run):
     found = _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))
     if found.kind == Kind.FINISHED and info.get(DONE):
         found = replace(found, kind=Kind.VERIFIED, retries=f'完成 {info[DONE]}')
+    return found
+
+
+def hunt_result(task, outcome, info, run):
+    from src.daily_flow.modules.street_hunt import DONE, PROGRESS
+    found = _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'), own='street')
+    if found.kind == Kind.FINISHED and info.get(DONE):
+        found = replace(found, kind=Kind.VERIFIED, retries=f'抓到 {info[DONE]}')
     return found
 
 

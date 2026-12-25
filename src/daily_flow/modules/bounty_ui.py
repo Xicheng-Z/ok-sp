@@ -20,7 +20,7 @@ TITLE_AREA = (100, 40, 270, 90)
 EMPTY_AREA, NAME_AREA = (850, 540, 1085, 600), (780, 575, 1135, 645)
 PANEL_AREA, FIGHT_AREA = (1350, 30, 1770, 90), (1350, 200, 1560, 900)  # 「敌人预览」的高低随说明长短变
 BUTTON_AREA = (1440, 955, 1800, 1022)       # 追踪调查、未发现悬赏目标、快速移动、前往、结束观察
-PROMPT_AREA, CONFIRM_AREA = (660, 495, 1260, 565), (1050, 610, 1220, 670)
+PROMPT_AREA, CONFIRM_AREA, CANCEL_AREA = (660, 495, 1260, 565), (1050, 610, 1220, 670), (700, 610, 870, 670)
 ACCEPT_AREA = (980, 685, 1215, 745)
 SLOT_AREAS = ((370, 625, 705, 725), (775, 625, 1115, 725), (1230, 625, 1565, 725))
 TIMER_AREAS = ((370, 765, 705, 825), (775, 765, 1115, 825), (1230, 765, 1565, 825))
@@ -140,6 +140,15 @@ def confirm(frame, task):
     """「是否快速移动到距离最近的思维图钉处并追踪目标？」的「确认」。别的提示框一律不碰。"""
     asked = ''.join(text for text, _ in read(frame, task, PROMPT_AREA))
     return find(frame, task, CONFIRM_AREA, '确认') if TRAVEL in asked and '追踪目标' in asked else None
+
+
+def nearer(frame, task):
+    """人比思维图钉离目标还近时会再问一次「当前位置更接近目标点，是否确认使用快速移动？」：「取消」和「确认」的位置。"""
+    asked = ''.join(text for text, _ in read(frame, task, PROMPT_AREA))
+    if TRAVEL not in asked or '更接近目标' not in asked:
+        return None
+    buttons = find(frame, task, CANCEL_AREA, '取消'), find(frame, task, CONFIRM_AREA, '确认')
+    return buttons if all(buttons) else None
 
 
 def ranked(frame, area):

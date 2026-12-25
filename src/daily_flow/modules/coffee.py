@@ -4,6 +4,7 @@ import numpy as np
 from time import monotonic
 
 from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
+from src.daily_flow.modules.coffee_nav import enter_prompt
 from src.daily_flow.modules.coffee_reward import result_view
 from src.daily_flow.modules.coffee_order import (
     BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, SYRUPS as _SYRUPS, recover_addin,
@@ -42,6 +43,14 @@ def _daily_tab_text(frame, task):
             and read_region_words(frame, task, 64, 90, 296, 156) == ('日常营业',))
 
 
+def _list_title(frame, find, task):
+    # 720p 窗口里每个字都落在整像素上，和整块识别图错开约一个像素，只有 0.87。有营业标签亮着时，直接读出「咖啡工坊」也算。
+    lit = max(frame[101:142, 113:234, :3].mean(), frame[105:138, 368:468, :3].mean()) > 165
+    return find('daily', 41, 24, 284, 102) or (
+        lit and callable(getattr(task, 'ocr', None))
+        and read_region_words(frame, task, 104, 40, 214, 90) == ('咖啡工坊',))
+
+
 def _business(frame, find, task, *, expected=None):
     # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页。
     lit = frame[101:142, 113:234, :3].mean() > 165
@@ -66,7 +75,8 @@ def _business(frame, find, task, *, expected=None):
             return {'page': 'list', 'click': start, 'label': STAGES[current] + ' · 开始制作',
                     'level': current}
     if peak and peak_title and not (daily or theory) and expected is None:
-        tab = find('daily_tab', 95, 84, 274, 159)
+        # 720p 窗口里变暗的「日常营业」整块只有 0.88，字照样读得出；点标签正中。
+        tab = find('daily_tab', 95, 84, 274, 159) or _daily_tab_text(frame, task) and (178, 123)
         if (tab and frame[105:138, 368:468, :3].mean() > 165
                 and frame[101:142, 113:234, :3].mean() < 70):
             return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
@@ -277,7 +287,7 @@ class Player:
                 return {'page': 'transition'}
             return result_view(frame, task, hit) or {'page': 'transition'}
 
-        if find('daily', 41, 24, 284, 102):
+        if _list_title(frame, find, task):
             self.entered = True
             self.order = None
             if self.campaign_level is not None:
@@ -383,11 +393,8 @@ class Player:
             return {'page': 'foam'}
         # 到店后仅响应同一行的 F 键与咖啡工坊图标、文字，不对其他交互提示按键。
         if not self.entered:
-            hint = find('enter_hint', 986, 526, 1170, 602)
-            key = hint and find('enter_key', 903, 529, 982, 600)
-            if (key and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
-                    and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
-                self.machine = key, hint
+            self.machine = enter_prompt(frame, task, hit)
+            if self.machine:
                 if self.machine == previous_machine:
                     self.entered = True
                     return {'page': 'enter', 'keys': ('f',), 'seconds': .06, 'label': '进入咖啡工坊'}

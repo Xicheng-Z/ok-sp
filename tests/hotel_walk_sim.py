@@ -1,6 +1,6 @@
 """旅馆走门、走到东西旁边的合成房间。只用模拟时钟和替身输入，不读截图、不连游戏。
 
-镜头位置、门标高度、跑动、转视角和 real() 里各间房的摆法取自 12-24 的录像和实机；其他摆法都是假设，只用来核对
+镜头位置、门标高度和字的大小、跑动、转视角、real() 里各间房的摆法取自 12-24、12-25 的录像和实机；其他摆法都是假设，只用来核对
 同一套决定在挡路、门标被遮、转角和速度不准、镜头往下看、取帧慢等情况下会不会走进门，或说明原因停下。
 
 复跑：python tests/hotel_walk_sim.py [随机房间数 [things]]
@@ -60,6 +60,7 @@ class Thing:
     reach: float                   # 离多近出现 F 提示
     body: float = 0.
     cone: float = 80.
+    late: float = 0.               # 过多少秒才显出名字
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,11 @@ class Room:
     touch: float = 1.2             # 离门中间多近算碰到门口的光；人还在门外房号就变了
     page: bool = False             # 走进去马上弹出别的页面或开打，看不到房号
     device: Thing | None = None    # 下一间里开打用的东西：房号变了才有，标记与门标同名
+
+
+def letters(far):
+    """标记离镜头 far 米时每个字多少像素：12 米以内越近越大，12 到 19 米反而越远越大，再远就按透视缩小。"""
+    return 11.5+60/far if far < 12 else 400/far if far > 19 else 16.5+4.5*(far-12)/7
 
 
 def nearest_on(block, x, z):
@@ -267,10 +273,10 @@ class World:
         if thing is None and room.device and counted:
             marks.append((room.device, room.exits[0].kind))
         for e, kind in marks:
-            at = self.label(e, camera) if here else None
+            at = self.label(e, camera) if here and now >= getattr(e, 'late', 0) else None
             if at is None or self.random.random() < room.miss or door is None and at[1] < 55:
                 continue
-            size = (11.5+60/hypot(e.x-camera[0], e.z-camera[1]))*hypot(960, at[0]-960)/960
+            size = letters(hypot(e.x-camera[0], e.z-camera[1]))*hypot(960, at[0]-960)/960
             seen.append(hw.Door(kind, at[0]+self.random.gauss(0, room.noise), at[1]+self.random.gauss(0, room.noise),
                                 size*self.random.uniform(.97, 1.03)))
         if door is not None:                      # 只跟一扇门：同一种门标里离预计位置最近的
@@ -361,6 +367,15 @@ def pillar(x, z, r=.35):
     return Block(x, z, x, z, r, True)
 
 
+def wing(door, side):
+    """站在房里面朝门，左扇为 -1，右扇为 1。"""
+    r = radians(door.face)
+    hinge = -side*(OPENING/2+.05)
+    x, z = door.x+cos(r)*hinge, door.z-sin(r)*hinge
+    lean = r-radians(10)*side
+    return Block(x, z, x+sin(lean)*OPENING*.9, z+cos(lean)*OPENING*.9, .04)
+
+
 def closed(left, near, right, far, exits=()):
     """四面墙，门洞处断开，每扇门带一扇开着的门。"""
     blocks = []
@@ -377,11 +392,7 @@ def closed(left, near, right, far, exits=()):
             start = 0. if gap is None else gap+OPENING/2+.1
     for e in exits:
         if e.leaf:
-            r = radians(e.face)
-            hinge = -e.leaf*(OPENING/2+.05)       # 站在房里面朝门：左边是 face 方向看去的右边
-            x, z = e.x+cos(r)*hinge, e.z-sin(r)*hinge
-            lean = r-radians(10)*e.leaf
-            blocks.append(Block(x, z, x+sin(lean)*OPENING*.9, z+cos(lean)*OPENING*.9, .04))
+            blocks.append(wing(e, e.leaf))
     return tuple(blocks)
 
 
@@ -419,6 +430,24 @@ def hall(name, *blocks, door=None, width=7., **more):
     return Room(name, (door,), (*closed(-width, -1.5, width, 10, (door,)), *blocks), **more)
 
 
+def double_doors():
+    """两扇门都开进房里。录像里隔着柱子仍看得见门标，贴着门扇外侧时房号没变。"""
+    door = exit_far(0, 10)
+    blocks = (*closed(-24, -14, 24, 10, (door,)), wing(door, 1))
+    room = Room('双开门', (door,), blocks, solid=False, touch=.7)
+    for far in range(4, 21, 4):
+        yield replace(room, name=f'正面 {far} 米', at=(0, 10-far))
+    for far in range(4, 21, 4):
+        for gap in (.8, 1.5):
+            for side in (-1, 1):
+                x = side*far
+                yield replace(room, name=f'沿墙从 {x} 米处来，离墙 {gap} 米', at=(x, 10-gap), yaw=-90*side)
+    # 12-25 第 2 间（4K）和第 6 间（2K）。按门标、墙面和来路估的起点和朝向。
+    for number, at, yaw, down in ((2, (8.2, 5.), 126, 5), (6, (12.3, 9.3), 94, 8)):
+        room = real(number, at=at, yaw=yaw, down=down, quick=.036, full=.08, solid=False, touch=.7)
+        yield replace(room, blocks=(*room.blocks, wing(room.exits[0], -1), wing(room.exits[0], 1)))
+
+
 def mirror(room):
     """左右对调的同一间房。"""
     return replace(room, name=f'{room.name}（左右对调）', at=(-room.at[0], room.at[1]), yaw=-room.yaw,
@@ -427,12 +456,12 @@ def mirror(room):
                    signs=tuple((-x, z, high) for x, z, high in room.signs), thing=room.thing and replace(room.thing, x=-room.thing.x))
 
 
-def with_thing(kind, x, z, **more):
-    """空房间里放一样东西，她在 (0, 0)，四面墙都在 8 米以外。高低和多近有提示取自截图和实机。"""
+def with_thing(kind, x, z, size=8, late=0., **more):
+    """空房间里放一样东西，她在 (0, 0)，四面墙都在 size 米以外。高低和多近有提示取自截图和实机。"""
     high, reach, body = {'住宿激励': (.84, 1.4, 0.), '退房离店': (2.1, 1.6, .2), '补给商店': (.8, 1.4, 0.), '恢复生命值': (.33, 2.3, .93)}[kind]
-    door = exit_far(0, 10),
-    return Room(f'{kind}在右 {x} 前 {z} 米', door, (*closed(-8, -8, 8, 10, door), *((table(x, z, body),) if body else ())),
-                thing=Thing(kind, x, z, high, reach, body), **more)
+    door = exit_far(0, size+2),
+    return Room(f'{kind}在右 {x} 前 {z} 米', door, (*closed(-size, -size, size, size+2, door), *((table(x, z, body),) if body else ())),
+                thing=Thing(kind, x, z, high, reach, body, late=late), **more)
 
 
 def beyond(room, far=3.5, side=0., body=0.):

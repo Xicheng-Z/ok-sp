@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 from src.daily_flow.modules import fight_icon, finisher, qte
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
-from src.resolution import supported_size
+from src.resolution import source_size, supported_size
 
 HUD_NEEDS = tuple('combat_' + k for k in (
     'clock', 'objective', 'boss', 'e_key', 'guard_hint', 'shift', 'lock_hint',
@@ -402,9 +402,16 @@ class Player:
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
             if count_mark(SINGLE_MARKS[2:]):
                 return dict(base, page='settlement', label='单目标已完成，停止战斗')
-            if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
+            # 计数模板带着背景，4K、2K 下只有约四分之一的画面对得上；先直接读左右两个数字。
+            if not fight_icon.single(frame) and not (
+                    find('objective', 54, 235, 275, 308, .67) and count_mark(SINGLE_MARKS[:2])):
                 return unknown('单目标')
         key = find('e_key', 1740, 870, 1855, 928, .71)
+        if not key and self.timed_only and source_size() == (1280, 720):
+            # 720p 放大后，整块键帽连边框常只有 0.65。用同尺寸实录的字母内部再核对一次。
+            key = find('e_small', 1740, 870, 1855, 928, .90)
+            if key and fight_icon.cleared(frame):
+                return unknown('目标已完成')
         if not key:
             return unknown('E 键')
         dx, dy = key[0]-1768, key[1]-897

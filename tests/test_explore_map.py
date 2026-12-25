@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -287,8 +288,9 @@ class IsolationTest(unittest.TestCase):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
         self.assertGreater(len(files), 80)
         self.assertEqual((self.PACKAGE / '__init__.py').read_bytes(), b'')  # 与其他探索任务共用，保持为空
+        # 待核验记录里的项目名也叫 exploration，那不是引用这个包。
         users = [p.relative_to(ROOT).as_posix() for p in files if self.PACKAGE not in p.parents
-                 and any(word in p.read_text(encoding='utf-8') for word in ('exploration', 'explore_replay'))]
+                 and re.search(r'modules[./]exploration|import exploration|explore_replay', p.read_text(encoding='utf-8'))]
         self.assertEqual(users, [])
 
     def test_package_imports_only_pure_modules(self):

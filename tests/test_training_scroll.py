@@ -230,6 +230,21 @@ class TrainingScrollTests(unittest.TestCase):
                 self.native.view_turn(60, self.guard)
             self.assertEqual(send.call_count, 2)
 
+    def test_view_turn_while_observing_ignores_only_the_right_button(self):
+        self.mouse.position = (260, 130)
+        down = {2}
+        with (patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda key: 0x8000 if key in down else 0),
+              patch.object(live.win32api, 'mouse_event') as send, patch.object(live.win32api, 'SetCursorPos')):
+            with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下'):
+                self.native.view_turn(300, self.guard)
+            self.native.view_turn(300, self.guard, observing=True)
+            for other in (1, 27):
+                down.add(other)
+                with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下'):
+                    self.native.view_turn(300, self.guard, observing=True)
+                down.remove(other)
+            self.assertEqual(send.call_count, 1)
+
     def test_run_holds_both_keys_until_told_to_release(self):
         controller = Mock()
         self.native._key_controller = lambda key: (controller, key)
