@@ -9,6 +9,7 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
 from src.daily_flow.modules import gift_ui, hotel_entry
 from src.daily_flow.modules.hotel_entry import _text
+from src.daily_flow.ocr import blank_hint
 
 CFG_FREE = '领取旅馆免费奖励'
 WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
@@ -95,7 +96,7 @@ def received(frame, task):
     title = frame[220:253, 905:1015, :3]
     return (cv2.countNonZero(cv2.inRange(title, (30, 150, 190), (190, 255, 255))) > 300
             and _text(frame, task, gift_ui.GOT_AREA) == '已获得'
-            and _text(frame, task, gift_ui.GOT_HINT_AREA) == '点击空白区域关闭')
+            and blank_hint(_text(frame, task, gift_ui.GOT_HINT_AREA), '点击空白区域关闭'))
 
 
 class _Changed(Exception):

@@ -29,7 +29,7 @@ class LobbyTests(unittest.TestCase):
         self.task = NS(config={}, sleep=lambda n: None)
         self.native = NS(point=None, click_client=self.click)
         self.here, self.dots, self.actions = 'lobby', set(), []
-        self.mode, self.popups = '', 0
+        self.mode, self.popups, self.hint = '', 0, '点击空白区域关闭'
         self.enterContext(patch.object(hotel_entry, '_text', self.text))
         self.enterContext(patch.object(free, '_text', self.text))
 
@@ -41,7 +41,7 @@ class LobbyTests(unittest.TestCase):
             return {free.HEADER: '希尔伯特旅馆', (1115, 947, 1350, 1011): '辉煌岁月层级',
                     (72, 285, 235, 356): '每周报酬', (69, 385, 185, 436): 'Lv.7'}.get(box, '')
         if self.here == 'got':
-            return {free.gift_ui.GOT_AREA: '已获得', free.gift_ui.GOT_HINT_AREA: '点击空白区域关闭'}.get(box, '')
+            return {free.gift_ui.GOT_AREA: '已获得', free.gift_ui.GOT_HINT_AREA: self.hint}.get(box, '')
         return {(568, 311, 793, 377): '每周报酬', free.HEADER: '积分兑换',
                 (1540, 734, 1663, 779): '' if self.mode == 'partial' else '功绩进度',
                 (255, 579, 416, 636): '积分等级'}.get(box, '')
@@ -156,6 +156,14 @@ class LobbyTests(unittest.TestCase):
 
     def test_receipt_then_lobby_without_dot(self):
         self.mode, self.dots = 'direct', {POINTS}
+        self.assertIn('积分兑换已领取', self.collect())
+        self.assertFalse(list_pending_records(self.journal))
+
+    def test_close_hint_allows_one_misread_character(self):
+        self.here = 'got'
+        for self.hint, seen in (('点击空自区城关闭', False), ('点击空白处继续', False), ('点击空自区域关闭', True)):
+            self.assertEqual(bool(free.received(self.read(), self.task)), seen, self.hint)
+        self.here, self.dots = 'lobby', {POINTS}
         self.assertIn('积分兑换已领取', self.collect())
         self.assertFalse(list_pending_records(self.journal))
 
