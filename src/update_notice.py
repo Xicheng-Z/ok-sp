@@ -1,10 +1,45 @@
-"""沿用「关于」的后台检查，启动提示只带玩家去看更新内容。"""
+"""沿用「关于」的后台检查，启动提示只带玩家去看更新内容。证书没通过时多认一份根证书再试。"""
 import logging
 import re
 from types import SimpleNamespace
 
 
 log = logging.getLogger('ok')
+RELEASES = 'https://github.com/Xicheng-Z/ok-sp/releases/latest'
+CERTIFICATE_TIP = ('没能确认更新网站的身份（证书没通过验证）。可能是代理、加速器或杀毒软件换掉了证书，或电脑日期不对，'
+                   '处理后点「检查更新」再试。还不行就点「下载」，用浏览器从发布页下载新版。'
+                   '有 Mirror酱 CDK 的也可以在下面换更新源。')
+
+
+def _with_bundled_roots(operation):
+    """除了 Windows 里的根证书，再认随包的一份（certifi），只管这一次。证书照常验证。
+
+    Windows 不会一次装全根证书，用到了才补。Python 只读已经装上的，也不会叫 Windows 去补。
+    """
+    import ssl
+    import urllib.request
+    import certifi
+
+    context = ssl.create_default_context()
+    context.load_verify_locations(certifi.where())
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=context)))
+    try:
+        return operation()
+    finally:
+        urllib.request.install_opener(None)  # 下次重新读证书和代理设置，关掉代理后不用重启助手
+
+
+def _verified(operation):
+    """证书没通过时多认一份根证书再试一次，还不行才换成玩家看得懂的说明。别的错误照旧。"""
+    for attempt in (operation, lambda: _with_bundled_roots(operation)):
+        try:
+            return attempt()
+        except Exception as exc:
+            if 'CERTIFICATE_VERIFY_FAILED' not in str(exc):
+                raise
+            log.warning('更新网站的证书没有通过验证，%s', exc)
+            error = exc
+    raise RuntimeError(CERTIFICATE_TIP) from error
 
 
 def _check(about):
@@ -80,6 +115,10 @@ def install(window):
             return
         card.update_to_selected_version()
 
+    # 手动检查和更新都经过框架的这一个后台入口。
+    background = card._run_in_background
+    card._run_in_background = lambda operation, *args: background(lambda: _verified(operation), *args)
+    card.download_url = RELEASES  # 检查或更新失败时，框架会在提示旁边显示「下载」
     window._startup_update_check = check_once
     card.new_version_available.disconnect(window._show_new_version_toast)
     card.new_version_available.connect(notify, Qt.ConnectionType.SingleShotConnection)
