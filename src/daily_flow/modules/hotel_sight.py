@@ -205,14 +205,16 @@ class DoorEyes:
 
     kind 给出「住宿激励」「退房离店」「补给商店」（商人）「恢复生命值」或「开战点」时，只看这一种标记，不看门。
     ahead(画面) 核对左上角是不是已经换成下一间的房号：脚碰到门槛就换，人可能还在门外，被门框挡着。
+    shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
 
-    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None):
+    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None, shop=None):
         self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
         self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0
         self.number = None                  # 开始时左上角的房间号
-        self.shop = False                   # 这间房里有商人，「补给商店」不是门
+        self.known = shop is not None
+        self.shop = bool(shop)              # 这间房里有商人，「补给商店」不是门
         self.marks = []                     # 上次看到的标记：整张认时是全部，跟着走时是那一个
         self.past = deque(maxlen=8)         # 最近几张的 (时间, 缩小的画面)
 
@@ -243,8 +245,8 @@ class DoorEyes:
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         if self.kind == '补给商店':
             return merchant
-        # 商人离得远时只看高低分不清；有餐桌的也一定是补给房
-        self.shop = self.shop or bool(merchant) or any(m.row == TABLE for m in marks)
+        if not self.known:                  # 商人离得远时只看高低分不清；有餐桌的也一定是补给房
+            self.shop = self.shop or bool(merchant) or any(m.row == TABLE for m in marks)
         return [m for m in marks if not (self.shop and m.row == SHOP)]
 
     def _all(self, frame):

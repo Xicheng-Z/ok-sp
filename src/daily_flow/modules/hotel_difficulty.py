@@ -1,5 +1,7 @@
 """辉煌岁月的五个难度槽。档位与房间数量无关。"""
 
+import numpy as np
+
 MODE = '旅馆难度'
 OFFSET = 'X（降低档数）'
 OPTIONS = ('最低', '最高', '最高-X')
@@ -29,24 +31,28 @@ def target(config, highest):
     return None
 
 
-def _slot(frame, x):
-    # 左侧大号罗马数字独立于鼠标可能遮挡的小字；锁定档有暗徽章与锁身、锁梁。
+def levels(frame):
+    # 用整排难度档的暗底和白字作参照，避开零星亮点。
+    dark, white = np.percentile(frame[940:996, 73:1350, :3].min(axis=2), (10, 99.25))
+    return dark, white - dark
+
+
+def _slot(frame, x, dark, span):
     badge = frame[940:994, x-26:x+26, :3].min(axis=2)
     name = frame[969:996, x+28:x+115, :3].min(axis=2)
-    if (badge > 170).sum() >= 165 and (name > 155).sum() >= 160:
-        # 选中态沿底边有蓝白光带和下溢的蓝光。避开上方移动的粒子与场景亮部。
+    if (badge > dark + .70*span).sum() >= 165 and (name > dark + .65*span).sum() >= 160:
+        # 底边光带与下溢蓝光都要比其他解锁档亮。
         stripe = frame[1001:1009, x-25:x+139, 0]
         glow = frame[1009:1017, x-25:x+125, 0]
-        if (stripe > 150).sum() >= 65 and glow.mean() >= 54:
-            return 'selected'
-        if (stripe > 150).sum() < 55 and glow.mean() < 51:
-            return 'open'
-        return None
+        return (stripe.mean()-dark)/span, (glow.mean()-dark)/span
     # 层级按钮点完后光标会停在第五档徽章下半部，锁标本身仍须完整。
-    if (badge[:34] > 125).sum() > 30 or (name > 185).sum() > 40:
+    if (badge[:34] > dark + .50*span).sum() > 30 or (name > dark + .80*span).sum() > 40:
         return None
     lock = frame[958:989, x+57:x+86, :3].min(axis=2)
-    bright = lock > 60
+    base, edge = np.percentile(lock, (50, 95))
+    if edge - base < .12*span:
+        return None
+    bright = lock > (base + edge)/2
     if (100 <= bright.sum() <= 340 and bright[:12].sum() >= 20
             and bright[12:, :8].sum() >= 16 and bright[12:, -8:].sum() >= 16
             and bright[12:23, 8:21].sum() < 60):
@@ -56,13 +62,29 @@ def _slot(frame, x):
 
 def read_slots(frame):
     """仅接受连续解锁、唯一选中的布局。漏读不能当作锁定来推算最高档。"""
-    states = [_slot(frame, x) for x in CENTERS]
-    if None in states or states.count('selected') != 1:
+    dark, span = levels(frame)
+    if span < 90:
         return None
+    states = [_slot(frame, x, dark, span) for x in CENTERS]
     count = len(states) - states.count('locked')
-    if 'locked' in states[:count]:
+    if not count or None in states or 'locked' in states[:count]:
         return None
-    return TIERS[states.index('selected')], TIERS[count-1]
+    lights = states[:count]
+    selected = lights.index(max(lights))
+    stripe, glow = lights[selected]
+    if stripe < .24 or glow < .12:
+        return None
+    x = CENTERS[selected]
+    if (frame[1001:1009, x-25:x+139, 0] > dark + .48*span).sum() < 65:
+        return None
+    # 其余档应同样暗，不能把两条亮度不同的选中光带当成一条。
+    others = lights[:selected] + lights[selected+1:]
+    if others and (np.ptp(others, axis=0) > (.09, .08)).any():
+        return None
+    for line, halo in others:
+        if stripe - line < .08 or glow - halo < .07:
+            return None
+    return TIERS[selected], TIERS[count-1]
 
 
 def two_bars(bright):
