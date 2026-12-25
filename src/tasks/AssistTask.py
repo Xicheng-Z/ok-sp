@@ -12,6 +12,7 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, map_travel, qte, story
 from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
+from src.tasks.AxisTask import AxisAssist
 from src.tasks.CombatTask import CombatTask
 from src.tasks.StoryTask import NUDGE, StoryTask
 
@@ -109,7 +110,22 @@ class Assist(TriggerTask):
         return False
 
 
-class CombatAssist(Assist, CombatTask):
+class FightAssist(Assist):
+    """战斗里同一时刻只能有一项做主：打开一项就自动关掉其他几项。"""
+
+    def enable(self):
+        for other in self.executor.trigger_tasks:
+            if other is not self and isinstance(other, FightAssist) and other.enabled:
+                other.disable()
+                self.log_info(f'已打开「{self.name}」，自动关掉「{other.name}」')
+        super().enable()
+
+
+class AxisTask(AxisAssist, FightAssist, CombatTask):
+    lost_after = FIGHT_LOST
+
+
+class CombatAssist(FightAssist, CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
