@@ -27,6 +27,19 @@ class HotelEntryTests(unittest.TestCase):
             with patch.dict(self.words,{box:value}):
                 self.assertFalse(entry.room_start(self.frame,self.task))
 
+    def test_run_saved_in_the_middle_of_a_fight_can_start_that_fight_again(self):
+        """打到一半保留进度，续订回来沙漏旁也要按 F，左上角只写「开启战斗」，没有「与目标交互后」。"""
+        line, prompt, key = (72,287,365,328), (1050,537,1300,590), (913,533,983,599)
+        for text, starts in (('与目标交互后开启战斗', True), ('开启战斗', True), ('击败所有敌人', False),
+                             ('选择一扇门进入下一房间', False), ('交互后结算本局', False), ('', False)):
+            with self.subTest(text):
+                self.words = {line: text}
+                self.assertIs(entry.start_waiting(self.frame, self.task), starts)  # 还没走到沙漏旁
+                self.words.update({prompt: '开启战斗', (870,505,1310,610): 'F开启战斗'})
+                self.assertIs(entry.room_start(self.frame, self.task), starts)
+                self.words.update({key: 'F', (49,111,160,187): '进度1/12', (50,238,370,276): entry.LAYER+'难度III'})
+                self.assertEqual(self.read(), ('第一房开启战斗', 'f') if starts else None)
+
     def test_lobby_requires_hotel_layer_and_weekly_context(self):
         self.words[(100,29,297,98)] = entry.HOTEL
         self.words[(1115,947,1350,1011)] = entry.LAYER
