@@ -98,8 +98,9 @@ def mark_shape(frame, template, box):
 MARK_SHAPE = .90
 
 
-def key_inside(frame, template, area=(310, 25, 365, 88), rows=slice(3, -3), cols=slice(3, -3)):
-    """键帽模板外圈带着原来的背景色，换了背景就对不上。只比不透明的键帽内部，门槛反而提高。默认找左上角 H 键。"""
+def key_inside(frame, template, area=(310, 25, 365, 88), rows=slice(3, -3), cols=slice(3, -3), size=1.):
+    """键帽模板外圈带着原来的背景色，换了背景就对不上。只比不透明的键帽内部，门槛反而提高。默认找左上角 H 键。
+    size：画面上的键帽是模板的几倍大。"""
     import cv2
     if source_size()[0] < BASE[0]:
         # 小窗口的画面是放大来的，字边发虚：模板也柔化一下再比，门槛不变。真实 720p 窗口里 F 键的得分升 0.02 以上。
@@ -108,7 +109,7 @@ def key_inside(frame, template, area=(310, 25, 365, 88), rows=slice(3, -3), cols
     x, y, r, b = area
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
     inner = template[rows, cols, :3]
-    return any(cv2.matchTemplate(crop, cv2.resize(inner, None, fx=4*s, fy=4*s, interpolation=cv2.INTER_CUBIC),
+    return any(cv2.matchTemplate(crop, cv2.resize(inner, None, fx=4*size*s, fy=4*size*s, interpolation=cv2.INTER_CUBIC),
                                  cv2.TM_CCOEFF_NORMED).max() >= KEY_INSIDE for s in (1., 1.02, .98))
 
 
@@ -141,6 +142,12 @@ def _f_key():
 def f_prompt(frame):
     """交互提示的按键是不是 F，给靠文字认提示的地方用：孤立的一个 F，文字识别常常漏掉（旅馆红毯上只有 0.68 分）。"""
     return getattr(frame, 'shape', ())[:2] == (1080, 1920) and prompt_key(frame, _f_key())
+
+
+def button_key(frame):
+    """旅馆选牌、重塑页右下角「F 确认」的按键是不是 F：和交互提示是同一个图案，小一成。
+    实机 4K 0.944、2K 0.953、1080p 0.960、720p 0.952；照样子改成 E 的最高 0.90，没有字的 0.50。"""
+    return key_inside(frame, _f_key(), (1670, 969, 1712, 1009), slice(3, 29), slice(4, 30), .9)
 
 
 def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint=None, glow=None, bright_key=None,

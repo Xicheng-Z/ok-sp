@@ -29,6 +29,8 @@ class Preview(QObject):
         self.window = window
         self.dialog = None
         from ok import og
+        from src import update_notice
+        update_notice.install(window)
         from src.windows import install_auto_connect, install_game_start
         install_game_start(og.app)
         try:
