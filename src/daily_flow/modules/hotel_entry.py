@@ -9,7 +9,8 @@ from src.daily_flow.modules import hotel_difficulty as difficulty
 from src.daily_flow.modules.training_reward_vision import f_prompt, hud_key
 
 HOTEL = '希尔伯特旅馆'
-PLATES = dict(zip(difficulty.LEVELS, ((1235, 981), (1536, 907), (1748, 806))))  # 大厅里三块层级牌子
+# 大厅里三块层级牌子左侧的钥匙牌。点这里，光标不会挡住牌子上的字，没点上时还认得出、能再点。
+PLATES = dict(zip(difficulty.LEVELS, ((1080, 981), (1381, 907), (1593, 806))))
 OPEN_LEVEL = tuple(f'选择{name}层级' for name in PLATES)
 TODO_TITLE = '待办事项'
 START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
@@ -231,7 +232,7 @@ def page_level(frame, task):
 def lobby_level(frame, task, name):
     """旅馆大厅里，点开这个层级的牌子。牌子上方有一排小花，字的前后常多读出 Xgx 这样的几个字母。"""
     x, y = PLATES[name]
-    if (name + '层级' in _text(frame, task, (x-120, y-34, x+115, y+30))
+    if (name + '层级' in _text(frame, task, (x+35, y-34, x+270, y+30))
             and '每周报酬' in _text(frame, task, (72,285,235,356))):
         return f'选择{name}层级', (x, y)
     return None

@@ -60,7 +60,7 @@ def _slot(frame, x, dark, span):
         stripe = frame[1001:1009, x-25:x+139, 0]
         glow = frame[1009:1017, x-25:x+125, 0]
         return (stripe.mean()-dark)/span, (glow.mean()-dark)/span
-    # 层级按钮点完后光标会停在第五档徽章下半部，锁标本身仍须完整。
+    # 手动点开辉煌岁月后，光标会停在第五档徽章下半部，锁标本身仍须完整。
     if (badge[:34] > dark + .50*span).sum() > 30 or (name > dark + .80*span).sum() > 40:
         return None
     lock = frame[958:989, x+57:x+86, :3].min(axis=2)

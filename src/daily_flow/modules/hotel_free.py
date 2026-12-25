@@ -15,7 +15,6 @@ CFG_FREE = '领取旅馆免费奖励'
 WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
 CORNER = (1845, 61)
 ENTRIES = {WEEKLY: (130, 315), POINTS: (110, 420)}
-KEY_LEFT = 155  # 点层级牌子左侧的钥匙牌，避免光标挡住牌子上的字
 HEADER = (100, 29, 297, 98)
 
 
@@ -220,8 +219,7 @@ def collect(task, native, journal, read, guard):
             if record.has_pending():
                 break
         if back:
-            x, y = hotel_entry.PLATES[back]
-            click(f'返回{back}层级', (x-KEY_LEFT, y), at_lobby)
+            click(f'返回{back}层级', hotel_entry.PLATES[back], at_lobby)
             if wait(at_level) is None:
                 notes.append(f'未确认回到{back}层级')
     except _Changed:

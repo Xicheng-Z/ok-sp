@@ -52,15 +52,15 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(1115,947,1350,1011)] = LAYER
         self.assertIsNone(self.read())
         self.words[(72,285,235,356)] = '每周报酬1700/3000'
-        self.assertEqual(self.read(),('选择辉煌岁月层级',(1235,981)))
+        self.assertEqual(self.read(),('选择辉煌岁月层级',(1080,981)))
 
     def test_lobby_opens_the_level_chosen_in_the_settings(self):
         self.words = {(100,29,297,98): entry.HOTEL, (72,285,235,356): '每周报酬1700/3000',
                       (1115,947,1350,1011): LAYER, (1416,873,1651,937): '窃语与秘辛层级', (1628,772,1863,836): '摩登时代层级'}
-        for name, point in (('辉煌岁月', (1235,981)), ('窃语与秘辛', (1536,907)), ('摩登时代', (1748,806))):
+        for name, point in (('辉煌岁月', (1080,981)), ('窃语与秘辛', (1381,907)), ('摩登时代', (1593,806))):
             with self.subTest(name):
                 self.task.config = {difficulty.LEVEL: name}
-                self.assertEqual(self.read(), (f'选择{name}层级', point))
+                self.assertEqual(self.read(), (f'选择{name}层级', point))  # 点钥匙牌，光标不挡字
                 self.assertTrue(entry.outside_run(self.frame, self.task, lambda *a, **k: None))
         for text, seen in (('Xgx摩登时代层级网', True), ('摩登时代', False), ('窃语与秘辛层级', False), ('', False)):
             with self.subTest(text):
