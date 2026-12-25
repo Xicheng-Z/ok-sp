@@ -286,7 +286,7 @@ class ReleaseCheckTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.addCleanup(self._created_paths_are_windows_safe)
-        # release.yml 在整个作业设置 RELEASE_CHANNEL，打包后的测试步骤也会继承；用例不能受它影响。
+        # 打包后的测试会继承发布步骤设置的 RELEASE_CHANNEL，用例不能受它影响。
         environ = patch.dict('os.environ')
         environ.start()
         self.addCleanup(environ.stop)
