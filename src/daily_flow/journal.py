@@ -64,6 +64,7 @@ class ActionJournal:
         self.path = self._root if kind == DAILY else self._path(kind)
         self.legacy_path = Path(legacy_path)
         self._written = None
+        self._writing = False
         self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
 
     def _path(self, kind):
@@ -218,7 +219,7 @@ class ActionJournal:
         return f'存在未核验的{record.title}（{record.file_name}）。{record.scope}请先人工核对。{detail}'
 
     def pending_message(self) -> str:
-        if not self._written:
+        if not self._written and not self._writing:
             self._scope_legacy_records()
         records = self.scoped_records()
         if own := records.get(self.kind):
@@ -275,8 +276,10 @@ class ActionJournal:
             raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
         if self.kind == DAILY and kind != DAILY:
             self.for_module(kind).assert_clear()
+        self._writing = True  # 写盘出错时文件可能已经在了，不能当成旧记录搬走
         _write_new(self.path, record)
         self._written = record
+        self._writing = False
         return token
 
     def _read(self) -> dict:

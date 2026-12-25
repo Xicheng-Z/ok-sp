@@ -78,6 +78,8 @@ class RunCase(unittest.TestCase):
         kit.icon = lambda name: name
         errors.TaskDisabledException = TaskDisabledException
         modules = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task': ModuleType('ok.task'), 'ok.task.exceptions': errors}
+        # 任务文件还会挂在 src.tasks 上。只还原 sys.modules，别的测试用 from src.tasks import 仍会拿到替身。
+        self.enterContext(patch.dict(vars(importlib.import_module('src.tasks'))))
         self.enterContext(patch.dict(sys.modules, modules))
         for name in STUBS:
             sys.modules.pop(name, None)
