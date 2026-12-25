@@ -34,6 +34,9 @@ from src.daily_flow.window_retry import wait_until_ready
 NEXT_DOOR = '走向下一扇门', 'door'
 SUPPLY = '回血和买东西', 'supply'
 RESUME = '关掉暂停页，接着这一局', 'esc'
+LOOK_PAUSE = '按 Esc 看暂停页', 'esc'
+LEAVE_PAUSE = '关掉暂停页', 'esc'
+NOT_HOTEL = '现在这场战斗不在旅馆里，已停止。请回到大世界再启动。'
 MAX_APPROACHES = 3  # 同一样东西最多走几趟
 HOARD = '挥金如土'  # 这张礼宾卡按手里的入住招待券加伤害，有它就不花
 MAX_PASSES = 3  # 在同一间房最多走几趟
@@ -181,6 +184,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     entry_sent = set()
     entry_stage = 0
     page_since, pages_closed = None, 0  # 停在别的页面上多久了，已经退了几层
+    hotel_page = False  # 见过只有旅馆才有的页面：选牌、催化剂重塑、带「保留进度」的暂停页，还有 HOTEL_PAGES
+    pause_looked = False  # 不知道在不在旅馆的战斗里，已经按 Esc 看过一次暂停页
     last_entry_reject = None
     door_kind = None  # 正跟着走的是哪种门，进房后用来认补给房和第四层精英房
     walked_in = False  # 这间房是这一趟从门走进来的
@@ -569,6 +574,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
                 return RESUME
+            if action is None and pause_looked and hotel_special.pause_elsewhere(frame, task):
+                return LEAVE_PAUSE
             page = event_overlay(frame, raw) if action is None else None
             if page:  # 在弹出来的页面上接手，处理完才看得到房号
                 return page
@@ -737,7 +744,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
         读一遍各处文字要半秒到一秒多，开打后不能等，所以先看这个，认到就不读文字。"""
         nonlocal icon_since
-        # 打到一半启动时左上角没有房号，先接着打，打完再核对房号和难度。
+        # 打到一半启动时左上角没有房号，知道是在旅馆里就先接着打，打完再核对房号和难度。
         if (run.room and not authorized or shop_wait or '退房离店' in run.sent
                 or leaving or reenter_state or speedrun_state
                 or run.door_walked and run.room[0] >= run.room[1]):
@@ -1026,11 +1033,22 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.sleep(.12)
                 continue
 
+        if battle == 'on' and not (run.room or registered or hotel_page):
+            # 别处的计时战斗也是这个画面，先不接管。只有旅馆的暂停页有「保留进度」，按一次 Esc 看看；没看到也不再按。
+            seen = signature_for(frame, None, None, LOOK_PAUSE)
+            if previous == seen and not pause_looked:
+                pause_looked = True
+                task.info_set('旅馆复核', '还不知道这场战斗在不在旅馆里，按 Esc 看一眼暂停页；看不到就先等它打完')
+                native.send_reward_esc(guard)
+            previous = seen
+            task.sleep(.12)
+            continue
         if battle == 'soon':
             previous = None
             task.sleep(.03)
             continue
         action = ('旅馆战斗', 'combat') if battle else propose(frame, hit, raw, reason, tier)
+        hotel_page = hotel_page or bool(cards or reason) or action in (RESUME, hotel_special.CATALYST_REFORGE)
         if roster_ready_msg:
             return stop(roster_ready_msg)
         if (task.config.get(hotel_special.CFG_FOUR_FLOOR, False)
@@ -1213,6 +1231,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 continue
         elif target == 'esc':
             native.send_reward_esc(guard)
+            if action == LEAVE_PAUSE:
+                return stop(NOT_HOTEL)
             if action == hotel_entry.LEAVE_PAGE:
                 pages_closed += 1
                 page_since = None

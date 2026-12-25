@@ -390,27 +390,59 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual((message, actions), (special.MODALS['住宿激励'], []))
 
     def test_started_in_the_middle_of_a_fight(self):
-        """战斗画面上没有房号：先接着打，打完读到房号和难度再往下走。"""
-        fight, door = scene('battle'), scene('door', (5, 12), 'III')
-        for name, pages, expected in (('打完去下一扇门', [fight, door], ['combat', 'w']),
-                                      ('打完先选牌', [fight, scene('c'), scene('cc'), door], ['combat', '2', 'f', 'w']),
-                                      ('停在暂停页', [scene('pause'), fight, door], ['esc', 'combat', 'w']),
-                                      ('倒计时还没出来', [scene('soon'), fight, door], ['combat', 'w'])):
-            with (self.subTest(name),
-                  patch.object(hotel.hotel_special, 'pause_save_action', side_effect=lambda f, *a: f[0] == 'pause')):
+        """战斗画面上没有房号：按一次 Esc，暂停页上有「保留进度」就是在旅馆里，关掉接着打，打完读到房号和难度再往下走。"""
+        fight, pause, door = scene('battle'), scene('pause'), scene('door', (5, 12), 'III')
+        self.enterContext(patch.object(hotel.hotel_special, 'pause_save_action', side_effect=lambda f, *a: f[0] == 'pause'))
+        look = [fight, pause, fight]
+        for name, pages, expected in (('打完去下一扇门', [*look, door], ['esc', 'esc', 'combat', 'w']),
+                                      ('打完先选牌', [*look, scene('c'), scene('cc'), door],
+                                       ['esc', 'esc', 'combat', '2', 'f', 'w']),
+                                      ('停在暂停页', [pause, fight, door], ['esc', 'combat', 'w']),
+                                      ('倒计时还没出来', [scene('soon'), *look, door], ['esc', 'esc', 'combat', 'w'])):
+            with self.subTest(name):
                 _, actions = self.simulate(pages, config={hotel.hotel_difficulty.MODE: '最高'})
                 self.assertEqual(actions[:len(expected)], expected)
         with self.subTest('难度不是设置的那一档'):
-            message, actions = self.simulate([fight, door], config={hotel.hotel_difficulty.MODE: '最低'})
-            self.assertEqual(actions, ['combat'])
+            message, actions = self.simulate([*look, door], config={hotel.hotel_difficulty.MODE: '最低'})
+            self.assertEqual(actions, ['esc', 'esc', 'combat'])
             self.assertIn('与目标难度 I 不符', message)
         with self.subTest('没开简化模式'):
-            message, actions = self.simulate([fight], count=900, simple=False)
-            self.assertEqual(actions, [])
+            message, actions = self.simulate([pause]+[fight]*180, simple=False)
+            self.assertEqual(actions, ['esc'])
             self.assertIn('请先开启简化模式', message)
         with self.subTest('战斗画面丢了，只再接一次'):
-            _, actions = self.simulate([fight, scene('unknown')]*4, battle_result=hotel.combat.HOTEL_HUD_TIMEOUT)
-            self.assertEqual(actions, ['combat']*2)
+            _, actions = self.simulate([pause]+[fight, scene('unknown')]*4, battle_result=hotel.combat.HOTEL_HUD_TIMEOUT)
+            self.assertEqual(actions, ['esc']+['combat']*2)
+
+    def test_a_fight_after_a_hotel_page_is_taken_over_at_once(self):
+        """点过登记，或见过只有旅馆才有的页面：读不到房号也直接接着打，不用再按 Esc 看暂停页。"""
+        special, fight = hotel.hotel_special, scene('battle')
+        page = lambda kind, action: lambda f, *a, **kw: action if f[0] == kind else None
+        with (patch.object(special, 'catalyst_reforge_action', side_effect=page('reforge', special.CATALYST_REFORGE)),
+              patch.object(hotel.hotel_cards, 'picking', side_effect=lambda f, t: '催化剂' if f[0] in ('c', 'cc') else None)):
+            for name, pages, expected in (('登记', ['register'], ['hotel_登记入住难度I']), ('选牌', ['c', 'cc'], ['2', 'f']),
+                                          ('催化剂重塑', ['reforge'], ['f'])):
+                with self.subTest(name):
+                    _, actions = self.simulate([*map(scene, pages), fight, scene('door', (1, 12), 'I')], count=12)
+                    self.assertEqual(actions[:len(expected)+2], [*expected, 'combat', 'w'])
+
+    def test_a_fight_outside_the_hotel_is_left_alone(self):
+        """别处的计时战斗、简化模式的画面和旅馆里一样：不接管，看过暂停页就停下说清楚。"""
+        fight, door = scene('battle'), scene('door', (5, 12), 'I')
+        with (self.subTest('暂停页上没有「保留进度」'),
+              patch.object(hotel.hotel_special, 'pause_elsewhere', side_effect=lambda f, *a: f[0] == 'elsewhere')):
+            message, actions = self.simulate([fight, scene('elsewhere'), fight])
+            self.assertEqual((message, actions), (hotel.NOT_HOTEL, ['esc', 'esc']))    # 打开暂停页看一眼，再关掉
+        with self.subTest('按 Esc 没反应，不按第二次'):
+            message, actions = self.simulate([fight], count=900)
+            self.assertEqual(actions, ['esc'])
+            self.assertIn('没有认出现在停在哪个画面', message)
+        with self.subTest('按 Esc 没反应，打完读到了房号'):
+            _, actions = self.simulate([fight]*20+[door])
+            self.assertEqual(actions[:2], ['esc', 'w'])
+        with self.subTest('只闪了一下，不按'):
+            _, actions = self.simulate([fight, scene('unknown')]*3, count=1)
+            self.assertEqual(actions, [])
 
     def test_card_confirmation_requires_own_selection_and_same_kind(self):
         _, act = self.simulate([scene('start',(1,8),'I')] +

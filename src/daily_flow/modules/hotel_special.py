@@ -634,6 +634,14 @@ def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
     return None
 
 
+def pause_elsewhere(frame, task):
+    """暂停页出来了，上面却没有「保留进度」：不是旅馆里的战斗。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or '暂停中' not in ''.join(_read(frame, task, 40, 40, 380, 160)):
+        return False
+    rows = ''.join(_read(frame, task, 100, 600, 360, 1030))
+    return '继续' in rows and not re.search('保留|进度', rows)
+
+
 ABORT_EXIT = ('退出住宿中止结算', (795, 989))
 
 
