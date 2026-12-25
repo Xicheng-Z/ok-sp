@@ -60,6 +60,9 @@ class Preview(QObject):
                 self.pending_watch.page = page
             self._add_axis_page(window)
             self._add_gacha_page(window)
+            if getattr(window, 'plugin_tab', None) is not None:
+                from src.workshop_page import add_workshop
+                add_workshop(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
 

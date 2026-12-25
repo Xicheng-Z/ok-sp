@@ -237,8 +237,9 @@ class BusinessTest(unittest.TestCase):
         answers[3] = ('消耗:', '2')
         with patch.object(self.reward, '_read', side_effect=answers):
             self.assertIsNone(read())
+        answers[3] = ('消耗:', '20')
         self.frame[925:952, 1240:1270, 2] = 220
-        with patch.object(self.reward, '_read', side_effect=answers[:3]):
+        with patch.object(self.reward, '_read', side_effect=answers[:4]):
             self.assertIsNone(read())
 
     def run_views(self, views, *, result_label='重新挑战', **config):

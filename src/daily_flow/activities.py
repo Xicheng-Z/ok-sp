@@ -253,6 +253,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     losses = 0
     role_flow = None
     role_switched = False
+    stay = False    # 领取次数没满、又没有下一关可去：不再退出结算，到账后直接「重新挑战」
     if mode == 'vine':
         from src.daily_flow.modules.vine import COUNTER_REASON, RETRY_OPTION, continue_paid, free_retry
         from src.daily_flow.modules.vine_roles import (AUTO_ROLE_OPTION, ROLES, RoleAdvance,
@@ -300,6 +301,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     def progressed():
         nonlocal idle, idle_tick
         idle, idle_tick = 0., monotonic()
+
+    def stay_here():
+        nonlocal stay, advancing, role_switched
+        stay, advancing, role_switched, task.vine_paid_receipt = True, None, False, False
+        task.info_set('通关进度', '没有下一关可去，重打当前选中的关卡')
 
     def round_started(clicked):
         """「回合开始」已过去，清空外层记的上一手状态。本程序点的和玩家自己点掉的都走这里（#241）。
@@ -464,6 +470,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 advancing = 'reward'
                 stage_proposed = None
                 stage_selection_sent = False
+        ended = False
         if role_flow is not None:
             role_enabled = (task.config.get(AUTO_ROLE_OPTION) is True and advance and not marked_last
                             and (not count or continue_paid(task)))
@@ -492,7 +499,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             # 从大世界走进来时 starting 已清掉：免费刷关只要还没点过，仍算刚开始，先换人再挑战。
             # 领奖时照旧先在这里打一局，没有下一位可换时也不会一次都领不到。
             fresh = starting or (not count and last_click is None)
-            if role_enabled and completed_role and (fresh or advancing == 'exited'):
+            # 这位全部打过，也没有下一位可换。领取次数没满就再进这位的关卡，不在这里结束。
+            ended = bool(count and completed_role and not (role_enabled and chapter[0] < max(ROLES)
+                                                           and chapter[0] not in role_flow.visited))
+            if role_enabled and completed_role and not ended and (fresh or advancing == 'exited'):
                 if chapter[0]>=max(ROLES) or chapter[0] in role_flow.visited:
                     return '已到最后一个挑战角色，不重复循环'
                 if getattr(player,'chapter',None) not in (None,chapter):
@@ -525,8 +535,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '当前角色已通关，但未识别到稳定的下一位箭头，未点击'
                 task.sleep(.22)
                 continue
-        if advancing and page not in ('unknown','transition','stuck','tutorial'):
-            from src.daily_flow.modules.vine_progress import next_stage_ready, next_stage_selection, stage_evidence
+        if advancing and not ended and page not in ('unknown','transition','stuck','tutorial'):
+            from src.daily_flow.modules.vine_progress import (next_stage_ready, next_stage_selection, no_next_stage,
+                                                              stage_evidence)
             allowed = {'reward': ('skip_reward','exit_win'), 'skipped': ('skip_reward','exit_win'),
                        'exited': ('exit_win','challenge','stage'), 'select': ('challenge','stage')}
             if page not in allowed[advancing]:
@@ -564,6 +575,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     changed = monotonic()
                 stage_proposed = candidate
                 if monotonic() - changed >= 8:
+                    if count and no_next_stage(frame, count_in_chapter):
+                        stay_here()
+                        continue
                     evidence = stage_evidence(frame, count_in_chapter)
                     task.info_set('红藤切关诊断', f"{state.get('label')}；{evidence}")
                     save = getattr(task, 'screenshot', None)
@@ -769,9 +783,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
                         return f'{what}：「{last_click[1]}」后未确认活动画面，已停止{lacking}'
-                detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
-                return ('未确认活动画面，停止操作' if not last_click
-                        else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
+                unread = mode == 'coffee' and state.get('unread')
+                detail = f'（{unread}）' if unread else f'（结算页未退出：{exit_block}）' if exit_block else ''
+                if not last_click:
+                    return f'未确认活动画面{detail}，已停止' if unread else '未确认活动画面，停止操作'
+                return f'「{last_click[1]}」后未确认活动画面{detail}，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
@@ -896,7 +912,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 except uncertain as error:
                     raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
                                                  f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
-                if cost != reward.COST:
+                if not cost:
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'
                                 f'已核验消耗 {spent} 点空闲行程')
@@ -916,13 +932,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     idle_finished = idle_after_energy < reward.COST or completed == count
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
-                    task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
+                    # 从牌局中接手时不知道是哪位角色，退出去也认不出下一关，同样重打这一关。
+                    task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task)
+                                                  and not stay and getattr(player, 'chapter', None))
                 task.info_set('已核验领取', f'{completed}/{count}')
                 task.info_set('本轮已核验行程消耗', spent)
                 if completed == count and not (idle_clear and idle_finished):
                     if mode == 'vine':
                         task.vine_paid_receipt = False
-                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}'
+                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {cost*1000}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None
                 changed = monotonic()
@@ -980,7 +998,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) in vine_rules.LIVE_HAND_COUNTS and state.get('selected') is not None)
             # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
-            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win')))
+            # 咖啡「开始制作」不花任何东西，列表还开着就是没点上，同样补点。
+            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win'))
+                          or (mode == 'coffee' and page == 'list'))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
             # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
@@ -1243,6 +1263,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     played = shop_checked = False
                     reward_checked = False
                     result_before = None
+                elif ended:
+                    stay_here()
                 elif advancing and page == 'challenge':
                     advancing = 'select'
                 elif advancing and page == 'stage':
@@ -1296,7 +1318,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         repeats -= 1
                     else:
                         marked_last = False
+                same_role = getattr(player, 'chapter', None)
                 player = player_cls()
+                if same_role:
+                    player.chapter = same_role      # 重新挑战还是同一位角色，打赢后才认得出下一关
                 shop_checked = False
                 played = False
                 raced = False
@@ -1363,10 +1388,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             changed = now
         else:
             previous = None
-            if now-changed > 25:
+            if now-changed > (90 if page == 'loading' else 25):
                 if mode == 'coffee':
                     stage = {'beans': '咖啡豆与杯型', 'extras': '配料', 'brew': '火候',
-                             'foam': '奶泡', 'result': '结算'}.get(page, page)
+                             'foam': '奶泡', 'result': '结算', 'loading': '载入制作画面'}.get(page, page)
                     return f'咖啡工坊：等待「{stage}」状态变化超时'
                 return '等待活动状态变化超时'
             task.sleep(.035 if page in ('brew','foam') else .10)

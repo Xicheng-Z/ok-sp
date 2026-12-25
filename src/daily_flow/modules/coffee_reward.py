@@ -11,8 +11,8 @@ from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.reward_budget import claim_allowed, idle_limit
 from src.daily_flow.window_retry import WindowRetry, read_guarded
 
-COST = 20
-AMOUNT = 20000
+COSTS = 4, 6, 15, 20    # 各关领奖要的空闲行程，每点换 1000 古董币
+COST = COSTS[-1]        # 最贵的一关，本轮行程上限按它算
 # 点击前有一项一时没读到时，最多取这么多次新画面重读，间隔 .15 秒，连读图约两秒。
 REREADS = 6
 
@@ -78,7 +78,7 @@ def balance(frame, task):
 
 
 def read_reward(frame, task, hit, *, why=None):
-    """只支持能确认的 20 行程、1/1 和 20000 奖励。不得按营业模式推定单价。
+    """价格和奖励数量各读各的，对得上、份数是 1/1 才算数。不得按关卡或营业模式推定单价。
 
     why 为列表时，返回 None 前追加没有确认的那一项，只供提示。"""
     def miss(item):
@@ -93,42 +93,46 @@ def read_reward(frame, task, hit, *, why=None):
     if energy is None:
         return miss('空闲行程余额')
     if claim:
-        if energy < COST:
-            return miss(f'空闲行程不足 {COST}')
         if not 968 <= claim[1] <= 1010:
             return miss('领取按钮位置')
         dx = 0 if kind == 'three' else claim[0]-1298
-        cost = frame[925:952, 1332+dx:1362+dx, :3]
-        if ((cost[:, :, 2] > 150) & (cost[:, :, 1] < 100)).sum() > 30:
-            return miss('价格显示为红色')
         # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
-        if _read(frame, task, 1190+dx, 900, 1384+dx, 953) != ('消耗:', '20'):
+        price = ''.join(_read(frame, task, 1190+dx, 900, 1384+dx, 953))  # 小窗口里两段字常连成一个词
+        cost = next((n for n in COSTS if price == f'消耗:{n}'), None)
+        if cost is None:
             return miss('领取价格')
+        if energy < cost:
+            return miss(f'空闲行程不足 {cost}')
+        digits = frame[925:952, 1332+dx:1362+dx, :3]
+        if ((digits[:, :, 2] > 150) & (digits[:, :, 1] < 100)).sum() > 30:
+            return miss('价格显示为红色')
         if _read(frame, task, 1228+dx, 958, 1346+dx, 1012) != ('领取奖励',):
             return miss('领取按钮文字')
         if _read(frame, task, 895, 574, 1026, 657) != ('1/1', '耗费空闲行程'):
             return miss('领取份数')
-        if _read(frame, task, 895, 705, 1034, 768) != (str(AMOUNT),):
+        if _read(frame, task, 895, 705, 1034, 768) != (str(cost*1000),):
             return miss('奖励数量')
-        return Reward('ready', energy, COST, claim, 0, kind == 'two')
-    if (_read(frame, task, 864, 372, 1054, 450) != ('获得道具',)
-            or _read(frame, task, 899, 534, 1026, 648) != (str(AMOUNT),)):
+        return Reward('ready', energy, cost, claim, 0, kind == 'two')
+    title = _read(frame, task, 864, 372, 1054, 450)
+    words = _read(frame, task, 899, 534, 1026, 648)
+    amount = next((n*1000 for n in COSTS if words == (str(n*1000),)), None)
+    if title != ('获得道具',) or amount is None:
         return miss('到账画面')
-    return Reward('paid', energy, 0, None, AMOUNT)
+    return Reward('paid', energy, 0, None, amount)
 
 
 def verified(before, after):
     """核对领取前后界面和行程差额。仅说明显示获得道具，不等于已核对库存。"""
     return bool(before and after and before.state == 'ready' and before.point
-                and before.cost == COST and before.amount == 0 and after.state == 'paid'
-                and after.point is None and after.cost == 0 and after.amount == AMOUNT
+                and before.cost in COSTS and before.amount == 0 and after.state == 'paid'
+                and after.point is None and after.cost == 0 and after.amount == before.cost*1000
                 and 0 <= after.energy < before.energy <= 300
                 and before.energy - after.energy == before.cost)
 
 
 def _claimable(value):
-    if (not value or value.state != 'ready' or value.cost != COST
-            or not COST <= value.energy <= 300 or value.amount != 0 or not value.point):
+    if (not value or value.state != 'ready' or value.cost not in COSTS
+            or not value.cost <= value.energy <= 300 or value.amount != 0 or not value.point):
         return False
     x, y = value.point
     return (1180 <= x <= 1240 if value.two_buttons else 1270 <= x <= 1320) and 968 <= y <= 1010
@@ -163,6 +167,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     for attempt in range(1, REREADS+1):
         why = []
         before = observe(why)
+        if getattr(task, 'idle_clear', False) is True and before and 0 < before.cost < COST:
+            before, why = None, ['领取价格']    # 速清只刷 20 点的「理论与实践」，停在别的关时不领
         if _claimable(before):
             task.sleep(.12)
             if observe(why) == before and observe(why) == before:
@@ -176,7 +182,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     if not allowed():
         return 0
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
-                      f'空闲行程 {before.energy} → {before.energy-COST}，获得道具 {AMOUNT}', mutating=True)
+                      f'空闲行程 {before.energy} → {before.energy-before.cost}，获得道具 {before.cost*1000}',
+                      mutating=True)
     token = scope.begin(plan)
     if not token:
         raise RuntimeError('咖啡工坊领奖记录缺失，未提交')
@@ -196,7 +203,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 if after == previous:
                     scope.confirm(token, plan.expected_effect)
                     task._coffee_last_energy = after.energy
-                    return COST
+                    return before.cost
                 previous = after
             else:
                 previous = None
