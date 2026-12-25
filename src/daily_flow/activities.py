@@ -769,11 +769,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
                         return f'{what}：「{last_click[1]}」后未确认活动画面，已停止{lacking}'
-                detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
-                if mode == 'coffee' and state.get('unread'):
-                    detail = f"（{state['unread']}）"
-                return ('未确认活动画面，停止操作' if not last_click
-                        else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
+                unread = mode == 'coffee' and state.get('unread')
+                detail = f'（{unread}）' if unread else f'（结算页未退出：{exit_block}）' if exit_block else ''
+                if not last_click:
+                    return f'未确认活动画面{detail}，已停止' if unread else '未确认活动画面，停止操作'
+                return f'「{last_click[1]}」后未确认活动画面{detail}，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):

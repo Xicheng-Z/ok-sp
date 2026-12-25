@@ -127,6 +127,21 @@ class CoffeeStartTest(unittest.TestCase):
         self.assertEqual(status, '「苦中亦有甜 · 开始制作」后未确认活动画面（「苦中亦有甜」的订单没认全：未匹配咖啡豆），已停止')
         self.assertIn('「苦中亦有甜」的订单没认全：未匹配咖啡豆', coffee_result(status).headline())
 
+    def test_unread_order_is_told_long_before_the_stop(self):
+        self.play(lambda t, n: 'unread' if n else 'list')
+        told = [(t, text) for t, key, text in self.info if key == '咖啡订单']
+        self.assertEqual([text for _, text in told], ['「苦中亦有甜」的订单没认全：未匹配咖啡豆'])
+        self.assertLess(told[0][0]-self.clicks[0][0], 6)
+
+    def test_empty_row_between_two_customers_is_not_told(self):
+        self.assertIsNone(self.play(lambda t, n: 'list' if not n else 'unread' if t < self.starts()[0]+3.5 else 'making'))
+        self.assertEqual([text for _, key, text in self.info if key == '咖啡订单'], [])
+
+    def test_unread_order_without_any_click_before(self):
+        status = self.play(lambda t, n: 'unread')
+        self.assertEqual(status, '未确认活动画面（订单没认全：未匹配咖啡豆），已停止')
+        self.assertIn('订单没认全：未匹配咖啡豆', coffee_result(status).headline())
+
     def test_start_under_the_mouse_is_read(self):
         self.page = 'locked'    # 识别图没匹配上，字还读得出
         a, b, c, d, e, f = self.patches()
