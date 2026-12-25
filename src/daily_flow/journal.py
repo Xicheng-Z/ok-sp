@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 import fnmatch
+from functools import wraps
 import hashlib
 import json
 import os
@@ -25,6 +26,25 @@ LEGACY_ESTATE_PENDING_PATH = Path('configs/estate-pending.txt')
 BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
 GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录前写下的归档进行中标记（#68）
 UNLISTABLE = 'unlistable.json'  # 目录列不出时虚拟的保护记录名，不对应真实文件
+BUSY_WAITS = (.05, .1, .2, .3, .4, .5)  # 记录文件被占用时，每次重试前等的秒数
+BUSY = ('待核验记录一直被其他程序占用，没能更新，这一笔按结果不明保留。'
+        '请在杀毒软件或网盘同步软件里排除 ok-sp 的 configs 文件夹，核对这一笔后再启动')
+
+
+def _patient(step):
+    """杀毒、同步软件常在文件刚写好时打开它看一会儿，Windows 这时不许换名或删除。隔一会儿再试，共约 1.5 秒。
+
+    只重复这一步文件操作，不会重发输入；一直占着就停下，原位的记录不变。"""
+    @wraps(step)
+    def run(*args, **kwargs):
+        for wait in (*BUSY_WAITS, None):
+            try:
+                return step(*args, **kwargs)
+            except PermissionError as error:
+                if wait is None:
+                    raise PermissionError(BUSY) from error
+            time.sleep(wait)
+    return run
 
 
 def _list_names(folder: Path) -> list[str]:
@@ -284,10 +304,12 @@ class ActionJournal:
 
     def _read(self) -> dict:
         try:
-            record = json.loads(self.path.read_text(encoding='utf8'))
+            record = json.loads(_patient(self.path.read_text)(encoding='utf8'))
             if self._written and record != self._written:
                 raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
             return record
+        except PermissionError as error:
+            raise PendingOperationError(BUSY) from error
         except (OSError, ValueError, RecursionError) as error:
             raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。') from error
 
@@ -310,14 +332,10 @@ class ActionJournal:
         self.check_overlay_close(token, module_id)
         record = self._read()
         record['overlay_close_attempted'] = True
-        tmp = self.path.with_suffix(self.path.suffix + '.close.tmp')
-        with tmp.open('w', encoding='utf8') as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.replace(self.path)
+        _replace_json(self.path, record)
         self._written = record
 
+    @_patient  # 每次重试都重新核对是不是这一笔
     def confirm(self, token: str, evidence: str = '') -> None:
         record = self._read()
         if record.get('token') != token:
@@ -327,6 +345,7 @@ class ActionJournal:
         self.path.unlink()
         self._written = None
 
+    @_patient
     def withdraw_unsent(self, token: str) -> bool:
         """撤销本次 begin 写入、且调用方能证明从未交给输入驱动的记录。
 
@@ -359,9 +378,7 @@ class ActionJournal:
             return
         record['uncertain'] = reason
         record['updated_at'] = _now()
-        tmp = self.path.with_suffix(self.path.suffix + '.tmp')
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
-        tmp.replace(self.path)
+        _replace_json(self.path, record)
         self._written = record
 
 
@@ -621,11 +638,11 @@ def _write_new(path: Path, payload: dict) -> None:
 
 def _replace_json(path: Path, payload: dict) -> None:
     tmp = path.with_name(path.name + '.tmp')
-    with tmp.open('w', encoding='utf8') as handle:
+    with _patient(tmp.open)('w', encoding='utf8') as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
         handle.flush()
         os.fsync(handle.fileno())
-    tmp.replace(path)
+    _patient(tmp.replace)(path)
 
 
 def archive_pending_record(record: PendingRecord, *, confirmed: bool,
