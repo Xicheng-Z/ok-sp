@@ -1,6 +1,7 @@
-"""住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；精力扣减和「已获得」都读到才算领到。"""
+"""住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；连续两帧读到「已获得」才算领到。"""
 from dataclasses import dataclass, replace
 import re
+from time import monotonic
 
 import numpy as np
 
@@ -126,20 +127,30 @@ def claim_once(task, native, journal, read, guard):
         try:
             native.click_client('hotel_'+multiple, offer.point, last_look)
             clicked = True
-            for _ in range(40):
-                now = energy(read(), task)
-                if now in (left, left+1):  # 期间可能自然恢复 1 点
-                    break
-                if now not in (None, offer.energy, offer.energy+1):
-                    raise RuntimeError(f'精力变为 {now}，与费用不符')
-            else:
-                raise RuntimeError('未读到精力扣减')
-            got = 0
-            for _ in range(40):
-                got = got+1 if _text(read(), task, RECEIVED) == '已获得' else 0
+            deadline = monotonic()+10
+            deducted = seen_receipt = False
+            got = wrong = 0
+            previous = None
+            while monotonic() < deadline:
+                frame = read()
+                now = energy(frame, task)
+                got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
                 if got == 2:
                     journal.confirm(token, plan.expected_effect)
                     return offer.cost, ''
+                if got:
+                    seen_receipt = True  # 奖励页会盖住精力，之后的数字不能用来判定费用不符
+                if now in (left, left+1):  # 期间可能自然恢复 1 点
+                    deducted = True
+                if now in (None, offer.energy, offer.energy+1, left, left+1):
+                    wrong = 0
+                else:
+                    wrong = wrong+1 if now == previous else 1
+                    if wrong == 3 and not seen_receipt:
+                        raise RuntimeError(f'精力变为 {now}，与费用不符')
+                previous = now
+            if not deducted:
+                raise RuntimeError('未读到精力扣减')
             raise RuntimeError('未读到连续两帧「已获得」')
         except _Changed:    # 只在按下前抛出：没有提交，撤回这条记录再重新核对
             if not journal.withdraw_unsent(token):
