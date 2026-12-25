@@ -1198,6 +1198,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.device_manager = fake_manager(config)
                 self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
                                                      config_options={"ok-sp": SimpleNamespace(config_type={})})
+                self.should_init_task_manager_headless = lambda: False
         def fake_ok(config):
             seen["config"] = config
             from ok.child_session import host
