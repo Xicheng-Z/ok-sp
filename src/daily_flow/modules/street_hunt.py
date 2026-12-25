@@ -198,6 +198,8 @@ class HuntRun(BountyRun):
 
     def turn_once(self, degrees):
         """转一下，返回真的转了多少度。和画面比一比，对不上就记下，下次转之前重新核对。"""
+        if self.picture() is None and not self.wait(self.world, 1):
+            return 0.               # 切了页面，不在大世界了，不转
         self.check_turn()
         rate = turn_rate.TURN
         units = rate.units(degrees)

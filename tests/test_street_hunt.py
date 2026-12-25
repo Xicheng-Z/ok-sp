@@ -690,11 +690,17 @@ class FlowTests(Records):
                 self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
                 if dark:            # 比不出来就不再每转一下都量，下次出发时才再试
                     self.assertEqual(measure.call_count, walks.call_count)
-        street = Street(page='menu')
-        with stage(street) as native:
-            self.hunter(street, native).turn(90)
-            self.assertAlmostEqual(street.yaw, 90, delta=.1)
-            self.assertFalse(turn_rate.TURN.known)
+
+    def test_no_turn_while_the_world_is_not_on_the_screen(self):
+        for degrees in (10, 90):
+            street = Street(page='menu')
+            with self.subTest(degrees), stage(street) as native:
+                run = self.hunter(street, native)
+                run.turn(degrees)
+                self.assertEqual((street.yaw, run.sure), (0, None))
+                street.page = 'world'
+                run.turn(degrees)
+                self.assertAlmostEqual(street.yaw, degrees, delta=.2)
 
     def test_one_right_here_is_caught_before_the_map_is_opened(self):
         for right, down in ((9, 0), (0, 5), (-1, 1), (0, -15)):
