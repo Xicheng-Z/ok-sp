@@ -3,7 +3,8 @@
 有协助完成时，点图标就是领取，会弹出协助报告；点报告上的「一键协助」，同样的人回到同样的地产。
 空着的地产从选人页选两个角色（「协助小队」不是编好的队伍）：有额外收益的优先，没有就从列表最前面选。
 领取、「一键协助」和「开始协助」点之前先留待核验记录，都只点一次。看到报告、在总览看到这两个人在那里计时才销掉；
-没看到就留着，不再点。从不点「召回」。状态认不出、画面对不上、按钮上多出别的字（可能要花东西）时都不点，写进结果。"""
+没看到就留着，不再点。从不点「召回」。状态认不出、画面对不上、按钮上多出别的字（可能要花东西）时都不点，写进结果。
+其他点击不留记录，光标落稳以后都再看一张新画面，变了就不按：没有完成的时才能点图标打开总览，正好完成了就回到领取。"""
 from time import monotonic
 from types import SimpleNamespace
 
@@ -22,6 +23,10 @@ DESCRIPTIONS = {ENABLED: '领取完成的协助，让原来的人接着去；空
 RESULTS = CLAIM, DISPATCH = '协助领取', '协助派遣'  # 任务页和报告里分开写，普通收益由「城市地产」那一项写
 NO_PLACE = '没有空着的协助位'
 RETRY = 1.5     # 点了多久没反应就看看要不要再点
+
+
+class _Changed(RuntimeError):
+    """按下之前画面变了，没有按。"""
 
 
 class EstateAssistRun:
@@ -71,19 +76,27 @@ class EstateAssistRun:
         """做一次动作并等结果 check。刚切页时游戏会吞掉点击：过一会儿原来的画面 still 还在就再做一次，
         已经不在就只等，免得点到下一页上。"""
         end = monotonic() + seconds
-        action()
+        action(still)
         while monotonic() < end:
             value = self.wait(check, RETRY)
             if value:
                 return value
             if self.wait(still, .5):
-                action()
+                action(still)
         raise RuntimeError(missing)
 
-    def click(self, name, point):
-        self.native.click_client('assist_' + name, point, self.guard)
+    def click(self, name, point, still):
+        """不留记录的点击。光标落稳以后、按下之前再看一张新画面，still 不成立就不按。"""
+        def last_look():
+            self.guard()
+            if self.native.point is not None and not still(self.frame()):
+                raise _Changed
+        try:
+            self.native.click_client('assist_' + name, point, last_look)
+        except _Changed:
+            pass
 
-    def back(self):
+    def back(self, _still=None):
         self.native.send_reward_esc(self.guard)
 
     def submit(self, action, page, effect, point, ready, receipt):
@@ -140,14 +153,15 @@ class EstateAssistRun:
         if here != MENU:
             self.act(self.back, self.at(HOME), self.at(MENU), '没有打开主菜单')
         city = self.wait(self.entry(MENU, CITY), 5, '主菜单里没找到「城中动向」')
-        estate = self.act(lambda: self.click('city', city), self.at(MENU), self.entry(CITY, '地产'), '城中动向里没找到「地产」')
-        self.act(lambda: self.click('estate', estate), self.at(CITY), self.at(ESTATE), '没有打开城市地产', seconds=25)
+        estate = self.act(lambda still: self.click('city', city, still), self.at(MENU), self.entry(CITY, '地产'),
+                          '城中动向里没找到「地产」')
+        self.act(lambda still: self.click('estate', estate, still), self.at(CITY), self.at(ESTATE), '没有打开城市地产', seconds=25)
 
     def leave(self):
         """一页页退回大世界。认不出现在的画面就不按键。"""
         here = self.wait(self.place, 15, '没有认出现在的画面，没有继续返回')
         while here != HOME:
-            close = (lambda: self.click('close', ui.CLOSE)) if here == ui.REPORT else self.back
+            close = (lambda still: self.click('close', ui.CLOSE, still)) if here == ui.REPORT else self.back
             here = self.act(close, self.at(here),
                             lambda frame: page if (page := self.place(frame)) != here else None, '没有退回大世界')
 
@@ -169,16 +183,18 @@ class EstateAssistRun:
         return state if state != ui.UNKNOWN else None
 
     def settled(self, frame):
-        """停在地产页，没有要领的。这时点协助图标才是打开总览。"""
+        """停在地产页，没有要领的。这时点协助图标才是打开总览，有要领的时候点了就是领取。"""
         return self.state(frame) in (ui.FREE, ui.FULL)
 
     # ---- 领取 ----
     def claim(self):
         """点协助图标领取，再点「一键协助」让原来的人接着去。返回看到他们都在计时的总览。"""
-        self.part = CLAIM
+        self.part, self.claimed = CLAIM, ''
         task, report = self.task, lambda frame: ui.report(frame, self.task)
-        done = self.submit('assist_claim', ESTATE, '协助奖励已领取', ui.ICON, lambda frame: ui.finished(frame, task),
-                           lambda: self.wait(report, 15, '点了协助图标，没看到协助报告'))
+        # 打开总览时，看完最后一眼到按下之间正好完成的，报告已经弹出来了，不用再点
+        done = self.wait(report, .5) or self.submit(
+            'assist_claim', ESTATE, '协助奖励已领取', ui.ICON, lambda frame: ui.finished(frame, task),
+            lambda: self.wait(report, 15, '点了协助图标，没看到协助报告'))
         done = self.wait(report, 5) or done     # 几处一起完成时，后面的行可能晚一点才出来
         self.claimed = f'已领取{"、".join(row.name for row in done)}'
         self.wait(lambda frame: ui.again(frame, task), 5, '协助报告上没认出「一键协助」，没有让原来的人接着去')
@@ -203,10 +219,17 @@ class EstateAssistRun:
 
     # ---- 派遣 ----
     def open_overview(self):
-        """从地产页打开协助总览，停在「协助」页签上，返回读数。有要领的时候不走这里，点图标就是领取。"""
+        """从地产页打开协助总览，停在「协助」页签上，返回读数。这时正好有协助完成，就不点图标，返回 None，由 claim 去领。"""
         listed, titled = lambda frame: ui.overview(frame, self.task), self.at(ui.OVERVIEW)
-        self.act(lambda: self.click('icon', ui.ICON), self.settled, titled, '点了协助图标，没有打开协助总览')
-        return self.wait(listed, 3) or self.act(lambda: self.click('tab', ui.TAB), titled, listed, '协助总览没有读全')
+
+        def opened(frame):
+            page = self.place(frame)
+            if page == ESTATE and ui.finished(frame, self.task):
+                return ui.CLAIMABLE
+            return page if page in (ui.OVERVIEW, ui.REPORT) else None
+        if self.act(lambda still: self.click('icon', ui.ICON, still), self.settled, opened, '没有打开协助总览') != ui.OVERVIEW:
+            return None
+        return self.wait(listed, 3) or self.act(lambda still: self.click('tab', ui.TAB, still), titled, listed, '协助总览没有读全')
 
     def fill(self, name):
         """逐张点角色卡，直到协助小队站满、「开始协助」亮起来，返回这支小队。点了没站上去的换下一张。"""
@@ -215,7 +238,7 @@ class EstateAssistRun:
             now = self.wait(team, 5, '选人页没有读全')
             if now.filled == len(ui.SLOTS):
                 break
-            self.click('card', card)
+            self.click('card', card, lambda frame: team(frame) == now)
             self.wait(lambda frame: (after := team(frame)) and after.filled > now.filled, 2)
         full = lambda frame: now if (now := team(frame)) and now.filled == len(ui.SLOTS) and now.ready else None
         return self.wait(full, 3, f'「{name}」没有站满人，没有派出')
@@ -224,9 +247,9 @@ class EstateAssistRun:
         """给一处空着的地产派人，返回派出后的总览。"""
         task, name = self.task, row.name
         task.info_set(DISPATCH, f'给「{name}」选人')
-        self.act(lambda: self.click('open', row.point),
+        self.act(lambda still: self.click('open', row.point, still),
                  lambda frame: (view := ui.overview(frame, task)) and row in view.rows,
-                 lambda frame: ui.team(frame, task), f'点了「{name}」的协助，没有打开选人页')
+                 lambda frame: ui.team(frame, task), f'没有打开「{name}」的选人页')
         # 选人页不写是哪处地产，只能对奖励
         self.wait(lambda frame: (now := ui.team(frame, task)) and ui.alike(now.reward, row.reward), 3,
                   f'选人页的奖励和「{name}」对不上，没有派出')
@@ -260,6 +283,8 @@ class EstateAssistRun:
         """派到满额或没有空着的地产为止。领取以后总览已经开着，就从 view 接着看。"""
         self.part = DISPATCH
         view = view or self.open_overview()
+        if view is None:
+            return self.dispatch(self.claim())
         while view.count.busy < view.count.total:
             row = next((row for row in view.rows if row.state == ui.FREE), None)
             if row is None:

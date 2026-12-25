@@ -64,6 +64,7 @@ class Game:
         self.done, self.back, self.shown = done, (), 0.     # 哪几行完成了等着领；协助报告上的几行，什么时候弹出来的
         self.again, self.one_key = again, one_key   # 点「一键协助」以后到哪一页；那个按钮上的字
         self.trouble = None                     # (什么时候, 异常)，只出一次
+        self.late, self.tries = None, []        # (哪个点击, 第几次, 点击途中的哪一刻, 变化)；开始过的点击，没按下去的也算
         self.row, self.team = None, []
         self.clicks, self.escapes, self.sent = [], 0, []
 
@@ -138,8 +139,12 @@ class Game:
         self.page = {'world': 'menu', 'menu': 'world', 'city': 'menu', 'estate': 'city', 'overview': 'estate',
                      'pick': 'overview'}[self.page]
 
-    def click(self, name, point, guard):
-        guard()
+    def moment(self, when):
+        """点击途中的一刻，late 说的变化在这时发生。"""
+        if self.late and self.late[:3] == (self.tries[-1], self.tries.count(self.tries[-1]), when):
+            self.late[3]()
+
+    def click(self, name, point):
         self.clicks.append(name.removeprefix('assist_'))
         if name in self.lost:
             self.lost.discard(name)
@@ -220,9 +225,21 @@ class Fakes(unittest.TestCase):
         self.addCleanup(INTERRUPTIONS.clear)
 
     def native(self, game):
+        def click(name, point, guard):
+            """先后和真的点击一样：移动光标前查一次，光标落稳后、按下前再查一次。"""
+            game.tries.append(name)
+            native.point = None
+            game.moment('移动前')
+            guard()
+            native.point = point
+            game.moment('落稳后')
+            guard()
+            assert name != 'assist_icon' or not game.done, '没留记录就要点领取'
+            game.moment('看完后')
+            game.click(name, point)
         window = NS(hwnd=7, visible_monitors=[])
-        native = NS(click_client=game.click, send_reward_esc=game.esc, hwnd_window=window, target=7, size=(3840, 2160),
-                    check=lambda: None)
+        native = NS(click_client=click, send_reward_esc=game.esc, hwnd_window=window, target=7, size=(3840, 2160),
+                    check=lambda: None, point=None)
         window.visible_monitors.append(native)
         return native
 
@@ -378,12 +395,12 @@ class DispatchTests(Fakes):
 
     def test_an_unknown_page_behind_the_icon_gets_no_input(self):
         game = Game('召回', '协助', icon='popup')
-        self.check(self.play(game), ModuleStatus.FAILED, f'点了协助图标，没有打开协助总览；{NONE}')
+        self.check(self.play(game), ModuleStatus.FAILED, f'没有打开协助总览；{NONE}')
         self.assertEqual((game.clicks.count('icon'), game.page, game.escapes), (1, 'popup', 1))  # 只在大世界按过一次 Esc
 
     def test_a_picking_page_that_does_not_open_stops(self):
         game = Game('召回', '协助', opens=False)
-        self.check(self.play(game), ModuleStatus.FAILED, f'点了「仲夏夜宴会厅」的协助，没有打开选人页；{NONE}')
+        self.check(self.play(game), ModuleStatus.FAILED, f'没有打开「仲夏夜宴会厅」的选人页；{NONE}')
         self.assertGreater(game.clicks.count('open'), 1)
         self.assertEqual(game.sent, [])
 
@@ -391,6 +408,24 @@ class DispatchTests(Fakes):
         game = Game('召回', '协助', tab='salon', lost={'assist_' + name for name in ('city', 'estate', 'icon', 'tab', 'open', 'card')})
         self.check(self.play(game), ModuleStatus.COMPLETED, f'{NONE}；协助派遣：派人去了仲夏夜宴会厅', 1, 1)
         self.assertEqual((game.lost, game.sent), (set(), [('仲夏夜宴会厅', [1, 2])]))  # 角色不重复点，直接换下一个
+
+    def test_nothing_is_pressed_when_the_page_changes_under_the_pointer(self):
+        for name in ('city', 'estate', 'icon', 'tab', 'open', 'card', 'close'):
+            with self.subTest(name):
+                game = Game('召回', '协助', tab='salon', one_key='确认', done=(0,) if name == 'close' else ())
+                game.late = 'assist_' + name, 1, '落稳后', lambda: setattr(game, 'page', 'popup')
+                self.assertIn(self.play(game).status, (ModuleStatus.FAILED, ModuleStatus.PARTIAL))
+                self.assertNotIn(name, game.clicks)
+
+    def test_a_row_that_changes_before_the_press_is_not_pressed(self):
+        """正要点「协助」时，那一行变成了别的按钮。"""
+        for when in ('移动前', '落稳后'):
+            for button, timed in (('召回', True), ('领取', False)):
+                with self.subTest(button, when=when):
+                    game = Game('召回', '协助')
+                    game.late = 'assist_open', 1, when, lambda: vars(game.rows[1]).update(button=button, timed=timed)
+                    self.check(self.play(game), ModuleStatus.FAILED, f'没有打开「仲夏夜宴会厅」的选人页；{NONE}')
+                    self.assertNotIn('open', game.clicks)
 
     def test_the_overview_is_opened_again_when_the_start_lands_on_the_estate_page(self):
         game = Game('协助', '协助', start='estate')
@@ -431,6 +466,36 @@ class ClaimTests(Fakes):
         self.check(self.play(game), ModuleStatus.COMPLETED,
                    '协助领取：已领取滨河公园，原来的人接着去了；协助派遣：派人去了仲夏夜宴会厅', 3, 3)
         self.assertEqual((game.sent, game.clicks.count('icon')), ([('仲夏夜宴会厅', [0, 1])], 1))
+
+    def test_a_help_that_finishes_right_before_the_icon_is_pressed_is_claimed_with_a_record(self):
+        """先看到还有空位，点图标打开总览之前正好有一处完成：这一下不点，改走留记录的领取，再接着派人。"""
+        for turn, when in ((1, '移动前'), (2, '移动前'), (1, '落稳后')):   # 第一次点；第一次被吞掉，再点时；光标已经落在图标上
+            with self.subTest(turn, when=when):
+                game = Game('召回', '协助', lost={'assist_icon'} if turn == 2 else ())
+                game.late = 'assist_icon', turn, when, lambda: setattr(game, 'done', (0,))
+                self.check(self.play(game), ModuleStatus.COMPLETED,
+                           '协助领取：已领取滨河公园，原来的人接着去了；协助派遣：派人去了仲夏夜宴会厅', 3, 3)
+                self.assertEqual(game.clicks, ['city', 'estate', *['icon']*(turn-1), 'claim', 'again', 'icon', 'open', 'card', 'card', 'start'])
+
+    def test_a_help_that_finishes_between_the_last_look_and_the_press_is_not_claimed_twice(self):
+        """按下去才变成领取，报告已经弹出来：照报告接着做。"""
+        game = Game('召回', '协助')
+        game.late = 'assist_icon', 1, '看完后', lambda: setattr(game, 'done', (0,))
+        self.check(self.play(game), ModuleStatus.COMPLETED,
+                   '协助领取：已领取滨河公园，原来的人接着去了；协助派遣：派人去了仲夏夜宴会厅', 2, 2)
+        self.assertNotIn('claim', game.clicks)
+
+    def test_while_a_record_waits_for_the_overview_a_finished_help_is_left_alone(self):
+        """已满，等着打开总览核对上一笔时，又有一处完成：不点图标，上一笔的记录留着。"""
+        for press, game, done in (('again', lambda: Game('召回', '召回', done=(0,)), (1,)),
+                                  ('start', lambda: Game('协助', '召回', start='estate'), (1,))):
+            for when in ('移动前', '落稳后'):
+                with self.subTest(press, when=when):
+                    now = game()
+                    before = press == 'start'       # 派人之前已经打开过一次总览
+                    now.late = 'assist_icon', 1 + before, when, lambda: setattr(now, 'done', done)
+                    self.assertIs(self.play(now).status, ModuleStatus.UNCERTAIN)
+                    self.assertEqual((now.clicks.count('icon'), now.done, self.kept()[0]), (before, done, 'assist_' + press))
 
     def test_a_claim_without_a_result_is_kept_and_not_repeated(self):
         game = Game('召回', '召回', done=(0,), icon='popup')
