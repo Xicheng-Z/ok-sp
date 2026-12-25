@@ -176,6 +176,7 @@ class DoorWalker:
         self.failed, self.front = 0., None       # 第一次没进去时朝哪个方向；再试时该从哪个方向进门
         self.angle = 0.                          # 从第一次没进去的方向转多少度，能正对着门
         self.align = False                       # 已经绕到门前，等上一次转视角结束
+        self.wrong = None                        # 上次绕到哪个方向进门，重新找门时也记着
         self.line = None                         # 到了门口就一直朝着这个方向
         self.scan, self.moves = None, 0          # 环视：(开始时的朝向, 看过几个方向)；换过几次地方
         self.leave = None                        # 正在换地方：(从哪里, 朝哪个方向)
@@ -460,6 +461,8 @@ class DoorWalker:
         """贴墙跑会撞在门扇外侧。退开后门标偏到来路哪边，就从哪边绕，再转回来进门。"""
         if self.angle:                           # 另一边也要绕够一整扇门
             self.angle = -70 if self.angle > 0 else 70
+        elif self.wrong is not None:             # 重新找到门时来路可能变了，选离上次方向更远的一边
+            self.angle = max((-70, 70), key=lambda angle: abs(wrap(self.failed+angle-self.wrong)))
         else:
             side, _ = self._ahead(self.goal.spot, self.failed)
             if abs(side) > .3:
@@ -540,6 +543,7 @@ class DoorWalker:
             return self._head(look, aim, aim, far, '穿门')
         spot = self.goal.spot
         if self.front is not None:               # 先到门的正前方
+            self.wrong = self.front              # 确实往这边绕才记，换边后还在等画面时不算
             dx, dz = rotate(0, 2.8, self.front)   # 留够横移一扇门再加身位的距离
             spot = spot[0]-dx, spot[1]-dz
         if self.bumps and (far > 2.6 or spot != self.goal.spot):

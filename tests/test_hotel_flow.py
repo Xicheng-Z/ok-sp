@@ -11,7 +11,7 @@ from src.daily_flow.modules.hotel_progress import HotelProgress
 from src.daily_flow.modules.hotel_walk import PASSED, Door, Look
 from src.daily_flow.modules.marker_walk import ARRIVED, Intent, stop
 
-PROMPTED = 'door', 'lost', 'seen', 'chest'   # 读得到选门提示的画面
+PROMPTED = 'door', 'lost', 'seen', 'chest', 'supplies', 'shop_door'   # 读得到选门提示的画面
 NO_DOOR = '换了几个地方环视，都没看到门标，已停下'
 
 
@@ -72,6 +72,8 @@ class HotelFlowTests(unittest.TestCase):
                 task.sleep(seconds)
             record(keys[0], check)
 
+        self.room_views = []
+
         def eyes(capture, task, kind=None, ahead=None):
             room = None
             if kind:                                  # 房间里的东西：画面名就是它时算走到了，有 F 提示
@@ -87,9 +89,13 @@ class HotelFlowTests(unittest.TestCase):
                 nonlocal room
                 frame = capture()
                 room = room or frame[1]
+                if ahead is None:
+                    self.room_views.append((len(self.taken), room))
+                see.shop = see.shop or frame[0] == 'supplies'
                 found = self.direction(frame)
                 return Look(now[0], len(self.taken), here=frame[0] in PROMPTED+('supply', 'blind') and frame[1] == room,
                             doors=(Door(found[0][2:], 950, 230),) if found else (), full=door is None)
+            see.shop = False
             return see
 
         def walk(native, see, guard, note):
@@ -190,7 +196,10 @@ class HotelFlowTests(unittest.TestCase):
 
     @staticmethod
     def direction(frame, *args, **kwargs):
-        return {'door':('靠近战斗门','w')}.get(frame[0])
+        if frame[0] == 'shop_door':
+            return '靠近补给门', 'w'
+        if frame[0] in ('door', 'supplies'):
+            return '靠近战斗门', 'w'
 
     def test_one_walk_leads_to_the_next_room_and_its_fight(self):
         door, room = scene('door',(1,10),'I'), scene('start',(2,10),'I')
@@ -650,6 +659,50 @@ class HotelFlowTests(unittest.TestCase):
                                         scene('l'),scene('lc'),scene('supply',(3,8),'I'), scene('paid')])
         self.assertEqual(actions,['2','f','w'])
 
+    def check_supply_order(self, before):
+        self.near = {'恢复生命值': ('table',), '补给商店': ('desk',)}
+        self.offers = {'table': '恢复生命值', 'desk': '购买'}
+        inside = [scene(k,(4,8),'I') for k in ('supplies', 'table', 'healed', 'desk', 'shop', 'supplies')]
+        _, actions = self.simulate(before + inside + [scene('paid')])
+        self.assertEqual(actions, ['w']*len(before) + [('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w'])
+        self.info.assert_any_call('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
+        self.info.assert_any_call('旅馆补给', '看过货架')
+        first, second = [n for n, room in self.room_views if room == (4,8)]
+        self.assertEqual(second, first+1)
+
+    def test_player_enters_supply_room_without_following_a_marker(self):
+        # 第 3 间没跟上任何门标，玩家走进第 4 间。
+        self.check_supply_order([scene('lost',(3,8),'I')])
+
+    def test_start_in_supply_room(self):
+        self.check_supply_order([])
+
+    def test_supply_door_is_not_a_supply_room(self):
+        _, actions = self.simulate([scene('shop_door',(3,8),'I'), scene('paid')])
+        self.assertEqual(actions, ['w'])
+
+    def test_one_supply_sighting_is_not_enough(self):
+        room = (4,8)
+        _, actions = self.simulate([scene('supplies',room,'I')]*2 + [scene('door',room,'I')]*3
+                                   + [scene('paid')]*3, count=1)
+        self.assertEqual(actions, ['w'])
+        self.assertEqual(self.room_views, [(2, room), (3, room)])
+
+    def test_known_room_skips_supply_check(self):
+        for kind in ('战斗门', '事件门', '精英门'):
+            with self.subTest(kind), patch.object(self, 'direction', return_value=('靠近'+kind, 'w')):
+                _, actions = self.simulate([scene('door',(3,8),'I'), scene('supplies',(4,8),'I'), scene('paid')])
+                self.assertEqual(actions, ['w', 'w'])
+                self.assertNotIn((4,8), [room for _, room in self.room_views])
+
+    def test_no_supply_check_after_battle_or_cards(self):
+        for pages, expected in ((['battle'], ['combat']), (['l','lc'], ['2','f'])):
+            with self.subTest(pages):
+                _, actions = self.simulate([scene('unknown',(4,8),'I'), *map(scene, pages),
+                                            scene('supplies',(4,8),'I'), scene('paid')])
+                self.assertEqual(actions, expected+['w'])
+                self.assertEqual(self.room_views, [])
+
     def supply_room(self, *inside, count=5, after=1):
         """从第 3 间走补给门进第 4 间，做完补给房的事，再到第 5 间开打。"""
         def direction(frame):
@@ -667,6 +720,8 @@ class HotelFlowTests(unittest.TestCase):
             with self.subTest(exit_scene):
                 actions, said = self.supply_room(exit_scene, 'table', 'healed', 'desk', 'shop', exit_scene)
                 self.assertEqual(actions, ['w', ('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w', 'f'])
+                if exit_scene == 'door':
+                    self.assertNotIn((4,8), [room for _, room in self.room_views])
                 self.assertEqual(said[1:], ['已回血', '看过货架', '买了 1 件（玻璃人偶），离开商店：剩下的买不起或不需要'])
 
     def test_supply_room_goes_on_when_a_step_fails(self):

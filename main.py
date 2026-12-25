@@ -65,7 +65,8 @@ def register_tasks(config, *, combat=False, activities=False):
     elif activities:
         config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
     if combat or activities:  # 只做单项任务，不带实时辅助
-        from src.config import ASSIST_TASKS
+        from src.config import ASSIST_TASKS, PAGE_TASKS
+        config['onetime_tasks'] += [list(item) for item in PAGE_TASKS]
         config['trigger_tasks'] = [item for item in config.get('trigger_tasks', []) if tuple(item) not in ASSIST_TASKS]
 
 

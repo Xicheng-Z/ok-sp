@@ -215,6 +215,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     phone_nudges = 0
     event_room = None  # 随机事件的对白已经开始过的房间
     in_shop_room = False
+    check_shop = False  # 没跟着门标进来，选门前才需要认补给房
     room_reenters = 0
     last_reenter_room = None
     reenter_state = None
@@ -329,6 +330,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
         # 门名压在任务栏上时提示和门都读不到。这间已经打完、等一会儿也没有别的页面，就去找门。
         done = shop or run.sent & {'旅馆战斗', '电话开启随机事件'}
         return look.here and bool(look.doors or done and monotonic()-changed > QUIET_SECONDS)
+
+    def shop_visible(frame):
+        if not check_shop or run.sent or run.door_walked or supplied or run.room in receipt.won:
+            return False
+        # DoorEyes 会记住见过的商人和餐桌，每张画面要分开认。
+        eyes = DoorEyes(lambda: frame, task)
+        eyes()
+        return eyes.shop
 
     def walk():
         onward = run.room and (run.room[0]+1, run.room[1])
@@ -766,6 +775,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             entry_sent.clear()
             entry_stage = 0
             in_shop_room = shop_wait or door_kind == '补给门'
+            check_shop = door_kind is None and not in_shop_room
             if in_shop_room:
                 task.info_set('旅馆补给', '先回血，再看能买什么')
             if room != last_reenter_room:
@@ -1124,6 +1134,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.sleep(.12)
             continue
         if not _same_step(previous, signature):
+            saw_shop = action == NEXT_DOOR and shop_visible(frame)
             if move:
                 diagnose('动作尚未连续两帧一致', raw, tier=tier,
                          detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
@@ -1131,6 +1142,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.sleep(.09)
             continue
         previous = None
+
+        # 直接用核对选门提示的两帧，只有一帧看到就照常走门。
+        if action == NEXT_DOOR:
+            if saw_shop and shop_visible(frame):
+                in_shop_room = True
+                label, target = SUPPLY
+                task.info_set('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
+            check_shop = False
 
         if not run.room and not prepared and label in ('打开主菜单', '打开待办事项'):
             if not battle_mode.available():

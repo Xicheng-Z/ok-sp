@@ -38,6 +38,33 @@ class SimulatedWalkTest(unittest.TestCase):
                     self.assertEqual(result.walker.misses, 0)
                     self.assertEqual([k for k, _ in result.calls if k in hw.RUNS], ['w'])
 
+    def test_room_9_finds_the_door_again_after_turning_towards_the_wall(self):
+        """12 月 25 日第 9 间，特意贴右墙起步。按日志估算，补给门在起点左边 6.8 米、前方 5.7 米。"""
+        door = sim.exit_far(0, 10, '补给门')
+        blocks = (*sim.closed(-20, -14, 20, 10, (door,)), sim.wing(door, 1),
+                  sim.pillar(1.4, 9.7, .2), sim.pillar(-1.4, 9.7, .2))
+        room = sim.Room('第 9 间', (door,), blocks, at=(8.8, 9.6), yaw=-37, down=9, high=1.8, full=.08, touch=.7)
+        result = self.walk(room, 40)
+        self.assertEqual(result.through, door)
+        self.assertGreater(result.walker.misses, 0)
+
+    def test_detour_after_a_new_search_avoids_the_last_direction(self):
+        walker = hw.DoorWalker()
+        walker.goal = hw.Place('补给门', (0., 2.), 0., 0.)
+        walker.doors = [walker.goal]
+        walker.failed = -55.
+        walker._around_door()
+        first = walker.front
+        walker._go(Look(.5, 1))
+        walker._around_door()                    # 准备换边，还没走就丢了门标
+        walker.turned = 40.
+        walker._go(Look(1., 2, full=True))
+        self.assertIsNone(walker.goal)
+        walker.goal = hw.Place('补给门', (0., 2.), 2., 40.)
+        walker.failed = 290.
+        walker._around_door()
+        self.assertGreater(abs(hw.wrap(walker.front-first)), 90)
+
     def test_door_mark_after_backing_up_guides_the_detour(self):
         """两次实录里，推算已经过了门，退开后门标都在来路左边。也测左右对调。"""
         for x, y, key in ((644, 31, 'a'), (632, 26, 'a'), (900, 31, 'd')):
