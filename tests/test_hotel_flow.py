@@ -73,10 +73,12 @@ class HotelFlowTests(unittest.TestCase):
                 task.sleep(seconds)
             record(keys[0], check)
 
-        self.room_views, self.walkers = [], []
+        self.room_views, self.walkers, self.supply = [], [], []
 
-        def eyes(capture, task, kind=None, ahead=None):
+        def eyes(capture, task, kind=None, ahead=None, shop=None):
             room = None
+            if ahead:                                 # 走门时知不知道这间是补给房
+                self.supply.append(shop)
             if kind:                                  # 房间里的东西：画面名就是它时算走到了，有 F 提示
                 def thing(door=None):
                     nonlocal room
@@ -756,6 +758,14 @@ class HotelFlowTests(unittest.TestCase):
             _, actions = self.simulate([scene('door',(3,8),'I'), *(scene(k,(4,8) if k != 'shop' else None,'I') for k in inside),
                                         *[scene('start',(5,8),'I')]*after], count=count)
         return actions, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给']
+
+    def test_walk_knows_whether_this_is_a_supply_room(self):
+        """打过的房间里没有商人，标记挂得低的补给门也是门；从补给门进来的一定是补给房。"""
+        self.supply_room(*['door']*6)
+        self.assertEqual(self.supply, [None, True])
+        self.simulate([scene('door',(1,10),'I'), scene('start',(2,10),'I'), scene('battle'), scene('door',(2,10),'I'),
+                       scene('battle'), scene('paid')])
+        self.assertEqual(self.supply, [None, False])
 
     def test_supply_room_heals_and_shops_once_before_the_next_door(self):
         self.near = {'恢复生命值': ('table',), '补给商店': ('desk',)}

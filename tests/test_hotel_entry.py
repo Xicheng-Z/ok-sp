@@ -1,7 +1,10 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import cv2
 import numpy as np
+
+from src.resolution import normalize_frame
 
 from src.daily_flow.modules import hotel_entry as entry
 from src.daily_flow.modules import hotel_difficulty as difficulty
@@ -12,7 +15,7 @@ class HotelEntryTests(unittest.TestCase):
         self.frame = np.zeros((1080,1920,3),np.uint8)
         self.task = SimpleNamespace(ocr=Mock(return_value=[]))
         self.words = {}
-        self.enterContext(patch.object(entry,'_text',side_effect=lambda f,t,b:self.words.get(b,'')))
+        self.enterContext(patch.object(entry,'_text',new=lambda f,t,b:self.words.get(b,'')))
 
     def read(self):
         return entry.entry_action(self.frame,self.task,lambda *a,**k:None)
@@ -68,6 +71,62 @@ class HotelEntryTests(unittest.TestCase):
                 self.frame[1009:1017,x-25:x+125,0] = 74
                 for j in range(i+1):
                     self.frame[146:162,1490+9*j:1493+9*j] = 170
+
+    def tones(self):
+        values = np.arange(256)
+        measured = np.interp(values, [0,12,20,30,45,60,80,100,120,150,180,255],
+                             [0,30,42,57,75,93,114,136,157,186,214,255])
+        for width in (3840, 2560, 1920, 1280):
+            raw = cv2.resize(self.frame, (width, width*9//16), interpolation=cv2.INTER_AREA)
+            for gamma in (1, .6, .7, .8, 1.25, 1.5, None):
+                curve = measured if gamma is None else 255*(values/255)**gamma
+                yield normalize_frame(cv2.LUT(raw, curve.round().astype(np.uint8))), width, gamma
+
+    def test_registration_tones(self):
+        for selected, highest in ((0,2), (1,2), (2,2), (3,3), (4,4), (0,0)):
+            self.registration(selected, highest)
+            tier = difficulty.TIERS[selected]
+            self.task.config = {difficulty.MODE:'最高'}
+            if selected < highest:
+                self.task.config = {difficulty.MODE:'最高-X', difficulty.OFFSET:highest-selected}
+            if tier == 'IV':
+                # 未选中档也有反光。提亮后旧判断会同时选中几档。
+                for x in difficulty.CENTERS[:3]:
+                    self.frame[1002:1005,x:x+100,0] = 125
+                    self.frame[1009:1017,x-25:x+125,0] = 40
+                self.frame[1001:1003,924:1088,0] = 125
+                self.frame[970:1006,1700:1765] = (128,183,210)
+            for frame, width, gamma in self.tones():
+                case = tier, width, gamma
+                slots = difficulty.read_slots(frame)
+                action = entry._registration(frame, self.task)
+                if gamma not in (.6, 1.5) or slots is not None:
+                    self.assertEqual(slots, (tier, difficulty.TIERS[highest]), case)
+                if gamma not in (.6, 1.5) or action is not None:
+                    self.assertEqual(action, ('登记入住难度'+tier, (1518,988)), case)
+
+        self.renewal()
+        for frame, width, gamma in self.tones():
+            action = entry.renew_action(frame, self.task, 'IV')
+            if gamma not in (.6, 1.5) or action is not None:
+                self.assertEqual(action, ('续订客房', (1742,988)), (width, gamma))
+
+    def test_ambiguous_slots_never_select_a_tier(self):
+        for case in ('其他页面', '缺锁', '解锁不连续', '两档发光', '只有底边发亮'):
+            self.registration(2)
+            if case == '其他页面':
+                self.frame[:, :1400] = 0
+            elif case == '缺锁':
+                self.frame[958:989,1289:1318] = 0
+            elif case == '解锁不连续':
+                self.frame[:,280:480] = self.frame[:,846:1046]
+            elif case == '两档发光':
+                self.frame[1003:1006,383:503] = 145
+                self.frame[1009:1017,358:508,0] = 49
+            else:
+                self.frame[1009:1017] = 0
+            for frame, width, gamma in self.tones():
+                self.assertIsNone(difficulty.read_slots(frame), (case, width, gamma))
 
     def test_tier_without_a_team_is_never_taken_for_a_registration(self):
         """退出一局后停在最高档；那一档没配队时按钮是「配置阵容」：不是目标档就换档，是目标档就报没配队。"""
@@ -334,7 +393,7 @@ class HotelEntryTests(unittest.TestCase):
         self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
 
-    def test_entry_falls_back_to_renew_when_saved_run_exists(self):
+    def renewal(self):
         self.frame.fill(0)
         self.words.update({
             (100, 29, 297, 98): entry.HOTEL + entry.LAYER,
@@ -346,4 +405,7 @@ class HotelEntryTests(unittest.TestCase):
         self.frame[972:1004, 1520:1580, :3] = (40, 40, 40)
         self.frame[972:1004, 1648:1688, :3] = (150, 195, 220)
         self.frame[972:1004, 1792:1832, :3] = (150, 195, 220)
+
+    def test_entry_falls_back_to_renew_when_saved_run_exists(self):
+        self.renewal()
         self.assertEqual(self.read(), ('续订客房', (1742, 988)))

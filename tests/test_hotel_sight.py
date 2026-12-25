@@ -83,9 +83,9 @@ def view(*marks, size=(1920, 1080), key=None, **words):
 
 
 class DoorEyesTests(unittest.TestCase):
-    def setUp(self, kind=None):
+    def setUp(self, kind=None, shop=None):
         self.now, self.frame = 0., None
-        self.eyes = sight.DoorEyes(lambda: self.frame, None, kind, lambda: self.now)
+        self.eyes = sight.DoorEyes(lambda: self.frame, None, kind, lambda: self.now, shop=shop)
 
     def see(self, frame, door=None):
         self.frame, self.now = frame, self.now+1/15
@@ -193,6 +193,15 @@ class DoorEyesTests(unittest.TestCase):
         self.assertDoors(self.see(view((SHOP, 1400, 250, 18), (SHOP, 1200, 110, 26))))
         self.assertDoors(self.see(view((SHOP, 1400, 250, 18), (SHOP, 640, 260, 26))), ('补给商店', 640, 260))
         self.assertDoors(self.see(view((SHOP, 1140, 110, 45))), ('补给商店', 1140, 110))      # 站到她面前
+
+    def test_low_shop_mark_is_a_door_where_there_is_no_merchant(self):
+        """12-25 实机：打完的大厅里，远处补给门的标记和商人头上的一样低，环视三圈都没认它。"""
+        page = view((SHOP, 1106, 319, 20.5))
+        for shop, doors in ((None, ()), (True, ()), (False, [('补给门', 1106, 319)])):
+            with self.subTest(shop=shop):
+                self.setUp(shop=shop)
+                self.assertDoors(self.see(page), *doors)
+        self.assertDoors(self.see(view((SHOP, 1100, 250, 28), (TABLE, 420, 330, 24))), ('补给门', 1100, 250))
 
     def test_walking_up_to_a_thing(self):
         self.setUp('恢复生命值')
