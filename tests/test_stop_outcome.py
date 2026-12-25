@@ -1054,7 +1054,7 @@ class VineTests(RunCase):
         self.assertIn('旧局商店有 1 笔买卖结果不明，记录已留档', line)
         self.assertIn('留档：旧局商店有 1 笔买卖结果不明', self.shown[-1].detail)
         self.shown.clear()
-        self.assertIn('无需操作', self.outcome('已到最后一个挑战角色，不重复循环'))  # 以前留档的不再提
+        self.assertNotIn('留档', self.outcome('已到最后一个挑战角色，不重复循环'))  # 以前留档的不再提
         self.assertEqual(self.shown, [])
 
     def test_vine_wording_does_not_mention_coffee(self):

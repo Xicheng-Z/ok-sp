@@ -151,7 +151,7 @@ class VineTask(_ActivityTask):
                 SHOP_OPTION: '只用本局线索，不刷新商店，不消耗行程。',
                 SALE_OPTION: '出售不可撤销。',
                 AUTO_ROLE_OPTION: '全部通关后切换下一位已解锁角色。',
-                vine.PAID_ADVANCE_OPTION: '胜利到账后继续，达到领取次数即停。',
+                vine.PAID_ADVANCE_OPTION: '胜利到账后打下一关，没有下一关就重打，领满即停。',
                 vine.RETRY_OPTION: '领取次数为 0 时生效，0 关闭。',
                 NEXT: '免费模式胜利后前往下一关。',
                 TIMEOUT: '整轮上限，含重挑战和购物，新配置默认 7200 秒。',
