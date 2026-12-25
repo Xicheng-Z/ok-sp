@@ -65,13 +65,13 @@ class CoffeeTask(_ActivityTask):
         super().__init__(*args, **kwargs)
         self.description = '从咖啡机、营业列表或制作中启动，可连续挑战到「理论与实践」。默认不领奖。按住 F10 停止。'
         self.instructions = ('可从咖啡机、营业列表或制作中启动。选中前置关卡后可连续挑战到「理论与实践」。'
-                             '默认不领奖；领奖每次消耗 20 点空闲行程，须核验到账。按住 F10 停止。')
+                             '默认不领奖；领奖按结算页的价格消耗空闲行程（各关 4～20 点），须核验到账。按住 F10 停止。')
         self.default_config[TIMEOUT] = 1800
         task_settings.arrange(self, [CLAIMS, NEXT], [LAST, TIMEOUT], descriptions={
-            CLAIMS: '0 不领奖，每次领取消耗 20 点行程。',
+            CLAIMS: '0 不领奖，每次领取按关卡消耗 4～20 点行程。',
             NEXT: '领取次数为 0 时仍可免费连关。',
         }, tips={
-            CLAIMS: '大于 0 时按已核验次数重开当前关，达到次数即停；每笔只允许消耗 20 点行程，须核验到账。',
+            CLAIMS: '大于 0 时按已核验次数重开当前关，达到次数即停；每笔按结算页的价格消耗行程（4、6、15 或 20 点），须核验到账。',
             NEXT: '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。',
         })
 

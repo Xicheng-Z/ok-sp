@@ -849,7 +849,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 except uncertain as error:
                     raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
                                                  f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
-                if cost != reward.COST:
+                if not cost:
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'
                                 f'已核验消耗 {spent} 点空闲行程')
@@ -868,7 +868,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if completed == count:
                     if mode == 'vine':
                         task.vine_paid_receipt = False
-                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}'
+                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {cost*1000}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None
                 changed = monotonic()
