@@ -1,0 +1,108 @@
+"""新界面：不该接时不接，接到一半出错时全部还原，拖动改的顺序真的存进设置。离屏运行，不碰游戏。"""
+import ctypes
+import importlib.util
+import os
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, patch
+
+if os.name == 'nt':
+    ctypes.windll.kernel32.SetErrorMode(0x8007)
+
+from src import look
+
+QT = all(importlib.util.find_spec(name) for name in ('PySide6', 'ok', 'numpy'))
+
+
+@unittest.skipUnless(QT, '需要 OK 和 Qt')
+class LookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from ok.ui.qt.kit import qss, theme
+        from ok.ui.qt.kit.theme import DARK_TOKENS, LIGHT_TOKENS
+        from ok.ui.qt.MainWindow import MainWindow
+        from ok.ui.qt.tasks.tasks_page import TasksPage
+        from src.look import shell
+        changes, after = shell.patches()
+        self.spots = [(qss, '_TEMPLATE'), (theme, 'accent'), (theme, 'color'), (TasksPage, '__init__'),
+                      *((MainWindow, name) for name in ('__init__', 'add_page', 'remove_page', 'switch_to')),
+                      *((owner, name) for owner, name, _ in (*changes, *after))]
+        self.tokens = DARK_TOKENS, LIGHT_TOKENS
+        self.before = self.state()
+        self.addCleanup(lambda: look._undo and look.uninstall())
+
+    def state(self):
+        return [vars(owner).get(name) for owner, name in self.spots], [dict(tokens) for tokens in self.tokens]
+
+    def assertUntouched(self):
+        (spots, tokens), (old, colors) = self.state(), self.before
+        for (owner, name), now, was in zip(self.spots, spots, old):
+            self.assertIs(now, was, f'{getattr(owner, "__name__", owner)}.{name} 没有还原')
+        self.assertEqual(tokens, colors)
+        self.assertEqual((look._undo, look._wins, look._desks), ([], [], []))
+
+    def test_other_framework_version_is_left_alone(self):
+        with patch.object(look, 'VERSION', '0.0.0'), patch.object(look, '_log') as log:
+            self.assertFalse(look.install())
+        log.assert_called_once()
+        self.assertUntouched()
+
+    def test_failure_half_way_restores_everything(self):
+        from src.look import shell
+        changes, after = shell.patches()
+        seen = []
+
+        def fail(_):
+            seen.append(self.state())
+            raise RuntimeError('接到一半')
+
+        broken = [*changes, (changes[0][0], 'paintEvent', fail)]
+        with patch.object(shell, 'patches', return_value=(broken, after)), patch.object(look, '_log'):
+            self.assertFalse(look.install())
+        self.assertNotEqual(seen[0][0], self.before[0])  # 出错之前确实已经换了一批
+        self.assertUntouched()
+
+    def test_dragged_order_is_saved_and_can_be_undone(self):
+        from ok import og
+        from ok.ui.qt.tasks.tasks_page import TasksPage
+        from ok.util.config import Config
+        from src.daily_flow import daily_order
+        from src.tasks.DailyUnifiedTask import DailyUnifiedTask
+        self.enterContext(patch.object(Config, 'config_folder', self.enterContext(TemporaryDirectory())))
+        executor = MagicMock(paused=True, current_task=None, exclusive_owner=None, basic_options={})
+        task = DailyUnifiedTask(executor=executor, app=None)
+        task.load_config()
+        task._enabled = False
+        executor.onetime_tasks, executor.trigger_tasks, executor.onetime_task_queue = [task], [], []
+        executor.active_trigger_task_count.return_value = 0
+        device = MagicMock()
+        device.get_preferred_device.return_value = dict(device='windows', connected=True, resolution='3840x2160')
+        for key, value in dict(executor=executor, task_manager=None, app=SimpleNamespace(tr=lambda s: s),
+                               config={'gui_title': 'ok-sp助手'}, device_manager=device).items():
+            self.enterContext(patch.object(og, key, value, create=True))
+        self.assertTrue(look.install())
+        page = TasksPage()
+        self.addCleanup(page.deleteLater)
+        self.assertEqual(look._desks, [page])
+        board = page.desk.board
+        tile = next(tile for tile in board.tiles if tile.key == '邮件')
+        mates, back = board.mates(tile), board.keep()
+        others = [other.key for other in mates if other is not tile]
+        board.shift(mates, mates.index(tile), 0 if mates.index(tile) else 1)
+        board.told(tile, back)
+        saved = daily_order.arranged(task.config)
+        self.assertNotEqual(saved, list(daily_order.DEFAULT))
+        self.assertEqual(task.config[daily_order.KEY], saved)
+        self.assertEqual([key for key in saved if key in others], [key for key in daily_order.DEFAULT if key in others])
+        back()
+        self.assertEqual(daily_order.arranged(task.config), list(daily_order.DEFAULT))
+
+
+if __name__ == '__main__':
+    unittest.main()

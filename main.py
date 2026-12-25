@@ -18,6 +18,8 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src.look import install as install_look
+    install_look()
     from src.template_scale import install as install_template_scale
     install_template_scale()
     from src.ocr_button import install as install_ocr_button

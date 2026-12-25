@@ -18,6 +18,7 @@ from src.daily_flow.contracts import (
     ModuleResult,
     ModuleStatus,
 )
+from src.daily_flow import daily_order
 from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, list_pending_records
 from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
 from src.daily_flow.report import DailyReport
@@ -214,7 +215,9 @@ class DailyOrchestrator:
             resumes += 1
             if hasattr(self.task, 'info_set'):
                 self.task.info_set('窗口打断', f'「{module.title}」：{reason}，等待窗口恢复')
+            daily_order.waiting(self.task, reason)
             ready = wait(lease, self.actions)
+            daily_order.waiting(self.task)
             if (not ready or self.actions.journal.has_pending() or self.actions.expired()):
                 result.note = (result.note + '；' if result.note else '') + '窗口持续遮挡或失焦，未继续输入'
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
@@ -230,6 +233,7 @@ class DailyOrchestrator:
         report = DailyReport.create()
         switches = [(module, self._enabled(module)) for module in self.modules]
         enabled = [module for module, on in switches if on is True]
+        daily_order.follow(self.task, report, enabled)  # 任务页边跑边显示逐项结果
         invalid = [module for module, on in switches if on is None]
         authorized = self.config.get(_AUTH, False)
 
@@ -348,6 +352,7 @@ class DailyOrchestrator:
 
                 if hasattr(self.task, 'info_set'):
                     self.task.info_set('当前模块', module.title)
+                daily_order.begin(self.task, module)
                 following = next((m for m in enabled[index+1:] if not locked(m)), None)
                 # 菜单型模块不必把“结束”定义成大世界：最后一项也可以停在已确认的
                 # 主菜单，下一次一键日常直接从同一菜单继续。只有后续模块确实
@@ -409,6 +414,7 @@ class DailyOrchestrator:
                             result.status = ModuleStatus.PARTIAL if result.verified_actions else ModuleStatus.FAILED
                         report.notes.append(f'{result.display_name()} 未完成；已确认可继续下一项。')
                 report.modules.append(result)
+                daily_order.finish(self.task)
                 report.action_count += result.actions
                 report.verified_count += result.verified_actions
                 if result.status is ModuleStatus.UNCERTAIN:
