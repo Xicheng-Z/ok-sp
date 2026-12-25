@@ -1291,12 +1291,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     elif action == 'finish':
                         finishes += 1
                         task.info_set('F 追击次数', finishes)
-                if custom:
-                    if not button or started:
-                        task.info_set('上次操作意图', action.label)
-                elif action != 'attack' or (total == 1 and started):
-                    task.info_set('上次操作意图', {'lock': '中键锁敌', 'finish': 'F 追击', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
-                                             'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
+                if not button or (total == 1 and started):  # 按住的键一场要按几百次，只记第一次
+                    task.info_set('上次操作意图', action.label if custom else {
+                        'lock': '中键锁敌', 'finish': 'F 追击', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
+                        'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
             report = evidence.report()
             if report != last_report:
                 last_report = report

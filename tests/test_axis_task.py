@@ -205,7 +205,7 @@ class CombatTests(unittest.TestCase):
         self.assertEqual([(kind, k) for _, kind, k in sim.events],
                          [(kind, k) for k in ('left', 'e', 'left') for kind in ('down', 'up')])
         self.assertFalse(sim.down)
-        self.assertEqual(info['上次操作意图'], '左键普攻')
+        self.assertEqual([v for k, v in info.history if k == '上次操作意图'], ['左键普攻'])  # 按住的键只记第一次
 
 
 class SwitchTests(unittest.TestCase):
