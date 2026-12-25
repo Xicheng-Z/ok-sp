@@ -493,7 +493,8 @@ class HotelTests(RunCase):
             ('换了几个地方环视，都没看到门标，已停下', '页面未识别'), ('走向门超过 60 秒，已停下', '等待超时'),
             ('几次走过门口仍在原来的房间，已停下。', '运行停止'), ('在门口试了几次都没走进去，已停下', '运行停止'),
             ('绕了 15 次仍被挡住，离门还有 6 米，已停下', '运行停止'),
-            ('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。', '等待超时')]
+            ('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。', '等待超时'),
+            (hotel.TAKEN_OVER, '手动接管')]
         for value, kind in cases:
             with self.subTest(str(value)[:24]):
                 self.assertIn(f'｜{kind}：', self.outcome(value))
@@ -1207,7 +1208,8 @@ class KnownTextTests(unittest.TestCase):
         'daily_flow/modules/coffee_reward.py': (), 'daily_flow/modules/marker_walk.py': (),
         'daily_flow/modules/bounty.py': ('finish',), 'daily_flow/modules/estate_assist.py': (),
         'daily_flow/modules/street_hunt.py': ('finish',),
-        'tasks/StreetHuntTask.py': ()}
+        'tasks/StreetHuntTask.py': (),
+        'gacha/importer.py': ('run',), 'tasks/GachaTask.py': ()}
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {

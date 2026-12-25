@@ -27,7 +27,8 @@ def step(frame, task, hit):
     from src.daily_flow.modules.vine import tutorial_title
     if tutorial_title(frame, task):
         return 'ready', None
-    hud = hit('hud_h', 310, 25, 365, 88, threshold=.80)
+    from src.daily_flow.modules.pc_ui import activity_hud
+    hud = activity_hud(frame, task, hit, .80)
     map_title = hit('vine_nav_map', 1320, 17, 1630, 110, threshold=.84)
     pin = hit('vine_nav_pin', 44, 215, 262, 305, threshold=.76)
     challenge = hit('vine_title', 56, 24, 318, 111, threshold=.82)

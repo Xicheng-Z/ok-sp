@@ -61,6 +61,25 @@ class CoffeeNavTests(unittest.TestCase):
         self.assertIsNone(self.step(both | pin))            # 没有文字识别时照旧
         self.assertIsNone(go(both | pin | {'hud_h': (335, 55)}))
 
+    def test_map_reads_exact_title_even_if_both_names_miss(self):
+        from types import SimpleNamespace as NS
+        self.frame[980:996, 1590:1640] = 235
+        self.frame[50:75, 1425:1540] = 1
+        self.frame[260:280, 120:219] = 2
+        hits = {'coffee_nav_travel': (1618, 988)}
+        def ocr(frame, **kwargs):
+            words = {1: title, 2: ('咖啡工坊',), 0: ('爵区莫戈街临河区',)}
+            return [NS(name=text) for text in words[frame.max()]]
+        task = NS(ocr=ocr)
+        title = ('咖啡工坊',)
+        self.assertEqual(self.step(hits, task=task), ('travel', (1618, 988)))
+        for title in ((), ('红藤秘弈',), ('咖啡',), ('咖啡工坊分店',), ('咖啡工坊', '其他地点')):
+            self.assertIsNone(self.step(hits, task=task))
+        task.ocr = lambda **kwargs: self.fail('已确认的地图或缺少按钮时不应读字')
+        self.assertIsNone(self.step({}, task=task))
+        hits.update(coffee_nav_map=(1457, 61), coffee_nav_pin=(146, 269), coffee_nav_location=(1487, 135))
+        self.assertEqual(self.step(hits, task=task), ('travel', (1618, 988)))
+
     def test_only_follow_visible_centered_machine(self):
         self.assertEqual(self.step(self.hud), ('approach', 'w'))
         self.assertEqual(self.step({'hud_h': (335, 55), 'coffee_nav_cup_near': (822, 358),

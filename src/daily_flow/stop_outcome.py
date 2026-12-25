@@ -219,6 +219,11 @@ def hunt_result(task, outcome, info, run):
     return found
 
 
+def gacha_result(task, outcome, info, run):
+    from src.gacha.importer import PROGRESS
+    return _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))
+
+
 # ---- 历练 ----
 _ROUND = re.compile(r'第 \d+ 场(?:未入场)?：')
 

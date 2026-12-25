@@ -134,12 +134,32 @@ def guide(frame, task):
     return find(frame, task, GUIDE_AREA, '送礼指南')
 
 
+def _owned_count(frame, task):
+    """标签已读到，单独读下方的白字。用整串笔画的宽度核对位数，防止把 10 读成 0。"""
+    import cv2
+    line = frame[615:647, 598:694, :3]
+    strokes = (line.min(axis=2) > 130).astype('uint8')
+    left, _, width, height = cv2.boundingRect(strokes)
+    if not 14 <= height <= 22 or abs(left + width/2 - line.shape[1]/2) > 4:
+        return None
+    if not (4 <= width <= 16 or 18 <= width <= 32):
+        return None
+    rows = task.executor.ocr_lib('default').ocr(line[:, left-4:left+width+4], det=False)[0]
+    if rows and len(rows) == 1:
+        text, score = rows[0]
+        if score >= .90 and re.fullmatch(r'0|[1-9][0-9]?', text) and len(text) == (1 if width <= 16 else 2):
+            return int(text)
+
+
 def stock(frame, task):
     """道具说明里的礼物名和「当前拥有数量」。"""
     if find(frame, task, DETAIL_TITLE_AREA, '道具详情') is None:
         return None
     name = plain(single(frame, task, DETAIL_AREA) or '')
     texts = [text for text, _ in read(frame, task, OWNED_AREA, scale=2)]
+    if name and texts == ['当前拥有数量']:
+        count = _owned_count(frame, task)
+        return Stock(name, count) if count is not None else None
     counts = [int(text) for text in texts if text.isdigit()]
     return Stock(name, counts[0]) if name and '当前拥有数量' in texts and len(counts) == 1 else None
 
