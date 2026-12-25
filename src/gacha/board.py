@@ -10,8 +10,7 @@ from ok.ui.qt.kit import Label
 from ok.ui.qt.kit.popover import Popover
 from ok.ui.qt.kit.theme import theme
 from src.gacha.paint import (
-    BARS, BOLD, CENTER, DIGITS, HUGIN, RIGHT, TRACK, UP, Painted, bar, day, draw_pixmap, filled_bar, paint, picture, soft,
-    stamp, write)
+    BARS, BOLD, CENTER, DIGITS, FIVE, RIGHT, TRACK, Painted, bar, day, filled_bar, paint, soft, stamp, up_mark, write)
 from src.gacha.stats import Pool, PoolStats, short, tone
 
 GAP = 14
@@ -29,11 +28,11 @@ def spark(painter, center, radius):
 
 
 class Banner(Painted):
-    """深蓝底、光环和雾宁立绘，照小程序首页的大卡；浅色和深色主题都是这套颜色。"""
+    """深蓝底和一圈圈光环，照小程序首页的大卡；浅色和深色主题都是这套颜色。"""
 
-    def backdrop(self, painter, size, down):
-        """size 是立绘的边长，down 是立绘露到多高为止。"""
-        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    def backdrop(self, painter, center, size, reach):
+        """center 是光环的圆心，size 是最里面一圈的半径，reach 是亮光照到多远。"""
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         wide, high = self.width(), self.height()
         card = QPainterPath()
         card.addRoundedRect(QRectF(0, 0, wide, high), 16, 16)
@@ -42,25 +41,21 @@ class Banner(Painted):
         for at, color in ((0, '#192953'), (.67, '#2e4380'), (1, '#17294c')):
             back.setColorAt(at, QColor(color))
         painter.fillRect(self.rect(), back)
-        art = QRectF(wide-size, 6, size, size)
-        face = QPointF(art.x()+size*.55, art.y()+size*.34)
-        glow = QRadialGradient(face, size*1.7)
+        glow = QRadialGradient(center, reach)
         for at, alpha in ((0, 255), (.35, 190), (.7, 50), (1, 0)):
             glow.setColorAt(at, QColor(96, 119, 176, alpha))
         painter.fillRect(self.rect(), glow)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        for radius, alpha in ((.46, 56), (.68, 40), (.94, 26)):
+        for radius, alpha in ((1, 56), (1.48, 40), (2.04, 26)):
             painter.setPen(QPen(QColor(221, 230, 255, alpha), 1))
-            painter.drawEllipse(face, size*radius, size*radius)
-        painter.save()
-        painter.setClipRect(QRectF(0, 0, wide, down), Qt.ClipOperation.IntersectClip)
-        draw_pixmap(painter, art, HUGIN)
-        painter.restore()
-        spark(painter, QPointF(art.x()-size*.02, art.y()+size*.2), 7)
+            painter.drawEllipse(center, size*radius, size*radius)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        self.backdrop(painter, 410, self.height())
+        center = QPointF(self.width()/2, self.height()/2)
+        self.backdrop(painter, center, 150, 330)
+        for x, y, size in ((0, -150, 15), (-201, 94, 6), (285, -112, 7)):  # 都落在光环上
+            spark(painter, center+QPointF(x, y), size)
         painter.end()
 
 
@@ -85,7 +80,11 @@ class Hero(Banner):
     def paintEvent(self, _event):
         painter = QPainter(self)
         beside, line = self.width() >= self.WIDE, 116
-        self.backdrop(painter, 228, self.height() if beside else line)
+        star = QPointF(self.width()-98, 73 if beside else line/2)
+        self.backdrop(painter, star, 46, 170)
+        spark(painter, star, 24)
+        spark(painter, star+QPointF(-62, -28), 6)
+        spark(painter, star+QPointF(56, 34), 4)
         used = write(painter, QRectF(26, 22, 200, 18), '抽卡总览', 12, WHITE if self._over else PALE)
         write(painter, QRectF(26+used+6+2*self._over, 21, 20, 18), '›', 14, WHITE if self._over else PALE)
         write(painter, QRectF(26, 43, 300, 42), self.summary.title, 30, GOLD, BOLD)
@@ -314,10 +313,10 @@ class Records(Painted):
         if not stats.golds:
             return [], area.y()+30*bool(stats.total)
         if self.cards:
-            across, tall = int(area.width()//100), 138
-            wide = area.width()/across
-            return ([(QRectF(area.x()+i % across*wide, area.y()+i//across*tall, wide, tall-6), gold)
-                     for i, gold in enumerate(stats.golds)], area.y()+math.ceil(len(stats.golds)/across)*tall)
+            across, tall = int((area.width()+8)//(116+8)), 84
+            wide = (area.width()+8)/across
+            return ([(QRectF(area.x()+i % across*wide, area.y()+i//across*(tall+8), wide-8, tall), gold)
+                     for i, gold in enumerate(stats.golds)], area.y()+math.ceil(len(stats.golds)/across)*(tall+8)-4)
         across = max(1, int((area.width()+28)//(360+28)))
         wide, top, items = (area.width()+28)/across-28, area.y(), []
         for i in range(0, len(stats.golds), across):
@@ -329,7 +328,7 @@ class Records(Painted):
 
     def _tall(self, gold):
         """一行多高：武器没有长条，矮一点；和角色混排时一样高，才对得齐。"""
-        return 48 if gold.pool.weapon and (self.only or not self.by_time) else 56
+        return 40 if gold.pool.weapon and (self.only or not self.by_time) else 56
 
     # 画 ------------------------------------------------------------------
     def paintEvent(self, event):
@@ -372,28 +371,25 @@ class Records(Painted):
             write(painter, line.translated(0, 50), '这个池还没有五星记录', color='text_tertiary')
 
     def _gold(self, painter, rect, gold, grown):
+        if self.cards:
+            self._as_card(painter, rect, gold)
+            return
         if gold is self._hover:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(paint('control_hover'))
             painter.drawRoundedRect(rect.adjusted(-8, 0, 8, 0), 10, 10)
-        if self.cards:
-            self._as_card(painter, rect, gold)
-            return
         weapon = gold.pool.weapon
         line = QRectF(rect.x(), rect.y(), rect.width(), self._tall(gold))
-        size = 40
-        picture(painter, QRectF(line.x(), line.center().y()-size/2, size, size), gold.name, weapon)
         stamp(painter, QPointF(line.right()-12, line.center().y()), gold)
         number = line.adjusted(0, 0, -34, 0)
         unit = write(painter, number.translated(0, 1), ' 抽', 12, 'text_secondary', align=RIGHT)
         color = DIGITS['full'] if gold.full else 'text' if weapon else DIGITS[gold.tone]
         write(painter, number.adjusted(0, 0, -unit, 0), str(gold.pulls), 17, color, BOLD, RIGHT)
-        text = QRectF(line.x()+size+12, line.center().y()-(19 if weapon else 21), number.right()-line.x()-size-12-64, 20)
-        used = write(painter, text, gold.name, weight=BOLD)
-        when = text.translated(0, 19) if weapon else text.adjusted(used+8, 0, 0, 0)
-        used = write(painter, when, day(gold.time), 12, 'text_tertiary')
+        text = QRectF(line.x(), line.center().y()-(10 if weapon else 21), number.right()-line.x()-64, 20)
+        used = write(painter, text, gold.name, color=FIVE, weight=BOLD)+8
         if gold.up:
-            write(painter, when.adjusted(used+7, 0, 0, 0), 'UP', 11, UP, BOLD)
+            used += up_mark(painter, text.x()+used, text.center().y())+8
+        write(painter, text.adjusted(used, 0, 0, 0), day(gold.time), 12, 'text_tertiary')
         if not weapon:
             slot = QRectF(text.x(), line.y()+33, text.width(), 9)
             if gold.full:
@@ -413,16 +409,18 @@ class Records(Painted):
         write(painter, rect.adjusted(64, 0, 0, 0), composed(gold), 12, 'text_secondary')
 
     def _as_card(self, painter, rect, gold):
-        center = rect.center().x()
-        picture(painter, QRectF(center-32, rect.y()+8, 64, 64), gold.name, gold.pool.weapon)
-        write(painter, QRectF(rect.x()+2, rect.y()+77, rect.width()-4, 18), gold.name, 12, align=CENTER)
-        label = QRectF(center-29, rect.y()+100, 58, 22)
-        tone = 'full' if gold.full else gold.tone
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(soft(BARS[tone], .2 if theme.is_dark() else .13))
-        painter.drawRoundedRect(label, 11, 11)
-        write(painter, label, f'{gold.pulls} 抽', 12, DIGITS[tone], BOLD, CENTER)
-        stamp(painter, QPointF(center+28, rect.y()+15), gold, back=paint('surface'))
+        painter.setPen(QPen(paint('border'), 1))
+        painter.setBrush(paint('control_hover' if gold is self._hover else 'surface_alt'))
+        painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), 10, 10)
+        line = QRectF(rect.x()+10, rect.y()+9, rect.width()-20, 20)
+        write(painter, line, gold.name, color=FIVE, weight=BOLD)
+        write(painter, line.translated(0, 19), day(gold.time), 11, 'text_tertiary')
+        count = line.translated(0, 45)
+        used = write(painter, count, str(gold.pulls), 19, DIGITS['full' if gold.full else gold.tone], BOLD)
+        write(painter, count.adjusted(used+4, 2, 0, 2), '抽', 12, 'text_secondary')
+        if gold.up:
+            up_mark(painter, line.right()-24, count.center().y()+1)
+        stamp(painter, QPointF(rect.right()-14, rect.y()+16), gold, 9)
 
     # 鼠标 ----------------------------------------------------------------
     def _at(self, point):
@@ -466,21 +464,22 @@ class Detail(Popover):
 
     def __init__(self, parent, gold):
         super().__init__(parent)
-        self.setFixedWidth(340)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 14, 18, 16)
-        row.setSpacing(14)
-        row.addWidget(Portrait(gold), 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
+        self.setFixedWidth(330)
+        words = QVBoxLayout(self)
+        words.setContentsMargins(18, 14, 18, 16)
         words.setSpacing(3)
-        row.addLayout(words, 1)
         first = QHBoxLayout()
-        first.addWidget(Label(gold.name, 'subtitle'), 1)
+        first.setSpacing(8)
+        name = Label(gold.name, 'subtitle')
+        name.setStyleSheet(f'color: {paint(FIVE).name()}')
+        first.addWidget(name, 1)
         number = Label(f'{gold.pulls} 抽', 'subtitle')
         tone = 'full' if gold.full else gold.tone
         color = 'text' if gold.pool.weapon and not gold.full else DIGITS[tone]
         number.setStyleSheet(f'color: {paint(color).name()}')
         first.addWidget(number)
+        if gold.off or gold.full:
+            first.addWidget(Mark(gold))
         words.addLayout(first)
         words.addWidget(Label(gold.pool.name+' · UP'*gold.up, 'secondary'))
         words.addWidget(Label(f'{day(gold.time)} {gold.time[11:16]}', 'secondary'))
@@ -496,19 +495,18 @@ class Detail(Popover):
             words.addWidget(Label('UP 保底继续累计'))
 
 
-class Portrait(Painted):
-    """详情里的大头像，右上角盖着歪满印章。"""
+class Mark(Painted):
+    """详情里抽数右边的歪满印章。"""
 
     def __init__(self, gold):
         super().__init__()
         self.gold = gold
-        self.setFixedSize(66, 64)
+        self.setFixedSize(26, 26)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        picture(painter, QRectF(0, 4, 58, 58), self.gold.name, self.gold.pool.weapon)
-        stamp(painter, QPointF(53, 12), self.gold, back=paint('surface_alt'))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        stamp(painter, QPointF(13, 13), self.gold)
         painter.end()
 
 

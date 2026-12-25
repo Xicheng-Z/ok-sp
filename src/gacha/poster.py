@@ -9,7 +9,7 @@ from ok.ui.qt.kit.dialogs import Dialog
 from src.gacha import TITLE
 from src.gacha.board import GOLD, PALE, STAR, WHITE, spark
 from src.gacha.paint import (
-    BARS, BOLD, CENTER, HUGIN, LEFT, RIGHT, bar, day, draw_pixmap, filled_bar, picture, stamp, write)
+    BARS, BOLD, CENTER, LEFT, RIGHT, bar, day, filled_bar, stamp, up_mark, write)
 
 WIDE, SCALE = 360, 3  # 按 360 宽排，存成三倍大
 ROWS = 12  # 一张最多放几个五星，多了分成几张
@@ -37,7 +37,7 @@ def draw(summary, page=0, uid=''):
     high = 404+sum(46+43*len(golds) for *_, golds in parts[page])
     image = QImage(WIDE*SCALE, high*SCALE, QImage.Format.Format_RGB32)
     painter = QPainter(image)
-    painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(SCALE, SCALE)
     _top(painter, summary, uid, high)
     y = 359
@@ -71,17 +71,15 @@ def _top(painter, summary, uid, high):
     painter.setPen(QPen(QColor(255, 255, 255, 66), .65))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for radius in (73, 86, 92, 110, 138):
-        painter.drawEllipse(QPointF(275, 117), radius, radius)
+        painter.drawEllipse(QPointF(275, 100), radius, radius)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(255, 255, 255, 119))
     for i in range(80):
         painter.drawEllipse(QRectF(i*109 % 360, i*49 % 624, 1.2, 1.2))
-    painter.save()
-    painter.setClipRect(QRectF(0, 0, WIDE, 194))
-    draw_pixmap(painter, QRectF(154, 17, 223, 223), HUGIN)
-    painter.restore()
     spark(painter, QPointF(28, 28), 9)
-    spark(painter, QPointF(185, 67), 5)
+    spark(painter, QPointF(275, 100), 34)
+    spark(painter, QPointF(196, 74), 5)
+    spark(painter, QPointF(330, 58), 4)
     _text(painter, f'ok-sp {TITLE}', 44, 28, 15, bold=True)
     _text(painter, '抽卡总览', 23, 67, 13, PALE)
     _text(painter, summary.title, 22, 105 if uid else 114, 30, GOLD, True)
@@ -111,14 +109,13 @@ def _group(painter, stats, start, golds, y):
     y += 46
     for gold in golds:
         middle = y+19
-        picture(painter, QRectF(21, middle-16, 32, 32), gold.name, gold.pool.weapon, QColor('#dfe6fc'))
-        _text(painter, gold.name, 62, middle-7, 12, bold=True)
-        used = _text(painter, day(gold.time), 62, middle+9, 10, PALE)
+        used = _text(painter, gold.name, 22, middle-7, 12, STAR, True)
         if gold.up:
-            _text(painter, 'UP', 62+used+7, middle+9, 10, STAR, True)
+            up_mark(painter, 22+used+6, middle-7, STAR)
+        _text(painter, day(gold.time), 22, middle+9, 10, PALE)
         tone = TONES['full' if gold.full else gold.tone]
         if not gold.pool.weapon:
-            slot = QRectF(150, middle-3, 114, 6)
+            slot = QRectF(128, middle-3, 136, 6)
             if gold.full:
                 filled_bar(painter, slot, gold, 1., tone, SPENT, TRACK)
             else:

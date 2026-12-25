@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from functools import wraps
 from pathlib import Path
 
 from src.gacha import GachaError
@@ -15,15 +16,31 @@ FOLDER = Path(__file__).resolve().parents[2]/'configs'/'gacha'
 FIELDS = {'pool', 'name', 'time', 'star', 'up'}
 
 
+def unnamed(kind):
+    """文件名就是 UID，系统的报错里带着整条路径。换成自己的话再抛，日志和提示里就不会有 UID。"""
+    def wrap(work):
+        @wraps(work)
+        def run(*args):
+            try:
+                return work(*args)
+            except OSError:
+                pass
+            raise GachaError(kind)  # 写在 except 外面，原来的报错不会跟着
+        return run
+    return wrap
+
+
 class Store:
     def __init__(self, folder=FOLDER):
         self.folder = Path(folder)
 
+    @unnamed('damaged')
     def accounts(self):
         """存过的 UID，最近导入的在前。"""
         files = [path for path in self.folder.glob('*.json') if re.fullmatch(r'\d{1,24}', path.stem)]
         return [path.stem for path in sorted(files, key=lambda path: path.stat().st_mtime_ns, reverse=True)]
 
+    @unnamed('damaged')
     def load(self, uid):
         """返回 (记录, 上次导入的时间戳)；还没有存过时是 ([], 0)。读不出来就报 damaged，不当成没有。"""
         path = self._path(uid)
@@ -33,12 +50,13 @@ class Store:
             data = json.loads(path.read_text('utf-8'))
             pulls, saved = data['pulls'], data['savedAt']/1000
             sound = data['uid'] == uid and all(FIELDS <= pull.keys() for pull in pulls)
-        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        except (ValueError, LookupError, TypeError, AttributeError):
             sound = False
         if not sound:
             raise GachaError('damaged')
         return pulls, saved
 
+    @unnamed('disk')
     def add(self, uid, fresh):
         """并入新取到的记录，返回多了几条。先写临时文件再换名，写到一半断电也不会损坏原来的。"""
         before = self.load(uid)[0]
@@ -47,20 +65,15 @@ class Store:
         temporary = path.with_suffix('.saving')
         text = json.dumps({'uid': uid, 'savedAt': int(time.time()*1000), 'pulls': pulls},
                           ensure_ascii=False, separators=(',', ':'))
-        try:
-            self.folder.mkdir(parents=True, exist_ok=True)
-            with open(temporary, 'w', encoding='utf-8') as file:
-                file.write(text)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, path)
-            saved = True
-        except OSError:
-            saved = False
-        if not saved:
-            raise GachaError('disk')
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with open(temporary, 'w', encoding='utf-8') as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
         return len(pulls)-len(before)
 
+    @unnamed('kept')
     def delete(self, uid):
         self._path(uid).unlink(missing_ok=True)
 

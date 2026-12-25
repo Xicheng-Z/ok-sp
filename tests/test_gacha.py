@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -24,6 +25,7 @@ try:
     from src.daily_flow.failure import Kind, known_cause
     from src.daily_flow.modules.reward_ui import HOME, MENU
     from src.daily_flow.window_retry import hard_stop
+    from src.config import blur_area
     from src.gacha import importer, record_ui as ui
 except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
@@ -201,6 +203,32 @@ class PageTests(unittest.TestCase):
             self.number, self.head = number, head
             self.assertEqual(self.page(), page)
 
+    def test_the_uid_is_read_without_leaving_it_in_a_box(self):
+        """task.ocr 读到的字留在识别框里，会画进诊断截图和悬浮层。UID 不经过它，别处要读的也都不含左下角。"""
+        words = [[[70, 9]], ('100 200 300', .97)], [[[20, 9]], ('UID：', .95)]
+        engine = Mock(ocr=Mock(return_value=[words]))
+        task = NS(ocr=Mock(side_effect=AssertionError), executor=NS(ocr_lib=lambda name: engine))
+        self.assertEqual(ui.uid(self.picture(), task), UID)
+        for answer in ([None], [[words[1]]], [[[[[20, 9]], ('UID：100200300', .5)]]]):
+            engine.ocr.return_value = answer
+            self.assertIsNone(ui.uid(self.picture(), task))
+        left, top, right, _ = ui.UID_AREA
+        areas = {name: area for name, area in vars(ui).items() if name.endswith('_AREA') and name != 'UID_AREA'}
+        self.assertEqual([name for name, (x0, _, _, y1) in areas.items() if x0 < right and y1 > top], [])
+
+    @unittest.skipUnless(HAS_OK, '需要 ok-script')
+    def test_a_saved_screenshot_has_no_uid(self):
+        """出错和诊断时存的整张画面，左下角先盖掉再存。"""
+        from ok.core import screenshot
+        from src.config import build_config
+        self.assertIs(build_config('a.exe')['blur_area'], blur_area)
+        frame = np.full((1080, 1920, 3), 40, np.uint8)
+        left, top, right, bottom = ui.UID_AREA
+        frame[top:bottom, left+15:right] = 255  # 实测「UID」从 x=42 开始
+        with patch.object(screenshot, 'og', NS(config={'blur_area': blur_area}, global_config=None)):
+            saved = np.asarray(screenshot.Screenshot.to_pil_image(NS(), frame))
+        self.assertLess(saved[top:bottom, left:right].max(), 200)
+
     def test_fixed_points_stay_away_from_the_buttons_that_spend(self):
         for x, y in (ui.FIELD, ui.NEXT, ui.MENU_FIRST):
             for left, right, top, bottom in ((ui.PULL_AREA[0]-60, 1920, 940, 1080), (1100, 1920, 0, 110)):  # 破幕一次、十次；右上角的货币
@@ -333,7 +361,7 @@ class FlowTests(unittest.TestCase):
             except (RuntimeError, GachaError) as stopped:
                 told, error = None, stopped
         self.info = info
-        self.assertNotIn(UID, repr(info))
+        self.assertNotIn(UID, repr(info)+str(error))
         if told:
             self.assertEqual(known_cause(told).kind, Kind.FINISHED)
         else:
@@ -602,6 +630,21 @@ class RecordTests(unittest.TestCase):
         with patch('src.gacha.records.os.replace', side_effect=OSError), self.assertRaises(GachaError) as caught:
             self.store.add(UID, [self.pull(2)])
         self.assertEqual(caught.exception.kind, 'disk')
+        self.assertEqual(self.store.load(UID)[0], [self.pull(1)])
+
+    def test_no_error_names_the_file(self):
+        """文件名就是 UID。没人接住的报错会整段写进日志，所以系统报错里的路径不能跟着出来。"""
+        self.store.add(UID, [self.pull(1)])
+        refused = PermissionError(13, '另一个程序正在使用此文件', str(self.store.folder/f'{UID}.json'))
+        for broken, work, kind in (('Path.stat', self.store.accounts, 'damaged'),
+                                   ('Path.read_text', lambda: self.store.load(UID), 'damaged'),
+                                   ('os.replace', lambda: self.store.add(UID, [self.pull(2)]), 'disk'),
+                                   ('Path.unlink', lambda: self.store.delete(UID), 'kept')):
+            with self.subTest(broken):
+                with patch('src.gacha.records.'+broken, side_effect=refused), self.assertRaises(GachaError) as caught:
+                    work()
+                self.assertEqual(caught.exception.kind, kind)
+                self.assertNotIn(UID, ''.join(traceback.format_exception(caught.exception)))
         self.assertEqual(self.store.load(UID)[0], [self.pull(1)])
 
 

@@ -1,10 +1,9 @@
-"""抽卡总结的画法：颜色、文字、保底条、头像和歪满印章。页面和保存的图片都用这一套。"""
+"""抽卡总结的画法：颜色、文字、保底条、UP 标签和歪满印章。页面和保存的图片都用这一套。"""
 import math
 import time
-from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from ok.ui.qt.kit.theme import theme
@@ -17,22 +16,11 @@ DIGITS = {'low': ('#087448', '#4ce69a'), 'mid': ('#995900', '#ffbd53'), 'high': 
 STAMPS = {'歪': ('#c74c46', '#ff958d'), '满': ('#942b3e', '#ffadba')}
 TRACK = ('#121e3264', '#1affffff')  # 半透明，压在选中和悬停的底色上也看得见
 SPENT = ('#a4abba', '#6c7182')  # 超级保底里，前面歪掉的那些抽数
-UP = ('#9a6a12', '#f4d49c')
-TILE = ('#eceef4', '#2a2a35')
-ART = Path(__file__).resolve().parents[2]/'assets'/'chars'
-# 出了新的五星，把图放进 ART 后在这里加一行；没有图的用名字的第一个字
-PICTURES = {
-    '灰姑娘': 'avatars/cinderella', '厄什栗': 'avatars/cinderella', '红蔷薇': 'avatars/red-rose', '雷可司': 'avatars/rex',
-    '库拉蒂': 'avatars/gratia', '汀思黎': 'avatars/tinsley', '摩戈': 'avatars/morgane', '馨西亚二世': 'avatars/cynthia-ii',
-    '雾宁': 'avatars/detective-muninn', '海基': 'gacha/munin', '石中流火之谜': 'gacha/m-burning-stone',
-    '血洗礼之谜': 'gacha/m-bloodbath', '隐秘齿轮之谜': 'gacha/m-unrecognised-gear', '秩序与罚之谜': 'gacha/m-ordinance',
-    '爱与死之谜': 'gacha/m-love-and-death', '骑士精神之谜': 'gacha/m-chivalry', '午间梦之谜': 'gacha/m-daydream'}
-HUGIN = 'gacha/hero-hugin'  # 大卡和图片上的雾宁立绘
+FIVE = ('#9a6a12', '#f4d49c')  # 五星的金色，名字和 UP 标签都用它
 LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 CENTER = Qt.AlignmentFlag.AlignCenter
 BOLD = QFont.Weight.DemiBold
-_pixmaps = {}
 
 
 def paint(name):
@@ -94,41 +82,17 @@ def filled_bar(painter, rect, gold, grown=1., color=BARS['full'], spent=SPENT, t
     painter.restore()
 
 
-def pixmap(file, pixels):
-    """按屏幕实际像素缩好再存着，画的时候不再缩放。"""
-    if (file, pixels) not in _pixmaps:
-        _pixmaps[file, pixels] = QPixmap(str(ART/f'{file}.png')).scaled(
-            pixels, pixels, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    return _pixmaps[file, pixels]
+def up_mark(painter, left, middle, color=FIVE):
+    """UP 小标签，middle 是它正中的高度；返回多宽。"""
+    chip = QRectF(left, middle-8, 24, 16)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(soft(color, .18))
+    painter.drawRoundedRect(chip, 5, 5)
+    write(painter, chip, 'UP', 10, color, BOLD, CENTER)
+    return chip.width()
 
 
-def draw_pixmap(painter, rect, file):
-    ratio = painter.device().devicePixelRatioF()*painter.transform().m11()
-    image = pixmap(file, round(rect.width()*ratio))
-    painter.drawPixmap(rect, image, QRectF(image.rect()))
-
-
-def picture(painter, rect, name, weapon=False, tile=TILE):
-    """角色是圆头像，武器的图自带银框；没有图的写名字的第一个字。"""
-    shape = QPainterPath()
-    if weapon:
-        shape.addRoundedRect(rect, rect.width()/6, rect.width()/6)
-    else:
-        shape.addEllipse(rect)
-    if name not in PICTURES:
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(paint(tile))
-        painter.drawPath(shape)
-        write(painter, rect, name[:1], round(rect.width()*.4), 'text_secondary', BOLD, CENTER)
-        return
-    painter.save()
-    if not weapon:
-        painter.setClipPath(shape, Qt.ClipOperation.IntersectClip)
-    draw_pixmap(painter, rect, PICTURES[name])
-    painter.restore()
-
-
-def stamp(painter, center, gold, radius=11, color=None, back=None):
+def stamp(painter, center, gold, radius=11, color=None):
     """歪、满：斜着的红圈小章。"""
     mark = '满' if gold.full else '歪' if gold.off else ''
     if not mark:
@@ -138,7 +102,7 @@ def stamp(painter, center, gold, radius=11, color=None, back=None):
     painter.translate(center)
     painter.rotate(-11)
     painter.setPen(QPen(color, radius/8))
-    painter.setBrush(back or Qt.BrushStyle.NoBrush)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawEllipse(QPointF(0, 0), radius, radius)
     write(painter, QRectF(-radius, -radius, 2*radius, 2*radius-1), mark, round(radius*1.1), color, BOLD, CENTER)
     painter.restore()

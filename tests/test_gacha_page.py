@@ -157,6 +157,9 @@ class GachaPageTests(unittest.TestCase):
             page.remove.click()
         self.assertTrue(asked.call_args.kwargs['danger'])
         self.assertEqual((self.store.accounts(), page.uid), (['2'], '2'))
+        with patch('src.gacha.page.confirm', return_value=True), patch('src.gacha.records.Path.unlink', side_effect=PermissionError):
+            page.remove.click()  # 文件正被别的程序用着
+        self.assertEqual((self.store.accounts(), page.uid, page.what.text()), (['2'], '2', '这份记录没能删掉'))
 
     def test_a_click_on_a_five_star_shows_its_details(self):
         self.store.add('1', ROLES)
@@ -228,9 +231,33 @@ class GachaPageTests(unittest.TestCase):
         self.assertEqual([image.pixelColor(x, 4).name() for x in (60, 118, 130, 196)],
                          [paint(SPENT).name()]*2+[paint(BARS['full']).name()]*2)
 
-    def test_every_five_star_picture_is_there(self):
-        from src.gacha.paint import ART, HUGIN, PICTURES
-        self.assertEqual([file for file in (*PICTURES.values(), HUGIN) if not (ART/f'{file}.png').is_file()], [])
+    def test_every_five_star_is_gold_and_an_up_is_marked(self):
+        """不带游戏图片：名字写成五星的金色，UP 有小标签；列表、卡片和长图都一样。"""
+        from src.gacha import board, poster
+        self.store.add('1', ROLES+WEAPONS)
+        page = self.page()
+        expected = sorted([('海基', False), ('灰姑娘', True), ('石中流火之谜', True), ('红蔷薇', True)])
+
+        def drawn(module, gold, draw):
+            """画一遍，记下每个金色的名字，和它后面有没有画 UP 标签。"""
+            seen, write, up_mark = [], module.write, module.up_mark
+
+            def writing(painter, rect, text, *args, **kwargs):
+                if text in dict(expected) and gold in (*args, *kwargs.values()):
+                    seen.append((text, False))
+                return write(painter, rect, text, *args, **kwargs)
+
+            def marking(*args):
+                seen[-1] = seen[-1][0], True
+                return up_mark(*args)
+            with patch.object(module, 'write', writing), patch.object(module, 'up_mark', marking):
+                draw()
+            return sorted(seen)
+        for look in ('list', 'cards'):
+            page.look.set_current(look)
+            self.settle()
+            self.assertEqual(drawn(board, board.FIVE, page.records.grab), expected)
+        self.assertEqual(drawn(poster, board.STAR, lambda: poster.draw(page.summary)), expected)
 
     def test_a_damaged_file_is_reported_and_kept(self):
         self.store.add('1', ROLES)

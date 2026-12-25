@@ -2,7 +2,6 @@
 
 破幕页上有花货币的按钮。那里只点「破幕记录」图标，页名、按钮和图标连着两张画面都认出来才点；
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
-import logging
 from dataclasses import dataclass, field
 from threading import Event
 from time import monotonic
@@ -19,7 +18,6 @@ from src.gacha.sheets import Reading, Unclear as _Unclear
 from src.gacha.stats import POOLS
 from src.resolution import supported_size
 
-LOG = logging.getLogger('ok.gacha')  # 挂在 ok 的日志下面才会写进日志文件
 PROGRESS = '抽卡导入'
 SECOND, STAGE, BOX = '主菜单第二页', '破幕', '破幕记录'
 BEAT = .7       # 两次翻页至少隔几秒。实测 10 秒里翻 16 次没事，第 18 次就提示「网络繁忙」

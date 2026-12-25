@@ -110,7 +110,7 @@ class GachaPage(QWidget):
         return self.notice
 
     def _empty(self):
-        """还没有记录时的大卡，照小程序首页：左边是说明和导入按钮，右边是立绘。"""
+        """还没有记录时的大卡，照小程序首页：正中是说明和导入按钮。"""
         self.empty = Banner()
         self.empty.setMinimumHeight(330)
         self.empty.setMaximumHeight(400)
@@ -128,12 +128,12 @@ class GachaPage(QWidget):
         column.addStretch(1)
         for widget, gap in ((small, 6), (self.empty_title, 10), (self.empty_text, 22), (self.empty_steps, 22),
                             (self.empty_button, 0)):
-            column.addWidget(widget, 0, Qt.AlignmentFlag.AlignLeft)
+            column.addWidget(widget, 0, Qt.AlignmentFlag.AlignHCenter)
             column.addSpacing(gap)
         column.addStretch(1)
         self.empty_steps.setFixedWidth(300)
         self.empty_text.setFixedSize(300, 42)  # 导入时只有一行字，位置也不变
-        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         return self.empty
 
     def _body(self):
@@ -298,8 +298,12 @@ class GachaPage(QWidget):
         if confirm(self, '删除这个账号的抽卡记录？',
                    f'UID {self.uid} 的 {self.summary.total} 条记录会从这台电脑上删掉。游戏里只能查到最近半年，更早的找不回来。',
                    '删除', danger=True):
-            self.store.delete(self.uid)
             self.notice.hide()
+            try:
+                self.store.delete(self.uid)
+            except GachaError as error:
+                self._tell(error.problem)
+                return
             self.reload()
 
     # 导入 ----------------------------------------------------------------
