@@ -22,6 +22,9 @@ def scene(kind, progress=None, tier=None):
 class HotelFlowTests(unittest.TestCase):
     near = {}      # 走向哪样东西时，哪些画面算到了旁边
     offers = {}    # 哪些画面中间有交互提示，写着什么
+    holding = staticmethod(lambda now: False)    # 玩家这时有没有按着键盘或鼠标
+    away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
+    child = False  # 游戏在子会话里
 
     def visit(self, task, look, click, say, *, clock):
         say('看过货架')
@@ -31,16 +34,18 @@ class HotelFlowTests(unittest.TestCase):
         self.enterContext(patch.object(hotel.fight_icon, 'visible', return_value=False))
 
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, enable_step_turn=False, battle_result="返回观察", courtesy_slot=2, screenshot=None,
-                 evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None):
+                 evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
         actions = []
-        self.taken, self.walked = [], []     # 每次取帧的时间；每趟走门结束的时间
+        self.taken, self.walked, self.sent_at = [], [], []  # 每次取帧的时间；每趟走门结束的时间；每次操作的时间
+        self.shown = []  # 游戏画面上的大字提醒：(时间, 各行文字, 显示几秒)
         window = SimpleNamespace(hwnd=17)
 
         def next_frame():
             self.taken.append(now[0])
+            self.assertLess(len(self.taken), 9000, '一直没有结束')
             return next(frames, scene('unknown'))
         task = SimpleNamespace(
             config=config or {}, executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
@@ -58,6 +63,7 @@ class HotelFlowTests(unittest.TestCase):
         def record(target, guard):
             guard()
             actions.append(target)
+            self.sent_at.append(now[0])
 
         def keys(keys, seconds, check, release_when=None):
             if keys == ('w',):
@@ -109,7 +115,7 @@ class HotelFlowTests(unittest.TestCase):
                 task.sleep(.5)
             return stop('走了 25 秒还没有出现 F 提示，已停下')
 
-        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check,
+        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
@@ -127,11 +133,16 @@ class HotelFlowTests(unittest.TestCase):
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
                   'l':('选择礼宾卡',hotel.hotel_cards.CARD_CENTERS[courtesy_slot-1]), 'lc':('确认礼宾卡',(1638,989))}
         cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'])
-        battle = Mock(side_effect=lambda *a, **kw: actions.append('combat') or on_battle() or battle_result)
+        battle = Mock(side_effect=lambda *a, **kw: record('combat', lambda: None) or on_battle() or battle_result)
         patches = [
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
-            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
+            patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
+            patch.object(hotel, 'window_away', side_effect=lambda: self.away(now[0])),
+            patch.object(hotel, 'sleep', side_effect=task.sleep),
+            patch.object(hotel.log_overlay, 'alert', side_effect=lambda lines, seconds: self.shown.append(
+                (now[0], '，'.join(text for _, text in lines), seconds))),
             patch.object(hotel, 'DoorEyes', autospec=True, side_effect=eyes),
             patch.object(hotel, 'walk_through', autospec=True, side_effect=walk),
             patch.object(hotel, 'walk_to', autospec=True, side_effect=walk_to),
@@ -845,6 +856,156 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['w','esc','hotel_保留进度','hotel_续订客房','2','f','w'])
         self.assertEqual(msg, NO_DOOR)
         self.info.assert_any_call('旅馆停止', NO_DOOR)
+
+    # ---- 走不进下一扇门时，等玩家自己走进去 ----
+    ASK, GO_ON = '请手动走进下一扇门，进门后松手就接着打（最多等 3 分钟）', '自动接着打了，键盘鼠标先别动'
+
+    def by_hand(self, *after, failed='寻路', **kw):
+        """在 2/12 走不进下一扇门、存好进度重进过一次还是不行，然后 after。返回停止说明和开始等以后发出的操作。"""
+        door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')
+        renew = [scene('pause')]*5+[scene('renew')]*5
+        if failed == '寻路':                              # 走门的人说走不过去
+            once = [door]*3+[lost]*5
+        elif failed == '次数':                            # 走过几次，读到的还是原来的房号
+            once = ([door]*4+[scene('unknown')])*hotel.MAX_PASSES+[door]*3
+        elif failed == '房号':                            # 看着像走过了门，一直读不到房号
+            once = [door]*3+[scene('unknown')]*640
+        else:                                            # 读得到房号，别的都认不出
+            once = [scene('nothing',(2,12),'I')]*260
+        with (patch.object(hotel.hotel_special, 'pause_save_action', side_effect=lambda f,*a:
+                           ('保留进度',(210,898)) if f[0]=='pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', side_effect=lambda f,*a,**kw:
+                           ('续订客房',(1742,988)) if f[0]=='renew' else None)):
+            back = [door] if failed != '次数' else []
+            msg, actions = self.simulate(once+renew+back+once+list(after), count=1, **kw)
+        again = actions.index('hotel_续订客房')+1
+        walks = {'寻路': 1, '次数': hotel.MAX_PASSES, '房号': 1}.get(failed, 0)
+        self.assertEqual(actions[again:again+walks], ['w']*walks)
+        return msg, actions[again+walks:]
+
+    def told(self, key='旅馆寻路'):
+        return [c.args[1] for c in self.info.call_args_list if c.args[0] == key]
+
+    def test_player_walks_through_by_hand_and_the_run_goes_on(self):
+        lost, door = scene('lost',(2,12),'I'), scene('door',(2,12),'I')
+        for name, seen, expected, room in (
+                ('读到新房号', [lost]*9+[scene('unknown')]*3+[scene('start',(3,12),'I')]*5+[scene('battle')]*3, ['f','combat'], '3/12'),
+                ('原来的选门提示一直在', [door]*20+[scene('door',(3,12),'I')]*5, ['w'], '3/12'),
+                ('一进门就开打', [door]*5+[scene('battle')]*3+[scene('door',(3,12),'I')]*5, ['combat','w'], '3/12'),
+                ('开打时读到过一次房号', [door]*5+[scene('unknown',(3,12),'I')]+[scene('battle')]*3+[scene('door',(3,12),'I')]*5,
+                 ['combat','w'], '3/12'),
+                ('在原来的房间弹出选牌页', [scene('c')]*5+[scene('cc')]*5+[door]*20+[scene('start',(3,12),'I')]*5, ['2','f','w','f'], '3/12'),
+                ('打开了商店', [scene('shop')]*5+[door]*20+[scene('start',(3,12),'I')]*5, ['esc','w','f'], '3/12')):
+            with self.subTest(name):
+                msg, actions = self.by_hand(*seen, *[scene('paid')]*3)
+                self.assertEqual(actions, expected)
+                self.assertIn('非免费', msg)                  # 接上以后照常往下走，直到替身给的停止页
+                self.assertEqual(self.told('旅馆房间')[-1], room)
+                self.assertEqual([t for t in self.told() if t in (self.ASK, self.GO_ON)], [self.ASK, self.GO_ON])
+                self.assertEqual(self.told('旅馆走不进门'), ['换了几个地方环视，都没看到门标'])
+                texts = [text for _, text, _ in self.shown]   # 日志小窗默认关着，等的时候在游戏画面上也要一直看得到
+                self.assertEqual((set(texts[:-1]), texts[-1]), ({self.ASK}, self.GO_ON))
+                self.assertLess(self.shown[0][0]-self.walked[-1], 1)
+                self.assertTrue(all(b[0]-a[0] < a[2] for a, b in zip(self.shown, self.shown[1:])))
+
+    def test_walking_by_hand_into_a_fight_with_the_frames_of_a_real_run(self):
+        """12-25 实机：跨过门口时读到一次 3/12，接着没有房号就开打，方向键又按了五秒才松；打完、选完两张牌才读到两次 3/12。"""
+        fight, cards = [scene('battle')]*90, [scene(kind) for kind in ('c','cc','l','lc') for _ in range(5)]
+        def holding(now):
+            since = now-self.walked[-1] if self.told()[-1:] == [self.ASK] else 0
+            return 0 < since < 11
+        noted = []
+        with patch.object(self, 'holding', holding):
+            msg, actions = self.by_hand(*[scene('door',(2,12),'I')]*45, scene('unknown',(3,12),'I'), *[scene('unknown')]*2, *fight,
+                                        *cards, *[scene('door',(3,12),'I')]*5, *[scene('paid')]*3,
+                                        on_battle=lambda *a, **kw: noted.append(self.told()[-1]))
+        self.assertEqual(actions[0], 'combat')
+        self.assertEqual(actions[-1], 'w')                     # 选完牌自己走向下一扇门
+        self.assertEqual(noted, [self.GO_ON]*actions.count('combat'))
+        self.assertEqual([t for t in self.told() if t in (self.ASK, self.GO_ON)], [self.ASK, self.GO_ON])
+        self.assertEqual(self.told('旅馆房间'), ['2/12', '3/12'])
+
+    def test_room_counter_after_walking_by_hand(self):
+        door, room = scene('door',(2,12),'I'), scene('start',(3,12),'I')
+        for failed in ('次数', '下一步'):
+            with self.subTest(failed):
+                msg, actions = self.by_hand(*[door]*5, *[room]*5, *[scene('paid')]*3, failed=failed)
+                self.assertEqual((actions, self.told('旅馆房间')[-1]), (['f'], '3/12'))
+        # 之前看着像走过了门也不算数：这一仗打在原来的房间里，读到新房号才算进了下一间。
+        msg, actions = self.by_hand(*[scene('battle')]*3, *[door]*20, *[room]*5, *[scene('paid')]*3, failed='房号')
+        self.assertEqual((actions, self.told('旅馆房间')), (['combat','f'], ['2/12','3/12']))
+        msg, actions = self.by_hand(*[scene('battle')]*3, *[door]*2000, failed='房号')   # 打完还是没走进去：再等一次，不会没完
+        self.assertEqual((actions, self.told().count(self.ASK)), (['combat'], 2))
+        self.assertIn('未确认旅馆下一步', msg)
+        msg, actions = self.by_hand(*[door]*5, *[scene('start',(4,12),'I')]*5)  # 一口气走过了两间
+        self.assertEqual((msg, actions), ('房号或总数与已确认进度不符，未继续输入。', []))
+
+    def test_waiting_for_the_player_is_bounded_and_sends_nothing(self):
+        texts = {'寻路': NO_DOOR, '次数': '几次走过门口仍在原来的房间，已停下。',
+                 '下一步': '未确认旅馆下一步，已停止输入。请检查当前界面。'}
+        for failed, text in texts.items():
+            for name, seen in (('房号还在', scene('door',(2,12),'I')), ('什么都认不出', scene('unknown'))):
+                with self.subTest(failed=failed, seen=name):
+                    msg, actions = self.by_hand(*[seen]*2000, failed=failed)
+                    self.assertEqual((msg, actions), (text, []))
+                    self.assertEqual(self.told().count(self.ASK), 1)
+                    if self.walked:
+                        self.assertAlmostEqual(self.taken[-1]-self.walked[-1], hotel.HAND_SECONDS, delta=1)
+
+    def test_leaving_the_round_by_hand_ends_the_wait(self):
+        for page in ('lobby', 'home'):
+            with self.subTest(page):
+                msg, actions = self.by_hand(*[scene('unknown')]*20, *[scene(page)]*20)
+                self.assertEqual((msg, actions), (NO_DOOR, []))
+                self.assertLess(self.taken[-1]-self.walked[-1], 10)
+
+    def test_hands_off_before_the_run_goes_on(self):
+        door, room = scene('door',(2,12),'I'), scene('start',(3,12),'I')
+        for name, seen, expected in (('进了门', [door]*5+[room]*90, 'f'), ('开打', [door]*5+[scene('battle')]*90, 'combat')):
+            with self.subTest(name):
+                def holding(now):  # 走了 5 秒，松一下，又按了 1 秒
+                    walked = now-self.walked[-1] if self.walked else 0
+                    return walked < 5 or 5.6 < walked < 6.6
+                with patch.object(self, 'holding', holding):
+                    msg, actions = self.by_hand(*seen, *[scene('paid')]*3)
+                self.assertEqual(actions[:1], [expected])
+                self.assertGreater(self.sent_at[-len(actions)], self.walked[-1]+6.6+hotel.HANDS_OFF)
+        with patch.object(self, 'holding', lambda now: True):
+            msg, actions = self.by_hand(*[door]*5, *[room]*2000)
+        self.assertEqual((msg, actions), (hotel.TAKEN_OVER, []))
+
+    def test_player_may_look_at_another_window_while_waiting(self):
+        door, room = scene('door',(2,12),'I'), scene('start',(3,12),'I')
+        def gone(start, end):
+            return lambda now: '游戏窗口不在前台' if self.walked and start < now-self.walked[-1] < end else None
+        with patch.object(self, 'away', gone(5, 35)):
+            msg, actions = self.by_hand(*[door]*60, *[room]*5, *[scene('paid')]*3)
+        self.assertEqual((actions, self.told('旅馆房间')[-1]), (['f'], '3/12'))
+        self.assertFalse([t for t in self.taken if 5.2 < t-self.walked[-1] < 35])   # 不在前台时取不到画面，不去取
+        self.assertFalse([t for t, *_ in self.shown if 5.2 < t-self.walked[-1] < 35])   # 也不用大字盖住他正在看的窗口
+        with patch.object(self, 'away', gone(5, 1000)):
+            msg, actions = self.by_hand(*[door]*2000)
+        self.assertEqual((msg, actions), (NO_DOOR, []))
+
+    def test_no_wait_in_a_child_session_where_any_key_stops_the_run(self):
+        door = scene('door',(2,12),'I')
+        for failed, text in (('寻路', NO_DOOR), ('次数', '几次走过门口仍在原来的房间，已停下。'),
+                             ('下一步', '未确认旅馆下一步，已停止输入。请检查当前界面。')):
+            with self.subTest(failed), patch.object(self, 'child', True):
+                msg, actions = self.by_hand(*[door]*40, failed=failed)
+                self.assertEqual((msg, actions), (text, []))
+                self.assertNotIn(self.ASK, self.told())
+
+    def test_pausing_works_while_waiting(self):
+        def paused(now):
+            if self.told()[-1:] == [self.ASK] and now-self.walked[-1] > 20:
+                raise RuntimeError('活动已暂停，停止按键')
+        for name, away in (('在游戏里', lambda now: None),
+                           ('切到了别的窗口', lambda now: '游戏窗口不在前台' if self.told()[-1:] == [self.ASK] else None)):
+            with self.subTest(name), patch.object(self, 'away', away):
+                with self.assertRaisesRegex(RuntimeError, '活动已暂停'):
+                    self.by_hand(*[scene('door',(2,12),'I')]*2000, on_check=paused)
+                self.assertLess(self.taken[-1]-self.walked[-1], 21)
 
     def test_varying_room_count_uses_confirmed_progress_not_turn_count(self):
         for total in (8, 12, 15):
