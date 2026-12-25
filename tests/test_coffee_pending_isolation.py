@@ -59,7 +59,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         # 3) 待核消息写清操作、状态、预期与文件路径（明确区别于日志）
         msg = coffee_scope.pending_message()
         self.assertIn('coffee:coffee_reward', msg)
-        self.assertIn('20 行程', msg)
+        self.assertIn('咖啡工坊领奖', msg)
         self.assertIn('免费刷关', msg)
         self.assertIn('清空日志无效', msg)
         self.assertIn(str(coffee_scope.path), msg)
@@ -192,7 +192,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         with acquire_window_lease() as lease:
             with self.assertRaises(PendingOperationError) as err:
                 run_activity(paid_task, paid_native, lease, journal, 'coffee', coffee.Player, ())
-        self.assertIn('20 行程', str(err.exception))
+        self.assertIn('咖啡工坊领奖', str(err.exception))
         paid_native.click_client.assert_not_called()
         # 直接调用 claim_once 同样被锁定，绝不点击
         ready = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)

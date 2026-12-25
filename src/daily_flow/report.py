@@ -50,7 +50,7 @@ def pending_summary(text: str) -> str | None:
     parts = _safe_parts(text)
     if '无法读取' in text or '格式异常' in text:
         parts.append('记录无法读取，原样保留')
-    head = '咖啡工坊 20 行程领奖记录未核验' if text.startswith('存在未核验的咖啡工坊') else '存在未核验的操作记录'
+    head = '咖啡工坊领奖记录未核验' if text.startswith('存在未核验的咖啡工坊') else '存在未核验的操作记录'
     return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
 
 

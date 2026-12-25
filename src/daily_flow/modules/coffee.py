@@ -106,7 +106,23 @@ def _skip_result(frame, task, find):
                  or read_region_words(frame, task, 490, 956, 795, 1022))
         if words == ('退出',):
             return exit_pt
-    return None
+    return first_skip(frame, task, find)
+
+
+def first_skip(frame, task, find):
+    """还有首通奖励没拿的关：左边是正中的「跳过」，右边是「领取奖励」，没有「重新挑战」。返回「跳过」的位置。"""
+    claim = find('claim', 1110, 945, 1310, 1040, .84)
+    if claim and 1180 <= claim[0] <= 1240 and read_region_words(frame, task, 560, 956, 820, 1022) == ('跳过',):
+        return 705, 989
+
+
+def first_gift(frame, task, find):
+    """点过「跳过」之后的首通奖励页。标题外，左边「退出」、右边「重新挑战」都要认出来，才返回「退出」的位置。"""
+    leave = find('exit', 616, 945, 795, 1040, .85)
+    if (leave and find('again', 1110, 946, 1310, 1039, .84) and callable(getattr(task, 'ocr', None))
+            and read_region_words(frame, task, 610, 956, 795, 1022) == ('退出',)
+            and read_region_words(frame, task, 1130, 956, 1296, 1022) == ('重新挑战',)):
+        return leave
 
 
 def _order(frame, find, *, features=None, report=None):
@@ -268,8 +284,13 @@ class Player:
         if find('complete', 839, 151, 1080, 244):
             self.order = None
             if self.campaign_level is not None:
-                if not self.campaign_played or self.next_level is not None:
-                    return {'page': 'transition'}   # 点击后旧结算可能还在，不重发
+                if self.next_level is not None:
+                    # 点过一次了：有首通奖励时会再出一页，要点「退出」。旧结算可能还在，不重发。
+                    leave = first_gift(frame, task, find)
+                    return ({'page': 'campaign_exit', 'click': leave, 'label': '看过首通奖励，返回列表',
+                             'won': self.campaign_won} if leave else {'page': 'transition'})
+                if not self.campaign_played:
+                    return {'page': 'transition'}
                 won = bool(find('stars', 960, 216, 1138, 300, .83))
                 if self.campaign_level == LAST:
                     result = result_view(frame, task, hit)
@@ -285,7 +306,8 @@ class Player:
                 else:
                     return {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'}
                 return {'page': 'transition'}
-            return result_view(frame, task, hit) or {'page': 'transition'}
+            return result_view(frame, task, hit) or (
+                {'page': 'result', 'won': True} if first_gift(frame, task, find) else {'page': 'transition'})
 
         if _list_title(frame, find, task):
             self.entered = True
