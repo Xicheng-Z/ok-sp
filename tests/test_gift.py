@@ -136,7 +136,39 @@ class ShopPageTests(unittest.TestCase):
             self.assertEqual(ui.stock(None, None), ui.Stock('大耳兔奶糖', 12))
         for missing in range(4):
             with self.task(*page[:missing], *page[missing+1:]):
-                self.assertIsNone(ui.stock(None, None))
+                self.assertIsNone(ui.stock(np.zeros((652, 730, 3), np.uint8), None))
+
+    def test_stock_reads_the_number_alone_only_when_missing(self):
+        import cv2
+        frame = np.zeros((652, 730, 3), np.uint8)
+        page = [('道具详情', 543, 246), ('大耳兔奶糖', 908, 311), ('当前拥有数量', 646, 596)]
+        task = Mock()
+        read = task.executor.ocr_lib.return_value.ocr
+        for digits in ('0', '7', '10', '23'):
+            frame.fill(0)
+            for i, digit in enumerate(digits):
+                x = 646 - 8*len(digits) + 16*i
+                cv2.putText(frame, digit, (x, 639), cv2.FONT_HERSHEY_SIMPLEX, .75, (240, 240, 240), 2)
+            with self.task(*page):
+                read.return_value = [[(digits, .98)]]
+                self.assertEqual(ui.stock(frame, task), ui.Stock('大耳兔奶糖', int(digits)))
+                self.assertFalse(read.call_args.kwargs['det'])
+                for result in ([], [(digits, .89)], [('?', .99)], [('0', .99), ('1', .99)]):
+                    read.return_value = [result]
+                    self.assertIsNone(ui.stock(frame, task))
+        with self.task(*page):
+            read.return_value = [[('0', .99)]]
+            self.assertIsNone(ui.stock(frame, task))  # 两位只认出一位
+        frame[630, 637:655] = 240  # 缩放后两位的笔画相连
+        with self.task(*page):
+            read.return_value = [[('23', .99)]]
+            self.assertEqual(ui.stock(frame, task).owned, 23)
+        read.reset_mock()
+        with self.task(*page, ('12', 646, 630)):
+            self.assertEqual(ui.stock(frame, task).owned, 12)
+        with self.task(*page, ('?', 646, 630)):
+            self.assertIsNone(ui.stock(frame, task))
+        read.assert_not_called()
 
     def test_order_reads_name_count_total_and_confirm(self):
         page = [('道具详情', 543, 290), ('永生花束', 897, 352), ('兑换数量：3', 911, 591), ('30000', 1356, 591),
