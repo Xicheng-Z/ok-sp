@@ -195,7 +195,8 @@ class ActionJournal:
             return f'记录文件 {self.path} 无法读取或已损坏'
         if not isinstance(record, dict):
             return f'记录文件 {self.path} 格式异常'
-        parts = []
+        # 文件名放在操作说明前面，说明里可能引用另一笔记录。
+        parts = [f'待核文件={self.path}（非日志，清空日志无效）']
         module_id = record.get('module_id')
         action_id = record.get('action_id')
         if module_id or action_id:
@@ -208,12 +209,20 @@ class ActionJournal:
         created = record.get('created_at')
         if created:
             parts.append(f'时间={created}')
-        parts.append(f'待核文件={self.path}（非日志，清空日志无效）')
         return '；'.join(parts)
+
+    def _item_message(self, record) -> str:
+        if not record.archivable:
+            return f'存在未核验的异常记录，禁止新的自动输入。记录文件 {record.file_name} 无法读取或已损坏'
+        detail = self._format_pending_detail() if record.kind == self.kind else ''
+        return f'存在未核验的{record.title}（{record.file_name}）。{record.scope}请先人工核对。{detail}'
 
     def pending_message(self) -> str:
         if not self._written:
             self._scope_legacy_records()
+        records = self.scoped_records()
+        if own := records.get(self.kind):
+            return self._item_message(own)
         blockers = self.blocker_paths()
         if blockers and blockers[0].name.endswith(BLOCKER_INFIX + UNLISTABLE):
             return (f'无法列出配置目录，不能确认是否有未核验的保护记录，禁止新的自动输入；'
@@ -226,12 +235,12 @@ class ActionJournal:
         if self._root.exists():
             detail = ActionJournal(self._root)._format_pending_detail()
             return f'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（{detail}）。'
-        for record in self.scoped_records().values():
+        for record in records.values():
             if not record.archivable:
-                return f'存在未核验的异常记录，禁止新的自动输入。记录文件 {record.file_name} 无法读取或已损坏'
+                return self._item_message(record)
+        for record in records.values():
             if affects(record.kind, self.kind):
-                detail = self._format_pending_detail() if record.kind == self.kind else ''
-                return f'存在未核验的{record.title}（{record.file_name}）。{record.scope}请先人工核对。{detail}'
+                return self._item_message(record)
         return ''
 
     def scoped_records(self):
@@ -1065,6 +1074,9 @@ def _mark_result(path: Path, result: dict, status: str) -> None:
 
 class NoPendingJournal:
     """独立回放窗口不读取真实游戏 pending，由 LocalInput 自己管理回执。"""
+
+    def for_module(self, module_id):
+        return self
 
     def has_pending(self) -> bool:
         return False

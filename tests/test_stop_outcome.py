@@ -35,7 +35,8 @@ FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '�
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
 CHECK_FIRST = '先在游戏内核对'
-STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask')
+STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
+         'src.tasks.StreetHuntTask')
 
 
 class TaskDisabledException(Exception):
@@ -123,6 +124,51 @@ class RunCase(unittest.TestCase):
         routes = repr(self.shown) + repr(task.logs) + str(task.info.get('结果'))
         for leak in LEAKS:
             self.assertNotIn(leak, routes)
+
+
+class PendingStartTests(RunCase):
+    def test_paid_task_and_stop_notice_name_the_same_file_before_input(self):
+        for name, mode, option, target in (
+                ('HotelTask', 'hotel', '自动领取宝箱奖励', '双倍领取'),
+                ('StreetHuntTask', 'street', '领取次数', 'street_claim'),
+                ('ActivityTask', 'vine', '领取次数', 'vine_claim')):
+            with self.subTest(name):
+                journal = self.journal.for_module(mode)
+                journal.begin(ActionPlan(mode, mode + '_reward', 'result', target, '核对奖励'))
+                self.journal.path.write_text('{', encoding='utf8')
+                task = self.make(name, 'VineTask' if mode == 'vine' else name)
+                self.bind(task, NS(hwnd_window=self.window), NS())
+                task.executor.interaction.foreground_input = lambda: self.fail('受阻时不应取得输入驱动')
+                for enabled, expected in ((True, journal.path), (False, self.journal.path)):
+                    task.config[option] = enabled if mode == 'hotel' else int(enabled)
+                    line = self.finish(task, PendingOperationError)
+                    self.assertIn('未提交', line)
+                    self.assertIn(expected.name, str(self.error))
+                    self.assertTrue(self.shown[-1].prompted)
+                    self.assertEqual(self.shown[-1].record, expected.name)
+                    self.assertIn(expected.name, self.shown[-1].detail)
+                self.journal.path.unlink()
+                journal.path.unlink()
+
+    def test_two_other_records_do_not_pick_one_for_the_player(self):
+        run = stop_outcome.Run.begin(self.journal)
+        self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))
+        self.journal.for_module('gift').begin(ActionPlan('gift', 'gift_give', 'gift', 'gift_submit', '送礼'))
+        result = stop_outcome.combat_result('战斗', '已识别目标完成，已停止单场任务', {}, run)
+        self.assertIn('邮件', result.also)
+        self.assertIn('每日送礼', result.also)
+        self.assertIsNone(result.record)
+
+    def test_new_damaged_file_does_not_replace_the_tasks_own_record(self):
+        run = stop_outcome.Run.begin(self.journal)
+        hotel = self.journal.for_module('hotel')
+        hotel.begin(ActionPlan('hotel', 'hotel_reward', 'result', '双倍领取', '核对精力'))
+        self.journal.path.write_text('{', encoding='utf8')
+        self.journal.coffee_reward().path.write_text('{', encoding='utf8')
+        result = stop_outcome.hotel_result('旅馆', PendingOperationError(hotel.pending_message()), {}, run)
+        self.assertEqual(result.record, hotel.path.name)
+        self.assertIn('日常操作记录', result.also)
+        self.assertIn('咖啡工坊', result.also)
 
 
 class CombatTests(RunCase):

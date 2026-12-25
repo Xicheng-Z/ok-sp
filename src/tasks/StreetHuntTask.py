@@ -36,6 +36,9 @@ class StreetHuntTask(CombatTask):
     def describe(self, outcome, info, run):
         return stop_outcome.hunt_result(self.name, outcome, info, run)
 
+    def task_journal(self, journal):
+        return journal.for_module('street') if street_hunt.settings(self.config).claims else journal
+
     def run_flow(self, native, lease, journal):
         if getattr(native, 'is_child_session', False):
             raise RuntimeError('自动刷狼人只能在前台运行，不支持子会话')

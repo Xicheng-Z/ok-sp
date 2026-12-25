@@ -43,14 +43,14 @@ PENDING_ROW = '上轮操作待核验'
 def pending_summary(text: str) -> str | None:
     """待核验记录提示只留操作名、时间和记录文件名，不带本机路径或预期说明。"""
     text = text or ''
-    if 'estate-pending.txt' in text and '旧的' in text:
+    if text.startswith('存在旧的 estate-pending.txt'):
         return '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt'
     if '待核文件=' not in text and not ('未核验' in text and '记录文件 ' in text):
         return None
     parts = _safe_parts(text)
     if '无法读取' in text or '格式异常' in text:
         parts.append('记录无法读取，原样保留')
-    head = '咖啡工坊 20 行程领奖记录未核验' if '咖啡工坊' in text else '存在未核验的操作记录'
+    head = '咖啡工坊 20 行程领奖记录未核验' if text.startswith('存在未核验的咖啡工坊') else '存在未核验的操作记录'
     return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
 
 
@@ -334,9 +334,10 @@ def report_failure(report: 'DailyReport') -> Failure:
     chosen = (halted or next((item for item in started if item.pending), None)
               or next((item for item in started if item.kind is not Kind.PARTIAL), None) or next(iter(started), None))
     if report.pending and not (chosen and chosen.pending) and not any(item.pending for item in started):
-        # 有记录，但没有哪一项写明是它留下的
-        named = next((block.file_name for note in report.notes
-                      if (block := classify_block(note)).kind == BLOCKED and block.file_name), None)
+        # 配置无效时，同一条备注可能列出多笔记录，不能把第一笔当作唯一原因。
+        names = {block.file_name for note in report.notes for part in note.split('；')
+                 if (block := classify_block(part)).file_name}
+        named = next(iter(names)) if len(names) == 1 else None
         return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
                        PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
     if chosen is not None:
@@ -482,7 +483,7 @@ class DailyReport:
             if not item.quiet and item.kind is not Kind.NOT_RUN and not _same(item, top))
         return ResultView(plain.page, plain.items, plain.source, plain.note, headline=top.headline(),
                           detail=report_detail(self), record=top.record, hints=hints,
-                          first=redact(top.first, 300), pending=top.pending)
+                          first=redact(top.first, 300), pending=top.pending, locked_files=tuple(self.locks))
 
     def as_dict(self) -> dict:
         data = asdict(self)

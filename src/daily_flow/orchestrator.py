@@ -290,7 +290,8 @@ class DailyOrchestrator:
         locks = records()
 
         def locked(module):
-            return next((r for kind, r in locks.items() if affects(kind, module.module_id)), None)
+            return locks.get(module.module_id) or next(
+                (r for kind, r in locks.items() if affects(kind, module.module_id)), None)
 
         if not enabled:
             report.notes.append('没有启用任何模块，未执行。')

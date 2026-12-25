@@ -858,12 +858,17 @@ class Overview(QTextEdit):
                              + (f'<br>{escape(hints[row.name])}' if row.name in hints else '') + '</p>')
             if not_started:
                 lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
-            if blocked:  # #143：逐笔链接到受阻的那几笔记录
+            if isinstance(result, ResultView):
+                names = result.locked_files or (result.record,)
+            else:
+                names = [classify_block(row.evidence).file_name for row in result.items if row.group == '记录']
+            if blocked or any(names):
                 records, error = _status(self.pending_journal)
-                said = ' '.join(row.evidence for row in result.items if row.group == '记录') + ' ' + result.note
                 if error:
                     lines.append(f'<p>{escape(error)}</p>')
-                for record in blocking_records(said, records):
+                for record in records:
+                    if record.file_name not in names:
+                        continue
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
             if (any(row.value == 'uncertain' for row in result.items)

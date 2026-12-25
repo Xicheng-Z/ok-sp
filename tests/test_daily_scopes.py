@@ -102,6 +102,26 @@ class Files(Fixture):
                 self.assertEqual(self.tree(), first)
                 owner.confirm(token, '核对成功')
 
+    def test_own_file_then_damage_then_shared_trips(self):
+        coffee = self.journal.coffee_reward()
+        coffee.begin(plan('coffee', 'coffee_reward', 'result', 'coffee_claim'))
+        vine = self.journal.for_module('vine')
+        self.write('daily-pending-mail.json', b'{')
+        self.write(vine.path.name, daily_record(module_id='vine', action_id='vine_reward', expected_page='result',
+                                               target_key='vine_claim', token='vine:vine_reward:1'))
+        before = self.tree()
+        for journal, kind in ((vine, 'vine'), (coffee, 'coffee'), (self.journal, 'mail'),
+                              (self.journal.for_module('street'), 'mail')):
+            with self.assertRaises(PendingOperationError) as caught:
+                journal.assert_clear()
+            self.assertEqual(blocking_records(str(caught.exception), list_pending_records(self.journal)),
+                             [self.record(kind)])
+        self.assertEqual(self.tree(), before)
+        self.archive(self.record('vine'))
+        self.assertIn('daily-pending-mail.json', vine.pending_message())
+        self.assertFalse(self.record('mail').archivable)
+        self.assertEqual(coffee.path.read_bytes(), before[coffee.path.name])
+
     def test_wrong_item_and_partial_write_never_allow_another_claim(self):
         mail = self.journal.for_module('mail')
         with self.assertRaises(PendingOperationError):
@@ -198,6 +218,16 @@ class Daily(Fixture):
         self.daily(hotel, training, self.free)
         self.assertEqual((training.calls, hotel.calls, self.free.calls), (1, 0, 2))
 
+    def test_two_energy_records_each_skip_their_own_item(self):
+        self.journal.for_module('training').begin(DOUBLE)
+        self.write('daily-pending-hotel.json', daily_record(module_id='hotel', action_id='hotel_reward',
+                   expected_page='result', target_key='双倍领取', token='hotel:hotel_reward:1'))
+        report = self.daily(Doubt(HOTEL, '旅馆宝箱'), Doubt(DOUBLE, '自动历练'))
+        self.assertIsNone(report.to_observation().record)
+        for item in report.modules:
+            self.assertEqual(item.status, ModuleStatus.SKIPPED_PENDING)
+            self.assertIn(self.record(item.module_id).file_name, item.note)
+
     def test_unknown_page_and_unsupported_menu_stop_this_run(self):
         for outcome in (None, 'menu', RuntimeError('页面被遮挡')):
             with self.subTest(outcome=outcome):
@@ -254,6 +284,17 @@ class Daily(Fixture):
                 self.assertEqual(self.free.calls, 0)
                 self.assertEqual(self.tree(), {name: raw})
                 (self.dir / name).unlink()
+
+    def test_invalid_settings_do_not_pick_the_first_of_several_global_blocks(self):
+        self.task.config['自动执行授权'] = None
+        self.write('daily-pending.json', daily_record())
+        self.write('daily-pending-mail.json', b'{')
+        report = DailyOrchestrator(self.task, [self.free], self.gateway, lease_manager=self.leases).run()
+        view = report.to_observation()
+        self.assertTrue(view.pending)
+        self.assertIsNone(view.record)
+        self.assertIn('daily-pending.json', view.note)
+        self.assertIn('daily-pending-mail.json', view.note)
 
     def test_unselected_record_is_still_reported(self):
         self.journal.for_module('gift').begin(GIFT)
