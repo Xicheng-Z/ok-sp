@@ -895,6 +895,7 @@ SITES = [
     ('modules/activity_nav.py', '活动导航按钮位置异常', None, 'CONFLICT'),
     ('modules/hotel_roster.py', '秒没有进展，停在「', '选人页 20 秒没有进展，停在「上阵2号位（第1排第5个）」。', 'TIMEOUT'),
     ('modules/hotel.py', '没有认出现在停在哪个画面', '没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动。', 'UNRECOGNIZED'),
+    ('modules/hotel.py', '现在这场战斗不在旅馆里', '现在这场战斗不在旅馆里，已停止。请回到大世界再启动。', 'STOPPED'),
     ('modules/coffee_nav.py', '，已停止以免来回横移', '纠偏后咖啡柜台越过正前方（1→2），已停止以免来回横移', 'STOPPED'),
     ('modules/coffee_nav.py', '纠偏后咖啡柜台偏差增大', '纠偏后咖啡柜台偏差增大（1→2），已停止', 'STOPPED'),
     ('modules/coffee_nav.py', '次无进展', '纠偏连续 3 次无进展（1→2），已停止', 'STOPPED'),
