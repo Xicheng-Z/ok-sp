@@ -314,9 +314,11 @@ def _get_ocr_lib(*, allow_init=False):
 
 
 def _extract_play_box(detections, width, height):
-    """从 OCR 检测框中定位下半区唯一的「开始游戏」按钮中心（图像坐标）。"""
+    """从 OCR 检测框中定位下半区唯一的「开始游戏」按钮中心（图像坐标）。
+
+    返回 (中心, 未定位的原因)。原因会写进日志，只含数量和置信度，不带读到的其他文字（可能有账号信息）。"""
     matches = []
-    bottom_texts = []
+    scores = []
     for item in detections or ():
         if not item or len(item) < 2:
             continue
@@ -335,24 +337,25 @@ def _extract_play_box(detections, width, height):
         cx = sum(xs) / len(xs)
         cy = sum(ys) / len(ys)
         norm = ''.join(text.split())
-        if cy >= height * _OCR_BOTTOM_RATIO and norm:
-            bottom_texts.append((norm, round(score, 2)))
-        if (score >= _OCR_MIN_SCORE and norm == PLAY_LABEL
-                and 0 <= cx < width and height * _OCR_BOTTOM_RATIO <= cy < height):
-            matches.append((cx, cy))
+        if norm == PLAY_LABEL and 0 <= cx < width and height * _OCR_BOTTOM_RATIO <= cy < height:
+            scores.append(round(score, 2))
+            if score >= _OCR_MIN_SCORE:
+                matches.append((cx, cy))
     if len(matches) != 1:
-        return None, bottom_texts
-    return matches[0], bottom_texts
+        return None, f'读到 {len(scores)} 处，置信度 {scores}' if scores else '没有读到'
+    return matches[0], None
 
 
 def _ocr_find_play_point(target, *, allow_init=False):
+    """返回 (屏幕坐标, 截图时的窗口矩形, 未定位的原因)。坐标只在窗口仍是这个矩形时有效。"""
     captured = _capture_launcher_rect(target.hwnd)
     if captured is None:
-        return None, None
-    frame, (left, top, right, bottom) = captured
+        return None, None, None
+    frame, rect = captured
+    left, top, right, bottom = rect
     ocr_lib = _get_ocr_lib(allow_init=allow_init)
     if ocr_lib is None:
-        return None, 'ocr_not_ready'
+        return None, rect, 'ocr_not_ready'
     img_h, img_w = frame.shape[:2]
     y_offset = int(img_h * _OCR_BOTTOM_RATIO)
     crop = frame[y_offset:, :]
@@ -362,13 +365,23 @@ def _ocr_find_play_point(target, *, allow_init=False):
     for item in detections or ():
         if item and len(item) >= 2 and item[0]:
             shifted.append(([[pt[0], pt[1] + y_offset] for pt in item[0]], item[1]))
-    center, bottom_texts = _extract_play_box(shifted, img_w, img_h)
+    center, reason = _extract_play_box(shifted, img_w, img_h)
     if center is None:
-        return None, bottom_texts
+        return None, rect, reason
     rect_w, rect_h = right - left, bottom - top
     sx = left + round(center[0] * rect_w / img_w)
     sy = top + round(center[1] * rect_h / img_h)
-    return (sx, sy), bottom_texts
+    return (sx, sy), rect, None
+
+
+def _window_rect(hwnd):
+    import pywintypes
+    import win32gui
+
+    try:
+        return win32gui.GetWindowRect(hwnd)
+    except (AttributeError, OSError, pywintypes.error):
+        return None
 
 
 def _point_belongs_to_window(hwnd, point, pid=None):
@@ -396,7 +409,8 @@ def _user_input_busy():
         return False
 
 
-def _click_screen_point(hwnd, point, *, pid=None):
+def _click_screen_point(hwnd, point, *, rect, pid=None):
+    """在识别出的位置点一次。rect 是识别时的窗口矩形，移动光标前和按下前都要与现在相同，否则返回 False 重新识别。"""
     import win32api
     import win32con
     import win32gui
@@ -409,6 +423,9 @@ def _click_screen_point(hwnd, point, *, pid=None):
         return False
     if not _point_belongs_to_window(hwnd, point, pid):
         logger.info(f'跳过点击: 目标点 {point} 被其他窗口遮挡')
+        return False
+    if _window_rect(hwnd) != rect:
+        logger.info('跳过点击: 识别期间启动器移动或改变了大小')
         return False
     win32api.SetCursorPos(point)
     time.sleep(0.02)
@@ -426,9 +443,14 @@ def _click_screen_point(hwnd, point, *, pid=None):
     if not _point_belongs_to_window(hwnd, cur, pid):
         logger.info(f'跳过点击: 落点 {cur} 被其他窗口遮挡')
         return False
+    if _window_rect(hwnd) != rect:
+        logger.info('跳过点击: 按下前启动器移动或改变了大小')
+        return False
     win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    time.sleep(0.03)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    try:
+        time.sleep(0.03)
+    finally:
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
     return True
 
 
@@ -693,7 +715,7 @@ class LauncherPlay:
         if stop() or not self._in_front(target) or _launcher_windows() != self._seen:
             return None
         self._ocr_polls += 1
-        point, info = _ocr_find_play_point(target, allow_init=self._ocr_polls >= 4)
+        point, rect, info = _ocr_find_play_point(target, allow_init=self._ocr_polls >= 4)
         if point is None:
             if info and info != self._last_ocr_log:
                 self._last_ocr_log = info
@@ -708,7 +730,7 @@ class LauncherPlay:
             return None
         self.attempted = True
         try:
-            clicked = _click_screen_point(target.hwnd, point, pid=target.pid)
+            clicked = _click_screen_point(target.hwnd, point, rect=rect, pid=target.pid)
         except Exception as exc:
             logger.warning(f'点击启动器「开始游戏」失败 {point}: {exc}')
             self._outcome = 'uncertain'
@@ -717,7 +739,7 @@ class LauncherPlay:
         if not clicked:
             # 尚未执行鼠标按下，允许下轮再检
             self.attempted = False
-            logger.info('点击前检测到焦点变化或键鼠占用，取消本次点击')
+            logger.info('点击前检测到窗口移动、焦点变化或键鼠占用，取消本次点击')
             return None
         logger.info(f'已通过 OCR 点击官方启动器「开始游戏」 hwnd={target.hwnd} point={point}')
         self._outcome = 'invoked'

@@ -146,12 +146,17 @@ class LauncherExposureTests(unittest.TestCase):
             self.assertFalse(_exposed(self.button, self.target))
 
 
+LEFTDOWN, LEFTUP = 0x0002, 0x0004
+
+
 class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
     def setUp(self):
         self.launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
         self.target = LauncherWindow(16, 17, 5.0, self.launcher, (1, 2, 3))
         self.play = LauncherPlay()
         self.seen = ([self.target], False)
+        self.rect = (100, 100, 1380, 820)
+        self.found = ((1200, 700), self.rect, None)
         self.enterContext(patch('src.game_start._game_process_present', return_value=False))
         self.enterContext(patch('src.game_start.trusted_native_launcher', return_value=True))
         self.enterContext(patch('src.game_start._user_input_busy', return_value=False))
@@ -220,13 +225,13 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
                 with patch('src.game_start._launcher_windows', return_value=self.seen), \
                      patch.object(play, '_in_front', return_value=True), \
                      patch('src.game_start._run_uia', side_effect=uia_side_effect), \
-                     patch('src.game_start._ocr_find_play_point', return_value=((1200, 700), [('开始游戏', 0.99)])) as ocr, \
+                     patch('src.game_start._ocr_find_play_point', return_value=self.found) as ocr, \
                      patch('src.game_start._point_belongs_to_window', return_value=True), \
                      patch('src.game_start._click_screen_point', return_value=True) as click:
                     self.assertEqual(play.poll(lambda: False), 'invoked')
                     self.assertEqual(play.state, 'invoked')
                     ocr.assert_called_once()
-                    click.assert_called_once_with(self.target.hwnd, (1200, 700), pid=self.target.pid)
+                    click.assert_called_once_with(self.target.hwnd, (1200, 700), rect=self.rect, pid=self.target.pid)
                     play._next_poll = 0.0
                     self.assertIsNone(play.poll(lambda: False))
                     click.assert_called_once()
@@ -248,7 +253,7 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
         with patch('src.game_start._launcher_windows', return_value=self.seen), \
              patch.object(play, '_in_front', return_value=True), \
              patch('src.game_start._run_uia', side_effect=lambda fn: play._wait('no_button')), \
-             patch('src.game_start._ocr_find_play_point', return_value=((1200, 700), [('开始游戏', 0.99)])), \
+             patch('src.game_start._ocr_find_play_point', return_value=self.found), \
              patch('src.game_start._point_belongs_to_window', return_value=False), \
              patch('src.game_start._click_screen_point', return_value=True) as click:
             self.assertIsNone(play.poll(lambda: False))
@@ -260,7 +265,7 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
         with patch('src.game_start._launcher_windows', return_value=self.seen), \
              patch.object(self.play, '_in_front', return_value=True), \
              patch('src.game_start._run_uia', side_effect=lambda fn: self.play._wait('no_button')), \
-             patch('src.game_start._ocr_find_play_point', return_value=((1200, 700), [('开始游戏', 0.99)])), \
+             patch('src.game_start._ocr_find_play_point', return_value=self.found), \
              patch('src.game_start._point_belongs_to_window', return_value=True), \
              patch('src.game_start._click_screen_point', return_value=False):
             self.assertIsNone(self.play.poll(lambda: False))
@@ -270,7 +275,7 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
         with patch('src.game_start._launcher_windows', return_value=self.seen), \
              patch.object(self.play, '_in_front', return_value=True), \
              patch('src.game_start._run_uia', side_effect=lambda fn: self.play._wait('no_button')), \
-             patch('src.game_start._ocr_find_play_point', return_value=((1200, 700), [('开始游戏', 0.99)])), \
+             patch('src.game_start._ocr_find_play_point', return_value=self.found), \
              patch('src.game_start._point_belongs_to_window', return_value=True), \
              patch('src.game_start._click_screen_point', side_effect=OSError('send failed')):
             self.play._next_poll = 0.0
@@ -298,6 +303,7 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 API')
     def test_click_screen_point_allows_small_dpi_rounding_offset_and_rejects_large_or_busy(self):
+        self.enterContext(patch('win32gui.GetWindowRect', return_value=self.rect))
         with patch('src.game_start._user_input_busy', return_value=False), \
              patch('src.game_start._point_belongs_to_window', return_value=True), \
              patch('win32gui.GetForegroundWindow', return_value=16), \
@@ -305,7 +311,7 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
              patch('win32api.SetCursorPos') as set_pos, \
              patch('win32api.mouse_event') as mouse_ev, \
              patch('src.game_start.time.sleep'):
-            self.assertTrue(_click_screen_point(16, (2007, 1016), pid=17))
+            self.assertTrue(_click_screen_point(16, (2007, 1016), rect=self.rect, pid=17))
             set_pos.assert_called_once_with((2007, 1016))
             self.assertEqual(mouse_ev.call_count, 2)
 
@@ -316,12 +322,103 @@ class LauncherActivateAndOcrFallbackTests(unittest.TestCase):
              patch('win32api.SetCursorPos'), \
              patch('win32api.mouse_event') as mouse_ev, \
              patch('src.game_start.time.sleep'):
-            self.assertFalse(_click_screen_point(16, (2007, 1016), pid=17))
+            self.assertFalse(_click_screen_point(16, (2007, 1016), rect=self.rect, pid=17))
             mouse_ev.assert_not_called()
 
         with patch('src.game_start._user_input_busy', return_value=True), \
              patch('win32api.SetCursorPos') as set_pos, \
              patch('win32api.mouse_event') as mouse_ev:
-            self.assertFalse(_click_screen_point(16, (2007, 1016), pid=17))
+            self.assertFalse(_click_screen_point(16, (2007, 1016), rect=self.rect, pid=17))
             set_pos.assert_not_called()
             mouse_ev.assert_not_called()
+
+    def _desk(self):
+        """前台启动器的替身：识别和点击都走真实代码，每一步都可以让窗口移动或报错，记下光标和按键。"""
+        import numpy as np
+        desk = SimpleNamespace(rect=self.rect, texts=[('开始游戏', .99)], cursor=[], buttons=[], step=lambda name: None)
+
+        def capture(_):
+            left, top, right, bottom = desk.rect
+            return np.zeros((bottom - top, right - left, 3), np.uint8), desk.rect
+
+        def read(crop):
+            height, width = crop.shape[:2]
+            x, y = width * 3 / 4, height / 2
+            box = [[x - 40, y - 15], [x + 40, y - 15], [x + 40, y + 15], [x - 40, y + 15]]
+            desk.step('识别')
+            return [[(box, text) for text in desk.texts]]
+
+        def move(point):
+            desk.cursor.append(point)
+            desk.step('移动光标')
+
+        for name, stub in {
+            'src.game_start._launcher_windows': lambda **_: self.seen,
+            'src.game_start._run_uia': lambda _: self.play._wait('no_button'),
+            'src.game_start._capture_launcher_rect': capture,
+            'src.game_start._get_ocr_lib': lambda **_: SimpleNamespace(ocr=read),
+            'src.game_start._point_belongs_to_window': lambda *_: True,  # 旧坐标仍落在同一个窗口里
+            'src.game_start.time.sleep': lambda _: desk.step('按住') if desk.buttons else None,
+            'win32gui.IsIconic': lambda _: False,
+            'win32gui.IsWindowEnabled': lambda _: True,
+            'win32gui.GetForegroundWindow': lambda: self.target.hwnd,
+            'win32gui.GetWindowRect': lambda _: desk.rect,
+            'win32gui.GetCursorPos': lambda: desk.cursor[-1],
+            'win32api.SetCursorPos': move,
+            'win32api.mouse_event': lambda event, *_: desk.buttons.append(event),
+        }.items():
+            self.enterContext(patch(name, stub))
+        return desk
+
+    @unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 API')
+    def test_launcher_moved_or_resized_after_the_capture_is_read_again_instead_of_clicked(self):
+        moved, resized = (240, 160, 1520, 880), (100, 100, 1700, 1000)
+        for moment, rect in (('识别', moved), ('识别', resized), ('移动光标', moved), ('移动光标', resized)):
+            with self.subTest(moment=moment, rect=rect):
+                self.play = LauncherPlay()
+                desk = self._desk()
+                desk.step = lambda name: setattr(desk, 'rect', rect) if name == moment else None
+                self.assertIsNone(self.play.poll(lambda: False))
+                self.assertEqual(desk.buttons, [])
+                self.assertEqual(desk.cursor, [] if moment == '识别' else [(1060, 640)])
+                self.assertFalse(self.play.attempted)
+
+                self.play._next_poll = 0.0
+                self.assertEqual(self.play.poll(lambda: False), 'invoked')
+                left, top, right, bottom = rect
+                self.assertEqual(desk.cursor[-1], (left + (right - left) * 3 // 4, top + (bottom - top) * 3 // 4))
+                self.assertEqual(desk.buttons, [LEFTDOWN, LEFTUP])
+
+    @unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 API')
+    def test_error_while_the_button_is_down_releases_it_once_and_never_clicks_again(self):
+        desk = self._desk()
+
+        def fail(name):
+            if name == '按住':
+                raise OSError('interrupted')
+
+        desk.step = fail
+        self.assertEqual(self.play.poll(lambda: False), 'uncertain')
+        self.assertEqual(desk.buttons, [LEFTDOWN, LEFTUP])
+        for _ in range(3):
+            self.play._next_poll = 0.0
+            self.assertIsNone(self.play.poll(lambda: False))
+        self.assertEqual(self.play.state, 'uncertain')
+        self.assertEqual(desk.buttons, [LEFTDOWN, LEFTUP])
+
+    @unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 API')
+    def test_log_of_a_failed_read_has_reason_and_score_but_no_other_text(self):
+        for texts, reason in (
+            ([('测试账号A', .98), ('开始游戏', .5)], '读到 1 处，置信度 [0.5]'),
+            ([('测试账号A', .98), ('开始游戏', .9), ('开始游戏', .8)], '读到 2 处，置信度 [0.9, 0.8]'),
+            ([('测试账号A', .98)], '没有读到'),
+        ):
+            with self.subTest(reason=reason):
+                self.play = LauncherPlay()
+                desk = self._desk()
+                desk.texts = texts
+                with self.assertLogs('src.game_start', 'INFO') as logs:
+                    self.assertIsNone(self.play.poll(lambda: False))
+                self.assertIn(reason, ''.join(logs.output))
+                self.assertNotIn('测试账号A', ''.join(logs.output))
+                self.assertEqual(desk.buttons, [])
