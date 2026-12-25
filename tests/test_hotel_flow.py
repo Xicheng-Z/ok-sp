@@ -1,5 +1,6 @@
 import itertools
 import unittest
+from math import radians, tan
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -25,6 +26,8 @@ class HotelFlowTests(unittest.TestCase):
     holding = staticmethod(lambda now: False)    # 玩家这时有没有按着键盘或鼠标
     away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
     child = False  # 游戏在子会话里
+    rate = .0062   # 每个鼠标单位真的转多少度
+    moved = staticmethod(lambda units: None)    # 鼠标横移了多少个单位
 
     def visit(self, task, look, click, say, *, clock):
         say('看过货架')
@@ -71,6 +74,10 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertLessEqual(seconds, 6.)
                 task.sleep(seconds)
             record(keys[0], check)
+
+        def ready(native, picture, guard, wait):      # 代替核对转角：记下取到的是不是这间房的画面
+            record(('check', picture() is not None), guard)
+            hotel.turn_rate.TURN.learn(1, self.rate)
 
         self.room_views = []
 
@@ -124,10 +131,10 @@ class HotelFlowTests(unittest.TestCase):
         native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
-                                 activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
+                                 activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check) or self.moved(units),
                                  run=lambda keys, seconds, check, release_when: record(keys, check))
         if enable_step_turn:
-            native.hotel_turn_step = lambda step, check: record(('step', step), check) or 'turned'
+            native.hotel_turn_step = lambda step, check: record(('step', step), check) or self.moved(2*step) or 'turned'
         journal = SimpleNamespace(assert_clear=lambda: None)
         lease = SimpleNamespace(assert_valid=lambda: None)
         entries = {'home':('打开主菜单','esc'), 'menu':('打开待办事项',(559,481)),
@@ -149,6 +156,8 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'sleep', side_effect=task.sleep),
             patch.object(hotel.log_overlay, 'alert', side_effect=lambda lines, seconds: self.shown.append(
                 (now[0], '，'.join(text for _, text in lines), seconds))),
+            patch.object(hotel.turn_rate, 'TURN', hotel.turn_rate.TurnRate()),
+            patch.object(hotel.turn_rate, 'ready', autospec=True, side_effect=ready),
             patch.object(hotel, 'DoorEyes', autospec=True, side_effect=eyes),
             patch.object(hotel, 'walk_through', autospec=True, side_effect=walk),
             patch.object(hotel, 'walk_to', autospec=True, side_effect=walk_to),
@@ -795,11 +804,52 @@ class HotelFlowTests(unittest.TestCase):
         with patch.object(special,'event_target',side_effect=lambda f,t:event.get(f[0])), \
              patch.object(special,'phone_marker',return_value=(200,30)), \
              patch.object(special,'phone_dialogue',side_effect=dialogue):
-            _,actions = self.simulate([scene(k,(7,8),'I') for k in event]+
+            _,actions = self.simulate([scene(k,(7,8),'I') for k in ['align',*event]]+
                 [scene(k) for k in lines+['souvenir','souvenir_ok']]+
                 [scene('door',(7,8),'I'),scene('paid',(8,8),'I')],enable_step_turn=True)
-        self.assertEqual(actions,[('step',500),'w','d','f']+
+        self.assertEqual(actions,[('check',True),('turn',1000),'w','d','f']+
                          ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
+
+    def test_the_phone_is_faced_at_any_turn_rate(self):
+        """灵敏度各不相同，玩家动过鼠标以后还会放大约 4.2 倍：每间房只核对一次，都在四次以内对准电话，不来回转过头。"""
+        special = hotel.hotel_special
+        offset = lambda: 960*tan(radians(self.phone))+149       # 图标离角色前进线多少像素；phone 是它在正前方右边多少度
+
+        def target(frame, task):
+            if frame[0] == 'phone':
+                return (('电话开启随机事件','f') if abs(offset()) <= 90 else
+                        ('对准事件电话','phone_left' if offset() < 0 else 'phone_right'))
+
+        def moved(units):
+            self.phone -= units*self.rate
+        self.moved = moved
+        with patch.object(special,'event_target',side_effect=target), \
+             patch.object(special,'phone_marker',side_effect=lambda f: (offset(),31)):
+            for self.rate, start in itertools.product((.00124, .0062, .0261), (-30, 12, 25)):
+                with self.subTest(rate=self.rate, start=start):
+                    self.phone = start
+                    _, actions = self.simulate([scene('phone',(7,8),'I')]*20+[scene('paid',(7,8),'I')], enable_step_turn=True)
+                    self.assertEqual(actions[0], ('check',True))
+                    self.assertIn('f', actions[2:6])
+                    self.assertEqual({kind for kind, _ in actions[1:actions.index('f')]}, {'turn'})
+
+    def test_a_covered_room_is_not_used_to_check_the_turn(self):
+        """核对时房号被别的页面挡住：不拿那张画面去量，回来接着对准电话。"""
+        special = hotel.hotel_special
+        with patch.object(special,'event_target',side_effect=lambda f,t: ('对准事件电话','phone_right') if f[0]=='align' else None), \
+             patch.object(special,'phone_marker',return_value=(200,30)):
+            _, actions = self.simulate([scene('align',(7,8),'I')]*4+[scene('covered')]*3+[scene('align',(7,8),'I')]*5+
+                                       [scene('paid',(7,8),'I')]*3, count=1, enable_step_turn=True)     # 核对时取的是第五张
+        self.assertEqual(actions, [('check',False),('turn',1000)])
+
+    def test_the_turn_that_uncovers_the_phone_follows_the_rate(self):
+        """电话被角色挡住时左转 5.2 度，每个单位转多少度不同，发的单位也不同。"""
+        with patch.object(hotel.hotel_special,'event_target',side_effect=lambda f,t:
+                          ('转镜头露出事件电话','phone_peek') if f[0]=='hidden' else None):
+            for self.rate, units in ((.00124,-4194), (.0062,-839), (.0261,-199)):
+                with self.subTest(rate=self.rate):
+                    _, actions = self.simulate([scene('hidden',(7,8),'I')]*3+[scene('paid',(7,8),'I')], enable_step_turn=True)
+                    self.assertEqual(actions, [('check',True),('turn',units)])
 
     def test_a_lost_key_at_the_phone_is_pressed_again_until_the_talk_starts(self):
         special = hotel.hotel_special

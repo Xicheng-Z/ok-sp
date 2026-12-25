@@ -4,7 +4,7 @@ from dataclasses import replace
 from time import monotonic, sleep
 
 from src import log_overlay
-from src.daily_flow import battle_mode
+from src.daily_flow import battle_mode, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.key_runtime import check_key_runtime
@@ -182,8 +182,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     door_kind = None  # 正跟着走的是哪种门，进房后用来认补给房和第四层精英房
     walked_in = False  # 这间房是这一趟从门走进来的
     passes = 0
-    step_turn = getattr(native, 'hotel_turn_step', None)
-    use_step_turn = callable(step_turn)
+    use_step_turn = callable(getattr(native, 'hotel_turn_step', None))
     retries = {}
     last_sent = {}
     register_stuck_frames = 0
@@ -213,6 +212,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     speedrun_confirmed = False
     phone_miss_since = None
     phone_nudges = 0
+    turn_checked = False  # 这间房转视角找电话之前，核对过转角
     event_room = None  # 随机事件的对白已经开始过的房间
     in_shop_room = False
     check_shop = False  # 没跟着门标进来，选门前才需要认补给房
@@ -338,6 +338,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
         eyes = DoorEyes(lambda: frame, task)
         eyes()
         return eyes.shop
+
+    def room_picture():
+        """量转角用的新画面；看不到这间房的房号时为 None。"""
+        frame, _ = sample()
+        return frame if hotel_door.room_evidence(frame, task)[0] == run.room else None
 
     def walk():
         onward = run.room and (run.room[0]+1, run.room[1])
@@ -783,6 +788,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 last_reenter_room = room
             phone_miss_since = None
             phone_nudges = 0
+            turn_checked = False
             supplied = False
             reward_misses = 0
             reward_done = False
@@ -1277,11 +1283,15 @@ def run_hotel(task, native, lease, journal, receipt=None):
             supply()
             changed = monotonic()
             continue
+        elif target in ('phone_peek', 'phone_left', 'phone_right') and not turn_checked:
+            turn_checked = True
+            turn_rate.ready(native, room_picture, guard, task.sleep)
+            continue  # 用了一两秒，重新看过再转
         elif target == 'phone_peek':
             phone_nudges += 1
             phone_miss_since = None
             task.info_set('旅馆事件', f'电话被遮挡，左转镜头露出图标（{phone_nudges}/4）')
-            step_turn(-420, guard)
+            native.view_turn(turn_rate.TURN.units(-5.2), guard)
             task.sleep(.22)
         elif target in ('phone_a','phone_d'):
             phone_miss_since = None
@@ -1290,7 +1300,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         elif target in ('phone_left', 'phone_right'):
             phone_miss_since = None
             offset,_ = hotel_special.phone_marker(current)
-            step_turn(max(-700,min(700,round(offset*2.5))),guard)
+            native.view_turn(turn_rate.TURN.units(max(-8.7, min(8.7, offset*.031))), guard)
             task.sleep(.18)
         elif target == 'event_step':
             phone_miss_since = None

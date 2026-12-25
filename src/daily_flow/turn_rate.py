@@ -4,6 +4,7 @@
 停手也不恢复（12-25 实机：灵敏度 5 时每单位 .0062 度，手动过以后 .0261 度）。所以先用 calm 让它恢复，再当场量。"""
 from math import cos, radians, sin
 import time
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -125,6 +126,39 @@ def measure(native, picture, guard, wait=time.sleep, *, steady=True):
     if steady and not TURN.usual:
         TURN.settled.append(TURN.value)
     return True
+
+
+def ready(native, picture, guard, wait=time.sleep):
+    """要开始转视角前站着核对一次：按记着的比例转 3 度再转回来，对得上就接着用；变成了量定过的另一种，就改用那一种，
+    不去恢复；都不是，或者还没量过，就 measure。
+
+    参数同 measure。页面被挡住就不再量。量不出来返回 False。不管结果怎样，视角都转回原处。"""
+    before, sent = picture(), 0
+    if before is None:
+        return False
+
+    def turn(units, guard):
+        nonlocal sent
+        native.view_turn(units, guard)
+        sent += units
+
+    if TURN.known:
+        units = TURN.units(3)
+        turn(units, guard)
+        wait(SETTLE)
+        after = picture()
+        turn(-units, guard)
+        wait(SETTLE)
+        if after is None:
+            return False
+        angle = turned(before, after)
+        if angle is not None and (abs(angle-3) < 1 or TURN.learn(units, angle) and TURN.usual):
+            return True
+    good = measure(SimpleNamespace(view_turn=turn), picture, guard, wait)
+    if sent:        # 量到一半页面被挡住，刚才那一下还没转回来
+        native.view_turn(-sent, guard)
+        wait(SETTLE)
+    return good
 
 
 def _probe(native, picture, guard, wait):

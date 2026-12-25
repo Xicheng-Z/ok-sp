@@ -17,7 +17,7 @@ import time
 
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
-from src.daily_flow.camera_turn import check_run, check_view_turn, turn
+from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
@@ -699,10 +699,7 @@ class ChildInputBase:
         return True
 
     def training_turn(self, direction, guard, *, divisor=1):
-        # 和 LiveInput.training_turn 一样
-        step = {"left": -1000, "right": 1000, "left_small": -1000, "right_small": 1000,
-                "left_edge": -3000, "right_edge": 3000,
-                "left_far": -3000, "right_far": 3000}.get(direction)
+        step = training_units(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
             raise RuntimeError("历练视角方向、步长或尺寸不明")
         turn(self, round(step / divisor), guard)
