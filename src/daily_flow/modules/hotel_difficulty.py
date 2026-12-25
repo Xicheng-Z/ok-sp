@@ -2,6 +2,7 @@
 
 import numpy as np
 
+LEVELS = '辉煌岁月', '窃语与秘辛', '摩登时代'
 MODE = '旅馆难度'
 OFFSET = 'X（降低档数）'
 TIERS = ('I', 'II', 'III', 'IV', 'V')

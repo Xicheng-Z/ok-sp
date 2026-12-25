@@ -9,7 +9,7 @@ from src.daily_flow.modules import hotel_difficulty as difficulty
 from src.daily_flow.modules.training_reward_vision import f_prompt, hud_key
 
 HOTEL = '希尔伯特旅馆'
-LAYER = '辉煌岁月层级'
+LAYER = difficulty.LEVELS[0] + '层级'
 TODO_TITLE = '待办事项'
 START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
 NO_TEAM = '配置阵容·难度'  # 目标档位还没配队
@@ -314,6 +314,19 @@ def entry_action(frame, task, hit):
                                 tab_key=lambda: hud_key(frame, _features(task), 'hud_tab'))
     if mode and mode[0] == 'world':
         return '打开主菜单', 'esc'
+    return None
+
+
+def other_level(frame, task):
+    """停在另外两个层级里时返回层级名：登记页左上和右上都写着它，或者房间左上角的「进度」下面写着它。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    header, room = _text(frame, task, (100,29,297,98)), _text(frame, task, (30,108,395,281))
+    for name in difficulty.LEVELS[1:]:
+        if ('进度' in room and name+'层级' in room
+                or HOTEL in header and name+'层级' in header
+                and _text(frame, task, (1430,97,1650,138)) == name+'层级'):
+            return name
     return None
 
 

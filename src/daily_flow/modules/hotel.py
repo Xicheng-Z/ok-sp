@@ -718,6 +718,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     def stop_reason(frame, raw, tier, cards=None):
         if cards:
             return hotel_special.SOUVENIR_STOP if cards == '纪念品' else None
+        if not run.room and (other := hotel_entry.other_level(frame, task)):
+            return f'现在选的是「{other}」层级，助手还不会打。请换到「辉煌岁月」再启动。'
         if raw is not None and expected is not None and tier not in (None, expected):
             # 同房已核实 IV 时，贴门或背景图标干扰下 OCR 易漏掉细竖线 I 把 IV 误读成 V。
             if authorized and run.room == raw and expected == 'IV' and tier == 'V':

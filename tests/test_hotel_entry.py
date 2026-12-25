@@ -182,6 +182,21 @@ class HotelEntryTests(unittest.TestCase):
         with patch.object(entry,'entry_action',return_value=('续订客房',(1742,988))):
             self.assertFalse(outside())
 
+    def test_the_other_two_levels_are_told_apart(self):
+        read = lambda: entry.other_level(self.frame, self.task)
+        for name in difficulty.LEVELS:
+            other = None if name == '辉煌岁月' else name
+            with self.subTest(name):
+                self.registration()
+                self.words.update({(100,29,297,98): entry.HOTEL+name+'层级', (1430,97,1650,138): name+'层级'})
+                self.assertEqual(read(), other)
+                self.words[(1430,97,1650,138)] = '辉煌岁月层级'  # 正在换页，两处写的不一样
+                self.assertIsNone(read())
+                self.words = {(30,108,395,281): f'进度1/8{name}层级难度I'}
+                self.assertEqual(read(), other)
+                self.words = {(30,108,395,281): name+'层级'}
+                self.assertIsNone(read())
+
     def test_register_uses_highlight_and_title_not_cursor_or_particles(self):
         self.registration(2)
         self.assertEqual(self.read(),('选择难度I',(116,959)))

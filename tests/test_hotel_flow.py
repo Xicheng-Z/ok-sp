@@ -239,6 +239,15 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate([empty]*3+[door, empty, door, empty]+[scene('paid')]*2, count=1)
         self.assertEqual(actions, [])
 
+    def test_unknown_level_stops_at_once_with_a_clear_sentence(self):
+        """停在另外两个层级里启动：两眼都看到就停，不再干等 30 秒，也不点任何东西。"""
+        with patch.object(hotel.hotel_entry, 'other_level', side_effect=lambda f, *a: '摩登时代' if f[0] == 'modern' else None):
+            msg, actions = self.simulate([scene('modern')])
+            self.assertEqual((msg, actions), ('现在选的是「摩登时代」层级，助手还不会打。请换到「辉煌岁月」再启动。', []))
+            self.assertLess(self.taken[-1], 2)
+            msg, _ = self.simulate([scene('modern'), scene('unknown')], count=1)
+            self.assertNotIn('摩登时代', msg)
+
     def test_stop_hands_raw_frame_to_task_screenshot(self):
         """ok-script 保存时会经 blur_area 模糊；这里交原始帧，不做预处理。"""
         paid = scene('paid')
