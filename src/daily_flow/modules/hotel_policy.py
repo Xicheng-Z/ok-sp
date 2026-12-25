@@ -64,6 +64,10 @@ def migrate_config(raw: dict, config: dict) -> list[str]:
         config[TRACK] = '通用'
         if TRACK in raw:
             notes.append(f'「{TRACK}」({bad_track!r}) 修正为 {"通用"!r}')
+    if '自动使用免费刷新' in raw and '自动刷新三选一' not in raw:
+        config['自动刷新三选一'] = False
+        config.pop('自动使用免费刷新', None)
+        notes.append('「自动使用免费刷新」迁移为「自动刷新三选一」（默认关闭，单次消耗 20 入住招待券）')
     return notes
 
 

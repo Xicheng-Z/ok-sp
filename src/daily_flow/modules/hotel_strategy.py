@@ -37,7 +37,8 @@ from src.daily_flow.modules.hotel_catalog import (
 )
 
 CFG_SMART_CARDS = '旅馆智能选卡'
-CFG_AUTO_REFRESH = '自动使用免费刷新'
+CFG_AUTO_REFRESH = '自动刷新三选一'
+LEGACY_AUTO_REFRESH = '自动使用免费刷新'
 _PICKED_BONUSES = (2.0, 1.0, 0.5)
 _HIGH_RISK_CURIOS = frozenset(('金枝之剪', '藏匿的尖刺'))
 _PROTECT_NOTES = ('可重塑↑', '熔铸:', '绑定:', '联动:', '配礼宾', '配炼金药', '配双重灼烧', '配强运纸牌', '配噩梦侵蚀', '配加护勋章', '配幸运吊坠')
@@ -566,6 +567,9 @@ def should_refresh(
     team: TeamState | None = None,
     *,
     free_left: int = 0,
+    cost: int = 0,
+    tickets: int | None = None,
+    max_cost: int = 50,
     refresh_used: int = 0,
     max_refreshes: int = 3,
     priority: Iterable[str] = (),
@@ -575,15 +579,23 @@ def should_refresh(
     owned: Iterable[str] = (),
     preferred_track: str = '通用',
 ) -> RefreshDecision:
-    """判定当前三选一页面是否值得消耗「免费刷新」重抽。
+    """判定当前三选一页面是否值得消耗「刷新」（实测单次 20 入住招待券，剩余 3/3）重抽。
 
-    只在确定有免费次数且三张牌都精确识别时才允许刷新；
+    护栏：剩余次数 >= 1、未达本页刷新上限、费用 <= max_cost 且余额足够（付费时）；
+    持有「挥金如土」（每 10 张招待券 +1% 终伤）时不花券刷新；三张牌未全精确识别时不盲刷；
     命中优先牌名、重塑/熔铸/跨卡联动/催化剂强绑定、队伍专属卡或给/刷礼宾卡纪念品时绝不刷。
     """
     if free_left <= 0:
-        return RefreshDecision(False, '无免费刷新次数')
+        return RefreshDecision(False, '无剩余刷新次数')
     if refresh_used >= max_refreshes:
         return RefreshDecision(False, f'已达本页刷新上限({max_refreshes})')
+    if cost > 0:
+        if cost > max_cost:
+            return RefreshDecision(False, f'刷新费用 {cost} 超过上限 {max_cost}')
+        if tickets is not None and tickets < cost:
+            return RefreshDecision(False, f'招待券不足({tickets} < {cost})')
+        if '挥金如土' in set(owned):
+            return RefreshDecision(False, '持有「挥金如土」，保留招待券不刷新')
     if not names or len(names) != 3 or kind not in ('催化剂', '礼宾卡', '纪念品'):
         return RefreshDecision(False, '三选一候选不完整，不盲刷')
 

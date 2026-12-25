@@ -44,7 +44,7 @@ class HotelTask(CombatTask):
         # 旅馆沿用专用的闪避开关和识别适配；普攻、格挡、闪避默认开启，开场锁敌默认关闭。
         self.default_config[combat.HOTEL_DODGE] = True
         self.default_config[hotel_strategy.CFG_SMART_CARDS] = True
-        self.default_config[hotel_strategy.CFG_AUTO_REFRESH] = True
+        self.default_config[hotel_strategy.CFG_AUTO_REFRESH] = False
         self.default_config[combat.OPTIONAL['parry']] = True
         self.default_config['总超时（秒）'] = 1800
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 5400}
@@ -76,7 +76,7 @@ class HotelTask(CombatTask):
                 hotel_roster.CFG_LINEUP: '按 1~4 号位填写角色名，留空则自动选人。',
                 hotel_roster.CFG_AUTO_REGISTER: '关闭后选完人停在「选择角色」页。',
                 hotel_strategy.CFG_SMART_CARDS: '关闭后退回默认槽位，不跑三档评分与联动。',
-                hotel_strategy.CFG_AUTO_REFRESH: '有免费次数且三张低分/不搭时刷新（待接按钮识别）。',
+                hotel_strategy.CFG_AUTO_REFRESH: '低分/不搭时自动刷新（单次消耗 20 招待券）。',
                 hotel_policy.TRACK: '偏向普攻/技能/绝技催化剂，选定后强绑定契合礼宾卡与纪念品。',
                 hotel_policy.WISHLIST: '逗号分隔，置顶优先于三档策略与联动评分。',
                 combat.HOTEL_DODGE: '核对战斗中的中央 Shift 和闪避提示。',
@@ -97,9 +97,8 @@ class HotelTask(CombatTask):
                     '（如点燃苦艾/弹奏竖琴↔双重灼烧、秘银重盾↔秘银鸢盾），并始终避开下行债券/贪婪之口等负面纪念品。'
                 ),
                 hotel_strategy.CFG_AUTO_REFRESH: (
-                    '仅在确认有免费刷新次数且三张全避雷、低分或与当前伤害类型偏向不匹配时触发；'
-                    '命中优先牌名、重塑/熔铸/跨卡联动/催化剂绑定、专属卡或秘密雪克杯/警用餐盒时绝不刷。'
-                    '（待补实机三选一刷新按钮截图并接入识别后自动生效。）'
+                    '默认关闭。开启后在三选一页面三张全避雷、低分或与伤害类型偏向不匹配时点击「刷新」（实测单次消耗 20 入住招待券，上限 3 次）；'
+                    '余额不足、持有「挥金如土」、未全识别，或命中优先牌名、重塑/熔铸/联动/催化剂绑定、专属卡、秘密雪克杯/警用餐盒时绝不刷。'
                 ),
                 hotel_policy.TRACK: (
                     '只作用于催化剂打分（通用 / 普攻 / 技能 / 绝技）；'

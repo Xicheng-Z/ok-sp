@@ -238,6 +238,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     task._hotel_picked_tags = picked_tags
     task._hotel_owned = owned
     task._hotel_last_choice = None
+    task._hotel_refresh_used = 0
+    task._hotel_refresh_blocked = set()
+    refresh_waiting = None  # (kind, before_names, sent_at)
 
     def get_char_recog():
         nonlocal char_recog
@@ -286,9 +289,22 @@ def run_hotel(task, native, lease, journal, receipt=None):
         log_overlay.alert([GO_ON_NOTE], 5.)
 
     def free_choice(frame, reason):
+        nonlocal refresh_waiting
         souvenir = reason == hotel_special.SOUVENIR_STOP
         if reason and not souvenir:
             return None
+        if refresh_waiting is not None:
+            w_kind, w_names, w_at = refresh_waiting
+            cur_names = (hotel_special.souvenir_names(frame, task) if w_kind == '纪念品'
+                         else hotel_cards.card_names(frame, task, w_kind))
+            if cur_names and tuple(cur_names) != w_names:
+                refresh_waiting = None
+            elif monotonic() - w_at < 2.5:
+                return None
+            else:
+                task._hotel_refresh_blocked.add((w_kind, w_names))
+                refresh_waiting = None
+                task.info_set('旅馆选卡策略', '刷新未生效，改为直接选最优牌')
         reader = hotel_special.free_souvenir if souvenir else hotel_cards.cards_action
 
         def confirmable(kind):
@@ -1121,7 +1137,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         signature = signature_for(frame, raw, tier, action)
         buff_kind = (label[2:] if label.startswith(('选择', '确认'))
                      and label[2:] in hotel_cards.BUFF_KINDS else None)
-        card_action = bool(buff_kind) or label[2:] == '纪念品'
+        card_action = bool(buff_kind) or label in ('选择纪念品', '确认纪念品')
+        refresh_action = label.startswith('刷新') and label[2:] in ('催化剂', '礼宾卡', '纪念品')
         track_once = (run.room is not None or buff_kind is not None or target == 'combat') and not move
         next_group = (buff_kind and label.startswith('选择')
                       and '确认' + label[2:] in run.sent)
@@ -1164,7 +1181,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             4.0 if label == '进入希尔伯特旅馆' else
             2.0
         )
-        if label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
+        if refresh_action:
+            # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
+            track_once = False
+            repeated = False
+        elif label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
             # 同一 NPC 往往连续讲多句台词，只要未进选项/结算，每次按正常点击推进，不按去重吞掉。
             # 页面也会一层套一层，退几层另有上限。
             track_once = False
@@ -1390,7 +1411,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                             hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
                         raise _ChangedBeforeClick
                     guard()
-                if card_action and getattr(native, 'point', None) is not None:
+                if (card_action or refresh_action) and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
                             or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
@@ -1448,6 +1469,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return tuple(s.strip() for s in titles)
                 return None
 
+            if refresh_action:
+                r_kind = label[2:]
+                r_names = (hotel_special.souvenir_names(current, task) if r_kind == '纪念品'
+                           else hotel_cards.card_names(current, task, r_kind))
+                r_key = tuple(r_names or ())
+                task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
+                task._hotel_refresh_blocked.add((r_kind, r_key))
+                refresh_waiting = (r_kind, r_key, monotonic())
+                task.info_set('旅馆选牌', f'{label}（第 {task._hotel_refresh_used} 次）')
+                continue
             if card_action:
                 if not repeated:
                     retries.pop(label, None)
@@ -1471,6 +1502,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
                     if run.pending_choice:
                         task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
+                    task._hotel_refresh_used = 0
+                    task._hotel_refresh_blocked.clear()
+                    refresh_waiting = None
                     run.pending_card = run.pending_names = run.pending_choice = None
             if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
                 event_room = run.room

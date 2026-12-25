@@ -206,9 +206,12 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
 
     def test_should_refresh_rules_and_protection_locks(self):
         sr = hotel_strategy.should_refresh
-        # 无免费次数 / 超上限 / 未全识别：绝不盲刷
+        # 无免费/剩余次数 / 超上限 / 余额不足 / 超费用 / 持挥金如土 / 未全识别：绝不盲刷
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=0).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, refresh_used=3).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=10).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=60, tickets=200).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=200, owned=('挥金如土',)).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '未识别', '贵宾服务礼单'), free_left=1).should_refresh)
         # 必刷：全是陷阱
         d_trap = sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, mode='伤害')
