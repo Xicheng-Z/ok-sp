@@ -8,7 +8,7 @@ import unittest
 
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import hotel_walk as hw
-from src.daily_flow.modules.hotel_walk import ARRIVED, FIGHTS, PASSED, STOP, Door, Look, walk_through, walk_to
+from src.daily_flow.modules.hotel_walk import ARRIVED, FIGHTS, GONE, PASSED, STOP, Door, Look, walk_through, walk_to
 from tests import hotel_walk_sim as sim
 
 
@@ -310,7 +310,7 @@ class InputTest(unittest.TestCase):
                     self.assertIn(step.action, hw.RUNS)
                     self.assertNotEqual(walker.ran, before)
                     self.assertEqual(walker.blocks, 2)
-                self.assertEqual(walker.decide(Look(1.35, 11, here=False)), walker.left)
+                self.assertEqual(walker.decide(Look(1.35, 11, here=False)), walker.unsure or walker.left)
 
     def test_missing_number_without_a_mark_waits_for_a_new_picture(self):
         walker = hw.DoorWalker()
@@ -319,13 +319,13 @@ class InputTest(unittest.TestCase):
         walker.decide(next(looks), walking=True)
         for n, t in ((3, .3), (3, .5), (4, .7)):
             self.assertEqual(walker.decide(Look(t, n, here=False)).action, hw.LOOK)
-        self.assertEqual(walker.decide(Look(.75, 5, here=False)).action, PASSED)
+        self.assertEqual(walker.decide(Look(.75, 5, here=False)).action, GONE)
 
     def test_page_change_releases_keys_and_finishes_within_half_a_second(self):
         looks = self.ahead('战斗门')
         frames = [next(looks), next(looks)]+[Look(n*.13, n, here=False) for n in range(3, 7)]
         end = walk_through(self.native, self.feed(frames), lambda: None, wait=self.waits.append)
-        self.assertEqual(end.action, PASSED)
+        self.assertEqual(end.action, GONE)
         self.assertEqual(self.held, [False, True, True, False, False, False])
         self.assertLessEqual(sum(self.waits), .5)
 
@@ -335,9 +335,29 @@ class InputTest(unittest.TestCase):
             walker.decide(Look(n*.2, n, here=n == 0, full=True))
         self.assertIsNone(walker.done)
 
+    def test_original_number_back_after_a_long_gap_goes_on_with_the_same_walk(self):
+        """房号连着几秒读不出，再读到的还是原来的：记住的门还在，接着走过去，不从头找。"""
+        door, walker = (Door('战斗门', 900, 440, 16),), hw.DoorWalker()
+        looks = [Look(.1, 1, doors=door, full=True), Look(.2, 2, doors=door), *(Look(.2+.15*n, 2+n, here=False) for n in range(1, 5))]
+        see = self.feed(looks)
+        self.assertEqual(walk_through(self.native, see, lambda: None, walker, wait=self.waits.append), walker.unsure)
+        self.assertEqual((self.keyboard.down, walker.done), (set(), None))
+        goal, presses = walker.goal, self.keyboard.presses
+        looks = [Look(6., 40, full=True), *(Look(6.+.1*n, 40+n, doors=door, next=n > 3) for n in range(1, 9)),
+                 *(Look(7.+.15*n, 50+n, here=False) for n in range(4))]
+        end = walk_through(self.native, self.feed(looks), lambda: None, walker, wait=self.waits.append)
+        self.assertEqual((end.action, self.keyboard.presses), (PASSED, presses+1))
+        self.assertIs(walker.goal, goal)
+
     def test_leaving_the_room_passes_a_door_but_not_a_thing(self):
-        end = walk_through(self.native, self.feed(self.ahead('战斗门', here=False)), lambda: None, wait=self.waits.append)
-        self.assertEqual((end.action, self.keyboard.down), (PASSED, set()))
+        """房号变成过下一间，再看不到才是走过去了；从来没变过，就要调用处看是不是真的换了地方。"""
+        for seen_next, action in ((False, GONE), (True, PASSED)):
+            with self.subTest(seen_next=seen_next):
+                self.setUp()
+                looks = [Look(n*.1, n, doors=(Door('战斗门', 900, 440, 16),), full=n == 1, next=seen_next and n in (3, 4), here=n < 5)
+                         for n in range(1, 12)]
+                end = walk_through(self.native, self.feed(looks), lambda: None, wait=self.waits.append)
+                self.assertEqual((end.action, self.keyboard.down), (action, set()))
         end = self.to_thing(self.ahead('补给商店', here=False))
         self.assertEqual((end.action, end.reason, self.keyboard.down), (STOP, '画面换了，没有走到要去的东西旁边，已停下', set()))
 
@@ -349,7 +369,7 @@ class InputTest(unittest.TestCase):
                 self.setUp()
                 looks = [Look(n*.1, n, here=n in here, doors=door if n >= doors else (), full=n <= doors) for n in range(1, 10)]
                 end = walk_through(self.native, self.feed(looks), lambda: None, wait=self.waits.append)
-                self.assertEqual((end.action, self.held, self.keyboard.down), (PASSED, [False]*doors+[True]*(9-doors), set()))
+                self.assertEqual((end.action, self.held, self.keyboard.down), (GONE, [False]*doors+[True]*(9-doors), set()))
 
     def test_frozen_picture_stops_with_the_key_up(self):
         looks = self.ahead('战斗门')

@@ -342,9 +342,12 @@ def run(room, walker=None, limit=25.):
         end, passed = press(world, room.thing.kind, walker, note, limit), world.pressed_f
     else:
         end = hw.walk_through(world, world.see, lambda: None, walker, note, world.advance)
+        while end.action == hw.GONE and not world.through:       # 和旅馆流程一样：还是原来的房号就接着走
+            world.advance(.3)
+            end = hw.walk_through(world, world.see, lambda: None, walker, note, world.advance)
         seconds = world.t
         world.advance(1.)                         # 松键以后还会滑一段；停下时得在门的另一边
-        passed = end.action == hw.PASSED and world.through is not None
+        passed = end.action in (hw.PASSED, hw.GONE) and world.through is not None
     return SimpleNamespace(room=room, passed=passed, reason=end.reason, seconds=round(seconds or world.t, 1),
                            through=world.through, notes=notes, calls=world.calls, path=world.path, walker=walker,
                            violations=world.violations)
