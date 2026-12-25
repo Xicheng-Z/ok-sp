@@ -13,7 +13,7 @@ def cup_states(rounds=1):
     for _ in range(rounds):
         states += [{'page': page} for page in ('beans', 'extras', 'brew', 'foam')] * 5
         states += [{'page': 'beans'}]
-        paid = {'page': 'result', 'layout': 'ready', 'won': True, 'again': (1298, 990), 'exit': None}
+        paid = {'page': 'result', 'layout': 'three', 'won': True, 'again': (1298, 990), 'exit': None}
         paid_done = {'page': 'result', 'layout': 'paid', 'won': True, 'again': (1214, 990), 'exit': (705, 990)}
         states += [paid, dict(paid), paid_done, dict(paid_done)]
     return states
@@ -146,14 +146,20 @@ class IdlePlayerTest(TestCase):
 
 
 class IdleTaskFlowTest(TestCase):
-    def run_idle(self, energy, rounds, first_leave_click_fails=False):
+    def run_idle(self, energy, rounds, first_leave_click_fails=False, partial=None):
         from src.daily_flow.activities import run_activity
 
         task = NS(config={'总超时（秒）': 60, '领取次数': 15}, idle_clear=True,
                   max_claims=15, sleep=Mock(), info_set=Mock())
+        if partial is not None:
+            task.config.update({'消耗模式': '部分', '部分领取次数': partial})
         win = NS(hwnd=1)
         task.executor = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
-        task.ocr = Mock(side_effect=lambda **kw: [NS(name='退出' if task._energy < 20 else '重新挑战')])
+        def button(**kwargs):
+            done = task._energy < 20 or (partial and energy - task._energy == partial * 20)
+            return [NS(name='退出' if done else '重新挑战')]
+
+        task.ocr = Mock(side_effect=button)
         frames = cup_states(rounds)
         index = [0]
         frame = np.zeros((1080, 1920, 3), np.uint8)
@@ -178,6 +184,8 @@ class IdleTaskFlowTest(TestCase):
         task._native = native
 
         def fake_step(player, frame, task_, hit):
+            if type(player) is coffee.Player:
+                return {'page': 'list'}
             if index[0] >= len(frames):
                 raise AssertionError('超出行程帧序列')
             state = frames[index[0]]
@@ -195,6 +203,9 @@ class IdleTaskFlowTest(TestCase):
 
         with patch.object(coffee.Player, 'step', fake_step), \
              patch.object(coffee_business, 'end_step', side_effect=end_step), \
+             patch('src.daily_flow.activities.unique_hit', return_value=None), \
+             patch.object(coffee_reward, 'balance', side_effect=lambda *a: task._energy), \
+             patch.object(coffee_idle, 'skip_point', return_value=(622, 990)), \
              patch.object(coffee_reward, 'read_reward', reward_read), \
              patch.object(coffee_reward, 'claim_once', side_effect=claim):
             status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
@@ -204,9 +215,9 @@ class IdleTaskFlowTest(TestCase):
     def test_five_cups_then_exit_and_final_exit(self):
         status, native, task = self.run_idle(31, 1)
         labels = [call.args[0] for call in native.click_client.call_args_list]
-        self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result'])
-        self.assertEqual(native.click_client.call_args_list[-1].args[1], (705, 990))
-        self.assertEqual(native.send_reward_esc.call_count, 1)
+        self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
+        self.assertEqual(native.click_client.call_args_list[-2].args[1], (705, 990))
+        self.assertEqual(native.send_reward_esc.call_count, 2)
         self.assertIn('已核验领取 1/15', status)
         self.assertIn('11/300', status)
         self.assertEqual(task._energy, 11)
@@ -215,7 +226,7 @@ class IdleTaskFlowTest(TestCase):
         status, native, task = self.run_idle(31, 1, first_leave_click_fails=True)
         labels = [call.args[0] for call in native.click_client.call_args_list]
         self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_leave',
-                                  'activity_idle_confirm', 'activity_result'])
+                                  'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
         self.assertIn('已核验领取 1/15', status)
         self.assertEqual(task._energy, 11)
 
@@ -223,16 +234,82 @@ class IdleTaskFlowTest(TestCase):
         status, native, task = self.run_idle(51, 2)
         labels = [call.args[0] for call in native.click_client.call_args_list]
         self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result',
-                                  'activity_idle_leave', 'activity_idle_confirm', 'activity_result'])
+                                  'activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
         self.assertEqual(native.click_client.call_args_list[2].args[1], (1214, 990))
-        self.assertEqual(native.click_client.call_args_list[-1].args[1], (705, 990))
-        self.assertEqual(native.send_reward_esc.call_count, 2)
+        self.assertEqual(native.click_client.call_args_list[-2].args[1], (705, 990))
+        self.assertEqual(native.send_reward_esc.call_count, 3)
         self.assertIn('已核验领取 2/15', status)
         self.assertIn('11/300', status)
         self.assertEqual(task._energy, 11)
 
 
+    def test_partial_stops_with_energy_left(self):
+        status, native, task = self.run_idle(191, 2, partial=2)
+        self.assertIn('已核验领取 2/2', status)
+        self.assertIn('已点击退出确认', status)
+        self.assertEqual(task._energy, 151)
+        self.assertEqual(native.send_reward_esc.call_count, 3)
+
+    def test_low_balance_skips_without_claim(self):
+        for energy in (0, 19):
+            status, native, task = self.run_idle(energy, 1)
+            self.assertIn('已核验领取 0/15', status)
+            self.assertIn('已点击退出确认', status)
+            self.assertEqual(task._energy, energy)
+            self.assertEqual(native.click_client.call_args_list[-2].args[1], (622, 990))
+            self.assertEqual(native.send_reward_esc.call_count, 2)
+
+    def test_exact_cost_is_claimed(self):
+        status, _, task = self.run_idle(20, 1)
+        self.assertIn('已核验领取 1/15', status)
+        self.assertEqual(task._energy, 0)
+
+    def test_skip_requires_balance_and_exact_button(self):
+        hit = Mock(return_value=(622, 990))
+        with patch.object(coffee_reward, 'result_view', return_value={'layout': 'three'}), \
+             patch.object(coffee_reward, 'balance', return_value=19), \
+             patch.object(coffee_idle, 'read_region_words', return_value=('跳过并退出',)) as words:
+            self.assertEqual(coffee_idle.skip_point(None, None, hit, 19), (622, 990))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 18))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 20))
+            words.return_value = ('领取奖励',)
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 19))
+
+    def test_unknown_list_or_dialog_stops_without_confirming(self):
+        for page in ('unknown', 'list'):
+            task, native = Mock(), Mock(point=None)
+            with patch.object(coffee.Player, 'step', return_value={'page': page}), \
+                 patch.object(coffee_business, 'end_step', return_value={'page': 'transition'}):
+                result = coffee_idle.finish(task, native, NS(assert_clear=Mock()), Mock(), lambda f: lambda *a: None, Mock())
+            self.assertIn('未确认', result)
+            self.assertEqual(native.send_reward_esc.call_count, int(page == 'list'))
+            native.click_client.assert_not_called()
+
+
 class ClaimBudgetTest(TestCase):
+    def test_partial_authorization(self):
+        from src.daily_flow.reward_budget import idle_limit
+        self.assertEqual(idle_limit({'领取次数': 15}), 15)
+        for value in (True, 0, 16, -1, '2', None):
+            self.assertEqual(idle_limit({'消耗模式': '部分', '部分领取次数': value}), 0)
+        self.assertEqual(idle_limit({'消耗模式': '错误'}), 0)
+        self.assertEqual(idle_limit({'消耗模式': '部分', '部分领取次数': 2}), 2)
+
+
+    def test_partial_rejects_excess_budget_before_input(self):
+        task = NS(config={'消耗模式': '部分', '部分领取次数': 1}, idle_clear=True, max_claims=15)
+        native = Mock()
+        self.assertEqual(coffee_reward.claim_once(task, native, None, None, None, None, 40), 0)
+        native.click_client.assert_not_called()
+
+    def test_skip_rechecks_after_hover(self):
+        native = NS(point=(618, 990), send_reward_esc=Mock())
+        native.click_client = lambda action, point, guard: guard()
+        with patch.object(coffee_idle, 'skip_point', side_effect=[(618, 990), (618, 990), None]):
+            with self.assertRaisesRegex(RuntimeError, '停止点击'):
+                coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(), Mock(), Mock(), skip_energy=19)
+        native.send_reward_esc.assert_not_called()
+
     def test_idle_task_only_allows_fifteen_claims(self):
         from src.daily_flow.reward_budget import claim_allowed
         config = {'领取次数': 15}
@@ -247,8 +324,10 @@ class ClaimBudgetTest(TestCase):
         self.assertEqual(task.title, '速清空闲行程')
         self.assertIsInstance(task.player(), coffee_idle.IdlePlayer)
         self.assertTrue(task.idle_clear)
-        self.assertEqual(task.default_config['领取次数'], 15)
-        self.assertTrue(task.config_type['领取次数']['hidden'])
+        self.assertEqual(task.default_config['消耗模式'], '全部')
+        self.assertEqual(task.config_type['消耗模式']['options'], ['全部', '部分'])
+        self.assertEqual(task.default_config['部分领取次数'], 1)
+        self.assertNotIn('领取次数', task.default_config)
         self.assertEqual(task.default_config['总超时（秒）'], 3600)
         self.assertNotIn('通关后进入下一关', task.default_config)
         self.assertNotIn('末关额外次数', task.default_config)

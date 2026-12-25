@@ -187,12 +187,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     latest = None
     deadline = started + time_limit
     if idle_clear:
+        from src.daily_flow.modules import coffee_idle
+        from src.daily_flow.reward_budget import idle_limit
+        idle_mode = task.config.get('消耗模式', '全部')
         repeats, marked_last, advance = 0, False, False
     else:
         repeats = int(task.config['末关额外次数'])
         marked_last = task.config['当前关为末关'] is True
         advance = task.config['通关后进入下一关'] is True
-    count = task.config.get('领取次数', 0)
+    count = idle_limit(task.config) if idle_clear else task.config.get('领取次数', 0)
+    if idle_clear and not count:
+        return '速清消耗模式或部分领取次数无效'
     max_count = getattr(task, 'max_claims', 10) if idle_clear else 10
     advanced = getattr(task, 'vine_retry', {})
     reread_limit = advanced.get('红藤重新识别次数', 3)
@@ -312,7 +317,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
 
     def guard(holding=False):
         lease.assert_valid()
-        if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
+        if idle_clear:
+            if task.config.get('消耗模式', '全部') != idle_mode or idle_limit(task.config) != count:
+                raise RuntimeError('领取次数已变更，停止本轮')
+        elif type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
             raise RuntimeError('领取次数已变更，停止本轮')
         if mode == 'vine' and advancing:
             from src.daily_flow.modules.vine import continue_paid, skip_to_next
@@ -868,13 +876,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return reward.read_reward(sample, task, matcher(sample), **kwargs)
 
                 if idle_clear:
-                    pending_reward = reward_frame()
-                    if (pending_reward is not None and pending_reward.state == 'ready'
-                            and pending_reward.energy < reward.COST):
-                        # 可能从别的入口接着清尾：余额已不足一笔，不再领奖，直接退出。
-                        task.info_set('空闲行程', f'{pending_reward.energy}/300')
-                        return (f'到达结算页，未领取。本轮核验消耗 0 点空闲行程；空闲行程 '
-                                f'{pending_reward.energy}/300 已不足 {reward.COST}，未点击')
+                    energy = reward.balance(frame, task)
+                    if energy is not None and energy < reward.COST and state.get('layout') in ('two', 'three'):
+                        task.info_set('剩余空闲行程', f'{energy}/300')
+                        end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard, skip_energy=energy)
+                        return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
+                                f'剩余 {energy}/300，{end}')
                 budget = (count-completed) * reward.COST
                 # 红藤：已提交待核验时补上此前的已核验数，不把本笔计为零消耗（#66）。
                 uncertain = reward.RewardUncertain if mode == 'vine' else ()
@@ -900,7 +907,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
                                 '未读到剩余空闲行程，已停止')
                     task.info_set('剩余空闲行程', f'{idle_after_energy}/300')
-                    idle_finished = idle_after_energy < reward.COST
+                    idle_finished = idle_after_energy < reward.COST or completed == count
                 if mode == 'vine':
                     from src.daily_flow.modules.vine import continue_paid
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task))
@@ -909,9 +916,6 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if completed == count and not (idle_clear and idle_finished):
                     if mode == 'vine':
                         task.vine_paid_receipt = False
-                    if idle_clear:
-                        return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}；'
-                                f'但未确认空闲行程不足 {reward.COST}，已停止')
                     return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}'
                 # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
                 previous = None
@@ -1272,8 +1276,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             previous = None
             if page == 'result':
                 if idle_clear and idle_finished:
-                    return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}；'
-                            f'空闲行程 {idle_after_energy}/300 已不足 {reward.COST}，已点击退出')
+                    end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard)
+                    return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
+                            f'剩余 {idle_after_energy}/300，{end}')
                 if mode == 'vine':
                     task.vine_hand_count = None
                     task.vine_paid_receipt = False

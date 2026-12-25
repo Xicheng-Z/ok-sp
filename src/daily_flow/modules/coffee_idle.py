@@ -1,15 +1,88 @@
-"""咖啡工坊·速清空闲行程：每轮做满五杯就提前退出、领奖并重开，直到空闲行程不足 20。"""
+"""咖啡工坊·速清空闲行程：每轮做满五杯就提前退出、领奖并重开，达到指定次数或不足 20 时退出。"""
 from time import monotonic
 
-from src.daily_flow.modules import coffee_business
+from src.daily_flow.modules import coffee_business, coffee_reward
 from src.daily_flow.modules.coffee import Player
+from src.daily_flow.ocr import read_region_words
+from src.daily_flow.reward_budget import IDLE_MAX_CLAIMS as MAX_CLAIMS
 
 TARGET_CUPS = 5
-MAX_CLAIMS = 15  # 300 点空闲行程最多能领 15 次；具体次数以实际余额为准。
 FAST_TAP_SECONDS = .07
 FAST_TAP_INTERVAL = .10
 MAX_LEAVE_CLICKS = 4
 LEAVE_RETRY_SECONDS = .35
+
+
+def skip_point(frame, task, hit, energy):
+    if type(energy) is not int or not 0 <= energy < coffee_reward.COST:
+        return None
+    view = coffee_reward.result_view(frame, task, hit)
+    if not view or view['layout'] not in ('two', 'three') or coffee_reward.balance(frame, task) != energy:
+        return None
+    point = hit('coffee_skip', 520, 945, 795, 1040, .85)
+    if point and 520 <= point[0] <= 795 and 956 <= point[1] <= 1022:
+        x, y = point
+        if read_region_words(frame, task, x-110, y-34, x+110, y+34) == ('跳过并退出',):
+            return point
+
+
+def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=None):
+    # 结算后只在营业列表按一次 Esc，只确认咖啡专用对话框。
+    def observe(check):
+        frame = read_frame()
+        return check(frame, task, matcher(frame))
+
+    def stable(check):
+        previous = None
+        for _ in range(24):
+            current = observe(check)
+            if current and current == previous:
+                return current
+            previous = current
+            task.sleep(.2)
+
+    def click(action, check, point):
+        def verify():
+            guard()
+            if getattr(native, 'point', None) is not None and observe(check) != point:
+                raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
+            guard()
+
+        journal.assert_clear()
+        native.click_client(action, point, verify)
+
+    if skip_energy is not None:
+        def skip(frame, task, hit):
+            return skip_point(frame, task, hit, skip_energy)
+
+        point = stable(skip)
+        if not point:
+            return '未确认跳过并退出'
+        click('activity_result', skip, point)
+        task.info_set('当前操作', '跳过并退出')
+
+    def listing(frame, task, hit):
+        return (not hit('coffee_complete', 839, 151, 1080, 244, .90)
+                and Player().step(frame, task, hit).get('page') in ('list', 'select'))
+
+    if not stable(listing):
+        return '未确认营业列表'
+    journal.assert_clear()
+    guard()
+    native.send_reward_esc(lambda: guard(holding=True))
+    task.info_set('当前操作', '退出咖啡工坊')
+
+    def confirm(frame, task, hit):
+        state = coffee_business.end_step(frame, task, 'leave')
+        if state.get('page') == 'end':
+            return state['click']
+
+    point = stable(confirm)
+    if not point:
+        return '未确认退出提示'
+    click('activity_idle_confirm', confirm, point)
+    task.info_set('当前操作', '已点击退出确认')
+    return '已点击退出确认'
 
 
 class IdlePlayer(Player):
@@ -84,7 +157,8 @@ class IdlePlayer(Player):
         page = state.get('page')
         if page in ('list', 'select'):
             # 速清只刷固定 20 行程奖励的「理论与实践」，不能沿用列表里别的已选关卡。
-            wanted = coffee_business.business(frame, task, hit, coffee_business.DAILY)
+            wanted = coffee_business.business(
+                frame, task, lambda key, *args: hit('coffee_' + key, *args), coffee_business.DAILY)
             if wanted.get('page') in ('list', 'select'):
                 state = wanted
                 page = state['page']

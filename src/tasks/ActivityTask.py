@@ -42,7 +42,7 @@ class _ActivityTask(stop_outcome.StopReport, BaseTask):
         with acquire_window_lease() as lease:
             self.note_start(journal)
             count = self.config.get(CLAIMS)
-            if type(count) is int and 0 < count <= 10:
+            if getattr(self, 'idle_clear', False) is True or (type(count) is int and 0 < count <= 10):
                 journal = journal.for_module(self.mode)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
@@ -86,7 +86,7 @@ class CoffeeTask(_ActivityTask):
 
 
 class CoffeeIdleTask(_ActivityTask):
-    """五杯一轮提前结算，循环消耗空闲行程直到不足 20。"""
+    """五杯一轮提前结算，按余额或指定次数消耗空闲行程。"""
     title, mode = '速清空闲行程', 'coffee'
     player = coffee_idle.IdlePlayer
     start_page = '大世界、主菜单或咖啡工坊'
@@ -96,17 +96,19 @@ class CoffeeIdleTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        for key in (NEXT, LAST, EXTRA):
+        for key in (CLAIMS, NEXT, LAST, EXTRA):
             self.default_config.pop(key, None)
             self.config_type.pop(key, None)
-        # 次数由余额动态决定；隐藏上限只用于复用通用的已核验领取预算。
-        self.default_config[CLAIMS] = coffee_idle.MAX_CLAIMS
-        self.config_type[CLAIMS] = {'min': coffee_idle.MAX_CLAIMS, 'max': coffee_idle.MAX_CLAIMS, 'hidden': True}
+        self.default_config.update({'消耗模式': '全部', '部分领取次数': 1})
+        self.config_type['消耗模式'] = {'options': ['全部', '部分'], 'sub_configs': {'部分': ['部分领取次数']}}
+        self.config_type['部分领取次数'] = {'min': 1, 'max': coffee_idle.MAX_CLAIMS}
+        self.config_description['消耗模式'] = '每次消耗 20 点空闲行程。全部持续到不足 20 点，部分按次数上限领取。'
+        self.config_description['部分领取次数'] = '每次消耗 20 点，余额不足时提前退出。'
         self.default_config[TIMEOUT] = 3600
         self.config_type[TIMEOUT] = {'min': 30, 'max': 7200}
-        self.description = '从大世界、主菜单或咖啡工坊启动，每轮做满 5 杯后提前结束、领取奖励并重新挑战，直到空闲行程不足 20 再退出。'
-        self.instructions = ('任务会自行走到咖啡工坊。每轮只做 5 杯，提前结束经营并核验一次 20 点空闲行程领奖；'
-                             '到账后重新挑战，余额不足 20 时点退出。按住 F10 停止。')
+        self.description = '每轮做满 5 杯后提前结算，每次消耗 20 点空闲行程。默认消耗全部，也可按次数领取。'
+        self.instructions = ('从大世界、主菜单或咖啡工坊启动。每轮核验到账后再继续，达到指定次数或不足 20 点时退出。'
+                             '按住 F10 停止。')
         self.config_description[TIMEOUT] = '整轮上限，含导航和多轮五杯；默认 3600 秒。'
 
     def describe(self, outcome, info, run):
