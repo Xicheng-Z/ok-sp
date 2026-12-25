@@ -29,7 +29,7 @@ class LobbyTests(unittest.TestCase):
         self.task = NS(config={}, sleep=lambda n: None)
         self.native = NS(point=None, click_client=self.click)
         self.here, self.dots, self.actions = 'lobby', set(), []
-        self.mode, self.popups, self.hint = '', 0, '点击空白区域关闭'
+        self.mode, self.popups, self.hint, self.flash = '', 0, '点击空白区域关闭', 0
         self.enterContext(patch.object(hotel_entry, '_text', self.text))
         self.enterContext(patch.object(free, '_text', self.text))
 
@@ -48,6 +48,9 @@ class LobbyTests(unittest.TestCase):
 
     def read(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
+        if self.flash:
+            self.flash -= 1
+            return frame
         if self.here == 'got':
             frame[225:245, 915:1005] = GOLD
             return frame
@@ -81,6 +84,8 @@ class LobbyTests(unittest.TestCase):
             self.away = True
         if self.mode == 'changed' and point in CELLS.values():
             self.here = 'other'
+        if self.mode == 'flash':
+            self.flash = 2
         check()
         self.actions.append(point)
         if point == free.CORNER:
@@ -268,6 +273,13 @@ class LobbyTests(unittest.TestCase):
             self.collect()
         self.assertEqual(self.actions, [free.ENTRIES[POINTS]])
         self.assertTrue(self.journal.for_module(POINTS).has_pending())
+
+    def test_button_lighting_up_under_the_cursor_is_read_again(self):
+        """12-25 实机：光标落到「辉煌岁月层级」上，按钮变亮的那一瞬间没认出大厅，奖励领完了却报「领奖画面变了」。"""
+        self.mode, self.here, self.dots = 'flash', 'level', {POINTS}
+        self.assertNotIn('已停手', self.collect())
+        self.assertEqual(self.here, 'level')
+        self.assertFalse(self.journal.for_module(POINTS).has_pending())
 
     def test_changed_page_after_hover_stops_input(self):
         self.mode, self.dots = 'changed', {WEEKLY}

@@ -118,7 +118,8 @@ def collect(task, native, journal, read, guard):
     def click(label, point, still):
         def check():
             guard()
-            if task.config.get(CFG_FREE, True) is not True or (native.point is not None and not still(read())):
+            # 光标落上去后按钮会亮一下，那一瞬间可能认不出来，多看几张。
+            if task.config.get(CFG_FREE, True) is not True or (native.point is not None and wait(still, 1) is None):
                 raise _Changed
         native.click_client('hotel_' + label, point, check)
         task.sleep(.35)
