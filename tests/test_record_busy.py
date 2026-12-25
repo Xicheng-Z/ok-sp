@@ -129,6 +129,31 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(self.journal.path.read_bytes(), other)
 
 
+    def test_record_swapped_during_the_wait_is_never_overwritten(self):
+        other = json.dumps({**json.loads(self.before), 'token': 'vine:shop_upgrade:2'}).encode('utf8')
+        reserve = lambda: self.journal.reserve_overlay_close(self.token, 'vine')
+        for step in (self.mark, reserve):
+            for change in (lambda path: path.write_bytes(other),        # 换成了另一笔
+                           lambda path: path.write_bytes(b'{'),         # 写坏了
+                           lambda path: path.unlink()):                 # 没了
+                self.journal.path.unlink(missing_ok=True)
+                self.start()
+                tried = []
+
+                def replace(tmp, path):
+                    tried.append(tmp.name)
+                    change(Path(path))
+                    raise PermissionError(13, '占用')
+                with patch.object(self.journal, 'check_overlay_close'), patch.object(Path, 'replace', replace), \
+                     self.subTest(step=step, change=change):
+                    with self.assertRaisesRegex(records.PendingOperationError, '不匹配'):
+                        step()
+                    self.assertEqual(len(tried), 1)                     # 核对不上就不再换名
+                    left = self.journal.path.read_bytes() if self.journal.path.exists() else None
+                    self.assertIn(left, (other, b'{', None))
+                    self.assertNotIn('daily-pending-vine-shop.json.tmp', self.files())
+
+
 class WholeGameTests(games.NewGameCase):
     """第一次进店的那笔没看到回执，要写「结果不明」时文件正被占用。"""
 

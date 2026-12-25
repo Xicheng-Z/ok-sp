@@ -330,9 +330,9 @@ class ActionJournal:
 
     def reserve_overlay_close(self, token: str, module_id: str) -> None:
         self.check_overlay_close(token, module_id)
-        record = self._read()
-        record['overlay_close_attempted'] = True
-        _replace_json(self.path, record)
+        read = self._read()
+        record = {**read, 'overlay_close_attempted': True}
+        _replace_json(self.path, record, read)
         self._written = record
 
     @_patient  # 每次重试都重新核对是不是这一笔
@@ -373,12 +373,11 @@ class ActionJournal:
         return True
 
     def mark_uncertain(self, token: str, reason: str) -> None:
-        record = self._read()
-        if record.get('token') != token:
+        read = self._read()
+        if read.get('token') != token:
             return
-        record['uncertain'] = reason
-        record['updated_at'] = _now()
-        _replace_json(self.path, record)
+        record = {**read, 'uncertain': reason, 'updated_at': _now()}
+        _replace_json(self.path, record, read)
         self._written = record
 
 
@@ -636,13 +635,28 @@ def _write_new(path: Path, payload: dict) -> None:
         os.fsync(handle.fileno())
 
 
-def _replace_json(path: Path, payload: dict) -> None:
+def _replace_json(path: Path, payload: dict, read: dict | None = None) -> None:
+    """写满、落盘，再换名。read 是改之前读到的那一笔：每次换名前都重新核对，变了或没了就停，留着现有的文件。"""
     tmp = path.with_name(path.name + '.tmp')
     with _patient(tmp.open)('w', encoding='utf8') as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
         handle.flush()
         os.fsync(handle.fileno())
-    _patient(tmp.replace)(path)
+
+    @_patient
+    def swap():
+        if read is not None:
+            try:
+                same = json.loads(path.read_text(encoding='utf8')) == read
+            except PermissionError:
+                raise       # 只是被占着，隔一会儿再核对
+            except (OSError, ValueError, RecursionError):
+                same = False
+            if not same:
+                tmp.unlink(missing_ok=True)
+                raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
+        tmp.replace(path)
+    swap()
 
 
 def archive_pending_record(record: PendingRecord, *, confirmed: bool,
