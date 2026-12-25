@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.37 正式版" src="https://img.shields.io/badge/stable-v0.0.37-238636">
+  <img alt="v0.0.38 正式版" src="https://img.shields.io/badge/stable-v0.0.38-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -30,9 +30,9 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.37 正式版
+### OK-SP v0.0.38 正式版
 
-[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.37/ok-sp-win32-Windows-full-v0.0.37.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.37)
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.38/ok-sp-win32-Windows-full-v0.0.38.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.38)
 
 ### 旧版 v0.0.33 网盘下载
 
