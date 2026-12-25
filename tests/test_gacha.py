@@ -447,7 +447,72 @@ class FlowTests(unittest.TestCase):
         game.turn_to = lambda pool: (turn_to(pool), setattr(game, 'place', '别的画面'))
         with patch.object(game, 'send_reward_esc', side_effect=lambda guard: setattr(game, 'place', HOME)) as esc:
             _, error = self.run_with(game)
-        self.assertEqual((str(error), len(game.clicks), esc.call_count), ('没有打开破幕记录', 1, 1))
+        self.assertEqual((str(error), len(game.clicks), esc.call_count), ('没有打开破幕记录', 1, 0))
+        self.assertEqual(self.info[importer.PROGRESS], '没能退回大世界，请自己按 Esc 返回')
+
+    def failed_import(self, game):
+        with patch.object(importer.GachaRun, 'open_box', side_effect=RuntimeError('没有打开破幕记录')):
+            _, error = self.run_with(game)
+        self.assertEqual(str(error), '没有打开破幕记录')
+
+    def test_retreat_stops_after_one_escape_into_unknown(self):
+        game = Game(self.ROWS, importer.BOX)
+        with patch.object(game, 'send_reward_esc', side_effect=lambda guard: setattr(game, 'place', None)) as esc:
+            self.failed_import(game)
+        self.assertEqual(esc.call_count, 1)
+
+    def test_retreat_checks_each_layer(self):
+        for place, count in ((importer.BOX, 3), (importer.SECOND, 1), (HOME, 0)):
+            game = Game(self.ROWS, place)
+            self.failed_import(game)
+            self.assertEqual((game.place, game.escapes), (HOME, count))
+            self.assertEqual(self.info[importer.PROGRESS], '打开破幕记录')
+
+    def test_retreat_retries_an_unchanged_page_only_once(self):
+        game = Game(self.ROWS, MENU)
+        with patch.object(game, 'send_reward_esc') as esc:
+            self.failed_import(game)
+        self.assertEqual(esc.call_count, 2)
+
+    def test_retreat_never_presses_while_the_page_keeps_changing_or_after_an_interruption(self):
+        for change in ('来回变', '按下 F10，停止本次前台操作', '检测到手动操作键盘或鼠标'):
+            importer.INTERRUPTIONS.clear()
+            game = Game(self.ROWS, MENU)
+            frames = game.next_frame
+
+            def changed():
+                frame = frames()
+                if change == '来回变':
+                    game.place = importer.STAGE if game.place == MENU else MENU
+                else:
+                    hard_stop(change)
+                return frame
+
+            game.next_frame = changed
+            with self.subTest(change), patch.object(game, 'send_reward_esc') as esc:
+                self.failed_import(game)
+                esc.assert_not_called()
+
+    def test_retreat_waits_for_the_page_to_finish_changing(self):
+        """按完 Esc 后有零点几秒是换页动画，哪一页都认不出，不能当成退不回去。"""
+        game, coming = Game(self.ROWS, importer.BOX), []
+        press, frames = game.send_reward_esc, game.next_frame
+
+        def animated(guard):
+            press(guard)
+            coming[:] = [game.place, game.now+.6]
+            game.place = None
+
+        def next_frame():
+            if coming and game.now >= coming[1]:
+                game.place = coming[0]
+                coming.clear()
+            return frames()
+
+        game.next_frame = next_frame
+        with patch.object(game, 'send_reward_esc', side_effect=animated) as esc:
+            self.failed_import(game)
+        self.assertEqual((game.place, esc.call_count), (HOME, 3))
 
     def test_the_page_closed_in_the_middle_stops_it_soon(self):
         game, shut = Game(self.ROWS), []

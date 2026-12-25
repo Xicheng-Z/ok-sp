@@ -247,14 +247,24 @@ class GachaRun:
             self.act(self.back, self.at(here), self.at(*others-{here}), '导入后没有回到大世界')
 
     def retreat(self):
-        """中途停下后按 Esc 退回大世界。有过接管或急停时不再按键。"""
+        """中途停下后退回大世界。每层都要连着两张新画面认准，才按一次 Esc，再等它换页；页面没动最多补按一次。
+        认不出在哪、有过接管或急停时，不再按键。"""
+        here = None
         try:
-            for _ in range(8):
-                if INTERRUPTIONS.hard_stop is not None or self.wait(self.place, 2) == HOME:
-                    return
-                self.back()
+            here, layers = self.wait(self.place, 2), 4
+            while here in (MENU, SECOND, STAGE, BOX) and layers and INTERRUPTIONS.hard_stop is None:
+                layers -= 1
+                others = self.at(*{HOME, MENU, SECOND, STAGE, BOX}-{here})
+                for _ in range(2):      # 刚切页时游戏会吞掉按键：原来的页面确认还在，才补按
+                    self.back()
+                    after = self.wait(others, 1.5)
+                    if after or INTERRUPTIONS.hard_stop is not None or not self.wait(self.at(here), .5):
+                        break
+                here = after
         except RuntimeError:
             pass
+        if here != HOME and INTERRUPTIONS.hard_stop is None:
+            self.say('没能退回大世界，请自己按 Esc 返回')
 
     # ---- 共用 ----
     def guard(self):
