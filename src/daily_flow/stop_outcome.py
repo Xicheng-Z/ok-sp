@@ -12,7 +12,7 @@ from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS
                                     stop_cause, with_claims)
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
                                     list_pending_records)
-from src.daily_flow.journal_parse import COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP
+from src.daily_flow.journal_parse import LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
@@ -116,7 +116,7 @@ def _sorted_records(run, own):
 
     地产记录和写明其他模块的记录不是本任务留下的；读不出模块名的按本任务处理，偏向提醒。"""
     fresh = run.fresh()
-    foreign = [record for record in fresh if record.kind == LEGACY_ESTATE or record.kind in (DAILY, COFFEE)
+    foreign = [record for record in fresh if record.kind == LEGACY_ESTATE or record.kind != VINE_SHOP
                and record.operation and record.operation.partition(':')[0] != own]
     shop = next((record for record in fresh if record.kind == VINE_SHOP), None)
     return next((record for record in fresh if record.kind != VINE_SHOP and record not in foreign), None), shop, foreign

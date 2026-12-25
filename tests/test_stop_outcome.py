@@ -490,7 +490,7 @@ class HotelTests(RunCase):
         self.assertEqual(len(clicks), 1)
         self.assertIn('住宿激励', line)
         self.assertIn('领奖已点击，未核验结果', line)
-        self.assertEqual(self.shown[-1].record, 'daily-pending.json')
+        self.assertEqual(self.shown[-1].record, 'daily-pending-hotel.json')
 
     def test_claim_that_was_not_clicked_is_not_reported_later(self):
         """按下前弹窗变了，记录已撤回；接着因别的原因停下，不能说还有一笔领奖没核对。"""
@@ -568,8 +568,8 @@ class TrainingSingleTests(Training):
         self.assertEqual(self.game.claims, {A: 1})
         self.assertIn('自动历练 · 第 1 场领奖｜已提交待核验：', line)
         self.assertIn(CHECK_FIRST, line)
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
-        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
+        self.assertTrue(self.journal.for_module('training').has_pending())
 
     def test_claim_interrupted_during_the_click_is_unclear(self):
         def hook(game, name):
@@ -583,7 +583,7 @@ class TrainingSingleTests(Training):
     def test_claim_stays_doubtful_when_its_record_vanishes(self):
         def hook(game, name):
             if name == 'training_confirm':
-                self.journal.path.unlink()
+                self.journal.for_module('training').path.unlink()
                 raise blocked('点击位置被遮挡，未点击。')
         line = self.enter(self.play(hook=hook), PendingOperationError)
         self.assertIn('｜提交结果不明：', line)
@@ -606,7 +606,7 @@ class TrainingSingleTests(Training):
         self.assertIn('续战｜', line)
         self.assertNotIn('｜未提交', line)
         self.assertIn('已核验 1/2 场', line)
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
 
     def test_refusals_before_any_input_are_not_submitted(self):
         line = self.enter(self.play(), **{tr.BUDGET: 20, tr.RUNS: 3})
@@ -731,7 +731,7 @@ class TrainingQueueTests(Training):
             rows = [row for row in detail.split('\n') if row.startswith(f'{index}. ')]
             self.assertEqual(len(rows), 1, detail)
             self.assertIn(f'·{target}：{kind}', rows[0])
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
 
     def test_user_budget_is_a_normal_end(self):
         line = self.queue([(A, 2), (B, 2)], budget=60)
@@ -921,11 +921,11 @@ class VineTests(RunCase):
         line = self.claim([before]*4, vine_reward.RewardUncertain)
         self.assertIn('｜提交结果不明：', line)
         self.assertIn('首次原因：窗口失焦：点击位置被遮挡', self.shown[-1].detail)
-        self.journal.path.unlink()
+        self.journal.for_module('vine').path.unlink()
 
         def vanish(key, point, guard):
             if key == 'vine_claim':
-                self.journal.path.unlink()
+                self.journal.for_module('vine').path.unlink()
             campaigns.CampaignTests.click(self, key, point, guard)
         self.native.click_client = vanish
         line = self.claim([before]*4 + [None]*30, PendingOperationError)

@@ -870,7 +870,8 @@ class CrashSafetyTests(Fixture):
                 journal = self.restarted()
                 if step in self.PRE_MOVE:
                     self.assert_blocked(journal, everywhere=False)
-                    self.assertFalse(journal.coffee_reward().has_pending())  # 已解决的标记不阻止其他作用域
+                    self.assertFalse(journal.blocker_paths())
+                    self.assertTrue(journal.coffee_reward().has_pending())  # 原位的全局记录仍生效
                     [entry] = list_pending_records(journal)
                     self.assertEqual(entry.kind, DAILY)  # 原记录仍在原位，可重新核对归档
                     self.archive(entry)
@@ -1115,7 +1116,7 @@ class CollisionReviewTests(Fixture):
         self.assertTrue(self.result_meta()['status'].startswith('未归档'))
         journal = CrashSafetyTests.restarted(self)
         self.assertTrue(journal.has_pending())
-        self.assertFalse(journal.coffee_reward().has_pending())  # 只由原位记录按平时规则阻止
+        self.assertTrue(journal.coffee_reward().has_pending())  # 只由原位记录按平时规则阻止
 
     def test_guard_publish_never_overwrites_a_name_taken_in_the_window(self):
         # 检查之后、发布之前，标记的正式名被别人占用：不能覆盖。
@@ -2764,6 +2765,18 @@ class RecoveryOffscreenTests(Fixture):
         self.assertNotIn(self.tmp.name, page.records_text())
         page.open_button.click()
         self.assertEqual(self.overview()._manager.list.count(), 1)
+
+    def test_page_shows_separate_locks_and_their_scopes(self):
+        self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '邮件'))
+        self.journal.for_module('estate').begin_estate('当前可领取')
+        page = self.overview().PendingPage(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertIn('2 笔', page.summary.text())
+        for record in list_pending_records(self.journal):
+            self.assertIn(record.scope, page.records_text())
+            self.assertIn(record.operation, page.records_text())
+        page.open_button.click()
+        self.assertEqual(self.overview()._manager.list.count(), 2)
 
     def test_page_shows_empty_records_and_read_error_states(self):
         page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)

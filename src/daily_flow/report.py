@@ -20,6 +20,7 @@ _LABELS = {
     ModuleStatus.COMPLETED: (DONE_GROUP, '已完成'),
     ModuleStatus.SKIPPED_NO_WORK: (SKIPPED, '已跳过（无可领）'),
     ModuleStatus.SKIPPED_COOLDOWN: (SKIPPED, '已跳过（冷却中）'),
+    ModuleStatus.SKIPPED_PENDING: (SKIPPED, '已跳过'),
     ModuleStatus.NOT_AUTHORIZED: (SKIPPED, '已跳过（未授权）'),
     ModuleStatus.NOT_IMPLEMENTED: (SKIPPED, '已跳过（缺少适配）'),
     ModuleStatus.PENDING: (NOT_STARTED, '未开始'),
@@ -173,7 +174,7 @@ TASK = '一键日常'
 _RESUMED = re.compile(r'「(?P<title>[^」]*)」被打断（(?P<reason>.*)），窗口恢复后从该项继续（第 (?P<n>\d+) 次）。', re.S)
 _BARE_ERROR = re.compile(r'(?:初始化停止：)?[A-Za-z_][A-Za-z0-9_.]*')
 _FINISHED = (ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
-_NOT_RUN = (ModuleStatus.PENDING, ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)
+_NOT_RUN = (ModuleStatus.PENDING, ModuleStatus.SKIPPED_PENDING, ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)
 
 
 def _resumes_in(notes: list[str], title: str) -> list[re.Match]:
@@ -324,6 +325,12 @@ def report_failure(report: 'DailyReport') -> Failure:
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
     halted = _record_mid_round(report) or _halted(report)
+    if report.locks:
+        reason = report.lock_note
+        if halted:
+            reason += f'。后续已停止（{halted.step}，{halted.first or halted.reason}）'
+        return Failure(TASK, '待核验', Kind.UNCLEAR, reason, PENDING_ACTION,
+                       record=next(iter(report.locks)) if len(report.locks) == 1 else None, pending=True)
     chosen = (halted or next((item for item in started if item.pending), None)
               or next((item for item in started if item.kind is not Kind.PARTIAL), None) or next(iter(started), None))
     if report.pending and not (chosen and chosen.pending) and not any(item.pending for item in started):
@@ -418,6 +425,15 @@ class DailyReport:
     returned_home: bool | None = None
     returned_menu: bool = False
     notes: list[str] = field(default_factory=list)
+    locks: dict[str, str] = field(default_factory=dict)
+    lock_note: str = ''
+
+    def locked(self, records, continued=False):
+        self.pending = True
+        self.locks = {r.file_name: r.title for r in records}
+        self.lock_note = '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
+        self.lock_note += '，其他项目已继续执行' if continued else ''
+        self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
 
     @classmethod
     def create(cls) -> 'DailyReport':

@@ -100,7 +100,7 @@ def _forget_manager(_result=None):
 
 
 def pending_count(journal=None) -> int | None:
-    """只读统计四类待核验记录。读取出错时返回 None（不是零笔），由调用方给出入口。"""
+    """只读统计待核验记录。读取出错时返回 None，由调用方给出入口。"""
     records, error = _status(journal)
     return None if error else len(records)
 
@@ -826,7 +826,7 @@ class Overview(QTextEdit):
             self.setPlainText(result.report())
             return
         if result.page == '一键日常':
-            labels = {'completed': '已核验', 'skipped_no_work': '无可领奖励',
+            labels = {'completed': '已核验', 'skipped_no_work': '无可领奖励', 'skipped_pending': '已跳过',
                       'skipped_cooldown': '冷却中', 'partial': '部分完成', 'unconfirmed': '未确认',
                       'not_implemented': '缺少适配', 'not_authorized': '未启用', 'pending': '未执行',
                       'uncertain': '待核账', 'not_returned': '未返回', 'failed': '已停止'}
