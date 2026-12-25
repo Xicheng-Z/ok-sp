@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 
-TEMPLATE_MANIFEST = '92492b50bc45c04eac49525aa9fee6b2a870ec1a94d3daec400342de150b2189'
+TEMPLATE_MANIFEST = 'facd213233dd4563b794282773036ab53d285cbe48ea348e4ad531e215b0361d'
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = 'ok-sp'
