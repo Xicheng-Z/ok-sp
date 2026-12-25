@@ -66,43 +66,6 @@ class 地产前台键鼠(只读):
         return self._new_input(EstateInput)
 
 
-def prepare_desktop():
-    # 与 OK 初始化时采用相同的物理像素坐标，避免绑定后客户区尺寸变化。
-    import ctypes
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-
-
-def focus_game(hwnd):
-    import ctypes
-    from contextlib import ExitStack
-
-    import win32con
-    import time
-
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    foreground = win32gui.GetForegroundWindow()
-    if foreground == hwnd:
-        return
-    current = ctypes.windll.kernel32.GetCurrentThreadId()
-    attach = ctypes.windll.user32.AttachThreadInput
-    targets = {win32process.GetWindowThreadProcessId(window)[0]
-               for window in (hwnd, foreground) if window}
-    with ExitStack() as cleanup:
-        for thread in targets - {current}:
-            if attach(current, thread, True):
-                cleanup.callback(attach, current, thread, False)
-        try:
-            win32gui.BringWindowToTop(hwnd)
-            win32gui.SetForegroundWindow(hwnd)
-        except pywintypes.error:
-            if win32gui.GetForegroundWindow() != hwnd:
-                raise
-    time.sleep(.1)
-    if win32gui.GetForegroundWindow() != hwnd:
-        raise RuntimeError('游戏未保持前台，已停止输入')
-
-
 def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
@@ -461,7 +424,7 @@ AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，
 HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
 
-def _start_game_device(controller, *, initial_refresh_done=False):
+def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     """OK 开始按钮的 Windows 启动步骤。任何交互任务仍由原控制器排队。"""
     from PySide6.QtCore import QStandardPaths
     from ok import og
@@ -507,6 +470,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     def cancelled():
         nonlocal stop_requested
         if stop_requested:
+            return True
+        if task is not None and (not task.enabled or task.paused or task.executor.paused):
             return True
         if controller.exit_event.is_set() or controller._cancelled():
             return True
@@ -602,6 +567,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         listener.wait()
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
         original = _visible_game()
+        if task is not None:
+            task.already_running = original is not None
         sizing = StartupResize(requested_size(og), launched=original is None, allowed=lambda: switched_on(og))
         match = original
         if original is None:
@@ -744,8 +711,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
 
 
 def install_game_start(app):
-    """只为正常 GUI 运行替换此实例的启动步骤，不改 OK 包或诊断入口。"""
-    from functools import partial
+    """为普通桌面任务替换此实例的启动步骤，不改 OK 包或诊断入口。"""
     if not app or not app.config.get('oksp_start_from_ui'):
         return
     controller = app.start_controller
@@ -761,9 +727,7 @@ def install_game_start(app):
             return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
 
         controller.start_device = start_device
-    else:
-        controller.start_device = partial(_start_game_device, controller)
-    controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
+    controller.start_exe = bool(app.config.get('child_session'))
     from src.start_queue import install_full_start
     install_full_start(controller)
     controller._oksp_ui_start = True
