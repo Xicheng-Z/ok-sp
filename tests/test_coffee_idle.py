@@ -195,6 +195,8 @@ class IdleTaskFlowTest(TestCase):
         def end_step(frame, task_, phase):
             if phase == 'pause':
                 return {'page': 'leave', 'click': (191, 985)}
+            if phase == 'workshop':
+                return {'page': 'workshop_exit', 'click': (1131, 640)}
             if phase == 'leave':
                 if first_leave_click_fails and native.click_client.call_count < 2:
                     return {'page': 'transition'}
@@ -215,7 +217,7 @@ class IdleTaskFlowTest(TestCase):
     def test_five_cups_then_exit_and_final_exit(self):
         status, native, task = self.run_idle(31, 1)
         labels = [call.args[0] for call in native.click_client.call_args_list]
-        self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
+        self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_workshop_exit'])
         self.assertEqual(native.click_client.call_args_list[-2].args[1], (705, 990))
         self.assertEqual(native.send_reward_esc.call_count, 2)
         self.assertIn('已核验领取 1/15', status)
@@ -226,7 +228,7 @@ class IdleTaskFlowTest(TestCase):
         status, native, task = self.run_idle(31, 1, first_leave_click_fails=True)
         labels = [call.args[0] for call in native.click_client.call_args_list]
         self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_leave',
-                                  'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
+                                  'activity_idle_confirm', 'activity_result', 'activity_workshop_exit'])
         self.assertIn('已核验领取 1/15', status)
         self.assertEqual(task._energy, 11)
 
@@ -234,7 +236,7 @@ class IdleTaskFlowTest(TestCase):
         status, native, task = self.run_idle(51, 2)
         labels = [call.args[0] for call in native.click_client.call_args_list]
         self.assertEqual(labels, ['activity_idle_leave', 'activity_idle_confirm', 'activity_result',
-                                  'activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_idle_confirm'])
+                                  'activity_idle_leave', 'activity_idle_confirm', 'activity_result', 'activity_workshop_exit'])
         self.assertEqual(native.click_client.call_args_list[2].args[1], (1214, 990))
         self.assertEqual(native.click_client.call_args_list[-2].args[1], (705, 990))
         self.assertEqual(native.send_reward_esc.call_count, 3)
@@ -246,7 +248,7 @@ class IdleTaskFlowTest(TestCase):
     def test_partial_stops_with_energy_left(self):
         status, native, task = self.run_idle(191, 2, partial=2)
         self.assertIn('已核验领取 2/2', status)
-        self.assertIn('已点击退出确认', status)
+        self.assertIn('已点击「退出」', status)
         self.assertEqual(task._energy, 151)
         self.assertEqual(native.send_reward_esc.call_count, 3)
 
@@ -254,7 +256,7 @@ class IdleTaskFlowTest(TestCase):
         for energy in (0, 19):
             status, native, task = self.run_idle(energy, 1)
             self.assertIn('已核验领取 0/15', status)
-            self.assertIn('已点击退出确认', status)
+            self.assertIn('已点击「退出」', status)
             self.assertEqual(task._energy, energy)
             self.assertEqual(native.click_client.call_args_list[-2].args[1], (622, 990))
             self.assertEqual(native.send_reward_esc.call_count, 2)
@@ -274,6 +276,18 @@ class IdleTaskFlowTest(TestCase):
             self.assertIsNone(coffee_idle.skip_point(None, None, hit, 20))
             words.return_value = ('领取奖励',)
             self.assertIsNone(coffee_idle.skip_point(None, None, hit, 19))
+
+    def test_workshop_exit_requires_its_own_prompt_and_buttons(self):
+        dialog = [('装饰', '结束经营'), ('是否退出咖啡工坊?',), ('返回',), ('退出',)]
+        with patch.object(coffee_business, '_read', side_effect=dialog):
+            state = coffee_business.end_step(None, NS(), 'workshop')
+            self.assertEqual(state['page'], 'workshop_exit')
+            self.assertEqual(state['click'], (1131, 640))
+        for index, word in enumerate(('提示', '是否结束当前的日常营业关卡?', '取消', '确认')):
+            wrong = dialog.copy()
+            wrong[index] = (word,)
+            with self.subTest(word=word), patch.object(coffee_business, '_read', side_effect=wrong):
+                self.assertNotIn('click', coffee_business.end_step(None, NS(), 'workshop'))
 
     def test_unknown_list_or_dialog_stops_without_confirming(self):
         for page in ('unknown', 'list'):
