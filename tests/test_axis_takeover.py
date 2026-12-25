@@ -232,7 +232,8 @@ class TakeOverTests(unittest.TestCase):
             def held(self, key):
                 return super().held(key) or 'next' in self.mine and key == CODES['next']
         self.addCleanup(CODES.pop, 'next', None)
-        for name, player in (('按一下', lambda t: [('next', t, .08)]), ('连按两下', lambda t: [('next', t, .08), ('next', t+.3, .08)]),
+        for name, player in (('按一下', lambda t: [('next', t, .08)]),
+                             ('连按两下', lambda t: [('next', t, .08), ('next', t+.3, .08)]),
                              ('按住走位', lambda t: [('w', t, .5)]), ('按住左键', lambda t: [('lmb', t, .5)])):
             for n in range(45):
                 with self.subTest(name, at=.35+n*.15):
@@ -252,6 +253,9 @@ class TakeOverTests(unittest.TestCase):
     def test_skill_that_did_nothing_does_not_count(self):
         text = TWO.replace('灰姑娘 技能, 普攻 3秒', '灰姑娘 技能, 普攻 3秒, 技能, 普攻 1秒')
         self.check(text, ('e', 3., .08), wants=['程序e@1', '玩家e没反应@1', '程序e@1', '程序2@1'], seconds=12.)
+        # 切回上一个人再按，他的还没好：等好了由程序补上
+        self.check(THREE, ('1', 6., .08), ('e', 6.4, .08), seconds=16.,
+                   wants=['程序e@1', '程序2@1', '程序e@2', '玩家1@2', '玩家e没反应@1', '程序e@1', '程序2@1'])
 
     def test_what_the_program_pressed_last_is_neither_repeated_nor_skipped(self):
         for key, at in (('w', .55), ('w', .6)):  # 刚按出去就被抢手

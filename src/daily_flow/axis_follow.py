@@ -40,6 +40,7 @@ class Follow:
         self.wrong = None      # 从什么时候起在场的不是该在场的人
         self.blind = None      # 从什么时候起看不清轮盘
         self.dark_since = {}
+        self.shown = {}        # 在场那个人的两个图标，不管轮没轮到他：亮没亮、什么时候看的
         self.slip = None
 
     def take(self, play, used, now):
@@ -86,14 +87,16 @@ class Follow:
                              f'漏了「{describe(self.axis.at(missed[0]), self.axis.team)}」', missed[-1])
         self._go(to, now)
 
-    def dark(self, kind, now):
+    def dark(self, kind, now, icons=None):
         """图标刚看过、确定没亮。"""
-        seen = self.lit.get('skill' if kind == 'hold_skill' else kind)
+        seen = (self.lit if icons is None else icons).get('skill' if kind == 'hold_skill' else kind)
         return bool(seen and seen[1] is False and now - seen[0] <= DARK)
 
     def press(self, key, now):
         self.held.add(key)
-        if key not in ('shift', 'lmb'):
+        kind = {'e': 'skill', 'q': 'ultimate'}.get(key)
+        # 玩家切上来的这个人技能还没亮，按了没用，不用记
+        if key not in ('shift', 'lmb') and not (kind and self._asked() and self.dark(kind, now, self.shown)):
             self.recent.append((key, now))
         step = self.step
         if key == self.key(step):
@@ -163,7 +166,9 @@ class Follow:
     def icons(self, slot, skill, ultimate, now):
         """记下两个图标亮没亮。在场的不是这一步的人时，看到的是别人的图标，不算数。"""
         mine = slot == self.axis.slot(self.track.n)
-        for kind, value in (('skill', skill if mine else None), ('ultimate', ultimate if mine else None)):
+        for kind, value in (('skill', skill), ('ultimate', ultimate)):
+            self.shown[kind] = now, value
+            value = value if mine else None
             self.lit[kind] = now, value
             if value is not False:
                 self.dark_since.pop(kind, None)
