@@ -35,7 +35,8 @@ FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '�
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
 CHECK_FIRST = '先在游戏内核对'
-STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask')
+STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
+         'src.tasks.StreetHuntTask')
 
 
 class TaskDisabledException(Exception):
@@ -77,6 +78,8 @@ class RunCase(unittest.TestCase):
         kit.icon = lambda name: name
         errors.TaskDisabledException = TaskDisabledException
         modules = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task': ModuleType('ok.task'), 'ok.task.exceptions': errors}
+        # 任务文件还会挂在 src.tasks 上。只还原 sys.modules，别的测试用 from src.tasks import 仍会拿到替身。
+        self.enterContext(patch.dict(vars(importlib.import_module('src.tasks'))))
         self.enterContext(patch.dict(sys.modules, modules))
         for name in STUBS:
             sys.modules.pop(name, None)
@@ -123,6 +126,51 @@ class RunCase(unittest.TestCase):
         routes = repr(self.shown) + repr(task.logs) + str(task.info.get('结果'))
         for leak in LEAKS:
             self.assertNotIn(leak, routes)
+
+
+class PendingStartTests(RunCase):
+    def test_paid_task_and_stop_notice_name_the_same_file_before_input(self):
+        for name, mode, option, target in (
+                ('HotelTask', 'hotel', '自动领取宝箱奖励', '双倍领取'),
+                ('StreetHuntTask', 'street', '领取次数', 'street_claim'),
+                ('ActivityTask', 'vine', '领取次数', 'vine_claim')):
+            with self.subTest(name):
+                journal = self.journal.for_module(mode)
+                journal.begin(ActionPlan(mode, mode + '_reward', 'result', target, '核对奖励'))
+                self.journal.path.write_text('{', encoding='utf8')
+                task = self.make(name, 'VineTask' if mode == 'vine' else name)
+                self.bind(task, NS(hwnd_window=self.window), NS())
+                task.executor.interaction.foreground_input = lambda: self.fail('受阻时不应取得输入驱动')
+                for enabled, expected in ((True, journal.path), (False, self.journal.path)):
+                    task.config[option] = enabled if mode == 'hotel' else int(enabled)
+                    line = self.finish(task, PendingOperationError)
+                    self.assertIn('未提交', line)
+                    self.assertIn(expected.name, str(self.error))
+                    self.assertTrue(self.shown[-1].prompted)
+                    self.assertEqual(self.shown[-1].record, expected.name)
+                    self.assertIn(expected.name, self.shown[-1].detail)
+                self.journal.path.unlink()
+                journal.path.unlink()
+
+    def test_two_other_records_do_not_pick_one_for_the_player(self):
+        run = stop_outcome.Run.begin(self.journal)
+        self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))
+        self.journal.for_module('gift').begin(ActionPlan('gift', 'gift_give', 'gift', 'gift_submit', '送礼'))
+        result = stop_outcome.combat_result('战斗', '已识别目标完成，已停止单场任务', {}, run)
+        self.assertIn('邮件', result.also)
+        self.assertIn('每日送礼', result.also)
+        self.assertIsNone(result.record)
+
+    def test_new_damaged_file_does_not_replace_the_tasks_own_record(self):
+        run = stop_outcome.Run.begin(self.journal)
+        hotel = self.journal.for_module('hotel')
+        hotel.begin(ActionPlan('hotel', 'hotel_reward', 'result', '双倍领取', '核对精力'))
+        self.journal.path.write_text('{', encoding='utf8')
+        self.journal.coffee_reward().path.write_text('{', encoding='utf8')
+        result = stop_outcome.hotel_result('旅馆', PendingOperationError(hotel.pending_message()), {}, run)
+        self.assertEqual(result.record, hotel.path.name)
+        self.assertIn('日常操作记录', result.also)
+        self.assertIn('咖啡工坊', result.also)
 
 
 class CombatTests(RunCase):
@@ -490,7 +538,7 @@ class HotelTests(RunCase):
         self.assertEqual(len(clicks), 1)
         self.assertIn('住宿激励', line)
         self.assertIn('领奖已点击，未核验结果', line)
-        self.assertEqual(self.shown[-1].record, 'daily-pending.json')
+        self.assertEqual(self.shown[-1].record, 'daily-pending-hotel.json')
 
     def test_claim_that_was_not_clicked_is_not_reported_later(self):
         """按下前弹窗变了，记录已撤回；接着因别的原因停下，不能说还有一笔领奖没核对。"""
@@ -568,8 +616,8 @@ class TrainingSingleTests(Training):
         self.assertEqual(self.game.claims, {A: 1})
         self.assertIn('自动历练 · 第 1 场领奖｜已提交待核验：', line)
         self.assertIn(CHECK_FIRST, line)
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
-        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
+        self.assertTrue(self.journal.for_module('training').has_pending())
 
     def test_claim_interrupted_during_the_click_is_unclear(self):
         def hook(game, name):
@@ -583,7 +631,7 @@ class TrainingSingleTests(Training):
     def test_claim_stays_doubtful_when_its_record_vanishes(self):
         def hook(game, name):
             if name == 'training_confirm':
-                self.journal.path.unlink()
+                self.journal.for_module('training').path.unlink()
                 raise blocked('点击位置被遮挡，未点击。')
         line = self.enter(self.play(hook=hook), PendingOperationError)
         self.assertIn('｜提交结果不明：', line)
@@ -606,7 +654,7 @@ class TrainingSingleTests(Training):
         self.assertIn('续战｜', line)
         self.assertNotIn('｜未提交', line)
         self.assertIn('已核验 1/2 场', line)
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
 
     def test_refusals_before_any_input_are_not_submitted(self):
         line = self.enter(self.play(), **{tr.BUDGET: 20, tr.RUNS: 3})
@@ -731,7 +779,7 @@ class TrainingQueueTests(Training):
             rows = [row for row in detail.split('\n') if row.startswith(f'{index}. ')]
             self.assertEqual(len(rows), 1, detail)
             self.assertIn(f'·{target}：{kind}', rows[0])
-        self.assertEqual(self.shown[0].record, 'daily-pending.json')
+        self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
 
     def test_user_budget_is_a_normal_end(self):
         line = self.queue([(A, 2), (B, 2)], budget=60)
@@ -921,11 +969,11 @@ class VineTests(RunCase):
         line = self.claim([before]*4, vine_reward.RewardUncertain)
         self.assertIn('｜提交结果不明：', line)
         self.assertIn('首次原因：窗口失焦：点击位置被遮挡', self.shown[-1].detail)
-        self.journal.path.unlink()
+        self.journal.for_module('vine').path.unlink()
 
         def vanish(key, point, guard):
             if key == 'vine_claim':
-                self.journal.path.unlink()
+                self.journal.for_module('vine').path.unlink()
             campaigns.CampaignTests.click(self, key, point, guard)
         self.native.click_client = vanish
         line = self.claim([before]*4 + [None]*30, PendingOperationError)

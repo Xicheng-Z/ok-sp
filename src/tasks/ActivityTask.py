@@ -7,7 +7,7 @@ from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.failure import COFFEE_RECORD, coffee_result
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.journal import ActionJournal, classify_block
 from src.daily_flow.modules import coffee, vine
 
 
@@ -41,6 +41,9 @@ class _ActivityTask(stop_outcome.StopReport, BaseTask):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal)
+            count = self.config.get(CLAIMS)
+            if type(count) is int and 0 < count <= 10:
+                journal = journal.for_module(self.mode)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
@@ -74,8 +77,9 @@ class CoffeeTask(_ActivityTask):
 
     def describe(self, outcome, info, run):
         start = {record.file_name for record in run.start}
-        if run.blocked_at_start(COFFEE_RECORD):
-            start.add(COFFEE_RECORD)  # 旧版写在共用文件里的记录，启动后才换成咖啡自己的文件名
+        name = classify_block(str(outcome)).file_name
+        if run.blocked_at_start(name):
+            start.add(name)  # 启动后才迁移的旧记录，也可能来自共用空闲行程的其他项目。
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
                              kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))

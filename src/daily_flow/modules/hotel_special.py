@@ -3,6 +3,7 @@ import re
 
 from src.daily_flow.modules.training_reward_vision import button_key, f_prompt
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.ocr import blank_hint
 
 MODAL_TITLE = (466, 262, 626, 326)
 _MODAL_WORDS = re.compile('[\u4e00-\u9fff]{2}')  # 选牌时这里是第一张牌的图案，「火欧珀」的三角形会被认成 A
@@ -162,6 +163,13 @@ def catalyst_reforge_action(frame, task):
     return CATALYST_REFORGE if gold_confirm(frame, task) else None
 
 
+def _dismiss_hint(bottom):
+    """底部有没有写着点空白处关闭或继续。这一块里可能还有别的说明，所以在整段文字里找。"""
+    return (any(word in bottom for word in ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白'))
+            or any(blank_hint(bottom[i:i + len(hint)], hint) for i in range(len(bottom))
+                   for hint in ('点击空白处关闭', '点击空白区域关闭', '点击空白处继续')))
+
+
 def blank_overlay_action(frame, task):
     """通用空白点击关闭展示页（升级/进化 Bonus、事件奖励、连弹道具提示等）。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
@@ -173,7 +181,7 @@ def blank_overlay_action(frame, task):
     bottom = ''.join(_read(frame, task, 560, 840, 1360, 1060))
     if any(word in bottom for word in ('购买', '确认', '消耗', '领取', '放弃', '退出', '挑战', '兑换')):
         return None
-    if not any(word in bottom for word in ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白')):
+    if not _dismiss_hint(bottom):
         return None
     banner = ''.join(_read(frame, task, 820, 255, 1100, 335)).lower()
     if 'bonus' in banner:
@@ -204,7 +212,7 @@ def bonus_continue(frame, task):
     bottom = ''.join(_read(frame, task, 800, 850, 1120, 930))
     if any(word in bottom for word in ('购买', '确认', '消耗', '领取', '放弃', '退出', '挑战', '兑换')):
         return None
-    if any(word in bottom for word in ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白')):
+    if _dismiss_hint(bottom):
         return BONUS_CONTINUE
     return None
 
@@ -247,7 +255,7 @@ def event_continue(frame, task, *, hud_visible=False):
     bottom = ''.join(_read(frame,task,560,840,1360,1060))
     if any(word in bottom for word in ('购买','确认','消耗','领取','放弃','退出','挑战','兑换')):
         return None
-    if any(word in bottom for word in ('点击空白','点击任意','点击屏幕','点击继续','轻触空白')):
+    if _dismiss_hint(bottom):
         return EVENT_CONTINUE
     # 部分展示不写继续提示。只在 HUD 隐去、中央有内容且落点为空时补点。
     if hud_visible or _read(frame,task,72,287,365,328):

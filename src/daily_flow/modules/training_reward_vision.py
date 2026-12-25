@@ -124,8 +124,9 @@ def hud_key(frame, features):
 
 def prompt_key(frame, template):
     """画面中间的交互 F 键：退出历练后白色沙漏底座正好在键帽后面，整块模板只有 0.74。
-    录像 46 帧有提示的都在 0.94 以上，没有提示的最高 0.54；缩到 2K、1K 相同。"""
-    return key_inside(frame, template, (896, 504, 986, 628), slice(3, 29), slice(4, 30))
+    只比中间 22 像素，外沿会透进后面的颜色。旅馆录像里停稳的 F：4K、2K 0.98，1080p 0.94 以上，720p 0.96 以上；
+    照样子改成 E 的最高 0.91，没有提示的最高 0.75。"""
+    return key_inside(frame, template, (896, 504, 986, 628), slice(5, 27), slice(6, 28))
 
 
 @lru_cache(maxsize=1)
@@ -146,8 +147,8 @@ def f_prompt(frame):
 
 def button_key(frame):
     """旅馆选牌、重塑页右下角「F 确认」的按键是不是 F：和交互提示是同一个图案，小一成。
-    实机 4K 0.944、2K 0.953、1080p 0.960、720p 0.952；照样子改成 E 的最高 0.90，没有字的 0.50。"""
-    return key_inside(frame, _f_key(), (1670, 969, 1712, 1009), slice(3, 29), slice(4, 30), .9)
+    录像里 4K、2K 0.98，1080p、720p 0.97；照样子改成 E 的最高 0.90，没有键的最高 0.71。"""
+    return key_inside(frame, _f_key(), (1670, 969, 1712, 1009), slice(5, 27), slice(6, 28), .9)
 
 
 def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint=None, glow=None, bright_key=None,

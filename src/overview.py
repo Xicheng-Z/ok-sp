@@ -100,7 +100,7 @@ def _forget_manager(_result=None):
 
 
 def pending_count(journal=None) -> int | None:
-    """只读统计四类待核验记录。读取出错时返回 None（不是零笔），由调用方给出入口。"""
+    """只读统计待核验记录。读取出错时返回 None，由调用方给出入口。"""
     records, error = _status(journal)
     return None if error else len(records)
 
@@ -826,7 +826,7 @@ class Overview(QTextEdit):
             self.setPlainText(result.report())
             return
         if result.page == '一键日常':
-            labels = {'completed': '已核验', 'skipped_no_work': '无可领奖励',
+            labels = {'completed': '已核验', 'skipped_no_work': '无可领奖励', 'skipped_pending': '已跳过',
                       'skipped_cooldown': '冷却中', 'partial': '部分完成', 'unconfirmed': '未确认',
                       'not_implemented': '缺少适配', 'not_authorized': '未启用', 'pending': '未执行',
                       'uncertain': '待核账', 'not_returned': '未返回', 'failed': '已停止'}
@@ -858,12 +858,17 @@ class Overview(QTextEdit):
                              + (f'<br>{escape(hints[row.name])}' if row.name in hints else '') + '</p>')
             if not_started:
                 lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
-            if blocked:  # #143：逐笔链接到受阻的那几笔记录
+            if isinstance(result, ResultView):
+                names = result.locked_files or (result.record,)
+            else:
+                names = [classify_block(row.evidence).file_name for row in result.items if row.group == '记录']
+            if blocked or any(names):
                 records, error = _status(self.pending_journal)
-                said = ' '.join(row.evidence for row in result.items if row.group == '记录') + ' ' + result.note
                 if error:
                     lines.append(f'<p>{escape(error)}</p>')
-                for record in blocking_records(said, records):
+                for record in records:
+                    if record.file_name not in names:
+                        continue
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
             if (any(row.value == 'uncertain' for row in result.items)
