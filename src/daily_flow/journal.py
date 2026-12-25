@@ -376,7 +376,7 @@ _ENERGY = {'training', 'hotel'}
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
 _SCOPES = {
     COFFEE: '咖啡工坊 20 行程领奖', VINE_SHOP: '红藤秘弈局内商店',
-    'estate': '城市地产', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
+    'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
     **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
@@ -408,6 +408,9 @@ _ACTION_CHECK = {
     'gift:gift_give': '每日送礼：打开送礼页，查看「今日可赠送」次数和背包里的礼物是否已减少。',
     'gift:gift_buy': '每日送礼购买：打开银河商港的「内幕交换」，查看古董币是否已减少、背包里的礼物是否已增加。',
     'street:street_reward': '自动刷狼人领奖：查看空闲行程是否已扣减 10 或 20、古董币是否已到账。',
+    'estate_assist:assist_start': '地产协助派遣：打开地产页右上角的协助总览，查看这处地产是否已开始计时、协助次数是否已增加。',
+    'estate_assist:assist_claim': '地产协助领取：打开地产页，查看协助完成的提示是否已消失、奖励道具是否已到账。',
+    'estate_assist:assist_again': '地产协助「一键协助」：打开协助总览，查看原来的地产是否又开始计时。',
     'training:training_reward': '历练领奖：查看精力是否已按标价扣减、历练奖励是否已到账。',
     'training:training_restart': '历练续战：查看是否已进入下一场、精力是否变化（续战本身不领奖，下一场领奖前会重新核对精力）。',
     'training:energy_potion': '查看稳定剂是否少了一瓶，精力是否增加。',
