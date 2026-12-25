@@ -46,9 +46,9 @@ class Play:
         self.calm = 0.        # 上一次被打断后打了多久
         self.fresh()
 
-    def fresh(self):
-        """当前这步从头算起。玩家打过一阵、程序再接手时也调用。"""
-        self.spent = 0.       # 这一步已经打了多久
+    def fresh(self, spent=0.):
+        """当前这步重新开始。玩家打过一阵、程序再接手时也调用，spent 是这一步已经打了多久。"""
+        self.spent = spent
         self.pressed = None   # 最近一次为这一步按键的时刻
         self.tries = 0
         self.stray = 0.

@@ -13,7 +13,6 @@ from src.daily_flow.axis_follow import Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, team_wheel
-from src.daily_flow.player_input import PlayerInput
 
 WHO = '谁来打'
 SELF, PROGRAM = '只提醒，我自己打', '程序打'
@@ -56,7 +55,7 @@ class AxisAssist:
         self.instructions = ('先到左侧「打轴」页选一套轴，进入战斗后提示条自动出现，打完自动收起。'
                              '「只提醒」不会替你按键；按错时当前那格变红，漏了一步会打叉，箭头跟到你正在打的位置。'
                              '「程序打」只在有倒计时的战斗里接手。游戏里用「简化模式」，并关掉「进攻辅助」「自动释放大招」'
-                             '「自动释放切人」，免得游戏抢着放。你持续操作时它会让开，松手约一秒后接着打。长按 F10 停止。')
+                             '「自动释放切人」，免得游戏抢着放。你按切人、技能键或持续操作时它会让开，松手约一秒后接着打。长按 F10 停止。')
         self.trigger_interval = .08
         self._lock = RLock()
         self._follow = self._play = None   # 这一场的进度；两种打法共用
@@ -170,9 +169,9 @@ class AxisAssist:
         self.finish()
 
     # 玩家的按键 --------------------------------------------------------
-    def _listen(self, on):
+    def _listen(self, on, held=None):
         if on and self._keys is None:
-            self._keys = axis_keys.Watch(self.pressed, self.released)
+            self._keys = axis_keys.Watch(self.pressed, self.released, held=held)
         elif not on and self._keys is not None:
             self._keys.stop()
             self._keys = None
@@ -192,21 +191,34 @@ class AxisAssist:
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
-        self._listen(False)  # 接下来的按键是程序自己按的
-        with self._lock:
-            self._play.fresh()
-            self._driving = True
-        try:
-            with PlayerInput() as player:
-                result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
-                                           person=player, allow_manual_skills=False, choose_attack=self.act)
-        finally:
+        with axis_keys.Hands() as hands:
+            self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
             with self._lock:
-                self._driving, self._player, self._seen_at = False, None, monotonic()
-                if self._follow is not None:
-                    self._follow.fresh()
+                self._play.fresh(self._follow.give(monotonic()))
+                self._driving = True
+            try:
+                result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
+                                           person=hands, allow_manual_skills=False, choose_attack=self.act)
+            finally:
+                self._hand_over(hands)
         self.finish()
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
+
+    def _hand_over(self, hands):
+        """程序停手，改为跟着玩家走。他抢手时已经按下的键先补记，再从那里接着听，第一下切人或技能不会漏。"""
+        with self._lock:
+            now = monotonic()
+            self._driving, self._player, self._seen_at = False, None, now
+            follow, play = self._follow, self._play
+            if follow is None:
+                return
+            sent = hands.sent.get(follow.key(play.track.step), -1e9)
+            follow.take(play, play.pressed is not None and sent >= play.pressed, now)
+            for key, down, time in list(hands.keys):
+                if now-time <= hands.SPAN:
+                    (follow.press if down else follow.release)(key, time)
+            if hands.touched:
+                self._listen(True, set(follow.held))
 
     def act(self, frame, state, now):
         """轮到普攻的这一帧，轴里该做什么。"""
@@ -215,9 +227,11 @@ class AxisAssist:
             play = self._play
             if play is None:  # 开关刚被关掉
                 return None
-            noted = len(play.notes)
-            move = play.next(Seen(self._slot(frame, play.axis), state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
+            noted, slot = len(play.notes), self._slot(frame, play.axis)
+            move = play.next(Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                                   state['ultimate_dim'], team_wheel.charged(frame)), now)
+            # 玩家抢着按技能时，要知道当时亮没亮
+            self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), now)
             for note in play.notes[noted:]:
                 self._note = now, note
                 self.info_set('打轴', note)

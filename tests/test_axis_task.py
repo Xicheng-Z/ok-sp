@@ -33,7 +33,7 @@ class Case(unittest.TestCase):
         for target, name, value in (
                 (module, 'monotonic', lambda: self.now), (module, 'chosen', lambda: self.found),
                 (module.combat, 'Player', lambda **_: player), (module.combat, 'frame_hit', lambda *_: None),
-                (module.axis_keys, 'Watch', lambda *_: MagicMock()),
+                (module.axis_keys, 'Watch', lambda *_, **__: MagicMock()),
                 (team_wheel, 'active', lambda *_: self.slot), (team_wheel, 'charged', lambda _: False),
                 (team_wheel, 'mismatch', lambda *_: self.reason)):
             patcher = patch.object(target, name, value)
@@ -115,7 +115,8 @@ class ProgramTests(Case):
     def play(self, run_combat):
         self.task.config[module.WHO] = module.PROGRAM
         with patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
-                patch.object(module, 'PlayerInput'), \
+                patch.object(module.axis_keys.Hands, '__enter__', lambda hands: hands), \
+                patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', run_combat):
             return self.task.engage(None, None)
 

@@ -1,6 +1,7 @@
 """打轴提醒走到第几步：玩家按对键就往前走，画面只用来核对。纯判断，不看窗口，不发送输入。
 
 按错键时箭头不动；真的打到了别处（跳过几步，或换成了别的人并一直打着），箭头才跟过去，并记下漏掉的那步。"""
+from collections import deque
 from dataclasses import dataclass
 
 from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe
@@ -11,6 +12,7 @@ DARK = .6         # 图标是暗的：读数在这么久以内才作准
 SKIP_DARK = .4    # 选了「没亮就跳过」的，连续暗这么久就跳过
 ENOUGH = .6       # 长按到要求的这个比例就松手，也算做完
 BLIND = 2.5       # 战斗画面里这么久看不清轮盘，就停下提醒并说明原因
+RUNNING = ('attack', 'gauge', 'wait')  # 只看时间的步骤：和程序换手时接着算，不从头来
 
 
 @dataclass(frozen=True)
@@ -24,20 +26,35 @@ class Slip:
 class Follow:
     def __init__(self, axis, track=None):
         self.axis, self.track = axis, track or Track(axis)
-        self.held = set()
         self.switched = -1e9   # 上一次切人是什么时候按的
+        self.opener = None     # 开打时在场的人
+        self.lit = {}          # 'skill' / 'ultimate' -> (时刻, True 亮 / False 暗 / None 不确定)
         self.fresh()
 
     def fresh(self):
-        """从当前这步重新开始看：刚进战斗，或程序刚把手让给玩家。"""
+        """从当前这步重新开始看。"""
+        self.held = set()
+        self.recent = deque(maxlen=12)  # 最近按过的切人和技能键：(键, 时刻)
         self.began = None      # 当前这步从什么时候开始计时
         self.slot = None       # 画面上正在场的人
-        self.opener = None     # 开始看的时候在场的人
         self.wrong = None      # 从什么时候起在场的不是该在场的人
         self.blind = None      # 从什么时候起看不清轮盘
-        self.lit = {}          # 'skill' / 'ultimate' -> (时刻, True 亮 / False 暗 / None 不确定)
         self.dark_since = {}
         self.slip = None
+
+    def take(self, play, used, now):
+        """程序让开，改为跟着玩家走。used：这一步的键程序刚按出去，算做过了。"""
+        self.fresh()
+        if used:
+            self._done(now)
+        elif self.step.kind in RUNNING:
+            self.began = now-play.spent
+
+    def give(self, now):
+        """程序要接着打。在场的不是该在场的人时，马上跟到他那里，不再等。返回这一步已经打了多久。"""
+        if self.wrong is not None and (self._asked() or now-self.wrong >= REFUSED):
+            self._catch_up(now)
+        return now-self.began if self.began is not None and self.step.kind in RUNNING else 0.
 
     @property
     def step(self):
@@ -56,6 +73,8 @@ class Follow:
         self.began = now if going else None
 
     def _done(self, now):
+        if self.step.kind == 'switch':
+            self.lit.clear()  # 刚才看到的是上一个人的图标
         self._go(self.track.n+1, now)
 
     def _jump(self, to, now):
@@ -74,6 +93,8 @@ class Follow:
 
     def press(self, key, now):
         self.held.add(key)
+        if key not in ('shift', 'lmb'):
+            self.recent.append((key, now))
         step = self.step
         if key == self.key(step):
             if KINDS[step.kind].lit and self.dark(step.kind, now):
@@ -139,34 +160,38 @@ class Follow:
         self.slot = self.wrong = self.blind = None
         self.dark_since.clear()
 
-    def look(self, slot, now, *, skill=None, ultimate=None, full=False):
-        """一帧战斗画面：谁在场、技能和绝技亮没亮（True / False / None 不确定）、圆盘满没满。"""
-        if slot != self.slot:
-            self.slot, self.wrong = slot, None
-            self.dark_since.clear()  # 换了人，图标也换了
-        for kind, value in (('skill', skill), ('ultimate', ultimate)):
+    def icons(self, slot, skill, ultimate, now):
+        """记下两个图标亮没亮。在场的不是这一步的人时，看到的是别人的图标，不算数。"""
+        mine = slot == self.axis.slot(self.track.n)
+        for kind, value in (('skill', skill if mine else None), ('ultimate', ultimate if mine else None)):
             self.lit[kind] = now, value
             if value is not False:
                 self.dark_since.pop(kind, None)
             else:
                 self.dark_since.setdefault(kind, now)
+
+    def look(self, slot, now, *, skill=None, ultimate=None, full=False):
+        """一帧战斗画面：谁在场、技能和绝技亮没亮（True / False / None 不确定）、圆盘满没满。"""
+        if slot != self.slot:
+            self.slot, self.wrong = slot, None
+            self.dark_since.clear()  # 换了人，图标也换了
+        self.icons(slot, skill, ultimate, now)
         if slot is None:
             self.blind = now if self.blind is None else self.blind
             return
         self.blind = None
         self.opener = self.opener or slot
-        step, entry = self.step, self.axis.entry(self.track.n)
+        step, before = self.step, self._before()
         if step.kind == 'switch' and slot == step.slot:
             self._done(now)
             return
-        before = self.axis.slot(entry-1) if entry else self.opener  # 这次切人之前在场的人
         if slot != self.axis.slot(self.track.n):
             if step.kind == 'switch' and before == slot:
                 self.wrong = None  # 还没切，正常等着
                 return
             self.wrong = now if self.wrong is None else self.wrong
-            if now - self.wrong >= (REFUSED if slot == before else UNSWITCHED):
-                self._catch_up(slot, before, entry, now)
+            if now - self.wrong >= (REFUSED if slot == before and not self._asked() else UNSWITCHED):
+                self._catch_up(now)
             return
         self.wrong = None
         kind = 'skill' if step.kind == 'hold_skill' else step.kind
@@ -176,15 +201,30 @@ class Follow:
         elif step.kind == 'gauge' and full:
             self._done(now)
 
-    def _catch_up(self, slot, before, entry, now):
+    def _before(self):
+        """这一步的人上场之前，在场的是谁。"""
+        entry = self.axis.entry(self.track.n)
+        return self.axis.slot(entry-1) if entry else self.opener
+
+    def _asked(self):
+        """在场的这个人，是不是玩家最后一次按切人要的那个。"""
+        return next((key for key, _ in reversed(self.recent) if key.isdigit()), '') == str(self.slot)
+
+    def _catch_up(self, now):
         """在场的一直不是该在场的人。还是原来那个人：没切成，退回切人那步；换成了别人：跟到后面轮到他的地方。"""
-        if self.step.kind == 'switch' or slot != before:
+        slot, before = self.slot, self._before()
+        if self.step.kind == 'switch' or slot != before or self._asked():
             for i in self.track.ahead():
                 if self.axis.at(i).kind == 'switch' and self.axis.at(i).slot == slot:
+                    keys = list(self.recent)
+                    since = next((time for key, time in reversed(keys) if key == str(slot)), self.wrong)
                     self._jump(i, now)
                     self._done(now)
+                    for key, time in keys:  # 他上场以后已经放过的技能补记上
+                        if key in ('e', 'q') and time >= since:
+                            self.press(key, time)
                     return
-        self.track.n, self.began, self.wrong = entry, None, None
+        self.track.n, self.began, self.wrong = self.axis.entry(self.track.n), None, None
         self.slip = Slip(now, f'没切成，再按一次 {self.step.slot}' if slot == before else self._wanted())
 
     def unclear(self, now):
