@@ -98,10 +98,10 @@ class GachaPageTests(unittest.TestCase):
     def test_failure_says_what_to_do_and_keeps_the_records(self):
         self.store.add('1', ROLES)
         answers = [Result(problem=PROBLEMS['start']),
-                   Result('1', {'2001': 5}, {'2001': 5}, ('「限定武器」第 2 页没有翻过去，这个卡池没有存', '回到大世界，再点「一键导入」。'))]
+                   Result('1', {'2001': 5}, {'2001': 5}, ('有卡池没有读出来', '「限定武器」第 2 页没有翻过去。回到大世界，再点「一键导入」。'))]
         page = self.page(lambda *_: answers.pop(0))
         for what, todo in (('没有连上游戏', '打开游戏进到大世界，再点「一键导入」。'),
-                           ('「限定武器」第 2 页没有翻过去，这个卡池没有存', '回到大世界，再点「一键导入」。前面读完的 5 条已经存好。')):
+                           ('有卡池没有读出来', '「限定武器」第 2 页没有翻过去。回到大世界，再点「一键导入」。读完的 5 条已经存好。')):
             page.button.click()
             self.settle(lambda: page._stop is None, 5)
             self.assertTrue(page.notice.isVisible())

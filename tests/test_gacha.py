@@ -383,12 +383,25 @@ class FlowTests(unittest.TestCase):
         _, error = self.run_with(game)
         self.assertEqual((error, self.stored()), (None, self.everything(rows)))
 
-    def test_three_tries_then_stop_with_the_finished_pools_kept(self):
+    def test_a_pool_that_does_not_read_is_named_after_the_others_are_done(self):
+        game = Game(self.ROWS)
+        game.never = ('3001', '1002')   # 一直没有显示出来，不当作没有记录
+        result, error = self.run_with(game)
+        self.assertEqual(str(error), '有卡池没有读出来：「限定武器」第 1 页没有显示出来；「常驻武器」第 1 页没有显示出来')
+        self.assertEqual((list(result.read), game.place), (['2001', '1001', '4001'], HOME))
+        self.assertEqual(self.stored(), self.everything(self.ROWS, '2001', '1001', '4001'))
+        self.assertLess(game.now-100, 120)
+        broken = {**self.ROWS, '2001': singles(4, 90)+ten(80)[1:]+singles(3)}
+        result, error = self.run_with(Game(broken))
+        self.assertEqual(str(error), '有卡池没有读出来：「限定角色」第 3 页十连的条数不对')
+        self.assertEqual(self.stored(), self.everything(self.ROWS))    # 这一遍补上了刚才缺的两个，没读通的没有动
+
+    def test_the_game_keeps_refusing(self):
         game = Game(self.ROWS)
         turn_to = game.turn_to
         game.turn_to = lambda pool: (setattr(game, 'limit', 1 if pool == '3001' else 17), turn_to(pool))
         result, error = self.run_with(game)
-        self.assertRegex(str(error), '^「限定武器」第 [12] 页.+，这个卡池没有存$')
+        self.assertRegex(str(error), '^游戏一直提示「网络繁忙」：停在「限定武器」第 [12] 页$')
         self.assertEqual((list(result.read), self.stored()), (['2001'], self.everything(self.ROWS, '2001')))
         self.assertEqual(game.place, HOME)
 
@@ -396,10 +409,6 @@ class FlowTests(unittest.TestCase):
         rows = {**self.ROWS, '1002': []}
         result, error = self.run_with(Game(rows))
         self.assertEqual((error, result.read['1002'], self.stored()), (None, 0, self.everything(rows)))
-        game = Game(rows)
-        game.never = ('1002',)      # 一直没有显示出来，不当作没有记录
-        _, error = self.run_with(game)
-        self.assertEqual(str(error), '「常驻武器」第 1 页没有显示出来，这个卡池没有存')
         _, error = self.run_with(Game({pool: [] for pool in self.ROWS}))
         self.assertEqual(error.kind, 'empty')
 
@@ -494,12 +503,16 @@ class StartTests(unittest.TestCase):
     def test_the_task_says_on_the_page_why_it_stopped(self):
         from ok import TaskDisabledException
         from src.tasks.GachaTask import GachaTask
-        busy = '「限定武器」第 2 页游戏一直提示「网络繁忙」，这个卡池没有存'
         for outcome, problem in (
                 ('抽卡记录导入完成，新增 3 条', ()), (TaskDisabledException(), PROBLEMS['stopped']),
                 (GachaError('damaged'), PROBLEMS['damaged']), (GachaError('empty'), PROBLEMS['empty']),
-                (RuntimeError(busy), (busy, '过几分钟再点「一键导入」。')),
-                (RuntimeError('没有打开破幕页'), ('没有打开破幕页', '回到大世界，再点「一键导入」。'))):
+                (RuntimeError('游戏一直提示「网络繁忙」：停在「限定武器」第 2 页'),
+                 ('游戏一直提示「网络繁忙」', '停在「限定武器」第 2 页。过几分钟再点「一键导入」。')),
+                (RuntimeError('没有打开破幕页'), ('没有打开破幕页', '回到大世界，再点「一键导入」。')),
+                (RuntimeError('有卡池没有读出来：「常驻武器」第 1 页没有显示出来'),
+                 ('有卡池没有读出来', '「常驻武器」第 1 页没有显示出来。还没抽过的卡池不用管；抽过的，再点一次「一键导入」。')),
+                (RuntimeError('有卡池没有读出来：「限定武器」第 1 页没有显示出来；「首演角色」第 2 页没有翻过去'),
+                 ('有卡池没有读出来', '「限定武器」第 1 页没有显示出来；「首演角色」第 2 页没有翻过去。回到大世界，再点「一键导入」。'))):
             with self.subTest(outcome):
                 native = NS()
                 native.hwnd_window = NS(visible_monitors=[native])

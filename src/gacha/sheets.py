@@ -45,16 +45,16 @@ class Reading:
             saved = self.saved.get(time)
             if number < len(groups):
                 if len(names) not in (1, TEN):
-                    raise Unclear('同一秒的不是一条也不是十条')
+                    raise Unclear('十连的条数不对')
             elif len(names) > TEN:
-                raise Unclear('同一秒的超过十条')
+                raise Unclear('十连的条数不对')
             elif saved:  # 最后一组可能还没翻完；到头时也可能缺几条，游戏只留最近半年
                 saved = saved[:len(names)]
             if saved and not (len(names) == len(saved) and all(map(_same, names, saved))):
                 raise Unclear('和存过的对不上')
         read = {time for time, _ in groups}
         if rows and any(time > rows[-1].time and time not in read for time in self.saved):
-            raise Unclear('少了存过的')
+            raise Unclear('少了存过的记录')
 
     def pulls(self):
         """还没存过的，从旧到新，和 records 同一格式。"""

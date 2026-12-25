@@ -3,6 +3,7 @@ from ok import BaseTask
 
 from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.failure import redact
 from src.daily_flow.journal import ActionJournal
 from src.gacha import PROBLEMS, importer
 from src.gacha.records import Store
@@ -21,10 +22,11 @@ class GachaTask(stop_outcome.StopReport, BaseTask):
         return stop_outcome.gacha_result(self.name, outcome, info, run)
 
     def show_outcome(self, outcome, text=None):
-        """停下的原因和建议写在「抽卡总结」页上，不另开结果窗口。"""
+        """停下的原因和建议写在「抽卡总结」页上，不另开结果窗口。原因里冒号后面的是细节，和建议放在一起。"""
         found = self.describe(outcome, self.info, self._stop_run)
         if type(outcome).__name__ != 'TaskDisabledException':
-            self.order.result.problem = () if found.quiet else (found.reason, found.suggestion().rstrip('。')+'。')
+            what, _, why = redact(found.reason).partition('：')
+            self.order.result.problem = () if found.quiet else (what, (why and why+'。')+found.suggestion().rstrip('。')+'。')
         self.info_set('结果', found.headline())
         self.log_info(found.headline())
 

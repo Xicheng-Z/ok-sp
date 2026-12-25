@@ -338,7 +338,7 @@ class GachaPage(QWidget):
         if result.problem == PROBLEMS['stopped']:
             show_toast(self, result.problem[0])
         elif result.problem:
-            self._tell(result.problem, f'前面读完的 {added} 条已经存好。' if added else '')
+            self._tell(result.problem, f'读完的 {added} 条已经存好。' if added else '')
         else:
             show_toast(self, f'导入完成，新增 {added} 条' if added else '已经是最新的，没有新记录', tone='success')
 

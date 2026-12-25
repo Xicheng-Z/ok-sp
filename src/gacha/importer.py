@@ -25,7 +25,8 @@ SECOND, STAGE, BOX = '主菜单第二页', '破幕', '破幕记录'
 BEAT = .7       # 两次翻页至少隔几秒。实测 10 秒里翻 16 次没事，第 18 次就提示「网络繁忙」
 COOL = 10       # 提示「网络繁忙」后歇几秒再翻
 TRIES = 3       # 一个卡池最多读几遍
-STUCK, LOAD = 3, 15     # 点了几秒还没动静算没点上；动了以后最多等几秒显示完
+STUCK, LOAD, OPEN = 3, 8, 15    # 点了几秒还没动静算没点上；动了以后最多等几秒显示完；换页面最多等几秒
+BLANK, REFUSED = '没有显示出来', '游戏一直提示「网络繁忙」'
 
 
 @dataclass
@@ -74,8 +75,8 @@ class GachaRun:
         self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
     def run(self):
-        """逐个卡池读完并存好，返回一句话。中途停下时，前面读完的卡池已经留下。"""
-        task, store, result = self.task, self.order.store, self.order.result
+        """逐个卡池读完并存好，返回一句话。有卡池没读出来就先读其余的，最后说明是哪一个；读完的都已经留下。"""
+        task, store, result, missed = self.task, self.order.store, self.order.result, []
         read_uid = lambda frame: ui.uid(frame, task)
         try:
             self.say('打开破幕记录')
@@ -84,7 +85,11 @@ class GachaRun:
             uid = result.uid = self.wait(read_uid, 10, no_uid)
             pulls = store.load(uid)[0]  # 存着的文件坏了就在这里停，不覆盖它
             for pool in POOLS:
-                reading = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id])
+                try:
+                    reading = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id])
+                except _Unclear as error:
+                    missed.append(str(error))
+                    continue
                 if self.wait(read_uid, 10, no_uid) != uid:
                     raise RuntimeError('破幕记录里的 UID 前后不一致')
                 result.read[pool.id] = len(reading.rows)
@@ -93,6 +98,8 @@ class GachaRun:
             self.retreat()
             raise
         self.leave()
+        if missed:
+            raise RuntimeError('有卡池没有读出来：'+'；'.join(missed))
         if not any(result.read.values()):
             raise GachaError('empty')
         added = sum(result.added.values())
@@ -100,13 +107,13 @@ class GachaRun:
 
     # ---- 读一个卡池 ----
     def read_pool(self, pool, saved):
-        """读到最后一页，或者翻到存过的。有一处对不上就从头再读，最多 TRIES 遍。"""
+        """读到最后一页，或者翻到存过的。有一处对不上就从头再读，最多 TRIES 遍；还不行就说明卡在第几页。"""
         name = ui.POOLS[pool.id]
         for again in range(TRIES):
             reading, number = Reading(pool.id, saved), 1
             try:
                 if again:
-                    self.reset(name)
+                    self.reset(name, why != BLANK)
                 page = self.first(name)
                 while True:
                     done = reading.add(page.rows, page.number == page.total)
@@ -117,15 +124,18 @@ class GachaRun:
                     number = page.number+1
                     page = self.turn(page)
             except _Unclear as error:
-                why = error
-        raise RuntimeError(f'「{pool.name}」第 {number} 页{why}，这个卡池没有存')
+                why = str(error)
+        if why == REFUSED:  # 换哪个卡池都会被拒绝，整个停下
+            raise RuntimeError(f'游戏一直提示「网络繁忙」：停在「{pool.name}」第 {number} 页')
+        raise _Unclear(f'「{pool.name}」第 {number} 页{why}')
 
-    def reset(self, name):
-        """被拒绝过一次后，页码会和内容错开，换到别的卡池再回来才复位。先歇一会儿，之后翻慢一点。"""
-        self.beat = 2*BEAT
-        for _ in range(COOL*2):
-            self.fresh()
-            self.task.sleep(.5)
+    def reset(self, name, tired):
+        """被拒绝过一次后，页码会和内容错开，换到别的卡池再回来才复位。tired：先歇一会儿，之后翻慢一点。"""
+        if tired:
+            self.beat = 2*BEAT
+            for _ in range(COOL*2):
+                self.fresh()
+                self.task.sleep(.5)
         self.settle(self.pick(next(other for other in ui.POOLS.values() if other != name)))
 
     def first(self, name):
@@ -135,7 +145,7 @@ class GachaRun:
             self.task.sleep(1)
             page = page if self.settle(None) == page else None
         if page is None:
-            raise _Unclear('没有显示出来')
+            raise _Unclear(BLANK)
         if (page.number != 1 or page.pool != name) if page.rows else page.total > 1:
             raise _Unclear('不是要读的那一页')
         return page
@@ -161,7 +171,7 @@ class GachaRun:
             old = self.table
             self.task.sleep(max(0., self.asked+self.beat-monotonic()))
             if not same(ui.table(self.fresh()), old):   # 点之前确认还是刚读的那一页
-                raise _Unclear('自己变了')
+                raise _Unclear('还没翻就变了')
             self.asked = monotonic()
             after = self.send(lambda: self.click('next', ui.NEXT)) and self.settle(old)
             if after:
@@ -185,7 +195,7 @@ class GachaRun:
                 self.table = table.copy()
                 return page
             if monotonic() > start+1 and ui.busy(frame, self.task):
-                raise _Unclear('游戏一直提示「网络繁忙」')
+                raise _Unclear(REFUSED)
             last = table.copy()
             self.task.sleep(.05)
         return None
@@ -287,7 +297,7 @@ class GachaRun:
     def act(self, action, still, check, missing):
         """做一次动作并等结果 check。刚切页时游戏会吞掉点击：原来的画面 still 还在就再做一次，已经不在就只等。"""
         self.send(action)
-        end = monotonic()+LOAD
+        end = monotonic()+OPEN
         while monotonic() < end:
             value = self.wait(check, 1.5)
             if value:
