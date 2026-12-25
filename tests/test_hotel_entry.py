@@ -244,6 +244,21 @@ class HotelEntryTests(unittest.TestCase):
         self.assertLessEqual(cy, 754 - 80)
         self.assertTrue(440 <= cy <= 600)
 
+    def test_world_with_only_the_inside_of_tab_visible(self):
+        from tests.test_training_reward_glow import template
+        key = template('hud_tab')
+        features = SimpleNamespace(feature_dict={'sp_auto_hud_tab': SimpleNamespace(mat=key)})
+        self.task.executor = SimpleNamespace(feature_set=features)
+        def read():
+            return entry.entry_action(self.frame, self.task,
+                                      lambda k, *a, **kw: (1, 1) if k in ('hud_h', 'hud_alt') else None)
+        for name in ('hud_alt', 'hud_esc', 'hud_h', 'hud_tab'):
+            patch_key = template(name)
+            h, w = patch_key.shape[:2]
+            self.frame[1008:1069, 1780:1895] = 0
+            self.frame[1030:1026+h-4, 1826:1822+w-4] = patch_key[4:-4, 4:-4]
+            self.assertEqual(read(), ('打开主菜单', 'esc') if name == 'hud_tab' else None, name)
+
     def test_overworld_needs_three_marks(self):
         """夜里左上角半透明的 H 只有 0.836：三处都认到就算大世界，少一处不算。"""
         scores = {'hud_h':.836, 'hud_tab':.818, 'hud_j':.831, 'hud_alt':.955, 'hud_esc':.639}

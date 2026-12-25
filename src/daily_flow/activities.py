@@ -356,10 +356,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         return (f'新手牌确认超过提交后 {redeal_limit():g} 秒（{phase}，复核 {redeal_reviews} 次），'
                 f'未接受迟到画面，停止操作')
 
-    def matcher(frame):
+    def nav_matcher(frame):
         def hit(name, x, y, r, b, threshold=.90):
-            found = unique_hit(frame, features, Feature('sp_auto_'+name,
+            return unique_hit(frame, features, Feature('sp_auto_'+name,
                                (x/1920, y/1080, r/1920, b/1080)), threshold)
+        return hit
+
+    def matcher(frame):
+        find = nav_matcher(frame)
+        def hit(name, *args, **kwargs):
+            found = find(name, *args, **kwargs)
             if not found and name == 'hud_h' and hud_key(frame, features):
                 return 335, 54  # 键帽半透明，天空太亮时整块差一点过线：再只比键帽内部，返回它的中心
             return found
@@ -583,9 +589,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.sleep(.3)
             continue
         if starting and page == 'unknown' and not state.get('reason') and not state.get('gap'):
-            first = activity_nav.observe(mode, frame, task, hit)
+            first = activity_nav.observe(mode, frame, task, nav_matcher(frame))
             if first:
-                status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
+                status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, nav_matcher)
                 if status:
                     return status
                 starting = False

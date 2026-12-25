@@ -294,7 +294,9 @@ def entry_action(frame, task, hit):
         return '打开待办事项', todo_pos
 
     # 左上、右下（或左侧）、右上三处都认到才算大世界，和日常检查战斗设置同一套核对。
-    if (battle_mode.classify(hit, lambda: hud_key(frame, _features(task))) or ('',))[0] == 'world':
+    mode = battle_mode.classify(hit, lambda: hud_key(frame, _features(task)),
+                                tab_key=lambda: hud_key(frame, _features(task), 'hud_tab'))
+    if mode and mode[0] == 'world':
         return '打开主菜单', 'esc'
     return None
 

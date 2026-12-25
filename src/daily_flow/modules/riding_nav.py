@@ -70,7 +70,8 @@ def step(frame, task, hit):
     track = riding_tracks.of(task)
     if track is None:
         return None
-    hud = hit('hud_h', 310, 25, 365, 88, threshold=.84)
+    from src.daily_flow.modules.pc_ui import activity_hud
+    hud = activity_hud(frame, task, hit, .84)
     title = hit('ride_title', 73, 25, 341, 112)
     if find('places', 55, 123, 250, 194):
         if hud or title:
