@@ -7,9 +7,9 @@ from dataclasses import dataclass, replace
 from functools import wraps
 import re
 
-from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS, Cause, Failure, Kind,
-                                    _chain, activity_view, error_cause, first_cause, known_cause, redact, safe_note,
-                                    stop_cause, with_claims)
+from src.daily_flow.failure import (HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
+                                    Cause, Failure, Kind, _chain, activity_view, error_cause, first_cause,
+                                    known_cause, redact, safe_note, stop_cause, with_claims)
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
                                     list_pending_records)
 from src.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
@@ -197,9 +197,17 @@ def hotel_result(task, outcome, info, run):
     chain = _chain(outcome if isinstance(outcome, BaseException) else None)
     claim = next((Claim('住宿激励', local['clicked']) for local, _ in _frames(chain, claim_once)
                   if local.get('token')), None)
-    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim)
+    lap = str(info.get('旅馆轮次') or '')  # 「第几轮/共几轮」
+    cut = bool(lap) and not lap.endswith('/1') and not str(outcome).startswith('已完成')  # 要刷多轮，停在半路
+    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim,
+                     retries=f'停在第 {lap} 轮' if cut else '')
     if result.pending and isinstance(outcome, str) and '旅馆已完成，' in outcome:
         return replace(result, step='退房后领取免费奖励', reason=outcome)
+    if result.quiet and not result.action:
+        if cut:
+            return replace(result, action=HOTEL_AGAIN)
+        if lap == '1/1' and str(outcome).startswith(('旅馆已完成', '四层速刷完成', '已点击退房结算页退出')):
+            return replace(result, retries='刷取次数 1，已打完 1 轮', action=HOTEL_MORE)
     return result
 
 
@@ -253,9 +261,9 @@ def _verified(rounds, planned):
     return f'已核验 {sum(item.verified for item in rounds)}/{planned} 场' if planned else ''
 
 
-def _ended(task, cause, verified, retries):
+def _ended(task, cause, verified, retries, action=''):
     """正常结束：有核验过的场次写「已核验」，否则写「已结束」。"""
-    return Failure(task, '本轮结束', Kind.VERIFIED if verified else Kind.FINISHED, cause, retries=retries)
+    return Failure(task, '本轮结束', Kind.VERIFIED if verified else Kind.FINISHED, cause, action, retries)
 
 
 def training_result(task, outcome, info, run, receipt=None):
@@ -279,7 +287,7 @@ def _training_end(task, outcome, receipt, step, verified, planned, entered, retr
     last = _ROUND.sub('', (str(outcome).strip().splitlines() or [''])[-1], count=1)
     cause = known_cause(last)
     if isinstance(outcome, LimitReached) or (receipt is not None and receipt.limit_reached):
-        return _ended(task, cause.reason if cause else safe_note(last), verified, retries)
+        return _ended(task, cause.reason if cause else safe_note(last), verified, retries, cause.action if cause else '')
     if planned and verified >= planned:
         return _ended(task, '结算画面已核验，奖励数量和剩余精力未核对', verified, retries)
     if cause is None:
@@ -351,7 +359,8 @@ def queue_result(task, outcome, info, run, report):
                             f'没有打任何一场，{len(skipped)} 项都已跳过：{safe_note(skipped[0].note)}'
                             + (f'；{said}' if report.stop else ''), '在游戏内确认这些副本能否直接前往，或调整队列', retries)
             return _with_foreign(found, foreign)
-        found = _ended(task, said + (f'，跳过 {len(skipped)} 项' if skipped else ''), report.verified, retries)
+        found = _ended(task, said + (f'，跳过 {len(skipped)} 项' if skipped else ''), report.verified, retries,
+                       cause.action if cause else top[1].action if top else '')
     elif settled:
         found = _settle(task, outcome if error is not None else '', run, top[1].step, own='training',
                         claim=top[2] or Claim(top[1].step, what='操作'), retries=retries)

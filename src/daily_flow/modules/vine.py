@@ -514,10 +514,10 @@ class Player:
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
 
-        def match(name, *box, threshold=.90, relax=False):
-            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+        def match(name, *box, threshold=.90, relax=False, strict=False):
+            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽；strict 照原阈值读。
             base = threshold
-            if self.read_pass and len(name) == 2:
+            if self.read_pass and len(name) == 2 and not strict:
                 if name[0] in 'pad' and name[1].isdigit():
                     threshold = max(.72, threshold - .02 * self.read_pass)
                 elif name[0] in 'rs' and name[1] in RANKS:
@@ -694,6 +694,9 @@ class Player:
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
+            # 2560×1440 窗口缩回来后三个字各偏约一个像素，模板只有 .80。文字也读成 8/8 时两种读法一致，牌数已经确认，
+            # 和模板达到 .83 时同样处理：可以用弃牌按钮的局部复核和次数的文字兜底，也不必再比其他张数的布局。
+            edge = edge and size != '8/8'
         order = match('order', 282, 853, 431, 946, threshold=.82)
         discard = order and match('discard', 623, 653, 719, 725, threshold=.81)
         table = discard and not match('rule', 831, 187, 1095, 326)

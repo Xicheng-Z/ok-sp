@@ -25,6 +25,7 @@ DESCRIPTIONS = {LIMIT: '0 表示不限，一直做到告示板上没有为止。
 PROGRESS, DONE = '悬赏进度', '悬赏完成'
 
 SECOND = '主菜单第二页'
+POSTER = '悬赏令'
 AGAIN = 'again'
 OPEN, SHUT = 'open', 'shut'
 NONE, HELD = 'none', 'held'
@@ -151,9 +152,13 @@ class BountyRun:
     def world(self, frame):
         return self.task.in_world(frame, 'detective')
 
+    def bounty_page(self, frame):
+        """悬赏令可能挡在告示板上。只读到接取按钮也能返回，接取时再核对名字。"""
+        return POSTER if ui.accept(frame, self.task) else ui.title(frame, self.task)
+
     def place(self, frame):
-        """现在在哪：缉录、告示板、大世界、主菜单第一页或第二页，其他画面为 None。"""
-        name = ui.title(frame, self.task)
+        """现在在哪：缉录、悬赏令、告示板、大世界、主菜单第一页或第二页，其他画面为 None。"""
+        name = self.bounty_page(frame)
         if name:
             return name
         page = self.task.main_page(frame, 'detective')
@@ -162,7 +167,14 @@ class BountyRun:
         return SECOND if ui.menu_entry(frame, self.task) else None
 
     def where(self):
-        return self.wait(self.place, 15, '没有认出大世界、主菜单、万事公契栏或悬赏缉录，请回到大世界再启动')
+        here = self.wait(self.place, 15, '没有认出大世界、主菜单、万事公契栏或悬赏缉录，请回到大世界再启动')
+        return self.close_poster() if here == POSTER else here
+
+    def close_poster(self):
+        """启动或前往告示板时已打开悬赏令，先退回板上再挑。"""
+        self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
+                 lambda frame: self.bounty_page(frame) == ui.BOARD, '没有读出万事公契栏上的悬赏')
+        return ui.BOARD
 
     def leave(self):
         """从缉录、告示板或主菜单第二页退回大世界。检查战斗设置、接着跑别的任务都要从那里开始。"""
@@ -238,9 +250,19 @@ class BountyRun:
 
     # ---- 路上 ----
     def travel(self, name, still):
-        """点 still 找到的按钮打开地图，再传送过去。"""
+        """打开地图再传送。前往万事公契栏时也可能直接打开告示板或悬赏令。"""
+        def destination(frame):
+            if name == 'board' and (page := self.bounty_page(frame)) in (ui.BOARD, POSTER):
+                return page
+            return self.offered(frame)
+
         opener = self.wait(still, 5, '目标说明里没有「追踪调查」' if name == 'track' else '悬赏缉录里没有「前往万事公契栏」')
-        self.depart(*self.act(lambda: self.click(name, opener), still, self.offered, '地图上没有「快速移动」或「前往」'))
+        result = self.act(lambda: self.click(name, opener), still, destination, '地图上没有「快速移动」或「前往」')
+        if result == POSTER:
+            return self.close_poster()
+        if result == ui.BOARD:
+            return result
+        self.depart(*result)
 
     def offered(self, frame):
         """地图右下角是「快速移动」还是「前往」，以及它的位置。"""
@@ -450,8 +472,8 @@ class BountyRun:
         """去告示板接一个，返回名字，停在缉录页；没有可接的返回 None。"""
         task = self.task
         self.say('去万事公契栏')
-        self.travel('board', lambda frame: ui.vacant(frame, task))
-        self.open_board()
+        if self.travel('board', lambda frame: ui.vacant(frame, task)) != ui.BOARD:
+            self.open_board()
         offered, onboard = lambda frame: ui.accept(frame, task), self.turned_to(ui.BOARD)
         for _ in range(PICKS):
             chosen = self.pick()

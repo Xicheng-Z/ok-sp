@@ -215,9 +215,10 @@ class CampaignTests(unittest.TestCase):
         self.settings.update({'领取次数':2, vine.PAID_ADVANCE_OPTION:True})
         result=dict(page='result',won=True)
         exit_win=dict(page='exit_win',label='退出结算，前往下一关',click=(799,989))
+        stage=dict(page='stage',label='开始竞秘',click=(1668,988))  # 从关卡页开始，才知道是哪位角色
         with patch('src.daily_flow.modules.vine_reward.claim_once',return_value=5) as claim:
-            self.simulate([self.start]*2+[result]*2+[exit_win]*3)
-        self.assertEqual([k for k,_ in self.inputs],['activity_round','activity_exit_win'])
+            self.simulate([stage]*3+[self.start]*2+[result]*2+[exit_win]*3)
+        self.assertEqual([k for k,_ in self.inputs],['activity_stage','activity_round','activity_exit_win'])
         self.assertEqual(claim.call_args.args[-1],10)
 
     def test_entry_gap_between_paid_claims_keeps_the_verified_total(self):

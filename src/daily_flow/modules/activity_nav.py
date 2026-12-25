@@ -2,7 +2,7 @@
 from time import monotonic
 
 from src.daily_flow.modules import coffee_nav, riding_nav, vine_nav
-from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud, read_pc
+from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud
 
 ROUTES = {'coffee': coffee_nav, 'vine': vine_nav, 'riding': riding_nav}
 CARDS = {'coffee': (100, 723, 274, 850), 'riding': (380, 723, 598, 850),
@@ -25,7 +25,7 @@ def observe(mode, frame, task, hit, local_only=False):
     if local or local_only:
         return local
     if activity_hud(frame, task, hit, .80) or hit('menu_anchor', 250, 255, 475, 355, .80):
-        page = read_pc(frame, task, task.executor.feature_set, 'roam').page
+        page = task.main_page(frame)
         if page == HOME:
             return 'menu', 'esc'
         if page == MENU:

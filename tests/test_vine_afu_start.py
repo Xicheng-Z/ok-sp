@@ -687,7 +687,7 @@ class AutoSwitchFromWorldTests(_Flow):
                  dict(marks={**table, 'vine_nav_key': (950, 565), 'vine_nav_prompt': (1082, 565)}))
         self.script(*(([dict(page, texts={})], key) for page, key in zip(pages, self.WALK)), *phases)
         return self.run_flow([
-            patch('src.daily_flow.modules.activity_nav.read_pc', side_effect=lambda *_: NS(page=self.current.get('page'))),
+            patch.object(self.task, 'main_page', side_effect=lambda frame: self.current.get('page'), create=True),
             patch('src.daily_flow.modules.vine_roles.next_role_arrow', return_value=(1848, 533))])
 
     def test_cleared_role_is_switched_before_any_challenge(self):
