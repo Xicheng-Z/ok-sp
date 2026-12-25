@@ -13,6 +13,7 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
+from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -35,6 +36,7 @@ COUNTER_REASON = '出牌或弃牌剩余次数未读全'
 WIN_BANNER = ('win_banner', (301, 454, 597, 562), .83)
 WIN_CLUE = ('win_clue', (1233, 397, 1540, 502), .70)
 WIN_PROMPT = ('blank', (800, 911, 1143, 1012), .76)
+ROUND_GOAL = ('goal', (1190, 467, 1460, 605), .80)       # 回合开始页的对手得分栏
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -250,6 +252,16 @@ class Player:
         self.receipts = 0
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
+        # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
+        self.prompt_basis = {}
+        # 没有采用第二份证据的原因：{文字: floor 整块得分低于下限 / rule 规则弹窗在场 / words 字样和文字都不成立}。
+        self.prompt_refused = {}
+        self._page_gap = None
+        # 见过「回合开始」页而本程序没有点：玩家可能自己点掉了提示，见 _round_changed。换回合后清除，否则保留到下一次
+        # 点选单张以外的点击。开头几帧可能仍显示旧目标分数，不能据一帧判断没有换回合。
+        self._round_seen = self._round_clicked = False
+        # 没有点到「回合开始」而换了回合的次数。外层据此清空自己记的上一手状态，与点到时相同。
+        self.skipped_rounds = 0
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -351,16 +363,34 @@ class Player:
         self.receipts += 1
 
     def new_round(self):
+        """换到新回合：清空上一手的点选、决策和回合读数。本程序点了「回合开始」或商店的下一回合，
+        以及玩家自己点掉提示后读到新回合，都走这里。已提交的出牌或弃牌不在此清除，由回执处理。"""
+        self._selecting = self._confirmed = self._choice = None
+        self._numbers.clear()
         self.strategy.seen.clear()
         self.strategy.round = self.strategy.money = self.strategy.target = None
         self._target_probe = self._verified_target = None
         self._key = None
+        self._round_seen = False
+
+    def _round_changed(self, frame, task, target):
+        """「回合开始」页被玩家自己点掉后读到手牌：是否真的换了回合（#241）。
+
+        只认与上一回合已知值不同的目标分数或回合数；都相同或没有可比的值时不算，不清空本回合的记录。"""
+        known = self._verified_target or self.strategy.target
+        if known and target != known:
+            return True
+        number = read_round(_text(frame, task, (1627, 63, 1741, 107))) if self.strategy.round else None
+        return bool(number and number != self.strategy.round)
 
     def after_click(self, state):
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
         page = state['page']
         self._selecting = self._confirmed = None
         self._challenge_sent = page == 'challenge'
+        self._round_clicked = page == 'round'
+        if page != 'hand' or state['click'][1] == 692:
+            self._round_seen = False
         if page in ('challenge', 'stage'):
             self.chapter = state.get('chapter', (1, 8))
         if page == 'challenge':
@@ -414,7 +444,34 @@ class Player:
         self._submitted = self._receipt = self._receipt_frame = None
         return True
 
+    def _reads(self, frame, task, match, key, line):
+        """整块模板接近但没到门槛时，用同一处的另一种证据确认 line 这行字（#241）。不降低原门槛。
+
+        整块得分须在 line.near 以上，且逐字笔画边缘成立，或区域文字整句相符。规则弹窗在场时不认。
+        文字位置只由第二份证据决定：低门槛下木托盘的格子会让整块模板出现多个匹配，不影响判断。"""
+        try:
+            floor = match(key, *line.region, threshold=line.near)
+        except RuntimeError:
+            floor = True
+        if not floor or match('rule', 831, 187, 1095, 326):
+            self.prompt_refused[line.text] = 'rule' if floor else 'floor'
+            return False
+        basis = ('lettering' if lettering_confirmed(frame, line)
+                 else 'text' if _text(frame, task, line.ocr) == line.text else None)
+        if basis:
+            self.prompt_basis[line.text] = basis
+        else:
+            self.prompt_refused[line.text] = 'words'
+        return bool(basis)
+
     def step(self, frame, task, hit):
+        """单帧识别。只有回合开始页或回合胜利页的部分证据时，仍为 unknown，另带 gap：(页面, 缺少的证据)。"""
+        self._page_gap = None
+        self.prompt_basis, self.prompt_refused = {}, {}
+        state = self._step(frame, task, hit)
+        return {**state, 'gap': self._page_gap} if state == {'page': 'unknown'} and self._page_gap else state
+
+    def _step(self, frame, task, hit):
         self._audit_log = getattr(getattr(task, 'logger', None), 'info', None)
         if self._key is None:
             policy = getattr(task, 'config', {}).get(POLICY_OPTION, LOCAL_POLICY)
@@ -505,14 +562,18 @@ class Player:
             prompt = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
             if not match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2]):
                 return unknown
+            settle = (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
+                      and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头')
+            if not prompt and not settle and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
+                prompt = PROMPT_POINT
             if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
-                return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
+                return {'page': 'round_win', 'click': PROMPT_POINT, 'label': '回合胜利继续'}
             # 末回合显示两个去向。只选桌边左侧结算，避开关卡选择页的提前结算。
-            if (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
-                    and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头'):
+            if settle:
                 self._key = None
                 return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
+            self._page_gap = '回合胜利页', '继续提示'
             return unknown
         carousel_gap = None
         if match('title', 56, 24, 318, 111, threshold=.82):
@@ -573,11 +634,22 @@ class Player:
                             'chapter_progress': None, 'role_unlocked': info['unlocked'],
                             'ongoing_run': info['ongoing_run'], 'label': info['reason']}
                 return entry_gap('challenge', '进度', info['reason'], chapter=info['chapter'])
-        if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605, threshold=.80):
-            point = match('blank', 800, 911, 1143, 1012, threshold=.76)
-            if point:
+        # 对手得分栏是回合开始页的专属标志，始终按原门槛；标题和继续提示可由第二份证据补足。
+        titled = match('start', *START.region)
+        goal = match(ROUND_GOAL[0], *ROUND_GOAL[1], threshold=ROUND_GOAL[2])
+        if goal and not titled:
+            titled = self._reads(frame, task, match, 'start', START)
+        if titled or goal:
+            point = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
+            if not point and goal and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
+                point = PROMPT_POINT
+            if titled and goal and point:
                 self._key = None
-                return {'page': 'round', 'click': point, 'label': '回合开始'}
+                self._round_seen = not self._round_clicked      # 点过后页面可能还停留几帧
+                return {'page': 'round', 'click': PROMPT_POINT, 'label': '回合开始'}
+            seen = {'标题': titled, '对手得分': goal, '继续提示': point}
+            if sum(map(bool, seen.values())) == 2:
+                self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
         if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
             point = match('next', 1060, 901, 1335, 1037, threshold=.80)
             if point:
@@ -638,6 +710,11 @@ class Player:
             scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
             if not scores:
                 return gap('我方或对方分数') if review else {'page': 'unknown', 'reason': '我方或对方分数未确认'}
+        if scores and self._round_seen:
+            # 没有点到「回合开始」就不会走 after_click；沿用旧目标分数时，新回合的手牌会一直不被接受。
+            if self._round_changed(frame, task, scores[1]):
+                self.new_round()
+                self.skipped_rounds += 1
         if scores and self.strategy.policy != LOCAL_POLICY:
             seen_target = scores[1]
             if self._verified_target is None:

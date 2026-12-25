@@ -519,7 +519,21 @@ class HotelTests(RunCase):
                 with patch.object(module, 'run_hotel', run):
                     line = self.finish(task)
                 self.assertEqual(len(played), 3 if done else 1)
+                self.assertEqual([r.collect_free for r in played], [False, False, True] if done else [False])
                 self.assertIn('已完成 3/3 轮旅馆' if done else '没有走到住宿激励宝箱旁', line)
+
+    def test_hotel_free_rewards_off(self):
+        task = self.task = self.make('HotelTask', **{'领取旅馆免费奖励': False})
+        self.bind(task, NS(hwnd_window=self.window), NS())
+
+        def run(task, native, lease, journal, receipt):
+            self.assertFalse(receipt.collect_free)
+            receipt.left = True
+            receipt.won.add((12, 12))
+            receipt.skipped.add((12, 12))
+            return '已点击退房结算页退出，未操作奖励或重新挑战。'
+        with patch.object(importlib.import_module('src.tasks.HotelTask'), 'run_hotel', run):
+            self.assertIn('已结束', self.finish(task))
 
     def test_unclear_reward_names_the_record_and_never_starts_another_round(self):
         from src.daily_flow.modules import hotel_reward
@@ -917,7 +931,7 @@ class VineTests(RunCase):
 
         def player():
             made = campaigns.vine.Player()
-            made.step = lambda *a: next(stream, self.done)
+            made.step = campaigns.CampaignTests.follow(self, stream)
             return made
 
         def read(frame, task, hit, *, why=None):
@@ -1206,6 +1220,9 @@ class KnownTextTests(unittest.TestCase):
                        '剩余次数与已确认新手牌不一致（出牌 3、弃牌 2，确认时 4、2），未点击，停止操作'],
         '红藤领奖…。已核验领取 …/…，已核验消耗 … 点空闲行程': [
             '红藤领奖未提交：标价或份数与单笔 5 点不符。已核验领取 0/1，已核验消耗 0 点空闲行程'],
+        '红藤…（已等 … 秒），未点击，停止操作': [
+            '红藤回合胜利页已出现，继续提示未确认（已等 30 秒），未点击，停止操作',
+            '红藤回合开始页已出现，标题未确认（已等 18 秒），未点击，停止操作'],
         '本次任务总时限已到：从启动算起已 … 秒，上限 … 秒…': [
             '本次任务总时限已到：从启动算起已 900 秒，上限 900 秒；当前步骤：等待计分与新手牌',
             '本次任务总时限已到：从启动算起已 7203 秒，上限 7200 秒（已是最大值）；当前步骤：局内商店'],
