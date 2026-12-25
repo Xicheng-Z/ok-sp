@@ -27,6 +27,7 @@ KIND = ('战斗门', '精英门', '首领门', '精英门', '补给门', '事件
         '住宿激励', '退房离店', '恢复生命值', '战斗门')
 SHOP, TABLE, LONG = 4, 8, 9                            # 商人头上也是「补给商店」，与补给门同一行；餐桌；「无伤战斗」这类名字
 START = '开战点'                                       # 进门后按 F 开打的沙漏，头上的名字和进来的那扇门一样
+EVENT = '事件门'                                       # 事件房里的电话或人，头上的名字和图标也和事件门一样
 HEAD, TAIL, ICON = 0, 1, 2                             # 标记的三块：前两个字、后两个字、图标
 MIDDLE = 82, 174                                       # 各块占哪几列
 NAME = {HEAD: (33, 132), TAIL: (132, 231), ICON: MIDDLE}
@@ -203,7 +204,7 @@ def _row(kind):
 class DoorEyes:
     """每次取一张新画面。不带 door 时站着认全部门标；带 door 时只找这一扇，先看它该在的地方。
 
-    kind 给出「住宿激励」「退房离店」「补给商店」（商人）「恢复生命值」或「开战点」时，只看这一种标记，不看门。
+    kind 给出「住宿激励」「退房离店」「补给商店」（商人）「恢复生命值」「开战点」或 EVENT 时，只看这一种标记，不看门。
     ahead(画面) 核对左上角是不是已经换成下一间的房号：脚碰到门槛就换，人可能还在门外，被门框挡着。
     shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
@@ -234,7 +235,13 @@ class DoorEyes:
         if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
             here = counter(frame, self.task) is not None
         return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), None, frame,
-                    prompt=self.kind is not None and _prompt(frame), next=onward)
+                    prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
+
+    def fresh(self):
+        """等转完后再取新画面，只核对房号，不找门标。碰到门口的光以后，房号已经是下一间的也行。"""
+        frame = self.capture()
+        here = self._here(frame) or self.ahead is not None and self.ahead(frame)
+        return frame if here and self.number is not None else None
 
     # ---- 标记 ----
     def _wide(self, frame, words):

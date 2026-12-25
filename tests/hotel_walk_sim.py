@@ -3,13 +3,15 @@
 镜头位置、门标高度和字的大小、跑动、转视角、real() 里各间房的摆法取自 12-24、12-25 的录像和实机；其他摆法都是假设，只用来核对
 同一套决定在挡路、门标被遮、转角和速度不准、镜头往下看、取帧慢等情况下会不会走进门，或说明原因停下。
 
-复跑：python tests/hotel_walk_sim.py [随机房间数 [things]]
+复跑：python tests/hotel_walk_sim.py [随机房间数 [things]]，用 gains 比较各种转角比例
 """
 from dataclasses import dataclass, replace
 from math import atan2, cos, degrees, exp, hypot, radians, sin
 from pathlib import Path
 from random import Random
+from statistics import median
 from types import SimpleNamespace
+from unittest.mock import patch
 import sys
 
 import cv2
@@ -18,6 +20,7 @@ import numpy as np
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.daily_flow import turn_rate
 from src.daily_flow.camera_turn import check_run, check_view_turn
 from src.daily_flow.modules import hotel_walk as hw
 
@@ -73,6 +76,8 @@ class Room:
     yaw: float = 0.
     down: float = 0.               # 镜头往下看多少度
     high: float = 2.21             # 门标比镜头高多少米
+    jump: float = float('inf')     # 玩家在第几秒碰了鼠标。之后单独一次横移放大 4.2 倍，来回小动几下才恢复
+    heals: bool | None = True      # 来回小动几下能不能恢复；None 为碰运气，30 帧时就这样，没放大的也可能被弄成放大
     gain: float = 1.               # 实际转角是 RATE 的多少倍
     burst: int = 0                 # 第几次转视角被游戏放大到 4.24 倍；0 为没有
     smooth: float = .07            # 转视角慢慢转完的时间常数（秒）；0 为一下到位
@@ -114,11 +119,13 @@ class World:
     """既是房间，也是 walk_through 看到的输入驱动和 see。"""
 
     def __init__(self, room):
+        self.read = None
         self.room, self.random = room, Random(room.seed)
         self.x, self.z = self.cx, self.cz = room.at      # 角色；镜头跟着的那一点，跑起来会落在后面
         self.yaw, self.t = room.yaw, 0.
         self.v, self.swing = (0., 0.), 0.                # 速度；横着跑以后镜头还要跟着转多少度
         self.turns, self.swiped, self.count = [], -1., 0 # 还没转完的视角；上一次发出的时刻；次数
+        self.touch, self.wild, self.small = room.jump, 1., 0     # 玩家什么时候碰鼠标；现在放大几倍；连着小动了几下
         self.keys, self.pressed, self.tail = (), 0., ()  # 按着的键；从什么时候起作用；刚松开、还在起作用的键
         self.back = 0.                                   # 掉头到什么时候
         self.frames, self.places = 0, []                 # 取过几张画面；每张的 (时间, 镜头位置, 朝向)
@@ -255,6 +262,14 @@ class World:
                 return None
         return px, py
 
+    def picture(self):
+        return self.yaw
+
+    def turned(self, before, after):
+        self.advance(.2)                          # 比较两张画面要这么久
+        angle = hw.wrap(after-before)*self.random.gauss(1, .01)+self.random.gauss(0, .05)      # 实机画面也是这么准
+        return angle if abs(angle) <= turn_rate.FURTHEST else None
+
     def see(self, door=None):
         room, self.frames = self.room, self.frames+1
         self.violations += door is None and bool(self.keys)      # 认整张画面要松键
@@ -282,7 +297,7 @@ class World:
         if door is not None:                      # 只跟一扇门：同一种门标里离预计位置最近的
             seen = sorted((d for d in seen if d.kind == door.kind and 0 <= door.x < 1920 and door.y >= 0),
                           key=lambda d: abs(d.x-door.x))[:1]
-        look = hw.Look(now, self.frames, here, tuple(seen), door is None, still, next=counted and thing is None,
+        look = hw.Look(now, self.frames, here, tuple(seen), door is None, still, picture=self.yaw, fresh=self.read, next=counted and thing is None,
                        # 提示要一会儿才显出来，偶尔认不出
                        prompt=self.near is not None and now-self.near > .15 and self.random.random() > .1)
         self.advance((room.full if door is None else room.quick)*self.random.uniform(.8, 1.3)+.15*look.prompt)   # 有提示时还要认字
@@ -292,10 +307,16 @@ class World:
     def view_turn(self, units, guard):
         check_view_turn(units, (1920, 1080))
         guard()
-        self.violations += self.t-self.swiped < .05-1e-9           # 隔得太近会被游戏放大
+        gap, tiny = self.t-self.swiped, abs(units) <= 2
+        self.violations += not tiny and not self.small and gap < .05-1e-9           # 隔得太近会被游戏放大
         self.calls.append(('turn', units))
-        self.count += 1
-        angle = units*RATE*self.room.gain*(4.24 if self.count == self.room.burst else 1)
+        if self.t >= self.touch:
+            self.touch, self.wild = float('inf'), 4.2
+        self.small = (self.small+1 if .016 < gap < .06 else 1) if tiny else 0
+        if self.small == 6 and self.room.heals is not False:
+            self.wild = 4.2 if self.room.heals is None and self.random.random() < .5 else 1.
+        self.count += not tiny
+        angle = units*RATE*self.room.gain*self.wild*(4.24 if self.count == self.room.burst and not tiny else 1)
         self.swiped = self.t
         self.turns.append([self.t+self.random.uniform(.02, .05), angle])
         self.advance(.003)
@@ -332,10 +353,20 @@ def press(world, kind, walker=None, note=None, seconds=25.):
     return end
 
 
-def run(room, walker=None, limit=25.):
-    """走到门或东西那里；limit 是走到东西旁边的时限。"""
-    hw.DoorWalker.rate = hw.RATE                  # 每间都从头学转角
-    world, notes, seconds = World(room), [], 0.
+def run(room, walker=None, limit=25., rate=None):
+    """给 rate 时模拟画面核对，几间房可共用。原来的寻路用例只给门标，按已知的 RATE 起步。"""
+    world = World(room)
+    if rate is None:
+        rate = turn_rate.TurnRate()
+        rate.learn(1, RATE)
+    else:
+        world.read = world.picture
+    with patch.object(turn_rate, 'TURN', rate), patch.object(turn_rate, 'turned', world.turned):
+        return _run(world, walker, limit)
+
+
+def _run(world, walker, limit):
+    room, notes, seconds = world.room, [], 0.
     walker = walker or (hw.ThingWalker(room.thing.kind, limit) if room.thing else hw.DoorWalker())
     note = lambda text: notes.append((round(world.t, 1), text))
     if room.thing:
@@ -583,7 +614,37 @@ def thing_room(seed):
             return replace(room, thing=thing, blocks=blocks, name=f'{kind} {seed}')
 
 
+def gains():
+    """每档从头量一次，之后各间接着用。突变按正常走完各间所需时间的一半算。"""
+    rooms = cases()
+    for gain in (1, .2, .4, 2, 4.2, 8.4):
+        rate = turn_rate.TurnRate()
+        results = [run(replace(room, gain=gain), rate=rate) for room in rooms]
+        if gain == 1:
+            halfway = [r.seconds/2 for r in results]
+        yield gain, results
+
+    def jump(room, t, known=True, **more):
+        rate = turn_rate.TurnRate()
+        if known:
+            rate.learn(1, RATE)
+        return run(replace(room, jump=t, **more), rate=rate)
+
+    yield '开始前碰过鼠标', [jump(room, 0, known=False) for room in rooms]
+    yield '走到一半碰鼠标', [jump(room, t) for room, t in zip(rooms, halfway)]
+    yield '开始前碰过，恢复不了', [jump(room, 0, known=False, heals=False) for room in rooms]
+    yield '走到一半碰，恢复不了', [jump(room, t, heals=False) for room, t in zip(rooms, halfway)]
+
+
 def main():
+    if sys.argv[1:] == ['gains']:
+        for gain, results in gains():
+            good = [r.seconds for r in results if r.passed]
+            print(gain, len(good), len(results), median(good), sum(r.violations for r in results))
+            for r in results:
+                if not r.passed:
+                    print(r.room.name, r.reason)
+        return
     if len(sys.argv) > 1:
         return survey(int(sys.argv[1]), thing_room if sys.argv[2:] else random_room)
     for room in cases():
