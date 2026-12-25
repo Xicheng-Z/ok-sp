@@ -2,6 +2,7 @@
 from collections import deque
 from datetime import datetime, timedelta
 import importlib.util
+import json
 import sys
 import tempfile
 import threading
@@ -419,6 +420,34 @@ class FlowTests(unittest.TestCase):
         with patch.object(game, 'send_reward_esc', side_effect=lambda guard: setattr(game, 'place', HOME)) as esc:
             _, error = self.run_with(game)
         self.assertEqual((str(error), len(game.clicks), esc.call_count), ('没有打开破幕记录', 1, 1))
+
+    def test_the_page_closed_in_the_middle_stops_it_soon(self):
+        game, shut = Game(self.ROWS), []
+        frames = game.next_frame
+
+        def closed():
+            if len(game.clicks) == 6 and not shut:
+                shut.append(game.now)
+                game.place, game.ready = importer.STAGE, 1e9
+            return frames()
+        game.next_frame = closed
+        _, error = self.run_with(game)
+        self.assertEqual((str(error), game.place), ('破幕记录中途关掉了', HOME))
+        self.assertLess(game.now-shut[0], 8)
+        self.assertEqual({name for at, name in game.clicks if at == importer.STAGE}, {'gacha_records'})
+
+    def test_stopped_with_nothing_new_leaves_the_file_alone(self):
+        self.run_with(Game(self.ROWS))
+        path = self.store.folder/f'{UID}.json'
+        before = path.read_bytes()
+        game = Game(self.ROWS)
+        turn_to = game.turn_to
+        game.turn_to = lambda pool: (turn_to(pool), pool == '1001' and setattr(game, 'uid', '5'))   # 前两个卡池读完后停下
+        result, error = self.run_with(game)
+        self.assertEqual((list(result.read), str(error)), (['2001', '3001'], '破幕记录里的 UID 前后不一致'))
+        self.assertEqual(path.read_bytes(), before)
+        self.run_with(Game(self.ROWS))
+        self.assertGreater(self.store.load(UID)[1], json.loads(before)['savedAt']/1000)
 
     def test_no_key_after_someone_takes_over(self):
         game = Game(self.ROWS)

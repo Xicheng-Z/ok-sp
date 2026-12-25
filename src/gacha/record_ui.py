@@ -25,8 +25,8 @@ UID_AREA = (25, 1045, 215, 1075)
 ICON = Feature('sp_auto_gacha_record', (200/1920, 950/1080, 800/1920, 1025/1080))
 # 表格
 LINES, TOP, STEP, HALF = 5, 526, 46.6, 15   # 每页最多 5 行，第一行的中线，行距，一行取上下各多少
-NAME, POOL, TIME, NUMBER = (616, 905), (965, 1130), (1200, 1480), (880, 781, 1040, 817)
-GAP = 6                                     # 字与字之间最多空 4，UP 标记前面空 8 以上
+NAME, POOL, TIME, NUMBER = (624, 896), (965, 1130), (1234, 1445), (880, 781, 1040, 817)
+GAP = 6                                     # 字与字之间最多空 4，UP 标记前面空 9 以上
 KEPT = timedelta(days=200)                  # 游戏只留最近半年
 
 
@@ -62,8 +62,12 @@ def chosen(frame, task):
 
 
 def options(frame, task):
-    """下拉框展开后的卡池：{名字: 位置}。"""
-    return dict(read(frame, task, OPTION_AREA))
+    """下拉框展开后的卡池：{名字: 位置}。最后的「固定独白」只露出上半截，小窗口里认不出，按前两个的间隔往下数一个。"""
+    found = dict(read(frame, task, OPTION_AREA))
+    if '首演剧目' in found and '固定剧目' in found:
+        x, y = found['固定剧目']
+        found['固定独白'] = x, round(y+.8*(y-found['首演剧目'][1]))
+    return found
 
 
 def busy(frame, task):
@@ -127,23 +131,28 @@ def _cell(frame, line, column):
 
 
 def _shown(frame):
-    """显示着几行。时间都是黑字，一行约 600 个黑点；加载时会整个变淡，有一行说不清就是 None。"""
+    """显示着几行。时间都是黑字，一行有 700 到 1000 个深色点，窗口越小字越淡；加载时会整个变淡，有一行说不清就是 None。"""
     import numpy as np
     state = []
     for line in range(LINES):
-        name = _cell(frame, line, NAME).astype(int)
-        black = int((_cell(frame, line, TIME).max(2) < 100).sum())
-        blank = np.abs(name-name[0, 0]).max() < 20
+        black = int((_cell(frame, line, TIME).max(2) < 150).sum())
+        blank = _ink(_cell(frame, line, NAME)).max() < 20
         if black < 400 and not blank:
             return None
         state.append(black >= 400)
     return sum(state) if state == sorted(state, reverse=True) else None
 
 
+def _ink(cell):
+    """每个点和底色差多少。"""
+    import numpy as np
+    return np.abs(cell-np.median(cell, (0, 1))).max(2)
+
+
 def _name(cell):
     """名字这一格：(去掉标记的画面, 星级, 是不是 UP)。三星黑字、四星紫字、五星金字，UP 右边多一个金色双箭头。"""
     import numpy as np
-    paper, ink = cell[0, 0], np.abs(cell.astype(int)-cell[0, 0]).max(2) > 60
+    ink = _ink(cell) > 40
     columns = np.flatnonzero(ink.any(0))
     breaks = np.flatnonzero(np.diff(columns) > GAP)
     if not len(columns) or len(breaks) > 1:
@@ -153,13 +162,13 @@ def _name(cell):
         mark = columns[breaks[0]+1]
         if not 10 <= columns[-1]-mark < 20 or _star(cell[:, mark:][ink[:, mark:]]) != 5:
             return None
-        cell[:, mark-2:], ink[:, mark:] = paper, False
+        cell[:, mark-2:], ink[:, mark:] = np.median(cell, (0, 1)), False
     star = _star(cell[ink])
     return (cell, star, up) if star else None
 
 
 def _star(ink):
-    """按字的颜色分星级，说不清为 0。实录：黑字的红绿蓝最多差 22，紫字 74 到 82，金字 114 到 130。"""
+    """按字的颜色分星级，说不清为 0。实录：黑字的红绿蓝最多差 20，紫字 56 到 79，金字 97 到 120。"""
     import numpy as np
     blue, green, red = np.median(ink, 0)
     if max(blue, green, red)-min(blue, green, red) < 40:

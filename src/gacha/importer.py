@@ -93,7 +93,10 @@ class GachaRun:
                 if self.wait(read_uid, 10, no_uid) != uid:
                     raise RuntimeError('破幕记录里的 UID 前后不一致')
                 result.read[pool.id] = len(reading.rows)
-                result.added[pool.id] = store.add(uid, reading.pulls()) if reading.rows else 0
+                fresh = reading.pulls()
+                result.added[pool.id] = store.add(uid, fresh) if fresh else 0
+            if any(result.read.values()):
+                store.add(uid, ())  # 每个卡池都看过了，才更新上次导入的时间
         except (RuntimeError, GachaError):
             self.retreat()
             raise
@@ -131,6 +134,7 @@ class GachaRun:
 
     def reset(self, name, tired):
         """被拒绝过一次后，页码会和内容错开，换到别的卡池再回来才复位。tired：先歇一会儿，之后翻慢一点。"""
+        self.still_open()
         if tired:
             self.beat = 2*BEAT
             for _ in range(COOL*2):
@@ -194,11 +198,19 @@ class GachaRun:
             if moved and last is not None and same(table, last) and (page := ui.page(frame, self.task)):
                 self.table = table.copy()
                 return page
-            if monotonic() > start+1 and ui.busy(frame, self.task):
-                raise _Unclear(REFUSED)
+            if monotonic() > start+1:
+                if ui.busy(frame, self.task):
+                    raise _Unclear(REFUSED)
+                if not ui.box(frame, self.task):
+                    self.still_open()
             last = table.copy()
             self.task.sleep(.05)
         return None
+
+    def still_open(self):
+        """记录页中途被关掉就停。"""
+        if not self.wait(self.at(BOX), 2):
+            raise RuntimeError('破幕记录中途关掉了')
 
     # ---- 走到记录页，再回大世界 ----
     def place(self, frame):
