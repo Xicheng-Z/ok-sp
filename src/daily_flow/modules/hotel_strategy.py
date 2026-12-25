@@ -18,6 +18,7 @@ from src.daily_flow.char_catalog import BY_SLUG, zh_name
 from src.daily_flow.char_recog import TeamState
 from src.daily_flow.modules import hotel_policy
 from src.daily_flow.modules.hotel_catalog import (
+    CATALYST_PROFILE,
     CATALYSTS_BY_NAME,
     DAMAGE_KIND_ZH,
     PRIVILEGE_BY_NAME,
@@ -264,12 +265,10 @@ def _score_catalyst_detail(info: CatalystInfo, profile: BuildProfile) -> tuple[f
     if info.trigger == 'crit' and '双重灼烧' in profile.owned:
         pts += 40.0
         syn_extra.append('配双重灼烧')
-    if '强运纸牌' in profile.owned and info.name in CATALYSTS_BY_NAME:
-        from src.daily_flow.modules.hotel_catalog import CATALYST_PROFILE
-        if 'prob' in CATALYST_PROFILE.get(info.name, (None, None, ()))[2]:
-            pts += 40.0
-            syn_extra.append('配强运纸牌')
-    if '噩梦侵蚀' in profile.owned and '持续' in info.tags:
+    if '强运纸牌' in profile.owned and 'prob' in CATALYST_PROFILE.get(info.name, (None, None, ()))[2]:
+        pts += 40.0
+        syn_extra.append('配强运纸牌')
+    if '噩梦侵蚀' in profile.owned and 'dot' in CATALYST_PROFILE.get(info.name, (None, None, ()))[2]:
         pts += 35.0
         syn_extra.append('配噩梦侵蚀')
     if '加护勋章' in profile.owned and info.name in ('蛇石灰', '蛇杖石'):
@@ -278,6 +277,15 @@ def _score_catalyst_detail(info: CatalystInfo, profile: BuildProfile) -> tuple[f
     if '幸运吊坠' in profile.owned and info.trigger == 'side':
         pts += 35.0
         syn_extra.append('配幸运吊坠')
+    if '训练的基础' in profile.owned and 'freq' in CATALYST_PROFILE.get(info.name, (None, None, ()))[2]:
+        pts += 40.0
+        syn_extra.append('配训练的基础')
+    if '异常药剂测试' in profile.owned and '异常' in info.tags:
+        pts += 40.0
+        syn_extra.append('配异常药剂测试')
+    if '饮鸩之鞭' in profile.owned and cat_dk == 'normal':
+        pts += 45.0
+        syn_extra.append('配饮鸩之鞭')
 
     # 轻量角色标签权重（保留对主控/协战的偏好，但不让抽象词条压过档位与联动）
     for tag in info.tags:
@@ -611,17 +619,22 @@ def should_refresh(
     if best_score <= 0:
         return RefreshDecision(True, f'{kind}三张最高分仅 {best_score:+.1f}（避雷），刷新', best_score)
 
-    # 保护锁 2：命中重塑/熔铸/强绑定/跨卡联动
-    if any(marker in best_note for marker in _PROTECT_NOTES):
-        return RefreshDecision(False, f'「{best_item.name}」命中联动({best_note})，不刷新', best_score)
+    # 保护锁 2：任一正分候选命中重塑/熔铸/强绑定/跨卡联动
+    for item, (score, note) in zip(resolved, details):
+        if score > 0 and any(marker in note for marker in _PROTECT_NOTES):
+            return RefreshDecision(False, f'「{item.name}」命中联动({note})，不刷新', best_score)
 
-    # 保护锁 3：主控/队友专属礼宾卡
-    if kind == '礼宾卡' and best_item.exclusive_char and best_item.exclusive_char in profile.members:
-        return RefreshDecision(False, f'命中队伍专属卡「{best_item.name}」，不刷新', best_score)
+    # 保护锁 3：任一正分候选为主控/队友专属礼宾卡
+    if kind == '礼宾卡':
+        for item, (score, _) in zip(resolved, details):
+            if score > 0 and item.exclusive_char and item.exclusive_char in profile.members:
+                return RefreshDecision(False, f'命中队伍专属卡「{item.name}」，不刷新', best_score)
 
-    # 保护锁 4：给/刷礼宾卡的纪念品
-    if kind == '纪念品' and best_item.name in _PROTECT_CURIOS:
-        return RefreshDecision(False, f'命中礼宾卡辅助纪念品「{best_item.name}」，不刷新', best_score)
+    # 保护锁 4：任一正分候选为给/刷礼宾卡的纪念品
+    if kind == '纪念品':
+        for item, (score, _) in zip(resolved, details):
+            if score > 0 and item.name in _PROTECT_CURIOS:
+                return RefreshDecision(False, f'命中礼宾卡辅助纪念品「{item.name}」，不刷新', best_score)
 
     # 触发刷新：低分阈值或与当前伤害类型偏向完全不匹配
     if kind == '催化剂':

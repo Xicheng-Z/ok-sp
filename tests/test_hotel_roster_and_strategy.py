@@ -217,12 +217,32 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '黄金壶'), free_left=1, priority=('黄金壶',)).should_refresh)
         self.assertFalse(sr('催化剂', ('寒水方', '雷击铜', '千层山'), free_left=1, mode='伤害',
                             owned=('熔融硫',), preferred_track='技能').should_refresh)
+        # 非最高分候选命中可重塑保护锁时同样不得刷新
+        d_reshape_low = sr('催化剂', ('火欧珀', '斜长晶', '绿磷叶'), free_left=1, mode='伤害',
+                           owned=('火欧珀',), preferred_track='普攻')
+        self.assertFalse(d_reshape_low.should_refresh)
+        self.assertIn('火欧珀', d_reshape_low.reason)
         self.assertFalse(sr('礼宾卡', ('午后秘话', '手抄本·击打', '药用铃兰'), free_left=1,
                             mode='伤害', owned=('发烟硫',)).should_refresh)
         cindy = TeamState('cinderella', ('cinderella',), 'hotel_slots', 0.95)
         self.assertFalse(sr('礼宾卡', ('午后秘话', '药用铃兰', '火海流淌'), team=cindy, free_left=1, mode='伤害').should_refresh)
         self.assertFalse(sr('纪念品', ('守护吊坠', '祈梦之罟', '秘密雪克杯'), free_left=1, mode='伤害').should_refresh)
         self.assertFalse(sr('纪念品', ('守护吊坠', '祈梦之罟', '警用餐盒'), free_left=1, mode='伤害').should_refresh)
+        # 反向绑定（未持有强运纸牌时也不应 UnboundLocalError）
+        c_dot = hotel_strategy.choose_card_index('催化剂', ('寒水方', '红玛瑙', '千层山'), mode='伤害', owned=('噩梦侵蚀',))
+        self.assertIn('配噩梦侵蚀', c_dot.reason)
+        c_freq = hotel_strategy.choose_card_index('催化剂', ('寒水方', '斜长晶', '千层山'), mode='伤害', owned=('训练的基础',))
+        self.assertIn('配训练的基础', c_freq.reason)
+        c_abn = hotel_strategy.choose_card_index('催化剂', ('寒水方', '云母铀', '千层山'), mode='伤害', owned=('异常药剂测试',))
+        self.assertIn('配异常药剂测试', c_abn.reason)
+        c_whip = hotel_strategy.choose_card_index('催化剂', ('寒水方', '发烟硫', '千层山'), mode='伤害', owned=('饮鸩之鞭',))
+        self.assertIn('配饮鸩之鞭', c_whip.reason)
+        # 非法伤害类型偏向修正需写入 migration note 以便落盘
+        from src.daily_flow.modules import hotel_policy
+        bad_cfg = {hotel_policy.TRACK: '旧无效值'}
+        bad_notes = hotel_policy.migrate_config(bad_cfg, bad_cfg)
+        self.assertEqual(bad_cfg[hotel_policy.TRACK], '通用')
+        self.assertTrue(bad_notes)
         # 低分 / 不匹配偏向 -> 刷
         self.assertTrue(sr('催化剂', ('斜长晶', '寒水方', '振钴华'), free_left=1, mode='伤害', preferred_track='普攻').should_refresh)
         self.assertTrue(sr('纪念品', ('守护吊坠', '祈梦之罟', '苦修之路'), free_left=1, mode='伤害').should_refresh)

@@ -60,7 +60,10 @@ def migrate_config(raw: dict, config: dict) -> list[str]:
         config.pop(LEGACY_TRACK, None)
         notes.append(f'「{LEGACY_TRACK}」({old_track!r}) 迁移为「{TRACK}」({new_track!r})')
     elif config.get(TRACK) not in TRACK_OPTIONS:
+        bad_track = config.get(TRACK)
         config[TRACK] = '通用'
+        if TRACK in raw:
+            notes.append(f'「{TRACK}」({bad_track!r}) 修正为 {"通用"!r}')
     return notes
 
 

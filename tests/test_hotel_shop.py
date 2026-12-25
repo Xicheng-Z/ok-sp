@@ -165,6 +165,18 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(shop.ranked(items, task)[0].name, '开幕示威')
         self.assertEqual(self.visit(counter, kinds=('礼宾卡', '纪念品'))[0], ['启动资金'])
 
+    def test_same_visit_purchase_feeds_into_next_ranking(self):
+        goods = (('催化剂', '斜长晶', 180), ('礼宾卡', '炼金药·生命', 180), ('礼宾卡', '开幕示威', 180))
+        counter = Counter(360, goods=goods)
+        task = NS(config={hotel_policy.MODE: '伤害', hotel_policy.WISHLIST: '斜长晶'}, _hotel_team=None, _hotel_owned=set())
+        said = []
+        bought, why = shop.visit(
+            task, lambda: (counter.tick(.3), counter)[1], counter.click, said.append,
+            sleep=counter.tick, clock=lambda: counter.now,
+        )
+        self.assertEqual((bought, why), (['斜长晶', '炼金药·生命'], '剩下的买不起或不需要'))
+        self.assertEqual(task._hotel_owned, set())
+
 
 if __name__ == '__main__':
     unittest.main()

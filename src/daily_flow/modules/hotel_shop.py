@@ -103,17 +103,18 @@ def _score(item, profile):
             '纪念品': hotel_strategy.score_curio}[item.kind](info, profile)
 
 
-def ranked(items, task):
+def ranked(items, task, *, extra_owned=()):
     """按三档策略（伤害 / 平衡 / 保守）与联动分排先后：优先牌名置顶，其次按分数降序、价格升序；负分不买。"""
     config = getattr(task, 'config', None) or {}
     mode = config.get(hotel_policy.MODE, hotel_policy.OPTIONS[0])
     track = config.get(hotel_policy.TRACK, '通用')
+    owned = (*getattr(task, '_hotel_owned', ()), *extra_owned)
     profile = hotel_strategy.build_profile(
         getattr(task, '_hotel_team', None),
         preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
         picked_tags=getattr(task, '_hotel_picked_tags', ()),
         mode=mode,
-        owned=getattr(task, '_hotel_owned', ()),
+        owned=owned,
         preferred_track=track,
     )
     wish = set(name for kind in KINDS for name in hotel_policy.priorities(task, kind))
@@ -188,7 +189,7 @@ def visit(task, look, click, note, *, kinds=KINDS, sleep=None, clock=monotonic):
         items, coins = seen
         if coins is None:
             return bought, '没读到余额，按没有招待券处理'
-        choice = next((i for i in ranked(items, task) if i.kind in kinds and not i.sold
+        choice = next((i for i in ranked(items, task, extra_owned=bought) if i.kind in kinds and not i.sold
                        and i.price <= coins and i.name not in tried), None)
         if choice is None:
             return bought, '剩下的买不起或不需要'
