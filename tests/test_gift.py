@@ -1,4 +1,6 @@
 """每日送礼：合成画面和假页面，不连接游戏。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,7 +14,8 @@ except ModuleNotFoundError as error:
     np = None
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.journal import NoPendingJournal
+from src.daily_flow.failure import note_cause
+from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 from tests.test_daily_flow_estate import load_task
@@ -44,6 +47,29 @@ class GiftPageTests(unittest.TestCase):
         self.assertEqual(ui.choices(page, False), [])
         self.assertEqual(ui.choices(page, True), [page.cards[0]])
         self.assertEqual(ui.choices(ui.GiftPage(3, 12, (card(True, False),)), True), [])
+
+    def count(self, text='', framed=False, light=30, shift=0):
+        """第一格右下角的数字，如「2/3」；framed 时有选中的米白色边框，light 是数字后面的亮度。"""
+        frame, shapes = np.full((1080, 1920, 3), 30, np.uint8), ui._strokes()
+        frame[896:928, 78:148] = light
+        if framed:
+            frame[855:930, 151:154] = 205
+        if text:
+            slash = 122 + shift - 13*(len(text)-3)
+            for x, y, shape in ((slash, 904, shapes[:, 42:]), *((slash-13 if i == 0 else slash+10+13*(i-2), 904, shapes[:, 14*int(n)-14:14*int(n)])
+                                                              for i, n in enumerate(text) if n != '/')):
+                frame[y:y+25, x:x+shape.shape[1]][shape > 110] = 250
+        return ui.picked(frame, card())
+
+    def test_count_is_read_from_the_strokes(self):
+        for text, expected in (('1/3', (1, False)), ('2/3', (2, False)), ('3/3', (3, True)), ('1/1', (1, True)),
+                               ('1/12', (1, False)), ('2/231', (2, False))):
+            for light, shift in ((30, 0), (150, -4), (185, 4)):
+                self.assertEqual(self.count(text, True, light, shift), ui.Picked(*expected), (text, light, shift))
+
+    def test_nothing_selected_is_not_the_same_as_unreadable(self):
+        self.assertEqual(self.count(), ui.Picked(0, False))
+        self.assertIsNone(self.count(framed=True))   # 边框说明点上了，件数却看不清
 
     def test_selected_row_needs_both_gold_lines(self):
         frame = np.full((1080, 1920, 3), 40, np.uint8)
@@ -412,24 +438,43 @@ class BuyTests(unittest.TestCase):
 class GiveTests(unittest.TestCase):
     PAGE = (3, 12)
 
-    def give(self, after, owned=(2, 5), want=3, stuck=False):
-        """owned: 每个格子有几件。点一下「已选」加一；stuck 时点了没反应。"""
-        journal = Mock(begin=Mock(return_value='t'), assert_clear=Mock())
+    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False, journal=None):
+        """owned: 每个格子有几件。taps: 每次点击让「已选」多几件，没写的都是一件；blind 时点过就看不清；
+        late 时选完以后又多出一件。pages: 送出后先演一段、再弹出「已获得」，一共几次；home 时演完就回到大世界。"""
+        journal = journal or Mock(begin=Mock(return_value='t'), assert_clear=Mock())
         run = gift.GiftRun(Mock(), Mock(), Mock(), SimpleNamespace(journal=journal, expired=lambda: False),
                            rules.settings({}))
         cards = tuple(ui.Card((111 + 95*i, 892), True, True) for i in range(len(owned)))
-        chosen, sent, clock = dict.fromkeys(cards, 0), [], iter(range(10_000))
+        chosen, sent, clock, taps = dict.fromkeys(cards, 0), [], iter(range(10_000)), iter(taps)
 
         def click(name, point):
+            nonlocal pages, scene
             if name == 'submit':
                 sent.append(point)
-            elif not stuck:
-                chosen[next(c for c in cards if c.point == point)] += 1
+            elif name == 'blank':
+                pages, scene = pages-1, 300
+            else:
+                chosen[next(c for c in cards if c.point == point)] += next(taps, 1)
+
+        def picked(frame, c):
+            return None if blind and run.click.called else ui.Picked(chosen[c], chosen[c] >= owned[cards.index(c)])
+
+        def read(*_):
+            nonlocal late
+            chosen[cards[0]], late = chosen[cards[0]] + late, False
+            return [('清空选择', (1488, 988)), ('赠送', (1752, 988))]
+        scene = 300  # 一段表演有多少帧，每帧 0.1 秒
+
+        def received(*_):
+            nonlocal scene
+            scene -= bool(sent and pages)
+            return bool(sent and pages and scene <= 0)
         run.frame, run.click = Mock(), Mock(side_effect=click)
+        run.place = lambda frame: gift.HOME if home and sent and not pages else None
         before = ui.GiftPage(*self.PAGE, cards)
-        with patch.object(ui, 'picked', lambda frame, task, c: ui.Picked(chosen[c], owned[cards.index(c)]) if chosen[c] else None), \
-                patch.object(ui, 'read', lambda *_: [('清空选择', (1488, 988)), ('赠送', (1752, 988))]), \
-                patch.object(ui, 'gift_page', lambda *_: after if sent else before), \
+        with patch.object(ui, 'picked', picked), patch.object(ui, 'read', read), \
+                patch.object(ui, 'gift_page', lambda *_: before if not sent else None if pages else after), \
+                patch.object(ui, 'received', received), \
                 patch.object(gift, 'monotonic', lambda: next(clock)/10):
             try:
                 return run.give('甲', before, list(cards), want), run, journal, sent, list(chosen.values())
@@ -445,10 +490,46 @@ class GiveTests(unittest.TestCase):
         _, run, _, _, chosen = self.give(ui.GiftPage(2, 11, ()), owned=(1,))
         self.assertEqual((run.given, chosen), ({'甲': 1}, [1]))
 
-    def test_unselected_gifts_are_never_sent(self):
-        error, run, journal, sent, _ = self.give(None, stuck=True)
-        self.assertEqual((str(error), sent, run.given), ('没能选中礼物', [], {}))
-        journal.begin.assert_not_called()
+    def test_a_lost_click_is_repeated(self):
+        after, run, _, sent, chosen = self.give(ui.GiftPage(0, 9, ()), taps=(0, 1, 0))
+        self.assertEqual((run.given, len(sent), chosen, run.click.call_count), ({'甲': 3}, 1, [2, 1], 6))
+
+    def test_the_count_on_screen_decides_not_the_clicks(self):
+        after, run, _, sent, chosen = self.give(ui.GiftPage(0, 9, ()), owned=(3,), taps=(2, 1))
+        self.assertEqual((run.given, len(sent), chosen, run.click.call_count), ({'甲': 3}, 1, [3], 3))
+
+    def test_nothing_is_sent_when_the_selection_is_not_as_wanted(self):
+        for message, clicks, given in (('没能选中礼物', 2, {'taps': (0, 0)}),
+                                       ('看不清选了几件礼物，没有送出', 1, {'blind': True}),   # 不盲点第二下
+                                       ('礼物选多了，没有送出', 1, {'taps': (4,)}),
+                                       ('选中礼物后没能核对件数和次数，没有送出', 3, {'late': True})):
+            error, run, journal, sent, _ = self.give(None, owned=(5,), **given)
+            self.assertEqual((str(error), run.click.call_count, sent, run.given), (message, clicks, [], {}))
+            journal.begin.assert_not_called()
+
+    def clicks(self, run, name):
+        return [call.args[0] for call in run.click.call_args_list].count(name)
+
+    def test_friendship_pages_are_closed_before_the_count_is_checked(self):
+        for pages in (1, 3):  # 每次都先演 30 秒，三次一共比 40 秒长
+            after, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=pages)
+            self.assertEqual((after.today, run.given, len(sent), self.clicks(run, 'blank')), (9, {'甲': 3}, 1, pages))
+            journal.confirm.assert_called_once()
+
+    def test_back_in_the_world_without_a_receipt_stays_pending(self):
+        """用真的待核记录：看到新的次数才销账，只回到大世界时留着，不算送出，也不再点「赠送」。"""
+        for pages in (0, 1):
+            for home, after, given in ((False, ui.GiftPage(0, 9, ()), {'甲': 3}), (True, None, {})):
+                with self.subTest(pages=pages, home=home), TemporaryDirectory() as folder:
+                    journal = ActionJournal(Path(folder)/'daily-pending.json', Path(folder)/'estate-pending.txt')
+                    ended, run, _, sent, _ = self.give(after, pages=pages, home=home, journal=journal)
+                    self.assertEqual((run.given, len(sent), journal.has_pending()), (given, 1, home))
+                    self.assertEqual(str(ended) == '点了「赠送」后回到大世界，没看到剩余次数', home)
+
+    def test_a_page_that_never_closes_ends_unclear(self):
+        error, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=99)
+        self.assertEqual((str(error), len(sent), self.clicks(run, 'blank')), ('「已获得」没有关闭', 1, 6))
+        journal.mark_uncertain.assert_called_once()
 
     def test_unclear_result_is_kept_and_never_sent_again(self):
         for after in (None, ui.GiftPage(3, 9, ()), ui.GiftPage(1, 10, ()), ui.GiftPage(2, 11, ())):
@@ -484,7 +565,11 @@ class GiftModuleTests(unittest.TestCase):
         self.assertEqual(self.run_module(effect=RuntimeError('停'))[0].note, '停')
         for done in ({'given': {'甲': 1}}, {'refused': {'甲': '甲被任务占用'}}):
             self.assertEqual(self.run_module(effect=RuntimeError('停'), **done)[0].note, '停；已送')
-        self.assertEqual(self.run_module(effect=RuntimeError('停'), pending=True)[0].status, ModuleStatus.UNCERTAIN)
+        why = '点了「赠送」后回到大世界，没看到剩余次数'
+        result = self.run_module(effect=RuntimeError(why), given={'甲': 1}, pending=True)[0]
+        self.assertEqual((result.status, result.note),
+                         (ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{why}；已送'))
+        self.assertEqual(note_cause(result.note).reason, why)
 
     def test_a_stopped_round_goes_back_page_by_page(self):
         for places, back, pressed in (([gift.HOME], True, 0), ([None, 'companions', gift.MENU, gift.HOME], True, 3),

@@ -1,7 +1,7 @@
 """旅馆特殊页与免费纪念品选择，识别补给商店、宝箱和退房提示。"""
 import re
 
-from src.daily_flow.modules.training_reward_vision import f_prompt
+from src.daily_flow.modules.training_reward_vision import button_key, f_prompt
 from src.daily_flow.ocr import read_region_words as _read
 
 MODAL_TITLE = (466, 262, 626, 326)
@@ -159,21 +159,7 @@ def catalyst_reforge_action(frame, task):
         return None
     if _read(frame, task, *CHOICE_COST):
         return None
-    if ''.join(_read(frame, task, *CHOICE_LABEL)) != 'F确认':
-        return None
-    for x, r in ((1580, 1670), (1764, 1848)):
-        part = frame[972:1005, x:r, :3]
-        b, g, r_ = part.mean(axis=(0, 1))
-        if g <= 170 or r_ <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-            return None
-    cx, cy = CHOICE_CONFIRM
-    if frame[cy-5:cy+6, cx-6:cx+7, :3].min() < 150:
-        return None
-    key = frame[976:1000, 1677:1703, :3].min(axis=2)
-    x, y, r, b = CHOICE_COST
-    if .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120:
-        return CATALYST_REFORGE
-    return None
+    return CATALYST_REFORGE if gold_confirm(frame, task) else None
 
 
 def blank_overlay_action(frame, task):
@@ -504,33 +490,37 @@ def phone_marker(frame):
     return center - max(710,min(845,935-4*width)),width
 
 
+def gold_confirm(frame, task) -> bool:
+    """右下角亮着的金色「F 确认」，费用栏是空的。单独一个 F 读字常漏掉，画面不动就一直漏，这时认键帽图案。"""
+    label = ''.join(_read(frame, task, *CHOICE_LABEL))
+    # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
+    if label != 'F确认' and not (label == '确认' and button_key(frame)):
+        return False
+    for x, r in ((1580, 1670), (1764, 1848)):
+        part = frame[972:1005, x:r, :3]
+        b, g, r_ = part.mean(axis=(0, 1))
+        if g <= 170 or r_ <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
+            return False
+    # 悬停时局部金色会变白，落点周围应仍为连续亮底。
+    x, y = CHOICE_CONFIRM
+    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
+        return False
+    key = frame[976:1000, 1677:1703, :3].min(axis=2)
+    # 费用栏实录为空暗底，额外图标或 OCR 漏掉的价格也阻止确认。
+    x, y, r, b = CHOICE_COST
+    return .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120
+
+
 def choice_button(frame, task, kind: str) -> str | None:
-    """三类选卡共用同一按钮。灰色只能选卡，金色必须读全 F 和确认。"""
+    """三类选卡共用同一按钮。灰色只能选卡，金色必须是「F 确认」。"""
     if (''.join(_read(frame, task, *ROOM_TITLE)) != kind + '选择'
             or _MODAL_WORDS.search(''.join(_read(frame, task, *MODAL_TITLE)))
             or _read(frame, task, *CHOICE_COST)):
         return None
-    wings = [frame[972:1005, x:r, :3] for x, r in ((1580, 1670), (1764, 1848))]
-    label = ''.join(_read(frame, task, *CHOICE_LABEL))
-    if label == '确认' and all((part > 100).sum() < 20 for part in wings):
+    if (''.join(_read(frame, task, *CHOICE_LABEL)) == '确认'
+            and all((frame[972:1005, x:r, :3] > 100).sum() < 20 for x, r in ((1580, 1670), (1764, 1848)))):
         return '选择'
-    # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
-    if label != 'F确认':
-        return None
-    for part in wings:
-        b, g, r = part.mean(axis=(0, 1))
-        if g <= 170 or r <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-            return None
-    # 悬停时局部金色会变白，落点周围应仍为连续亮底。
-    x, y = CHOICE_CONFIRM
-    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
-        return None
-    key = frame[976:1000, 1677:1703, :3].min(axis=2)
-    # 费用栏实录为空暗底，额外图标或 OCR 漏掉的价格也阻止确认。
-    x, y, r, b = CHOICE_COST
-    if .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120:
-        return '确认'
-    return None
+    return '确认' if gold_confirm(frame, task) else None
 
 
 SOUVENIR_CENTERS = ((516, 580), (965, 580), (1413, 580))
