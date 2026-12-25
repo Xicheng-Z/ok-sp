@@ -1,7 +1,6 @@
 # 创意工坊交接
 
-- 基线为 c3bdca5，分支 feat/community-workshop。只在普通桌面 UI 开启插件入口，custom_tasks 保持关闭。
-- 左侧创意工坊复用锁定的 ok-script 3.0.26 PluginTab。升级框架时复核 _confirm_import、_start_job 和 _install_prepared 的兼容性。
-- 示例为纯本地页面。目录路径和投稿方法见 docs/workshop.md。上游主线收录目录后在线刷新才会获得这份列表，初版没有虚构第三方条目。
-- Windows 定向检查共 209 项，2 项按环境跳过。6 项归档测试因受限环境禁止硬链接而失败，原版同样复现，在正常权限下单独复跑均通过。
-- 离屏验证了搜索、筛选、取消、两款示例安装与显示、待安装时忙碌保护，以及模拟 GitHub 下载后真实调用框架装载测试页。风险确认用替身，无实机游戏操作。没有外部插件实包或在线目录联调证据。
+- 分支 feat/community-workshop 基于 c3bdca5。普通桌面 UI 使用 ok-script 3.0.26 的 PluginTab，保持 custom_tasks 关闭。框架升级时复核 _confirm_import、_start_job、_install_prepared 和插件来源记录格式。
+- src/workshop_cloud.py 连接工坊，src/workshop_page.py 展示社区与随包作品。在线投稿、审核和历史版本由独立 Cloudflare Worker 提供。workshop/catalog.json 只用作随包目录。使用说明见 docs/workshop.md。
+- 生产访问检查只读取健康状态和公开目录。GitHub 授权、真实账号配对、投稿、审核、更新全流程仍需用户配置密钥后实测。不要向生产库灌入模拟作品。
+- 本地检查使用 tests.test_workshop_cloud、tests.test_workshop、tests.test_core、tests.test_platform_imports、tests.test_distribution。打包使用独立版本号，确保 app.json 的 update_note 与 available_versions 均为数组，运行 tools/verify_release.py 校验。
