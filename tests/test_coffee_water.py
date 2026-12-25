@@ -130,6 +130,13 @@ class WaterOrderTests(TestCase):
         self.frame[246:276, 376:430] = 0
         self.assertNotIn('click', self.step())
 
+    def test_two_soft_tiles_that_do_not_belong_together_still_stop(self):
+        for order in (('wood', 'vanilla', 'nut'), ('wood', 'nut', 'water'), ('wood', 'water', 'vanilla', 'sugar')):
+            with self.subTest(order):
+                self.setUp()
+                self.place(*order, soft=order[1:])
+                self.assertNotIn('click', self.step())
+
     def test_unread_tile_is_named_with_its_two_best_scores(self):
         clock = [0.]
         for blank, items, soft, tile, like in (
