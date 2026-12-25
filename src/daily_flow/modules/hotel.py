@@ -16,6 +16,7 @@ from src.daily_flow.modules import (
     hotel_difficulty,
     hotel_door,
     hotel_entry,
+    hotel_free,
     hotel_reward,
     hotel_roster,
     hotel_team,
@@ -822,6 +823,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
             outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
             if outside_frames >= 2:
                 receipt.left = True
+                if receipt.complete and receipt.collect_free:
+                    note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
+                    chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
+                    return f'旅馆已完成，{note}。{chest}'
                 return leaving
             if monotonic() > leave_deadline:
                 return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')
@@ -1303,8 +1308,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     room_now, tier_now = hotel_door.room_evidence(fresh,task)
-                    if (stop_reason(fresh,room_now,tier_now) or room_now != raw
-                            or event_overlay(fresh,room_now) != action):
+                    # 刚接手、还没读到房号时 event_overlay 一律不认，按 propose 用的同一个判断再认一次。
+                    page = event_overlay(fresh,room_now) if run.room else hotel_special.blank_overlay_action(fresh,task)
+                    if stop_reason(fresh,room_now,tier_now) or room_now != raw or page != action:
                         raise _ChangedBeforeClick
                     guard()
                 if action == hotel_special.SUMMARY_EXIT and getattr(native, 'point', None) is not None:

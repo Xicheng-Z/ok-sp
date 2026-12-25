@@ -12,7 +12,7 @@ import time
 
 from src.daily_flow.contracts import ActionPlan
 # 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
-from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP,
+from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, HOTEL_FREE, LEGACY_ESTATE, VINE_SHOP,
                                           BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
                                           LEGACY_LINE as _LEGACY_LINE, LONG_DIGITS as _LONG_DIGITS,
                                           MAX_OFFSET as _MAX_OFFSET, UNSENT_FIELDS as _UNSENT_FIELDS,
@@ -379,6 +379,7 @@ _SCOPES = {
     'estate': '城市地产', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
+    **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
 }
 
 
@@ -397,6 +398,7 @@ _KIND_TEXT = {
 }
 # 按动作给核对提示；动作名取自各模块实际写入的 ActionPlan。
 _ACTION_CHECK = {
+    **{kind + ':claim': f'在旅馆大厅打开「{name}」，查看奖励是否已打勾。' for kind, name in HOTEL_FREE.items()},
     'coffee:coffee_reward': '咖啡工坊 20 行程领奖：查看空闲行程是否已少 20、奖励道具是否已到账。',
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
