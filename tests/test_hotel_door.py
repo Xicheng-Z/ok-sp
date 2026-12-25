@@ -34,6 +34,21 @@ class HotelDoorTest(unittest.TestCase):
             with patch.dict(self.words,{box:words}):
                 self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
 
+    def test_number_read_in_two_pieces_is_put_together(self):
+        """4K 里「6/12」常被拆成「6」和「/12」。五张是同一间房里站着不动时三处各读出来的字，以前都不知道在哪间房。"""
+        end, cut = ('515','摩登时代层级难度'), ('进度','6','/12')
+        for wide, near, alone in ((('进度','6','12'), cut, cut), (cut, cut, cut), (cut, ('进度','6/12'), cut),
+                                  (('进度','6/','/12'), ('进度','6/12'), cut), (cut, ('进度','6/12'), ('进度','6/','/12'))):
+            with self.subTest((wide, near, alone)):
+                self.words.update({(30,108,395,281): (*wide, *end), (38,108,329,278): (*near, *end), (40,110,162,217): alone})
+                self.assertEqual(hotel_door.read_progress(self.frame,self.task),(6,12))
+        # 三处都没读到斜杠、隔着别的数、不是「进度」的数，仍然不算
+        self.words.update({(38,108,329,278): (), (40,110,162,217): ()})
+        for words in (('进度','6','12'), ('进度','515','/12'), ('击败敌人','6','/12'), ('进度','6','515','/12'), (*cut,'7/12')):
+            with self.subTest(words):
+                self.words[30,108,395,281] = (*words, *end)
+                self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+
     def test_cropped_line_recovers_missing_or_truncated_tier(self):
         for wide in ('辉煌岁月层级难度', '辉煌岁月层级难度I'):
             self.words[(30,108,395,281)] = ('进度', '2/15', '400', wide)

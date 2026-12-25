@@ -15,12 +15,24 @@ _REWARD_OPTIONAL_PROMPT = '消耗精力换取奖励'
 _DOOR_NAMES = '战斗', '精英战斗', '菁英战斗', '首领战斗', '补给商店', '随机事件'
 
 
+def whole(words):
+    """房号常被拆成「6」「/12」或「6/」「/12」两截读出来，接回一个词。"""
+    out = []
+    for word in words:
+        both = (out[-1]+word).replace('//', '/') if out and '/' in (out[-1][-1:], word[:1]) else ''
+        if re.fullmatch(r'(?:进度)?[1-9]\d?/[1-9]\d?', both):
+            out[-1] = both
+        else:
+            out.append(word)
+    return out
+
+
 def parse_progress(words):
     """Read exactly one consistent hotel counter; enemy objectives are not counters."""
     if not level_in(''.join(words)):
         return None
     # 半透明 HUD 背景亮点常被 OCR 误识别为前导圆点（如 ·进度 / ·5/8）。
-    cleaned = [w.strip('·•・.,:;-_ ') for w in words]
+    cleaned = whole(w.strip('·•・.,:;-_ ') for w in words)
     # 原生 OCR 可能先返回数值，也可能先返回「进度」。不把远处的目标计数配给它。
     values = set()
     for i, word in enumerate(cleaned):
@@ -153,7 +165,7 @@ def _room_evidence(frame, task, words, name, dx):
         progress = parse_progress(detail)
         if not progress:
             return None, None
-        counter = _read(frame, task, 40,110,162,217)
+        counter = whole(_read(frame, task, 40,110,162,217))
         expected = f'{progress[0]}/{progress[1]}'
         if sorted(counter) != sorted(('进度',expected)) and tuple(counter) != ('进度'+expected,):
             return None, None
