@@ -26,7 +26,7 @@ from src.daily_flow.modules import (
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
-from src.daily_flow.modules.hotel_walk import ARRIVED, GONE, PASSED, DoorWalker, walk_through, walk_to
+from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, PASSED, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.window_retry import wait_until_ready
@@ -376,7 +376,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
         def see(door=None):
             nonlocal door_kind
-            door_kind = door.kind if door else door_kind
+            if door:
+                door_kind = None if door.kind == GATE else door.kind      # 只看到门洞时，不知道通往哪种房间
             return eyes(door)
         run.door_walked = True  # 找门时也会挪动，可能没看到门标就退进了下一间
         end = walk_through(native, see, guard, walker, lambda text: task.info_set('旅馆寻路', text))

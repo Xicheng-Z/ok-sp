@@ -14,7 +14,8 @@ import cv2
 import numpy as np
 
 from src.daily_flow.modules.hotel_door import counter
-from src.daily_flow.modules.hotel_walk import Door, Look
+from src.daily_flow.modules.hotel_gate import Gates
+from src.daily_flow.modules.hotel_walk import GATE, Door, Look
 from src.daily_flow.modules.training_reward_vision import f_prompt
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
@@ -36,6 +37,7 @@ PARTS = ({HEAD: (82, 183), ICON: MIDDLE}, NAME, {HEAD: (33, 132), TAIL: (132, 23
          NAME, NAME, {HEAD: (9, 108), TAIL: (156, 254), ICON: MIDDLE}, {TAIL: (132, 231), ICON: MIDDLE})
 DRAWN = {(LONG, TAIL): 1, (LONG, ICON): 0}             # 前两个字不认，后两个字和图标用别的行的图
 FIGHT = {0: HEAD, 1: TAIL, 2: TAIL, 3: HEAD, LONG: TAIL}   # 哪几行的哪一块是「战斗」
+NAMES = (0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)   # 找门时认哪几块
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .70；像七成时要另一块也认准
 SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
 TOP = 500                                              # 这一行以上按所有常用字号找
@@ -146,7 +148,7 @@ def _spots(white):
 
 
 def _search(white, words, sizes):
-    """整张画面里找这几块名字，返回认准的标记。"""
+    """整张画面里找这几块，返回认准的标记，和图标、名字各自最像的有多像。"""
     found = []
     spots = [(x, y, r, min(b, TOP), sizes) for x, y, r, b in _spots(white[:TOP])]
     if len(white) > TOP:
@@ -165,7 +167,7 @@ def _search(white, words, sizes):
         mark = _sure(white, part, score, mark)
         if mark and all(abs(mark.x-m.x) > 2*m.size or abs(mark.y-m.y) > m.size for m in marks):
             marks.append(mark)
-    return marks
+    return marks, [max((score for score, part, _ in found if (part == ICON) == icon), default=0.) for icon in (True, False)]
 
 
 def _prompt_line(line):
@@ -189,10 +191,15 @@ def _person(mark):
     return size > 20 and (540-mark.y)*slant < 25*size-280
 
 
+def _key(frame):
+    """粗看有没有 F 键。"""
+    gray = cv2.cvtColor(frame[505:585, 925:965, :3], cv2.COLOR_BGR2GRAY)
+    return _match(gray, _picture(KEY)[3:29, 4:30])[0] > .6
+
+
 def _prompt(frame):
     """有没有交互提示的 F 键。没有时 f_prompt 要四十多毫秒，走路时每张都看太慢，先粗比一次排除。"""
-    gray = cv2.cvtColor(frame[505:585, 925:965, :3], cv2.COLOR_BGR2GRAY)
-    return _match(gray, _picture(KEY)[3:29, 4:30])[0] > .6 and f_prompt(frame)
+    return _key(frame) and f_prompt(frame)
 
 
 def _row(kind):
@@ -217,15 +224,19 @@ class DoorEyes:
         self.known = shop is not None
         self.shop = bool(shop)              # 这间房里有商人，「补给商店」不是门
         self.marks = []                     # 上次看到的标记：整张认时是全部，跟着走时是那一个
+        self.gates = Gates()                # 门标认不出来时看门洞
+        self.saw = [0., 0.]                 # 上一张里图标、名字最像的有多像
         self.past = deque(maxlen=8)         # 最近几张的 (时间, 缩小的画面)
 
     def __call__(self, door=None):
         frame = self.capture()
         now = self.clock()
         self.count += 1
-        seen = []
+        seen, gates, saw = [], (), ()
         if door is None:
             seen = self.marks = self._all(frame)
+            if self.kind is None and not seen:
+                gates, saw = self.gates(frame, _key(frame), self.shop), (*self.saw, self.gates.best)
         elif 0 <= door.x < 1920 and door.y >= 0:
             seen = self._follow(frame, door)
             self.marks = seen or self.marks
@@ -234,7 +245,7 @@ class DoorEyes:
         onward = not here and self.ahead is not None and self.ahead(frame)
         if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
             here = counter(frame, self.task) is not None
-        return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), None, frame,
+        return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), gates, saw, frame,
                     prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
 
     def fresh(self):
@@ -248,7 +259,7 @@ class DoorEyes:
         """整幅上半部里认出的标记。"""
         white = _white(frame[:self.bottom])
         white[100:345, :330] = 0                          # 左上角的字另看
-        marks = _search(white, words, SIZES if self.kind else SIZES[1:10])
+        marks, self.saw = _search(white, words, SIZES if self.kind else SIZES[1:10])
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         if self.kind == '补给商店':
             return merchant
@@ -262,11 +273,16 @@ class DoorEyes:
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
-        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
-        return [m for m in marks if m.row != TABLE]
+        return [m for m in self._wide(frame, NAMES) if m.row != TABLE]
 
     def _follow(self, frame, door):
-        """先在预计的位置附近找，找不到再看整幅上半部。"""
+        """先在预计的位置附近找，找不到再看整幅上半部。朝门洞走时只看它上方，哪种门标都认。"""
+        if door.kind == GATE:
+            white = _white(frame[:self.bottom])
+            white[100:345, :330] = 0
+            image, left, top = _cut(white, door.x, door.y-20, 460, 320)
+            marks = [m._replace(x=left+m.x, y=top+m.y) for m in _search(image, NAMES, SIZES[1:10])[0]]
+            return [m for m in marks if m.row != TABLE and not (m.row == SHOP and (self.shop or _person(m)))]
         known = [m for m in self.marks if self.kind or KIND[m.row] == door.kind]
         old = min(known, key=lambda m: abs(m.x-door.x)+abs(m.y-door.y), default=Mark(_row(door.kind), 0, 0, 18))
         image, left, top = _cut(frame[:self.bottom], door.x, door.y-40, 260, 240)

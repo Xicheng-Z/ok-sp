@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow.modules import hotel_sight as sight
-from src.daily_flow.modules.hotel_walk import Door
+from src.daily_flow.modules.hotel_walk import GATE, Door
 from src.resolution import normalize_frame
 
 SIZES = ((3840, 2160), (2560, 1440), (1920, 1080))
@@ -258,6 +258,37 @@ class DoorEyesTests(unittest.TestCase):
         for x, y in ((-9999, 0), (2100, 300), (900, -30)):
             look = self.see(view((FIGHT, 960, 340, 18)), Door('战斗门', x, y))
             self.assertEqual((look.doors, look.here, look.full), ((), True, False))
+
+    # ---- 门标认不出来，只看得到门洞 ----
+    def doorway(self, rng, *marks):
+        """右边一扇开着的门：两侧内边和地上那条亮边每张都不一样，里面看得见下一间。"""
+        page = view(*marks)
+        light = cv2.resize(rng.integers(60, 255, (40, 16, 3), np.uint8), (160, 400), interpolation=cv2.INTER_LINEAR)
+        light[:-20, 20:-20] = page[240:620, 1120:1240]
+        page[240:640, 1100:1260] = light
+        return page
+
+    def test_doorway_counts_only_when_no_mark_is_read(self):
+        rng = np.random.default_rng(4)
+        looks = [self.see(self.doorway(rng)) for _ in range(3)]
+        self.assertEqual([look.gates for look in looks[:2]], [None, None])
+        (gate,), saw = looks[2].gates, looks[2].saw
+        self.assertLess(max(abs(gate.x-1180), abs(gate.y-640)), 20)
+        self.assertEqual((looks[2].doors, saw[2]), ((), gate.score))
+        self.assertLess(max(saw[:2]), sight.SURE)
+        look = self.see(self.doorway(rng, (FIGHT, 700, 300, 18)))
+        self.assertDoors(look, ('战斗门', 700, 300))
+        self.assertEqual((look.gates, look.saw), ((), ()))
+        self.setUp('退房离店')                                               # 找东西时不看门洞
+        self.assertEqual([self.see(self.doorway(rng)).gates for _ in range(3)], [()]*3)
+
+    def test_walking_to_a_doorway_reads_any_mark_above_it(self):
+        self.see(view())
+        for row, kind in ((FIGHT, '战斗门'), (HARD, '精英门'), (SHOP, '补给门'), (EVENT, '事件门')):
+            look = self.see(view((row, 1300, 250, 18)), Door(GATE, 1200, 300))
+            self.assertDoors(look, (kind, 1300, 250))
+            self.assertFalse(look.full)
+        self.assertDoors(self.see(view((FIGHT, 500, 250, 18), (SHOP, 1200, 400, 26)), Door(GATE, 1200, 300)))    # 别处的门、商人
 
     # ---- 还在不在这间房 ----
     def test_here_ignores_what_is_behind_the_words(self):

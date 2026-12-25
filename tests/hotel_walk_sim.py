@@ -23,6 +23,7 @@ if __name__ == '__main__':
 from src.daily_flow import turn_rate
 from src.daily_flow.camera_turn import check_run, check_view_turn
 from src.daily_flow.modules import hotel_walk as hw
+from src.daily_flow.modules.hotel_gate import Gate
 
 BODY = .3                          # 角色半径（米）
 BOOM, SHOULDER = 2.3, .317         # 镜头在身后多少米、往右是它的多少倍
@@ -100,6 +101,8 @@ class Room:
     touch: float = 1.2             # 离门中间多近算碰到门口的光；人还在门外房号就变了
     page: bool = False             # 走进去马上弹出别的页面或开打，看不到房号
     device: Thing | None = None    # 下一间里开打用的东西：房号变了才有，标记与门标同名
+    dim: float = 0.                # 门标离镜头多近才认得出，再远只看得到门洞；0 为都认得出
+    fakes: tuple = ()              # 看着像门洞的别的东西：(x, z)
 
 
 def letters(far):
@@ -129,6 +132,7 @@ class World:
         self.keys, self.pressed, self.tail = (), 0., ()  # 按着的键；从什么时候起作用；刚松开、还在起作用的键
         self.back = 0.                                   # 掉头到什么时候
         self.frames, self.places = 0, []                 # 取过几张画面；每张的 (时间, 镜头位置, 朝向)
+        self.shots = 0, None                             # 在同一个地方朝同一边看了几张
         self.next, self.through = None, None             # 房号从什么时候起变成下一间；人在哪扇门的另一边
         self.thing = room.thing                          # 正在找的东西
         self.facing = room.yaw                           # 角色朝哪边
@@ -262,6 +266,18 @@ class World:
                 return None
         return px, py
 
+    def openings(self, camera):
+        """看得到的门洞。第二张起知道有没有东西在动，第三张起看得准。"""
+        room, view = self.room, tuple(round(v, 2) for v in (*camera, self.yaw))
+        self.shots = (self.shots[0]+1 if self.shots[1] == view else 1), view
+        found = []
+        for x, z in (*((e.x, e.z) for e in room.exits), *room.fakes):
+            at = self.project(x, z, -hw.FLOOR, camera)
+            if at and 40 < at[0] < 1880 and not 520 < at[0] < 800 and 2.5 < at[2] < 40:
+                found.append(Gate(at[0]+self.random.gauss(0, 8), at[1]+self.random.gauss(0, 8), 1.2*FOCAL/at[2], .9))
+        found.sort(key=lambda gate: -gate.y)
+        return None if self.shots[0] < (3 if found else 2) else tuple(found)
+
     def picture(self):
         return self.yaw
 
@@ -291,13 +307,17 @@ class World:
             at = self.label(e, camera) if here and now >= getattr(e, 'late', 0) else None
             if at is None or self.random.random() < room.miss or door is None and at[1] < 55:
                 continue
+            if room.dim and thing is None and hypot(e.x-camera[0], e.z-camera[1]) > room.dim:
+                continue
             size = letters(hypot(e.x-camera[0], e.z-camera[1]))*hypot(960, at[0]-960)/960
             seen.append(hw.Door(kind, at[0]+self.random.gauss(0, room.noise), at[1]+self.random.gauss(0, room.noise),
                                 size*self.random.uniform(.97, 1.03)))
         if door is not None:                      # 只跟一扇门：同一种门标里离预计位置最近的
-            seen = sorted((d for d in seen if d.kind == door.kind and 0 <= door.x < 1920 and door.y >= 0),
+            seen = sorted((d for d in seen if door.kind in (d.kind, hw.GATE) and 0 <= door.x < 1920 and door.y >= 0),
                           key=lambda d: abs(d.x-door.x))[:1]
-        look = hw.Look(now, self.frames, here, tuple(seen), door is None, still, picture=self.yaw, fresh=self.read, next=counted and thing is None,
+        gates = self.openings(camera) if room.dim and door is None and not seen else ()
+        look = hw.Look(now, self.frames, here, tuple(seen), door is None, still, gates, (.5, .6, .9 if gates else 0.) if room.dim else (),
+                       picture=self.yaw, fresh=self.read, next=counted and thing is None,
                        # 提示要一会儿才显出来，偶尔认不出
                        prompt=self.near is not None and now-self.near > .15 and self.random.random() > .1)
         self.advance((room.full if door is None else room.quick)*self.random.uniform(.8, 1.3)+.15*look.prompt)   # 有提示时还要认字

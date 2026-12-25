@@ -892,6 +892,15 @@ class HotelFlowTests(unittest.TestCase):
                        scene('battle'), scene('paid')])
         self.assertEqual(self.supply, [None, False])
 
+    def test_unknown_doorway_may_lead_into_the_supply_room(self):
+        """门标认不出来、只看到门洞时，不知道是哪种门：进去以后看画面认是不是补给房。"""
+        def direction(frame):
+            if frame[0] in ('door', 'supplies'):
+                return ('靠近门洞' if frame[1][0] == 3 else '靠近战斗门'), 'w'
+        with patch.object(self,'direction',side_effect=direction):
+            _, actions = self.simulate([scene('door',(3,8),'I'), *[scene('supplies',(4,8),'I')]*8, scene('start',(5,8),'I')])
+        self.assertEqual(actions, ['w', ('to','恢复生命值'), ('to','补给商店'), 'w', 'f'])
+
     def test_supply_room_heals_and_shops_once_before_the_next_door(self):
         self.near = {'恢复生命值': ('table',), '补给商店': ('desk',)}
         self.offers = {'table': '恢复生命值', 'desk': '购买'}
