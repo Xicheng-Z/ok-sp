@@ -229,9 +229,10 @@ class DoorEyes:
                     prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
 
     def fresh(self):
-        """等转完后再取新画面，只核对房号，不找门标。"""
+        """等转完后再取新画面，只核对房号，不找门标。碰到门口的光以后，房号已经是下一间的也行。"""
         frame = self.capture()
-        return frame if self._here(frame) and self.number is not None else None
+        here = self._here(frame) or self.ahead is not None and self.ahead(frame)
+        return frame if here and self.number is not None else None
 
     # ---- 标记 ----
     def _wide(self, frame, words):

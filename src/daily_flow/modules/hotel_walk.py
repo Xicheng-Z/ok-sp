@@ -36,6 +36,7 @@ FIRST = 3.               # 不用转就能起跑时，也先转这么多度，�
 DRAG = 15.               # 横着、斜着跑过 .35 秒以后镜头每秒跟着转多少度，松键后约一秒才转完
 STUCK = .15              # 按着键而画面不动，累计这么多秒算被挡住
 NEAR = 2.6               # 离要去的东西这么近以后，只一下一下地走
+CLOSE = 3.3              # 离门这么近时，门标已经到了画面顶上，看不到是正常的
 SCAN = -34, 54, 108, 162, 216, 268   # 环视时依次看哪些方向。先往左一点：门可能正好在自己的头后面
 MOVES = 0, 180, 90, -90, 0   # 看完一圈什么都没有时，依次往开始时的哪个方向换地方
 
@@ -71,7 +72,7 @@ class Place:
     kind: str
     spot: tuple
     t: float                     # 上次看到它的时刻
-    turned: float                # 那时一共转过多少度
+    turned: float                # 那时 DoorWalker.turned 是多少
 
 
 def rotate(right, ahead, yaw):
@@ -154,6 +155,8 @@ class DoorWalker:
     name, drift = '门', .1                       # drift：每跑一米，推算的位置可能错多少米
     learns = True                                # 门标的远近算得准，看转角对不对就改转角比例
     close = False                                # 就在旁边，一下一下地点着走：每下之前不必先核对转角
+    above = CLOSE                                # 离得这么近时标记会在画面外面，看不到不算丢了
+    slides = True                                # 松键后滑的一米多算进位置：停下来再看时常常已经看不到门标
     unseen = stop('换了几个地方环视，都没看到门标，已停下')
     left = Intent(PASSED, '已离开这间房')
 
@@ -161,12 +164,13 @@ class DoorWalker:
         self.at, self.ran = (0., 0.), (0., 0.)   # 镜头跟着的位置；同样按时间推算、但不用门标校正的位置
         self.v, self.steady = (0., 0.), False    # 现在往哪边跑、多快；是不是已经全速
         self.yaw = self.final = 0.               # 画面现在的朝向（度）；转完以后的朝向
-        self.turned, self.quiet = 0., 0.         # 一共转过多少度；到什么时候一定转完
+        self.turned, self.quiet = 0., 0.         # 只按比例推算、没有量过的，一共转过多少度；到什么时候一定转完
         self.swing, self.swung = 0., -1.         # 横着跑以后镜头还要跟着转多少度；到什么时候转完
         self.fixed = 0.                          # 朝向一共被门标校正过多少度
         self.vague, self.astray = 0., 0.         # 推算的朝向可能错多少度；推算的位置可能错多少米
         self.odd = 0.                            # 上一次转得和推算的差很多时，实际是推算的多少倍
         self.strange = False                     # 门标挪得和推算的差太多：转视角的比例多半变了
+        self.proven = False                      # 上一次转了多少度是比较画面量出来的，不是按比例推算的
         self.keys, self.since = '', 0.           # 正按着的键、从什么时候起
         self.held = 0.                           # 按着键而画面不动的累计秒数
         self.view = VIEWS[0]                     # 现在当作哪一种；每一种有多不像
@@ -178,6 +182,7 @@ class DoorWalker:
         self.bumps, self.fresh = [], 0           # 挡过路的地方；其中几处是上次看到门以前记下的
         self.way, self.blocks = None, 0          # 绕路时的下一个拐点；一共被挡住几次
         self.misses, self.back = 0, None         # 到了门口没进去几次；正在退开：(从哪里, 退多少米)
+        self.retreat = False                     # 这次退开只为让门标回到画面里，不是没走进去
         self.failed, self.front = 0., None       # 第一次没进去时朝哪个方向；再试时该从哪个方向进门
         self.angle = 0.                          # 从第一次没进去的方向转多少度，能正对着门
         self.align = False                       # 已经绕到门前，等上一次转视角结束
@@ -231,8 +236,11 @@ class DoorWalker:
         sent, dt = self.sent, look.t-self.last.t
         if sent.step:
             angle = sent.step*turn_rate.TURN.value
-            self.final, self.turned = self.final+angle, self.turned+angle
-            self.vague = hypot(self.vague, .06*angle)
+            self.final += angle
+            if not self.proven:
+                self.turned += angle
+            self.vague = hypot(self.vague, .02*angle if self.proven else .06*angle)
+            self.proven = False
             self.quiet = look.t+SETTLE*(sent.action in RUNS)      # 站着转时已经等过了
         shift = self.swing*(1-exp(-dt/.4))
         self.swing, self.final, self.yaw = self.swing-shift, self.final+shift, self.yaw+shift
@@ -256,12 +264,16 @@ class DoorWalker:
         else:
             self.keys, self.held = '', 0.
         dx, dz = want[0]-self.v[0], want[1]-self.v[1]
-        k = min(1., (GAIN if self.keys else SLOW)*dt/(hypot(dx, dz) or 1e-9))
-        self.v, self.steady = (self.v[0]+dx*k, self.v[1]+dz*k), k == 1 and any(want)
-        size = hypot(*self.v)*dt
+        ramp = hypot(dx, dz)/(GAIN if self.keys else SLOW)       # 变到想要的速度要多少秒
+        k = min(1., dt/(ramp or 1e-9))
+        old, self.v = self.v, (self.v[0]+dx*k, self.v[1]+dz*k)
+        self.steady, ramp = k == 1 and any(want), min(dt, ramp)
+        # 变速那一段按平均速度算：停下来以后两张画面隔得久，中间滑的也要算
+        run = [(a+b)/2*ramp+b*(dt-ramp) for a, b in zip(old, self.v)] if self.slides else [v*dt for v in self.v]
+        size = hypot(*run)
         self.blind, self.astray = self.blind+size, self.astray+self.drift*size
         dx, dz = rotate(0, -back, self.yaw+RUNS.get(self.keys, 0))
-        dx, dz = dx+self.v[0]*dt, dz+self.v[1]*dt
+        dx, dz = dx+run[0], dz+run[1]
         self.at = self.at[0]+dx, self.at[1]+dz
         self.ran = self.ran[0]+dx, self.ran[1]+dz
 
@@ -457,9 +469,10 @@ class DoorWalker:
         return self._search(look)
 
     def _hidden(self, look):
-        """门标该看得到却没看到。被自己的头或左上角的字盖住的不算。"""
+        """门标该看得到却没看到。被自己的头或左上角的字盖住的不算，离得太近、门标在画面顶上的也不算。"""
         x, y = self._expect(self.final).x, self._expect(self.final).y
         return (self.goal.t < look.t and look.t >= self.quiet and 150 < x < 1770 and y > 40
+                and hypot(*self._ahead(self.goal.spot, self.final)) > self.above
                 and not (540 < x < 760 and y > 290) and not (x < 330 and 90 < y < 350))
 
     # ---- 走 ----
@@ -505,12 +518,15 @@ class DoorWalker:
         if self.back:
             (x, z), size = self.back
             if not blocked and hypot(self.ran[0]-x, self.ran[1]-z) < size and not self.goal.t == look.t:     # 看到门标就够远了
-                return self._send('s', '没走进门，退开重新对准')
+                return self._send('s', '没看到门标，退几步再看' if self.retreat else '没走进门，退开重新对准')
             if self.astray > 1 and not look.full:
                 self.back = self.ran, 0.         # 退完了，等看过整张画面再选方向
                 return self._send(LOOK, '没看到门标，停下重新认')
             self.back = None
-            self._around_door()
+            if self.retreat:
+                self.retreat = False
+            else:
+                self._around_door()
         elif self.keys and (blocked and far < 2.6 and abs(wrap(door-RUNS[self.keys])) < 35
                             or self.line is not None and (blocked or ahead < -2 and not look.next)):
             self.misses += 1
@@ -534,6 +550,9 @@ class DoorWalker:
             if not look.full:
                 return self._send(LOOK, '没看到门标，停下重新认')
             self.blind, self.lost = 0., self.lost+1
+            if far < 6 and self.lost == 1 and hypot(*self.ran) > 2.5:       # 可能其实已经到了门口：退几步，门标就回到画面里
+                self.back, self.retreat = (self.ran, 2.5), True
+                return self._send('s', '没看到门标，退几步再看')
             if turned > 20 or self.lost > 1:     # 记住的位置不可靠，重新找
                 self.doors.remove(self.goal)
                 self.goal = self.line = self.front = None
@@ -591,6 +610,7 @@ class ThingWalker(DoorWalker):
     提示只在约 1.4 米以内、脸朝着它时才有，而东西多半能穿过去，跑着看到时常常已经来不及按。
     所以快到时每次只点一下键（约走一米），停稳了再看：脸朝着它还没有提示就是还远，再点一下；
     不然先退到一米半以外，再朝它点。"""
+    above, slides = 0., False                    # 看不到标记时宁可当作还没走到，再点一下
     unseen = stop('换了几个地方环视，都没看到要找的标记，已停下')
     left = stop('画面换了，没有走到要去的东西旁边，已停下')
     drift, learns = .4, False
@@ -743,43 +763,48 @@ def _walk(native, see, guard, walker, note, wait):
                 wait(.07)
 
     def check(before, units):
+        """转 units，返回 (新画面, 实际转了多少度)；量不出转了多少度时为 None。"""
         nonlocal ready
         send(units)
         wait(SETTLE)
         after = walker.last.fresh()
         if after is None:
-            return None
+            return None, None
         expected = units*rate.value
         angle = turn_rate.turned(before, after)
         # 差得多，多半是玩家刚碰过鼠标。先按这一下实际转的记账；不是量定过的比例，下一步再恢复、重新量。
-        if angle is None and abs(expected) <= 25:
+        if angle is None:                         # 多半是转得太多，两张画面里没有同样的东西
             rate.known = False
             after = measure(steady=False)
             ready = rate.known = rate.known and rate.usual
-            return after
-        if angle is not None and abs(angle-expected) > max(1.5, .2*abs(expected)):
+        elif abs(angle-expected) > max(1.5, .2*abs(expected)):
             ready = rate.known = rate.learn(units, angle) and rate.usual
-        return after
+        return after, angle
 
     def turn(before, units):
         nonlocal checked
         degrees = units*rate.value
-        first = 0
+        done = angle = 0.
         if not checked and abs(degrees) > 30:
-            # 先转一小段。比例变了时，已经转过的和剩下的都按新比例算。
+            # 先转一小段。比例变了时，剩下的按新比例算。
             first = rate.units(20 if units > 0 else -20)
-            before = check(before, first)
+            before, angle = check(before, first)
             checked = True
-            units = rate.units(degrees)-first if before is not None else 0
-        done = first*rate.value
+            done = first*rate.value if angle is None else angle
+            units = rate.units(degrees-done) if before is not None else 0
+        proven = angle is not None
         if units and abs(units*rate.value) <= 30:
-            check(before, units)
+            _, angle = check(before, units)
             checked = True
+            proven = proven and angle is not None
+            done += units*rate.value if angle is None else angle
         elif units:
             send(units)
             wait(SETTLE)
-        if first:
-            walker._send(TURN, intent.reason, done+units*rate.value)
+            proven = False
+            done += units*rate.value
+        walker._send(TURN, intent.reason, done)
+        walker.proven = proven
 
     intent = walker.decide(see(walker.door))
     while intent.action not in (PASSED, ARRIVED, STOP):
@@ -814,7 +839,7 @@ def _walk(native, see, guard, walker, note, wait):
             send(intent.step)
             if intent.action in (TURN, LOOK):
                 wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
-        if intent.action == LOOK and not walker.close:
+        if intent.action == LOOK and moving and not walker.close:       # 跑着跑着跟丢了
             checked = False
         moving = intent.action in RUNS
         following = None

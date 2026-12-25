@@ -55,7 +55,7 @@ class SimulatedWalkTest(unittest.TestCase):
 
     def test_detour_after_a_new_search_avoids_the_last_direction(self):
         walker = hw.DoorWalker()
-        walker.goal = hw.Place('补给门', (0., 2.), 0., 0.)
+        walker.goal = hw.Place('补给门', (0., 8.), 0., 0.)
         walker.doors = [walker.goal]
         walker.failed = -55.
         walker._around_door()
@@ -65,10 +65,41 @@ class SimulatedWalkTest(unittest.TestCase):
         walker.turned = 40.
         walker._go(Look(1., 2, full=True))
         self.assertIsNone(walker.goal)
-        walker.goal = hw.Place('补给门', (0., 2.), 2., 40.)
+        walker.goal = hw.Place('补给门', (0., 8.), 2., 40.)
         walker.failed = 290.
         walker._around_door()
         self.assertGreater(abs(hw.wrap(walker.front-first)), 90)
+
+    def test_mark_above_the_picture_is_not_lost(self):
+        """离门三米以内，门标已经到了画面顶上外面：看不到也接着往门里走，不原地环视。"""
+        walker = hw.DoorWalker()
+        walker.goal = goal = hw.Place('战斗门', (0., 3.), 0., 0.)
+        walker.doors, walker.ran = [goal], (0., 6.)
+        for n in (1, 2, 3):
+            intent = walker._go(Look(float(n), n, full=True))
+            self.assertEqual((intent.action, walker.goal, walker.lost), ('w', goal, 0))
+
+    def test_steps_back_once_before_looking_around(self):
+        """离门还有几米却看不到门标：先退几步让它回到画面里，看到就接着走，不当成走错了门去绕路。"""
+        walker = hw.DoorWalker()
+        walker.goal = goal = hw.Place('战斗门', (0., 4.5), 0., 0.)
+        walker.doors, walker.ran = [goal], (0., 6.)
+        self.assertEqual(walker._go(Look(1., 1, full=True)).action, 's')
+        self.assertEqual(walker._go(Look(1.1, 2)).action, 's')
+        goal.t = 1.2                             # 看到了
+        self.assertEqual(walker._go(Look(1.2, 3)).action, 'w')
+        self.assertEqual((walker.goal, walker.front, walker.misses), (goal, None, 0))
+        walker = hw.DoorWalker()                 # 刚起步，背后可能是墙，退了也没用
+        walker.goal = hw.Place('战斗门', (0., 4.5), 0., 0.)
+        walker.doors = [walker.goal]
+        self.assertNotEqual(walker._go(Look(1., 1, full=True)).action, 's')
+
+    def test_slide_after_letting_go_is_counted(self):
+        """全速时松键还要滑一米多。停下来量转角要两三秒，这一米多漏算，就以为离门还远。"""
+        walker = hw.DoorWalker()
+        walker.last, walker.v = Look(0., 1), (0., hw.SPEED)
+        walker._moved(Look(2., 2), False)
+        self.assertAlmostEqual(walker.at[1], hw.SPEED**2/2/hw.SLOW, delta=.01)
 
     def test_door_mark_after_backing_up_guides_the_detour(self):
         """两次实录里，推算已经过了门，退开后门标都在来路左边。也测左右对调。"""
@@ -273,6 +304,33 @@ class TurnTest(unittest.TestCase):
                     if not at:                    # 走到一半才碰的，剩下的路可能不用再转
                         self.assertAlmostEqual(self.rate.value, sim.RATE*(1 if heals else 4.2), delta=.001)
 
+    def test_losing_the_mark_while_standing_does_not_check_forever(self):
+        """12-25 实机：门就在眼前，却在门口原地打转。站着看不到门标就又去核对转角，要转一下，又看不到，没有尽头。"""
+        for name, down, high in (('门在右边 2.5 米', 7, 1.8), ('门在右边 2.5 米', 3, 2.21), ('门在右边 5 米', 7, 1.8)):
+            room = next(r for r in sim.cases() if r.name == name)
+            with self.subTest(room=name, down=down):
+                self.rate.__init__()
+                self.rate.learn(1, sim.RATE)
+                result = sim.run(replace(room, down=down, high=high), rate=self.rate)
+                self.assertTrue(result.passed, result.reason)
+                self.assertLess(result.seconds, 20)
+
+    def test_mouse_touched_right_before_the_door(self):
+        """快到门口时玩家碰了鼠标，一下转过了头，门标也出了画面：仍要走得进去。"""
+        for name, down, high in (('空房间直走', 7, 1.8), ('第 2 间打完朝左看', 3, 2.21), ('门在左边 5 米', 3, 2.21)):
+            room = replace(next(r for r in sim.cases() if r.name == name), down=down, high=high)
+            self.rate.__init__()
+            self.rate.learn(1, sim.RATE)
+            usual = sim.run(room, rate=self.rate).seconds
+            for left, heals in product((.7, 1.4, 2.4), (True, False)):
+                with self.subTest(room=name, left=left, heals=heals):
+                    self.rate.__init__()
+                    self.rate.learn(1, sim.RATE)
+                    self.rate.settled = [sim.RATE]
+                    result = sim.run(replace(room, jump=max(.1, usual-1-left), heals=heals), rate=self.rate)
+                    self.assertTrue(result.passed, result.reason)
+                    self.assertLess(result.seconds, usual+10)
+
     def test_rates_met_before_are_used_at_once(self):
         """30 帧时恢复动作常常不管用，比例在两种之间变来变去。两种都量定过以后，转一下就认得出，不再花时间恢复。"""
         room = next(r for r in sim.cases() if r.name == '第 2 间打完朝左看')
@@ -321,7 +379,7 @@ class TurnTest(unittest.TestCase):
         self.enterContext(patch.object(hw.turn_rate, 'turned', world.turned))
         walk_through(world, lambda door: replace(world.see(door), here=here), lambda: None,
                      walker, notes.append, world.advance)
-        self.assertAlmostEqual(walker.turned, world.yaw, delta=.1+.04*abs(world.yaw))
+        self.assertAlmostEqual(walker.final, world.yaw, delta=.1+.04*abs(world.yaw))
         return [u for action, u in world.calls if action == 'turn' and abs(u) > 2], notes
 
     def test_door_correction_is_shared_at_both_limits(self):
