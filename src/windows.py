@@ -578,7 +578,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         if result:
             controller._oksp_last_play = time.monotonic()
             deadline = max(deadline, time.monotonic() + AFTER_PLAY_SECONDS)
-            notify({'invoked': '已调用官方「开始游戏」，等待游戏窗口。',
+            notify({'invoked': '已点击官方启动器「开始游戏」，等待游戏窗口。',
                     'uncertain': '无法确认「开始游戏」的回执，未重复点击。请检查官方启动器。'}[result])
         reason = play.reason
         if play.hint != hint:
@@ -625,7 +625,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                         game_path=game_path,
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )
-                notify(message + '会尝试点击前台官方启动器的「开始游戏」，不处理登录或更新。')
+                notify(message + '会尝试唤起官方启动器并点击「开始游戏」，不处理登录或更新。')
 
         if match:
             verify_client(match)

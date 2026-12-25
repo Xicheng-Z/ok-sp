@@ -320,10 +320,12 @@ def room_start(frame, task):
     return _prompt_key_f(frame, task, '开启战斗')
 
 
-def start_waiting(frame, task):
-    """这间要走到沙漏旁按 F 才开打，现在还没有 F 提示。"""
+def start_waiting(frame, task, renewed):
+    """这间要走到沙漏旁按 F 才开打，现在还没有 F 提示。
+
+    左上角只写「开启战斗」时，续订回来的（renewed）才算：从门走进会自己开打的房间，头一秒写的也是这句。"""
     return (getattr(frame, 'shape', ())[:2] == (1080, 1920)
-            and _text(frame, task, (72,287,365,328)) in START_LINES
+            and _text(frame, task, (72,287,365,328)) in (START_LINES if renewed else START_LINES[:1])
             and not _text(frame, task, (913,533,983,599)) and not _text(frame, task, (1050,537,1300,590)))
 
 
