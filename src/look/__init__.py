@@ -1,8 +1,26 @@
 """新界面。改框架的地方都登记在这里，任何一步出错就全部还原，回到原来的界面。"""
 from importlib import import_module
+import json
+from pathlib import Path
 
+OPTION, SWITCH = '界面', '新界面'
 VERSION = '3.0.26'  # 只在核对过的框架版本上装
 _undo, _wins, _desks, _using = [], [], [], []
+
+
+def option():
+    """「设置」里的开关。两种界面都有这一项，随时能换回来。"""
+    from ok import ConfigOption
+    return ConfigOption(OPTION, {SWITCH: True}, description='改了以后，下次启动助手时生效。任务和设置不受影响。',
+                        config_description={SWITCH: '关掉就用原版界面。'})
+
+
+def wanted(folder):
+    """这次启动用不用新界面。框架还没建好就要知道，所以直接读它存下的文件；没存过或读不出来就用默认的新界面。"""
+    try:
+        return json.loads(Path(folder, OPTION + '.json').read_text(encoding='utf-8')).get(SWITCH) is not False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def _log(text, error=None):
@@ -43,6 +61,7 @@ def uninstall(error=None):
         import_module('src.look.desk').detach(page)
     for win in _wins:
         import_module('src.look.shell').undress(win)
+    _ordering(False)
     _desks.clear()
     _wins.clear()
     theme._refresh()
@@ -50,13 +69,20 @@ def uninstall(error=None):
 
 def _tasks(page):
     """任务页单独接，接不上只保留原来的任务页。"""
+    _ordering(True)
     try:
-        if import_module('src.look.desk').attach(page) is False:
-            _log('任务页保留原来的样子')
-        else:
+        if import_module('src.look.desk').attach(page) is not False:
             _desks.append(page)
+            return
+        _log('任务页保留原来的样子')
     except Exception as error:
         _log('任务页没有接上，保留原来的样子', error)
+    _ordering(False)
+
+
+def _ordering(on):
+    """一键日常只有在新任务页接上时才按用户排的先后做，原版界面里和以前完全一样。"""
+    import_module('src.daily_flow.daily_order').shown = on
 
 
 def install():

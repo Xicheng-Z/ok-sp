@@ -52,7 +52,24 @@ def run(task, modules, errors=()):
                              lease_manager=WindowLeaseManager(), propagate_exceptions=errors).run()
 
 
+def setUpModule():
+    order.shown = True
+
+
+def tearDownModule():
+    order.shown = False
+
+
 class OrderTests(unittest.TestCase):
+    def test_original_interface_always_runs_in_the_original_order(self):
+        with patch.object(order, 'shown', False):
+            saved = {order.KEY: [BADGE, ROAM, LETTER]}
+            modules = steps([])
+            before = [module.order for module in modules]
+            self.assertEqual([m.order for m in order.apply(modules, saved)], before)
+            self.assertEqual(order.place(TRAIN, saved, 35), 35)
+            self.assertEqual(saved, {order.KEY: [BADGE, ROAM, LETTER]})  # 换回新界面时还在
+
     def test_empty_or_broken_setting_keeps_the_original_order(self):
         for saved in ({}, None, {order.KEY: []}, {order.KEY: None}, {order.KEY: '邮件'}, {order.KEY: [1, None, '没有这项']}):
             with self.subTest(saved=saved):

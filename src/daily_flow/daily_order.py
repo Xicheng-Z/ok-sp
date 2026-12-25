@@ -10,6 +10,7 @@ from time import monotonic
 from src.daily_flow.contracts import ModuleStatus
 
 KEY = '_执行顺序'
+shown = False  # 新界面的任务页接上时才为真。原版界面没有地方看和改先后，一律按默认的做，存下的留着不动
 # 模块 → 它在一键日常里的开关，按默认的先后写。历练模块自己的 config_key 是目标下拉框，开关另有其名。
 MODULES = {'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'training': '自动历练',
            'gift': '每日送礼', 'roam': '城中漫游/足迹', 'detective': '侦探行令'}
@@ -23,7 +24,7 @@ _DOING = {'城市地产': '正在收取地产收益', '地产协助': '正在查
 
 def arranged(config):
     """完整的先后：用户排过的在前，漏掉的按默认位置补回，不认识的和重复的不算。"""
-    saved = config.get(KEY) if config else None
+    saved = config.get(KEY) if config and shown else None
     order = []
     for key in saved if isinstance(saved, (list, tuple)) else ():
         if isinstance(key, str) and key in DEFAULT and key not in order:

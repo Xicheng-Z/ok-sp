@@ -2,6 +2,7 @@
 import ctypes
 import importlib.util
 import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -11,6 +12,7 @@ if os.name == 'nt':
     ctypes.windll.kernel32.SetErrorMode(0x8007)
 
 from src import look
+from src.daily_flow import daily_order
 
 QT = all(importlib.util.find_spec(name) for name in ('PySide6', 'ok', 'numpy'))
 
@@ -46,6 +48,22 @@ class LookTests(unittest.TestCase):
             self.assertIs(now, was, f'{getattr(owner, "__name__", owner)}.{name} 没有还原')
         self.assertEqual(tokens, colors)
         self.assertEqual((look._undo, look._wins, look._desks), ([], [], []))
+        self.assertFalse(daily_order.shown)
+
+    def test_original_interface_can_be_chosen_for_the_next_start(self):
+        from ok.util.config import Config
+        from ok.util.GlobalConfig import GlobalConfig
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Config, 'config_folder', folder))
+        self.assertTrue(look.wanted(folder))  # 没选过就是新界面
+        saved = GlobalConfig([look.option()]).get_config(look.OPTION)
+        self.assertTrue(saved[look.SWITCH] and look.wanted(folder))
+        saved[look.SWITCH] = False  # 和在「设置」里关掉是同一个写法
+        self.assertFalse(look.wanted(folder))
+        saved[look.SWITCH] = True
+        self.assertTrue(look.wanted(folder))
+        Path(folder, look.OPTION + '.json').write_text('写坏了', encoding='utf-8')
+        self.assertTrue(look.wanted(folder))
 
     def test_other_framework_version_is_left_alone(self):
         with patch.object(look, 'VERSION', '0.0.0'), patch.object(look, '_log') as log:
@@ -72,7 +90,6 @@ class LookTests(unittest.TestCase):
         from ok import og
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
-        from src.daily_flow import daily_order
         from src.tasks.DailyUnifiedTask import DailyUnifiedTask
         self.enterContext(patch.object(Config, 'config_folder', self.enterContext(TemporaryDirectory())))
         executor = MagicMock(paused=True, current_task=None, exclusive_owner=None, basic_options={})

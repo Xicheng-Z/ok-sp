@@ -387,6 +387,9 @@ class Panel(QWidget):
                 tile.say.say(tile.words(), way)
 
 
+BRIEF = ('已跳过（无可领）', '没有可领的'), ('已跳过（冷却中）', '还在冷却')
+
+
 class Board(Panel):
     """一键日常。「全部」和「已选」是同一份清单的两种看法，顺序只有一份，在哪边拖都一样。"""
     LEFT, TOP = 30, 14  # 四周留给影子的地方
@@ -722,6 +725,8 @@ class Board(Panel):
         steps = daily_order.progress(self.task)
         for tile in self.tiles:
             state, text, seconds = steps.get(tile.key, ('', '', 0))
+            for label, brief in BRIEF:  # 卡片上放不下完整的话，全文在「本次进度」
+                text = brief if text.startswith(label) else text
             now, over = active and state == 'now', state in ('done', 'fail', 'skip')
             if now and not tile.glow.to:
                 tile.flow.jump(0)
