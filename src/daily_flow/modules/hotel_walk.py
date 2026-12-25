@@ -174,6 +174,8 @@ class DoorWalker:
         self.way, self.blocks = None, 0          # 绕路时的下一个拐点；一共被挡住几次
         self.misses, self.back = 0, None         # 到了门口没进去几次；正在退开：(从哪里, 退多少米)
         self.failed, self.front = 0., None       # 第一次没进去时朝哪个方向；再试时该从哪个方向进门
+        self.angle = 0.                          # 从第一次没进去的方向转多少度，能正对着门
+        self.align = False                       # 已经绕到门前，等上一次转视角结束
         self.line = None                         # 到了门口就一直朝着这个方向
         self.scan, self.moves = None, 0          # 环视：(开始时的朝向, 看过几个方向)；换过几次地方
         self.leave = None                        # 正在换地方：(从哪里, 朝哪个方向)
@@ -454,6 +456,26 @@ class DoorWalker:
                 self.bumps.append((2*x-u, 2*z-v, way))
         self.bumps.append((x, z, way))
 
+    def _around_door(self):
+        """贴墙跑会撞在门扇外侧。退开后门标偏到来路哪边，就从哪边绕，再转回来进门。"""
+        if self.angle:                           # 另一边也要绕够一整扇门
+            self.angle = -70 if self.angle > 0 else 70
+        else:
+            side, _ = self._ahead(self.goal.spot, self.failed)
+            if abs(side) > .3:
+                self.angle = -55 if side > 0 else 55
+            else:
+                # 门标没偏多少。看同一排门在哪边，只有一扇时往来路那边让。
+                side = wrap(bearing(self.ran)-self.failed)
+                for other in self.doors:
+                    if other is not self.goal:
+                        x, z = self.goal.spot
+                        right, ahead = rotate(other.spot[0]-x, other.spot[1]-z, -self.failed)
+                        side = right*ahead
+                        break
+                self.angle = -70 if side > 0 else 70
+        self.front, self.way = self.failed+self.angle, None   # 换了方向，旧的拐点也要丢掉
+
     def _go(self, look):
         right, ahead = self._ahead(self.goal.spot, self.final, LEAD)
         far, door, blocked = hypot(right, ahead), bearing((right, ahead)), self.held >= STUCK
@@ -465,25 +487,29 @@ class DoorWalker:
             (x, z), size = self.back
             if not blocked and hypot(self.ran[0]-x, self.ran[1]-z) < size and not self.goal.t == look.t:     # 看到门标就够远了
                 return self._send('s', '没走进门，退开重新对准')
-            self.back = None
             if self.astray > 1 and not look.full:
+                self.back = self.ran, 0.         # 退完了，等看过整张画面再选方向
                 return self._send(LOOK, '没看到门标，停下重新认')
+            self.back = None
+            self._around_door()
         elif self.keys and (blocked and far < 2.6 and abs(wrap(door-RUNS[self.keys])) < 35
                             or self.line is not None and (blocked or ahead < -2 and not look.next)):
-            # 多半是开进房里的门扇挡着。门扇大多装在左边，先从右边绕过去
             self.misses += 1
             if self.misses > 5:
                 return self._end(stop('在门口试了几次都没走进去，已停下'))
             way = self.final+door if self.line is None else self.line
-            if self.misses == 1:
+            if not self.angle:
                 self.failed = way
-            self.front, self.line = self.failed+(-40, 40, -75, 75, 0)[self.misses-1], None
+            self.front = self.line = None
             dx, dz = rotate(0, 1, way)           # 推算的位置常常已经过了门，其实还在门前一米左右
             self.at, self.astray = (self.goal.spot[0]-dx, self.goal.spot[1]-dz), 1.5
             self.back = self.ran, 3.
             return self._send('s', '没走进门，退开重新对准')
         elif blocked:
-            self._bump()
+            if self.front is not None:
+                self._around_door()
+            else:
+                self._bump()
         turned = abs(self.turned-self.goal.turned)
         if self._hidden(look) and not self.held and (look.full or self.sent.action == TURN or self.blind > (1.5 if turned > 8 else 5)):
             if not look.full:
@@ -492,10 +518,19 @@ class DoorWalker:
             if turned > 20 or self.lost > 1:     # 记住的位置不可靠，重新找
                 self.doors.remove(self.goal)
                 self.goal = self.line = self.front = None
+                self.angle, self.align = 0., False
                 return self._search(look)
         way = self.final+door                    # 门在平面上的哪个方向
-        if self.front is not None and abs(wrap(way-self.front)) < 15:
-            self.front = None                    # 已经到了门的正前方
+        if self.front is not None and (self.align or abs(wrap(way-self.front)) < 15):
+            if not self.align and self.blind > 1.5:    # 横移这一段一直没见到门标，可能顶着墙空跑
+                self._around_door()
+                return self._send(LOOK, '没看到门标，停下重新认')
+            if self.sent.step:                   # 两次转视角不能挨得太近
+                self.align = True
+                return self._send(LOOK, '绕到门前，重新对准')
+            turn = wrap(self.front-self.final)
+            self.front, self.align = None, False
+            return self._send(TURN, '绕到门前，重新对准', turn)
         if far < 1.5 and self.line is None and self.keys and self.front is None:
             self.line = way
         elif ahead > 2.5:
@@ -505,7 +540,7 @@ class DoorWalker:
             return self._head(look, aim, aim, far, '穿门')
         spot = self.goal.spot
         if self.front is not None:               # 先到门的正前方
-            dx, dz = rotate(0, max(1.8, min(2.6, far*cos(radians(way-self.front)))), self.front)
+            dx, dz = rotate(0, 2.8, self.front)   # 留够横移一扇门再加身位的距离
             spot = spot[0]-dx, spot[1]-dz
         if self.bumps and (far > 2.6 or spot != self.goal.spot):
             if self.way is None or hypot(*self._ahead(self.way, 0, LEAD)) < .8:
