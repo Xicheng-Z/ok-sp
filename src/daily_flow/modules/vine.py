@@ -58,6 +58,18 @@ def _one(hit, keys, prefix, region, threshold):
     return value
 
 
+def _any_counter_hit(match, keys, prefix, region, threshold):
+    """判断该组数字模板是否已有命中（区分全未命中与多数字冲突）；多数字冲突时不走 OCR 兜底。"""
+    for relax in (False, True) if getattr(match, 'counter_relax', False) else (False,):
+        kw = {'relax': True} if relax else {}
+        if any(match(prefix+str(v), *region, threshold=threshold, **kw) for v in keys):
+            return True
+        clear_threshold = .80 if (relax or getattr(match, 'read_relax', False)) else .94
+        if prefix == 'p' and match('p1_clear', 1235, 673, 1265, 710, threshold=clear_threshold):
+            return True
+    return False
+
+
 def _play_ready(match, active):
     return match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81)
 
@@ -77,6 +89,22 @@ def _text(frame, task, box):
     x, y, r, b = box
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2)
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+
+
+def _button_count(frame, task, box, label, keys):
+    """半透明弃牌/出牌按钮叠在 3D 荷官动态背景前时，模板会因背景变动掉分；仅在模板未命中时用完整文案 OCR 兜底。"""
+    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+        return None
+    if getattr(frame, 'shape', None) is None or frame.shape[:2] != (1080, 1920):
+        return None
+    m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', _text(frame, task, box))
+    if not m:
+        import cv2
+        x, y, r, b = box
+        crop = cv2.resize(frame[y:b, x:r, :3], None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        text = ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+        m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', text)
+    return int(m[1]) if m and int(m[1]) in keys else None
 
 
 def tutorial_title(frame, task):
@@ -650,7 +678,7 @@ class Player:
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
-        if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
+        if match('shop', 342, 192, 677, 298, threshold=.84) and match('refresh', 612, 902, 866, 1020, threshold=.80):
             point = match('next', 1060, 901, 1335, 1037, threshold=.80)
             if point:
                 self._key = None
@@ -699,10 +727,27 @@ class Player:
             return {'page': 'unknown', 'reason': '手牌未读全', **({'unread': why} if why else {})}
         cards, raised = data
         active = bool(raised)
+        play_ocr = None
         if not review and not _play_ready(match, active):
-            return {'page':'unknown','reason':'出牌按钮未确认'}
+            if edge or _play_ready(match, not active):
+                return {'page': 'unknown', 'reason': '出牌按钮未确认'}
+            play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+            bright_play = hasattr(frame, '__array_interface__') and frame[675:705, 1101:1141, :3].mean() >= 151
+            if play_ocr is None or bright_play != active:
+                return {'page': 'unknown', 'reason': '出牌按钮未确认'}
         discards = review['discards'] if review else _discards_left(match)
+        if (not review and not edge and discards is None
+                and not _any_counter_hit(match, range(5), 'd', (693, 657, 734, 726), .78)):
+            discards = _button_count(frame, task, (570, 653, 760, 725), '弃牌', range(5))
         plays = review['plays'] if review else _plays_left(match, active)
+        if not review and not edge:
+            if plays is None:
+                if not _any_counter_hit(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78):
+                    if play_ocr is None:
+                        play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+                    plays = play_ocr
+            elif play_ocr is not None and plays != play_ocr:
+                plays = None
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))
