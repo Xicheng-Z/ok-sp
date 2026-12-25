@@ -111,6 +111,32 @@ class HotelEntryTests(unittest.TestCase):
         self.frame[969:1007,1510:1770] = 80
         self.assertIsNone(self.read())
 
+    def test_registration_rechecks_ii_misread_as_iii(self):
+        self.task.config = {difficulty.MODE:'最高-X'}
+        self.registration(1)
+        self.words[(1430,132,1565,174)] = '难度III'
+        self.words[(1420,130,1540,180)] = '难度III'
+        self.assertIsNone(self.read())
+        self.words[(1420,130,1540,180)] = '难度II'
+        self.assertEqual(self.read(),('登记入住难度II',(1518,988)))
+        self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
+        self.assertIsNone(self.read())
+
+    def test_renewing_a_kept_run_rechecks_ii_misread_as_iii(self):
+        """保留进度后再进，续订页的难度标题和登记页在同一处，2K 下同样会多读一条。"""
+        self.registration(1)
+        self.words.update({(1430,132,1565,174):'难度III', (1420,130,1540,180):'难度III',
+                           (1635,953,1850,1026):'续订客房'})
+        self.frame[972:1004,1520:1580] = 40
+        self.frame[972:1004,1648:1688] = self.frame[972:1004,1792:1832] = (145,195,210)
+        read = lambda: (entry.renew_tier(self.frame,self.task), entry.renew_action(self.frame,self.task,'II'))
+        self.assertEqual(read(),(None,None))
+        self.words[(1420,130,1540,180)] = '难度II'
+        self.assertEqual(read(),('II',('续订客房',(1742,988))))
+        self.assertIsNone(entry.renew_action(self.frame,self.task,'III'))
+        self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
+        self.assertEqual(read(),(None,None))
+
     def test_three_modes_lock_boundary_and_offset(self):
         self.task.config = {difficulty.MODE:'最高'}
         self.registration(2)

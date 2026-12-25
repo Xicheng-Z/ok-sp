@@ -58,6 +58,22 @@ class HotelDoorTest(unittest.TestCase):
         self.words[(30,240,290,275)] = ('辉煌岁月层级难度III',)
         self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,10),'III'))
 
+    def test_scaled_gold_bars_distinguish_two_from_three(self):
+        import cv2
+        from src import resolution
+
+        self.enterContext(patch.object(resolution, '_LAST_SOURCE', [resolution.BASE]))
+        self.frame.fill(30)
+        self.frame[250:264,241:243] = self.frame[250:264,248:250] = (160,222,232)
+        for tier in ('II', 'III'):
+            if tier == 'III':
+                self.frame[250:264,255:257] = (160,222,232)
+            for width in (1280,1920,2560,3840):
+                with self.subTest(width=width, tier=tier):
+                    image = cv2.resize(self.frame, (width,width*9//16), interpolation=cv2.INTER_AREA)
+                    frame = resolution.normalize_frame(image)
+                    self.assertEqual(hotel_door.room_evidence(frame,self.task), ((1,12),tier))
+
     def test_strokes_on_screen_decide_between_two_and_three(self):
         """OCR 都读成 III。只有正好两条干净的竖线才改成 II，三条、缺一条或分不清时照旧。"""
         for name, strokes, back, expected in (
