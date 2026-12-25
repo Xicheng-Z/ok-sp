@@ -169,3 +169,40 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((2,8),None))
         self.frame[248:265,251:254] = 212
         self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((2,8),'I'))
+
+    def test_gold_iv_glyph_resolves_v_misread_and_preserves_genuine_v(self):
+        self.frame[245:268, 232:266] = 0
+        # 暖金色 I (x=238..240) + V (x=244..255，2px 笔画模拟实机字体)
+        self.frame[246:263, 238:241] = (100, 195, 230)
+        for dy in range(16):
+            self.frame[247 + dy, 244 + dy // 3:246 + dy // 3] = (100, 195, 230)
+            self.frame[247 + dy, 255 - dy // 3:257 - dy // 3] = (100, 195, 230)
+        self.assertTrue(hotel_door._iv_glyph(self.frame))
+        self.words[(30, 108, 395, 281)] = ('进度', '5/12', '辉煌岁月层级难度IIV')
+        self.words[(28, 235, 410, 280)] = ('辉煌岁月层级难度IIV',)
+        self.words[(30, 240, 290, 275)] = ('辉煌岁月层级难度V',)
+        self.assertEqual(hotel_door.room_evidence(self.frame, self.task), ((5, 12), 'IV'))
+
+        # 纯 V 暖金字形不误判为 IV
+        self.frame[245:268, 232:266] = 0
+        for dy in range(16):
+            self.frame[247 + dy, 244 + dy // 3:246 + dy // 3] = (100, 195, 230)
+            self.frame[247 + dy, 255 - dy // 3:257 - dy // 3] = (100, 195, 230)
+        self.assertFalse(hotel_door._iv_glyph(self.frame))
+
+    def test_room_prompt_tolerates_trailing_grapple_f_and_optional_reward_line(self):
+        self.words[(30, 108, 395, 281)] = ('进度', '1/12', '辉煌岁月层级难度IV')
+        self.words[(20, 280, 510, 335)] = ('选择一扇门进入下一房间F',)
+        self.words[(65, 284, 340, 332)] = ('选择一扇门进入下一房间F补给',)
+        self.words[(65, 284, 340, 322)] = ('选择一扇门进入下一房间F',)
+        self.words[(65, 284, 304, 322)] = ('选择一扇门进入下一房间',)
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task))
+
+        # 第一行完全被遮挡时，严格证据（默认）返回 False，避免与 reward_hud_visible 重复计票；
+        # 仅在选门辅助路径（allow_reward_line=True）中允许第二行「(可选)消耗精力换取奖励」。
+        self.words[(20, 280, 510, 335)] = ('随机',)
+        self.words[(65, 316, 380, 364)] = ('(可选)消耗精力换取奖励',)
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task))
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task, allow_reward_line=True))
+        # 末房 12/12 不作为选门提示
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(12, 12), allow_reward_line=True))

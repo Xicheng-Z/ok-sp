@@ -210,6 +210,43 @@ class GachaPageTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in toast.call_args_list], ['图片已保存'])
         self.assertTrue(out.read_bytes().startswith(b'\x89PNG') and dialog.isVisible())
 
+    def test_picture_link_switch_updates_the_preview(self):
+        from src.gacha.poster import Share, draw
+        from src.gacha.stats import summarize
+        self.store.add('100200300', ROLES+WEAPONS)
+        page = self.page()
+        page.share.click()
+        dialog = page.findChild(Share)
+        self.assertIn('带上 ok-sp 地址', self.words(dialog))
+        self.assertTrue(dialog.show_link.isChecked())
+        height = dialog.picture.height()
+        dialog.show_link.setChecked(False)
+        self.assertLess(dialog.picture.height(), height)
+        self.assertEqual(dialog.image, draw(page.summary, show_link=False))
+        dialog.show_link.setChecked(True)
+        self.assertEqual(dialog.image, draw(page.summary))
+        empty = summarize([])
+        self.assertEqual(draw(empty), draw(empty, show_link=False))
+
+    def test_picture_link_scans_on_each_page_and_at_half_size(self):
+        import cv2
+        import numpy as np
+        from src.gacha.poster import draw
+        from src.gacha.stats import summarize
+        if not hasattr(cv2, 'QRCodeDetector'):
+            self.skipTest('扫码测试需要带二维码识别的 OpenCV')
+        detector = cv2.QRCodeDetector()
+        url = 'https://github.com/Xicheng-Z/ok-sp'
+        one = summarize(ROLES+WEAPONS)
+        many = summarize(pulls('2001', [('灰姑娘', 5, True)]*14)+pulls('3001', [('石中流火之谜', 5, True)]*3))
+        for summary, page, link in ((one, 0, True), (one, 0, False), (many, 0, True), (many, 1, True)):
+            image = draw(summary, page, show_link=link)
+            pixels = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
+            full = cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)
+            for picture in (full, cv2.resize(full, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)):
+                with self.subTest(page=page, link=link, size=picture.shape):
+                    self.assertEqual(detector.detectAndDecode(picture)[0], url if link else '')
+
     def test_long_picture_splits_after_twelve(self):
         from src.gacha.poster import pages
         from src.gacha.stats import summarize

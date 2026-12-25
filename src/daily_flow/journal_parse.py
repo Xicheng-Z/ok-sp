@@ -38,6 +38,8 @@ _OPERATIONS = {
     'riding': {('riding_reward', 'result', 'riding_claim')},
     'street': {('street_reward', 'result', 'street_claim')},
     'vine': {('vine_reward', 'result', 'vine_claim')},
+    'estate_assist': {('assist_claim', '城市地产', 'assist_claim'), ('assist_again', '协助报告', 'assist_again'),
+                      ('assist_start', '角色列表', 'assist_start')},
     'estate': {('income', '城市地产', '当前可领取'), ('bonus', '城市地产', '可获得奖励')},
     **{kind: {('claim', name, 'reward')} for kind, name in HOTEL_FREE.items()},
 }
