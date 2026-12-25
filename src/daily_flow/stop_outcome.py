@@ -197,7 +197,10 @@ def hotel_result(task, outcome, info, run):
     chain = _chain(outcome if isinstance(outcome, BaseException) else None)
     claim = next((Claim('住宿激励', local['clicked']) for local, _ in _frames(chain, claim_once)
                   if local.get('token')), None)
-    return _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim)
+    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim)
+    if result.pending and isinstance(outcome, str) and '旅馆已完成，' in outcome:
+        return replace(result, step='退房后领取免费奖励', reason=outcome)
+    return result
 
 
 def bounty_result(task, outcome, info, run):

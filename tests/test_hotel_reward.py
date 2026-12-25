@@ -254,9 +254,16 @@ class RoundTests(TestCase):
             with self.subTest(gift=len(gift)):
                 self.leave_checkout(gift)
 
-    def leave_checkout(self, gift):
+    def test_free_rewards_only_after_proven_checkout(self):
+        def collect(task, native, journal, read, guard):
+            self.assertEqual(read()[0], 'register')
+            return '没认出旅馆大厅，未领免费奖励'
+        with patch.object(hotel.hotel_free, 'collect', collect):
+            self.leave_checkout((), collect_free=True)
+
+    def leave_checkout(self, gift, collect_free=False):
         scene, room, case = flows.scene, (12, 12), flows.HotelFlowTests()
-        receipt, real = HotelRound(), hotel.run_hotel
+        receipt, real = HotelRound(collect_free=collect_free), hotel.run_hotel
         with patch.object(hotel, 'run_hotel', lambda *a: real(*a, receipt)), \
              patch.object(special, 'reward_interact_action', side_effect=lambda f, *a, **k: (
                  ('领取宝箱奖励', 'f') if f[0] == 'chest' else None)), \
@@ -271,7 +278,8 @@ class RoundTests(TestCase):
                 [scene('start', room, 'I'), scene('battle'), scene('chest', room, 'I'), scene('popup')]
                 + [scene('check', room, 'I'), *gift, scene('end'), scene('unknown'), scene('register')],
                 config={special.CFG_CLAIM_REWARD: True}, enable_step_turn=True)
-        self.assertEqual(message, '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。')
+        self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。住宿激励已领取 1 次。' if collect_free else
+                         '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。')
         self.assertEqual(actions, ['f', 'combat', 'f', 'f'] + ['hotel_点击空白处关闭']*len(gift) + ['hotel_退出退房结算'])
         self.assertEqual((receipt.won, receipt.claimed, receipt.complete), ({room}, {room: 60}, True))
 
