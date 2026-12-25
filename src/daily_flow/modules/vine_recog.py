@@ -413,8 +413,12 @@ def _read_slot(frame, hit, count, i, top, templates):
         return None, up, '没有牌顶，也不是灰纹牌'
     rank = _rank(frame, x, y, templates[prefix])
     read = {rank} - {None}
-    found = read if hit is None else {
-        r for r in RANKS if hit(prefix+r, x-33, y-28, x+32, y+29, threshold=.825)}
+
+    def seen(**kw):
+        return {r for r in RANKS if hit(prefix+r, x-33, y-28, x+32, y+29, threshold=.825, **kw)}
+    # 重新识别放宽的档位只在原阈值读不出时再试，不能把读得出的变成冲突：不是 1080p 的窗口里模板会缩放着比，
+    # 放宽以后 3 的牌角上 J 也够分，手里有 3 时每次重新识别都会读不全。
+    found = read if hit is None else getattr(hit, 'read_relax', False) and seen(strict=True) or seen()
     one, two = _shown_ranks(frame, i, templates['shown']) if up and count == 8 else (None, None)
     if one and one == two and read | found <= {one}:
         rank = one      # 牌角被邻牌盖住时，两种整块读法可能只有一种够分，也可能都不够

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from src.daily_flow.modules import vine_recog as recog
+from src.daily_flow.modules import vine, vine_recog as recog
 from src.daily_flow.modules.vine_rules import RANKS
 from src.resolution import normalize_frame
 from tests.test_vine_discard import hit_on, scene, table, template
@@ -137,6 +137,60 @@ class CoveredCornerTests(unittest.TestCase):
             for cards in (NINE, ELEVEN):
                 for raised in ((), (0, 3), (1, 2, 4)):
                     self.assertEqual(read(table(cards, raised), len(cards)), (cards, raised))
+
+
+class LoosenedRereadTests(unittest.TestCase):
+    """不是 1080p 的窗口里模板会缩放着比，3 的牌角上 J 有 .80：原阈值 .825 分得开，重新识别放宽以后两个都够分。"""
+    CARDS = ('kB', '6G', '4Y', '4B', '4G', '3B', '3G', '2B')        # 实机停下时的手牌
+
+    def reader(self, frame, loosened, *, before=False, faint=None):
+        real = matcher(frame)
+        threes = {recog._slot_x(8, i)-33 for i, card in enumerate(self.CARDS) if card[0] == '3'}
+
+        def hit(name, x, *a, threshold, strict=False, **k):
+            if not strict:
+                threshold = max(.785, threshold - .015*loosened)
+            if name[1:] == 'j' and x in threes:
+                return (0, 0) if threshold <= .80 else None
+            if faint == (name, x) and threshold > .81:
+                return None
+            return real(name, x, *a, threshold=threshold, **k)
+        if not before:
+            hit.read_relax = bool(loosened)
+        return hit
+
+    def test_a_clear_three_is_still_read_when_rereading(self):
+        for raised in ((), (2, 3, 4, 5), (5, 6)):
+            frame = table(self.CARDS, raised)
+            for loosened in range(4):
+                with self.subTest(raised=raised, loosened=loosened):
+                    self.assertEqual(recog.read_hand(frame, self.reader(frame, loosened)), (self.CARDS, raised))
+            self.assertIsNone(recog.read_hand(frame, self.reader(frame, 2, before=True)))      # 改动前每次重读都读不全
+
+    def test_loosening_still_reads_what_the_original_threshold_cannot(self):
+        frame = table(self.CARDS, (2,))
+        faint = 's4', recog._slot_x(8, 2)-33
+        self.assertIsNone(recog.read_hand(frame, self.reader(frame, 0, faint=faint)))
+        self.assertEqual(recog.read_hand(frame, self.reader(frame, 1, faint=faint)), (self.CARDS, (2,)))
+
+    def test_player_loosens_ranks_only_when_not_asked_to_be_strict(self):
+        asked, shape = [], type('Frame', (), {'shape': (1080, 1920, 3)})()
+
+        def hit(name, *_box, threshold=.9):
+            asked.append((name, round(threshold, 3)))
+            return (1, 1) if name in ('vine_size', 'vine_order', 'vine_discard') else None
+
+        def look(_frame, match, *_):
+            asked.clear()
+            match('s3', 0, 0, 1, 1, threshold=.825, strict=True)
+            match('s3', 0, 0, 1, 1, threshold=.825)
+            seen.append((match.read_relax, [value for _, value in asked]))
+        for loosened, want in ((0, (False, [.825, .825])), (2, (True, [.825, .795]))):
+            seen, player = [], vine.Player()
+            player.read_pass = loosened
+            with patch.object(vine, 'read_hand', side_effect=look), patch.object(vine, 'unread_reason', return_value=''):
+                player.step(shape, None, hit)
+            self.assertEqual(seen, [want])
 
 
 class StackedTable(DuplicateTable):

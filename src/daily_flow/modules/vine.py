@@ -514,10 +514,10 @@ class Player:
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
 
-        def match(name, *box, threshold=.90, relax=False):
-            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+        def match(name, *box, threshold=.90, relax=False, strict=False):
+            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽；strict 照原阈值读。
             base = threshold
-            if self.read_pass and len(name) == 2:
+            if self.read_pass and len(name) == 2 and not strict:
                 if name[0] in 'pad' and name[1].isdigit():
                     threshold = max(.72, threshold - .02 * self.read_pass)
                 elif name[0] in 'rs' and name[1] in RANKS:
