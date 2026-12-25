@@ -99,8 +99,10 @@ def end_step(frame, task, phase):
             return {'page': 'leave', 'click': (191, 985), 'label': '退出经营'}
     elif phase == 'leave':
         text = _read(frame, task, 550, 300, 1370, 595)
-        if (text and text[0] == '结束经营'
-                and not any(t in ''.join(text) for t in ('放弃', '消耗', '购买', '补充', '重置', '失去'))
+        joined = ''.join(text)
+        # 实机截图的标题区还带有一行装饰花纹，OCR 会把它当成首个杂字；不能要求标题恰好是第 0 项。
+        if ('结束经营' in text and '是否结束当前的日常营业关卡' in joined
+                and not any(t in joined for t in ('放弃', '消耗', '购买', '补充', '重置', '失去'))
                 and _read(frame, task, 697, 604, 879, 676) == ('取消',)
                 and _read(frame, task, 1040, 604, 1222, 676) in (('确认',), ('确定',))):
             return {'page': 'end', 'click': (1131, 640), 'label': '确认结束经营'}
