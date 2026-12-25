@@ -1,7 +1,7 @@
 """买到以后那一格变成「暂无道具」：底板半透明，背后的亮金属臂透上来，整块得分下降（v0.0.37 反馈，1 人）。
 
-仅合成测试：页面由清单内模板按原坐标拼成，反光画在图案后面，模板匹配直接对像素计算。两张现场原图（整块 .877 和 .878，
-v0.0.37 的门槛是 .90，#332 起是 .78）只在本机跑，图不在仓库里。
+仅合成测试：页面由清单内模板按原坐标拼成，反光画在图案后面，模板匹配直接对像素计算。两张现场原图整块 .877 和 .878，
+缩成 1280x720 只有 .786（v0.0.37 的门槛是 .90，#332 起是 .78），只在本机跑，图不在仓库里。
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +20,8 @@ from tests.test_vine_shop_title import SIZES, page
 
 SLOT = (0, 222)         # 左下格，两张原图都是这一格
 MARKS = PixelFeatures()
-MARKS.feature_dict |= {f'sp_auto_vine_{key}': NS(mat=template(key)[0]) for key in ('shop_ledger', 'shop_empty', 'shop_buy')}
+for key in ('shop_ledger', 'shop_empty', 'shop_buy'):
+    MARKS.feature_dict[f'sp_auto_vine_{key}'] = NS(mat=template(key)[0])
 
 
 def shop(shine, size, *, sign=True):
@@ -40,7 +41,8 @@ def shop(shine, size, *, sign=True):
 
 def whole(frame):
     x, y = SLOT
-    return float(cv2.matchTemplate(frame[300+y:491+y, 592+x:808+x], template('shop_empty')[0], cv2.TM_CCOEFF_NORMED).max())
+    area = frame[300+y:491+y, 592+x:808+x]
+    return float(cv2.matchTemplate(area, template('shop_empty')[0], cv2.TM_CCOEFF_NORMED).max())
 
 
 class EmptySlotTests(unittest.TestCase):
