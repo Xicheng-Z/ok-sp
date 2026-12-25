@@ -42,6 +42,11 @@ class Preview(QObject):
             log_overlay.install()
         except Exception:
             pass  # 日志小窗只是显示，装不上不影响启动
+        try:
+            from src import axis_overlay
+            axis_overlay.install()
+        except Exception:
+            pass  # 打轴提示条同上
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
         # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
         if callable(getattr(window, 'add_page', None)):
@@ -53,9 +58,18 @@ class Preview(QObject):
             else:
                 self.pending_page = page
                 self.pending_watch.page = page
+            self._add_axis_page(window)
             self._add_gacha_page(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
+
+    def _add_axis_page(self, window):
+        try:
+            from src.axis_page import TITLE, build_page
+            window.add_page(build_page(), 'timer', TITLE, 'run')
+        except Exception:  # 编辑页打不开不影响其他任务
+            from ok.util.logger import Logger
+            Logger.get_logger(__name__).exception('打轴页没有加载')
 
     def _add_gacha_page(self, window):
         """抽卡总结：第一次点开时才搭页面、读记录，不拖慢启动。"""

@@ -553,8 +553,10 @@ class FlowTests(unittest.TestCase):
         result, error = self.run_with(game)
         self.assertEqual((list(result.read), str(error)), (['2001', '3001'], '破幕记录里的 UID 前后不一致'))
         self.assertEqual(path.read_bytes(), before)
+        # 两次保存可能落在同一毫秒，先把上次的时间改成很早，再看有没有更新。
+        path.write_text(json.dumps({**json.loads(before), 'savedAt': 1000}), encoding='utf-8')
         self.run_with(Game(self.ROWS))
-        self.assertGreater(self.store.load(UID)[1], json.loads(before)['savedAt']/1000)
+        self.assertGreater(self.store.load(UID)[1], 1)
 
     def test_no_key_after_someone_takes_over(self):
         game = Game(self.ROWS)

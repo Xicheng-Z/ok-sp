@@ -3,7 +3,7 @@ import os
 import re
 
 
-VERSION = 'v0.0.36'
+VERSION = 'v0.0.37'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
@@ -41,6 +41,7 @@ PAGE_TASKS = (('src.tasks.GachaTask', 'GachaTask'),)
 # 实时辅助：开着就一直看画面，出现对应场景才动手。默认都不开。
 ASSIST_TASKS = (
     ('src.tasks.AssistTask', 'CombatAssist'),
+    ('src.tasks.AssistTask', 'AxisTask'),
     ('src.tasks.AssistTask', 'StoryAssist'),
     ('src.tasks.AssistTask', 'TravelAssist'),
 )

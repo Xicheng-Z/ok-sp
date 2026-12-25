@@ -17,6 +17,39 @@ INK, BLUE, GREY, RULE = QColor('#192c54'), QColor('#304780'), QColor('#556685'),
 TRACK, SPENT = QColor(255, 255, 255, 36), QColor('#8f9bb8')
 TONES = {tone: QColor(dark) for tone, (_, dark) in BARS.items()}
 
+# 随程序带的精简版 OpenCV 没有二维码编码器。下面是项目主页网址的点阵。
+QR = (
+    '#######..#..##..####..#######',
+    '#.....#.#..#####.#..#.#.....#',
+    '#.###.#.######..####..#.###.#',
+    '#.###.#..###.###..##..#.###.#',
+    '#.###.#.#....##.#.#...#.###.#',
+    '#.....#.##.#.##...##..#.....#',
+    '#######.#.#.#.#.#.#.#.#######',
+    '........##..#.#..##..........',
+    '##.#..##..#....##..#..###.##.',
+    '####...#..##..##....#.#..#..#',
+    '...####.###......#.###..####.',
+    '.#####........##...##...#.##.',
+    '##.#..#.#...#....#.#.##..#.##',
+    '##...#.#.####....#..##.......',
+    '..#...#.#.#.#.......#.#######',
+    '.#####.#.#..###..##.###..#.#.',
+    '##.#.###...#.##.###.#..#...#.',
+    '.###.#.#.##.....##..####.#..#',
+    '#.##..###....#.......#.##..##',
+    '..#.#...#.##.#.#.##.##.##..##',
+    '##...##.#.###.####.######.#..',
+    '........#.####....###...#.###',
+    '#######.##.####.###.#.#.#..#.',
+    '#.....#....###......#...#####',
+    '#.###.#...##..#####.#####...#',
+    '#.###.#.##.#.##....##.######.',
+    '#.###.#...##.##....##...###.#',
+    '#.....#.##.#....######..#..#.',
+    '#######.##..##.#.#..######.#.',
+)
+
 
 def pages(summary):
     """每张放哪些：[[(卡池统计, 从第几个起, 五星)]]。只列两个限定池，歪出来的也在里面。"""
@@ -31,10 +64,11 @@ def pages(summary):
     return found or [[]]
 
 
-def draw(summary, page=0, uid=''):
+def draw(summary, page=0, uid='', show_link=True):
     """画第几张，返回 QImage；uid 空着就不写 UID。"""
     parts = pages(summary)
-    high = 404+sum(46+43*len(golds) for *_, golds in parts[page])
+    show_link = show_link and summary.total > 0
+    high = 359+(92 if show_link else 45)+sum(46+43*len(golds) for *_, golds in parts[page])
     image = QImage(WIDE*SCALE, high*SCALE, QImage.Format.Format_RGB32)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -44,9 +78,12 @@ def draw(summary, page=0, uid=''):
     for stats, start, golds in parts[page]:
         y = _group(painter, stats, start, golds, y)
     painter.fillRect(QRectF(21, y+4, 318, .6), QColor(255, 255, 255, 64))
-    _text(painter, '白银之城   ·   破幕记录', 22, y+23, 11, PALE)
     where = f'  ·  {page+1} / {len(parts)}' if len(parts) > 1 else ''
-    _text(painter, f'本地记录{where}', 337, y+23, 11, PALE, align=RIGHT)
+    if show_link:
+        _footer(painter, y, where)
+    else:
+        _text(painter, '白银之城   ·   破幕记录', 22, y+23, 11, PALE)
+        _text(painter, f'本地记录{where}', 337, y+23, 11, PALE, align=RIGHT)
     painter.end()
     return image
 
@@ -56,6 +93,24 @@ def _text(painter, text, x, y, pixels, color=WHITE, bold=False, align=LEFT):
     left = {LEFT: x, CENTER: x-WIDE, RIGHT: x-2*WIDE}[align]
     weight = BOLD if bold else QFont.Weight.Normal
     return write(painter, QRectF(left, y-20, 2*WIDE, 40), text, pixels, color, weight, align)
+
+
+def _footer(painter, y, where):
+    spark(painter, QPointF(28, y+26), 7)
+    used = _text(painter, 'ok-sp', 41, y+26, 21, GOLD, True)
+    _text(painter, '白银之城自动化助手', 51+used, y+28, 13, PALE)
+    _text(painter, '一键日常 · 自动战斗 · 自动旅馆 · 抽卡总结', 22, y+51, 12)
+    _text(painter, ('' if where else '开源免费  ')+'github.com/Xicheng-Z/ok-sp'+where, 22, y+71, 11, PALE)
+
+    # 每格 2 个逻辑单位，四边各留 4 格空白。
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(WHITE)
+    top = y+18+y%2  # 对齐偶数坐标，缩到一半时每格仍有 3 个完整像素
+    painter.drawRoundedRect(QRectF(264, top-8, 74, 74), 6, 6)
+    for row, line in enumerate(QR):
+        for col, cell in enumerate(line):
+            if cell == '#':
+                painter.fillRect(272+2*col, top+2*row, 2, 2, INK)
 
 
 def _top(painter, summary, uid, high):
@@ -134,6 +189,8 @@ class Share(Dialog):
         self.summary, self.uid, self.page, self.count = summary, uid, 0, len(pages(summary))
         self.show_uid = Switch()
         self.show_uid.toggled.connect(self._draw)
+        self.show_link = Switch(checked=True)
+        self.show_link.toggled.connect(self._draw)
         self.back, self.next, self.where = Button('', 'chevron-left', 'subtle'), Button('', 'chevron-right', 'subtle'), Label()
         self.back.clicked.connect(lambda: self._turn(-1))
         self.next.clicked.connect(lambda: self._turn(1))
@@ -141,6 +198,8 @@ class Share(Dialog):
         line.setSpacing(8)
         line.addWidget(Label('显示 UID'))
         line.addWidget(self.show_uid)
+        line.addWidget(Label('带上 ok-sp 地址'))
+        line.addWidget(self.show_link)
         line.addStretch(1)
         for widget in (self.back, self.where, self.next):
             line.addWidget(widget)
@@ -158,7 +217,8 @@ class Share(Dialog):
         self._draw()
 
     def _draw(self, *_):
-        self.image = draw(self.summary, self.page, self.uid if self.show_uid.isChecked() else '')
+        self.image = draw(self.summary, self.page, self.uid if self.show_uid.isChecked() else '',
+                          self.show_link.isChecked())
         ratio = self.devicePixelRatioF()
         shown = QPixmap.fromImage(self.image.scaledToWidth(round(396*ratio), Qt.TransformationMode.SmoothTransformation))
         shown.setDevicePixelRatio(ratio)

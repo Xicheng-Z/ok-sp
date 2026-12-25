@@ -37,7 +37,7 @@ DRAWN = {(LONG, TAIL): 1, (LONG, ICON): 0}             # 前两个字不认，�
 FIGHT = {0: HEAD, 1: TAIL, 2: TAIL, 3: HEAD, LONG: TAIL}   # 哪几行的哪一块是「战斗」
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .70；像七成时要另一块也认准
 SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
-TOP = 500                                              # 标记都在这一行以上
+TOP = 500                                              # 这一行以上按所有常用字号找
 
 
 class Mark(NamedTuple):
@@ -147,10 +147,15 @@ def _spots(white):
 def _search(white, words, sizes):
     """整张画面里找这几块名字，返回认准的标记。"""
     found = []
-    for x, y, r, b in _spots(white):
+    spots = [(x, y, r, min(b, TOP), sizes) for x, y, r, b in _spots(white[:TOP])]
+    if len(white) > TOP:
+        # 远门的字高约 11～14 像素，往上多看一行，免得切断名字。
+        start = TOP-20
+        spots.extend((x, y+start, r, b+start, sizes[:2]) for x, y, r, b in _spots(white[start:]))
+    for x, y, r, b, scales in spots:
         half = _half(white[y:b, x:r])
         for row, part in words:
-            for score, mark in _rough(half, row, part, sizes):
+            for score, mark in _rough(half, row, part, scales):
                 if score > .55:
                     score, mark = _check(white, part, mark._replace(x=x+mark.x, y=y+mark.y))
                     found.append((score, part, mark))
@@ -204,6 +209,7 @@ class DoorEyes:
 
     def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None):
         self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
+        self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0
         self.number = None                  # 开始时左上角的房间号
         self.shop = False                   # 这间房里有商人，「补给商店」不是门
@@ -231,7 +237,7 @@ class DoorEyes:
     # ---- 标记 ----
     def _wide(self, frame, words):
         """整幅上半部里认出的标记。"""
-        white = _white(frame[:TOP])
+        white = _white(frame[:self.bottom])
         white[100:345, :330] = 0                          # 左上角的字另看
         marks = _search(white, words, SIZES if self.kind else SIZES[1:10])
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
@@ -254,7 +260,7 @@ class DoorEyes:
         """先在预计的位置附近找，找不到再看整幅上半部。"""
         known = [m for m in self.marks if self.kind or KIND[m.row] == door.kind]
         old = min(known, key=lambda m: abs(m.x-door.x)+abs(m.y-door.y), default=Mark(_row(door.kind), 0, 0, 18))
-        image, left, top = _cut(frame[:TOP], door.x, door.y-40, 260, 240)
+        image, left, top = _cut(frame[:self.bottom], door.x, door.y-40, 260, 240)
         white = _white(image)
         half = _half(white)
         for part in PARTS[old.row]:

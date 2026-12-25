@@ -6,8 +6,10 @@ from unicodedata import normalize
 from src.daily_flow.ocr import read_region_words as _read
 
 _HARD = re.compile(r'辉煌岁月层级难度(III|II|IV|V)(?![IV])')
+_IV_NOISE = re.compile(r'辉煌岁月层级难度(?:IIV|I{1,2}V|IV\S*)')
 _EASY = '辉煌岁月层级难度I'
 PROMPT = '选择一扇门进入下一房间'
+_REWARD_OPTIONAL_PROMPT = '消耗精力换取奖励'
 _DOOR_NAMES = '战斗', '精英战斗', '菁英战斗', '首领战斗', '补给商店', '随机事件'
 
 
@@ -58,6 +60,65 @@ def double_tier_bar(frame):
                 and 5 <= bars[1].mean()-bars[0].mean() <= 9)
 
 
+def _matches_iv_mask(mask):
+    import numpy as np
+    cols = mask.sum(axis=0)
+    tall = np.flatnonzero(cols[:14] >= 13)
+    if tall.size == 0:
+        return False
+    splits = np.where(np.diff(tall) > 1)[0] + 1
+    runs = np.split(tall, splits)
+    if len(runs) != 1:
+        return False
+    start, end = int(runs[0][0]), int(runs[0][-1])
+    width = end - start + 1
+    if not (2 <= start <= 10 and 1 <= width <= 4):
+        return False
+    gap_end = end + 1
+    while gap_end < len(cols) and cols[gap_end] <= 2 and gap_end - (end + 1) < 4:
+        gap_end += 1
+    if not (1 <= gap_end - (end + 1) <= 4):
+        return False
+    v_cols = cols[gap_end:gap_end + 16]
+    return bool(v_cols.size >= 8 and int(v_cols.max()) <= 12 and int((v_cols >= 6).sum()) >= 6)
+
+
+def _iv_glyph(frame):
+    """核对房间难度行 `IV` 字形：优先暖金色通道抗白色背景图标遮挡，低饱和画面再退回对比度掩码。"""
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    band = frame[245:268, 232:266, :3]
+    b = band[:, :, 0].astype(np.int16)
+    g = band[:, :, 1].astype(np.int16)
+    r = band[:, :, 2].astype(np.int16)
+    gold = (r - b >= 18) & (g - b >= 10) & (r >= 120) & (g >= 110)
+    if _matches_iv_mask(gold):
+        return True
+    if int(gold.sum()) >= 40:
+        return False
+    bg = np.median(g)
+    rel = (
+        ((g - bg >= 20) & (r >= b + 8) & (g >= 55))
+        | ((band.min(axis=2) >= 170) & (g >= 188))
+    )
+    return _matches_iv_mask(rel)
+
+
+def _read_gold_tier(frame, task):
+    import numpy as np
+    crop = frame[235:280, 26:410, :3]
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    mask = (r - b >= 14) & (g - b >= 8) & (r >= 90) & (g >= 80)
+    if int(mask.sum()) < 80:
+        return ''
+    cleaned = np.zeros((280, 410, 3), dtype=frame.dtype)
+    cleaned[235:280, 26:410, :3] = np.where(mask[:, :, None], crop, 0)
+    return ''.join(_read(cleaned, task, 26, 235, 410, 280))
+
+
 def room_evidence(frame, task):
     progress, tier = _room_evidence(frame, task)
     # 深色木板房里 OCR 会把「难度 II」多读一条成 III，以画面上的竖线条数为准。
@@ -88,20 +149,46 @@ def _room_evidence(frame, task):
                 left,right = word.removeprefix('进度').split('/')
                 if (left and left!=str(progress[0])) or (right and right!=str(progress[1])):
                     return None, None
-        if hard := _HARD.search(''.join(detail)):
+        detail_text = ''.join(detail)
+        if (hard := _HARD.search(detail_text)) and hard[1] != 'V':
             return progress, hard[1]
+    else:
+        detail_text = ''
+
+    def resolve_hard(tier, *texts):
+        if tier != 'V':
+            return tier
+        if any((m := _HARD.search(t)) and m[1] == 'IV' for t in texts):
+            return 'IV'
+        has_iv_noise = any(_IV_NOISE.search(t) for t in texts)
+        if _iv_glyph(frame):
+            if has_iv_noise:
+                return 'IV'
+            gold_text = _read_gold_tier(frame, task)
+            if ((m := _HARD.search(gold_text)) and m[1] == 'IV') or _IV_NOISE.search(gold_text):
+                return 'IV'
+            return None
+        if has_iv_noise:
+            return None
+        return 'V'
 
     # 强制保留明确的高难度；不能因后面有其他文字而降为局部残缺读数 I。
     wide = ''.join(words)
-    if hard := _HARD.search(wide):
+    if (hard := _HARD.search(wide)) and hard[1] != 'V':
         return progress, hard[1]
     line = ''.join(_read(frame, task, 28, 235, 410, 280))
-    if hard := _HARD.search(line):
+    if (hard := _HARD.search(line)) and hard[1] != 'V':
         return progress, hard[1]
     # 靠近门时两处宽裁区都可能只读到「难度」。窄裁区仅用于拦截，不能授权。
     tight = ''.join(_read(frame, task, 30, 240, 290, 275))
-    if hard := _HARD.fullmatch(tight):
+    if (hard := _HARD.fullmatch(tight)) and hard[1] != 'V':
         return progress, hard[1]
+    texts = (detail_text, wide, line, tight) if detail_text else (wide, line, tight)
+    if (any((m := _HARD.search(t)) and m[1] == 'V' for t in texts[:-1])
+            or ((m := _HARD.fullmatch(tight)) and m[1] == 'V')):
+        return progress, resolve_hard('V', *texts)
+    if any(_IV_NOISE.search(t) for t in texts) and _iv_glyph(frame):
+        return progress, 'IV'
     # 720p 时 OCR 经常漏掉孤立的 I。两处完整标题加独立竖线及两侧空白复核。
     easy_reads = (_EASY, _EASY[:-1], _EASY[:-1]+'1', _EASY[:-1]+'|', _EASY[:-1]+'「', _EASY[:-1]+'!')
     if (line in easy_reads and tight in easy_reads
@@ -132,17 +219,33 @@ def _prompt_text(text):
     return head+tail >= len(PROMPT)-3 and abs(len(text)-len(PROMPT)) <= 2
 
 
-def room_prompt(frame, task, *, progress=None):
-    """Require the current frame's hotel counter and explicit next-room prompt."""
+def room_prompt(frame, task, *, progress=None, allow_reward_line=False):
+    """Require the current frame's hotel counter and explicit next-room prompt.
+
+    allow_reward_line 仅用于选门寻路和退出补给房的辅助判断，避免战后结算将
+    「(可选)消耗精力换取奖励」与 reward_hud_visible 重复计作两份独立证据。
+    """
     if frame is None or frame.shape[:2] != (1080, 1920):
         return False
     words = _read(frame, task, 20, 280, 510, 335)
-    if ''.join(words) != PROMPT:
+    joined = ''.join(words)
+    matched = joined == PROMPT
+    if not matched:
         # 门名或浮动的 F 钩索会落进宽裁区。用任务栏本身独立复核，
         # 不把钩索当门标，也不允许单凭钩索开始扫视。
-        if PROMPT not in ''.join(words) and not any(w in _DOOR_NAMES or _prompt_text(w) for w in words):
-            return False
-        if not _prompt_text(''.join(_read(frame, task, 65, 284, 340, 332))):
-            return False
+        if PROMPT in joined or any(w in _DOOR_NAMES or _prompt_text(w) for w in words):
+            tight = ''.join(_read(frame, task, 65, 284, 340, 332))
+            matched = _prompt_text(tight)
+            if not matched:
+                tight_line = ''.join(_read(frame, task, 65, 284, 340, 322))
+                matched = _prompt_text(tight_line)
+                if not matched and tight_line.endswith(('F', 'f')):
+                    tight_right = ''.join(_read(frame, task, 65, 284, 304, 322))
+                    matched = _prompt_text(tight_right)
+    if not matched and allow_reward_line:
+        second = ''.join(_read(frame, task, 65, 316, 380, 364))
+        matched = _REWARD_OPTIONAL_PROMPT in second
+    if not matched:
+        return False
     progress = progress or read_progress(frame, task)
     return bool(progress and progress[0] < progress[1])
