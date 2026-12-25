@@ -9,7 +9,7 @@ from src.daily_flow.modules.coffee_reward import result_view
 from src.daily_flow.modules.coffee_order import (
     BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, SYRUPS as _SYRUPS, recover_addin,
 )
-from src.daily_flow.ocr import read_region_words
+from src.daily_flow.ocr import read_region_words, region_is
 
 _EXTRAS = (*_BASE_ADDINS, *_SYRUPS)
 # 配料面板第一排是按钮布局，不表示只能选一个。冰块可与牛奶同时出现。
@@ -23,6 +23,7 @@ _NAMES = dict(zip(_MARKS, ('果香型', '酒香型', '木香型', '小杯', '中
 _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
 _ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
+_LOADING = 30, 918, 190, 966   # 载入画面左下角的标题
 
 
 def templates(*, required_only=False):
@@ -68,12 +69,14 @@ def _business(frame, find, task, *, expected=None):
             if (listing and expected < len(listing[0])
                     and read_region_words(frame, task, 73, y-42, 365, y+9) == (STAGES[expected],)):
                 return {'page': 'select', 'click': (230, y), 'label': '选择' + STAGES[expected]}
-            return {'page': 'transition'}
+            return {'page': 'transition', 'why': f'列表里「{STAGES[expected]}」没有亮起或没认出来'}
         start = find('start', 1523, 881, 1810, 980, .85)
-        if (current is not None and start
+        words = '开始制作' if start else _button(frame, task)    # 鼠标停在按钮上时整块会变样，字照样读得出
+        if (current is not None and words == '开始制作'
                 and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125):
-            return {'page': 'list', 'click': start, 'label': STAGES[current] + ' · 开始制作',
+            return {'page': 'list', 'click': start or (1667, 932), 'label': STAGES[current] + ' · 开始制作',
                     'level': current}
+        return {'page': 'unknown', 'why': _why_not(current, words)}
     if peak and peak_title and not (daily or theory) and expected is None:
         # 720p 窗口里变暗的「日常营业」整块只有 0.88，字照样读得出；点标签正中。
         tab = find('daily_tab', 95, 84, 274, 159) or _daily_tab_text(frame, task) and (178, 123)
@@ -81,6 +84,19 @@ def _business(frame, find, task, *, expected=None):
                 and frame[101:142, 113:234, :3].mean() < 70):
             return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
     return {'page': 'unknown'}
+
+
+def _button(frame, task):
+    return callable(getattr(task, 'ocr', None)) and ''.join(read_region_words(frame, task, 1560, 900, 1780, 964))
+
+
+def _why_not(current, words):
+    """营业列表开着却开不了局，给玩家看的原因。没解锁的关，按钮上写的不是「开始制作」。"""
+    if current is None:
+        return '没认出选中的是哪一关'
+    return f'「{STAGES[current]}」开始不了，' + (
+        '「开始制作」没有亮' if words == '开始制作' else
+        f'按钮上写着「{words[:20]}」' if words else '没看到「开始制作」')
 
 
 def campaign_enabled(task):
@@ -128,6 +144,8 @@ def _order(frame, find, *, features=None, report=None):
         if found:
             key, x = found[0]
             if any(abs(x - used) < 46 for used in positions):
+                if report:
+                    report('两种图标认在同一格')
                 return None
             items.append(key)
             positions.append(x)
@@ -137,10 +155,10 @@ def _order(frame, find, *, features=None, report=None):
                and frame[244:306, x-31:x+31, :3].std() > 15]
     if not missing:
         return tuple(items)
-    if len(missing) != 1 or missing[0] == 204:
-        return None
     x = missing[0]
-    if any(abs(at - x) < 46 for at in positions):
+    if len(missing) != 1 or x == 204 or any(abs(at - x) < 46 for at in positions):
+        if report:
+            report('第' + '、'.join(str((at-204)//100+1) for at in missing) + '格没认出')
         return None
     key, detail = recover_addin(frame, features, x)
     if key == 'water':
@@ -236,12 +254,15 @@ class Player:
         self.order_note = ''
         self.machine = None
         self.entered = False
+        self.level = self.opening = None    # 点过「开始制作」的关；还没见到制作画面时，最近看到列表或载入画面的时刻
+        self.blocked = None, 0.
         self.campaign_level = self.next_level = None
         self.campaign_played = self.campaign_won = self.next_was_locked = False
 
     def after_click(self, state, task):
         if state['page'] == 'list' and 'level' in state:
-            level = state['level']
+            level = self.level = state['level']
+            self.opening = monotonic()
             if self.next_level is not None or (level < LAST and campaign_enabled(task)):
                 self.campaign_level, self.next_level = level, None
                 self.campaign_played = False
@@ -250,6 +271,24 @@ class Player:
             self.next_level = self.campaign_level + 1
             self.campaign_played = False
             self.campaign_won = state['won']
+
+    def _tell(self, task, key, detail):
+        if detail != self.order_note and callable(getattr(task, 'info_set', None)):
+            task.info_set(key, detail)
+        self.order_note = detail
+
+    def _wait_or_stop(self, state, seconds):
+        """刚翻页时说不清是正常的；同一个原因一直不变就停下，告诉玩家是哪一关、为什么。"""
+        why, now = state.get('why'), monotonic()
+        if why != self.blocked[0]:
+            self.blocked = why, now
+        if why and now - self.blocked[1] >= seconds:
+            return {'page': 'stuck', 'label': why + '，已停止'}
+        return state
+
+    def _unread(self, why):
+        name = f'「{STAGES[self.level]}」的' if self.level is not None else ''
+        return {'page': 'unknown', 'unread': f'{name}订单没认全：{why}'}
 
     def step(self, frame, task, hit):
         previous_machine, self.machine = self.machine, None
@@ -290,25 +329,31 @@ class Player:
         if _list_title(frame, find, task):
             self.entered = True
             self.order = None
-            if self.campaign_level is not None:
-                if self.next_level is None:
-                    return {'page': 'transition'}  # 开局已派发，等制作画面
-                if not self.campaign_won:
-                    listing = levels(frame, require_selected=False)
-                    if not (listing and self.next_level < len(listing[0])
-                            and listing[0][self.campaign_level] > 0):
-                        return {'page': 'transition'}  # 等待此前未解锁的紧邻关真正解锁
+            opened = self.campaign_level is not None and self.next_level is None
+            if opened and self.campaign_played:
+                return {'page': 'transition'}
+            if self.campaign_level is not None and not opened and not self.campaign_won:
+                listing = levels(frame, require_selected=False)
+                if not (listing and self.next_level < len(listing[0])
+                        and listing[0][self.campaign_level] > 0):
+                    # 等待此前未解锁的紧邻关真正解锁
+                    return self._wait_or_stop({
+                        'page': 'transition', 'why': f'「{STAGES[self.campaign_level]}」没有通关，下一关还没解锁'}, 8)
             action = _business(frame, find, task, expected=self.next_level)
             level = action.get('level')
+            if opened and level != self.campaign_level:
+                return {'page': 'transition'}  # 开局已派发，等制作画面。同一个按钮还亮着就交给执行层补点
+            if self.opening is not None:
+                self.opening = monotonic()
             if level is not None and level < LAST and campaign_enabled(task):
                 listing = levels(frame, require_selected=False)
                 action['next_locked'] = bool(listing and len(listing[0]) == level+1)
-            return action
+            return self._wait_or_stop(action, 5 if self.next_level is None else 8)
 
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
-            self.entered = True
+            self.entered, self.opening = True, None
             self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
@@ -323,15 +368,13 @@ class Player:
                 return {'page': 'stuck', 'label': '当前订单已超时，停止配料'}
 
             def report(detail):
-                if detail != self.order_note and callable(getattr(task, 'info_set', None)):
-                    task.info_set('咖啡订单复核', detail)
-                self.order_note = detail
+                self._tell(task, '咖啡订单复核', detail)
 
             features = getattr(getattr(task, 'executor', None), 'feature_set', None)
             order = self.order or _order(frame, find, features=features, report=report)
             # 确认是瓶子但口味待定时，仅允许选择明确的豆和杯，不缓存、不翻页。
             if not order or ('?' in order and (not beans or not any(k in _CUPS for k in order))):
-                return {'page': 'unknown'}
+                return self._unread(self.order_note)
             self.heated = False
             self.foam_armed = True
             panel = 'beans' if beans else 'extras'
@@ -346,14 +389,14 @@ class Player:
                     frame, task, 1444 + 145*c, 329, 1564 + 145*c, 361) == ('冰块',)]
                 if len(candidates) != 1:
                     report('未能唯一定位冰块按钮')
-                    return {'page': 'unknown'}
+                    return self._unread(self.order_note)
                 targets['ice'] = (candidates[0], 0)
             if len(set(targets.values())) != len(targets):
                 report('不同配料匹配到同一按钮，等待复核')
-                return {'page': 'unknown'}
+                return self._unread(self.order_note)
             selected = _selections(frame, slots)
             if selected is None or selected - set(targets.values()):
-                return {'page': 'unknown'}
+                return self._unread('勾选状态看不清' if selected is None else '选中的配料和订单对不上')
             for key in wanted:
                 c, r = targets[key]
                 if (c, r) not in selected:
@@ -370,7 +413,7 @@ class Player:
 
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
-            self.order = None
+            self.order = self.opening = None
             self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
@@ -399,4 +442,11 @@ class Player:
                     self.entered = True
                     return {'page': 'enter', 'keys': ('f',), 'seconds': .06, 'label': '进入咖啡工坊'}
                 return {'page': 'transition'}
+        if self.opening is not None:
+            # 载入慢的电脑上不止 18 秒。认不出的画面多半是说明页，请玩家关掉。
+            if region_is(frame, task, _LOADING, '咖啡工坊'):
+                self.opening = monotonic()
+                return {'page': 'loading'}
+            if monotonic() - self.opening > 4:
+                self._tell(task, '等待制作画面', f'「{STAGES[self.level]}」开始后的画面没认出来，有说明页请先关掉，会接着做')
         return {'page': 'unknown'}
