@@ -16,7 +16,7 @@ class CoffeeNavTests(unittest.TestCase):
         self.hud = {'hud_h': (335, 55), 'coffee_nav_cup': (839, 375),
                     'coffee_nav_counter': (837, 433)}
 
-    def step(self, hits, strict=True):
+    def step(self, hits, strict=True, task=None):
         # strict：画面上的标记必须落在搜索区域内；否则像真实匹配一样在区域外找不到。
         def hit(key, x, y, r, b, threshold=.9):
             if key in hits:
@@ -25,7 +25,7 @@ class CoffeeNavTests(unittest.TestCase):
                 if strict:
                     self.assertTrue(inside)
                 return (px, py) if inside else None
-        return nav.step(self.frame, None, hit)
+        return nav.step(self.frame, task, hit)
 
     def test_map_requires_destination_location_and_active_button(self):
         mapping = {'coffee_nav_map': (1457, 61), 'coffee_nav_pin': (146, 269),
@@ -36,6 +36,30 @@ class CoffeeNavTests(unittest.TestCase):
         for missing in mapping:
             self.assertIsNone(self.step({k: v for k, v in mapping.items() if k != missing}))
         self.assertIsNone(self.step(mapping | self.hud))
+
+    def test_map_lines_are_read_when_their_pictures_score_just_below(self):
+        """真实窗口：4K 左侧「咖啡工坊」整块 0.907，2K 地区行 0.905，再低一点就不传送。读字也认，读到别的仍不传送。"""
+        from types import SimpleNamespace as NS
+        both = {'coffee_nav_map': (1457, 61), 'coffee_nav_travel': (1618, 988)}
+        pin, place = {'coffee_nav_pin': (146, 269)}, {'coffee_nav_location': (1487, 135)}
+        self.frame[980:996, 1590:1640] = 235
+        self.frame[261:282, 129:216] = 200      # 左侧那行字
+
+        def go(hits, row='咖啡工坊', line='爵区 莫戈街 临河区'):
+            def ocr(frame, **_):
+                text = row if frame.any() else line
+                return [NS(name=w) for w in ([text] if isinstance(text, str) else text)]
+            return self.step(hits, task=NS(ocr=ocr))
+        for hits in (both, both | pin, both | place, both | pin | place):
+            self.assertEqual(go(hits), ('travel', (1618, 988)))
+        for row in ('红藤秘弈', '咖啡', ()):
+            self.assertIsNone(go(both | place, row=row))
+        for line in ('爵区 莫戈街 桥前区', '爵区 莫戈街 福荣区', '临河区', ('爵区 莫戈街 临河区', 'L08'), ()):
+            self.assertIsNone(go(both | pin, line=line))
+        for missing in both:
+            self.assertIsNone(go({k: v for k, v in both.items() if k != missing}))
+        self.assertIsNone(self.step(both | pin))            # 没有文字识别时照旧
+        self.assertIsNone(go(both | pin | {'hud_h': (335, 55)}))
 
     def test_only_follow_visible_centered_machine(self):
         self.assertEqual(self.step(self.hud), ('approach', 'w'))
