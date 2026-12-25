@@ -45,19 +45,13 @@ def single_tier_bar(frame):
 
 
 def double_tier_bar(frame):
-    """「难度」后面正好两条等高的竖线，别处都是空的。背景太亮、分不清条数时不算。"""
-    import numpy as np
+    from src.daily_flow.modules.hotel_difficulty import two_bars
     band = frame[248:265, 236:290, :3]
-    bright = ((band.min(axis=2) > 145) & (band[:,:,1] >= 205)).sum(axis=0)
-    columns = np.flatnonzero(bright >= 11)
-    if not len(columns):
-        return False
-    bars = np.split(columns, np.flatnonzero(np.diff(columns) > 1)+1)
-    clear = np.ones(len(bright), bool)
-    for bar in bars:
-        clear[max(0, bar[0]-1):bar[-1]+2] = False
-    return bool(len(bars) == 2 and max(map(len, bars)) <= 4 and (bright[clear] < 5).all()
-                and 5 <= bars[1].mean()-bars[0].mean() <= 9)
+    # 缩放会压暗细线。较暗的笔画还要有浅金色，避免把灰墙算进去。
+    low, green = band.min(axis=2), band[:,:,1]
+    bright = (low > 145) & (green >= 205)
+    gold = (low > 120) & (green >= 165) & (green-low >= 35)
+    return two_bars((bright | gold).sum(axis=0))
 
 
 def _matches_iv_mask(mask):
