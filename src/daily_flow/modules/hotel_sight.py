@@ -226,7 +226,12 @@ class DoorEyes:
         if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
             here = counter(frame, self.task) is not None
         return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), None, frame,
-                    prompt=self.kind is not None and _prompt(frame), next=onward)
+                    prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
+
+    def fresh(self):
+        """等转完后再取新画面，只核对房号，不找门标。"""
+        frame = self.capture()
+        return frame if self._here(frame) and self.number is not None else None
 
     # ---- 标记 ----
     def _wide(self, frame, words):

@@ -473,7 +473,8 @@ class LiveInput(PynputInteraction):
     def view_turn(self, units, guard, *, observing=False):
         """发一次横移转视角，右正左负；按着方向键跑动时也能用。observing 表示程序正按住右键观察。
 
-        单独一次横移转多少度只跟移动量有关。隔得太近的几次会被游戏当成甩鼠标而放大，两次之间至少隔 .05 秒。
+        转多少度跟移动量、镜头灵敏度成正比；玩家动过鼠标以后还会被游戏放大约 4.2 倍，见 turn_rate。
+        连着转时两次之间至少隔 .05 秒，否则后面几次按没放大算，前后不一样。
         """
         check_view_turn(units, self.size)
         import win32con

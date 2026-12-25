@@ -2,6 +2,7 @@
 from dataclasses import replace
 from itertools import product
 from math import cos, radians, sin
+from statistics import median
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 import unittest
@@ -13,6 +14,10 @@ from tests import hotel_walk_sim as sim
 
 
 class SimulatedWalkTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(hw.turn_rate, 'TURN', hw.turn_rate.TurnRate()))
+        hw.turn_rate.TURN.learn(1, hw.RATE)
+
     def walk(self, room, seconds, limit=25.):
         """走得到，每次输入都合规，也没有拖太久。"""
         result = sim.run(room, limit=limit)
@@ -228,7 +233,7 @@ class SimulatedWalkTest(unittest.TestCase):
             table, merchant = sim.Thing('恢复生命值', -.1, 3.3, .33, 2.3), sim.Thing('补给商店', -1.3, 3.55, .8, 1.45)
             for thing in (table, merchant, None):
                 with self.subTest(seed=seed, to=thing and thing.kind):
-                    hw.DoorWalker.rate = hw.RATE
+                    hw.turn_rate.TURN.learn(1, hw.RATE)
                     world = sim.World(replace(room, thing=thing))
                     if thing:
                         sim.press(world, thing.kind, seconds=12.)
@@ -237,6 +242,117 @@ class SimulatedWalkTest(unittest.TestCase):
                         self.assertEqual(walk_through(world, world.see, lambda: None, wait=world.advance).action, PASSED)
                     self.assertEqual(world.violations, 0)
                     room = replace(room, at=(world.x, world.z), yaw=world.yaw)
+
+
+class TurnTest(unittest.TestCase):
+    def setUp(self):
+        self.rate = hw.turn_rate.TurnRate()
+        self.enterContext(patch.object(hw.turn_rate, 'TURN', self.rate))
+
+    def test_room_gains(self):
+        for gain, results in sim.gains():
+            with self.subTest(gain=gain):
+                good = [r.seconds for r in results if r.passed]
+                self.assertFalse(any(r.violations for r in results))
+                self.assertGreaterEqual(len(good), len(results)-(2 if '一半' in str(gain) else 1))
+                if gain == 1:
+                    self.assertLessEqual(median(good), 5.8+2)      # 每间起步前核对一次，约 .6 秒
+
+    def test_mouse_touched(self):
+        """玩家开始前、走到一半碰过鼠标，转角变成四倍多；恢复得了和恢复不了都要走得到。"""
+        for name, at in (('第 1 间', 0), ('第 2 间打完朝左看', 4), ('第 4 间', 0), ('门在左边 5 米', 1)):
+            room = next(r for r in sim.cases() if r.name == name)
+            for heals in (True, False):
+                with self.subTest(room=name, heals=heals):
+                    self.rate.known = False
+                    if at:
+                        self.rate.learn(1, sim.RATE)
+                    result = sim.run(replace(room, jump=at, heals=heals), rate=self.rate)
+                    self.assertTrue(result.passed, result.reason)
+                    self.assertLessEqual(result.seconds, 14)
+                    if not at:                    # 走到一半才碰的，剩下的路可能不用再转
+                        self.assertAlmostEqual(self.rate.value, sim.RATE*(1 if heals else 4.2), delta=.001)
+
+    def test_one_measurement_for_door_and_thing(self):
+        for room in (sim.hall('空房间直走', gain=4.2), sim.with_thing('退房离店', 3, 5, gain=4.2)):
+            first = not self.rate.known
+            result = sim.run(room, rate=self.rate)
+            self.assertTrue(result.passed)
+            turns = [u for action, u in result.calls if action == 'turn' and abs(u) > 2]
+            self.assertEqual(turns[:2] == [hw.turn_rate.PROBE, -hw.turn_rate.PROBE], first)
+            self.assertAlmostEqual(self.rate.value, 4.2*sim.RATE, delta=.001)
+
+    def test_thing_straight_ahead_is_walked_up_to_at_once(self):
+        """12-25 实机：正对着商人、差一两米。每走一下之前都去核对转角，就原地转一下、看一下，十来下都不往前走。"""
+        self.rate.learn(1, sim.RATE)
+        for kind, z, seed in product(('补给商店', '住宿激励', '退房离店'), (1.6, 1.9, 2.6), range(3)):
+            with self.subTest(kind, z=z, seed=seed):
+                self.rate.known = True
+                result = sim.run(sim.with_thing(kind, 0, z, seed=seed), limit=12., rate=self.rate)
+                self.assertTrue(result.passed, result.reason)
+                self.assertLess(result.seconds, 5)
+
+    def walk(self, degrees, gain, here=True):
+        world = sim.World(sim.hall('原地转向', gain=gain, smooth=0.))
+        walker = hw.DoorWalker()
+        notes = []
+
+        def decide(look):
+            if look.frame == 1:
+                walker.last = look
+                return walker._send(hw.TURN, '转向门', degrees)
+            walker._moved(look, False)
+            return walker.left
+
+        walker.decide = decide
+        world.read = world.picture
+        self.enterContext(patch.object(hw.turn_rate, 'turned', world.turned))
+        walk_through(world, lambda door: replace(world.see(door), here=here), lambda: None,
+                     walker, notes.append, world.advance)
+        self.assertAlmostEqual(walker.turned, world.yaw, delta=.1+.04*abs(world.yaw))
+        return [u for action, u in world.calls if action == 'turn' and abs(u) > 2], notes
+
+    def test_door_correction_is_shared_at_both_limits(self):
+        for initial, factor, limit in ((.001, .5, hw.turn_rate.LOWEST), (.05, 2, hw.turn_rate.HIGHEST)):
+            self.rate.learn(1, initial)
+            walker = hw.DoorWalker()
+            mark = Door('战斗门', 960, 380)
+            walker.turned, walker.odd = 20, factor
+            spot = hw.rotate(*walker._ground(mark), 20*(factor-1))
+            walker.doors = [hw.Place(mark.kind, spot, 0, 0)]
+            walker._notice(Look(1., 1, doors=(mark,)))
+            self.assertEqual(self.rate.value, limit)
+            thing = hw.ThingWalker('退房离店')
+            self.assertEqual(thing._send(hw.TURN, '转向退房离店', 10).step, round(10/limit))
+
+    def test_short_turn_books_measured_angle(self):
+        self.rate.learn(1, sim.RATE)
+        steps, _ = self.walk(-12, 2)
+        self.assertEqual(len(steps), 1)
+        self.assertAlmostEqual(self.rate.value, 2*sim.RATE, delta=.0005)
+
+    def test_large_turn_corrects_remainder_after_losing_picture(self):
+        self.rate.learn(1, sim.RATE)
+        steps, _ = self.walk(120, 4.2)
+        self.assertLessEqual(abs(steps[0]*sim.RATE), 30)
+        self.assertEqual(steps[1:3], [hw.turn_rate.PROBE, -hw.turn_rate.PROBE])
+        self.assertAlmostEqual((steps[0]+steps[-1])*self.rate.value, 120, delta=4)
+
+    def test_covered_before_probe_does_not_send_input(self):
+        with patch.object(sim.World, 'picture', lambda world: None):
+            steps, _ = self.walk(10, 1)
+        self.assertEqual(steps, [])
+
+    def test_failed_measure_keeps_rate_and_reports_once(self):
+        with patch.object(hw.turn_rate, 'measure', lambda native, picture, guard, wait, steady: picture() is None):
+            steps, notes = self.walk(10, hw.turn_rate.START/sim.RATE)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(notes.count('没量出转角，沿用原来的比例'), 1)
+        self.assertFalse(self.rate.known)
+
+    def test_no_measure_without_room_number(self):
+        with patch.object(hw.turn_rate, 'measure', side_effect=AssertionError):
+            self.walk(10, hw.turn_rate.START/sim.RATE, here=False)
 
 
 class Keyboard:
@@ -255,7 +371,6 @@ class InputTest(unittest.TestCase):
     """配上程序真实的持键函数，只替换最底层的键盘、鼠标和取帧。"""
 
     def setUp(self):
-        hw.DoorWalker.rate = hw.RATE
         self.keyboard, self.turned, self.waits, self.held = Keyboard(), [], [], []
         self.native = NS(view_turn=lambda units, guard: self.turned.append(units),
                          run=lambda keys, seconds, guard, release: hold_keys(lambda key: (self.keyboard, key), keys, .5, guard, release))

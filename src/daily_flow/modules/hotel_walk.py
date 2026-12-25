@@ -15,6 +15,7 @@ from heapq import heappop, heappush
 from math import atan, atan2, cos, degrees, exp, hypot, radians, sin, tan
 import time
 
+from src.daily_flow import turn_rate
 from src.daily_flow.camera_turn import RUN_LIMITS
 from src.daily_flow.modules.marker_walk import ARRIVED, LOOK, STOP, TURN, Intent, stop, wrap
 
@@ -28,8 +29,10 @@ FOCAL, BOOM, SHOULDER = 960, 2.3, .73   # 焦距；镜头在角色身后、右�
 VIEWS = [(tilt, high) for high in (2.21, 1.8, 1.35) for tilt in range(10)]   # 镜头往下看多少度、门标比镜头高多少米：各间房不同
 SPEED, GAIN, SLOW = 4.3, 12., 8.4    # 每秒跑多少米；起步、换方向时和松键后，每秒能变多少（画面还会往前滑约 1.1 米）
 LEAD = .2                # 角色跑在画面前面约 .1 秒，按键再过约 .1 秒才起作用：决定往哪边跑时按这么多秒以后的位置算
-RATE = .0062             # 单独一次横移，每个鼠标单位转多少度；之后按实际转角修正
+RATE = .0062             # 仍有其他任务引用这个旧值，旅馆用 turn_rate.TURN
 SETTLE = .35             # 转视角有时一下到位，有时要这么多秒才转完
+UNSURE = 8.              # 起跑时要转多过这么多度，先站着转好、核对过再跑
+FIRST = 3.               # 不用转就能起跑时，也先转这么多度，核对比例
 DRAG = 15.               # 横着、斜着跑过 .35 秒以后镜头每秒跟着转多少度，松键后约一秒才转完
 STUCK = .15              # 按着键而画面不动，累计这么多秒算被挡住
 NEAR = 2.6               # 离要去的东西这么近以后，只一下一下地走
@@ -59,6 +62,7 @@ class Look:
     picture: object = field(default=None, repr=False, compare=False)
     prompt: bool = False         # 有要找的那样东西的 F 提示；只在找物品标记时看
     next: bool = False           # 房号已经变成下一间。碰到门口的光就变，人可能还在门外
+    fresh: object = field(default=None, repr=False, compare=False)  # 转完后重新取图、核对房号
 
 
 @dataclass
@@ -147,9 +151,9 @@ def detour(start, goal, bumps):
 
 
 class DoorWalker:
-    rate = RATE                                  # 核对过的转角比例，下一间接着用
     name, drift = '门', .1                       # drift：每跑一米，推算的位置可能错多少米
-    learns = True                                # 门标的远近算得准，看转角对不对就改 rate
+    learns = True                                # 门标的远近算得准，看转角对不对就改转角比例
+    close = False                                # 就在旁边，一下一下地点着走：每下之前不必先核对转角
     unseen = stop('换了几个地方环视，都没看到门标，已停下')
     left = Intent(PASSED, '已离开这间房')
 
@@ -162,6 +166,7 @@ class DoorWalker:
         self.fixed = 0.                          # 朝向一共被门标校正过多少度
         self.vague, self.astray = 0., 0.         # 推算的朝向可能错多少度；推算的位置可能错多少米
         self.odd = 0.                            # 上一次转得和推算的差很多时，实际是推算的多少倍
+        self.strange = False                     # 门标挪得和推算的差太多：转视角的比例多半变了
         self.keys, self.since = '', 0.           # 正按着的键、从什么时候起
         self.held = 0.                           # 按着键而画面不动的累计秒数
         self.view = VIEWS[0]                     # 现在当作哪一种；每一种有多不像
@@ -207,7 +212,7 @@ class DoorWalker:
             return Door('', -1, -1) if self.sent.action in RUNS else None
         if self.sent.action == LOOK:
             return None
-        turn = self.final+self.sent.step*self.rate-self.yaw
+        turn = self.final+self.sent.step*turn_rate.TURN.value-self.yaw
         door = self._expect(self.yaw+(.5*turn if self.sent.action in RUNS else turn))
         # 只大致知道自己在哪时，总在画面里找
         return door if self.astray < 1 else Door(door.kind, max(200, min(1700, door.x)), max(60, door.y))
@@ -225,7 +230,7 @@ class DoorWalker:
         """按发出去的动作推算自己转了多少、跑到了哪里。"""
         sent, dt = self.sent, look.t-self.last.t
         if sent.step:
-            angle = sent.step*self.rate
+            angle = sent.step*turn_rate.TURN.value
             self.final, self.turned = self.final+angle, self.turned+angle
             self.vague = hypot(self.vague, .06*angle)
             self.quiet = look.t+SETTLE*(sent.action in RUNS)      # 站着转时已经等过了
@@ -283,9 +288,11 @@ class DoorWalker:
                     continue
                 # 只错一次是游戏放大了这次转动；连着两次错得一样，才是比例不同
                 if self.learns and .8 < times/(self.odd or 1e9) < 1.25:
-                    self.rate, times = max(.003, min(.03, self.rate*times)), 0.
-                    DoorWalker.rate = self.rate
+                    rate = turn_rate.TURN.value*times
+                    turn_rate.TURN.learn(1, max(turn_rate.LOWEST, min(turn_rate.HIGHEST, rate)))
+                    times = 0.
                 self.odd, self.base, place = times, None, 0.
+                self.strange = self.strange or bool(times) and not .7 < times < 1.4
             left.remove(door)
             share = turning**2/(turning**2+place**2)
             self.yaw, self.fixed = self.yaw+share*error, self.fixed+share*error
@@ -354,7 +361,7 @@ class DoorWalker:
         return intent
 
     def _send(self, action, reason, turn=0.):
-        step = round(turn/self.rate)
+        step = turn_rate.TURN.units(turn)
         if action in RUNS:                       # 跑动中一次只能发这么多
             step = max(-20000, min(20000, step))
         self.sent = Intent(action, reason, step, RUN_LIMITS.get(tuple(action), 0.))
@@ -408,7 +415,7 @@ class DoorWalker:
             return False
         if self.line is None or look.still or self._ahead(self.goal.spot, self.line)[1] > 0:
             self.clear = look.t                  # 被挡住要过 .3 秒才看得出来，所以算过了门还要再顺利跑一会儿
-        return (look.t-self.clear > .45 or look.t-self.counted > 8         # 说不准时最多再试 8 秒
+        return (look.t-self.clear > .45 or look.t-self.counted > 14        # 说不准时最多再试 14 秒，绕开门扇再进门要十来秒
                 or self.lost and look.full and self._hidden(look))         # 该看得到门标却两次都没有：门在身后了
 
     # ---- 找门 ----
@@ -595,6 +602,7 @@ class ThingWalker(DoorWalker):
         self.moves = 0 if seconds > 20 else len(MOVES)       # 时间短的只原地看一圈，不换地方再找
         self.waits, self.backs = 0, 0            # 停下以后看过几张；连着退了几下
         self.faced = False                       # 上一下是不是朝着它走的
+        self.close = True
 
     def _ground(self, door):
         """6 米以外按字的大小只看得出大概。远的不能当成近的：以为快到了就会转头去对，把它转出画面。"""
@@ -649,7 +657,7 @@ class ThingWalker(DoorWalker):
         if self.held >= STUCK:
             self.way, self.held = None, 0.
             self._bump()
-        near = far < NEAR
+        near = self.close = far < NEAR
         if look.full and near and self.goal.t < look.t or self._hidden(look) and (look.full or self.sent.action == TURN or self.blind > 2.5):
             if not look.full:
                 return self._send(LOOK, '没看到标记，停下重新认')
@@ -709,30 +717,125 @@ def walk_to(native, see, guard, kind, walker=None, note=None, wait=time.sleep, s
 
 
 def _walk(native, see, guard, walker, note, wait):
+    rate = turn_rate.TURN
+    ready = rate.known           # 比例量过，后来也没发现变了
+    checked = moving = False     # checked：比例核对过，后来也没跟丢；moving：刚松开方向键，人还在滑
     said = None
+
+    def measure(steady=True):
+        last = None
+
+        def picture():
+            nonlocal last
+            last = walker.last.fresh()
+            return last
+
+        if not turn_rate.measure(native, picture, guard, wait, steady=steady) and note:
+            note('没量出转角，沿用原来的比例')
+        return last
+
+    def send(left):
+        while left:
+            part = max(-20000, min(20000, left))
+            native.view_turn(part, guard)
+            left -= part
+            if left:
+                wait(.07)
+
+    def check(before, units):
+        nonlocal ready
+        send(units)
+        wait(SETTLE)
+        after = walker.last.fresh()
+        if after is None:
+            return None
+        expected = units*rate.value
+        angle = turn_rate.turned(before, after)
+        # 差得多，多半是玩家刚碰过鼠标。先按这一下实际转的记账，下一步再恢复、重新量。
+        if angle is None and abs(expected) <= 25:
+            after = measure(steady=False)
+            ready = rate.known = False
+            return after
+        if angle is not None and abs(angle-expected) > max(1.5, .2*abs(expected)):
+            rate.learn(units, angle)
+            ready = rate.known = False
+        return after
+
+    def turn(before, units):
+        nonlocal checked
+        degrees = units*rate.value
+        first = 0
+        if not checked and abs(degrees) > 30:
+            # 先转一小段。比例变了时，已经转过的和剩下的都按新比例算。
+            first = rate.units(20 if units > 0 else -20)
+            before = check(before, first)
+            checked = True
+            units = rate.units(degrees)-first if before is not None else 0
+        done = first*rate.value
+        if units and abs(units*rate.value) <= 30:
+            check(before, units)
+            checked = True
+        elif units:
+            send(units)
+            wait(SETTLE)
+        if first:
+            walker._send(TURN, intent.reason, done+units*rate.value)
+
     intent = walker.decide(see(walker.door))
     while intent.action not in (PASSED, ARRIVED, STOP):
         guard()
         if note and intent.reason != said:
             said = intent.reason
             note(said)
-        left = intent.step
-        while left:                              # 一次最多转约 120 度
-            part = max(-20000, min(20000, left))
-            native.view_turn(part, guard)
-            left -= part
-            if left:
-                wait(.07)
-        if intent.action in (TURN, LOOK):
-            wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
+        look = walker.last
+        before = look.picture
+        visible = look.here and look.fresh is not None
+        if walker.strange and visible:
+            walker.strange = ready = rate.known = checked = False
+        if not ready and visible:
+            ready = True
+            degrees = intent.step*rate.value
+            before = measure()
+            if before is None:                    # 测量中途房号消失，先重新认画面
+                intent = walker._send(LOOK, '没看到标记，停下重新认')
+            else:
+                intent = walker._send(intent.action, intent.reason, degrees)
+        # 还没核对过，或者要转得多，先站着转好、核对过再跑：转错了会一下跑偏，门标也看不到了。
+        if visible and intent.action in RUNS:
+            degrees = intent.step*rate.value
+            if abs(degrees) > UNSURE or not (checked or walker.close) and (degrees or not moving):
+                intent = walker._send(TURN, intent.reason, degrees or FIRST)
+        if intent.action == TURN and intent.step and visible:
+            if moving:
+                wait(SETTLE)                      # 停稳了再比，走着的时候远近的东西挪得不一样多
+                before = look.fresh()
+            turn(before, intent.step)
+        else:
+            send(intent.step)
+            if intent.action in (TURN, LOOK):
+                wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
+        if intent.action == LOOK and not walker.close:
+            checked = False
+        moving = intent.action in RUNS
         following = None
         if intent.action in RUNS:
+            previous = intent.step
+
             def release():
-                nonlocal following
+                nonlocal following, previous
                 following = walker.decide(see(walker.door), walking=True)
+                if walker.strange and walker.last.fresh:
+                    following = walker._send(LOOK, '转得和预计的不一样，停下重新量')
                 if following.action != intent.action:
                     return True
                 if following.step:
+                    # 直跑中刚微调过，却要往回转好几倍。先松键，站着核对这次转角。
+                    angle = following.step*rate.value
+                    if (intent.action == 'w' and previous*following.step < 0 and walker.last.fresh
+                            and abs(angle) > max(4, 2*abs(previous)*rate.value)):
+                        following = walker._send(TURN, following.reason, angle)
+                        return True
+                    previous = following.step
                     native.view_turn(following.step, guard)
                 return False
             native.run(tuple(intent.action), intent.seconds, guard, release)

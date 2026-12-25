@@ -1,18 +1,22 @@
 """视角真的转了多少度：拿转之前、转之后的两张画面来比。量出来的比例全程序共用。
 
-同样的鼠标移动量，游戏转多少度并不固定：跟镜头灵敏度成正比；游戏里改过图像设置以后，同一个灵敏度又会变成约 4.2 倍
-（12-25 实机：灵敏度 5 时每单位 .0064 度，改过帧率后 .0270 度，换回原来的帧率也不恢复）。所以不能写死，要当场量。"""
+同样的鼠标移动量，游戏转多少度并不固定：跟镜头灵敏度成正比；玩家手动过鼠标以后，程序单独发的一次横移又会被放大约 4.2 倍，
+停手也不恢复（12-25 实机：灵敏度 5 时每单位 .0062 度，手动过以后 .0261 度）。所以先用 calm 让它恢复，再当场量。"""
+from math import cos, radians, sin
 import time
 
 import cv2
 import numpy as np
 
-START = .0064                   # 还没量过时先当作每个鼠标单位转这么多度
-LOWEST, HIGHEST = .0008, .08    # 灵敏度 1～10、两种状态都在这个范围里
+START = .0062                   # 还没量过时先当作每个鼠标单位转这么多度
+LOWEST, HIGHEST = .0008, .08    # 灵敏度 1～10、放大和没放大都在这个范围里
+FASTEST = .0135                 # 灵敏度开到最大，没被放大时也不会超过这个
 FURTHEST = 35.                  # 两张画面差这么多度以内才比得出来
 SETTLE = .35                    # 转视角有时要这么多秒才转完
-PROBE = 150                     # 量的时候先转多少单位；转得太少看不准就加到五倍
+CALM = (.05,)*8                 # 恢复时来回动几下，每下以后隔多少秒；隔 .02～.06 秒才有用
+PROBE = 600                     # 量的时候先转多少单位；转得太少看不准就加到五倍
 FOCAL = 960                     # 1920×1080 画面的焦距
+BOOM, SHOULDER = 2.3, .73       # 镜头在角色身后、右侧多少米
 TOP, BOTTOM, LEFT, RIGHT = 60, 480, 380, 1800       # 只比这一块：没有左边的字、角色和近处的地面
 
 
@@ -44,34 +48,81 @@ def _points(picture):
     return np.float64([k.pt for k in keys]).reshape(-1, 2)*2+(LEFT, TOP), marks
 
 
+def _fit(rays, seen, angles, pitch, loose):
+    """每个候选转角下有多少对点符合「镜头绕着角色转」。
+
+    一个点从前一张看是 rays，从后一张看是 seen。镜头自己也挪了位置，所以后一张里它只能落在一条线上，
+    落在线上哪里由远近决定，偏离这条线多少像素则与远近无关。偏得越少得分越高，超过 loose 像素不得分。"""
+    tilt = np.array([[1, 0, 0], [0, cos(radians(pitch)), -sin(radians(pitch))], [0, sin(radians(pitch)), cos(radians(pitch))]])
+    (x, y, z), (a, b, c) = (rays@tilt.T).T, (seen@tilt.T).T
+    turn = np.radians(angles)[:, None]
+    s, k, sh, kh = np.sin(turn), np.cos(turn), np.sin(turn/2), np.cos(turn/2)
+    right, ahead = SHOULDER*sh+BOOM*kh, SHOULDER*kh-BOOM*sh      # 转过去时镜头往哪个方向挪；只看方向，不看多远
+    level = ahead*x-right*z
+    off = ((c*k-a*s)*right*y-(a*k+c*s)*ahead*y+b*level)/np.sqrt((SHOULDER**2+BOOM**2)*y*y+level*level)
+    return np.maximum(0, 1-(off*FOCAL/loose)**2).sum(axis=1)
+
+
 def turned(before, after):
-    """从 before 到 after 视角横着转了多少度，右正左负；对不上、转得太多都返回 None。两张都是 1920×1080。"""
+    """从 before 到 after 视角横着转了多少度，右正左负；对不上、转得太多都返回 None。两张都是 1920×1080。
+
+    镜头绕着角色转，近处的东西看起来只转了一小半，所以不能直接拿画面里挪了多少当转角。"""
     (p, a), (q, b) = _points(before), _points(after)
     if min(len(p), len(q)) < 12:
         return None
     pairs = [m for m, n in cv2.BFMatcher().knnMatch(a, b, k=2) if m.distance < .7*n.distance]
     p, q = p[[m.queryIdx for m in pairs]], q[[m.trainIdx for m in pairs]]
-    level = np.abs(p[:, 1]-q[:, 1]) < 90
-    angles = np.degrees(np.arctan((p[level, 0]-960)/FOCAL)-np.arctan((q[level, 0]-960)/FOCAL))
-    if len(angles) < 12:
+    if len(p) < 12:
         return None
-    best = angles[(np.abs(angles[:, None]-angles) < 1).sum(axis=1).argmax()]
-    same = angles[np.abs(angles-best) < 1.5]
-    angle = float(np.median(same))
-    return angle if len(same) >= max(12, .4*len(pairs)) and abs(angle) <= FURTHEST else None
+    rays, seen = (np.c_[(v-(960, 540))/FOCAL, np.ones(len(v))] for v in (p, q))
+    seen /= np.linalg.norm(seen, axis=1)[:, None]
+    angle = pitch = score = 0.
+    # 先粗后细：转角、镜头往上看多少度、放宽到几个像素、最多用几个点
+    for angles, pitches, loose, most in ((np.arange(-FURTHEST, FURTHEST+.1, .25), np.arange(-32, 33, 4.), 6, 250),
+                                         (np.arange(-.5, .51, .1), np.arange(-4, 4.1, 1.), 3, 500),
+                                         (np.arange(-.2, .21, .02), np.arange(-1, 1.1, .25), 1.5, 2000)):
+        some = slice(None, None, len(p)//most+1)
+        tries = [(tilt, _fit(rays[some], seen[some], angles+angle, tilt, loose)) for tilt in pitches+pitch]
+        pitch, scores = max(tries, key=lambda t: t[1].max())
+        angle, score = float(angles[scores.argmax()]+angle), float(scores.max())
+    return angle if score >= max(12, .35*len(p)) and abs(angle) <= FURTHEST else None
+
+def calm(native, guard, wait=time.sleep):
+    """来回动几下，每下很小，让游戏不再放大程序发的横移。约 .4 秒，视角回到原处。"""
+    for i, gap in enumerate(CALM):
+        native.view_turn(2 if i % 2 else -2, guard)
+        wait(gap)
 
 
-def measure(native, picture, guard, wait=time.sleep):
-    """站着不动时原地转一小下、再转回来，量出比例记进 TURN。两次要对得上，试几次都不行返回 False，比例不变。
+def measure(native, picture, guard, wait=time.sleep, *, steady=True):
+    """站着不动时先让游戏恢复，再原地转一小下、转回来，量出比例记进 TURN。量不出来返回 False，比例不变。
 
-    picture() 取一张刚截到的 1920×1080 画面。约 1 秒。"""
+    30 帧时有一半恢复不了，还在放大就再来，最多三次；最后仍在放大，也已经按放大后的比例量好，照样转得准。
+    picture() 取一张刚截到的 1920×1080 画面。页面被挡住时返回 None，立即停止测量。
+    steady 为 False 时不恢复，只量刚才那一下是按什么比例转的。一次约 1.4 秒。"""
+    for _ in range(3 if steady else 1):
+        if steady:
+            calm(native, guard, wait)
+        if not _probe(native, picture, guard, wait):
+            return False
+        if TURN.value < FASTEST:
+            break
+    return True
+
+
+def _probe(native, picture, guard, wait):
+    """转过去再转回来，两次要对得上；试几次都不行返回 False。"""
     units, last = PROBE, picture()
+    if last is None:
+        return False
     for _ in range(4):
         angles = []
         for step in (units, -units):
             native.view_turn(step, guard)
             wait(SETTLE)
             now = picture()
+            if now is None:
+                return False
             angles.append(turned(last, now))
             last = now
         if None in angles:
@@ -80,7 +131,7 @@ def measure(native, picture, guard, wait=time.sleep):
         angle = (there-back)/2
         if abs(there+back) > max(.2, .15*abs(angle)):       # 去和回差得多：画面自己在动
             continue
-        if .7 <= angle or units > PROBE and angle >= .2:
+        if angle >= (1.5 if units == PROBE else .7):
             return TURN.learn(units, angle)
         units = PROBE*5
     return False
