@@ -98,9 +98,9 @@ def _text(painter, text, x, y, pixels, color=WHITE, bold=False, align=LEFT):
 def _footer(painter, y, where):
     spark(painter, QPointF(28, y+26), 7)
     used = _text(painter, 'ok-sp', 41, y+26, 21, GOLD, True)
-    _text(painter, '白银之城开源助手', 51+used, y+28, 12, PALE)
-    _text(painter, '抽卡记录一键导入，自动统计保底', 22, y+51, 13)
-    _text(painter, 'github.com/Xicheng-Z/ok-sp'+where, 22, y+71, 12, PALE)
+    _text(painter, '白银之城自动化助手', 51+used, y+28, 13, PALE)
+    _text(painter, '一键日常 · 自动战斗 · 自动旅馆 · 抽卡总结', 22, y+51, 12)
+    _text(painter, ('' if where else '开源免费  ')+'github.com/Xicheng-Z/ok-sp'+where, 22, y+71, 11, PALE)
 
     # 每格 2 个逻辑单位，四边各留 4 格空白。
     painter.setPen(Qt.PenStyle.NoPen)
