@@ -96,7 +96,9 @@ class BrightSkyTests(unittest.TestCase):
         from types import SimpleNamespace as NS
         from tests.test_training_reward_glow import template
         keys = {'sp_auto_'+name: NS(mat=template(name)) for name in ('hud_h', 'hud_tab')}
-        task = NS(executor=NS(feature_set=NS(feature_dict=keys)), info_set=lambda *args: None)
+        from tests.test_combat_task_entry import load_entry
+        task = load_entry().BaseSPTask()
+        task.executor.feature_set = NS(feature_dict=keys)
         frame = np.zeros((1080, 1920, 3), np.uint8)
         for name, x, y in (('hud_h', 322, 41), ('hud_tab', 1822, 1026)):
             key = keys['sp_auto_'+name].mat
@@ -140,12 +142,15 @@ class BrightSkyTests(unittest.TestCase):
                 answers.append((hit('hud_h', 310, 25, 365, 88, threshold=.84), hit('menu_anchor', 250, 255, 475, 355)))
                 return {'page': 'unknown'}
 
-        window, task = NS(hwnd=1), Mock()
+        from tests.test_combat_task_entry import load_entry
+        window, task = NS(hwnd=1), load_entry().BaseSPTask()
+        task.sleep = Mock()
+        task.check_exit_policy = Mock()
         features = NS(check_size=lambda frame: True, feature_exists=lambda name: True,
                       feature_dict={'sp_auto_hud_h': NS(mat=key)})
         task.executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0)
         task.config = {'总超时（秒）': 60, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False, '领取次数': 0}
-        task.ocr.return_value = []
+        task.ocr = Mock(return_value=[])
 
         def next_frame():
             task.executor._last_frame_time += 1

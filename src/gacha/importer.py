@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import menu_entry
-from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
 from src.gacha import PROBLEMS, GachaError, record_ui as ui
@@ -213,8 +212,8 @@ class GachaRun:
     # ---- 走到记录页，再回大世界 ----
     def place(self, frame):
         """现在在哪；其他画面为 None。"""
-        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
-        if page in (HOME, MENU):
+        page = self.task.main_page(frame, 'detective')
+        if page:
             return page
         return (BOX if ui.box(frame, self.task) else STAGE if ui.stage(frame, self.task) else
                 SECOND if menu_entry(frame, self.task) else None)
@@ -229,11 +228,12 @@ class GachaRun:
         if here == BOX:     # 可能停在后面几页，退出去重开就是第一页
             here = self.act(self.back, self.at(BOX), self.at(STAGE), '没有退回破幕页')
         if here == HOME:
-            here = self.act(self.back, self.at(HOME), self.at(MENU, SECOND), '没有打开主菜单')
+            here = self.act(self.back, lambda frame: task.in_world(frame, 'detective'),
+                            self.at(MENU, SECOND), '没有打开主菜单')
         if here == SECOND:
             here = self.act(lambda: self.click('menu', ui.MENU_FIRST), self.at(SECOND), self.at(MENU), '主菜单没有翻回第一页')
         if here == MENU:
-            entry = lambda frame: self.place(frame) == MENU and ui.entry(frame, task)
+            entry = lambda frame: task.in_menu(frame, 'detective') and ui.entry(frame, task)
             point = self.wait(entry, 5, '主菜单里没找到「破幕」')
             here = self.act(lambda: self.click('stage', point), entry, self.at(STAGE), '没有打开破幕页')
         if here == STAGE:
