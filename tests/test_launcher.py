@@ -537,6 +537,44 @@ class GlobalLauncherTests(unittest.TestCase):
                       *(self.box(name, 1836, 258 + 100*i)
                         for i, name in enumerate(("公告", "设置", "登出", "修复")))]
 
+    def test_base_task_checks_login_before_esc(self):
+        from tests.test_combat_task_entry import load_entry
+
+        for state, path, esc in [('title', 'D:/client.exe', False),
+                                 ('other', 'D:/SilverPalaceLauncherGlobal/client.exe', True)]:
+            with self.subTest(state=state):
+                task = load_entry().BaseSPTask()
+                task.frame = np.zeros((720, 1280, 3), np.uint8)
+                task.main_page = Mock(return_value=None)
+                task.sleep, task.log_info = Mock(), Mock()
+                task.next_frame = task.frame.copy
+                interaction = task.executor.interaction
+                task.hwnd, task.ensure_in_front = Mock(), Mock()
+                task.hwnd.is_foreground.return_value = False
+                driver = interaction.foreground_input.return_value
+                driver.identity.path, driver.size = path, (1280, 720)
+                driver.hwnd_window.visible_monitors = [driver]
+                driver.click_client.side_effect = lambda name, point, guard: guard()
+                with patch('src.child_session_runtime._title_screen', return_value=(state, self.title)):
+                    self.assertFalse(task.is_main(esc=esc))
+                    self.assertEqual([c.args for c in task.sleep.call_args_list], [(2,), (3,), (3,)])
+                task.ensure_in_front.assert_called_once()
+                driver.click_client.assert_called_once()
+                driver.on_destroy.assert_called_once()
+                self.assertEqual(driver.hwnd_window.visible_monitors, [])
+                driver.send_reward_esc.assert_not_called()
+
+    def test_child_session_does_not_send_host_input(self):
+        from src.child_session_runtime import ChildSessionAdapter
+        from tests.test_combat_task_entry import load_entry
+
+        task = load_entry().BaseSPTask()
+        task.frame = np.zeros((1080, 1920, 3), np.uint8)
+        with patch('src.child_session_runtime._title_screen', return_value=('title', ())):
+            task.executor.interaction = Mock(spec=ChildSessionAdapter)
+            self.assertTrue(task.check_login())
+            task.executor.interaction.foreground_input.assert_not_called()
+
     def test_global_uses_normal_title_handoff_after_transient_ocr_miss(self):
         harness = TitleHarness()
         harness.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"

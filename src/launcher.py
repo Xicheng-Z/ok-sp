@@ -38,14 +38,74 @@ def _global_title_point(boxes):
     return TITLE_ENTRY_CENTER if server_labels else None
 
 
-def enter_game(interaction, task, *, already_running):
-    from src.child_session_runtime import (
-        TITLE_ENTRY_CENTER,
-        TITLE_LOAD_TIMEOUT,
-        _task_start_page,
-        _title_entry_snapshot,
-    )
+def login_target(task, frame):
+    """识别标题入口，返回点击位置和是否为国际服。"""
+    from src.child_session_runtime import TITLE_ENTRY_CENTER, _title_screen
 
+    state, boxes = _title_screen(frame, task)
+    if state == 'title':
+        return TITLE_ENTRY_CENTER, False
+    if state == 'other' and (point := _global_title_point(boxes)):
+        return point, True
+
+
+def click_login(task, target, gate, size):
+    """核对绑定的客户端与标题页一致，再复用启动流程的点击保护。"""
+    from src.daily_flow.key_runtime import foreground_input
+
+    point, international = target
+    with foreground_input(task) as driver:
+        if game_start._global_install(driver.identity.path) != international:
+            return False
+        if driver.size != size:
+            raise RuntimeError("登录时客户区尺寸变化，取消点击")
+        return _click_title(task, driver, gate, point, international)
+
+
+def _title_target(frame, task, international):
+    from src.child_session_runtime import TITLE_ENTRY_CENTER, _title_entry_snapshot, _title_screen
+
+    if international:
+        state, boxes = _title_screen(frame, task)
+        return _global_title_point(boxes) if state == 'other' else None
+    return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
+
+
+def _click_title(task, driver, gate, point, international):
+    """延迟后和按下前分别用新帧确认同一个标题入口。"""
+    from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
+    class TitleChanged(Exception):
+        """国际服特效可能短暂遮住入口。"""
+
+    def matches():
+        driver.check()
+        frame = gate.accept(task.next_frame(), task.executor, client_size=driver.size)
+        current = _title_target(frame, task, international)
+        return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
+
+    def guard():
+        if not matches():
+            if international:
+                raise TitleChanged
+            raise RuntimeError("登录画面已变化，取消点击")
+
+    task.log_info("识别到标题页，等待 3 秒复核")
+    task.sleep(3)
+    if not matches():
+        return False
+    try:
+        driver.click_client("title_entry", point, guard)
+    except TitleChanged:
+        return False
+    except WindowTemporarilyBlocked:
+        task.log_info("进入点击前失焦或被遮挡，未发出点击")
+        raise
+    return True
+
+
+def enter_game(interaction, task, *, already_running):
+    from src.child_session_runtime import TITLE_LOAD_TIMEOUT, _task_start_page
     from src.daily_flow.frame_gate import FrameGate
     from src.daily_flow.window_retry import (
         INTERRUPTIONS,
@@ -55,20 +115,6 @@ def enter_game(interaction, task, *, already_running):
 
     driver = interaction.foreground_input()
     international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
-
-    def title_target(frame):
-        if international:
-            from src.child_session_runtime import _title_screen
-            state, boxes = _title_screen(frame, task)
-            return _global_title_point(boxes) if state == 'other' else None
-        return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
-
-    class TitleChanged(Exception):
-        """国际服标题特效造成短暂漏识别，按下前重新等待。"""
-
-    def matches(frame):
-        current = title_target(frame)
-        return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
 
     try:
         deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
@@ -82,13 +128,6 @@ def enter_game(interaction, task, *, already_running):
             return gate.accept(
                 task.next_frame(), task.executor, client_size=driver.size
             )
-
-        def guard():
-            driver.check()
-            if not matches(next_frame()):
-                if international:
-                    raise TitleChanged
-                raise RuntimeError("登录画面已变化，取消点击")
 
         def still_bound():
             # 失焦本身由 window_ready 报告；这里只让 F10、用户接管、窗口身份变化抛出。
@@ -117,7 +156,7 @@ def enter_game(interaction, task, *, already_running):
                 frame = next_frame()
                 # 游戏已运行时，仅在标题页进入登录流程。
                 if already_running:
-                    if not title_target(frame):
+                    if not _title_target(frame, task, international):
                         return
                     already_running = False
                 page = _task_start_page(frame, task)
@@ -130,23 +169,10 @@ def enter_game(interaction, task, *, already_running):
                     not page
                     and attempts < 2
                     and time.monotonic() >= retry_at
-                    and (point := title_target(frame))
+                    and (point := _title_target(frame, task, international))
                 ):
-                    task.log_info("识别到标题页，等待 3 秒复核")
-                    task.sleep(3)
-                    driver.check()
-                    if not matches(next_frame()):
+                    if not _click_title(task, driver, gate, point, international):
                         continue
-                    # 前台输入只在按下鼠标前抛出 WindowTemporarilyBlocked（LiveInput 的
-                    # check/clickable/遮挡检查，ok-script 的 click 先调 clickable 再按下），
-                    # 此时未发出点击，不计次。按下后的其他异常直接抛出，不会补点。
-                    try:
-                        driver.click_client("title_entry", point, guard)
-                    except TitleChanged:
-                        continue
-                    except WindowTemporarilyBlocked:
-                        task.log_info("进入点击前失焦或被遮挡，未发出点击")
-                        raise
                     attempts += 1
                     retry_at = time.monotonic() + 10
                     task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")

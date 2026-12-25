@@ -1,5 +1,5 @@
 """持键生命周期与非阻塞停止检查，供各任务复用。"""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from time import monotonic, sleep
 
 
@@ -28,3 +28,26 @@ def check_key_runtime(task):
     if getattr(task, 'paused', False) or getattr(executor, 'paused', False):
         raise RuntimeError('活动已暂停，停止按键')
     executor.check_enabled(check_pause=False)
+
+
+@contextmanager
+def foreground_input(task):
+    """临时使用当前会话的前台驱动，退出时释放输入并移除窗口监听。"""
+    driver = task.executor.interaction.foreground_input()
+    try:
+        yield driver
+    finally:
+        driver.on_destroy()
+        monitors = driver.hwnd_window.visible_monitors
+        if driver in monitors:
+            monitors.remove(driver)
+
+
+def return_to_world_step(task):
+    """用当前会话的输入驱动按一次 Esc，复核任务状态和窗口绑定。"""
+    with foreground_input(task) as driver:
+        def guard():
+            check_key_runtime(task)
+            driver.check()
+
+        driver.send_reward_esc(guard)

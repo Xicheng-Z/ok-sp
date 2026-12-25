@@ -37,6 +37,48 @@ def load_entry():
 
 
 class CombatEntryTests(unittest.TestCase):
+    def test_only_world_finishes_main_check(self):
+        from src.daily_flow.modules import pc_ui
+        from src.daily_flow.modules.reward_ui import HOME, MENU, Snapshot
+
+        task = load_entry().BaseSPTask()
+        task.executor.feature_set = object()
+        task.check_interval = Mock(return_value=True)
+        task.executor.check_enabled = Mock()
+        driver = task.executor.interaction.foreground_input.return_value
+        driver.hwnd_window.visible_monitors = []
+        driver.send_reward_esc.side_effect = lambda guard: guard()
+        task.frame = None
+        self.assertFalse(task.is_main())
+        task.frame = object()
+        task.check_login = Mock(return_value=False)
+        with patch.object(pc_ui, 'read_pc') as read:
+            read.return_value = Snapshot(HOME)
+            self.assertTrue(task.is_main())
+            task.executor.interaction.foreground_input.assert_not_called()
+            for page in (Snapshot(MENU), Snapshot()):
+                read.return_value = page
+                self.assertFalse(task.is_main())
+                task.check_interval.assert_called_with(2)
+                driver.send_reward_esc.assert_called_once()
+                driver.check.assert_called_once()
+                driver.on_destroy.assert_called_once()
+                driver.reset_mock()
+            task.check_interval.return_value = False
+            self.assertFalse(task.is_main())
+            driver.send_reward_esc.assert_not_called()
+
+    def test_ensure_main_times_out_without_esc(self):
+        task = load_entry().BaseSPTask()
+        task.frame = object()
+        task.main_page = Mock(return_value=None)
+        task.check_login = Mock(return_value=False)
+        task.wait_until = Mock(side_effect=lambda condition, **kwargs: condition())
+        with self.assertRaisesRegex(RuntimeError, '大世界超时'):
+            task.ensure_main(esc=False, time_out=120)
+        task.executor.interaction.foreground_input.assert_not_called()
+        self.assertEqual(task.wait_until.call_args.kwargs, dict(time_out=120, settle_time=0.25))
+
     def test_main_page_reads_one_frame_and_rejects_overlays(self):
         from src.daily_flow.modules import pc_ui
         from src.daily_flow.modules.reward_ui import HOME, MENU, OVERLAY, Snapshot
