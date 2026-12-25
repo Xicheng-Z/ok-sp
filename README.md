@@ -49,7 +49,9 @@
 - [GitHub 最新正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 提供免费安装包和便携包。[查看历史版本与更新记录](https://github.com/Xicheng-Z/ok-sp/releases)。
 - [Mirror 酱](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp) 下载需要有效 CDK。
 
-图形启动器版在启动器里更新。HTTP 安装版和便携版可在助手「关于」页检查更新。
+HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版。发现新版时，主窗口会显示版本号。点「查看更新」可到「关于」看更新内容，点「更新」才会下载。任务运行时请等任务结束再更新。
+
+也可以在「关于」手动点「检查更新」。图形启动器版在启动器里更新。
 
 ### 用 OK 脚本管家安装和自动更新
 
