@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src import child_session_runtime as rt, child_start, child_title
+from src import child_session_runtime as rt, child_start, child_title, start_queue
 from tests import test_child_switch as base
 from tests.child_title_fakes import HAS_OK, PROMPT_POINT, SCENES, WAKE_POINT, F10Keys, boxes
 
@@ -81,6 +81,7 @@ class StartCase(base.ExecutorLoopTests):
         type(self.manual).__module__ = 'src.tasks.CombatTask'  # 需要标题进入的任务
         rt.prepare_child_app(SimpleNamespace(task_executor=self.executor,
                                              app=SimpleNamespace(start_controller=self.controller)))
+        start_queue.install_full_start(self.controller)  # 与正式界面相同
 
     def listeners_closed(self):
         for job in self.executor._job_queue:  # 与 OK 退出时相同，取消还没执行的
@@ -164,7 +165,7 @@ class StartCase(base.ExecutorLoopTests):
         return [cmd for cmd, _ in self.sent]
 
     def start(self, task=None):
-        """点「开始」。模糊保持正在取帧时，带任务的开始会被 OK 直接排队，所以先让它停在两次运行之间。"""
+        """点「开始」。先让常驻任务停下，各用例的先后顺序才固定。"""
         if task is not None:
             self.stop_triggers()
         result = self.controller.do_start(task)
@@ -663,7 +664,7 @@ class EveryStepTests(StartCase):
         executor_module.communicate.screenshot = SimpleNamespace(emit=lambda *args: None)  # Mock 会保留每张截图
         self.manual.run = self.act
         self.lock, self.steps, self.target, self.tapped, self.calls = threading.RLock(), [], None, None, []
-        self.unwatched = []
+        self.unwatched, self.clicked = [], False
         real = self.client.call
 
         def call(cmd, **kwargs):
@@ -724,6 +725,8 @@ class EveryStepTests(StartCase):
             if self.target is None or self.finished():
                 return
             thread = threading.get_ident()
+            if thread == self.executor.thread.ident and not self.clicked:
+                return  # 点「开始」之前，执行线程可能还在给上一轮的 job 收尾，不属于这次开始
             # 反复等待和识别时，这个线程每发出一条命令后只取第一次。
             step = name, thread == self.executor.thread.ident, tuple(cmd for at, cmd in self.calls if at == thread)
             if self.tapped is not None or step in self.steps:
@@ -737,6 +740,7 @@ class EveryStepTests(StartCase):
 
     def press_start(self, task):
         self.controller.start(task)
+        self.clicked = True
         self.passing('点「开始」之后')
         handler = self.controller.handler
         # starting 清除之后，启动线程还要归还 F10 监听：等它整个执行完，只看 starting 会偶尔早一步。
@@ -752,6 +756,7 @@ class EveryStepTests(StartCase):
         if running:
             self.open_game()
         self.running.clear()
+        self.clicked = False
         self.steps, self.tapped, self.calls, self.unwatched = [], None, [], []
         self.target = target
         self.press_start(task)
@@ -1396,17 +1401,22 @@ class EntryTests(StartCase):
         self.assertIn('正在自动进入游戏', self.alert.call_args.args[0])
         self.assertIn('按 F10', self.alert.call_args.args[0])
 
-    def test_task_queued_while_the_pump_runs_and_no_game(self):
-        """模糊保持正在运行时，OK 直接排队任务，不经过启动。任务不会在没有游戏时开始，也没有启动命令。"""
+    def test_task_page_start_launches_the_game_while_the_pump_runs(self):
+        """模糊保持一直在轮转时，从任务页启动任务也会先启动游戏。"""
         self.until(lambda: self.executor.current_task is self.pump)
-        with patch.object(StartController, 'start_device') as start_device:
-            while not (self.executor.current_task is self.pump and self.controller.do_start(self.manual)):
-                pass
-        if not start_device.called:
-            self.until(lambda: not self.manual._enabled, 15)  # OK 取帧等 6 秒
-            self.assertFalse(self.running.is_set())
-            self.assertIn('用顶部的「开始」启动游戏', self.manual.info['结果'])
-            self.assertNotIn('原因未确定', self.manual.info['结果'])
+        self.assertTrue(self.controller.do_start(self.manual))
+        self.assertTrue(self.running.wait(10))
+        self.assertEqual((self.commands(), self.clicks), (['launcher_start'], [WAKE_POINT, PROMPT_POINT]))
+        self.manual.disable()
+
+    def test_task_without_a_game_is_refused(self):
+        """不经过启动就排队的任务，没有游戏时说明怎么启动。"""
+        self.manual._enabled = True
+        self.executor.enqueue_onetime_task(self.manual)
+        self.until(lambda: not self.manual._enabled, 15)  # OK 取帧等 6 秒
+        self.assertFalse(self.running.is_set())
+        self.assertIn('用顶部的「开始」启动游戏', self.manual.info['结果'])
+        self.assertNotIn('原因未确定', self.manual.info['结果'])
         self.assertEqual(self.sent, [])
 
 

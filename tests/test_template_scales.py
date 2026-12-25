@@ -136,6 +136,17 @@ class AmbiguityAcrossScalesTests(TestCase):
                 with self.assertRaisesRegex(RuntimeError, '多个匹配'):
                     self.find(self.frame(name, (.97, 400, 300), (1.03, 700, 380)), name)
 
+    def test_size_learned_while_zooming_in_does_not_hide_the_resting_size(self):
+        # 战斗中央的提示放大着出现：放大途中记住的比例对不上停稳后的大小，这时也要当场认出，不能等到下次重找。
+        for name in (NAME, 'sp_auto_combat_dodge_key'):
+            for scale in (.97, 1.03):
+                with self.subTest(name=name, scale=scale):
+                    self.setUp()
+                    self.assertIsNotNone(self.find(self.frame(name, (scale, 400, 300)), name))
+                    self.assertIsNotNone(self.find(self.frame(name, (1., 400, 300)), name))
+                    with self.assertRaisesRegex(RuntimeError, '多个匹配'):
+                        self.find(self.frame(name, (1., 400, 300), (1., 700, 380)), name)
+
     def test_same_place_at_several_scales_is_one_target(self):
         for scale in (.97, .99, 1., 1.0075, 1.03):
             with self.subTest(scale=scale):

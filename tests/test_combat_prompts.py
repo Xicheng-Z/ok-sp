@@ -27,13 +27,13 @@ KEY = (960, 705)  # 录像实测中央按键中心
 TEXT = {'parry': (960, 737), 'dodge': (960, 735)}
 
 
-def fake_hit(found, scaled=True, calls=None):
-    """found: {(name, scale): 中心点}。scaled=False 模拟旅馆选门等只接受原尺寸的调用方。"""
+def fake_hit(found, scaled=True, calls=None, best=1.):
+    """found: {(name, scale): 中心点}。scaled=False 模拟旅馆选门等只接受原尺寸的调用方。best：匹配分最高到多少。"""
     if scaled:
         def hit(name, x, y, r, b, threshold=.90, scale=1.0):
             if calls is not None:
                 calls.append((name, (x, y, r, b), threshold, scale))
-            return found.get((name, scale))
+            return found.get((name, scale)) if best >= threshold else None
         hit.scaled = True
     else:
         def hit(name, x, y, r, b, threshold=.90):
@@ -52,15 +52,29 @@ class CenterPromptLogicTests(unittest.TestCase):
         return getattr(combat, 'center_'+kind)(fake_hit(found, **kw))
 
     def test_key_and_word_must_both_appear_aligned(self):
+        # 图标还没放到原尺寸时，仍要图标和字样都在。
         for kind in ('parry', 'dodge'):
             key, word = self.parts(kind)
             with self.subTest(kind=kind):
-                self.assertTrue(self.read(kind, {(key, 1.0): KEY, (word, 1.0): TEXT[kind]}))
-                self.assertFalse(self.read(kind, {(key, 1.0): KEY}))
-                self.assertFalse(self.read(kind, {(word, 1.0): TEXT[kind]}))
+                self.assertTrue(self.read(kind, {(key, .85): KEY, (word, .85): TEXT[kind]}))
+                self.assertFalse(self.read(kind, {(key, .85): KEY}))
+                self.assertFalse(self.read(kind, {(word, .85): TEXT[kind]}))
                 # 字样偏离中轴、贴住按键或跑到按键上方都不是同一个提示。
                 for text in ((970, 735), (960, 720), (960, 690), (960, 750)):
-                    self.assertFalse(self.read(kind, {(key, 1.0): KEY, (word, 1.0): text}), text)
+                    self.assertFalse(self.read(kind, {(key, .85): KEY, (word, .85): text}), text)
+
+    def test_solid_icon_at_full_size_does_not_wait_for_the_word(self):
+        # 字样半透明，背后是火光时读不出来；图标和键帽不透明，原尺寸下分数够高就认。
+        for kind in ('parry', 'dodge'):
+            key, word = self.parts(kind)
+            with self.subTest(kind=kind):
+                self.assertTrue(self.read(kind, {(key, 1.0): KEY}))
+                self.assertFalse(self.read(kind, {(word, 1.0): TEXT[kind]}))
+                self.assertFalse(self.read(kind, {(key, 1.0): KEY}, scaled=False))
+        # 键帽分数在 0.80～0.90 之间时照旧要字样。
+        key, word = combat.DODGE_PARTS
+        self.assertFalse(self.read('dodge', {(key, 1.0): KEY}, best=.85))
+        self.assertTrue(self.read('dodge', {(key, 1.0): KEY, (word, 1.0): TEXT['dodge']}, best=.85))
 
     def test_fade_in_scale_needs_key_and_word_at_the_same_scale(self):
         key, word = combat.DODGE_PARTS
@@ -78,7 +92,7 @@ class CenterPromptLogicTests(unittest.TestCase):
         self.assertEqual(len(calls), len(combat.PROMPT_SCALES))
         key, word = combat.DODGE_PARTS
         calls = []
-        self.read('dodge', {(key, s): KEY for s in combat.PROMPT_SCALES}, calls=calls)
+        self.read('dodge', {(key, s): KEY for s in combat.PROMPT_SCALES}, calls=calls, best=.85)
         for name, (x, y, r, b), _, _ in calls:
             self.assertTrue(900 <= x and r <= 1020 and 680 <= y and b <= 760, (name, x, y, r, b))
             if name == word:
@@ -267,8 +281,8 @@ class PackagedTemplateTests(unittest.TestCase):
     def test_lone_parts_effects_and_resident_hint_do_not_trigger(self):
         cases = {}
         frame = self.background('red')
-        _paste(frame, self.mats['combat_dodge_key'], KEY)
-        cases['shift_key_only'] = frame
+        _paste(frame, self.mats['combat_dodge_key'], KEY, .8)
+        cases['small_shift_key_only'] = frame
         frame = self.background('blue')
         _paste(frame, self.mats['combat_dodge_text'], TEXT['dodge'])
         cases['word_only'] = frame
@@ -284,6 +298,15 @@ class PackagedTemplateTests(unittest.TestCase):
         for name, frame in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(self.read(frame), (False, False))
+
+    def test_word_washed_out_by_flames_is_still_a_prompt(self):
+        for kind, parts in (('dodge', combat.DODGE_PARTS), ('parry', combat.PARRY_PARTS)):
+            with self.subTest(kind=kind):
+                frame = self.background('red')
+                frame[600:800, 860:1060] = (90, 190, 255)
+                frame[722:760, 900:1020] = (200, 240, 255)  # 字样背后一片亮光，盖得看不见
+                _paste(frame, self.mats[parts[0]], KEY)
+                self.assertEqual(self.read(frame), (kind == 'parry', kind == 'dodge'))
 
     def test_resident_hud_hint_layout_does_not_trigger(self):
         # 常驻说明「闪避 [Shift]」：录像第 740 帧键帽约在 (1799,625) 起、50×21，与 dodge_key 的 0.8 倍匹配 0.973，

@@ -7,7 +7,7 @@ from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
-from src.daily_flow.actions import acquire_window_lease, check_task_runtime
+from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, map_travel, qte, story
 from src.daily_flow.player_input import PlayerInput, last_input_tick, player_idle
@@ -92,7 +92,8 @@ class Assist(TriggerTask):
             if f10_down():
                 self.executor.pause()
                 self.info_set('状态', '已按 F10 停止实时辅助')
-            elif isinstance(error, (WindowTemporarilyBlocked, RetryExhausted)) or any(w in str(error) for w in YIELD):
+            elif (isinstance(error, (LeaseBusy, WindowTemporarilyBlocked, RetryExhausted))
+                  or any(w in str(error) for w in YIELD)):
                 self.info_set('状态', f'先让开：{error}')
             elif not self.wait_for_player(error):
                 raise  # 框架会关掉这一项的开关并报告

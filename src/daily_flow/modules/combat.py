@@ -71,15 +71,26 @@ def any_ultimate(frame, dx, dy):
     return glow >= 15 and vivid >= 40 and white >= 260, glow < 10 and vivid < 60
 
 
+_EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
+
+
 def any_skill(frame, dx, dy):
     """任何角色的 E 是否可放：图标亮白，圆盘边缘仍是暗的。返回 (可放, 确认不可放)。
 
-    取最亮的 150 个点（约为图标笔画）的平均：可放 202 以上（1K 184），冷却的灰图标最高 174。"""
+    取最亮的 150 个点（约为图标笔画）的平均：可放 180 以上，冷却的灰图标一般不到 140，背景很亮时到过 174。
+    灰姑娘大招期间整个画面偏红，亮着的图标只剩 141～179，改和旁边一直亮着的「E」键帽字比。
+    背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
+    1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
     low = _patch(frame, 1805+dx, 882+dy, 40).min(2)
-    far = _FAR[28:109, 28:109]
-    light = float(np.sort(cv2.blur(low, (3, 3))[far < 27])[-150:].mean())
-    return light >= 180 and float(np.percentile(low[(far > 30) & (far < 36)], 75)) < 170, light <= 175
+    far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
+    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
+    light = float(np.sort(soft[far < 27])[-150:].mean())
+    key = np.sort(_patch(frame, 1768+dx, 898+dy, 8).min(2), axis=None)
+    letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
+    stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
+    lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
+    return lit and edge < 170, not lit and light <= 175
 
 
 SINGLE = '允许无计时单目标（0/1）'
@@ -95,28 +106,36 @@ def _scaled(hit):
     return getattr(hit, 'scaled', False) is True
 
 
-def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold):
-    """中央按键在上、动作字样在下，水平居中对齐。任一部件单独出现都不算提示。
+# 图标和键帽不透明，放到原尺寸后不受背景影响：真提示 0.90～0.97，没有提示的约 2800 张战斗和其他画面都低于 0.60。
+# 字样半透明，火光和闪光里会掉到 0.1，只靠它会晚认几秒，所以图标到这个分就不再等字样。
+PROMPT_SOLID = .90
 
-    只有声明 scaled 的 hit（frame_hit）才做多比例匹配；旅馆选门等其他调用方仍只匹配原尺寸。
+
+def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold, alone):
+    """中央按键在上、动作字样在下，水平居中对齐。图标没到 PROMPT_SOLID 时，任一部件单独出现都不算提示。
+
+    只有声明 scaled 的 hit（frame_hit）才做多比例匹配、才单凭图标认；旅馆选门等其他调用方仍要图标和字样都在。
+    alone 为 False 时一律要图标和字样都在。
     """
     for scale in PROMPT_SCALES if _scaled(hit) else (1.0,):
         extra = {} if scale == 1.0 else {'scale': scale}
         key = hit(parts[0], *key_box, threshold=key_threshold, **extra)
         if not key:
             continue
+        if alone and _scaled(hit) and scale == 1.0 and hit(parts[0], *key_box, threshold=PROMPT_SOLID):
+            return True
         text = hit(parts[1], *text_box, threshold=text_threshold, **extra)
         if text and abs(key[0]-text[0]) <= 5 and 22 <= text[1]-key[1] <= 37:
             return True
     return False
 
 
-def center_parry(hit):
+def center_parry(hit, alone=True):
     # 仅匹配固定的鼠标右键图标和下方文字，避开两者之间的角色衣服或火光。
     # 战斗循环（frame_hit）：字样在火光和淡入中常只有 0.55～0.75，非提示画面录像最高约 0.34，
     # 故字样门槛取 0.60，图标仍须 0.90。旅馆选门等原尺寸调用方保持修改前的区域和 0.75 门槛。
     text = ((940, 720, 981, 751), .60) if _scaled(hit) else ((940, 723, 981, 751), .75)
-    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text[0], .90, text[1]):
+    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text[0], .90, text[1], alone):
         return True
     # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
     return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
@@ -154,11 +173,11 @@ def hotel_center_dodge(frame, task):
             and 42 <= y <= 122 and 106 <= v <= 190 and 32 <= v-y <= 100)
 
 
-def center_dodge(hit):
+def center_dodge(hit, alone=True):
     # 中央「Shift」键帽与下方「闪避」。常驻说明「闪避 [Shift]」在右侧 HUD、字样在键帽左侧，
     # 靠中央搜索区和「字样在下方」排除。居中出现「键帽在上、闪避在下」的其他界面（如教程）会被误认，未验证。
     # 非提示画面录像中键帽最高约 0.47、字样约 0.49。只在战斗循环（frame_hit）中启用，旅馆选门不参与。
-    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60)
+    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60, alone)
 
 
 def frame_hit(frame, features):
@@ -402,10 +421,10 @@ class Player:
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
         config = getattr(task, 'config', {})
-        center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
+        center = config.get(OPTIONAL['parry']) is True and center_parry(hit, not bridged)
         # 四个入口先用同一套随包识别，两种提示都核对，同时命中按矛盾处理。
         read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
-        center_shift = read_dodge and center_dodge(hit)
+        center_shift = read_dodge and center_dodge(hit, not bridged)
         if self.timed_only and read_dodge and not (bridged or center or center_shift or 'dodge' in self.prompts):
             # 旅馆补充：随包模板未命中且没有本地预警模板时，再用较慢的文字识别。
             center_shift = hotel_center_dodge(frame, task)
