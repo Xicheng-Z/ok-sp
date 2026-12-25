@@ -109,6 +109,19 @@ class DoorEyesTests(unittest.TestCase):
                 look = self.see(view((BOSS, 520, 330, 16), (EVENT, 960, 380, 14), (HARD, 1450, 250, 22), size=size))
                 self.assertDoors(look, ('首领门', 520, 330), ('事件门', 960, 380), ('精英门', 1450, 250))
 
+    def test_far_door_near_the_horizon(self):
+        look = self.see(view((HARD, 930, 531, 12)))
+        self.assertDoors(look, ('精英门', 930, 531))
+        look = self.see(view((HARD, 955, 525, 13)), look.doors[0])
+        self.assertDoors(look, ('精英门', 955, 525))
+
+    def test_far_door_among_other_words(self):
+        page = view((FIGHT, 1250, 535, 13), (GIFT, 1100, 530, 14), key=510)
+        enemy = sight._picture('sp_auto_training_wolf_1920x1080_551_307.png')
+        paint(page, enemy, 700, 520, .6, True)
+        self.assertDoors(self.see(page), ('战斗门', 1250, 535))
+        self.assertFalse(self.eyes.shop)
+
     def test_fight_door_with_an_unknown_longer_name_is_found_at_its_centre(self):
         for size in SIZES:
             with self.subTest(size=size):

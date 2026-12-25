@@ -25,6 +25,7 @@ class HotelProgress:
         self.conflict = False
         self.door_walked = False
         self.passed = False   # 看着走过了门，下一间的房号还没核对
+        self.next_seen = False   # 走门时已经读到过一次下一间的房号
         self.provisional = False
         self.sent = set()
         self.buff_groups = {}
@@ -52,8 +53,8 @@ class HotelProgress:
         return None
 
     def observe(self, raw):
-        """连续两次读到同一个房号才算。刚看着走过门时，读到一次正好是下一间就算。"""
-        stable = raw is not None and (raw == self.candidate or raw == self.next_room)
+        """连续两次读到同一个房号才算。走门时已经读到过一次下一间的，再读到一次就算。"""
+        stable = raw is not None and (raw == self.candidate or self.next_seen and raw == self.next_room)
         self.candidate = raw
         if raw is not None and raw == self.room:
             self.passed = False                # 还读得到原来的房号，其实没过去
