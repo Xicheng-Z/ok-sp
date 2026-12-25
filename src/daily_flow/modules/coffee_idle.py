@@ -2,7 +2,7 @@
 from time import monotonic
 
 from src.daily_flow.modules import coffee_business, coffee_reward
-from src.daily_flow.modules.coffee import Player
+from src.daily_flow.modules.coffee import Player, first_gift, first_skip
 from src.daily_flow.ocr import read_region_words
 from src.daily_flow.reward_budget import IDLE_MAX_CLAIMS as MAX_CLAIMS
 
@@ -24,6 +24,7 @@ def skip_point(frame, task, hit, energy):
         x, y = point
         if read_region_words(frame, task, x-110, y-34, x+110, y+34) == ('跳过并退出',):
             return point
+    return first_skip(frame, task, lambda key, *box: hit('coffee_' + key, *box))
 
 
 def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=None):
@@ -65,7 +66,16 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
         return (not hit('coffee_complete', 839, 151, 1080, 244, .90)
                 and Player().step(frame, task, hit).get('page') in ('list', 'select'))
 
-    if not stable(listing):
+    def gift(frame, task, hit):
+        return (hit('coffee_complete', 839, 151, 1080, 244, .90)
+                and first_gift(frame, task, lambda key, *box: hit('coffee_' + key, *box)))
+
+    # 首通的关点过「跳过」还有一页奖励，点「退出」才回列表。领完奖的页面也是这两个按钮，不重复点。
+    arrived = stable(lambda *seen: listing(*seen) or skip_energy is not None and gift(*seen))
+    if arrived and arrived is not True:
+        click('activity_result', gift, arrived)
+        arrived = stable(listing)
+    if not arrived:
         return '未确认营业列表'
     journal.assert_clear()
     guard()

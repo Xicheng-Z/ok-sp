@@ -87,6 +87,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'mirrorchyan_rid': MIRRORCHYAN_RID,
         'debug': False,
         'custom_tasks': False,
+        'plugin': not diagnostics,  # 启用原生插件管理，不开启 ok_tasks 脚本目录。
         'mcp': {'enabled': False},
         'config_folder': 'configs',
         'screenshots_folder': 'screenshots',
