@@ -696,20 +696,24 @@ class HotelFlowTests(unittest.TestCase):
                                         scene('l'),scene('lc'),scene('supply',(3,8),'I'), scene('paid')])
         self.assertEqual(actions,['2','f','w'])
 
-    def check_supply_order(self, before):
+    def check_supply_order(self, before, *first_views):
         self.near = {'恢复生命值': ('table',), '补给商店': ('desk',)}
         self.offers = {'table': '恢复生命值', 'desk': '购买'}
-        inside = [scene(k,(4,8),'I') for k in ('supplies', 'table', 'healed', 'desk', 'shop', 'supplies')]
-        _, actions = self.simulate(before + inside + [scene('paid')])
-        self.assertEqual(actions, ['w']*len(before) + [('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w'])
+        inside = [scene(k,(4,8),'I') for k in first_views]
+        inside += [scene(k,(4,8),'I') for k in ('supplies', 'table', 'healed', 'desk', 'shop', 'supplies') for _ in range(5)]
+        _, actions = self.simulate(before + inside + [scene('paid')]*5, count=1)
+        self.assertEqual(actions, ['w']*bool(before) + [('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w'])
         self.info.assert_any_call('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
         self.info.assert_any_call('旅馆补给', '看过货架')
-        first, second = [n for n, room in self.room_views if room == (4,8)]
+        *_, first, second = [n for n, room in self.room_views if room == (4,8)]
         self.assertEqual(second, first+1)
 
     def test_player_enters_supply_room_without_following_a_marker(self):
-        # 第 3 间没跟上任何门标，玩家走进第 4 间。
-        self.check_supply_order([scene('lost',(3,8),'I')])
+        # 第 3 间没跟上任何门标，玩家走进第 4 间。房号先变，再过一会儿才显示门标和餐桌上的字。
+        # 门标和字也不一定同时认出来。
+        for views in ((), ['lost']*5, ['lost']*3+['door'], ['supplies', 'door'], ['door', 'lost', 'supplies', 'door']):
+            with self.subTest(views):
+                self.check_supply_order([scene('lost',(3,8),'I')]*28, *views)
 
     def test_start_in_supply_room(self):
         self.check_supply_order([])
@@ -720,10 +724,10 @@ class HotelFlowTests(unittest.TestCase):
 
     def test_one_supply_sighting_is_not_enough(self):
         room = (4,8)
-        _, actions = self.simulate([scene('supplies',room,'I')]*2 + [scene('door',room,'I')]*3
+        _, actions = self.simulate([scene('supplies',room,'I')]*2 + [scene('door',room,'I')]*5
                                    + [scene('paid')]*3, count=1)
         self.assertEqual(actions, ['w'])
-        self.assertEqual(self.room_views, [(2, room), (3, room)])
+        self.assertEqual({r for _, r in self.room_views}, {room})
 
     def test_known_room_skips_supply_check(self):
         for kind in ('战斗门', '事件门', '精英门'):

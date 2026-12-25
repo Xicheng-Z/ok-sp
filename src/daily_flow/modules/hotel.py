@@ -47,6 +47,7 @@ REGISTER_FALLBACK_POINT = (1558, 988)
 LOAD_SECONDS = 90.  # 退出、保留进度或续订后要读图，实测 15~33 秒
 PAGE_SECONDS = 1.5  # 去旅馆的路上停在别的页面这么久，就按 Esc 退一层；刚切页时字还没出来，不能马上退
 MAX_PAGES = 8  # 最多退几层
+MARK_SECONDS = 2.  # 进门后房号先出来，录像里过了 0.75 秒才显示门标和餐桌上的字；多留些余量，最多等这么久
 HAND_SECONDS = 180.  # 走不进下一扇门时，停手等玩家自己走进去这么久
 HAND_NOTE = ((log_overlay.WARN, '请手动走进下一扇门'),
              (log_overlay.INFO, '进门后松手就接着打（最多等 3 分钟）'))
@@ -333,11 +334,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return look.here and bool(look.doors or done and monotonic()-changed > QUIET_SECONDS)
 
     def shop_visible(frame):
+        """这间是不是补给房。刚进门、门标和餐桌上的字都还没显示时返回 None。"""
         if not check_shop or run.sent or run.door_walked or supplied or run.room in receipt.won:
             return False
         # DoorEyes 会记住见过的商人和餐桌，每张画面要分开认。
         eyes = DoorEyes(lambda: frame, task)
-        eyes()
+        look = eyes()
+        if not eyes.shop and not look.doors and taken-changed < MARK_SECONDS:
+            return None
         return eyes.shop
 
     def walk():
@@ -751,6 +755,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return stop(by_hand)
             log_overlay.alert(HAND_NOTE, 4.)  # 用大字显示在游戏画面上；任务一停，几秒后自己收起
         frame, hit = sample()
+        taken = monotonic()
         battle = battle_view(frame, hit)
         # 找门途中被挤进下一间、没看着走过门时，开打前仍要读房号。
         cards = None if battle else hotel_cards.picking(frame, task)  # 选牌页没有房号，也不会有别的停止原因
@@ -1137,6 +1142,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         if not _same_step(previous, signature):
             saw_shop = action == NEXT_DOOR and shop_visible(frame)
+            if saw_shop is None:
+                previous = None
+                task.sleep(.09)
+                continue
             if move:
                 diagnose('动作尚未连续两帧一致', raw, tier=tier,
                          detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
@@ -1145,9 +1154,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         previous = None
 
-        # 直接用核对选门提示的两帧，只有一帧看到就照常走门。
+        # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
         if action == NEXT_DOOR:
-            if saw_shop and shop_visible(frame):
+            shop = shop_visible(frame)
+            if shop is None or shop != saw_shop and taken-changed < MARK_SECONDS:
+                task.sleep(.09)
+                continue
+            if shop and saw_shop:
                 in_shop_room = True
                 label, target = SUPPLY
                 task.info_set('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
