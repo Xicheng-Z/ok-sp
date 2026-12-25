@@ -367,6 +367,15 @@ def pillar(x, z, r=.35):
     return Block(x, z, x, z, r, True)
 
 
+def wing(door, side):
+    """站在房里面朝门，左扇为 -1，右扇为 1。"""
+    r = radians(door.face)
+    hinge = -side*(OPENING/2+.05)
+    x, z = door.x+cos(r)*hinge, door.z-sin(r)*hinge
+    lean = r-radians(10)*side
+    return Block(x, z, x+sin(lean)*OPENING*.9, z+cos(lean)*OPENING*.9, .04)
+
+
 def closed(left, near, right, far, exits=()):
     """四面墙，门洞处断开，每扇门带一扇开着的门。"""
     blocks = []
@@ -383,11 +392,7 @@ def closed(left, near, right, far, exits=()):
             start = 0. if gap is None else gap+OPENING/2+.1
     for e in exits:
         if e.leaf:
-            r = radians(e.face)
-            hinge = -e.leaf*(OPENING/2+.05)       # 站在房里面朝门：左边是 face 方向看去的右边
-            x, z = e.x+cos(r)*hinge, e.z-sin(r)*hinge
-            lean = r-radians(10)*e.leaf
-            blocks.append(Block(x, z, x+sin(lean)*OPENING*.9, z+cos(lean)*OPENING*.9, .04))
+            blocks.append(wing(e, e.leaf))
     return tuple(blocks)
 
 
@@ -423,6 +428,24 @@ def hall(name, *blocks, door=None, width=7., **more):
     """空房间：门在正前方 10 米，身后一米半是墙。"""
     door = door or exit_far(0, 10)
     return Room(name, (door,), (*closed(-width, -1.5, width, 10, (door,)), *blocks), **more)
+
+
+def double_doors():
+    """两扇门都开进房里。录像里隔着柱子仍看得见门标，贴着门扇外侧时房号没变。"""
+    door = exit_far(0, 10)
+    blocks = (*closed(-24, -14, 24, 10, (door,)), wing(door, 1))
+    room = Room('双开门', (door,), blocks, solid=False, touch=.7)
+    for far in range(4, 21, 4):
+        yield replace(room, name=f'正面 {far} 米', at=(0, 10-far))
+    for far in range(4, 21, 4):
+        for gap in (.8, 1.5):
+            for side in (-1, 1):
+                x = side*far
+                yield replace(room, name=f'沿墙从 {x} 米处来，离墙 {gap} 米', at=(x, 10-gap), yaw=-90*side)
+    # 12-25 第 2 间（4K）和第 6 间（2K）。按门标、墙面和来路估的起点和朝向。
+    for number, at, yaw, down in ((2, (8.2, 5.), 126, 5), (6, (12.3, 9.3), 94, 8)):
+        room = real(number, at=at, yaw=yaw, down=down, quick=.036, full=.08, solid=False, touch=.7)
+        yield replace(room, blocks=(*room.blocks, wing(room.exits[0], -1), wing(room.exits[0], 1)))
 
 
 def mirror(room):
