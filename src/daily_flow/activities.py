@@ -120,6 +120,11 @@ def _vine_win_stage(hit):
     return '横幅或线索未齐' if banner or clue else '等待演出'
 
 
+def _vine_gap(state):
+    """已认出回合开始页或回合胜利页、只差一项证据时的说明（#241）；其他画面为空。"""
+    return '{}已出现，{}未确认'.format(*state['gap']) if state.get('gap') else ''
+
+
 def point_allowed(mode, page, point):
     x,y = point
     if mode == 'vine' and page == 'hand' and y in (780, 938, 965):
@@ -267,6 +272,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     stage_selection_sent = False
     waiting_animation = False
     exit_block = None
+    page_gap = ''
     shop_checked = False
     played = False
     checked = False
@@ -274,10 +280,21 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     # 牌局停滞计时（#178）：idle 为最近一次已核实进展后的累计秒数。
     idle, idle_tick = 0., changed
     entering, receipts_seen, round_due = True, 0, True
+    rounds_seen = 0
 
     def progressed():
         nonlocal idle, idle_tick
         idle, idle_tick = 0., monotonic()
+
+    def round_started(clicked):
+        """「回合开始」已过去，清空外层记的上一手状态。本程序点的和玩家自己点掉的都走这里（#241）。
+
+        clicked 为点击时的画面标识；玩家自己点掉时没有，按同一页记。已提交、待确认的出牌或弃牌由调用方处理。"""
+        nonlocal last_click, changed, previous, fresh_hand, hand_counts, own_raised
+        nonlocal rereads, read_pass, retried, recheck_misses, entry_misses
+        last_click, changed, previous = clicked or ('round', '回合开始'), monotonic(), None
+        fresh_hand, hand_counts, own_raised = False, None, None
+        rereads = read_pass = retried = recheck_misses = entry_misses = 0
 
     def vine_stop(text):
         step = _vine_step(pending_hand, last_click, starting, advancing, shop_checked)
@@ -390,6 +407,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        if mode == 'vine':
+            rounds = getattr(player, 'skipped_rounds', 0)
+            if rounds > rounds_seen and pending_hand is None:
+                round_started(None)
+                task.info_set('牌局状态', '「回合开始」已被点掉，按新回合重新读取手牌')
+            rounds_seen = rounds
         lacking = '，'.join(filter(None, (state.get('missing') and f"缺少：{state['missing']}", state.get('unread'))))
         lacking = f'（{lacking}）' if lacking else ''
         if state.get('exit_block') != exit_block:
@@ -398,6 +421,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.info_set('牌局状态', f'结算页暂不退出：{exit_block}，期间不点击' if exit_block
                           else '结算页画面已变化，继续核对')
             waiting_animation = bool(exit_block)
+        if mode == 'vine' and _vine_gap(state) not in ('', page_gap):
+            page_gap = _vine_gap(state)
+            task.info_set('牌局状态', f'{page_gap}，期间不点击')
+            waiting_animation = True
         if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
             # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
             vine_new_game_started = False
@@ -555,7 +582,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.info_set('红藤入口', f'{place}{gap}未确认（{detail}），读取新帧复核 {budget}，期间不点击')
             task.sleep(.3)
             continue
-        if starting and page == 'unknown' and not state.get('reason'):
+        if starting and page == 'unknown' and not state.get('reason') and not state.get('gap'):
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
                 status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
@@ -672,6 +699,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         guard()
                         # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
                         save(name='红藤未识别', frame=frame)
+                    if state.get('gap'):
+                        # 不是手牌超时：页面已认出，写明缺哪一项（#241）。
+                        return f'红藤{_vine_gap(state)}（已等 {now-changed:.0f} 秒），未点击，停止操作'
                     if partial_hand and rereads < reread_limit and redeal_late(now):
                         return redeal_stop()
                     if hand_timeout:
@@ -988,7 +1018,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                     native.click_client('activity_'+page, point, coffee_guard)
                 elif (advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle')
-                      or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge', 'round_win'))):
+                      or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge', 'round', 'round_win'))):
                     def still_on_page():
                         guard()
                         if page == 'hand' and redeal_late(monotonic()):
@@ -1033,6 +1063,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                         and monotonic()-changed > VINE_WAIT_SECONDS):
                                     # 补读开始时未到期、恢复时已到期：期限不因补读延长。
                                     raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap}未确认，恢复时已超过点选期限）')
+                            if getattr(player, 'skipped_rounds', 0) > rounds_seen:
+                                # 复核时才看出已换到新回合：本次不点，回到主循环从头读新手牌。
+                                raise _VineRecheckMiss('已换到新回合')
                             if current != state:
                                 if player.evidence_gap(current, state):
                                     more = f'，已补读 {looked} 张新帧' if looked else ''
@@ -1051,10 +1084,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             if current != state or current.get('again') != point or label != '重新挑战':
                                 raise RuntimeError('红藤结算按钮变化，未重开')
                             return
-                        if (page == 'round_win' and not same_entry_action(state, current)
-                                and current.get('page') in ('round_win', 'unknown', 'transition')):
+                        if page == 'round' and current.get('page') == 'hand':
+                            # 复核时玩家已点掉提示、到了手牌：本次不点，回到主循环从头识别手牌。
+                            raise _VineRecheckMiss('页面已换成手牌')
+                        if (page in ('round', 'round_win') and not same_entry_action(state, current)
+                                and current.get('page') in (page, 'unknown', 'transition')):
                             # 提示闪动或位置微移：本次不点、继续观察；确认换成其他页才按原规则停止。
-                            raise _VineRecheckMiss()
+                            raise _VineRecheckMiss(f"{current['gap'][1]}未确认" if current.get('gap') else '')
                         if (page in ('challenge', 'stage') and current.get('page') == 'unknown'
                                 and current.get('unconfirmed') and current.get('where') == page):
                             # 入口页发送前复核遇到单帧证据暂缺（#61）：本次不点，按同一上限继续观察。
@@ -1169,7 +1205,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                      'skip_reward', 'exit_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
-            last_click, changed = identity, monotonic()
+            if mode == 'vine' and page == 'round':
+                round_started(identity)
+            else:
+                last_click, changed = identity, monotonic()
             previous = None
             if page == 'result':
                 if mode == 'vine':

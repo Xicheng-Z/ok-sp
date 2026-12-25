@@ -121,7 +121,7 @@ class WorkflowTests(unittest.TestCase):
         code = dedent(step.split('\n      - name:', 1)[0])
         with TemporaryDirectory() as folder:
             env = Path(folder) / 'env'
-            with chdir(root), patch.dict('os.environ', GITHUB_REF_NAME=tag, GITHUB_ENV=str(env)):
+            with chdir(root), patch.dict('os.environ', RELEASE_TAG=tag, GITHUB_ENV=str(env)):
                 exec(code, {})
             return env.read_text(encoding='utf-8')
 
