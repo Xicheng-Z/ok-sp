@@ -21,6 +21,9 @@ NEEDS = tuple('vine_shop_'+key for key in (
 # 两个按钮仍按原门槛认，所以标题不设整块下限，也不复读文字。
 TITLE = Line('桌边服务', ('shop', (421, 225), (52, 168, 3)), (4, 44), ((11, 50), (49, 88), (88, 126), (126, 164)),
              (342, 192, 677, 298), (508, 249), 0, .70, ())
+# 空格的底板半透明，背后有亮金属时整块得分同样下降，字不变。范围和中心按左上格写，其他格平移。
+EMPTY = Line('暂无道具', ('shop_empty', (639, 343), (116, 107, 3)), (102, 115), ((27, 39), (42, 55), (56, 69), (72, 84)),
+             (640, 430, 760, 476), (694, 451), 0, .70, ())
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,14 @@ class VineShopUncertain(RuntimeError):
     """局内商店交易已发或回执不明，不允许重买。"""
 
 
+def _empty(frame, hit, x, y):
+    if hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y, threshold=.78):
+        return True
+    left, top, right, bottom = EMPTY.region
+    return lettering_confirmed(frame, replace(EMPTY, region=(left+x, top+y, right+x, bottom+y),
+                                              centre=(EMPTY.centre[0]+x, EMPTY.centre[1]+y)))
+
+
 def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
              full_baseline=False):
     """每笔独立记账，返回是否升级及已核验分值；明确拒购返回 False。"""
@@ -252,8 +263,8 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 rejected_settled = rejected
                 continue
             x, y = offer.slot
-            empty = hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y, threshold=.78)
-            available = bool(empty) and not hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
+            empty = _empty(frame, hit, x, y)
+            available = empty and not hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
             if offer.category in ('white', 'red'):
                 owned = _owned_count(frame, task, offer.category)
                 confirmed = (owned if type(offer.owned) is int and type(owned) is int
