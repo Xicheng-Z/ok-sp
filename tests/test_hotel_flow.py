@@ -239,14 +239,32 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate([empty]*3+[door, empty, door, empty]+[scene('paid')]*2, count=1)
         self.assertEqual(actions, [])
 
-    def test_unknown_level_stops_at_once_with_a_clear_sentence(self):
-        """停在另外两个层级里启动：两眼都看到就停，不再干等 30 秒，也不点任何东西。"""
-        with patch.object(hotel.hotel_entry, 'other_level', side_effect=lambda f, *a: '摩登时代' if f[0] == 'modern' else None):
-            msg, actions = self.simulate([scene('modern')])
-            self.assertEqual((msg, actions), ('现在选的是「摩登时代」层级，助手还不会打。请换到「辉煌岁月」再启动。', []))
-            self.assertLess(self.taken[-1], 2)
-            msg, _ = self.simulate([scene('modern'), scene('unknown')], count=1)
-            self.assertNotIn('摩登时代', msg)
+    def test_the_level_on_the_screen_counts_not_the_setting(self):
+        """设置只管从大厅进去时打哪个层级。停在别的层级里启动就打那个，说一句；存好进度重进时也回那里。"""
+        chosen = {hotel.hotel_difficulty.LEVEL: '摩登时代'}
+        door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')
+        for level, notes in (('窃语与秘辛', ['现在在「窃语与秘辛」，和设置里的「摩登时代」不一样，就打现在这个']), ('摩登时代', [])):
+            said = lambda: [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆层级']
+            with (self.subTest(level),
+                  patch.object(hotel.hotel_door, 'room_level', new=lambda f, task: level if f[1] else None),
+                  patch.object(hotel.hotel_entry, 'page_level', new=lambda f, task: level if f[0] in ('tier','register') else None),
+                  patch.object(hotel.hotel_special, 'pause_save_action', new=lambda f, task:
+                               ('保留进度',(210,898)) if f[0]=='pause' else None),
+                  patch.object(hotel.hotel_entry, 'renew_action', new=lambda f, task, *, expected:
+                               ('续订客房',(1742,988)) if f[0]=='renew' else None)):
+                _, actions = self.simulate([door]*5+[lost]*5+[scene('pause')]*5+[scene('lobby')]*2
+                                           +[scene('renew')]*5+[door]*5+[scene('paid')]*3, count=1, config=chosen)
+                self.assertEqual(actions, ['w','esc','hotel_保留进度',f'hotel_选择{level}层级','hotel_续订客房','w'])
+                self.assertEqual(said(), notes)
+                _, actions = self.simulate([scene('tier'), scene('register'), scene('paid')], config=chosen)
+                self.assertEqual(actions, ['hotel_选择难度I','hotel_登记入住难度I'])
+                self.assertEqual(said(), notes)
+
+    def test_a_level_that_does_not_open_is_said_at_once(self):
+        message, actions = self.simulate([scene('lobby')]*900, count=1)
+        self.assertEqual(actions, ['hotel_选择辉煌岁月层级']*4)
+        self.assertEqual(message, '点了几次「辉煌岁月层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
+        self.assertLess(self.taken[-1], 12)
 
     def test_stop_hands_raw_frame_to_task_screenshot(self):
         """ok-script 保存时会经 blur_area 模糊；这里交原始帧，不做预处理。"""

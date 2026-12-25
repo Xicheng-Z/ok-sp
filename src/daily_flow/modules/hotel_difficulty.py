@@ -1,7 +1,8 @@
-"""辉煌岁月的五个难度槽。档位与房间数量无关。"""
+"""旅馆的三个层级，每个层级五个难度槽。档位与房间数量无关。"""
 
 import numpy as np
 
+LEVEL = '旅馆层级'
 LEVELS = '辉煌岁月', '窃语与秘辛', '摩登时代'
 MODE = '旅馆难度'
 OFFSET = 'X（降低档数）'
@@ -12,11 +13,18 @@ CENTERS = (99, 383, 666, 949, 1232)
 
 
 def configure(task):
-    task.default_config.update({MODE: OPTIONS[0], OFFSET: 1})
+    task.default_config.update({LEVEL: LEVELS[0], MODE: OPTIONS[0], OFFSET: 1})
+    task.config_type[LEVEL] = {'type': 'drop_down', 'options': list(LEVELS)}
     task.config_type[MODE] = {'type': 'drop_down', 'options': list(OPTIONS),
                               'sub_configs': {'最高-X': [OFFSET]}}
     task.config_type[OFFSET] = {'min': 1, 'max': len(TIERS)-1}
+    task.config_description[LEVEL] = '从大世界或旅馆大厅启动时打哪个层级。'
     task.config_description[MODE] = '可直接选难度 I～V。还没解锁时改打已解锁的最高难度。'
+
+
+def level_in(text):
+    """这段文字里写的是哪个层级，没写时返回 None。"""
+    return next((name for name in LEVELS if name + '层级' in text), None)
 
 
 def target(config, highest):

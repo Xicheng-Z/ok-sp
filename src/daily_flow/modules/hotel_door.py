@@ -3,11 +3,13 @@ import re
 from os.path import commonprefix
 from unicodedata import normalize
 
+from src.daily_flow.modules.hotel_difficulty import LEVELS, level_in, two_bars
 from src.daily_flow.ocr import read_region_words as _read
 
-_HARD = re.compile(r'辉煌岁月层级难度(III|II|IV|V)(?![IV])')
-_IV_NOISE = re.compile(r'辉煌岁月层级难度(?:IIV|I{1,2}V|IV\S*)')
-_EASY = '辉煌岁月层级难度I'
+_NAMES = '|'.join(LEVELS)
+_HARD = re.compile(rf'(?:{_NAMES})层级难度(III|II|IV|V)(?![IV])')
+_IV_NOISE = re.compile(rf'(?:{_NAMES})层级难度(?:IIV|I{{1,2}}V|IV\S*)')
+_CHAR = 22  # 左上角那一行一个字多宽（1080p 22，2K 21.75，4K 21.5）
 PROMPT = '选择一扇门进入下一房间'
 _REWARD_OPTIONAL_PROMPT = '消耗精力换取奖励'
 _DOOR_NAMES = '战斗', '精英战斗', '菁英战斗', '首领战斗', '补给商店', '随机事件'
@@ -15,7 +17,7 @@ _DOOR_NAMES = '战斗', '精英战斗', '菁英战斗', '首领战斗', '补给�
 
 def parse_progress(words):
     """Read exactly one consistent hotel counter; enemy objectives are not counters."""
-    if '辉煌岁月层级' not in ''.join(words):
+    if not level_in(''.join(words)):
         return None
     # 半透明 HUD 背景亮点常被 OCR 误识别为前导圆点（如 ·进度 / ·5/8）。
     cleaned = [w.strip('·•・.,:;-_ ') for w in words]
@@ -34,9 +36,17 @@ def parse_progress(words):
     return (current, total) if current <= total else None
 
 
-def single_tier_bar(frame):
+def room_level(frame, task):
+    """左上角写着的层级。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    return level_in(''.join(_read(frame, task, 30, 108, 395, 281)))
+
+
+def single_tier_bar(frame, dx=0):
+    """dx 是难度比「辉煌岁月层级」那一行靠右多少：层级名多一个字，后面的都往右挪一个字。"""
     import numpy as np
-    band = frame[248:265, 236:288, :3]
+    band = frame[248:265, 236+dx:288+dx, :3]
     low, green = band.min(axis=2), band[:,:,1]
     # 半透明 HUD 后的亮柱会产生竖线。保留浅金色字形及白色高光。
     bright = (low > 145) & (green >= 205)
@@ -50,9 +60,8 @@ def single_tier_bar(frame):
     return max(beside) < 5 and bool((bright[:, 24:].sum(axis=0) < 5).all())
 
 
-def double_tier_bar(frame):
-    from src.daily_flow.modules.hotel_difficulty import two_bars
-    band = frame[248:265, 236:290, :3]
+def double_tier_bar(frame, dx=0):
+    band = frame[248:265, 236+dx:290+dx, :3]
     # 缩放会压暗细线。较暗的笔画还要有浅金色，避免把灰墙算进去。
     low, green = band.min(axis=2), band[:,:,1]
     bright = (low > 145) & (green >= 205)
@@ -83,12 +92,12 @@ def _matches_iv_mask(mask):
     return bool(v_cols.size >= 8 and int(v_cols.max()) <= 12 and int((v_cols >= 6).sum()) >= 6)
 
 
-def _iv_glyph(frame):
+def _iv_glyph(frame, dx=0):
     """核对房间难度行 `IV` 字形：优先暖金色通道抗白色背景图标遮挡，低饱和画面再退回对比度掩码。"""
     import numpy as np
     if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return False
-    band = frame[245:268, 232:266, :3]
+    band = frame[245:268, 232+dx:266+dx, :3]
     b = band[:, :, 0].astype(np.int16)
     g = band[:, :, 1].astype(np.int16)
     r = band[:, :, 2].astype(np.int16)
@@ -120,20 +129,24 @@ def _read_gold_tier(frame, task):
 
 
 def room_evidence(frame, task):
-    progress, tier = _room_evidence(frame, task)
-    # 深色木板房里 OCR 会把「难度 II」多读一条成 III，以画面上的竖线条数为准。
-    return progress, 'II' if tier == 'III' and double_tier_bar(frame) else tier
-
-
-def _room_evidence(frame, task):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None, None
     words = _read(frame, task, 30, 108, 395, 281)
+    name = level_in(''.join(words))
+    if name is None:
+        return None, None
+    dx = _CHAR*(len(name)-4)
+    progress, tier = _room_evidence(frame, task, words, name, dx)
+    # 深色木板房里 OCR 会把「难度 II」多读一条成 III，以画面上的竖线条数为准。
+    return progress, 'II' if tier == 'III' and double_tier_bar(frame, dx) else tier
+
+
+def _room_evidence(frame, task, words, name, dx):
     progress = parse_progress(words)
     if progress is None:
         # 背景亮线可使宽裁区丢失分子。只补缺失值，不覆盖冲突的完整计数。
         text = ''.join(words)
-        if ('辉煌岁月层级' not in text or '进度' not in text or text.count('/') > 1
+        if ('进度' not in text or text.count('/') > 1
                 or any(re.search(r'\d+/\d+', word) for word in words)):
             return None, None
         detail = _read(frame, task, 38,108,329,278)
@@ -161,7 +174,7 @@ def _room_evidence(frame, task):
         if any((m := _HARD.search(t)) and m[1] == 'IV' for t in texts):
             return 'IV'
         has_iv_noise = any(_IV_NOISE.search(t) for t in texts)
-        if _iv_glyph(frame):
+        if _iv_glyph(frame, dx):
             if has_iv_noise:
                 return 'IV'
             gold_text = _read_gold_tier(frame, task)
@@ -180,24 +193,25 @@ def _room_evidence(frame, task):
     if (hard := _HARD.search(line)) and hard[1] != 'V':
         return progress, hard[1]
     # 靠近门时两处宽裁区都可能只读到「难度」。窄裁区仅用于拦截，不能授权。
-    tight = ''.join(_read(frame, task, 30, 240, 290, 275))
+    tight = ''.join(_read(frame, task, 30, 240, 290+dx, 275))
     if (hard := _HARD.fullmatch(tight)) and hard[1] != 'V':
         return progress, hard[1]
     texts = (detail_text, wide, line, tight) if detail_text else (wide, line, tight)
     if (any((m := _HARD.search(t)) and m[1] == 'V' for t in texts[:-1])
             or ((m := _HARD.fullmatch(tight)) and m[1] == 'V')):
         return progress, resolve_hard('V', *texts)
-    if any(_IV_NOISE.search(t) for t in texts) and _iv_glyph(frame):
+    if any(_IV_NOISE.search(t) for t in texts) and _iv_glyph(frame, dx):
         return progress, 'IV'
     # 720p 时 OCR 经常漏掉孤立的 I。两处完整标题加独立竖线及两侧空白复核。
-    easy_reads = (_EASY, _EASY[:-1], _EASY[:-1]+'1', _EASY[:-1]+'|', _EASY[:-1]+'「', _EASY[:-1]+'!')
+    easy = name+'层级难度I'
+    easy_reads = tuple(easy[:-1]+end for end in ('I', '', '1', '|', '「', '!'))
     if (line in easy_reads and tight in easy_reads
-            and wide.endswith(easy_reads) and single_tier_bar(frame)):
+            and wide.endswith(easy_reads) and single_tier_bar(frame, dx)):
         return progress, 'I'
     # I 可能是 III 的残缺读数。只有两处明确为 I 且大块读数无冲突才允许接手。
-    if line == _EASY and (wide.endswith(_EASY) or (
-            wide.endswith(('辉煌岁月层级', '辉煌岁月层级难度'))
-            and ''.join(_read(frame, task, 50, 238, 370, 276)) == _EASY)):
+    if line == easy and (wide.endswith(easy) or (
+            wide.endswith((easy[:-3], easy[:-1]))
+            and ''.join(_read(frame, task, 50, 238, 370, 276)) == easy)):
         return progress, 'I'
     return progress, None
 
