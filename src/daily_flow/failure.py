@@ -163,6 +163,12 @@ _ACTIONS = {
 }
 UNCLEAR_ACTION = '先看清游戏停留的画面，确认上一次操作是否生效；涉及领取或消耗时先核对奖励和余额，再决定是否继续'
 TOTAL_TIMEOUT = '在高级设置调大「总超时（秒）」，或减少本轮内容'
+# 正常结束，但没打满玩家要的场数：说清改哪一项。
+MORE_BUDGET = '想多打几场，在高级设置调大「本轮精力预算（0仅单场）」'
+LESS_RESERVE = '想多打几场，等精力恢复，或在高级设置调小「预留精力（0不预留）」'
+MORE_ENERGY = '想多打几场，等精力恢复或补充精力后再启动'
+HOTEL_AGAIN = '想接着刷，退出当前这一局后重新启动'
+HOTEL_MORE = '想连着刷几局，在高级设置调大「刷取次数」'
 VINE_LIMIT = '需要更久时，在「高级设置 → 总超时（秒）」调大'
 VINE_LIMIT_TOP = '「高级设置 → 总超时（秒）」已是最大值，看清画面后重新启动任务，会接着当前牌局打'
 VINE_STALL = '看清游戏停留的画面，处理后再启动；这不是总超时，调大总超时没有用'
@@ -341,7 +347,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'已核验领取 (?P<n>\d+)/(?P<cap>\d+)，消耗 (?P<spent>\d+) 点空闲行程；未读到剩余空闲行程，已停止', _U,
      '领奖到账已核验，但未读到剩余空闲行程', '到游戏内核对空闲行程'),
     (r'到达结算页，未领取。本轮核验消耗 0 点空闲行程', Kind.FINISHED, '到达结算页，未领奖', ''),
-    (r'已到末关「理论与实践」结算，未领奖(?:，成绩未确认)?', Kind.FINISHED, None, ''),
+    (r'已到末关「理论与实践」结算，未领奖(?:，成绩未确认)?', Kind.FINISHED, None,
+     '想重复打末关，填写「领取次数」，每次领奖消耗空闲行程'),
     (r'未发现已解锁且未通关的关卡，停止营业', Kind.FINISHED, None, ''),
     # 窗口绑定、截图尺寸和鼠标
     (r'从大世界或主菜单开始需先选择领取倍率并允许消耗精力领奖', _N, '未开启「允许消耗精力领奖」，或没有选择领取倍率', SETTINGS),
@@ -393,8 +400,10 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     # 旅馆
     (r'已点击退房结算页退出，(?:未操作奖励或|住宿激励已领取 \d+ 次，未)重新挑战。(?P<why>精力 \d+ 不够.{1,8}的 \d+，未领取住宿激励)',
      Kind.FINISHED, '已通关退房；{why}', '补充精力后再刷，或关闭自动领取宝箱奖励'),
-    (r'已点击退房结算页退出，(?:未操作奖励或|住宿激励已领取 \d+ 次，未)重新挑战|旅馆战斗失败，未终止结算或重新挑战|住宿中止，不视为通关，未退出或重新挑战',
-     Kind.FINISHED, None, ''),
+    (r'四层速刷完成：(?P<why>精力 \d+ 不够.{1,8}的 \d+，未领取住宿激励)，已退出(?:结算页)?',
+     Kind.FINISHED, '四层速刷完成；{why}', '补充精力后再刷，或关闭自动领取宝箱奖励'),
+    (r'已点击退房结算页退出，(?:未操作奖励或|住宿激励已领取 \d+ 次，未)重新挑战', Kind.FINISHED, None, ''),
+    (r'旅馆战斗失败，未终止结算或重新挑战|住宿中止，不视为通关，未退出或重新挑战', Kind.FINISHED, None, HOTEL_AGAIN),
     (r'已完成旅馆选人排位（.*），等待外部脚本接管', Kind.FINISHED, '已完成选人，按设置停在选人页', ''),
     (r'(?P<what>住宿激励可能消耗 60/120 精力|这是终止结算确认)，未(?:领取或放弃|提交)，请手动处理', _N, '{what}，未操作',
      '在游戏内自行决定这个提示'),
@@ -503,10 +512,13 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'有卡池没有读出来：.+', Kind.PARTIAL, None, IMPORT_AGAIN),
     (r'破幕记录里的 UID 前后不一致', _C, None, IMPORT_AGAIN),
     # 历练
-    (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, ''),
-    (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:低于预留 \d+|不足)，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, ''),
-    (r'预算或剩余精力不足以领取下一场，已停止|本轮预算剩余 \d+，不足一场 \d+，第 \d+ 项起未开始', Kind.FINISHED, None, ''),
-    (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None, ''),
+    (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, LESS_RESERVE),
+    (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后低于预留 \d+，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, LESS_RESERVE),
+    (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:不足)，第 \d+ 项起未开始', Kind.FINISHED, None, MORE_ENERGY),
+    (r'预算或剩余精力不足以领取下一场，已停止', Kind.FINISHED, None, MORE_BUDGET + '；精力不够就等恢复'),
+    (r'本轮预算剩余 \d+，不足一场 \d+，第 \d+ 项起未开始', Kind.FINISHED, None, MORE_BUDGET),
+    (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None,
+     '奖励自己在游戏里领；想自动领奖和连打，打开「允许消耗精力领奖」，从大世界启动'),
     (r'未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮|未确认最高已解锁难度或标价'
      r'|最高档选择后未确认难度|未确认战后大世界或奖励指引，未转动或领奖|领奖前未确认精力、.{1,8}选项和领取按钮'
      r'|未确认目标指引或交互提示，停止移动|未确认目标倍率的未选中圆点|点再来一次后未确认进入战斗，未重复点击', _U, None, ''),
@@ -763,6 +775,7 @@ COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重�
 # claim_once 点击领奖并看完全部新画面后才写这一句，是「已发出」的唯一证据。
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
 COFFEE_RECORD = 'daily-pending-coffee.json'
+COFFEE_NEXT = '想接着打下一关，打开「通关后进入下一关」，从营业列表启动'
 _RECORD_BROKEN = Cause(Kind.STOPPED, '待核验记录在领奖期间被改动或无法读取')
 
 
@@ -820,8 +833,9 @@ def _coffee(found, step, kept):
         return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, '本轮保留了待核验记录，无法确认是否已点击',
                        first=f'{found.kind.value}：{found.reason}', retries=found.retries, record=COFFEE_RECORD,
                        pending=True)
+    action = COFFEE_NEXT if found.reason == '到达结算页，未领奖' else found.action
     return Failure('咖啡工坊', '本轮结束' if found.kind in QUIET_KINDS else step, found.kind, found.reason,
-                   found.action, found.retries)
+                   action, found.retries)
 
 
 def activity_view(failure, info=None, *, prompted=False, extra=()) -> ResultView:
