@@ -1091,7 +1091,7 @@ class VineTests(RunCase):
             with patch.object(vine_sale, 'stock', lambda *a: (2, 2)), \
                     patch.object(vine_sale, 'read_sale', lambda *a: vine_sale.Sale((900, 480), 2)):
                 vine_sale.execute_sale(task, native, lease, journal, read, guard, offer=offer, index=0, held=held,
-                                       all_offers=lambda *a, **k: [offer], shop=lambda hit: True,
+                                       all_offers=lambda *a, **k: [offer], shop=lambda *a: True,
                                        clues=lambda *a: 9, refund=2)
         line = self.shop(sell, error=RuntimeError)
         self.assertIn('红藤秘弈 · 局内商店｜提交结果不明：', line)

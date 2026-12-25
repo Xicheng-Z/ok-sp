@@ -17,6 +17,7 @@ from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START, lette
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
+from src.daily_flow.modules.vine_shop import shop_page
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -678,11 +679,10 @@ class Player:
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
-        if match('shop', 342, 192, 677, 298, threshold=.84) and match('refresh', 612, 902, 866, 1020, threshold=.80):
-            point = match('next', 1060, 901, 1335, 1037, threshold=.80)
-            if point:
-                self._key = None
-                return {'page': 'shop', 'click': point, 'label': '下一回合'}
+        point = shop_page(frame, hit)
+        if point:
+            self._key = None
+            return {'page': 'shop', 'click': point, 'label': '下一回合'}
         size_box = (897, 979, 1031, 1048)
         count = 8 if match('size', *size_box, threshold=.83) else None
         edge = False
