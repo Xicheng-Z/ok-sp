@@ -1,4 +1,6 @@
-"""住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；连续两帧读到「已获得」才算领到。"""
+"""住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；连续两帧读到「已获得」才算领到。
+
+奖励页会盖住精力，读不到余额不要紧；同一个对不上的余额读到两次，就算有「已获得」也留待核验。"""
 from dataclasses import dataclass, replace
 import re
 from time import monotonic
@@ -128,27 +130,22 @@ def claim_once(task, native, journal, read, guard):
             native.click_client('hotel_'+multiple, offer.point, last_look)
             clicked = True
             deadline = monotonic()+10
-            deducted = seen_receipt = False
+            deducted = False
             got = wrong = 0
-            previous = None
+            odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
                 now = energy(frame, task)
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
-                if got == 2:
+                if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点
+                    deducted, wrong = deducted or now in (left, left+1), 0
+                elif now is not None:
+                    wrong, odd = wrong+1 if now == odd else 1, now
+                if wrong == 3 or wrong == 2 and got >= 2:
+                    raise RuntimeError(f'精力变为 {odd}，与费用不符')
+                if got >= 2 and (now is None or not wrong):  # 这一帧的余额对不上就再看一帧
                     journal.confirm(token, plan.expected_effect)
                     return offer.cost, ''
-                if got:
-                    seen_receipt = True  # 奖励页会盖住精力，之后的数字不能用来判定费用不符
-                if now in (left, left+1):  # 期间可能自然恢复 1 点
-                    deducted = True
-                if now in (None, offer.energy, offer.energy+1, left, left+1):
-                    wrong = 0
-                else:
-                    wrong = wrong+1 if now == previous else 1
-                    if wrong == 3 and not seen_receipt:
-                        raise RuntimeError(f'精力变为 {now}，与费用不符')
-                previous = now
             if not deducted:
                 raise RuntimeError('未读到精力扣减')
             raise RuntimeError('未读到连续两帧「已获得」')

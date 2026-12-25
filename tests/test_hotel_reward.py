@@ -81,8 +81,9 @@ class ClaimOnceTests(TestCase):
                 self.assertFalse(self.journal.has_pending())
 
     def test_receipt_confirms_even_if_the_deduction_was_missed(self):
+        """奖励页盖住了余额，读不到；或者只读错过一次、几次读到的都不一样，后来又读对了。"""
         for after in ([GOT, GOT], [energy(59), GOT, GOT], [energy(59), energy(58), energy(59), GOT, GOT],
-                      [GOT, *[energy(59)]*3, GOT, GOT], [energy(119) | GOT, GOT]):
+                      [energy(119) | GOT, GOT], [energy(59), energy(59), energy(119), GOT, GOT], [GOT, energy(59) | GOT, GOT]):
             with self.subTest(after=after):
                 self.pressed.clear()
                 self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
@@ -176,9 +177,14 @@ class ClaimOnceTests(TestCase):
         ready = [offer()]*4
         for after, last, frames, cause in (
                 ([], offer(), 80, '未读到精力扣减'),
-                ([energy(59), {}, energy(59)], energy(59), 5, '精力变为 59，与费用不符'),
+                ([energy(59), {}, energy(59)], energy(59), 4, '精力变为 59，与费用不符'),
+                # 明明白白读到了不对的余额：「已获得」同时出现、在它前面或后面出现，都不能算领到
+                ([], energy(59) | GOT, 2, '精力变为 59，与费用不符'),
+                ([GOT], energy(59) | GOT, 3, '精力变为 59，与费用不符'),
+                ([energy(59), energy(59)], GOT, 4, '精力变为 59，与费用不符'),
+                ([GOT, *[energy(59)]*3], GOT, 4, '精力变为 59，与费用不符'),
                 ([energy(119), GOT, {}, GOT], {}, 80, '未读到连续两帧「已获得」')):
-            with self.subTest(cause):
+            with self.subTest(cause, after=after, last=last):
                 self.pressed.clear()
                 with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试') as error:
                     self.claim(*ready, *after, last=last)
