@@ -215,6 +215,12 @@ def _registration(frame, task):
     title = _text(frame,task,(1430,132,1565,174))
     if title in ('', '难度'):
         title = _text(frame,task,(1428,134,1530,176))
+    # 2K 下两条竖线会多读成三条。换个范围补读，仍须与笔画和选中档一致。
+    if selected == 'II' and title == '难度III':
+        ink = frame[142:168, 1487:1524, :3].min(axis=2) > 105
+        if not difficulty.two_bars(ink.sum(axis=0)):
+            return None
+        title = _text(frame,task,(1420,130,1540,180))
     # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
     # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
     if (selected == 'III' and title != '难度III'

@@ -111,6 +111,17 @@ class HotelEntryTests(unittest.TestCase):
         self.frame[969:1007,1510:1770] = 80
         self.assertIsNone(self.read())
 
+    def test_registration_rechecks_ii_misread_as_iii(self):
+        self.task.config = {difficulty.MODE:'最高-X'}
+        self.registration(1)
+        self.words[(1430,132,1565,174)] = '难度III'
+        self.words[(1420,130,1540,180)] = '难度III'
+        self.assertIsNone(self.read())
+        self.words[(1420,130,1540,180)] = '难度II'
+        self.assertEqual(self.read(),('登记入住难度II',(1518,988)))
+        self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
+        self.assertIsNone(self.read())
+
     def test_three_modes_lock_boundary_and_offset(self):
         self.task.config = {difficulty.MODE:'最高'}
         self.registration(2)
