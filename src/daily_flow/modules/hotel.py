@@ -689,8 +689,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return event
                 # 右越肩视角下电话易被角色头/帽挡住。用左转镜头把后方图标甩到右侧空旷区，比横移 D 有效得多。
                 if (phone_nudges < 4 and not answered
-                        and getattr(frame, 'shape', ())[:2] == (1080, 1920)
-                        and ''.join(_read(frame, task, 72, 287, 365, 328)) == '与目标交互后进行随机事件'
+                        and hotel_special.event_waiting(frame, task)
                         and not ''.join(_read(frame, task, 920, 540, 970, 585))
                         and not ''.join(_read(frame, task, 1050, 537, 1300, 590))):
                     if phone_miss_since is None:
@@ -949,7 +948,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     continue
             elif reenter_state == 'renew_sent':
                 if raw == reenter_room and (hotel_door.room_prompt(frame, task) or hotel_entry.room_start(frame, task)
-                                            or hotel_entry.start_waiting(frame, task, True)):
+                                            or hotel_entry.start_waiting(frame, task, True)
+                                            or hotel_special.event_waiting(frame, task)):
                     walked_in = False
                     reenter_state = None
                     reenter_room = None

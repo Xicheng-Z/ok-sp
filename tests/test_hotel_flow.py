@@ -1031,6 +1031,21 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(msg, NO_DOOR)
         self.info.assert_any_call('旅馆停止', NO_DOOR)
 
+    def test_coming_back_to_an_event_room_goes_on_with_the_event(self):
+        """随机事件还没开始时没有选门、开战的提示：重进后读到原来的房号和事件的任务，就是回来了。"""
+        special, room = hotel.hotel_special, ((7,8),'I')
+        with (patch.object(special, 'pause_save_action', side_effect=lambda f,*a:
+                           ('保留进度',(210,898)) if f[0]=='pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', side_effect=lambda f,*a,**kw:
+                           ('续订客房',(1742,988)) if f[0]=='renew' else None),
+              patch.object(special, 'event_waiting', side_effect=lambda f,*a: f[0]=='phone'),
+              patch.object(special, 'event_target', side_effect=lambda f,*a:
+                           ('电话开启随机事件','f') if f[0]=='phone' else None)):
+            msg, actions = self.simulate([scene('nothing',*room)]*260+[scene('pause')]*5+[scene('renew')]*5
+                                         +[scene('phone',*room)]*9+[scene('paid')]*3,
+                                         count=1, enable_step_turn=True)
+        self.assertEqual(actions, ['esc','hotel_保留进度','hotel_续订客房','f'])
+
     # ---- 走不进下一扇门时，等玩家自己走进去 ----
     ASK, GO_ON = '请手动走进下一扇门，进门后松手就接着打（最多等 3 分钟）', '自动接着打了，键盘鼠标先别动'
 
