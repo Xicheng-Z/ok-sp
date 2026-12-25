@@ -167,7 +167,8 @@ class HotelDoorTest(unittest.TestCase):
                 words[i] = wrong
             with patch.object(hs,'_read',side_effect=lambda f,t,*b,words=dict(zip(boxes,words)): (words[b],)):
                 action = hs.event_target(self.frame,self.task)
-                self.assertEqual(action,None if wrong else ('电话开启随机事件','f'))
+                # 任务不对什么都不做；按键或提示不对，就当提示不在手边，走过去
+                self.assertEqual(action,None if i == 0 else ('走向随机事件','event') if wrong else ('电话开启随机事件','f'))
 
     def test_tier_bar_in_front_of_wall(self):
         self.frame[248:265,241:288] = 0

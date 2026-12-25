@@ -11,7 +11,7 @@ import numpy as np
 
 from src.daily_flow.activities import run_activity
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import coffee, coffee_business, coffee_reward
+from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward
 from src.daily_flow.modules.coffee_business import STAGES
 
 COSTS = 4, 4, 6, 6, 15, 15, 20    # 各关领奖价格
@@ -38,7 +38,8 @@ class Shop:
                 'first': {**END, 'claim': (1213, 988)},
                 'gift': {**END, 'exit': (705, 989), 'again': (1213, 989)},
                 'full': {**END, 'skip': (618, 990), 'again': (960, 990), 'claim': (1298, 988)},
-                'paid': {**END, 'paid': (960, 585), 'exit': (705, 989), 'again': (1213, 989)}}[self.page]
+                'paid': {**END, 'paid': (960, 585), 'exit': (705, 989), 'again': (1213, 989)},
+                'leaving': {}}[self.page]
 
     def words(self):
         top = [(959, 202, '营业完成'), (860, 250, '经营评分'), (960, 407, '获得道具'), (1789, 61, f'{self.energy}/300')]
@@ -51,7 +52,9 @@ class Shop:
                 'gift': top + [(960, 600, '20'), (705, 989, '退出'), (1213, 989, '重新挑战')],
                 'full': top + prize + [(1277, 937, '消耗:'), (1346, 937, str(self.cost)), (618, 990, '跳过并退出'),
                                        (960, 990, '重新挑战'), (1298, 989, '领取奖励')],
-                'paid': top + [(962, 600, str(self.cost*1000)), (705, 989, '退出'), (1213, 989, '重新挑战')]}[self.page]
+                'paid': top + [(962, 600, str(self.cost*1000)), (705, 989, '退出'), (1213, 989, '重新挑战')],
+                'leaving': [(960, 405, '结束经营'), (960, 500, '是否结束当前的日常营业关卡？'),
+                            (788, 640, '取消'), (1131, 640, '确认')]}[self.page]
 
     def frame(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
@@ -85,7 +88,9 @@ class Shop:
         check()
         self.clicks.append((self.page, point))
         x, y = point
-        if self.page == 'list' and x < 1500:
+        if self.page == 'leaving':
+            self.page = 'gone'
+        elif self.page == 'list' and x < 1500:
             self.stage = round((y-248)/106.67)
         elif self.page in ('first', 'full') and x > 1100:
             self.claimed.append(self.cost)
@@ -94,6 +99,10 @@ class Shop:
             self.go('making')
         else:
             self.go('gift' if self.page == 'first' else 'list')
+
+    def escape(self, check):
+        check()
+        self.go('leaving')
 
     def arrive(self):
         self.page, self.then = self.then, None
@@ -105,10 +114,11 @@ class Shop:
             self.unlocked = max(self.unlocked, min(self.stage+1, len(STAGES)-1))
             self.stage = self.unlocked    # 回到列表时选中的是最后一个已解锁的关
 
-    def run(self, **config):
+    def run(self, idle=False, **config):
         win = NS(hwnd=1)
-        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=(1, 1), check=Mock(), click_client=self.click)
-        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=(1, 1), check=Mock(), click_client=self.click,
+                    activity_keys=Mock(), send_reward_esc=self.escape)
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0, check_enabled=Mock())
 
         def sleep(seconds):
             self.now += seconds
@@ -122,15 +132,16 @@ class Shop:
 
         task = NS(config={'总超时（秒）': 600, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': True,
                           '领取次数': 0, **config}, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(),
-                  ocr=self.ocr)
+                  ocr=self.ocr, idle_clear=idle, max_claims=coffee_idle.MAX_CLAIMS)
         with (TemporaryDirectory() as folder, patch('src.daily_flow.activities.monotonic', lambda: self.now),
               patch('src.daily_flow.modules.activity_nav.observe', return_value=None),
               patch.object(coffee, 'read_region_words', self.read), patch.object(coffee_business, '_read', self.read),
-              patch.object(coffee_reward, '_read', self.read),
+              patch.object(coffee_reward, '_read', self.read), patch.object(coffee_idle, 'read_region_words', self.read),
               patch('src.daily_flow.activities.unique_hit', lambda frame, fs, spec, threshold: self.hit(
                   spec.name, *(v*s for v, s in zip(spec.region, (1920, 1080, 1920, 1080))), threshold))):
             journal = ActionJournal(Path(folder)/'daily.json', Path(folder)/'estate.txt')
-            status = run_activity(task, native, NS(assert_valid=Mock()), journal, 'coffee', coffee.Player, ())
+            status = run_activity(task, native, NS(assert_valid=Mock()), journal, 'coffee',
+                                  coffee_idle.IdlePlayer if idle else coffee.Player, ())
             self.pending = journal.coffee_reward().has_pending()
         return status
 
@@ -206,6 +217,26 @@ class CoffeePriceTest(unittest.TestCase):
         shop.energy = 5
         self.assertIn('空闲行程不足 6', shop.run(**{'领取次数': 1}))
         self.assertEqual(shop.claimed, [])
+
+    def test_idle_clear_leaves_through_the_first_clear_pages(self):
+        for cleared, energy, clicks in (
+                (True, 19, [('full', (618, 990))]),
+                (False, 19, [('first', (705, 989)), ('gift', (705, 989))]),
+                (False, 20, [('first', (1213, 988)), ('paid', (705, 989))])):
+            shop = Shop(6, cleared, page='making')
+            shop.energy, claims = energy, int(energy == 20)
+            shop.go('full' if cleared else 'first')
+            self.assertEqual(shop.run(idle=True), f'已核验领取 {claims}/15，消耗 {20*claims} 点空闲行程；'
+                                                  f'剩余 {energy-20*claims}/300，已点击退出确认')
+            self.assertEqual(shop.clicks, [*clicks, ('leaving', (1131, 640))])
+            self.assertEqual((shop.claimed, shop.pending), ([20]*claims, False))
+
+    def test_idle_clear_still_only_takes_twenty(self):
+        """速清空闲行程写明每次消耗 20 点：停在别的关时启动，不按那一关的价格领。"""
+        shop = Shop(2, cleared=True, page='making')
+        shop.go('full')
+        self.assertIn('奖励或行程未确认（领取价格），已核验领取 0/15', shop.run(idle=True))
+        self.assertEqual((shop.claimed, shop.pending), ([], False))
 
     def test_receipt_must_match_this_price(self):
         ready = coffee_reward.Reward('ready', 260, 6, (1298, 988), 0)

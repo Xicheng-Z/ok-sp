@@ -8,7 +8,7 @@ import re
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules.vine_reward import NOT_SUBMITTED, Claim
 from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.reward_budget import claim_allowed
+from src.daily_flow.reward_budget import claim_allowed, idle_limit
 from src.daily_flow.window_retry import WindowRetry, read_guarded
 
 COSTS = 4, 6, 15, 20    # 各关领奖要的空闲行程，每点换 1000 古董币
@@ -70,6 +70,13 @@ def result_view(frame, task, hit):
                 'exit': exit_point, 'layout': kind}
 
 
+def balance(frame, task):
+    words = _read(frame, task, 1735, 29, 1843, 91)
+    found = len(words) == 1 and re.fullmatch(r'([0-9]{1,3})/300', words[0])
+    if found and int(found[1]) <= 300:
+        return int(found[1])
+
+
 def read_reward(frame, task, hit, *, why=None):
     """价格和奖励数量各读各的，对得上、份数是 1/1 才算数。不得按关卡或营业模式推定单价。
 
@@ -82,11 +89,9 @@ def read_reward(frame, task, hit, *, why=None):
     if not layout:
         return miss('结算页标题或按钮')
     kind, claim, _, _ = layout
-    words = _read(frame, task, 1735, 29, 1843, 91)
-    found = len(words) == 1 and re.fullmatch(r'([0-9]{1,3})/300', words[0])
-    if not found or int(found[1]) > 300:
+    energy = balance(frame, task)
+    if energy is None:
         return miss('空闲行程余额')
-    energy = int(found[1])
     if claim:
         if not 968 <= claim[1] <= 1010:
             return miss('领取按钮位置')
@@ -136,7 +141,16 @@ def _claimable(value):
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """read 每次使用新的游戏帧，须接受关键字 why（见 read_reward）。
     只返回已核验的消耗，结果不明时停机并保留记录。未提交时返回 0，text 为没有确认的那一项。"""
-    if not claim_allowed(task.config, budget, COST):
+    max_count = getattr(task, 'max_claims', 10)
+
+    def allowed():
+        config = task.config
+        if getattr(task, 'idle_clear', False) is True:
+            config = {'领取次数': idle_limit(config)}
+        return claim_allowed(config, budget, COST, max_count=max_count)
+
+    task._coffee_last_energy = None
+    if not allowed():
         return 0
     scope = journal.coffee_reward() if hasattr(journal, 'coffee_reward') else journal
     retry = WindowRetry(task)
@@ -153,6 +167,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     for attempt in range(1, REREADS+1):
         why = []
         before = observe(why)
+        if getattr(task, 'idle_clear', False) is True and before and 0 < before.cost < COST:
+            before, why = None, ['领取价格']    # 速清只刷 20 点的「理论与实践」，停在别的关时不领
         if _claimable(before):
             task.sleep(.12)
             if observe(why) == before and observe(why) == before:
@@ -163,7 +179,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         task.sleep(.15)
     else:
         return Claim(0, NOT_SUBMITTED, None, missing)
-    if not claim_allowed(task.config, budget, COST):
+    if not allowed():
         return 0
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
                       f'空闲行程 {before.energy} → {before.energy-before.cost}，获得道具 {before.cost*1000}',
@@ -174,7 +190,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     try:
         def input_guard():
             check()
-            if not claim_allowed(task.config, budget, COST):
+            if not allowed():
                 raise RuntimeError('咖啡领取次数或剩余行程无效')
 
         input_guard()
@@ -186,6 +202,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             if verified(before, after):
                 if after == previous:
                     scope.confirm(token, plan.expected_effect)
+                    task._coffee_last_energy = after.energy
                     return before.cost
                 previous = after
             else:

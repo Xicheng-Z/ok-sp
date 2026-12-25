@@ -344,3 +344,23 @@ class ActivityCases(unittest.TestCase):
         self.assertGreaterEqual(clock.now, 30)
         self.assertLess(clock.now, 30.3)
         native.click_client.assert_called_once()
+
+
+
+class CoffeeNextKeyTest(unittest.TestCase):
+    def test_unmarked_coffee_beans_space_is_rejected(self):
+        cases = ActivityCases()
+        state = {"page": "beans", "label": "下一步", "keys": ("space",), "seconds": .05}
+        native, result = cases.simulate([state], "coffee")
+        self.assertIn("按键与活动不匹配", result)
+        native.activity_keys.assert_not_called()
+
+    def test_marked_next_key_space_is_allowed_and_click_not_used(self):
+        cases = ActivityCases()
+        state = {"page": "beans", "label": "下一步", "keys": ("space",), "seconds": .05,
+                 "next_key": True}
+        native, result = cases.simulate([state, {"page": "stuck", "label": "结束"}], "coffee")
+        self.assertEqual(native.activity_keys.call_count, 1)
+        self.assertEqual(native.activity_keys.call_args.args[0], ("space",))
+        self.assertEqual(native.activity_keys.call_args.args[1], .05)
+        native.click_client.assert_not_called()
