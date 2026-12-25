@@ -20,6 +20,8 @@ def create_app(config):
     install_task_settings()
     from src.template_scale import install as install_template_scale
     install_template_scale()
+    from src.ocr_button import install as install_ocr_button
+    install_ocr_button()
     config['global_configs'] = [ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
                        '分辨率不对时自动改': True},
