@@ -353,9 +353,10 @@ class Pill(Cast, QAbstractButton):
     ICON = dict(go=14, stop=14, round=20, glass=12, soft=12)
     TEXT = dict(go=(14.5, 600), stop=(14.5, 600), round=(13, 400), glass=(13, 400), soft=(12.5, 400))
 
-    def __init__(self, kind, text='', symbol=None, parent=None):
+    def __init__(self, kind, text='', symbol=None, parent=None, least=96):
+        """least 是主按钮最窄多宽：会换字的给足，换字时就不会忽宽忽窄。"""
         super().__init__(parent)
-        self.kind, self.symbol, self.before = kind, symbol, None
+        self.kind, self.symbol, self.before, self.least = kind, symbol, None, least
         self.say = Roll(self, text)
         self.turn = Spring(kind == 'stop', (.36, .85), heard=[self.update, self.around])
         self.swap = Spring(1, (.34, .80), heard=[self.update])
@@ -394,7 +395,7 @@ class Pill(Cast, QAbstractButton):
         w = wide(text, *self.TEXT[self.kind]) if text else 0
         mark = self.ICON[self.kind] if self.symbol else 0
         if self.kind in ('go', 'stop'):
-            return max(96, ceil(19 + mark + (9 if mark else 0) + w + 24))
+            return max(self.least, ceil(19 + mark + (9 if mark else 0) + w + 24))
         if self.kind == 'glass':
             return ceil((11 + mark + 5 if mark else 15) + w + 15)
         return ceil(12 + (mark + 6 if mark else 0) + w + 12)

@@ -202,7 +202,7 @@ class GachaPage(QWidget):
         return header
 
     def _main_button(self):
-        button = Pill('go', '一键导入', 'play') if self.new else Button()
+        button = Pill('go', '一键导入', 'play', least=126) if self.new else Button()
         button.clicked.connect(self._press)
         return button
 
