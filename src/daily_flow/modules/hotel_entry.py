@@ -234,9 +234,10 @@ def _registration(frame, task):
     if not _tier_title(frame, task, selected):
         return None
     # 金色按钮有明暗动画，分别核实文字两侧亮底。点击左翼以便悬停后再读文字。
+    dark, span = difficulty.levels(frame)
     for x in (1510, 1700):
         wing = frame[970:1006,x:x+65,:3]
-        if (wing.min(axis=2) > 116).mean() < .70 or wing[:,:,1].mean() < 160:
+        if (wing.min(axis=2) > dark + .40*span).mean() < .70 or wing[:,:,1].mean() < dark + .68*span:
             return None
     return ('登记入住难度' if button == '登记入住' else NO_TEAM) + wanted, (1518, 988)
 

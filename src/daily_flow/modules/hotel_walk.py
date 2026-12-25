@@ -840,7 +840,10 @@ def _walk(native, see, guard, walker, note, wait):
             if moving:
                 wait(SETTLE)                      # 停稳了再比，走着的时候远近的东西挪得不一样多
                 before = look.fresh()
-            turn(before, intent.step)
+            if before is None:                    # 松键后房号没了，可能已经切了页面：不转，先重新认画面
+                intent = walker._send(LOOK, '没看到标记，停下重新认')
+            else:
+                turn(before, intent.step)
         else:
             send(intent.step)
             if intent.action in (TURN, LOOK):

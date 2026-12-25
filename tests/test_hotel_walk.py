@@ -413,6 +413,27 @@ class TurnTest(unittest.TestCase):
             steps, _ = self.walk(10, 1)
         self.assertEqual(steps, [])
 
+    def test_number_gone_after_letting_go_sends_no_turn(self):
+        """跑着时要站住转视角，松键后房号却没了（切了页面，或已经进了门）：不转，先重新认；房号回来再转。"""
+        for back in (False, True):
+            with self.subTest(back=back):
+                self.rate.__init__()
+                self.rate.learn(1, sim.RATE)
+                world, walker = sim.World(sim.hall('原地转向', smooth=0.)), hw.DoorWalker()
+                plan = iter([('w', 0), ('w', 0), (hw.TURN, 20)]+[(hw.TURN, 20)]*back)
+                shown = iter((True, False))       # 起步前那次核对看得到房号，松键后看不到
+
+                def decide(look, walking=False):
+                    walker.last = look
+                    action, degrees = next(plan, (None, 0))
+                    return walker._send(action, '走向门', degrees) if action else walker.left
+                walker.decide = decide
+                world.read = lambda: world.picture() if next(shown, True) else None
+                with patch.object(hw.turn_rate, 'turned', world.turned):
+                    walk_through(world, world.see, lambda: None, walker, None, world.advance)
+                turns = [round(u*sim.RATE) for action, u in world.calls if action == 'turn' and abs(u) > 2]
+                self.assertEqual(turns, [3]+[20]*back)
+
     def test_failed_measure_keeps_rate_and_reports_once(self):
         with patch.object(hw.turn_rate, 'measure', lambda native, picture, guard, wait, steady: picture() is None):
             steps, notes = self.walk(10, hw.turn_rate.START/sim.RATE)
