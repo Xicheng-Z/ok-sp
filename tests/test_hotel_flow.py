@@ -109,7 +109,7 @@ class HotelFlowTests(unittest.TestCase):
                 task.sleep(.5)
             return stop('走了 25 秒还没有出现 F 提示，已停下')
 
-        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, check=check,
+        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
@@ -326,10 +326,14 @@ class HotelFlowTests(unittest.TestCase):
         with patch.object(hotel.hotel_cards, 'picking', side_effect=lambda f, t: '纪念品' if f[0].startswith('souvenir') else None):
             _, act = self.simulate([scene('souvenir'), scene('souvenir_ok'), scene('unknown')])
             self.assertEqual(act, ['1', 'f'])
-            with (patch.object(hotel.hotel_special, 'blank_overlay_action', return_value=blank),
+            popup = np.zeros((1080, 1920, 3), np.uint8).view(Page)
+            with (patch.object(hotel.hotel_special, 'blank_overlay_action',
+                               side_effect=lambda f, t: blank if f[0] == 'gained' else None),
                   patch('src.daily_flow.ocr._words', return_value=())):
-                _, act = self.simulate([np.zeros((1080, 1920, 3), np.uint8).view(Page)], count=12)
-            self.assertIn('hotel_' + blank[0], act)
+                for before, keys in (([], []), ([scene('souvenir'), scene('souvenir_ok')], ['1', 'f'])):  # 选到送卡的纪念品
+                    with self.subTest(keys):
+                        _, act = self.simulate([*before, popup], count=12)
+                        self.assertEqual(act[:len(keys)+1], [*keys, 'hotel_' + blank[0]])
 
     def test_card_confirmation_requires_own_selection_and_same_kind(self):
         _, act = self.simulate([scene('start',(1,8),'I')] +

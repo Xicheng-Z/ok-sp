@@ -1227,8 +1227,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     room_now, tier_now = hotel_door.room_evidence(fresh,task)
-                    if (stop_reason(fresh,room_now,tier_now) or room_now != raw
-                            or event_overlay(fresh,room_now) != action):
+                    # 刚接手、还没读到房号时 event_overlay 一律不认，按 propose 用的同一个判断再认一次。
+                    page = event_overlay(fresh,room_now) if run.room else hotel_special.blank_overlay_action(fresh,task)
+                    if stop_reason(fresh,room_now,tier_now) or room_now != raw or page != action:
                         raise _ChangedBeforeClick
                     guard()
                 if action == hotel_special.SUMMARY_EXIT and getattr(native, 'point', None) is not None:
