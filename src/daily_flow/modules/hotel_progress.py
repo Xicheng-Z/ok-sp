@@ -10,6 +10,7 @@ class HotelRound:
     skipped: set = field(default_factory=set)    # 没开领奖，或确认房里没有宝箱
     short: str = ''                              # 精力不够、放弃了宝箱的说明；这一局不算按设置完成
     left: bool = False                           # 退出结算后已回到旅馆页面或大世界
+    collect_free: bool = False
 
     @property
     def complete(self):

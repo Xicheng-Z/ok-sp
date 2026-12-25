@@ -26,6 +26,55 @@ class SimulatedWalkTest(unittest.TestCase):
         result = self.walk(sim.hall('空房间直走'), 4)
         self.assertEqual([keys for keys, _ in result.calls if keys not in ('see', 'turn')], ['w'])
 
+    def test_open_double_doors_from_the_front_and_along_the_wall(self):
+        for room in sim.double_doors():
+            with self.subTest(room.name):
+                result = self.walk(room, 30)
+                self.assertEqual(result.through.kind, '战斗门')
+                self.assertLessEqual(result.walker.misses, 3)
+                if len(room.exits) > 1:          # 两次实录的起点
+                    self.assertLessEqual(result.walker.misses, 1)
+                if not room.at[0]:
+                    self.assertEqual(result.walker.misses, 0)
+                    self.assertEqual([k for k, _ in result.calls if k in hw.RUNS], ['w'])
+
+    def test_door_mark_after_backing_up_guides_the_detour(self):
+        """两次实录里，推算已经过了门，退开后门标都在来路左边。也测左右对调。"""
+        for x, y, key in ((644, 31, 'a'), (632, 26, 'a'), (900, 31, 'd')):
+            with self.subTest(x=x):
+                walker = hw.DoorWalker()
+                walker.goal = hw.Place('战斗门', (0., 0.), 0., 0.)
+                walker.doors = [walker.goal]
+                walker.at, walker.line, walker.keys = (0., 2.1), 0., 'w'
+                self.assertEqual(walker.decide(Look(1., 1)).action, 's')
+                mark = Door('战斗门', x, y, 28.)
+                intent = walker.decide(Look(1.7, 2, doors=(mark,)), walking=True)
+                self.assertEqual(intent.action, key)
+
+    def test_blocked_detour_uses_the_other_side(self):
+        walker = hw.DoorWalker()
+        walker.goal = hw.Place('战斗门', (0., 2.), 1., 0.)
+        walker.at, walker.line, walker.keys = (0., 4.1), 0., 'w'
+        walker._go(Look(.5, 1))
+        walker.at, walker.keys, walker.astray = (0., 0.), 's', 0.
+        walker._go(Look(1., 2))
+        first = walker.front
+        self.assertIsNotNone(first)
+        walker.keys, walker.held = walker.sent.action, hw.STUCK
+        walker._go(Look(1.5, 3, still=True))
+        self.assertEqual(walker.front, -first)
+        self.assertGreater(abs(walker.front), 45)
+
+    def test_losing_the_mark_during_a_detour_does_not_prove_she_moved(self):
+        walker = hw.DoorWalker()
+        walker.goal = hw.Place('战斗门', (0., 2.8), 0., 0.)
+        walker.failed, walker.angle, walker.front = -70., 70., 0.
+        walker.keys, walker.blind = 'a', 1.9
+        walker.way = (0., 1.)                   # 上一侧没走完的拐点
+        self.assertEqual(walker._go(Look(1., 1)).action, hw.LOOK)
+        self.assertEqual(walker.front, -140.)
+        self.assertIsNone(walker.way)
+
     def test_door_40_metres_away_is_not_taken_for_an_obstacle(self):
         """第 5 间：门标远得跑半秒也看不出靠近，那不是被挡住。"""
         for x, seed in product((0, 6, -8), range(3)):

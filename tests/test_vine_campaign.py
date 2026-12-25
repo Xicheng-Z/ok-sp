@@ -38,11 +38,21 @@ class CampaignTests(unittest.TestCase):
         self.inputs.append((key, point))
         self.native.point = None
 
+    def follow(self, stream):
+        """逐次给出下一个状态。回合开始页点击前的复核读到的仍是同一页，不占用脚本里的状态（#241）。"""
+        last = [None]
+
+        def step(*args):
+            if self.native.point is None or last[0] is not self.start:
+                last[0] = next(stream, self.done)
+            return last[0]
+        return step
+
     def simulate(self, states):
         stream = iter(states)
         def player():
             p = vine.Player()
-            p.step = Mock(side_effect=lambda *a: next(stream, self.done))
+            p.step = Mock(side_effect=CampaignTests.follow(self, stream))
             self.players.append(p)
             return p
         with acquire_window_lease() as lease:

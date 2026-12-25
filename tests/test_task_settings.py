@@ -345,6 +345,15 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
 
+    def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
+        key = '领取旅馆免费奖励'
+        self.write('HotelTask', {'刷取次数': 2})
+        task = self.load('HotelTask')
+        self.assertIs(task.config[key], True)
+        self.assertIn(key, task.advanced_keys)
+        task.config[key] = False
+        self.assertIs(self.load('HotelTask').config[key], False)
+
     def test_vine_total_limit_default_and_saved_values(self):
         """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""
         key = '总超时（秒）'

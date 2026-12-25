@@ -9,6 +9,8 @@ import re
 
 DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE, BLOCKER = 'daily', 'coffee', 'vine_shop', 'legacy_estate', 'blocker'
 
+HOTEL_FREE = {'hotel_weekly': '每周报酬', 'hotel_points': '积分兑换'}
+
 # begin 写入的完整字段；多一个（如 updated_at、overlay_close_attempted）或少一个都不撤销。
 UNSENT_FIELDS = frozenset({'token', 'module_id', 'action_id', 'target_key', 'expected_page',
                            'expected_effect', 'created_at', 'uncertain'})
@@ -39,6 +41,7 @@ _OPERATIONS = {
     'estate_assist': {('assist_claim', '城市地产', 'assist_claim'), ('assist_again', '协助报告', 'assist_again'),
                       ('assist_start', '角色列表', 'assist_start')},
     'estate': {('income', '城市地产', '当前可领取'), ('bonus', '城市地产', '可获得奖励')},
+    **{kind: {('claim', name, 'reward')} for kind, name in HOTEL_FREE.items()},
 }
 
 

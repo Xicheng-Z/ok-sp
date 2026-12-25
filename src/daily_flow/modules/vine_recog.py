@@ -119,8 +119,8 @@ def _edges(image):
     return cv2.merge([cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)])
 
 
-def _button_edges(key, at, shape):
-    """清单内按钮模板的边缘。文件缺失或校验不符时返回 None，局部复核随之不成立。"""
+def template_image(key, at, shape):
+    """清单内的模板图。文件缺失、尺寸或校验不符时返回 None，局部复核随之不成立。"""
     import cv2
     import numpy as np
 
@@ -132,9 +132,14 @@ def _button_edges(key, at, shape):
                 assets / 'templates.sha256').read_text(encoding='utf8').splitlines():
             return None
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        return _edges(image) if image is not None and image.shape == shape else None
+        return image if image is not None and image.shape == shape else None
     except (OSError, ValueError, cv2.error):
         return None
+
+
+def _button_edges(key, at, shape):
+    image = template_image(key, at, shape)
+    return None if image is None else _edges(image)
 
 
 @lru_cache(maxsize=1)
