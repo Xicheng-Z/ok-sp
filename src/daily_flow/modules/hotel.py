@@ -902,8 +902,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if save_action and now - reenter_last_action >= .6:
                     native.click_client('hotel_保留进度', save_action[1], guard)
                     reenter_state = 'saved'
+                    reenter_button, reenter_retries = save_action, 0
                     reenter_deadline = now + LOAD_SECONDS
-                    reenter_last_action = now
+                    reenter_last_action = monotonic()
                     task.info_set('旅馆重进', '已点击「保留进度」，等待返回旅馆界面')
                     task.sleep(.45)
                 elif now - reenter_last_action >= 3.5:
@@ -921,8 +922,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if renew and now - reenter_last_action >= .6:
                     native.click_client('hotel_续订客房', renew[1], guard)
                     reenter_state = 'renew_sent'
+                    reenter_button, reenter_retries = renew, 0
                     reenter_deadline = now + LOAD_SECONDS
-                    reenter_last_action = now
+                    reenter_last_action = monotonic()
                     task.info_set('旅馆重进', '已点击「续订客房」，等待回到房间')
                     task.sleep(.60)
                     continue
@@ -932,9 +934,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     reenter_last_action = now
                     task.sleep(.45)
                     continue
-                task.sleep(.18)
-                continue
-            if reenter_state == 'renew_sent':
+            elif reenter_state == 'renew_sent':
                 if raw == reenter_room and (hotel_door.room_prompt(frame, task) or hotel_entry.room_start(frame, task)
                                             or hotel_entry.start_waiting(frame, task, True)):
                     walked_in = False
@@ -947,8 +947,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task.info_set('旅馆重进', f'已重新进入 {raw[0]}/{raw[1]}，重新开始寻路')
                     task.sleep(.25)
                     continue
-                task.sleep(.18)
-                continue
+            if reenter_retries < 3 and now - reenter_last_action >= 2.:
+                button = (hotel_special.pause_save_action(frame, task) if reenter_state == 'saved'
+                          else hotel_entry.renew_action(frame, task, expected=expected))
+                if button == reenter_button:
+                    label, point = button
+                    native.click_client('hotel_'+label, point, guard)
+                    reenter_retries += 1
+                    reenter_last_action = monotonic()
+                    task.info_set('旅馆重进', f'「{label}」没点上，再点一次')
+            task.sleep(.18)
+            continue
 
         if run.conflict:
             return stop('房号或总数与已确认进度不符，未继续输入。')

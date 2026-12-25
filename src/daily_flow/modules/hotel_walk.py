@@ -184,6 +184,7 @@ class DoorWalker:
         self.counted = self.clear = None         # 房号从什么时候起变成下一间；从什么时候起算过了门、又没被挡住
         self.light = None                        # 在哪里碰到门口的光
         self.sent, self.stale = Intent(LOOK, ''), 0
+        self.missing, self.missing_since = 0, 0.
         self.seen = False                        # 看到过这间房的房号
 
     # ---- 记住的位置 ----
@@ -371,7 +372,13 @@ class DoorWalker:
             return self._send(LOOK, '画面没有更新')
         self.stale = 0
         if not look.here and self.seen and self.ran != (0., 0.):         # 还没走动就看不到，只是没认出来
-            return self._end(self.left)
+            if not self.missing:
+                self.missing_since = look.t
+            self.missing += 1
+            if self.missing >= 3 and look.t >= self.missing_since + .35:
+                return self._end(self.left)
+        else:
+            self.missing = 0
         self.seen |= look.here
         if last is None:
             self.start = look.t
@@ -383,6 +390,8 @@ class DoorWalker:
         self._notice(look)
         if look.next and self._through(look):
             return self._end(self.left)
+        if self.missing and not look.doors and not look.prompt:
+            return self._send(LOOK, '没看到标记，停下重新认')
         return self._next(look, walking)
 
     def _next(self, look, walking):
@@ -715,7 +724,7 @@ def _walk(native, see, guard, walker, note, wait):
             if left:
                 wait(.07)
         if intent.action in (TURN, LOOK):
-            wait(SETTLE)
+            wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
         following = None
         if intent.action in RUNS:
             def release():

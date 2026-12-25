@@ -898,6 +898,43 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(act, ['w','combat'])
             self.assertIn('房号',msg)
 
+    def reenter(self, pages):
+        door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')
+        with (patch.object(hotel.hotel_special, 'pause_save_action', new=lambda f, task:
+                           ('保留进度',(210,898)) if f[0]=='pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', new=lambda f, task, *, expected:
+                           ('续订客房',(1742,988)) if f[0]=='renew' else None)):
+            return self.simulate([door]*5+[lost]*5+pages+[door]*5+[lost]*9, count=1)
+
+    def test_reenter_retries_only_the_page_still_showing(self):
+        for pause, renew, button in ((18, 5, 'hotel_保留进度'), (5, 18, 'hotel_续订客房')):
+            with self.subTest(button):
+                msg, actions = self.reenter([scene('pause')]*pause+[scene('renew')]*renew)
+                expected = ['w','esc','hotel_保留进度','hotel_续订客房','w']
+                expected.insert(expected.index(button), button)
+                self.assertEqual(actions, expected)
+                i = actions.index(button)
+                self.assertGreaterEqual(self.sent_at[i+1]-self.sent_at[i], 2.)
+                self.assertEqual(msg, NO_DOOR)
+
+    def test_reenter_retries_three_times_without_extending_timeout(self):
+        for page, button in (('pause', 'hotel_保留进度'), ('renew', 'hotel_续订客房')):
+            with self.subTest(page):
+                pages = [] if page == 'pause' else [scene('pause')]*5
+                msg, actions = self.reenter(pages+[scene(page)]*600)
+                self.assertEqual(actions.count(button), 4)
+                label = button.removeprefix('hotel_')
+                logs = [args for args, _ in self.info.call_args_list if args[0] == '旅馆重进']
+                self.assertEqual(logs.count(('旅馆重进', f'「{label}」没点上，再点一次')), 3)
+                self.assertIn('保留进度重进超时', msg)
+                elapsed = self.taken[-1]-self.sent_at[actions.index(button)]
+                self.assertAlmostEqual(elapsed, hotel.LOAD_SECONDS, delta=.2)
+
+    def test_reenter_does_not_retry_on_unknown_pages(self):
+        _, actions = self.reenter([scene('pause')]*5+[scene('unknown')]*20
+                                  +[scene('renew')]*5+[scene('unknown')]*20)
+        self.assertEqual(actions, ['w','esc','hotel_保留进度','hotel_续订客房','w'])
+
     def test_failed_walk_reenters_once_then_stops_with_its_reason(self):
         door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')
         frames = ([door]*5+[lost]*5+[scene('pause')]*5+[scene('renew')]*5
