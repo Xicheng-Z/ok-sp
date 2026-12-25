@@ -324,8 +324,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         run.door_walked |= not inside  # 走动时退进了下一间
         return end.action == ARRIVED
 
-    def reach(kind, ready, seconds=25.):
-        """同 approach，但同一间房里同一样东西最多走 MAX_APPROACHES 趟。"""
+    def reach(kind, ready, seconds=60.):
+        """同 approach，但同一间房里同一样东西最多走 MAX_APPROACHES 趟。打完可能在大厅另一头，时限给得长。"""
         approaches[run.room, kind] = approaches.get((run.room, kind), 0)+1
         return approaches[run.room, kind] <= MAX_APPROACHES and approach(kind, ready, seconds)
 

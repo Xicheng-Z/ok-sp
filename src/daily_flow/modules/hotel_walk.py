@@ -149,6 +149,7 @@ def detour(start, goal, bumps):
 class DoorWalker:
     rate = RATE                                  # 核对过的转角比例，下一间接着用
     name, drift = '门', .1                       # drift：每跑一米，推算的位置可能错多少米
+    learns = True                                # 门标的远近算得准，看转角对不对就改 rate
     unseen = stop('换了几个地方环视，都没看到门标，已停下')
     left = Intent(PASSED, '已离开这间房')
 
@@ -277,7 +278,7 @@ class DoorWalker:
                         self.doors.append(Place(d.kind, self._spot(*spot), look.t, self.turned))
                     continue
                 # 只错一次是游戏放大了这次转动；连着两次错得一样，才是比例不同
-                if .8 < times/(self.odd or 1e9) < 1.25:
+                if self.learns and .8 < times/(self.odd or 1e9) < 1.25:
                     self.rate, times = max(.003, min(.03, self.rate*times)), 0.
                     DoorWalker.rate = self.rate
                 self.odd, self.base, place = times, None, 0.
@@ -537,7 +538,7 @@ class ThingWalker(DoorWalker):
     不然先退到一米半以外，再朝它点。"""
     unseen = stop('换了几个地方环视，都没看到要找的标记，已停下')
     left = stop('画面换了，没有走到要去的东西旁边，已停下')
-    drift = .4
+    drift, learns = .4, False
 
     def __init__(self, kind, seconds=25.):
         super().__init__()
@@ -548,8 +549,8 @@ class ThingWalker(DoorWalker):
         self.faced = False                       # 上一下是不是朝着它走的
 
     def _ground(self, door):
-        """6 米以外看不出远近，按跑过的路推算。"""
-        depth = sized(door) or max(5.5, self._ahead(self.goal.spot, self.yaw)[1]+BOOM if self.goal else 9.)
+        """6 米以外按字的大小只看得出大概。远的不能当成近的：以为快到了就会转头去对，把它转出画面。"""
+        depth = sized(door) or min(25., 60/max(1., door.size/(hypot(FOCAL, door.x-960)/FOCAL)-11.5))
         self.y = door.y
         return (door.x-960)/FOCAL*depth+SHOULDER, depth-BOOM
 
@@ -595,15 +596,16 @@ class ThingWalker(DoorWalker):
         if self.held >= STUCK:
             self.way, self.held = None, 0.
             self._bump()
-        if self._hidden(look) and (look.full or self.sent.action == TURN or self.blind > 2.5):
+        near = far < NEAR
+        if look.full and near and self.goal.t < look.t or self._hidden(look) and (look.full or self.sent.action == TURN or self.blind > 2.5):
             if not look.full:
                 return self._send(LOOK, '没看到标记，停下重新认')
             self.lost += 1
-            if self.lost > 1:
+            if self.lost > 1+near:               # 以为到了旁边，停着看了几次都没有它：走过头了，重新找
                 self.doors.remove(self.goal)
                 self.goal = None
                 return self._search(look)
-        if far < NEAR:
+        if near:
             return self._near(look, ahead, side)
         self.waits = self.backs = 0
         spot = self.goal.spot

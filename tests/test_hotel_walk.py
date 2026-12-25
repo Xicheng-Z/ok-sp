@@ -114,6 +114,25 @@ class SimulatedWalkTest(unittest.TestCase):
                     with self.subTest(room.name, yaw=room.yaw):
                         self.walk(room, 12)
 
+    def test_exit_at_the_other_end_of_the_hall(self):
+        """12-25 实机：首领倒在大厅另一头，离退房离店四十米，名字过了十来秒才显出来。
+
+        把它当成九米外的东西，跑到半路就以为到了，转头去对时把它转出画面，之后只在原地一步一步地挪。"""
+        for x, z, yaw, late in product((-9, 4), (22, 39), (0, 40, 160), (0, 10)):
+            room = sim.with_thing('退房离店', x, z, 42, late, yaw=yaw, down=5, seed=z+yaw)
+            with self.subTest(x=x, z=z, yaw=yaw, late=late):
+                self.walk(room, 17+late, 60.)
+
+    def test_overshot_thing_is_looked_for_again(self):
+        """跑过了头、身边看不到它：停几下就重新环视，不能一直当作就在眼前。"""
+        room = sim.with_thing('退房离店', 0, 9, 20)
+        walker = hw.ThingWalker('退房离店')
+        walker.goal = hw.Place('退房离店', (-.25, 2.), 0., 0.)        # 以为就在两米外，名字正好被自己的头挡着
+        walker.doors = [walker.goal]
+        result = sim.run(replace(room, yaw=170), walker)
+        self.assertTrue(result.passed, result.reason)
+        self.assertLess(result.seconds, 14)
+
     def test_thing_right_next_to_her_at_the_start(self):
         """刚才那下 F 没按上，或一开始就站在旁边：前后左右都行，也可能站在它里面。时限和旅馆流程给的一样。"""
         around = (0, 0), (0, .6), (.6, 0), (-.6, 0), (0, -.6), (0, 1.2), (-1.2, 0), (0, -1.2)
