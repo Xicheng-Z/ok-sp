@@ -43,6 +43,7 @@ NEEDS_PLATFORM = {
     'src.tasks.AssistTask': 'OK TriggerTask',
     'src.tasks.FramePumpTask': 'OK TriggerTask',
     'src.tasks.HotelTask': 'OK BaseTask',
+    'src.tasks.LauncherTask': 'OK BaseTask、Windows 窗口连接',
     'src.tasks.MailReadTask': 'OK BaseTask',
     'src.tasks.StoryTask': 'OK BaseTask',
     'src.tasks.PreviewTask': 'OK BaseTask',
