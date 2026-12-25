@@ -5,6 +5,7 @@
 """
 from collections import deque
 from contextlib import ExitStack, nullcontext
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -148,6 +149,8 @@ class Fight(Sim):
                   'pynput': SimpleNamespace(mouse=SimpleNamespace(Controller=lambda: self.device))}
         clock, wait, hold = lambda: self.now, lambda seconds: self.advance(self.now+seconds), combat.AttackHold
 
+        timer = SimpleNamespace(monotonic=clock, sleep=wait)
+
         def enter(hands):
             self.listener = hands
             return hands
@@ -158,7 +161,8 @@ class Fight(Sim):
         with ExitStack() as stack:
             stack.enter_context(patch.dict('sys.modules', system))
             for target, name, value in (
-                    ('time', 'monotonic', clock), ('time', 'sleep', wait), (module, 'monotonic', clock), (assist, 'monotonic', clock),
+                    (axis_keys, 'time', timer), (player_input, 'time', timer),
+                    (module, 'monotonic', clock), (assist, 'monotonic', clock),
                     ('src.daily_flow.key_runtime', 'monotonic', clock), ('src.daily_flow.key_runtime', 'sleep', wait),
                     (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', lambda: False),
                     (assist, 'acquire_window_lease', lambda: nullcontext(SimpleNamespace(assert_valid=lambda: None))),
@@ -199,6 +203,28 @@ def item(key, down=True, device=1):
 
 
 class TakeOverTests(unittest.TestCase):
+    def setUp(self):
+        # 战斗函数在调用时才导入 time。只让它们用模拟时钟，免得小窗快捷键线程的等待也推进战斗。
+        original = __import__
+
+        def load(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == 'time' and globals is vars(combat):
+                return axis_keys.time
+            return original(name, globals, locals, fromlist, level)
+
+        self.enterContext(patch('builtins.__import__', load))
+
+    def test_background_wait_uses_real_clock(self):
+        sleep, monotonic = time.sleep, time.monotonic
+
+        class CheckClock(Fight):
+            def picture(fight):
+                self.assertIs(time.sleep, sleep)
+                self.assertIs(time.monotonic, monotonic)
+                return super().picture()
+
+        CheckClock(TWO, seconds=.2)
+
     def check(self, text, *player, wants, **more):
         """wants：头几下依次是谁按的什么、按时谁在场。"""
         fight = Fight(text, *player, **more)
