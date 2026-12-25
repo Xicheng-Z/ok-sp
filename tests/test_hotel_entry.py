@@ -128,6 +128,32 @@ class HotelEntryTests(unittest.TestCase):
             for frame, width, gamma in self.tones():
                 self.assertIsNone(difficulty.read_slots(frame), (case, width, gamma))
 
+    def test_each_fixed_tier_with_each_unlock_limit(self):
+        self.assertEqual(difficulty.target({}, None), 'I')
+        for i, tier in enumerate(difficulty.TIERS):
+            config = {difficulty.MODE: '难度 ' + tier}
+            for j, highest in enumerate(difficulty.TIERS):
+                with self.subTest(tier=tier, highest=highest):
+                    self.assertEqual(difficulty.target(config, highest), difficulty.TIERS[min(i, j)])
+
+    def test_locked_tier_notice_once_per_run(self):
+        self.task.config = {difficulty.MODE: '难度 V'}
+        info = {}
+        self.task.info_get = info.get
+        self.task.info_set = Mock(side_effect=info.__setitem__)
+        for run in (1, 2):
+            info.clear()
+            self.registration(0, 3)
+            self.assertEqual(self.read(), ('选择难度IV', (966, 959)))
+            self.registration(3, 3)
+            self.assertEqual(self.read()[0], '登记入住难度IV')
+            self.assertEqual(self.task.info_set.call_count, run)
+            self.assertIn('难度 V 还没解锁，改打难度 IV', info.values())
+        info.clear()
+        self.registration(4, 4)
+        self.assertEqual(self.read()[0], '登记入住难度V')
+        self.assertFalse(info)
+
     def test_tier_without_a_team_is_never_taken_for_a_registration(self):
         """退出一局后停在最高档；那一档没配队时按钮是「配置阵容」：不是目标档就换档，是目标档就报没配队。"""
         self.registration(2)

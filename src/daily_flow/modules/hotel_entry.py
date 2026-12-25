@@ -220,13 +220,17 @@ def _registration(frame, task):
     if not slots:
         return None
     selected, highest = slots
-    wanted = difficulty.target(getattr(task, 'config', {}), highest)
+    config = getattr(task, 'config', {})
+    wanted = difficulty.target(config, highest)
     if not wanted or _text(frame,task,(1430,97,1650,138)) != LAYER:
         return None
     button = _text(frame,task,(1539,953,1742,1026))
     # 退出一局后默认选中最高档，那一档还没配队时按钮是「配置阵容」。
     if button not in ('登记入住', '配置阵容'):
         return None
+    mode = config.get(difficulty.MODE)
+    if mode in difficulty.FIXED and difficulty.FIXED[mode] != wanted and not task.info_get('旅馆难度调整'):
+        task.info_set('旅馆难度调整', f'{mode} 还没解锁，改打难度 {wanted}')
     if wanted != selected:
         # 点击徽章内侧，避开难度文字与选中光带。
         x = difficulty.CENTERS[difficulty.TIERS.index(wanted)]
