@@ -1123,25 +1123,26 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         current = player.step(fresh, task, matcher(fresh))
                         guard()
                         if page == 'hand':
-                            # 悬停动画可能让牌角短暂倾斜。只在点选单张前补读，不重发点击，
-                            # 已读出的冲突、出牌、弃牌以及页面变化均立即拦截。
-                            # 只缺弃牌按钮等局部证据、已读出的内容与原决策一致时（#187）同样补读；
+                            # 悬停动画可能让牌角短暂倾斜，刚点的牌也可能还在落定。这时补读新帧，不重发点击；
+                            # 点选单张最多三张，出牌、弃牌只多看一张且不放宽容差。已读出的冲突和页面变化均立即拦截。
+                            # 点选单张时只缺弃牌按钮等局部证据、已读出的内容与原决策一致（#187）同样补读；
                             # 恢复后仍须与原决策完全相同才点，且只点一次。
                             def unread(seen):
-                                return player.incomplete_hand(seen) or player.evidence_gap(seen, state)
+                                return player.incomplete_hand(seen) or card and player.evidence_gap(seen, state)
                             looked = 0
-                            if card and unread(current):
+                            if unread(current):
                                 gap = current.get('missing')
                                 why = current.get('reason') or f'{gap}未确认'
                                 task.info_set('牌局状态', f'悬停时{why}，重新核对原牌位')
                                 try:
-                                    for attempt in range(1, min(3, reread_limit)+1):
+                                    for attempt in range(1, min(3 if card else 1, reread_limit)+1):
                                         if current.get('missing') and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
                                             break       # 新手牌到首次点击的期限已到，不再补读
-                                        task.sleep(.06)
+                                        task.sleep(.06 if card else .2)
                                         fresh = read_frame()
-                                        # 仅补读期间沿用普通重识别的两档容差，不能影响下一次操作。
-                                        player.read_pass = max(read_pass, min(attempt,2))
+                                        if card:
+                                            # 仅补读期间沿用普通重识别的两档容差，不能影响下一次操作。
+                                            player.read_pass = max(read_pass, min(attempt,2))
                                         current = player.step(fresh, task, matcher(fresh))
                                         guard()
                                         looked = attempt
