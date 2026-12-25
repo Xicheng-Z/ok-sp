@@ -332,13 +332,13 @@ class RewardReasonCampaignTests(unittest.TestCase):
                     self.assertIn(part, text)
                 self.assertNotIn('奖励或行程未确认', text)
                 self.assertEqual([k for k, _ in self.inputs], ['activity_round', 'vine_claim'])
-                self.assertTrue(self.journal.has_pending())
+                self.assertTrue(self.journal.for_module('vine').has_pending())
                 # 恢复后再次运行：待核记录阻止领奖，不重发。
                 self.inputs.clear()
                 with self.assertRaises(RuntimeError):
                     self.run_reads(won, [before]*4)
                 self.assertNotIn('vine_claim', [k for k, _ in self.inputs])
-                self.journal.path.unlink()
+                self.journal.for_module('vine').path.unlink()
 
     def test_free_route_with_zero_claims_never_reads_reward(self):
         from src.daily_flow.modules import vine_reward

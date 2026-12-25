@@ -14,6 +14,12 @@ def keep(frame):
     return frame
 
 
+def blank_hint(text, expected):
+    """「点击空」和末尾的「关闭」或「继续」要读对，中间最多错一个字。"""
+    return (len(text) == len(expected) and text.startswith('点击空') and text.endswith(expected[-2:])
+            and sum(a != b for a, b in zip(text[3:-2], expected[3:-2])) <= 1)
+
+
 def read_region_words(frame, task, x, y, r, b):
     kept, known, before = _kept
     area, part = (x, y, r, b), frame[y:b, x:r, :3]

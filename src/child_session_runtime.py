@@ -890,6 +890,7 @@ class ChildInput(ChildInputBase):
 
 class ChildEstateInput(ChildInputBase):
     """Estate-only driver: same journal/lock contract as src.estate_input.EstateInput."""
+    journal = None
 
     def send(self, action, boxes):
         with self._guarded():
@@ -916,7 +917,10 @@ class ChildEstateInput(ChildInputBase):
                 self._require_front(probe)
                 if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
                     raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
-                if action in (BONUS, INCOME):
+                if action in (BONUS, INCOME) and self.journal:
+                    self.token = self.journal.begin_estate(action)
+                    self.pending = action
+                elif action in (BONUS, INCOME):
                     if self.pending is not None:
                         raise RuntimeError('上一笔提交尚未核验，未点击。')
                     # Must be on disk before the press. Any failure leaves the pending marker.
@@ -935,7 +939,10 @@ class ChildEstateInput(ChildInputBase):
     def confirmed(self, action):
         if self.pending != action:
             raise RuntimeError("提交与回执不匹配。")
-        LOCK.unlink()
+        if self.journal:
+            self.journal.confirm(self.token, action)
+        else:
+            LOCK.unlink()
         self.pending = None
 
 

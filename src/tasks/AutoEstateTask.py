@@ -31,7 +31,7 @@ class AutoEstateTask(BaseTask):
         try:
             with acquire_window_lease() as lease:
                 try:
-                    journal = ActionJournal() if self.live else NoPendingJournal()
+                    journal = ActionJournal().for_module('estate') if self.live else NoPendingJournal()
                     if self.live:
                         journal.assert_clear()
                         driver = self.executor.interaction.estate_input()

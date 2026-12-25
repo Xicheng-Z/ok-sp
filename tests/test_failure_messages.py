@@ -406,6 +406,27 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('｜已结束：到达结算页，未领奖', self.go(self.task(self.paid_states())))
         self.assertEqual(self.shown, [])
 
+    def test_coffee_start_names_its_own_reward_before_global_and_broken_files(self):
+        coffee = self.journal.coffee_reward()
+        coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程'))
+        self.journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领邮件'))
+        self.journal.vine_shop().path.write_text('{', encoding='utf8')
+        for count, expected in ((1, coffee.path), (0, self.journal.path)):
+            line = self.go(self.task([], {'领取次数': count}), PendingOperationError)
+            self.assertIn('未提交', line)
+            self.assertIn(expected.name, str(self.error))
+            self.assertEqual(self.shown[-1].record, expected.name)
+            self.assertTrue(self.shown[-1].prompted)
+        self.assertEqual(self.clicks, [])
+
+    def test_migrated_trip_record_still_counts_as_an_existing_block(self):
+        vine = self.journal.for_module('vine')
+        vine.begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '核对行程'))
+        vine.path.rename(self.journal.path)
+        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
+        self.assertIn('未提交', line)
+        self.assertEqual(self.shown[-1].record, vine.path.name)
+
     def test_existing_record_blocks_and_points_to_the_manager(self):
         self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
                                                       mutating=True))
@@ -1155,6 +1176,34 @@ class WindowTests(unittest.TestCase):
         shown.window = QWidget()
         self.addCleanup(shown.window.deleteLater)
         return shown
+
+    def test_daily_links_only_to_the_records_in_the_report(self):
+        from src.daily_flow.journal import list_pending_records
+        self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))
+        self.journal.for_module('gift').begin(ActionPlan('gift', 'gift_give', 'gift', 'gift_submit', '送礼'))
+        report = DailyReport.create()
+        report.locked(list_pending_records(self.journal))
+        result = report.finish('uncertain').to_observation()
+        self.journal.coffee_reward().path.write_text('{', encoding='utf8')
+        view = self.show(result)
+        self.assertIsNone(result.record)
+        for name in ('daily-pending-mail.json', 'daily-pending-gift.json'):
+            self.assertIn(self.overview.PENDING_LINK + '#' + name, view.toHtml())
+        self.assertNotIn('daily-pending-coffee.json', view.toHtml())
+
+    def test_global_notice_cannot_be_redirected_by_an_old_error_in_the_record(self):
+        self.journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all',
+                                     '咖啡工坊，旧的 estate-pending.txt，待核文件=daily-pending-coffee.json'))
+        self.journal.for_module('coffee').path.write_text('{', encoding='utf8')
+        task = NS(config={'自动执行授权': True})
+        report = DailyOrchestrator(task, [], ActionGateway(task, self.journal)).run()
+        result = report.to_observation()
+        self.assertEqual(result.record, self.journal.path.name)
+        self.assertIn('记录文件 daily-pending.json', result.items[0].evidence)
+        self.assertNotIn('咖啡工坊', result.items[0].evidence)
+        html = self.show(result).toHtml()
+        self.assertIn(self.overview.PENDING_LINK + '#daily-pending.json', html)
+        self.assertNotIn(self.overview.PENDING_LINK + '#daily-pending-coffee.json', html)
 
     def test_result_view_links_to_the_record_it_names(self):
         self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',

@@ -76,6 +76,9 @@ class HuntRun(BountyRun):
 
     def __init__(self, *args, person):
         super().__init__(*args)
+        if self.plan.claims:
+            self.journal = self.journal.for_module(self.KEY)
+            self.journal.assert_clear()
         self.person = person        # 玩家自己的键盘和鼠标，持续操作就停
         self.walked = self.seen = 0         # 走到几个巡逻点，看到几个可疑的人
         self.skipped = []                   # 哪些巡逻点没去成，为什么
