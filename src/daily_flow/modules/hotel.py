@@ -1242,7 +1242,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 reward_done = True
                 receipt.claimed[run.room] = spent
                 changed = monotonic()
-                task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，精力扣减 {spent} 已核对')
+                task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
                 continue
             if target == 'reward_none':
                 reward_done = True
