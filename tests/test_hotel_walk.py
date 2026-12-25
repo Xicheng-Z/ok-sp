@@ -204,6 +204,16 @@ class InputTest(unittest.TestCase):
         end = self.to_thing(self.ahead('补给商店', here=False))
         self.assertEqual((end.action, end.reason, self.keyboard.down), (STOP, '画面换了，没有走到要去的东西旁边，已停下', set()))
 
+    def test_leaving_means_she_walked_and_the_number_was_there_before(self):
+        """一步没走就看不到房号，是没认出来：照样去找门、走过去，不能说已经过门。"""
+        door = (Door('战斗门', 900, 440, 16),)
+        for name, here, doors in (('第一张就没认出来', (3, 4), 1), ('站着找门时没认出来', (1, 3, 4), 3)):
+            with self.subTest(name):
+                self.setUp()
+                looks = [Look(n*.1, n, here=n in here, doors=door if n >= doors else (), full=n <= doors) for n in range(1, doors+5)]
+                end = walk_through(self.native, self.feed(looks), lambda: None, wait=self.waits.append)
+                self.assertEqual((end.action, self.held, self.keyboard.down), (PASSED, [False]*doors+[True]*(5-doors), set()))
+
     def test_frozen_picture_stops_with_the_key_up(self):
         looks = self.ahead('战斗门')
         same = [next(looks)]*9

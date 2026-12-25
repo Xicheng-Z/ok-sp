@@ -180,6 +180,7 @@ class DoorWalker:
         self.counted = self.clear = None         # 房号从什么时候起变成下一间；从什么时候起算过了门、又没被挡住
         self.light = None                        # 在哪里碰到门口的光
         self.sent, self.stale = Intent(LOOK, ''), 0
+        self.seen = False                        # 看到过这间房的房号
 
     # ---- 记住的位置 ----
     def _ahead(self, spot, yaw, lead=0.):
@@ -365,8 +366,9 @@ class DoorWalker:
                 return self._end(stop('画面一直没有更新，已松键停下'))
             return self._send(LOOK, '画面没有更新')
         self.stale = 0
-        if not look.here:
+        if not look.here and self.seen and self.ran != (0., 0.):         # 还没走动就看不到，只是没认出来
             return self._end(self.left)
+        self.seen |= look.here
         if last is None:
             self.start = look.t
         else:
