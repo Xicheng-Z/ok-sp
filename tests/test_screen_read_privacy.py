@@ -95,7 +95,7 @@ class PreviewTaskPrivacyTests(unittest.TestCase):
 @unittest.skipIf(np is None, '需要 NumPy')
 class OcrButtonPrivacyTests(unittest.TestCase):
     """连接状态里的「OCR」按钮由框架提供，结果会写进日志和 ocr_result.txt。"""
-    def press(self, frame, paused=False):
+    def press(self, frame, paused=False, blur=blur_area):
         import ok
         from ok.ui.qt.shell import diagnostics
         from ok.ui.qt.util import Alert
@@ -107,7 +107,7 @@ class OcrButtonPrivacyTests(unittest.TestCase):
         task = SimpleNamespace(ocr=lambda frame=None, **kw: seen.append((raw if frame is None else frame, kw)) or [box])
         box, raw = SimpleNamespace(name='旅馆', confidence=.99), frame
         with TemporaryDirectory() as folder:
-            og = SimpleNamespace(config={'blur_area': blur_area}, global_config=None,
+            og = SimpleNamespace(config={'blur_area': blur}, global_config=None,
                                  ok=SimpleNamespace(screenshot=SimpleNamespace(screenshot_folder=folder)),
                                  executor=SimpleNamespace(paused=paused, frame=frame, get_all_tasks=lambda: [task]))
             with patch.object(ok, 'og', og), patch.object(diagnostics, 'open_explorer_folder', opened.append), \
@@ -133,6 +133,16 @@ class OcrButtonPrivacyTests(unittest.TestCase):
                 self.assertTrue(np.array_equal(view[:height*1000//1080], raw[:height*1000//1080]))
                 self.assertTrue(np.array_equal(frame, raw), '原始帧不得被改写')
                 self.assertTrue(text.startswith('旅馆, '), text)
+
+    def test_nothing_is_read_when_the_uid_could_not_be_hidden(self):
+        from ok import Box
+        broken = {'没有设置': None, '不是函数': 'blur', '没有给出区域': lambda w, h: None, '计算出错': lambda w, h: 1/0,
+                  '区域在画面外': lambda w, h: Box(w+10, h+10, to_x=w+50, to_y=h+50), '区域不对': lambda w, h: [object()]}
+        for name, blur in broken.items():
+            with self.subTest(name):
+                seen, alerts, opened, text = self.press(np.full((1080, 1920, 3), 40, np.uint8), blur=blur)
+                self.assertEqual((seen, opened, text), ([], [], None))
+                self.assertEqual(alerts, ['没能遮住左下角的 UID，这次没有认字。'])
 
     def test_nothing_is_read_without_a_picture_or_while_paused(self):
         for frame, paused in ((None, False), (np.zeros((1080, 1920, 3), np.uint8), True)):
