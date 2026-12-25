@@ -575,6 +575,11 @@ class ThingWalker(DoorWalker):
     def _rank(self, door):
         return 0, abs(bearing(self._ahead(door.spot, self.final)))
 
+    def _move(self, look):
+        intent = super()._move(look)
+        self.moves %= len(MOVES)                 # 名字可能过一二十秒才显出来：时限没到就一直换地方找
+        return intent
+
     @property
     def door(self):
         door = super().door                      # 这种标记只有一个，总在画面里找

@@ -36,7 +36,7 @@ PARTS = ({HEAD: (82, 183), ICON: MIDDLE}, NAME, {HEAD: (33, 132), TAIL: (132, 23
 DRAWN = {(LONG, TAIL): 1, (LONG, ICON): 0}             # 前两个字不认，后两个字和图标用别的行的图
 FIGHT = {0: HEAD, 1: TAIL, 2: TAIL, 3: HEAD, LONG: TAIL}   # 哪几行的哪一块是「战斗」
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .70；像七成时要另一块也认准
-SIZES = [11.5*1.16**i for i in range(11)]              # 每个字 11～54 像素；门标在进门以前到不了 40，只试前九个
+SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
 TOP = 500                                              # 标记都在这一行以上
 
 
@@ -233,7 +233,7 @@ class DoorEyes:
         """整幅上半部里认出的标记。"""
         white = _white(frame[:TOP])
         white[100:345, :330] = 0                          # 左上角的字另看
-        marks = _search(white, words, SIZES if self.kind else SIZES[:9])
+        marks = _search(white, words, SIZES if self.kind else SIZES[1:10])
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         if self.kind == '补给商店':
             return merchant
@@ -247,7 +247,7 @@ class DoorEyes:
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
-        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
+        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
         return [m for m in marks if m.row != TABLE]
 
     def _follow(self, frame, door):

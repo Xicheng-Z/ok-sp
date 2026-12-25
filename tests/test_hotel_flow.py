@@ -564,6 +564,24 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(actions[:2], [('to', hotel.START), 'esc'])               # 走不到就存好进度重进
             self.assertIn('停止', msg)
 
+    def test_short_start_line_counts_only_after_renewing(self):
+        """12-25 实机：从门走进会自己开打的房间，头一秒也写「开启战斗」，那时去找沙漏会在打斗中退出去。"""
+        near, short = scene('start',(3,12),'I'), scene('short',(3,12),'I')
+        door, lost = scene('door',(3,12),'I'), scene('lost',(3,12),'I')
+        with (patch.object(self, 'near', {hotel.START: ('start',)}),
+              patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f, task, renewed=True: renewed and f[0]=='short'),
+              patch.object(hotel.hotel_special, 'pause_save_action', side_effect=lambda f,*a:
+                           ('保留进度',(210,898)) if f[0]=='pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', side_effect=lambda f,*a,**kw:
+                           ('续订客房',(1742,988)) if f[0]=='renew' else None)):
+            _, actions = self.simulate([scene('door',(2,12),'I'), short, scene('battle'), scene('paid')], count=8)
+            self.assertEqual(actions, ['w','combat'])
+            _, actions = self.simulate([short]*4+[near, scene('battle'), scene('paid')])       # 一启动就在沙漏旁边
+            self.assertEqual(actions, [('to', hotel.START), 'f', 'combat'])
+            _, actions = self.simulate([door, lost, scene('pause'), scene('renew')]+[short]*4   # 自己重进回来
+                                       +[near, scene('battle'), scene('paid')])
+            self.assertEqual(actions, ['w','esc','hotel_保留进度','hotel_续订客房',('to', hotel.START),'f','combat'])
+
     def test_middle_entry_and_last_room_are_not_success(self):
         for total in (10,12,15):
             with self.subTest(total=total):
