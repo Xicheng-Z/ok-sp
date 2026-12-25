@@ -3,6 +3,7 @@
 启动器、游戏画面、OCR 和等窗口的时间用替身，不连接游戏。
 """
 import threading
+import unittest
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -16,6 +17,20 @@ if HAS_OK:
     from ok.core.start_controller import StartController
     from ok.task import TaskExecutor as executor_module
     from ok.task.task import BaseTask
+
+
+@unittest.skipUnless(HAS_OK, '需要 OK 运行库')
+class EntryPageTests(unittest.TestCase):
+    def test_standalone_login_uses_the_captured_frame(self):
+        from src.daily_flow.modules import pc_ui
+        from src.daily_flow.modules.reward_ui import MENU, Snapshot
+
+        executor = SimpleNamespace(paused=False, scene=None, feature_set=object())
+        task = child_start._entry_task(executor, F10Keys())
+        frame = object()
+        with patch.object(pc_ui, 'read_pc', return_value=Snapshot(MENU)) as read:
+            self.assertEqual(rt._task_start_page(frame, task), MENU)
+            read.assert_called_once_with(frame, task, executor.feature_set, 'roam')
 
 
 class FineClock:
