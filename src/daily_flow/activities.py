@@ -783,9 +783,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
                         return f'{what}：「{last_click[1]}」后未确认活动画面，已停止{lacking}'
-                detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
-                return ('未确认活动画面，停止操作' if not last_click
-                        else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
+                unread = mode == 'coffee' and state.get('unread')
+                detail = f'（{unread}）' if unread else f'（结算页未退出：{exit_block}）' if exit_block else ''
+                if not last_click:
+                    return f'未确认活动画面{detail}，已停止' if unread else '未确认活动画面，停止操作'
+                return f'「{last_click[1]}」后未确认活动画面{detail}，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
@@ -996,7 +998,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) in vine_rules.LIVE_HAND_COUNTS and state.get('selected') is not None)
             # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
-            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win')))
+            # 咖啡「开始制作」不花任何东西，列表还开着就是没点上，同样补点。
+            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win'))
+                          or (mode == 'coffee' and page == 'list'))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
             # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
@@ -1384,10 +1388,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             changed = now
         else:
             previous = None
-            if now-changed > 25:
+            if now-changed > (90 if page == 'loading' else 25):
                 if mode == 'coffee':
                     stage = {'beans': '咖啡豆与杯型', 'extras': '配料', 'brew': '火候',
-                             'foam': '奶泡', 'result': '结算'}.get(page, page)
+                             'foam': '奶泡', 'result': '结算', 'loading': '载入制作画面'}.get(page, page)
                     return f'咖啡工坊：等待「{stage}」状态变化超时'
                 return '等待活动状态变化超时'
             task.sleep(.035 if page in ('brew','foam') else .10)

@@ -34,15 +34,17 @@
 
 [下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.38/ok-sp-win32-Windows-full-v0.0.38.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.38)
 
-### 旧版 v0.0.33 网盘下载
+### v0.0.38 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/796e3aef804b) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1Ya26YE4gIcwUilZ0oNEgTw) | `4gxp` |
-| [迅雷云盘](https://pan.xunlei.com/s/VP9MIPKtEh9ybKczME4GjALpA1?pwd=9y5t) | `9y5t` |
+| [夸克网盘](https://pan.quark.cn/s/f1d75de840de) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1Ce20s4oyqx4-xmbfmigE9A) | `fyy5` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9iDri90mIXYJtXjDNf6UObA1?pwd=idf8) | `idf8` |
 
 任选一个网盘下载 ZIP，完整解压后双击 `ok-sp.exe`。请勿直接在压缩包内运行。
+
+便携包 SHA-256 为 `ed763f6a992ccf01802f384ba680108460f98496fd6d6762bfa3411ff5fc5bc7`。
 
 ### 其他下载方式
 
