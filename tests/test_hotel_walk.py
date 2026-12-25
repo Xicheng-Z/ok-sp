@@ -123,6 +123,10 @@ class SimulatedWalkTest(unittest.TestCase):
             with self.subTest(x=x, z=z, yaw=yaw, late=late):
                 self.walk(room, 17+late, 60.)
 
+    def test_name_that_comes_very_late_is_still_found(self):
+        """名字过很久才显出来：时限没到就一直换地方找。"""
+        self.walk(sim.with_thing('退房离店', 4, 30, 42, 35, down=5), 55, 60.)
+
     def test_overshot_thing_is_looked_for_again(self):
         """跑过了头、身边看不到它：停几下就重新环视，不能一直当作就在眼前。"""
         room = sim.with_thing('退房离店', 0, 9, 20)

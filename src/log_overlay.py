@@ -92,7 +92,8 @@ def _split_info(text):
 def _grade(text):
     if text.startswith('先让开') or ASK in text:  # 玩家自己在操作，或等玩家动一下鼠标，不是出错
         return WARN
-    if re.match(r'已完成|已跳过|全部完成|看到战斗，接手|战斗结束|剧情结束|已识别目标完成|简化模式已开启|已是简化模式|已切换并复核', text):
+    if re.match(r'已完成|已跳过|全部完成|看到战斗，接手|战斗结束|剧情结束|已识别目标完成|简化模式已开启|已是简化模式|已切换并复核'
+                r'|[^｜]+ · 本轮结束｜(?:已核验|已结束)：', text):
         return GOOD
     if re.search(r'失败|待核验|不明|出错', text):
         return BAD

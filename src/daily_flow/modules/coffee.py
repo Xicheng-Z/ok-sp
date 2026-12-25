@@ -75,7 +75,8 @@ def _business(frame, find, task, *, expected=None):
             return {'page': 'list', 'click': start, 'label': STAGES[current] + ' · 开始制作',
                     'level': current}
     if peak and peak_title and not (daily or theory) and expected is None:
-        tab = find('daily_tab', 95, 84, 274, 159)
+        # 720p 窗口里变暗的「日常营业」整块只有 0.88，字照样读得出；点标签正中。
+        tab = find('daily_tab', 95, 84, 274, 159) or _daily_tab_text(frame, task) and (178, 123)
         if (tab and frame[105:138, 368:468, :3].mean() > 165
                 and frame[101:142, 113:234, :3].mean() < 70):
             return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}

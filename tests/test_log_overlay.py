@@ -14,6 +14,8 @@ class LogOverlayTests(unittest.TestCase):
         for text, expected in (
                 ('info_set 当前模块 城市地产', (lo.GOOD, '▶ 开始：城市地产')),
                 ('info_set 结果 · 城市地产 已完成：已领取', (lo.GOOD, '城市地产：已完成：已领取')),
+                ('info_set 结果 自动悬赏 · 本轮结束｜已结束：做完了', (lo.GOOD, '结果：自动悬赏 · 本轮结束｜已结束：做完了')),
+                ('info_set 结果 自动悬赏 · 走路｜原因未确定：卡住了', (lo.INFO, '结果：自动悬赏 · 走路｜原因未确定：卡住了')),
                 ('info_set 状态 没点上，请移动一下鼠标，动了会自动继续', (lo.WARN, '状态：没点上，请移动一下鼠标，动了会自动继续')),
                 ('info_set 状态 先让开：检测到手动操作键盘或鼠标', (lo.WARN, '状态：先让开：检测到手动操作键盘或鼠标')),
                 ('info_set 识别页面 world', None), ('info_set 技能回执 x', None), ('screen captured', None)):
