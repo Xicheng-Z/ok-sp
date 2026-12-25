@@ -25,6 +25,7 @@ class HotelFlowTests(unittest.TestCase):
     holding = staticmethod(lambda now: False)    # 玩家这时有没有按着键盘或鼠标
     away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
     child = False  # 游戏在子会话里
+    event_mark = staticmethod(lambda frame: None)   # 画面里看得到哪样东西的标记
 
     def visit(self, task, look, click, say, *, clock):
         say('看过货架')
@@ -33,7 +34,7 @@ class HotelFlowTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(hotel.fight_icon, 'visible', return_value=False))
 
-    def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, enable_step_turn=False, battle_result="返回观察", courtesy_slot=2, screenshot=None,
+    def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
@@ -85,6 +86,7 @@ class HotelFlowTests(unittest.TestCase):
                     frame = capture()
                     room = room or frame[1]
                     return Look(now[0], len(self.taken), here=bool(room) and frame[1] == room, full=True,
+                                doors=(Door(kind, 950, 230),) if self.event_mark(frame) == kind else (),
                                 prompt=frame[0] in self.near.get(kind, ()))
                 return thing
 
@@ -132,8 +134,6 @@ class HotelFlowTests(unittest.TestCase):
                                  click_client=lambda label,point,check:record(label,check),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
                                  run=lambda keys, seconds, check, release_when: record(keys, check))
-        if enable_step_turn:
-            native.hotel_turn_step = lambda step, check: record(('step', step), check) or 'turned'
         journal = SimpleNamespace(assert_clear=lambda: None)
         lease = SimpleNamespace(assert_valid=lambda: None)
         entries = {'home':('打开主菜单','esc'), 'menu':('打开待办事项',(559,481)),
@@ -849,36 +849,60 @@ class HotelFlowTests(unittest.TestCase):
             self.assertIn('没有走到退房离店旁',result)
             self.assertEqual(actions,['combat',('to','退房离店')])
 
+    @staticmethod
+    def at_event():
+        """phone：手边有「开启事件」的提示；far：任务还在，提示不在手边。"""
+        special = hotel.hotel_special
+        return patch.object(special,'event_target',side_effect=lambda f,t: {
+            'phone':special.EVENT_START, 'far':('走向随机事件','event')}.get(f[0]))
+
     def test_phone_to_souvenir_then_boss_door(self):
         special = hotel.hotel_special
-        event = {'align':('对准事件电话','phone_right'), 'walk':('靠近随机事件','event_step'),
-                 'side':('横移靠近电话','phone_d'), 'phone':('电话开启随机事件','f')}
+        near = {hotel.EVENT: ('phone',)}
         lines = ['接听','午餐介绍','显示套餐选项','食肉者狂欢','答复','备餐','用餐']
         def dialogue(frame,*args,**kw):
             if frame[0] in lines:
                 return '电话对白·'+frame[0], (1430,521) if frame[0]=='食肉者狂欢' else (960,1004)
-        with patch.object(special,'event_target',side_effect=lambda f,t:event.get(f[0])), \
-             patch.object(special,'phone_marker',return_value=(200,30)), \
-             patch.object(special,'phone_dialogue',side_effect=dialogue):
-            _,actions = self.simulate([scene(k,(7,8),'I') for k in event]+
-                [scene(k) for k in lines+['souvenir','souvenir_ok']]+
-                [scene('door',(7,8),'I'),scene('paid',(8,8),'I')],enable_step_turn=True)
-        self.assertEqual(actions,[('step',500),'w','d','f']+
-                         ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
+        for far in ([], [scene('far',(7,8),'I')]):       # 提示就在手边直接按，不在就走过去按
+            with patch.object(self,'near',near), self.at_event(), patch.object(special,'phone_dialogue',side_effect=dialogue):
+                _,actions = self.simulate(far+[scene('phone',(7,8),'I')]+
+                    [scene(k) for k in lines+['souvenir','souvenir_ok']]+
+                    [scene('door',(7,8),'I'),scene('paid',(8,8),'I')])
+            self.assertEqual(actions,[('to',hotel.EVENT)]*len(far)+['f']+
+                             ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
 
     def test_a_lost_key_at_the_phone_is_pressed_again_until_the_talk_starts(self):
         special = hotel.hotel_special
-        with patch.object(special,'event_target',side_effect=lambda f,t:
-                          ('电话开启随机事件','f') if f[0]=='phone' else ('靠近随机事件','event_step') if f[0]=='walk' else None), \
+        to = 'to', hotel.EVENT
+        with patch.object(self,'near',{hotel.EVENT: ('phone',)}), self.at_event(), \
              patch.object(special,'phone_dialogue',side_effect=lambda f,*a,**kw:
                           ('电话对白·接听',(960,1004)) if f[0]=='talk' else None):
             for pages, expected in ((['phone']*6+['talk'], ['f','f','hotel_电话对白·接听']), (['phone']*30, ['f']*4),
                                     (['phone','talk']+['phone']*6, ['f','hotel_电话对白·接听']),
-                                    (['phone']+['walk']*6, ['f'])):
+                                    (['far']+['phone']*6+['talk'], [to,'f','f','hotel_电话对白·接听']),
+                                    (['phone']+['far']*6, ['f'])):          # 看不到标记就不走：对白可能正要出来
                 with self.subTest(pages=pages):
-                    _, actions = self.simulate([scene(k,(7,8),'I') for k in pages]+[scene('paid',(7,8),'I')],
-                                               enable_step_turn=True)
+                    _, actions = self.simulate([scene(k,(7,8),'I') for k in pages]+[scene('paid',(7,8),'I')])
                     self.assertEqual(actions, expected)
+
+    def test_walks_to_the_event_again_after_sliding_past(self):
+        """按下去时人已经滑过了头：提示没了，标记还在，就再走一趟。对白开始以后不再走。"""
+        special, to = hotel.hotel_special, ('to', hotel.EVENT)
+        mark = lambda f: hotel.EVENT if f[0]=='far' else None
+        with patch.object(self,'near',{hotel.EVENT: ('phone',)}), patch.object(self,'event_mark',mark), self.at_event(), \
+             patch.object(special,'phone_dialogue',side_effect=lambda f,*a,**kw:
+                          ('电话对白·接听',(960,1004)) if f[0]=='talk' else None):
+            for pages, expected in ((['far','phone']+['far']*3+['phone','talk'], [to,'f',to,'f','hotel_电话对白·接听']),
+                                    (['far','phone','talk']+['far']*6, [to,'f','hotel_电话对白·接听'])):
+                with self.subTest(pages=pages):
+                    _, actions = self.simulate([scene(k,(7,8),'I') for k in pages]+[scene('paid',(7,8),'I')])
+                    self.assertEqual(actions, expected)
+
+    def test_event_out_of_reach_reenters_once(self):
+        with self.at_event(), patch.object(hotel.hotel_special,'pause_save_action',return_value=None):
+            _, actions = self.simulate([scene('far',(7,8),'I')]*9)
+        self.assertEqual(actions[:2], [('to',hotel.EVENT),'esc'])
+        self.info.assert_any_call('旅馆重进', '没有走到随机事件旁，已按 Esc 准备保留进度并续订重进（第 1/1 次）')
 
     def test_event_option_is_picked_although_its_text_box_wobbles(self):
         """选项按认出的文字定位，每次差一两个像素也算同一项；选完玩家自己说的那句照常推进。"""
@@ -896,7 +920,7 @@ class HotelFlowTests(unittest.TestCase):
                           special.BLANK_CONTINUE if f[0]=='gained' else None), \
              patch.object(special,'phone_dialogue',side_effect=dialogue):
             _, actions = self.simulate([scene('phone',(3,12),'I'), scene('option'), scene('mine'), scene('gained'),
-                                        scene('door',(3,12),'I'), scene('paid',(4,12),'I')], enable_step_turn=True)
+                                        scene('door',(3,12),'I'), scene('paid',(4,12),'I')])
         self.assertEqual(actions, ['f', 'hotel_事件选项·躲在窗帘后', 'hotel_事件对白·推进(某位侦探)',
                                    'hotel_点击空白处关闭', 'w'])
         self.assertFalse([c for c in self.info.call_args_list if '页面或目标发生变化' in str(c)])
@@ -908,9 +932,9 @@ class HotelFlowTests(unittest.TestCase):
              patch.object(special,'event_continue',side_effect=lambda f,t,**kw:
                           special.EVENT_CONTINUE if f[0]=='overlay' else None):
             scenes = [scene('souvenir'),scene('souvenir_ok')]+[scene('overlay')]*6+[scene('paid')]
-            _,actions=self.simulate([scene('phone',(7,8),'I')]+scenes,enable_step_turn=True)
+            _,actions=self.simulate([scene('phone',(7,8),'I')]+scenes)
             self.assertEqual(actions,['f','1','f','hotel_关闭事件增益展示'])
-            _,actions=self.simulate([scene('unknown',(7,8),'I')]+scenes,enable_step_turn=True)
+            _,actions=self.simulate([scene('unknown',(7,8),'I')]+scenes)
             self.assertEqual(actions,['1','f'])
 
     def test_souvenir_without_our_selection_is_not_confirmed(self):
@@ -1068,7 +1092,7 @@ class HotelFlowTests(unittest.TestCase):
                            ('电话开启随机事件','f') if f[0]=='phone' else None)):
             msg, actions = self.simulate([scene('nothing',*room)]*260+[scene('pause')]*5+[scene('renew')]*5
                                          +[scene('phone',*room)]*9+[scene('paid')]*3,
-                                         count=1, enable_step_turn=True)
+                                         count=1)
         self.assertEqual(actions, ['esc','hotel_保留进度','hotel_续订客房','f'])
 
     # ---- 走不进下一扇门时，等玩家自己走进去 ----

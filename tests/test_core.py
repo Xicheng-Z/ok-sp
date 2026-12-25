@@ -48,6 +48,7 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.CombatTask', 'CombatTask'],
             ['src.tasks.TrainingTask', 'TrainingTask'],
             ['src.tasks.ActivityTask', 'CoffeeTask'],
+            ['src.tasks.ActivityTask', 'CoffeeIdleTask'],
             ['src.tasks.ActivityTask', 'VineTask'],
             ['src.tasks.HotelTask', 'HotelTask'],
             ['src.tasks.BountyTask', 'BountyTask'],

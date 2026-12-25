@@ -250,7 +250,7 @@ class RoundTests(TestCase):
              patch.object(hotel.hotel_reward, 'popup', side_effect=lambda f, *a: f[0] == 'popup'), \
              patch.object(hotel.hotel_reward, 'claim_once', self.claims), \
              patch.object(hotel.hotel_reward, 'decline', self.decline):
-            result = case.simulate(scenes, config=config, enable_step_turn=True, battle_result=battle)
+            result = case.simulate(scenes, config=config, battle_result=battle)
             self.info = case.info
             return result
 
@@ -311,7 +311,7 @@ class RoundTests(TestCase):
             message, actions = case.simulate(
                 [scene('start', room, 'I'), scene('battle'), scene('chest', room, 'I'), scene('popup')]
                 + [scene('check', room, 'I'), *gift, scene('end'), scene('unknown'), scene('register')],
-                config={special.CFG_CLAIM_REWARD: True}, enable_step_turn=True)
+                config={special.CFG_CLAIM_REWARD: True})
         self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。住宿激励已领取 1 次。' if collect_free else
                          '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。')
         self.assertEqual(actions, ['f', 'combat', 'f', 'f'] + ['hotel_点击空白处关闭']*len(gift) + ['hotel_退出退房结算'])

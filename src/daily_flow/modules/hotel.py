@@ -25,7 +25,7 @@ from src.daily_flow.modules import (
     hotel_strategy,
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
-from src.daily_flow.modules.hotel_sight import START, DoorEyes
+from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
 from src.daily_flow.modules.hotel_walk import ARRIVED, GONE, PASSED, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
@@ -184,8 +184,6 @@ def run_hotel(task, native, lease, journal, receipt=None):
     walked_in = False  # 这间房是这一趟从门走进来的
     passes = 0
     halted = None  # 走到一半读不到房号而停下的那一趟
-    step_turn = getattr(native, 'hotel_turn_step', None)
-    use_step_turn = callable(step_turn)
     retries = {}
     last_sent = {}
     register_stuck_frames = 0
@@ -214,8 +212,6 @@ def run_hotel(task, native, lease, journal, receipt=None):
     speedrun_last_action = 0.
     speedrun_esc_count = 0
     speedrun_confirmed = False
-    phone_miss_since = None
-    phone_nudges = 0
     event_room = None  # 随机事件的对白已经开始过的房间
     in_shop_room = False
     check_shop = False  # 没跟着门标进来，选门前才需要认补给房
@@ -503,7 +499,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return len(shape) == 3 and shape[:2] == (1080, 1920) and shape[2] >= 3 and hasattr(cur_frame, '__array_interface__')
 
     def propose(frame, hit, raw, reason, tier):
-        nonlocal last_entry_reject, phone_miss_since, phone_nudges, reward_misses, register_stuck_frames, page_since
+        nonlocal last_entry_reject, reward_misses, register_stuck_frames, page_since
         last_entry_reject = None
         if raw is not None and raw != run.room:
             if run.room:
@@ -689,23 +685,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     frame, task, not walked_in and monotonic()-changed > 2)):
                 return '走向开战点', 'start'
             answered = '电话开启随机事件' in run.sent
-            # F 没被收到时，对白没开始，F 提示也还在。
-            if (not run.door_walked and not reason and use_step_turn and (not answered or event_room != run.room
+            # F 没被收到时，对白没开始，F 提示还在，或者人滑过了头、标记还在。
+            if (not run.door_walked and not reason and (not answered or event_room != run.room
                     and monotonic()-last_sent.get('电话开启随机事件', 0.) > KEY_WAIT)):
-                event = hotel_special.event_target(frame,task)
-                if event and (not answered or event[1] == 'f'):
+                event = hotel_special.event_target(frame, task)
+                if event and (not answered or event == hotel_special.EVENT_START
+                              or DoorEyes(lambda: frame, task, EVENT)().doors):
                     return event
-                # 右越肩视角下电话易被角色头/帽挡住。用左转镜头把后方图标甩到右侧空旷区，比横移 D 有效得多。
-                if (phone_nudges < 4 and not answered
-                        and hotel_special.event_waiting(frame, task)
-                        and not ''.join(_read(frame, task, 920, 540, 970, 585))
-                        and not ''.join(_read(frame, task, 1050, 537, 1300, 590))):
-                    if phone_miss_since is None:
-                        phone_miss_since = monotonic()
-                    elif monotonic() - phone_miss_since >= 2.5:
-                        return '转镜头露出事件电话', 'phone_peek'
-                else:
-                    phone_miss_since = None
             diagnose('已读到当前房号，但未见选门提示', raw)
         # 先核对战斗 HUD。战斗帧不调用三选一策略或读取卡名。
         if detector.step(frame, task, hit)['page'] == 'combat':
@@ -802,8 +788,6 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if room != last_reenter_room:
                 room_reenters = 0
                 last_reenter_room = room
-            phone_miss_since = None
-            phone_nudges = 0
             supplied = False
             reward_misses = 0
             reward_done = False
@@ -1099,7 +1083,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         label, target = action
         checkout_move = isinstance(target,str) and target.startswith('checkout_')
         reward_move = isinstance(target,str) and target.startswith('reward_')
-        move = target in ('door', 'supply', 'start') or checkout_move or reward_move
+        move = target in ('door', 'supply', 'start', 'event') or checkout_move or reward_move
         pending_battle = target == 'combat' and run.door_walked and not run.provisional
         signature = signature_for(frame, raw, tier, action)
         buff_kind = (label[2:] if label.startswith(('选择', '确认'))
@@ -1134,8 +1118,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         # 传送与入场加载期间严禁重复点击或连按 F；
         # 登记入住仅在长时间仍确认停留在同一难度登记页时受限重试。
         retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
-                               '选择辉煌岁月层级', '开启旅馆战斗', '靠近随机事件',
-                               '对准事件电话', '横移靠近电话', '电话开启随机事件', '清空编队', '领取宝箱奖励')
+                               '选择辉煌岁月层级', '开启旅馆战斗', '电话开启随机事件', '清空编队', '领取宝箱奖励')
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                      or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or (card_action and (label.startswith('选择') or label == confirming))
@@ -1311,28 +1294,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
             supply()
             changed = monotonic()
             continue
-        elif target == 'phone_peek':
-            phone_nudges += 1
-            phone_miss_since = None
-            task.info_set('旅馆事件', f'电话被遮挡，左转镜头露出图标（{phone_nudges}/4）')
-            step_turn(-420, guard)
-            task.sleep(.22)
-        elif target in ('phone_a','phone_d'):
-            phone_miss_since = None
-            native.activity_keys((target[-1],), .12, guard)
-            task.sleep(.2)
-        elif target in ('phone_left', 'phone_right'):
-            phone_miss_since = None
-            offset,_ = hotel_special.phone_marker(current)
-            step_turn(max(-700,min(700,round(offset*2.5))),guard)
-            task.sleep(.18)
-        elif target == 'event_step':
-            phone_miss_since = None
-            # 自身移动时电话可能偏出前进线。短段结束后重新核对任务与交互按钮。
-            def phone_lost():
-                marker = hotel_special.phone_marker(sample()[0])
-                return marker is None or abs(marker[0])>170
-            native.activity_keys(('w',), .55, guard, release_when=phone_lost)
+        elif target == 'event':
+            task.info_set('旅馆操作', label)
+            if reach(EVENT, lambda frame: hotel_special.event_target(frame, task) == hotel_special.EVENT_START):
+                sent('电话开启随机事件')
+                changed = monotonic()
+            elif '电话开启随机事件' not in run.sent:  # 按过 F 的，没走到多半是对白出来了
+                if try_reenter('没有走到随机事件旁'):
+                    continue
+                return stop('没有走到随机事件旁，已停在本局。')
+            continue
         elif target == 'f':
             native.activity_keys(('f',), .06, guard)
             if label == '进入希尔伯特旅馆':

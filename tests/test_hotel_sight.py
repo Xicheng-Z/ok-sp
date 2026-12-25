@@ -319,6 +319,15 @@ class DoorEyesTests(unittest.TestCase):
             looks.append(self.see(blocked).still)
         self.assertEqual(looks[-3:], [True]*3)
 
+    def test_turn_uses_new_picture_with_room_number(self):
+        look = self.see(view())
+        self.frame = view(dx=2)
+        self.assertIs(look.fresh(), self.frame)
+        self.frame = np.zeros_like(self.frame)
+        self.assertIsNone(look.fresh())
+        self.eyes.ahead = lambda frame: True     # 刚碰到门口的光，房号已经是下一间：人还在门口，照样要核对转角
+        self.assertIs(look.fresh(), self.frame)
+
     def test_capture_errors_pass_through(self):
         def broken():
             raise RuntimeError('没有画面')
