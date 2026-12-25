@@ -4,6 +4,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.ocr import read_region_words as _read
 
 OPTION = '使用秘密线索升级牌型'
@@ -16,6 +17,10 @@ UPGRADES = (
 )
 NEEDS = tuple('vine_shop_'+key for key in (
     'ledger', 'cost3', 'buy', 'empty', *(row[0] for row in UPGRADES)))
+# 标题下面的深红徽记有镂空又半透明，亮房间的墙会透上来，整块得分随之下降，字不变（#336）。
+# 两个按钮仍按原门槛认，所以标题不设整块下限，也不复读文字。
+TITLE = Line('桌边服务', ('shop', (421, 225), (52, 168, 3)), (4, 44), ((11, 50), (49, 88), (88, 126), (126, 164)),
+             (342, 192, 677, 298), (508, 249), 0, .70, ())
 
 
 @dataclass(frozen=True)
@@ -53,11 +58,17 @@ def _full_notice(frame, task, category):
     return full_notice(frame, task, category)
 
 
-def _shop(hit):
-    return (hit('vine_shop', 342, 192, 677, 298, threshold=.84)
-            and hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
-            and hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
-            and hit('vine_shop_ledger', 279, 15, 355, 104)
+def shop_page(frame, hit):
+    """「桌边服务」页：标题、刷新和下一回合都在时，返回「下一回合」的位置。牌局循环和购物都问这里。
+
+    标题整块达到原门槛就认，不够时逐字比笔画。"""
+    return (hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
+            and (hit('vine_shop', *TITLE.region) or lettering_confirmed(frame, TITLE))
+            and hit('vine_next', 1060, 901, 1335, 1037, threshold=.80))
+
+
+def _shop(frame, hit):
+    return (shop_page(frame, hit) and hit('vine_shop_ledger', 279, 15, 355, 104)
             and not hit('vine_notice', 870, 355, 1050, 469, threshold=.86))
 
 
@@ -68,7 +79,7 @@ def _clues(frame, task):
 
 
 def _all_offers(frame, task, hit, *, include_full=False):
-    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(hit):
+    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit):
         return ()
     clues = _clues(frame, task)
     if clues is None or clues <= 0:
@@ -211,7 +222,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 rejected_settled = False
                 # 只等提示自行消失。未观察过的弹窗不猜确认或关闭坐标。
                 continue
-            if not _shop(hit):
+            if not _shop(frame, hit):
                 settled = False
                 rejected_settled = False
                 value = _banner(frame, task, offer) if offer.category == 'upgrade' else None

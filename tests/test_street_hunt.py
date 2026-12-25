@@ -18,7 +18,7 @@ try:
     from src.daily_flow import stop_outcome
     from src.daily_flow.failure import Kind
     from src.daily_flow.journal import ActionJournal
-    from src.daily_flow.modules import bounty, bounty_ui as ui, marker_walk, street_hunt as hunt, street_ui
+    from src.daily_flow.modules import bounty, bounty_ui as ui, marker_walk, pc_ui, street_hunt as hunt, street_ui
     from src.daily_flow.modules.hotel_walk import RATE
     from src.daily_flow.modules.marker_vision import PATROL
     from src.daily_flow.modules.reward_ui import HOME, MENU
@@ -458,14 +458,14 @@ class Street:
             def __call__(self, frame):
                 before, self.before = self.before, frame.place
                 return before == frame.place
-        page = lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page))
         clock = lambda: self.now
         pages = {'city': street_ui.CITY, 'affairs': street_ui.AFFAIRS, 'map': street_ui.MAP}
         shown = lambda name, point: lambda frame, *_: point if frame.page == name else None
         return (
-            (bounty, dict(monotonic=clock, read_pc=page)),
+            (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
+            (bounty, dict(monotonic=clock)),
             (marker_walk, dict(find_marker=find_marker, Stillness=Stillness)),
-            (hunt, dict(monotonic=clock, read_pc=page, find_marker=find_marker, Stillness=Stillness, hold_keys=self.hold,
+            (hunt, dict(monotonic=clock, find_marker=find_marker, Stillness=Stillness, hold_keys=self.hold,
                         Eyes=partial(marker_walk.Eyes, clock=clock), read_ring=lambda frame: frame.ring, watching=lambda frame: frame.watch,
                         can_expose=lambda frame: frame.ready, targeted=lambda frame: frame.marked)),
             (hunt.combat, dict(run_combat=self.combat, _controller=lambda native, guard: None)),
@@ -523,6 +523,8 @@ class FlowTests(Records):
         self.info, self.said = {}, []
         task = NS(config=config, sleep=street.sleep, info_set=self.info.__setitem__, log_info=self.said.append,
                   executor=NS(feature_set=None))
+        task.main_page = lambda frame, *_: pc_ui.read_pc(frame).page
+        task.in_world = lambda frame, *_: frame.page == 'world'
         with stage(street) as native:
             try:
                 return hunt.HuntRun(task, native, NS(), self.journal, hunt.settings(config), person=street).run()

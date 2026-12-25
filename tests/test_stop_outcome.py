@@ -35,7 +35,7 @@ FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '�
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
 CHECK_FIRST = '先在游戏内核对'
-STUBS = ('src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
+STUBS = ('src.tasks.BaseSPTask', 'src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
          'src.tasks.StreetHuntTask')
 
 
@@ -1091,7 +1091,7 @@ class VineTests(RunCase):
             with patch.object(vine_sale, 'stock', lambda *a: (2, 2)), \
                     patch.object(vine_sale, 'read_sale', lambda *a: vine_sale.Sale((900, 480), 2)):
                 vine_sale.execute_sale(task, native, lease, journal, read, guard, offer=offer, index=0, held=held,
-                                       all_offers=lambda *a, **k: [offer], shop=lambda hit: True,
+                                       all_offers=lambda *a, **k: [offer], shop=lambda *a: True,
                                        clues=lambda *a: 9, refund=2)
         line = self.shop(sell, error=RuntimeError)
         self.assertIn('红藤秘弈 · 局内商店｜提交结果不明：', line)
@@ -1215,8 +1215,8 @@ class KnownTextTests(unittest.TestCase):
     REVIEWED = {
         # 退出结果是动态文字，分别核对零消费、已到账及各个停手位置。
         '已核验领取 …/…，消耗 … 点空闲行程；剩余 …/300，…': [
-            '已核验领取 0/15，消耗 0 点空闲行程；剩余 19/300，已点击退出确认',
-            '已核验领取 2/2，消耗 40 点空闲行程；剩余 151/300，已点击退出确认',
+            '已核验领取 0/15，消耗 0 点空闲行程；剩余 19/300，已点击「退出」',
+            '已核验领取 2/2，消耗 40 点空闲行程；剩余 151/300，已点击「退出」',
             '已核验领取 0/15，消耗 0 点空闲行程；剩余 19/300，未确认跳过并退出',
             '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认营业列表',
             '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认退出提示'],

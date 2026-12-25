@@ -15,7 +15,6 @@ from src.daily_flow.modules.hotel_walk import RATE, SETTLE
 
 from src.daily_flow.modules.marker_vision import PATROL, Stillness, find_marker
 from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, Limits, Sight, Walker, walk_to
-from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.modules.street_ui import SPOTS
 from src.daily_flow.modules.street_vision import (BESIDE, FAR, GOLD, LOCK, NEAR, RED, Ring, can_expose, read_ring,
@@ -107,8 +106,8 @@ class HuntRun(BountyRun):
     # ---- 地图 ----
     def place(self, frame):
         """现在在哪：大世界、主菜单、城中动向、万能事务或高危人员地图，其他画面为 None。"""
-        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
-        return page if page in (HOME, MENU) else street_ui.page(frame, self.task)
+        page = self.task.main_page(frame, 'detective')
+        return page or street_ui.page(frame, self.task)
 
     def where(self):
         return self.wait(self.place, 15, '没有认出大世界、主菜单或高危人员地图，请回到大世界再启动')

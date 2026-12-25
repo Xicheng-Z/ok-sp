@@ -1,5 +1,5 @@
 """独立活动入口。支持大世界、主菜单或现场接手。"""
-from ok import BaseTask
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
@@ -19,7 +19,7 @@ EXTRA = '末关额外次数'
 OLD_VINE_TIMEOUT = 900  # v0.0.34 及以前红藤新配置的默认值
 
 
-class _ActivityTask(stop_outcome.StopReport, BaseTask):
+class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
     show_disabled = True
 
     def __init__(self, *args, **kwargs):

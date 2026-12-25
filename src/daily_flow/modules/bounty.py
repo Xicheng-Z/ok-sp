@@ -13,7 +13,6 @@ from src.daily_flow.modules import bounty_ui as ui, story
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
 from src.daily_flow.modules.marker_walk import ARRIVED, DEGREES, Eyes, walk_to
-from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
@@ -150,15 +149,15 @@ class BountyRun:
         return lambda frame: ui.title(frame, self.task) == name
 
     def world(self, frame):
-        return read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page == HOME
+        return self.task.in_world(frame, 'detective')
 
     def place(self, frame):
         """现在在哪：缉录、告示板、大世界、主菜单第一页或第二页，其他画面为 None。"""
         name = ui.title(frame, self.task)
         if name:
             return name
-        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
-        if page in (HOME, MENU):
+        page = self.task.main_page(frame, 'detective')
+        if page:
             return page
         return SECOND if ui.menu_entry(frame, self.task) else None
 

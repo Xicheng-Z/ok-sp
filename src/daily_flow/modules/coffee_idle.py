@@ -72,17 +72,17 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
     native.send_reward_esc(lambda: guard(holding=True))
     task.info_set('当前操作', '退出咖啡工坊')
 
-    def confirm(frame, task, hit):
-        state = coffee_business.end_step(frame, task, 'leave')
-        if state.get('page') == 'end':
+    def workshop_exit(frame, task, hit):
+        state = coffee_business.end_step(frame, task, 'workshop')
+        if state.get('page') == 'workshop_exit':
             return state['click']
 
-    point = stable(confirm)
+    point = stable(workshop_exit)
     if not point:
         return '未确认退出提示'
-    click('activity_idle_confirm', confirm, point)
-    task.info_set('当前操作', '已点击退出确认')
-    return '已点击退出确认'
+    click('activity_workshop_exit', workshop_exit, point)
+    task.info_set('当前操作', '已点击「退出」')
+    return '已点击「退出」'
 
 
 class IdlePlayer(Player):

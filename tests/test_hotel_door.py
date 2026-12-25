@@ -178,6 +178,29 @@ class HotelDoorTest(unittest.TestCase):
         self.frame[248:265,266] = (167,229,241)
         self.assertFalse(hotel_door.single_tier_bar(self.frame))
 
+    def test_tier_one_bar_at_each_window_size(self):
+        """「难度」后面那一竖的位置随窗口大小变，都是实机量的。旁边还有笔画的是 II、III、IV，暗一些也算。"""
+        gold, dim = (152,222,232), (128,178,186)
+        def bar(*columns, color=gold):
+            for x in columns:
+                self.frame[249:264,x:x+2] = color
+        for name, x in (('1080p',251), ('2K',248), ('4K',245)):
+            for bars, color, single in (((x,), gold, True), ((x-3,x+4), gold, False), ((x-7,x,x+6), gold, False),
+                                        ((x-7,x,x+6), dim, False), ((x-3,), dim, False), ((x+4,), dim, False), ((x-7,), dim, False)):
+                with self.subTest(name, bars=bars, color=color):
+                    self.frame[240:270,230:290] = 0
+                    bar(*bars, color=color)
+                    if color == dim:                      # 只有一竖够亮，别的被缩放压暗了
+                        bar(x)
+                    self.assertEqual(hotel_door.single_tier_bar(self.frame), single)
+            with self.subTest(name, tier='IV'):           # 一竖后面紧跟着 V
+                self.frame[240:270,230:290] = 0
+                bar(x-1)
+                for i in range(15):
+                    for left, width in ((x+3+i//2, 3), (x+17-i//2, 1)):
+                        self.frame[249+i,left:left+width] = gold
+                self.assertFalse(hotel_door.single_tier_bar(self.frame))
+
     def test_tier_one_is_proved_by_its_own_stroke(self):
         self.words[(30,108,395,281)] = ('2/8','进度','720','辉煌岁月层级难度1')
         self.words[(28,235,410,280)] = ('辉煌岁月层级难度',)
