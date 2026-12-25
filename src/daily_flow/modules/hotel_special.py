@@ -23,6 +23,8 @@ MODALS = {
     '住宿激励': '住宿激励可能消耗 60/120 精力，未领取或放弃，请手动处理',
     '客房寻珍': '这是终止结算确认，未提交，请手动处理',
 }
+ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
+HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
 
 
 def stop_reason(frame, task) -> str | None:
@@ -40,7 +42,7 @@ def stop_reason(frame, task) -> str | None:
     if ''.join(_read(frame, task, *BATTLE_TITLE)) == '战斗失败':
         return '旅馆战斗失败，未终止结算或重新挑战'
     if ''.join(_read(frame, task, *SUMMARY_TITLE)) == '住宿中止':
-        return '住宿中止，不视为通关，未退出或重新挑战'
+        return ABORTED
     title = _read(frame, task, *ROOM_TITLE)
     if ''.join(title) in ('商店', '补给商店') and ''.join(_read(frame, task, *SHOP_BUY)) in ('购买','F购买'):
         if modal:
@@ -389,11 +391,13 @@ def phone_dialogue(frame, task, room, *, begun=False):
     - 严格拦截商店/消费/精力/确认弹窗等危险页面。
 
     begun：这间的事件对白已经开始过。玩家自己说话时写的是玩家的名字，事先认不出，也照常推进。
+    room 为 None：对白进行到一半时启动，还不知道房号，左上角是「进度」和一个房号就行。
     """
-    if not room or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
     counter = _read(frame, task, 36, 88, 213, 185)
-    if sorted(counter) != sorted(('进度', f'{room[0]}/{room[1]}')):
+    number = f'{room[0]}/{room[1]}' if room else next((w for w in counter if re.fullmatch('[1-9][0-9]?/[1-9][0-9]?', w)), '')
+    if sorted(counter) != sorted(('进度', number)):
         return None
     # 若当前是商店/终止确认等已知界面，绝不当作随机事件对白点击。
     # 仅在模态框或明确商店/其他选卡页标题出现时拦截；注意 FreeSouvenirTests 夹具默认放了 '纪念品选择'
@@ -606,6 +610,14 @@ def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
     if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
         return '保留进度', (210, 898)
     return None
+
+
+def pause_elsewhere(frame, task):
+    """暂停页出来了，上面却没有「保留进度」：不是旅馆里的战斗。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or '暂停中' not in ''.join(_read(frame, task, 40, 40, 380, 160)):
+        return False
+    rows = ''.join(_read(frame, task, 100, 600, 360, 1030))
+    return '继续' in rows and not re.search('保留|进度', rows)
 
 
 ABORT_EXIT = ('退出住宿中止结算', (795, 989))

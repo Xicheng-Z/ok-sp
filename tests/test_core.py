@@ -36,6 +36,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(config['windows']['exe'], ['test.EXE'])
         self.assertFalse(config['windows']['start_exe'])
         self.assertFalse(config['custom_tasks'])
+        self.assertTrue(config['plugin'])
+        self.assertFalse(build_config('test.exe', diagnostics=True)['plugin'])
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [['src.tasks.FramePumpTask', 'FramePumpTask'],
                                                    ['src.tasks.AssistTask', 'CombatAssist'],
@@ -48,6 +50,7 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.CombatTask', 'CombatTask'],
             ['src.tasks.TrainingTask', 'TrainingTask'],
             ['src.tasks.ActivityTask', 'CoffeeTask'],
+            ['src.tasks.ActivityTask', 'CoffeeIdleTask'],
             ['src.tasks.ActivityTask', 'VineTask'],
             ['src.tasks.HotelTask', 'HotelTask'],
             ['src.tasks.BountyTask', 'BountyTask'],

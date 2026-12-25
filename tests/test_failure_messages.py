@@ -66,6 +66,7 @@ def load_activity():
     kit.icon = lambda name: name
     modules = {'ok': ok, 'ok.ui.qt.kit': kit}
     with patch.dict(sys.modules, modules):
+        sys.modules.pop('src.tasks.BaseSPTask', None)
         spec = importlib.util.spec_from_file_location('test_failure_activity', ROOT / 'src/tasks/ActivityTask.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -403,7 +404,8 @@ class CoffeeRunTests(unittest.TestCase):
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID]))
         self.assertIn('· 本轮结束｜已核验：领奖到账画面已核验，共消耗 20 点空闲行程（已核验 1/1 次）｜建议：无需操作', line)
         self.now = 0.
-        self.assertIn('｜已结束：到达结算页，未领奖', self.go(self.task(self.paid_states())))
+        line = self.go(self.task(self.paid_states()))
+        self.assertIn('｜已结束：到达结算页，未领奖｜建议：想接着打下一关，打开「通关后进入下一关」，从营业列表启动', line)
         self.assertEqual(self.shown, [])
 
     def test_coffee_start_names_its_own_reward_before_global_and_broken_files(self):
@@ -895,6 +897,7 @@ SITES = [
     ('modules/activity_nav.py', '活动导航按钮位置异常', None, 'CONFLICT'),
     ('modules/hotel_roster.py', '秒没有进展，停在「', '选人页 20 秒没有进展，停在「上阵2号位（第1排第5个）」。', 'TIMEOUT'),
     ('modules/hotel.py', '没有认出现在停在哪个画面', '没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动。', 'UNRECOGNIZED'),
+    ('modules/hotel.py', '现在这场战斗不在旅馆里', '现在这场战斗不在旅馆里，已停止。请回到大世界再启动。', 'STOPPED'),
     ('modules/coffee_nav.py', '，已停止以免来回横移', '纠偏后咖啡柜台越过正前方（1→2），已停止以免来回横移', 'STOPPED'),
     ('modules/coffee_nav.py', '纠偏后咖啡柜台偏差增大', '纠偏后咖啡柜台偏差增大（1→2），已停止', 'STOPPED'),
     ('modules/coffee_nav.py', '次无进展', '纠偏连续 3 次无进展（1→2），已停止', 'STOPPED'),

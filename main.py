@@ -18,11 +18,14 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src import look
+    if look.wanted(config['config_folder']):  # 选了原版界面就完全不装
+        look.install()
     from src.template_scale import install as install_template_scale
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
-    config['global_configs'] = [ConfigOption(
+    config['global_configs'] = [look.option(), ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
                        '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False},
         config_description={
@@ -66,7 +69,7 @@ def register_tasks(config, *, combat=False, activities=False):
     if combat:
         config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
     elif activities:
-        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
+        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'CoffeeIdleTask', 'VineTask')]
     if combat or activities:  # 只做单项任务，不带实时辅助
         from src.config import ASSIST_TASKS, PAGE_TASKS
         config['onetime_tasks'] += [list(item) for item in PAGE_TASKS]

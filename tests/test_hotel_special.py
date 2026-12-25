@@ -280,6 +280,18 @@ class FreeSouvenirTests(TestCase):
         with patch.dict(self.labels, {(100, 945, 360, 1020): ('返回',)}):
             self.assertIsNone(special.pause_quit_action(self.frame, self.task))
 
+    def test_pause_page_outside_the_hotel_has_no_keep_progress(self):
+        title, rows = (40, 40, 380, 160), (100, 600, 360, 1030)
+        for words, elsewhere in ((('继续', '重新挑战', '退出战斗'), True), (('继续', '保留进度', '退出战斗'), False),
+                                 (('继续', '保留进庋', '退出战斗'), False), ((), False)):    # 字还没出来、读错一个字都不算
+            with self.subTest(words):
+                self.labels.clear()
+                self.labels.update({title: ('暂停中',), rows: words})
+                self.assertIs(special.pause_elsewhere(self.frame, self.task), elsewhere)
+        self.labels[rows] = '继续',
+        self.labels[title] = '设置',
+        self.assertFalse(special.pause_elsewhere(self.frame, self.task))
+
     def test_abort_summary_exit_matches_only_left_exit(self):
         self.labels.clear()
         self.labels.update({

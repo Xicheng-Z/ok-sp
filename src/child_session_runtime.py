@@ -1575,14 +1575,11 @@ def _task_start_page(frame, task):
         return None
     from ok.task.exceptions import FinishedException, TaskDisabledException
     try:
-        from src.daily_flow.modules.pc_ui import read_pc
-        view = read_pc(frame, task, features, 'roam')
+        return task.main_page(frame)
     except (FinishedException, TaskDisabledException):
         raise
     except Exception:
         return None
-    from src.daily_flow.modules.reward_ui import HOME, MENU
-    return view.page if view.page in (HOME, MENU) else None
 
 
 def maybe_enter_title_for_executor(executor, f10):

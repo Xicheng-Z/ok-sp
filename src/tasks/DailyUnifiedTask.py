@@ -1,10 +1,11 @@
 """OK 原生一键日常入口：每次点击运行执行一轮。"""
-from ok import BaseTask, og
+from ok import og
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode
+from src.daily_flow import battle_mode, daily_order
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
@@ -31,7 +32,7 @@ def migrate_config(raw, config):
     return training_run.migrate_daily(raw, config)
 
 
-class DailyUnifiedTask(BaseTask):
+class DailyUnifiedTask(BaseSPTask):
     manual_daily = True
 
     def __init__(self, *args, **kwargs):
@@ -62,6 +63,7 @@ class DailyUnifiedTask(BaseTask):
             **gift_plan.DEFAULTS,
             '保存执行报告': True,
             TIMEOUT: 600,
+            daily_order.KEY: [],
         })
         self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
         self.config_type.update(gift_plan.CONFIG_TYPE)
@@ -98,7 +100,7 @@ class DailyUnifiedTask(BaseTask):
                                                   title, DailyTraining.evidence_level,
                                                   note=reason.removeprefix('已跳过，')))
             target = training_run.OFF
-        return [
+        return daily_order.apply([
             EstateModule(),
             estate_assist.EstateAssistModule(),
             MailModule(profiles.get('mail')),
@@ -106,7 +108,7 @@ class DailyUnifiedTask(BaseTask):
             gift.GiftModule(),  # 足迹里有「向任意角色送出1份礼物」，先送再领
             RoamModule(profiles.get('roam')),
             DetectiveModule(profiles.get('detective')),
-        ]
+        ], config)
 
     def check_exit_policy(self):
         if self.executor.exit_event.is_set():
@@ -214,7 +216,8 @@ class DailyUnifiedTask(BaseTask):
         report = orchestrator.run()
         orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
         for skipped in getattr(self, '_build_skips', ()):
-            insert_skipped(report, skipped, DailyTraining.order, orders)
+            order = daily_order.place(training_run.training_options.AUTO, config, DailyTraining.order)
+            insert_skipped(report, skipped, order, orders)
         self.show_results(report)
         try:
             if config.get('保存执行报告', True):
@@ -235,6 +238,7 @@ class DailyUnifiedTask(BaseTask):
             for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS)
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]
+        daily_order.forget(self)
 
     def show_results(self, report):
         # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。

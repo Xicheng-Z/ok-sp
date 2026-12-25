@@ -131,7 +131,7 @@ class UpstreamVineTest(unittest.TestCase):
                 def run():
                     return s.execute_sale(task,native,lease,journal,lambda:(Frame(stage[0]),None),lambda:None,
                               offer=offer,index=0,held=cards,all_offers=lambda *a,**k:[offer],
-                              shop=lambda _:True,clues=lambda frame,task:28 if frame=='paid' else 25,refund=3)
+                              shop=lambda *a:True,clues=lambda frame,task:28 if frame=='paid' else 25,refund=3)
                 if enabled and (not popup or not receipt):
                     with self.assertRaises(RuntimeError):
                         run()

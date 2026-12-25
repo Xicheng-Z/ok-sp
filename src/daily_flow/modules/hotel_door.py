@@ -36,12 +36,18 @@ def parse_progress(words):
 
 def single_tier_bar(frame):
     import numpy as np
-    band = frame[248:265, 241:288, :3]
+    band = frame[248:265, 236:288, :3]
+    low, green = band.min(axis=2), band[:,:,1]
     # 半透明 HUD 后的亮柱会产生竖线。保留浅金色字形及白色高光。
-    bright = ((band.min(axis=2) > 145) & (band[:,:,1] >= 205)).sum(axis=0)
-    columns = np.flatnonzero(bright >= 11)
-    return bool(1 <= len(columns) <= 5 and columns[-1]-columns[0] < 5
-                and 249 <= 241+columns.mean() <= 255 and (bright[19:] < 5).all())
+    bright = (low > 145) & (green >= 205)
+    columns = np.flatnonzero(bright.sum(axis=0) >= 11)
+    # 字距随窗口大小变：这一竖 1080p 在第 252 列，2K 第 249 列，4K 第 246 列。
+    if not (1 <= len(columns) <= 5 and columns[-1]-columns[0] < 5 and 244 <= 236+columns.mean() <= 255):
+        return False
+    # II、III、IV 也有一竖会落在这里，但旁边还有别的笔画，缩放后可能暗一些。
+    strokes = (bright | (low > 120) & (green >= 165) & (green-low >= 35)).sum(axis=0)
+    beside = *strokes[max(0, columns[0]-9):max(0, columns[0]-1)], *strokes[columns[-1]+2:columns[-1]+10]
+    return max(beside) < 5 and bool((bright[:, 24:].sum(axis=0) < 5).all())
 
 
 def double_tier_bar(frame):
