@@ -1,4 +1,6 @@
 """每日送礼：合成画面和假页面，不连接游戏。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,7 +14,8 @@ except ModuleNotFoundError as error:
     np = None
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.journal import NoPendingJournal
+from src.daily_flow.failure import note_cause
+from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 from tests.test_daily_flow_estate import load_task
@@ -435,10 +438,10 @@ class BuyTests(unittest.TestCase):
 class GiveTests(unittest.TestCase):
     PAGE = (3, 12)
 
-    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False):
+    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False, journal=None):
         """owned: 每个格子有几件。taps: 每次点击让「已选」多几件，没写的都是一件；blind 时点过就看不清；
         late 时选完以后又多出一件。pages: 送出后先演一段、再弹出「已获得」，一共几次；home 时演完就回到大世界。"""
-        journal = Mock(begin=Mock(return_value='t'), assert_clear=Mock())
+        journal = journal or Mock(begin=Mock(return_value='t'), assert_clear=Mock())
         run = gift.GiftRun(Mock(), Mock(), Mock(), SimpleNamespace(journal=journal, expired=lambda: False),
                            rules.settings({}))
         cards = tuple(ui.Card((111 + 95*i, 892), True, True) for i in range(len(owned)))
@@ -513,11 +516,15 @@ class GiveTests(unittest.TestCase):
             self.assertEqual((after.today, run.given, len(sent), self.clicks(run, 'blank')), (9, {'甲': 3}, 1, pages))
             journal.confirm.assert_called_once()
 
-    def test_back_in_the_world_counts_as_given(self):
+    def test_back_in_the_world_without_a_receipt_stays_pending(self):
+        """用真的待核记录：看到新的次数才销账，只回到大世界时留着，不算送出，也不再点「赠送」。"""
         for pages in (0, 1):
-            after, run, journal, sent, _ = self.give(None, pages=pages, home=True)
-            self.assertEqual(((after.left, after.today), run.given, len(sent)), ((0, 9), {'甲': 3}, 1))
-            journal.confirm.assert_called_once()
+            for home, after, given in ((False, ui.GiftPage(0, 9, ()), {'甲': 3}), (True, None, {})):
+                with self.subTest(pages=pages, home=home), TemporaryDirectory() as folder:
+                    journal = ActionJournal(Path(folder)/'daily-pending.json', Path(folder)/'estate-pending.txt')
+                    ended, run, _, sent, _ = self.give(after, pages=pages, home=home, journal=journal)
+                    self.assertEqual((run.given, len(sent), journal.has_pending()), (given, 1, home))
+                    self.assertEqual(str(ended) == '点了「赠送」后回到大世界，没看到剩余次数', home)
 
     def test_a_page_that_never_closes_ends_unclear(self):
         error, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=99)
@@ -558,7 +565,11 @@ class GiftModuleTests(unittest.TestCase):
         self.assertEqual(self.run_module(effect=RuntimeError('停'))[0].note, '停')
         for done in ({'given': {'甲': 1}}, {'refused': {'甲': '甲被任务占用'}}):
             self.assertEqual(self.run_module(effect=RuntimeError('停'), **done)[0].note, '停；已送')
-        self.assertEqual(self.run_module(effect=RuntimeError('停'), pending=True)[0].status, ModuleStatus.UNCERTAIN)
+        why = '点了「赠送」后回到大世界，没看到剩余次数'
+        result = self.run_module(effect=RuntimeError(why), given={'甲': 1}, pending=True)[0]
+        self.assertEqual((result.status, result.note),
+                         (ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{why}；已送'))
+        self.assertEqual(note_cause(result.note).reason, why)
 
     def test_a_stopped_round_goes_back_page_by_page(self):
         for places, back, pressed in (([gift.HOME], True, 0), ([None, 'companions', gift.MENU, gift.HOME], True, 3),

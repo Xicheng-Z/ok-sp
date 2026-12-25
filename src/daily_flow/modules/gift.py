@@ -308,22 +308,21 @@ class GiftRun:
             raise RuntimeError('礼物选多了，没有送出')
         return chosen
 
-    def sent(self, page, count):
-        """点过「赠送」以后等到有结果，返回送完的页面。这里只会点掉「已获得」，不会再点「赠送」。
+    def sent(self, page):
+        """点过「赠送」以后等到剩余次数减少，返回送完的页面。这里只会点掉「已获得」，不会再点「赠送」。
 
-        剩余次数减少了才算有结果；演完直接回到大世界时看不到次数，也算送出。
+        只有看到新的次数才算数：回到大世界可能是没送成就退出来了。
         好感升级时要多演约 17 秒，再弹出「已获得」等人点掉，可能不止一页。每点掉一页重新计时。"""
         def result(frame):
             if ui.received(frame, self.task):
                 return 'received'
             after = ui.gift_page(frame, self.task)
-            if after:
-                return after if after.today < page.today else None
-            return HOME if self.place(frame) == HOME else None
+            return after if after and after.today < page.today else None
         for _ in range(6):
-            after = self.wait(result, 40, '没看到剩余次数减少')
-            if after == HOME:
-                return ui.GiftPage(page.left-count, page.today-count, ())
+            after = self.wait(result, 40)
+            if after is None:
+                raise RuntimeError('点了「赠送」后回到大世界，没看到剩余次数' if self.place(self.frame()) == HOME
+                                   else '没看到剩余次数减少')
             if after != 'received':
                 return after
             self.click('blank', ui.BLANK)
@@ -353,7 +352,7 @@ class GiftRun:
         token = journal.begin(plan)
         try:
             self.click('submit', submit)
-            after = self.sent(page, count)
+            after = self.sent(page)
             if (after.today, after.left) != (page.today-count, page.left-count):
                 raise RuntimeError('剩余次数变化不符')
         except Exception as error:
@@ -494,7 +493,7 @@ class GiftModule:
         except RuntimeError as error:
             done = '；' + run.summary() if run and (run.given or run.bought or run.refused) else ''  # 停下前买了、送了什么，谁没送成
             if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '购买或送礼结果不明，已保留待核记录' + done)
+                return result(ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{error}' + done)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:
             monitors = native.hwnd_window.visible_monitors
