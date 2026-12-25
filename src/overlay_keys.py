@@ -114,7 +114,7 @@ class Hotkeys:
             self.logic.since = None
         task = running_task()
         waiting = assisting()
-        if task is not None:
+        if task is not None and getattr(task, 'visible', True):     # 页面上点的导入不算，长按 F10 仍是原来那项
             self.last = task
         elif waiting and not self.stopping:
             self.last = None

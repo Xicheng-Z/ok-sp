@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
 from src.daily_flow.window_retry import UNCLEAR_INPUT
+from src.gacha import PROBLEMS as GACHA_PROBLEMS
 
 # ---- 脱敏。显示、复制和保存共用。 ----
 HIDDEN, HIDDEN_PATH, HIDDEN_DIGITS = '〈已隐藏〉', '〈本地路径〉', '〈数字已隐藏〉'
@@ -169,6 +170,7 @@ SETTINGS = '打开任务设置，改好后再启动'
 RETURN_HOME = '手动回到大世界主界面，再决定是否继续'
 RECONNECT = '等助手重新连上游戏窗口且画面正常后再启动'
 REINSTALL = '完整解压或修复安装后重启助手'
+IMPORT_AGAIN = '回到大世界，再点「一键导入」'
 
 
 @dataclass(frozen=True)
@@ -366,7 +368,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'普攻释放失败，停止战斗任务', _S, '松开普攻时出错', '确认鼠标左键没有被按住，再决定是否继续'),
     (r'重复的画面对象，停止输入', _S, '截图没有更新', RECONNECT),
     (r'战斗窗口或客户区发生变化|战斗设置检查中窗口绑定发生变化|旅馆任务窗口发生变化|历练窗口或客户区变化'
-     r'|历练返回时窗口或客户区变化|历练返回时画面尺寸变化|自动悬赏时窗口或客户区变化', _S, None, RECONNECT),
+     r'|历练返回时窗口或客户区变化|历练返回时画面尺寸变化|自动悬赏时窗口或客户区变化|导入抽卡记录时窗口或客户区变化', _S, None, RECONNECT),
     (r'缺少本地限时战斗模板|单目标战斗模板不完整|战斗预警模板过小|缺少已核验的预警模板：.*'
      r'|缺少简化战斗设置模板，未进入旅馆', _S, '缺少战斗识别模板', REINSTALL),
     (r'限时战斗任务达到总超时|旅馆任务达到总超时', _O, '达到总超时', TOTAL_TIMEOUT),
@@ -448,6 +450,15 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      r'|传送后没有回到大世界|对「.{1,30}」宣战后没有开打|没和「.{1,30}」说上话|线索找齐了，但没有揭晓悬赏目标|战斗失败后点了「复苏」没有反应', _O, None, ''),
     (r'点开的悬赏令和告示板上的名字对不上，已重挑 \d+ 次，没有接', _U, None, '看看告示板上的悬赏，手动接一个后再启动'),
     (r'没有确认接到「.{1,30}」', _O, None, '在悬赏缉录里看一眼接到了没有；接到了就直接再启动'),
+    # 抽卡总结
+    *((re.escape(what), _S, None, todo) for what, todo in GACHA_PROBLEMS.values()),
+    (r'抽卡记录导入完成，新增 \d+ 条', Kind.FINISHED, None, ''),
+    (r'没有认出大世界、主菜单或破幕页，没有读抽卡记录', _U, '没有认出大世界、主菜单或破幕页', IMPORT_AGAIN),
+    (r'主菜单里没找到「破幕」|破幕页上没找到「破幕记录」图标|破幕记录里没有(?:读出 UID|认出正在看的卡池)', _U, None, IMPORT_AGAIN),
+    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
+    (r'「.{1,8}」第 \d+ 页(?:游戏一直提示「网络繁忙」)，这个卡池没有存', _U, None, '过几分钟再点「一键导入」'),
+    (r'「.{1,8}」第 \d+ 页.{1,30}，这个卡池没有存', _U, None, IMPORT_AGAIN),
+    (r'破幕记录里的 UID 前后不一致', _C, None, IMPORT_AGAIN),
     # 历练
     (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, ''),
     (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:低于预留 \d+|不足)，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, ''),
