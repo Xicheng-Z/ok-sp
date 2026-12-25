@@ -190,6 +190,8 @@ def _prompt(frame):
 
 
 def _row(kind):
+    if kind == START:
+        return 0                                          # 沙漏头上写的是「战斗」
     return SHOP if kind == '补给商店' else KIND.index(kind)
 
 

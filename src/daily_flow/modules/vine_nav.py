@@ -32,11 +32,10 @@ def step(frame, task, hit):
     pin = hit('vine_nav_pin', 44, 215, 262, 305, threshold=.76)
     challenge = hit('vine_title', 56, 24, 318, 111, threshold=.82)
     if map_title or pin:
-        loc_ok = bool(hit('vine_nav_location', 1340, 107, 1664, 165))
-        if not loc_ok and callable(getattr(task, 'ocr', None)):
-            from src.daily_flow.ocr import read_region_words
-            loc_ok = read_region_words(frame, task, 1340, 107, 1664, 165) == ('爵区莫戈街临河区',)
-        if hud or challenge or not map_title or not pin or not loc_ok:
+        from src.daily_flow.ocr import PLACE_LINE, region_is
+        if hud or challenge or not map_title or not pin or not (
+                hit('vine_nav_location', 1340, 107, 1664, 165)
+                or region_is(frame, task, PLACE_LINE, '爵区莫戈街临河区')):
             return None
         point = hit('vine_nav_travel', *AREAS['travel'], threshold=.82)
         if (point and 1580 <= point[0] <= 1650 and 973 <= point[1] <= 1003

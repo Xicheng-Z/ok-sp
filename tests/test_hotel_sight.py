@@ -127,6 +127,15 @@ class DoorEyesTests(unittest.TestCase):
         self.assertDoors(look, (sight.START, 1300, 120))
         self.assertTrue(look.here and look.prompt)
 
+    def test_start_device_is_followed_while_walking_to_it(self):
+        for size in SIZES:
+            with self.subTest(size=size):
+                self.setUp(sight.START)
+                door = self.see(view(*unknown_fight(1300, 120, 24), size=size)).doors[0]
+                self.assertDoors(self.see(view(*unknown_fight(1250, 100, 26), size=size), door), (sight.START, 1250, 100))
+                self.setUp(sight.START)                       # 还没有整张认过，只有上一步给的位置
+                self.assertDoors(self.see(view((FIGHT, 1250, 100, 18), size=size), door), (sight.START, 1250, 100))
+
     def test_half_of_the_name_is_enough(self):
         look = self.see(view((ELITE, 560, 320, 17, (LEFT,)), (SHOP, 960, 370, 17, (RIGHT,)), (EVENT, 1450, 330, 17, (LEFT,))))
         self.assertDoors(look, ('精英门', 560, 320), ('补给门', 960, 370), ('事件门', 1450, 330))
