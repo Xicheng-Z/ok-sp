@@ -1205,7 +1205,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             return App(config)
         basic = SimpleNamespace(name="ok-sp")
         with patch("pyappify.is_package_install", return_value=True), \
-             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), \
+             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), patch("src.look.install"), \
              patch("ok.util.GlobalConfig.basic_options", basic), \
              patch("ok.util.GlobalConfig.CREATE_DESKTOP_SHORTCUT", "d"), \
              patch("ok.util.GlobalConfig.CREATE_START_MENU_SHORTCUT", "m"), \

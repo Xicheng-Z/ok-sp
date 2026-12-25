@@ -1,6 +1,15 @@
+import json
 import os
+import socketserver
+import ssl
+import tempfile
 import threading
 import unittest
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler
+from ipaddress import ip_address
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -10,9 +19,66 @@ try:
     from PySide6.QtWidgets import QApplication, QWidget
     from ok.ui.qt.about.UpdateCard import UpdateCard
     from ok.ui.qt.kit import Toast
-    from pyappify import calculate_update_notes, is_greater_version
+    from pyappify import calculate_update_notes, is_greater_version, package_update
 except ImportError:
     UpdateCard = None
+
+
+def https_site(test, address='127.0.0.1'):
+    """本机的更新网站。和 GitHub 一样只发网站证书和中间证书，不发根证书；证书当场生成，用完即删。
+
+    返回网址、根证书文件和收到的请求。address 是证书上写的地址。
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    now = datetime.now(timezone.utc)
+
+    def issue(name, issuer=None, site=False):
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+        signer, signer_key = issuer or (None, key)
+        builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(signer.subject if signer else subject)
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+                   .add_extension(x509.BasicConstraints(ca=not site, path_length=None), critical=True))
+        if site:
+            builder = builder.add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address(address))]), critical=False)
+        return builder.sign(signer_key, hashes.SHA256()), key
+
+    pem = serialization.Encoding.PEM
+    root = issue('ok-sp test root')
+    middle = issue('ok-sp test intermediate', root)
+    site, key = issue('ok-sp test site', middle, site=True)
+    folder = Path(test.enterContext(tempfile.TemporaryDirectory()))
+    (folder / 'root.pem').write_bytes(root[0].public_bytes(pem))
+    (folder / 'site.pem').write_bytes(site.public_bytes(pem) + middle[0].public_bytes(pem) + key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            body = json.dumps({'version': 'v0.0.10', 'full': {'file': 'full.zip', 'sha256': '0' * 64, 'size': 1}}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / 'site.pem')
+    server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05})
+    thread.start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(thread.join)
+    test.addCleanup(server.shutdown)
+    return f'https://127.0.0.1:{server.server_address[1]}', folder / 'root.pem', requests
 
 
 @unittest.skipIf(UpdateCard is None, '需要 OK 和 Qt')
@@ -41,13 +107,14 @@ class UpdateNoticeTests(unittest.TestCase):
         self.executor = SimpleNamespace(paused=False, onetime_tasks=[], trigger_tasks=[], current_task=None,
                                         start=Mock(), stop_current_task=Mock(), pause=Mock())
         self.enterContext(patch('ok.og', SimpleNamespace(executor=self.executor)))
+        self.addCleanup(urllib.request.install_opener, None)
         update_notice.install(window)
 
     def wait_for(self, action):
         action()
         for thread in threading.enumerate():
             if thread.name == 'pyappify-update':
-                thread.join(3)  # 后台线程结束时，该通知的都已排进队列，再一次处理完
+                thread.join(30)  # 后台线程结束时，该通知的都已排进队列，再一次处理完
         self.app.processEvents()
         self.assertFalse(self.card._busy)
 
@@ -133,6 +200,77 @@ class UpdateNoticeTests(unittest.TestCase):
         assist.enabled = False
         self.wait_for(self.card.update_button.click)
         self.api.update_to_version.assert_called_once_with('v0.0.10', exit_event=self.card.exit_event)
+
+    def update_from(self, url, *, windows, bundled):
+        """点「更新」，让 PyAppify 真的去这个网址读更新索引。windows 和 bundled 是两处根证书。返回框架收到的结果。"""
+        package = {'version': 'v0.0.9', 'index_name': 'update.json',
+                   'update': {'sources': [{'type': 'github', 'repo': 'Xicheng-Z/ok-sp'}]}}
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.api.update_to_version = lambda version, exit_event: package_update._package_plan(folder, package, version, 5)
+        results = []
+        self.card._update_finished.connect(results.append)
+        self.check()
+        installed = [(ssl.PEM_cert_to_DER_cert(root.read_text()), 'x509_asn', True) for root in windows]
+        urllib.request.install_opener(None)
+        with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), patch.dict(os.environ, no_proxy='*'), \
+                patch('ssl.enum_certificates', new=lambda store: installed if store == 'ROOT' else []), \
+                patch('certifi.where', return_value=bundled) as self.bundle:
+            self.wait_for(self.card.update_button.click)
+        return results[-1]
+
+    def test_bundled_roots_fill_in_for_one_windows_lacks(self):
+        url, root, requests = https_site(self)
+        with self.assertLogs('ok', 'WARNING') as logged:
+            successful, value = self.update_from(url, windows=[], bundled=root)
+        self.assertTrue(successful, value)
+        self.assertEqual(requests, ['/update.json'])
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn('unable to get local issuer certificate', logged.output[0])
+        self.assertTrue(self.card.download_button.isHidden())
+        self.assertIsNone(urllib.request._opener)  # 下次点会重新读证书和代理设置
+
+    def test_roots_already_in_windows_need_no_second_try(self):
+        url, root, requests = https_site(self)
+        successful, value = self.update_from(url, windows=[root], bundled=root)
+        self.assertTrue(successful, value)
+        self.assertEqual(requests, ['/update.json'])
+        self.bundle.assert_not_called()
+
+    def test_wrong_certificate_is_refused_and_explained(self):
+        _, other, _ = https_site(self)
+        for case, address, trusted in (('没人认识的根证书', '127.0.0.1', False), ('别的网站的证书', '127.0.0.2', True)):
+            with self.subTest(case):
+                url, root, requests = https_site(self, address)
+                roots = [root if trusted else other]
+                with self.assertLogs('ok', 'ERROR') as logged:
+                    successful, _ = self.update_from(url, windows=roots, bundled=roots[0])
+                self.assertFalse(successful)
+                self.assertEqual(requests, [])
+                self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
+                self.assertNotIn('SSL', self.card.status_label.text())
+                self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
+                self.assertIn('CERTIFICATE_VERIFY_FAILED', logged.output[-1])
+        self.assertFalse(self.card.download_button.isHidden())
+        with patch('ok.ui.qt.about.UpdateCard.QDesktopServices') as desktop:
+            self.card.download_button.click()
+        self.assertEqual(desktop.openUrl.call_args.args[0].toString(), update_notice.RELEASES)
+
+    def test_other_errors_keep_their_text(self):
+        self.check()
+        self.api.update_to_version.side_effect = RuntimeError('HTTP Error 404')
+        with self.assertLogs('ok', 'ERROR'):
+            self.wait_for(self.card.update_button.click)
+        self.api.update_to_version.assert_called_once()
+        self.assertIn('HTTP Error 404', self.card.status_label.text())
+        self.assertFalse(self.card.notes_edit.text())
+
+    def test_manual_check_is_tried_again_and_explained_too(self):
+        self.api.get_version_list.side_effect = RuntimeError('[SSL: CERTIFICATE_VERIFY_FAILED]')
+        with self.assertLogs('ok', 'ERROR'):
+            self.wait_for(self.card.check_button.click)
+        self.assertEqual(self.api.get_version_list.call_count, 2)
+        self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
+        self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
 
     def test_launcher_or_checkout_does_not_fetch(self):
         self.api.is_package_install.return_value = False
