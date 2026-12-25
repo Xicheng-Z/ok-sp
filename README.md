@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.37 正式版" src="https://img.shields.io/badge/stable-v0.0.37-238636">
+  <img alt="v0.0.38 正式版" src="https://img.shields.io/badge/stable-v0.0.38-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -30,19 +30,21 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.37 正式版
+### OK-SP v0.0.38 正式版
 
-[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.37/ok-sp-win32-Windows-full-v0.0.37.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.37)
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.38/ok-sp-win32-Windows-full-v0.0.38.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.38)
 
-### 旧版 v0.0.33 网盘下载
+### v0.0.38 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/796e3aef804b) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1Ya26YE4gIcwUilZ0oNEgTw) | `4gxp` |
-| [迅雷云盘](https://pan.xunlei.com/s/VP9MIPKtEh9ybKczME4GjALpA1?pwd=9y5t) | `9y5t` |
+| [夸克网盘](https://pan.quark.cn/s/f1d75de840de) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1Ce20s4oyqx4-xmbfmigE9A) | `fyy5` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9iDri90mIXYJtXjDNf6UObA1?pwd=idf8) | `idf8` |
 
 任选一个网盘下载 ZIP，完整解压后双击 `ok-sp.exe`。请勿直接在压缩包内运行。
+
+便携包 SHA-256 为 `ed763f6a992ccf01802f384ba680108460f98496fd6d6762bfa3411ff5fc5bc7`。
 
 ### 其他下载方式
 
@@ -95,6 +97,12 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 - **抽卡总结**：在左侧「抽卡总结」页点「一键导入」，自动打开游戏里的「破幕记录」逐页读取，看每个卡池离保底还差几抽、每个五星用了多少抽，也可以保存成图片。开始前让游戏停在大世界。导入时不破幕，不花任何东西，记录只存在本机。游戏里只能查到最近半年的记录，导入过的会一直留着。国际服还没有试过。
 
 > 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图会模糊左下 UID 区域，画面有留边时可能遮挡不全。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
+
+## 创意工坊
+
+在左侧「创意工坊」按名称、作者、标签或分享码查找插件。随包示例可以离线安装。登录后可收藏、订阅和评分。点「分享作品」前往[工坊网站](https://ok-sp-workshop.3131763179.workers.dev/)投稿，点「管理已安装」可从 ZIP 或 GitHub 导入、检查更新或删除插件。
+
+**插件会以助手的权限执行 Python 代码，请只安装可信来源。** 安装前请查看作者、版本和源码，按提示确认。更新或删除后按提示重启。详见[安装与投稿说明](docs/workshop.md)。
 
 ## 反馈与开发
 

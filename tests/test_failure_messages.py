@@ -404,7 +404,8 @@ class CoffeeRunTests(unittest.TestCase):
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID]))
         self.assertIn('· 本轮结束｜已核验：领奖到账画面已核验，共消耗 20 点空闲行程（已核验 1/1 次）｜建议：无需操作', line)
         self.now = 0.
-        self.assertIn('｜已结束：到达结算页，未领奖', self.go(self.task(self.paid_states())))
+        line = self.go(self.task(self.paid_states()))
+        self.assertIn('｜已结束：到达结算页，未领奖｜建议：想接着打下一关，打开「通关后进入下一关」，从营业列表启动', line)
         self.assertEqual(self.shown, [])
 
     def test_coffee_start_names_its_own_reward_before_global_and_broken_files(self):

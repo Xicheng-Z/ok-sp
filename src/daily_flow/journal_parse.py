@@ -84,7 +84,7 @@ def is_vine_shop_record(record) -> bool:
 
 
 def is_coffee_reward_record(record) -> bool:
-    """咖啡工坊 20 行程领奖记录（可迁移到咖啡作用域）。"""
+    """咖啡工坊领奖记录（可迁移到咖啡作用域）。"""
     return (isinstance(record, dict) and record.get('module_id') == 'coffee'
             and record.get('action_id') == 'coffee_reward'
             and record.get('expected_page') == 'result'

@@ -147,7 +147,7 @@ class LayoutTests(unittest.TestCase):
                          ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）', '自动悬赏',
                           '自动刷狼人（实验）'])
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
-        self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取消耗 20 点行程。')
+        self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取按关卡消耗 4～20 点行程。')
         self.assertEqual(vine.config_description['领取次数'], '0 不领奖，每次领取消耗 5 点行程。')
         self.assertIn('不可撤销', vine.config_description['E_s 自动出售知情者换卡'])
         self.assertIn('不刷新', vine.config_description['使用秘密线索升级牌型'])

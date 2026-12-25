@@ -1792,7 +1792,7 @@ class PendingRecordsOffscreenTests(Fixture):
         dialog.select_record('daily-pending-coffee.json')
         seen = self.answer_box(dialog, button=CANCEL)
         self.assertEqual(seen['buttons'], [ARCHIVE, CANCEL])  # 不是系统自带的 Yes / No
-        for part in ('咖啡工坊 20 行程领奖记录', 'coffee:coffee_reward', 'daily-pending-coffee.json',
+        for part in ('咖啡工坊领奖记录', 'coffee:coffee_reward', 'daily-pending-coffee.json',
                      '归档后解除的保护', '锁定咖啡、骑术、红藤和刷狼人消耗空闲行程的领奖', ARCHIVE_DIR_NAME, '不代表到账',
                      '不会领取、重跑或计入已核验'):
             self.assertIn(part, seen['text'])
@@ -2269,7 +2269,7 @@ class RecoveryOffscreenTests(Fixture):
         message = self.message(self.journal.coffee_reward())
         prompt = self.prompt(message)
         text = self.prompt_text(prompt)
-        self.assertIn('咖啡工坊 20 行程领奖记录', text)
+        self.assertIn('咖啡工坊领奖记录', text)
         self.assertIn('coffee:coffee_reward', text)
         self.assertIn('2026-12-19', text)
         self.assertIn('影响', text)

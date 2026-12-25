@@ -357,6 +357,9 @@ class FlowTests(unittest.TestCase):
                     _check_binding=lambda: None, size=(1920, 1080), hwnd_window=window, target=7)
         info = {}
         task = NS(info_set=info.__setitem__, sleep=game.sleep, next_frame=game.next_frame,
+                  in_world=lambda frame, mode: frame.place == HOME,
+                  in_menu=lambda frame, mode: frame.place == MENU,
+                  main_page=lambda frame, mode: frame.place if frame.place in (HOME, MENU) else None,
                   executor=NS(feature_set=None, method=NS(hwnd_window=window)))
         order = importer.Order(self.store, lambda *said: (seen if seen is not None else []).append(said))
         screens = dict(
@@ -368,7 +371,6 @@ class FlowTests(unittest.TestCase):
         gate = lambda: NS(accept=lambda frame, *_, **__: frame)
         with patch.multiple(importer.ui, **screens), patch.multiple(
                 importer, FrameGate=gate, check_key_runtime=lambda task: None, monotonic=lambda: game.now,
-                read_pc=lambda frame, *_: NS(page=frame.place),
                 menu_entry=lambda frame, task: frame.place == importer.SECOND):
             try:
                 told, error = importer.GachaRun(task, native, NS(assert_valid=lambda: None), order).run(), None

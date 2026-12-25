@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 try:
     import numpy as np
+    from src.daily_flow.modules.reward_ui import MENU
     from src.daily_flow.modules import gift, gift_plan as rules, gift_ui as ui
 except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
@@ -511,7 +512,7 @@ class GiveTests(unittest.TestCase):
             scene -= bool(sent and pages)
             return bool(sent and pages and scene <= 0)
         run.frame, run.click = Mock(), Mock(side_effect=click)
-        run.place = lambda frame: gift.HOME if home and sent and not pages else None
+        run.task.in_world = lambda frame, mode: bool(home and sent and not pages)
         before = ui.GiftPage(*self.PAGE, cards)
         with patch.object(ui, 'picked', picked), patch.object(ui, 'read', read), \
                 patch.object(ui, 'gift_page', lambda *_: before if not sent else None if pages else after), \
@@ -612,8 +613,18 @@ class GiftModuleTests(unittest.TestCase):
                          (ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{why}；已送'))
         self.assertEqual(note_cause(result.note).reason, why)
 
+    def test_leave_waits_for_menu_then_world_without_reading_companions(self):
+        task = Mock()
+        run = gift.GiftRun(task, Mock(), Mock(), Mock(), rules.settings({}))
+        run.frame = Mock(side_effect=[None, MENU, MENU, gift.HOME, gift.HOME])
+        task.main_page.side_effect = lambda frame, mode: frame
+        with patch.object(ui, 'companion') as companion:
+            run.leave()
+            companion.assert_not_called()
+        self.assertEqual(run.native.send_reward_esc.call_count, 2)
+
     def test_a_stopped_round_goes_back_page_by_page(self):
-        for places, back, pressed in (([gift.HOME], True, 0), ([None, 'companions', gift.MENU, gift.HOME], True, 3),
+        for places, back, pressed in (([gift.HOME], True, 0), ([None, 'companions', MENU, gift.HOME], True, 3),
                                       ([None]*9, False, 8), ([None, RuntimeError('按住 F10')], False, 1)):
             run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings({}))
             run.wait, run.back = Mock(side_effect=places), Mock()
