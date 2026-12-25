@@ -319,13 +319,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return '确认' + kind, hotel_special.CHOICE_CONFIRM
         return None
 
+    def supply_room():
+        """这间是不是补给房，不知道时返回 None。打过、选过牌的不是：大厅里补给门的标记挂得低，光看画面会当成商人。"""
+        return True if in_shop_room else False if run.sent or run.room in receipt.won else None
+
     def exit_visible(frame, raw):
         # 没读到选门提示时，只有选完牌或在补给房里才去找门。
         shop = in_shop_room or shop_wait
         picked = run.sent & {'确认催化剂', '确认礼宾卡', '确认纪念品'}
         if not (shop or picked) or run.pending_card or run.provisional or raw != run.room or raw[0] >= raw[1]:
             return False
-        look = DoorEyes(lambda: frame, task)()
+        look = DoorEyes(lambda: frame, task, shop=supply_room())()
         # 门名压在任务栏上时提示和门都读不到。这间已经打完、等一会儿也没有别的页面，就去找门。
         done = shop or run.sent & {'旅馆战斗', '电话开启随机事件'}
         return look.here and bool(look.doors or done and monotonic()-changed > QUIET_SECONDS)
@@ -346,8 +350,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         nonlocal halted, passes
         onward = run.room and (run.room[0]+1, run.room[1])
         if halted is None or monotonic()-changed > 10:
-            halted = (DoorEyes(lambda: sample()[0], task, ahead=lambda frame: hotel_door.counter(frame, task) == onward),
-                      DoorWalker())
+            halted = (DoorEyes(lambda: sample()[0], task, shop=supply_room(),
+                               ahead=lambda frame: hotel_door.counter(frame, task) == onward), DoorWalker())
             passes += 1
         eyes, walker = halted
 
