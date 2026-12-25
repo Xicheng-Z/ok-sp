@@ -15,13 +15,16 @@ LOOSE, MOST = .009, .3      # 零散的动格、全部动格超过这个比例�
 HORIZON = 48, 64            # 地平线在第几行：镜头往下看 2～9 度
 TALL = 1.3, 3.6             # 门洞高是镜头离地高度的几倍：房门约 1.7，厂房大门约 3.4
 SURE, MAYBE = .75, .5       # 录像里开着的门多在 .85 以上，别的东西最高 .6
+EACH = .1                   # 每相邻两张之间，三条边上都有这么多在动：门洞最少 .16，刚灭的火、刚消失的字最多 .08
 SHOTS = 3, 5                # 至少、最多用几张
 NEARBY = 66                 # 补给房不大，门洞底边都在这一行以下；商人的上半身在动，底边在这以上
 BLIND = ((0, 0, 46, 44), (62, 34, 103, ROWS), (0, 60, 76, ROWS),            # 左上角的字；人物；小窗和队伍
          (212, 0, COLS, 11), (75, 0, 165, 15), (190, 48, 227, 55))          # 右上角的按键；顶上的提示；「入住招待券 x220」
 BAR = 103, 66, 180, 76      # F 提示
 WIDE = 4, 5, 6, 7, 8, 10, 12, 14, 17, 20, 24, 29, 35, 42
-SIZES = [(w, h) for w in WIDE for h in sorted({max(6, round(w*k)) for k in (.6, .75, .95, 1.2, 1.5, 1.8, 2.1, 2.5)}) if h <= 76]
+# 大的上半截常被挡住，厂房大门又宽，高矮都要试。窄的一定是瘦高的；墙上发紫光的吊环是圆的，不是门
+SIZES = [(w, h) for w in WIDE for h in sorted({round(w*k) for k in (.6, .75, .95, 1.2, 1.5, 1.8, 2.1, 2.5)})
+         if 10 <= h <= 76 and (w >= 17 or h >= 1.7*w)]
 
 
 class Gate(NamedTuple):
@@ -51,7 +54,14 @@ def _loose(cells, known):
     return (cells & (near <= 4)).sum()/known.sum()
 
 
-def _frames(cells, known):
+def _lively(steps, known, x, t, r, b):
+    """左、右、下三条边在每相邻两张之间都在动。火灭了、字消失了只动一次，不是门洞。"""
+    edge = known[t:b, x:r].copy()
+    edge[:-2, 2:-2] = False
+    return all(step[t:b, x:r][edge].mean() >= EACH for step in steps)
+
+
+def _frames(cells, known, steps=()):
     """各种大小、各处的长方形里最像门洞的：(分数, 左, 上, 右, 下)，按格算，好的在前。
 
     左、右、下三条边都在动，外面一圈不动，里面动不动都行。有一条边看不到时，另外两条要更像。"""
@@ -90,10 +100,11 @@ def _frames(cells, known):
         outside = np.maximum(outside, .7*flat(up, np.maximum(t-2, 0), 0))
         score = np.where(count == 3, np.minimum(mean, least+.2), np.where((count == 2) & (least >= .75), mean-.1, -1))
         score = score+.1*flat(below, t, .5)-.7*outside+.002*h               # 上边也在动更像；一样像时要大的
-        for i in np.argpartition(-score, 5, axis=None)[:5].tolist():
+        for i in np.argpartition(-score, 9, axis=None)[:9].tolist():
             row, col = divmod(i, score.shape[1])
-            if score[row, col] > MAYBE:
-                found.append((float(score[row, col]), int(x[col]), int(t[row]), int(r[col]), int(b[row])))
+            box = int(x[col]), int(t[row]), int(r[col]), int(b[row])
+            if score[row, col] > MAYBE and _lively(steps, known, *box):
+                found.append((float(score[row, col]), *box))
     return sorted(found, reverse=True)
 
 
@@ -101,7 +112,7 @@ class Gates:
     """站着不动时每张画面给它一次，返回看准的门洞，近的在前；None 表示要再给一张才说得准。镜头转过就从头来。"""
 
     def __init__(self):
-        self.shots, self.cells = [], None
+        self.shots, self.steps, self.cells = [], [], None
         self.best = 0.                      # 最像的一处多像，写日志用
         self.steady = True
 
@@ -115,12 +126,13 @@ class Gates:
         if cells and (_loose(cells[-1], known) > LOOSE or cells[-1].sum() > MOST*known.sum()):
             self.steady, self.shots = False, []
         if not self.shots:
-            self.shots, self.cells = [shot], np.zeros((ROWS, COLS), bool)
+            self.shots, self.steps, self.cells = [shot], [], np.zeros((ROWS, COLS), bool)
             return None
         self.shots = (self.shots+[shot])[-SHOTS[1]:]
+        self.steps.append(cells[-1])
         self.cells = np.logical_or.reduce([self.cells, *cells])
         gates = []
-        for score, x, y, r, b in _frames(self.cells & known, known):
+        for score, x, y, r, b in _frames(self.cells & known, known, self.steps):
             if (not near or b >= NEARBY) and all(r <= g[1] or x >= g[3] for g in gates):
                 gates.append((score, x, y, r, b))
         self.best = max((g[0] for g in gates), default=0.)

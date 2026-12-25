@@ -87,6 +87,27 @@ class GatesTest(unittest.TestCase):
                     return image
                 self.assertFalse(self.watch(draw)[-1])
 
+    def test_glowing_ring_on_the_wall_is_not_a_door(self):
+        """门旁边常挂着吊环，紫光一直在转；离得远时也在地平线附近。"""
+        for size in (32, 40, 64, 88):
+            with self.subTest(size=size):
+                def draw(n, rng):
+                    image = room()
+                    cv2.ellipse(image, (1168, 440-size//2), (size//2,)*2, 0, 0, 360, (255, 90+int(rng.integers(120)), 120), -1)
+                    return image
+                self.assertFalse(self.watch(draw)[-1])
+
+    def test_what_changes_only_once_is_not_a_door(self):
+        """火灭了、字消失了、对话框收起、门刚打开：那一处只变一次，前后都不动。"""
+        for gone in (True, False):
+            with self.subTest(gone=gone):
+                def draw(n, rng):
+                    image = room()
+                    if (n == 0) == gone:
+                        film(image, np.random.default_rng(3), DOOR)
+                    return image
+                self.assertFalse(any(self.watch(draw)))
+
     def test_merchant_in_the_supply_room_is_not_a_door(self):
         """她站着时只有上半身在动，底边离地面很远；补给房不大，门的底边都在画面更下面。"""
         body = (1180, 300, 1260, 500)
