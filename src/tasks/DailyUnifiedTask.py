@@ -1,5 +1,6 @@
 """OK 原生一键日常入口：每次点击运行执行一轮。"""
-from ok import BaseTask, og
+from ok import og
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -31,7 +32,7 @@ def migrate_config(raw, config):
     return training_run.migrate_daily(raw, config)
 
 
-class DailyUnifiedTask(BaseTask):
+class DailyUnifiedTask(BaseSPTask):
     manual_daily = True
 
     def __init__(self, *args, **kwargs):

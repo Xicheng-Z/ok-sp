@@ -404,8 +404,9 @@ class FlowTests(unittest.TestCase):
             run.guard()
             game.now += game.lag
             return game
-        page = lambda *_: NS(page=game.place() if game.page in ('world', 'menu') else None)
-        stubs = [(bounty, dict(monotonic=lambda: game.now, read_pc=page, walk_to=game.walk, Eyes=Mock(), run_combat=game.combat)),
+        task.main_page = lambda *_: game.place() if game.page in ('world', 'menu') else None
+        task.in_world = lambda *_: game.page == 'world'
+        stubs = [(bounty, dict(monotonic=lambda: game.now, walk_to=game.walk, Eyes=Mock(), run_combat=game.combat)),
                  (bounty.BountyRun, dict(frame=frame, guard=lambda run: game.check())), (ui, game.readers()), (bounty.story, game.talking())]
         with ExitStack() as patches:
             for owner, names in stubs:

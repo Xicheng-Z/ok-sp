@@ -66,6 +66,7 @@ def load_activity():
     kit.icon = lambda name: name
     modules = {'ok': ok, 'ok.ui.qt.kit': kit}
     with patch.dict(sys.modules, modules):
+        sys.modules.pop('src.tasks.BaseSPTask', None)
         spec = importlib.util.spec_from_file_location('test_failure_activity', ROOT / 'src/tasks/ActivityTask.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
