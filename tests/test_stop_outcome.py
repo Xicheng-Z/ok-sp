@@ -1191,7 +1191,8 @@ class KnownTextTests(unittest.TestCase):
         'daily_flow/modules/vine.py': (), 'daily_flow/modules/vine_nav.py': (), 'daily_flow/modules/vine_roles.py': (),
         'daily_flow/modules/vine_reward.py': (), 'daily_flow/modules/vine_shop.py': (), 'daily_flow/modules/vine_sale.py': (),
         'daily_flow/modules/coffee_reward.py': (), 'daily_flow/modules/marker_walk.py': (),
-        'daily_flow/modules/bounty.py': ('finish',), 'daily_flow/modules/street_hunt.py': ('finish',),
+        'daily_flow/modules/bounty.py': ('finish',), 'daily_flow/modules/estate_assist.py': (),
+        'daily_flow/modules/street_hunt.py': ('finish',),
         'tasks/StreetHuntTask.py': ()}
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
