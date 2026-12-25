@@ -54,7 +54,7 @@ def _full_notice(frame, task, category):
 
 
 def _shop(hit):
-    return (hit('vine_shop', 342, 192, 677, 298)
+    return (hit('vine_shop', 342, 192, 677, 298, threshold=.84)
             and hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
             and hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
             and hit('vine_shop_ledger', 279, 15, 355, 104)
@@ -241,7 +241,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 rejected_settled = rejected
                 continue
             x, y = offer.slot
-            empty = hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y)
+            empty = hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y, threshold=.78)
             available = bool(empty) and not hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
             if offer.category in ('white', 'red'):
                 owned = _owned_count(frame, task, offer.category)

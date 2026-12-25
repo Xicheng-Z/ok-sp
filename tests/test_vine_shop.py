@@ -304,6 +304,42 @@ class VineShopTest(unittest.TestCase):
         self.assertEqual(self.task.vine_hand_count, 9)
         self.assertFalse(self.journal.has_pending())
 
+    def test_shop_header_and_empty_slot_use_4k_thresholds(self):
+        seen = {}
+
+        def hit(name, x, y, r, b, threshold=.9):
+            seen[name] = threshold
+            if name == 'vine_notice':
+                return None
+            if name == 'vine_shop':
+                return (500, 240) if threshold <= .84 else None
+            if name in self.marks:
+                return (1, 1)
+            if self.phase == 'empty' and name == 'vine_shop_empty' and (x, y) in ((592, 522), (1132, 522)):
+                return (x + 100, 623) if threshold <= .78 else None
+            if name == 'vine_shop_buy' and self.phase == 'empty':
+                return None
+            return {('vine_shop_flush', 582, 492): (740, 542), ('vine_shop_cost3', 786, 672): (823, 697),
+                    ('vine_shop_buy', 851, 672): (894, 697)}.get((name, x, y))
+
+        self.phase = 'offer'
+        self.assertTrue(self.shop._shop(hit))
+        self.assertEqual(seen.get('vine_shop'), .84)
+        self.assertFalse(self.shop._shop(lambda name, *a, **kw: None if name == 'vine_shop' else hit(name, *a, **kw)))
+
+        offer = self.shop.Offer('同族', (15, 3), 30, (0, 222), (894, 697), name='同心拉格')
+        stream = iter([('empty', 27), ('empty', 27)])
+
+        def read():
+            self.phase, self.balance = next(stream)
+            return self.frame, hit
+
+        bought, updated = self.shop._buy_one(self.task, self.native, self.lease, self.journal, read, lambda: None, offer, set())
+        self.assertTrue(bought)
+        self.assertEqual(updated, {})
+        self.assertEqual(seen.get('vine_shop_empty'), .78)
+        self.native.click_client.assert_called_once()
+
 
 class VineShopPendingScopeTest(unittest.TestCase):
     def test_old_shop_record_unblocks_other_modules_but_never_replays_same_shop(self):

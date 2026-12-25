@@ -61,6 +61,10 @@ class 地产前台键鼠(只读):
         from src.estate_live import LiveInput
         return self._new_input(LiveInput)
 
+    def background_input(self):
+        from src.estate_live import LiveInput
+        return self._new_input(lambda capture, refresh=False: LiveInput(capture, refresh=refresh, background=True))
+
     def estate_input(self):
         from src.estate_input import EstateInput
         return self._new_input(EstateInput)
