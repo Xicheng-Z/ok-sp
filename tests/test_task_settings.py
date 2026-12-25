@@ -345,6 +345,14 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
 
+    def test_hotel_difficulty_default_and_saved_choices(self):
+        self.assertEqual(self.load('HotelTask').config['旅馆难度'], '最低')
+        for mode in ('最低', '最高', '最高-X', '难度 IV'):
+            self.write('HotelTask', {'旅馆难度': mode, 'X（降低档数）': 3})
+            task = self.load('HotelTask')
+            self.assertIn(mode, task.config_type['旅馆难度']['options'])
+            self.assertEqual((task.config['旅馆难度'], task.config['X（降低档数）']), (mode, 3))
+
     def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
         key = '领取旅馆免费奖励'
         self.write('HotelTask', {'刷取次数': 2})
@@ -539,6 +547,16 @@ class OffscreenFormTests(unittest.TestCase):
                 form.update_config()
                 self.assertEqual(self.visible(form), shown)
                 self.assertTrue(row.title_label.text().endswith('▸'))
+
+    def test_hotel_offset_only_for_highest_minus(self):
+        task, form = self.form('HotelTask')
+        combo = form.config_widget_by_key['旅馆难度'].combo_box
+        options = ['最低', '难度 I', '难度 II', '难度 III', '难度 IV', '难度 V', '最高', '最高-X']
+        self.assertEqual(task.config_type['旅馆难度']['options'], options)
+        for index in reversed(range(len(options))):
+            combo.setCurrentIndex(index)
+            self.assertEqual('X（降低档数）' in self.visible(form), options[index] == '最高-X')
+            self.assertEqual(task.config['旅馆难度'], options[index])
 
     def test_tooltips_reach_rows(self):
         task, form = self.form('VineTask')
