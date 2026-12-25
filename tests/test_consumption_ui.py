@@ -10,9 +10,26 @@ HAS_QT = importlib.util.find_spec('PySide6') is not None
 
 if HAS_QT:
     from PySide6.QtWidgets import QApplication, QWidget
-    from PySide6.QtCore import Signal
+    from PySide6.QtCore import QCoreApplication, QEvent, Signal
     from types import SimpleNamespace
     from src import consumption_ui
+
+
+def _dispose_widgets(*widgets):
+    """销毁本测试创建的离屏控件并清空延迟删除队列。
+
+    离屏 Qt 不运行事件循环；如果控件留到后续测试的嵌套 exec() 里才执行
+    DeferredDelete，PySide 会在那里崩溃。每个用例结束时自己收尾。
+    """
+    from shiboken6 import isValid
+    for widget in widgets:
+        if widget is not None and isValid(widget):
+            widget.close()
+            widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
 
 
 @unittest.skipUnless(HAS_QT, '需要 PySide6')
@@ -21,6 +38,12 @@ class InlineTrainingPlanEditorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        self._widgets = []
+
+    def tearDown(self):
+        _dispose_widgets(*reversed(self._widgets))
+
     def make_editor(self, mode, *, count='[]', all_='[]', rate=cp.RATE_AUTO, form=None):
         class Task:
             pass
@@ -28,6 +51,7 @@ class InlineTrainingPlanEditorTests(unittest.TestCase):
         task.config = {cp.TRAIN_MODE_KEY: mode, cp.RATE_KEY: rate,
                        cp.TRAIN_COUNT_PLAN_KEY: count, cp.TRAIN_ALL_PLAN_KEY: all_}
         editor = consumption_ui.InlineTrainingPlanEditor(task, form)
+        self._widgets.append(editor)
         return task, editor
 
     def test_count_rows_select_category_target_and_budget_in_place(self):
@@ -101,6 +125,7 @@ class InlineTrainingPlanEditorTests(unittest.TestCase):
             value_changed = Signal(object)
 
         mode_box = ModeBox()
+        self._widgets.append(mode_box)
         form = SimpleNamespace(config_widget_by_key={cp.TRAIN_MODE_KEY: mode_box})
         task, editor = self.make_editor(cp.MODE_COUNT, form=form)
         editor.add_row()
@@ -141,6 +166,12 @@ class InlineTrainingPlanEditorTests(unittest.TestCase):
 class ConsumptionWiringTests(unittest.TestCase):
     D0, D1 = '永恒与瞬息', '告别与焚毁'
 
+    def setUp(self):
+        self._widgets = []
+
+    def tearDown(self):
+        _dispose_widgets(*reversed(self._widgets))
+
     def test_first_open_window_has_room_for_inline_plan_rows(self):
         from src.config import build_config
         size = build_config('x.exe')['gui']['window_size']
@@ -176,6 +207,7 @@ class ConsumptionWiringTests(unittest.TestCase):
                                      for key in cp.WEEK_COUNT_KEYS.values()}
         self.assertTrue(consumption_ui.install_weekly_total_guard(form))
         first, second = [form.config_widget_by_key[key].spin_box for key in cp.WEEK_COUNT_KEYS.values()]
+        self._widgets.extend((first, second))
         for _ in range(4):
             first.setValue(first.value() + 1)
         app.processEvents()
@@ -262,6 +294,7 @@ class ConsumptionWiringTests(unittest.TestCase):
             self.assertIsNone(consumption_ui.create_inline_widget(form, key))
         editor = consumption_ui.create_inline_widget(form, cp.EDIT_TRAIN_PLAN_KEY)
         self.assertIsInstance(editor, consumption_ui.InlineTrainingPlanEditor)
+        self._widgets.append(editor)
         self.assertIs(editor.task, form.task)
         self.assertIs(editor.form, form)
         # 任务对象尚未提供 config 时退回 None，不让表单构建崩溃。
