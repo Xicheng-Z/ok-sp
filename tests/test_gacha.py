@@ -165,6 +165,20 @@ class PageTests(unittest.TestCase):
     def page(self):
         return ui.page(self.picture(), self.task)
 
+    def test_the_stage_title_is_read_without_the_ornament_beside_it(self):
+        """花饰的尖角到 95 为止，「破幕」从 111 开始；框里带进尖角的话，1280×720 会读成「·破幕」。"""
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[62:70, 60:95] = frame[55:78, 111:157] = 230
+
+        def read(frame, task, area):
+            left, top, right, bottom = area
+            if area == ui.PULL_AREA:
+                return [('破幕1次', 0), ('破幕10次', 0)]
+            return [('·'*bool(frame[top:bottom, left:111].any())+'破幕'*bool(frame[top:bottom, 111:right].any()), 0)]
+
+        with patch.object(ui, 'read', read), patch.object(ui, 'unique_hit', return_value=(392, 988)):
+            self.assertEqual(ui.stage(frame, NS(executor=NS(feature_set=None))), (392, 988))
+
     def test_a_page_with_all_three_colours(self):
         rows = (Row('红蔷薇', self.times[0], 5, True), Row('蓝舌', self.times[1], 4, False), Row('铅弹之谜', self.times[2], 3, False))
         self.assertEqual(self.page(), ui.Page(2, 2, '限时剧目', rows))
