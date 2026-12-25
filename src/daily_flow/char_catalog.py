@@ -126,7 +126,7 @@ CHARACTERS: tuple[CharacterInfo, ...] = (
         rarity=4, element='glacies', element_zh='凝结', char_class='outlaw', class_zh='凶手',
         role='striker', combat_style='谐振输出',
         hotel_tags=('高频', '直伤', '异常'),
-        privilege_cards=('日程空闲', '多工作业'),
+        privilege_cards=('日程空闲', '多线程工作'),
     ),
     CharacterInfo(
         slug='captain-kaboom', zh_name='咯噔队长', en_name='Captain Kaboom',
@@ -134,7 +134,7 @@ CHARACTERS: tuple[CharacterInfo, ...] = (
         rarity=4, element='radiatio', element_zh='辐射', char_class='saviour', class_zh='救星',
         role='breaker', combat_style='战技压制',
         hotel_tags=('破韧', '直伤'),
-        privilege_cards=('转动扳手', '连环爆破熊'),
+        privilege_cards=('拧动扳手', '连环爆破熊'),
     ),
     CharacterInfo(
         slug='cordelia', zh_name='考狄莱', en_name='Cordelia',

@@ -104,18 +104,23 @@ def _score(item, profile):
 
 
 def ranked(items, task):
-    """按选牌设置排先后：优先牌名、选牌策略里的牌，再按流派和队伍打分。得分为负的纪念品不买。"""
+    """按三档策略（伤害 / 平衡 / 保守）与联动分排先后：优先牌名置顶，其次按分数降序、价格升序；负分不买。"""
     config = getattr(task, 'config', None) or {}
-    mode, track = config.get(hotel_policy.MODE, hotel_policy.OPTIONS[0]), config.get(hotel_policy.TRACK, '通用')
+    mode = config.get(hotel_policy.MODE, hotel_policy.OPTIONS[0])
+    track = config.get(hotel_policy.TRACK, '通用')
     profile = hotel_strategy.build_profile(
-        getattr(task, '_hotel_team', None), preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
-        picked_tags=getattr(task, '_hotel_picked_tags', ()))
-    wish = [name for kind in KINDS for name in hotel_policy.priorities(task, kind)]
-    groups = [wish, *hotel_policy.groups(mode, track)]
+        getattr(task, '_hotel_team', None),
+        preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
+        picked_tags=getattr(task, '_hotel_picked_tags', ()),
+        mode=mode,
+        owned=getattr(task, '_hotel_owned', ()),
+        preferred_track=track,
+    )
+    wish = set(name for kind in KINDS for name in hotel_policy.priorities(task, kind))
     keyed = []
     for item in items:
         score = _score(item, profile)
-        rank = next((n for n, group in enumerate(groups) if item.name in group), len(groups))
+        rank = 0 if item.name in wish else 1
         if score > 0 or rank == 0:
             keyed.append((rank, -score, item.price, item))
     return [entry[-1] for entry in sorted(keyed, key=lambda e: e[:3])]

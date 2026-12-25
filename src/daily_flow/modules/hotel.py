@@ -234,8 +234,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     by_hand = None  # 停着手等玩家自己走进下一间；值是等不到时的停止说明，已经进门、只等他松手时是 TAKEN_OVER
     hand_pressed = 0.  # 玩家最后一次按着键的时间
     picked_tags = []
-    task._hotel_preferred_tags = hotel_roster.parse_style_pref(task.config.get(hotel_roster.CFG_STYLE, '自动'))
+    task._hotel_preferred_tags = ()
     task._hotel_picked_tags = picked_tags
+    task._hotel_owned = owned
     task._hotel_last_choice = None
 
     def get_char_recog():
@@ -454,6 +455,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
         task.sleep(.4)
         bought, why = hotel_shop.visit(task, lambda: sample()[0], click, say, clock=monotonic)
         owned.update(bought)
+        for name in bought:
+            for kind in hotel_shop.KINDS:
+                if (tags := hotel_strategy.extract_item_tags(kind, name)):
+                    picked_tags.extend(tags)
+                    break
+        if bought:
+            task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
         say(f'买了 {len(bought)} 件（{"、".join(bought) or "无"}），离开商店：{why}')
         if is_open(sample()[0]):
             native.send_reward_esc(guard)
@@ -1461,6 +1469,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task._hotel_last_choice = run.pending_choice
                     owned.update(run.pending_choice[2:] if run.pending_choice else ())
                     picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
+                    if run.pending_choice:
+                        task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
                     run.pending_card = run.pending_names = run.pending_choice = None
             if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
                 event_room = run.room

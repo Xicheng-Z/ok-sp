@@ -3,7 +3,13 @@ from src.daily_flow.modules import hotel_policy
 from src.daily_flow.modules.hotel_catalog import exact_item
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules.hotel_special import CHOICE_CONFIRM, ROOM_TITLE, choice_button
-from src.daily_flow.modules.hotel_strategy import CFG_SMART_CARDS, choose_card_index, remember_selection
+from src.daily_flow.modules.hotel_strategy import (
+    CFG_AUTO_REFRESH,
+    CFG_SMART_CARDS,
+    choose_card_index,
+    remember_selection,
+    should_refresh,
+)
 
 CARD_CENTERS = ((506, 512), (960, 512), (1416, 512))
 NAME_X = CENTERS = (506, 962, 1416)
@@ -42,6 +48,21 @@ def group_names(frame, task, kind):
     items = tuple(exact_item(kind, name) for name in names)
     canonical = tuple(item.name for item in items if item is not None)
     return canonical if len(set(canonical)) == 3 else None
+
+
+def refresh_button(frame, task, kind) -> tuple[tuple[int, int], int] | None:
+    """识别三选一页面的「免费刷新」按钮位置与剩余次数。
+
+    返回 ``((x, y), remaining_free)``（仅在确认无招待券/精力消耗且 remaining_free >= 1 时返回），
+    否则返回 ``None``。
+
+    TODO: 待补 1080p/720p/2K 带刷新按钮的三选一实机截图后接入，目前先安全返回 None。
+    接入时需核对：
+    1. 按钮文字与像素位置（区分免费刷新 vs 付费刷新/置灰态）；
+    2. 旁边剩余免费次数 >= 1（如 ``1/1`` 或 ``剩余 1``）；
+    3. 在 ``hotel.py`` 点击后比对 ``card_names()`` 是否已变化再计数，防止死循环连点。
+    """
+    return None
 
 
 def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, preferred_tags=(), picked_tags=(), smart=None) -> tuple[str, tuple[int, int]] | None:
@@ -98,18 +119,37 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         if selected_x not in CLICK_X:
             return None
         target_idx = CLICK_X.index(selected_x)
-    elif mode in hotel_policy.OPTIONS[:2] and smart is not False:
+    elif smart is not False:
         names = card_names(frame, task, kind)
+        track = cfg.get(hotel_policy.TRACK, '通用')
         slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
-                                        track=cfg.get(hotel_policy.TRACK, '通用'))
+                                        track=track)
         target_idx = slots[0]
         active_team = team if team is not None else getattr(task, '_hotel_team', None)
         use_smart = smart if smart is not None else cfg.get(CFG_SMART_CARDS, active_team is not None)
         if use_smart and len(slots) > 1:
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
             picked = picked_tags or getattr(task, '_hotel_picked_tags', ())
+            owned = getattr(task, '_hotel_owned', ())
+            if button == '选择' and cfg.get(CFG_AUTO_REFRESH, True):
+                ref = refresh_button(frame, task, kind)
+                if ref is not None:
+                    ref_pt, free_left = ref
+                    ref_dec = should_refresh(
+                        kind, names, team=active_team, free_left=free_left,
+                        priority=hotel_policy.priorities(task, kind),
+                        preferred_tags=pref, picked_tags=picked, mode=mode,
+                        owned=owned, preferred_track=track,
+                    )
+                    if ref_dec.should_refresh:
+                        info_set = getattr(task, 'info_set', None)
+                        if callable(info_set):
+                            info_set('旅馆选卡策略', ref_dec.reason)
+                        return '刷新' + kind, ref_pt
             choice = choose_card_index(kind, names, team=active_team, preferred_tags=pref,
-                                       picked_tags=picked, fallback_index=target_idx, eligible_indices=slots)
+                                       picked_tags=picked, fallback_index=target_idx,
+                                       eligible_indices=slots, mode=mode, owned=owned,
+                                       preferred_track=track)
             if choice.used_strategy and choice.index in slots:
                 target_idx = choice.index
                 strategy = choice

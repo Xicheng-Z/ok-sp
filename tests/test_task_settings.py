@@ -110,7 +110,7 @@ class LayoutTests(unittest.TestCase):
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
                          '总超时（秒）'],
-            'HotelTask': ['旅馆目标阵容', '旅馆偏好属性', '旅馆流派偏好', '选人后自动登记', '旅馆智能选卡',
+            'HotelTask': ['旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
                           '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], combat.HOTEL_DODGE, '总超时（秒）'],
         }
         for name, keys in must.items():
