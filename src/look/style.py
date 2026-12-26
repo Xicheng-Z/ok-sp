@@ -131,10 +131,6 @@ QListWidget#shotList::item, QListWidget#featureList::item {{ border-radius: 14px
 QListWidget#shotList::item:hover, QListWidget#featureList::item:hover {{ background: {tile}; }}
 QListWidget#shotList::item:selected, QListWidget#featureList::item:selected {{ background: {tile}; color: {text}; }}
 
-AnchorItem {{ border-radius: 17px; padding: 0 16px; font-size: 13px; }}
-AnchorItem:hover {{ background: {tile}; }}
-AnchorItem[current="true"] {{ background: {tile}; color: {text}; font-weight: 600; }}
-
 QMenu {{ background: {surface_alt}; border: 1px solid {edge}; border-radius: 20px; padding: 6px; }}
 QMenu::item {{ border-radius: 14px; padding: 9px 22px 9px 16px; }}
 QMenu::item:selected {{ background: {tile}; }}

@@ -32,6 +32,8 @@ NEEDS_PLATFORM = {
     'src.gacha.poster': 'Qt',
     'src.look.controls': 'Qt',
     'src.look.desk': 'Qt',
+    'src.look.melt': 'Qt',
+    'src.look.settings': 'Qt',
     'src.look.shell': 'Qt',
     'src.look.tasklist': 'Qt',
     'src.offline': 'OK 与 Qt 本地工具界面',
