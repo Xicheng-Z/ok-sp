@@ -5,33 +5,10 @@ from math import isfinite
 from src.daily import Word, words_from_boxes
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.template_match import Feature, unique_hit, valid_point
-
-HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN = (
-    'reward_home', 'reward_menu', 'reward_events', 'reward_sign',
-    'reward_mail', 'reward_overlay', 'reward_unknown')
-ESC = 'reward_esc'
-CLOSE = 'reward_close_overlay'
-LOCKED = 'locked'
-OBSERVE_SIGNIN = 'signin_observe'
-SINGLE_CLAIM_MANUAL_DISMISS = 'signin_single_claim_manual_dismiss'
-FULL = 'full'
-PC = 'cn_pc_16'
-ROAM = 'reward_roam'
-
-@dataclass(frozen=True)
-class Target:
-    key: str
-    point: tuple[int, int] | None  # normalized 1920x1080; None = ESC only
-
-@dataclass(frozen=True)
-class Snapshot:
-    page: str = UNKNOWN
-    targets: tuple[Target, ...] = ()
-    payload: tuple = ()
-
-    def target(self, key):
-        hits = [t for t in self.targets if t.key == key]
-        return hits[0] if len(hits) == 1 else None
+from src.daily_flow.modules.reward_types import (
+    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, LOCKED, OBSERVE_SIGNIN,
+    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, ROAM, Snapshot, Target,
+)
 
 # No actual template images are supplied. Every required feature must be
 # registered locally in the existing OK FeatureSet before a real run.
@@ -156,11 +133,12 @@ class NativeRewardDriver:
 
 
 class NativeReader:
-    def __init__(self, task, driver, profile, mode):
+    def __init__(self, task, driver, profile, mode, *, page_reader=None):
         from src.daily_flow.frame_gate import FrameGate
         self.task, self.driver, self.profile, self.mode = task, driver, profile, mode
         self.gate = FrameGate()
         self.stamp = None
+        self.read_page = page_reader(mode) if page_reader else None
 
     def __call__(self):
         self.driver.guard()
@@ -183,13 +161,13 @@ class NativeReader:
         features = self.task.executor.feature_set
         if self.profile.execution_scope == PC:
             from src.daily_flow.modules.pc_ui import read_pc
-            result = read_pc(frame, self.task, features, self.mode)
+            result = read_pc(frame, self.task, features, self.mode, read_page=self.read_page)
             self.driver.guard()
             native.check()
             return result
         snapshot, hit = classify(frame, features, self.profile, self.mode)
         if self.mode == 'signin' and snapshot.page == SIGN:
-            from src.daily_flow.modules.signin import parse_sign
+            from src.daily_flow.modules.signin_reader import parse_sign
             boxes = self.task.ocr(frame=frame, threshold=.75, log=False, screenshot=False)
             words = tuple(words_from_boxes(boxes, frame.shape[1], frame.shape[0]))
             icons = {day: unique_hit(frame, features, spec)
@@ -197,7 +175,7 @@ class NativeReader:
                      if f'signin:day{day:02}' in self.profile.verified_steps}
             snapshot = parse_sign(words, snapshot, icons)
         elif self.mode == 'mail' and snapshot.page == MAIL:
-            from src.daily_flow.modules.mail import read_mail_snapshot
+            from src.daily_flow.modules.mail_reader import read_mail_snapshot
             snapshot = read_mail_snapshot(frame, self.task, features, snapshot, hit, self.profile)
         self.driver.guard()
         native.check()

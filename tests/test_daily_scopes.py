@@ -29,6 +29,15 @@ HOTEL = plan('hotel', 'hotel_reward', 'result', '双倍领取')
 class Files(Fixture):
     def test_old_records_move_intact_and_only_to_their_own_files(self):
         for claim in (MAIL, SIGN, GIFT, DOUBLE, POTION, HOTEL,
+                      plan('estate', 'income', '城市地产', '当前可领取'),
+                      plan('estate', 'bonus', '城市地产', '可获得奖励'),
+                      plan('reputation', 'reputation-1', 'reward_reputation', 'rep_claim'),
+                      plan('achievement', 'achievement-1', 'reward_achievement', 'achievement_claim'),
+                      plan('hotel_weekly', 'claim', '每周报酬', 'reward'),
+                      plan('hotel_points', 'claim', '积分兑换', 'reward'),
+                      plan('hotel_perks', 'activate', '会员特权', '激活'),
+                      plan('weekly_review', 'weekly_reward', '永恒与瞬息', 'weekly_claim_confirm'),
+                      plan('weekly_review', 'weekly_reward', '告别与焚毁', 'weekly_claim_confirm'),
                       plan('mail', 'mail-2', 'reward_mail', 'mail_claim'),
                       plan('signin', 'signin-1', 'reward_events', 'calendar_claim'),
                       plan('roam', 'roam-1', 'reward_roam', 'roam_claim'),
@@ -50,6 +59,8 @@ class Files(Fixture):
                 raw = self.write('daily-pending.json', daily_record(
                     token=f'{claim.module_id}:{claim.action_id}:123', module_id=claim.module_id,
                     action_id=claim.action_id, expected_page=claim.expected_page, target_key=claim.target_key))
+                old, = list_pending_records(self.journal)
+                self.assertEqual(old.kind, 'daily')
                 self.assertFalse(self.journal.has_pending())
                 record, = list_pending_records(self.journal)
                 self.assertEqual(record.kind, claim.module_id)
@@ -59,6 +70,8 @@ class Files(Fixture):
                 self.archive(record)
                 self.assertFalse(list_pending_records(self.journal))
                 self.assertIn(raw, self.tree().values())
+                self.assertEqual(old.check_hint(), record.check_hint())
+                self.assertNotIn('打开对应页面', record.check_hint())
 
     def test_conflict_does_not_overwrite_either_record(self):
         self.journal.for_module('mail').begin(MAIL)
@@ -83,7 +96,9 @@ class Files(Fixture):
         self.assertEqual(journal.path.read_bytes(), other)
 
     def test_energy_and_trips_only_block_their_own_spending(self):
-        energy = (DOUBLE, POTION, HOTEL)
+        energy = (DOUBLE, POTION, HOTEL, plan('training', 'training_restart', 'result', 'training_retry'),
+                  plan('weekly_review', 'weekly_reward', '永恒与瞬息', 'weekly_claim_confirm'),
+                  plan('weekly_review', 'weekly_reward', '告别与焚毁', 'weekly_claim_confirm'))
         trips = tuple(plan(name, name + '_reward', 'result', name + '_claim')
                       for name in ('coffee', 'riding', 'vine', 'street'))
         for claim in energy + trips:
@@ -103,7 +118,11 @@ class Files(Fixture):
                     else:
                         self.assertFalse(journal.has_pending())
                 self.assertEqual(self.tree(), first)
+                record = self.record(claim.module_id)
                 owner.confirm(token, '核对成功')
+                if claim in energy:
+                    for name in ('历练', '稳定剂', '旅馆', '重案回顾'):
+                        self.assertIn(name, record.scope)
 
     def test_own_file_then_damage_then_shared_trips(self):
         coffee = self.journal.coffee_reward()
@@ -124,6 +143,24 @@ class Files(Fixture):
         self.assertIn('daily-pending-mail.json', vine.pending_message())
         self.assertFalse(self.record('mail').archivable)
         self.assertEqual(coffee.path.read_bytes(), before[coffee.path.name])
+
+    def test_shared_spending_that_starts_between_check_and_write_stops_submission(self):
+        from src.daily_flow import journal
+        original = journal._write_new
+        hotel = self.journal.for_module('hotel')
+        training = self.journal.for_module('training')
+
+        def write(path, payload):
+            if path == training.path:
+                hotel.begin(HOTEL)
+            original(path, payload)
+
+        with patch.object(journal, '_write_new', write), self.assertRaises(PendingOperationError):
+            training.begin(DOUBLE)
+        self.assertFalse(training.path.exists())    # 没有提交过，不留待核记录
+        record, = list_pending_records(self.journal)
+        self.assertEqual(record.operation, 'hotel:hotel_reward')
+        self.assertTrue(training.has_pending())     # 仍按旅馆那一笔拦着
 
     def test_wrong_item_and_partial_write_never_allow_another_claim(self):
         mail = self.journal.for_module('mail')
@@ -172,6 +209,31 @@ class Daily(Fixture):
         self.assertTrue(report.pending)
         self.assertEqual(report.overall_status, 'uncertain')
         return report
+
+    def test_existing_lock_and_failed_first_check_do_not_claim_progress(self):
+        journal = self.journal.for_module('hotel')
+        journal.mark_uncertain(journal.begin(HOTEL), '等待核对')
+        before = self.tree()
+        estate = FakeModule('estate', '城市地产', result=ModuleResult(
+            'estate', ModuleStatus.FAILED, '城市地产', returned_home=False, note='起始页未知，未发送输入'))
+        self.task.recover_daily.return_value = None
+        report = self.daily(estate, self.free)
+        self.assertEqual((estate.calls, self.free.calls, report.action_count), (1, 0, 0))
+        self.assertIn('旅馆宝箱', report.lock_note)
+        self.assertNotIn('其他项目已继续', report.to_observation().headline)
+        self.assertIn('城市地产', report.to_observation().headline)
+        self.assertIn('分项待核记录 1 笔', format_results(report))
+        self.assertEqual(self.tree(), before)
+
+    def test_prior_lock_does_not_hide_a_successful_readonly_item(self):
+        journal = self.journal.for_module('hotel')
+        journal.mark_uncertain(journal.begin(HOTEL), '等待核对')
+        before = self.tree()
+        report = self.daily(self.free)
+        self.assertEqual(report.action_count, 0)
+        self.assertIn('其他项目已继续执行', report.lock_note)
+        self.assertIn('分项待核记录 1 笔', format_results(report))
+        self.assertEqual(self.tree(), before)
 
     def test_first_and_middle_doubt_next_run_and_individual_archive(self):
         report = self.daily(self.mail, self.gift, self.free)

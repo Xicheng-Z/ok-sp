@@ -127,7 +127,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                 if '地产' in buttons or 'estate_city' in hits:
                     return View(CITY)
                 return reject(ENTRY_MISSING)
-            if (CITY in buttons or 'estate_menu' in hits) and {'待办事项', '背包'} <= buttons:
+            if ((CITY in buttons or 'estate_menu' in hits) and '背包' in buttons
+                    and buttons & {'待办事项', '城中大事'}):
                 return View(MENU)
             found = home()
             return found if found.page != UNKNOWN else reject(TITLE_MISSING)

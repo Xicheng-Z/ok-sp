@@ -5,9 +5,12 @@ from src import task_settings
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 from src.daily_flow.modules import combat, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special
-from src.daily_flow.modules.hotel import run_hotel
+from src.daily_flow.modules.hotel import GO_ON_NOTE, HAND_NOTE, run_hotel
 from src.daily_flow.modules.hotel_free import CFG_FREE
+from src.daily_flow.modules.hotel_perks import CFG_PERKS
 from src.daily_flow.modules.hotel_progress import HotelRound
+from src.daily_flow.modules.hotel_reward import BUTTONS
+from src.daily_flow.reward_budget import shared_resource
 
 CFG_RUN_COUNT = '刷取次数'
 
@@ -33,6 +36,7 @@ class HotelTask(CombatTask):
         hotel_policy.configure(self)
         self.default_config[CFG_RUN_COUNT] = 1
         self.default_config[CFG_FREE] = True
+        self.default_config[CFG_PERKS] = True
         self.config_type[CFG_RUN_COUNT] = {'min': 1, 'max': 99}
         self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
@@ -57,7 +61,7 @@ class HotelTask(CombatTask):
             if key in descriptions}
         task_settings.arrange(
             self, [hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER, hotel_policy.MODE],
-            [CFG_RUN_COUNT, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
+            [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
              hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP, hotel_roster.CFG_ELEMENT, hotel_roster.CFG_STYLE,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_policy.TRACK,
@@ -67,7 +71,8 @@ class HotelTask(CombatTask):
                 **combat.DESCRIPTIONS,
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
                 hotel_policy.MODE: '牌名不全或不在现行表时选中间。',
-                CFG_FREE: '最后一轮退房后领每周报酬和积分兑换，不动会员特权。',
+                CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
+                CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
@@ -105,17 +110,28 @@ class HotelTask(CombatTask):
     def task_journal(self, journal):
         return journal.for_module('hotel') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else journal
 
+    def shared_short(self):
+        """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。"""
+        shared = shared_resource(self, 'energy') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else None
+        multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
+        return shared.exhausted(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
+
     def run_flow(self, native, lease, journal):
         total = max(1, min(99, int(self.config.get(CFG_RUN_COUNT, 1) or 1)))
         timeout = int(self.config['总超时（秒）'])
         last_result = ''
         completed = 0
+        perks_failed = False
         try:
             for idx in range(1, total + 1):
+                if idx > 1 and (why := self.shared_short()):
+                    return f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
                 self._hotel_deadline = monotonic() + timeout
                 self.info_set('旅馆轮次', f'{idx}/{total}')
-                receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True)
+                receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True,
+                                     between_rounds=idx > 1, perks_failed=perks_failed)
                 last_result = run_hotel(self, native, lease, journal, receipt)
+                perks_failed = receipt.perks_failed
                 if not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都停在本局，不开下一轮
                     return last_result if total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'
                 completed += 1
@@ -124,3 +140,12 @@ class HotelTask(CombatTask):
             return last_result if total == 1 else f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）。'
         finally:
             self._hotel_deadline = None
+
+    @staticmethod
+    def show_hotel_handoff(*, waiting):
+        """等待玩家过门时持续刷新大字提示，恢复自动操作时只提示一次。"""
+        from src import log_overlay
+        if waiting:
+            log_overlay.alert(((log_overlay.WARN, HAND_NOTE[0]), (log_overlay.INFO, HAND_NOTE[1])), 4.)
+        else:
+            log_overlay.alert([(log_overlay.GOOD, GO_ON_NOTE)], 5.)

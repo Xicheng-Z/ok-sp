@@ -102,3 +102,20 @@ python -I tools/explore_replay.py run 录像.mp4 --pack 数据包目录 --client
 - `calibrate` 由录像测出 `run` 需要的参数：中心、半径、比例和地图是否转动。只需给出小地图的大致中心，`--within` 须能容下整个小地图。录法见 [TASK.md](../tasks/188-explore-locate/TASK.md)。每项都写依据；测不清的写「无法判断」，退出码为 1；`record_next` 写明下一段该怎么录，看得清但没有得到核对的圆列在 `unconfirmed`，只供参考。全部测出时 `next` 给出可直接用于 `run` 的参数。每段约需半分钟到一分钟。
 - `run` 的素材格式同上一节。`--center` 为小地图中心，`--scale` 为每个画面像素对应的地图像素数，`--outer`、`--inner` 为可用区域和中心箭头的半径，都须由录像测得；中心量偏几个像素，位置就会跟着偏，且照样确认。不加 `--assume-ground` 时按楼层不明处理，一律未确认。
 - 参考点 CSV：`t_s,u,v,rotation`，单位为秒、地图像素和度；`u,v` 留空表示该时刻不应确认位置。与画面相差 0.05 秒以内才配对。`t_s`、`u`、`v` 三列必须都有。`relock_seconds` 从画面恢复正常或位置突变算起，到第一次正确确认为止，仍确认着错误位置的时间也算在内。参考点稀疏时，跨过无参考画面的恢复用时无法确定，不计入 `relock_seconds`，次数写在 `relock_unmeasured`。
+
+## 开发者：走向标记的分工（#385）
+
+`turn_rate.py` 核对实际转角。`modules/marker_walk.py` 的 `Sight` 记录每帧的时间、帧号、方位和米数。`walk_to` 把读数和玩法给的到达判断交给 `Walker.decide`，`follow` 执行转向、前进和纠偏。输入驱动在持键期间检查窗口和停止信号，退出时松键。
+
+| 入口和调用 | 何时停下 | 丢标和绕行 |
+| --- | --- | --- |
+| 历练战后 `training_run.execute` → `training_reward_walk.walk_reward` → `RewardWalker` → `follow` | 看到领取提示先松键，再看一帧，按 F 前复核。接近最多 60 秒 | 宝箱不靠小地图。丢标原地等 5 秒，绕行只偏 25 度。没量到转角仍用原来的小步走 |
+| 悬赏 `bounty.BountyRun.approach` → `Eyes` → `walk_to` | 看到宣战、开战或对话提示。每段最多 240 秒，可重新传送一次 | 星标被挡先松键，等不到可侧移找回。画面内有星标就能走，受阻先试跳 |
+| 刷狼人 `street_hunt.HuntRun.approach` → `Ground` 和 `Way` | 看巡逻点距离、活动范围和外圈红色。100 秒没再靠近 10 米就结束这段 | 定位还在可照记下的坐标走，遇阻先跳再绕。定位丢了先松键，3 秒仍对不上但标记还在才改跟标记 |
+| 刷狼人 `approach_by_mark`、`along` 和追人的 `HuntRun.follow` → `walk_to` | 跟标记时 140 秒没再靠近 10 米就放弃。追人看外圈远近，每段最多 45 秒 | 巡逻点走不通可贴墙绕。切换时丢标，只有上次距离在 25 米内才算在附近 |
+
+旅馆用 `hotel_sight`、`hotel_walk`、`hotel_door` 自己认门、绕路和过门。与上表共用 `turn_rate` 的校准和 `walk_intent` 的动作定义，不导入标记寻路和探索地图包。
+
+**以后接入大世界定位（#188、#190）** 时，`Fix.position` 是地图像素 `(u, v)`，向右、向下增大。`character_heading` 是角色朝向，`camera_heading` 是镜头朝向，均以地图上方为 0 度，顺时针增加。镜头相对角色的偏角另记为 `camera_offset_deg`，用镜头朝向减角色朝向后折回 ±180 度。缺任一朝向就留空，不能拿小地图转角代替。`Sight.bearing` 是目标相对镜头的角度，向右为正。`Sight.metres` 只填米数，像素和世界单位未核准比例前不能当米用。
+
+**定位丢失先松键**，作废旧位置，重新确认前不走、不转。不能把定位失效当作标记短暂被盖住，交给 `Walker` 横移找标记。用 `python -m unittest tests.test_walk_entries` 对照三个入口。定位失效由模拟读数抛错，尚未接入探索。

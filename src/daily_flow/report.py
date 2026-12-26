@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_catalog import EXTRAS, WEEKLY_FULL
@@ -104,6 +105,8 @@ def _clean_text(text: str, limit: int | None) -> str:
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
+    if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
+        return SKIPPED, '已跳过（未解锁）'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
 
 
@@ -161,14 +164,23 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     """任务页逐项展示的 (键, 值)。"""
     blocked, view = _view(report)
     counts = {group: 0 for group in GROUPS}
-    rows = [(PENDING_ROW, blocked)] if blocked else []
+    rows = [(PENDING_ROW, report.pending_hint or blocked)] if blocked else []
+    locked = []
     for module, group, label, reason in view:
         counts[group] += 1
+        if label == '已跳过（未解锁）':
+            locked.append(module.display_name())
+            continue
         value = f'{label}：{reason}' if reason and show_reason(module) else label
         rows.append((RESULT_PREFIX + module.display_name(), value))
+    if locked:
+        rows.append((RESULT_PREFIX + '、'.join(locked), '已跳过：' + TODO_LOCKED))
     total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
     if blocked:
         total += '；上轮操作待核验 1'
+    elif report.locks:
+        # 分项记录可能来自未勾选的玩法，不能计成本轮新提交的项目。
+        total = f'本轮项目 {total} · 分项待核记录 {len(report.locks)} 笔'
     return [(RESULT_COUNTS, total), *rows]
 
 
@@ -327,7 +339,7 @@ def report_failure(report: 'DailyReport') -> Failure:
     """
     blocked = blocked_by_previous(report)
     if blocked:
-        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
+        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, report.pending_hint or '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
                        record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
@@ -431,14 +443,19 @@ class DailyReport:
     pending: bool = False
     returned_home: bool | None = None
     returned_menu: bool = False
+    # 记录本轮明确停手的决定。单项失败与是否允许继续是两件事。
+    round_stopped: bool = field(default=False, kw_only=True)
     notes: list[str] = field(default_factory=list)
     locks: dict[str, str] = field(default_factory=dict)
     lock_note: str = ''
+    pending_hint: str = ''
 
     def locked(self, records, continued=False):
         self.pending = True
         self.locks = {r.file_name: r.title for r in records}
-        self.lock_note = '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
+        if len(self.locks) > 1:
+            self.pending_hint = ''
+        self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
         self.lock_note += '，其他项目已继续执行' if continued else ''
         self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
 
@@ -487,7 +504,8 @@ class DailyReport:
             (module.display_name(), f'{item.brief()}｜建议：{item.suggestion()}')
             for module, item in zip(final_modules(self.modules), module_failures(self))
             if not item.quiet and item.kind is not Kind.NOT_RUN and not _same(item, top))
-        return ResultView(plain.page, plain.items, plain.source, plain.note, headline=top.headline(),
+        headline = self.pending_hint if self.pending_hint == top.reason else top.headline()
+        return ResultView(plain.page, plain.items, plain.source, plain.note, headline=headline,
                           detail=report_detail(self), record=top.record, hints=hints,
                           first=redact(top.first, 300), pending=top.pending, locked_files=tuple(self.locks))
 

@@ -167,7 +167,7 @@ class ActionJournal:
         try:
             data = self.path.read_bytes()
             if _json_record_fields(VINE_SHOP, data)[3]:
-                self.archive_problem = '记录不是局内商店的升级或出售'
+                self.archive_problem = '记录不是局内商店的购买、出售或更换'
                 return False
             if expected is None or _digest(data) != expected:
                 self.archive_problem = '记录在开新局后出现或有变化'
@@ -258,7 +258,7 @@ class ActionJournal:
             detail = ActionJournal(self._root)._format_pending_detail()
             return f'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（{detail}）。'
         for record in records.values():
-            if not record.archivable:
+            if blocks_all_inputs(record):
                 return self._item_message(record)
         for record in records.values():
             if affects(record.kind, self.kind):
@@ -268,6 +268,13 @@ class ActionJournal:
     def scoped_records(self):
         return {kind: record for kind in _SCOPES if (path := self._path(kind)).exists()
                 and (record := _snapshot(kind, path)) is not None}
+
+    def pending_effect(self, record):
+        """只读同一笔完整记录的预期变化，不把原文带入界面或报告。"""
+        current, data = _snapshot_with_data(self.kind, self.path)
+        if current == record and record.archivable:
+            return json.loads(data)['expected_effect']
+        return ''
 
     def assert_clear(self) -> None:
         message = self.pending_message()
@@ -281,7 +288,8 @@ class ActionJournal:
     def begin(self, plan: ActionPlan) -> str:
         self.assert_clear()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        token = f'{plan.module_id}:{plan.action_id}:{time.time_ns()}'
+        # Windows 上连续两次领取可能读到同一时间戳，用 64 位随机数保持原有的 1～20 位十进制格式。
+        token = f'{plan.module_id}:{plan.action_id}:{secrets.randbits(64)}'
         record = {
             'token': token,
             'module_id': plan.module_id,
@@ -301,6 +309,12 @@ class ActionJournal:
         _write_new(self.path, record)
         self._written = record
         self._writing = False
+        # 不同任务写不同文件，可能同时通过写前检查。写完再看共用的额度，有冲突就撤回这一笔：还没提交，不留待核记录。
+        for other in _SCOPES:
+            if other != kind and affects(kind, other) and (entry := _snapshot(other, self._path(other))):
+                self.path.unlink()
+                self._written = None
+                raise PendingOperationError(self._item_message(entry))
         return token
 
     def _read(self) -> dict:
@@ -321,6 +335,7 @@ class ActionJournal:
             ActionJournal(self._root, self.legacy_path).assert_clear()
         record = self._read()
         allowed = {'signin': {'signin_claim', 'calendar_claim'},
+                   'reputation': {'rep_claim'}, 'achievement': {'achievement_claim'},
                    'detective': {'pass_track_claim', 'pass_tasks_claim'},
                    'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
         if (not isinstance(record, dict) or record.get('token') != token
@@ -338,10 +353,17 @@ class ActionJournal:
 
     @_patient  # 每次重试都重新核对是不是这一笔
     def confirm(self, token: str, evidence: str = '') -> None:
-        record = self._read()
+        if self._written:
+            record = self._read()
+        else:
+            # 重启后没有本次写入的副本，从同一份文件内容核对格式、所属任务和令牌。
+            entry, data = _snapshot_with_data(self.kind, self.path)
+            if not entry or not entry.archivable:
+                raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。')
+            record = json.loads(data)
         if record.get('token') != token:
             raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
-        if not str(evidence).strip():
+        if not isinstance(evidence, str) or not evidence.strip():
             raise PendingOperationError('缺少核验证据，不能清除待核验记录。')
         self.path.unlink()
         self._written = None
@@ -382,21 +404,24 @@ class ActionJournal:
         self._written = record
 
 
-# ---- 人工核对后逐笔归档（#68） ----
-# 归档只把玩家确认已人工核对的那一笔记录原样移入 pending-archive，并另存一份归档结果。
+# ---- 核对后逐笔归档（#68） ----
+# 归档只把指定的那一笔记录原样移入 pending-archive，并另存一份归档结果。
 # 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
 
 ARCHIVE_DIR_NAME = 'pending-archive'
 _MAX_RECORD_BYTES = 64 * 1024
 _UNREADABLE_STATUS = '记录无法读取'
-_ENERGY = {'training', 'hotel'}
+_ENERGY = {'training', 'hotel', 'weekly_review'}
 # 旧版骑术的未决记录仍占用行程，须允许核对和归档。
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
 _SCOPES = {
     COFFEE: '咖啡工坊领奖', VINE_SHOP: '红藤秘弈局内商店',
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
+    'reputation': '声望奖励', 'achievement': '成就奖励',
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
+    'weekly_review': '重案回顾',
+    'hotel_perks': '旅馆会员特权',
     **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
 }
 
@@ -405,9 +430,16 @@ def affects(kind, module):
     return kind == module or any(kind in group and module in group for group in (_ENERGY, _TRIPS))
 
 
+def blocks_all_inputs(record) -> bool:
+    """只有可归档的已知分项记录才能单独限项。旧记录、异常保护及未知来源均阻止整轮。"""
+    kind = getattr(record, 'kind', record)  # 离线计划也接受已核对的分项名称。
+    return not (isinstance(kind, str) and kind in _SCOPES
+                and getattr(record, 'archivable', True) is True)
+
+
 _TRIP_TEXT = '锁定咖啡、红藤和刷狼人消耗空闲行程的领奖。免费刷关和出牌不受影响。'
 _KIND_TEXT = {
-    **{kind: (name + '记录', '锁定自动历练、使用稳定剂和旅馆宝箱领奖。' if kind in _ENERGY else
+    **{kind: (name + '记录', '锁定自动历练、使用稳定剂、重案回顾和旅馆宝箱领奖。' if kind in _ENERGY else
               _TRIP_TEXT if kind in _TRIPS else f'只锁定{name}。') for kind, name in _SCOPES.items()},
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
@@ -420,22 +452,27 @@ _ACTION_CHECK = {
     'coffee:coffee_reward': '咖啡工坊领奖：查看空闲行程是否已扣减 4～20（按关卡）、奖励道具是否已到账。',
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
+    'hotel_perks:activate': '在旅馆大厅打开「会员特权」，核对特权是否已激活、会员印章是否按标价扣减。',
     'vine:vine_reward': '红藤秘弈整局结算领奖：查看结算页领奖按钮是否已变为已领取、空闲行程是否已扣减、奖励道具是否已到账。',
     'vine:shop_upgrade': '红藤秘弈局内商店升级：在本局商店查看该牌型等级是否已提升、秘密线索是否已扣减。',
     'vine:shop_sell': '红藤秘弈局内商店出售：在本局查看该牌是否已从库存移除、秘密线索是否已返还。',
-    'gift:gift_give': '每日送礼：打开送礼页，查看「今日可赠送」次数和背包里的礼物是否已减少。',
+    'vine:shop_refresh': '红藤秘弈更换商品：查看桌边服务是否出现新商品、秘密线索是否按标价扣减。',
+    'gift:gift_give': '每日送礼：核对账号和游戏日，再看「今日可赠送」、对方剩余次数和背包里的礼物。',
     'gift:gift_buy': '每日送礼购买：打开银河商港的「内幕交换」，查看古董币是否已减少、背包里的礼物是否已增加。',
     'street:street_reward': '自动刷狼人领奖：查看空闲行程是否已扣减 10 或 20、古董币是否已到账。',
     'estate_assist:assist_start': '地产协助派遣：打开地产页右上角的协助总览，查看这处地产是否已开始计时、协助次数是否已增加。',
     'estate_assist:assist_claim': '地产协助领取：打开地产页，查看协助完成的提示是否已消失、奖励道具是否已到账。',
     'estate_assist:assist_again': '地产协助「一键协助」：打开协助总览，查看原来的地产是否又开始计时。',
     'training:training_reward': '历练领奖：查看精力是否已按标价扣减、历练奖励是否已到账。',
+    'weekly_review:weekly_reward': '重案回顾领奖：查看右上角精力是否已扣减 60、本周奖励是否已到账；不能确认结果时保留记录。',
     'training:training_restart': '历练续战：查看是否已进入下一场、精力是否变化（续战本身不领奖，下一场领奖前会重新核对精力）。',
     'training:energy_potion': '查看稳定剂是否少了一瓶，精力是否增加。',
 }
 _MODULE_CHECK = {
     'signin': '活动签到：打开对应签到页，查看该日格子是否已领取。',
     'mail': '邮件：打开邮箱，查看邮件附件是否已领取。',
+    'reputation': '声望奖励：打开履迹，查看对应等级是否显示已领取。',
+    'achievement': '成就奖励：打开成就总览，查看一键领取是否消失或变灰。',
     'roam': '城中漫游/足迹：打开待办事项，查看该项礼盒和勾选是否已领取。',
     'detective': '侦探行令：核对纪事经验和行录奖励。纪事显示本周经验上限 12000/12000 时，按钮亮着也领不了。'
                  '确认当时只提示「已达本周经验上限」、经验没变，就归档这笔纪事记录，下周刷新后再领。行录奖励可照常领。',
@@ -448,14 +485,14 @@ def _check_text(kind: str, operation: str) -> str:
     if kind == BLOCKER:
         return (f'归档时原位置的记录被替换或无法复核。打开 configs/{ARCHIVE_DIR_NAME} 中「不能归档」一行写明的文件，'
                 '按其中的操作在游戏内核对是否已生效。')
-    if kind in (LEGACY_ESTATE, 'estate'):
+    if kind in (LEGACY_ESTATE, 'estate') or operation in ('estate:income', 'estate:bonus'):
         return _ESTATE_CHECK
-    if kind == 'exploration':
+    if kind == 'exploration' or operation.startswith('exploration:open-'):
         return '查看原处的宝箱是否已打开、奖励是否到账。'
     if operation in _ACTION_CHECK:
         return _ACTION_CHECK[operation]
     module, _, action = operation.partition(':')
-    # 签到、邮件、漫游和行令的动作名是「模块-序号」（reward_cycle）。
+    # 菜单领奖的动作名是「模块-序号」（reward_cycle）。
     if module in _MODULE_CHECK and re.fullmatch(re.escape(module) + r'-\d{1,5}', action):
         return _MODULE_CHECK[module]
     return _GENERIC_CHECK
@@ -618,7 +655,7 @@ def _blocker_snapshot(path: Path) -> PendingRecord:
             created = value if _valid_time(value) else ''
             value = data.get('unverified_file')
             released = value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', value) else ''
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         pass
     where = f'{ARCHIVE_DIR_NAME} 中的 {released}' if released else f'{ARCHIVE_DIR_NAME} 中带 .released 的文件'
     if GUARD_INFIX in path.name:
@@ -675,9 +712,24 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
     """
     if confirmed is not True:
         raise PendingArchiveError('未经玩家确认，不归档。')
+    try:
+        lease = acquire_window_lease(lease_manager)
+    except LeaseBusy as error:
+        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
+    with lease:
+        return archive_checked_record(record, journal=journal or ActionJournal(), lease=lease,
+                                      basis='玩家在助手内确认已人工核对',
+                                      note='人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。')
+
+
+def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lease, basis: str, note: str,
+                           status='已归档') -> ArchiveResult:
+    """持有窗口租约的调用方提供归档依据。副本和结果写好后才移出原件。"""
+    lease.assert_valid()
+    if not basis.strip():
+        raise PendingArchiveError('缺少核验证据，不能清除待核验记录。')
     if not record.archivable or not record.digest:
         raise PendingArchiveError(record.refusal or '该记录不能在助手内归档。')
-    journal = journal or ActionJournal()
     paths = dict(_record_paths(journal))
     path = paths.get(record.kind)
     if path is None or path.name != record.file_name:
@@ -688,10 +740,6 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         same_folder = False
     if not same_folder:  # 归档进行中标记按自身目录找原记录，目录不同就无法在中断后判断
         raise PendingArchiveError('记录文件与日常记录不在同一目录，不能在助手内归档；保留原记录。')
-    try:
-        lease = acquire_window_lease(lease_manager)
-    except LeaseBusy as error:
-        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
     guard = None
     try:
         current, verified = _snapshot_with_data(record.kind, path)
@@ -732,9 +780,9 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             'created_at': current.created_at,
             'sha256': record.digest,
             'archived_at': _now(),
-            'basis': '玩家在助手内确认已人工核对',
-            'note': '人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。',
-            'status': '已归档',
+            'basis': basis,
+            'note': note,
+            'status': status,
             'status_note': f'本文件写入后才移出原记录；若 configs 中仍有 {path.name} 且内容相同，说明移出未完成，保护仍有效。',
         }
         _crash_point('copy_written')
@@ -747,7 +795,7 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         try:
             guard = _write_guard(journal, path, released, target, result_path, record.digest)
         except PendingArchiveError:
-            # 结果文件已写成「已归档」，它的摘要会被当作玩家核对过的内容：必须改掉再报错。
+            # 归档未完成，必须先更正结果再报错。
             _mark_result(result_path, result, '未归档：无法写入归档进行中标记，原记录保留在原位')
             raise
         _IN_FLIGHT.add(guard.name)
@@ -832,7 +880,6 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
     finally:
         if guard is not None:
             _IN_FLIGHT.discard(guard.name)
-        lease.release()
 
 
 def _write_new_bytes(path: Path, data: bytes) -> None:
@@ -867,12 +914,18 @@ def _file_id(path: Path):
 
 def _publish_exclusive(tmp: Path, final: Path) -> bool:
     """把临时文件发布到正式名且绝不覆盖：先用 os.link（目标已存在即失败），再删临时名。
-    不支持硬链接的文件系统才退回「检查不存在 + os.replace」。返回 False 表示正式名已被占用。"""
+    不支持硬链接时，Windows 用不覆盖的改名。返回 False 表示正式名已被占用。"""
     try:
         os.link(tmp, final)
     except FileExistsError:
         return False
     except OSError:
+        if os.name == 'nt':
+            try:
+                os.rename(tmp, final)
+            except FileExistsError:
+                return False
+            return True
         if final.exists():
             return False
         os.replace(tmp, final)
@@ -945,7 +998,7 @@ def _write_guard(journal: 'ActionJournal', path: Path, released: Path, target: P
             raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
         _fsync_dir(guard.parent)
         written = json.loads(guard.read_bytes().decode('utf8'))
-    except (OSError, ValueError, UnicodeDecodeError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         if owner is not None and _file_id(guard) == owner:
             _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
         raise PendingArchiveError(f'无法写入归档进行中标记（{type(error).__name__}），未归档。' + keep) from error
@@ -978,7 +1031,7 @@ def _exists(path: Path) -> bool | None:
 def _guard_data(guard: Path) -> dict | None:
     try:
         data = json.loads(guard.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         return None
     names = data.get('record_files', []) if isinstance(data, dict) else None
     if not (isinstance(data, dict) and data.get('kind') == 'archive_guard'
@@ -991,7 +1044,7 @@ def _guard_data(guard: Path) -> dict | None:
 
 
 def _verified_archive_hashes(folder: Path) -> set[str]:
-    """已完成归档（玩家确认人工核对）的内容摘要。"""
+    """只认核对后归档的内容摘要，未核对的留档不能解除其他保护。"""
     hashes = set()
     try:
         results = _matching(folder, _list_names(folder), '*.result.json')
@@ -1000,7 +1053,7 @@ def _verified_archive_hashes(folder: Path) -> set[str]:
     for result in results:
         try:
             data = json.loads(result.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, RecursionError):
             continue
         if (isinstance(data, dict) and data.get('status') == '已归档' and isinstance(data.get('sha256'), str)
                 and re.fullmatch(r'[0-9a-f]{64}', data['sha256'])):
@@ -1013,7 +1066,7 @@ def _guard_resolved(guard: Path) -> bool:
 
     已解决：移出的文件不存在；或与核对摘要一致；或与任一记录文件（日常、咖啡、红藤商店、地产）
     当前内容逐字节相同（已放回或已迁移，由该记录按平时规则保护）；或与某次已完成归档的内容相同
-    （玩家已确认人工核对过这份内容）。注意：手动删除 .released 文件会让标记视为已解决。
+    （这份内容已经核对过）。注意：手动删除 .released 文件会让标记视为已解决。
     """
     data = _guard_data(guard)
     if data is None:

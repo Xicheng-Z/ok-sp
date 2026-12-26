@@ -231,7 +231,7 @@ def hunt_result(task, outcome, info, run):
 
 
 def gacha_result(task, outcome, info, run):
-    from src.gacha.importer import PROGRESS
+    from src.gacha import PROGRESS
     return _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))
 
 
@@ -241,14 +241,17 @@ _ROUND = re.compile(r'第 \d+ 场(?:未入场)?：')
 
 def _training_claim(chain, rounds, name=''):
     """领奖或续战是否可能已发出。回执在点击前就登记，只有点击函数已返回、正在等结果画面才算已点击。"""
-    from src.daily_flow.modules.training_run import execute
+    from src.daily_flow.modules.training_run import _confirm_reward, execute
     prefix = f'{name} ' if name else ''
     for local, calling in _frames(chain, execute):
         receipt = local.get('receipt')
         if local.get('retry_token') and not getattr(receipt, 'restarted', False):
             return Claim(name or '续战', any(call == 'wait' for _, call in _frames(chain, execute)), '续战')
+    # Reward waiting now lives in _confirm_reward; only wait proves the click returned.
+    for local, calling in _frames(chain, _confirm_reward):
+        receipt = local.get('receipt')
         if local.get('token') and not getattr(receipt, 'verified', False):
-            sent = any(call == 'wait' for _, call in _frames(chain, execute))
+            sent = any(call == 'wait' for _, call in _frames(chain, _confirm_reward))
             return Claim(name or _round_step(rounds, '领奖'), sent)
     for index, receipt in enumerate(rounds, 1):
         if receipt.submitted and not receipt.verified:
@@ -392,6 +395,8 @@ def vine_result(task, outcome, info, run):
     if uncertain is not None or any(local.get('token') for local, _ in _frames(chain, vine_reward.claim_once)):
         detail = getattr(uncertain, 'detail', '')
         claim = Claim('结算领奖', detail == vine_reward.REASONS['receipt'] or detail.startswith('回执与预期不符'))
+    elif any(local.get('token') for local, _ in _frames(chain, vine_shop._refresh)):
+        claim = Claim(SHOP, what='更换商品')
     elif (any(isinstance(error, vine_shop.VineShopUncertain) for error in chain)
           or any(local.get('token') for function in (vine_shop._buy_one, vine_sale.execute_sale)
                  for local, _ in _frames(chain, function))):
@@ -402,6 +407,13 @@ def vine_result(task, outcome, info, run):
     if archived:  # 开新局后旧局已不能核对：不当作待处理，但要说明结果仍不明
         found = replace(found, notice=f'旧局商店有 {archived} 笔买卖结果不明，记录已留档（configs/{_HISTORY}），不影响新局')
     return found
+
+
+def with_shared_end(found, why, claimed):
+    """共享额度或预留用完后继续免费打的那几局：在最后的原因后面写明为什么没再领。"""
+    if not why or why in found.reason:
+        return found
+    return replace(found, reason=f'{found.reason}；已核验领取 {claimed}，{why}，之后跳过领奖')
 
 
 # ---- 任务边界 ----
