@@ -123,12 +123,21 @@ def slope(rect, top='pill', bottom='pill_end'):
     return brush
 
 
-def portrait(painter, rect, gold):
-    """自己画的头像：名字的第一个字。角色是圆的，武器是方的；歪了的不亮。"""
-    radius = rect.width()*(.3 if gold.pool.weapon else .5)
-    block(painter, rect, radius, 'tile' if gold.off else slope(rect))
-    write(painter, rect.adjusted(-4, -1, 4, -1), gold.name[:1], round(rect.width()*.46),
-          'text_secondary' if gold.off else 'ink', BLACK, CENTER, title=True)
+def portrait(painter, rect, gold, lit=('pill', 'pill_end', 'ink'), dim=('tile', 'tile', 'text_secondary')):
+    """自己画的头像：名字的第一个字。角色是圆的，武器是方的；歪了的不亮。lit、dim 是亮和不亮时底色的上下两头和字色。"""
+    top, bottom, ink = dim if gold.off else lit
+    block(painter, rect, rect.width()*(.3 if gold.pool.weapon else .5), slope(rect, top, bottom))
+    write(painter, rect.adjusted(-4, -1, 4, -1), gold.name[:1], round(rect.width()*.46), ink, BLACK, CENTER, title=True)
+
+
+def star(center, size):
+    """四角星的轮廓，四条边往里弯。"""
+    path = QPainterPath(center+QPointF(0, -size))
+    for i in range(1, 5):
+        turn = math.pi/2*i
+        path.quadTo(center+QPointF(math.sin(turn-math.pi/4), -math.cos(turn-math.pi/4))*size*.12,
+                    center+QPointF(math.sin(turn), -math.cos(turn))*size)
+    return path
 
 
 # 保底条 --------------------------------------------------------------------
