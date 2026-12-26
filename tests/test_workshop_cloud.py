@@ -34,6 +34,22 @@ class CloudTests(TestCase):
         with patch.object(self.client, 'request', return_value={'items': [None]}):
             self.assertRaises(ValueError, self.client.listing)
 
+    @skipUnless(find_spec('requests'), '需要 requests')
+    def test_catalog_rejects_only_the_malformed_row(self):
+        good = json.dumps(record()).encode()
+        bad = [good[:-1] + b',"kind":"sample","kind":"plugin","schema":1}',
+               good[:-1] + b',"extra":[{"rating":NaN}]}']
+        with patch('requests.request') as send:
+            response = send.return_value.__enter__.return_value
+            response.status_code = 200
+            response.iter_content.return_value = [b'{"items":[' + b','.join([*bad, good]) + b']}']
+            items, _ = self.client.listing()
+            self.assertEqual(items, (parse(record()),))
+            for body in (b'{"items":[' + b','.join(bad) + b']}', b'{"items":[],"items":[]}',
+                         b'{"items":[],"user":{"login":NaN}}'):
+                response.iter_content.return_value = [body]
+                self.assertRaises(ValueError, self.client.listing)
+
     def test_validation(self):
         for field, value in [('bytes', MAX_ZIP+1), ('hash', 'Z'*64), ('slug', 'oksp-energy'),
                              ('slug', '../abc'), ('revision', True), ('title', '<img>'), ('rating', 'nan')]:

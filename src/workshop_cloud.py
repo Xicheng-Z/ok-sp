@@ -54,17 +54,34 @@ class Work(ws.WorkInfo):
             q.lstrip('#') in haystack for q in query.casefold().split())
 
 
-def _read_json(data):
+def _read_json(data, *, listing=False):
+    # 目录要保留坏记录的位置，避免绕过条数限制或把全坏的目录当成空目录。
+    marker = object()
+
+    def invalid(_):
+        if listing:
+            return marker
+        raise ValueError('重复字段或无效数字')
+
     def unique(pairs):
         obj = dict(pairs)
-        if len(obj) != len(pairs):
-            raise ValueError('重复字段')
-        return obj
+        return obj if len(obj) == len(pairs) else invalid(None)
 
-    def invalid(value):
-        raise ValueError('无效数字')
+    def malformed(value):
+        if isinstance(value, dict):
+            return any(map(malformed, value.values()))
+        if isinstance(value, list):
+            return any(map(malformed, value))
+        return value is marker
 
-    return json.loads(data.decode('utf8'), object_pairs_hook=unique, parse_constant=invalid)
+    doc = json.loads(data.decode('utf8'), object_pairs_hook=unique, parse_constant=invalid)
+    if listing:
+        if not isinstance(doc, dict) or not isinstance(doc.get('items'), list) or len(doc['items']) > 150:
+            raise ValueError('无效的工坊目录')
+        if any(malformed(v) for k, v in doc.items() if k != 'items'):
+            raise ValueError('无效的工坊目录信息')
+        doc['items'] = [None if malformed(row) else row for row in doc['items']]
+    return doc
 
 
 def parse(row):
@@ -151,7 +168,7 @@ class Client:
                 buf.extend(chunk)
                 if len(buf) > limit:
                     raise ValueError('响应超过限制')
-        return bytes(buf) if binary else _read_json(buf)
+        return bytes(buf) if binary else _read_json(buf, listing=endpoint.startswith('works?'))
 
     def listing(self, tab='all'):
         data = self.request('works?tab='+tab)
