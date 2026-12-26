@@ -280,6 +280,8 @@ class PageTests(SettingsCase):
         self.enterContext(patch.object(overview, '_pages', []))
         self.enterContext(patch.object(overview, '_seen', set()))
         page = self.show(overview.PendingPage())
+        self.clock.settle()  # 首次显示也会刷新，等空页排好、过渡结束再加记录。
+        self.assertFalse(self.folds())
         records = [SimpleNamespace(title=f'记录{i}', scope='说明', status='待核验', operation='操作', created_at='',
                                    archivable=True, file_name=str(i), digest='') for i in range(5)]
         page.refresh(records)
