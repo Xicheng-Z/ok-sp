@@ -109,6 +109,19 @@ class LookTests(unittest.TestCase):
         box.grab()
         self.assertEqual(set(seen), {'原来的'})
 
+    def test_header_shows_the_icon_of_the_program(self):
+        from PySide6.QtGui import QColor, QIcon, QPixmap
+        from ok.ui.qt.kit.window import KitWindow
+        from src.look import shell
+        window, picture = KitWindow(), QPixmap(64, 64)
+        self.addCleanup(window.deleteLater)
+        shell.portrait(window)
+        for name in ('#c02030', '#2060c0'):
+            picture.fill(QColor(name))
+            window.setWindowIcon(QIcon(picture))
+            shown = window.title_bar.icon_label.grab().toImage()
+            self.assertEqual({shown.pixelColor(x, y).name() for x in (1, 18, 34) for y in (1, 18, 34)}, {name})
+
     def test_dragged_order_is_saved_and_can_be_undone(self):
         from ok import og
         from ok.ui.qt.tasks.tasks_page import TasksPage

@@ -16,7 +16,7 @@ from tests import hotel_walk_sim as sim
 class SimulatedWalkTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(hw.turn_rate, 'TURN', hw.turn_rate.TurnRate()))
-        hw.turn_rate.TURN.learn(1, hw.RATE)
+        hw.turn_rate.TURN.learn(1, hw.turn_rate.START)
 
     def walk(self, room, seconds, limit=25.):
         """走得到，每次输入都合规，也没有拖太久。"""
@@ -264,7 +264,7 @@ class SimulatedWalkTest(unittest.TestCase):
             table, merchant = sim.Thing('恢复生命值', -.1, 3.3, .33, 2.3), sim.Thing('补给商店', -1.3, 3.55, .8, 1.45)
             for thing in (table, merchant, None):
                 with self.subTest(seed=seed, to=thing and thing.kind):
-                    hw.turn_rate.TURN.learn(1, hw.RATE)
+                    hw.turn_rate.TURN.learn(1, hw.turn_rate.START)
                     world = sim.World(replace(room, thing=thing))
                     if thing:
                         sim.press(world, thing.kind, seconds=12.)
