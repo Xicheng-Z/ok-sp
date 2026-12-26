@@ -380,6 +380,266 @@ class PortableResourceLifecycleTests(unittest.TestCase):
         self.assertIn('意外错误', err)
         self.assertNotIn(self.tmp.name, err)
 
+    def test_import_pack_rollback_when_write_index_fails_after_directory_replace(self):
+        # 1. 更新已有资源：新目录已替换 final_dir 后 _write_index 失败 -> 必须恢复原目录与原索引，且无备份残留
+        mgr = MapResourceManager(self.store)
+        v1_pack = write_synthetic_resource_pack(
+            self.tmp / 'rollback_v1',
+            resource_id='synth:linhe_ground_v1',
+            name='旧版临河底图',
+            coord_version=DEFAULT_COORD_VERSION,
+            region_id='linhe',
+            supported=True,
+            seed=1,
+        )
+        loaded_v1 = mgr.import_pack(v1_pack)
+        old_index = (self.store / 'index.json').read_text(encoding='utf-8')
+        old_root = loaded_v1.root
+        old_manifest = (old_root / MANIFEST_NAME).read_text(encoding='utf-8')
+        old_digests = dict(loaded_v1.tile_digests)
+
+        v2_pack = write_synthetic_resource_pack(
+            self.tmp / 'rollback_v2',
+            resource_id='synth:linhe_ground_v1',
+            name='新版临河底图',
+            coord_version='20261231_000000',
+            region_id='linhe',
+            supported=True,
+            seed=77,
+        )
+        saw_replaced_new = []
+
+        def fail_update_index(_data):
+            # 确认此时新目录已经替换进 final_dir
+            cur_manifest = json.loads((old_root / MANIFEST_NAME).read_text(encoding='utf-8'))
+            saw_replaced_new.append(cur_manifest['name'])
+            raise ResourceError('unreadable', '模拟更新写索引失败')
+
+        with patch.object(mgr, '_write_index', side_effect=fail_update_index):
+            with self.assertRaises(ResourceError) as ctx:
+                mgr.import_pack(v2_pack)
+        self.assertEqual(ctx.exception.code, 'unreadable')
+        self.assertEqual(saw_replaced_new, ['新版临河底图'])
+        self.assertEqual((self.store / 'index.json').read_text(encoding='utf-8'), old_index)
+        self.assertEqual((old_root / MANIFEST_NAME).read_text(encoding='utf-8'), old_manifest)
+        self.assertEqual(sorted(p.name for p in (self.store / 'packs').iterdir()), [old_root.name])
+        restored = mgr.load_active(region_id='linhe', require_supported_region=True)
+        self.assertEqual(restored.manifest.name, '旧版临河底图')
+        self.assertEqual(restored.manifest.coord_version, DEFAULT_COORD_VERSION)
+        self.assertEqual(restored.tile_digests, old_digests)
+        self.assertTrue(mgr.status(expected_coord_version=DEFAULT_COORD_VERSION).ready)
+
+        # 2. 已有资源 A 时首次导入另一资源 B，新目录写入后写索引失败 -> 清理未登记的 B 目录，保留 A 与原索引
+        before_packs = sorted(p.name for p in (self.store / 'packs').iterdir())
+        pack_b = write_synthetic_resource_pack(
+            self.tmp / 'rollback_second_pack',
+            resource_id='synth:second_pack_v1',
+            name='第二份资源',
+            seed=33,
+        )
+        saw_second_dir = []
+
+        def fail_second_index(_data):
+            saw_second_dir.append(len(list((self.store / 'packs').iterdir())))
+            raise ResourceError('unreadable', '模拟追加写索引失败')
+
+        with patch.object(mgr, '_write_index', side_effect=fail_second_index):
+            with self.assertRaises(ResourceError):
+                mgr.import_pack(pack_b)
+        self.assertEqual(saw_second_dir, [2])
+        self.assertEqual(sorted(p.name for p in (self.store / 'packs').iterdir()), before_packs)
+        self.assertEqual((self.store / 'index.json').read_text(encoding='utf-8'), old_index)
+        self.assertEqual(mgr.status().active_resource_id, 'synth:linhe_ground_v1')
+
+        # 3. 干净目录首次导入：新目录落位后 _write_index 失败 -> 不留下未登记的新目录
+        fresh_store = self.tmp / 'fresh_fail_store'
+        mgr_fresh = MapResourceManager(fresh_store)
+        first_pack = write_synthetic_resource_pack(
+            self.tmp / 'rollback_first_only',
+            resource_id='synth:first_only_v1',
+            name='首次导入资源',
+            seed=12,
+        )
+        saw_first_dir = []
+
+        def fail_first_index(_data):
+            saw_first_dir.append(sorted(p.name for p in (fresh_store / 'packs').iterdir()))
+            raise OSError('模拟首次写索引磁盘错误')
+
+        with patch.object(mgr_fresh, '_write_index', side_effect=fail_first_index):
+            with self.assertRaises(OSError):
+                mgr_fresh.import_pack(first_pack)
+        self.assertEqual(len(saw_first_dir), 1)
+        self.assertEqual(len(saw_first_dir[0]), 1)
+        self.assertEqual(list((fresh_store / 'packs').iterdir()), [])
+        self.assertFalse((fresh_store / 'index.json').exists())
+        st_fresh = mgr_fresh.status()
+        self.assertFalse(st_fresh.ready)
+        self.assertEqual(st_fresh.code, 'missing')
+        self.assertEqual(mgr_fresh.list_installed(), ())
+
+    def test_integration_with_401_three_column_resource_and_backtrack_route(self):
+        from src.daily_flow.modules.exploration.route import (
+            RouteStore,
+            is_traversable,
+            route_has_backtrack,
+            route_to_dict,
+        )
+        from src.daily_flow.modules.exploration.route_recorder import (
+            RouteEditorSession,
+            synthetic_backtrack_scenario,
+        )
+
+        # 按真实便携包结构 data/apps/ok-sp/working/configs/ 模拟存放资源与路线
+        working_dir = self.tmp / 'ok-sp' / 'data' / 'apps' / 'ok-sp' / 'working'
+        portable_store = working_dir / 'configs' / 'map_resources'
+        route_store = RouteStore(working_dir / 'configs' / 'routes')
+
+        scenario = synthetic_backtrack_scenario()
+        pack_dir = write_synthetic_resource_pack(
+            self.tmp / 'three_col_pack',
+            resource_id=scenario.resource.resource_id,
+            coord_version=scenario.resource.coord_version,
+            region_id=scenario.resource.region_id,
+            supported=True,
+            tile_size=(128, 128),
+            rows=2,
+            cols=3,
+            units_per_px=scenario.resource.units_per_px,
+            seed=23,
+        )
+        mgr = MapResourceManager(portable_store)
+        loaded = mgr.import_pack(pack_dir)
+        self.assertEqual(loaded.grid.size, (384, 256))
+        self.assertEqual(len(loaded.manifest.tiles), 6)
+
+        # 用 #401 路线编辑器会话录制三段含折返路线并保存
+        session = RouteEditorSession(
+            route_store,
+            expected_coord_version=loaded.manifest.coord_version,
+            expected_resource_id=loaded.manifest.resource_id,
+            expected_region_id=scenario.resource.region_id,
+            expected_units_per_px=loaded.manifest.units_per_px,
+        )
+        session.new_route('临河三列联调折返路线', scenario.resource, scenario.start, route_id='linhe_3col_demo')
+        for label, fixes in scenario.segment_sequences:
+            session.begin_record_next(name=label, grid=loaded.grid)
+            session.feed_fixes(fixes)
+            session.finish_record()
+        for stop in scenario.default_stops:
+            session.add_stop(
+                stop.name, stop.action, stop.u, stop.v,
+                stop_id=stop.stop_id, segment_id=stop.segment_id,
+                point_index=stop.point_index, note=stop.note,
+            )
+        saved_name = session.save()
+        reopened = session.reopen()
+
+        self.assertTrue(route_has_backtrack(reopened))
+        self.assertTrue(is_traversable(
+            reopened,
+            expected_coord_version=loaded.manifest.coord_version,
+            expected_resource_id=loaded.manifest.resource_id,
+            expected_region_id=scenario.resource.region_id,
+            expected_units_per_px=loaded.manifest.units_per_px,
+        ))
+
+        # 核对全路线起点、轨迹点与停靠点全部落在 3 列地图有效范围内，且横跨 0/1/2 三列
+        region_tiles = set(loaded.manifest.regions[scenario.resource.region_id].tile_ids)
+        touched_cols = set()
+        refs = []
+        coords = [(reopened.start.u, reopened.start.v)]
+        coords.extend((pt.u, pt.v) for seg in reopened.segments for pt in seg.points)
+        coords.extend((st.u, st.v) for st in reopened.stops)
+        for u, v in coords:
+            hit = loaded.grid.map_to_tile(u, v)
+            self.assertIsNotNone(hit, f'路线坐标 ({u}, {v}) 超出三列地图范围')
+            row, col, _, _ = hit
+            self.assertIn(loaded.grid.tiles[(row, col)], region_tiles)
+            touched_cols.add(col)
+            wx, wy = loaded.grid.map_to_world(u, v)
+            refs.append({
+                'world_x': wx,
+                'world_y': wy,
+                'expected_u': u,
+                'expected_v': v,
+                'region_id': scenario.resource.region_id,
+            })
+        self.assertEqual(touched_cols, {0, 1, 2})
+        summary = verify_reference_points(loaded, refs, tolerance_px=0.01)
+        self.assertTrue(summary['passed'])
+        self.assertEqual(summary['max_error_px'], 0.0)
+
+        # #389 与 #401 路线字典及 CLI check-route 双向兼容校验
+        rep = mgr.check_route(route_to_dict(reopened), require_supported_region=True)
+        self.assertTrue((rep.compatible, rep.can_move, rep.can_view_route) == (True, True, True))
+        self.assertEqual(rep.code, 'ok')
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(['--store', str(portable_store), 'check-route', str(route_store.root / saved_name)])
+        self.assertEqual((code, err.getvalue()), (0, ''))
+        cli_rep = json.loads(out.getvalue())
+        self.assertTrue(cli_rep['compatible'])
+        self.assertTrue(cli_rep['can_move'])
+
+        # 切换到未核验分区的三列资源时：禁止移动，保留查看并作废定位
+        unverified_pack = write_synthetic_resource_pack(
+            self.tmp / 'three_col_unverified',
+            resource_id=scenario.resource.resource_id,
+            coord_version=scenario.resource.coord_version,
+            region_id=scenario.resource.region_id,
+            supported=False,
+            tile_size=(128, 128),
+            rows=2,
+            cols=3,
+            units_per_px=scenario.resource.units_per_px,
+            seed=23,
+        )
+        mgr.import_pack(unverified_pack)
+        tr = _DummyTracker()
+        rep_block = mgr.check_route(route_to_dict(reopened), require_supported_region=True, tracker=tr)
+        self.assertFalse(rep_block.can_move)
+        self.assertTrue(rep_block.can_view_route)
+        self.assertEqual(rep_block.code, 'unverified_region')
+        self.assertFalse(tr.locked)
+
+    @unittest.skipUnless(importlib.util.find_spec('cv2') and importlib.util.find_spec('numpy'),
+                         '需要 cv2 与 numpy 以运行三列灰度拼图与 #401/#188 Tracker 联调')
+    def test_integration_with_401_three_column_ground_and_real_tracker(self):
+        from src.daily_flow.modules.exploration.route import segment_has_backtrack
+        from src.daily_flow.modules.exploration.route_recorder import (
+            SegmentRecorder,
+            synthetic_fixes_from_tracker,
+        )
+
+        pack_dir = write_synthetic_resource_pack(
+            self.tmp / 'three_col_tracker_pack',
+            resource_id='synth:linhe_ground_v1',
+            coord_version=DEFAULT_COORD_VERSION,
+            region_id='linhe',
+            supported=True,
+            tile_size=(128, 128),
+            rows=2,
+            cols=3,
+            seed=29,
+        )
+        mgr = MapResourceManager(self.store)
+        loaded = mgr.import_pack(pack_dir)
+        ground = load_resource_ground(loaded)
+        self.assertEqual(ground.shape, (256, 384))
+
+        waypoints = [(110.0, 160.0), (220.0, 150.0), (295.0, 150.0), (225.0, 165.0)]
+        fixes, _ = synthetic_fixes_from_tracker(waypoints, ground=ground, seed=29, step_px=5.0)
+        rec = SegmentRecorder('seg_3col', name='三列底图真实Tracker折返段', min_sample_step_px=3.0, grid=loaded.grid)
+        for fix in fixes:
+            rec.feed(fix)
+        seg = rec.build()
+        self.assertFalse(seg.interrupted)
+        self.assertTrue(segment_has_backtrack(seg))
+        cols_hit = {loaded.grid.map_to_tile(pt.u, pt.v)[1] for pt in seg.points}
+        self.assertEqual(cols_hit, {0, 1, 2})
+
 
 if __name__ == '__main__':
     unittest.main()

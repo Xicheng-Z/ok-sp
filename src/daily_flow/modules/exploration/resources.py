@@ -1164,6 +1164,10 @@ class MapResourceManager:
         stage_dir = Path(tempfile.mkdtemp(prefix='.stage_', dir=str(packs_root)))
         backup_dir = None
         final_dir = packs_root / slug
+        replaced_final = False
+        idx_path = self._index_path()
+        old_index_bytes = None
+        index_captured = False
         try:
             # 只复制清单与清单声明的常规分块文件，拒绝携带多余文件或脚本
             (stage_dir / MANIFEST_NAME).write_bytes((verified.root / MANIFEST_NAME).read_bytes())
@@ -1177,12 +1181,16 @@ class MapResourceManager:
             staged_verified = verify_resource_dir(stage_dir, expected_coord_version=expected_coord_version)
 
             index = self._read_index()
+            old_index_bytes = idx_path.read_bytes() if idx_path.exists() else None
+            index_captured = True
+
             if final_dir.exists():
                 backup_dir = Path(tempfile.mkdtemp(prefix='.backup_', dir=str(packs_root)))
                 backup_dir.rmdir()
                 os.replace(final_dir, backup_dir)
             os.replace(stage_dir, final_dir)
             stage_dir = None
+            replaced_final = True
 
             index['packs'][rid] = {
                 'slug': slug,
@@ -1192,16 +1200,51 @@ class MapResourceManager:
             if activate or not index.get('active'):
                 index['active'] = rid
             self._write_index(index)
+            result = verify_resource_dir(final_dir, expected_coord_version=expected_coord_version)
             if backup_dir is not None and backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
             _invalidate_tracker(tracker)
-            return verify_resource_dir(final_dir, expected_coord_version=expected_coord_version)
-        except Exception:
+            return result
+        except BaseException:
             if stage_dir is not None and stage_dir.exists():
                 shutil.rmtree(stage_dir, ignore_errors=True)
-            if backup_dir is not None and backup_dir.exists() and not final_dir.exists():
+            if replaced_final:
+                failed_dir = None
+                if final_dir.exists():
+                    try:
+                        failed_dir = Path(tempfile.mkdtemp(prefix='.failed_', dir=str(packs_root)))
+                        failed_dir.rmdir()
+                        os.replace(final_dir, failed_dir)
+                    except OSError:
+                        failed_dir = None
+                        shutil.rmtree(final_dir, ignore_errors=True)
+                if backup_dir is not None and backup_dir.exists() and not final_dir.exists():
+                    try:
+                        os.replace(backup_dir, final_dir)
+                    except OSError:
+                        pass
+                if failed_dir is not None and failed_dir.exists():
+                    shutil.rmtree(failed_dir, ignore_errors=True)
+            elif backup_dir is not None and backup_dir.exists() and not final_dir.exists():
                 try:
                     os.replace(backup_dir, final_dir)
+                except OSError:
+                    pass
+            if index_captured:
+                try:
+                    if old_index_bytes is not None:
+                        if not idx_path.exists() or idx_path.read_bytes() != old_index_bytes:
+                            fd, tmp_name = tempfile.mkstemp(prefix='.idx_rb_', suffix='.tmp', dir=str(self.root))
+                            tmp_path = Path(tmp_name)
+                            try:
+                                with os.fdopen(fd, 'wb') as stream:
+                                    stream.write(old_index_bytes)
+                                os.replace(tmp_path, idx_path)
+                            except BaseException:
+                                tmp_path.unlink(missing_ok=True)
+                                raise
+                    elif idx_path.exists():
+                        idx_path.unlink(missing_ok=True)
                 except OSError:
                     pass
             raise

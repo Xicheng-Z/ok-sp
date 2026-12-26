@@ -7,7 +7,7 @@
 未获得书面再分发许可的游戏原底图、解包配置表、第三方点位和个人目录路径，**不得提交到 GitHub 仓库，也不得随便携包或工坊路线分发**。因此：
 
 - 路线文件与工坊路线作品**只保存轻量的资源标识**（`resource_id`、`coord_version`、`region_id` 等），不携带整张底图。
-- 本机通过便携版目录内的 `configs/map_resources/` 管理地图定位资源，不写死任何开发机路径，也不改变助手的更新渠道。
+- 本机通过便携版工作目录内的 `data/apps/ok-sp/working/configs/map_resources/`（源码目录运行时为 `configs/map_resources/`）管理地图定位资源；`working/configs/` 位于便携包升级保护目录内，自动更新不会覆盖或删除，也不写死任何开发机路径或改变助手的更新渠道。
 
 ## 两种资源方案对比
 
@@ -22,12 +22,18 @@
 
 ## 普通玩家准备与使用步骤（Windows 便携版）
 
-以下命令均在助手便携版根目录执行（无需开发机环境或内部资料库；自带便携运行时可用 `runtime\python.exe`）：
+便携版解压后的实际目录结构为：
+
+- 便携包根目录：`ok-sp.exe` 与 `data/apps/ok-sp/`
+- 内置 Python 解释器：`data/apps/ok-sp/python/python.exe`
+- 工作目录与工具脚本：`data/apps/ok-sp/working/`（内含 `tools/map_resource.py` 与受升级保护的 `configs/`）
+
+以下命令请在便携版的 **`data/apps/ok-sp/working`** 目录下打开 PowerShell 或命令提示符执行，使用内置解释器 **`..\python\python.exe`**（无需系统安装 Python、开发机环境或内部资料库；若在源码仓库根目录运行，把 `..\python\python.exe` 替换为 `python` 即可）：
 
 1. **查看当前状态**
 
    ```powershell
-   python tools/map_resource.py status
+   ..\python\python.exe tools\map_resource.py status
    ```
 
    未安装时会提示 `missing`，并明确说明旅馆和其他日常任务不受影响。
@@ -37,7 +43,7 @@
    将包含 `manifest.json` 和分块 PNG 的资源目录导入便携版：
 
    ```powershell
-   python tools/map_resource.py import <资源目录>
+   ..\python\python.exe tools\map_resource.py import <资源目录>
    ```
 
    导入过程会先在暂存目录核对：
@@ -45,16 +51,16 @@
    - 每个分块文件的路径安全（禁止 `..`、符号链接逃逸与绝对路径）
    - 每张 PNG 的尺寸与 SHA-256 摘要
 
-   若任一项校验失败，导入会自动回退，**不会破坏此前已安装且正常的资源**。
+   若任一项校验失败或写索引失败，导入会自动回滚：更新已有资源时恢复原目录与原索引，首次导入失败时不残留未登记的新目录，**不会破坏此前已安装且正常的资源**。
 
 3. **重启后自动使用**
 
-   导入成功后配置保存在便携版 `configs/map_resources/index.json`（只记录相对目录名，不含本机绝对路径）。重启助手后自动识别已激活资源，无需重新导入。
+   导入成功后配置保存在 `data/apps/ok-sp/working/configs/map_resources/index.json`（源码目录运行时为 `configs/map_resources/index.json`；只记录相对目录名，不含本机绝对路径，且位于升级保护目录 `working/configs/` 下）。重启助手后自动识别已激活资源，无需重新导入。
 
 4. **检查手里的路线能否在本机使用**
 
    ```powershell
-   python tools/map_resource.py check-route <路线.json>
+   ..\python\python.exe tools\map_resource.py check-route <路线.json>
    ```
 
    - 当地图资源缺失、损坏、坐标版本不匹配、资源标识不匹配、分区缺失或分区未通过实测核对时：返回 `can_move: false` 并给出修复建议，同时 `can_view_route: true`（路线基础信息仍可查看），并立即作废旧定位，绝不沿用失效位置移动。
@@ -62,7 +68,7 @@
 5. **移除已安装的地图资源**
 
    ```powershell
-   python tools/map_resource.py remove <resource_id>
+   ..\python\python.exe tools\map_resource.py remove <resource_id>
    ```
 
    移除后自动清空激活状态并回到干净未安装状态，不影响其他任务。
@@ -85,6 +91,6 @@
 
 ## 已知缺口与待补验证
 
-- 当前仓库内无获准再分发的真实游戏底图，离线单测使用纯代码生成的合成地图资源。
+- 当前仓库内无获准再分发的真实游戏底图，离线单测使用纯代码生成的合成地图资源（已联合 #401 路线编辑器使用 3 列合成资源样例验证坐标跨列、参考点、路线兼容性与 `check-route`）。
 - 真实小地图实录回放误差仍依赖 #188 的授权实录标定；完成实测前，所有真实游戏分区默认 `supported: false`。
-- 尚未在第二台无开发环境的纯净 Windows 电脑上执行端到端便携包实测（本地已用全新临时目录模拟便携版全流程）。
+- 尚未在第二台无开发环境的纯净 Windows 电脑上执行端到端便携包实测（本地已用模拟 `data/apps/ok-sp/working` 结构的全新临时目录验证离线全流程）。
