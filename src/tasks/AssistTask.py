@@ -332,15 +332,25 @@ class StoryAssist(Assist, StoryTask):
         self._stuck_tick = None  # 没点上时的最后输入时刻；玩家动过键鼠才再试
         self._skips = None  # 还没宣布结束的这段剧情跳过了几次；None 表示没有剧情在等结束
         self._control_since = None
+        self._clue_count = None
 
     def seen(self, frame):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
-        if self._skips is not None:
-            self.watch_ending(not in_story and story.in_control(frame))
         if not in_story and qte.find(frame):
+            self._control_since = None
             self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
             return True
-        return in_story
+        count = None
+        if self.config.get(story.SEARCH, True):
+            count = self.observation.read(frame, self, monotonic(), in_story)
+            if count and story.summary_skip(frame, self):
+                count = None
+        if count != self._clue_count:
+            self._hits = 0  # 一张剧情接一张线索，或两次读数不同，都不能接手
+            self._clue_count = count
+        if self._skips is not None:
+            self.watch_ending(not in_story and not count and story.in_control(frame))
+        return in_story or bool(count)
 
     def watch_ending(self, control):
         """按钮变淡、过场不显示按钮、中间黑一下都不算结束，人物能操作了才算。"""
@@ -373,7 +383,11 @@ class StoryAssist(Assist, StoryTask):
     def engage(self, native, lease):
         self._skips, self._control_since = self._skips or 0, None
         with PlayerInput() as player:
-            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
+            def acting():
+                if self.config.get(story.SEARCH, True) and self.observation.started is not None:
+                    return player.touched or bool(player.taps or player.move_last)
+                return player.touched
+            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=acting)
 
 
 class _Changed(RuntimeError):

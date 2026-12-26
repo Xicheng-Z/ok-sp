@@ -7,6 +7,7 @@ from functools import lru_cache
 from math import ceil, hypot
 import re
 
+from src.daily_flow.modules.clue_search import FINISH
 from src.daily_flow.ocr import find, read
 
 # 点击位置
@@ -38,7 +39,7 @@ CASE, BOARD = '悬赏缉录', '万事公契栏'
 TRACK, LOCKED = '追踪调查', '未发现悬赏目标'
 TRAVEL, GOTO = '快速移动', '前往'
 FOUND, CAUGHT, SOLVED, BEATEN = '悬赏目标已发现', '悬赏目标已达成', '追踪结论已归纳', '战斗失败'
-TALK, FINISH = '对话', '结束观察'
+TALK = '对话'
 SECRET = '？？？'   # 有的悬赏名字就写成三个问号，接了才知道是谁
 TILTS = 14, 5, 6    # 三格海报上的名字各往右上斜多少度；读字的框架会丢掉太斜的字，所以先转平
 EYE = .7    # 实录 1125 帧：有图标最低 0.75（正在变化的那一帧除外），没有时最高 0.45

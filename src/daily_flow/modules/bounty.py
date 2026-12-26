@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from src.daily_flow import turn_rate
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.modules import bounty_ui as ui, story, street_vision
+from src.daily_flow.modules import bounty_ui as ui, clue_search, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
 from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, jump_forward, start_gain, walk_to
@@ -36,8 +36,6 @@ NEAR = 6            # 离目标这么多米以内才去看「宣战」「对话�
 FIGHT_LOST = 8.     # 战斗画面消失多少秒算打完，和常驻自动战斗相同（大招演出约 6 秒）
 FIGHT = 900         # 同一个目标最多打多少秒
 TALK, TALK_LOST = 120, 2.   # 一段对话最多跳多少秒；剧情按钮消失多少秒算说完，和自动剧情相同
-VIEWS = 's'*6 + 'w'*9       # 观察人物时镜头怎么找：从脸往下到脚，再往上回到脸
-CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
 PICKS = 3           # 点开的海报和告示板上选中的对不上时，最多重挑几次
 RETRY = 1.5         # 点了多久没反应就看看要不要再点
@@ -406,18 +404,21 @@ class BountyRun:
     def observe(self, name):
         """在人身上找齐线索并结束观察，返回结算。每条线索处有个白色眼睛图标，画面里没有就上下移镜头；
         图标会随光标轻轻晃，没点中就照新位置再点。"""
-        task, views, view, clicks = self.task, iter(VIEWS), None, 0
+        task, moved, clicks = self.task, 0, 0
         self.say(f'在「{name}」身上找线索')
-        while (count := self.wait(lambda frame: ui.clues(frame, task), 8, f'看不出「{name}」身上还差几条线索')) != ui.FINISH:
-            spots = ui.eyes(self.fresh())
-            view = view if spots or view else next(views, None)
-            clicks += bool(spots)
-            if clicks > CLUE_CLICKS or not (spots or view):
+        while True:
+            count = self.wait(lambda frame: ui.clues(frame, task), 8, f'看不出「{name}」身上还差几条线索')
+            spots = () if count == ui.FINISH else tuple(ui.eyes(self.fresh()))
+            action, target = clue_search.Picture(count, spots).step(clue_search.VERTICAL, moved, clicks)
+            if action == 'finish':
+                break
+            if action == 'stop':
                 raise RuntimeError(f'「{name}」身上的线索没找齐（{count}），请手动找完再启动')
-            if spots:
-                self.send(lambda: self.click('clue', spots[0]))
-            elif self.send(lambda: self.native.activity_keys((view,), .4, self.guard, release_when=lambda: False)):
-                view = None
+            if action == 'clue':
+                clicks += 1
+                self.send(lambda: self.click('clue', target))
+            elif self.send(lambda: self.native.activity_keys((target,), .4, self.guard, release_when=lambda: False)):
+                moved += 1
             task.sleep(.4)
         finish = lambda frame: ui.button(frame, task, ui.FINISH)
         point = self.wait(finish, 5, '没找到「结束观察」')

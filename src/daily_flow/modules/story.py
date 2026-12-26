@@ -9,6 +9,14 @@ from pathlib import Path
 
 import numpy as np
 
+from src.daily_flow.modules import bounty_ui as ui, clue_search, street_vision
+
+SEARCH = '自动查线索'
+VIEWS = clue_search.VERTICAL + clue_search.ROTATE
+LIMIT = 60.
+# 沿用已知的底部对白范围，只用于避让，不在这里点。
+DIALOGUE = (570, 864, 1390, 990)
+
 # 「跳过」图标（▷▷）在 1080p 下的二值形状，40×32。
 _SKIP_ROWS = (
     '#............#..........................',
@@ -163,3 +171,45 @@ def summary_skip(frame, task):
         return None
     b, x0, y0 = hits[0]
     return x0 + b.x + b.width // 2, y0 + b.y + b.height // 2
+
+
+class Observation:
+    """同一次观察共用步数和时限。玩家接管、对白插入或偶尔漏读都不重新计数。"""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.started = self.absent = None
+        self.moved = self.clicks = 0
+        self.leave = False
+
+    def read(self, frame, task, now, in_story):
+        if in_story and self.started is None:
+            return None
+        count = ui.clues(frame, task)
+        if not count:
+            if self.started is None:
+                return None
+            if self.absent is None:
+                self.absent = now
+            elif now - self.absent >= .5:
+                self.reset()
+            return None
+        self.absent = None
+        if in_story or self.leave or count != ui.FINISH and int(count[0]) >= int(count[2]):
+            return None
+        if street_vision.can_expose(frame) or option_key(frame)[0] >= OPTION_SCORE or _read(frame, task, DIALOGUE):
+            return None
+        return count
+
+    def step(self, frame, task, count, clock):
+        if self.started is None:
+            self.started = clock()
+        spots = () if count == ui.FINISH else tuple(ui.eyes(frame))
+        if count != ui.FINISH and (clock() - self.started >= LIMIT or self.clicks >= clue_search.CLICKS):
+            return 'stop', None
+        action, target = clue_search.Picture(count, spots).step(VIEWS, self.moved, self.clicks)
+        if action == 'finish':
+            target = ui.button(frame, task, ui.FINISH)
+        return action, target
