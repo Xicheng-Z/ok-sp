@@ -726,10 +726,89 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             lock.unlock()
 
 
+def install_launcher_closer(app):
+    """在检测到游戏关闭后，按「高级 → 游戏关闭后关闭启动器」强制关闭官方启动器。"""
+    if not app or getattr(app, '_oksp_launcher_closer', False):
+        return
+    from ok import og
+    from ok.core.events import communicate
+    from src.game_start import close_launcher_enabled, kill_official_launchers, wait_and_kill_launchers
+
+    state = {'game_exit_pending': False, 'worker': None}
+    lock = threading.Lock()
+
+    def game_path():
+        dm = getattr(og, 'device_manager', None)
+        cfg = getattr(dm, 'config', None) if dm is not None else None
+        return cfg.get('pc_full_path') if hasattr(cfg, 'get') else None
+
+    def enabled():
+        return close_launcher_enabled(og)
+
+    def kill_now(source):
+        try:
+            killed = kill_official_launchers(game_path=game_path())
+            _log(f'关闭官方启动器({source})：' + (f'已结束 {killed}' if killed else '未发现运行中的官方启动器进程'))
+        except Exception as exc:
+            _log(f'关闭官方启动器失败({source})：{exc}')
+
+    def run_wait_kill(source, timeout=30.0):
+        try:
+            def do_kill():
+                killed = kill_official_launchers(game_path=game_path())
+                _log(f'关闭官方启动器({source})：' + (f'已结束 {killed}' if killed else '未发现运行中的官方启动器进程'))
+
+            ok = wait_and_kill_launchers(
+                timeout=timeout,
+                game_path=game_path(),
+                should_run=enabled,
+                killer=do_kill,
+            )
+            if not ok:
+                _log(f'关闭官方启动器({source})：跳过（开关已关闭或等待 {timeout:.0f}s 游戏进程仍未退出）')
+        except Exception as exc:
+            _log(f'关闭官方启动器失败({source})：{exc}')
+
+    def spawn_kill(source, timeout=30.0):
+        with lock:
+            worker = state['worker']
+            if worker is not None and worker.is_alive():
+                return
+            worker = threading.Thread(
+                target=run_wait_kill,
+                args=(source, timeout),
+                name='oksp-close-launcher',
+                daemon=True,
+            )
+            state['worker'] = worker
+            worker.start()
+
+    def on_notification(message, *_args, **_kwargs):
+        if message in ('Auto exit because game exited', 'Successfully Executed Task, Exiting Game and App!'):
+            if enabled():
+                state['game_exit_pending'] = True
+                _log(f'关闭官方启动器：收到退出事件 {message}')
+        elif message == 'Game Exited':
+            if enabled():
+                spawn_kill('Game Exited', timeout=30.0)
+
+    def on_quit(*_args, **_kwargs):
+        if state['game_exit_pending'] and enabled():
+            state['game_exit_pending'] = False
+            # 游戏窗口已经关闭（或 stop_hwnd 已结束进程），退出时直接强杀，
+            # 不再同步等待后台收尾而卡住或超时跳过。
+            kill_now('on_quit')
+
+    communicate.notification.connect(on_notification)
+    communicate.quit.connect(on_quit)
+    app._oksp_launcher_closer = True
+
+
 def install_game_start(app):
     """为普通桌面任务替换此实例的启动步骤，不改 OK 包或诊断入口。"""
     if not app or not app.config.get('oksp_start_from_ui'):
         return
+    install_launcher_closer(app)
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return

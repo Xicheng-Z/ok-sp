@@ -19,6 +19,17 @@ PLAY_LABEL, PLAY_CLASS = '开始游戏', 'GameStatusButton'
 GLOBAL_ROOT = 'silverpalacelauncherglobal'
 GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
+CLOSE_LAUNCHER_SWITCH = '游戏关闭后关闭启动器'
+_CN_ROOT = 'silverpalacelaunchercn'
+_CN_EXE = _CN_ROOT + '.exe'
+_CN_MONITOR_EXE = 'silverpalacemonitorcn.exe'
+_LAUNCHER_WEB_HELPER_EXE = 'epicwebhelper.exe'
+_LAUNCHER_PATH_SUFFIXES = (
+    '/pc games/754910/taptap/launcher.exe',
+    f'/{_CN_ROOT}/launcher.exe',
+    f'/{GLOBAL_ROOT}/launcher.exe',
+)
+_LAUNCHER_ROOT_NAMES = (_CN_ROOT, GLOBAL_ROOT)
 # Qt 主窗口类名含 Qt 版本号，独立版实测为 Qt693QWindowOwnDCIcon。菜单、提示等小窗口不带 Icon。
 LAUNCHER_CLASS_RE = re.compile(r'Qt\d+QWindow\w*Icon')
 _LAUNCHER_MIN_SIZE = (400, 250)
@@ -468,6 +479,113 @@ def _game_process_present():
     import psutil
     return any((p.info.get('name') or '').casefold() == GAME_EXE.casefold()
                for p in psutil.process_iter(['name']))
+
+
+def close_launcher_enabled(og=None):
+    """读取「高级 → 游戏关闭后关闭启动器」，默认关闭。"""
+    if og is None:
+        return False
+    global_config = getattr(og, 'global_config', None)
+    if global_config is None:
+        return False
+    return global_config.get_config('高级').get(CLOSE_LAUNCHER_SWITCH, False) is True
+
+
+def _launcher_root_from_game(game_path):
+    launcher = native_launcher(game_path)
+    if launcher is None:
+        return ''
+    return str(launcher.parent).replace('\\', '/').casefold().rstrip('/')
+
+
+def _is_official_launcher_process(name, exe_path='', *, launcher_root=''):
+    """识别白银之城官方启动器进程：1 为主进程，2 为辅助进程，0 为不匹配。"""
+    low_name = (name or '').strip().casefold()
+    low_path = (exe_path or '').replace('\\', '/').casefold()
+    root = (launcher_root or '').replace('\\', '/').casefold().rstrip('/')
+    in_root = bool(root) and low_path.startswith(root + '/')
+    if low_name in (_CN_EXE, GLOBAL_EXE):
+        return 1
+    if low_name == 'launcher.exe':
+        if in_root or any(low_path.endswith(suffix) for suffix in _LAUNCHER_PATH_SUFFIXES):
+            return 1
+        return 0
+    if low_name == _CN_MONITOR_EXE:
+        return 2
+    if low_name == _LAUNCHER_WEB_HELPER_EXE:
+        if in_root or any(f'/{item}/' in low_path for item in _LAUNCHER_ROOT_NAMES):
+            return 2
+        return 0
+    return 0
+
+
+def kill_official_launchers(*, game_path=None, process_iter=None, self_pid=None):
+    """直接强制结束白银之城官方启动器及其同目录辅助进程。"""
+    if process_iter is None:
+        import psutil
+        process_iter = lambda: psutil.process_iter(['pid', 'name', 'exe'])
+        error_types = (psutil.Error, OSError)
+    else:
+        error_types = (OSError, RuntimeError)
+    if self_pid is None:
+        self_pid = os.getpid()
+    launcher_root = _launcher_root_from_game(game_path) if game_path else ''
+    targets = []
+    for proc in process_iter():
+        try:
+            info = getattr(proc, 'info', None) or {}
+            pid = info.get('pid', getattr(proc, 'pid', None))
+            if pid == self_pid:
+                continue
+            name = info.get('name') or ''
+            if not name:
+                continue
+            low_name = name.strip().casefold()
+            if low_name not in (_CN_EXE, GLOBAL_EXE, 'launcher.exe', _CN_MONITOR_EXE, _LAUNCHER_WEB_HELPER_EXE):
+                continue
+            exe_path = info.get('exe') or ''
+            if not exe_path:
+                try:
+                    exe_path = proc.exe() or ''
+                except Exception:
+                    exe_path = ''
+            priority = _is_official_launcher_process(name, exe_path, launcher_root=launcher_root)
+            if priority:
+                targets.append((priority, pid, name, proc))
+        except error_types:
+            continue
+    targets.sort(key=lambda item: (item[0], item[1] or 0))
+    killed = []
+    for _, pid, name, proc in targets:
+        try:
+            proc.kill()
+            killed.append((pid, name))
+            logger.info(f'已强制关闭官方启动器进程: {name} (pid={pid})')
+        except error_types as exc:
+            logger.warning(f'强制关闭官方启动器进程失败: {name} (pid={pid}): {exc}')
+    return killed
+
+
+def wait_and_kill_launchers(*, timeout=30.0, poll_interval=0.25, game_path=None, should_run=None,
+                            sleep=time.sleep, clock=time.monotonic, game_present=None, killer=None):
+    """等待游戏进程退出后再强杀官方启动器；超时仍在运行或开关被关则放弃。"""
+    if game_present is None:
+        game_present = _game_process_present
+    if killer is None:
+        killer = lambda: kill_official_launchers(game_path=game_path)
+    check = (lambda: True) if should_run is None else should_run
+    deadline = clock() + max(0.0, float(timeout))
+    while game_present():
+        if not check() or clock() >= deadline:
+            return False
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        sleep(min(poll_interval, remaining))
+    if not check():
+        return False
+    killer()
+    return True
 
 
 class UiaError(RuntimeError):
