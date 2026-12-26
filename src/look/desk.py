@@ -1171,7 +1171,7 @@ class Desk(QWidget):
     def __init__(self, page):
         super().__init__(page)
         self.page, self.task, self.trigger, self.only = page, None, False, False
-        self.view = self.board = self.cards = self.info = self.sheet = self.came = None
+        self.view = self.board = self.cards = self.info = self.sheet = self.came = self.note = None
         self.list = TaskList(page)
         self.list.setParent(self)
         self.list.picked.connect(page.select_task)
@@ -1194,7 +1194,7 @@ class Desk(QWidget):
         self.help.setToolTip('使用说明')
         self.hold.setToolTip('暂停')
         self.back.clicked.connect(self.fold)
-        self.help.clicked.connect(lambda: page.detail.show_instructions())
+        self.help.clicked.connect(self.explain)
         self.hold.clicked.connect(lambda: self.task and self.task.pause())
         self.go.clicked.connect(lambda: self.play(self.task))
         self.power.toggled.connect(lambda on: self.task and self.switch(self.task, on))
@@ -1494,6 +1494,15 @@ class Desk(QWidget):
                 field.refresh()
             self.cards.body.build()
             self.cards.body.words()
+
+    def explain(self):
+        """「i」：说明从按钮里长出来，再点一下收回去。"""
+        if self.note is None:
+            from src.look.popups import Help
+            self.note = Help(self)
+        if not self.note.isVisible():
+            self.note.tell(self.task)
+        self.note.toggle(self.help, above=False)
 
     # ---- 小窗和整页 ----
     def open_sheet(self, owner, tile, count):
@@ -1828,6 +1837,8 @@ def detach(page):
     for signal, call in ((theme.changed, desk.repaint_all), (base.communicate.task_list_updated, desk.rebuild)):
         signal.disconnect(call)
     desk.close_sheet(True)
+    if desk.note:
+        desk.note.deleteLater()
     desk.stage.stop()
     desk.timer.stop()
     for owner, name in ((page.detail, 'show_task'), (page.detail, 'refresh'), (page, '_apply_filter')):
