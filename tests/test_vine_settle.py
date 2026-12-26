@@ -5,6 +5,7 @@ import cv2
 
 from src.daily_flow.modules import vine, vine_roles
 from src.resolution import normalize_frame
+from tests import test_vine_reward_shares as shares
 from tests import test_vine_shop_newgame as games
 from tests.test_vine_redeal import Scene
 
@@ -122,6 +123,27 @@ class SettleTests(games.NewGameCase):
         game, _ = self.play('settle', 'skip', 'exit', 'challenge', 'stage', 通关后进入下一关=True)
         self.assertEqual([s for s, _ in game.inputs], ['settle', 'skip', 'exit', 'challenge', 'stage'])
         self.assertFalse(game.claims)
+
+    def test_waiting_win_uses_remaining_shares_or_skips_for_free(self):
+        start = ['settle', 'win_summary']
+        offer = shares.preview('4/15', '消耗:20')
+        free = shares.received(240, '30', marks={'again2': .95})
+        with patch.object(games, 'build', new=scene):
+            game = shares.Settlement(self.journal, [*start, offer, free], **shares.NEXT).play()
+            self.assertEqual(game.keys, ['stage', 'win_summary', 'skip_reward', 'exit_win'], game.result)
+            self.assertFalse(game.claims)
+
+            game = shares.Settlement(self.journal, [*start, offer, free], **shares.LAST, 末关额外次数=1).play()
+            self.assertEqual(game.keys, ['stage', 'win_summary', 'skip_reward', 'result'], game.result)
+            self.assertFalse(game.claims)
+
+            dial = shares.Dial(4, 15)
+            with patch.object(shares.vine_reward, 'share_minus', new=lambda *a: shares.MINUS):
+                game = shares.Settlement(self.journal, [*start, dial, shares.received(230, '10000')],
+                                         领取次数=2).play()
+            self.assertEqual(game.keys, ['stage', 'win_summary', 'vine_minus', 'vine_minus', 'vine_claim'], game.result)
+            self.assertIn('已核验领取 2/2，消耗 10 点空闲行程', game.result)
+            self.assertFalse(self.journal.has_pending())
 
     def test_no_second_settlement_or_input_on_unexpected_pages(self):
         for name in ('settle', 'resume', 'round', 'stage'):

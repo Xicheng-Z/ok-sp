@@ -480,7 +480,9 @@ class HotelTests(RunCase):
             ('已点击登记入住，未核实房间进度，未重复提交。', '等待超时'),
             ('已尝试进入希尔伯特旅馆（重试 3/3），未核实加载完成或旅馆大厅，已停止按键。', '等待超时'),
             ('当前显示难度 II，与目标难度 III 不符，已停止。', '识别冲突'), ('房号或总数与已确认进度不符，未继续输入。', '识别冲突'),
-            ('未确认辉煌岁月难度 III。请从旅馆大厅或显示房间进度和难度的页面启动。', '页面未识别'),
+            ('未确认旅馆难度 III。请从旅馆大厅或显示房间进度和难度的页面启动。', '页面未识别'),
+            ('点了几次「摩登时代层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。', '运行停止'),
+            ('保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', '识别冲突'),
             ('难度 III 还没有配队，「旅馆自动选人」又是关着的。', '未提交'),
             ('未找到旅馆的新提示。', '原因未确定'), (RuntimeError('旅馆任务达到总超时'), '等待超时'),
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
@@ -1029,7 +1031,7 @@ class VineTests(RunCase):
             made.step = campaigns.CampaignTests.follow(self, stream)
             return made
 
-        def read(frame, task, hit, *, why=None):
+        def read(frame, task, hit, *, why=None, **_):
             value = next(values, None)
             if isinstance(value, str):
                 if why is not None:
@@ -1058,7 +1060,7 @@ class VineTests(RunCase):
         self.assertIn('红藤秘弈 · 本轮结束｜已核验：', line)
         self.assertEqual(self.shown, [])
         line = self.claim(['price'])
-        self.assertIn('｜未提交：标价或份数与单笔 5 点不符', line)
+        self.assertIn('｜未提交：标价与份数不符，每份 5 点', line)
         self.assertIn('已核验领取 0/1', line)
         line = self.claim([before]*4 + [None]*30, vine_reward.RewardUncertain)
         self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
@@ -1289,9 +1291,11 @@ class KnownTextTests(unittest.TestCase):
     # (文件, 哪些函数的返回文字会成为任务结果)。raise、stop()、skip() 和 reason= 一律核对。
     REACHABLE = {
         'daily_flow/activities.py': ('_play',), 'daily_flow/battle_mode.py': (), 'daily_flow/frame_gate.py': (),
+        'daily_flow/mode_prompt.py': (),
         'daily_flow/key_runtime.py': (), 'daily_flow/actions.py': (), 'resolution.py': (), 'config.py': (), 'estate_live.py': (),
         'daily_flow/modules/activity_nav.py': ('navigate',), 'daily_flow/modules/coffee_nav.py': ('check',),
-        'daily_flow/modules/combat.py': ('run_combat',), 'daily_flow/modules/hotel.py': ('stop_reason',),
+        'daily_flow/modules/combat.py': ('run_combat',), 'daily_flow/modules/hotel_fight.py': ('handoff',),
+        'daily_flow/modules/hotel.py': ('stop_reason',),
         'daily_flow/modules/hotel_special.py': ('stop_reason',), 'daily_flow/modules/hotel_entry.py': (),
         'daily_flow/modules/hotel_difficulty.py': (), 'daily_flow/modules/hotel_door.py': (), 'daily_flow/modules/hotel_walk.py': (),
         'daily_flow/modules/training_run.py': ('execute', 'run_rounds', 'run_training'),
@@ -1325,8 +1329,17 @@ class KnownTextTests(unittest.TestCase):
             '「下一步」后未确认活动画面（「大胆的新尝试」的订单没认全：第3格 · 最像热水 0.846，其次牛奶 0.606，热水证据不足），已停止'],
         '…，未点击，停止操作': ['新手牌已确认，但抬起的牌不是本程序所选，未点击，停止操作',
                        '剩余次数与已确认新手牌不一致（出牌 3、弃牌 2，确认时 4、2），未点击，停止操作'],
-        '红藤领奖…。已核验领取 …/…，已核验消耗 … 点空闲行程': [
-            '红藤领奖未提交：标价或份数与单笔 5 点不符。已核验领取 0/1，已核验消耗 0 点空闲行程'],
+        '红藤领奖…。已核验领取 …，已核验消耗 … 点空闲行程': [
+            '红藤领奖未提交：标价与份数不符，每份 5 点。已核验领取 0/1，已核验消耗 0 点空闲行程',
+            '红藤领奖未提交：标价与份数不符，每份 5 点。已核验领取 8/10，其中 1 笔道具数量未读清，已核验消耗 40 点空闲行程'],
+        '奖励或行程未确认（…），已核验领取 …，消耗 … 点空闲行程': [
+            '奖励或行程未确认（没有读到「领取奖励」按钮），已核验领取 1/2，消耗 5 点空闲行程',
+            '奖励或行程未确认（没有读到「领取奖励」按钮），已核验领取 8/10，其中 1 笔道具数量未读清，消耗 40 点空闲行程'],
+        '奖励或行程未确认，已核验领取 …，消耗 … 点空闲行程': [
+            '奖励或行程未确认，已核验领取 0/1，消耗 0 点空闲行程',
+            '奖励或行程未确认，已核验领取 8/10，其中 1 笔道具数量未读清，消耗 40 点空闲行程'],
+        '已核验领取 …，未确认重新挑战，停止': [
+            '已核验领取 1/2，未确认重新挑战，停止', '已核验领取 8/10，其中 1 笔道具数量未读清，未确认重新挑战，停止'],
         '红藤…（已等 … 秒），未点击，停止操作': [
             '红藤回合胜利页已出现，继续提示未确认（已等 30 秒），未点击，停止操作',
             '红藤回合开始页已出现，标题未确认（已等 18 秒），未点击，停止操作'],
@@ -1337,7 +1350,7 @@ class KnownTextTests(unittest.TestCase):
         '…，停止输入。': ['客户区 800×600 过小，至少需要 1280×720，停止输入。', '有效区域无效，停止输入。'],
         '…。未发送输入，也未改变分辨率。': ['客户区 800×600 不是 16:9，请调整为无黑边的 16:9 窗口。未发送输入，也未改变分辨率。'],
         '…，已停止单场任务': ['已识别目标完成，已停止单场任务', '单目标已完成，停止战斗，已停止单场任务'],
-        '…，已松键，交回旅馆复核': ['看到战斗失败提示，已松键，交回旅馆复核'],
+        '看到…，已松键，交回旅馆复核': ['看到战斗失败提示，已松键，交回旅馆复核'],
         '…超过 … 秒，已松键停下': ['看不到目标标记超过 4 秒，已松键停下', '读不到目标距离超过 4 秒，已松键停下'],
         '… …，扣除本场 … 后低于预留 …，…': ['读到余额 60，扣除本场 30 后低于预留 45，未进入',
                                  '预计余额（未核实） 60，扣除本场 30 后低于预留 45，未领奖'],
