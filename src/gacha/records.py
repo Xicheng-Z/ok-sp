@@ -2,7 +2,7 @@
 
 一条记录是 {pool, name, time, star, up}，从旧到新，和小程序的备份文件同一格式。
 游戏里的记录没有编号，只能按「同一秒、同一卡池」成组合并：没见过的组加进来，已有的不删也不改。
-没读全的卡池另放在 partial 里，不混进读全的记录；下次从头读，读全了才并进来，partial 里的那份就清掉。
+没读全的卡池另放在 partial 里，接不上的分段留着。读全后只清掉核对过的组。
 """
 import json
 import os
@@ -48,7 +48,7 @@ class Store:
 
     @unnamed('damaged')
     def partial(self, uid):
-        """没读全的卡池：{卡池 id: {pulls 读到的，从旧到新, gap 差在哪，见 sheets.Reading}}。"""
+        """没读全的卡池：每池一段 {pulls 从旧到新, gap 差在哪}，有接不上的旧段才多一个 others 列表。"""
         return self._read(uid)[2]
 
     def _read(self, uid):
@@ -58,9 +58,10 @@ class Store:
         try:
             data = json.loads(path.read_text('utf-8'))
             pulls, saved, partial = data['pulls'], data['savedAt']/1000, data.get('partial', {})
-            every = pulls+[pull for part in partial.values() for pull in part['pulls']]
+            parts = [piece for part in partial.values() for piece in fragments(part)]
+            every = pulls+[pull for piece in parts for pull in piece['pulls']]
             sound = (data['uid'] == uid and all(FIELDS <= pull.keys() for pull in every)
-                     and all(GAP <= part['gap'].keys() for part in partial.values()))
+                     and all(GAP <= piece['gap'].keys() for piece in parts))
         except (ValueError, LookupError, TypeError, AttributeError):
             sound = False
         if not sound:
@@ -69,20 +70,40 @@ class Store:
 
     @unnamed('disk')
     def add(self, uid, fresh, pool=''):
-        """并入新取到的记录，返回多了几条。pool 是这次读全的卡池，上次没读全时留的那份就不要了。"""
+        """并入新取到的记录，返回多了几条。读全的卡池只清掉正式记录里已有的组。"""
         before, partial = self.load(uid)[0], self.partial(uid)
         pulls = merge(before, fresh)
-        partial.pop(pool, None)
+        if pool in partial:
+            left = _remaining(partial.pop(pool), _groups(pulls))
+            if left:
+                partial[pool] = _pack(left)
         self._write(uid, pulls, partial)
         return len(pulls)-len(before)
 
     @unnamed('disk')
     def keep(self, uid, pool, pulls, gap):
-        """没读全的卡池先单独留着，返回留了没有；上次留的更多，就还用上次的。"""
+        """逐段核对，新读到的也可能正好连起两段。没有多读到一条就沿用上次的提示。"""
         partial = self.partial(uid)
-        if pool in partial and len(partial[pool]['pulls']) > len(pulls):
-            return False
-        partial[pool] = {'pulls': pulls, 'gap': gap}
+        pieces = fragments(partial[pool]) if pool in partial else ()
+        current, separate = dict(pulls=pulls, gap=gap), []
+        for piece in pieces:
+            if not piece['pulls']:
+                continue
+            if not pulls:
+                return False
+            joined = _join(current, piece)
+            if joined is None:
+                separate.append(piece)
+            elif joined == piece['pulls'] and joined != current['pulls']:
+                return False
+            else:
+                current['pulls'] = joined
+                if piece['gap'].get('inside') and joined[0] == piece['pulls'][0]:
+                    current['gap'] = dict(gap, inside=True)
+        extra = len(current['pulls'])-len(pulls)
+        if extra and gap['cut']:
+            current['gap'] = dict(current['gap'], least=max(0, gap['least']-extra), most=max(0, gap['most']-extra))
+        partial[pool] = _pack([current, *separate])
         self._write(uid, self.load(uid)[0], partial)
         return True
 
@@ -121,3 +142,51 @@ def _groups(pulls):
     for pull in pulls:
         groups.setdefault((pull['time'], pull['pool']), []).append(pull)
     return groups
+
+
+def fragments(part):
+    return [dict(pulls=part['pulls'], gap=part['gap']), *part.get('others', [])]
+
+
+def _pack(parts):
+    return dict(parts[0], others=parts[1:]) if len(parts) > 1 else parts[0]
+
+
+def covers(whole, group, piece):
+    """游戏从新往旧翻，存盘时倒过来。只有最早一组可能只读到了后半截。"""
+    first = piece['pulls'][0]['time'] == group[0]['time'] and not piece['gap'].get('inside')
+    return whole == group or first and whole[-len(group):] == group
+
+
+def _join(new, old):
+    """重叠时间内不能跳组，同一秒的每一抽也要按顺序对得上。"""
+    for rows in (new['pulls'], old['pulls']):
+        if any(one['time'] > other['time'] for one, other in zip(rows, rows[1:])):
+            return None
+    a, b = _groups(new['pulls']), _groups(old['pulls'])
+    left, right = list(a), list(b)
+    start, end = max(left[0], right[0]), min(left[-1], right[-1])
+    overlap = [key for key in a if start <= key <= end]
+    if not overlap or overlap != [key for key in b if start <= key <= end]:
+        return None
+    for key in overlap:
+        if not (covers(a[key], b[key], old) or covers(b[key], a[key], new)):
+            return None
+    return merge(old['pulls'], new['pulls'])
+
+
+def _remaining(part, saved):
+    """中间一组已核对时，两边要分开留，不能把它们当成连着的两抽。"""
+    left = []
+    for piece in fragments(part):
+        rows = []
+        for i, (key, group) in enumerate(_groups(piece['pulls']).items()):
+            if covers(saved.get(key, []), group, piece):
+                rows = []
+            else:
+                if not rows:
+                    # 删掉前面的组后，原来在中间的组仍要逐条相同，不能当成翻页截断。
+                    gap = dict(piece['gap'], inside=True) if i else piece['gap']
+                    left.append(dict(pulls=rows, gap=gap))
+                rows.extend(group)
+    return left

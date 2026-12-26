@@ -162,7 +162,7 @@ class GachaPageTests(unittest.TestCase):
         self.assertLessEqual({'115 抽 · 2 个五星 · 平均 38 抽出金 · 没读全', '36+'}, set(self.poster_words(page.summary)))
         page.pools.pick('2001')
         self.settle()
-        self.assertIn('没读全，还差 31 到 35 条 · 第 23 页的页码没有认清 · 读到 115 抽', self.drawn_words(page.records))
+        self.assertIn('没读全，还差 31 到 35 条 · 第 23 页的页码没有认清 · 暂存 115 条', self.drawn_words(page.records))
         rect, gold = page.records._arrange(page.records.width())[1][0][2][-1]
         self.click(page.records, rect.center())
         if self.NEW:
@@ -177,6 +177,21 @@ class GachaPageTests(unittest.TestCase):
         self.settle()
         drawn = self.drawn_words(page.pools)+self.drawn_words(page.records)+self.poster_words(page.summary)
         self.assertEqual([word for word in drawn if '没读' in word or word.endswith('+')], [])
+
+    def test_only_the_remaining_entries_are_marked_as_staged(self):
+        gap = dict(page=3, why='没有翻过去', least=1, most=5, cut=True)
+        self.store.keep('1', '2001', ROLES[:10], gap)
+        self.store.keep('1', '2001', ROLES[20:30], gap)
+        page = self.page()
+        page.pools.pick('2001')
+        self.settle()
+        self.assertEqual(page.summary.note, '限定角色没读全，分开存的暂不算')
+        self.assertIn('没读全，暂存 20 条 · 第 3 页没有翻过去 · 分 2 段保存，未计入统计', self.drawn_words(page.records))
+        self.store.add('1', ROLES[5:], '2001')
+        page.reload()
+        self.settle()
+        self.assertIn('没读全，暂存 5 条', self.drawn_words(page.pools))
+        self.assertEqual(page.summary.total, len(ROLES)-5)
 
     def test_a_pool_without_gold_still_shows_its_gap_on_the_poster(self):
         gap = dict(page=2, why='没有翻过去', least=1, most=5, cut=True)

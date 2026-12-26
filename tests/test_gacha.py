@@ -3,6 +3,7 @@ from collections import deque
 from datetime import datetime, timedelta
 import importlib.util
 import json
+import random
 import sys
 import tempfile
 import threading
@@ -551,6 +552,21 @@ class FlowTests(unittest.TestCase):
 
     LONG = {**ROWS, '2001': ten(900, '雷可司')+singles(3, 500)+ten(400, '红蔷薇')+singles(102)}   # 25 页
 
+    def test_new_pulls_then_the_same_page_is_unreadable_again(self):
+        rows = self.LONG['2001']
+        for extra in (0, 10, 20):
+            if extra:
+                rows = ten(900+extra, '海基')+rows
+            game = Game({**self.LONG, '2001': rows})
+            game.unread['2001', 23] = '页码'
+            _, error = self.run_with(game)
+            kept, gap = self.left()['2001']
+            self.assertEqual(kept, pulls('2001', rows[:110+extra]))
+            self.assertEqual((gap['least'], gap['most']), (11, 15))
+            self.assertIn(f'读到的 {110+extra} 条先留着，还差 11 到 15 条', str(error))
+        result, error = self.run_with(Game({**self.LONG, '2001': rows}))
+        self.assertEqual((error, result.added['2001'], self.left()), (None, 145, {}))
+
     def test_a_page_that_cannot_be_read_keeps_what_came_before(self):
         """读到的不丢，另外放着，写明停在第几页、为什么、还差几条；认得出以后从头读一遍就补全，一条不重。"""
         game = Game(self.LONG)
@@ -591,19 +607,36 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((error, self.stored()), (None, self.everything(self.ROWS)))
         self.assertEqual([name for _, name in game.clicks].count('gacha_next'), sum(-(-len(rows)//5)-1 for rows in self.ROWS.values()))
 
-    def test_an_empty_or_shorter_retry_does_not_clear_the_last_good_pages(self):
+    def test_a_complete_retry_only_clears_the_groups_it_contains(self):
         game = Game(self.ROWS)
         game.unread['2001', 4] = '页码'
         self.run_with(game)
         left = self.left()
-        for rows in ([], self.ROWS['2001'][:3], singles(16, 80)):
-            result, error = self.run_with(Game({**self.ROWS, '2001': rows}))
-            self.assertIn('少了上次暂存的记录', str(error))
-            self.assertNotIn('2001', result.read)
-            self.assertEqual(self.left(), left)
+        result, error = self.run_with(Game({**self.ROWS, '2001': []}))
+        self.assertIn('少了上次暂存的记录', str(error))
+        self.assertNotIn('2001', result.read)
+        self.assertEqual(self.left(), left)
+        rows = self.ROWS['2001'][:13]
+        result, error = self.run_with(Game({**self.ROWS, '2001': rows}))
+        self.assertIn('少了上次暂存的记录', str(error))
+        self.assertTrue(str(error).endswith('2 条还留着'))
+        self.assertEqual([row for row in self.stored() if row['pool'] == '2001'], pulls('2001', rows))
+        self.assertEqual(self.left()['2001'][0], left['2001'][0][:2])
         result, error = self.run_with(Game(self.ROWS))
-        self.assertEqual((error, result.added['2001'], self.left()), (None, 23, {}))
+        self.assertEqual((error, result.added['2001'], self.left()), (None, 10, {}))
         self.assertEqual(self.stored(), self.everything(self.ROWS))
+
+    def test_a_complete_reading_without_overlap_keeps_the_old_pages(self):
+        game = Game(self.ROWS)
+        game.unread['2001', 4] = '页码'
+        self.run_with(game)
+        left = self.left()
+        newer = singles(16, 80)
+        result, error = self.run_with(Game({**self.ROWS, '2001': newer}))
+        self.assertIn('少了上次暂存的记录', str(error))
+        self.assertEqual((self.left(), result.added['2001']), (left, 16))
+        result, error = self.run_with(Game({**self.ROWS, '2001': newer+self.ROWS['2001']}))
+        self.assertEqual((error, result.added['2001'], self.left()), (None, 23, {}))
 
     def test_a_short_ten_on_the_last_page_is_only_saved_as_partial(self):
         rows = ReadingTests.split(4, 1)
@@ -906,6 +939,8 @@ class StartTests(unittest.TestCase):
 
 
 class RecordTests(unittest.TestCase):
+    GAP = dict(page=3, why='没有翻过去', least=6, most=10, cut=True)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -913,6 +948,90 @@ class RecordTests(unittest.TestCase):
 
     def pull(self, second, name='短剑', pool='2001'):
         return {'pool': pool, 'name': name, 'time': f'2026-12-20 10:00:{second:02}', 'star': 3, 'up': False}
+
+    def fragments(self):
+        part = self.store.partial(UID)['2001']
+        return [part['pulls']]+[other['pulls'] for other in part.get('others', [])]
+
+    def test_separate_readings_can_be_joined_by_a_third(self):
+        rows = [self.pull(n) for n in range(15)]
+        for window in (rows[:5], rows[10:], rows[:5]):
+            self.store.keep(UID, '2001', window, self.GAP)
+        self.assertCountEqual(self.fragments(), [rows[:5], rows[10:]])
+        stats = summarize([], self.store.partial(UID)).pools[0]
+        self.assertEqual(stats.staged, 10)
+        self.store.keep(UID, '2001', rows[4:11], self.GAP)
+        self.assertEqual(self.fragments(), [rows])
+
+    def test_a_different_group_or_order_does_not_replace_a_reading(self):
+        group = [self.pull(2, name) for name in ('甲', '乙', '甲')]
+        rows = [self.pull(1), *group, self.pull(3)]
+        for other in (group[1:], group[1:]+group[:1], [*group[:-1], dict(group[-1], up=True)], []):
+            self.store.delete(UID)
+            changed = [rows[0], *other, rows[-1], self.pull(4)]
+            self.store.keep(UID, '2001', rows, self.GAP)
+            self.store.keep(UID, '2001', changed, self.GAP)
+            self.assertCountEqual(self.fragments(), [rows, changed])
+            self.store.add(UID, changed, '2001')
+            self.assertEqual(self.fragments(), [group])
+            self.assertEqual(summarize(self.store.load(UID)[0], self.store.partial(UID)).total, len(changed))
+
+    def test_the_oldest_group_may_start_halfway_through_a_ten(self):
+        group = [self.pull(2, str(n)) for n in range(10)]
+        old, new = [self.pull(1), *group], [*group[5:], self.pull(3)]
+        for first, second in ((old, new), (new, old)):
+            self.store.delete(UID)
+            self.store.keep(UID, '2001', first, self.GAP)
+            self.store.keep(UID, '2001', second, self.GAP)
+            self.assertEqual(self.fragments(), [old+new[-1:]])
+        self.store.keep(UID, '2001', group[:5]+new[-1:], self.GAP)
+        self.assertCountEqual(self.fragments(), [old+new[-1:], group[:5]+new[-1:]])
+
+    def test_removing_a_match_does_not_turn_the_next_group_into_a_page_edge(self):
+        group = [self.pull(2, str(n)) for n in range(10)]
+        rows = [self.pull(1), *group[5:], self.pull(3)]
+        self.store.keep(UID, '2001', rows, self.GAP)
+        for _ in range(2):
+            self.store.add(UID, [self.pull(1), *group, self.pull(3)], '2001')
+            self.assertEqual(self.fragments(), [group[5:]])
+
+    def test_out_of_order_groups_do_not_join_at_one_end(self):
+        old = [self.pull(n) for n in (1, 2, 3)]
+        for order in ((3, 2, 4), (3, 4, 5, 4)):
+            new = [self.pull(n) for n in order]
+            self.store.delete(UID)
+            self.store.keep(UID, '2001', old, self.GAP)
+            self.store.keep(UID, '2001', new, self.GAP)
+            self.assertCountEqual(self.fragments(), [old, new])
+
+    def test_old_file_and_interrupted_write(self):
+        rows = [self.pull(n) for n in range(20)]
+        path = self.store.folder/f'{UID}.json'
+        path.parent.mkdir()
+        data = dict(uid=UID, savedAt=1234, pulls=[], partial={'2001': dict(pulls=rows[:10], gap=self.GAP)})
+        path.write_text(json.dumps(data), 'utf-8')
+        self.store.keep(UID, '2001', rows[5:15], self.GAP)
+        with patch('src.gacha.records.os.replace', side_effect=OSError), self.assertRaises(GachaError):
+            self.store.add(UID, rows[5:], '2001')
+        self.store = Store(path.parent)
+        self.assertEqual((self.store.load(UID)[0], self.fragments()), ([], [rows[:15]]))
+        self.store.add(UID, rows[5:], '2001')
+        self.assertEqual((self.store.load(UID)[0], self.fragments()), (rows[5:], [rows[:5]]))
+
+    def test_random_windows_keep_every_pull_once(self):
+        rng = random.Random(392)
+        groups = [[self.pull(n, str(i)) for i in range(rng.choice((1, 1, 10)))] for n in range(60)]
+        history = [row for group in groups for row in group]
+        # 从任一组的最新一条往前读，读到一半也可能停下。
+        windows = [(rng.randrange(max(0, end-25), end), end) for end, row in enumerate(history, 1)
+                   if end == len(history) or row['time'] != history[end]['time']]
+        rng.shuffle(windows)
+        seen = set()
+        for start, end in windows:
+            self.store.keep(UID, '2001', history[start:end], self.GAP)
+            seen.update(range(start, end))
+            kept = [row for fragment in self.fragments() for row in fragment]
+            self.assertCountEqual(kept, [history[i] for i in seen])
 
     def test_merge_only_adds(self):
         ten = [self.pull(1, str(n)) for n in range(10)]

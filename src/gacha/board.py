@@ -484,11 +484,15 @@ class Pools(Painted):
 
 def progress(stats):
     """本池抽了多少，离上次五星多远。"""
+    if stats.aside == 1:
+        return '暂存的记录未计入统计'
     words = [f'本池 {stats.total} 抽', f'距上次五星 {stats.since} 抽']
     if stats.gap:
         words = [f'第 {stats.gap["page"]} 页{stats.gap["why"]}']
-        if stats.total:
-            words.append(f'读到 {stats.total} 抽')
+        if stats.aside:
+            words.append(f'分 {stats.aside} 段保存，未计入统计')
+        elif stats.staged:
+            words.append(f'暂存 {stats.staged} 条')
     return ' · '.join(words+['歪了仍累计 UP 保底']*(stats.since != stats.pity))
 
 

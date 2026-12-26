@@ -38,7 +38,8 @@ class Reading:
         found = self.rows+list(rows)
         groups = self._check(found)
         fresh = [(time, len(names)) for time, names in groups if time not in self.saved]
-        count = _odd(fresh, last or len(fresh) < len(groups))
+        # 补读更早的暂存记录时，存过的组也可能在前面，页尾的十连还没翻完。
+        count = _odd(fresh, last or groups and groups[-1][0] in self.saved)
         self.rows = found
         if count and not self.gap:  # 一页都没漏，条数却说不通：不猜，照样留着，记下是哪一页
             why = f'有一次十连只看到 {count} 条' if count < TEN else f'有 {count} 条在同一秒'

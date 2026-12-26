@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from math import floor, inf
 
+from src.gacha.records import fragments
+
 
 @dataclass(frozen=True)
 class Pool:
@@ -60,6 +62,8 @@ class PoolStats:
     spent: int = 0
     gap: dict | None = None  # 没读全时差在哪，见 sheets.Reading
     least: bool = False  # 垫了多少是从缺口数起的，只多不少
+    staged: int = 0
+    aside: int = 0  # 接不上的有几段，单独存着，不计入统计
 
     @property
     def ended(self):
@@ -76,6 +80,8 @@ class PoolStats:
 
     @property
     def status(self):
+        if self.aside:
+            return f'没读全，暂存 {self.staged} 条'
         if self.gap:
             return f'没读全，{missing(self.gap)}'
         if self.ended:
@@ -121,8 +127,8 @@ def summarize(pulls, partial=None):
     half = [stats.pool.name for stats in pools if stats.gap]
     if half:
         names = '、'.join(half) if len(half) <= 2 else f'{len(half)} 个卡池'
-        note = f'{names}没读全，先按读到的算'
-    total = len(pulls)+sum(len(part['pulls']) for part in partial.values())
+        note = f'{names}没读全，'+('分开存的暂不算' if any(stats.aside for stats in pools) else '先按读到的算')
+    total = sum(stats.total for stats in pools)
     return Summary(total, pools, golds, title, note,
                    [(str(total), '', '总抽数'), (share, '', '限定池 UP 占比'), (str(len(golds)), '', '五星数'),
                     (short(role.per_up), '抽', '平均每个 UP 角色'), (short(weapon.per_up), '抽', '平均每把 UP 武器')])
@@ -137,7 +143,14 @@ def short(number):
 
 def _pool(pool, pulls, part=None):
     golds, cycle, since, pity, ups, whole, spent, least, unsure = [], [], 0, 0, 0, 0, 0, False, False
-    rows, gap = (pulls+part['pulls'], part['gap']) if part else (pulls, None)
+    rows, gap, staged, aside = pulls, None, 0, 0
+    if part:
+        gap, pieces = part['gap'], fragments(part)
+        staged = sum(len(piece['pulls']) for piece in pieces)
+        if len(pieces) > 1 or staged and pulls and part['pulls'][0]['time'] <= pulls[-1]['time']:
+            aside = len(pieces)
+        else:
+            rows = pulls+part['pulls']
     for at, pull in enumerate(rows):
         if gap and gap['cut'] and at == len(pulls):  # 这里缺了几条：从头数，下一个五星、下一个 UP 用的抽数只多不少
             since, pity, cycle, least, unsure = 0, 0, [], True, True
@@ -154,7 +167,7 @@ def _pool(pool, pulls, part=None):
             if up and not unsure:
                 whole, spent = whole+1, spent+pity
             ups, pity, cycle, unsure = ups+up, 0, [], False
-    return PoolStats(pool, len(rows), golds[::-1], pity, since, ups, whole, spent, gap, unsure)
+    return PoolStats(pool, len(rows), golds[::-1], pity, since, ups, whole, spent, gap, unsure, staged, aside)
 
 
 def _luck(limited):
