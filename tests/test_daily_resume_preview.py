@@ -1,0 +1,286 @@
+"""一键日常与结果页的断点恢复预览测试（Part of #376）。
+
+使用独立临时进度文件模拟中断与重启，不连接游戏、不发送输入、不自动开跑。
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from src import daily_resume_dialog as rdialog
+from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.daily_resume import (
+    BudgetSnapshot,
+    CheckpointStore,
+    compute_config_digest,
+    from_daily_report,
+)
+from src.daily_flow.journal import ActionJournal
+from src.daily_flow.report import DailyReport
+
+
+def _interrupted_checkpoint(order, digest, *, budget=None):
+    report = DailyReport.create()
+    report.modules = [
+        ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产', verified_actions=1, note='已核验'),
+        ModuleResult('mail', ModuleStatus.PENDING, '邮件', note='未开始'),
+        ModuleResult('training', ModuleStatus.PARTIAL, '自动历练', verified_actions=1, note='已打 1/3 场'),
+        ModuleResult('roam', ModuleStatus.PENDING, '城中漫游/足迹', note='未开始'),
+    ]
+    report.finish('partial')
+    return from_daily_report(
+        report,
+        order,
+        cycle_key='2026-12-26',
+        account_digest='acct_hash_demo',
+        config_digest=digest,
+        budget=budget,
+        partial_remaining={'training': 2},
+        stop_reason='manual_f10',
+    )
+
+
+class ResumePreviewLogicTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(TemporaryDirectory()))
+        self.store = CheckpointStore(self.tmp / 'daily-resume.json')
+        self.journal = ActionJournal(self.tmp / 'daily-pending.json')
+        self.order = ('estate', 'mail', 'training', 'roam')
+        self.digest = compute_config_digest(self.order)
+
+    def test_restart_lists_only_continuable_items_and_never_auto_starts(self):
+        # 1. 模拟中断并持久化临时进度（含已完成、未开始、部分完成），重启后用新 CheckpointStore 读取
+        cp = _interrupted_checkpoint(
+            self.order,
+            self.digest,
+            budget=BudgetSnapshot(enabled=True, confirmed=True, energy_used=30, energy_remaining=90, source='shared_budget_374'),
+        )
+        self.store.save(cp)
+
+        restarted_store = CheckpointStore(self.tmp / 'daily-resume.json')
+        model = rdialog.inspect_resume(
+            restarted_store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_demo',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_used=30, energy_remaining=90, source='shared_budget_374'),
+            journal=self.journal,
+        )
+        self.assertTrue(model.has_checkpoint)
+        self.assertTrue(model.can_resume)
+        self.assertTrue(model.can_execute_spending)
+        self.assertFalse(model.auto_start)
+        self.assertTrue(model.requires_explicit_confirm)
+        # 已完成的城市地产不在可继续项中；仅列出未开始和部分完成的剩余项
+        self.assertEqual(model.done_titles, ('城市地产',))
+        self.assertIn('邮件', model.runnable_titles)
+        self.assertIn('城中漫游/足迹', model.runnable_titles)
+        self.assertTrue(any('自动历练' in t and '2' in t for t in model.runnable_titles))
+        self.assertNotIn('城市地产', model.runnable_titles)
+
+    def test_missing_budget_account_cycle_or_pending_evidence_blocks_spending(self):
+        cp = _interrupted_checkpoint(self.order, self.digest)
+        self.store.save(cp)
+
+        # 1. 缺少实时预算依据 -> 禁止执行消费项（自动历练被拦截），但非消费项仍可列出
+        m_no_budget = rdialog.inspect_resume(
+            self.store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_demo',
+            current_budget=None,
+            journal=self.journal,
+        )
+        self.assertTrue(m_no_budget.can_resume)
+        self.assertFalse(m_no_budget.can_execute_spending)
+        self.assertIn('自动历练', m_no_budget.budget_blocked_titles)
+        self.assertIn('邮件', m_no_budget.runnable_titles)
+        self.assertTrue(any('预算' in s for s in m_no_budget.missing_evidences))
+
+        # 2. 缺少刷新周期依据 -> 不可沿用旧进度且禁止执行消费操作
+        m_no_cycle = rdialog.inspect_resume(
+            self.store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='',
+            current_account_digest='acct_hash_demo',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+            journal=self.journal,
+        )
+        self.assertFalse(m_no_cycle.can_resume)
+        self.assertEqual(m_no_cycle.reason_code, 'cycle_changed')
+        self.assertFalse(m_no_cycle.can_execute_spending)
+        self.assertIn('自动历练', m_no_cycle.budget_blocked_titles)
+
+        # 3. 缺少账号依据 -> 不可沿用旧进度且禁止执行消费操作
+        m_no_acct = rdialog.inspect_resume(
+            self.store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+            journal=self.journal,
+        )
+        self.assertFalse(m_no_acct.can_resume)
+        self.assertEqual(m_no_acct.reason_code, 'account_changed')
+        self.assertFalse(m_no_acct.can_execute_spending)
+        self.assertIn('自动历练', m_no_acct.budget_blocked_titles)
+
+        # 4. 缺少实时待核验记录来源 -> pending_unverified 且禁止执行消费操作
+        m_no_journal = rdialog.inspect_resume(
+            self.store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_demo',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+            journal=None,
+            live_pending_records=None,
+        )
+        self.assertFalse(m_no_journal.can_resume)
+        self.assertEqual(m_no_journal.reason_code, 'pending_unverified')
+        self.assertFalse(m_no_journal.can_execute_spending)
+
+        # 5. 存在真实待核验记录 -> 保留待核验限制，不可重发，清除断点也不删待核验记录
+        pending_file = self.tmp / 'daily-pending.json'
+        pending_file.write_text(json.dumps({
+            'version': 1, 'module': 'mail', 'operation': 'mail:mail_all',
+            'created_at': '2026-12-26T10:00:00+08:00',
+        }), encoding='utf-8')
+        m_locked = rdialog.inspect_resume(
+            self.store,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_demo',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+            journal=self.journal,
+        )
+        self.assertFalse(m_locked.can_execute_spending)
+        self.assertTrue(m_locked.pending_titles)
+        self.assertEqual(m_locked.runnable_titles, ())
+
+        rdialog.clear_checkpoint_only(self.store)
+        self.assertFalse(self.store.exists())
+        self.assertTrue(pending_file.exists())
+
+
+@unittest.skipUnless(all(importlib.util.find_spec(m) for m in ('ok', 'PySide6')), '需要 OK 和 Qt')
+class ResumePreviewOffscreenUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(TemporaryDirectory()))
+        self.store = CheckpointStore(self.tmp / 'daily-resume.json')
+        self.journal = ActionJournal(self.tmp / 'daily-pending.json')
+
+    def test_desk_keeps_375_presets_button_adds_resume_preview_and_blocks_while_busy(self):
+        from ok import og
+        from ok.ui.qt.kit import Dialog
+        from ok.ui.qt.tasks.tasks_page import TasksPage
+        from ok.util.config import Config
+        from src import look
+        from src.tasks.DailyUnifiedTask import DailyUnifiedTask
+
+        self.enterContext(patch.object(Config, 'config_folder', str(self.tmp)))
+        executor = MagicMock(paused=True, current_task=None, exclusive_owner=None, basic_options={})
+        task = DailyUnifiedTask(executor=executor, app=None)
+        task.load_config()
+        task._enabled = False
+        executor.onetime_tasks, executor.trigger_tasks, executor.onetime_task_queue = [task], [], []
+        executor.active_trigger_task_count.return_value = 0
+        device = MagicMock()
+        device.get_preferred_device.return_value = dict(device='windows', connected=False, resolution='')
+        for key, value in dict(executor=executor, task_manager=None, app=SimpleNamespace(tr=lambda s: s),
+                               config={'gui_title': 'ok-sp助手'}, device_manager=device).items():
+            self.enterContext(patch.object(og, key, value, create=True))
+        self.assertTrue(look.install())
+        self.addCleanup(lambda: look._undo and look.uninstall())
+
+        page = TasksPage()
+        self.addCleanup(page.deleteLater)
+        desk = page.desk
+        self.assertIsNotNone(desk)
+        # 保留 #375 日常方案按钮，同时新增恢复预览按钮；启动/打开不自动开跑
+        self.assertEqual(desk.presets.say.text, '日常方案')
+        self.assertEqual(desk.resume_preview.say.text, '恢复预览')
+        self.assertFalse(desk.presets.isHidden())
+        self.assertFalse(desk.resume_preview.isHidden())
+        executor.start.assert_not_called()
+
+        # 写入临时中断断点（含已完成、未开始、部分完成消费项）
+        order = ('estate', 'mail', 'training', 'roam')
+        digest = compute_config_digest(order)
+        cp = _interrupted_checkpoint(order, digest)
+        cp_path = rdialog.checkpoint_path_for(task)
+        CheckpointStore(cp_path).save(cp)
+
+        # 运行中保护：任务忙碌时拒绝打开恢复预览
+        with patch('src.daily_preset_dialog.busy', return_value=True), patch.object(desk, 'hint') as hint_mock:
+            rdialog.show_resume_preview(desk)
+            hint_mock.assert_called_once()
+        self.assertTrue(CheckpointStore(cp_path).exists())
+
+        # 取消/关闭恢复预览不删除断点文件、不启动任务
+        def inspect_cancel(dlg):
+            self.assertFalse(dlg.ok_button.isEnabled())
+            self.assertIn('不自动开跑', dlg.summary.toPlainText())
+            return False
+
+        with patch('src.daily_preset_dialog.busy', return_value=False), \
+                patch.object(Dialog, 'exec', inspect_cancel):
+            rdialog.show_resume_preview(desk)
+        self.assertTrue(CheckpointStore(cp_path).exists())
+
+        # 显式勾选确认后仅清除旧进度，不自动开跑
+        def confirm_and_accept(dlg):
+            dlg.confirm_box.setChecked(True)
+            self.assertTrue(dlg.ok_button.isEnabled())
+            return dlg.validate()
+
+        with patch('src.daily_preset_dialog.busy', return_value=False), \
+                patch.object(Dialog, 'exec', confirm_and_accept):
+            rdialog.show_resume_preview(desk)
+        self.assertFalse(CheckpointStore(cp_path).exists())
+
+    def test_overview_result_page_shows_readonly_resume_preview_when_checkpoint_exists(self):
+        from src.overview import Overview
+
+        order = ('estate', 'mail', 'training', 'roam')
+        digest = compute_config_digest(order)
+        self.store.save(_interrupted_checkpoint(order, digest))
+
+        report = DailyReport.create()
+        report.modules = [
+            ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产', verified_actions=1, note='已核验'),
+            ModuleResult('mail', ModuleStatus.PENDING, '邮件', note='未开始'),
+        ]
+        report.finish('partial')
+
+        view = Overview()
+        self.addCleanup(view.deleteLater)
+        view.pending_journal = self.journal
+        view.resume_store = self.store
+        view.show_observation(report.to_observation())
+        self.app.processEvents()
+
+        text = view.toPlainText()
+        self.assertIn('断点恢复预览（只读 · 不自动开跑）', text)
+        self.assertIn('已完成（跳过不重做）：城市地产', text)
+        self.assertIn('消费项已拦截（缺预算/依据）：自动历练', text)
+        self.assertIn('不会自动开跑', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

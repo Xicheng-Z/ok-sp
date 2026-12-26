@@ -753,6 +753,7 @@ class Overview(QTextEdit):
                                      | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
         self.pending_journal = None  # 测试用；默认读取 configs 下的记录
+        self.resume_store = None     # 测试用；默认只读检查 configs/daily-resume.json（无文件时不展示）
         self._result, self._expanded, self._copied = None, False, False
 
     def mouseReleaseEvent(self, event):
@@ -815,6 +816,19 @@ class Overview(QTextEdit):
         self._result, self._expanded, self._copied = result, False, False
         self._show(result)
 
+    def _resume_preview_html(self) -> str:
+        """结果页只读断点恢复预览（#376）：无断点文件时不显示，存在时只读展示且绝不自动开跑。"""
+        from src.daily_flow.daily_resume import CheckpointStore, DEFAULT_CHECKPOINT_PATH
+        from src.daily_resume_dialog import format_resume_html, inspect_resume, journal_for
+
+        store = self.resume_store or CheckpointStore(DEFAULT_CHECKPOINT_PATH)
+        if not store.exists():
+            return ''
+        journal = self.pending_journal if self.pending_journal is not None else journal_for(store.path)
+        model = inspect_resume(store, journal=journal)
+        html = format_resume_html(model)
+        return '<hr>' + html if html else ''
+
     def _show(self, result):
         if isinstance(result, ResultView) and result.page != '一键日常':  # 独立活动（#149）
             lines = [f'<h3>{escape(result.page)}</h3>', *self._head(result), *self._record_link(result.record)]
@@ -871,6 +885,9 @@ class Overview(QTextEdit):
                         continue
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
+            resume_html = self._resume_preview_html()
+            if resume_html:
+                lines.append(resume_html)
             if (any(row.value == 'uncertain' for row in result.items)
                     or pending_count(self.pending_journal) != 0):
                 lines.append('<hr>' + self._pending_entry())
