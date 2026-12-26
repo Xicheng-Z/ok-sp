@@ -623,6 +623,10 @@ class LiveInput(PynputInteraction):
         turn(self, round(step/divisor), guard)
         return 'turned'
 
+    def training_aim_sweep_available(self):
+        """平滑对中需要真实前台鼠标；后台 PostMessage 模式明确声明不可用，供训练走逐步退化。"""
+        return not (self.is_background or self._post is not None)
+
     @one_action
     def training_aim_sweep(self, direction, guard, observe, *, max_seconds=10.0, speed=None):
         """平滑连续对中：鼠标线程按真实时间小步横移，观察并行；到点/观察返回即停，绝不按键。"""

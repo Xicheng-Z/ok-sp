@@ -691,6 +691,10 @@ class ChildInputBase:
         turn(self, round(step / divisor), guard)
         return "turned"
 
+    def training_aim_sweep_available(self):
+        """子会话输入后端支持平滑对中；每次实际发送前仍由 guard/尺寸检查决定是否继续。"""
+        return True
+
     @one_action
     def training_aim_sweep(self, direction, guard, observe, *, max_seconds=10.0, speed=None):
         """平滑连续对中，约定见 LiveInput.training_aim_sweep；这里逐步发相对移动并由 agent 复核。"""

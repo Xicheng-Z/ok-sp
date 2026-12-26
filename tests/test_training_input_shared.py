@@ -84,6 +84,14 @@ class LiveActivityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "后台输入模式不支持历练连续对中"):
             scan.training_aim_sweep("right", lambda: None, lambda: None, max_seconds=.2)
 
+    def test_live_sweep_availability_is_false_for_background_or_post_input(self):
+        self.assertTrue(self.scan.training_aim_sweep_available())
+        self.scan._post = object()
+        self.assertFalse(self.scan.training_aim_sweep_available())
+        self.scan._post = None
+        self.scan.is_background = True
+        self.assertFalse(self.scan.training_aim_sweep_available())
+
 
 @unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
 class ChildTrainingInputTests(unittest.TestCase):
@@ -119,6 +127,9 @@ class ChildTrainingInputTests(unittest.TestCase):
         self.assertTrue(relative)
         self.assertTrue(all(0 < kw["dx"] <= 20 and kw["dy"] == 0 for kw in relative))
         self.assertEqual(self._inputs(), [])
+
+    def test_child_reports_sweep_available_when_foreground_input_driver_is_ready(self):
+        self.assertTrue(self.driver.training_aim_sweep_available())
 
     def test_child_sweep_left_moves_only_negative_steps_from_far_right_start(self):
         def observe():
