@@ -4,18 +4,55 @@
 点「赠礼」没弹出提示的人跳过（多半是被任务占用），默认由列表里后面的人补上；任务追踪从不改动。
 买之前核对名字、件数、总价和余额，余额正好少了这么多才算买到；送出后剩余次数正好少了这么多才算送出。
 没看到就留待核记录，不重做。"""
+from datetime import datetime, timedelta, timezone
+from hashlib import blake2b
+import re
+from secrets import token_bytes
 from time import monotonic
 
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
-from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, alike, budget, purchase, settings
+from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, MAX_PEOPLE, alike, budget, purchase, settings
 from src.daily_flow.modules.reward_ui import HOME
+from src.daily_flow.ocr import uid
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
 
 COMPANIONS = 'companions'
+BEIJING = timezone(timedelta(hours=8))
+
+
+def game_day(when):
+    """足迹按 4 点，旧送礼逻辑按 5 点。两种算法有分歧时不自动核对。"""
+    local = when.astimezone(BEIJING)
+    return None if local.hour == 4 else (local - timedelta(hours=5)).date().isoformat()
+
+
+def account_mark(journal, number, *, create=False):
+    """盐随本机配置保留。核对旧记录时只读，缺失或损坏都不能认作同一账号。"""
+    if not number:
+        return None
+    path = journal.path.with_name('gift.salt')
+    try:
+        if create and not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as file:
+                file.write(token_bytes(16))
+        salt = path.read_bytes()
+    except OSError:
+        return None
+    if len(salt) != 16:
+        return None
+    return blake2b(number.encode(), salt=salt, digest_size=12).hexdigest()
+
+
+def release(native):
+    monitors = native.hwnd_window.visible_monitors
+    if native in monitors:
+        monitors.remove(native)
 
 
 def same(a, b):
@@ -54,6 +91,29 @@ class GiftRun:
     def frame(self):
         self.guard()
         return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+
+    def previous_counts(self, name, account):
+        """仅凭送礼页的次数认不出是谁，重新选人并核对「向某某赠送礼物」的提示。"""
+        self.open_companions()
+        if self.pick(lambda other: other == name, name) != name:
+            return None
+        page = self.visit(name)
+        if page is None:
+            return None
+        executor = self.task.executor
+
+        def read():
+            self.guard()
+            frame = self.gate.accept(executor.next_frame(time_out=3), executor, client_size=self.native.size)
+            now = ui.gift_page(frame, self.task)
+            if now and account_mark(self.gateway.journal, uid(frame, self.task)) == account:
+                return now.today, now.left
+
+        first = read()
+        self.task.sleep(.15)
+        second = read()
+        self.guard()
+        return first if first == second == (page.today, page.left) else None
 
     def wait(self, check, seconds, missing=None):
         """连续两帧结果相同才算数。超时返回 None；给了 missing 就抛出。"""
@@ -98,10 +158,14 @@ class GiftRun:
         return COMPANIONS if ui.companion(frame, self.task) else None
 
     def open_companions(self):
-        """从大世界、主菜单或同谋页本身走到同谋页。"""
+        """从送礼页开始时先退回大世界，再按设置重新选人。"""
         task = self.task
         entry = lambda frame: task.in_menu(frame, 'detective') and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
-        place, missing = self.wait(self.place, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
+        start = lambda frame: self.place(frame) or ('gift' if ui.gift_page(frame, task) else None)
+        place, missing = self.wait(start, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
+        if place == 'gift':
+            self.leave()
+            place = HOME
         if place == COMPANIONS:
             return
         point = self.act(self.back, entry, missing, seconds=5) if place == HOME else self.wait(entry, 5, missing)
@@ -340,14 +404,25 @@ class GiftRun:
         count = sum(now.chosen for _, now in chosen)
         submit = self.wait(ready, 3, '没能选中礼物')
 
+        numbers = []
+
         def checked(frame):
-            return ui.gift_page(frame, task) if all(ui.picked(frame, card) == now for card, now in chosen) else None
-        if self.wait(checked, 3, '选中礼物后没能核对件数和次数，没有送出').today != page.today:
+            if any(ui.picked(frame, card) != now for card, now in chosen):
+                return None
+            numbers.append(uid(frame, task))
+            return ui.gift_page(frame, task)
+        day = game_day(datetime.now(BEIJING))
+        current = self.wait(checked, 3, '选中礼物后没能核对件数和次数，没有送出')
+        if (current.today, current.left) != (page.today, page.left):
             raise RuntimeError('选中礼物后次数变化，未送出')
         journal = self.gateway.journal
         journal.assert_clear()
-        plan = ActionPlan('gift', 'gift_give', 'gift', 'gift_submit',
-                          f'今日可赠送 {page.today} → {page.today-count}', mutating=True)
+        # 账号只用来以后核对这条记录，读不到照样送，只是没核实时要人工处理。前后读到的不一样也当没读到。
+        known = set(filter(None, numbers))
+        account = account_mark(journal, known.pop(), create=True) if len(known) == 1 else None
+        effect = (f'{name} 剩余 {page.left} → {page.left-count}，今日可赠送 {page.today} → {page.today-count}，'
+                  f'游戏日 {day or "未确认"}，账号 {account or "未读到"}')
+        plan = ActionPlan('gift', 'gift_give', 'gift', 'gift_submit', effect, mutating=True)
         token = journal.begin(plan)
         try:
             self.click('submit', submit)
@@ -469,6 +544,42 @@ class GiftModule:
     # 总调度按 order 从小到大执行：排在足迹（40）之前，足迹里的送礼任务当轮就能领。
     module_id, title, config_key, order = 'gift', '每日送礼', ENABLED, 38
     evidence_level = EvidenceLevel.PC_TEST
+    pending_hint = '上次送礼没核实，点左边「待核验」处理后再跑'
+
+    def check_pending(self, task, lease, gateway, record):
+        """只核对上次赠送。购买要看古董币，不能用次数或换日解锁。"""
+        plan = settings(task.config)
+        if plan is None or record.operation != 'gift:gift_give':
+            return False
+        journal = gateway.journal
+        effect = journal.for_module(self.module_id).pending_effect(record)
+        match = re.fullmatch(r'([\u4e00-\u9fffA-Za-z0-9]+) 剩余 ([0-9]) → ([0-9])，今日可赠送 ([1-9][0-9]?) → (0|[1-9][0-9]?)，'
+                             r'游戏日 (\d{4}-\d{2}-\d{2})，账号 ([0-9a-f]{24})', effect)
+        if not match:
+            return False
+        name, *numbers, day, account = match.groups()
+        left, remaining, today, total = map(int, numbers)
+        if not (remaining < left <= DAILY_LIMIT and today <= DAILY_LIMIT * MAX_PEOPLE
+                and today-total == left-remaining):
+            return False
+        before, after = (today, left), (total, remaining)
+
+        created = datetime.fromisoformat(record.created_at)
+        now = datetime.now(BEIJING)
+        if created > now or game_day(created) != day or game_day(now) != day:
+            return False
+        native = task.executor.interaction.foreground_input()
+        try:
+            counts = GiftRun(task, native, lease, gateway, plan).previous_counts(name, account)
+        finally:
+            release(native)
+        end = datetime.now(BEIJING)
+        if end < now or game_day(end) != day or counts not in (before, after):
+            return False
+        basis = (f'同一账号，游戏日 {day}，连续两次读到{name}剩余 {counts[1]}，今日可赠送 {counts[0]}，'
+                 + ('已送出' if counts == after else '未送出，没有消耗礼物'))
+        archive_checked_record(record, journal=journal, lease=lease, basis=basis, note='上次送礼已归档，不计入本轮次数。')
+        return True
 
     def run(self, task, lease, gateway):
         def result(status, note, home=False):
@@ -495,6 +606,4 @@ class GiftModule:
                 return result(ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{error}' + done)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:
-            monitors = native.hwnd_window.visible_monitors
-            if native in monitors:
-                monitors.remove(native)
+            release(native)
