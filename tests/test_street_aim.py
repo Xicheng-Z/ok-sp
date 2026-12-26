@@ -39,6 +39,8 @@ class ModelTests(unittest.TestCase):
 import os, sys
 sys.path.insert(0, os.getcwd())
 import numpy as np
+import openvino
+print(openvino.Core().get_property('CPU', 'FULL_DEVICE_NAME'), file=sys.stderr, flush=True)
 from src.daily_flow.modules import people
 print(people.find(np.full((1080, 1920, 3), 90, np.uint8)))
 """
@@ -48,6 +50,7 @@ print(people.find(np.full((1080, 1920, 3), 90, np.uint8)))
         if result.returncode:
             self.fail(f'认人测试子进程退出码 {result.returncode}，{result.stderr}\n{result.stdout}')
         self.assertEqual(result.stdout.strip(), '[]', result.stderr)
+        print(result.stderr.strip(), end=' ')       # 检查日志里留下处理器型号，崩溃只在个别型号上出现
 
 
 class PlaceTests(unittest.TestCase):
