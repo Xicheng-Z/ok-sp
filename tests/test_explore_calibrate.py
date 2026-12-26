@@ -236,7 +236,7 @@ class CalibrateTest(unittest.TestCase):
                 self.assertEqual((result.center is not None, result.scale is not None), (used, used))
         good = 131, 112, 78, 8, .9, 0, 10
         for name, shapes in (('两半圆心不同', (good, good, (135, *good[1:]))), ('两半半径不同', (good, good, (131, 112, 74, *good[3:]))),
-                             ('圆伸出画面', ((70, *good[1:]),) * 3)):
+                             ('圆伸出画面', ((131, 112, 111, *good[3:]),) * 3)):
             with self.subTest(name), patch.object(cal, '_shape', side_effect=shapes):
                 self.assertIsNone(cal.calibrate(samples, self.ground, self.features).center)
         views = [self.features.view(*s) for s in samples[:6]]
