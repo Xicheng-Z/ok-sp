@@ -32,6 +32,7 @@ class SharedStreetTests(sim.Records):
         self.run_hunt.claim(price, self.street.button)
 
     def test_receipts_charge_each_price_and_stop_before_an_extra_record(self):
+        self.enterContext(patch("src.daily_flow.journal.time.time_ns", return_value=1766275200123456789))
         self.claim(10)
         self.claim()
         self.assertEqual(self.budget.spent, 30)
