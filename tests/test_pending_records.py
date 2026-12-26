@@ -2125,6 +2125,7 @@ RAISE_SITES = [
     ('src/daily_flow/journal.py', '本次弹层关闭权限无效', ''),
     ('src/daily_flow/journal.py', '待核验记录与本次回执不匹配，保留原记录。', 'kept'),
     ('src/daily_flow/journal.py', '缺少核验证据，不能清除待核验记录。', 'kept'),
+    ('src/daily_flow/journal.py', '待核验记录一直被其他程序占用，没能更新，这一笔按结果不明保留。', 'kept'),
 ]
 
 
