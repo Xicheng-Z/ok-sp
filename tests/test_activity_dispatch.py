@@ -49,11 +49,17 @@ class ActivityDispatchTests(unittest.TestCase):
 
     def test_unknown_mode_cannot_choose_a_module(self):
         with patch('src.daily_flow.activity_catalog.import_module') as load:
-            with self.assertRaises(KeyError):
-                nav.ROUTES['other']
-            with self.assertRaises(KeyError):
-                activities.run_activity(None, None, None, None, 'other', None, ())
+            for mode in ('riding', 'other'):
+                with self.subTest(mode=mode), self.assertRaises(KeyError):
+                    nav.ROUTES[mode]
+                with self.subTest(mode=mode), self.assertRaises(KeyError):
+                    activities.run_activity(None, None, None, None, mode, None, ())
             load.assert_not_called()
+
+    def test_middle_label_is_only_a_landmark(self):
+        self.assertEqual(list(nav.CARDS), ['coffee', 'riding', 'vine'])
+        self.assertNotIn('riding', nav.CARD_ART)
+        self.assertEqual(set(nav.ROUTES), {'coffee', 'vine'})
 
     def test_coffee_requires_both_entry_templates(self):
         for missing in ('sp_auto_coffee_enter_hint', 'sp_auto_coffee_enter_key'):

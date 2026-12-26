@@ -20,16 +20,16 @@ class _Routes(Mapping):
 
 
 ROUTES = _Routes()
-# 底部文字只确认活动名称，交互目标限定在同列图案内。
-CARDS = {mode: activity.card for mode, activity in ACTIVITIES.items()}
+# 菜单中间的骑术标签仍用于核对相邻列。它没有导航、点击图案或领奖入口。
+_LABEL_BOXES = {mode: activity.card for mode, activity in ACTIVITIES.items()}
+_LABEL_BOXES['riding'] = (380, 723, 598, 850)
+CARDS = dict(sorted(_LABEL_BOXES.items(), key=lambda item: item[1][0]))
 CARD_ART = {mode: activity.art for mode, activity in ACTIVITIES.items()}
 AREAS = {'city': (370, 544, 534, 646), 'hub': (850, 324, 1066, 491)}
 LABELS = {'menu': '打开主菜单', 'city': '城中动向', 'hub': '万能事务',
           **{mode: activity.label for mode, activity in ACTIVITIES.items()},
-          'course': '白日大道教堂北区', 'travel': '快速移动', 'approach': '靠近活动',
-          'align': '对正咖啡柜台',
-          'near': '靠近接待员', 'interact': '进入红藤秘弈', 'talk': '与接待员对话',
-          'join': '参加皇家骑术竞技赛'}
+          'travel': '快速移动', 'approach': '靠近活动',
+          'align': '对正咖啡柜台', 'interact': '进入红藤秘弈'}
 
 
 def observe(mode, frame, task, hit, local_only=False):
@@ -75,10 +75,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             return '活动导航模板不完整，请从活动现场启动'
     # 支持从链路中途接手。第一次操作之后不能跳过必要的页面确认。
     following = {'menu': ('city',), 'city': ('hub',), 'hub': (mode,),
-                 mode: ('course', 'travel'), 'course': ('travel',),
-                 'travel': ('approach', 'near', 'interact', 'talk', 'ready'),
-                 'approach': ('approach', 'interact', 'ready'), 'near': ('near', 'talk'),
-                 'interact': ('ready',), 'talk': ('join',), 'join': ('ready',)}
+                 mode: ('travel',), 'travel': ('approach', 'interact', 'ready'),
+                 'approach': ('approach', 'interact', 'ready'), 'interact': ('ready',)}
     align = None
     if activity.align:
         # 咖啡工坊落地后可能未正对柜台：先按同一柜台的位置横移纠偏，对正后再前进。
@@ -97,8 +95,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             task.sleep(.07)
         frame = read_frame()
         current = observe(mode, frame, task, matcher(frame),
-                          local_only=last in (mode, 'course', 'travel', 'approach', 'align', 'near',
-                                             'interact', 'talk', 'join'))
+                          local_only=last in (mode, 'travel', 'approach', 'align', 'interact'))
         if monotonic()-start >= (35 if last == 'travel' else 14):
             name = LABELS[last] if last else '活动入口'
             return f'{name}后未确认下一步，已停止导航'
@@ -120,7 +117,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         guard()
         if key == 'menu' and target == 'esc':
             native.send_reward_esc(guard)
-        elif key in ('approach', 'near') and target == 'w':
+        elif key == 'approach' and target == 'w':
             if moved >= activity.forward_limit:
                 return '未找到活动交互提示，已停止前进'
             native.activity_keys(('w',), .12, lambda: guard(holding=True))
@@ -129,7 +126,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             # 驱动只接受 0.12 秒单键 A/D。
             native.activity_keys((target[0],), .12, lambda: guard(holding=True))
             align.moved(target, monotonic())
-        elif key in ('interact', 'talk', 'join') and target == 'f':
+        elif key == 'interact' and target == 'f':
             native.activity_keys(('f',), .06, lambda: guard(holding=True))
         else:
             l, t, r, b = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
