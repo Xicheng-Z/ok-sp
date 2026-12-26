@@ -3,9 +3,11 @@ from src.daily_flow.modules.reward_ui import Snapshot, Target, HOME, MENU, OVERL
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 from src.daily_flow.modules.reward_cycle import RewardModule, FlowError, PRESEND_REJECTED
-from src.daily_flow.modules.pass_xp import read_pass_xp
+from src.daily_flow.modules.pass_xp import WEEKLY_LIMIT, read_pass_xp
 
 TRACK, TASKS = 'pass_track', 'pass_tasks'
+WEEKLY_FULL = '已达本周经验上限，下周刷新后再领'
+WEEKLY_TIP = 640, 142, 1290, 176  # 点了领不到时顶部弹出的那句提示，约 3.5 秒
 NEEDS = ('pass_title', 'pass_track_title', 'pass_tasks_title', 'pass_track_on', 'pass_tasks_on',
          'pass_track_tab', 'pass_tasks_tab', 'pass_lane', 'pass_free_check', 'pass_lock',
          'pass_daily', 'pass_done', 'pass_tick', 'pass_collect', 'pass_guard')
@@ -17,6 +19,7 @@ def marker(hit):
 
 def read_pass(frame, task, hit):
     from src.daily_flow.modules.pc_ui import _red, page
+    from src.daily_flow.ocr import region_is
     if frame.shape[:2] != (1080, 1920) or not marker(hit):
         return Snapshot()
     track = hit('pass_track_title', 94, 56, 184, 114, threshold=.80)
@@ -46,14 +49,22 @@ def read_pass(frame, task, hit):
     button = hit('pass_collect', 1314, 950, 1498, 1025, threshold=.91)
     left = frame[973:1006, 1290:1335, :3].mean()
     right = frame[972:1005, 1475:1515, :3].mean()
+    mist = frame[973:1006, 1225:1245, :3].mean()
     targets = [Target(other + '_tab', tab)]
     state = proof = 'unknown'
-    # 两个页签各自看原生黑色一键收取按钮。红点、其它任务行和经验不决定能否点。
-    if button and max(left, right) < 50:
-        targets.append(Target(active + '_claim', button))
-        state, proof = 'ready', 'active_bulk'
-    elif not button and min(left, right) > 175:
+    # 两个页签各自看原生黑色一键收取按钮。红点和其它任务行不决定能否点。
+    if not button and min(left, right) > 175:
         state, proof = 'done', 'inactive_bulk'
+    elif mist > 175:  # 按钮旁边的白雾没有被升级动画压暗
+        # 本周经验满了，没领的任务会让纪事的按钮一直亮着，点了也领不到：不交付领取目标。
+        if tasks and xp[2] == WEEKLY_LIMIT:
+            state, proof = 'full', 'weekly_line'
+        elif tasks and region_is(frame, task, WEEKLY_TIP, '已达本周经验上限'):
+            state, proof = 'full', 'weekly_tip'
+        # 点完鼠标还停在按钮上，按钮会变亮（实测 41～57），所以和旁边的白雾比。
+        elif button and max(left, right) < .3*mist:
+            targets.append(Target(active + '_claim', button))
+            state, proof = 'ready', 'active_bulk'
     return page(active, targets, (state, *xp, track_dot, tasks_dot, proof))
 
 def verified(before, after):
@@ -74,6 +85,35 @@ def verified(before, after):
         return track_dot and not new_track and before.payload[1:4] == after.payload[1:4]
     gain = (new_level-level)*1000 + new_xp-xp
     return tasks_dot and not new_tasks and gain > 0 and gain == new_weekly-weekly
+
+
+def gained(before, after):
+    """纪事领取前后实际增加的经验。有数字没读到，或两处数字对不上时返回 None。"""
+    if before.page != TASKS or after.page != TASKS or None in before.payload[1:4] + after.payload[1:4]:
+        return None
+    (level, xp, weekly), (new_level, new_xp, new_weekly) = before.payload[1:4], after.payload[1:4]
+    gain = (new_level-level)*1000 + new_xp-xp
+    return gain if gain >= new_weekly-weekly >= 0 else None
+
+
+class PassReceipt:
+    """一键收取的回执。本周经验满了以后按钮可能一直亮着，只有游戏写明已满时才改看经验变了多少。"""
+
+    def __init__(self, before):
+        self.before, self.told = before, False
+
+    def __call__(self, after):
+        if verified(self.before, after):
+            return True
+        if after.payload[-1:] == ('weekly_tip',):
+            self.told = True
+            return False  # 提示还在，数字可能还没更新，等它消失再看
+        return (after.payload[:1] == ('full',) or self.told and after.payload[:1] == ('ready',)
+                ) and gained(self.before, after) is not None
+
+    def refused(self, after):
+        """按钮还亮着，经验也没有变：这次什么都没领到。"""
+        return after.payload[0] != 'done' and gained(self.before, after) == 0
 
 
 PAGE_LABELS = {HOME: '主界面', MENU: '主菜单', TRACK: '行录页', TASKS: '纪事页', OVERLAY: '奖励弹层'}

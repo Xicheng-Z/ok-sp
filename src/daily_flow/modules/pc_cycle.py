@@ -5,7 +5,7 @@ from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROA
 from src.daily_flow.modules.reward_cycle import FlowError, PRESEND_REJECTED, UnstableEvidence
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
-from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
+from src.daily_flow.modules.detective import TRACK, TASKS, WEEKLY_FULL, PassReceipt, gained
 from src.daily_flow.modules import roam_paging
 from src.daily_flow.modules.roam import Arrival, ReceiptWatch, recheck_reason, receipt_same
 from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
@@ -219,7 +219,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(lambda v: v.page in pages, budget=52)
 
-    def claim(view, key, confirmed, *, overlay=True, watch=None):
+    def claim(view, key, confirmed, *, overlay=True, watch=None, refused=None):
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
@@ -259,6 +259,10 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             task.info_set('漫游复核', reason)
             raise FlowError(reason) from error
         check()
+        if refused is not None and refused(result):
+            # 游戏写明了没有领到，数字也没变：结果是清楚的，不留记录，也不算领到。
+            gateway.journal.confirm(receipt.token, '游戏提示已达上限，连续新帧数字未变')
+            return result
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
         task.info_set('已核验领取', counts.verified)
@@ -370,14 +374,18 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             state = current.payload[0]
             if state == 'done':
                 notes.append(label+'当前无待领')
+            elif state == 'full':
+                notes.append(label+WEEKLY_FULL)
             elif state == 'ready' and current.target(kind+'_claim'):
-                before = current
-                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
-                if kind == TASKS:
-                    old_weekly, new_weekly = before.payload[3], current.payload[3]
-                    notes.append(f'纪事经验 +{new_weekly-old_weekly}' if
-                                 old_weekly is not None and new_weekly is not None and new_weekly > old_weekly
-                                 else '纪事一键收取已核验')
+                before, receipt = current, PassReceipt(current)
+                current = claim(current, kind+'_claim', receipt, refused=receipt.refused)
+                if receipt.refused(current):
+                    notes.append(label+WEEKLY_FULL)
+                elif kind == TASKS:
+                    gain = gained(before, current)
+                    notes.append(f'纪事经验 +{gain}' if gain else '纪事一键收取已核验')
+                    if current.payload[0] != 'done':
+                        notes.append(WEEKLY_FULL)  # 剩下的任务领不了，按钮会一直亮着
                 else:
                     notes.append('行录一键收取已核验')
             else:
