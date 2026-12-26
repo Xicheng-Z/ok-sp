@@ -13,7 +13,7 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
-from src.daily_flow.modules.vine_prompt import BLANK, CLUE, PROMPT_POINT, START, lettering_confirmed
+from src.daily_flow.modules.vine_prompt import BLANK, CLUE, GOAL, PROMPT_POINT, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
@@ -769,9 +769,10 @@ class Player:
                             'chapter_progress': None, 'role_unlocked': info['unlocked'],
                             'ongoing_run': info['ongoing_run'], 'label': info['reason']}
                 return entry_gap('challenge', '进度', info['reason'], chapter=info['chapter'])
-        # 对手得分栏是回合开始页的专属标志，始终按原门槛；标题和继续提示可由第二份证据补足。
+        # 对手得分栏是回合开始页的专属标志。三处都按原门槛，差一点时要逐字认出这一行，或整句文字相符。
         titled = match('start', *START.region)
-        goal = match(ROUND_GOAL[0], *ROUND_GOAL[1], threshold=ROUND_GOAL[2])
+        goal = (match(ROUND_GOAL[0], *ROUND_GOAL[1], threshold=ROUND_GOAL[2])
+                or self._reads(frame, task, match, ROUND_GOAL[0], GOAL))
         if goal and not titled:
             titled = self._reads(frame, task, match, 'start', START)
         if titled or goal:
