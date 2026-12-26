@@ -205,9 +205,9 @@ class UpdateNoticeTests(unittest.TestCase):
         self.api.update_to_version.assert_called_once_with('v0.0.10', exit_event=self.card.exit_event)
 
     def update_from(self, url, *, windows, bundled, proxy=None, timeout=5):
-        """点「更新」，让 PyAppify 真的去这个网址读更新索引。windows 和 bundled 是两处根证书，proxy 是这时电脑上的代理。
+        """点「更新」，让 PyAppify 真的去这个网址读更新索引。返回框架收到的结果。
 
-        返回框架收到的结果。
+        windows 和 bundled 是两处根证书，proxy 是这时 Windows 设置里开着的代理。只换掉读到的值，不改系统设置。
         """
         package = {'version': 'v0.0.9', 'index_name': 'update.json',
                    'update': {'sources': [{'type': 'github', 'repo': 'Xicheng-Z/ok-sp'}]}}
@@ -218,8 +218,10 @@ class UpdateNoticeTests(unittest.TestCase):
         self.card._update_finished.connect(results.append)
         self.check()
         installed = [(ssl.PEM_cert_to_DER_cert(root.read_text()), 'x509_asn', True) for root in windows]
-        setting = {'https_proxy': proxy, 'no_proxy': ''} if proxy else {'no_proxy': '*'}
-        with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), patch.dict(os.environ, setting), \
+        setting = {'ProxyEnable': bool(proxy), 'ProxyServer': proxy, 'ProxyOverride': '<local>'}
+        with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), \
+                patch('urllib.request.getproxies_environment', return_value={}), \
+                patch('winreg.QueryValueEx', new=lambda key, name: (setting[name], 1)), \
                 patch('ssl.enum_certificates', new=lambda store: installed if store == 'ROOT' else []), \
                 patch('certifi.where', return_value=bundled) as self.bundle:
             self.wait_for(self.card.update_button.click)
@@ -235,6 +237,8 @@ class UpdateNoticeTests(unittest.TestCase):
 
     def test_bundled_roots_fill_in_for_one_windows_lacks(self):
         url, root, requests = https_site(self)
+        original = urllib.request.build_opener()
+        urllib.request.install_opener(original)
         with self.assertLogs('ok', 'WARNING') as logged:
             successful, value = self.update_from(url, windows=[], bundled=root)
         self.assertTrue(successful, value)
@@ -242,6 +246,7 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertEqual(len(logged.records), 1)
         self.assertIn('unable to get local issuer certificate', logged.output[0])
         self.assertTrue(self.card.download_button.isHidden())
+        self.assertIs(urllib.request._opener, original)
 
     def test_roots_already_in_windows_need_no_second_try(self):
         url, root, requests = https_site(self)
@@ -250,15 +255,11 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertEqual(requests, ['/update.json'])
         self.bundle.assert_not_called()
 
-    def test_proxy_is_read_again_on_every_click(self):
+    def test_switching_the_proxy_off_needs_no_restart(self):
         url, root, _ = https_site(self)
-        original = urllib.request.build_opener()
-        urllib.request.install_opener(original)
-        for proxy in (None, 'http://127.0.0.1:9', None):  # 9 是没有程序在听的端口
-            with self.subTest(proxy=proxy):
-                successful, value = self.update_from(url, windows=[root], bundled=root, proxy=proxy)
-                self.assertEqual(successful, proxy is None, value)
-                self.assertIs(urllib.request._opener, original)
+        for proxy in ('127.0.0.1:9', None):  # 先走一个没有程序在听的代理，再关掉它
+            successful, value = self.update_from(url, windows=[root], bundled=root, proxy=proxy)
+            self.assertEqual(successful, proxy is None, value)
 
     def test_proxy_without_an_answer_is_explained(self):
         url, root, requests = https_site(self)
@@ -266,18 +267,25 @@ class UpdateNoticeTests(unittest.TestCase):
         self.addCleanup(silent.close)
         with self.assertLogs('ok', 'ERROR') as logged:
             successful, _ = self.update_from(url, windows=[root], bundled=root, timeout=0.5,
-                                             proxy=f'http://127.0.0.1:{silent.getsockname()[1]}')
+                                             proxy=f'127.0.0.1:{silent.getsockname()[1]}')
         self.assertFalse(successful)
         self.assertEqual(requests, [])
         self.assert_explained(update_notice.NOT_CONNECTED, 'timed out', logged)
 
-    def test_launcher_without_an_answer_is_explained(self):
-        self.api.get_version_list = lambda **options: updates.get_version_list(timeout=0.2, **options)
-        with patch('pyappify.pyappify_version', '2.0.1'), patch('pyappify.pyappify_executable', __file__), \
-                patch('pyappify.launcher.subprocess.Popen') as started, self.assertLogs('ok', 'ERROR') as logged:
-            self.wait_for(self.card.check_button.click)
-        self.assertIn('--get-version-list', started.call_args.args[0])
-        self.assert_explained(update_notice.LAUNCHER_SILENT, 'Timed out waiting for a response from PyAppify', logged)
+    def test_launcher_failures_are_explained(self):
+        self.api.get_version_list = lambda **options: updates.get_version_list(timeout=0.5, **options)
+        for reason, answer in ((update_notice.LAUNCHER_SILENT, None),
+                               (update_notice.NOT_CONNECTED, 'Failed to load app: Failed to fetch updates for ok-sp')):
+            def launcher(command, **options):
+                self.assertIn('--get-version-list', command)
+                if answer:
+                    Path(command[command.index('--response-file') + 1]).write_text(json.dumps({'error': answer}))
+
+            with self.subTest(reason), patch('pyappify.launcher.subprocess.Popen', new=launcher), \
+                    patch('pyappify.pyappify_version', '2.0.1'), patch('pyappify.pyappify_executable', __file__), \
+                    self.assertLogs('ok', 'ERROR') as logged:
+                self.wait_for(self.card.check_button.click)
+            self.assert_explained(reason, answer or 'Timed out waiting for a response from PyAppify', logged)
 
     def test_slow_check_says_what_to_do_meanwhile(self):
         answer = threading.Event()
