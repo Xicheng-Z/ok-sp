@@ -1,9 +1,9 @@
-"""独立手动入口。仅在玩家进入限时战斗后运行。"""
+"""单场战斗的命令行测试入口。"""
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
-from src import task_settings
+from src import task_registry, task_settings
 from src.daily_flow import stop_outcome
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import battle_mode
@@ -31,6 +31,7 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
                                     TIMEOUT: 300})
         self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
         if type(self) is CombatTask:  # 子类改完自身设置后再排
+            self.visible = not task_registry.definition(self).cli_only
             self.arrange_settings()
 
     def arrange_settings(self):

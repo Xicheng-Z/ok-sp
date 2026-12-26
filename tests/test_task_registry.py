@@ -14,7 +14,7 @@ import main
 from src import task_registry as registry
 from src.config import build_config
 
-# 原版手动顺序。抽卡只在自己的页面，启动和保持取帧都不在列表。
+# OK 登记顺序，含只从命令行启动的单场战斗。
 MANUAL = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'CoffeeIdleTask',
           'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask']
 ASSIST = ['CombatAssist', 'AxisTask', 'StoryAssist', 'TravelAssist']
@@ -22,7 +22,7 @@ TOOLS = ['ConnectionCheckTask', 'PreviewTask', 'ScreenReadTask', 'DailyReadTask'
          'SignInTask', 'MailReadTask', 'TrainingReadTask', 'DailyInspectionTask', 'EstateTask']
 GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['TrainingTask', 'HotelTask']),
           ('古董币获取', ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'StreetHuntTask', 'BountyTask']),
-          ('实时辅助', ['CombatTask', *ASSIST])]
+          ('实时辅助', ASSIST)]
 # 参数、框架单次任务、常驻开关、旧编号从 1 起。空位必须拒绝，不能交给框架按位置启动。
 # v0.0.37 起普通桌面 1 只登录。活动 2 原为红藤，加入速清后误指速清，按旧约定恢复红藤。
 ROUTES = [
@@ -195,7 +195,7 @@ class PageTests(unittest.TestCase):
         for flags, once, live, _ in ROUTES:
             with self.subTest(flags=flags):
                 manual, triggers = visible_tasks(self.executor(flags))
-                visible = [n for n in once if n not in ('GachaTask', 'LauncherTask')]
+                visible = [n for n in once if n not in ('CombatTask', 'GachaTask', 'LauncherTask')]
                 self.assertEqual([type(t).__name__ for t in manual], visible)
                 self.assertEqual([type(t).__name__ for t in triggers], live)
                 view.rebuild(manual, triggers)
@@ -204,6 +204,46 @@ class PageTests(unittest.TestCase):
                 self.assertEqual([(title, [type(r.task).__name__ for r in rows]) for title, rows in view.parts],
                                  [(title, names) for title, names in expected if names])
                 self.assertEqual([r.task for r in view.rows if r.live], triggers)
+
+    def test_original_page_has_one_auto_combat(self):
+        from ok.ui.qt.tasks.tasks_page import display_name, visible_tasks
+        manual, live = visible_tasks(self.executor([]))
+        names = [display_name(t) for t in manual + live]
+        self.assertEqual([n for n in names if '自动战斗' in n], ['自动战斗（常驻）'])
+
+    def test_new_page_has_one_auto_combat(self):
+        from ok.ui.qt.tasks.tasks_page import visible_tasks
+        from src.look.tasklist import TaskList
+        view = TaskList(None)
+        self.addCleanup(view.deleteLater)
+        view.rebuild(*visible_tasks(self.executor([])))
+        self.assertEqual([r.name for r in view.rows if '自动战斗' in r.name], ['自动战斗（常驻）'])
+
+    def test_hidden_combat_still_starts_from_command_line(self):
+        from ok import OK
+        app = object.__new__(OK)
+        for flags, once, _, _ in ROUTES:
+            if 'CombatTask' not in once:
+                continue
+            for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
+                app.task_executor = self.executor(flags + mode)
+                number = '1' if '--combat' in flags else '6'
+                for value in (number, '自动战斗（单场测试）', 'CombatTask'):
+                    with self.subTest(flags=flags, mode=mode, value=value):
+                        _, rest = start(flags + mode + ['-t', value])
+                        target = rest[-1]
+                        task, live = app.get_task(int(target) if target.isdecimal() else target)
+                        self.assertEqual(type(task).__name__, 'CombatTask')
+                        self.assertFalse(live)
+                        self.assertFalse(task.visible)
+
+    def test_overlay_skips_last_hidden_combat(self):
+        from src.overlay_keys import Hotkeys
+        executor = self.executor([])
+        keys = Hotkeys(None, None)
+        keys.last = next(t for t in executor.onetime_tasks if type(t).__name__ == 'CombatTask')
+        with patch('ok.og', SimpleNamespace(executor=executor)):
+            self.assertEqual(keys.next_name(), '一键日常')
 
     def test_task_page_uses_registered_icon_and_summary(self):
         from src.look import desk, tasklist

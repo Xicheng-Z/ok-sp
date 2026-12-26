@@ -19,6 +19,7 @@ class Task(NamedTuple):
     old_name: str = ''
     activity_number: int = 0
     rank: int = 0  # 新界面组内顺序，同序沿用登记顺序
+    cli_only: bool = False
 
     @property
     def entry(self):
@@ -53,8 +54,7 @@ def index(tasks):
 
 TASKS = index((
     Task('DailyUnifiedTask', MANUAL, DAILY, 'check', f'勾上的按顺序做完 · {STOP_TIP}'),
-    # 单场战斗用运行键，和常驻开关排在一起。说明沿用任务原文。
-    Task('CombatTask', MANUAL, LIVE, 'bolt', mode='combat', number=6, old_name='自动战斗（单场测试）'),
+    Task('CombatTask', MANUAL, icon='bolt', mode='combat', number=6, old_name='自动战斗（单场测试）', cli_only=True),
     Task('TrainingTask', MANUAL, GROW, 'sword', f'按目标刷材料 · {STOP_TIP}', number=7, old_name='自动历练（最高已解锁）'),
     Task('CoffeeTask', MANUAL, COINS, 'cup', f'自动制作咖啡 · {STOP_TIP}', 'ActivityTask', 'activities', number=3, activity_number=1),
     Task('CoffeeIdleTask', MANUAL, COINS, 'fast', f'每次消耗 20 点，领取 20000 古董币 · {STOP_TIP}', 'ActivityTask', 'activities'),
