@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import Iterable
 
 from src.daily_flow import daily_order, daily_resume as resume, extras
-from src.daily_flow.journal import ActionJournal, list_pending_records
+from src.daily_flow.journal import (
+    ActionJournal,
+    DEFAULT_PENDING_PATH,
+    LEGACY_ESTATE_PENDING_PATH,
+    list_pending_records,
+)
 
 # 仅读取本机用于配置变化核对的常规白名单键（不含账号、UID、凭据）
 _DIGEST_OPTION_KEYS = (
@@ -34,8 +39,12 @@ def checkpoint_path_for(task=None, *, config_folder: Path | str | None = None) -
 
 
 def journal_for(checkpoint_path: Path) -> ActionJournal:
-    """返回与断点文件同配置目录的实时待核验记录源。"""
-    return ActionJournal(checkpoint_path.parent / 'daily-pending.json')
+    """返回与断点文件同配置目录的实时待核验记录源（同步隔离旧地产待核路径）。"""
+    folder = Path(checkpoint_path).parent
+    return ActionJournal(
+        folder / DEFAULT_PENDING_PATH.name,
+        legacy_path=folder / LEGACY_ESTATE_PENDING_PATH.name,
+    )
 
 
 def current_order_and_digest(config: dict | None) -> tuple[tuple[str, ...], str]:

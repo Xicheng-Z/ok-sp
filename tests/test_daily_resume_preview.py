@@ -48,7 +48,7 @@ class ResumePreviewLogicTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(TemporaryDirectory()))
         self.store = CheckpointStore(self.tmp / 'daily-resume.json')
-        self.journal = ActionJournal(self.tmp / 'daily-pending.json')
+        self.journal = rdialog.journal_for(self.store.path)
         self.order = ('estate', 'mail', 'training', 'roam')
         self.digest = compute_config_digest(self.order)
 
@@ -171,6 +171,75 @@ class ResumePreviewLogicTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
         self.assertTrue(pending_file.exists())
 
+    def test_journal_for_isolates_legacy_estate_pending_path_and_preserves_after_clear(self):
+        """#418 审查回归：journal_for(checkpoint_path) 须隔离 legacy_path，独立目录旧地产记录可见、清除进度后保留且不跨目录串读。"""
+        dir_with_legacy = self.tmp / 'profile_a'
+        dir_clean = self.tmp / 'profile_b'
+        fake_cwd = self.tmp / 'fake_cwd'
+        dir_with_legacy.mkdir()
+        dir_clean.mkdir()
+        (fake_cwd / 'configs').mkdir(parents=True)
+
+        cp = _interrupted_checkpoint(
+            self.order,
+            self.digest,
+            budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+        )
+        store_a = CheckpointStore(dir_with_legacy / 'daily-resume.json')
+        store_b = CheckpointStore(dir_clean / 'daily-resume.json')
+        store_a.save(cp)
+        store_b.save(cp)
+
+        # 1. 独立目录 profile_a 放入旧地产待核记录 estate-pending.txt（不放 daily-pending.json）
+        legacy_a = dir_with_legacy / 'estate-pending.txt'
+        legacy_content = 'estate_income|2026-12-26T10:00:00+08:00|pending\n'
+        legacy_a.write_text(legacy_content, encoding='utf-8')
+        journal_a = rdialog.journal_for(store_a.path)
+        self.assertEqual(journal_a.legacy_path, legacy_a)
+
+        model_a = rdialog.inspect_resume(
+            store_a,
+            current_order=self.order,
+            current_config_digest=self.digest,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_demo',
+            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+            journal=journal_a,
+        )
+        self.assertIn('estate-pending.txt', model_a.live_pending_files)
+        self.assertFalse(model_a.can_execute_spending)
+        self.assertEqual(model_a.pending_titles, ('城市地产',))
+        self.assertNotIn('城市地产', model_a.done_titles)
+        self.assertNotIn('城市地产', model_a.runnable_titles)
+
+        # 清除旧进度文件后，同目录的旧地产待核记录必须完整保留
+        rdialog.clear_checkpoint_only(store_a)
+        self.assertFalse(store_a.exists())
+        self.assertTrue(legacy_a.exists())
+        self.assertEqual(legacy_a.read_text(encoding='utf-8'), legacy_content)
+
+        # 2. 另一干净目录 profile_b，即使当前工作目录下存在默认 configs/estate-pending.txt，也不得串读
+        (fake_cwd / 'configs' / 'estate-pending.txt').write_text(legacy_content, encoding='utf-8')
+        prev_cwd = os.getcwd()
+        os.chdir(fake_cwd)
+        try:
+            journal_b = rdialog.journal_for(store_b.path)
+            self.assertEqual(journal_b.legacy_path, dir_clean / 'estate-pending.txt')
+            model_b = rdialog.inspect_resume(
+                store_b,
+                current_order=self.order,
+                current_config_digest=self.digest,
+                current_cycle_key='2026-12-26',
+                current_account_digest='acct_hash_demo',
+                current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
+                journal=journal_b,
+            )
+            self.assertEqual(model_b.live_pending_files, ())
+            self.assertEqual(model_b.pending_titles, ())
+            self.assertTrue(model_b.can_resume)
+        finally:
+            os.chdir(prev_cwd)
+
 
 @unittest.skipUnless(all(importlib.util.find_spec(m) for m in ('ok', 'PySide6')), '需要 OK 和 Qt')
 class ResumePreviewOffscreenUITests(unittest.TestCase):
@@ -183,7 +252,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(TemporaryDirectory()))
         self.store = CheckpointStore(self.tmp / 'daily-resume.json')
-        self.journal = ActionJournal(self.tmp / 'daily-pending.json')
+        self.journal = rdialog.journal_for(self.store.path)
 
     def test_desk_keeps_375_presets_button_adds_resume_preview_and_blocks_while_busy(self):
         from ok import og
@@ -243,8 +312,13 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
             rdialog.show_resume_preview(desk)
         self.assertTrue(CheckpointStore(cp_path).exists())
 
-        # 显式勾选确认后仅清除旧进度，不自动开跑
+        # 显式勾选确认后仅清除旧进度，不自动开跑；独立目录的旧地产待核记录可见且清除进度后仍保留
+        legacy_file = self.tmp / 'estate-pending.txt'
+        legacy_file.write_text('estate_income|2026-12-26T10:00:00+08:00|pending\n', encoding='utf-8')
+
         def confirm_and_accept(dlg):
+            self.assertIn('待核验阻断（不可重发）', dlg.summary.toPlainText())
+            self.assertIn('estate-pending.txt', dlg.model.live_pending_files)
             dlg.confirm_box.setChecked(True)
             self.assertTrue(dlg.ok_button.isEnabled())
             return dlg.validate()
@@ -253,6 +327,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
                 patch.object(Dialog, 'exec', confirm_and_accept):
             rdialog.show_resume_preview(desk)
         self.assertFalse(CheckpointStore(cp_path).exists())
+        self.assertTrue(legacy_file.exists())
 
     def test_overview_result_page_shows_readonly_resume_preview_when_checkpoint_exists(self):
         from src.overview import Overview
