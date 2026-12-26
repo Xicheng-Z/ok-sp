@@ -198,7 +198,7 @@ class MenuVision(unittest.TestCase):
 
         self.task = SimpleNamespace(ocr=ocr, info_set=lambda *_: None)
 
-        def find(frame, features, spec, threshold):
+        def find(frame, features, spec, threshold, **part):
             name = spec.name.removeprefix('sp_auto_')
             if name == 'menu_arrow' and frame.strides[1] < 0:
                 name = 'right'

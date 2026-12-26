@@ -53,8 +53,14 @@ def _level(frame, task):
         return int(words[0].text)
 
 
+def _arrow(hit, **side):
+    """主菜单左右两侧的翻页箭头。那一页有新内容时，右上角的「新」字盖住箭头上面三分之一，就只比露出来的部分，门槛不变。"""
+    place = 'menu_arrow', 214, 490, 268, 544
+    return hit(*place, threshold=.85, **side) or hit(*place, threshold=.85, below=10, **side)
+
+
 def read_menu(frame, task, hit, mode, first):
-    back = hit('menu_arrow', 214, 490, 268, 544, threshold=.85)
+    back = _arrow(hit)
     entry = hit('achievement_entry', 1420, 398, 1514, 510, threshold=.85)
     if back or entry:
         if first or not (back and entry):
@@ -69,7 +75,7 @@ def read_menu(frame, task, hit, mode, first):
                 return page(MENU, (Target('rep_entry', (960, 210)),), (level,))
     else:
         # 第二页的左箭头与首页右箭头方向相反。只比较箭头，不带右上角红点。
-        arrow = hit('menu_arrow', 214, 490, 268, 544, threshold=.85, mirror=True)
+        arrow = _arrow(hit, mirror=True)
         if arrow:
             return page(MENU, (Target('menu_arrow', (1919-arrow[0], arrow[1])),))
     return page(MENU)

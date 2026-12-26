@@ -11,10 +11,12 @@ def first_page_mark(hit):
     return hit('pass_entry', 1395, 392, 1535, 516, .85) or hit('events_entry', 375, 445, 520, 512, .85)
 
 
-def todo_point(hit):
-    point = hit('roam_entry', 501, 445, 835, 635, .85)
-    if point and any(x <= point[0] < r and y <= point[1] < b for x, y, r, b in TODO_AREAS):
-        return point
+def todo_point(hit, scales=(1.,)):
+    # 2560×1440 下这四个字缩放回来大 3%，原大只有 .845。门槛不变，由调用方决定要不要多比一档。
+    for scale in scales:
+        point = hit('roam_entry', 501, 445, 835, 635, .85, **({} if scale == 1. else {'scale': scale}))
+        if point and any(x <= point[0] < r and y <= point[1] < b for x, y, r, b in TODO_AREAS):
+            return point
 
 
 def bag_moved(hit):
