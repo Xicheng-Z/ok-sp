@@ -175,6 +175,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     run = HotelProgress()
     receipt = receipt or HotelRound()
     prepared = authorized = registered = roster_registered = False
+    check_in = None  # 点过的那个登记或续订按钮
     expected = hotel_difficulty.target(task.config, None)
     last_tier_room = room_tier = None
     previous = last_entry = last_problem = None
@@ -474,6 +475,18 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return (claim_on and not reward_done and run.room in receipt.won
                 and '领取宝箱奖励' in run.sent)
 
+    def no_answer(raw, reason):
+        """登记或续订点过 6 秒，还没有任何进展。实机点中后半秒就换成读图的画面。"""
+        return (raw is None and not reason and not run.pending_card and not run.sent
+                and check_in in last_sent and retries.get(check_in, 0) < REGISTER_MAX_RETRIES
+                and monotonic() - last_sent[check_in] >= REGISTER_RETRY_WAIT)
+
+    def again(action):
+        """连着两眼都还是那个亮着的按钮，才是没点上。登记和续订都不花东西，再点一次。"""
+        nonlocal register_stuck_frames
+        register_stuck_frames = register_stuck_frames+1 if action and action[0] == check_in else 0
+        return action if register_stuck_frames >= REGISTER_STUCK_FRAMES else None
+
     def leave(message):
         nonlocal leaving, leave_deadline, leave_clicked, leave_clicks, outside_frames
         leaving, leave_clicked, leave_clicks, outside_frames = message, monotonic(), 1, 0
@@ -542,9 +555,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if not run.room:
             nonlocal roster_ready_msg
             nonlocal card_teleporting, card_left_todo, wagon_entering, wagon_left_prompt
-            if roster_registered:
-                register_stuck_frames = 0
-                return event_overlay(frame, raw)  # 选人页已提交登记，等待进房载入，禁止重复点击。
+            if roster_registered:  # 选人页已提交登记，等待进房载入
+                decision = (hotel_roster.roster_action(frame, task, recognizer=get_char_recog())
+                            if no_answer(raw, reason) else None)
+                return again(decision and decision.action) or event_overlay(frame, raw)
             decision = hotel_roster.roster_action(frame, task, recognizer=get_char_recog())
             if decision is not None:
                 register_stuck_frames = 0
@@ -565,26 +579,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task.info_set('旅馆选人', decision.reason)
                     return decision.action
                 return None
-            if registered:
-                register_label = '登记入住难度' + expected if expected else None
-                can_retry_register = (
-                    bool(register_label) and not reason and raw is None
-                    and not run.pending_card and not run.sent
-                    and register_label in last_sent
-                    and retries.get(register_label, 0) < REGISTER_MAX_RETRIES
-                    and monotonic() - last_sent[register_label] >= REGISTER_RETRY_WAIT
-                )
-                if not can_retry_register:
-                    register_stuck_frames = 0
-                    return event_overlay(frame, raw)  # 已提交，等待载入或切入选人页。禁止再次点击登记或返回入口。
-                action = hotel_entry.entry_action(frame, task, hit)
-                if action and action[0] == register_label and isinstance(action[1], tuple):
-                    register_stuck_frames += 1
-                    if register_stuck_frames >= REGISTER_STUCK_FRAMES:
-                        return action
-                    return None
-                register_stuck_frames = 0
-                return None
+            if registered:  # 已提交，等待载入或切入选人页，不返回入口
+                action = hotel_entry.entry_action(frame, task, hit) if no_answer(raw, reason) else None
+                return again(action) or event_overlay(frame, raw)
             register_stuck_frames = 0
             action = hotel_entry.entry_action(frame, task, hit)
             entry_rej = None
@@ -1010,7 +1007,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return stop(f'已尝试点击希尔伯特旅馆卡片（重试 {retries["点击希尔伯特旅馆卡片"]}/3），未核实传送到达马车或旅馆大厅，已停止点击。')
                 return stop('已点击希尔伯特旅馆卡片，未核实传送到达马车或旅馆大厅，未重复点击。')
             if registered and not run.room:
-                if expected and retries.get('登记入住难度' + expected, 0):
+                if retries.get(check_in):
                     return stop('已点击并重试登记入住，仍未核实房间进度，已停止输入。')
                 return stop('已点击登记入住，未核实房间进度，未重复提交。')
             if run.room and run.room[0] == run.room[1]:
@@ -1122,10 +1119,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.sleep(.12)
             continue
         label_stage = None if run.room else _entry_stage_for(label)
-        register_retry = bool(
-            registered and not roster_registered and not run.room and expected
-            and label == '登记入住难度' + expected and isinstance(target, tuple)
-        )
+        register_retry = registered and not run.room and label == check_in
         click_point = (
             REGISTER_FALLBACK_POINT
             if (register_retry and target == (1518, 988)
@@ -1141,7 +1135,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         )
         # 只重试明确仍停在原页的无消费操作。选牌页按键没被收到时补按；其余确认、返回不可重复派发；
         # 传送与入场加载期间严禁重复点击或连按 F；
-        # 登记入住仅在长时间仍确认停留在同一难度登记页时受限重试。
+        # 登记和续订仅在长时间仍确认停留在原来那一页时受限重试。
         retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
                                '选择辉煌岁月层级', '开启旅馆战斗', '电话开启随机事件', '清空编队', '领取宝箱奖励')
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
@@ -1427,6 +1421,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 continue
             if action == hotel_special.SUMMARY_EXIT:
                 task.info_set('旅馆操作',label)
+                if run.room not in receipt.won and '旅馆战斗' not in run.sent:
+                    receipt.skipped.add(run.room)  # 接手时末房早打完了，也没见到宝箱：这一局没有要领的
                 win(run.room)
                 leave(('已点击退房结算页退出，未操作奖励或重新挑战。' if not receipt.claimed else
                        f'已点击退房结算页退出，住宿激励已领取 {len(receipt.claimed)} 次，未重新挑战。')
@@ -1475,6 +1471,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 team.read_tier(current)
             if registering or roster_submitting:
                 team.fresh = True
+            if registering or renewing or roster_submitting:
+                check_in = label
             if arranging:
                 expected = label.removeprefix(hotel_entry.NO_TEAM)
                 authorized = True

@@ -51,7 +51,7 @@ class Card:
 
 @dataclass(frozen=True)
 class GiftPage:
-    left: int               # 这个人今天还能收几件
+    left: int               # 这个人今天还能收几件，不含括号里多给的；多给的也用掉后是负数
     today: int              # 今天总共还能送几件
     cards: tuple[Card, ...]
 
@@ -250,10 +250,13 @@ def gift_page(frame, task):
     if find(frame, task, TITLE_AREA, '赠送礼物') is None:
         return None
     today = [m for text, _ in read(frame, task, TODAY_AREA) if (m := re.search(r'可赠送[：:](\d+)$', text))]
-    left = re.match(r'(\d)/(\d)', ''.join(text for text, _ in read(frame, task, LEFT_AREA, scale=2)))
-    if len(today) != 1 or left is None or int(left[2]) != DAILY_LIMIT or int(left[1]) > DAILY_LIMIT:
+    # 如「1/3 (+1)」：还能收 1 件，今天多给了 1 次。不扣掉多给的，送到 3 件看上去只少了 2 件
+    line = ''.join(text for text, _ in read(frame, task, LEFT_AREA, scale=2))
+    row = re.match(r'(\d)/(\d)(?:.*[(（]\+(\d)[)）])?$', line)
+    if len(today) != 1 or row is None or int(row[2]) != DAILY_LIMIT:
         return None
-    return GiftPage(int(left[1]), int(today[0][1]), cards(frame))
+    left = int(row[1]) - int(row[3] or 0)
+    return GiftPage(left, int(today[0][1]), cards(frame)) if left <= DAILY_LIMIT else None
 
 
 @lru_cache(None)

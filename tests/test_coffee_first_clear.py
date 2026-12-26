@@ -25,7 +25,7 @@ class Shop:
         self.page, self.stage, self.cleared = page, stage, cleared
         self.unlocked = len(STAGES)-1 if cleared else stage
         self.now, self.energy, self.amount = 0., 265, None
-        self.clicks, self.claimed, self.then = [], [], None
+        self.clicks, self.claimed, self.started, self.then = [], [], [], None
 
     @property
     def cost(self):
@@ -96,6 +96,7 @@ class Shop:
             self.claimed.append(self.cost)
             self.go('paid')
         elif self.page == 'list' or x > 850:
+            self.started.append(self.stage)
             self.go('making')
         else:
             self.go('gift' if self.page == 'first' else 'list')
@@ -104,10 +105,13 @@ class Shop:
         check()
         self.go('leaving')
 
+    def arrive_at_result(self):
+        self.go('full' if self.stage < self.unlocked else 'first')
+
     def arrive(self):
         self.page, self.then = self.then, None
         if self.page == 'making':
-            self.go('full' if self.cleared else 'first')
+            self.go('full' if self.cleared or self.stage < self.unlocked else 'first')
         elif self.page == 'paid':
             self.energy -= self.cost
         elif self.page == 'list':
@@ -130,10 +134,11 @@ class Shop:
                 self.arrive()
             return self.frame()
 
-        task = NS(config={'总超时（秒）': 600, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': True,
+        task = NS(config={'总超时（秒）': 600, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': not idle,
                           '领取次数': 0, **config}, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(),
                   ocr=self.ocr, idle_clear=idle, max_claims=coffee_idle.MAX_CLAIMS)
         with (TemporaryDirectory() as folder, patch('src.daily_flow.activities.monotonic', lambda: self.now),
+              patch.object(coffee, 'monotonic', lambda: self.now),
               patch('src.daily_flow.modules.activity_nav.observe', return_value=None),
               patch.object(coffee, 'read_region_words', self.read), patch.object(coffee_business, '_read', self.read),
               patch.object(coffee_reward, '_read', self.read), patch.object(coffee_idle, 'read_region_words', self.read),
@@ -190,6 +195,53 @@ class CoffeeFirstClearTest(unittest.TestCase):
         self.assertIn('当前停在结算页', shop.run())
         self.assertLess(shop.now, 3)
         self.assertEqual(shop.clicks, [])
+
+
+class CoffeeJoinedTest(unittest.TestCase):
+    """从制作中接手。画面上没有关名，回到列表时选中的又是最后一个解锁的关，只能靠价格和星数认。"""
+    FINAL = '已到末关「理论与实践」结算，未领奖'
+
+    def join(self, stage, unlocked=None, **settings):
+        shop = Shop(stage, page='making')
+        shop.unlocked = stage if unlocked is None else unlocked
+        shop.arrive_at_result()
+        said = shop.run(**settings)
+        self.assertEqual((shop.claimed, shop.energy), ([], 265), said)
+        return shop, said
+
+    def test_goes_on_to_the_next_level_from_every_level(self):
+        last = len(STAGES)-1
+        for stage in range(last):
+            with self.subTest('第一次打', stage=stage):
+                shop, said = self.join(stage)
+                self.assertEqual((said, shop.started), (self.FINAL, list(range(stage+1, last+1))))
+        # 都打过的，同价的后一关不再重打；还没打过的一关也不跳过。
+        for stage, unlocked, started in ((0, last, [2, 3, 4, 5, 6]), (3, last, [4, 5, 6]), (5, last, [6]),
+                                         (2, 3, [3, 4, 5, 6]), (2, 4, [4, 5, 6]), (4, 5, [5, 6])):
+            with self.subTest('以前打过', stage=stage, unlocked=unlocked):
+                shop, said = self.join(stage, unlocked)
+                self.assertEqual((said, shop.started), (self.FINAL, started))
+        # 2K 画面上单独一个「6」有时读不出来，奖励数量 6000 读得出来。
+        with patch.object(Shop, 'words', lambda self, words=Shop.words: [w for w in words(self) if w[2] != str(self.cost)]):
+            shop, said = self.join(2)
+        self.assertEqual((said, shop.started), (self.FINAL, [3, 4, 5, 6]))
+
+    def test_the_final_level_stays_on_its_result_page(self):
+        shop, said = self.join(len(STAGES)-1)
+        self.assertEqual((said, shop.clicks), (self.FINAL, []))
+        shop = Shop(len(STAGES)-1, cleared=True)        # 从列表开始打末关也一样
+        self.assertEqual((shop.run(), shop.started), (self.FINAL, [6]))
+
+    def test_stops_where_the_next_level_is_not_certain(self):
+        with patch.dict(END, {'stars': (0, 0)}):
+            shop, said = self.join(2)
+        self.assertEqual((said, shop.clicks), ('未确认本关通关，不自动进入下一关', []))
+        with patch(__name__+'.COSTS', (5,)*7):
+            shop, said = self.join(2)
+        self.assertEqual((said, shop.clicks), ('到达结算页，未领取。本轮核验消耗 0 点空闲行程', []))
+        for off in ({'通关后进入下一关': False}, {'当前关为末关': True}):
+            with self.subTest(off):
+                self.assertEqual(self.join(2, **off)[0].clicks, [])
 
 
 class CoffeePriceTest(unittest.TestCase):

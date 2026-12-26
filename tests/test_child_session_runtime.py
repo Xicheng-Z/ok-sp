@@ -15,6 +15,20 @@ from src.daily_flow.modules.riding_input import _manual_guard
 from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
+class TrainingTurnTests(unittest.TestCase):
+    def test_child_chest_turns_follow_measured_rate(self):
+        from src.daily_flow import turn_rate
+        driver = SimpleNamespace(size=(1920, 1080))
+        with (patch.object(turn_rate, 'TURN', turn_rate.TurnRate()) as rate,
+              patch.object(rt, 'turn') as send):
+            for gain in (.2, .4, 1, 2, 4.2, 8.4):
+                rate.learn(1000, 6.2*gain)
+                for direction, angle, divisor in (('right_small', 6.2, 1), ('left_far', -18.6, 4)):
+                    with self.subTest(gain=gain, direction=direction):
+                        rt.ChildInputBase.training_turn(driver, direction, lambda: None, divisor=divisor)
+                        self.assertAlmostEqual(send.call_args.args[1]*rate.value, angle/divisor, delta=.05)
+
+
 class FakeClient(FakeAgentClient):
     def __init__(self):
         super().__init__()

@@ -8,6 +8,7 @@ import secrets
 
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.daily_order import EXTRAS
 from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
                                     TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
                                     safe_note, stop_cause, with_claims)
@@ -156,7 +157,8 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     rows = [(PENDING_ROW, blocked)] if blocked else []
     for module, group, label, reason in view:
         counts[group] += 1
-        value = label if not reason or module.status is ModuleStatus.COMPLETED else f'{label}：{reason}'
+        plain = module.status is ModuleStatus.COMPLETED and module.module_id not in EXTRAS  # 接着跑的任务要写明怎么结束的
+        value = label if not reason or plain else f'{label}：{reason}'
         rows.append((RESULT_PREFIX + module.display_name(), value))
     total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
     if blocked:

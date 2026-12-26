@@ -7,7 +7,7 @@ class HotelRound:
     """一局的完成情况。每个宝箱房的胜利和领奖分开记，退出结算也确认后才算完成一轮。"""
     won: set = field(default_factory=set)        # 战后回到选门提示或通关结算的宝箱房
     claimed: dict = field(default_factory=dict)  # 房号 → 已核验扣掉的精力
-    skipped: set = field(default_factory=set)    # 没开领奖，或确认房里没有宝箱
+    skipped: set = field(default_factory=set)    # 没开领奖，或确认房里没有宝箱，或接手时末房已经打完
     short: str = ''                              # 精力不够、放弃了宝箱的说明；这一局不算按设置完成
     left: bool = False                           # 退出结算后已回到旅馆页面或大世界
     collect_free: bool = False
