@@ -128,12 +128,13 @@ def enter_game(interaction, task, *, already_running):
                     task.log_info(f"已确认游戏页面 {page}")
                     return
                 previous = page
-                if not page and card.handle(frame, driver, next_frame):
+                if card.after_esc() or (not page and card.handle(frame, driver, next_frame)):
                     deadline = max(deadline, card.until)
                     task.sleep(1)
                     continue
                 if (
                     not page
+                    and not card.sent
                     and attempts < 2
                     and time.monotonic() >= retry_at
                     and (point := title_target(frame))

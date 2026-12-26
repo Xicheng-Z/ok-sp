@@ -77,7 +77,7 @@ class RecognitionTest(unittest.TestCase):
 
     def test_stop_text_is_classified(self):
         cause = known_cause(STUCK)
-        self.assertEqual((cause.kind, cause.reason), (Kind.TIMEOUT, '领取月卡时试了 3 次，弹窗还没有关掉'))
+        self.assertEqual((cause.kind, cause.reason), (Kind.TIMEOUT, '点击领取月卡后，未确认返回大世界或主菜单'))
         self.assertIn('回到大世界', cause.action)
 
 
@@ -166,15 +166,26 @@ class HostStartTest(unittest.TestCase):
 
     def test_popup_that_ignores_clicks_is_closed_with_esc(self):
         """点「点击领取」没有在实机上试过；按 Esc 关掉有实机录像。"""
-        tries = [('card', CARD), ('card', CARD), ('card', 'Esc')]
-        for after, end in ((('home', 9),), None), ((), STUCK):
-            with self.subTest(end=end):
-                start = Start(('title', None), ('card', None), *after, deaf=2)
+        tries = [('card', CARD), ('card', 'Esc')]
+        for scene in ('home', 'card', 'obtained', 'title'):
+            with self.subTest(scene=scene):
+                end = None if scene == 'home' else STUCK
+                start = Start(('title', None), ('card', None), (scene, None), deaf=1)
                 self.assertEqual(start.run(), end)
                 self.assertEqual(start.points(), [self.TITLE, *tries])
                 times = [now for scene, _, now in start.clicks if scene == 'card']
                 self.assertTrue(all(5 <= later - now <= 7 for now, later in zip(times, times[1:])), times)
-                self.assertIn('点了没有反应，按 Esc 关掉月卡', start.logs)
+                self.assertIn('月卡弹窗还在，已按 Esc', start.logs)
+
+    def test_different_days_after_claim_do_not_send_esc(self):
+        start = Start(('card', None), ('last day', None))
+        self.assertIn('未确认大世界或主菜单', start.run())
+        self.assertEqual(start.points(), [('card', CARD)])
+
+    def test_title_after_claim_is_not_clicked(self):
+        start = Start(('card', None), ('title', None))
+        self.assertIn('未确认大世界或主菜单', start.run())
+        self.assertEqual(start.points(), [('card', CARD)])
 
     def test_unknown_pictures_are_never_clicked(self):
         for scene in ('unknown', *(name for name in WORDS if name not in ('card', 'last day')), 'obtained'):
@@ -192,6 +203,13 @@ class HostStartTest(unittest.TestCase):
                 start = Start(('title', None), ('card', frames), ('home', 9))
                 self.assertIsNone(start.run())
                 self.assertEqual(start.points(), [self.TITLE])
+
+    def test_changed_before_press_can_claim_when_popup_returns(self):
+        for changed in ('loading', 'last day'):
+            with self.subTest(changed=changed):
+                start = Start(('card', 2), (changed, 1), ('card', None), ('home', 9))
+                self.assertIsNone(start.run())
+                self.assertEqual(start.points(), [('card', CARD)])
 
     def test_late_popup_gets_time_of_its_own(self):
         """加载很慢、快到时限才出现弹窗：领取以后仍有时间回到大世界。"""
@@ -251,9 +269,9 @@ class ChildSessionTest(TitleCase):
 
     def test_popup_that_ignores_clicks_is_closed_with_esc(self):
         self.play('card')
-        task = self.stop('领取月卡时试了 3 次')
-        self.assertEqual((self.game.clicks, self.game.names().count('key_down')), ([CARD] * 2, 1))
-        self.assertIn('弹窗还没有关掉', task.info['结果'])
+        task = self.stop('点击领取月卡后，未确认返回大世界或主菜单')
+        self.assertEqual((self.game.clicks, self.game.names().count('key_down')), ([CARD], 1))
+        self.assertIn('未确认返回大世界或主菜单', task.info['结果'])
         call = self.play('card').call
 
         def closed_by_esc(cmd, **kwargs):
@@ -261,12 +279,34 @@ class ChildSessionTest(TitleCase):
                 self.game.show('home')
             return call(cmd, **kwargs)
         self.game.call = closed_by_esc
-        self.assertEqual(self.begin(), [CARD] * 2)
+        self.assertEqual(self.begin(), [CARD])
+        self.assertEqual(self.game.names().count('key_down'), 1)
+        self.assertEqual(self.task.scene, 'home')
+
+    def test_no_more_input_after_esc(self):
+        for scene in ('obtained', 'prompt'):
+            with self.subTest(scene=scene):
+                call = self.play('card').call
+
+                def changed(cmd, **kwargs):
+                    if cmd == 'key_down':
+                        self.game.show(scene)
+                    return call(cmd, **kwargs)
+                self.game.call = changed
+                self.stop('未确认返回大世界或主菜单')
+                self.assertEqual(self.game.clicks, [CARD])
+                self.assertEqual(self.game.names().count('key_down'), 1)
+
+    def test_changed_before_press_can_claim_when_popup_returns(self):
+        self.play('card', 'card', 'card', 'loading', 'card').after = [['home']]
+        self.assertEqual(self.begin(), [CARD])
 
     def test_unknown_page_after_the_claim_is_not_clicked(self):
-        self.play('card').after = [['loading']]
-        self.stop('月卡弹窗已经点过')
-        self.assertEqual(self.game.clicks, [CARD])
+        for scene in ('loading', 'prompt'):
+            with self.subTest(scene=scene):
+                self.play('card').after = [[scene]]
+                self.stop('月卡弹窗已经点过')
+                self.assertEqual(self.game.clicks, [CARD])
 
     def test_popup_gone_before_the_press_or_f10(self):
         self.play('card', 'card', 'card', 'home')

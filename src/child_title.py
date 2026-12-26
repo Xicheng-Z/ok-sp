@@ -319,6 +319,8 @@ class TitleEntry:
             self.prompt = value
         elif kind != 'wake':
             self.prompt = None
+        if not (kind == 'page' and same) and self.card.after_esc():
+            return None
         if kind == 'card':
             if same and self.card.ready(value):
                 self.claim_card(view)
@@ -341,7 +343,7 @@ class TitleEntry:
                 self.give_up(Kind.STOPPED, RETURNED if self.sent() else PAGE_ON_TITLE)
             return None
         name = {'confirm': '_ok_title_clicked_pid', 'wake': '_ok_title_wake_pid'}.get(kind)
-        if name and same and self.may_click(name):
+        if name and same and not self.card.sent and self.may_click(name):
             self.click(view, name)
         else:
             self.limit('title' if on_title else kind)
