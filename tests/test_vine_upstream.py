@@ -223,8 +223,9 @@ class UpstreamVineTest(unittest.TestCase):
             return (1,1) if name=='vine_items' else None
         with patch('src.daily_flow.ocr.read_region_words',side_effect=read), \
              patch.object(vine_reward,'_energy',return_value=17), \
+             patch.object(vine_skip,'page_preview',side_effect=lambda *a: vine_skip.parse_preview(count[0],'消耗:5')), \
              patch.object(vine_skip,'result_action',return_value='skip'):
-            expected=vine_reward.Reward('ready','竞秘成功',17,(1330,989))
-            self.assertEqual(vine_reward.read_reward(frame,None,hit),expected)
+            expected=vine_reward.Reward('ready','竞秘成功',17,(1330,989),total=3)
+            self.assertEqual(vine_reward.read_reward(frame,SimpleNamespace(ocr=lambda **k: ()),hit),expected)
             count[0]='2/3'
-            self.assertIsNone(vine_reward.read_reward(frame,None,hit))
+            self.assertIsNone(vine_reward.read_reward(frame,SimpleNamespace(ocr=lambda **k: ()),hit))

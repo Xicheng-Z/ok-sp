@@ -76,7 +76,7 @@ def build(name):
     if name == 'loss_paid':                 # 失败，已领奖：右侧变为重新挑战
         return Scene(marks={'items': .9, 'failed': .9, 'exit_free': .95, 'again2': .9})
     if name in ('win', 'win_paid'):
-        return Scene(marks={'items': .9, 'exit_free': .95, 'again2': .9}, text={WIN_TITLE: '竞秘成功'})
+        return Scene(marks={'items': .9, 'exit_free': .95, 'again2': .9}, text={WIN_TITLE: '竞秘成功', 'result': 'exit'})
     if name in ('skip', 'exit'):
         return Scene(marks={'items': .9}, text={WIN_TITLE: '竞秘成功', 'result': name})
     if name in ('blank', 'interrupt'):
