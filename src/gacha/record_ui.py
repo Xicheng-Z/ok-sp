@@ -7,6 +7,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow.modules.bounty_ui import find, read
+from src.daily_flow.ocr import UID_AREA, uid
 from src.daily_flow.template_match import Feature, unique_hit
 from src.gacha.names import STARS, closest
 from src.gacha.sheets import Row
@@ -22,7 +23,6 @@ STAGE_AREA, PULL_AREA = (102, 40, 240, 92), (1190, 960, 1870, 1020)     # 破幕
 BOX_AREA, FIELD_AREA = (860, 255, 1040, 312), (535, 360, 760, 400)      # 记录页的标题；正在看的卡池
 OPTION_AREA = (535, 418, 760, 672)          # 下拉框展开后的五个卡池，最后一个只露出上半截
 HEAD_AREA, BUSY_AREA = (1250, 460, 1430, 497), (845, 455, 1075, 512)    # 表头「破幕时间」；「网络繁忙」的提示
-UID_AREA = (25, 1045, 215, 1075)
 ICON = Feature('sp_auto_gacha_record', (200/1920, 950/1080, 800/1920, 1025/1080))
 # 表格
 LINES, TOP, STEP, HALF = 5, 526, 46.6, 15   # 每页最多 5 行，第一行的中线，行距，一行取上下各多少
@@ -74,17 +74,6 @@ def options(frame, task):
 def busy(frame, task):
     """翻得太快时弹出的「网络繁忙，请稍后再试」。"""
     return find(frame, task, BUSY_AREA, '网络繁忙') is not None
-
-
-def uid(frame, task):
-    """左下角的 UID。直接用识别引擎：task.ocr 读到的字会留在识别框里，画进诊断截图和悬浮层，遮挡就白做了。"""
-    import cv2
-    x0, y0, x1, y1 = UID_AREA
-    crop = cv2.resize(frame[y0:y1, x0:x1, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    lines = sorted(task.executor.ocr_lib('default').ocr(crop)[0] or (), key=lambda line: line[0][0][0])
-    text = ''.join(text for _, (text, sure) in lines if sure >= .8)
-    found = re.fullmatch(r'UID\D?(\d{6,24})', re.sub(r'\s', '', text))
-    return found[1] if found else None
 
 
 def table(frame):

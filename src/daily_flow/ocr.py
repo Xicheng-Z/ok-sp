@@ -1,10 +1,23 @@
 """通过 ok-script 读取局部文字；保留既有裁图及规范化规则。"""
+import re
 from unicodedata import normalize
 
 import numpy as np
 
 
 _kept = None, {}, {}   # 画面、这张上认过的、上一张上认过的：位置 → (那一块画面, 文字)
+UID_AREA = (25, 1045, 215, 1075)
+
+
+def uid(frame, task):
+    """左下角的 UID。直接用识别引擎：task.ocr 读到的字会留在识别框里，画进诊断截图和悬浮层，遮挡就白做了。"""
+    import cv2
+    x0, y0, x1, y1 = UID_AREA
+    crop = cv2.resize(frame[y0:y1, x0:x1, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    lines = sorted(task.executor.ocr_lib('default').ocr(crop)[0] or (), key=lambda line: line[0][0][0])
+    text = ''.join(text for _, (text, sure) in lines if sure >= .8)
+    found = re.fullmatch(r'UID\D?(\d{6,24})', re.sub(r'\s', '', text))
+    return found[1] if found else None
 
 
 def keep(frame):
