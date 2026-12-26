@@ -20,6 +20,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow import click_policy
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
+from src.daily_flow.player_input import take_f10
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -244,12 +245,18 @@ def refresh_binding(capture):
     _selected = target
 
 
+def _check_f10():
+    from ok import og
+    tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
+    if tapped or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+        raise hard_stop('按下 F10，停止本次前台操作')
+
+
 def window_ready():
     """只读检查绑定窗口能否继续输入；不切前台、不发送输入。返回未就绪原因或 None。"""
     if _selected is None:
         raise RuntimeError('游戏未绑定，未发送输入')
-    if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
-        raise hard_stop('按下 F10，停止本次前台操作')
+    _check_f10()
     try:
         target = Window.identify(_selected.hwnd)
     except RuntimeError as error:
@@ -494,8 +501,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
 
     def _check_binding(self):
-        if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
-            raise hard_stop('按下 F10，停止本次前台操作')
+        _check_f10()
         self.check_window(self.hwnd_window)
         from ok import og
         if not host_input_ready(getattr(og, 'device_manager', None)):
