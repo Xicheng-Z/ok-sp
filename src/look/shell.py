@@ -1182,4 +1182,6 @@ def patches():
         (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
         (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),
         (LogPage, 'showEvent', file_updates), (DiagnosisPage, 'showEvent', file_updates)]
-    return change, after
+    from src.look import settings
+    more, later = settings.patches()
+    return change + more, after + later

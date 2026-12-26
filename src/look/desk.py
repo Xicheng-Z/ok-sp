@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QTextBrowser, Q
 from ok import og
 from ok.ui.qt.kit import theme
 from ok.ui.qt.tasks import tasks_page as base
-from src.daily_flow import daily_order
+from src.daily_flow import daily_order, extras
 from src.look import glass
 from src.look.controls import Field, Menu, Pill, Segments, Toggle
 from src.look.icons import icon
@@ -61,6 +61,15 @@ def shown(task, keys):
             more = ()
         out += [k for k in shown(task, [more] if isinstance(more, str) else more) if k not in out and k not in keys]
     return out
+
+
+def common(task):
+    """放在第一屏的设置：不在高级里，也不是跟着别的设置出现的子项。"""
+    advanced = getattr(task, 'advanced_keys', ())
+    nested = {k for s in (task.config_type or {}).values() if isinstance(s, dict)
+              for keys in (s.get('sub_configs') or {}).values() for k in ([keys] if isinstance(keys, str) else keys or ())}
+    return [k for k in task.default_config if k not in advanced and k not in nested and k != ADVANCED
+            and not str(k).startswith('_') and not spec(task, k).get('hidden')]
 
 
 # ---- 每个任务的样子：一句话、卡片图标、收起来的几组 ----
@@ -129,8 +138,38 @@ def groups(task):
     return sorted(out, key=lambda g: order.index(g[0]) if g[0] in order else 0)
 
 
+def times(task, keys, unit='领'):
+    count = task.config.get(keys[0]) if keys else 0
+    return f'{unit} {count} 次' if count else '不领奖'
+
+
+# 接着跑的任务：图标、一行小结、小窗里先放哪几样。其余设置在「全部设置」里，和它自己那一页是同一份。
+AFTER = {
+    '希尔伯特旅馆': ('key', lambda t, k: ' · '.join(str(t.config[x]).split('（')[0] if short(x) != '刷取次数' else f'刷 {t.config[x]} 次'
+                                              for x in k if short(x) in ('旅馆层级', '旅馆难度', '刷取次数')),
+                   ('旅馆层级', '旅馆难度', '刷取次数', '旅馆自动选人')),
+    '咖啡工坊': ('cup', times, ('领取次数', '通关后进入下一关')),
+    '速清空闲行程': ('fast', lambda t, k: '用完全部行程' if t.config[k[0]] == '全部' else times(t, k[1:]), ('消耗模式', '部分领取次数')),
+    '红藤秘弈': ('cards', times, ('领取次数', '红藤出牌策略')),
+    '自动刷狼人': ('wolf', lambda t, k: f'抓 {t.config[k[0]]} 个就停' if t.config[k[0]] else '走完全部巡逻点', ('抓几个就停', '领取次数')),
+    '自动悬赏': ('poster', lambda t, k: f'最多 {t.config[k[0]]} 个' if t.config[k[0]] else '做完告示板上的', ('最多做几个悬赏', '等告示板补新悬赏'))}
+
+
+def after_items(task):
+    """日常做完后可以接着跑的任务，设置就是它们自己的。"""
+    out = []
+    for key, (symbol, text, names) in AFTER.items():
+        other = extras.task_of(task, key)
+        if other is not None:
+            keys = [k for want in names for k in other.config if short(k) == want]
+            out.append((key, key, symbol, text, keys, common(other), other))
+    return out
+
+
 def daily_items(task):
-    """一键日常的清单：(组, [(开关键, 名字, 图标, 一行小结, 小窗里的几样, 全部设置)])。没有开关键的只放设置。"""
+    """一键日常的清单：(组, [(开关键, 名字, 图标, 一行小结, 小窗里的几样, 全部设置, 设置在哪个任务上)])。
+
+    没有开关键的只放设置；最后一样不写就是一键日常自己。"""
     from src.daily_flow.modules import energy_refill, estate_assist, gift_plan as gift, training_run as run
     auto = run.training_options.AUTO
     config = task.config
@@ -159,6 +198,7 @@ def daily_items(task):
         ('消耗精力', [
             (auto, '自动历练', 'sword', training, (run.TARGET, run.ALLOW, run.RATE, energy_refill.LIMIT),
              (run.TARGET, run.ALLOW, run.RATE, energy_refill.LIMIT, run.BUDGET, run.RESERVE, *fight))]),
+        *([('日常做完接着跑', after)] if (after := after_items(task)) else []),
         ('更多设置', [(None, '运行', 'clock', minutes, *[tuple(
             k for k in getattr(task, 'advanced_keys', ()) if short(k) in ('总超时', '保存执行报告'))] * 2)])]
 
@@ -227,8 +267,9 @@ def picture(widget, area=None):
 class Tile:
     """清单里的一块。所有会动的量都是弹簧，半路改主意也不会跳。"""
 
-    def __init__(self, owner, key, name, symbol, text, keys=(), every=(), group=0, on=None):
+    def __init__(self, owner, key, name, symbol, text, keys=(), every=(), task=None, *, group=0, on=None):
         self.owner, self.x, self.y, self.w, self.was = owner, None, None, TILE, None
+        self.task = task or owner.task  # 设置在哪个任务上
         heard = [self.moved]
         self.key, self.name, self.symbol = key, name, symbol
         self.text, self.keys, self.every, self.group = text, tuple(keys), tuple(every), group
@@ -245,7 +286,7 @@ class Tile:
         self.say.say(self.words(), still=True)
 
     def words(self):
-        return self.text(self.owner.task, self.keys) if callable(self.text) else self.text
+        return self.text(self.task, self.keys) if callable(self.text) else self.text
 
     def moved(self):
         """只让自己（连影子）这一片重画。"""
@@ -403,9 +444,9 @@ class Board(Panel):
         self.heads = []
         for group, (name, items) in enumerate(self.table):
             self.heads.append((name, Spring(0, PAGE, .05, [self.update]), Spring(float(not self.only), PAGE, .002, [self.update])))
-            for key, title, symbol, text, keys, every in items:
-                self.tiles.append(Tile(self, key or title, title, symbol, text, keys, every, group,
-                                       None if key is None else bool(task.config.get(key))))
+            for key, title, *rest in items:
+                self.tiles.append(Tile(self, key or title, title, *rest, group=group,
+                                       on=None if key is None else bool(task.config.get(key))))
         self.tops, self.running = {}, False
         self.place(True)
 
@@ -572,6 +613,7 @@ class Board(Panel):
         else:
             at = self.order.index(own[to - 1].key) + 1
         self.order.insert(at, tile.key)
+        self.order = daily_order.grouped(self.order)
 
     def told(self, tile, back):
         daily_order.save(self.task.config, self.order)
@@ -802,14 +844,14 @@ class Sheet(QWidget):
         self.host = desk.window()
         super().__init__(self.host)
         self.desk, self.owner, self.tile, self.count = desk, owner, tile, count
-        self.task, self.on, self.ready, self.images, self.fields = owner.task, False, False, [], []
+        self.task, self.on, self.ready, self.images, self.fields = tile.task, False, False, [], []
         self.back = None
         self.grow = Spring(0, WINDOW, .002, [self.follow])
         self.tall = Spring(0, PAGE, .1, [self.follow])
         self.rows = QWidget(self)
         self.rows.hide()
         self.all = None
-        if len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys)):
+        if tile.task is not owner.task or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys)):
             self.all = More(self.rows)
             self.all.clicked.connect(lambda: desk.unfold(self))
         self.build()
@@ -1340,12 +1382,7 @@ class Desk(QWidget):
             self.board = Board(self, task, self.right)
             self.board.show()
         else:
-            advanced = getattr(task, 'advanced_keys', ())
-            nested = {k for s in (task.config_type or {}).values() if isinstance(s, dict)
-                      for keys in (s.get('sub_configs') or {}).values() for k in ([keys] if isinstance(keys, str) else keys or ())}
-            keys = [k for k in task.default_config if k not in advanced and k not in nested and k != ADVANCED
-                    and not str(k).startswith('_') and not spec(task, k).get('hidden')]
-            self.cards = Cards(self, task, keys, groups(task), self.right)
+            self.cards = Cards(self, task, common(task), groups(task), self.right)
             self.cards.show()
             self.reset.setParent(self.cards.body)
         self.back.hide()
@@ -1528,7 +1565,7 @@ class Desk(QWidget):
         self.tabs.hide()
         self.reset.hide()
         self.undo.hide()
-        self.cards = Cards(self, self.task, list(tile.every), [], self.right)
+        self.cards = Cards(self, tile.task, list(tile.every), groups(tile.task) if tile.task is not self.task else [], self.right)
         self.cards.show()
         self.title.say(tile.name, still=True)
         self.sub.say('改完直接生效，返回后继续选', still=True)
