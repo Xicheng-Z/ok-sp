@@ -107,18 +107,3 @@ class MonthlyCard:
                 return True
             self.task.log_info(self.clicked(target))
         return True
-
-
-def check_before_tasks(executor):
-    """本机从任务页开始时，弹窗可能已经挡着大世界：先领取再开始。子会话见 src/child_title.py。"""
-    from src.child_session_runtime import ChildSessionAdapter, _task_needs_title_entry
-    prepare = executor._prepare_task_for_run
-
-    def _prepare_task_for_run(is_trigger_task):
-        prepare(is_trigger_task)
-        task, interaction = executor.current_task, executor.interaction
-        if (not is_trigger_task and _task_needs_title_entry(task) and not isinstance(interaction, ChildSessionAdapter)
-                and MonthlyCard(task).waiting()):
-            from src.launcher import enter_game
-            enter_game(interaction, task, already_running=True)
-    executor._prepare_task_for_run = _prepare_task_for_run

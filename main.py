@@ -58,9 +58,6 @@ def create_app(config):
         prepare_child_app(app)
         prepare_device_manager(app.device_manager)
         activate_initial_capture(app.device_manager)
-    if config.get('oksp_start_from_ui') and app.task_executor is not None:
-        from src.monthly_card import check_before_tasks
-        check_before_tasks(app.task_executor)
     return app
 
 

@@ -204,34 +204,6 @@ class HostStartTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_OK, '需要 ok-script')
-class TaskPageTest(unittest.TestCase):
-    """本机从任务页开始：弹窗已经挡着时先领取，其余和原来一样。"""
-
-    def begin(self, scene, *, trigger=False, module='src.tasks.DailyUnifiedTask', interaction=None):
-        order = []
-        task = type('Daily', (), {'__module__': module})()
-        task.next_frame = lambda: order.append('frame') or (scene and np.zeros((1080, 1920, 3), np.uint8))
-        executor = NS(current_task=task, interaction=interaction, _prepare_task_for_run=lambda trigger: order.append('prepare'))
-        monthly_card.check_before_tasks(executor)
-        with patch.object(monthly_card, 'read_region_words', region_words(lambda: scene)), \
-                patch.object(launcher, 'enter_game', lambda *args, **kwargs: order.append((args, kwargs))):
-            executor._prepare_task_for_run(trigger)
-        return order, (interaction, task)
-
-    def test_popup_is_claimed_before_the_task(self):
-        order, args = self.begin('card')
-        self.assertEqual(order, ['prepare', 'frame', (args, {'already_running': True})])
-
-    def test_everything_else_starts_as_before(self):
-        self.assertEqual(self.begin('home')[0], ['prepare', 'frame'])
-        self.assertEqual(self.begin(None)[0], ['prepare', 'frame'])  # 读不到画面
-        for kwargs in ({'trigger': True}, {'module': 'src.tasks.PreviewTask'},
-                       {'interaction': object.__new__(rt.ChildSessionAdapter)}):
-            with self.subTest(kwargs=kwargs):
-                self.assertEqual(self.begin('card', **kwargs)[0], ['prepare'])
-
-
-@unittest.skipUnless(HAS_OK, '需要 ok-script')
 class ChildSessionTest(TitleCase):
     """子会话：标题进入以后，或游戏已经在大世界时出现的弹窗。"""
 
