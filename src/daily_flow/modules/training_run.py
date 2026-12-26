@@ -6,6 +6,7 @@ import re
 from types import SimpleNamespace
 from src.resolution import supported_size
 
+from src.daily_flow import turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
@@ -557,7 +558,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
 
 
 def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None,
-            direct_only=False, turn_probe=None, expected_energy=None, from_restart=False,
+            direct_only=False, turn_probe=None, measure_turn=None, expected_energy=None, from_restart=False,
             retry_next=False, reserve=0, on_entry=None):
     if target not in TARGETS:
         raise RuntimeError('未选择可执行的历练目标')
@@ -661,6 +662,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             raise RuntimeError('没有可执行的历练动作')
         task.sleep(.06)
 
+    turn_checked = measure_turn is None
+
+    def check_turn(check):
+        """本场头一次要转视角前，站着核对转角。刚核对过返回 True：过了几秒，手上的画面旧了，要重新看过再决定转不转。"""
+        nonlocal turn_checked
+        if turn_checked:
+            return False
+        turn_checked = True
+        measure_turn(check)
+        return True
+
     def search_limit(last, why=None):
         why = why or search.exhausted() or f'累计补找达到 {SECONDS_CAP:.0f} 秒'
         summary = search.summary(last.page)
@@ -720,6 +732,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if rereading:
                     task.info_set('历练导航', '已重新确认战后画面，沿原方向继续搜寻')
                     rereading = False
+                began = monotonic()
+                if check_turn(check_budget):
+                    took = monotonic()-began        # 核对的几秒不算补找用时
+                    start, until, previous = start+took, until+took, Scene()
+                    continue
                 search.before_turn(fresh, divisor)
                 if search.exhausted():
                     break
@@ -887,6 +904,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     exit_reason = f'{action} 已达本场上限'
                     break
                 if monotonic() >= next_step:
+                    if action == 'turn' and check_turn(check_budget):
+                        previous = Scene()
+                        continue
                     pending = (action, marker, distance)
                     lateral_shift = action != 'w'
                     if action == 'turn':
@@ -1068,6 +1088,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 last_walk = monotonic()
                 turned_after_walk = False
             elif reward and view.page in TURNS and turns < 12:
+                if check_turn(check):
+                    continue
                 requested = TURNS[view.page]
                 side = requested.split('_', 1)[0]
                 marker = fresh.reward_marker
@@ -1360,7 +1382,14 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
         if turn_last is not None:
             turn_pending = (label, turn_last, marker_last, [])
 
-    def sample(reward=False, *, leaving=False):
+    def measure_turn(check):
+        """站着核对转角。认不出战后的大世界就不量，照原来的比例转，不因此停下。"""
+        def picture():
+            view, frame = sample(True, with_frame=True)
+            return frame if view.page in (*TURNS, 'reward_world', 'reward_search_world', 'reward_walk', 'reward_adjacent') else None
+        turn_rate.ready(native, picture, check, task.sleep)
+
+    def sample(reward=False, *, leaving=False, with_frame=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
         guard()
         frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
@@ -1434,9 +1463,9 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             except Exception as exc:
                 turn_last = turn_pending = None
                 task.info_set('历练转向诊断', f'画面比对不可用（{type(exc).__name__}）')
-        return view
+        return (view, frame) if with_frame else view
 
-    return SimpleNamespace(sample=sample, guard=guard, turn_probe=arm_turn_probe)
+    return SimpleNamespace(sample=sample, guard=guard, turn_probe=arm_turn_probe, measure_turn=measure_turn)
 
 
 def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False,
@@ -1470,11 +1499,11 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     if original_allow:
         energy_refill.before_training(task, native, journal, session.sample, session.guard, policy, potions)
     return run_rounds(policy, task, native, lease, journal, session.sample, session.guard, target=target,
-                      receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe)
+                      receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe, measure_turn=session.measure_turn)
 
 
 def run_rounds(policy, task, native, lease, journal, sample, guard, *,
-               target, receipt=None, direct_only=False, turn_probe=None, expected_energy=None):
+               target, receipt=None, direct_only=False, turn_probe=None, measure_turn=None, expected_energy=None):
     """expected_energy：队列中相邻同一副本接续时，上一项末场入场前余额减本场费用；首场即按退回入口再进核对。"""
     if receipt is not None:
         receipt.planned_runs = policy.runs
@@ -1516,7 +1545,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             try:
                 message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
                                   direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
-                                  from_restart=from_restart,
+                                  from_restart=from_restart, measure_turn=measure_turn,
                                   retry_next=bool(index+1 < policy.runs and policy.allows(index+1)
                                                   and not policy.reserve and not policy.verify_each),
                                   reserve=policy.reserve, on_entry=on_entry)

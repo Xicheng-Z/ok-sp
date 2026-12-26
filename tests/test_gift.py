@@ -26,6 +26,13 @@ def card(liked=True, usable=True):
     return ui.Card((111, 892), liked, usable)
 
 
+def shown(row, today):
+    """真的 gift_page，只替换读到的字：角色那一行和今日可赠送。"""
+    texts = {ui.TITLE_AREA: '赠送礼物', ui.LEFT_AREA: row, ui.TODAY_AREA: f'今日可赠送：{today}'}
+    with patch.object(ui, 'read', lambda frame, task, area, **_: [(texts[area], (0, 0))]):
+        return ui.gift_page(np.zeros((1080, 1920, 3), np.uint8), None)
+
+
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
 class GiftPageTests(unittest.TestCase):
     def draw(self, *kinds):
@@ -110,6 +117,13 @@ class GiftPageTests(unittest.TestCase):
                               (ui.TODAY_AREA, '')):
                 with patch.dict(texts, {area: bad}):
                     self.assertIsNone(ui.gift_page(self.draw('爱'), None))
+
+    def test_extra_chances_in_the_brackets_are_taken_off(self):
+        for row, left in (('3/3(+0)', 3), ('3/30(+0)', 3), ('1/3', 1), ('3/3(+1)', 2), ('1/3(+1)', 0), ('1/3（+1）', 0),
+                          ('4/3(+1)', 3), ('0/3(+1)', -1)):
+            self.assertEqual(shown(row, 9), ui.GiftPage(left, 9, ()), row)
+        for row in ('1/3(+D)', '1/3(+', '4/3(+0)'):  # 括号没读清就当这一页还没看清
+            self.assertIsNone(shown(row, 9), row)
 
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
@@ -336,6 +350,10 @@ class GiftRunTests(unittest.TestCase):
     def test_running_again_the_same_day_buys_nothing(self):
         people = {'甲': person(), '乙': person()}
         self.play(people, coins=99)
+        given, note = self.play(people, coins=99)
+        self.assertEqual((given, self.asked, self.visited), ({}, [], ['甲']))
+        self.assertIn('甲今天已送过', note)
+        people['甲'].page = shown('1/3(+1)', 9)  # 今天多给的 1 次不是还没送的 1 件
         given, note = self.play(people, coins=99)
         self.assertEqual((given, self.asked, self.visited), ({}, [], ['甲']))
         self.assertIn('甲今天已送过', note)
@@ -567,6 +585,18 @@ class GiveTests(unittest.TestCase):
                     ended, run, _, sent, _ = self.give(after, pages=pages, home=home, journal=journal)
                     self.assertEqual((run.given, len(sent), journal.has_pending()), (given, 1, home))
                     self.assertEqual(str(ended) == '点了「赠送」后回到大世界，没看到剩余次数', home)
+
+    def test_an_extra_chance_does_not_hide_gifts_that_arrived(self):
+        """12-26 实录：3 件都送到了，画面从「3/3 (+0)」、12 变成「1/3 (+1)」、9。用真的 gift_page 和待核记录。"""
+        for row, today, arrived in (('1/3(+1)', 9, True), ('0/3(+0)', 9, True),
+                                    ('3/3(+0)', 12, False), ('1/3(+1)', 12, False),  # 今日次数没变
+                                    ('1/3(+1)', 10, False), ('1/3(+1)', 8, False),   # 今日次数少得不对
+                                    ('1/3(+0)', 9, False), ('0/3(+1)', 9, False), ('2/3(+1)', 9, False),
+                                    ('1/3(+D)', 9, False)):                          # 括号读不清
+            with self.subTest(row=row, today=today), TemporaryDirectory() as folder:
+                journal = ActionJournal(Path(folder)/'daily-pending.json', Path(folder)/'estate-pending.txt')
+                _, run, _, sent, _ = self.give(shown(row, today), journal=journal)
+                self.assertEqual((run.given, len(sent), journal.has_pending()), ({'甲': 3} if arrived else {}, 1, not arrived))
 
     def test_a_page_that_never_closes_ends_unclear(self):
         error, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), pages=99)
