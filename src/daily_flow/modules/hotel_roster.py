@@ -72,12 +72,8 @@ def configure(task) -> None:
     task.default_config.update({
         CFG_AUTO_ROSTER: False,
         CFG_LINEUP: '',
-        CFG_ELEMENT: '自动',
-        CFG_STYLE: '自动',
         CFG_AUTO_REGISTER: True,
     })
-    task.config_type[CFG_ELEMENT] = {'type': 'drop_down', 'options': list(_ELEMENT_CHOICES)}
-    task.config_type[CFG_STYLE] = {'type': 'drop_down', 'options': list(_STYLE_CHOICES)}
     if hasattr(task, 'config_description'):
         task.config_description[CFG_AUTO_ROSTER] = '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。'
         task.config_description[CFG_LINEUP] = (
@@ -442,8 +438,7 @@ def _stand_in(picks, cfg):
             x, y = _corner(cell)
             cards.append(RosterCard(*cell, info.slug, info.zh_name, info.element, (x + 66, y + 63),
                                     (x, y, x + 132, y + 126), 1., 0., 1., picks.levels[cell]))
-    best = select_lineup(cards, preferred_element=parse_element_pref(cfg.get(CFG_ELEMENT)),
-                         preferred_tags=parse_style_pref(cfg.get(CFG_STYLE)), size=1)
+    best = select_lineup(cards, size=1)
     return (best[0].row, best[0].col) if best else max(picks.levels, key=picks.levels.get)
 
 
@@ -561,8 +556,6 @@ def roster_action(
             task,
             recognizer=recognizer,
             desired=cfg.get(CFG_LINEUP, ''),
-            preferred_element=cfg.get(CFG_ELEMENT, '自动'),
-            preferred_tags=cfg.get(CFG_STYLE, '自动'),
             auto_register=auto_register,
         )
     else:

@@ -1650,3 +1650,157 @@ class HotelFlowTests(unittest.TestCase):
             msg, actions = self.simulate([scene('door',(2,12),'I'), scene('battle'), scene('reforge'), scene('paid')])
         self.assertEqual(actions, ['w','combat','f'])
         self.assertIn('非免费', msg)
+
+    def test_refresh_wait_blocks_page_when_fee_or_new_cards_unconfirmed(self):
+        now = [0.]
+        clicks = []
+        window = SimpleNamespace(hwnd=19)
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        # 帧序列：t<1 原牌组触发一次刷新；1<=t<4.5 过渡空串或未扣券的新牌；t>=4.5 仍在原页，必须不再重复刷新而转为选卡
+        def cur_state():
+            t = now[0]
+            if t < 1.0:
+                return old_names, (20, 3, 3), 200, 'init'
+            if t < 2.2:
+                return ('', '', ''), (20, 3, 3), 200, 'blank'
+            if t < 4.5:
+                # 牌变了但次数没减少、余额没扣减 -> 仍不得视为核验通过
+                return ('发烟硫', '绿铜矿', '红石髓'), (20, 3, 3), 200, 'unverified'
+            return old_names, (20, 3, 3), 200, 'settled'
+
+        blank_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(
+            config={'旅馆智能选卡': True, '自动刷新三选一': True, '旅馆选牌策略': '伤害', '伤害类型偏向': '普攻'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: blank_frame,
+            ocr=lambda **kw: (),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=19, point=(0, 0),
+            check=lambda: None,
+            send_reward_esc=lambda check: None,
+            click_client=lambda label, pt, check: (check(), clicks.append(label)),
+            activity_keys=lambda ks, sec, check, release_when=None: clicks.append(f'key:{ks[0]}'),
+        )
+        def fake_cards_action(frame, t, **kw):
+            names, info, coins, tag = cur_state()
+            if tag == 'init' and not getattr(t, '_hotel_refresh_page_blocked', False):
+                return '刷新催化剂', hotel.hotel_cards.REFRESH_POINT
+            if tag in ('settled', 'unverified') and getattr(t, '_hotel_refresh_page_blocked', False):
+                return '选择催化剂', hotel.hotel_cards.CARD_CENTERS[0]
+            return None
+
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, '_read', side_effect=lambda f, t, *box: ('20|剩余次数：3/3',)),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.fight_icon, 'visible', return_value=False),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: ((2, 12), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if now[0] >= 5.5 else None),
+            patch.object(hotel.hotel_cards, 'card_names', side_effect=lambda f, t, k: cur_state()[0]),
+            patch.object(hotel.hotel_cards, 'refresh_button', side_effect=lambda f, t, k: (hotel.hotel_cards.REFRESH_POINT, cur_state()[1][1], cur_state()[1][0])),
+            patch.object(hotel.hotel_cards, 'ticket_balance', side_effect=lambda f, t: cur_state()[2]),
+            patch.object(hotel.hotel_cards, 'cards_action', side_effect=fake_cards_action),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
+        self.assertTrue(task._hotel_refresh_page_blocked)
+        self.assertIn('key:1', clicks)
+
+    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None):
+        now = [0.]
+        clicks = []
+        calls = [0]
+        window = SimpleNamespace(hwnd=19)
+        blank_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(
+            config={'旅馆智能选卡': True, '自动刷新三选一': True, '旅馆选牌策略': '伤害', '伤害类型偏向': '普攻'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: (calls.__setitem__(0, calls[0] + 1), blank_frame)[1],
+            ocr=lambda **kw: (),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        def cur():
+            st = state_fn(now[0], len(clicks), calls[0])
+            if drift_on_fresh and drift_on_fresh[0] == calls[0]:
+                return drift_on_fresh[1]
+            return st
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=19, point=(0, 0),
+            check=lambda: None,
+            send_reward_esc=lambda check: None,
+            click_client=lambda label, pt, check: (check(), clicks.append(label)),
+            activity_keys=lambda ks, sec, check, release_when=None: clicks.append(f'key:{ks[0]}'),
+        )
+        def fake_cards_action(frame, t, **kw):
+            names, info, coins, tag = cur()
+            if tag == 'refresh' and not getattr(t, '_hotel_refresh_page_blocked', False):
+                return '刷新催化剂', hotel.hotel_cards.REFRESH_POINT
+            if getattr(t, '_hotel_refresh_page_blocked', False):
+                return '选择催化剂', hotel.hotel_cards.CARD_CENTERS[0]
+            return None
+
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, '_read', side_effect=lambda f, t, *box: (f'{cur()[1][0]}|剩余次数：{cur()[1][1]}/{cur()[1][2]}',)),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.fight_icon, 'visible', return_value=False),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: ((2, 12), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if now[0] >= stop_at else None),
+            patch.object(hotel.hotel_cards, 'card_names', side_effect=lambda f, t, k: cur()[0]),
+            patch.object(hotel.hotel_cards, 'refresh_button', side_effect=lambda f, t, k: (hotel.hotel_cards.REFRESH_POINT, cur()[1][1], cur()[1][0])),
+            patch.object(hotel.hotel_cards, 'ticket_balance', side_effect=lambda f, t: cur()[2]),
+            patch.object(hotel.hotel_cards, 'cards_action', side_effect=fake_cards_action),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        return task, clicks
+
+    def test_refresh_before_click_rejects_count_or_balance_drift(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        for label, changed_info, changed_coins in (
+                ('剩余次数变化', (20, 2, 3), 200),
+                ('余额变化', (20, 3, 3), 180)):
+            with self.subTest(label):
+                drifted = [False]
+                def state(t, n_clicks, n_calls):
+                    # 第 1~3 帧（含 confirm）保持原样，进入 before_click（第 4 帧）时发生漂移
+                    if n_calls >= 4 and not drifted[0]:
+                        drifted[0] = True
+                        return old_names, changed_info, changed_coins, 'refresh'
+                    if drifted[0]:
+                        return old_names, changed_info, changed_coins, 'stop'
+                    return old_names, (20, 3, 3), 200, 'refresh'
+                task, clicks = self._run_refresh_case(state, stop_at=1.5)
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 0)
+
+    def test_refresh_anomalies_lock_page_and_never_repeat(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        cases = (
+            ('一次减少2次', (20, 3, 3), 200, (20, 1, 3), 180),
+            ('多扣招待券', (20, 3, 3), 200, (20, 2, 3), 160),
+            ('免费刷新未恰减1', (0, 3, 3), 200, (0, 1, 3), 200),
+            ('免费刷新次数不变', (0, 3, 3), 200, (0, 3, 3), 200),
+        )
+        for label, b_info, b_coins, a_info, a_coins in cases:
+            with self.subTest(label):
+                def state(t, n_clicks, _c):
+                    if n_clicks == 0:
+                        return old_names, b_info, b_coins, 'refresh'
+                    return new_names, a_info, a_coins, 'refresh'
+                task, clicks = self._run_refresh_case(state, stop_at=4.0)
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
+                self.assertTrue(task._hotel_refresh_page_blocked)
+                self.assertIn('key:1', clicks)

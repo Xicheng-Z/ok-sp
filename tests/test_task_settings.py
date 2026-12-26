@@ -110,7 +110,7 @@ class LayoutTests(unittest.TestCase):
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
                          '总超时（秒）'],
-            'HotelTask': ['旅馆目标阵容', '旅馆偏好属性', '旅馆流派偏好', '选人后自动登记', '旅馆智能选卡',
+            'HotelTask': ['旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
                           '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], hotel_fight.DODGE, '总超时（秒）'],
         }
         for name, keys in must.items():
@@ -365,6 +365,19 @@ class SavedConfigTests(unittest.TestCase):
         self.assertIn(key, task.advanced_keys)
         task.config[key] = False
         self.assertIs(self.load('HotelTask').config[key], False)
+
+    def test_hotel_refresh_default_on_keeps_saved_off_and_legacy_free_migrates_off(self):
+        key = '自动刷新三选一'
+        self.write('HotelTask', {'刷取次数': 1})
+        task = self.load('HotelTask')
+        self.assertIs(task.config[key], True)
+        self.assertIn(key, task.advanced_keys)
+        self.write('HotelTask', {key: False})
+        self.assertIs(self.load('HotelTask').config[key], False)
+        self.write('HotelTask', {'自动使用免费刷新': True})
+        migrated = self.load('HotelTask')
+        self.assertIs(migrated.config[key], False)
+        self.assertNotIn('自动使用免费刷新', migrated.config)
 
     def test_vine_total_limit_default_and_saved_values(self):
         """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""

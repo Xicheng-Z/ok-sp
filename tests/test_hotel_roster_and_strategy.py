@@ -70,17 +70,215 @@ def _make_roster_frame(recog: CharacterRecognizer, roster_slugs, filled_slots=()
 
 class HotelCatalogAndStrategyTests(unittest.TestCase):
     def test_catalog_completeness_and_fuzzy_lookup(self):
-        self.assertEqual(len(CATALYSTS), 78)
+        self.assertEqual(len(CATALYSTS), 102)
         self.assertEqual(len(PRIVILEGE_CARDS), 140)
         self.assertEqual(len(CURIOS), 28)
         self.assertEqual(resolve_catalyst('发烟硫').element, 'ignis')
         self.assertEqual(resolve_catalyst('熔融硫').tier, 2)
+        self.assertEqual(resolve_catalyst('绿铜矿').trigger, 'crit')
+        self.assertEqual(resolve_catalyst('千层山').trigger, 'break')
+        self.assertEqual(resolve_catalyst('猛火油').trigger, 'side')
+        self.assertEqual(resolve_catalyst('斑驳金').trigger, 'skill')
+        self.assertEqual(resolve_catalyst('烟黄晶').trigger, 'any')
+        self.assertEqual(resolve_catalyst('白莫桑').tier, 2)
         self.assertEqual(resolve_privilege_card('火海流淌').exclusive_char, 'cinderella')
         self.assertEqual(resolve_privilege_card('猎鹿时节').exclusive_char, 'detective-muninn')
         self.assertEqual(resolve_curio('双重灼烧').rarity, 4)
         # OCR 夹杂噪音或单字误差容错
         self.assertEqual(resolve_privilege_card('【火海流淌】').name, '火海流淌')
         self.assertEqual(resolve_curio('贪婪之口!').name, '贪婪之口')
+
+    def test_three_tier_modes_and_synergies(self):
+        # 1) 伤害档：重塑（同名 T1）与熔铸配对优先
+        c_melt = hotel_strategy.choose_card_index(
+            '催化剂', ('寒水方', '雷击铜', '千层山'), mode='伤害', owned=('熔融硫',),
+        )
+        self.assertEqual(c_melt.matched_name, '雷击铜')
+        self.assertIn('熔铸:熔融硫->焦化铜', c_melt.reason)
+
+        c_reshape = hotel_strategy.choose_card_index(
+            '催化剂', ('发烟硫', '寒水方', '振钴华'), mode='伤害', owned=('发烟硫',),
+        )
+        self.assertEqual(c_reshape.matched_name, '发烟硫')
+        self.assertIn('可重塑↑', c_reshape.reason)
+
+        # 2) 点名跨卡联动
+        p_syn = hotel_strategy.choose_card_index(
+            '礼宾卡', ('午后秘话', '点燃苦艾', '药用铃兰'), mode='伤害', owned=('双重灼烧',),
+        )
+        self.assertEqual(p_syn.matched_name, '点燃苦艾')
+        self.assertIn('联动:双重灼烧', p_syn.reason)
+
+        # 3) 纪念品：伤害档「有伤害选伤害，没伤害选钱」
+        m_dmg = hotel_strategy.choose_card_index(
+            '纪念品', ('警用餐盒', '黄金壶', '饮鸩之鞭'), mode='伤害',
+        )
+        self.assertEqual(m_dmg.matched_name, '饮鸩之鞭')
+        m_money = hotel_strategy.choose_card_index(
+            '纪念品', ('警用餐盒', '下行债券', '黄金壶'), mode='伤害',
+        )
+        self.assertEqual(m_money.matched_name, '警用餐盒')
+        m_shaker = hotel_strategy.choose_card_index(
+            '纪念品', ('秘密雪克杯', '奥古利亚纪念币', '警用餐盒'), mode='伤害',
+        )
+        self.assertEqual(m_shaker.matched_name, '秘密雪克杯')
+        m_pure_money = hotel_strategy.choose_card_index(
+            '纪念品', ('守护吊坠', '下行债券', '黄金壶'), mode='伤害',
+        )
+        self.assertEqual(m_pure_money.matched_name, '黄金壶')
+        # 保守档避开加受伤自残
+        m_safe = hotel_strategy.choose_card_index(
+            '纪念品', ('藏匿的尖刺', '金枝之剪', '黄金壶'), mode='保守',
+        )
+        self.assertEqual(m_safe.matched_name, '黄金壶')
+
+        # 4) 礼宾卡三档 + 平衡档前期输出、成型后补保命
+        p_dmg = hotel_strategy.choose_card_index(
+            '礼宾卡', ('药用铃兰', '开幕示威', '玻璃人偶'), mode='伤害',
+        )
+        self.assertEqual(p_dmg.matched_name, '开幕示威')
+        p_safe = hotel_strategy.choose_card_index(
+            '礼宾卡', ('开幕示威', '玻璃人偶', '药用铃兰'), mode='保守',
+        )
+        self.assertEqual(p_safe.matched_name, '药用铃兰')
+        p_bal_early = hotel_strategy.choose_card_index(
+            '礼宾卡', ('药用铃兰', '开幕示威', '奇袭的回声'), mode='平衡', owned=('发烟硫',),
+        )
+        self.assertEqual(p_bal_early.matched_name, '开幕示威')
+        p_bal_late = hotel_strategy.choose_card_index(
+            '礼宾卡',
+            ('开幕示威', '药用铃兰', '地窖新酒'),
+            mode='平衡',
+            owned=('发烟硫', '熔融硫', '开幕鸣铳', '地窖陈酿', '授勋仪式'),
+        )
+        self.assertEqual(p_bal_late.matched_name, '药用铃兰')
+
+        # 5) 旧策略值迁移与运行面板已持牌摘要
+        from src.daily_flow.modules import hotel_policy
+        for old, new in (('输出优先', '伤害'), ('生存优先', '保守'), ('固定中间', '平衡')):
+            cfg = {hotel_policy.MODE: old}
+            self.assertTrue(hotel_policy.migrate_config({hotel_policy.MODE: old}, cfg))
+            self.assertEqual(cfg[hotel_policy.MODE], new)
+        self.assertEqual(hotel_policy.migrate_config({hotel_policy.MODE: '伤害'}, {hotel_policy.MODE: '伤害'}), [])
+        # 旧键「催化剂流派」迁移为「伤害类型偏向」
+        old_cfg = {hotel_policy.LEGACY_TRACK: '高频', hotel_policy.TRACK: '通用'}
+        notes = hotel_policy.migrate_config({hotel_policy.LEGACY_TRACK: '高频'}, old_cfg)
+        self.assertTrue(notes)
+        self.assertEqual(old_cfg[hotel_policy.TRACK], '通用')
+        self.assertNotIn(hotel_policy.LEGACY_TRACK, old_cfg)
+        # 伤害类型偏向：普攻 / 技能 / 绝技
+        c_norm = hotel_strategy.choose_card_index(
+            '催化剂', ('斜长晶', '绿磷叶', '发烟硫'), mode='伤害', preferred_track='普攻',
+        )
+        self.assertEqual(c_norm.matched_name, '发烟硫')
+        self.assertIn('偏向:普攻', c_norm.reason)
+        c_burst = hotel_strategy.choose_card_index(
+            '催化剂', ('发烟硫', '斜长晶', '绿磷叶'), mode='伤害', preferred_track='绝技',
+        )
+        self.assertEqual(c_burst.matched_name, '绿磷叶')
+        # 最高优先级强绑定：已持催化剂 -> 契合礼宾卡 / 纪念品
+        p_bind_n = hotel_strategy.choose_card_index(
+            '礼宾卡', ('开幕示威', '手抄本·击打', '午后秘话'), mode='伤害', owned=('发烟硫',),
+        )
+        self.assertEqual(p_bind_n.matched_name, '手抄本·击打')
+        self.assertIn('绑定:发烟硫(普攻)', p_bind_n.reason)
+        p_bind_s = hotel_strategy.choose_card_index(
+            '礼宾卡', ('开幕示威', '炼金药·生命', '午后秘话'), mode='伤害', owned=('斜长晶',),
+        )
+        self.assertEqual(p_bind_s.matched_name, '炼金药·生命')
+        self.assertIn('绑定:斜长晶(生命)', p_bind_s.reason)
+        m_bind_shield = hotel_strategy.choose_card_index(
+            '纪念品', ('黄金壶', '警用餐盒', '加护勋章'), mode='保守', owned=('蛇杖石',),
+        )
+        self.assertEqual(m_bind_shield.matched_name, '加护勋章')
+        self.assertIn('绑定:蛇杖石(护盾)', m_bind_shield.reason)
+        # 陷阱纪念品绝不会被绑定覆盖
+        m_trap = hotel_strategy.choose_card_index(
+            '纪念品', ('下行债券', '贪婪之口', '强运纸牌'), mode='伤害', owned=('发烟硫',),
+        )
+        self.assertEqual(m_trap.matched_name, '强运纸牌')
+        # 反向绑定：已持礼宾卡 -> 对应伤害类型催化剂
+        c_rev = hotel_strategy.choose_card_index(
+            '催化剂', ('发烟硫', '斜长晶', '绿磷叶'), mode='伤害', owned=('手抄本·秘术',),
+        )
+        self.assertEqual(c_rev.matched_name, '斜长晶')
+        self.assertIn('配礼宾(技能)', c_rev.reason)
+
+    def test_should_refresh_rules_and_protection_locks(self):
+        sr = hotel_strategy.should_refresh
+        # 无免费/剩余次数 / 超上限 / 余额不足 / 超费用 / 持挥金如土 / 未全识别：绝不盲刷
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=0).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, refresh_used=3).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=10).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=None).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=60, tickets=200).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=200, owned=('挥金如土',)).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '未识别', '贵宾服务礼单'), free_left=1).should_refresh)
+        # 必刷：全是陷阱
+        d_trap = sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, mode='伤害')
+        self.assertTrue(d_trap.should_refresh)
+        # 保护锁：优先牌名 / 重塑或熔铸 / 强绑定 / 专属卡 / 秘密雪克杯&警用餐盒
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '黄金壶'), free_left=1, priority=('黄金壶',)).should_refresh)
+        self.assertFalse(sr('催化剂', ('寒水方', '雷击铜', '千层山'), free_left=1, mode='伤害',
+                            owned=('熔融硫',), preferred_track='技能').should_refresh)
+        # 非最高分候选命中可重塑保护锁时同样不得刷新
+        d_reshape_low = sr('催化剂', ('火欧珀', '斜长晶', '绿磷叶'), free_left=1, mode='伤害',
+                           owned=('火欧珀',), preferred_track='普攻')
+        self.assertFalse(d_reshape_low.should_refresh)
+        self.assertIn('火欧珀', d_reshape_low.reason)
+        self.assertFalse(sr('礼宾卡', ('午后秘话', '手抄本·击打', '药用铃兰'), free_left=1,
+                            mode='伤害', owned=('发烟硫',)).should_refresh)
+        cindy = TeamState('cinderella', ('cinderella',), 'hotel_slots', 0.95)
+        self.assertFalse(sr('礼宾卡', ('午后秘话', '药用铃兰', '火海流淌'), team=cindy, free_left=1, mode='伤害').should_refresh)
+        self.assertFalse(sr('纪念品', ('守护吊坠', '祈梦之罟', '秘密雪克杯'), free_left=1, mode='伤害').should_refresh)
+        self.assertFalse(sr('纪念品', ('守护吊坠', '祈梦之罟', '警用餐盒'), free_left=1, mode='伤害').should_refresh)
+        # 反向绑定（未持有强运纸牌时也不应 UnboundLocalError）
+        c_dot = hotel_strategy.choose_card_index('催化剂', ('寒水方', '红玛瑙', '千层山'), mode='伤害', owned=('噩梦侵蚀',))
+        self.assertIn('配噩梦侵蚀', c_dot.reason)
+        c_freq = hotel_strategy.choose_card_index('催化剂', ('寒水方', '斜长晶', '千层山'), mode='伤害', owned=('训练的基础',))
+        self.assertIn('配训练的基础', c_freq.reason)
+        c_abn = hotel_strategy.choose_card_index('催化剂', ('寒水方', '云母铀', '千层山'), mode='伤害', owned=('异常药剂测试',))
+        self.assertIn('配异常药剂测试', c_abn.reason)
+        c_whip = hotel_strategy.choose_card_index('催化剂', ('寒水方', '发烟硫', '千层山'), mode='伤害', owned=('饮鸩之鞭',))
+        self.assertIn('配饮鸩之鞭', c_whip.reason)
+        # 非法伤害类型偏向修正需写入 migration note 以便落盘
+        from src.daily_flow.modules import hotel_policy
+        bad_cfg = {hotel_policy.TRACK: '旧无效值'}
+        bad_notes = hotel_policy.migrate_config(bad_cfg, bad_cfg)
+        self.assertEqual(bad_cfg[hotel_policy.TRACK], '通用')
+        self.assertTrue(bad_notes)
+        # 低分 / 不匹配偏向 -> 刷
+        self.assertTrue(sr('催化剂', ('斜长晶', '寒水方', '振钴华'), free_left=1, mode='伤害', preferred_track='普攻').should_refresh)
+        self.assertTrue(sr('纪念品', ('守护吊坠', '祈梦之罟', '苦修之路'), free_left=1, mode='伤害').should_refresh)
+        self.assertTrue(sr('礼宾卡', ('药用铃兰', '安神的草药', '加护之盾'), free_left=1, mode='伤害').should_refresh)
+        # 旧「自动使用免费刷新」迁移为「自动刷新三选一」= False（不直接转为付费授权）
+        ref_cfg = {'自动使用免费刷新': True}
+        ref_notes = hotel_policy.migrate_config(ref_cfg, ref_cfg)
+        self.assertIs(ref_cfg['自动刷新三选一'], False)
+        self.assertNotIn('自动使用免费刷新', ref_cfg)
+        self.assertTrue(ref_notes)
+        # 主控满 3 槽：优选同名重塑/熔铸/协战，无关新主控卡降权标记「主控满3槽」；三张全无关新主控卡触发刷新
+        full_lead = ('发烟硫', '斜长晶', '绿磷叶')
+        c_slot_reshape = hotel_strategy.choose_card_index(
+            '催化剂', ('云母铀', '寒水方', '发烟硫'), mode='伤害', owned=full_lead,
+        )
+        self.assertEqual(c_slot_reshape.matched_name, '发烟硫')
+        self.assertIn('可重塑↑', c_slot_reshape.reason)
+        self.assertLess(c_slot_reshape.scores[0], 25.0)
+        c_slot_assist = hotel_strategy.choose_card_index(
+            '催化剂', ('云母铀', '寒水方', '红玛瑙'), mode='伤害', owned=full_lead,
+        )
+        self.assertEqual(c_slot_assist.matched_name, '红玛瑙')
+        d_full = sr('催化剂', ('云母铀', '辰砂泥', '振钴华'), free_left=1, cost=20, tickets=200,
+                    mode='伤害', owned=full_lead)
+        self.assertTrue(d_full.should_refresh)
+        self.assertIn('满3槽', d_full.reason)
+        # 达标好牌 -> 不刷
+        self.assertFalse(sr('纪念品', ('守护吊坠', '饮鸩之鞭', '黄金壶'), free_left=1, mode='伤害').should_refresh)
+        self.assertIn('前期凑牌中', hotel_strategy.owned_summary(('发烟硫', '开幕示威')))
+        done_summary = hotel_strategy.owned_summary(('发烟硫', '熔融硫', '开幕鸣铳', '地窖陈酿', '授勋仪式', '黄金壶'))
+        self.assertIn('催2(主控1/3) / 礼3 / 纪1（核心已成型）', done_summary)
+        self.assertIn('发烟硫、熔融硫', done_summary)
 
     def test_current_privilege_names_and_exact_ocr(self):
         for name in ('爵士大调', '双重升华', '摸奖轮盘', '满载而归', '快马加鞭', '开幕礼花'):
