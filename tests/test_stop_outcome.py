@@ -1317,6 +1317,11 @@ class VineTests(RunCase):
 
 
 class KnownTextTests(unittest.TestCase):
+    def test_locked_todo_is_not_a_failure(self):
+        from src.daily_flow.failure import Kind, known_cause
+        from src.daily_flow.menu import TODO_LOCKED
+        self.assertEqual(known_cause(TODO_LOCKED).kind, Kind.NOT_RUN)
+
     def test_every_known_message_still_exists_in_the_source(self):
         """原文改了就在这里失败，而不是悄悄变成「原因未确定」。"""
         import re

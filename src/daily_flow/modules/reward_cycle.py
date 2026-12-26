@@ -1,5 +1,6 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
@@ -270,7 +271,8 @@ class RewardModule:
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
                 current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
-                    v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
+                    v.page == MENU and (v.target(ENTRY[self.mode]) is not None
+                                        or v.payload == (TODO_LOCKED,))), budget=36)
                 result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
                 if staged and progress.carried:
                     # 同一轮窗口恢复后接着做：保留被打断前已核验的领取，不当作无待领。

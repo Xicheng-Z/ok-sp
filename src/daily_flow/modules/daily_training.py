@@ -1,5 +1,6 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
 from dataclasses import dataclass, field
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow import battle_mode, reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -267,6 +268,9 @@ class DailyTrainingAll:
                     if page not in ('world', 'menu'):
                         return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
                     if group_index == 0:
+                        if str(error) == TODO_LOCKED:
+                            return result(ModuleStatus.SKIPPED_NO_WORK, TODO_LOCKED,
+                                          home=page == 'world', menu=page == 'menu')
                         return result(ModuleStatus.COMPLETED, f'本次历练未执行：{error}',
                                       home=page == 'world', menu=page == 'menu')
                     return result(ModuleStatus.PARTIAL,
@@ -386,6 +390,9 @@ class DailyTrainingCount:
                     if page not in ('world', 'menu'):
                         return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
                     if len(self.receipts) == 1:
+                        if str(error) == TODO_LOCKED:
+                            return result(ModuleStatus.SKIPPED_NO_WORK, TODO_LOCKED,
+                                          home=page == 'world', menu=page == 'menu')
                         return result(ModuleStatus.COMPLETED, f'本次历练未执行：{error}',
                                       home=page == 'world', menu=page == 'menu')
                     return result(ModuleStatus.PARTIAL,

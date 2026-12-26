@@ -1,4 +1,5 @@
 """国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_types import (
@@ -302,8 +303,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         menu = current if current.page == MENU else goto(current, ESC, {MENU})
         entry = ENTRY[module.mode]
         if not menu.target(entry):
-            partial = True
-            notes.append('菜单入口未匹配，未点击')
+            partial = menu.payload != (TODO_LOCKED,)
+            notes.append('菜单入口未匹配，未点击' if partial else TODO_LOCKED)
             current = menu
         else:
             pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}

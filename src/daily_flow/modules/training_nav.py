@@ -1,6 +1,7 @@
 """只从已确认的大世界、主菜单或漫游页前往历练。"""
 from time import monotonic
 
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_types import HOME, MENU
 from src.daily_flow.modules.training_entry import TrainingSkip, authorized
@@ -21,6 +22,8 @@ def navigation_scene(frame, task, features, hit, bright_key=None):
     current = read_pc(frame, task, features, 'roam')
     if current.page == HOME:
         return Scene('world')
+    if current.page == MENU and current.payload == (TODO_LOCKED,):
+        return Scene('menu')
     if current.page == MENU and current.target('roam_entry'):
         return Scene('menu', current.target('roam_entry').point)
     return Scene()
@@ -41,6 +44,8 @@ def prepare(task, native, lease, journal, sample, guard):
             guard()
             view = sample()
             if view == prior and view.page in allowed:
+                if view.page == 'menu' and view.point is None:
+                    raise TrainingSkip(TODO_LOCKED)
                 return view
             prior = view
             task.sleep(.1)

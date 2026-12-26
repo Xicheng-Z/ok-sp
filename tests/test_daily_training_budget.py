@@ -312,7 +312,7 @@ class DailyPlanExecutorTests(TestCase):
                 self.assertEqual([c.args[-2] for c in use.call_args_list], [expected] if expected else [])
 
     def play(self, game=None, *, entries=None, targets=None, balance=150, outcomes=None, rate=cp.SINGLE,
-             skip_target=None, back_page=None, on_back=None):
+             skip_target=None, back_page=None, on_back=None, skip_reason='当前实际精力不足以支付单场，未入场'):
         """skip_target：该副本模拟 prepare 后入场前抛 TrainingSkip；back_page：返回核实的现场页。"""
         from src.daily_flow.modules import training_return
         seen = []
@@ -326,7 +326,7 @@ class DailyPlanExecutorTests(TestCase):
                          'all_plan_targets': all_plan_targets, 'single_last': single_last,
                          'potions': potions})
             if target == skip_target:
-                raise tr.TrainingSkip('当前实际精力不足以支付单场，未入场')
+                raise tr.TrainingSkip(skip_reason)
             if all_plan_targets is not None:
                 # 与真实 run_training 一样：真正进入历练后按当时精力分配分组。
                 allocations = cp.split_training_runs(tuple(all_plan_targets), game.balance)
@@ -504,6 +504,16 @@ class DailyPlanSkipReturnTests(TestCase):
         self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
         self.assertFalse(result.returned_home)
         self.assertIn('未确认返回', result.note)
+
+    def test_locked_todo_skips_both_plans_after_checking_return(self):
+        from src.daily_flow.menu import TODO_LOCKED
+        for plan in (dict(targets=('资金筹集',)), dict(entries=(('资金筹集', 30),))):
+            _, game, _, result = self.play(PlanGame(90), **plan, skip_target='资金筹集',
+                                           skip_reason=TODO_LOCKED, back_page='world')
+            self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+            self.assertTrue(result.returned_home)
+            self.assertEqual(result.note, TODO_LOCKED)
+            self.assertEqual(game.fees, [])
 
     def test_all_first_group_skip_goes_through_verified_return(self):
         targets = ('资金筹集', '凶手的执意')

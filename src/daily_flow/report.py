@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_catalog import EXTRAS, WEEKLY_FULL
@@ -104,6 +105,8 @@ def _clean_text(text: str, limit: int | None) -> str:
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
+    if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
+        return SKIPPED, '已跳过（未解锁）'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
 
 
@@ -162,10 +165,16 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     blocked, view = _view(report)
     counts = {group: 0 for group in GROUPS}
     rows = [(PENDING_ROW, report.pending_hint or blocked)] if blocked else []
+    locked = []
     for module, group, label, reason in view:
         counts[group] += 1
+        if label == '已跳过（未解锁）':
+            locked.append(module.display_name())
+            continue
         value = f'{label}：{reason}' if reason and show_reason(module) else label
         rows.append((RESULT_PREFIX + module.display_name(), value))
+    if locked:
+        rows.append((RESULT_PREFIX + '、'.join(locked), '已跳过：' + TODO_LOCKED))
     total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
     if blocked:
         total += '；上轮操作待核验 1'

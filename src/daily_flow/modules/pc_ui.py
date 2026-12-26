@@ -1,4 +1,5 @@
 """国服 PC 本地模板。只向动作层交付已确认的页面、状态及按钮中心。"""
+from src.daily_flow.menu import TODO_LOCKED, bag_moved, first_page_mark, todo_point
 from src.daily_flow.modules.reward_types import (
     CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN, Snapshot, Target,
     DONE, READY, WAIT, ENTRY, TODO_TRAINING,
@@ -25,12 +26,12 @@ NEEDS = {
 def templates(mode, *, required_only=False):
     keys = [*COMMON, ENTRY[mode], *NEEDS[mode]]
     if not required_only:
-        keys.append('hud_tab')
+        keys.extend(('hud_tab', 'pass_entry', 'events_entry'))
         if mode == 'signin':
             keys.append('calendar_menu')
         if mode == 'roam':
             keys.extend(('todo_training', 'training_on', 'roam_off'))
-    return ['sp_auto_' + k for k in keys]
+    return ['sp_auto_' + k for k in dict.fromkeys(keys)]
 
 
 def _calendar(frame, hit, opening):
@@ -103,7 +104,8 @@ def read_pc(frame, task, features, mode, *, read_page=None):
         return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),)) if title and hint else Snapshot()
 
     menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
-    label = hit('menu_label', 490, 568, 632, 644, threshold=.82)
+    # 没看到 MENU 时，旧位置的背包仍拦住底层大世界识别。
+    label = first_page_mark(hit) if menu else hit('menu_label', 490, 568, 632, 644, threshold=.82)
     h = hit('hud_h', 310, 25, 365, 88, threshold=.80) or hud_key(frame, features)
     # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
     tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
@@ -121,10 +123,15 @@ def read_pc(frame, task, features, mode, *, read_page=None):
     if menu or label:
         if home or not (menu and label):
             return Snapshot()
-        box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
-               'roam': (501, 445, 619, 515), 'detective': (1395, 392, 1535, 516)}[mode]
         key = ENTRY[mode]
-        pos = hit(key, *box, threshold=.85)
+        if key == 'roam_entry':
+            pos = todo_point(hit)
+            if not pos and bag_moved(hit):
+                return page(MENU, payload=(TODO_LOCKED,))
+        else:
+            box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
+                   'detective': (1395, 392, 1535, 516)}[mode]
+            pos = hit(key, *box, threshold=.85)
         return page(MENU, (Target(key, pos),) if pos else ())
     events = mode == 'signin' and hit('events_anchor', 50, 28, 286, 106)
     mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)

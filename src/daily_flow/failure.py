@@ -9,6 +9,7 @@ import re
 from unicodedata import normalize
 from urllib.parse import unquote
 
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
 from src.daily_flow.window_retry import UNCLEAR_INPUT
@@ -576,6 +577,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'本轮预算剩余 \d+，不足一场 \d+，第 \d+ 项起未开始', Kind.FINISHED, None, MORE_BUDGET),
     (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None,
      '奖励自己在游戏里领；想自动领奖和连打，打开「允许消耗精力领奖」，从大世界启动'),
+    (TODO_LOCKED, Kind.NOT_RUN, None, '解锁后再运行'),
     (r'未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮|未确认最高已解锁难度或标价'
      r'|最高档选择后未确认难度|未确认战后大世界或奖励指引，未转动或领奖|领奖前未确认精力、.{1,8}选项和领取按钮'
      r'|未确认目标指引或交互提示，停止移动|未确认目标倍率的未选中圆点|点再来一次后未确认进入战斗，未重复点击', _U, None, ''),
