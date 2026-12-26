@@ -3,23 +3,26 @@
 由执行者维护（约 40 行以内）。只保留最新可用状态，每次整份替换，不追加。前几行先说下一步。
 
 - 记录时间：2026-12-26
-- 分支与核对过的提交：feat/378-workshop-axis（fork HouV001/ok-sp），功能提交 c38dfb3，基于 upstream/main f94abf2
-- 一行状态：已发 PR #431（Part of #378），等待维护者批准运行 CI（首次从 fork 提交需批准）和审查
-- 下一步具体动作：CI 跑完后核对 4 组 Windows 测试；按审查意见修改；合入后再做 #378 的日常方案部分（对接 #405 的 `daily_presets`）
+- 分支与核对过的提交：feat/378-workshop-axis（fork HouV001/ok-sp）。已合并 upstream/main 6d065ec（含 #430），合并提交 74a9263，后面跟着修复提交
+- 一行状态：PR #431 已按维护者初审改完：恰好 40 字同名另存的卡死已修，#430 的冲突已解决；等待复审
+- 下一步具体动作：等 CI 和复审；合入后再做 #378 的日常方案部分（对接 #405 的 `daily_presets`）
 - 阻塞或待维护者决定：
   1. kind/schema 暂定 `axis` / 1，等维护者或服务端确认
   2. 服务端何时支持 axis 类型、投稿入口放在哪里（目前 Client 没有投稿接口）
   3. 预览失败改为弹窗并写明原因，改动了 #387 的提示，等 jie200598 确认
-- 已做改动：新增 `src/workshop_axis.py`、`tests/test_workshop_axis.py`；改 `src/workshop_cloud.py`（拆出 `data()`）、`src/workshop_page.py`（登记格式、另存按钮、失败弹窗与固定原因）、`src/axis_page.py`（showEvent 刷新列表）、`docs/workshop-types.md`、`tests/test_architecture.py`
+- 已做改动：
+  - 新增 `src/workshop_axis.py`、`tests/test_workshop_axis.py`；改 `src/workshop_cloud.py`（拆出 `data()`）、`src/workshop_page.py`（登记格式、另存按钮、失败弹窗与固定原因）、`src/axis_page.py`（showEvent 刷新列表）、`docs/workshop-types.md`、`tests/test_architecture.py`
+  - 初审修复：`axis.Store.free` 加序号前先截短名字，序号不被 40 字的文件名截掉，按实际文件名去重；打轴页改名和新建用的也是它，也有同样的卡死，一并修好。`read` 的名字上限改用 `Store.LONGEST`，并拒绝只有空格和点的名字
+  - 合并 #430：客户端改为页面第一次显示时创建，创建时仍带 `previews=PREVIEWS`
 - 认领与说明：认领 issuecomment-8084616471；认领范围以外三处改动的补充说明 issuecomment-8085680078
 - 已核实结论与证据路径：
-  - `Client` 只有浏览、分享码、下载、预览和插件安装，没有投稿接口；「分享作品」按钮打开工坊网站
-  - 打轴页原本只在构建时和自身操作后刷新列表，所以用 showEvent 补进工坊另存的轴
-  - `Store.using()` 在没有「正在使用」记录时取排序第一的轴，另存可能间接切换，已在 `save` 里写回
-  - 任务框架的 `_start_job` 只把异常文字交给 on_error，所以失败原因在后台任务里先换成固定说法
+  - 卡死原因：旧 `free` 的候选名是「名字 + 序号」，`_file` 只取前 40 字，40 字的名字加了序号还是同一个文件名，循环不结束
+  - `Client` 没有投稿接口；`_start_job` 只把异常文字交给 on_error，所以失败原因在后台任务里先换成固定说法
 - 跑过的检查与结果：
-  - 全量 4842 项通过，跳过 20 项（基于 6f104c3）；变基到 f94abf2 后相关 137 项通过
-  - 新测试 22 项；两项负对照（去掉打轴页刷新、去掉写回正在使用的轴）均按预期失败
+  - 合并后相关 149 项通过；新测试文件共 26 项，全部通过
+  - 负对照：把 `free` 换回旧实现，两项新回归都在 5 秒限时内判失败，不会卡住整套测试
+  - 本机模拟工坊冒烟：预览、另存、待审核和摘要不符被拒都正常
+  - 之前：全量 4842 项通过（基于 6f104c3）
 - 手动走查（贡献者，本机模拟工坊 + 源码运行）：浏览、分享码搜索、预览、取消不存、另存到打轴、打轴页不重启即可看到、同名加序号、待审核不能预览、摘要不符和停服另存失败时弹出写明原因的红色提示，均符合预期
 - 待验证的假设：真实服务端会按 docs/workshop-types.md 的规则校验 text
 - 值得保留的失败尝试：无

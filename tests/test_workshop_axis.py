@@ -40,6 +40,18 @@ def payload(text=TEXT):
     return {'text': text}
 
 
+def finishes(test, job, seconds=5):
+    """在后台线程里跑，超时就判失败，不让回归把整套测试卡住。"""
+    from threading import Thread
+    result = []
+    worker = Thread(target=lambda: result.append(job()), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        test.fail(f'{seconds} 秒内没有结束，可能又卡在找空名字的循环里')
+    return result[0]
+
+
 class ReadTests(TestCase):
     def test_export_and_read_back_the_same_axis(self):
         doc = json.loads(CONTENT.decode('utf8'))
@@ -139,6 +151,40 @@ class SaveTests(TestCase):
         self.assertEqual(wa.save(payload(), self.store), '测试队')
         self.assertEqual(self.store.using(), '测试队')
         self.assertFalse((self.folder / self.store.USING).exists())
+
+    def test_longest_name_saved_again_gets_a_number(self):
+        """#431 审查：恰好 40 字的同名另存，序号不能被文件名截掉，否则会一直撞上同一个文件。"""
+        longest = '长' * wa.MAX_NAME
+        text = TEXT.replace('测试队', longest)
+        mine = axis.replace(AXIS, name='常用队')
+        self.store.save(mine)
+        self.store.use('常用队')
+        names = [finishes(self, lambda: wa.save(payload(text), self.store)) for _ in range(3)]
+        self.assertEqual(names, [longest, '长' * 38 + ' 2', '长' * 38 + ' 3'])
+        self.assertEqual(sorted(self.store.names()), sorted(['常用队', *names]))
+        self.assertEqual(self.store.load(longest), axis.parse(text))  # 第一条没被覆盖
+        self.assertEqual(self.store.load('常用队'), mine)
+        self.assertEqual(self.store.using(), '常用队')
+
+    def test_free_name_ends_for_long_names(self):
+        """打轴页改名和新建也用 free：比 40 字更长、前 40 字相同的名字，序号到两位数也能找到空名字。"""
+        name = '名' * (axis.Store.LONGEST + 5)
+        stems = []
+        for _ in range(12):
+            found = finishes(self, lambda: self.store.free(name))
+            stems.append(self.store.save(axis.replace(AXIS, name=found)))
+        self.assertEqual(len(set(stems)), 12)
+        self.assertTrue(all(len(stem) <= axis.Store.LONGEST for stem in stems))
+        self.assertEqual(stems[:3], ['名' * 40, '名' * 38 + ' 2', '名' * 38 + ' 3'])
+        self.assertEqual(stems[-1], '名' * 37 + ' 12')
+        self.assertEqual(self.store.free('测试队'), '测试队')  # 短名字照旧
+        self.store.save(AXIS)
+        self.assertEqual(self.store.free('测试队'), '测试队 2')
+
+    def test_name_of_only_dots_is_refused(self):
+        for name in ('...', '. .', ' . '):
+            with self.subTest(name=name):
+                self.assertRaises(ValueError, wa.read, payload(TEXT.replace('测试队', name)))
 
     def test_bad_data_writes_nothing(self):
         for value in ({'text': '名称: 坏\n'}, {'text': TEXT, 'extra': 1}, {'text': TEXT + '\x00'}):
@@ -407,6 +453,29 @@ class PageTests(TestCase):
         from src import workshop_page
         self.assertIs(workshop_page.PREVIEWS[wa.KIND, wa.SCHEMA], wa.preview)
         self.assertIs(workshop_page.SAVERS[wa.KIND, wa.SCHEMA][1], wa.save)
+
+    def test_lazy_client_still_registers_axis(self):
+        """#430 改成页面第一次显示时才建客户端：建出来的仍要登记战斗轴，预览按钮可用。"""
+        from ok.ui.qt.kit import Button
+        from src import workshop_page
+        made = []
+
+        def create(*args, **kwargs):
+            made.append(kwargs)
+            return cloud.Client(*args, folder=self.folder, **kwargs)
+        with (patch('ok.core.script_packager.scan_import_folders', return_value=[]),
+              patch('ok.core.plugin_staging.pending_plugin_changes', return_value={}),
+              patch.object(workshop_page, 'Client', create)):
+            page = workshop_page.build_page(SimpleNamespace(plugin_tab=Mock(_busy=False)))
+            self.addCleanup(page.deleteLater)
+            self.assertEqual(made, [])  # 还没显示，不建客户端
+            page.show()
+            self.app.processEvents()
+            self.assertEqual(made, [{'previews': workshop_page.PREVIEWS}])
+            page.populate((cloud.parse(work()),), '测试')
+            button = page.rows[0][1].findChild(Button)
+            self.assertEqual((button.text(), button.isEnabled()), ('预览', True))
+            page.close()
 
     def test_axis_page_lists_saved_axis_when_shown_again(self):
         from src import axis_page

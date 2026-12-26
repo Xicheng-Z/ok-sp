@@ -16,7 +16,7 @@ KIND, SCHEMA = 'axis', 1
 MAX_TEXT = 8000    # 字符数。一条轴通常几百字
 MAX_LINES = 120
 MAX_STEPS = 200
-MAX_NAME = 40      # 打轴页存文件时也只取前 40 个字
+MAX_NAME = data.Store.LONGEST  # 打轴页存文件时也只取前这么多字；重名加序号时会先截短
 MAX_MEMBER = 16
 
 
@@ -36,7 +36,8 @@ def read(payload):
     except data.AxisError as error:
         raise ValueError('这条轴不能用：' + '；'.join(error.problems[:3])) from None
     name = ' '.join(axis.name.split())
-    if (not name or len(name) > MAX_NAME or len(axis.steps) > MAX_STEPS
+    # 只有空格和点的名字存成文件时会变成空名字。
+    if (not name.strip(' .') or len(name) > MAX_NAME or len(axis.steps) > MAX_STEPS
             or any(len(member) > MAX_MEMBER for member in axis.team)):
         raise ValueError('战斗轴的名称、队伍或步骤数超出限制')
     return replace(axis, name=name)
