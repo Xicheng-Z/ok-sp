@@ -302,6 +302,12 @@ class ActionJournal:
         _write_new(self.path, record)
         self._written = record
         self._writing = False
+        # 不同任务写不同文件，可能同时通过写前检查。写完再看共用的额度，有冲突就撤回这一笔：还没提交，不留待核记录。
+        for other in _SCOPES:
+            if other != kind and affects(kind, other) and (entry := _snapshot(other, self._path(other))):
+                self.path.unlink()
+                self._written = None
+                raise PendingOperationError(self._item_message(entry))
         return token
 
     def _read(self) -> dict:
@@ -340,10 +346,17 @@ class ActionJournal:
 
     @_patient  # 每次重试都重新核对是不是这一笔
     def confirm(self, token: str, evidence: str = '') -> None:
-        record = self._read()
+        if self._written:
+            record = self._read()
+        else:
+            # 重启后没有本次写入的副本，从同一份文件内容核对格式、所属任务和令牌。
+            entry, data = _snapshot_with_data(self.kind, self.path)
+            if not entry or not entry.archivable:
+                raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。')
+            record = json.loads(data)
         if record.get('token') != token:
             raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
-        if not str(evidence).strip():
+        if not isinstance(evidence, str) or not evidence.strip():
             raise PendingOperationError('缺少核验证据，不能清除待核验记录。')
         self.path.unlink()
         self._written = None
@@ -419,7 +432,7 @@ def blocks_all_inputs(record) -> bool:
 
 _TRIP_TEXT = '锁定咖啡、红藤和刷狼人消耗空闲行程的领奖。免费刷关和出牌不受影响。'
 _KIND_TEXT = {
-    **{kind: (name + '记录', '锁定自动历练、使用稳定剂和旅馆宝箱领奖。' if kind in _ENERGY else
+    **{kind: (name + '记录', '锁定自动历练、使用稳定剂、重案回顾和旅馆宝箱领奖。' if kind in _ENERGY else
               _TRIP_TEXT if kind in _TRIPS else f'只锁定{name}。') for kind, name in _SCOPES.items()},
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
@@ -465,9 +478,9 @@ def _check_text(kind: str, operation: str) -> str:
     if kind == BLOCKER:
         return (f'归档时原位置的记录被替换或无法复核。打开 configs/{ARCHIVE_DIR_NAME} 中「不能归档」一行写明的文件，'
                 '按其中的操作在游戏内核对是否已生效。')
-    if kind in (LEGACY_ESTATE, 'estate'):
+    if kind in (LEGACY_ESTATE, 'estate') or operation in ('estate:income', 'estate:bonus'):
         return _ESTATE_CHECK
-    if kind == 'exploration':
+    if kind == 'exploration' or operation.startswith('exploration:open-'):
         return '查看原处的宝箱是否已打开、奖励是否到账。'
     if operation in _ACTION_CHECK:
         return _ACTION_CHECK[operation]
@@ -635,7 +648,7 @@ def _blocker_snapshot(path: Path) -> PendingRecord:
             created = value if _valid_time(value) else ''
             value = data.get('unverified_file')
             released = value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', value) else ''
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         pass
     where = f'{ARCHIVE_DIR_NAME} 中的 {released}' if released else f'{ARCHIVE_DIR_NAME} 中带 .released 的文件'
     if GUARD_INFIX in path.name:
@@ -884,12 +897,18 @@ def _file_id(path: Path):
 
 def _publish_exclusive(tmp: Path, final: Path) -> bool:
     """把临时文件发布到正式名且绝不覆盖：先用 os.link（目标已存在即失败），再删临时名。
-    不支持硬链接的文件系统才退回「检查不存在 + os.replace」。返回 False 表示正式名已被占用。"""
+    不支持硬链接时，Windows 用不覆盖的改名。返回 False 表示正式名已被占用。"""
     try:
         os.link(tmp, final)
     except FileExistsError:
         return False
     except OSError:
+        if os.name == 'nt':
+            try:
+                os.rename(tmp, final)
+            except FileExistsError:
+                return False
+            return True
         if final.exists():
             return False
         os.replace(tmp, final)
@@ -962,7 +981,7 @@ def _write_guard(journal: 'ActionJournal', path: Path, released: Path, target: P
             raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
         _fsync_dir(guard.parent)
         written = json.loads(guard.read_bytes().decode('utf8'))
-    except (OSError, ValueError, UnicodeDecodeError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         if owner is not None and _file_id(guard) == owner:
             _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
         raise PendingArchiveError(f'无法写入归档进行中标记（{type(error).__name__}），未归档。' + keep) from error
@@ -995,7 +1014,7 @@ def _exists(path: Path) -> bool | None:
 def _guard_data(guard: Path) -> dict | None:
     try:
         data = json.loads(guard.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         return None
     names = data.get('record_files', []) if isinstance(data, dict) else None
     if not (isinstance(data, dict) and data.get('kind') == 'archive_guard'
@@ -1017,7 +1036,7 @@ def _verified_archive_hashes(folder: Path) -> set[str]:
     for result in results:
         try:
             data = json.loads(result.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, RecursionError):
             continue
         if (isinstance(data, dict) and data.get('status') == '已归档' and isinstance(data.get('sha256'), str)
                 and re.fullmatch(r'[0-9a-f]{64}', data['sha256'])):
