@@ -78,8 +78,12 @@ def stopped(report):
                        for module in report.modules))
 
 
-def run(daily, report, keys):
+def run(daily, report, keys, *, on_progress=None):
     """依次跑 keys，结果接在 report 后面。都做完而且回到了大世界才返回 True。"""
+    cb = on_progress if callable(on_progress) else getattr(daily, '_checkpoint_progress', None)
+    def _notify(stage, exc=None):
+        if callable(cb):
+            cb(report, stage, exc)
     first, halt, quiet = report.overall_status, STOPPED if stopped(report) else '', True
     for key in keys:
         daily.check_runtime()
@@ -100,6 +104,7 @@ def run(daily, report, keys):
         report.modules.append(found)
         quiet = found.status is ModuleStatus.COMPLETED
         daily_order.finish(daily)
+        _notify('extra_done')
         if not onward or INTERRUPTIONS.hard_stop:
             halt = STOPPED
     if not halt:
@@ -121,4 +126,5 @@ def run(daily, report, keys):
     elif first == 'completed' and mine - {ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK}:
         first = 'not_returned' if report.returned_home is False else 'partial'
     report.finish(first)
+    _notify('extras_done')
     return not halt

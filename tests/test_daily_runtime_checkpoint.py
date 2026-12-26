@@ -511,24 +511,252 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
 
-    def test_baseline_daily_unified_task_does_not_write_checkpoint_yet(self):
-        """核对现状：未接入 #435/#448/#449 前，原 DailyUnifiedTask.run() 尚未落盘断点文件。"""
+    def test_real_daily_unified_task_entry_writes_checkpoint_and_protects_negative_cases(self):
+        """真实 DailyUnifiedTask.run 入口正反例（不手动调用 on_progress）：落盘、未核验点击、共享预算、中断/F10/待核/窗口未恢复禁追加与补领、未授权/重复启动/过期回调/写失败保旧断点。"""
+        from ok.task.exceptions import FinishedException
         from ok.util.config import Config
+        from src import daily_resume_dialog as rdialog
+        from src.daily_flow.actions import LeaseBusy, default_lease_manager
+        from src.daily_flow.failure import Failure, Kind
+        from src.overview import Overview
         from src.tasks import DailyUnifiedTask as mod
+
+        journal_factory = lambda: ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
+        cp_path = self.tmp / 'daily-resume.json'
 
         with patch.object(Config, 'config_folder', str(self.tmp)), \
              patch.object(mod.og, 'my_app', MagicMock(), create=True), \
-             patch.object(mod, 'ActionJournal', lambda: ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')):
+             patch.object(mod, 'ActionJournal', journal_factory), \
+             patch('src.daily_flow.extras.go_home', return_value=None):
             executor = MagicMock(exit_event=MagicMock(is_set=lambda: False), exit_after_task=False)
             task = mod.DailyUnifiedTask(executor=executor, app=None)
             task.load_config()
             task.config['保存执行报告'] = False
+            task.config['城市地产'] = True
+            task.config['邮件'] = True
             task.config['侦探行令'] = False
             task.config['城中漫游/足迹'] = False
-            mods = [_ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产'))]
-            with patch.object(task, 'build_modules', return_value=mods):
+            for optional_key in ('声望奖励', '成就奖励'):
+                if optional_key in task.config:
+                    task.config[optional_key] = False
+            task.config['跨任务共享预算'] = True
+            task.config['共享精力上限'] = 90
+            task.config['共享精力预留'] = 0
+            task.config['共享空闲行程上限'] = 40
+            task.config['共享空闲行程预留'] = 0
+
+            # 1. 正例：通过真实 task.run() 入口自动保存断点（含真实 SharedBudget 消耗），且「已点击零核验」不得记成 done
+            def estate_with_budget(t, lease, actions):
+                self.assertIsNotNone(t.shared_budget)
+                self.assertTrue(t.shared_budget.energy.begin('e-1', 30, balance=120, authorized=30))
+                self.assertTrue(t.shared_budget.energy.confirm('e-1', balance=90, verified=True))
+                return _ok_result('estate', '城市地产', note=r'OCR原文=账号A UID 9988 C:\secret\frame.png')
+
+            mods_pos = [
+                _ScriptModule('estate', '城市地产', '城市地产', 10, estate_with_budget),
+                _ScriptModule('mail', '邮件', '邮件', 20, lambda *_: ModuleResult(
+                    'mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_PARTIAL,
+                    actions=2, verified_actions=0, returned_home=True, note='仅点击未核验')),
+            ]
+            with patch.object(task, 'build_modules', return_value=mods_pos):
                 task.run()
-        self.assertFalse((self.tmp / 'daily-resume.json').exists())
+            self.assertTrue(cp_path.is_file())
+            raw_text = cp_path.read_text(encoding='utf-8')
+            for leaked in ('账号A', '9988', 'frame.png', self.tmp.name):
+                self.assertNotIn(leaked, raw_text)
+            cp1 = CheckpointStore(cp_path).load()
+            self.assertEqual({i.module_id: i.state for i in cp1.items}, {'estate': 'done', 'mail': 'failed'})
+            self.assertTrue(cp1.budget.enabled)
+            self.assertEqual((cp1.budget.energy_used, cp1.budget.energy_remaining), (30, 60))
+
+            # 2. 反例：未获运行权（自动执行授权=False、窗口租约被占、预检全局待核）、并发重复启动、过期回调、写失败均不破坏有效旧断点
+            saved_before = cp_path.read_text(encoding='utf-8')
+            task.config['自动执行授权'] = False
+            with patch.object(task, 'build_modules', return_value=mods_pos):
+                task.run()
+            self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
+            task.config['自动执行授权'] = True
+
+            with patch.object(default_lease_manager(), 'acquire', side_effect=LeaseBusy('窗口正忙')), \
+                 patch.object(task, 'build_modules', return_value=mods_pos):
+                task.run()
+            self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
+
+            root_journal = journal_factory()
+            root_journal.begin(ActionPlan('estate', 'estate-1', 'city_estate', 'collect_income', '地产待核锁', mutating=True))
+            pending_bytes = root_journal.path.read_bytes()
+            with patch.object(task, 'build_modules', return_value=mods_pos):
+                task.run()
+            self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
+            self.assertEqual(root_journal.path.read_bytes(), pending_bytes)
+            root_journal.path.unlink()
+
+            holder = create_recorder_for_task(task, task.config)
+            self.assertTrue(holder.try_begin())
+            try:
+                with patch.object(task, 'build_modules', return_value=mods_pos):
+                    task.run()
+                self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
+            finally:
+                holder.close()
+
+            with patch.object(CheckpointStore, 'save', side_effect=OSError('disk full')), \
+                 patch.object(task, 'build_modules', return_value=mods_pos):
+                task.run()
+            self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
+
+            captured_cb = []
+            def capture_cb(t, lease, actions):
+                captured_cb.append(t._checkpoint_progress)
+                return _ok_result('estate', '城市地产')
+            with patch.object(task, 'build_modules', return_value=[
+                _ScriptModule('estate', '城市地产', '城市地产', 10, capture_cb),
+                _ScriptModule('mail', '邮件', '邮件', 20, lambda *_: _ok_result('mail', '邮件')),
+            ]):
+                task.run()
+            self.assertEqual(len(captured_cb), 1)
+            stale_before = cp_path.read_text(encoding='utf-8')
+            stale_rep = DailyReport.create().finish('failed')
+            stale_rep.modules.append(ModuleResult('estate', ModuleStatus.FAILED, '城市地产', EvidenceLevel.LIVE_PARTIAL))
+            captured_cb[0](stale_rep, 'module_done')
+            self.assertEqual(cp_path.read_text(encoding='utf-8'), stale_before)
+
+            # 3. 反例：F10、待核未决（UNCERTAIN）、窗口未恢复（not_returned）均禁止追加任务与 claim_again 补领
+            task.config['咖啡工坊'] = True
+            coffee_ran = [0]
+
+            class CoffeeTask:
+                config = {'领取次数': 0}
+
+                def run(self):
+                    coffee_ran[0] += 1
+                    self.outcome = Failure('咖啡工坊', '完成', Kind.FINISHED, '完成')
+
+            executor.onetime_tasks = [task, CoffeeTask()]
+
+            def mail_f10(*_):
+                hard_stop('按下 F10，停止本次前台操作')
+                return _ok_result('mail', '邮件')
+
+            with patch.object(task, 'build_modules', return_value=[
+                _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产')),
+                _ScriptModule('mail', '邮件', '邮件', 20, mail_f10),
+            ]), patch.object(task, 'claim_again', wraps=task.claim_again) as claim_spy:
+                try:
+                    task.run()
+                finally:
+                    INTERRUPTIONS.clear()
+            self.assertEqual(coffee_ran[0], 0)
+            claim_spy.assert_not_called()
+            cp_f10 = CheckpointStore(cp_path).load()
+            self.assertEqual(cp_f10.stop_reason, 'f10')
+
+            # 直接调用 claim_again 在 F10 / pending / not_returned 状态下也必须拒绝补领
+            stopped_rep = DailyReport.create().finish('not_returned')
+            stopped_rep.round_stopped = True
+            with patch.object(mod, 'DailyOrchestrator') as orch_cls:
+                task.claim_again(task.config, stopped_rep)
+                orch_cls.assert_not_called()
+
+            # 待核未决（模块写真实待核并返 UNCERTAIN）禁止追加与补领且保留待核文件
+            def mail_uncertain(t, lease, actions):
+                actions.journal.begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领取全部邮件', mutating=True))
+                return ModuleResult('mail', ModuleStatus.UNCERTAIN, '邮件', EvidenceLevel.LIVE_PARTIAL,
+                                    actions=1, verified_actions=0, returned_home=False, note='结果不明')
+
+            with patch.object(task, 'build_modules', return_value=[
+                _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产')),
+                _ScriptModule('mail', '邮件', '邮件', 20, mail_uncertain),
+            ]), patch.object(task, 'claim_again') as claim_mock:
+                task.run()
+            self.assertEqual(coffee_ran[0], 0)
+            claim_mock.assert_not_called()
+            self.assertTrue((self.tmp / 'daily-pending-mail.json').is_file())
+            cp_pend = CheckpointStore(cp_path).load()
+            self.assertEqual(cp_pend.stop_reason, 'pending_locked')
+            self.assertEqual({i.module_id: i.state for i in cp_pend.items}['mail'], 'pending')
+            (self.tmp / 'daily-pending-mail.json').unlink()
+
+            # 窗口未恢复（not_returned）禁止追加与补领
+            with patch.object(task, 'build_modules', return_value=[
+                _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产')),
+                _ScriptModule('mail', '邮件', '邮件', 20, lambda *_: ModuleResult(
+                    'mail', ModuleStatus.NOT_RETURNED, '邮件', EvidenceLevel.LIVE_PARTIAL,
+                    actions=1, verified_actions=1, returned_home=False, note='窗口未恢复')),
+            ]), patch.object(task, 'recover_daily', return_value=None), \
+                patch.object(task, 'claim_again') as claim_mock:
+                task.run()
+            self.assertEqual(coffee_ran[0], 0)
+            claim_mock.assert_not_called()
+            self.assertEqual(CheckpointStore(cp_path).load().stop_reason, 'not_returned')
+
+            # 4. 模块间抛 FinishedException 中途退出：前序已完成进度自动落盘，异常照常上抛
+            def mail_exit(*_):
+                raise FinishedException()
+
+            with patch.object(task, 'build_modules', return_value=[
+                _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产')),
+                _ScriptModule('mail', '邮件', '邮件', 20, mail_exit),
+            ]):
+                with self.assertRaises(FinishedException):
+                    task.run()
+            cp_exit = CheckpointStore(cp_path).load()
+            self.assertEqual(cp_exit.stop_reason, 'exiting')
+            self.assertEqual({i.module_id: i.state for i in cp_exit.items}['estate'], 'done')
+
+            # 5. 全链路正例（不手动调用 on_progress）：真实 task.run() → 追加任务 → claim_again → 重启读取 → 预览与 Overview
+            task.config['城中漫游/足迹'] = True
+            roam_runs = [0]
+
+            def roam_script(*_):
+                roam_runs[0] += 1
+                if roam_runs[0] == 1:
+                    return ModuleResult('roam', ModuleStatus.SKIPPED_NO_WORK, '城中漫游/足迹',
+                                        EvidenceLevel.LIVE_VERIFIED, returned_home=True, note='首轮无可领')
+                return _ok_result('roam', '城中漫游/足迹')
+
+            full_mods = [
+                _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产')),
+                _ScriptModule('mail', '邮件', '邮件', 20, lambda *_: _ok_result('mail', '邮件')),
+                _ScriptModule('roam', '城中漫游/足迹', '城中漫游/足迹', 40, roam_script),
+            ]
+            with patch.object(task, 'build_modules', return_value=full_mods):
+                task.run()
+            self.assertEqual(coffee_ran[0], 1)
+            self.assertEqual(roam_runs[0], 2)  # 首轮 + claim_again 二次补领
+            reloaded = CheckpointStore(cp_path).load()
+            self.assertEqual({i.module_id: i.state for i in reloaded.items}, {
+                'estate': 'done', 'mail': 'done', 'roam': 'done', 'extra_coffee': 'done',
+            })
+            order_now, digest_now = rdialog.current_order_and_digest(task.config, task=task)
+            self.assertEqual((reloaded.order, reloaded.config_digest), (order_now, digest_now))
+            model = rdialog.inspect_resume(
+                CheckpointStore(cp_path),
+                current_order=order_now, current_config_digest=digest_now,
+                journal=rdialog.journal_for(cp_path),
+            )
+            self.assertTrue(model.has_checkpoint)
+            self.assertFalse(model.auto_start)
+            self.assertIn('咖啡工坊', model.done_titles)
+            view = Overview()
+            self.addCleanup(view.deleteLater)
+            view.pending_journal = rdialog.journal_for(cp_path)
+            view.resume_store = CheckpointStore(cp_path)
+            view.show_observation(DailyReport.create().finish('completed').to_observation())
+            self.app.processEvents()
+            self.assertIn('断点恢复预览（只读 · 不自动开跑）', view.toPlainText())
+
+            # 6. 正例：仅勾选追加任务（所有主日常模块关闭）时，追加任务执行完后同样自动保存断点
+            task.config['城市地产'] = False
+            task.config['邮件'] = False
+            task.config['城中漫游/足迹'] = False
+            cp_path.unlink()
+            with patch.object(task, 'build_modules', return_value=[]):
+                task.run()
+            self.assertEqual(coffee_ran[0], 2)
+            self.assertTrue(cp_path.is_file())
+            cp_only_extra = CheckpointStore(cp_path).load()
+            self.assertEqual({i.module_id: i.state for i in cp_only_extra.items}, {'extra_coffee': 'done'})
 
     def test_end_to_end_task_entry_save_restart_reload_and_418_preview_consistency(self):
         """完整链路：真实 DailyUnifiedTask + 模拟输入执行（含关闭保存报告与 claim_again）→ 保存 → 重启读取 → #418 预览与 Overview。"""
