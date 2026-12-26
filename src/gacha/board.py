@@ -3,7 +3,7 @@ import math
 import re
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Label
@@ -11,7 +11,7 @@ from ok.ui.qt.kit.popover import Popover
 from ok.ui.qt.kit.theme import theme
 from src.gacha.paint import (
     BARS, BLACK, BOLD, CENTER, DIGITS, FIVE, LEFT, RIGHT, SPENT, TRACK, Painted, bar, begin, block, chosen, day,
-    filled_bar, fresh, lettering, paint, portrait, ring, soft, stamp, up_mark, write)
+    filled_bar, fresh, lettering, paint, portrait, ring, soft, stamp, star, up_mark, write)
 from src.gacha.stats import Pool, PoolStats, short, tone
 from src.look import glass
 from src.look.controls import VEIL, Roll, ripple, squeeze
@@ -19,18 +19,8 @@ from src.look.icons import icon
 from src.look.motion import CLOSE, LEAD, LIGHT, PAGE, POP, TRAIL, WINDOW, Spring, clock, cut, mix
 
 GAP = 14
-GOLD, PALE, WHITE, STAR = QColor('#ffe0a5'), QColor('#d6def5'), QColor('#ffffff'), QColor('#f4d49c')  # 长图用
 HAND, ARROW = Qt.CursorShape.PointingHandCursor, Qt.CursorShape.ArrowCursor
 PLAIN = QFont.Weight.Normal
-
-
-def spark(painter, center, radius, color=STAR):
-    """四角星。"""
-    points = [QPointF(center.x()+math.cos(i*math.pi/4)*radius*(.27 if i % 2 else 1),
-                      center.y()+math.sin(i*math.pi/4)*radius*(.27 if i % 2 else 1)) for i in range(8)]
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(color)
-    painter.drawPolygon(points)
 
 
 def emblem(painter, center, size, parts=None):
@@ -61,17 +51,12 @@ def emblem(painter, center, size, parts=None):
                     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                     painter.setPen(pen)
                     painter.drawArc(box, round((90-72*i-8)*16), -round(56*cut(part)*16))
-    star = QPainterPath(center+QPointF(0, -size))
-    for i in range(1, 5):
-        turn = math.pi/2*i
-        star.quadTo(center+QPointF(math.sin(turn-math.pi/4), -math.cos(turn-math.pi/4))*size*.12,
-                    center+QPointF(math.sin(turn), -math.cos(turn))*size)
     shine = QLinearGradient(center.x()-size*.6, center.y()-size*.8, center.x()+size*.6, center.y()+size*.8)
     shine.setColorAt(0, paint('go'))
     shine.setColorAt(1, paint('go_end'))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(shine)
-    painter.drawPath(star)
+    painter.drawPath(star(center, size))
 
 
 def counted(number, shown):

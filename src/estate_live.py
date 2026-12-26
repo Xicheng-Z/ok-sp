@@ -16,7 +16,7 @@ from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMet
 from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE, host_input_ready
-from src.daily_flow.camera_turn import check_run, check_view_turn, turn
+from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, scale_point, supported_size, unsupported_reason
@@ -569,10 +569,7 @@ class LiveInput(PynputInteraction):
             self._click_tol = 0
 
     def training_turn(self, direction, guard, *, divisor=1):
-        # 鼠标单位，每个约 .0062 度，任何窗口大小都一样
-        step = {'left': -1000, 'right': 1000, 'left_small': -1000, 'right_small': 1000,
-                'left_edge': -3000, 'right_edge': 3000,
-                'left_far': -3000, 'right_far': 3000}.get(direction)
+        step = training_units(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
             raise RuntimeError('历练视角方向、步长或尺寸不明')
         turn(self, round(step/divisor), guard)
@@ -581,7 +578,7 @@ class LiveInput(PynputInteraction):
     def center_cursor(self, units, guard):
         """转视角前把光标放到窗口正中，确认停稳、没有按着键，正中和落点都没有被别的窗口盖住；不成立就不转。
 
-        等 .07 秒，两次横移隔得太近会被游戏当成甩鼠标而放大。"""
+        等 .07 秒：玩家动过鼠标以后，隔得太近的几次横移只有头一次被放大，前后转得不一样，见 view_turn。"""
         x, y = self.size[0]//2, self.size[1]//2
         self._settle_cursor((x, y), .07, guard)
         self.point = None
