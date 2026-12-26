@@ -18,6 +18,7 @@ from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
 from src.daily_flow.modules.vine_shop_goods import shop_page
+from src.daily_flow.modules.vine_speed import TableSpeed
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -304,6 +305,7 @@ class Player:
         self.record = record
         self._shop_seen = False
         self.strategy = Strategy()
+        self.before_card = TableSpeed()
         self._submitted = self._receipt = self._selecting = self._confirmed = None
         self._numbers = {}
         self._target_probe = None
@@ -489,6 +491,8 @@ class Player:
     def after_click(self, state):
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
         page = state['page']
+        if page == 'stage' and state.get('label') == '开始竞秘':
+            self.before_card = TableSpeed()
         if self.record and (page == 'result' or page == 'stage' and state.get('label') == '开始竞秘'):
             self.record.clear()
         self._selecting = self._confirmed = None

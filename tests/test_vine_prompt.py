@@ -747,7 +747,8 @@ class DismissedRoundTests(unittest.TestCase):
 
         def shown(player):
             hide = ('strategy', '_audit_run', '_round_clicked')
-            return ({k: v for k, v in vars(player).items() if k not in hide},
+            # 倍速按整桌记，两个牌手各有一份，比里面的内容。
+            return ({k: vars(v) if k == 'before_card' else v for k, v in vars(player).items() if k not in hide},
                     {k: v for k, v in vars(player.strategy).items()})
         self.assertEqual(shown(clicked), shown(skipped))
         fresh = vine.Player()

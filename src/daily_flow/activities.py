@@ -1066,6 +1066,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             journal.assert_clear()
             try:
                 guard()
+                if card and pending_hand is None and hasattr(player, 'before_card'):
+                    def read_hand():
+                        fresh = read_frame()
+                        current = player.step(fresh, task, matcher(fresh))
+                        if current == state and player.skipped_rounds == rounds_seen:
+                            return fresh
+
+                    if player.before_card(task, native, frame, guard, read_hand):
+                        previous = None
+                        continue
                 if mode == 'coffee' and page in (
                         'result', 'campaign_exit', 'select', 'beans', 'extras', 'idle_leave', 'idle_confirm'):
                     def coffee_guard():
