@@ -17,6 +17,7 @@ from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
+from src.daily_flow.key_runtime import one_action
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, scale_point, supported_size, unsupported_reason
@@ -25,6 +26,8 @@ from src.resolution import client_point, scale_point, supported_size, unsupporte
 # 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
 # 不含骑术、咖啡自己按住的 W/A/D/Shift/空格。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
+# 能按住的鼠标键、功能键、字母和数字，程序会按的都在里面。不含日文键盘上松开后仍显示按着的切换键。
+HOLDABLE = (1, 2, 4, 5, 6, 8, 9, 13, 16, 17, 18, 27, *range(32, 93))
 
 
 class _PostDevice:
@@ -204,6 +207,7 @@ def window_ready():
 
 
 class LiveInput(PynputInteraction):
+    acting = False      # 正在做一次输入，由 one_action 记
     is_background = False
     _no_steal_focus = False
     _post = None
@@ -451,6 +455,11 @@ class LiveInput(PynputInteraction):
         """有鼠标键或功能键按着。ours 是程序自己正按着的那一个，不算。"""
         return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92) if k != ours)
 
+    @property
+    def busy(self):
+        """正在做一次输入，或有键、鼠标键按着（自己按的、玩家按的都算）。这时不插进别的输入，画面先交还正在做的事。"""
+        return self.acting or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE)
+
     def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
         if self.is_background and win32gui.GetForegroundWindow() != self.target:
             self.check()
@@ -511,6 +520,7 @@ class LiveInput(PynputInteraction):
                     self.check()
         raise hard_stop('连续多次尝试归位光标仍发生偏移，停止点击。')
 
+    @one_action
     def send_reward_esc(self, guard):
         # New modules only; old send()/confirmed() behavior unchanged.
         self.point = None
@@ -544,6 +554,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('不支持的日常输入')
         self.click_client(action, point, guard)
 
+    @one_action
     def click_client(self, action, point, guard):
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
@@ -568,6 +579,7 @@ class LiveInput(PynputInteraction):
         finally:
             self._click_tol = 0
 
+    @one_action
     def training_turn(self, direction, guard, *, divisor=1):
         step = training_units(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
@@ -575,6 +587,7 @@ class LiveInput(PynputInteraction):
         turn(self, round(step/divisor), guard)
         return 'turned'
 
+    @one_action
     def center_cursor(self, units, guard):
         """转视角前把光标放到窗口正中，确认停稳、没有按着键，正中和落点都没有被别的窗口盖住；不成立就不转。
 
@@ -585,6 +598,7 @@ class LiveInput(PynputInteraction):
         if win32gui.WindowFromPoint(win32gui.ClientToScreen(self.target, (x+units, y))) != self.target:
             raise RuntimeError('转向落点被其他窗口遮挡，未调整视角')
 
+    @one_action
     def hotel_turn_step(self, step, guard):
         """按相对步长分片平滑转动旅馆视角；每片<=60且间隔20ms落入引擎线性区，撞边先安全回位再续发。"""
         if type(step) is not int or step == 0 or abs(step) > 1600 or not supported_size(self.size):
@@ -643,6 +657,7 @@ class LiveInput(PynputInteraction):
                 time.sleep(.016)
         return 'turned'
 
+    @one_action
     def view_turn(self, units, guard, *, observing=False):
         """发一次横移转视角，右正左负；按着方向键跑动时也能用。observing 表示程序正按住右键观察。
 
@@ -697,6 +712,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('培养目标滚动范围或列表复核无效')
         return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
 
+    @one_action
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
@@ -766,6 +782,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('不支持的操作')
         LiveInput._guarded_activity_keys(self, keys, seconds, guard, release_when)
 
+    @one_action
     def run(self, keys, seconds, guard, release_when):
         """按住方向键跑到 release_when 成立或时间到；横着、斜着跑都不带动镜头。"""
         check_run(keys, seconds, release_when)
@@ -777,6 +794,7 @@ class LiveInput(PynputInteraction):
         from src.daily_flow.key_runtime import hold_keys
         hold_keys(self._key_controller, keys, seconds, guard, release_when)
 
+    @one_action
     def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
         guard()

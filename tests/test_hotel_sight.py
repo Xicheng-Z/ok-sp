@@ -7,13 +7,14 @@ import cv2
 import numpy as np
 
 from src.daily_flow.modules import hotel_sight as sight
-from src.daily_flow.modules.hotel_walk import Door
+from src.daily_flow.modules.hotel_walk import GATE, Door
 from src.resolution import normalize_frame
 
 SIZES = ((3840, 2160), (2560, 1440), (1920, 1080))
 FIGHT, ELITE, BOSS, HARD, SHOP, EVENT, GIFT, LEAVE, TABLE = range(9)    # 标记模板的各行
 LEFT, RIGHT = (0, 115, 132, 164), (132, 115, 264, 164)  # 名字的前半、后半在模板那一行里的位置
 SWORDS = (0, 0, 264, 96)                                # 图标
+BEAM = (0, 0, 264, 34)                                  # 图标被横梁挡住的上沿
 
 
 @lru_cache(maxsize=1)
@@ -155,8 +156,51 @@ class DoorEyesTests(unittest.TestCase):
         self.setUp()
         self.assertDoors(self.see(view((BOSS, 960, 330, 17, (RIGHT,)))), ('首领门', 960, 330))
 
-    def test_only_an_icon_is_not_enough(self):
-        self.assertDoors(self.see(view((SHOP, 960, 330, 18, (LEFT, RIGHT)))))
+    def test_icon_alone_counts_from_the_second_look_on(self):
+        """名字认不出来，图标上沿又被厂房大门的横梁挡住：第一张照平常的认法没有，站在原地的第二张单独认图标。"""
+        rows = (FIGHT, 560, '战斗门'), (ELITE, 900, '精英门'), (SHOP, 1240, '补给门'), (EVENT, 1580, '事件门')
+        for size in (*SIZES, (1280, 720)):
+            with self.subTest(size=size):
+                self.setUp()
+                page = view(*((row, x, 330, 18, (LEFT, RIGHT, BEAM)) for row, x, _ in rows), size=size)
+                self.assertDoors(self.see(page))
+                self.assertDoors(self.see(page), *((kind, x, 330) for _, x, kind in rows))
+        self.setUp()
+        page = view((HARD, 960, 330, 18, (LEFT, BEAM)))                      # 图标和「战斗」一样，看后面的「困难」
+        self.see(page)
+        self.assertDoors(self.see(page), ('精英门', 960, 330))
+
+    def test_fight_door_whose_name_is_covered_is_seen_beside_other_doors(self):
+        """宝箱房里「住宿激励」的标记盖住「战斗」两个字，只认出旁边的「战斗·困难」，就去打难的了。"""
+        for size in (*SIZES, (1280, 720)):
+            for row, kind in ((HARD, '精英门'), (EVENT, '事件门')):
+                with self.subTest(size=size, kind=kind):
+                    self.setUp()
+                    look = self.see(view((row, 953, 407, 19), (FIGHT, 1303, 403, 19.5, (LEFT, RIGHT)), (GIFT, 1300, 444, 18), size=size))
+                    self.assertDoors(look, (kind, 953, 407), ('战斗门', 1303, 403))
+
+    def film(self, seed, *marks):
+        """一扇大门，整片都是亮的、一直在动的膜，名字像游戏里那样叠在膜上。"""
+        page = cv2.resize(room(), (1920, 1080), interpolation=cv2.INTER_AREA)
+        light = np.random.default_rng(seed).uniform(60, 240, (12, 16, 1)).astype(np.uint8)
+        page[290:540, 1000:1320] = cv2.resize(light, (320, 250), interpolation=cv2.INTER_CUBIC)[..., None]
+        words = np.zeros_like(page)
+        for m in marks:
+            mark(words, *m)
+        page = (page+(255.-page)*(words/255.)).astype(np.uint8)
+        hud(page)
+        return page
+
+    def test_name_on_the_bright_film_is_read_against_what_is_around_it(self):
+        for row, kind in ((FIGHT, '战斗门'), (EVENT, '事件门')):
+            with self.subTest(kind):
+                self.setUp()
+                first, second = (self.see(self.film(seed, (row, 1160, 330, 16, (SWORDS,)))) for seed in (1, 9))
+                self.assertDoors(first)
+                self.assertDoors(second, (kind, 1160, 330))
+        self.setUp()
+        for seed in range(4):                                                # 膜上没有字时，光纹不会认成字
+            self.assertDoors(self.see(self.film(seed)))
 
     def test_merchant_is_not_a_door(self):
         self.assertDoors(self.see(view((SHOP, 1200, 110, 26))), ('补给门', 1200, 110))
@@ -238,6 +282,9 @@ class DoorEyesTests(unittest.TestCase):
         self.assertDoors(self.see(view((SHOP, 960, 330, 17, (LEFT, RIGHT))), guess), ('补给门', 960, 330))   # 图标还看得见
         self.assertDoors(self.see(view(), guess))
         self.assertDoors(self.see(view((SHOP, 960, 326, 17)), guess), ('补给门', 960, 326))
+        self.assertDoors(self.see(view((SHOP, 960, 324, 17, (LEFT, RIGHT, BEAM))), guess), ('补给门', 960, 324))
+        self.see(view(*unknown_fight(700, 200, 18)))                         # 「激励战斗」的图标是借来的
+        self.assertDoors(self.see(view(), Door('战斗门', 700, 195)))
 
     def test_wrong_prediction_finds_the_door_elsewhere(self):
         self.see(view((ELITE, 700, 350, 16)))
@@ -258,6 +305,48 @@ class DoorEyesTests(unittest.TestCase):
         for x, y in ((-9999, 0), (2100, 300), (900, -30)):
             look = self.see(view((FIGHT, 960, 340, 18)), Door('战斗门', x, y))
             self.assertEqual((look.doors, look.here, look.full), ((), True, False))
+
+    # ---- 门标认不出来，只看得到门洞 ----
+    def doorway(self, rng, *marks):
+        """右边一扇开着的门：两侧内边和地上那条亮边每张都不一样，里面看得见下一间。"""
+        page = view(*marks)
+        light = cv2.resize(rng.integers(60, 255, (40, 16, 3), np.uint8), (160, 400), interpolation=cv2.INTER_LINEAR)
+        light[:-20, 20:-20] = page[240:620, 1120:1240]
+        page[240:640, 1100:1260] = light
+        return page
+
+    def test_doorway_counts_only_when_no_mark_is_read(self):
+        rng = np.random.default_rng(4)
+        looks = [self.see(self.doorway(rng)) for _ in range(3)]
+        self.assertEqual([look.gates for look in looks[:2]], [None, None])
+        (gate,), saw = looks[2].gates, looks[2].saw
+        self.assertLess(max(abs(gate.x-1180), abs(gate.y-640)), 20)
+        self.assertEqual((looks[2].doors, saw[2]), ((), gate.score))
+        self.assertLess(max(saw[:2]), sight.SURE)
+        look = self.see(self.doorway(rng, (FIGHT, 700, 300, 18)))
+        self.assertDoors(look, ('战斗门', 700, 300))
+        self.assertEqual((look.gates, look.saw), ((), ()))
+        self.setUp('退房离店')                                               # 找东西时不看门洞
+        self.assertEqual([self.see(self.doorway(rng)).gates for _ in range(3)], [()]*3)
+
+    def test_merchant_standing_close_is_not_a_doorway(self):
+        """买完东西时她就在旁边，裙摆一直在动，底边和门洞一样低：看她头上的标记。"""
+        rng = np.random.default_rng(4)
+        for x, doorways in ((1120, 0), (640, 1)):
+            with self.subTest(x=x):
+                self.setUp()
+                looks = [self.see(self.doorway(rng, (SHOP, x, 200, 30))) for _ in range(3)]
+                self.assertEqual((looks[-1].doors, len(looks[-1].gates)), ((), doorways))
+
+    def test_walking_to_a_doorway_reads_any_mark_above_it(self):
+        self.see(view())
+        for row, kind in ((FIGHT, '战斗门'), (HARD, '精英门'), (SHOP, '补给门'), (EVENT, '事件门')):
+            look = self.see(view((row, 1300, 250, 18)), Door(GATE, 1200, 300))
+            self.assertDoors(look, (kind, 1300, 250))
+            self.assertFalse(look.full)
+        look = self.see(view((EVENT, 1300, 250, 18, (LEFT, RIGHT, BEAM))), Door(GATE, 1200, 300))     # 只看得到图标
+        self.assertDoors(look, ('事件门', 1300, 250))
+        self.assertDoors(self.see(view((FIGHT, 500, 250, 18), (SHOP, 1200, 400, 26)), Door(GATE, 1200, 300)))    # 别处的门、商人
 
     # ---- 还在不在这间房 ----
     def test_here_ignores_what_is_behind_the_words(self):

@@ -172,7 +172,7 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
     def test_dialogue_is_taken_up_half_way_without_knowing_the_room(self):
         """对白进行到一半时启动：左上角是「进度」和房号才推进，别处的对话不碰。"""
         advance = '事件对白·推进(旅馆的女仆)', special.EVENT_DIALOGUE_ADVANCE
-        for counter, action in ((('进度', '3/12'), advance), (('进度',), None), (('3/12',), None), ((), None),
+        for counter, action in ((('进度', '3/12'), advance), (('进度', '3', '/12'), advance), (('进度',), None), (('3/12',), None), ((), None),
                                 (('进度', '0/6'), None)):
             with self.subTest(counter):
                 self.labels[36, 88, 213, 185] = counter
