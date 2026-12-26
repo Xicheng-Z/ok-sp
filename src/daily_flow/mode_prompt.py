@@ -5,7 +5,7 @@
 from time import monotonic
 
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.modules.bounty_ui import find, read
+from src.daily_flow.ocr import find, read
 from src.resolution import BASE, normalize_frame, supported_size
 
 TITLE_AREA, TEXT_AREA = (445, 302, 600, 350), (290, 501, 1630, 551)
