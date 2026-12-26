@@ -279,9 +279,9 @@ class HotelCardsTests(unittest.TestCase):
         frame = self.screen('催化剂')
         # 空白/置灰按钮必须返回 None，不误点
         self.assertIsNone(hotel_cards.refresh_button(frame, self.task, '催化剂'))
-        # 解析器核对实测文案与异常输入
+        # 解析器核对实测文案与异常输入（漏读价格绝不当 0）
         self.assertEqual(hotel_cards.parse_refresh_info('20|剩余次数：3/3'), (20, 3, 3))
-        self.assertEqual(hotel_cards.parse_refresh_info('剩余次数: 1/1'), (0, 1, 1))
+        self.assertIsNone(hotel_cards.parse_refresh_info('剩余次数: 1/1'))
         self.assertEqual(hotel_cards.parse_refresh_info('20|剩余次数：0/3'), (20, 0, 3))
         self.assertIsNone(hotel_cards.parse_refresh_info('看不清'))
         # 亮起金边 + OCR 返回按钮/费用/余额 -> 精确返回 ((1382, 993), 3, 20)
@@ -295,15 +295,23 @@ class HotelCardsTests(unittest.TestCase):
         self.words.side_effect = lambda _f, _t, *box: mock_map.get(box, ())
         self.assertEqual(hotel_cards.refresh_button(frame, self.task, '催化剂'),
                          (hotel_cards.REFRESH_POINT, 3, 20))
-        # 余额不足 -> 返回 None
+        # 价格漏读 / 余额漏读 / 余额不足 -> 全部 fail-closed 返回 None
+        mock_map[hotel_cards.REFRESH_INFO_BOX] = ('剩余次数：3/3',)
+        self.assertIsNone(hotel_cards.refresh_button(frame, self.task, '催化剂'))
+        mock_map[hotel_cards.REFRESH_INFO_BOX] = ('20|剩余次数：3/3',)
+        mock_map[hotel_cards.TICKET_BALANCE_BOX] = ()
+        self.assertIsNone(hotel_cards.refresh_button(frame, self.task, '催化剂'))
         mock_map[hotel_cards.TICKET_BALANCE_BOX] = ('10',)
         self.assertIsNone(hotel_cards.refresh_button(frame, self.task, '催化剂'))
         mock_map[hotel_cards.TICKET_BALANCE_BOX] = ('200',)
-        # cards_action 在低分/不匹配偏向时触发刷新；关闭开关后回退选卡
+        # cards_action 在低分/不匹配偏向时触发刷新；关闭开关或本页已锁定不再刷新后回退选卡
         self.words.side_effect = None
         with patch.object(hotel_cards, 'card_names', return_value=('斜长晶', '寒水方', '振钴华')), \
                 patch.object(hotel_cards, 'refresh_button', return_value=((1382, 993), 3, 20)), \
                 patch.object(hotel_cards, 'ticket_balance', return_value=200):
             self.assertEqual(self.action(frame), ('刷新催化剂', (1382, 993)))
+            self.task._hotel_refresh_page_blocked = True
+            self.assertEqual(self.action(frame)[0], '选择催化剂')
+            self.task._hotel_refresh_page_blocked = False
             self.task.config[hotel_cards.CFG_AUTO_REFRESH] = False
             self.assertEqual(self.action(frame)[0], '选择催化剂')

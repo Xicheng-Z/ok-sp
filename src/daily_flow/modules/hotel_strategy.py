@@ -43,6 +43,7 @@ _PICKED_BONUSES = (2.0, 1.0, 0.5)
 _HIGH_RISK_CURIOS = frozenset(('金枝之剪', '藏匿的尖刺'))
 _PROTECT_NOTES = ('可重塑↑', '熔铸:', '绑定:', '联动:', '配礼宾', '配炼金药', '配双重灼烧', '配强运纸牌', '配噩梦侵蚀', '配加护勋章', '配幸运吊坠')
 _PROTECT_CURIOS = frozenset(('秘密雪克杯', '警用餐盒'))
+LEAD_CATALYST_SLOTS = 3
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class BuildProfile:
     mode: str = '伤害'             # 伤害 | 平衡 | 保守
     owned: frozenset[str] = frozenset()
     owned_t2: frozenset[str] = frozenset()
+    owned_lead_families: frozenset[str] = frozenset()
     has_damage_core: bool = False
     has_survival_pick: bool = False
     preferred_track: str = '通用'
@@ -131,6 +133,11 @@ def build_profile(
 
     owned_set = frozenset(n for n in owned if isinstance(n, str) and n)
     owned_t2 = frozenset(t2 for n in owned_set if (t2 := catalyst_t2_form(n)) is not None)
+    owned_lead_families = frozenset(
+        t2 for n in owned_set
+        if n in CATALYSTS_BY_NAME and '协战' not in CATALYSTS_BY_NAME[n].tags
+        and (t2 := catalyst_t2_form(n)) is not None
+    )
     owned_catalysts = sum(1 for n in owned_set if n in CATALYSTS_BY_NAME)
     owned_dmg_priv = sum(
         1 for n in owned_set
@@ -155,6 +162,7 @@ def build_profile(
         mode=hotel_policy.normalize_mode(mode),
         owned=owned_set,
         owned_t2=owned_t2,
+        owned_lead_families=owned_lead_families,
         has_damage_core=owned_catalysts >= 2 and owned_dmg_priv >= 3,
         has_survival_pick=has_survival_pick,
         preferred_track=hotel_policy.normalize_track(preferred_track),
@@ -162,13 +170,17 @@ def build_profile(
 
 
 def _catalyst_synergy_score(info: CatalystInfo, profile: BuildProfile) -> tuple[float, str]:
-    """计算重塑（T1->T2 同名升级）与熔铸（T2+T2->T3）联动分。"""
+    """计算重塑（T1->T2 同名升级）、熔铸（T2+T2->T3）与主控 3 槽位约束分。"""
     pts = 0.0
     notes: list[str] = []
     mode = profile.mode
     cat = item_category('催化剂', info.name)
+    family = catalyst_t2_form(info.name)
+    is_assist = '协战' in info.tags
+    lead_full = len(profile.owned_lead_families) >= LEAD_CATALYST_SLOTS
+    has_reshape_or_melt = False
 
-    # 1) 同名 T1 已在手：拿重复卡推动升满 Lv.3 免费重塑成 T2
+    # 1) 同名 T1 已在手：拿重复卡推动升满 Lv.3 单独重塑成 T2
     if info.tier == 1 and info.name in profile.owned:
         if mode == '保守':
             bonus = 55.0 if cat == 'survival' else 25.0
@@ -176,10 +188,13 @@ def _catalyst_synergy_score(info: CatalystInfo, profile: BuildProfile) -> tuple[
             bonus = 40.0
         else:
             bonus = 48.0 if cat != 'survival' else 18.0
+        if lead_full:
+            bonus += 30.0  # 主控 3 槽已满时，优先把已有 T1 砸到 Lv.3 重塑
         pts += bonus
         notes.append('可重塑↑')
+        has_reshape_or_melt = True
 
-    # 2) 熔铸配对：检查候选卡的 T2 形态能否与已持有催化剂配成 T3 熔铸配方
+    # 2) 熔铸配对：两张契合的 T2 融合为 T3（2->1，不额外占主控槽）
     partners = melt_partners(info.name)
     if partners:
         matched = [(p, out) for p, out in partners if p in profile.owned_t2]
@@ -190,11 +205,19 @@ def _catalyst_synergy_score(info: CatalystInfo, profile: BuildProfile) -> tuple[
                 bonus = 25.0 if both_t2 else 18.0
             else:
                 bonus = 55.0 if both_t2 else 36.0
+            if lead_full:
+                bonus += 20.0
             pts += bonus
             notes.append(f'熔铸:{partner}->{out}')
+            has_reshape_or_melt = True
         elif mode in ('伤害', '平衡') and not (mode == '平衡' and profile.has_damage_core):
-            # 前期还没凑出搭档时，给多配方通用种子卡小幅布局分
             pts += min(len(partners), 5) * 3.5
+
+    # 3) 主控最多装 3 个催化剂：已满 3 槽且既非重塑也非熔铸的新主控催化剂大幅降权（协战不占主控槽）
+    if (lead_full and not is_assist and not has_reshape_or_melt
+            and family is not None and family not in profile.owned_lead_families):
+        pts -= 45.0
+        notes.append('主控满3槽')
 
     return pts, '·'.join(notes)
 
@@ -459,7 +482,11 @@ def owned_summary(owned: Iterable[str]) -> str:
         1 for n in privs if item_category('礼宾卡', n) in ('damage', 'assist_damage')
     )
     stage = '核心已成型' if len(cats) >= 2 and dmg_privs >= 3 else '前期凑牌中'
-    head = f'催{len(cats)} / 礼{len(privs)} / 纪{len(other)}（{stage}）'
+    lead_fams = {
+        t2 for n in cats
+        if '协战' not in CATALYSTS_BY_NAME[n].tags and (t2 := catalyst_t2_form(n)) is not None
+    }
+    head = f'催{len(cats)}(主控{len(lead_fams)}/{LEAD_CATALYST_SLOTS}) / 礼{len(privs)} / 纪{len(other)}（{stage}）'
     if not cats:
         return head
     preview = '、'.join(cats[:5]) + ('…' if len(cats) > 5 else '')
@@ -592,8 +619,8 @@ def should_refresh(
     if cost > 0:
         if cost > max_cost:
             return RefreshDecision(False, f'刷新费用 {cost} 超过上限 {max_cost}')
-        if tickets is not None and tickets < cost:
-            return RefreshDecision(False, f'招待券不足({tickets} < {cost})')
+        if tickets is None or tickets < cost:
+            return RefreshDecision(False, f'招待券余额未确认或不足({tickets} < {cost})')
         if '挥金如土' in set(owned):
             return RefreshDecision(False, '持有「挥金如土」，保留招待券不刷新')
     if not names or len(names) != 3 or kind not in ('催化剂', '礼宾卡', '纪念品'):
@@ -650,6 +677,10 @@ def should_refresh(
 
     # 触发刷新：低分阈值或与当前伤害类型偏向完全不匹配
     if kind == '催化剂':
+        if len(profile.owned_lead_families) >= LEAD_CATALYST_SLOTS and all(
+            '主控满3槽' in note for _, note in details
+        ):
+            return RefreshDecision(True, '主控催化剂已满3槽且三张均为无关新主控卡，刷新', best_score)
         pref_dk = hotel_policy.TRACK_TO_KIND.get(profile.preferred_track)
         if pref_dk and all(catalyst_damage_kind(item.name) != pref_dk for item in resolved):
             return RefreshDecision(True, f'三张催化剂均不符合偏向「{profile.preferred_track}」，刷新', best_score)

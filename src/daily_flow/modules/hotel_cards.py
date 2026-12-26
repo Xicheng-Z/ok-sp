@@ -27,7 +27,7 @@ REFRESH_BORDER_BOX = (1221, 963, 1544, 1023)
 REFRESH_POINT = (1382, 993)
 TICKET_BALANCE_BOX = (1645, 30, 1780, 90)
 REFRESH_MAX_COST = 50
-_REFRESH_INFO_RE = re.compile(r'^(?:(\d+)\D{0,4})?剩余次数[:：]?\s*(\d+)\s*/\s*(\d+)$')
+_REFRESH_INFO_RE = re.compile(r'^(\d+)\D{0,4}剩余次数[:：]?\s*(\d+)\s*/\s*(\d+)$')
 
 
 def picking(frame, task):
@@ -64,14 +64,17 @@ def group_names(frame, task, kind):
 
 
 def parse_refresh_info(text: str | None) -> tuple[int, int, int] | None:
-    """解析刷新按钮上方的费用与剩余次数，如 ``20|剩余次数：3/3`` -> ``(20, 3, 3)``。"""
+    """解析刷新按钮上方的费用与剩余次数，如 ``20|剩余次数：3/3`` -> ``(20, 3, 3)``。
+
+    价格 OCR 漏读时直接返回 ``None``，绝不当作 0 元绕过费用与余额核对。
+    """
     if not text:
         return None
     cleaned = ''.join(str(text).split()).replace('丨', '|').replace('｜', '|')
     m = _REFRESH_INFO_RE.match(cleaned)
     if not m:
         return None
-    cost = int(m.group(1)) if m.group(1) else 0
+    cost = int(m.group(1))
     left, total = int(m.group(2)), int(m.group(3))
     if total < 1 or left < 0 or left > total:
         return None
@@ -192,7 +195,8 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
             picked = picked_tags or getattr(task, '_hotel_picked_tags', ())
             owned = getattr(task, '_hotel_owned', ())
-            if button == '选择' and cfg.get(CFG_AUTO_REFRESH, False):
+            if (button == '选择' and cfg.get(CFG_AUTO_REFRESH, True)
+                    and not getattr(task, '_hotel_refresh_page_blocked', False)):
                 blocked = getattr(task, '_hotel_refresh_blocked', None) or set()
                 screen_key = (kind, tuple(names or ()))
                 if screen_key not in blocked:
@@ -200,15 +204,18 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
                     if ref is not None:
                         ref_pt, free_left, ref_cost = ref
                         coins = ticket_balance(frame, task) if ref_cost > 0 else None
-                        ref_dec = should_refresh(
-                            kind, names, team=active_team, free_left=free_left,
-                            cost=ref_cost, tickets=coins,
-                            refresh_used=int(getattr(task, '_hotel_refresh_used', 0)),
-                            priority=hotel_policy.priorities(task, kind),
-                            preferred_tags=pref, picked_tags=picked, mode=mode,
-                            owned=owned, preferred_track=track,
-                        )
-                        if ref_dec.should_refresh:
+                        if ref_cost > 0 and (coins is None or coins < ref_cost):
+                            ref_dec = None
+                        else:
+                            ref_dec = should_refresh(
+                                kind, names, team=active_team, free_left=free_left,
+                                cost=ref_cost, tickets=coins,
+                                refresh_used=int(getattr(task, '_hotel_refresh_used', 0)),
+                                priority=hotel_policy.priorities(task, kind),
+                                preferred_tags=pref, picked_tags=picked, mode=mode,
+                                owned=owned, preferred_track=track,
+                            )
+                        if ref_dec is not None and ref_dec.should_refresh:
                             info_set = getattr(task, 'info_set', None)
                             if callable(info_set):
                                 info_set('旅馆选卡策略', ref_dec.reason)

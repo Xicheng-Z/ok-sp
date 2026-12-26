@@ -1,0 +1,1187 @@
+"""主窗口的外框：题头、左边的导航、整窗的底、换颜色，还有各页里框架自带控件的样子。"""
+from functools import lru_cache
+from math import hypot
+from time import time
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from ok.ui.qt.kit import theme
+from src.look import glass, style
+from src.look.controls import (CENTER, VEIL, Ink, Menu, behind, blend, draw_switch, font, frosted, gradient,
+                               soft_shadow, solid, symbol, tile, tone)
+from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
+
+NAV = (('任务', 'grid'), ('日志', 'log'), ('待核验', 'shield'), ('打轴', 'bars'), ('抽卡', 'star'), ('工坊', 'box'),
+       ('设置', 'gear'), ('更多', 'dots'))
+FOOT = '设置', '更多'
+LIST = 270
+SMOOTH = QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
+
+
+def watch(widget, callback):
+    """先于控件处理事件，callback 返回真就不再往下传。"""
+
+    class Watch(QObject):
+        def eventFilter(self, obj, event):
+            return bool(callback(obj, event))
+
+    eye = Watch(widget)
+    widget.installEventFilter(eye)
+    return eye
+
+
+# ---- 整窗的底 ----
+
+class Ground:
+    """底色加几块玻璃，合成一张图存着。窗口大小停稳 120 毫秒才重算底色，拉动时先贴旧的。"""
+
+    def __init__(self, win):
+        self.win = win
+        self.sky = self.made = self.picture = self.key = None
+        self.wide = Spring(1, PAGE, heard=[win.update])
+        self.wait = QTimer(win, singleShot=True, interval=120)
+        self.wait.timeout.connect(win.update)
+
+    def turn(self):
+        """任务页只有左边清单是玻璃，其他页是一整块。"""
+        wide = not hasattr(self.win.stack.currentWidget(), 'desk')
+        self.wide.aim(wide) if self.win.isVisible() else self.wide.jump(wide)
+
+    def plates(self):
+        win = self.win
+        page = QRectF(win.stack.mapTo(win, QPoint()), win.stack.size())
+        page.setWidth(mix(LIST, page.width(), self.wide.x))
+        return QRectF(win.dock.mapTo(win, QPoint()), win.dock.size()), page
+
+    def draw(self, p):
+        """在窗口坐标里画出整张底，毛玻璃也用它。"""
+        win = self.win
+        dpr, size, plates = win.devicePixelRatioF(), (win.width(), win.height()), self.plates()
+        look, busy = (glass.state['set'], glass.dark(), dpr), self.wait.isActive()
+        if not self.made or self.made[0] != look or self.made[1] != size and not busy:
+            self.sky, self.made = glass.sky(*size, dpr, *look[:2]), (look, size)
+        if busy or self.wide.x != self.wide.to:
+            return self.compose(p, plates, dpr)
+        key = look, size, tuple(r.getRect() for r in plates)
+        if key != self.key:
+            self.picture = QPixmap(round(size[0] * dpr), round(size[1] * dpr))
+            self.picture.setDevicePixelRatio(dpr)
+            with QPainter(self.picture) as q:
+                q.setRenderHints(SMOOTH)
+                self.compose(q, plates, dpr)
+            self.key = key
+        p.drawPixmap(0, 0, self.picture)
+
+    def compose(self, p, plates, dpr):
+        p.drawPixmap(QRectF(self.win.rect()), self.sky, QRectF(self.sky.rect()))
+        for rect in plates:
+            glass.plate(p, rect, 'panel', dpr)
+
+
+# ---- 左边的导航 ----
+
+class Dock(QWidget):
+    """选中的亮块用两根弹簧，走在前面的一边快、后面的一边慢；字和图标在亮块底下是一种颜色，外面是另一种。"""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setFixedWidth(84)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName('导航')
+        self.names, self.keys, self.rest, self.marked = [], {}, {}, set()
+        self.now = self.under = self.held = self.menu = None
+        here = [self.update]
+        self.top, self.bottom = Spring(0, LEAD, .05, here), Spring(0, LEAD, .05, here)
+        self.hover = {name: Spring(0, LIGHT, .004, here) for name, _ in NAV}
+        self.size_ = {name: Spring(1, POP, .0005, here) for name, _ in NAV}
+        self.ink = Ink(self)
+        theme.changed.connect(self.update)
+
+    def spots(self):
+        """每一项占哪一块。窗口矮时一起压小。"""
+        n, foot = max(1, len(self.names)), [x for x in self.names if x in FOOT]
+        h = max(20., min(66., (self.height() - 16 - 4 * (n - 1)) / n))
+        spots, y = {}, 8.
+        for name in self.names:
+            if foot and name == foot[0]:
+                y = self.height() - 8 - len(foot) * (h + 4) + 4
+            spots[name] = QRectF(9, y, 66, h)
+            y += h + 4
+        return spots
+
+    def sync(self):
+        """照框架的导航重新对一遍有哪些页、现在在哪一页。没对应上的放进「更多」。"""
+        nav = self.win.navigation
+        self.keys, self.rest = {}, {}
+        for key in nav.keys():
+            title = nav.item(key).text()
+            title = '通知' if title == 'Notification' else title
+            name = next((n for n, _ in NAV[:-1] if title.startswith((n, '创意' + n)) and n not in self.keys), None)
+            if name:
+                self.keys[name] = key
+            else:
+                self.rest[key] = title
+        self.names = [n for n, _ in NAV if n in self.keys or n == '更多' and self.rest]
+        now = nav.current_key()
+        self.now = next((n for n, key in self.keys.items() if key == now), '更多' if now in self.rest else None)
+        self.follow()
+
+    def follow(self, animate=True):
+        spot = self.spots().get(self.now)
+        if spot is None:
+            return self.update()
+        if not animate or not self.isVisible() or self.bottom.to == 0:
+            self.top.jump(spot.top())
+            self.bottom.jump(spot.bottom())
+        elif spot.top() != self.top.to:
+            down = spot.top() > self.top.to
+            self.top.aim(spot.top(), TRAIL if down else LEAD)
+            self.bottom.aim(spot.bottom(), LEAD if down else TRAIL)
+        self.update()
+
+    def resizeEvent(self, _):
+        self.follow(False)
+
+    def at(self, pos):
+        return next((name for name, spot in self.spots().items() if spot.contains(pos)), None)
+
+    def point(self, name):
+        if name != self.under:
+            for which in (self.under, name):
+                if which:
+                    self.hover[which].aim(which == name)
+            self.under = name
+            self.setCursor(Qt.PointingHandCursor if name else Qt.ArrowCursor)
+            self.setToolTip('、'.join(self.rest.values()) if name == '更多' else '')
+
+    def mouseMoveEvent(self, event):
+        self.point(self.at(event.position()))
+
+    def leaveEvent(self, _):
+        self.point(None)
+
+    def mousePressEvent(self, event):
+        name = self.at(event.position()) if event.button() == Qt.LeftButton else None
+        if name:
+            self.held = name
+            self.size_[name].aim(.93, OUT)
+            self.ink.start(event.position(), self.spots()[name])
+
+    def mouseReleaseEvent(self, event):
+        name, self.held = self.held, None
+        if name:
+            self.size_[name].aim(1, POP)
+            self.ink.end()
+            if self.at(event.position()) == name:
+                self.pick(name)
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(event.key())
+        if step and self.now in self.names:
+            name = self.names[(self.names.index(self.now) + step) % len(self.names)]
+            self.pick(name)
+        elif event.key() in (Qt.Key_Return, Qt.Key_Space) and self.now == '更多':
+            self.pick('更多')
+        else:
+            super().keyPressEvent(event)
+
+    def pick(self, name):
+        opened = self.menu is not None and self.menu.opened
+        if opened:
+            self.menu.close()
+        if name != '更多':
+            return self.win.switch_to(self.win._pages[self.keys[name]])
+        if opened:
+            return
+        keys = list(self.rest)
+        now = self.win.navigation.current_key()
+        self.menu = Menu(self, [(self.rest[key] + (' ·有更新' if key in self.marked else ''), None) for key in keys],
+                         keys.index(now) if now in keys else -1,
+                         lambda i: self.win.switch_to(self.win._pages[keys[i]]), side=True)
+        self.menu.destroyed.connect(self.forget)
+        self.menu.popup()
+
+    def forget(self, *_):
+        self.menu = None
+
+    def mark(self, key, on):
+        (self.marked.add if on else self.marked.discard)(key)
+        self.update()
+
+    def item(self, p, name, spot, color, weight):
+        size, dpr = self.size_[name].x, self.devicePixelRatioF()
+        p.save()
+        p.translate(spot.center())
+        p.scale(size, size)
+        low = spot.height() < 46
+        symbol(p, dict(NAV)[name], color, 21, 0, 0 if low else -10.5, dpr)
+        if not low:
+            p.setFont(font(11.5, weight))
+            p.setPen(color)
+            p.drawText(QRectF(-33, 4, 66, 18), CENTER, name)
+        if any(key in self.marked for key in (self.rest if name == '更多' else [self.keys.get(name)])):
+            solid(p, QRectF(9, -23, 7, 7), 3.5, tone('live'))
+        p.restore()
+
+    def paintEvent(self, _):
+        spots = self.spots()
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            for name, spot in spots.items():
+                over = self.hover[name].x
+                self.item(p, name, spot, blend(tone('text_secondary'), tone('text'), over), 400)
+            if self.ink.drops:
+                self.ink.draw(p, glass.shape(self.ink.drops[-1][4], 23), tone('text'))
+            if self.now not in spots:
+                return
+            long = self.bottom.x - self.top.x
+            thin = min(5., abs(long - spots[self.now].height()) * .05)
+            mark = QRectF(9 + thin / 2, self.top.x, 66 - thin, max(8., long))
+            r = min(23., mark.height() / 2)
+            soft_shadow(p, mark, r, 4, 10, .16)
+            solid(p, mark, r, gradient(mark))
+            if self.hasFocus():
+                p.setPen(QPen(tone('track_on'), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(mark.adjusted(-2.5, -2.5, 2.5, 2.5), r + 2.5, r + 2.5)
+            p.setClipPath(glass.shape(mark, r))
+            for name, spot in spots.items():
+                if spot.intersects(mark):
+                    self.item(p, name, spot, tone('ink'), 600)
+            if self.ink.drops:
+                self.ink.draw(p, glass.shape(self.ink.drops[-1][4], 23), tone('ink'))
+
+
+# ---- 换颜色 ----
+
+@lru_cache(maxsize=8)
+def preview(name, night, w, h, dpr):
+    """一套颜色的小样：底、一条导航、几块玻璃。"""
+    colors = style.TOKENS[name, night]
+    picture = QPixmap(round(w * dpr), round(h * dpr))
+    picture.setDevicePixelRatio(dpr)
+    sky = glass.sky.__wrapped__(w, h, dpr, name, night)
+    body = QColor(255, 255, 255, (34 if name == glass.PLAIN else 46) if night else (0 if name == glass.PLAIN else 150))
+    if name == glass.PLAIN and not night:
+        body = QColor('#e9ecf4')
+    with QPainter(picture) as p:
+        p.setRenderHints(SMOOTH)
+        p.drawPixmap(QRectF(0, 0, w, h), sky, QRectF(sky.rect()))
+        solid(p, QRectF(8, 9, 13, h - 18), 6.5, body)
+        solid(p, QRectF(10, 11, 9, 9), 4, QColor(colors['pill']))
+        solid(p, QRectF(29, 12, 34, 5), 2.5, QColor(colors['text']))
+        for i in range(4):
+            box = QRectF(29 + 49 * (i % 2), 25 + 23 * (i // 2), 43, 18)
+            solid(p, box, 8, body)
+            if not i:
+                solid(p, box, 8, QColor(255, 255, 255, 40 if night else 150))
+                solid(p, QRectF(box.right() - 13, box.top() + 5, 8, 8), 4, QColor(colors['track_on']))
+    return picture
+
+
+class Looks(Menu):
+    """四套颜色。点了就换，小窗留着，方便挨个比。"""
+
+    W, H, GAP = 134, 76, 12
+
+    def __init__(self, anchor):
+        super().__init__(anchor, [name for name, _, _ in glass.SETS], self.which())
+        self.lift = [Spring(0, LIGHT, heard=[self.update]) for _ in glass.SETS]
+
+    @staticmethod
+    def which():
+        now = glass.state['set'], glass.dark()
+        return next(i for i, (_, name, night) in enumerate(glass.SETS) if (name, night) == now)
+
+    def popup(self):
+        win = self.parentWidget()
+        w, h = 2 * self.W + 3 * self.GAP, 2 * (self.H + 28) + 2 * self.GAP - 4
+        spot = QRect(self.anchor.mapTo(win, QPoint()), self.anchor.size())
+        x, y = min(spot.right() + 60, win.width() - 14) - w, spot.bottom() + 9
+        self.origin, self.way = QPointF(spot.center().x() - x, 0), 1
+        self.box = QRectF(self.EDGE, self.EDGE, w, h)
+        self.place = QRect(int(x), int(y), w, h)
+        self.frost = behind(win, self.place)
+        self.setGeometry(self.place.adjusted(-self.EDGE, -self.EDGE, self.EDGE, self.EDGE))
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.PopupFocusReason)
+        self._open(True)
+
+    def cells(self):
+        at = self.box.topLeft() + QPointF(self.GAP, self.GAP)
+        return [QRectF(at.x() + (self.W + self.GAP) * (i % 2), at.y() + (self.H + 28) * (i // 2), self.W, self.H)
+                for i in range(4)]
+
+    def _hit(self, pos):
+        return next((i for i, cell in enumerate(self.cells()) if cell.adjusted(0, 0, 0, 24).contains(pos)), -1)
+
+    def _hover(self, i, animate=True):
+        if i != self.over:
+            self.over = i
+            for n, lift in enumerate(self.lift):
+                lift.aim(n == i)
+
+    def mousePressEvent(self, event):
+        i = self._hit(event.position())
+        if i >= 0:
+            self.ink.start(event.position(), self.cells()[i])
+        if not self.box.contains(event.position()):
+            self.close()
+
+    def _choose(self, i):
+        if i < 0 or i == self.current:
+            return
+        self.current = i
+        spot = QPointF(self.pos()) + (self.cells()[i].center() if self.over != i else
+                                      QPointF(self.mapFromGlobal(self.cursor().pos())))
+        repaint(self.parentWidget(), *glass.SETS[i][1:], spot, self)
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_Up: -2, Qt.Key_Down: 2}.get(event.key())
+        if step:
+            self._choose((self.current + step) % 4)
+        else:
+            super().keyPressEvent(event)
+
+    def again(self):
+        """颜色换了，背后的毛玻璃跟着换。"""
+        self.setUpdatesEnabled(False)
+        self.hide()
+        self.frost = behind(self.parentWidget(), self.place)
+        self.show()
+        self.setUpdatesEnabled(True)
+
+    def paintEvent(self, _):
+        x, dpr, box = self.grow.x, self.devicePixelRatioF(), self.box
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            p.setOpacity(cut(x * 1.6))
+            at = box.topLeft() + self.origin
+            s = mix(.86, 1, x)
+            p.translate(at.x(), at.y() - (1 - x) * 12)
+            p.scale(s, s)
+            p.translate(-at)
+            path = glass.shape(box, 26)
+            frosted(p, path, box, self.frost)
+            p.setBrush(QColor(*VEIL[glass.state['set'], glass.dark()]))
+            p.drawPath(path)
+            glass.plate(p, box, 'window', dpr, radius=26)
+            for i, (cell, (word, name, night)) in enumerate(zip(self.cells(), glass.SETS)):
+                p.save()
+                s = 1 + .025 * self.lift[i].x
+                p.translate(cell.center())
+                p.scale(s, s)
+                p.translate(-cell.center())
+                soft_shadow(p, cell, 17, 3, 8, .14 + .10 * self.lift[i].x)
+                shape = glass.shape(cell, 17)
+                p.setClipPath(shape)
+                p.drawPixmap(cell.topLeft(), preview(name, night, self.W, self.H, dpr))
+                if self.ink.drops and self.ink.drops[-1][4] == cell:
+                    self.ink.draw(p, shape, QColor('#ffffff' if night else '#3f48b4'), .18)
+                p.setClipping(False)
+                p.setBrush(Qt.NoBrush)
+                on = i == self.current
+                p.setPen(QPen(tone('track_on') if on else tone('edge'), 2 if on else 1))
+                p.drawRoundedRect(cell.adjusted(-1, -1, 1, 1) if on else cell.adjusted(.5, .5, -.5, -.5), 17, 17)
+                p.restore()
+                p.setFont(font(12.5, 600 if on else 400))
+                p.setPen(tone('text' if on else 'text_secondary'))
+                p.drawText(QRectF(cell.left() + 3, cell.bottom() + 4, 90, 20), Qt.AlignLeft | Qt.AlignVCenter, word)
+                if on:
+                    symbol(p, 'tick', tone('track_on'), 14, cell.right() - 11, cell.bottom() + 14, dpr)
+
+
+class Cover(QWidget):
+    """换颜色时盖在最上面：旧画面上开一个圆，新画面从里面铺开。"""
+
+    def __init__(self, win, before, after, at):
+        super().__init__(win)
+        self.win, self.before, self.after, self.at = win, before, after, at
+        self.reach = hypot(max(at.x(), win.width() - at.x()), max(at.y(), win.height() - at.y())) + 4
+        self.s = Spring(0, (.45, 1.), .002, [self.step])
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setGeometry(win.rect())
+        self.show()
+        self.raise_()
+        self.s.aim(1)
+
+    def step(self):
+        self.stop() if self.s.x > .996 else self.update()
+
+    def stop(self):
+        if self.win.cover is self:
+            self.win.cover = None
+        clock.moving.pop(self.s, None)
+        self.s.heard = []
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, _):
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            p.drawPixmap(0, 0, self.before)
+            hole, r = QPainterPath(), self.reach * self.s.x
+            hole.addEllipse(self.at, r, r)
+            p.setClipPath(hole)
+            p.drawPixmap(0, 0, self.after)
+
+
+def repaint(win, name, night, at, menu=None):
+    """换成四套里的一套，从点的地方铺开。途中再点，就从当时的画面接着来。"""
+    show = animations() and win.isVisible()
+    before = win.grab() if show else None
+    if win.cover is not None:
+        win.cover.stop()
+    style.choose(name, night)
+    if menu is not None:
+        menu.again()
+    if show:
+        win.cover = Cover(win, before, win.grab(), QPointF(at))
+
+
+class LookButton(QAbstractButton):
+    """题头上的「外观」。"""
+
+    def __init__(self, win):
+        super().__init__(win.title_bar)
+        self.win, self.menu = win, None
+        self.setFixedSize(38, 34)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName('外观')
+        self.setToolTip('外观')
+        self.over = Spring(0, LIGHT, heard=[self.update])
+        self.clicked.connect(self.open)
+
+    def open(self):
+        if self.menu is not None and self.menu.opened:
+            return self.menu.close()
+        self.menu = Looks(self)
+        self.menu.destroyed.connect(self.forget)
+        self.menu.popup()
+
+    def forget(self, *_):
+        self.menu = None
+
+    def enterEvent(self, _):
+        self.over.aim(1)
+
+    def leaveEvent(self, _):
+        self.over.aim(0)
+
+    def paintEvent(self, _):
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            p.setOpacity(cut(self.over.x))
+            solid(p, QRectF(self.rect()), 12, tone('tile'))
+            p.setOpacity(1)
+            color = blend(tone('text_secondary'), tone('text'), self.over.x)
+            symbol(p, 'half', color, 17, 19, 17, self.devicePixelRatioF())
+            if self.hasFocus():
+                p.setPen(QPen(tone('track_on'), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, 11)
+
+
+# ---- 题头 ----
+
+class Capsules:
+    """题头上几个按钮垫的胶囊玻璃。画在窗口上，影子才不会被按钮自己的方框切断。"""
+
+    def __init__(self, win):
+        self.win, self.all = win, []
+
+    def add(self, widget):
+        over, ink = Spring(0, LIGHT, heard=[self.update]), Ink(widget)
+        self.all.append((widget, over))
+
+        def event(_, event):
+            kind = event.type()
+            if kind == QEvent.Enter:
+                over.aim(1)
+            elif kind == QEvent.Leave:
+                over.aim(0)
+            elif kind == QEvent.MouseButtonPress:
+                ink.start(event.position())
+            elif kind == QEvent.MouseButtonRelease:
+                ink.end()
+            elif kind in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide):
+                self.update()
+            elif kind == QEvent.Paint and ink.drops:
+                with QPainter(widget) as p:
+                    p.setRenderHints(SMOOTH)
+                    ink.draw(p, glass.shape(QRectF(widget.rect()), 17), tone('text'))
+
+        watch(widget, event)
+
+    def update(self):
+        self.win.update(0, 0, self.win.width(), 116)
+
+    def draw(self, p):
+        for widget, over in self.all:
+            if widget.isVisible() and widget.width() > 8:
+                rect = QRectF(widget.mapTo(self.win, QPoint()), widget.size())
+                glass.plate(p, rect, 'pill', self.win.devicePixelRatioF(), radius=17, lit=.4 * over.x)
+
+
+def portrait(win):
+    """题头最左边是软件自己的头像，按当前屏幕的清晰度画。"""
+    label = win.title_bar.icon_label
+
+    def paint(_, event):
+        if event.type() == QEvent.Paint:
+            with QPainter(label) as p:
+                p.drawPixmap(0, 0, win.windowIcon().pixmap(label.size(), label.devicePixelRatioF()))
+            return True
+
+    label.setFixedSize(36, 36)
+    watch(label, paint)
+
+
+def header(win):
+    """品牌、版本、连接状态、正在运行、启动、外观、窗口按钮，都放进一行题头。"""
+    bar, title = win.run_bar, win.title_bar
+    row = title.layout()
+    title.setFixedHeight(64)
+    row.setContentsMargins(22, 0, 14, 0)
+    row.setSpacing(12)
+    for at, stretch in ((3, 0), (4, 1), (5, 0)):
+        row.setStretch(at, stretch)
+    title.title_label.setObjectName('brand')
+    title.badge_label.setMaximumWidth(96)
+    title.badge_label.setToolTip(title.badge_label.text())
+    portrait(win)
+    row.insertWidget(6, LookButton(win))
+    for button in (title.minimize_button, title.maximize_button, title.close_button):
+        button.setFixedSize(38, 34)
+
+    bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    title.content.addWidget(bar)
+    line = bar.layout()
+    line.setContentsMargins(8, 0, 0, 0)
+    line.setSpacing(9)
+    pill, live, launch = bar.connection_pill, bar.cancel_task_button, bar.executor_button
+    pill.setFixedHeight(34)
+    pill.layout().setSpacing(9)
+    pill.layout().setContentsMargins(15, 0, 13, 0)
+    launch.setFixedHeight(34)
+    launch.setObjectName('launch')
+    bar.message_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    line.setStretchFactor(bar.message_label, 3)
+    # 「正在运行」紧跟在连接状态后面，点它就停
+    line.removeWidget(live)
+    line.insertWidget(1, live)
+    live.setObjectName('live')
+    live.set_icon(None)
+    live.setToolTip('点击停止当前任务')
+    live.setFixedHeight(34)
+    dot = QLabel()
+    dot.setFixedSize(16, 16)
+    live.layout().insertWidget(0, dot)
+    live.layout().addWidget(bar.task_label)
+    live.layout().addWidget(bar.elapsed_label)
+    live.layout().setContentsMargins(13, 0, 15, 0)
+    live.layout().setSpacing(9)
+    pill.dot.setFixedSize(16, 16)
+
+    def dots(label, event):
+        if event.type() == QEvent.Paint:
+            on = label is dot
+            with QPainter(label) as p:
+                p.setRenderHints(SMOOTH)
+                solid(p, QRectF(0, 0, 16, 16), 8, tone('live_soft' if on else 'ok_soft' if pill.connected else 'tile'))
+                solid(p, QRectF(4, 4, 8, 8), 4, tone('live' if on else 'success' if pill.connected else 'text_tertiary'))
+            return True
+
+    for label in (dot, pill.dot):
+        watch(label, dots)
+    win.capsules = Capsules(win)
+    for widget in (pill, live, launch):
+        win.capsules.add(widget)
+
+    def fit():
+        """「正在运行」从连接状态旁边长出来，做完再收回去。"""
+        x = cut(bar.grow.x)
+        live.setVisible(bar.grow.to == 1 or x > .02)
+        live.setMaximumWidth(16777215 if x == 1 else max(1, round(live.sizeHint().width() * x)))
+
+    bar.grow = Spring(0, SLIDE, .002, [fit])
+    bar.timer.stop()
+
+    def seen(_, event):
+        if event.type() == QEvent.Hide:
+            bar.timer.stop()
+        elif event.type() == QEvent.Show:
+            bar.refresh()
+
+    watch(bar, seen)
+    bar.live = live
+    bar.refresh()
+
+
+def status(bar):
+    """框架刷新运行条之后，换成题头里的说法。没有任务时不留计时器。"""
+    from ok import og
+    from ok.ui.qt.shell.run_bar import format_elapsed
+    from ok.ui.qt.tasks.tasks_page import display_name
+
+    if not hasattr(bar, 'live'):
+        return
+    state, pill, button = bar._state, bar.connection_pill, bar.executor_button
+    device = (og.device_manager and og.device_manager.get_preferred_device()) or {}
+    pill.connected = bool(device.get('connected'))
+    pill.name_label.setText('正在连接' if state.starting else '游戏已连接' if pill.connected else '游戏未打开')
+    pill.capture_chip.hide()
+    pill.interaction_chip.hide()
+    pill.resolution_label.setText(str(device.get('resolution') or '').replace('x', '×'))
+    pill.resolution_label.setVisible(bool(pill.connected and device.get('resolution')))
+    bar.ring.hide()
+    task = state.task
+    if not task and state.button == 'pause' and not state.message and og.executor.active_trigger_task_count():
+        current = og.executor.current_task
+        task = current if current and current.running else None
+    button.set_variant('secondary')
+    button.set_icon(None)
+    button.set_hint('')
+    button.setText(state.button_text.replace('启动 ', '启动'))
+    button.setVisible(task is None)
+    bar.message_label.setToolTip(state.message)
+    if task:
+        bar.task_label.setText(display_name(task))
+        bar.elapsed_label.setText(format_elapsed(time() - task.start_time) if task.start_time else '00:00')
+    bar.task_label.setVisible(task is not None or bar.grow.x > .02)
+    bar.elapsed_label.setVisible(task is not None or bar.grow.x > .02)
+    if bar.grow.to != bool(task):
+        bar.grow.aim(bool(task)) if bar.isVisible() else bar.grow.jump(bool(task))
+    else:
+        bar.live.setVisible(bool(task) or bar.grow.x > .02)
+    if (task or state.starting) and bar.isVisible() and not bar.window().isMinimized():
+        if not bar.timer.isActive():
+            bar.timer.start()
+    else:
+        bar.timer.stop()
+
+
+def window_button(button, _event):
+    """最小化、最大化、关闭。"""
+    from ok.ui.qt.kit.icons import icon as kit_icon
+    from PySide6.QtCore import QSize
+    if not hasattr(button, 'over'):
+        button.over = Spring(0, LIGHT, heard=[button.update])
+    hot, shut = button.underMouse() or button._native_hover, button.kind == 'close'
+    if button.over.to != hot:
+        button.over.aim(hot)
+    x, rect = cut(button.over.x), QRectF(button.rect())
+    with QPainter(button) as p:
+        p.setRenderHints(SMOOTH)
+        p.setOpacity(x * (.7 if button.isDown() else 1))
+        solid(p, rect, 12, tone('bad_soft' if shut else 'tile'))
+        p.setOpacity(1)
+        color = blend(tone('text_secondary'), tone('danger' if shut else 'text'), x)
+        image = kit_icon(button._icon_name, color.name(), 1.5).pixmap(QSize(14, 14), button.devicePixelRatioF())
+        p.drawPixmap(QPointF((rect.width() - 14) / 2, (rect.height() - 14) / 2), image)
+
+
+# ---- 接到主窗口上 ----
+
+def dress(win):
+    """题头、导航和底都换成新的。中途出错由调用者 undress。"""
+    win.cover = None
+    win.stack.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+    nav, body = win.navigation, win.body.layout()
+    pages = body.itemAt(body.count() - 1).layout()
+    win.dock = dock = Dock(win)
+    header(win)
+    pages.replaceWidget(nav, dock)
+    nav.hide()
+    pages.setSpacing(16)
+    pages.setContentsMargins(20, 4, 20, 20)
+    badge = nav.set_badge
+
+    def marked(key, on):
+        badge(key, on)
+        dock.mark(key, on)
+
+    nav.set_badge = marked
+    win.ground = ground = Ground(win)
+    win.look_paint = ground.draw
+
+    def paint(_, event):
+        kind = event.type()
+        if kind == QEvent.Resize:
+            if ground.picture:
+                ground.wait.start()
+            if win.cover is not None:
+                win.cover.stop()
+        elif kind == QEvent.WindowStateChange:
+            win.run_bar.refresh()
+        elif kind == QEvent.Paint:
+            with QPainter(win) as p:
+                p.setRenderHints(SMOOTH)
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.fillRect(win.rect(), tone('window'))
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                ground.draw(p)
+                win.capsules.draw(p)
+            return True
+
+    win.look_eye = watch(win, paint)
+    win.stack.currentChanged.connect(lambda _: ground.turn())
+    turned(win)
+    ground.turn()
+    trial = QPixmap(8, 8)  # 先画一遍，画不出来就当作没接上
+    with QPainter(trial) as p:
+        ground.draw(p)
+    dock.grab()
+
+
+def undress(win):
+    """换回框架原来的题头、运行条和导航。"""
+    from ok.ui.qt.kit.theme import set_style_property
+    from ok.ui.qt.kit.window import TitleBar
+    from ok.ui.qt.shell.run_bar import RunBar
+    from ok.ui.qt.kit.feedback import set_toast_anchor
+    if hasattr(win, 'look_eye'):
+        win.removeEventFilter(win.look_eye)
+    for name in ('look_paint', 'ground', 'cover', 'capsules'):
+        win.__dict__.pop(name, None)
+    nav, body = win.navigation, win.body.layout()
+    nav.__dict__.pop('set_badge', None)
+    pages = body.itemAt(body.count() - 1).layout()
+    dock = win.__dict__.pop('dock', None)
+    if dock is not None:
+        pages.removeWidget(dock)
+        dock.hide()
+        dock.deleteLater()
+    if pages.indexOf(nav) < 0:
+        pages.insertWidget(0, nav)
+    nav.show()
+    pages.setSpacing(0)
+    pages.setContentsMargins(0, 0, 0, 0)
+    old, bar = win.title_bar, win.run_bar
+    bar.dispose()
+    title = win.title_bar = TitleBar(win)
+    set_style_property(title, 'fused', True)
+    title.set_title(old.title_label.text())
+    title.set_badge(old.badge_label.text())
+    title.set_icon(win.windowIcon())
+    win.layout().insertWidget(0, title)
+    theme.install(title)
+    win.run_bar = RunBar(win.exit_event)
+    body.insertWidget(0, win.run_bar)
+    set_toast_anchor(win, title, gap=0)
+    for widget in (bar, old):
+        widget.hide()
+        widget.deleteLater()
+
+
+def turned(win):
+    """页面增减、换页之后，导航跟上，滚动条提示补上。"""
+    if not hasattr(win, 'dock'):
+        return
+    win.dock.sync()
+    page = win.stack.currentWidget()
+    if page is not None and not hasattr(page, 'desk'):
+        for area in page.findChildren(QAbstractScrollArea):
+            if not area.property('scrollHint'):
+                area.setProperty('scrollHint', True)
+                scroll_hint(area)
+
+
+def scroll_hint(area):
+    """滚动条只在鼠标移上来或正在滚动时出现。"""
+    from ok.ui.qt.kit.theme import set_style_property
+    timer = QTimer(area, singleShot=True, interval=650)
+    bars = area.verticalScrollBar(), area.horizontalScrollBar()
+
+    def update():
+        on = area.underMouse() or timer.isActive()
+        for bar in bars:
+            if bool(bar.property('active')) != on:
+                set_style_property(bar, 'active', on)
+
+    def scroll():
+        if area.isVisible():
+            timer.start()
+            update()
+
+    timer.timeout.connect(update)
+    for bar in bars:
+        bar.valueChanged.connect(scroll)
+    watch(area, lambda _, e: update() if e.type() in (QEvent.Enter, QEvent.Leave) else None)
+
+
+# ---- 换页 ----
+
+def shot(widget):
+    ratio = widget.devicePixelRatioF()
+    image = QPixmap(widget.size() * ratio)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.transparent)
+    widget.render(image, QPoint(), QRegion(), QWidget.DrawChildren)
+    return image
+
+
+class Flow(QWidget):
+    """换页时盖在页面上：旧的一页很快淡掉，新的一页从走向的那一侧滑进来。点得再快也只看最后一次。"""
+
+    def __init__(self, stack, old, way):
+        super().__init__(stack)
+        self.stack, self.old, self.way, self.new = stack, old, way, shot(stack.currentWidget())
+        self.s, self.gone = Spring(0, PAGE, .002, [self.step]), Spring(1, OUT, .01, [self.update])
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setGeometry(stack.rect())
+        self.show()
+        self.raise_()
+        self.gone.aim(0)
+        self.s.aim(1)
+
+    def step(self):
+        self.stop() if self.s.x == 1 and not self.s.v else self.update()
+
+    def stop(self):
+        for spring in (self.s, self.gone):
+            clock.moving.pop(spring, None)
+            spring.heard = []
+        if self.stack.flow is self:
+            self.stack.flow = None
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, _):
+        win, x = self.window(), self.s.x
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            at = self.mapTo(win, QPoint())
+            p.save()
+            p.translate(-at)
+            win.look_paint(p)
+            p.restore()
+            if self.old is not None and self.gone.x > .01:
+                p.setOpacity(cut(self.gone.x))
+                p.drawPixmap(QPointF(0, -10 * self.way * (1 - self.gone.x)), self.old)
+            p.setOpacity(cut(x * 1.25))
+            p.drawPixmap(QPointF(0, 18 * self.way * (1 - x)), self.new)
+
+
+def main_stack(stack):
+    win = stack.window()
+    return hasattr(win, 'look_paint') and stack is getattr(win, 'stack', None)
+
+
+def set_index(original):
+    def run(stack, index):
+        if main_stack(stack) and stack.isVisible() and index != stack.currentIndex() and animations():
+            flow, page = getattr(stack, 'flow', None), stack.currentWidget()
+            stack.leaving = flow.grab() if flow else shot(page) if page else None
+        original(stack, index)
+    return run
+
+
+def enter(original):
+    def run(stack, sign):
+        if not main_stack(stack):
+            return original(stack, sign)
+        page, old, stack.leaving = stack.currentWidget(), getattr(stack, 'leaving', None), None
+        if page is None or not stack.isVisible() or page.property('skip_transition') or not animations():
+            return
+        names, keys = stack.window().dock.names, stack.window().dock.keys
+        now = next((n for n, key in keys.items() if key == page.objectName()), '更多')
+        before = stack.window().dock.now
+        way = 1 if before not in names or now not in names or names.index(now) >= names.index(before) else -1
+        stack.flow = Flow(stack, old, way)
+    return run
+
+
+def settle(original):
+    def run(stack):
+        flow = getattr(stack, 'flow', None)
+        if flow is not None:
+            flow.stop()
+        original(stack)
+    return run
+
+
+# ---- 框架自带的控件 ----
+
+class Slide:
+    """分段控件里的亮块，接替框架的 SlidingIndicator。"""
+
+    def __init__(self, host):
+        self.host, self.target = host, None
+        self.a, self.b = (Spring(0, LEAD, .05, [host.update]) for _ in 'ab')
+
+    def item(self):
+        return self.target
+
+    def is_animating(self):
+        return self.a in clock.moving or self.b in clock.moving
+
+    def set_item(self, item, animate=True):
+        if item is self.target:
+            return
+        jump = not animate or self.target is None or item is None or not self.host.isVisible()
+        self.target = item
+        if item is None:
+            return self.host.update()
+        box = item.geometry()
+        left, right = box.left(), box.right() + 1
+        if jump:
+            self.a.jump(left)
+            self.b.jump(right)
+        else:
+            ahead = left > self.a.to
+            self.a.aim(left, TRAIL if ahead else LEAD)
+            self.b.aim(right, LEAD if ahead else TRAIL)
+
+    def rect(self):
+        return None
+
+    def draw(self):
+        item = self.target
+        if item is None or not item.isVisibleTo(self.host):
+            return
+        box = item.geometry()
+        if not self.is_animating():
+            for spring, x in ((self.a, box.left()), (self.b, box.right() + 1)):
+                spring.x = spring.to = float(x)
+        elif self.b.to != box.right() + 1 or self.a.to != box.left():
+            self.a.aim(box.left())
+            self.b.aim(box.right() + 1)
+        mark = QRectF(self.a.x, box.top(), max(4., self.b.x - self.a.x), box.height())
+        with QPainter(self.host) as p:
+            p.setRenderHints(SMOOTH)
+            r = min(mark.width(), mark.height()) / 2
+            soft_shadow(p, mark, r, 2, 5, .12)
+            solid(p, mark, r, gradient(mark))
+
+
+def segments(strip):
+    if strip._look == 'pill':
+        strip._indicator = Slide(strip)
+
+
+def strip_paint(original):
+    def paint(strip, event):
+        original(strip, event)
+        if isinstance(strip._indicator, Slide):
+            strip._indicator.draw()
+    return paint
+
+
+def switch_paint(button, _event):
+    s = button.__dict__.get('slide')
+    if s is None:
+        s = button.slide = Spring(button.isChecked(), (.32, .74), heard=[button.update])
+    if s.to != button.isChecked() and s not in clock.moving:
+        s.x = s.to = float(button.isChecked())
+    with QPainter(button) as p:
+        p.setRenderHints(SMOOTH)
+        p.setOpacity(1 if button.isEnabled() else .45)
+        draw_switch(p, 0, 0, s.x, 1. if button.isDown() else 0.)
+        if button.hasFocus() and button._keyboard_focus:
+            p.setPen(QPen(tone('link'), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(.75, .75, 40.5, 23.5), 11.75, 11.75)
+
+
+def switch_slide(button, checked):
+    s = button.__dict__.get('slide')
+    if s is not None:
+        s.aim(checked) if button.isVisible() else s.jump(checked)
+    button.update()
+
+
+def button_ink(button):
+    button.ink = Ink(button)
+    button.setProperty('short', button.maximumHeight() < 34)  # 矮的按钮用小一点的圆角
+    button.pressed.connect(lambda: button.ink.start(button.mapFromGlobal(button.cursor().pos()) if button.underMouse()
+                                                    else QPointF(button.rect().center())))
+    button.released.connect(lambda: button.ink.end())
+
+
+def button_paint(original):
+    """按下时从手指那一点散开水波。"""
+    def paint(button, event):
+        original(button, event)
+        if getattr(button, 'ink', None) and button.ink.drops:
+            with QPainter(button) as p:
+                p.setRenderHints(SMOOTH)
+                rect = QRectF(button.rect())
+                main = button.variant == 'primary'
+                button.ink.draw(p, glass.shape(rect, min(17., rect.height() / 2)), tone('on_go' if main else 'text'), .12)
+    return paint
+
+
+def popup(original):
+    def show(combo):
+        combo._popup_animation.setDuration(180 if animations() else 0)
+        original(combo)
+    return show
+
+
+# ---- 其他页面 ----
+
+def placeholder(parent, name, text):
+    """空着的时候放一个图标和一句话。"""
+    layout = QVBoxLayout(parent)
+    layout.setAlignment(Qt.AlignCenter)
+    layout.setSpacing(14)
+    mark = QLabel()
+    mark.setFixedSize(56, 56)
+
+    def draw(label, event):
+        if event.type() == QEvent.Paint:
+            with QPainter(label) as p:
+                p.setRenderHints(SMOOTH)
+                tile(p, QRectF(label.rect()), 20, name, 26, 0, label.devicePixelRatioF())
+            return True
+
+    watch(mark, draw)
+    words = QLabel(text)
+    words.setProperty('role', 'secondary')
+    layout.addWidget(mark, 0, Qt.AlignCenter)
+    layout.addWidget(words, 0, Qt.AlignCenter)
+    return mark, words
+
+
+def logs(page):
+    page.layout().setContentsMargins(28, 22, 28, 22)
+    page.level_combo.setFixedWidth(124)
+    empty = placeholder(page.view.viewport(), 'log', '运行助手后，日志会显示在这里。')
+
+    def refresh():
+        for widget in empty:
+            widget.setVisible(page.view.document().isEmpty() and not page.is_filtered())
+
+    page.view.textChanged.connect(refresh)
+    refresh()
+
+
+def diagnosis(page):
+    view = page.view
+    view.setMinimumWidth(200)
+    page.empty = placeholder(view, 'poster', view.placeholder)
+    view.placeholder = ''
+
+
+def diagnosis_pick(page):
+    for widget in getattr(page, 'empty', ()):
+        widget.setVisible(page.current_shot() is None)
+
+
+def screenshot(original):
+    def paint(view, event):
+        if view.placeholder or view.image_size():
+            original(view, event)
+    return paint
+
+
+def notification(page):
+    if page.section.title_label.text() == 'Notification':
+        page.section.title_label.setText('通知')
+
+
+def appearance(page):
+    """「窗口材质」在新界面里不起作用，这一行改成选底色。"""
+    from ok.ui.qt.kit import TabStrip
+    from ok.ui.qt.kit.cards import SettingRow
+    old = getattr(page, 'backdrop_tabs', None)
+    row = old.parentWidget() if old is not None else None
+    tabs = TabStrip()
+    for name, text in ((glass.PLAIN, '纯色'), (glass.BLEND, '渐变')):
+        tabs.add_tab(name, text)
+    tabs.set_current(glass.state['set'])
+    if isinstance(row, SettingRow):
+        row.title_label.setText('背景')
+        row.description_label.setText('纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。')
+        row.set_control(tabs)
+    else:
+        page.theme_tabs.parentWidget().parentWidget().parentWidget().add_row(
+            SettingRow('背景', '纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。', tabs, control_width=360))
+    page.base_tabs = tabs
+
+    def pick(name):
+        if name != glass.state['set']:
+            win = page.window()
+            repaint(win, name, glass.dark(), tabs.mapTo(win, tabs.rect().center()))
+
+    def follow():
+        from ok.ui.qt.common.config import cfg
+        tabs.set_current(glass.state['set'])
+        page.theme_tabs.set_current(cfg.theme_mode)
+
+    tabs.current_changed.connect(pick)
+    theme.changed.connect(follow)
+
+
+def file_updates(page):
+    """日志文件和截图目录有变化时才刷新，不用每秒去看一次。"""
+    from pathlib import Path
+    from PySide6.QtCore import QFileSystemWatcher
+    from ok.ui.qt.shell import diagnostics
+
+    page.timer.stop()
+    if hasattr(page, 'files'):
+        return
+    log = getattr(page, 'log_file', None)
+    location = log or diagnostics.screenshot_folder()
+    if not location:
+        return
+    path = Path(location)
+    page.files = QFileSystemWatcher(page)
+
+    def changed(*args):
+        watched = page.files.files() + page.files.directories()
+        for target in (path.parent, path):
+            if target.exists() and str(target) not in watched:
+                page.files.addPath(str(target))
+        if args and page.isVisible():
+            page.poll() if log else page.refresh()
+
+    page.files.fileChanged.connect(changed)
+    page.files.directoryChanged.connect(changed)
+    changed()
+
+
+def patches():
+    """要改框架的哪些地方：(换掉, 所属, 名字, 怎么换)，(之后再做, 所属, 名字, 做什么)。"""
+    from ok.ui.qt.debug.diagnosis_page import DiagnosisPage, ScreenshotView
+    from ok.ui.qt.kit.buttons import Button
+    from ok.ui.qt.kit.inputs import ComboBox
+    from ok.ui.qt.kit.motion import AnimatedStackedWidget
+    from ok.ui.qt.kit.switch import Switch
+    from ok.ui.qt.kit.tabs import TabStrip
+    from ok.ui.qt.kit.window import ContentLayer, WindowButton
+    from ok.ui.qt.settings.GlobalConfigTab import GlobalConfigTab
+    from ok.ui.qt.settings.settings_page import SettingsPage
+    from ok.ui.qt.shell.log_page import LogPage
+    from ok.ui.qt.shell.run_bar import RunBar
+    change = [
+        (ContentLayer, 'paintEvent', lambda _: lambda layer, event: None),
+        (WindowButton, 'paintEvent', lambda _: window_button),
+        (AnimatedStackedWidget, 'setCurrentIndex', set_index),
+        (AnimatedStackedWidget, '_enter', enter),
+        (AnimatedStackedWidget, '_settle', settle),
+        (Switch, 'HEIGHT', lambda _: 25),
+        (Switch, 'paintEvent', lambda _: switch_paint),
+        (Switch, '_animate', lambda _: switch_slide),
+        (TabStrip, 'paintEvent', strip_paint),
+        (Button, 'paintEvent', button_paint),
+        (ComboBox, 'showPopup', popup),
+        (ScreenshotView, 'paintEvent', screenshot)]
+    after = [
+        (RunBar, 'refresh', status), (TabStrip, '__init__', segments), (Button, '__init__', button_ink),
+        (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
+        (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),
+        (LogPage, 'showEvent', file_updates), (DiagnosisPage, 'showEvent', file_updates)]
+    from src.look import settings
+    more, later = settings.patches()
+    return change + more, after + later

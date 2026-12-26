@@ -210,6 +210,7 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=0).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, refresh_used=3).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=10).should_refresh)
+        self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=None).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=60, tickets=200).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '贪婪之口', '贵宾服务礼单'), free_left=1, cost=20, tickets=200, owned=('挥金如土',)).should_refresh)
         self.assertFalse(sr('纪念品', ('下行债券', '未识别', '贵宾服务礼单'), free_left=1).should_refresh)
@@ -250,11 +251,33 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
         self.assertTrue(sr('催化剂', ('斜长晶', '寒水方', '振钴华'), free_left=1, mode='伤害', preferred_track='普攻').should_refresh)
         self.assertTrue(sr('纪念品', ('守护吊坠', '祈梦之罟', '苦修之路'), free_left=1, mode='伤害').should_refresh)
         self.assertTrue(sr('礼宾卡', ('药用铃兰', '安神的草药', '加护之盾'), free_left=1, mode='伤害').should_refresh)
+        # 旧「自动使用免费刷新」迁移为「自动刷新三选一」= False（不直接转为付费授权）
+        ref_cfg = {'自动使用免费刷新': True}
+        ref_notes = hotel_policy.migrate_config(ref_cfg, ref_cfg)
+        self.assertIs(ref_cfg['自动刷新三选一'], False)
+        self.assertNotIn('自动使用免费刷新', ref_cfg)
+        self.assertTrue(ref_notes)
+        # 主控满 3 槽：优选同名重塑/熔铸/协战，无关新主控卡降权标记「主控满3槽」；三张全无关新主控卡触发刷新
+        full_lead = ('发烟硫', '斜长晶', '绿磷叶')
+        c_slot_reshape = hotel_strategy.choose_card_index(
+            '催化剂', ('云母铀', '寒水方', '发烟硫'), mode='伤害', owned=full_lead,
+        )
+        self.assertEqual(c_slot_reshape.matched_name, '发烟硫')
+        self.assertIn('可重塑↑', c_slot_reshape.reason)
+        self.assertLess(c_slot_reshape.scores[0], 25.0)
+        c_slot_assist = hotel_strategy.choose_card_index(
+            '催化剂', ('云母铀', '寒水方', '红玛瑙'), mode='伤害', owned=full_lead,
+        )
+        self.assertEqual(c_slot_assist.matched_name, '红玛瑙')
+        d_full = sr('催化剂', ('云母铀', '辰砂泥', '振钴华'), free_left=1, cost=20, tickets=200,
+                    mode='伤害', owned=full_lead)
+        self.assertTrue(d_full.should_refresh)
+        self.assertIn('满3槽', d_full.reason)
         # 达标好牌 -> 不刷
         self.assertFalse(sr('纪念品', ('守护吊坠', '饮鸩之鞭', '黄金壶'), free_left=1, mode='伤害').should_refresh)
         self.assertIn('前期凑牌中', hotel_strategy.owned_summary(('发烟硫', '开幕示威')))
         done_summary = hotel_strategy.owned_summary(('发烟硫', '熔融硫', '开幕鸣铳', '地窖陈酿', '授勋仪式', '黄金壶'))
-        self.assertIn('催2 / 礼3 / 纪1（核心已成型）', done_summary)
+        self.assertIn('催2(主控1/3) / 礼3 / 纪1（核心已成型）', done_summary)
         self.assertIn('发烟硫、熔融硫', done_summary)
 
     def test_current_privilege_names_and_exact_ocr(self):

@@ -95,8 +95,9 @@ class FakeExecutor:
         self.exit_event = Event()
 
     def _frame(self):
+        import numpy as np  # 任务取画面时会看一眼有没有弹窗，要给真的画面
         self._last_frame_time += 0.01
-        return SimpleNamespace(shape=(1080, 1920, 3))
+        return np.zeros((1080, 1920, 3), np.uint8)
 
 
 class FakeEstateRun:

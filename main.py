@@ -5,7 +5,7 @@ from pathlib import Path
 from src.config import config_from_env
 
 
-def create_app(config):
+def create_app(config, close=None):
     from pyappify import is_package_install
     if (not is_package_install() and not Path('.git').exists()
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
@@ -18,16 +18,20 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src import look
+    if look.wanted(config['config_folder']):  # 选了原版界面就完全不装
+        look.install()
     from src.template_scale import install as install_template_scale
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
-    config['global_configs'] = [ConfigOption(
+    config['global_configs'] = [look.option(), ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
-                       '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False},
+                       '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False, '失焦自动抢回焦点': False},
         config_description={
             '分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。',
             'F10 快捷开关常驻战斗': '默认关闭。开启后无前台任务时按 F10 一键开关常驻自动战斗。',
+            '失焦自动抢回焦点': '默认关闭。实验功能：弹窗短暂抢焦或遮挡时尝试拉回前台，并仍按现有恢复流程松键及重新识别画面；手动键鼠、光标偏移和 F10 仍立即停止。',
         },
         description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
@@ -37,7 +41,11 @@ def create_app(config):
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
-    app = OK(config)
+    if close is None:
+        app = OK(config)
+    else:
+        from src.startup import create
+        app = create(OK, config, close)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
@@ -142,7 +150,7 @@ def _consume_flag(argv, flag):
     return found
 
 
-def main():
+def main(close=None):
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
     if pyappify.is_package_install():
@@ -183,12 +191,23 @@ def main():
                 tasks = config['onetime_tasks']
                 tasks.insert(len(tasks) if combat or activities else 0, ['src.tasks.LauncherTask', 'LauncherTask'])
     if config:
-        create_app(config).start()
+        create_app(config, close).start()
+
+
+def launch():
+    # 在消费参数前分流。路径不支持时，框架会直接显示错误窗口。
+    folder = Path(__file__).resolve().parent
+    if (sys.platform == 'win32' and len(sys.argv) == 1 and not os.getenv('OK_SP_GAME_EXE', '').strip()
+            and str(folder).isascii()):
+        from src.startup import desktop
+        desktop(main, folder)
+    else:
+        main()
 
 
 if __name__ == '__main__':
     try:
-        main()
+        launch()
     except Exception as exc:
         import ctypes
         import traceback

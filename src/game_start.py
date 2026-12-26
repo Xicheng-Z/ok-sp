@@ -213,13 +213,56 @@ def _launcher_windows(*, include_hidden=False):
     return found, bool(unreadable)
 
 
-def _activate_launcher_window(target):
-    """尝试还原并前置已核验的官方启动器窗口。返回 'foreground' / 'shown' / 'reopen' / None。"""
+def focus_window(hwnd, *, restore=False):
+    """尝试将指定窗口置顶并切到前台；遇 Windows 前台锁时以 AttachThreadInput 回退一次。"""
     import pywintypes
     import win32api
     import win32con
     import win32gui
     import win32process
+
+    try:
+        win32gui.BringWindowToTop(hwnd)
+        win32gui.SetForegroundWindow(hwnd)
+    except pywintypes.error:
+        fg = win32gui.GetForegroundWindow()
+        cur_tid = win32api.GetCurrentThreadId()
+        fg_tid = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+        tgt_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+        attached_fg = False
+        attached_tgt = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                win32process.AttachThreadInput(cur_tid, fg_tid, True)
+                attached_fg = True
+            if tgt_tid and tgt_tid != cur_tid:
+                win32process.AttachThreadInput(cur_tid, tgt_tid, True)
+                attached_tgt = True
+            win32gui.BringWindowToTop(hwnd)
+            if restore:
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE if win32gui.IsIconic(hwnd) else win32con.SW_SHOW)
+            win32gui.SetForegroundWindow(hwnd)
+        except pywintypes.error:
+            pass
+        finally:
+            if attached_tgt:
+                try:
+                    win32process.AttachThreadInput(cur_tid, tgt_tid, False)
+                except pywintypes.error:
+                    pass
+            if attached_fg:
+                try:
+                    win32process.AttachThreadInput(cur_tid, fg_tid, False)
+                except pywintypes.error:
+                    pass
+    return win32gui.GetForegroundWindow() == hwnd
+
+
+def _activate_launcher_window(target):
+    """尝试还原并前置已核验的官方启动器窗口。返回 'foreground' / 'shown' / 'reopen' / None。"""
+    import pywintypes
+    import win32con
+    import win32gui
 
     hwnd = target.hwnd
     try:
@@ -235,40 +278,7 @@ def _activate_launcher_window(target):
             return 'reopen'
         if win32gui.GetForegroundWindow() == hwnd:
             return 'foreground'
-        try:
-            win32gui.BringWindowToTop(hwnd)
-            win32gui.SetForegroundWindow(hwnd)
-        except pywintypes.error:
-            fg = win32gui.GetForegroundWindow()
-            cur_tid = win32api.GetCurrentThreadId()
-            fg_tid = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
-            tgt_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
-            attached_fg = False
-            attached_tgt = False
-            try:
-                if fg_tid and fg_tid != cur_tid:
-                    win32process.AttachThreadInput(cur_tid, fg_tid, True)
-                    attached_fg = True
-                if tgt_tid and tgt_tid != cur_tid:
-                    win32process.AttachThreadInput(cur_tid, tgt_tid, True)
-                    attached_tgt = True
-                win32gui.BringWindowToTop(hwnd)
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE if win32gui.IsIconic(hwnd) else win32con.SW_SHOW)
-                win32gui.SetForegroundWindow(hwnd)
-            except pywintypes.error:
-                pass
-            finally:
-                if attached_tgt:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, tgt_tid, False)
-                    except pywintypes.error:
-                        pass
-                if attached_fg:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, fg_tid, False)
-                    except pywintypes.error:
-                        pass
-        return 'foreground' if win32gui.GetForegroundWindow() == hwnd else 'shown'
+        return 'foreground' if focus_window(hwnd, restore=True) else 'shown'
     except (AttributeError, OSError, pywintypes.error):
         return None
 

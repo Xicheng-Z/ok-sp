@@ -27,6 +27,8 @@ WEAPONS = pulls('3001', [('石中流火之谜', 46, True)], 3)
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6')
 class GachaPageTests(unittest.TestCase):
+    NEW = False  # 原版界面；下面的 NewLookTests 在新界面上把同一套要求再过一遍
+
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -66,6 +68,36 @@ class GachaPageTests(unittest.TestCase):
     def words(self, widget):
         from PySide6.QtWidgets import QLabel
         return [label.text() for label in widget.findChildren(QLabel)]
+
+    def drawn_words(self, widget):
+        """自画的部分没有标签可读，记下它画了哪些字。"""
+        from src.gacha import board
+        seen, write = [], board.write
+
+        def writing(painter, rect, text, *args, **kwargs):
+            seen.append(text)
+            return write(painter, rect, text, *args, **kwargs)
+        with patch.object(board, 'write', writing):
+            widget.grab()
+        return seen
+
+    def turn(self, tabs, key):
+        """换到分段里的另一格。新界面的是自画的，就真的点那一格。"""
+        if not self.NEW:
+            return tabs.set_current(key)
+        from PySide6.QtCore import QPointF
+        index = ('pool', 'list').count(key) ^ 1
+        self.click(tabs, QPointF((tabs.edges[index]+tabs.edges[index+1])/2, tabs.height()/2))
+        self.assertEqual(tabs.current, index)
+
+    def remove(self, page):
+        page._remove() if self.NEW else page.remove.click()  # 新界面收在「更多」里
+
+    def switch(self, page, uid):
+        if self.NEW:
+            page.account._choose(page.account.options.index(uid))
+        else:
+            page.account.setCurrentText(uid)
 
     def test_first_import_from_the_empty_page(self):
         go = threading.Event()
@@ -138,7 +170,7 @@ class GachaPageTests(unittest.TestCase):
         self.store.add('2', ROLES+WEAPONS)
         page = self.page()
         self.assertEqual((page.uid, self.cards(page)), ('2', ['限定角色', '限定武器']))
-        page.order.set_current('time')
+        self.turn(page.order, 'time')
         self.assertEqual(self.cards(page), ['最近出金'])
         times = [gold.time for _, gold in page.records._arrange(page.records.width())[1][0][2]]
         self.assertEqual((len(times), times), (4, sorted(times, reverse=True)))
@@ -147,30 +179,44 @@ class GachaPageTests(unittest.TestCase):
         page.pools.pick('1002')
         self.assertEqual(self.cards(page), ['常驻武器'])  # 没有记录也有一张卡片说明
         page.pools.pick('')
-        page.order.set_current('pool')
-        page.account.setCurrentText('1')
+        self.turn(page.order, 'pool')
+        self.switch(page, '1')
         self.assertEqual((page.uid, self.cards(page)), ('1', ['限定角色']))
         with patch('src.gacha.page.confirm', return_value=False):
-            page.remove.click()
+            self.remove(page)
         self.assertEqual(self.store.accounts(), ['2', '1'])
         with patch('src.gacha.page.confirm', return_value=True) as asked:
-            page.remove.click()
+            self.remove(page)
         self.assertTrue(asked.call_args.kwargs['danger'])
         self.assertEqual((self.store.accounts(), page.uid), (['2'], '2'))
         with patch('src.gacha.page.confirm', return_value=True), patch('src.gacha.records.Path.unlink', side_effect=PermissionError):
-            page.remove.click()  # 文件正被别的程序用着
+            self.remove(page)  # 文件正被别的程序用着
         self.assertEqual((self.store.accounts(), page.uid, page.what.text()), (['2'], '2', '这份记录没能删掉'))
 
     def test_a_click_on_a_five_star_shows_its_details(self):
         self.store.add('1', ROLES)
         page = self.page()
         for look in ('list', 'cards'):
-            page.look.set_current(look)
+            self.turn(page.look, look)
             seen = {}
             for rect, gold in page.records._arrange(page.records.width())[1][0][2]:
                 self.click(page.records, rect.center())
+                if self.NEW:  # 这一行自己展开，再点一次收回
+                    sheet = page.records.sheets[id(gold)]
+                    self.settle(lambda: sheet.grow.x > .99, 2)
+                    seen[gold.name] = self.drawn_words(sheet)
+                    self.click(sheet, sheet.rect().center())
+                    self.settle(lambda: not page.records.sheets, 2)
+                    self.assertEqual(page.records.sheets, {})
+                    continue
                 self.assertTrue(page.records.detail.isVisible())
                 seen[gold.name] = self.words(page.records.detail)
+            if self.NEW:
+                for word in ('灰姑娘', '限定角色 · UP', '超级保底 · 累计 100 抽', '海基（歪）', '62 抽', '38 抽'):
+                    self.assertIn(word, seen['灰姑娘'])
+                self.assertIn('UP 保底继续累计', seen['海基'])
+                self.assertNotIn('限定角色 · UP', seen['海基'])
+                continue
             self.assertEqual(seen['灰姑娘'][0:3:2], ['灰姑娘', '限定角色 · UP'])
             self.assertEqual(seen['灰姑娘'][-2:], ['超级保底 · 累计 100 抽', '海基 62 抽（歪）+ 灰姑娘 38 抽'])
             self.assertEqual(seen['海基'][-1], 'UP 保底继续累计')
@@ -182,6 +228,19 @@ class GachaPageTests(unittest.TestCase):
         from ok.ui.qt.kit.dialogs import Dialog
         self.store.add('1', ROLES+WEAPONS)
         page = self.page()
+        if self.NEW:  # 总览自己往下展开
+            with patch.object(page.hero, 'open', wraps=page.hero.open) as opened:
+                self.click(page.hero, page.hero.rect().center())
+            self.assertIn('限定池 UP 占比包含保底', opened.call_args.args[0])
+            sheet = page.hero.sheets['all']
+            self.settle(lambda: sheet.grow.x > .99, 2)
+            words = ' '.join(self.drawn_words(sheet))
+            for part in ('限定角色 175 抽 每金 44.7 抽 限定武器 49 抽 每金 46 抽', '折合 35,840 水晶'):
+                self.assertIn(part, words)
+            self.click(sheet, sheet.rect().center())
+            self.settle(lambda: not page.hero.sheets, 2)
+            self.assertEqual(page.hero.sheets, {})
+            return
         self.click(page.hero, page.hero.rect().center())
         dialog = page.findChild(Dialog)
         words = ' '.join(self.words(dialog))
@@ -197,10 +256,10 @@ class GachaPageTests(unittest.TestCase):
         page, out = self.page(), self.store.folder.parent/'图.png'
         page.share.click()
         dialog = page.findChild(Share)
-        plain = dialog.image
-        self.assertEqual(plain, draw(page.summary))
+        plain, light = dialog.image, dialog.light.isChecked()
+        self.assertEqual(plain, draw(page.summary, light=light))
         dialog.show_uid.setChecked(True)
-        self.assertEqual(dialog.image, draw(page.summary, uid='100200300'))
+        self.assertEqual(dialog.image, draw(page.summary, uid='100200300', light=light))
         self.assertNotEqual(dialog.image, plain)
         with patch('src.gacha.poster.QFileDialog.getSaveFileName', side_effect=[(str(out), ''), ('', '')]) as asked, \
                 patch('src.gacha.poster.show_toast') as toast:
@@ -210,25 +269,28 @@ class GachaPageTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in toast.call_args_list], ['图片已保存'])
         self.assertTrue(out.read_bytes().startswith(b'\x89PNG') and dialog.isVisible())
 
-    def test_picture_link_switch_updates_the_preview(self):
+    def test_picture_switches_update_the_preview(self):
+        from ok.ui.qt.kit.theme import theme
         from src.gacha.poster import Share, draw
         from src.gacha.stats import summarize
         self.store.add('100200300', ROLES+WEAPONS)
         page = self.page()
         page.share.click()
         dialog = page.findChild(Share)
-        self.assertIn('带上 ok-sp 地址', self.words(dialog))
-        self.assertTrue(dialog.show_link.isChecked())
-        height = dialog.picture.height()
+        self.assertLessEqual({'显示 UID', '带上 ok-sp 地址', '浅色'}, set(self.words(dialog)))
+        light, height = dialog.light.isChecked(), dialog.picture.height()
+        self.assertEqual((dialog.show_link.isChecked(), light), (True, not theme.is_dark()))  # 深浅先跟着软件
         dialog.show_link.setChecked(False)
         self.assertLess(dialog.picture.height(), height)
-        self.assertEqual(dialog.image, draw(page.summary, show_link=False))
+        self.assertEqual(dialog.image, draw(page.summary, show_link=False, light=light))
         dialog.show_link.setChecked(True)
-        self.assertEqual(dialog.image, draw(page.summary))
+        self.assertEqual(dialog.image, draw(page.summary, light=light))
+        dialog.light.setChecked(not light)
+        self.assertEqual(dialog.image, draw(page.summary, light=not light))
         empty = summarize([])
         self.assertEqual(draw(empty), draw(empty, show_link=False))
 
-    def test_picture_link_scans_on_each_page_and_at_half_size(self):
+    def test_picture_link_scans_in_both_looks_and_at_half_size(self):
         import cv2
         import numpy as np
         from src.gacha.poster import draw
@@ -239,21 +301,66 @@ class GachaPageTests(unittest.TestCase):
         url = 'https://github.com/Xicheng-Z/ok-sp'
         one = summarize(ROLES+WEAPONS)
         many = summarize(pulls('2001', [('灰姑娘', 5, True)]*14)+pulls('3001', [('石中流火之谜', 5, True)]*3))
-        for summary, page, link in ((one, 0, True), (one, 0, False), (many, 0, True), (many, 1, True)):
-            image = draw(summary, page, show_link=link)
+        for summary, light, link in ((one, False, True), (one, True, False), (many, False, True), (many, True, True)):
+            image = draw(summary, show_link=link, light=light)
             pixels = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
             full = cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)
             for picture in (full, cv2.resize(full, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)):
-                with self.subTest(page=page, link=link, size=picture.shape):
+                with self.subTest(light=light, link=link, size=picture.shape):
                     self.assertEqual(detector.detectAndDecode(picture)[0], url if link else '')
 
-    def test_long_picture_splits_after_twelve(self):
-        from src.gacha.poster import pages
+    def test_everything_is_on_one_picture(self):
+        """五个卡池都在一张里，互不重叠，也不出边。常驻和首演各占半行，其中一个多出很多时占整行。再多也不分页，太高就存小一点。"""
+        from src.gacha.poster import EDGE, WIDE, Poster, draw
         from src.gacha.stats import summarize
-        many = summarize(pulls('2001', [('灰姑娘', 5, True)]*14)+pulls('3001', [('石中流火之谜', 5, True)]*3))
-        self.assertEqual([[(stats.pool.name, start, len(golds)) for stats, start, golds in page] for page in pages(many)],
-                         [[('限定角色', 0, 12)], [('限定角色', 12, 2), ('限定武器', 0, 3)]])
-        self.assertEqual(pages(summarize([])), [[]])
+        for counts, across, width in (((0, 0, 0, 0, 0), [], 1620), ((1, 0, 0, 0, 0), [2], 1620), ((0, 0, 0, 1, 0), [2], 1620),
+                                      ((14, 3, 3, 1, 1), [2, 2, 1, 1, 1], 1620), ((3, 0, 20, 1, 1), [2, 2, 1, 1], 1620),
+                                      ((130, 40, 3, 1, 1), [2, 2, 1, 1, 1], 1080)):
+            summary = summarize([row for pool, count in zip(POOLS, counts) for row in pulls(pool.id, [('海基', 2, True)]*count)])
+            cards, bottom = Poster(summary).cards()
+            with self.subTest(counts=counts):
+                self.assertEqual([each for *_, each in cards], across)
+                self.assertCountEqual([stats.pool.name for stats, *_ in cards],
+                                      [stats.pool.name for stats in summary.pools if stats.golds])
+                for n, (_, rect, _) in enumerate(cards):
+                    self.assertTrue(rect.left() >= EDGE and rect.right() <= WIDE-EDGE and rect.bottom() < bottom)
+                    self.assertFalse(any(rect.intersects(other) for _, other, _ in cards[:n]))
+                image = draw(summary)
+                self.assertEqual(image.width(), width)
+                self.assertGreater(image.height()/width*WIDE, bottom)
+
+    def test_every_known_name_fits_the_picture(self):
+        from src.gacha import names
+        from src.gacha.poster import FIVE, Poster
+        from src.gacha.stats import summarize
+        weapons = [(name, 64, True) for name in names.FIVE if name.endswith('之谜')]
+        roles = [(name, 71, True) for name in names.FIVE if not name.endswith('之谜')]
+        cut, say = [], Poster._say
+
+        def saying(poster, text, x, y, pixels, color='text', weight=400, *args, **kwargs):
+            wide = say(poster, text, x, y, pixels, color, weight, *args, **kwargs)
+            if color == FIVE and wide < poster._wide(text, pixels, weight):
+                cut.append(text)
+            return wide
+        with patch.object(Poster, '_say', saying):
+            Poster(summarize(pulls('2001', roles)+pulls('3001', weapons)+pulls('1001', roles)+pulls('1002', weapons))).draw()
+        self.assertEqual(cut, [])
+
+    def test_a_letter_stands_beside_each_name_in_the_picture(self):
+        """不带游戏图片，头像的位置是名字的第一个字，和页面上一个画法；歪了的不亮。"""
+        from src.gacha import poster
+        from src.gacha.stats import summarize
+        summary = summarize(ROLES+WEAPONS)
+        for light in (False, True):
+            with patch.object(poster, 'portrait', wraps=poster.portrait) as letters:
+                image = poster.draw(summary, light=light)
+            self.assertCountEqual([call.args[2].name for call in letters.call_args_list],
+                                  [gold.name for gold in summary.golds])
+            for call in letters.call_args_list:
+                rect, gold = call.args[1:3]
+                shade = image.pixelColor(round(rect.center().x()*3), round(rect.y()*3+15)).lightness()  # 字上面的底色
+                with self.subTest(light=light, name=gold.name):
+                    self.assertEqual(shade < 60 if light else shade > 220, not gold.off)
 
     def test_a_full_bar_is_grey_first_and_deep_red_after(self):
         from PySide6.QtCore import QRectF
@@ -269,32 +376,36 @@ class GachaPageTests(unittest.TestCase):
                          [paint(SPENT).name()]*2+[paint(BARS['full']).name()]*2)
 
     def test_every_five_star_is_gold_and_an_up_is_marked(self):
-        """不带游戏图片：名字写成五星的金色，UP 有小标签；列表、卡片和长图都一样。"""
+        """名字写成五星的金色，UP 有小标签；列表、卡片和长图都一样。"""
         from src.gacha import board, poster
+        from src.look.motion import clock
         self.store.add('1', ROLES+WEAPONS)
         page = self.page()
         expected = sorted([('海基', False), ('灰姑娘', True), ('石中流火之谜', True), ('红蔷薇', True)])
 
-        def drawn(module, gold, draw):
+        def drawn():
             """画一遍，记下每个金色的名字，和它后面有没有画 UP 标签。"""
-            seen, write, up_mark = [], module.write, module.up_mark
+            seen, write, up_mark = [], board.write, board.up_mark
 
             def writing(painter, rect, text, *args, **kwargs):
-                if text in dict(expected) and gold in (*args, *kwargs.values()):
+                if text in dict(expected) and board.FIVE in (*args, *kwargs.values()):
                     seen.append((text, False))
                 return write(painter, rect, text, *args, **kwargs)
 
             def marking(*args):
                 seen[-1] = seen[-1][0], True
                 return up_mark(*args)
-            with patch.object(module, 'write', writing), patch.object(module, 'up_mark', marking):
-                draw()
+            with patch.object(board, 'write', writing), patch.object(board, 'up_mark', marking):
+                page.records.grab()
             return sorted(seen)
         for look in ('list', 'cards'):
-            page.look.set_current(look)
-            self.settle()
-            self.assertEqual(drawn(board, board.FIVE, page.records.grab), expected)
-        self.assertEqual(drawn(poster, board.STAR, lambda: poster.draw(page.summary)), expected)
+            self.turn(page.look, look)
+            self.settle(lambda: not clock.moving and not clock.later, 10)  # 等进场停稳再看，电脑忙时会慢
+            self.assertEqual(drawn(), expected)
+        with patch.object(poster.Poster, '_say', autospec=True, side_effect=poster.Poster._say) as said:
+            poster.draw(page.summary)
+        gold = [call.args[1] for call in said.call_args_list if board.FIVE in call.args]  # 名字，后面跟着它的 UP
+        self.assertEqual(sorted((name, after == 'UP') for name, after in zip(gold, gold[1:]+['']) if name != 'UP'), expected)
 
     def test_a_damaged_file_is_reported_and_kept(self):
         self.store.add('1', ROLES)
@@ -316,13 +427,30 @@ class GachaPageTests(unittest.TestCase):
             for width in (620, 980, 1700):
                 page.resize(width, 700)
                 for look in ('cards', 'list'):
-                    page.look.set_current(look)
+                    self.turn(page.look, look)
                     self.settle(seconds=.02)
                     self.assertFalse(page.grab().isNull())
                 self.assertLessEqual(page.content.width(), width)
         self.settle()
         running = [a for a in page.findChildren(QVariantAnimation) if a.state() == QVariantAnimation.State.Running]
         self.assertEqual(running, [])
+        if self.NEW:
+            from src.look.motion import clock
+            self.settle(lambda: not clock.moving, 2)
+            self.assertFalse(clock.moving)
+
+
+class NewLookTests(GachaPageTests):
+    NEW = True
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from src import look
+        cls.enterClassContext(patch.object(look, '_log'))
+        cls.addClassCleanup(lambda: look._undo and look.uninstall())
+        if not look.install():
+            raise AssertionError('新界面没有装上')
 
 
 if __name__ == '__main__':

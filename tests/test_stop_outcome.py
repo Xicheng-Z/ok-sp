@@ -425,10 +425,10 @@ class CombatTests(RunCase):
 
 
 class HotelTests(RunCase):
-    def stay(self, scenes, error=None, info=None, **options):
+    def stay(self, scenes, error=None, info=None, settings=None, **options):
         """用 tests/test_hotel_flow.py 的画面替身，但从 HotelTask.run 进入真实 run_hotel。"""
         real = hotel.run_hotel
-        task = self.task = self.make('HotelTask')
+        task = self.task = self.make('HotelTask', **(settings or {}))
         case = hotels.HotelFlowTests()
 
         def run(double, native, lease, journal):
@@ -480,7 +480,9 @@ class HotelTests(RunCase):
             ('已点击登记入住，未核实房间进度，未重复提交。', '等待超时'),
             ('已尝试进入希尔伯特旅馆（重试 3/3），未核实加载完成或旅馆大厅，已停止按键。', '等待超时'),
             ('当前显示难度 II，与目标难度 III 不符，已停止。', '识别冲突'), ('房号或总数与已确认进度不符，未继续输入。', '识别冲突'),
-            ('未确认辉煌岁月难度 III。请从旅馆大厅或显示房间进度和难度的页面启动。', '页面未识别'),
+            ('未确认旅馆难度 III。请从旅馆大厅或显示房间进度和难度的页面启动。', '页面未识别'),
+            ('点了几次「摩登时代层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。', '运行停止'),
+            ('保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', '识别冲突'),
             ('难度 III 还没有配队，「旅馆自动选人」又是关着的。', '未提交'),
             ('未找到旅馆的新提示。', '原因未确定'), (RuntimeError('旅馆任务达到总超时'), '等待超时'),
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
@@ -525,6 +527,20 @@ class HotelTests(RunCase):
                 self.assertEqual('停在第 1/3 轮' in line, not done)
                 self.assertEqual('无需操作' in line, done)
 
+    def test_a_stay_joined_after_its_last_fight_is_followed_by_the_next(self):
+        """末房早就打完才接手：没有要领的宝箱，退房后第 2 轮照样登记入住。末房是自己打的、没领到宝箱，仍停在第 1 轮。"""
+        scene, special, last = hotels.scene, hotel.hotel_special, (12, 12)
+        after = [scene('unknown'), scene('register'), scene('unknown'), scene('start', (1, 10), 'I'), scene('paid')]
+        for name, pages, lap in (('从末房接手', [scene('check', last, 'I'), scene('end')], '2/2'),
+                                 ('从退房结算页接手', [scene('end')], '2/2'),
+                                 ('末房是自己打的', [scene('start', last, 'I'), scene('battle'), scene('end')], '1/2')):
+            with self.subTest(name), \
+                 patch.object(special, 'checkout_prompt', side_effect=lambda f, *a: f[0] == 'check'), \
+                 patch.object(special, 'checkout_action', side_effect=lambda f, *a, **k: f[0] == 'check' and ('退房离店', 'f')), \
+                 patch.object(special, 'summary_exit', side_effect=lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT):
+                self.stay(pages + after, settings={'刷取次数': 2, special.CFG_CLAIM_REWARD: True, '领取旅馆免费奖励': False})
+                self.assertEqual(self.task.info['旅馆轮次'], lap)
+
     def test_rounds_left_are_named_with_what_to_do(self):
         for value, advice in (('旅馆战斗失败，未终止结算或重新挑战', '重新启动'), ('住宿中止，不视为通关，未退出或重新挑战', '重新启动'),
                               ('已点击退房结算页退出，未操作奖励或重新挑战。', '重新启动'),
@@ -549,6 +565,7 @@ class HotelTests(RunCase):
             with self.subTest(value[:12]):
                 self.assertIn('（刷取次数 1，已打完 1 轮）｜建议：想连着刷几局，在高级设置调大「刷取次数」',
                               self.outcome(value))
+        self.assertIn('1 只刷一轮', self.task.config_description['刷取次数'])
 
     def test_hotel_free_rewards_off(self):
         task = self.task = self.make('HotelTask', **{'领取旅馆免费奖励': False})
@@ -1014,7 +1031,7 @@ class VineTests(RunCase):
             made.step = campaigns.CampaignTests.follow(self, stream)
             return made
 
-        def read(frame, task, hit, *, why=None):
+        def read(frame, task, hit, *, why=None, **_):
             value = next(values, None)
             if isinstance(value, str):
                 if why is not None:
@@ -1043,7 +1060,7 @@ class VineTests(RunCase):
         self.assertIn('红藤秘弈 · 本轮结束｜已核验：', line)
         self.assertEqual(self.shown, [])
         line = self.claim(['price'])
-        self.assertIn('｜未提交：标价或份数与单笔 5 点不符', line)
+        self.assertIn('｜未提交：标价与份数不符，每份 5 点', line)
         self.assertIn('已核验领取 0/1', line)
         line = self.claim([before]*4 + [None]*30, vine_reward.RewardUncertain)
         self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
@@ -1274,6 +1291,7 @@ class KnownTextTests(unittest.TestCase):
     # (文件, 哪些函数的返回文字会成为任务结果)。raise、stop()、skip() 和 reason= 一律核对。
     REACHABLE = {
         'daily_flow/activities.py': ('_play',), 'daily_flow/battle_mode.py': (), 'daily_flow/frame_gate.py': (),
+        'daily_flow/mode_prompt.py': (),
         'daily_flow/key_runtime.py': (), 'daily_flow/actions.py': (), 'resolution.py': (), 'config.py': (), 'estate_live.py': (),
         'daily_flow/modules/activity_nav.py': ('navigate',), 'daily_flow/modules/coffee_nav.py': ('check',),
         'daily_flow/modules/combat.py': ('run_combat',), 'daily_flow/modules/hotel.py': ('stop_reason',),
@@ -1304,10 +1322,23 @@ class KnownTextTests(unittest.TestCase):
         '走了 … 秒还没有出现 F 提示，已停下': '同上',
         '…：「…」后未确认活动画面，已停止…': ['新回合未就绪：「回合开始」后未确认活动画面，已停止',
                                 '当前选牌失败：「选择第1张」后未确认活动画面，已停止（缺少：弃牌按钮字样）'],
+        '「…」后未确认活动画面…，已停止': [
+            '「下一步」后未确认活动画面，已停止',
+            '「跳过」后未确认活动画面（结算页未退出：仍显示付费消耗），已停止',
+            '「下一步」后未确认活动画面（「大胆的新尝试」的订单没认全：第3格 · 最像热水 0.846，其次牛奶 0.606，热水证据不足），已停止'],
         '…，未点击，停止操作': ['新手牌已确认，但抬起的牌不是本程序所选，未点击，停止操作',
                        '剩余次数与已确认新手牌不一致（出牌 3、弃牌 2，确认时 4、2），未点击，停止操作'],
-        '红藤领奖…。已核验领取 …/…，已核验消耗 … 点空闲行程': [
-            '红藤领奖未提交：标价或份数与单笔 5 点不符。已核验领取 0/1，已核验消耗 0 点空闲行程'],
+        '红藤领奖…。已核验领取 …，已核验消耗 … 点空闲行程': [
+            '红藤领奖未提交：标价与份数不符，每份 5 点。已核验领取 0/1，已核验消耗 0 点空闲行程',
+            '红藤领奖未提交：标价与份数不符，每份 5 点。已核验领取 8/10，其中 1 笔道具数量未读清，已核验消耗 40 点空闲行程'],
+        '奖励或行程未确认（…），已核验领取 …，消耗 … 点空闲行程': [
+            '奖励或行程未确认（没有读到「领取奖励」按钮），已核验领取 1/2，消耗 5 点空闲行程',
+            '奖励或行程未确认（没有读到「领取奖励」按钮），已核验领取 8/10，其中 1 笔道具数量未读清，消耗 40 点空闲行程'],
+        '奖励或行程未确认，已核验领取 …，消耗 … 点空闲行程': [
+            '奖励或行程未确认，已核验领取 0/1，消耗 0 点空闲行程',
+            '奖励或行程未确认，已核验领取 8/10，其中 1 笔道具数量未读清，消耗 40 点空闲行程'],
+        '已核验领取 …，未确认重新挑战，停止': [
+            '已核验领取 1/2，未确认重新挑战，停止', '已核验领取 8/10，其中 1 笔道具数量未读清，未确认重新挑战，停止'],
         '红藤…（已等 … 秒），未点击，停止操作': [
             '红藤回合胜利页已出现，继续提示未确认（已等 30 秒），未点击，停止操作',
             '红藤回合开始页已出现，标题未确认（已等 18 秒），未点击，停止操作'],

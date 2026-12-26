@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.37 正式版" src="https://img.shields.io/badge/stable-v0.0.37-238636">
+  <img alt="v0.0.38 正式版" src="https://img.shields.io/badge/stable-v0.0.38-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -30,19 +30,21 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.37 正式版
+### OK-SP v0.0.38 正式版
 
-[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.37/ok-sp-win32-Windows-full-v0.0.37.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.37)
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.38/ok-sp-win32-Windows-full-v0.0.38.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.38)
 
-### 旧版 v0.0.33 网盘下载
+### v0.0.38 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/796e3aef804b) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1Ya26YE4gIcwUilZ0oNEgTw) | `4gxp` |
-| [迅雷云盘](https://pan.xunlei.com/s/VP9MIPKtEh9ybKczME4GjALpA1?pwd=9y5t) | `9y5t` |
+| [夸克网盘](https://pan.quark.cn/s/f1d75de840de) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1Ce20s4oyqx4-xmbfmigE9A) | `fyy5` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9iDri90mIXYJtXjDNf6UObA1?pwd=idf8) | `idf8` |
 
 任选一个网盘下载 ZIP，完整解压后双击 `ok-sp.exe`。请勿直接在压缩包内运行。
+
+便携包 SHA-256 为 `ed763f6a992ccf01802f384ba680108460f98496fd6d6762bfa3411ff5fc5bc7`。
 
 ### 其他下载方式
 
@@ -91,7 +93,7 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 - **一键日常**：城市地产、邮件、城中漫游与足迹，可选地产协助、侦探行令、每日送礼及历练。
 - **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈](docs/activities.md)，[自动悬赏](docs/bounty.md)。
 - **打轴（实验）**：在左侧「打轴」页编好每个人上场后依次做什么，再到「实时辅助」打开「打轴」。战斗时画面上方会显示现在该按什么、后面几步是什么。打轴默认关闭，和「自动战斗（常驻）」开一个就会关掉另一个。开启后默认只提醒，不替玩家按键。「谁来打」选「程序打」时，有倒计时的战斗由助手照着打，你按切人、技能键或持续手动操作时会让开，松手后从你打到的地方接着打。可以按队伍排一套参考轴再改，也可以把轴复制成文字发给别人。
-- **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 可从大世界任何地方启动，停在别的页面时会先退出来，再自己走到旅馆。旅馆难度默认选最低，也能直接选难度 I～V。所选难度还没解锁时，改打已解锁的最高难度。所选难度还没配队时，打开「旅馆自动选人」会自动配一队，默认关闭，配过的队伍不改。自动刷狼人（实验）照「侦破高危人员」的地图一个个巡逻点找街上的伪装者，揭发并打完；默认只抓，设了领取次数才花空闲行程领古董币。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
+- **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 可从大世界任何地方启动，停在别的页面时会先退出来，再自己走到旅馆。旅馆的三个层级都能选，默认「辉煌岁月」。旅馆难度默认选最低，也能直接选难度 I～V。所选难度还没解锁时，改打已解锁的最高难度。所选难度还没配队时，打开「旅馆自动选人」会自动配一队，默认关闭，配过的队伍不改。自动刷狼人（实验）照「侦破高危人员」的地图一个个巡逻点找街上的伪装者，揭发并打完；默认只抓，设了领取次数才花空闲行程领古董币。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 - **抽卡总结**：在左侧「抽卡总结」页点「一键导入」，自动打开游戏里的「破幕记录」逐页读取，看每个卡池离保底还差几抽、每个五星用了多少抽，也可以保存成图片。开始前让游戏停在大世界。导入时不破幕，不花任何东西，记录只存在本机。游戏里只能查到最近半年的记录，导入过的会一直留着。国际服还没有试过。
 
 > 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图会模糊左下 UID 区域，画面有留边时可能遮挡不全。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。

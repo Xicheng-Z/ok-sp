@@ -65,14 +65,14 @@ ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTa
 
 def first_screen():
     """卡片表格的「首屏常用设置」，展开前可见（子项按当前值另行显示）。"""
-    hotel = __import__('src.daily_flow.modules.hotel_difficulty', fromlist=['MODE']).MODE
+    hotel = __import__('src.daily_flow.modules.hotel_difficulty', fromlist=['MODE'])
     return {
         'DailyUnifiedTask': [AUTO],
         'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数'],
-        'HotelTask': [hotel, '旅馆自动选人', '旅馆选牌策略'],
+        'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '旅馆选牌策略'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
         'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE],
     }
@@ -148,7 +148,7 @@ class LayoutTests(unittest.TestCase):
                           '自动刷狼人（实验）'])
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
         self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取按关卡消耗 4～20 点行程。')
-        self.assertEqual(vine.config_description['领取次数'], '0 不领奖，每次领取消耗 5 点行程。')
+        self.assertEqual(vine.config_description['领取次数'], '按份数计，0 不领奖，每份消耗 5 点行程。')
         self.assertIn('不可撤销', vine.config_description['E_s 自动出售知情者换卡'])
         self.assertIn('不刷新', vine.config_description['使用秘密线索升级牌型'])
         self.assertIn('不消耗精力', texts['DailyUnifiedTask'].config_description[tr.ALLOW])
@@ -352,6 +352,10 @@ class SavedConfigTests(unittest.TestCase):
             task = self.load('HotelTask')
             self.assertIn(mode, task.config_type['旅馆难度']['options'])
             self.assertEqual((task.config['旅馆难度'], task.config['X（降低档数）']), (mode, 3))
+            self.assertEqual(task.config['旅馆层级'], '辉煌岁月')  # 旧配置里没有这一项，照旧打原来的层级
+        for level in ('窃语与秘辛', '摩登时代', '辉煌岁月'):
+            self.write('HotelTask', {'旅馆层级': level})
+            self.assertEqual(self.load('HotelTask').config['旅馆层级'], level)
 
     def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
         key = '领取旅馆免费奖励'
@@ -361,6 +365,19 @@ class SavedConfigTests(unittest.TestCase):
         self.assertIn(key, task.advanced_keys)
         task.config[key] = False
         self.assertIs(self.load('HotelTask').config[key], False)
+
+    def test_hotel_refresh_default_on_keeps_saved_off_and_legacy_free_migrates_off(self):
+        key = '自动刷新三选一'
+        self.write('HotelTask', {'刷取次数': 1})
+        task = self.load('HotelTask')
+        self.assertIs(task.config[key], True)
+        self.assertIn(key, task.advanced_keys)
+        self.write('HotelTask', {key: False})
+        self.assertIs(self.load('HotelTask').config[key], False)
+        self.write('HotelTask', {'自动使用免费刷新': True})
+        migrated = self.load('HotelTask')
+        self.assertIs(migrated.config[key], False)
+        self.assertNotIn('自动使用免费刷新', migrated.config)
 
     def test_vine_total_limit_default_and_saved_values(self):
         """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""

@@ -128,6 +128,7 @@ class PageTests(unittest.TestCase):
         self.lines = [('红蔷薇', self.GOLD, True), ('蓝舌', self.PURPLE, False), ('铅弹之谜', self.BLACK, False)]
         self.times = [moment(9-n) for n in range(3)]
         self.again, self.number, self.pool, self.head, self.second = self.times, '2/2', '限时剧目', '破幕时间', None
+        self.larger = []    # 页码单独放大后读到的几段
         self.arrows = {ui.BACK: True, ui.NEXT: False}
         self.task = NS(ocr=self.ocr)
 
@@ -146,10 +147,12 @@ class PageTests(unittest.TestCase):
         return frame
 
     def ocr(self, *, frame, **_):
-        """表头单独读；一整页拼成的图按格子给字；单独一格是没见过的名字再读一遍。"""
+        """表头和页码单独读；一整页拼成的图按格子给字；单独一格是没见过的名字再读一遍。"""
         high, wide = frame.shape[:2]
         if (wide, high) == (180, 37):
             return [self.word(self.head, 90, 18)] if self.head else []
+        if (wide, high) == (400, 90):
+            return [self.word(text, 90*n+100, 45) for n, text in enumerate(self.larger)][::-1]
         if wide < 900:
             return [self.word(self.second, wide/2, high/2)] if self.second else []
         line, scale = 2*ui.HALF+8, wide/940
@@ -201,6 +204,20 @@ class PageTests(unittest.TestCase):
                 '卡池名没读对': {'pool': '限时'}, '说不清颜色': {'lines': [('红蔷薇', (60, 170, 60), False), *self.lines[1:]]}}.items():
             with self.subTest(name), patch.multiple(self, **change):
                 self.assertIsNone(self.page())
+
+    def test_the_page_number_is_read_with_a_wide_slash_too(self):
+        """页数多了以后，斜线常被认成全角的「／」，2560×1440 和 4K 的窗口里最多。"""
+        for number in ('2／2', '２／２'):
+            self.number = number
+            page = self.page()
+            self.assertEqual(page and (page.number, page.total), (2, 2), number)
+
+    def test_an_unclear_page_number_gets_a_closer_look(self):
+        for number in ('', '22', '2／'):
+            for larger, known in ((['2／2'], True), (['2', '/2'], True), (['22'], False), ([], False)):
+                self.number, self.larger = number, larger
+                with self.subTest(number, larger=larger):
+                    self.assertEqual(self.page() is not None, known)
 
     def test_rows_that_are_still_fading_in_are_no_page(self):
         frame = self.picture()
@@ -350,8 +367,8 @@ class FlowTests(unittest.TestCase):
         self.addCleanup(importer.INTERRUPTIONS.clear)
         importer.INTERRUPTIONS.clear()
 
-    def run_with(self, game, seen=None):
-        """真实流程对着假游戏走一遍，返回 (结果, 停下的原因)。"""
+    def run_with(self, game, seen=None, **changed):
+        """真实流程对着假游戏走一遍，返回 (结果, 停下的原因)。changed 换掉几样认画面的办法。"""
         window = NS(hwnd=7)
         native = NS(click_client=game.click_client, send_reward_esc=game.send_reward_esc, check=lambda: None,
                     _check_binding=lambda: None, size=(1920, 1080), hwnd_window=window, target=7)
@@ -367,7 +384,7 @@ class FlowTests(unittest.TestCase):
             busy=lambda frame, task: frame.busy, box=lambda frame, task: frame.place == importer.BOX,
             stage=lambda frame, task: game.ICON if frame.place == importer.STAGE else None,
             entry=lambda frame, task: game.ENTRY if frame.place == MENU else None, uid=lambda frame, task: frame.uid,
-            chosen=lambda frame, task: frame.chosen, options=lambda frame, task: frame.options)
+            chosen=lambda frame, task: frame.chosen, options=lambda frame, task: frame.options) | changed
         gate = lambda: NS(accept=lambda frame, *_, **__: frame)
         with patch.multiple(importer.ui, **screens), patch.multiple(
                 importer, FrameGate=gate, check_key_runtime=lambda task: None, monotonic=lambda: game.now,
@@ -411,6 +428,27 @@ class FlowTests(unittest.TestCase):
         result, error = self.run_with(game)
         self.assertEqual((error, result.added), (None, {'2001': 3, '3001': 0, '1001': 0, '1002': 0, '4001': 0}))
         self.assertEqual([name for _, name in game.clicks].count('gacha_next'), 1)  # 第二页整页都存过
+        self.assertEqual(self.stored(), self.everything(rows))
+
+    def test_a_pool_of_twenty_nine_pages_is_read_to_the_end(self):
+        """有玩家在 2560×1440 的窗口里每次都停在 23/29，整个卡池一条也没存：这一页的斜线被认成了全角的。"""
+        rows = {**self.ROWS, '2001': singles(3, 500)+ten(400, '雷可司', '秘教之谜', '馥郁之谜')+singles(132)}
+        look, drawn = ui.page, PageTests()
+        drawn.setUp()
+
+        def page(frame, task):
+            sheet = frame.sheet
+            if frame.place != importer.BOX or not sheet or not sheet.rows:
+                return sheet if frame.place == importer.BOX else None
+            colours = {3: drawn.BLACK, 4: drawn.PURPLE, 5: drawn.GOLD}
+            drawn.lines = [(row.name, colours[row.star], row.up) for row in sheet.rows]
+            drawn.times = drawn.again = [row.time for row in sheet.rows]
+            drawn.number, drawn.pool = f'{sheet.number}{"／" if sheet.number > 22 else "/"}{sheet.total}', sheet.pool
+            drawn.arrows = {ui.BACK: sheet.number > 1, ui.NEXT: sheet.number < sheet.total}
+            return look(drawn.picture(), drawn.task)
+
+        result, error = self.run_with(Game(rows), page=page)
+        self.assertEqual((error and str(error), result.read.get('2001')), (None, 145))
         self.assertEqual(self.stored(), self.everything(rows))
 
     def test_a_refused_request_starts_the_pool_again(self):

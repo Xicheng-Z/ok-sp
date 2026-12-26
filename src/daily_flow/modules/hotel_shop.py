@@ -104,7 +104,9 @@ def _score(item, profile):
 
 
 def ranked(items, task, *, extra_owned=()):
-    """按三档策略（伤害 / 平衡 / 保守）与联动分排先后：优先牌名置顶，其次按分数降序、价格升序；负分不买。"""
+    """按三档策略与商店采购偏好排序：优先牌名置顶；其余优先买纪念品与礼宾卡；
+    主控催化剂已满 3 槽且既非重塑也非熔铸的新主控催化剂跳过不买，把招待券留给礼宾卡和纪念品。"""
+    from src.daily_flow.modules.hotel_catalog import CATALYSTS_BY_NAME, catalyst_t2_form, melt_partners
     config = getattr(task, 'config', None) or {}
     mode = config.get(hotel_policy.MODE, hotel_policy.OPTIONS[0])
     track = config.get(hotel_policy.TRACK, '通用')
@@ -118,12 +120,28 @@ def ranked(items, task, *, extra_owned=()):
         preferred_track=track,
     )
     wish = set(name for kind in KINDS for name in hotel_policy.priorities(task, kind))
+    lead_full = len(profile.owned_lead_families) >= hotel_strategy.LEAD_CATALYST_SLOTS
     keyed = []
     for item in items:
         score = _score(item, profile)
         rank = 0 if item.name in wish else 1
+        if rank != 0 and item.kind == '催化剂':
+            info = CATALYSTS_BY_NAME.get(item.name)
+            family = catalyst_t2_form(item.name)
+            is_reshape = bool(info and info.tier == 1 and item.name in profile.owned)
+            is_melt = any(p in profile.owned_t2 for p, _ in melt_partners(item.name))
+            is_assist = bool(info and '协战' in info.tags)
+            if lead_full and not is_assist and not is_reshape and not is_melt and family not in profile.owned_lead_families:
+                continue  # 主控 3 槽已满，不花券买无关第 4 张新主控催化剂
+            shop_bonus = 12.0 if (is_reshape or is_melt) else 0.0
+        elif item.kind == '纪念品':
+            shop_bonus = 32.0
+        elif item.kind == '礼宾卡':
+            shop_bonus = 26.0
+        else:
+            shop_bonus = 0.0
         if score > 0 or rank == 0:
-            keyed.append((rank, -score, item.price, item))
+            keyed.append((rank, -(score + shop_bonus), item.price, item))
     return [entry[-1] for entry in sorted(keyed, key=lambda e: e[:3])]
 
 

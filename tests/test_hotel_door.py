@@ -34,6 +34,21 @@ class HotelDoorTest(unittest.TestCase):
             with patch.dict(self.words,{box:words}):
                 self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
 
+    def test_number_read_in_two_pieces_is_put_together(self):
+        """4K 里「6/12」常被拆成「6」和「/12」。五张是同一间房里站着不动时三处各读出来的字，以前都不知道在哪间房。"""
+        end, cut = ('515','摩登时代层级难度'), ('进度','6','/12')
+        for wide, near, alone in ((('进度','6','12'), cut, cut), (cut, cut, cut), (cut, ('进度','6/12'), cut),
+                                  (('进度','6/','/12'), ('进度','6/12'), cut), (cut, ('进度','6/12'), ('进度','6/','/12'))):
+            with self.subTest((wide, near, alone)):
+                self.words.update({(30,108,395,281): (*wide, *end), (38,108,329,278): (*near, *end), (40,110,162,217): alone})
+                self.assertEqual(hotel_door.read_progress(self.frame,self.task),(6,12))
+        # 三处都没读到斜杠、隔着别的数、不是「进度」的数，仍然不算
+        self.words.update({(38,108,329,278): (), (40,110,162,217): ()})
+        for words in (('进度','6','12'), ('进度','515','/12'), ('击败敌人','6','/12'), ('进度','6','515','/12'), (*cut,'7/12')):
+            with self.subTest(words):
+                self.words[30,108,395,281] = (*words, *end)
+                self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+
     def test_cropped_line_recovers_missing_or_truncated_tier(self):
         for wide in ('辉煌岁月层级难度', '辉煌岁月层级难度I'):
             self.words[(30,108,395,281)] = ('进度', '2/15', '400', wide)
@@ -200,6 +215,31 @@ class HotelDoorTest(unittest.TestCase):
                     for left, width in ((x+3+i//2, 3), (x+17-i//2, 1)):
                         self.frame[249+i,left:left+width] = gold
                 self.assertFalse(hotel_door.single_tier_bar(self.frame))
+
+    def test_every_level_writes_the_same_line(self):
+        """「窃语与秘辛」比另外两个多一个字，难度往右挪一个字。"""
+        for name, dx in (('辉煌岁月', 0), ('窃语与秘辛', 22), ('摩登时代', 0)):
+            line, tight = name+'层级难度', (30,240,290+dx,275)
+            self.frame[:] = 0
+            for tier in ('I', 'II', 'III', 'IV', 'V'):
+                with self.subTest(name, tier=tier):
+                    self.words = {(30,108,395,281): ('1/8','进度','120',line+tier),
+                                  (28,235,410,280): (line+tier,), tight: (line+tier,)}
+                    self.assertEqual(hotel_door.room_evidence(self.frame, self.task), ((1,8),tier))
+                    self.assertEqual(hotel_door.room_level(self.frame, self.task), name)
+            for x in (245, 248, 251):  # 孤立的 I 常常漏读，看那一竖；4K、2K、1080p 的位置
+                with self.subTest(name, bar=x):
+                    self.words = dict.fromkeys(((30,108,395,281), (28,235,410,280), tight), (line,))
+                    self.words[(30,108,395,281)] = ('1/8','进度','120',line)
+                    self.frame[240:270,230:320] = 0
+                    self.assertEqual(hotel_door.room_evidence(self.frame, self.task), ((1,8),None))
+                    self.frame[249:264,x+dx:x+dx+2] = (152,222,232)
+                    self.assertEqual(hotel_door.room_evidence(self.frame, self.task), ((1,8),'I'))
+                    self.frame[249:264,x+dx+7:x+dx+9] = (152,222,232)
+                    self.assertEqual(hotel_door.room_evidence(self.frame, self.task), ((1,8),None))
+        self.words = {(30,108,395,281): ('1/8','进度','每周报酬层级难度I')}
+        self.assertEqual(hotel_door.room_evidence(self.frame, self.task), (None,None))
+        self.assertIsNone(hotel_door.room_level(self.frame, self.task))
 
     def test_tier_one_is_proved_by_its_own_stroke(self):
         self.words[(30,108,395,281)] = ('2/8','进度','720','辉煌岁月层级难度1')

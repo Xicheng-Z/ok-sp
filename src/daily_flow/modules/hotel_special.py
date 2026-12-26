@@ -1,6 +1,7 @@
 """旅馆特殊页与免费纪念品选择，识别补给商店、宝箱和退房提示。"""
 import re
 
+from src.daily_flow.modules.hotel_door import whole
 from src.daily_flow.modules.training_reward_vision import button_key, f_prompt
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.ocr import blank_hint
@@ -395,7 +396,7 @@ def phone_dialogue(frame, task, room, *, begun=False):
     """
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
-    counter = _read(frame, task, 36, 88, 213, 185)
+    counter = whole(_read(frame, task, 36, 88, 213, 185))
     number = f'{room[0]}/{room[1]}' if room else next((w for w in counter if re.fullmatch('[1-9][0-9]?/[1-9][0-9]?', w)), '')
     if sorted(counter) != sorted(('进度', number)):
         return None
@@ -577,7 +578,8 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
 
     button = choice_button(frame, task, '纪念品')
     if selected_x is None and button == '选择':  # 按钮还是灰的就是一张都没选，亮边只是稀有度或鼠标停在上面
-        if use_smart and names and cfg.get('自动刷新三选一', False):
+        if (use_smart and names and cfg.get('自动刷新三选一', True)
+                and not getattr(task, '_hotel_refresh_page_blocked', False)):
             from src.daily_flow.modules import hotel_cards, hotel_policy
             from src.daily_flow.modules.hotel_strategy import should_refresh
             blocked = getattr(task, '_hotel_refresh_blocked', None) or set()
@@ -587,17 +589,20 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
                 if ref is not None:
                     ref_pt, free_left, ref_cost = ref
                     coins = hotel_cards.ticket_balance(frame, task) if ref_cost > 0 else None
-                    ref_dec = should_refresh(
-                        '纪念品', names, team=active_team, free_left=free_left,
-                        cost=ref_cost, tickets=coins,
-                        refresh_used=int(getattr(task, '_hotel_refresh_used', 0)),
-                        preferred_tags=preferred_tags or getattr(task, '_hotel_preferred_tags', ()),
-                        picked_tags=picked_tags or getattr(task, '_hotel_picked_tags', ()),
-                        mode=cfg.get(hotel_policy.MODE, hotel_policy.OPTIONS[0]),
-                        owned=getattr(task, '_hotel_owned', ()),
-                        preferred_track=cfg.get(hotel_policy.TRACK, '通用'),
-                    )
-                    if ref_dec.should_refresh:
+                    if ref_cost > 0 and (coins is None or coins < ref_cost):
+                        ref_dec = None
+                    else:
+                        ref_dec = should_refresh(
+                            '纪念品', names, team=active_team, free_left=free_left,
+                            cost=ref_cost, tickets=coins,
+                            refresh_used=int(getattr(task, '_hotel_refresh_used', 0)),
+                            preferred_tags=preferred_tags or getattr(task, '_hotel_preferred_tags', ()),
+                            picked_tags=picked_tags or getattr(task, '_hotel_picked_tags', ()),
+                            mode=cfg.get(hotel_policy.MODE, hotel_policy.OPTIONS[0]),
+                            owned=getattr(task, '_hotel_owned', ()),
+                            preferred_track=cfg.get(hotel_policy.TRACK, '通用'),
+                        )
+                    if ref_dec is not None and ref_dec.should_refresh:
                         info_set = getattr(task, 'info_set', None)
                         if callable(info_set):
                             info_set('旅馆选卡策略', ref_dec.reason)

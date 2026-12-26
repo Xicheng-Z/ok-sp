@@ -9,6 +9,7 @@ import unittest
 
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import hotel_walk as hw
+from src.daily_flow.modules.hotel_gate import Gate
 from src.daily_flow.modules.hotel_walk import ARRIVED, FIGHTS, GONE, PASSED, STOP, Door, Look, walk_through, walk_to
 from tests import hotel_walk_sim as sim
 
@@ -16,7 +17,7 @@ from tests import hotel_walk_sim as sim
 class SimulatedWalkTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(hw.turn_rate, 'TURN', hw.turn_rate.TurnRate()))
-        hw.turn_rate.TURN.learn(1, hw.RATE)
+        hw.turn_rate.TURN.learn(1, hw.turn_rate.START)
 
     def walk(self, room, seconds, limit=25.):
         """走得到，每次输入都合规，也没有拖太久。"""
@@ -193,6 +194,46 @@ class SimulatedWalkTest(unittest.TestCase):
                 self.assertRegex(end.reason, reason)
                 self.assertEqual((end.action, world.keys, world.violations), (STOP, (), 0))
 
+    # ---- 门标认不出来，只看得到门洞 ----
+    def test_unreadable_marks_lead_through_the_open_doorway(self):
+        """门标走到 6 米以内才认得出，或一直认不出；镜头往下看 7 度，和实机一样。"""
+        for dim, rooms in ((6., sim.cases()[::2]), (.01, [room for room in sim.cases()[1::2] if '门扇' not in room.name])):
+            for room in rooms:
+                with self.subTest(room.name, dim=dim):
+                    self.walk(replace(room, dim=dim, down=7), 30)
+
+    def test_mark_that_becomes_readable_decides(self):
+        """走近以后认得出两扇门的门标：去战斗门，不管一开始朝哪个门洞走。"""
+        for x in (-3.5, 3.5):
+            doors = sim.exit_far(0, 10, '事件门'), sim.exit_far(x, 10)
+            room = sim.Room(f'战斗门在 {x}', doors, sim.closed(-7, -1.5, 7, 10, doors), dim=9., down=7)
+            with self.subTest(room.name):
+                self.assertEqual(self.walk(room, 25).through.kind, '战斗门')
+
+    def test_known_mark_is_preferred_to_a_nearer_doorway(self):
+        walker = hw.DoorWalker()
+        walker.decide(Look(1., 1, True, (Door('战斗门', 1300, 300, 18),), True, gates=(Gate(900., 700., 200., .9),)))
+        self.assertEqual(walker.goal.kind, '战斗门')
+
+    def test_something_like_a_doorway_is_given_up(self):
+        """墙边有别的东西看着像门洞，还离得更近：走不进去就去找别的门洞。"""
+        for x, z, door in ((-5., 6., 0.), (-3., 9.8, 3.), (3., 6., -3.), (5., 9., 0.)):
+            room = replace(sim.hall(f'假门洞在右 {x} 前 {z}', door=sim.exit_far(door, 10)), dim=6., down=7, fakes=((x, z),))
+            with self.subTest(room.name):
+                self.walk(room, 45)
+
+    def test_every_direction_gets_its_tries_and_one_line_in_the_log(self):
+        """什么都没动：每个方向认两张。镜头一直停不稳：最多认五张。几个地方都看过才停下。"""
+        for shots, looks in (((), 1), (None, hw.TRIES)):
+            room = replace(sim.hall('没有门'), exits=(), dim=6.)
+            with self.subTest(shots=shots), patch.object(sim.World, 'openings', lambda world, camera: shots):
+                result = sim.run(room)
+                self.assertIn(result.reason, ('换了几个地方环视，都没看到门标，已停下', '走向门超过 60 秒，已停下'))
+                lines = [text for _, text in result.notes if text.startswith('第 ')]
+                self.assertEqual(lines[0], '第 1 处第 1 个方向：图标最像 0.50，名字最像 0.60，门洞最像 0.00')
+                first = [keys for keys, _ in result.calls].index('turn')
+                self.assertEqual([keys for keys, _ in result.calls[:first]], ['see']*looks)
+
     def test_passed_means_she_is_through_not_only_the_new_number(self):
         """碰到门口的光房号就变。斜着走来被门框或门扇挡住时，人还在门外。"""
         for angle, (touch, seed) in product((-50, -35, 40, 55), ((1.3, 1), (1.2, 2), (.7, 3))):
@@ -264,7 +305,7 @@ class SimulatedWalkTest(unittest.TestCase):
             table, merchant = sim.Thing('恢复生命值', -.1, 3.3, .33, 2.3), sim.Thing('补给商店', -1.3, 3.55, .8, 1.45)
             for thing in (table, merchant, None):
                 with self.subTest(seed=seed, to=thing and thing.kind):
-                    hw.turn_rate.TURN.learn(1, hw.RATE)
+                    hw.turn_rate.TURN.learn(1, hw.turn_rate.START)
                     world = sim.World(replace(room, thing=thing))
                     if thing:
                         sim.press(world, thing.kind, seconds=12.)

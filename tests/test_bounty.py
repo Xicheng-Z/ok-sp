@@ -1,5 +1,6 @@
 """自动悬赏：读画面的规则，以及用一个小状态机代替游戏走完整流程。不启动游戏，不发真实输入。"""
 from contextlib import ExitStack
+from math import radians, tan
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -7,7 +8,7 @@ from unittest.mock import Mock, patch
 try:
     import cv2
     import numpy as np
-    from src.daily_flow import stop_outcome
+    from src.daily_flow import stop_outcome, turn_rate
     from src.daily_flow.failure import Kind, known_cause
     from src.daily_flow.modules import bounty, bounty_ui as ui
     from src.daily_flow.modules.marker_walk import ARRIVED
@@ -206,6 +207,7 @@ class Game:
         self.poster = lambda name: name     # 点开的海报上把名字读成了什么
         self.eyed = self.gap = 0.   # 上次看 F10 的时刻，两次之间最长隔了几秒
         self.closer = False         # 人比最近的思维图钉离目标还近
+        self.rated = 0              # 站着核对过几次转角，走一段路用掉
 
     # ---- 画面 ----
     def f10(self):
@@ -338,8 +340,18 @@ class Game:
         self.page = {'world': 'menu', 'panel': 'case', 'case': 'second'}.get(self.page, 'world')
 
     # ---- 走路和战斗 ----
+    def rate(self, native, picture, guard, wait):
+        guard()
+        if self.covered.get('rate'):
+            self.covered['rate'] -= 1
+            raise WindowTemporarilyBlocked('所选窗口不在前台，已停止输入。')
+        assert picture() is self
+        self.rated += 1
+
     def walk(self, native, see, guard, *, arrived):
         guard()
+        assert self.rated == 1, '每次走之前核对一次转角'
+        self.rated = 0
         assert not arrived(NS(metres=30, picture=self))
         if self.fierce and self.kind(self.near) == 'fight' and not self.walks:
             self.page = 'fight'
@@ -407,18 +419,89 @@ class FlowTests(unittest.TestCase):
         task.main_page = lambda *_: game.place() if game.page in ('world', 'menu') else None
         task.in_world = lambda *_: game.page == 'world'
         stubs = [(bounty, dict(monotonic=lambda: game.now, walk_to=game.walk, Eyes=Mock(), run_combat=game.combat)),
-                 (bounty.BountyRun, dict(frame=frame, guard=lambda run: game.check())), (ui, game.readers()), (bounty.story, game.talking())]
+                 (bounty.BountyRun, dict(frame=frame, guard=lambda run: game.check())), (ui, game.readers()), (bounty.story, game.talking()),
+                 (turn_rate, dict(TURN=turn_rate.TurnRate(), ready=game.rate))]
         with ExitStack() as patches:
             for owner, names in stubs:
                 for name, stub in names.items():
                     patches.enter_context(patch.object(owner, name, stub))
             return start(bounty.BountyRun(task, native, NS(), NS(), bounty.settings(config)))
 
+    def test_board_is_faced_by_the_rate_checked_on_the_spot(self):
+        """要对准告示板时先站着核对一次转角，再照核对出来的比例转；窗口这时失焦就等它恢复再核对。"""
+        game, steps = Game(), []
+        game.near, game.covered, check = 'board', {'rate': 1}, game.rate
+
+        def rate(*args):
+            check(*args)
+            turn_rate.TURN.learn(1000, 26)
+
+        def open_board(run):
+            run.native.hotel_turn_step = lambda step, guard: steps.append(step)
+            label = lambda *_: (960+bounty.FOCAL*tan(radians(20)), 500) if len(steps) < 2 else None
+            with patch.object(ui, 'board_label', label):
+                run.open_board()
+
+        game.rate = rate
+        self.play(game, open_board)
+        self.assertEqual((steps, game.rated, game.page), ([round(20*.9/(2*.026))]*2, 1, 'board'))
+
+    def test_a_blocked_window_while_checking_the_turn_only_waits(self):
+        game = Game(held=case('狼来了', 'fight'))
+        game.covered = {'rate': 3}
+        self.assertIn('完成 1 个悬赏', self.play(game, **{bounty.LIMIT: 1}))
+
+    def test_turns_are_only_measured_in_the_world(self):
+        for page in ('world', 'menu', 'case'):
+            with self.subTest(page):
+                game = Game()
+                game.page = page
+                self.assertIs(self.play(game, lambda run: run.picture()), game if page == 'world' else None)
+
     def test_takes_every_bounty_on_the_board_then_ends(self):
         game = Game(['哈曼特', '银刃'])
         self.assertEqual(self.play(game, **{bounty.WAIT: False}), '万事公契栏上没有可接的悬赏了，本次完成 2 个悬赏')
         self.assertEqual(game.fights, 4)  # 每个悬赏先打一个前置，再打目标
         self.assertEqual(self.info[bounty.DONE], '2 个：哈曼特、银刃')
+        self.assertEqual(game.page, 'world')
+
+    def test_board_opens_without_travel(self):
+        game = Game(['哈曼特', '银刃'])
+        game.page = 'case'
+        game.on_board = lambda _: setattr(game, 'page', 'board')
+        self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log, ['bounty_board', 'bounty_poster', 'bounty_accept', 'bounty_case'])
+
+    def test_go_to_board_opens_a_skipped_poster(self):
+        game = Game(['哈曼特', '银刃'])
+        game.page = 'case'
+        game.on_board = lambda _: game.on_poster(ui.POSTERS[1])
+        self.assertEqual(self.play(game, bounty.BountyRun.take, **{bounty.SKIP: '银刃'}), '哈曼特')
+        self.assertEqual(game.log, ['bounty_board', 'bounty_back', 'bounty_poster', 'bounty_accept', 'bounty_case'])
+        self.assertEqual(game.board[1].name, '银刃')
+
+    def test_starts_on_a_poster_and_picks_again(self):
+        game = Game(['哈曼特', '银刃'])
+        game.on_poster(ui.POSTERS[1])
+        self.assertIn('完成 1 个悬赏', self.play(game, **{bounty.LIMIT: 1}))
+        self.assertEqual(game.log[:2], ['bounty_back', 'bounty_case'])
+        self.assertEqual(self.info[bounty.DONE], '1 个：哈曼特')
+        self.assertEqual(game.page, 'world')
+
+    def test_starts_on_a_poster_with_nothing_to_take(self):
+        game = Game(['哈曼特'])
+        game.on_poster(ui.POSTERS[0])
+        self.assertIn('完成 0 个悬赏', self.play(game, **{bounty.SKIP: '哈曼特'}))
+        self.assertNotIn('bounty_accept', game.log)
+        self.assertEqual(game.page, 'world')
+
+    def test_leaves_a_poster_with_only_the_accept_button_visible(self):
+        game = Game(['哈曼特'])
+        game.on_poster(ui.POSTERS[0])
+        readers = game.readers()
+        game.readers = lambda: dict(readers, offer=lambda f, t: None)
+        self.play(game, bounty.BountyRun.leave)
+        self.assertEqual(game.log, ['bounty_back', 'esc'])
         self.assertEqual(game.page, 'world')
 
     def test_goes_back_to_the_world_before_the_settings_check(self):
