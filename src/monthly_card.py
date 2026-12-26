@@ -1,7 +1,8 @@
 """月卡弹窗：买了月卡时，每个游戏日第一次进入大世界会出现。卡面上方写「剩余天数:23」，下方写「点击领取」。
 
 它挡着大世界，启动时等不到可以开始任务的画面。弹窗还在就说明今天没有领，多点一次也不会多领，所以不写待核验记录。
-连续两张新画面都认出、按下前再认一次，才点「点击领取」。认不出的画面不碰。
+连续两张新画面都认出、按下前再认一次，才点「点击领取」。点两次还在就按 Esc：实机上按 Esc 能关掉，当天也算领了。
+认不出的画面不碰。
 """
 import time
 from unicodedata import normalize
@@ -10,10 +11,10 @@ from src.daily_flow.ocr import read_region_words
 
 DAYS, BUTTON = (800, 262, 1140, 345), (870, 815, 1050, 885)  # 两处文字所在的区域，坐标为 1920×1080
 CLAIM = '领取月卡', (960, 850)
-CLICKS = 3    # 同一处最多点几次
-RETRY = 5.0   # 点过以后还在，隔这么久再点
+TRIES = 3     # 同一处最多试几次
+RETRY = 5.0   # 试过以后还在，隔这么久再试
 WAIT = 45.0   # 认出弹窗后，最多再等这么久回到大世界或主菜单
-STUCK = '领取月卡时点了 3 次，弹窗还没有关掉，任务没有开始。请在游戏里领取并关掉它，回到大世界后再启动任务。'
+STUCK = '领取月卡时试了 3 次，弹窗还没有关掉，任务没有开始。请在游戏里领取并关掉它，回到大世界后再启动任务。'
 
 
 class _Changed(Exception):
@@ -72,19 +73,24 @@ class MonthlyCard:
             return None
 
     def ready(self, target):
-        """这一处现在能不能点。刚点过的先等画面变化；点满次数还在就停止。"""
+        """这一处现在能不能点。刚点过的先等画面变化；试满次数还在就停止。"""
         count, again = self.sent.get(target, (0, 0.))
         if time.monotonic() < again:
             return False
-        if count >= CLICKS:
+        if count >= TRIES:
             raise RuntimeError(STUCK)
         return True
 
-    def clicked(self, target):
-        """点击发出后登记，返回日志里的说法。"""
+    def press(self, driver, target, guard):
+        """点这一处，发出后登记，返回日志里的说法。「点击领取」最后一次改按 Esc。"""
         count = self.sent.get(target, (0, 0.))[0] + 1
+        esc = target == CLAIM and count == TRIES
+        if esc:
+            driver.send_reward_esc(guard)
+        else:
+            driver.click_client('monthly_card', target[1], guard)
         self.sent[target] = count, time.monotonic() + RETRY
-        return target[0] if count == 1 else f'{target[0]}（第 {count} 次）'
+        return '点了没有反应，按 Esc 关掉月卡' if esc else target[0] if count == 1 else f'{target[0]}（第 {count} 次）'
 
     def handle(self, frame, driver, next_frame):
         """本机启动时每张新画面调用一次。返回 True 表示弹窗还挡着，这一轮不用再看别的。"""
@@ -102,8 +108,7 @@ class MonthlyCard:
                 if self.target(next_frame()) != target:
                     raise _Changed
             try:
-                driver.click_client('monthly_card', target[1], guard)
+                self.task.log_info(self.press(driver, target, guard))
             except _Changed:
-                return True
-            self.task.log_info(self.clicked(target))
+                pass
         return True

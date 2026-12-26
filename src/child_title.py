@@ -394,16 +394,15 @@ class TitleEntry:
         if self.last is None or latest != view:
             self.last = None
             return
-        target = view[1]
         try:
-            self.driver.click_client('monthly_card', target[1], self.fresh)
+            note = self.card.press(self.driver, view[1], self.fresh)
         except _Again:
             self.last = None
             return
         self.adapter._ok_title_seen_pid = self.driver.identity.pid
         self.restart()
         self.deadline = max(self.deadline, time.monotonic() + AWAY_TIMEOUT)
-        self.note(self.card.clicked(target))
+        self.note(note)
 
     def fresh(self):
         """点击前后各步之间：任务已停止时抛出，暂停或画面过期时放弃这次点击。"""

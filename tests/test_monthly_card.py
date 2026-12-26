@@ -77,21 +77,22 @@ class RecognitionTest(unittest.TestCase):
 
     def test_stop_text_is_classified(self):
         cause = known_cause(STUCK)
-        self.assertEqual((cause.kind, cause.reason), (Kind.TIMEOUT, '领取月卡时点了 3 次，弹窗还没有关掉'))
+        self.assertEqual((cause.kind, cause.reason), (Kind.TIMEOUT, '领取月卡时试了 3 次，弹窗还没有关掉'))
         self.assertIn('回到大世界', cause.action)
 
 
 class Start:
     """enter_game 的替身。画面按顺序出现，时间由等待推进。
 
-    stages 的每一项是 (画面, 张数)；张数为 None 时停留到点击，最后一项一直重复。"""
+    stages 的每一项是 (画面, 张数)；张数为 None 时停留到点击，最后一项一直重复。deaf 是弹窗上点了没有反应的次数。"""
 
-    def __init__(self, *stages, running=False):
-        self.stages, self.running = list(stages), running
+    def __init__(self, *stages, running=False, deaf=0):
+        self.stages, self.running, self.deaf = list(stages), running, deaf
         self.now, self.scene, self.clicks, self.logs = 0., None, [], []
         self.faults = []  # 接下来几次点击在按下前抛出的异常
         self.window = NS(visible_monitors=[])
-        self.driver = NS(size=(1920, 1080), hwnd_window=self.window, check=lambda: None, click_client=self.click)
+        self.driver = NS(size=(1920, 1080), hwnd_window=self.window, check=lambda: None, click_client=self.click,
+                         send_reward_esc=lambda guard: self.click('esc', 'Esc', guard))
         self.task = NS(executor=NS(_last_frame_time=0, feature_set=None), next_frame=self.next_frame,
                        sleep=self.sleep, log_info=self.logs.append)
 
@@ -112,7 +113,9 @@ class Start:
         if self.faults:
             raise self.faults.pop(0)()
         self.clicks.append((self.scene, point, self.now))
-        if len(self.stages) > 1:
+        if self.scene == 'card' and self.deaf:
+            self.deaf -= 1
+        elif len(self.stages) > 1:
             self.stages.pop(0)
 
     def run(self):
@@ -161,13 +164,17 @@ class HostStartTest(unittest.TestCase):
             self.assertIsNone(start.run())
             self.assertEqual((start.points(), start.now), ([], 0))
 
-    def test_popup_that_stays_is_clicked_three_times(self):
-        start = Start(('title', None), ('card', None))
-        self.assertEqual(start.run(), STUCK)
-        times = [now for scene, _, now in start.clicks if scene == 'card']
-        self.assertEqual(len(times), 3)
-        self.assertTrue(all(5 <= later - now <= 7 for now, later in zip(times, times[1:])), times)
-        self.assertEqual(start.logs[-2:], ['领取月卡（第 2 次）', '领取月卡（第 3 次）'])
+    def test_popup_that_ignores_clicks_is_closed_with_esc(self):
+        """点「点击领取」没有在实机上试过；按 Esc 关掉有实机录像。"""
+        tries = [('card', CARD), ('card', CARD), ('card', 'Esc')]
+        for after, end in ((('home', 9),), None), ((), STUCK):
+            with self.subTest(end=end):
+                start = Start(('title', None), ('card', None), *after, deaf=2)
+                self.assertEqual(start.run(), end)
+                self.assertEqual(start.points(), [self.TITLE, *tries])
+                times = [now for scene, _, now in start.clicks if scene == 'card']
+                self.assertTrue(all(5 <= later - now <= 7 for now, later in zip(times, times[1:])), times)
+                self.assertIn('点了没有反应，按 Esc 关掉月卡', start.logs)
 
     def test_unknown_pictures_are_never_clicked(self):
         for scene in ('unknown', *(name for name in WORDS if name not in ('card', 'last day')), 'obtained'):
@@ -242,11 +249,19 @@ class ChildSessionTest(TitleCase):
         self.play('card').after = [['loading', 'home']]  # 玩家自己进的游戏，没有出现过标题
         self.assertEqual(self.begin(), [CARD])
 
-    def test_popup_that_stays_stops_the_start(self):
+    def test_popup_that_ignores_clicks_is_closed_with_esc(self):
         self.play('card')
-        task = self.stop('领取月卡时点了 3 次')
-        self.assertEqual(self.game.clicks, [CARD] * 3)
+        task = self.stop('领取月卡时试了 3 次')
+        self.assertEqual((self.game.clicks, self.game.names().count('key_down')), ([CARD] * 2, 1))
         self.assertIn('弹窗还没有关掉', task.info['结果'])
+        call = self.play('card').call
+
+        def closed_by_esc(cmd, **kwargs):
+            if cmd == 'key_down':
+                self.game.show('home')
+            return call(cmd, **kwargs)
+        self.game.call = closed_by_esc
+        self.assertEqual(self.begin(), [CARD] * 2)
 
     def test_unknown_page_after_the_claim_is_not_clicked(self):
         self.play('card').after = [['loading']]
