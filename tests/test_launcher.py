@@ -11,6 +11,24 @@ from src import launcher
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, blocked
 
 
+def login_task():
+    """模拟 OK 每轮先检查窗口、取帧，再执行条件和重试动作。"""
+    task = Mock()
+
+    def wait(condition, *, time_out, settle_time, pre_action, post_action):
+        deadline = launcher.time.monotonic() + time_out
+        while launcher.time.monotonic() < deadline:
+            pre_action()
+            task.frame = task.next_frame()
+            if condition():
+                return True
+            post_action()
+        return False
+
+    task.wait_until.side_effect = wait
+    return task
+
+
 class LauncherTests(unittest.TestCase):
     def test_stop_or_overlay_after_move_prevents_mouse_down(self):
         point = (420, 320)
@@ -34,7 +52,7 @@ class LauncherTests(unittest.TestCase):
             user32.mouse_event.assert_not_called()
 
     def test_running_game_skips_login_outside_title_screen(self):
-        task, interaction = Mock(), Mock()
+        task, interaction = login_task(), Mock()
         driver = interaction.foreground_input.return_value
         driver.size = (2560, 1440)
         driver.hwnd_window.visible_monitors = [driver]
@@ -53,7 +71,7 @@ class LauncherTests(unittest.TestCase):
         task.sleep.assert_not_called()
 
     def test_login_recovers_focus_retries_title_and_confirms_home(self):
-        task, interaction = Mock(), Mock()
+        task, interaction = login_task(), Mock()
         driver = interaction.foreground_input.return_value
         driver.hwnd_window.visible_monitors = [driver]
         driver.size = (1280, 720)
@@ -102,7 +120,7 @@ class TitleHarness:
 
     def __init__(self, size=(1280, 720), *, title_until=None, home_at=None,
                  home_after_click=5.0, already_running=False):
-        self.task, self.interaction = Mock(), Mock()
+        self.task, self.interaction = login_task(), Mock()
         self.driver = driver = self.interaction.foreground_input.return_value
         driver.size = size
         driver.hwnd_window.visible_monitors = [driver]
@@ -277,6 +295,7 @@ class EnterGameFocusTests(unittest.TestCase):
                 h = TitleHarness(size)
                 self.assertIsNone(h.run())
                 self.assertEqual(len(h.clicks), 1)
+                h.task.wait_until.assert_called_once()
                 self.assert_clean(h)
 
     def test_brief_block_at_each_position_resumes_with_single_click(self):
@@ -530,7 +549,8 @@ class GlobalLauncherTests(unittest.TestCase):
     @staticmethod
     def box(name, x, y, width=60, height=24):
         from types import SimpleNamespace
-        return SimpleNamespace(name=name, x=x, y=y, width=width, height=height, confidence=.99)
+        return SimpleNamespace(name=name, x=x, y=y, width=width, height=height, confidence=.99,
+                               center=lambda: (round(x + width / 2), round(y + height / 2)))
 
     def setUp(self):
         self.title = [self.box("白银之城", 737, 434, 440, 106), self.box("Asia", 906, 874, 108),

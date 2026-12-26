@@ -2,6 +2,8 @@
 import time
 
 from src import game_start
+from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, wait_until_ready
 
 
 def _global_title_point(boxes):
@@ -32,139 +34,121 @@ def _global_title_point(boxes):
         b = prompts[0]
         if (b.confidence >= .9 and b.x >= 640 and b.x + b.width <= 1280
                 and 580 < b.y and b.y + b.height < 840 and b.width >= 100 and b.height >= 12):
-            return (round(b.x + b.width / 2), round(b.y + b.height / 2))
+            return b.center()
         return None
     # 提示未出现时，仍需看到唯一的区服栏，避免把加载过程当作可唤醒的标题。
     return TITLE_ENTRY_CENTER if server_labels else None
 
 
-def enter_game(interaction, task, *, already_running):
-    from src.child_session_runtime import (
-        TITLE_ENTRY_CENTER,
-        TITLE_LOAD_TIMEOUT,
-        _task_start_page,
-        _title_entry_snapshot,
-    )
+class TitleChanged(Exception):
+    """国际服标题特效可能短暂遮住提示。"""
 
-    from src.daily_flow.frame_gate import FrameGate
-    from src.daily_flow.window_retry import (
-        INTERRUPTIONS,
-        WindowTemporarilyBlocked,
-        wait_until_ready,
-    )
 
-    driver = interaction.foreground_input()
-    international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
+class Login:
+    """一次启动的登录检查，失焦恢复后沿用原有时限和点击次数。"""
 
-    def title_target(frame):
-        if international:
-            from src.child_session_runtime import _title_screen
-            state, boxes = _title_screen(frame, task)
+    def __init__(self, task, driver, already_running):
+        self.task = task
+        self.driver = driver
+        self.already_running = already_running
+        self.international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
+        self.gate = FrameGate()
+        self.previous = None
+        self.attempts = 0
+        self.retry_at = 0
+
+    def ensure_main(self):
+        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+
+        deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                if self.task.wait_until(self.is_main, time_out=remaining, settle_time=0,
+                                        pre_action=self.driver.check, post_action=lambda: self.task.sleep(1)):
+                    return
+                break
+            except WindowTemporarilyBlocked:
+                self.task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")
+                from src.estate_live import window_ready
+                self.previous = None
+                if not wait_until_ready(window_ready, check=self.still_bound, sleep=self.task.sleep,
+                                        clock=time.monotonic, timeout=max(deadline - time.monotonic(), 0)):
+                    break
+        if not self.attempts:
+            raise RuntimeError("未确认大世界或主菜单，且未发送进入点击，请检查游戏窗口是否在前台及登录状态")
+        raise RuntimeError("未确认大世界或主菜单，请检查登录或加载状态")
+
+    def is_main(self):
+        from src.child_session_runtime import _task_start_page
+
+        frame = self.gate.accept(self.task.frame, self.task.executor, client_size=self.driver.size)
+        point = self.title_target(frame) if self.already_running else None
+        if self.already_running and not point:
+            return True
+        self.already_running = False
+        page = _task_start_page(frame, self.task)
+        if page and page == self.previous:
+            self.driver.check()
+            self.task.log_info(f"已确认游戏页面 {page}")
+            return True
+        self.previous = page
+        if not page:
+            self.check_login(frame, point)
+        return False
+
+    def check_login(self, frame, point=None):
+        if self.attempts >= 2 or time.monotonic() < self.retry_at:
+            return
+        point = point or self.title_target(frame)
+        if not point:
+            return
+        self.task.log_info("识别到标题页，等待 3 秒复核")
+        self.task.sleep(3)
+        if not self.matches(point):
+            return
+        try:
+            self.driver.click_client("title_entry", point, lambda: self.guard(point))
+        except TitleChanged:
+            return
+        except WindowTemporarilyBlocked:
+            self.task.log_info("进入点击前失焦或被遮挡，未发出点击")
+            raise
+        self.attempts += 1
+        self.retry_at = time.monotonic() + 10
+        self.task.log_info(f"已发送第 {self.attempts} 次进入点击，等待大世界或主菜单")
+
+    def title_target(self, frame):
+        from src.child_session_runtime import TITLE_ENTRY_CENTER, _title_entry_snapshot, _title_screen
+
+        if self.international:
+            state, boxes = _title_screen(frame, self.task)
             return _global_title_point(boxes) if state == 'other' else None
-        return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
+        return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, self.task) else None
 
-    class TitleChanged(Exception):
-        """国际服标题特效造成短暂漏识别，按下前重新等待。"""
-
-    def matches(frame):
-        current = title_target(frame)
+    def matches(self, point):
+        self.driver.check()
+        frame = self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.driver.size)
+        current = self.title_target(frame)
         return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
 
+    def guard(self, point):
+        if not self.matches(point):
+            if self.international:
+                raise TitleChanged
+            raise RuntimeError("登录画面已变化，取消点击")
+
+    def still_bound(self):
+        try:
+            self.driver.check()
+        except WindowTemporarilyBlocked:
+            pass  # window_ready 负责报告失焦，F10 和窗口身份变化仍立即中止。
+
+
+def enter_game(interaction, task, *, already_running):
+    driver = interaction.foreground_input()
     try:
-        deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
-        previous = None
-        attempts = 0
-        retry_at = 0
-
-        gate = FrameGate()
-
-        def next_frame():
-            return gate.accept(
-                task.next_frame(), task.executor, client_size=driver.size
-            )
-
-        def guard():
-            driver.check()
-            if not matches(next_frame()):
-                if international:
-                    raise TitleChanged
-                raise RuntimeError("登录画面已变化，取消点击")
-
-        def still_bound():
-            # 失焦本身由 window_ready 报告；这里只让 F10、用户接管、窗口身份变化抛出。
-            try:
-                driver.check()
-            except WindowTemporarilyBlocked:
-                pass
-
-        def recovered():
-            from src.estate_live import window_ready
-
-            # 与一键日常相同：只读等待原窗口连续 2 秒可用，并复查被遮挡的点击位置。
-            return wait_until_ready(
-                window_ready,
-                check=still_bound,
-                sleep=task.sleep,
-                clock=time.monotonic,
-                timeout=max(deadline - time.monotonic(), 0),
-            )
-
-        # 只有 WindowTemporarilyBlocked 可在原窗口恢复后继续；F10、用户接管、窗口身份
-        # 变化等其他异常直接向外抛出。暂停与恢复沿用同一截止时间和点击次数。
-        while time.monotonic() < deadline:
-            try:
-                driver.check()
-                frame = next_frame()
-                # 游戏已运行时，仅在标题页进入登录流程。
-                if already_running:
-                    if not title_target(frame):
-                        return
-                    already_running = False
-                page = _task_start_page(frame, task)
-                if page and page == previous:
-                    driver.check()
-                    task.log_info(f"已确认游戏页面 {page}")
-                    return
-                previous = page
-                if (
-                    not page
-                    and attempts < 2
-                    and time.monotonic() >= retry_at
-                    and (point := title_target(frame))
-                ):
-                    task.log_info("识别到标题页，等待 3 秒复核")
-                    task.sleep(3)
-                    driver.check()
-                    if not matches(next_frame()):
-                        continue
-                    # 前台输入只在按下鼠标前抛出 WindowTemporarilyBlocked（LiveInput 的
-                    # check/clickable/遮挡检查，ok-script 的 click 先调 clickable 再按下），
-                    # 此时未发出点击，不计次。按下后的其他异常直接抛出，不会补点。
-                    try:
-                        driver.click_client("title_entry", point, guard)
-                    except TitleChanged:
-                        continue
-                    except WindowTemporarilyBlocked:
-                        task.log_info("进入点击前失焦或被遮挡，未发出点击")
-                        raise
-                    attempts += 1
-                    retry_at = time.monotonic() + 10
-                    task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")
-            except WindowTemporarilyBlocked:
-                task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")
-                # 失焦前的识别作废，恢复后重新核对窗口并取新帧。
-                previous = None
-                if not recovered():
-                    break
-                continue
-            task.sleep(1)
-        if not attempts:
-            raise RuntimeError(
-                "未确认大世界或主菜单，且未发送进入点击，请检查游戏窗口是否在前台及登录状态"
-            )
-        raise RuntimeError("未确认大世界或主菜单，请检查登录或加载状态")
+        Login(task, driver, already_running).ensure_main()
     finally:
-        # 本函数的失焦记录不留给后续任务；硬停止记录保留。
         INTERRUPTIONS.blocked = None
         INTERRUPTIONS.blocked_point = None
         monitors = driver.hwnd_window.visible_monitors
