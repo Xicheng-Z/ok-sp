@@ -57,12 +57,20 @@ def recording(ground, *, center=(131, 112), outer=80, scale=1.2, rotates=True, s
 class CalibrateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for name, value in (('MAX_FRAMES', 16), ('TRIED', 4)):  # 减少计算量，规则不变
+        for name, value in (('MAX_FRAMES', 16), ('TRIED', 2)):  # 减少计算量，规则不变
             less = patch.object(cal, name, value)
             less.start()
             cls.addClassCleanup(less.stop)
         cls.ground = synthetic_map(1)
         cls.features = cal.FeatureMap(cls.ground)
+        found, view = {}, cls.features.view
+
+        def once(stamp, crop):  # 多个用例用同一段录像，相同画面只配对一次
+            key = stamp, crop.tobytes()
+            if key not in found:
+                found[key] = view(stamp, crop)
+            return found[key]
+        cls.features.view = once
 
     def measure(self, **kw):
         return cal.calibrate(recording(self.ground, **kw), self.ground, self.features)
@@ -74,7 +82,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertTrue(4 <= result.inner <= 14, result.inner)
         self.assertLess(abs(result.scale / scale - 1), .015)
         self.assertIs(result.rotates, rotates)
-        self.assertIn('试定位 4 帧', result.notes['定位'])
+        self.assertIn('试定位 2 帧', result.notes['定位'])
 
     def test_turning_and_fixed_maps(self):
         self.check(self.measure(), (131, 112), 80, 1.2, True)
@@ -82,6 +90,15 @@ class CalibrateTest(unittest.TestCase):
 
     def test_half_transparent_map(self):
         self.check(self.measure(opacity=.65, seed=3), (131, 112), 80, 1.2, True)
+
+    def test_averaging_is_tried_when_single_frames_fail(self):
+        samples = list(recording(self.ground, rotates=False, opacity=.6, walk=False, frames=30))
+        single, real = {crop.tobytes() for _, crop in samples}, self.features.view
+        with patch.object(self.features, 'view', lambda t, c: None if c.tobytes() in single else real(t, c)):
+            result = cal.calibrate(samples, self.ground, self.features)
+        self.assertIn('半透明', result.notes['平均'])
+        self.assertLess(abs(result.scale / 1.2 - 1), .015)
+        self.assertIsNone(result.center)  # 站着不动时圆心没有得到核对
 
     def test_unusable_recordings_give_no_values(self):
         rng = np.random.default_rng(4)
@@ -117,6 +134,8 @@ class CalibrateTest(unittest.TestCase):
             return cal.View(stamp, crop, np.hstack([turn, view.matrix[:, 2:]]), view.inliers, view.points)
         with patch.object(self.features, 'view', noisy):
             self.assertIs(self.measure(rotates=False).rotates, False)
+            # 误配帧的位置乱跳，不能算成走了弯路。
+            self.assertIsNone(self.measure(rotates=False, bend=0).rotates)
         with patch.object(self.features, 'view', noisy), patch.object(cal, 'NORTH_SHARE', 1.0):
             self.assertIsNone(self.measure(rotates=False).rotates)
 
@@ -147,6 +166,14 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((result.center, result.outer, result.rotates), (None, None, None))
         self.assertIsNotNone(result.scale)
         self.assertIn('未得到核对', result.notes['转动'])
+
+    def test_turning_needs_enough_turn_and_enough_pivots(self):
+        with patch.object(cal, 'TURN_SEEN', 181.0):
+            self.assertIsNone(self.measure().rotates)
+        for good, bad, known in ((2, 0, None), (3, 0, True), (3, 3, True), (3, 4, None)):
+            points = np.array([(131.0, 112.0)] * good + [(60.0, 60.0)] * bad)
+            with patch.object(cal, '_pivots', return_value=points):
+                self.assertIs(self.measure().rotates, known)
 
     def test_locator_must_agree_with_the_measured_center(self):
         class Elsewhere:
@@ -185,8 +212,12 @@ class CalibrateTest(unittest.TestCase):
             if view is None:
                 return None
             return cal.View(stamp, crop, view.matrix * (1 + .009 * (int(stamp * 5) % 4)), view.inliers, view.points)
-        with patch.object(self.features, 'view', drifting):
-            self.assertIsNone(self.measure().scale)
+        with patch.object(self.features, 'view', drifting), \
+                patch.object(cal, '_shape', return_value=(131, 112, 78, 8, .9, 0, 10)), \
+                patch.object(cal, '_mean_inside', side_effect=[.3, .3, .9, .3, .3]):
+            result = self.measure()
+        self.assertIsNone(result.scale)
+        self.assertIn('吻合程度 0.90', result.notes['比例'])
 
     def test_equally_good_second_place_is_rejected(self):
         # 裁图左右两半来自地图上不同的地方，不能只挑其中一处。
@@ -203,11 +234,23 @@ class CalibrateTest(unittest.TestCase):
             with self.subTest(name), patch.object(cal, '_shape', return_value=(131, 112, 78, 8, *shape)):
                 result = cal.calibrate(samples, self.ground, self.features)
                 self.assertEqual((result.center is not None, result.scale is not None), (used, used))
+        good = 131, 112, 78, 8, .9, 0, 10
+        for name, shapes in (('两半圆心不同', (good, good, (135, *good[1:]))), ('两半半径不同', (good, good, (131, 112, 74, *good[3:]))),
+                             ('圆伸出画面', ((70, *good[1:]),) * 3)):
+            with self.subTest(name), patch.object(cal, '_shape', side_effect=shapes):
+                self.assertIsNone(cal.calibrate(samples, self.ground, self.features).center)
         views = [self.features.view(*s) for s in samples[:6]]
         self.assertIsNotNone(cal._shape(views, self.ground))
         agree, known = cal._agreement(views, self.ground)
         with patch.object(cal, '_agreement', return_value=(agree * .2, known)):
             self.assertIsNone(cal._shape(views, self.ground))
+
+    def test_circle_ignores_places_without_texture(self):
+        yy, xx = np.mgrid[:BOX, :BOX]
+        inside = np.hypot(xx - 120, yy - 110) <= 70
+        known = (xx > 85) | ~inside  # 圆内左侧是水面，比不出来
+        x, y, radius = cal._circle(np.where(inside & known, .8, 0.0).astype(np.float32), known, .8)
+        self.assertLessEqual(max(hypot(x - 120, y - 110), abs(radius - 70)), 3, (x, y, radius))
 
     def test_feature_seen_twice_on_the_map_is_not_used(self):
         rng = np.random.default_rng(6)
