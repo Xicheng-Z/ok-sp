@@ -799,6 +799,19 @@ class Overview(QTextEdit):
             lines.append('<p>' + escape(result.detail).replace('\n', '<br>') + '</p>')
         return lines
 
+    def _resume_preview_html(self) -> str:
+        """结果页只读断点恢复预览（#376）：无断点文件时不显示，存在时只读展示且绝不自动开跑。"""
+        from src.daily_flow.daily_resume import CheckpointStore, DEFAULT_CHECKPOINT_PATH
+        from src.daily_resume_dialog import format_resume_html, inspect_resume, journal_for
+
+        store = self.resume_store or CheckpointStore(DEFAULT_CHECKPOINT_PATH)
+        if not store.exists():
+            return ''
+        journal = self.pending_journal if self.pending_journal is not None else journal_for(store.path)
+        model = inspect_resume(store, journal=journal)
+        html = format_resume_html(model)
+        return '<hr>' + html if html else ''
+
     def _pending_entry(self):
         return (f'<p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
                 '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
@@ -815,19 +828,6 @@ class Overview(QTextEdit):
     def show_observation(self, result):
         self._result, self._expanded, self._copied = result, False, False
         self._show(result)
-
-    def _resume_preview_html(self) -> str:
-        """结果页只读断点恢复预览（#376）：无断点文件时不显示，存在时只读展示且绝不自动开跑。"""
-        from src.daily_flow.daily_resume import CheckpointStore, DEFAULT_CHECKPOINT_PATH
-        from src.daily_resume_dialog import format_resume_html, inspect_resume, journal_for
-
-        store = self.resume_store or CheckpointStore(DEFAULT_CHECKPOINT_PATH)
-        if not store.exists():
-            return ''
-        journal = self.pending_journal if self.pending_journal is not None else journal_for(store.path)
-        model = inspect_resume(store, journal=journal)
-        html = format_resume_html(model)
-        return '<hr>' + html if html else ''
 
     def _show(self, result):
         if isinstance(result, ResultView) and result.page != '一键日常':  # 独立活动（#149）
@@ -872,6 +872,9 @@ class Overview(QTextEdit):
                              + (f'<br>{escape(hints[row.name])}' if row.name in hints else '') + '</p>')
             if not_started:
                 lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
+            resume_html = self._resume_preview_html()
+            if resume_html:
+                lines.append(resume_html)
             if isinstance(result, ResultView):
                 names = result.locked_files or (result.record,)
             else:
@@ -885,9 +888,6 @@ class Overview(QTextEdit):
                         continue
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
-            resume_html = self._resume_preview_html()
-            if resume_html:
-                lines.append(resume_html)
             if (any(row.value == 'uncertain' for row in result.items)
                     or pending_count(self.pending_journal) != 0):
                 lines.append('<hr>' + self._pending_entry())

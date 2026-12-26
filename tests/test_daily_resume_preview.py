@@ -281,6 +281,29 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('消费项已拦截（缺预算/依据）：自动历练', text)
         self.assertIn('不会自动开跑', text)
 
+        # 无断点文件时不展示恢复预览块
+        empty_store = CheckpointStore(self.tmp / 'missing-resume.json')
+        view.resume_store = empty_store
+        view.show_observation(report.to_observation())
+        self.app.processEvents()
+        self.assertNotIn('断点恢复预览（只读 · 不自动开跑）', view.toPlainText())
+
+        # 有断点且有待核验记录：恢复预览展示在待核入口之前，待核入口仅出现一次
+        from src.overview import PENDING_ENTRY
+        pending_file = self.tmp / 'daily-pending.json'
+        pending_file.write_text(json.dumps({
+            'version': 1, 'module': 'mail', 'operation': 'mail:mail_all',
+            'created_at': '2026-12-26T10:00:00+08:00',
+        }), encoding='utf-8')
+        view.resume_store = self.store
+        view.show_observation(report.to_observation())
+        self.app.processEvents()
+        locked_text = view.toPlainText()
+        self.assertIn('断点恢复预览（只读 · 不自动开跑）', locked_text)
+        self.assertIn('待核验阻断（不可重发）', locked_text)
+        self.assertEqual(locked_text.count(PENDING_ENTRY), 1)
+        self.assertLess(locked_text.index('断点恢复预览（只读 · 不自动开跑）'), locked_text.index(PENDING_ENTRY))
+
 
 if __name__ == '__main__':
     unittest.main()
