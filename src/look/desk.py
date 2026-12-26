@@ -18,6 +18,7 @@ from src.look import glass
 from src.look.controls import Field, Menu, Pill, Segments, Toggle
 from src.look.icons import icon
 from src.look.motion import (CLOSE, DROP, FLOW, LIGHT, OUT, PAGE, POP, SLIDE, WINDOW, Spring, clock, cut, mix)
+from src.look.popups import Help, Twin
 from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED
 
@@ -867,6 +868,8 @@ class Sheet(QWidget):
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
         if not self.ready or any(s in clock.moving for t in self.owner.tiles for s in (t.x, t.y, t.on, t.o)):
             return
+        if any(twin.moving for twin in self.host.findChildren(Twin, options=Qt.FindDirectChildrenOnly)):
+            return  # 说明或面板正在收回去，拍下来会停在半路
         area, d = self.geometry(), self.devicePixelRatioF()
         shown, self.tile.hide = self.isVisible(), 1.
         self.hide()
@@ -1498,7 +1501,6 @@ class Desk(QWidget):
     def explain(self):
         """「i」：说明从按钮里长出来，再点一下收回去。"""
         if self.note is None:
-            from src.look.popups import Help
             self.note = Help(self)
         if not self.note.isVisible():
             self.note.tell(self.task)

@@ -31,6 +31,11 @@ def unseen(widget, on):
         widget.setGraphicsEffect(effect)
 
 
+def growing(win, me):
+    """除了 me，窗口里还有没有别的弹出来的东西正在动：小菜单、小窗和这里的几种都有 grow。"""
+    return any(getattr(child, 'grow', None) in clock.moving for child in win.children() if child is not me)
+
+
 def photo(widget):
     """透明底的照片，看不见的也拍得到。"""
     effect, d = widget.graphicsEffect(), widget.devicePixelRatioF()
@@ -102,9 +107,9 @@ class Twin(QWidget):
         self.update()
 
     def busy(self):
-        """底下正在换页、换任务，或者有别的替身在动：拍下来会停在半路。"""
+        """底下正在换页、换任务，或者别的弹出来的东西还在动：拍下来会停在半路。"""
         page = getattr(self.win.stack.currentWidget(), 'desk', None)
-        return bool(getattr(self.win.stack, 'flow', None) or page and page.stage.isVisible() or self.others())
+        return bool(getattr(self.win.stack, 'flow', None) or page and page.stage.isVisible() or growing(self.win, self))
 
     def look(self, found, drop=0):
         """换成现在的样子：原来就有的从眼下的位置滑过去，新来的淡进来，没了的淡出去。"""
@@ -520,9 +525,14 @@ def ready(card):
 
 
 def opened(card):
-    if not hasattr(card, 'bed'):
-        card.bed = Bed(card)
-    card.bed.open()
+    try:
+        if not hasattr(card, 'bed'):
+            card.bed = Bed(card)
+        card.bed.open()
+    except Exception:  # 替身画不出来，真的那个照原来的样子亮出来，不能一直看不见
+        set_style_property(card, 'glass', False)
+        unseen(card, False)
+        raise
 
 
 def moved(card):
@@ -579,7 +589,12 @@ def stacked(host):
     if not hasattr(host, 'twin') and hasattr(host.window, 'stack'):
         host.twin = Stack(host)
     if hasattr(host, 'twin'):
-        host.twin.settle(host.toasts)
+        try:
+            host.twin.settle(host.toasts)
+        except Exception:
+            for toast in host.toasts:
+                unseen(toast, False)
+            raise
 
 
 def folders(card):

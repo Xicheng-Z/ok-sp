@@ -129,6 +129,37 @@ class PopupTests(unittest.TestCase):
         self.settle()
         self.assertEqual(card.bed.shape(1)[0].toRect(), card.geometry())
 
+    def test_help_keeps_the_text_and_scrolls_when_it_is_long(self):
+        from types import SimpleNamespace
+        from src.look.popups import Help
+        self.button.setGeometry(700, 80, 44, 44)
+        card = Help(self.win)
+        words = '从大世界开始，看 https://example.com/a 的说明。'
+        for text, long in ((words, False), (words * 80, True)):
+            card.tell(SimpleNamespace(name='一键日常', instructions=text))
+            card.popup(self.button, above=False)
+            self.settle()
+            self.assertEqual(card.title.text(), '一键日常')
+            self.assertIn('<a href="https://example.com/a">https://example.com/a</a>', card.text.text())
+            self.assertTrue(card.text.openExternalLinks())
+            self.assertEqual(card.geometry().right(), self.button.geometry().right())  # 右边对齐，长在按钮下面
+            self.assertGreater(card.y(), self.button.geometry().bottom())
+            self.assertLess(card.geometry().bottom(), self.win.height())
+            self.assertEqual(card.area.verticalScrollBar().maximum() > 0, long)
+            card.close_popover()
+            self.settle()
+
+    def test_card_is_shown_the_old_way_when_the_drawing_fails(self):
+        from src.look import popups
+        self.enterContext(patch.object(look, '_using', [self.win]))
+        self.enterContext(patch.object(look, '_log'))
+        self.enterContext(patch.object(popups.Bed, 'appear', side_effect=RuntimeError('画不出来')))
+        card = self.card()
+        card.popup(self.button, above=False)
+        self.assertTrue(card.isVisible())
+        self.assertIsNone(card.graphicsEffect())
+        self.assertFalse(card.property('glass'))
+
     def test_page_change_and_smaller_window_do_not_leave_an_old_picture(self):
         card = self.card()
         card.popup(self.button, above=False)
