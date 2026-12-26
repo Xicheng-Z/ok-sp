@@ -397,23 +397,39 @@ def _account_effective_remaining(account) -> tuple[int, int | None, bool]:
     return used, None, False
 
 
+def _has_active_usage(budget: BudgetSnapshot | None) -> bool:
+    """判断预算快照是否包含已启用且不可被静默清零的已用额度、耗尽状态或锁定。"""
+    return bool(
+        budget is not None
+        and budget.enabled
+        and (
+            budget.energy_used > 0
+            or budget.idle_trip_used > 0
+            or budget.locked
+            or budget.energy_remaining == 0
+            or budget.idle_trip_remaining == 0
+        )
+    )
+
+
 def _preserve_checkpoint_usage(
     checkpoint_budget: BudgetSnapshot | None,
-    *,
+    *extra_budgets: BudgetSnapshot | None,
     locked: bool = False,
     source: str = 'unconnected',
 ) -> BudgetSnapshot:
-    """在缺少实时预算或发生配置冲突时保留断点已用与已耗尽状态，绝不清零。"""
-    if checkpoint_budget is None or not checkpoint_budget.enabled:
+    """在缺少实时预算或发生配置冲突时保留各方已用与已耗尽状态，绝不清零。"""
+    active = [b for b in (checkpoint_budget, *extra_budgets) if b is not None and b.enabled]
+    if not active:
         return BudgetSnapshot(enabled=True, confirmed=False, locked=locked, source=source)
     return BudgetSnapshot(
         enabled=True,
         confirmed=False,
-        energy_used=checkpoint_budget.energy_used,
-        energy_remaining=0 if checkpoint_budget.energy_remaining == 0 else None,
-        idle_trip_used=checkpoint_budget.idle_trip_used,
-        idle_trip_remaining=0 if checkpoint_budget.idle_trip_remaining == 0 else None,
-        locked=locked or checkpoint_budget.locked,
+        energy_used=max(b.energy_used for b in active),
+        energy_remaining=0 if any(b.energy_remaining == 0 for b in active) else None,
+        idle_trip_used=max(b.idle_trip_used for b in active),
+        idle_trip_remaining=0 if any(b.idle_trip_remaining == 0 for b in active) else None,
+        locked=locked or any(b.locked for b in active),
         source=source,
     )
 
@@ -436,13 +452,15 @@ def snapshot_shared_budget(
     live_pending_records=None,
     checkpoint_budget: BudgetSnapshot | None = None,
 ) -> BudgetSnapshot:
-    """将真实 #374 SharedBudget / 既有快照与配置、实时账本和断点记录统一合并为三态 BudgetSnapshot。
+    """将真实 #374 SharedBudget / 既有快照 / Mapping 与配置、实时账本和断点记录统一合并为三态 BudgetSnapshot。
 
     规则：
     1. SharedBudget.start(config) 在关闭时返回 None，绝不仅凭 shared is None 判定已关闭；
-       只有配置中显式存在 '跨任务共享预算': False（且未传入启用中的共享预算、未丢弃断点已用额度）才返回 disabled。
-    2. 真实 SharedBudget 结合预留（reserve）、最近实读余额（balance）与实时账本待核锁定计算有效剩余。
-    3. 与断点合并时，重启后传入 None 或新建空白 SharedBudget（used < checkpoint.used）绝不把已用额度清零，
+       只有配置中显式存在 '跨任务共享预算': False（且未传入启用中的共享预算、未丢弃断点已用/锁定/耗尽）才返回 disabled。
+    2. 所有输入类型（None / BudgetSnapshot / Mapping / SharedBudget / 兼容对象）遇到显式开关矛盾或断点已用快照时，
+       一律走同一套「保留已用且锁定」保护规则，绝不返回 disabled 清零已用额度或按独立授权放行。
+    3. 真实 SharedBudget 结合预留（reserve）、最近实读余额（balance）与实时账本待核锁定计算有效剩余。
+    4. 与断点合并时，重启后传入 None 或新建空白 SharedBudget（used < checkpoint.used）绝不把已用额度清零，
        也不允许反弹已耗尽（0）额度或误开新一轮。
     """
     cfg_flag: bool | None = None
@@ -454,8 +472,7 @@ def snapshot_shared_budget(
 
     if shared is None:
         if cfg_flag is False:
-            if (checkpoint_budget is not None and checkpoint_budget.enabled
-                    and (checkpoint_budget.energy_used > 0 or checkpoint_budget.idle_trip_used > 0 or checkpoint_budget.locked)):
+            if _has_active_usage(checkpoint_budget):
                 return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='checkpoint_preserved')
             return BudgetSnapshot.disabled()
         return _preserve_checkpoint_usage(checkpoint_budget, locked=False, source='unconnected')
@@ -466,10 +483,9 @@ def snapshot_shared_budget(
         snap = BudgetSnapshot.from_dict(dict(shared))
     else:
         # 真实 #374 SharedBudget（或兼容对象）
-        if cfg_flag is False and bool(getattr(shared, 'enabled', True)):
-            return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='budget_config_mismatch')
         check_fn = getattr(shared, 'check', None)
-        if callable(check_fn) and isinstance(config, Mapping) and SHARED_BUDGET_ENABLED_KEY in config:
+        if (callable(check_fn) and cfg_flag is True
+                and isinstance(config, Mapping) and SHARED_BUDGET_ENABLED_KEY in config):
             try:
                 check_fn(config)
             except (RuntimeError, ValueError):
@@ -477,49 +493,55 @@ def snapshot_shared_budget(
                 trip_acc = getattr(shared, 'idle_trip', None)
                 e_used = int(getattr(energy_acc, 'spent', getattr(shared, 'energy_used', 0)) or 0)
                 t_used = int(getattr(trip_acc, 'spent', getattr(shared, 'idle_trip_used', 0)) or 0)
-                if checkpoint_budget is not None and checkpoint_budget.enabled:
-                    e_used = max(e_used, checkpoint_budget.energy_used)
-                    t_used = max(t_used, checkpoint_budget.idle_trip_used)
-                return BudgetSnapshot(
-                    enabled=True,
-                    confirmed=False,
-                    energy_used=e_used,
-                    energy_remaining=None,
-                    idle_trip_used=t_used,
-                    idle_trip_remaining=None,
-                    locked=True,
-                    source='budget_config_changed',
+                live_partial = BudgetSnapshot(
+                    enabled=True, confirmed=False,
+                    energy_used=max(0, e_used), idle_trip_used=max(0, t_used),
+                    locked=True, source='budget_config_changed',
+                )
+                return _preserve_checkpoint_usage(
+                    checkpoint_budget, live_partial, locked=True, source='budget_config_changed',
                 )
 
-        energy_acc = getattr(shared, 'energy', None)
-        trip_acc = getattr(shared, 'idle_trip', None)
-        if _is_resource_account(energy_acc) and _is_resource_account(trip_acc):
-            e_used, e_rem, e_locked = _account_effective_remaining(energy_acc)
-            t_used, t_rem, t_locked = _account_effective_remaining(trip_acc)
-            e_j_locked, t_j_locked = _journal_resource_locks(journal, live_pending_records)
-            if e_j_locked:
-                e_locked, e_rem = True, None
-            if t_j_locked:
-                t_locked, t_rem = True, None
-            any_locked = e_locked or t_locked or bool(getattr(shared, 'locked', False))
-            confirmed = (not any_locked) and (e_rem is not None or t_rem is not None)
-            snap = BudgetSnapshot(
-                enabled=bool(getattr(shared, 'enabled', True)),
-                confirmed=confirmed,
-                energy_used=e_used,
-                energy_remaining=e_rem,
-                idle_trip_used=t_used,
-                idle_trip_remaining=t_rem,
-                locked=any_locked,
-                source='shared_budget_374',
-            )
+        if getattr(shared, 'enabled', True) is False:
+            snap = BudgetSnapshot.disabled()
         else:
-            snap = BudgetSnapshot.from_shared_budget(shared)
+            energy_acc = getattr(shared, 'energy', None)
+            trip_acc = getattr(shared, 'idle_trip', None)
+            if _is_resource_account(energy_acc) and _is_resource_account(trip_acc):
+                e_used, e_rem, e_locked = _account_effective_remaining(energy_acc)
+                t_used, t_rem, t_locked = _account_effective_remaining(trip_acc)
+                e_j_locked, t_j_locked = _journal_resource_locks(journal, live_pending_records)
+                if e_j_locked:
+                    e_locked, e_rem = True, None
+                if t_j_locked:
+                    t_locked, t_rem = True, None
+                any_locked = e_locked or t_locked or bool(getattr(shared, 'locked', False))
+                confirmed = (not any_locked) and (e_rem is not None or t_rem is not None)
+                snap = BudgetSnapshot(
+                    enabled=True,
+                    confirmed=confirmed,
+                    energy_used=e_used,
+                    energy_remaining=e_rem,
+                    idle_trip_used=t_used,
+                    idle_trip_remaining=t_rem,
+                    locked=any_locked,
+                    source='shared_budget_374',
+                )
+            else:
+                snap = BudgetSnapshot.from_shared_budget(shared)
 
-    # 非真实子账户对象也须叠加实时账本锁与配置冲突校验
-    if snap.enabled and cfg_flag is False:
-        return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='budget_config_mismatch')
-    if snap.enabled and (journal is not None or live_pending_records is not None):
+    # 统一三态冲突与断点保护门禁（覆盖 BudgetSnapshot / Mapping / SharedBudget / 兼容对象）
+    if not snap.enabled:
+        if cfg_flag is True:
+            return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='budget_config_mismatch')
+        if _has_active_usage(checkpoint_budget):
+            return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='checkpoint_preserved')
+        return BudgetSnapshot.disabled()
+
+    if cfg_flag is False:
+        return _preserve_checkpoint_usage(checkpoint_budget, snap, locked=True, source='budget_config_mismatch')
+
+    if journal is not None or live_pending_records is not None:
         e_j_locked, t_j_locked = _journal_resource_locks(journal, live_pending_records)
         if e_j_locked or t_j_locked:
             snap = BudgetSnapshot(
@@ -533,7 +555,7 @@ def snapshot_shared_budget(
                 source=snap.source,
             )
 
-    if checkpoint_budget is not None and checkpoint_budget.enabled and snap.enabled:
+    if checkpoint_budget is not None and checkpoint_budget.enabled:
         if snap.energy_used < checkpoint_budget.energy_used or snap.idle_trip_used < checkpoint_budget.idle_trip_used:
             return BudgetSnapshot(
                 enabled=True,
@@ -603,6 +625,7 @@ class RuntimeCheckpointRecorder:
         self._activated = False
         self._closed = False
         self._last_signature: tuple | None = None
+        self._last_budget: BudgetSnapshot | None = None
         self.save_count = 0
 
     @property
@@ -645,7 +668,12 @@ class RuntimeCheckpointRecorder:
     def _current_budget(self) -> BudgetSnapshot:
         raw = self._budget_supplier() if callable(self._budget_supplier) else None
         journal = self._journal_supplier() if callable(self._journal_supplier) else None
-        return snapshot_shared_budget(raw, config=self._budget_config, journal=journal)
+        return snapshot_shared_budget(
+            raw,
+            config=self._budget_config,
+            journal=journal,
+            checkpoint_budget=self._last_budget,
+        )
 
     def save(
         self,
@@ -683,6 +711,7 @@ class RuntimeCheckpointRecorder:
                 return False
             self.store.save(checkpoint)
             self._last_signature = sig
+            self._last_budget = checkpoint.budget
             self.save_count += 1
             return True
         except (CheckpointError, OSError, ValueError) as error:

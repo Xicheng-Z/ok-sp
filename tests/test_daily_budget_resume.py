@@ -317,6 +317,176 @@ class BudgetThreeStateAndProtectionTests(unittest.TestCase):
         self.assertIn('咖啡工坊（本轮额度已用尽）', m_all_exh.budget_blocked_titles)
         self.assertEqual(m_all_exh.runnable_titles, ('邮件',))
 
+    def test_disabled_snapshot_mapping_or_object_cannot_clear_checkpoint_or_bypass_enabled_config(self):
+        """所有输入类型（BudgetSnapshot/Mapping/禁用对象/None）遇到显式开关矛盾或断点已用时一律保留已用并锁定。"""
+        cp_used = BudgetSnapshot(
+            enabled=True, confirmed=True,
+            energy_used=20, energy_remaining=40,
+            idle_trip_used=10, idle_trip_remaining=30,
+            source='shared_budget_374',
+        )
+        disabled_inputs = (
+            ('snapshot', BudgetSnapshot.disabled()),
+            ('mapping', {'enabled': False, 'confirmed': False, 'source': 'disabled'}),
+            ('object', SimpleNamespace(enabled=False)),
+        )
+        for kind, raw in disabled_inputs:
+            with self.subTest(case='enabled_cfg_with_cp', kind=kind):
+                res = snapshot_shared_budget(raw, config={SHARED_BUDGET_ENABLED_KEY: True}, checkpoint_budget=cp_used)
+                self.assertTrue(res.enabled)
+                self.assertFalse(res.confirmed)
+                self.assertTrue(res.locked)
+                self.assertEqual((res.energy_used, res.idle_trip_used), (20, 10))
+                self.assertIsNone(res.energy_remaining)
+                self.assertEqual(res.source, 'budget_config_mismatch')
+
+            with self.subTest(case='enabled_cfg_without_cp', kind=kind):
+                res = snapshot_shared_budget(raw, config={SHARED_BUDGET_ENABLED_KEY: True}, checkpoint_budget=None)
+                self.assertTrue(res.enabled)
+                self.assertFalse(res.confirmed)
+                self.assertTrue(res.locked)
+                self.assertEqual(res.source, 'budget_config_mismatch')
+
+            for cfg_label, cfg in (('false_cfg', {SHARED_BUDGET_ENABLED_KEY: False}), ('no_cfg', None)):
+                with self.subTest(case=f'{cfg_label}_with_cp', kind=kind):
+                    res = snapshot_shared_budget(raw, config=cfg, checkpoint_budget=cp_used)
+                    self.assertTrue(res.enabled)
+                    self.assertFalse(res.confirmed)
+                    self.assertTrue(res.locked)
+                    self.assertEqual((res.energy_used, res.idle_trip_used), (20, 10))
+                    self.assertEqual(res.source, 'checkpoint_preserved')
+
+        # 反向矛盾：配置显式关闭（False）但传入启用中的快照/Mapping/对象 -> 保留双方较大已用量并锁定
+        enabled_inputs = (
+            ('snapshot', BudgetSnapshot(enabled=True, confirmed=True, energy_used=25, energy_remaining=35, source='live')),
+            ('mapping', {'enabled': True, 'confirmed': True, 'energy_used': 25, 'energy_remaining': 35, 'source': 'live'}),
+            ('object', _SharedBudgetView(
+                {SHARED_BUDGET_ENABLED_KEY: True, '共享精力上限': 60},
+                energy=_AccountView(60, 0, spent=25, balance=90),
+            )),
+        )
+        for kind, raw in enabled_inputs:
+            with self.subTest(case='false_cfg_with_enabled_input', kind=kind):
+                res = snapshot_shared_budget(raw, config={SHARED_BUDGET_ENABLED_KEY: False}, checkpoint_budget=cp_used)
+                self.assertTrue(res.enabled)
+                self.assertFalse(res.confirmed)
+                self.assertTrue(res.locked)
+                self.assertEqual((res.energy_used, res.idle_trip_used), (25, 10))
+                self.assertEqual(res.source, 'budget_config_mismatch')
+
+        # 端到端反例：inspect_resume 与 decide_resume 不得因传入 disabled 快照/Mapping 而按独立授权放行
+        cfg = {
+            '城市地产': True, '邮件': True, '自动历练': True, '咖啡工坊': True, '保存执行报告': False,
+            SHARED_BUDGET_ENABLED_KEY: True, '共享精力上限': 60, '共享空闲行程上限': 40,
+        }
+        order, digest = plan_order_and_digest(cfg)
+        cp = from_daily_report(
+            _partial_report(), order,
+            cycle_key='2026-12-26', account_digest='acct_1', config_digest=digest,
+            budget=cp_used, stop_reason='f10',
+        )
+        self.store.save(cp)
+        for kind, raw in disabled_inputs[:2]:
+            with self.subTest(case='inspect_and_decide_blocked', kind=kind):
+                model = rdialog.inspect_resume(
+                    self.store,
+                    current_order=order, current_config_digest=digest, current_config=cfg,
+                    current_cycle_key='2026-12-26', current_account_digest='acct_1',
+                    current_budget=raw, journal=self.journal,
+                )
+                self.assertTrue(model.effective_budget.enabled)
+                self.assertTrue(model.effective_budget.locked)
+                self.assertEqual((model.effective_budget.energy_used, model.effective_budget.idle_trip_used), (20, 10))
+                self.assertFalse(model.can_execute_spending)
+                self.assertNotIn('自动历练', model.runnable_titles)
+                self.assertNotIn('咖啡工坊', model.runnable_titles)
+                for mode in ('resume', 'new_round'):
+                    plan = decide_resume(
+                        cp, mode=mode,
+                        current_cycle_key='2026-12-26', current_account_digest='acct_1',
+                        current_config_digest=digest, current_order=order,
+                        journal=self.journal, current_budget=model.effective_budget,
+                    )
+                    for mod_id in ('training', 'extra_coffee'):
+                        step = next(s for s in plan.steps if s.module_id == mod_id)
+                        self.assertEqual(step.action, 'block_unconfirmed_budget')
+
+    def test_same_recorder_preserves_round_usage_when_budget_temporarily_lost_without_leaking_to_new_round(self):
+        """同一 recorder 已保存进度后暂失预算对象应保留本轮已用量；真正新开一轮不得混账。"""
+        cfg = {
+            '城市地产': True, '邮件': True, '自动历练': True, '咖啡工坊': True, '保存执行报告': False,
+            SHARED_BUDGET_ENABLED_KEY: True,
+            '共享精力上限': 90, '共享精力预留': 0,
+            '共享空闲行程上限': 40, '共享空闲行程预留': 0,
+        }
+        sb = _SharedBudgetView(
+            cfg,
+            energy=_AccountView(90, 0, spent=30, balance=120),
+            idle_trip=_AccountView(40, 0, spent=10, balance=80),
+        )
+        task = SimpleNamespace(config=cfg, shared_budget=sb, _build_skips=(), executor=None)
+        rec = create_recorder_for_task(task, cfg, store=self.store, journal=self.journal, cycle_key='2026-12-26', account_digest='a1')
+        self.assertTrue(rec.try_begin())
+        try:
+            rep1 = _partial_report()
+            self.assertTrue(rec.on_progress(rep1, activated=True))
+            cp1 = self.store.load()
+            self.assertEqual((cp1.budget.energy_used, cp1.budget.energy_remaining), (30, 60))
+            self.assertEqual((cp1.budget.idle_trip_used, cp1.budget.idle_trip_remaining), (10, 30))
+
+            # 同轮暂失预算对象（None）-> 保留本轮已用量 30/10，剩余未知、阻断消费
+            task.shared_budget = None
+            rep2 = _partial_report()
+            rep2.modules[1] = ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED, actions=1, verified_actions=1)
+            self.assertTrue(rec.on_progress(rep2))
+            cp2 = self.store.load()
+            self.assertTrue(cp2.budget.enabled)
+            self.assertFalse(cp2.budget.confirmed)
+            self.assertEqual((cp2.budget.energy_used, cp2.budget.idle_trip_used), (30, 10))
+            self.assertIsNone(cp2.budget.energy_remaining)
+
+            # 同轮被误换为 disabled 快照或新建空白预算 -> 仍保留已用量 30/10 且锁定
+            task.shared_budget = BudgetSnapshot.disabled()
+            rep3 = _partial_report()
+            rep3.modules[1] = ModuleResult('mail', ModuleStatus.PARTIAL, '邮件', EvidenceLevel.LIVE_PARTIAL, actions=1, verified_actions=1)
+            self.assertTrue(rec.on_progress(rep3))
+            cp3 = self.store.load()
+            self.assertTrue(cp3.budget.locked)
+            self.assertEqual((cp3.budget.energy_used, cp3.budget.idle_trip_used), (30, 10))
+
+            # 同轮恢复为同一持续累计预算对象（spent=60 >= 30）-> 正常推进到 60/30
+            sb.energy.spent = 60
+            sb.idle_trip.spent = 20
+            task.shared_budget = sb
+            rep4 = _partial_report()
+            rep4.modules[1] = ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED, actions=1, verified_actions=1)
+            self.assertTrue(rec.on_progress(rep4))
+            cp4 = self.store.load()
+            self.assertTrue(cp4.budget.confirmed)
+            self.assertFalse(cp4.budget.locked)
+            self.assertEqual((cp4.budget.energy_used, cp4.budget.energy_remaining), (60, 30))
+        finally:
+            rec.close()
+
+        # 真正新开一轮（新建 recorder + 新轮空白预算）-> 不把上一轮已用量混账带入新轮
+        new_sb = _SharedBudgetView(
+            cfg,
+            energy=_AccountView(90, 0, spent=0, balance=180),
+            idle_trip=_AccountView(40, 0, spent=0, balance=100),
+        )
+        new_task = SimpleNamespace(config=cfg, shared_budget=new_sb, _build_skips=(), executor=None)
+        new_rec = create_recorder_for_task(new_task, cfg, store=self.store, journal=self.journal, cycle_key='2026-12-27', account_digest='a1')
+        self.assertTrue(new_rec.try_begin())
+        try:
+            self.assertTrue(new_rec.on_progress(_partial_report(), activated=True))
+        finally:
+            new_rec.close()
+        cp_new = self.store.load()
+        self.assertTrue(cp_new.budget.confirmed)
+        self.assertFalse(cp_new.budget.locked)
+        self.assertEqual((cp_new.budget.energy_used, cp_new.budget.energy_remaining), (0, 90))
+        self.assertEqual((cp_new.budget.idle_trip_used, cp_new.budget.idle_trip_remaining), (0, 40))
+
 
 @unittest.skipUnless(HAS_REAL_SHARED_BUDGET, '等待 #435 SharedBudget 合入主线后自动启用真实联调')
 class RealSharedBudgetIntegrationTests(unittest.TestCase):
@@ -414,6 +584,41 @@ class RealSharedBudgetIntegrationTests(unittest.TestCase):
         self.assertTrue(m_locked.effective_budget.locked)
         self.assertFalse(m_locked.can_execute_spending)
         self.assertIn('咖啡工坊', m_locked.pending_titles)
+
+        # 6. 同一 recorder 使用真实 SharedBudget 落盘后暂失预算对象（None）保留本轮已用；真正新轮不混账
+        journal2 = ActionJournal(self.tmp / 'daily-pending-r2.json', self.tmp / 'estate-pending-r2.txt')
+        store2 = CheckpointStore(self.tmp / 'daily-resume-r2.json')
+        cfg_r2 = {**base_cfg, ENABLED: True, ENERGY_LIMIT: 90, ENERGY_RESERVE: 0, TRIP_LIMIT: 40, TRIP_RESERVE: 0}
+        sb_r2 = SharedBudget.start(cfg_r2)
+        self.assertTrue(sb_r2.energy.begin('r2-e1', 30, balance=120, authorized=30))
+        self.assertTrue(sb_r2.energy.confirm('r2-e1', balance=90, verified=True))
+        t_r2 = SimpleNamespace(config=cfg_r2, shared_budget=sb_r2, _build_skips=(), executor=None)
+        rec_r2 = create_recorder_for_task(t_r2, cfg_r2, store=store2, journal=journal2, cycle_key='2026-12-26', account_digest='a1')
+        self.assertTrue(rec_r2.try_begin())
+        try:
+            self.assertTrue(rec_r2.on_progress(_partial_report(), activated=True))
+            t_r2.shared_budget = None
+            rep_lost = _partial_report()
+            rep_lost.modules[1] = ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED, actions=1, verified_actions=1)
+            self.assertTrue(rec_r2.on_progress(rep_lost))
+            cp_lost = store2.load()
+            self.assertEqual(cp_lost.budget.energy_used, 30)
+            self.assertIsNone(cp_lost.budget.energy_remaining)
+            self.assertFalse(cp_lost.budget.confirmed)
+        finally:
+            rec_r2.close()
+
+        # 新开一轮使用全新 SharedBudget.start(cfg_r2) -> 不把上一轮已用 30 混入新轮
+        t_r3 = SimpleNamespace(config=cfg_r2, shared_budget=SharedBudget.start(cfg_r2), _build_skips=(), executor=None)
+        rec_r3 = create_recorder_for_task(t_r3, cfg_r2, store=store2, journal=journal2, cycle_key='2026-12-27', account_digest='a1')
+        self.assertTrue(rec_r3.try_begin())
+        try:
+            self.assertTrue(rec_r3.on_progress(_partial_report(), activated=True))
+        finally:
+            rec_r3.close()
+        cp_r3 = store2.load()
+        self.assertEqual((cp_r3.budget.energy_used, cp_r3.budget.energy_remaining), (0, 90))
+        self.assertTrue(cp_r3.budget.confirmed)
 
 
 @unittest.skipUnless(HAS_OK, '需要 OK 和 Qt')

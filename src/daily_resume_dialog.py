@@ -166,6 +166,8 @@ def inspect_resume(
     )
     if budget_obj.source == 'restart_reset_blocked':
         missing_evidences.append('检测到重启后共享预算已用额度低于断点记录，已阻止清零重算与继续消费')
+    elif budget_obj.source == 'checkpoint_preserved':
+        missing_evidences.append('已保留断点中的共享预算已用/锁定记录，禁止清零或按关闭放行消费')
     elif budget_obj.source in ('budget_config_changed', 'budget_config_mismatch', 'invalid_budget_config'):
         missing_evidences.append('共享预算配置与实时账本不一致或开关无效，禁止执行消费操作')
     elif budget_missing_for_spend:
