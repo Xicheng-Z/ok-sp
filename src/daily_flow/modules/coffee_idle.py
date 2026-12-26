@@ -13,8 +13,9 @@ MAX_LEAVE_CLICKS = 4
 LEAVE_RETRY_SECONDS = .35
 
 
-def skip_point(frame, task, hit, energy):
-    if type(energy) is not int or not 0 <= energy < coffee_reward.COST:
+def skip_point(frame, task, hit, energy, *, spare=False):
+    """spare：余额够付，但共享额度或预留不够，已决定不领。"""
+    if type(energy) is not int or not 0 <= energy < (301 if spare else coffee_reward.COST):
         return None
     view = coffee_reward.result_view(frame, task, hit)
     if not view or view['layout'] not in ('two', 'three') or coffee_reward.balance(frame, task) != energy:
@@ -27,7 +28,7 @@ def skip_point(frame, task, hit, energy):
     return first_skip(frame, task, lambda key, *box: hit('coffee_' + key, *box))
 
 
-def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=None):
+def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=None, spare=False):
     # 结算后只在营业列表按一次 Esc，只确认咖啡专用对话框。
     def observe(check):
         frame = read_frame()
@@ -54,7 +55,7 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
 
     if skip_energy is not None:
         def skip(frame, task, hit):
-            return skip_point(frame, task, hit, skip_energy)
+            return skip_point(frame, task, hit, skip_energy, spare=spare)
 
         point = stable(skip)
         if not point:

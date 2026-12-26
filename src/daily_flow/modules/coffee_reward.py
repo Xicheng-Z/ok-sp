@@ -199,6 +199,9 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     shared = reward_budget.shared_resource(task, 'idle_trip')
     if shared is not None and shared.available(balance=before.energy, authorized=budget) < before.cost:
         reason = shared.blocked(before.cost, balance=before.energy, authorized=budget)
+        if not shared.exhausted(before.cost, before.energy):
+            return Claim(0, NOT_SUBMITTED, None, reason)
+        task._coffee_last_energy = before.energy
         return Claim(0, NOT_SUBMITTED, 'shared_budget', reason)
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
                       f'空闲行程 {before.energy} → {before.energy-before.cost}，获得道具 {before.cost*1000}',

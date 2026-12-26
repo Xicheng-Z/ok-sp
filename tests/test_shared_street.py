@@ -16,7 +16,8 @@ class SharedStreetTests(sim.Records):
         self.pending = self.journal.for_module('street')
         self.task = SimpleNamespace(config={sim.hunt.CLAIMS: 3}, sleep=self.street.sleep,
                                     info_set=lambda *_: None,
-                                    main_page=lambda frame, *_: sim.pc_ui.read_pc(frame).page)
+                                    main_page=lambda frame, *_: sim.pc_ui.read_pc(frame).page,
+                                    in_world=lambda frame, *_: frame.page == 'world')
         native = self.enterContext(sim.stage(self.street))
         self.run_hunt = sim.hunt.HuntRun(self.task, native, SimpleNamespace(), self.journal,
                                         sim.hunt.settings(self.task.config), person=self.street)
@@ -36,18 +37,19 @@ class SharedStreetTests(sim.Records):
         self.claim(10)
         self.claim()
         self.assertEqual(self.budget.spent, 30)
-        with patch.object(self.run_hunt.journal, 'begin') as begin, self.assertRaises(RuntimeError):
-            self.claim(10)
+        with patch.object(self.run_hunt.journal, 'begin') as begin:
+            self.claim(10)      # 额度确实用完：点「放弃」关掉窗口，不领也不报错
         begin.assert_not_called()
+        self.assertEqual((self.street.log.count('giveup'), self.street.page), (1, 'world'))
+        self.assertEqual(self.run_hunt.short, '共享额度剩余 0，不足 10')
         self.assertEqual(self.street.log.count('claim'), 2)
         self.assertFalse(self.pending.has_pending())
 
     def test_reserve_blocks_before_journal(self):
         self.budget = reward_budget.ResourceBudget(30, self.street.trips - 19)
         reason = self.budget.blocked(20, balance=self.street.trips, authorized=60)
-        with self.assertRaises(RuntimeError) as error:
-            self.claim()
-        self.assertIn(reason, str(error.exception))
+        self.claim()
+        self.assertEqual((self.run_hunt.short, self.street.page), (reason, 'world'))
         self.assertFalse(self.pending.has_pending())
         self.assertNotIn('claim', self.street.log)
 

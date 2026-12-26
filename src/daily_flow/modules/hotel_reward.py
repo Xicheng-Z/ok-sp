@@ -127,7 +127,9 @@ def claim_once(task, native, journal, read, guard):
         if left < 0:
             return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'
         if shared is not None and shared.available(balance=offer.energy, authorized=offer.cost) < offer.cost:
-            return None, shared.blocked(offer.cost, balance=offer.energy, authorized=offer.cost)
+            reason = shared.blocked(offer.cost, balance=offer.energy, authorized=offer.cost)
+            # 额度或预留确实不够才放弃这一箱往下走；有待核记录等情况照旧停下。
+            return (None if shared.exhausted(offer.cost, offer.energy) else 0), f'{reason}，未领取住宿激励'
         plan = ActionPlan('hotel', 'hotel_reward', 'result', multiple,
                           f'精力 {offer.energy} → {left}，住宿激励{multiple}', mutating=True)
         token, clicked = journal.begin(plan), False   # 停止说明从这两个变量看有没有一笔没核对、点没点过

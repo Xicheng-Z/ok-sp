@@ -365,6 +365,46 @@ def _receipt(after, expected, risen):
     return 'wait' if gained else 'unread'
 
 
+def leave_unpaid(task, native, journal, read_frame, matcher, guard):
+    """共享额度不够领这一份时放弃它，停在能退出的结算页。返回空，或没有确认的那一步。
+
+    胜利预览只有「跳过」「领取奖励」，点一次「跳过」；其余结算页本来就有「退出」「重新挑战」，不点。"""
+    from src.daily_flow.modules.vine_skip import result_action
+
+    def look():
+        frame = read_frame()
+        action = result_action(frame, task)
+        if action:
+            return action
+        hit = matcher(frame)
+        return 'leave' if (hit('vine_exit', 536, 946, 714, 1031)
+                           and hit('vine_again', 848, 948, 1090, 1025, threshold=.84)) else None
+
+    def stable(*wanted):
+        previous = None
+        for _ in range(24):
+            now = look()
+            if now in wanted and now == previous:
+                return now
+            previous = now
+            task.sleep(.2)
+
+    found = stable('skip', 'exit', 'leave')
+    if found != 'skip':
+        return '' if found else '未确认「跳过」'
+
+    def verify():
+        guard()
+        if getattr(native, 'point', None) is not None and look() != 'skip':
+            raise RuntimeError('红藤结算页在点「跳过」前变化，停止点击')
+        guard()
+
+    journal.assert_clear()
+    native.click_client('activity_skip_reward', (799, 989), verify)
+    task.info_set('当前操作', '跳过行程奖励')
+    return '' if stable('exit') else '未确认跳过后的结算页'
+
+
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """返回 Claim：0 为未提交（带原因），正数为已核验的消耗点数（份数 × COST）。
     已提交但未核验时抛出 RewardUncertain。budget 是本轮剩余授权点数。
@@ -418,7 +458,9 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     available = budget if shared is None else shared.available(balance=before.energy, authorized=budget)
     if shared is not None and available < COST:
         reason = shared.blocked(COST, balance=before.energy, authorized=budget)
-        return Claim(0, NOT_SUBMITTED, 'shared_budget', f'{NOT_SUBMITTED}：{reason}')
+        if shared.exhausted(COST, before.energy):
+            return Claim(0, NOT_SUBMITTED, 'shared_budget', reason)
+        return Claim(0, NOT_SUBMITTED, None, f'{NOT_SUBMITTED}：{reason}')
     goal = _goal(before, available)
     if goal < 1:
         return _unsent('energy' if before.energy < COST else 'unauthorised')

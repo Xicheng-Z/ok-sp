@@ -41,6 +41,7 @@ class ResourceBudget:
         self._entries = {}
         self._pending = None
         self._spent = 0
+        self._balance = None
         self.last_block = ''
         self.journal_locked = False
 
@@ -60,14 +61,33 @@ class ResourceBudget:
             reason = '单项授权不足'
         elif not _points(balance):
             reason = '余额未确认'
-        elif cost > self.remaining:
-            reason = f'共享额度剩余 {self.remaining}，不足 {cost}'
-        elif balance - cost < self.reserve:
-            reason = f'余额 {balance} 扣除 {cost} 后低于预留 {self.reserve}'
         else:
-            return ''
+            return self._shortfall(cost, balance)
         self.last_block = reason
         return reason
+
+    def _shortfall(self, cost, balance):
+        reason = ''
+        if cost > self.remaining:
+            reason = f'共享额度剩余 {self.remaining}，不足 {cost}'
+        elif balance is not None and balance - cost < self.reserve:
+            reason = f'余额 {balance} 扣除 {cost} 后低于预留 {self.reserve}'
+        self.last_block = reason or self.last_block
+        return reason
+
+    def exhausted(self, cost, balance=None):
+        """共享额度或预留已确认不够付这一笔时返回原因，可以正常收尾；否则为空，照原来的规则处理。
+
+        有待核记录、价格不明、余额本来就不够时都不算。没有余额读数时只看额度。"""
+        if (self.pending or self.journal_locked or not _points(cost) or not cost
+                or balance is not None and (not _points(balance) or balance < cost)):
+            return ''
+        return self._shortfall(cost, balance)
+
+    @property
+    def balance(self):
+        """最近一笔核验时实读的扣后余额；没有实读时为 None。"""
+        return self._balance
 
     @property
     def spent(self):
@@ -110,6 +130,7 @@ class ResourceBudget:
         cost, before, _ = self._entries[token]
         if before - balance != cost:
             return False
+        self._balance = balance
         return self._record(token, balance)
 
     def confirm_charge(self, token, cost, *, verified):
@@ -117,6 +138,7 @@ class ResourceBudget:
         if (not self.pending or token != self.pending or verified is not True
                 or not _points(cost) or cost != self._entries[token][0]):
             return False
+        self._balance = None
         return self._record(token, 'verified_charge')
 
     def _record(self, token, evidence):
