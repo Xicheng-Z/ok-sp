@@ -99,6 +99,12 @@ def calibrated(result, origin):
               'rotates': result.rotates}
     report = {'note': CALIBRATED, 'complete': result.complete, 'frames': result.frames, 'matched_frames': result.matched,
               **{k: unknown if v is None else v for k, v in values.items()}, 'evidence': result.notes}
+    if result.missing:
+        report['record_next'] = result.missing
+    if center is None and result.guess is not None:
+        x, y, outer, inner = result.guess
+        report['unconfirmed'] = {'note': '看到一个圆，但没有得到核对，只供参考，不能用于 run',
+                                 'center': [round(x + origin[0]), round(y + origin[1])], 'outer': outer, 'inner': inner}
     if result.complete:
         report['next'] = (f'--center {center[0]} {center[1]} --scale {result.scale} --outer {result.outer:g} '
                           f'--inner {result.inner:g}' + (' --rotates' if result.rotates else ''))

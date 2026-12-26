@@ -22,14 +22,14 @@ BOX = 241
 
 
 def recording(ground, *, center=(131, 112), outer=80, scale=1.2, rotates=True, start=(420, 330), opacity=1.0,
-              turn=True, walk=True, bend=90, covered=0, frames=22, seed=1):
+              turn=True, walk=True, bend=90, covered=0, frames=22, seed=1, facing=40.0):
     """先原地转镜头，再走一个直角弯。场景另取一张地图并逐帧移动，圆边、图标、箭头和文字条都画在上面。"""
     rng = np.random.default_rng(seed)
     scene = synthetic_map(99)
     yy, xx = np.mgrid[:BOX, :BOX].astype(np.float32)
     dx, dy = xx - center[0], yy - center[1]
     inside = np.hypot(dx, dy)
-    (u, v), heading, way = start, 40.0, 0.3
+    (u, v), heading, way = start, facing, 0.3
     for i in range(frames):
         if i < frames // 2:
             heading += 18 if turn else 0
@@ -77,6 +77,7 @@ class CalibrateTest(unittest.TestCase):
 
     def check(self, result, center, outer, scale, rotates):
         self.assertTrue(result.complete, result.notes)
+        self.assertEqual(result.missing, [])
         self.assertLessEqual(hypot(result.center[0] - center[0], result.center[1] - center[1]), 2.5)
         self.assertTrue(outer - 8 <= result.outer <= outer + 2, result.outer)
         self.assertTrue(4 <= result.inner <= 14, result.inner)
@@ -111,6 +112,8 @@ class CalibrateTest(unittest.TestCase):
                 result = cal.calibrate(samples, self.ground, self.features)
                 self.assertEqual((result.center, result.outer, result.inner, result.scale, result.rotates), (None,) * 5)
                 self.assertIn('结论', result.notes)
+                self.assertIsNone(result.guess)
+                self.assertIn('太少', result.missing[0])
 
     def test_turning_is_unknown_without_the_right_movement(self):
         # 没转过方向：上方恒定可能只是没转，不能断定。
@@ -121,6 +124,8 @@ class CalibrateTest(unittest.TestCase):
         still = self.measure(rotates=False, walk=False)
         self.assertEqual((still.center, still.outer), (None, None))
         self.assertIn('走动一段', still.notes['形状'])
+        self.assertIn('走动需要更多', '；'.join(still.missing))
+        self.assertIn('镜头需要转更多', '；'.join(still.missing))
         self.assertLess(abs(still.scale / 1.2 - 1), .015)
 
     def test_a_few_mismatched_frames_do_not_make_the_map_turn(self):
@@ -138,6 +143,21 @@ class CalibrateTest(unittest.TestCase):
             self.assertIsNone(self.measure(rotates=False, bend=0).rotates)
         with patch.object(self.features, 'view', noisy), patch.object(cal, 'NORTH_SHARE', 1.0):
             self.assertIsNone(self.measure(rotates=False).rotates)
+
+    def test_too_little_turning_says_what_to_record(self):
+        # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。
+        samples = [(1 + i / 5, next(crop for _, crop in recording(self.ground, start=(420 + 2 * i, 330), turn=False, frames=1, seed=i,
+                                                           facing=40 + i / 2))) for i in range(20)]
+        result = cal.calibrate(samples, self.ground, self.features)
+        self.assertEqual((result.center, result.outer, result.inner, result.rotates, result.complete), (None,) * 4 + (False,))
+        self.assertLess(abs(result.scale / 1.2 - 1), .015)
+        self.assertLessEqual(hypot(result.guess[0] - 131, result.guess[1] - 112), 2.5)
+        self.assertEqual(result.missing, ['镜头需要转更多：请站着不动，把镜头慢慢转一整圈'])
+        report = explore_replay.calibrated(result, (1000, 20))
+        self.assertEqual((report['center'], report['rotates'], report['record_next']), ('无法判断', '无法判断', result.missing))
+        self.assertIn('不能用于 run', report['unconfirmed']['note'])
+        self.assertLessEqual(hypot(report['unconfirmed']['center'][0] - 1131, report['unconfirmed']['center'][1] - 132), 3)
+        self.assertNotIn('next', report)
 
     def test_shape_is_unknown_when_part_is_hidden_or_outside(self):
         opened = [(1 + i / 5, self.ground[200 + 6 * i:441 + 6 * i, 300 + 5 * i:541 + 5 * i].copy()) for i in range(30)]
@@ -166,6 +186,8 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((result.center, result.outer, result.rotates), (None, None, None))
         self.assertIsNotNone(result.scale)
         self.assertIn('未得到核对', result.notes['转动'])
+        self.assertIn('站着不动', result.missing[0])
+        self.assertLessEqual(hypot(result.guess[0] - 131, result.guess[1] - 112), 2.5)
 
     def test_turning_needs_enough_turn_and_enough_pivots(self):
         with patch.object(cal, 'TURN_SEEN', 181.0):
@@ -186,6 +208,8 @@ class CalibrateTest(unittest.TestCase):
             result = self.measure()
         self.assertEqual((result.center, result.outer, result.inner, result.complete), (None, None, None, False))
         self.assertIn('不一致', result.notes['定位'])
+        self.assertIsNone(result.guess)
+        self.assertIn('不一致', result.missing[0])
 
     def test_scale_must_beat_nearby_scales_and_be_steady(self):
         with patch.object(cal, '_mean_inside', side_effect=[.5, .5, .51, .5, .5]):
@@ -297,11 +321,14 @@ class CalibrateToolTest(unittest.TestCase):
         self.assertLessEqual(hypot(result['center'][0] - 1631, result['center'][1] - 132), 2.5)
         self.assertIn(f"--center {result['center'][0]}", result['next'])
         self.assertIn('--rotates', result['next'])
+        self.assertFalse({'unconfirmed', 'record_next'} & set(result))
         with patch.object(explore_replay.packs, 'load_ground', return_value=synthetic_map(50)):
             code, out, _ = self.call(*args)
         result = json.loads(out)
         self.assertEqual((code, result['complete'], result['center'], result['scale']), (1, False, '无法判断', '无法判断'))
         self.assertNotIn('next', result)
+        self.assertNotIn('unconfirmed', result)
+        self.assertTrue(result['record_next'])
         self.assertNotIn(self.tmp.name, out)
 
     def test_bad_position_is_reported(self):

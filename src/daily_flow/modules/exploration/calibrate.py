@@ -34,6 +34,7 @@ NORTH_SHARE = 0.8       # 至少多大比例的画面上方为正北，才考虑
 WALKED = 0.5            # 地图不转时，至少要走出半径的几成，才采信圆心和半径
 WALK_TURN = 60.0        # 行走方向变化超过它、而地图仍朝北，才算地图不转
 WINDOW = 9
+SEE_WHOLE = '小地图没有完整露出：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围'
 TRIED = 10              # 测出参数后试定位的画面数
 BLEND = 8               # 半透明时每组平均的画面数
 
@@ -70,6 +71,8 @@ class Result:
     scale: float | None = None
     rotates: bool | None = None
     notes: dict = field(default_factory=dict)
+    guess: tuple | None = None  # 形状看得清、但没有得到核对的 (x, y, 可用半径, 内半径)，不能当作结果使用
+    missing: list = field(default_factory=list)  # 缺什么、下一段该怎么录，写给录像的玩家看
 
     @property
     def complete(self):
@@ -301,6 +304,7 @@ def calibrate(samples, ground, features=None):
                   f'{int(np.median([v.inliers for v in views])) if views else 0}'
     if len(views) < max(MIN_FRAMES, len(samples) / 4):
         notes['结论'] = '与地图对上的画面太少：可能遮挡、过于透明、没有纹理，或大致位置不对'
+        result.missing.append('能与地图对上的画面太少：请到四周有房子的室外街道，关闭所有菜单再录；并核对小地图的大致位置')
         return result
 
     scales = np.array([v.scale for v in views])
@@ -310,6 +314,7 @@ def calibrate(samples, ground, features=None):
     parts = [_shape(half, ground) for half in halves]
     if whole is None or None in parts:
         notes['形状'] = '找不到与地图持续吻合的区域'
+        result.missing.append(SEE_WHOLE)
         return result
     x, y, radius, inner, inside, spill, clear = whole
     split = max(hypot(a[0] - b[0], a[1] - b[1]) for a in (whole, *parts) for b in parts)
@@ -324,7 +329,9 @@ def calibrate(samples, ground, features=None):
     if not (round_ and whole_in_view):
         # 对上的可能不是小地图（例如打开着大地图），比例和是否转动也不能采信。
         notes['结论'] = '与地图吻合的区域不是一个完整的圆，各项都不采信'
+        result.missing.append(SEE_WHOLE)
         return result
+    result.guess = float(x), float(y), float(radius - 2), float(inner)
 
     others = {k: float(_mean_inside(_agreement(views, ground, k, (x, y))[0], x, y, radius, inner)) for k in (.94, .97, 1., 1.03, 1.06)}
     best_other = max(v for k, v in others.items() if k != 1.)
@@ -332,6 +339,8 @@ def calibrate(samples, ground, features=None):
                     f'比例改变 3%～6% 时最高 {best_other:.2f}')
     if spread / scale <= SCALE_SPREAD and others[1.] - best_other >= 0.02:
         result.scale = round(scale, 4)
+    else:
+        result.missing.append('比例测不准：请录原始画质，录像中不要改变地图缩放')
 
     turned = max(angle_diff(a.rotation, b.rotation) for a in views for b in views)
     north = [v for v in views if angle_diff(v.rotation, 0) <= STILL]
@@ -344,9 +353,13 @@ def calibrate(samples, ground, features=None):
         if bend >= WALK_TURN:
             result.rotates = False
             notes['转动'] += '，地图不转（前提：录像中转过镜头）；圆心即玩家位置是假设，请用大地图核对'
+        else:
+            result.missing.append('镜头需要转更多：请站着不动把镜头慢慢转一整圈。如果已经转过一圈、小地图上方仍是正北，'
+                                  '请再录一段走直角弯的画面')
         located = walked >= radius * WALKED  # 画面内容没有变化时，边缘处的地图纹理会让圆偏移
         if not located:
             notes['形状'] += '；画面内容变化太少，圆心和半径不采信，请走动一段再录'
+            result.missing.append('走动需要更多：请向前多走几秒')
     else:
         notes['转动'] = (f'上方方向最多相差 {turned:.0f} 度；{len(pivots)} 组转动中有 {len(near)} 组的中心'
                         f'与圆心相差不超过 {PIVOT_GAP:.0f} 像素')
@@ -355,6 +368,8 @@ def calibrate(samples, ground, features=None):
         result.rotates = True if located else None
         if not located:
             notes['转动'] += '，不足以判断是否会转，圆心也未得到核对'
+            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
+                                  '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
     if located:
         result.center, result.outer, result.inner = (float(x), float(y)), float(radius - 2), float(inner)
     if result.complete:
@@ -377,7 +392,8 @@ def _try_locating(result, views, ground):
     result.notes['定位'] = f'用这些参数试定位 {TRIED} 帧，接受 {accepted} 帧'
     if differ:
         result.notes['定位'] += f'，其中 {differ} 帧位置与特征点结果不一致，中心和半径不可信'
-        result.center = result.outer = result.inner = None
+        result.center = result.outer = result.inner = result.guess = None
+        result.missing.append('两种方法得出的位置不一致：请换一条街道重录')
 
 
 def _mean_inside(agree, x, y, radius, inner):
