@@ -35,7 +35,7 @@ class Case(unittest.TestCase):
         for target, name, value in (
                 (module, 'monotonic', lambda: self.now), (module, 'chosen', lambda: self.found),
                 (module.combat, 'Player', lambda **_: player), (module.combat, 'frame_hit', lambda *_: None),
-                (module.combat.fight_icon, 'simple_mode', lambda _: self.simple),
+                (module.fight_icon, 'simple_mode', lambda _: self.simple),
                 (module.axis_keys, 'Watch', lambda *_, **__: MagicMock()),
                 (team_wheel, 'active', lambda *_: self.slot), (team_wheel, 'charged', lambda _: False),
                 (team_wheel, 'mismatch', lambda *_: self.reason)):
@@ -339,9 +339,9 @@ class ClassicScreenTests(unittest.TestCase):
                         frame, state = look(slot)
                         self.assertEqual((state['page'], state['timed'], state['skill_ready']), ('combat', True, True))
                         task.pressed(key, now)
-                    self.assertFalse(module.combat.fight_icon.simple_mode(frame))
+                    self.assertFalse(module.fight_icon.simple_mode(frame))
                     self.assertEqual((task._follow.step.kind, task._follow.slot), ('attack', 3))
-                    self.assertTrue(module.combat.fight_icon.simple_mode(look(3, simple=True)[0]))
+                    self.assertTrue(module.fight_icon.simple_mode(look(3, simple=True)[0]))
 
 
 class WheelTests(unittest.TestCase):

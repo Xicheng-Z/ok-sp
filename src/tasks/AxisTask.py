@@ -15,7 +15,7 @@ from src.daily_flow import axis, axis_keys
 from src.daily_flow.axis_follow import Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, team_wheel
+from src.daily_flow.modules import combat, fight_icon, team_wheel
 
 WHO = '谁来打'
 SELF, PROGRAM = '只提醒，我自己打', '程序打'
@@ -46,7 +46,8 @@ def _lit(state, name):
 
 
 MOVES = {key: combat.Attack(key, '打轴 '+key.upper()) for key in ('1', '2', '3', '4', 'e', 'q', 'shift')}
-MOVES.update(attack=combat.Attack('left', '左键普攻', hold=.1), tap=combat.Attack('left', '左键普攻', hold=.05),
+MOVES.update(attack=combat.Attack('left', '左键普攻', hold=combat.KEYS['attack'][1]),
+             tap=combat.Attack('left', '左键普攻', hold=.05),
              charge=combat.Attack('left', '长按左键', hold=.3),  # 4K 时两眼相隔约 0.16 秒，中间不能松开
              hold_skill=combat.Attack('e', '长按 E', hold=.3), idle=None)
 
@@ -61,7 +62,7 @@ class AxisAssist:
         self.instructions = ('先到左侧「打轴」页选一套轴，进入战斗后提示条自动出现，打完自动收起。'
                              '「只提醒」：游戏的操作模式用经典、简化都行。它不会替你按键；按错时当前那格变红，漏了一步会打叉，'
                              '箭头跟到你正在打的位置。'
-                             '「程序打」：操作模式用简化。用经典也会照着打，但化解和闪避要你自己按。它只在有倒计时的战斗里接手，'
+                             '「程序打」：操作模式用简化。用经典也会照着打，但化解、闪避和红圈 F 要你自己按。它只在有倒计时的战斗里接手，'
                              '你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
                              '用简化模式时关掉「进攻辅助」「自动释放大招」「自动释放切人」，免得游戏抢着放。长按 F10 停止。')
         self.trigger_interval = .08
@@ -153,7 +154,7 @@ class AxisAssist:
 
     def _look_mode(self, frame):
         """这一场是不是简化模式。看到过一次就算，那一行偶尔会被闪光盖住。"""
-        self._simple = self._simple or combat.fight_icon.simple_mode(frame)
+        self._simple = self._simple or fight_icon.simple_mode(frame)
 
     @staticmethod
     def _slot(frame, found):
