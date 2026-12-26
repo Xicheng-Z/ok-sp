@@ -179,28 +179,23 @@ def _result(frame, task, hit, *, repeat=False, skipped=False):
         return {'page': 'unknown'}
     if not lost:
         paid_exit = continue_paid(task) and getattr(task, 'vine_paid_receipt', False) is True
-        if repeat:
+        if repeat or skip_to_next(task) or paid_exit:
             from src.daily_flow.modules.vine_skip import result_action
-            seen = []
-            action = result_action(frame, task, seen=seen)
-            if action == 'skip' and not skipped:
-                return {'page': 'skip_reward', 'label': '跳过行程奖励', 'click': (799, 989),
-                        'preview': f'奖励预览{seen[0]}', 'repeat': True}
-            if skipped:
-                if action != 'exit' or not hit('exit_free', 595, 948, 811, 1020):
+            why, seen = [], []
+            action = result_action(frame, task, why=why, seen=seen)
+            # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
+            if action == 'skip' and not paid_exit and not skipped:
+                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989),
+                        **({'repeat': True} if repeat else {}),
+                        **({'preview': f'奖励预览{seen[0]}'} if seen else {})}
+            if action == 'exit' and repeat:
+                # 即使没见过跳过页，也必须先确认没有费用和付费提示，再核对免费重开按钮。
+                if not hit('exit_free', 595, 948, 811, 1020) or hit('cost', 1200, 891, 1410, 967):
                     return {'page': 'transition'}
                 again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
                 if not again or not 1150 <= again[0] <= 1260:
                     return {'page': 'transition'}
                 return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': True}
-        if skip_to_next(task) or paid_exit:
-            from src.daily_flow.modules.vine_skip import result_action
-            why, seen = [], []
-            action = result_action(frame, task, why=why, seen=seen)
-            # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
-            if action == 'skip' and not paid_exit:
-                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989),
-                        **({'preview': f'奖励预览{seen[0]}'} if seen else {})}
             if action == 'exit':
                 return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
             if not action and seen and not seen[0].agrees:

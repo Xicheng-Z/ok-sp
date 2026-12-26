@@ -262,6 +262,9 @@ class NoClaimTests(SharesCase):
         self.assert_nothing_spent(game)
         blocked = Page(('消耗:75', 1217, 932))
         blocked.marks = free.marks
+        game = self.game(settings, blocked, after=['challenge'])
+        self.assertEqual(game.keys, [])
+        self.assert_nothing_spent(game)
         game = self.game(settings, offer, blocked, after=['challenge'])
         self.assertEqual(game.keys, ['skip_reward'])
         self.assert_nothing_spent(game)
