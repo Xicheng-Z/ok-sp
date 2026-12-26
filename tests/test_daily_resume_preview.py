@@ -304,6 +304,103 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertEqual(locked_text.count(PENDING_ENTRY), 1)
         self.assertLess(locked_text.index('断点恢复预览（只读 · 不自动开跑）'), locked_text.index(PENDING_ENTRY))
 
+    def test_overview_coexists_with_footprint_advice_and_single_pending_entry(self):
+        """核对与 #415 足迹缺口建议及待核入口共存：两块同现、无断点、进度未知、有待核记录均无重复提示或丢失入口。"""
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.failure import ResultView
+        from src.overview import Overview, PENDING_ENTRY, PENDING_LINK, attach_pending_entry
+
+        order = ('estate', 'mail', 'training', 'roam')
+        digest = compute_config_digest(order)
+        self.store.save(_interrupted_checkpoint(order, digest))
+
+        gap_report = DailyReport.create()
+        gap_report.modules = [
+            ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产', verified_actions=1, note='已核验'),
+            ModuleResult('mail', ModuleStatus.PENDING, '邮件', note='未开始'),
+            ModuleResult(
+                'roam', ModuleStatus.PARTIAL, '城中漫游/足迹',
+                note='还差 40 足迹，可见区域没有可领取的项目，已查到末尾；初始 20，足迹 60，距 100 档还差 40，礼盒已领 3/5',
+            ),
+        ]
+        gap_report.finish('partial')
+
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        view = Overview()
+        layout.addWidget(view)
+        self.addCleanup(box.deleteLater)
+        view.pending_journal = self.journal
+
+        # 1. 两块同时出现（无待核记录）：恢复预览在前，足迹建议在后，无待核入口，无重复提示
+        view.resume_store = self.store
+        view.show_observation(gap_report.to_observation())
+        self.app.processEvents()
+        both_text = view.toPlainText()
+        self.assertEqual(both_text.count('断点恢复预览（只读 · 不自动开跑）'), 1)
+        self.assertEqual(both_text.count('足迹缺口建议（只读）'), 1)
+        self.assertIn('当前足迹 60/100，还差 40 足迹', both_text)
+        self.assertIn('消费项已拦截（缺预算/依据）：自动历练', both_text)
+        self.assertIn('消费补做当前未启用', both_text)
+        self.assertNotIn(PENDING_ENTRY, both_text)
+        self.assertLess(both_text.index('断点恢复预览（只读 · 不自动开跑）'), both_text.index('足迹缺口建议（只读）'))
+
+        # 2. 无断点：仅展示足迹缺口建议，不展示恢复预览
+        view.resume_store = CheckpointStore(self.tmp / 'no-resume.json')
+        view.show_observation(gap_report.to_observation())
+        self.app.processEvents()
+        no_cp_text = view.toPlainText()
+        self.assertNotIn('断点恢复预览（只读 · 不自动开跑）', no_cp_text)
+        self.assertIn('足迹缺口建议（只读）', no_cp_text)
+        self.assertIn('当前足迹 60/100，还差 40 足迹', no_cp_text)
+
+        # 3. 进度未知：未执行漫游且断点缺周期/账号/预算依据 -> 不推测进度、不自动续跑或消费
+        unknown_report = DailyReport.create()
+        unknown_report.modules = [
+            ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产', verified_actions=1, note='已核验'),
+        ]
+        unknown_report.finish('completed')
+        unknown_cp_store = CheckpointStore(self.tmp / 'unknown-resume.json')
+        unknown_cp = from_daily_report(
+            gap_report, order, cycle_key='', account_digest='', config_digest=digest, stop_reason='manual_f10',
+        )
+        unknown_cp_store.save(unknown_cp)
+        view.resume_store = unknown_cp_store
+        view.show_observation(unknown_report.to_observation())
+        self.app.processEvents()
+        unk_text = view.toPlainText()
+        self.assertIn('断点恢复预览（只读 · 不自动开跑）', unk_text)
+        self.assertIn('足迹缺口建议（只读）', unk_text)
+        self.assertIn('无法确认当前足迹，不推测进度', unk_text)
+        self.assertIn('不会自动开跑', unk_text)
+        self.assertNotIn(PENDING_ENTRY, unk_text)
+
+        # 4. 有待核验记录：恢复预览 -> 锁定记录直达链接 -> 足迹待核停止提示 -> 唯一待核入口，且外层不重复加按钮
+        self.journal.begin(ActionPlan('mail', 'mail_all', '邮件', '一键领取', '领取全部邮件', mutating=True))
+        obs = gap_report.to_observation()
+        rv = ResultView(
+            '一键日常', obs.items, obs.source, obs.note,
+            headline='一键日常已停止：存在待核验记录',
+            detail='已有操作尚未核验。',
+            record='daily-pending.json',
+            locked_files=('daily-pending.json',),
+            pending=True,
+        )
+        view.resume_store = self.store
+        view.show_observation(rv)
+        self.app.processEvents()
+        pend_text = view.toPlainText()
+        pend_html = view.toHtml()
+        self.assertEqual(pend_text.count(PENDING_ENTRY), 1)
+        self.assertIn('待核验阻断（不可重发）', pend_text)
+        self.assertIn('存在待核验记录，无法确认当前足迹', pend_text)
+        self.assertIn(f'{PENDING_LINK}#daily-pending.json', pend_html)
+        self.assertLess(pend_html.index('断点恢复预览（只读 · 不自动开跑）'), pend_html.index(f'{PENDING_LINK}#daily-pending.json'))
+        self.assertLess(pend_html.index(f'{PENDING_LINK}#daily-pending.json'), pend_html.index('足迹缺口建议（只读）'))
+        self.assertLess(pend_html.index('足迹缺口建议（只读）'), pend_html.index(PENDING_ENTRY))
+        self.assertIsNone(attach_pending_entry(layout, journal=self.journal))
+
 
 if __name__ == '__main__':
     unittest.main()
