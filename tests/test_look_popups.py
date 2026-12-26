@@ -140,6 +140,29 @@ class PopupTests(unittest.TestCase):
         self.settle()
         self.assertEqual(card.bed.shape(1)[0].toRect(), card.geometry())
 
+    def test_card_move_then_growth_with_a_timer_left_running(self):
+        from PySide6.QtWidgets import QPushButton
+        from src.look import motion
+        card = self.card()
+        card.popup(self.button, above=False)
+        self.settle()
+        before = card.geometry()
+        self.button.move(140, 10)
+        self.add_row(card, QPushButton())
+        self.app.processEvents()
+        # 前一个窗口启动的定时器晚到一帧，手动拨钟时不该跟着走。
+        with patch.object(self.clock, 'manual', False):
+            self.clock._wake()
+        self.addCleanup(self.clock.timer.stop)
+        with patch.object(motion, 'perf_counter', return_value=self.clock.last + .014):
+            self.clock.timer.timeout.emit()
+        self.assertEqual(card.bed.shape(1)[0].x(), before.x())
+        self.assertEqual(card.x(), self.button.x())
+        self.assertGreater(card.height(), before.height())
+        self.settle()
+        self.assertEqual(card.bed.shape(1)[0].toRect(), card.geometry())
+        self.assertEqual(card.x(), self.button.x())
+
     def test_help_keeps_the_text_and_scrolls_when_it_is_long(self):
         from types import SimpleNamespace
         from src.look.popups import Help
