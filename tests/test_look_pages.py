@@ -198,6 +198,18 @@ class PageTests(SettingsCase):
             self.assertEqual(body.fields, [first, last])
             self.moves = True
 
+    def test_a_page_built_on_first_use_gets_its_transitions_then(self):
+        from ok.ui.qt.shell.lazy_page import LazyPage
+        from src import axis_page
+        from src.look import pages
+        store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')
+        lazy = LazyPage(lambda: axis_page.build_page(store))
+        lazy.setObjectName('ok_sp_axis')
+        self.addCleanup(lazy.deleteLater)
+        pages.added(SimpleNamespace(_pages={'ok_sp_axis': lazy}))   # 还没搭时不能出错，出错整个新界面都会退回去
+        self.assertFalse(lazy.is_built())
+        self.assertIn('refresh', vars(lazy.page()))
+
     def test_axis_moves_the_drawn_cells_and_restores_the_delete_button(self):
         from src import axis_page
         from src.look import pages
