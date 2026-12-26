@@ -34,7 +34,7 @@ NORTH_SHARE = 0.8       # 至少多大比例的画面上方为正北，才考虑
 WALKED = 0.5            # 地图不转时，至少要走出半径的几成，才采信圆心和半径
 WALK_TURN = 60.0        # 行走方向变化超过它、而地图仍朝北，才算地图不转
 WINDOW = 9
-SEE_WHOLE = '小地图没有完整露出：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围'
+SEE_WHOLE = '小地图看不完整：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围；小地图很透明时也会这样'
 TRIED = 10              # 测出参数后试定位的画面数
 BLEND = 8               # 半透明时每组平均的画面数
 
@@ -371,7 +371,7 @@ def calibrate(samples, ground, features=None):
             result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
                                   '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
     if located:
-        result.center, result.outer, result.inner = (float(x), float(y)), float(radius - 2), float(inner)
+        result.center, (result.outer, result.inner) = result.guess[:2], result.guess[2:]
     if result.complete:
         _try_locating(result, views, ground)
     return result
