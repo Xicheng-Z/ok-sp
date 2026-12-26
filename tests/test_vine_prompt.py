@@ -20,7 +20,7 @@ import numpy as np
 from src.daily_flow import failure
 from src.daily_flow.modules import vine, vine_prompt
 from src.daily_flow.modules.vine_plan import ES_POLICY, LOCAL_POLICY, POLICY_OPTION
-from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START
+from src.daily_flow.modules.vine_prompt import BLANK, GOAL, PROMPT_POINT, START
 from src.resolution import normalize_frame
 from tests.test_vine_discard import FEATURES, hit_on, paste, template
 from tests.test_vine_long_animation import AFTER, play_choice
@@ -76,9 +76,9 @@ def mixing(target):
     return best[1]
 
 
-def shrink(frame, factor):
-    """标题字号比模板大 factor 倍。"""
-    image, x, y = template('start')
+def shrink(frame, factor, key='start'):
+    """标题（或 key 指定的那行）字号比模板大 factor 倍。"""
+    image, x, y = template(key)
     area = cv2.copyMakeBorder(image, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
     h, w = area.shape[:2]
     frame[y-20:y-20+h, x-20:x-20+w] = cv2.warpAffine(
@@ -161,6 +161,25 @@ class ReportedPageTests(unittest.TestCase):
                 with patch.object(vine_prompt, 'SCALES', new=(1.,)):        # 不允许缩放时认不出
                     self.assertFalse(vine_prompt.lettering_confirmed(frame, BLANK))
 
+    def test_score_line_kept_its_old_size_after_the_window_changed(self):
+        """在牌桌里换过窗口大小：标题和继续提示完全对上，只有「对手得分」窄 3%。12-27 实机 1080p 整块 .70。"""
+        for size in ((1280, 720), (1920, 1080), QHD, (3840, 2160)):
+            frame = page('round', .97, 1.).copy()
+            shrink(frame, .955, 'goal')        # 合成图连底条一起缩，取这个数时整块得分和实机一样
+            raw = frame if size == (1920, 1080) else cv2.resize(frame, size, interpolation=cv2.INTER_CUBIC)
+            with self.subTest(size=size):
+                self.assertLess(score(normalize_frame(raw), 'goal', GOAL), vine.ROUND_GOAL[2])
+                before = step(raw, before=True)
+                self.assertEqual((before['page'], before['gap']), ('unknown', ('回合开始页', '对手得分')))
+                player = vine.Player()
+                state = step(raw, player=player)
+                self.assertEqual((state['page'], state['click']), ('round', CONTINUE))
+                self.assertEqual(player.prompt_basis[GOAL.text], 'lettering')
+                with patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
+                    self.assertEqual(step(raw, texts={GOAL.ocr: '对手得分', BLANK.ocr: BLANK.text, START.ocr: START.text})['page'], 'round')
+                    for text in ('对手得分1500', '胜利奖励', ''):
+                        self.assertEqual(step(raw, texts={GOAL.ocr: text, BLANK.ocr: BLANK.text, START.ocr: START.text})['page'], 'unknown')
+
     def test_text_read_is_the_alternative_and_must_be_the_whole_sentence(self):
         raw = page('round', .70)
         with patch.object(vine, 'lettering_confirmed', new=lambda *a: False):
@@ -188,6 +207,17 @@ class StillRefusedTests(unittest.TestCase):
             self.refuse(page(kind, .70, strength=.2), (place, '继续提示'))        # 还在淡入
             page.cache_clear()
 
+    def test_only_the_score_line_itself_counts(self):
+        """同一位置换成别的字，字号正好也小一点，都不算对手得分。"""
+        for order in ((0, 1, 2, 2), (0, 1, 3, 2), (1, 0, 2, 3), (2, 2, 3, 3)):
+            frame = page('round', .97, 1.).copy()
+            image, x, y = template('goal')
+            for to, source in enumerate(order):
+                (a, b), (c, d) = GOAL.columns[to], GOAL.columns[source]
+                frame[y:y+46, x+a:x+b] = cv2.resize(image[:, c:d], (b-a, 46))
+            with self.subTest(order=order), patch.object(vine, 'ROUND_GOAL', new=(*vine.ROUND_GOAL[:2], .999)):
+                self.refuse(frame, ('回合开始页', '对手得分'))
+
     def test_other_titles_in_the_same_lettering(self):
         for order in ((0, 1, 2, 2), (0, 1, 3, 3), (0, 0, 2, 3), (1, 1, 2, 3)):
             frame = page('round', .97, 1.).copy()
@@ -201,7 +231,7 @@ class StillRefusedTests(unittest.TestCase):
 
     def test_limits_are_pinned(self):
         self.assertEqual((vine_prompt.PROMPT_FLOOR, PROMPT_POINT), (.50, (962, 972)))
-        for line, edge in ((BLANK, .60), (START, .70)):
+        for line, edge in ((BLANK, .60), (START, .70), (GOAL, .70)):
             x, y = line.centre
             for seen, wanted in (((edge+.01, .16, (x, y)), True), ((edge-.01, .9, (x, y)), False),
                                  ((.9, .14, (x, y)), False), ((.9, .9, (x+12, y-8)), True), ((.9, .9, (x+13, y)), False),

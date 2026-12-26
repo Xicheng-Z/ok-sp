@@ -117,10 +117,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_all_files_run_once_with_packaged_python(self):
         patterns = re.findall(r"^ +pattern: '([^']+)'$", self.parts, re.M)
-        self.assertEqual(len(patterns), 4)
+        self.assertEqual(len(patterns), 5)
         self.assertIn('PATTERN: ${{ matrix.pattern }}', self.parts)
         self.assertIn('Set-Location "$app/working"', self.parts)
-        self.assertIn('& "$app/python/python.exe"', self.parts)
+        self.assertIn('& "$app/python/python.exe" -B -X utf8 -X faulthandler -c', self.parts)
         self.assertIn('assert pyappify.is_package_install()', self.parts)
         self.assertIn("discover('tests', pattern=os.environ['PATTERN'])", self.parts)
         self.assertIn('sys.exit(not r.wasSuccessful() or not r.testsRun)', self.parts)

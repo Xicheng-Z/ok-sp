@@ -95,6 +95,14 @@ def open_pending_manager(journal=None, lease_manager=None, select=None, clear_se
     return dialog
 
 
+def _open_record(record, journal, lease_manager):
+    manager = open_pending_manager(journal, lease_manager, record.file_name)
+    if manager.confirm_box is None and manager.selected() not in (None, record):
+        manager.clear_selection()
+        manager.detail.setText('记录已变化，请在游戏内重新核对，再选择要处理的记录。')
+    return manager
+
+
 def _forget_manager(_result=None):
     global _manager
     _manager = None
@@ -147,10 +155,10 @@ class PendingWatch(QObject):
         QTimer.singleShot(0, self.check)
 
     def lease_busy(self) -> bool:
-        from src.daily_flow.actions import default_lease_manager
+        from src.daily_flow.window_lease import default_lease_manager
         manager = self.lease_manager or default_lease_manager()
         # 只读查看，不去取租约，避免恰好与任务启动争抢。
-        return getattr(manager, '_owner', None) is not None
+        return manager.held
 
     def check(self):
         if self.lease_busy():
@@ -194,6 +202,17 @@ class PendingWatch(QObject):
 
 def _tone(record):
     return 'warning' if record.archivable else 'danger'
+
+
+def _instructions(record):
+    if record.archivable:
+        return '核对方法', record.check_hint()
+    reason = record.refusal
+    if record.unreadable:
+        reason += '请检查 configs 的读取权限，解除文件占用后刷新。'
+    elif record.status == '记录格式异常' and '维护者' not in reason:
+        reason += '请保留原记录并联系维护者。'
+    return '不能归档', reason
 
 
 def _source(record):
@@ -337,7 +356,7 @@ class PendingRecordsDialog(QDialog):
         self.refresh()
 
     def refresh(self):
-        """重读记录。按文件名保留原来选中的那一笔；它已不在（例如刚归档）或首次打开时不选任何一笔，
+        """重读记录。只保留内容未变的原选择；它已不在（例如刚归档）或首次打开时不选任何一笔，
         不自动落到下一笔上（PR #153 复核）。读取失败时不显示任何可归档项，也不说成「没有记录」。"""
         previous = self.selected()
         self.records, self.read_error = _status(self.journal)
@@ -354,7 +373,7 @@ class PendingRecordsDialog(QDialog):
                 item.setSizeHint(QSize(0, 44))
                 self.list.addItem(item)
             rows = [row for row, record in enumerate(self.records)
-                    if previous is not None and record.file_name == previous.file_name]
+                    if record == previous]
             self.pick(rows[0] if rows else -1)
         finally:
             self.list.blockSignals(False)
@@ -406,9 +425,7 @@ class PendingRecordsDialog(QDialog):
                                                     if self.records else '当前没有待核验记录。'))
             return
         lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
-                 '核对方法：' + record.check_hint()]
-        if not record.archivable:
-            lines.append('不能归档：' + record.refusal)
+                 '：'.join(_instructions(record))]
         self.detail.setText('\n'.join(lines))
 
     def ask_confirm(self, record) -> bool:
@@ -496,9 +513,7 @@ class BlockedPrompt(PopupWindow):
         self.add_state('danger' if error or unreadable else 'warning', f'{task or "任务"}已停止。', reason)
         rows = []
         if self.target is not None:
-            rows = [_row('影响', self.target.scope), _row('核对方法', self.target.check_hint())]
-            if not self.target.archivable:
-                rows.append(_row('不能归档', self.target.refusal))
+            rows = [_row('影响', self.target.scope), _row(*_instructions(self.target))]
         if result is not None:
             rows.append(self._result_row(result))
         if rows:
@@ -561,13 +576,13 @@ class BlockedPrompt(PopupWindow):
     def view_details(self):
         if self.target is None:
             return open_pending_manager(self.journal, self.lease_manager, clear_selection=True)
-        return open_pending_manager(self.journal, self.lease_manager, self.target.file_name)
+        return _open_record(self.target, self.journal, self.lease_manager)
 
     def archive_target(self):
         target = self.target
         if target is None or not target.archivable:
             return False
-        manager = open_pending_manager(self.journal, self.lease_manager, target.file_name)
+        manager = self.view_details()
         if manager.confirm_box is not None:
             self.warn('详情窗口正在确认另一笔，请先完成或取消。记录保持原样。')
             return False
@@ -753,6 +768,7 @@ class Overview(QTextEdit):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                      | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
+        self._linked_records = {}
         self.pending_journal = None  # 测试用；默认读取 configs 下的记录
         self.resume_store = None     # 测试用；默认只读检查 configs/daily-resume.json（无文件时不展示）
         self._result, self._expanded, self._copied = None, False, False
@@ -820,10 +836,15 @@ class Overview(QTextEdit):
     def _record_link(self, name):
         """首行所指那一笔记录的直达链接；已不在列表里时不给。"""
         records, _ = _status(self.pending_journal)
-        return [f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">{escape(record.short_reason)}</a></p>'
-                for record in records if name and record.file_name == name]
+        for record in records:
+            if record.file_name == name:
+                self._linked_records[name] = record
+                return [f'<p><a href="{PENDING_LINK}#{escape(name)}">{escape(record.short_reason)}</a></p>']
+        return []
 
     def open_pending_manager(self, journal=None, lease_manager=None, select=None):
+        if select in self._linked_records:
+            return _open_record(self._linked_records[select], journal or self.pending_journal, lease_manager)
         return open_pending_manager(journal or self.pending_journal, lease_manager, select)
 
     def show_observation(self, result):
@@ -844,6 +865,7 @@ class Overview(QTextEdit):
         return '<hr>' + ''.join(parts)
 
     def _show(self, result):
+        self._linked_records.clear()
         if isinstance(result, ResultView) and result.page != '一键日常':  # 独立活动（#149）
             lines = [f'<h3>{escape(result.page)}</h3>', *self._head(result), *self._record_link(result.record)]
             if pending_count(self.pending_journal) != 0:
@@ -900,6 +922,7 @@ class Overview(QTextEdit):
                 for record in records:
                     if record.file_name not in names:
                         continue
+                    self._linked_records[record.file_name] = record
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
             has_pending = (any(row.value == 'uncertain' for row in result.items)

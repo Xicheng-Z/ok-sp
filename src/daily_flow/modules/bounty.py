@@ -10,10 +10,10 @@ from types import SimpleNamespace
 from src.daily_flow import turn_rate
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.modules import bounty_ui as ui, story
+from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
-from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, start_gain, walk_to
+from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, jump_forward, start_gain, walk_to
 from src.daily_flow.modules.reward_types import HOME, MENU
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
@@ -177,10 +177,14 @@ class BountyRun:
         return self.close_poster() if here == POSTER else here
 
     def close_poster(self):
-        """启动或前往告示板时已打开悬赏令，先退回板上再挑。"""
-        self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
-                 lambda frame: self.bounty_page(frame) == ui.BOARD, '没有读出万事公契栏上的悬赏')
-        return ui.BOARD
+        """启动或前往告示板时已打开悬赏令，先关掉再挑。下面可能是告示板，也可能是前往时打开的地图，是地图就传送过去。"""
+        below = self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
+                         lambda frame: ui.BOARD if self.bounty_page(frame) == ui.BOARD else self.offered(frame),
+                         '没有读出万事公契栏上的悬赏')
+        if below == ui.BOARD:
+            return below
+        self.depart(*below)
+        return HOME
 
     def leave(self):
         """从缉录、告示板或主菜单第二页退回大世界。检查战斗设置、接着跑别的任务都要从那里开始。"""
@@ -293,6 +297,11 @@ class BountyRun:
         self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
         self.wait(self.world, 60, '传送后没有回到大世界')
 
+    def jump(self, frame, angle):
+        if not self.world(frame) or street_vision.watching(frame):
+            raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+        jump_forward(self.native, self.guard, self.task.log_info, angle)
+
     def approach(self, panel):
         """照星标走到能宣战或对话的地方，返回走路的结果。有的目标会自己扑上来，开打了也算走到。"""
         def near(sight):
@@ -304,7 +313,7 @@ class BountyRun:
 
         def walk():
             turn_rate.ready(self.native, self.picture, self.guard, self.task.sleep)
-            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near)
+            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near, jump=self.jump)
         # 窗口失焦时键已经松开：等它恢复，再照新画面重新走。一段路最多等 3 次。
         self.reading.clear()
         return self.reading.read(walk)

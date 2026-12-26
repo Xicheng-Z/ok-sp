@@ -1342,6 +1342,13 @@ class InspectRejectionTests(unittest.TestCase):
                                              ('背包', 650, 450, 40, 20)])
         self.assertEqual(self.check(self.image(), menu)[:2], (View(MENU), None))
 
+    def test_menu_with_bag_in_first_row_still_needs_two_other_labels(self):
+        buttons = [(CITY, 408, 585, 80, 20), ('背包', 740, 468, 60, 20)]
+        words = self.words(panel=[], buttons=buttons)
+        self.assertNotEqual(self.check(self.image(), words)[0], View(MENU))
+        buttons.append(('城中大事', 408, 468, 80, 20))
+        self.assertEqual(self.check(self.image(), words)[0], View(MENU))
+
 
 if __name__ == '__main__':
     unittest.main()

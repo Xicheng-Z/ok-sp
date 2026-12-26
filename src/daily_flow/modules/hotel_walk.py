@@ -17,7 +17,7 @@ import time
 
 from src.daily_flow import turn_rate
 from src.daily_flow.camera_turn import RUN_LIMITS
-from src.daily_flow.modules.marker_walk import ARRIVED, LOOK, STOP, TURN, Intent, stop, wrap
+from src.daily_flow.walk_intent import ARRIVED, LOOK, STOP, TURN, Intent, stop, wrap
 
 PASSED = 'passed'
 GONE = 'gone'            # 读不到房号了，也没见它变成下一间：可能走过去了，也可能只是一时读不出

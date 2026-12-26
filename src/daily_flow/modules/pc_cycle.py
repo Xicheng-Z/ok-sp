@@ -1,4 +1,5 @@
 """国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_types import (
@@ -6,11 +7,11 @@ from src.daily_flow.modules.reward_types import (
     TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.daily_flow.modules.detective import verified as pass_verified, weekly_refused
+from src.daily_flow.modules.detective_reader import verified as pass_verified, weekly_refused
 from src.daily_flow.modules.pass_xp import WEEKLY_FULL, WEEKLY_LIMIT
 from src.daily_flow.modules import roam_paging
-from src.daily_flow.modules.roam import Arrival, ReceiptWatch, recheck_reason, receipt_same
-from src.daily_flow.modules.signin import readable, recheck, template_loaded, unread_note
+from src.daily_flow.modules.roam_reader import Arrival, ReceiptWatch, recheck_reason, receipt_same
+from src.daily_flow.modules.signin_reader import readable, recheck, template_loaded, unread_note
 
 
 _RETREAT = {
@@ -221,14 +222,22 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(lambda v: v.page in pages, budget=52)
 
-    def claim(view, key, confirmed, *, overlay=True, watch=None):
+    def move(view, key, arrived):
+        # 声望和成就的翻页、选级也留记录，切页确认不计作领取。
+        receipt = send(view, key, claim=True)
+        after = stable(arrived, budget=52)
+        check()
+        gateway.journal.confirm(receipt.token, '连续新画面确认已切页')
+        return after
+
+    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False):
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
                     or (key == 'pass_tasks_claim' and weekly_refused(view, v))
-                    or confirmed(v))
+                    or (not require_overlay and confirmed(v)))
         wait_result, wait_confirmed = is_result, confirmed
         equal, last_pair = None, []
         if watch is not None:
@@ -256,6 +265,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                           else stable(wait_confirmed, budget=44, equal=equal))
         except UnstableEvidence as error:
             # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
+            if require_overlay:
+                raise FlowError('未确认奖励弹窗或领取后的页面') from error
             if watch is None:
                 raise
             reason = watch.reason()
@@ -283,14 +294,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         return result
 
     opened_here = False  # 只有从主菜单直接打开的漫游页才当作从列表顶部看起（#169）
-    if current.page in module.resume_pages:
+    if module.collect:
+        current, note, partial = module.collect(current, counts, goto, move, claim)
+        notes.append(note)
+    elif current.page in module.resume_pages:
         notes.append('从已确认的当前页面接手')
     else:
         menu = current if current.page == MENU else goto(current, ESC, {MENU})
         entry = ENTRY[module.mode]
         if not menu.target(entry):
-            partial = True
-            notes.append('菜单入口未匹配，未点击')
+            partial = menu.payload != (TODO_LOCKED,)
+            notes.append('菜单入口未匹配，未点击' if partial else TODO_LOCKED)
             current = menu
         else:
             pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
@@ -406,12 +420,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
         submitted = set()
+        order_conflict = False
         start = current.payload[0]
         attempt, limited = 0, ''
         module._roam_paged = False
         paging = roam_paging.Paging(from_top=opened_here, clock=gateway.clock) if roam_paging.SCROLL_ENABLED else None
         while True:
             total, rows, gifts, done = current.payload[:4]
+            if paging is None and rows:
+                order_conflict |= roam_paging.out_of_order(current)
             plan = plan_roam(total, rows, gifts, done, pending=gateway.journal.has_pending())
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
             task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
@@ -464,7 +481,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             extra = current.payload[0] - total - sum(v for _, v in rows)
             if rows and extra > 0:
                 notes.append(f'列表下方的任务也一起领了（足迹多 {extra}）')
-        covered = roam_paging.coverage(total, done, ended=paging is not None and paging.ended)
+        ended = paging.ended if paging is not None else roam_paging.end_visible(current)
+        covered = roam_paging.UNCONFIRMED if order_conflict else roam_paging.coverage(total, done, ended=ended)
         tail = '' if limited else '，' + covered  # 已知还有可领项时不谈列表覆盖
         if total < 100 and not identity:
             partial = True

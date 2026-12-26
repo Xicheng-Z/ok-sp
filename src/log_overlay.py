@@ -27,6 +27,9 @@ _HIDDEN = {'识别页面', '当前页面', '当前页', '主界面复核', '识�
 _HIDDEN_WORDS = ('诊断', '统计', '权限级别', '耗时')
 _HIDDEN_VALUES = ('鼠标回中', '转向后指引未连续确认')
 _ACTIONS = {'Esc': '按 Esc 返回', 'reward_esc': '按 Esc 返回', 'mail_entry': '打开邮件', '可获得奖励': '领取里程碑奖励',
+            'rep_entry': '打开履迹', 'rep_level': '选择声望等级', 'rep_claim': '领取声望奖励',
+            'menu_arrow': '打开主菜单第二页', 'menu_back': '返回主菜单第一页',
+            'achievement_entry': '打开成就', 'achievement_claim': '领取成就奖励',
             '当前可领取': '领取地产收益'}
 _CHINESE = re.compile(r'[\u4e00-\u9fff]')
 _LINE = re.compile(r'(?P<source>[^:\s]+):(?P<text>.*)', re.S)
@@ -55,6 +58,8 @@ def translate(source, text, level=logging.INFO):
             return _grade(value), f'{key[5:]}：{value}'
         if value == '看到战斗，接手':
             _fight.clear()
+        if held := re.match(r'先让开：检测到按键或鼠标(?:持续)?按下（([^）]+)），停止输入', value):
+            return WARN, f'先让开：松开{held[1]}后自动继续。没按住就按一下再松开'
         if key in _PRESSED and value.isdigit():
             name, count = _PRESSED[key], int(value)
             if count <= _fight.get(name, 0):
