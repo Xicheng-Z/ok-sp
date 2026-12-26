@@ -286,8 +286,14 @@ class HuntRun(BountyRun):
         else:
             spot, self.departure = self.departure, None
             self.sure = None        # 玩家随时可能动一下鼠标，每次出发都核对
-            if not self.wait(self.marked, 3):
-                return 0            # 看不到标记，说明就在旁边
+            clear = 0
+
+            def look(frame):
+                nonlocal clear
+                clear = clear+1 if self.walkable(frame) and read_ring(frame) is not None else 0
+                return self.marked(frame)
+            if not self.wait(look, 3):
+                return 0 if clear > 1 else None     # 近处标记会消失。最后两帧小地图也看不清时，不能据此开始找人
             route = Route(str(spot) if spot else None, self.journal.path.with_name('street-routes.json'), self.say)
             ground = Ground()
         self.check_turn()
@@ -323,7 +329,11 @@ class HuntRun(BountyRun):
             shown = now if marker else shown
             # 标记快到跟前会消失，路上冒出别的事件时也会换掉，照记着的地方接着走；小地图偶尔几张对不上，停下等一等
             close = last is not None and now-placed < LOST
-            near = now-shown >= 3 if last is None else last <= AT or last <= GONE and marker is None and at is None    # 一直没读到距离的，标记没了就在旁边
+            # 没读到过米数，只有小地图还能定位，才把标记消失当作走到了附近。
+            if last is None:
+                near = at is not None and now-shown >= LOST
+            else:
+                near = last <= AT or last <= GONE and marker is None and at is None
             if searching:
                 if ring.color == RED:
                     result = True
@@ -448,7 +458,8 @@ class HuntRun(BountyRun):
                     or last is not None and (last <= AT or sight.bearing is None and last <= GONE))
         while monotonic() < end:
             if not self.wait(self.marked, 3):
-                return 0        # 看不到标记，说明就在旁边
+                # 刚从小地图切过来就丢标，不能把远处的巡逻点算成已到。
+                return 0 if last is not None and last <= GONE else None
             self.check_turn()
             # 对不上小地图时，画面里的动作也会变。按住 W 快 3 秒仍没近一米就试跳。
             way = walk_to(self.native, Eyes(self.frame, self.task, PATROL), self.guard, Walker(Limits(idle=2.7)), near,
