@@ -4,7 +4,7 @@ from math import hypot
 from time import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import theme
@@ -430,9 +430,6 @@ class Cover(QWidget):
             hole.addEllipse(self.at, r, r)
             p.setClipPath(hole)
             p.drawPixmap(0, 0, self.after)
-            p.setClipping(False)
-            label = self.win.brand.label
-            self.win.brand.draw(p, QRectF(label.mapTo(self.win, QPoint()), label.size()))
 
 
 def repaint(win, name, night, at, menu=None):
@@ -533,48 +530,18 @@ class Capsules:
                 glass.plate(p, rect, 'pill', self.win.devicePixelRatioF(), radius=17, lit=.4 * over.x)
 
 
-class Brand:
-    """题头最左边的图标：夜里是月亮，白天是太阳，换的时候一个变成另一个。"""
+def portrait(win):
+    """题头最左边是软件自己的头像，按当前屏幕的清晰度画。"""
+    label = win.title_bar.icon_label
 
-    def __init__(self, label):
-        self.label = label
-        self.day = Spring(not glass.dark(), (.62, .86), heard=[label.update])
-        theme.changed.connect(lambda: self.day.aim(not glass.dark()))
-        watch(label, self.event)
-
-    def event(self, _, event):
+    def paint(_, event):
         if event.type() == QEvent.Paint:
-            with QPainter(self.label) as p:
-                p.setRenderHints(SMOOTH)
-                self.draw(p, QRectF(self.label.rect()))
+            with QPainter(label) as p:
+                p.drawPixmap(0, 0, win.windowIcon().pixmap(label.size(), label.devicePixelRatioF()))
             return True
 
-    def draw(self, p, rect):
-        x, k = self.day.x, cut(self.day.x)
-        night, day = (style.TOKENS[glass.PLAIN, dark] for dark in (True, False))
-        top, end, ink = (blend(QColor(night[c]), QColor(day[c]), k) for c in ('pill', 'pill_end', 'ink'))
-        brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        brush.setColorAt(0, top)
-        brush.setColorAt(1, end)
-        solid(p, rect, 10, brush)
-        p.save()
-        p.translate(rect.center())
-        p.rotate(-70 * (1 - x))
-        r = mix(6.6, 3.7, x)
-        body, bite = QPainterPath(), QPainterPath()
-        body.addEllipse(QPointF(0, 0), r, r)
-        far = mix(4.3, 11, x)
-        bite.addEllipse(QPointF(far * .34, -far * .94), 5.6, 5.6)
-        p.setPen(Qt.NoPen)
-        p.setBrush(ink)
-        p.drawPath(body.subtracted(bite))
-        out = cut((x - .35) / .65, 0, 1.15)
-        if out > .01:
-            p.setPen(QPen(ink, 1.7, Qt.SolidLine, Qt.RoundCap))
-            for _ in range(8):
-                p.drawLine(QPointF(0, -5.9), QPointF(0, -5.9 - 1.9 * out))
-                p.rotate(45)
-        p.restore()
+    label.setFixedSize(36, 36)
+    watch(label, paint)
 
 
 def header(win):
@@ -582,15 +549,14 @@ def header(win):
     bar, title = win.run_bar, win.title_bar
     row = title.layout()
     title.setFixedHeight(64)
-    row.setContentsMargins(26, 0, 14, 0)
+    row.setContentsMargins(22, 0, 14, 0)
     row.setSpacing(12)
     for at, stretch in ((3, 0), (4, 1), (5, 0)):
         row.setStretch(at, stretch)
     title.title_label.setObjectName('brand')
-    title.icon_label.setFixedSize(28, 28)
     title.badge_label.setMaximumWidth(96)
     title.badge_label.setToolTip(title.badge_label.text())
-    win.brand = Brand(title.icon_label)
+    portrait(win)
     row.insertWidget(6, LookButton(win))
     for button in (title.minimize_button, title.maximize_button, title.close_button):
         button.setFixedSize(38, 34)
@@ -783,7 +749,7 @@ def undress(win):
     from ok.ui.qt.kit.feedback import set_toast_anchor
     if hasattr(win, 'look_eye'):
         win.removeEventFilter(win.look_eye)
-    for name in ('look_paint', 'ground', 'cover', 'capsules', 'brand'):
+    for name in ('look_paint', 'ground', 'cover', 'capsules'):
         win.__dict__.pop(name, None)
     nav, body = win.navigation, win.body.layout()
     nav.__dict__.pop('set_badge', None)
