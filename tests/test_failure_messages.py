@@ -66,8 +66,8 @@ def load_activity(case):
     ok.og = NS(my_app=NS(ready=NS(emit=lambda frame, view: shown.append(view))))
     kit.icon = lambda name: name
     modules = {'ok': ok, 'ok.ui.qt.kit': kit}
-    # 只还原替身涉及的键。整表回滚会删掉执行期间首次导入的骑术等模块，
-    # 但父包和其他模块还握着原对象，下次导入就会出现两份赛道定义。
+    # 只还原替身涉及的键。整表回滚会删掉执行期间首次导入的模块，
+    # 但父包和其他模块仍引用原对象，下次导入就会产生两份单例。
     for name in (*modules, 'src.tasks.BaseSPTask'):
         if name in sys.modules:
             case.addCleanup(sys.modules.__setitem__, name, sys.modules[name])
