@@ -18,8 +18,8 @@ from src.daily_flow.modules import combat, energy_refill, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, insert_skipped, report_failure,
-                                   result_rows)
+from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
+                                   report_failure, result_rows)
 
 
 # 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
@@ -238,7 +238,7 @@ class DailyUnifiedTask(BaseSPTask):
             og.my_app.ready.emit(None, report.to_observation())
 
     def claim_again(self, config, report):
-        """接着跑的任务也会推进足迹和行令，最后再领一次。没有新的可领时，保留前面那次的结果。"""
+        """接着跑的任务也会推进足迹和行令，最后再领一次。没有新的可领时，保留前面那次的结果；没领成时两次都写明。"""
         modules = [module for module in self.build_modules() if module.module_id in ('roam', 'detective')
                    and config.get(daily_order.MODULES[module.module_id]) is True]
         if not modules:
@@ -246,13 +246,23 @@ class DailyUnifiedTask(BaseSPTask):
         with daily_order.aside(self):
             again = DailyOrchestrator(self, modules, ActionGateway(self, ActionJournal()), config=config,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+        fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
+        earlier = {module.module_id for module in report.modules if module.status in fine}
+        for module in again.modules:
+            if module.status not in (*fine, ModuleStatus.UNCERTAIN) and module.module_id in earlier:
+                module.status, module.note = ModuleStatus.PARTIAL, f'前面已经领过，最后再领一次没有做成：{display_reason(module)}'
         report.modules += [module for module in again.modules if module.status is not ModuleStatus.SKIPPED_NO_WORK]
         report.notes += again.notes
         report.action_count += again.action_count
         report.verified_count += again.verified_count
         report.returned_home, report.returned_menu = again.returned_home, again.returned_menu
         report.pending = report.pending or again.pending
-        report.finish(again.overall_status if again.pending else report.overall_status)
+        status = report.overall_status
+        if again.pending:
+            status = again.overall_status
+        elif status == 'completed' and again.overall_status != 'completed':
+            status = 'not_returned' if again.overall_status == 'not_returned' else 'partial'
+        report.finish(status)
 
     def clear_results(self):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""

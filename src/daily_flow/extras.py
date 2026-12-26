@@ -89,10 +89,12 @@ def run(daily, report, keys):
                 go_home(daily, quiet)
             except RuntimeError as error:
                 halt = f'开始前没有回到大世界：{error}'
+                report.returned_home = report.returned_menu = False
         if halt:
             report.modules.append(result(key, ModuleStatus.PENDING, halt))
             halt = STOPPED
             continue
+        report.returned_home, report.returned_menu = None, False     # 之后停在哪，退回大世界时才知道
         found, onward = run_one(daily, key)
         report.modules.append(found)
         quiet = found.status is ModuleStatus.COMPLETED
@@ -104,9 +106,11 @@ def run(daily, report, keys):
             go_home(daily, quiet)
             report.returned_home, report.returned_menu = True, False
         except RuntimeError as error:
-            halt = f'全部做完后没有回到大世界：{error}'
+            halt = f'做完后没有回到大世界：{error}'
             report.returned_home = report.returned_menu = False
-            report.notes.append(halt)
+            found.note += f'；{halt}'       # 它自己的结果留着
+            if found.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK):
+                found.status = ModuleStatus.PARTIAL
     mine = {module.status for module in report.modules if module.module_id in daily_order.EXTRAS}
     if first == 'no_work':      # 日常一项没勾，只跑这几个
         report.notes[:] = [note for note in report.notes if note != '没有启用任何模块，未执行。']
@@ -114,6 +118,6 @@ def run(daily, report, keys):
     if ModuleStatus.UNCERTAIN in mine:
         report.pending, first = True, 'uncertain'
     elif first == 'completed' and mine - {ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK}:
-        first = 'partial'
+        first = 'not_returned' if report.returned_home is False else 'partial'
     report.finish(first)
     return not halt

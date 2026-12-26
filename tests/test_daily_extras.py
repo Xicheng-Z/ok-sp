@@ -111,6 +111,19 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(self.log, ['回大世界', HOTEL, '回大世界'])
         self.assertIn('没有认出能退回大世界的画面', self.rows()[VINE])
         self.assertIn('前面停下了', self.rows()[BOUNTY])
+        self.assertEqual((self.report.overall_status, self.report.returned_home), ('not_returned', False))
+
+    def test_the_last_one_keeps_its_result_when_the_world_is_not_reached(self):
+        for kind, group in ((Kind.FINISHED, '未完成（部分完成）'), (Kind.NOT_RUN, '未完成（部分完成）'), (Kind.UNRECOGNIZED, '失败')):
+            with self.subTest(kind):
+                self.setUp()
+                self.away = 2
+                self.assertFalse(extras.run(self.daily(**{HOTEL: ending(kind)}), self.report, [HOTEL]))
+                row = self.rows()[HOTEL]
+                self.assertTrue(row.startswith(f'{group}：') and '原因' in row, row)
+                self.assertIn('做完后没有回到大世界', row)
+                self.assertEqual((self.report.overall_status, self.report.returned_home), ('not_returned', False))
+                self.assertIn('未确认返回', self.report.summary())
 
     def test_does_not_start_after_a_daily_that_stopped(self):
         def pending(report): report.pending = True
@@ -293,6 +306,24 @@ class ClaimAgainTests(unittest.TestCase):
         self.assertEqual(rounds[1], (['roam', 'detective'], True))
         self.assertEqual((info['结果 · 城中漫游/足迹'], info['结果 · 侦探行令'], info['结果 · 邮件']), ('已完成',)*3)
         self.assertEqual((report.overall_status, report.returned_home, report.verified_count), ('completed', True, 1))
+
+    def test_a_second_claim_that_fails_is_told_next_to_the_first(self):
+        for status, overall, want in ((ModuleStatus.FAILED, 'failed', 'partial'), (ModuleStatus.NOT_RETURNED, 'not_returned', 'not_returned'),
+                                      (ModuleStatus.NOT_AUTHORIZED, 'not_authorized', 'partial')):
+            second = self.later(status, ModuleStatus.COMPLETED).finish(overall)
+            second.modules[0].note, second.returned_home = '页面没有认出来', overall != 'not_returned'
+            with self.subTest(status):
+                _, report, info = self.play(second)
+                self.assertEqual(info['结果 · 城中漫游/足迹'], '未完成（部分完成）：前面已经领过，最后再领一次没有做成：页面没有认出来')
+                self.assertEqual((info['结果 · 侦探行令'], report.overall_status, report.pending), ('已完成', want, False))
+                self.assertIs(report.returned_home, overall != 'not_returned')
+
+    def test_an_unclear_second_claim_stays_unclear(self):
+        second = self.later(ModuleStatus.UNCERTAIN, ModuleStatus.SKIPPED_NO_WORK).finish('uncertain')
+        second.pending = True
+        _, report, info = self.play(second)
+        self.assertTrue(info['结果 · 城中漫游/足迹'].startswith('待核验'), info)
+        self.assertEqual((report.overall_status, report.pending), ('uncertain', True))
 
     def test_only_what_the_user_switched_on(self):
         rounds, _, _ = self.play(self.later(ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_NO_WORK), **{'侦探行令': False})
