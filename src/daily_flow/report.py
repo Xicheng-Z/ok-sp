@@ -161,7 +161,7 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     """任务页逐项展示的 (键, 值)。"""
     blocked, view = _view(report)
     counts = {group: 0 for group in GROUPS}
-    rows = [(PENDING_ROW, blocked)] if blocked else []
+    rows = [(PENDING_ROW, report.pending_hint or blocked)] if blocked else []
     for module, group, label, reason in view:
         counts[group] += 1
         value = f'{label}：{reason}' if reason and show_reason(module) else label
@@ -327,7 +327,7 @@ def report_failure(report: 'DailyReport') -> Failure:
     """
     blocked = blocked_by_previous(report)
     if blocked:
-        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
+        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, report.pending_hint or '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
                        record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
@@ -434,11 +434,14 @@ class DailyReport:
     notes: list[str] = field(default_factory=list)
     locks: dict[str, str] = field(default_factory=dict)
     lock_note: str = ''
+    pending_hint: str = ''
 
     def locked(self, records, continued=False):
         self.pending = True
         self.locks = {r.file_name: r.title for r in records}
-        self.lock_note = '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
+        if len(self.locks) > 1:
+            self.pending_hint = ''
+        self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
         self.lock_note += '，其他项目已继续执行' if continued else ''
         self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
 
@@ -487,7 +490,8 @@ class DailyReport:
             (module.display_name(), f'{item.brief()}｜建议：{item.suggestion()}')
             for module, item in zip(final_modules(self.modules), module_failures(self))
             if not item.quiet and item.kind is not Kind.NOT_RUN and not _same(item, top))
-        return ResultView(plain.page, plain.items, plain.source, plain.note, headline=top.headline(),
+        headline = self.pending_hint if self.pending_hint == top.reason else top.headline()
+        return ResultView(plain.page, plain.items, plain.source, plain.note, headline=headline,
                           detail=report_detail(self), record=top.record, hints=hints,
                           first=redact(top.first, 300), pending=top.pending, locked_files=tuple(self.locks))
 

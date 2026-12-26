@@ -1,4 +1,7 @@
 """每日送礼：合成画面和假页面，不连接游戏。"""
+from datetime import datetime, timedelta, timezone
+from hashlib import blake2b
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,10 +19,18 @@ except ModuleNotFoundError as error:
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.failure import note_cause
-from src.daily_flow.journal import ActionJournal, NoPendingJournal
+from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, NoPendingJournal
 from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.report import result_rows
+from src.log_overlay import translate
+from tests.test_daily_flow import FakeModule
 from tests.test_daily_flow_estate import load_task
+from tests.test_pending_records import Fixture, Kill, daily_record
+
+ZONE = timezone(timedelta(hours=8))
+NOW = datetime(2026, 12, 26, 8, tzinfo=ZONE)
+UID = '100200300'
 
 
 def card(liked=True, usable=True):
@@ -494,14 +505,15 @@ class BuyTests(unittest.TestCase):
             journal.confirm.assert_not_called()
 
 
-@unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
-class GiveTests(unittest.TestCase):
+class GiveGame:
     PAGE = (3, 12)
 
-    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False, journal=None):
+    def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False, journal=None,
+             account=UID, left=3, when=NOW):
         """owned: 每个格子有几件。taps: 每次点击让「已选」多几件，没写的都是一件；blind 时点过就看不清；
         late 时选完以后又多出一件。pages: 送出后先演一段、再弹出「已获得」，一共几次；home 时演完就回到大世界。"""
-        journal = journal or Mock(begin=Mock(return_value='t'), assert_clear=Mock())
+        journal = journal or Mock(begin=Mock(return_value='t'), assert_clear=Mock(),
+                                  path=Path(self.enterContext(TemporaryDirectory()))/'daily-pending-gift.json')
         run = gift.GiftRun(Mock(), Mock(), Mock(), SimpleNamespace(journal=journal, expired=lambda: False),
                            rules.settings({}))
         cards = tuple(ui.Card((111 + 95*i, 892), True, True) for i in range(len(owned)))
@@ -532,14 +544,45 @@ class GiveTests(unittest.TestCase):
         run.frame, run.click = Mock(), Mock(side_effect=click)
         run.task.in_world = lambda frame, mode: bool(home and sent and not pages)
         before = ui.GiftPage(*self.PAGE, cards)
+        selected = ui.GiftPage(left, before.today, cards)
         with patch.object(ui, 'picked', picked), patch.object(ui, 'read', read), \
-                patch.object(ui, 'gift_page', lambda *_: before if not sent else None if pages else after), \
+                patch.object(ui, 'gift_page', lambda *_: selected if not sent else None if pages else after), \
+                patch.object(gift, 'uid', lambda *_: account, create=True), \
+                patch.object(gift, 'datetime', Mock(now=lambda *_: when)), \
                 patch.object(ui, 'received', received), \
                 patch.object(gift, 'monotonic', lambda: next(clock)/10):
             try:
                 return run.give('甲', before, list(cards), want), run, journal, sent, list(chosen.values())
             except RuntimeError as error:
                 return error, run, journal, sent, list(chosen.values())
+
+
+@unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
+class GiveTests(GiveGame, unittest.TestCase):
+    def test_pending_gift_keeps_both_counts_and_a_local_account_digest(self):
+        marks = []
+        for _ in range(2):
+            with TemporaryDirectory() as folder:
+                journal = ActionJournal(Path(folder)/'daily-pending.json').for_module('gift')
+                _, _, _, sent, _ = self.give(None, want=2, journal=journal)
+                self.assertEqual(len(sent), 1)
+                raw = journal.path.read_text(encoding='utf8')
+                effect = json.loads(raw)['expected_effect']
+                self.assertNotIn(UID, effect)
+                self.assertRegex(effect, r'^甲 剩余 3 → 1，今日可赠送 12 → 10，游戏日 2026-12-26，账号 [0-9a-f]{24}$')
+                marks.append(effect)
+        self.assertNotEqual(*marks)
+
+    def test_no_submit_when_personal_count_changed(self):
+        error, _, journal, sent, _ = self.give(None, left=2)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(sent, [])
+        journal.begin.assert_not_called()
+
+    def test_unreadable_account_still_gives_but_the_record_says_so(self):
+        _, run, journal, sent, _ = self.give(ui.GiftPage(0, 9, ()), account=None)
+        self.assertEqual((run.given, len(sent)), ({'甲': 3}, 1))
+        self.assertTrue(journal.begin.call_args[0][0].expected_effect.endswith('账号 未读到'))
 
     def test_all_gifts_go_in_one_submit(self):
         after, run, journal, sent, chosen = self.give(ui.GiftPage(0, 9, ()))
@@ -665,6 +708,254 @@ class GiftModuleTests(unittest.TestCase):
             result, _, cls = self.run_module(**config)
             self.assertEqual(result.status, ModuleStatus.NOT_AUTHORIZED)
             cls.assert_not_called()
+
+
+@unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
+class PendingGiftTests(GiveGame, Fixture):
+    hint = '上次送礼没核实，点左边「待核验」处理后再跑'
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.journal.for_module('gift').path
+        salt = self.write('gift.salt', bytes(range(16)))
+        self.account = blake2b(UID.encode(), salt=salt, digest_size=12).hexdigest()
+        self.now = NOW
+        clock = self.enterContext(patch.object(gift, 'datetime', wraps=datetime, create=True))
+        clock.now.side_effect = lambda *_: self.now
+        self.native = Mock(size=(1920, 1080), target=1, hwnd_window=SimpleNamespace(hwnd=1, visible_monitors=[]))
+        executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=self.native.hwnd_window), check_enabled=Mock(),
+                                   interaction=SimpleNamespace(foreground_input=lambda: self.native),
+                                   next_frame=lambda **_: np.zeros((1080, 1920, 3), np.uint8))
+        self.task = SimpleNamespace(config={'自动执行授权': True, rules.ENABLED: True}, executor=executor,
+                                    check_exit_policy=Mock(), sleep=Mock())
+        self.reads, self.started = [], []
+
+    def interrupted(self):
+        """上一轮点过赠送，没等到回执。沿用它实际写下的记录。"""
+        with patch('src.daily_flow.journal._now', return_value=self.now.isoformat()):
+            _, _, _, sent, _ = self.give(None, journal=self.journal.for_module('gift'), when=self.now)
+        self.assertEqual(len(sent), 1)
+        return self.path.read_bytes()
+
+    def pending(self, effect=None, when=None, day='2026-12-26', **changes):
+        if effect is None:
+            effect = f'甲 剩余 3 → 0，今日可赠送 12 → 9，游戏日 {day}，账号 {self.account}'
+        entry = daily_record(module_id='gift', action_id='gift_give', token='gift:gift_give:123',
+                             expected_page='gift', target_key='gift_submit', expected_effect=effect,
+                             created_at=(when or self.now).isoformat(), uncertain='送礼未核验')
+        return self.write(self.path.name, {**entry, **changes})
+
+    def play(self, *counts, left=0, account=UID, person='甲', after_read=None, following=()):
+        self.reads.clear()
+        self.visited = []
+
+        def pick(run, accept, target):
+            self.assertEqual(target, '甲')
+            return person if accept(person) else None
+
+        def visit(run, name):
+            self.assertTrue(self.path.exists())
+            self.visited.append(name)
+            return ui.GiftPage(left, counts[0], ())
+
+        def read(frame, task):
+            self.reads.append(self.path.exists())
+            self.last_frame = frame
+            if after_read:
+                after_read()
+            count = counts[len(self.reads)-1]
+            return ui.GiftPage(left, count, ()) if count is not None else None
+
+        def read_uid(frame, task):
+            self.assertIs(frame, self.last_frame)
+            return account[len(self.reads)-1] if isinstance(account, tuple) else account
+
+        def start(run):
+            self.started.append((len(self.reads), self.path.exists()))
+            run.lease.assert_valid()
+            return '说明'
+
+        with patch.object(ui, 'gift_page', read), patch.object(gift, 'uid', read_uid, create=True), \
+                patch.multiple(gift.GiftRun, run=start, pick=pick, visit=visit, open_companions=lambda _: None):
+            return DailyOrchestrator(self.task, [gift.GiftModule(), *following], ActionGateway(self.task, self.journal),
+                                     lease_manager=self.leases, propagate_exceptions=(AssertionError, IndexError)).run()
+
+    def settled(self, raw, evidence):
+        self.assertFalse(self.path.exists())
+        folder = self.dir / ARCHIVE_DIR_NAME
+        result, = folder.glob('*.result.json')
+        detail = json.loads(result.read_bytes())
+        self.assertEqual((folder / detail['archived_file']).read_bytes(), raw)
+        self.assertIn(evidence, detail['basis'])
+        self.assertNotIn('人工', detail['note'])
+
+    def locked(self, report, raw):
+        self.assertTrue(report.pending)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(self.started, [])
+        self.native.send_reward_esc.assert_not_called()
+        self.native.click_client.assert_not_called()
+        view = report.to_observation()
+        self.assertEqual(view.record, self.path.name)
+        self.assertEqual(view.headline, self.hint)
+        self.assertIsNotNone(note_cause(self.hint))
+        lines = [translate('DailyUnifiedTask', f'info_set {key} {value}') for key, value in result_rows(report)]
+        self.assertTrue(any(line and self.hint in line[1] for line in lines), lines)
+
+    def test_delivered_before_buying_or_giving(self):
+        raw = self.interrupted()
+        report = self.play(9, 9)
+        self.assertEqual(self.visited, ['甲'])
+        self.assertEqual(self.started, [(2, False)])
+        self.assertEqual(self.reads, [True, True])
+        self.assertFalse(report.pending)
+        self.assertEqual((report.action_count, report.verified_count), (0, 0))
+        self.settled(raw, '今日可赠送 9，已送出')
+
+    def test_unchanged_across_midnight_is_still_the_same_day(self):
+        self.now = self.now.replace(hour=2)
+        raw = self.pending(when=self.now.replace(day=25, hour=23), day='2026-12-25')
+        self.assertFalse(self.play(12, 12, left=3).pending)
+        self.assertEqual(self.started, [(2, False)])
+        self.settled(raw, '今日可赠送 12，未送出')
+
+    def test_gifts_given_by_hand_to_another_person_do_not_match(self):
+        raw = self.interrupted()
+        self.locked(self.play(9, 9, left=3), raw)
+        self.locked(self.play(12, 12, left=0), raw)
+        self.locked(self.play(9, 9, person='乙'), raw)
+        self.assertEqual(self.visited, [])
+
+    def test_account_changed_or_missing_even_when_both_counts_match(self):
+        raw = self.interrupted()
+        for account in ('100200301', None, (UID, '100200301'), ('100200301', UID)):
+            self.locked(self.play(9, 9, account=account), raw)
+            self.locked(self.play(12, 12, left=3, account=account), raw)
+        self.write('gift.salt', b'')
+        self.locked(self.play(9, 9), raw)
+        (self.dir/'gift.salt').unlink()
+        self.locked(self.play(9, 9), raw)
+        self.assertFalse((self.dir/'gift.salt').exists())
+
+    def test_old_record_cannot_prove_either_result(self):
+        raw = self.pending('今日可赠送 12 → 9')
+        self.locked(self.play(9, 9), raw)
+        self.locked(self.play(12, 12, left=3), raw)
+        self.assertEqual(self.visited, [])
+
+    def test_different_or_unclear_day_keeps_the_lock(self):
+        for start, end, day in ((3, 4, '2026-12-25'), (4, 5, '2026-12-25'), (3, 8, '2026-12-25'),
+                                (3, 8, '2026-12-26'), (6, 8, '2026-12-25')):
+            self.now = NOW.replace(hour=end)
+            raw = self.pending(when=NOW.replace(hour=start), day=day)
+            self.locked(self.play(9, 9), raw)
+            self.assertEqual(self.visited, [])
+
+    def test_reset_during_read_does_not_claim_nothing_was_spent(self):
+        self.now = self.now.replace(hour=3, minute=59, second=59)
+        raw = self.interrupted()
+
+        def reset():
+            self.now = self.now.replace(hour=5, minute=0, second=0)
+        self.locked(self.play(12, 12, left=3, after_read=reset), raw)
+        self.assertTrue(self.reads)
+
+    def test_gift_near_reset_is_marked_for_manual_review(self):
+        self.now = self.now.replace(hour=4, minute=59)
+        raw = self.interrupted()
+        self.assertIn('游戏日 未确认', json.loads(raw)['expected_effect'])
+        self.now = NOW
+        self.locked(self.play(9, 9), raw)
+        self.assertEqual(self.visited, [])
+
+    def test_zero_is_readable_and_other_tasks_stay_locked(self):
+        mail = FakeModule('mail', '邮件')
+        other = self.write('daily-pending-mail.json', daily_record(expected_page='reward_mail'))
+        raw = self.pending(f'甲 剩余 2 → 0，今日可赠送 2 → 0，游戏日 2026-12-26，账号 {self.account}', uncertain='')
+        report = self.play(0, 0, following=[mail])
+        self.assertEqual((mail.calls, self.started), (0, [(2, False)]))
+        self.assertEqual((self.dir / 'daily-pending-mail.json').read_bytes(), other)
+        self.assertEqual(set(report.locks), {'daily-pending-mail.json'})
+        self.settled(raw, '今日可赠送 0，已送出')
+
+    def test_two_fresh_equal_readings_are_required(self):
+        for counts in ((10, 10), (9, 12), (None, 9), (9, None), (None, None)):
+            with self.subTest(counts=counts):
+                raw = self.pending()
+                self.locked(self.play(*counts), raw)
+                self.assertEqual(len(self.reads), 2)
+        frame = self.task.executor.next_frame()
+        self.task.executor.next_frame = lambda **_: frame
+        self.locked(self.play(9, 9), raw)
+        self.assertEqual(len(self.reads), 1)
+
+    def test_wrong_record_is_never_settled_even_after_reset(self):
+        old = self.now.replace(day=25)
+        for left, today in (('3 → 1', '12 → 9'), ('4 → 1', '12 → 9'), ('3 → 0', '13 → 10'), ('3 → 3', '9 → 9')):
+            raw = self.pending(f'甲 剩余 {left}，今日可赠送 {today}，游戏日 2026-12-26，账号 {self.account}')
+            self.locked(self.play(), raw)
+        for effect in ('今日可赠送 12 → 9？', '今日可赠送 12 → 8', '今日可赠送 13 → 10', '今日可赠送 9 → 12'):
+            with self.subTest(effect=effect):
+                raw = self.pending(effect, old)
+                self.locked(self.play(), raw)
+        raw = self.pending(when=old, token='gift:gift_buy:1', action_id='gift_buy', expected_page='gift_shop',
+                           target_key='gift_shop_confirm')
+        self.locked(self.play(), raw)
+        raw = self.pending(when=self.now.replace(day=27))
+        self.locked(self.play(), raw)
+        raw = self.write(self.path.name, b'{')
+        self.locked(self.play(), raw)
+        self.assertEqual(self.reads, [])
+
+    def test_replacement_during_read_is_not_archived(self):
+        self.pending()
+        other = []
+        next_item = FakeModule('roam', '足迹', order=40)
+        report = self.play(9, 9, after_read=lambda: other.append(self.pending(token='gift:gift_give:456')),
+                           following=[next_item])
+        self.assertTrue(other)
+        self.assertEqual(self.tree(), {self.path.name: other[-1], 'gift.salt': bytes(range(16))})
+        self.assertTrue(report.pending)
+        self.assertEqual((self.started, next_item.calls), ([], 0))
+        self.assertIsNone(report.to_observation().record)  # 不能把换来的文件指认为刚才核对的那笔
+
+    def test_cannot_archive_keeps_the_lock(self):
+        raw = self.pending()
+        with patch('src.daily_flow.journal._write_new_bytes', side_effect=OSError):
+            self.locked(self.play(9, 9), raw)
+
+    def test_from_gift_page_reopens_companions_before_selecting(self):
+        raw = self.pending()
+        route = ['送礼']*2 + [gift.HOME]*2 + [MENU]*2 + ['同谋']*2
+        places = iter(route*2 + ['同谋']*2 + [gift.HOME]*2)
+        self.task.main_page = lambda f, mode: f if f in (gift.HOME, MENU) else None
+        self.task.in_menu = lambda f, mode: f == MENU
+        page = shown('1/3(+1)', 9)
+        with patch.object(gift, 'uid', lambda *_: UID, create=True), \
+                patch.multiple(ui, companion=lambda f, _: f == '同谋', find=lambda *_: (1, 2),
+                               gift_page=lambda *_: page, progress=lambda *_: (1, 300)), \
+                patch.multiple(gift.GiftRun, frame=lambda _: next(places), pick=lambda *_: '甲',
+                               visit=lambda *_: page, serve=Mock()):
+            report = DailyOrchestrator(self.task, [gift.GiftModule()], ActionGateway(self.task, self.journal),
+                                       lease_manager=self.leases).run()
+            gift.GiftRun.serve.assert_not_called()
+        self.assertIn('甲今天已送过', report.modules[0].note)
+        self.assertEqual(self.native.send_reward_esc.call_count, 5)
+        self.assertEqual(self.native.click_client.call_args.args[:2], ('gift_companions', (1, 2)))
+        self.settled(raw, '今日可赠送 9，已送出')
+
+    def test_crash_before_moving_original(self):
+        raw = self.pending()
+
+        def crash(step):
+            if step == 'result_written':
+                raise Kill()
+        with patch('src.daily_flow.journal._crash_point', crash), self.assertRaises(Kill):
+            self.play(9, 9)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertTrue(self.journal.for_module('gift').has_pending())
+        self.assertFalse(self.leases.held)
+        self.assertFalse(self.started)
 
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
