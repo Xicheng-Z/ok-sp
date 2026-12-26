@@ -300,12 +300,14 @@ def built(lazy):
     page = lazy._page
     if type(page).__name__ == 'Workshop' and 'rebuild' not in vars(page):
         workshop(page)
+    elif lazy.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
+        axis(page)
 
 
 def added(win):
     for page in win._pages.values():
-        if page.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
-            axis(page)
+        if page.objectName() == 'ok_sp_axis' and hasattr(page, 'boards') and 'refresh' not in vars(page):
+            axis(page)      # 第一次点开才搭的，搭好时走 built
 
 
 def patches():
