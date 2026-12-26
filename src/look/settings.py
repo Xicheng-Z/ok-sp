@@ -8,7 +8,7 @@ from src.look import glass, style
 from src.look.controls import LEFT, Ink, blend, font, short, solid, tone
 from src.look.motion import LEAD, LIGHT, OUT, POP, TRAIL, Spring, animations, clock, cut
 from src.look.melt import Strips
-from src.look.shell import SMOOTH, spread, watch
+from src.look.shell import SMOOTH, restore, spread, watch
 
 
 class Mark:
@@ -43,9 +43,9 @@ class Rail:
         self.hover = {item: Spring(0, LIGHT, .004, [item.update]) for item in self.items}
         self.size = {item: Spring(1, POP, .0005, [item.update]) for item in self.items}
         self.ink = {item: Ink(page, self.update) for item in self.items}
+        self.eyes = {item: watch(item, self.event) for item in self.items}
         for item in self.items:
             item.rail = self
-            watch(item, self.event)
         page.anchor_group.buttonToggled.connect(self.follow)
 
     def update(self):
@@ -221,7 +221,18 @@ class Reel(QWidget):
 
 def dress(page):
     if page.anchors:
-        page.rail = Rail(page)
+        rail = page.rail = Rail(page)
+
+        def undo():
+            rail.reel.finish()
+            rail.reel.deleteLater()
+            page.anchor_group.buttonToggled.disconnect(rail.follow)
+            for item, eye in rail.eyes.items():
+                item.removeEventFilter(eye)
+                del item.rail
+            del page.rail
+
+        restore(page, undo)
 
 
 def page_paint(original):

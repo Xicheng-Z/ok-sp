@@ -4,7 +4,7 @@ from math import hypot
 from time import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import theme
@@ -18,6 +18,13 @@ NAV = (('任务', 'grid'), ('日志', 'log'), ('待核验', 'shield'), ('打轴'
 FOOT = '设置', '更多'
 LIST = 270
 SMOOTH = QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
+
+
+def restore(widget, undo):
+    """还原时，已建好的控件也要撤掉实例上的改动。"""
+    from shiboken6 import isValid
+    from src import look
+    look._undo.append(lambda: undo() if isValid(widget) else None)
 
 
 def watch(widget, callback):
@@ -399,9 +406,10 @@ class Looks(Menu):
 class Cover(QWidget):
     """换颜色时盖在最上面：旧画面上开一个圆，新画面从里面铺开。"""
 
-    def __init__(self, win, before, after, at):
+    def __init__(self, win, before, after, at, previous):
         super().__init__(win)
         self.win, self.before, self.after, self.at = win, before, after, at
+        self.previous = previous
         self.reach = hypot(max(at.x(), win.width() - at.x()), max(at.y(), win.height() - at.y())) + 4
         self.s = Spring(0, (.45, 1.), .002, [self.step])
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -412,7 +420,7 @@ class Cover(QWidget):
         self.s.aim(1)
 
     def step(self):
-        self.stop() if self.s.x > .996 else self.update()
+        self.update() if self.s in clock.moving else self.stop()
 
     def stop(self):
         if self.win.cover is self:
@@ -430,24 +438,29 @@ class Cover(QWidget):
             hole.addEllipse(self.at, r, r)
             p.setClipPath(hole)
             p.drawPixmap(0, 0, self.after)
-            p.setClipping(False)
-            label = self.win.brand.label
-            self.win.brand.draw(p, QRectF(label.mapTo(self.win, QPoint()), label.size()))
 
 
 def spread(win, change, at):
     """换颜色，从点的地方铺开。途中再点，就从当时的画面接着来。"""
     from ok.ui.qt.kit.tabs import TabStrip
-    show = animations() and win.isVisible()
+    show = animations() and win.isVisible() and not clock.still
+    previous, cover = style.current(), getattr(win, 'cover', None)
     before = win.grab() if show else None
-    if win.cover is not None:
-        win.cover.stop()
     change()
     if show:
-        for strip in win.findChildren(TabStrip):  # 刚点的那一格先到位，不然铺完了亮块才跳过去
-            for spring in (strip._indicator.a, strip._indicator.b) if isinstance(strip._indicator, Slide) else ():
-                spring.jump(spring.to)
-        win.cover = Cover(win, before, win.grab(), QPointF(at))
+        for strip in win.findChildren(TabStrip):
+            slide = strip._indicator
+            if isinstance(slide, Slide) and slide.is_animating():
+                slide.a.jump(slide.a.to)
+                slide.b.jump(slide.b.to)
+        if cover and cover.previous == style.current():
+            cover.previous = previous
+            cover.s.aim(1 - cover.s.to)
+            return
+    if cover:
+        cover.stop()
+    if show:
+        win.cover = Cover(win, before, win.grab(), QPointF(at), previous)
 
 
 def repaint(win, name, night, at, menu=None):
@@ -545,48 +558,18 @@ class Capsules:
                 glass.plate(p, rect, 'pill', self.win.devicePixelRatioF(), radius=17, lit=.4 * over.x)
 
 
-class Brand:
-    """题头最左边的图标：夜里是月亮，白天是太阳，换的时候一个变成另一个。"""
+def portrait(win):
+    """题头最左边是软件自己的头像，按当前屏幕的清晰度画。"""
+    label = win.title_bar.icon_label
 
-    def __init__(self, label):
-        self.label = label
-        self.day = Spring(not glass.dark(), (.62, .86), heard=[label.update])
-        theme.changed.connect(lambda: self.day.aim(not glass.dark()))
-        watch(label, self.event)
-
-    def event(self, _, event):
+    def paint(_, event):
         if event.type() == QEvent.Paint:
-            with QPainter(self.label) as p:
-                p.setRenderHints(SMOOTH)
-                self.draw(p, QRectF(self.label.rect()))
+            with QPainter(label) as p:
+                p.drawPixmap(0, 0, win.windowIcon().pixmap(label.size(), label.devicePixelRatioF()))
             return True
 
-    def draw(self, p, rect):
-        x, k = self.day.x, cut(self.day.x)
-        night, day = (style.TOKENS[glass.PLAIN, dark] for dark in (True, False))
-        top, end, ink = (blend(QColor(night[c]), QColor(day[c]), k) for c in ('pill', 'pill_end', 'ink'))
-        brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        brush.setColorAt(0, top)
-        brush.setColorAt(1, end)
-        solid(p, rect, 10, brush)
-        p.save()
-        p.translate(rect.center())
-        p.rotate(-70 * (1 - x))
-        r = mix(6.6, 3.7, x)
-        body, bite = QPainterPath(), QPainterPath()
-        body.addEllipse(QPointF(0, 0), r, r)
-        far = mix(4.3, 11, x)
-        bite.addEllipse(QPointF(far * .34, -far * .94), 5.6, 5.6)
-        p.setPen(Qt.NoPen)
-        p.setBrush(ink)
-        p.drawPath(body.subtracted(bite))
-        out = cut((x - .35) / .65, 0, 1.15)
-        if out > .01:
-            p.setPen(QPen(ink, 1.7, Qt.SolidLine, Qt.RoundCap))
-            for _ in range(8):
-                p.drawLine(QPointF(0, -5.9), QPointF(0, -5.9 - 1.9 * out))
-                p.rotate(45)
-        p.restore()
+    label.setFixedSize(36, 36)
+    watch(label, paint)
 
 
 def header(win):
@@ -594,15 +577,14 @@ def header(win):
     bar, title = win.run_bar, win.title_bar
     row = title.layout()
     title.setFixedHeight(64)
-    row.setContentsMargins(26, 0, 14, 0)
+    row.setContentsMargins(22, 0, 14, 0)
     row.setSpacing(12)
     for at, stretch in ((3, 0), (4, 1), (5, 0)):
         row.setStretch(at, stretch)
     title.title_label.setObjectName('brand')
-    title.icon_label.setFixedSize(28, 28)
     title.badge_label.setMaximumWidth(96)
     title.badge_label.setToolTip(title.badge_label.text())
-    win.brand = Brand(title.icon_label)
+    portrait(win)
     row.insertWidget(6, LookButton(win))
     for button in (title.minimize_button, title.maximize_button, title.close_button):
         button.setFixedSize(38, 34)
@@ -778,7 +760,8 @@ def dress(win):
             return True
 
     win.look_eye = watch(win, paint)
-    win.stack.currentChanged.connect(lambda _: ground.turn())
+    win.stack.currentChanged.connect(ground.turn)
+    restore(win, lambda: win.stack.currentChanged.disconnect(ground.turn))
     turned(win)
     ground.turn()
     trial = QPixmap(8, 8)  # 先画一遍，画不出来就当作没接上
@@ -793,9 +776,12 @@ def undress(win):
     from ok.ui.qt.kit.window import TitleBar
     from ok.ui.qt.shell.run_bar import RunBar
     from ok.ui.qt.kit.feedback import set_toast_anchor
+    for layer in (getattr(win, 'cover', None), getattr(win.stack, 'flow', None)):
+        if layer:
+            layer.stop()
     if hasattr(win, 'look_eye'):
         win.removeEventFilter(win.look_eye)
-    for name in ('look_paint', 'ground', 'cover', 'capsules', 'brand'):
+    for name in ('look_paint', 'ground', 'cover', 'capsules'):
         win.__dict__.pop(name, None)
     nav, body = win.navigation, win.body.layout()
     nav.__dict__.pop('set_badge', None)
@@ -836,7 +822,6 @@ def turned(win):
     if page is not None and not hasattr(page, 'desk'):
         for area in page.findChildren(QAbstractScrollArea):
             if not area.property('scrollHint'):
-                area.setProperty('scrollHint', True)
                 scroll_hint(area)
 
 
@@ -845,6 +830,8 @@ def scroll_hint(area):
     from ok.ui.qt.kit.theme import set_style_property
     timer = QTimer(area, singleShot=True, interval=650)
     bars = area.verticalScrollBar(), area.horizontalScrollBar()
+    before = [bar.property('active') for bar in bars]
+    area.setProperty('scrollHint', True)
 
     def update():
         on = area.underMouse() or timer.isActive()
@@ -860,7 +847,18 @@ def scroll_hint(area):
     timer.timeout.connect(update)
     for bar in bars:
         bar.valueChanged.connect(scroll)
-    watch(area, lambda _, e: update() if e.type() in (QEvent.Enter, QEvent.Leave) else None)
+    eye = watch(area, lambda _, e: update() if e.type() in (QEvent.Enter, QEvent.Leave) else None)
+
+    def undo():
+        timer.stop()
+        timer.deleteLater()
+        area.removeEventFilter(eye)
+        area.setProperty('scrollHint', None)
+        for bar, value in zip(bars, before):
+            bar.valueChanged.disconnect(scroll)
+            set_style_property(bar, 'active', value)
+
+    restore(area, undo)
 
 
 # ---- 换页 ----
@@ -1017,7 +1015,17 @@ class Slide:
 
 def segments(strip):
     if strip._look == 'pill':
+        original = strip._indicator
         strip._indicator = Slide(strip)
+
+        def undo():
+            slide = strip._indicator
+            clock.moving.pop(slide.a, None)
+            clock.moving.pop(slide.b, None)
+            strip._indicator = original
+            original.set_item(slide.item(), animate=False)
+
+        restore(strip, undo)
 
 
 def strip_paint(original):
@@ -1126,6 +1134,7 @@ def placeholder(parent, name, text):
 
 
 def logs(page):
+    margins, width = page.layout().contentsMargins(), page.level_combo.width()
     page.layout().setContentsMargins(28, 22, 28, 22)
     page.level_combo.setFixedWidth(124)
     empty = placeholder(page.view.viewport(), 'log', '运行助手后，日志会显示在这里。')
@@ -1134,12 +1143,32 @@ def logs(page):
         for widget in empty:
             widget.setVisible(page.view.document().isEmpty() and not page.is_filtered())
 
+    def undo():
+        page.view.textChanged.disconnect(refresh)
+        page.layout().setContentsMargins(margins)
+        page.level_combo.setFixedWidth(width)
+        for widget in empty:
+            widget.hide()
+            widget.deleteLater()
+
+    restore(page, undo)
     page.view.textChanged.connect(refresh)
     refresh()
 
 
 def diagnosis(page):
     view = page.view
+    width, text = view.minimumWidth(), view.placeholder
+
+    def undo():
+        view.setMinimumWidth(width)
+        view.placeholder = text
+        for widget in page.empty:
+            widget.hide()
+            widget.deleteLater()
+        del page.empty
+
+    restore(page, undo)
     view.setMinimumWidth(200)
     page.empty = placeholder(view, 'poster', view.placeholder)
     view.placeholder = ''
@@ -1159,6 +1188,7 @@ def screenshot(original):
 
 def notification(page):
     if page.section.title_label.text() == 'Notification':
+        restore(page, lambda: page.section.title_label.setText('Notification'))
         page.section.title_label.setText('通知')
 
 
@@ -1173,11 +1203,13 @@ def appearance(page):
         tabs.add_tab(name, text)
     tabs.set_current(glass.state['set'])
     if isinstance(row, SettingRow):
+        title, description = row.title_label.text(), row.description_label.text()
         row.title_label.setText('背景')
         row.description_label.setText('纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。')
         row.set_control(tabs)
     else:
-        page.theme_tabs.parentWidget().parentWidget().parentWidget().add_row(
+        group = page.theme_tabs.parentWidget().parentWidget().parentWidget()
+        added = group.add_row(
             SettingRow('背景', '纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。', tabs, control_width=360))
     page.base_tabs = tabs
 
@@ -1191,6 +1223,22 @@ def appearance(page):
         tabs.set_current(glass.state['set'])
         page.theme_tabs.set_current(cfg.theme_mode)
 
+    def undo():
+        theme.changed.disconnect(follow)
+        tabs.current_changed.disconnect(pick)
+        if isinstance(row, SettingRow):
+            row.title_label.setText(title)
+            row.description_label.setText(description)
+            row.set_control(old)
+            old.show()
+            tabs.deleteLater()
+        else:
+            group.rows.remove(added)
+            added.hide()
+            added.deleteLater()
+        del page.base_tabs
+
+    restore(page, undo)
     tabs.current_changed.connect(pick)
     theme.changed.connect(follow)
 
@@ -1219,6 +1267,15 @@ def file_updates(page):
         if args and page.isVisible():
             page.poll() if log else page.refresh()
 
+    def undo():
+        files = page.files
+        del page.files
+        files.blockSignals(True)
+        files.deleteLater()
+        if page.isVisible():
+            page.timer.start()
+
+    restore(page, undo)
     page.files.fileChanged.connect(changed)
     page.files.directoryChanged.connect(changed)
     changed()

@@ -36,10 +36,17 @@ class Strips:
 
     def take(self, top, bottom):
         """这一段要用到的先照好，走远了的扔掉。"""
+        used = self.add(top, bottom)
+        self.all = {k: self.all[k] for k in used}
+
+    def add(self, top, bottom):
+        """展开时留住照过的那几条，折返时控件已经收起，不能再照。"""
         first, last = (floor((y - self.base) / self.HIGH) for y in (top, bottom))
-        wide = self.body.width()
-        self.all = {k: self.all.get(k) or shoot(self.body, QRect(0, self.base + k * self.HIGH, wide, self.HIGH))
-                    for k in range(first, last + 1)}
+        used = range(first, last + 1)
+        for k in used:
+            if k not in self.all:
+                self.all[k] = shoot(self.body, QRect(0, self.base + k * self.HIGH, self.body.width(), self.HIGH))
+        return used
 
     def draw(self, p, y):
         """y 是内容最上面画在哪。"""
@@ -61,7 +68,6 @@ def shoot(body, rect):
 
 class Film(QWidget):
     """盖着的一层。鼠标直接穿过去；换页、换颜色就撤掉。"""
-    LEAVE = QEvent.Hide,
 
     def __init__(self, parent, rect, feel, start):
         super().__init__(parent)
@@ -74,7 +80,7 @@ class Film(QWidget):
         self.raise_()
 
     def eventFilter(self, _, event):
-        if event.type() in self.LEAVE:
+        if event.type() == QEvent.Hide:
             self.stop()
         return False
 
@@ -84,6 +90,7 @@ class Film(QWidget):
     def stop(self, *_):
         clock.moving.pop(self.s, None)
         self.s.heard = []
+        self.parentWidget().removeEventFilter(self)
         self.hide()
         self.deleteLater()
 
@@ -93,8 +100,14 @@ class Melt(Film):
 
     def __init__(self, widget, before):
         super().__init__(widget.parentWidget(), widget.geometry(), LIGHT, 1)
-        self.before = before
+        self.before, self.widget = before, widget
+        widget.melting = self
         self.s.aim(0)
+
+    def stop(self, *_):
+        if vars(self.widget).get('melting') is self:
+            del self.widget.melting
+        super().stop()
 
     def paintEvent(self, _):
         with QPainter(self) as p:
@@ -104,8 +117,13 @@ class Melt(Film):
 
 def melt(widgets, change):
     """换内容：旧的淡掉，底下已经是新的。"""
-    shown = [] if _inside else [w for w in widgets if seen(w)]
+    if _inside:
+        return change()
+    shown = [w for w in widgets if seen(w)]
     before = [w.window().grab(QRect(w.mapTo(w.window(), QPoint()), w.size())) for w in shown]
+    for widget in widgets:  # 连点时照片里已经有上一次的画面
+        if film := vars(widget).get('melting'):
+            film.stop()
     result = alone(change) if shown else change()
     for widget, picture in zip(shown, before):
         if isValid(widget) and widget.isVisible():
@@ -113,43 +131,7 @@ def melt(widgets, change):
     return result
 
 
-class Slip(Film):
-    """盖在滚动区上，从改之前的排法滑到改之后的。没动的部分不盖，开关自己接着动；又改回去就从当时的样子原路退回。"""
-    LEAVE = QEvent.Hide, QEvent.Resize
-
-    def __init__(self, area, top, keys, at):
-        view = area.viewport()
-        super().__init__(view, view.rect().adjusted(0, max(0, round(top)), 0, 0), FOLD, 0)
-        self.area, self.bar, self.keys = area, area.verticalScrollBar(), keys
-        self.at, self.to = at, self.bar.value()
-        self.setAttribute(Qt.WA_OpaquePaintEvent)
-        self.bar.valueChanged.connect(self.stop)
-        area.slip = self
-        self.s.aim(1)
-
-    def turn(self):
-        self.keys.reverse()
-        self.bar.blockSignals(True)
-        self.bar.setValue(self.at if self.s.to else self.to)
-        self.bar.blockSignals(False)
-        self.s.aim(0 if self.s.to else 1)
-
-    def stop(self, *_):
-        if vars(self.area).get('slip') is self:
-            self.area.slip = None
-        super().stop()
-
-    def paintEvent(self, _):
-        win = self.window()
-        with QPainter(self) as p:
-            at = self.mapTo(win, QPoint())
-            p.translate(-at)
-            win.look_paint(p)
-            p.translate(at.x(), at.y() - self.y())  # 往下按滚动区的坐标画
-            self.draw(p)
-
-
-class Fold(Slip):
+class Fold(Film):
     """一张卡片里多了几行或少了几行：下面的滑开或合拢，露出多出来的，盖住少掉的。
     两边都有东西的地方是换了内容，旧的淡成新的。"""
 
@@ -161,8 +143,49 @@ class Fold(Slip):
                 if slide in clock.moving:
                     slide.jump(slide.to)
         self.runs, self.old, self.new = runs, old, Strips(area.widget(), area.verticalScrollBar().value())
-        super().__init__(area, now + long if was == now else 0, keys, at)
+        top = now + long if was == now else 0
+        view = area.viewport()
+        super().__init__(view, view.rect().adjusted(0, max(0, round(top)), 0, 0), FOLD, 0)
+        self.area, self.bar, self.keys = area, area.verticalScrollBar(), keys
+        self.at, self.to = at, self.bar.value()
+        self.size_before = area.size()
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.bar.valueChanged.connect(self.stop)
+        area.slip = self
+        self.s.aim(1)
         self.film()
+
+    def eventFilter(self, view, event):
+        if event.type() == QEvent.Resize:
+            if self.area.size() != self.size_before:
+                self.stop()
+            else:  # 刚出现或消失的滚动条
+                self.resize(view.width(), self.height())
+                if self.s.to:
+                    self.new.all.clear()
+                    self.film()
+        return super().eventFilter(view, event)
+
+    def turn(self):
+        self.keys.reverse()
+        self.bar.valueChanged.disconnect(self.stop)
+        self.bar.setValue(self.at if self.s.to else self.to)
+        self.bar.valueChanged.connect(self.stop)
+        self.s.aim(0 if self.s.to else 1)
+
+    def stop(self, *_):
+        if vars(self.area).get('slip') is self:
+            del self.area.slip
+        super().stop()
+
+    def paintEvent(self, _):
+        win = self.window()
+        with QPainter(self) as p:
+            at = self.mapTo(win, QPoint())
+            p.translate(-at)
+            win.look_paint(p)
+            p.translate(at.x(), at.y() - self.y())  # 往下按滚动区的坐标画
+            self.draw(p)
 
     def step(self):
         if self.s in clock.moving:
@@ -171,14 +194,14 @@ class Fold(Slip):
 
     def film(self):
         """这一帧要画的几块：照片、画在哪、露出哪一截、多浓。新的照片按滚动内容的坐标，旧的按原来看到的样子。"""
-        x, d, low, foot, need, self.pieces = self.s.x, self.devicePixelRatioF(), 0., self.y() + self.height(), [], []
+        x, d, low, foot, self.pieces = self.s.x, self.devicePixelRatioF(), 0., self.y() + self.height(), []
 
         def piece(image, y, top, bottom, strength=1.):
             top, bottom = max(top, self.y()), min(bottom, foot)
             if bottom > top and strength > 0:
                 self.pieces.append((image, y, top, bottom, strength))
                 if image is self.new:
-                    need.append((top - y, bottom - y))
+                    self.new.add(top - y, bottom - y)
 
         for i, (was, now, long, key) in enumerate(self.runs):
             top = now + round((mix(was, now, x) - now) * d) / d
@@ -186,41 +209,21 @@ class Fold(Slip):
                 a, b, high, _ = self.runs[i - 1]
                 gone, come = (gap if gap > 2 else 0 for gap in (was - a - high, now - b - high))  # 卡片的边线不算
                 # 卡片最底下的那条边跟着走，里面的几行只挪一点点
-                stuck, slip = key == END, min(36, max(gone, come) * .25)
-                if gone:
-                    piece(self.old, top - was if stuck else low - a - high - slip * x, low, top, 1 - x if come else 1)
+                stuck = key == END and not (gone and come)
+                slip = 0 if gone and come else min(36, max(gone, come) * .25)
+                if gone and self.old is not None:
+                    piece(self.old, top - was if stuck else low - a - high - slip * x, low, top, 1 - 1.6 * x if come else 1)
                 if come:
                     y = top - now if stuck else low - b - high - slip * (1 - x)
-                    piece(self.new, y - self.to, low, top, x if gone else 1)
+                    piece(self.new, y - self.to, low, top, 1.6 * x - .6 if gone else 1)
             piece(self.new, top - now - self.to, top if i else 0, foot if i == len(self.runs) - 1 else top + long)
             low = top + long
-        if need:
-            self.new.take(min(a for a, _ in need), max(b for _, b in need))
 
     def draw(self, p):
         for image, y, top, bottom, strength in self.pieces:
             p.setOpacity(cut(strength))
             p.setClipRect(QRectF(0, top, self.width(), bottom - top))
             image.draw(p, y) if image is self.new else p.drawPixmap(QPointF(0, y), image)
-
-
-class Deal(Slip):
-    """各是各的小卡片，多了或少了一张：别的各自滑到新的位置，它自己淡进淡出。"""
-
-    def __init__(self, area, old, new, at):
-        moved = [some[key][0].top() for some, other in ((old, new), (new, old)) for key in some
-                 if key not in other or other[key][0] != some[key][0]]
-        self.cards = [(old.get(key), new.get(key)) for key in sorted({**old, **new}, key=lambda key: key in old and key in new)]
-        super().__init__(area, min(moved) - 5, [[*old], [*new]], at)
-
-    def draw(self, p):
-        x, d = self.s.x, self.devicePixelRatioF()
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        for old, new in self.cards:
-            (a, _), (b, paint) = old or new, new or old
-            p.setOpacity(1 if old and new else cut((x if new else 1 - x) * 1.8 - .8))
-            if p.opacity() > .01:
-                paint(p, b.translated(0, round((mix(a.y(), b.y(), x) - b.y()) * d) / d))
 
 
 def runs(old, new):
@@ -238,37 +241,34 @@ def runs(old, new):
     return out
 
 
-def rearrange(area, change, keys):
-    """改掉并马上排好版。又改回去的，正在动的那一层原路退回，返回真就不用再盖一层。"""
-    slip, old = vars(area).get('slip'), keys()
-    alone(change)
-    for _ in range(12):  # 不等下一轮；一层层往外排，一次只排一层
-        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
-    if slip:
-        slip.turn() if [keys(), old] == slip.keys else slip.stop()
-    return bool(slip)
-
-
-def unfold(area, parts, change):
-    """parts() 从上到下给出 (名字, 顶, 底)，按滚动内容的坐标；前后名字一样的算同一块。END 是一张卡片最底下的边。"""
+def unfold(area, parts, change, *, removing=True):
+    """按名字找到前后都在的几行，挪开它们，露出新行。再次点回去就让原来的弹簧折返。"""
     view, body, bar = area.viewport(), area.widget(), area.verticalScrollBar()
-    if _inside or not seen(view):
+    if _inside:
         return change()
-    old, at, before = [('', 0, 0), *parts()], bar.value(), shoot(body, view.rect().translated(0, bar.value()))
-    if rearrange(area, change, lambda: [key for key, _, _ in parts()]):
-        return
+    slip = vars(area).get('slip')
+    if not seen(view):
+        if slip:
+            slip.stop()
+        return change()
+    old, at = [('', 0, 0), *parts()], bar.value()
+    before = view.grab() if slip else None
+    if not slip and removing:
+        before = shoot(body, view.rect().translated(0, at))
+    alone(change)
+    for _ in range(12):  # 子控件的高度变化要一层层传到滚动区
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
     new, to = [('', 0, 0), *parts()], bar.value()
+    if old == new and at == to:
+        return
+    keys = [[key for key, _, _ in some] for some in (old, new)]
+    slip = vars(area).get('slip')
+    if slip:
+        if keys[::-1] == slip.keys:
+            return slip.turn()
+        slip.stop()
+        Melt(view, before)
+        return
     made = [[a - at, b - to, long, key] for a, b, long, key in runs(old, new)]
     if len(made) > 1 or made[0][0] != made[0][1]:
-        Fold(area, made, [[key for key, _, _ in some[1:]] for some in (old, new)], before, at)
-
-
-def deal(area, cards, change):
-    """cards() 给出 名字 → (按滚动区的坐标占哪, 画它的函数(p, 占哪))。"""
-    if _inside or not seen(area.viewport()):
-        return change()
-    at, old = area.verticalScrollBar().value(), cards()
-    if not rearrange(area, change, lambda: [*cards()]):
-        new = cards()
-        if [*old] != [*new]:
-            Deal(area, old, new, at)
+        Fold(area, made, keys, before, at)

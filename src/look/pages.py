@@ -6,10 +6,10 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QLabel, QScrollArea
 
 from src.look.controls import solid, tone
-from src.look.melt import END, melt, seen, unfold
+from src.look.melt import END, Melt, melt, seen, unfold
 from src.look.motion import PAGE, POP, SLIDE, Spring, clock, cut
 from src.look.settings import Mark
-from src.look.shell import SMOOTH, watch
+from src.look.shell import SMOOTH, restore, watch
 
 
 def melting(where):
@@ -28,14 +28,24 @@ def unfolding(parts, inside=lambda owner: owner):
             area = inside(owner)
             while area is not None and not isinstance(area, QScrollArea):
                 area = area.parentWidget()
-            if area is None:
+            if area is None or not area.isVisible():
                 return original(owner, *args, **kwargs)
 
             def place(widget):
                 top = widget.mapTo(area.widget(), QPoint()).y()
                 return top, top + widget.height()
 
-            return unfold(area, lambda: parts(owner, place), lambda: original(owner, *args, **kwargs))
+            def refresh():
+                original(owner, *args, **kwargs)
+                if parts is records:
+                    for row in owner.records.rows:
+                        row.show()
+
+            # 只添行时原来的内容都还在，省去整屏重画。
+            removing = parts is not rows or any(
+                not row.isHidden() and not owner._ConfigContentMixin__is_config_visible(key, set())
+                for key, row in owner.config_widget_by_key.items())
+            return unfold(area, lambda: parts(owner, place), refresh, removing=removing)
         return run
     return change
 
@@ -54,15 +64,27 @@ def tail(original):
     """「跳到最新」从旁边长出来，用完收回去。"""
     def run(page, *_):
         button, on = page.tail_button, not page._at_tail()
+        if not hasattr(page.window(), 'look_paint'):
+            return original(page)
         s = vars(button).get('grow')
         if s is None:
+            width = button.maximumWidth()
+
+            def undo():
+                clock.moving.pop(s, None)
+                button.setMaximumWidth(width)
+                del button.grow
+                original(page)
+
+            restore(page, undo)
+
             def fit():
                 x = cut(s.x)
                 button.setVisible(s.to == 1 or x > .02)
-                button.setMaximumWidth(16777215 if x == 1 else max(1, round(button.sizeHint().width() * x)))
+                button.setMaximumWidth(width if x == 1 else max(1, round(button.sizeHint().width() * x)))
             s = button.grow = Spring(0, SLIDE, .002, [fit])
         if s.to != on:
-            s.aim(on) if page.isVisible() else s.jump(on)
+            s.aim(on) if seen(page) else s.jump(on)
     return run
 
 
@@ -92,8 +114,18 @@ def shots(page):
                 p.setRenderHints(SMOOTH)
                 solid(p, mark.rect(box), 14, tone('tile'))
 
-    watch(view, paint)
-    listing.currentRowChanged.connect(lambda row: mark.aim(spot()) if row >= 0 and seen(listing) else None)
+    def move(row):
+        if row >= 0 and seen(listing):
+            mark.aim(spot())
+
+    def undo():
+        listing.currentRowChanged.disconnect(move)
+        listing.setProperty('glide', None)
+        view.removeEventFilter(eye)
+
+    eye = watch(view, paint)
+    listing.currentRowChanged.connect(move)
+    restore(listing, undo)
 
 
 # ---- 关于：检查更新 ----
@@ -102,16 +134,18 @@ def update(card, place):
     line, (top, end) = card.controls_layout.geometry(), place(card)
     said = tuple((label.text(), label.isHidden()) for label in card.findChildren(QLabel) if label is not card.notes_edit)
     notes = [] if card.notes_edit.isHidden() else [(card.notes_edit.text(), *place(card.notes_edit))]
-    return [(said, top + line.top(), top + line.bottom() + 1), *notes, (END, end, end)]
+    edge = top + line.bottom() + 1
+    return [('头', top, top), (said, top + line.top(), edge), ('说明', edge, edge), *notes, ('末行', end, end)]
 
 
 # ---- 待核验 ----
 
 def records(page, place):
-    end = place(page.records)[1] if page.records.isVisible() else place(page.state)[1]
+    top, edge = place(page.state)
+    end = place(page.records)[1] if page.records.isVisible() else edge
     lines = [((row.title_label.text(), row.description_label.text()), *place(row)) for row in page.records.rows]
     said = page.state.tone, page.summary.text(), page.hint.text(), page.open_button.isHidden()
-    return [(said, *place(page.state)), *lines, (END, end, end)]
+    return [('头', top, top), (said, top, edge), ('记录', edge, edge), *lines, ('末行', end, end)]
 
 
 # ---- 打轴 ----
@@ -121,7 +155,7 @@ class Glide:
     只有画的时候用滑到一半的位置，点的是哪一格仍按排好的算，拖着走不会来回跳。"""
 
     def __init__(self, board):
-        self.board, self.real, self.steps, self.spots, self.drawing = board, board.cell, board.steps, [], False
+        self.board, self.real, self.steps, self.spots, self.drawing = board, board.cell, (), [], False
         paint = board.paintEvent
 
         def show(event):
@@ -131,7 +165,12 @@ class Glide:
             finally:
                 self.drawing = False
 
+        def undo():
+            del board.cell, board.paintEvent
+
         board.cell, board.paintEvent = self.cell, show
+        restore(board, undo)
+        self.follow()
 
     def moving(self, spot):
         return any(spring in clock.moving for spring in spot)
@@ -149,7 +188,7 @@ class Glide:
         old, new = self.steps, tuple(self.board.steps)
         if new == old:
             return
-        self.steps, live = new, old and seen(self.board)
+        self.steps, live = new, seen(self.board)
         high = max((self.real(i).bottom() for i in range(len(old))), default=0)
         for i, spot in enumerate(self.spots):
             if not self.moving(spot):  # 停着的先对准现在的位置，窗口可能变过大小
@@ -167,12 +206,13 @@ class Glide:
                 for spring in spot:
                     spring.heard = [self.board.update]
             for spring, end in zip(spot, (to.x(), to.y(), 1.)):
-                spring.aim(end) if live and to.y() < high else spring.jump(end)  # 新起的一行由展开的动画带出来
+                spring.aim(end) if live and (not old or to.y() < high) else spring.jump(end)  # 新起的一行由展开的动画带出来
         self.spots = spots
 
 
 def axis(page):
     """换一套轴整块淡过去；选中一步，下面那一行设置展开；格子多到换行，下面的让开。"""
+    from src.axis_page import GAP, TILE
     head, tools, area = page.names.parentWidget(), page.detail.parentWidget(), page.editor
     while not isinstance(area, QScrollArea):
         area = area.parentWidget()
@@ -183,22 +223,18 @@ def axis(page):
         top, out, layout = card.mapTo(area.widget(), QPoint()).y(), [], card.layout()
         for i in range(layout.count()):
             item = layout.itemAt(i)
-            if item.isEmpty():
+            if item.isEmpty() or item.geometry().height() <= 0:
                 continue
             box, high = item.geometry(), item.geometry().height()
-            tall = glides[0].real(0).height() + 8 if item.widget() in page.boards.values() else high
+            key = (i, page.detail_name.text()) if item.widget() is page.detail else i
+            tall = TILE + GAP if item.widget() in page.boards.values() else high
             for k in range(max(1, round(high / tall))):
-                out.append(((id(card), i, k), top + box.y() + k * tall, top + box.y() + min(high, (k + 1) * tall)))
+                out.append(((id(card), key, k), top + box.y() + k * tall, top + box.y() + min(high, (k + 1) * tall)))
         return [*out, ((id(card), END), out[-1][2], out[-1][2])]
 
     def parts():
         cards = [head, page.people[0].parentWidget(), *(board.parentWidget() for board in page.boards.values()), tools]
         return [line for card in cards for line in lines(card)]
-
-    def wrap(name, run):
-        old = getattr(page, name)
-        setattr(page, name, lambda *args: run(lambda: old(*args)))
-        return old
 
     def refreshed(change):
         change()
@@ -210,31 +246,54 @@ def axis(page):
             glide.steps, glide.spots = (), []
         melt([area], change)
 
-    wrap('refresh', refreshed)
-    wrap('show_axis', another)
-    for name in ('pick', 'add', 'drop'):
-        old = wrap(name, lambda change: unfold(area, parts, change))
-    page.drop_button.clicked.disconnect(old)
-    page.drop_button.clicked.connect(lambda: page.drop())
+    def edit(change):
+        unfold(area, parts, change)
+
+    def remove(change):
+        board = page.boards[page.section]
+        if board.selected == len(board.steps) - 1 and board.steps and seen(board):
+            before = board.grab()
+            edit(change)
+            Melt(board, before)
+        else:
+            edit(change)
+
+    wrap(page, 'refresh', refreshed)
+    wrap(page, 'show_axis', another)
+    wrap(page, 'pick', edit)
+    wrap(page, 'add', edit)
+    wrap(page, 'drop', remove, page.drop_button.clicked)
+
+
+def wrap(page, name, change, *signals):
+    """页面自己在函数里定义了类，只改这一页。已经连到旧方法的信号一起换，退出时原样接回去。"""
+    old = getattr(page, name)
+
+    def run(*args, **kwargs):
+        return change(lambda: old(*args, **kwargs))
+
+    def undo():
+        delattr(page, name)
+        for signal in signals:
+            signal.disconnect(run)
+            signal.connect(old)
+
+    restore(page, undo)
+    setattr(page, name, run)
+    for signal in signals:
+        signal.disconnect(old)
+        signal.connect(run)
 
 
 # ---- 创意工坊 ----
 
 def workshop(page):
-    def wrap(name, where, *signals):
-        old = getattr(page, name)
+    def results(change):
+        return melt([page.scroll, page.count], change)
 
-        def run(*args, **kwargs):
-            return melt(where, lambda: old(*args, **kwargs))
-
-        setattr(page, name, run)
-        for signal in signals:
-            signal.disconnect(old)
-            signal.connect(run)
-
-    wrap('filter', [page.scroll, page.count], page.category.currentIndexChanged, page.search.textChanged, page.tag.textChanged)
-    wrap('rebuild', [page.scroll, page.count], page.sort.currentIndexChanged)
-    wrap('working', [page.info])
+    wrap(page, 'filter', results, page.category.currentIndexChanged, page.search.textChanged, page.tag.textChanged)
+    wrap(page, 'rebuild', results, page.sort.currentIndexChanged)
+    wrap(page, 'working', lambda change: melt([page.info], change))
 
 
 def built(lazy):
