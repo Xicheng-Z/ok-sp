@@ -1,7 +1,7 @@
 """通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
+from PySide6.QtCore import QEvent, QObject, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.daily_flow.failure import ResultView
@@ -18,13 +18,23 @@ class Preview(QObject):
 
     def __init__(self, exit_event):
         super().__init__()
+        self.first_paint = None
         self.dialog = None
         self.pending_page = None
         self.waiting = None
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
         self.blocked.connect(self.show_blocked, Qt.ConnectionType.QueuedConnection)
 
+    def eventFilter(self, window, event):
+        if event.type() == QEvent.Type.Paint:
+            window.removeEventFilter(self)
+            QTimer.singleShot(0, self.first_paint)
+            self.first_paint = None
+        return False
+
     def on_show_main_window(self, window):
+        if self.first_paint:
+            window.installEventFilter(self)
         QApplication.setWindowIcon(window.windowIcon())
         self.window = window
         self.dialog = None
@@ -68,8 +78,11 @@ class Preview(QObject):
 
     def _add_axis_page(self, window):
         try:
+            from ok.ui.qt.shell.lazy_page import LazyPage
             from src.axis_page import TITLE, build_page
-            window.add_page(build_page(), 'timer', TITLE, 'run')
+            page = LazyPage(build_page)
+            page.setObjectName('ok_sp_axis')
+            window.add_page(page, 'timer', TITLE, 'run')
         except Exception:  # 编辑页打不开不影响其他任务
             from ok.util.logger import Logger
             Logger.get_logger(__name__).exception('打轴页没有加载')

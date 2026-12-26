@@ -1,7 +1,9 @@
-"""辉煌岁月的五个难度槽。档位与房间数量无关。"""
+"""旅馆的三个层级，每个层级五个难度槽。档位与房间数量无关。"""
 
 import numpy as np
 
+LEVEL = '旅馆层级'
+LEVELS = '辉煌岁月', '窃语与秘辛', '摩登时代'
 MODE = '旅馆难度'
 OFFSET = 'X（降低档数）'
 TIERS = ('I', 'II', 'III', 'IV', 'V')
@@ -11,11 +13,18 @@ CENTERS = (99, 383, 666, 949, 1232)
 
 
 def configure(task):
-    task.default_config.update({MODE: OPTIONS[0], OFFSET: 1})
+    task.default_config.update({LEVEL: LEVELS[0], MODE: OPTIONS[0], OFFSET: 1})
+    task.config_type[LEVEL] = {'type': 'drop_down', 'options': list(LEVELS)}
     task.config_type[MODE] = {'type': 'drop_down', 'options': list(OPTIONS),
                               'sub_configs': {'最高-X': [OFFSET]}}
     task.config_type[OFFSET] = {'min': 1, 'max': len(TIERS)-1}
+    task.config_description[LEVEL] = '从大世界或旅馆大厅启动时打哪个层级。'
     task.config_description[MODE] = '可直接选难度 I～V。还没解锁时改打已解锁的最高难度。'
+
+
+def level_in(text):
+    """这段文字里写的是哪个层级，没写时返回 None。"""
+    return next((name for name in LEVELS if name + '层级' in text), None)
 
 
 def target(config, highest):
@@ -51,7 +60,7 @@ def _slot(frame, x, dark, span):
         stripe = frame[1001:1009, x-25:x+139, 0]
         glow = frame[1009:1017, x-25:x+125, 0]
         return (stripe.mean()-dark)/span, (glow.mean()-dark)/span
-    # 层级按钮点完后光标会停在第五档徽章下半部，锁标本身仍须完整。
+    # 手动点开辉煌岁月后，光标会停在第五档徽章下半部，锁标本身仍须完整。
     if (badge[:34] > dark + .50*span).sum() > 30 or (name > dark + .80*span).sum() > 40:
         return None
     lock = frame[958:989, x+57:x+86, :3].min(axis=2)

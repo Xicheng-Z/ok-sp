@@ -10,6 +10,9 @@ from src.daily_flow.modules import hotel_entry as entry
 from src.daily_flow.modules import hotel_difficulty as difficulty
 
 
+LAYER = '辉煌岁月层级'
+
+
 class HotelEntryTests(unittest.TestCase):
     def setUp(self):
         self.frame = np.zeros((1080,1920,3),np.uint8)
@@ -41,20 +44,33 @@ class HotelEntryTests(unittest.TestCase):
                 self.assertIs(entry.start_waiting(self.frame, self.task, False), text == '与目标交互后开启战斗')
                 self.words.update({prompt: '开启战斗', (870,505,1310,610): 'F开启战斗'})
                 self.assertIs(entry.room_start(self.frame, self.task), starts)
-                self.words.update({key: 'F', (49,111,160,187): '进度1/12', (50,238,370,276): entry.LAYER+'难度III'})
+                self.words.update({key: 'F', (49,111,160,187): '进度1/12', (50,238,370,276): LAYER+'难度III'})
                 self.assertEqual(self.read(), ('第一房开启战斗', 'f') if starts else None)
 
     def test_lobby_requires_hotel_layer_and_weekly_context(self):
         self.words[(100,29,297,98)] = entry.HOTEL
-        self.words[(1115,947,1350,1011)] = entry.LAYER
+        self.words[(1115,947,1350,1011)] = LAYER
         self.assertIsNone(self.read())
         self.words[(72,285,235,356)] = '每周报酬1700/3000'
-        self.assertEqual(self.read(),('选择辉煌岁月层级',(1235,981)))
+        self.assertEqual(self.read(),('选择辉煌岁月层级',(1080,981)))
+
+    def test_lobby_opens_the_level_chosen_in_the_settings(self):
+        self.words = {(100,29,297,98): entry.HOTEL, (72,285,235,356): '每周报酬1700/3000',
+                      (1115,947,1350,1011): LAYER, (1416,873,1651,937): '窃语与秘辛层级', (1628,772,1863,836): '摩登时代层级'}
+        for name, point in (('辉煌岁月', (1080,981)), ('窃语与秘辛', (1381,907)), ('摩登时代', (1593,806))):
+            with self.subTest(name):
+                self.task.config = {difficulty.LEVEL: name}
+                self.assertEqual(self.read(), (f'选择{name}层级', point))  # 点钥匙牌，光标不挡字
+                self.assertTrue(entry.outside_run(self.frame, self.task, lambda *a, **k: None))
+        for text, seen in (('Xgx摩登时代层级网', True), ('摩登时代', False), ('窃语与秘辛层级', False), ('', False)):
+            with self.subTest(text):
+                self.words[(1628,772,1863,836)] = text
+                self.assertEqual(self.read() is not None, seen)
 
     def registration(self, selected=0, highest=2):
         self.frame.fill(0)
-        self.words.update({(100,29,297,98):entry.HOTEL+entry.LAYER,
-                          (1430,97,1650,138):entry.LAYER,
+        self.words.update({(100,29,297,98):entry.HOTEL+LAYER,
+                          (1430,97,1650,138):LAYER,
                           (1539,953,1742,1026):'登记入住',
                           (119,955,279,1008):'难度Xgx',  # 指针挡住末尾
                           (1430,132,1565,174):'难度'+difficulty.TIERS[selected]})
@@ -182,6 +198,28 @@ class HotelEntryTests(unittest.TestCase):
         with patch.object(entry,'entry_action',return_value=('续订客房',(1742,988))):
             self.assertFalse(outside())
 
+    def test_every_level_has_the_same_pages(self):
+        """设置里选的是哪个层级都一样：停在谁的页面上，就在谁那里登记或续订。"""
+        for name in difficulty.LEVELS:
+            titles = {(100,29,297,98): entry.HOTEL+name+'层级', (1430,97,1650,138): name+'层级'}
+            with self.subTest(name):
+                self.registration()
+                self.words.update(titles)
+                self.assertEqual(entry.page_level(self.frame, self.task), name)
+                self.assertEqual(self.read(), ('登记入住难度I', (1518,988)))
+                self.assertTrue(entry.outside_run(self.frame, self.task, lambda *a, **k: None))
+                self.words[(1539,953,1742,1026)] = '配置阵容'
+                self.assertEqual(self.read(), (entry.NO_TEAM+'I', (1518,988)))
+                self.renewal()
+                self.words.update(titles)
+                self.assertEqual(self.read(), ('续订客房', (1742,988)))
+                self.assertFalse(entry.outside_run(self.frame, self.task, lambda *a, **k: None))
+                self.words[(1430,97,1650,138)] = next(n for n in difficulty.LEVELS if n != name)+'层级'  # 正在换页
+                self.assertIsNone(entry.page_level(self.frame, self.task))
+                self.assertIsNone(self.read())
+                self.words = {}
+        self.assertIsNone(entry.page_level(self.frame[:720,:1280], self.task))
+
     def test_register_uses_highlight_and_title_not_cursor_or_particles(self):
         self.registration(2)
         self.assertEqual(self.read(),('选择难度I',(116,959)))
@@ -252,7 +290,7 @@ class HotelEntryTests(unittest.TestCase):
     def test_first_room_f_requires_progress_target_and_matching_hotel_layer(self):
         self.words.update({(1050,537,1300,590):'开启战斗',(913,533,983,599):'F',
                           (49,111,160,187):'进度1/12',
-                          (50,238,370,276):entry.LAYER+'难度III',
+                          (50,238,370,276):LAYER+'难度III',
                           (72,287,365,328):'与目标交互后开启战斗'})
         self.assertEqual(self.read(),('第一房开启战斗','f'))
         for box in ((913,533,983,599),(49,111,160,187),(50,238,370,276),(72,287,365,328)):
@@ -422,8 +460,8 @@ class HotelEntryTests(unittest.TestCase):
     def renewal(self):
         self.frame.fill(0)
         self.words.update({
-            (100, 29, 297, 98): entry.HOTEL + entry.LAYER,
-            (1430, 97, 1650, 138): entry.LAYER,
+            (100, 29, 297, 98): entry.HOTEL + LAYER,
+            (1430, 97, 1650, 138): LAYER,
             (1539, 953, 1742, 1026): '终止并结算',
             (1635, 953, 1850, 1026): '续订客房',
             (1430, 132, 1565, 174): '难度IV',
