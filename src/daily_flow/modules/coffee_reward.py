@@ -70,6 +70,22 @@ def result_view(frame, task, hit):
                 'exit': exit_point, 'layout': kind}
 
 
+def _price(frame, task, layout):
+    kind, claim, _, _ = layout
+    dx = 0 if kind == 'three' else claim[0]-1298
+    # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
+    words = ''.join(_read(frame, task, 1190+dx, 900, 1384+dx, 953))  # 小窗口里两段字常连成一个词
+    return next((n for n in COSTS if words == f'消耗:{n}'), None)
+
+
+def price(frame, task, hit):
+    """结算页上是哪一档价格，只用来认关，不用来领奖。单独一个数字偶尔读不出来，那就看奖励数量，每点 1000。"""
+    layout = _layout(frame, task, hit)
+    if layout and layout[1]:
+        amount = _read(frame, task, 895, 705, 1034, 768)
+        return _price(frame, task, layout) or next((n for n in COSTS if amount == (str(n*1000),)), None)
+
+
 def balance(frame, task):
     words = _read(frame, task, 1735, 29, 1843, 91)
     found = len(words) == 1 and re.fullmatch(r'([0-9]{1,3})/300', words[0])
@@ -96,9 +112,7 @@ def read_reward(frame, task, hit, *, why=None):
         if not 968 <= claim[1] <= 1010:
             return miss('领取按钮位置')
         dx = 0 if kind == 'three' else claim[0]-1298
-        # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
-        price = ''.join(_read(frame, task, 1190+dx, 900, 1384+dx, 953))  # 小窗口里两段字常连成一个词
-        cost = next((n for n in COSTS if price == f'消耗:{n}'), None)
+        cost = _price(frame, task, layout)
         if cost is None:
             return miss('领取价格')
         if energy < cost:

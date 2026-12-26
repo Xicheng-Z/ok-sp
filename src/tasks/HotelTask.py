@@ -68,7 +68,7 @@ class HotelTask(CombatTask):
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
                 hotel_policy.MODE: '牌名不全或不在现行表时选中间。',
                 CFG_FREE: '最后一轮退房后领每周报酬和积分兑换，不动会员特权。',
-                CFG_RUN_COUNT: '连续刷取次数（1~99）；中途停机则终止。',
+                CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层精英房（5/12）自动结束本局。',
