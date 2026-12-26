@@ -22,7 +22,7 @@ TOOLS = ['ConnectionCheckTask', 'PreviewTask', 'ScreenReadTask', 'DailyReadTask'
          'SignInTask', 'MailReadTask', 'TrainingReadTask', 'DailyInspectionTask', 'EstateTask']
 GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['TrainingTask', 'HotelTask']),
           ('古董币获取', ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'StreetHuntTask', 'BountyTask']),
-          ('实时辅助', ASSIST)]
+          ('其他任务', ['CombatTask']), ('实时辅助', ASSIST)]
 # 参数、框架单次任务、常驻开关、旧编号从 1 起。空位必须拒绝，不能交给框架按位置启动。
 # v0.0.37 起普通桌面 1 只登录。活动 2 原为红藤，加入速清后误指速清，按旧约定恢复红藤。
 ROUTES = [
@@ -157,10 +157,12 @@ class PageTests(unittest.TestCase):
     def executor(self, flags):
         config, _ = start(flags)
         executor = SimpleNamespace(scene=None, current_task=None)
-        for kind in ('onetime_tasks', 'trigger_tasks'):
+        for kind in ('trigger_tasks', 'onetime_tasks'):
             tasks = [getattr(importlib.import_module(path), name)(executor=executor, app=None)
                      for path, name in config[kind]]
             setattr(executor, kind, tasks)
+        for task in executor.trigger_tasks + executor.onetime_tasks:
+            task.post_init()
         return executor
 
     def test_local_estate_replay_keeps_its_own_tasks(self):
@@ -195,7 +197,9 @@ class PageTests(unittest.TestCase):
         for flags, once, live, _ in ROUTES:
             with self.subTest(flags=flags):
                 manual, triggers = visible_tasks(self.executor(flags))
-                visible = [n for n in once if n not in ('CombatTask', 'GachaTask', 'LauncherTask')]
+                visible = [n for n in once if n not in ('GachaTask', 'LauncherTask')]
+                if 'CombatAssist' in live:
+                    visible.remove('CombatTask')
                 self.assertEqual([type(t).__name__ for t in manual], visible)
                 self.assertEqual([type(t).__name__ for t in triggers], live)
                 view.rebuild(manual, triggers)
@@ -205,7 +209,7 @@ class PageTests(unittest.TestCase):
                                  [(title, names) for title, names in expected if names])
                 self.assertEqual([r.task for r in view.rows if r.live], triggers)
 
-    def combat_page(self, original=False):
+    def combat_page(self, original=False, flags=()):
         from ok import og
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -216,13 +220,14 @@ class PageTests(unittest.TestCase):
         self.enterContext(patch.object(Config, 'config_folder', folder))
         path = Path(folder, 'CombatTask.json')
         path.write_text('{"总超时（秒）": 123}', encoding='utf-8')
-        executor = self.executor([])
-        live = next(t for t in executor.trigger_tasks if type(t).__name__ == 'CombatAssist')
+        executor = self.executor(flags)
+        live = next((t for t in executor.trigger_tasks if type(t).__name__ == 'CombatAssist'), None)
         once = next(t for t in executor.onetime_tasks if type(t).__name__ == 'CombatTask')
-        executor.trigger_tasks, executor.onetime_tasks = [live], [once]
+        if live:
+            executor.trigger_tasks, executor.onetime_tasks = [live], [once]
         executor.onetime_task_queue = []
         executor.paused = True
-        for task in (once, live):
+        for task in (once, *executor.trigger_tasks):
             task.load_config()
             task._enabled = False
         self.enterContext(patch.object(og, 'executor', executor, create=True))
@@ -247,6 +252,31 @@ class PageTests(unittest.TestCase):
         self.addCleanup(page.hide)
         self.app.processEvents()
         return page, live, once, path
+
+    def test_original_combat_window_starts_single_fight(self):
+        from ok import og
+        for flags in (['--combat'], ['--child-session', '--combat']):
+            with self.subTest(flags=flags):
+                page, _, once, _ = self.combat_page(original=True, flags=flags)
+                self.assertEqual(page.onetime_tasks, [once])
+                row, = page.onetime_section.rows
+                self.assertEqual(row.name_label.text(), '自动战斗')
+                self.assertTrue(row.action_button.isVisible())
+                row.action_button.click()
+                og.app.start_controller.start.assert_called_once_with(once)
+
+    def test_new_combat_window_starts_single_fight(self):
+        from ok import og
+        for flags in (['--combat'], ['--child-session', '--combat']):
+            with self.subTest(flags=flags):
+                page, _, once, _ = self.combat_page(flags=flags)
+                view = page.desk
+                row, = view.list.rows
+                self.assertEqual((row.task, row.name, row.live), (once, '自动战斗', False))
+                self.assertTrue(view.list.isVisible())
+                self.assertTrue(view.go.isVisible())
+                view.go.click()
+                og.app.start_controller.start.assert_called_once_with(once)
 
     def test_original_advanced_section(self):
         from ok import og
@@ -314,6 +344,15 @@ class PageTests(unittest.TestCase):
         names = [display_name(t) for t in manual + live]
         self.assertEqual([n for n in names if '自动战斗' in n], ['自动战斗（常驻）'])
 
+    def test_hidden_assist_keeps_single_fight_in_list(self):
+        from ok.ui.qt.tasks.tasks_page import visible_tasks
+        executor = self.executor([])
+        host = next(t for t in executor.trigger_tasks if type(t).__name__ == 'CombatAssist')
+        once = registry.advanced_task(host)
+        host.visible = False
+        once.post_init()
+        self.assertIn(once, visible_tasks(executor)[0])
+
     def test_new_page_has_one_auto_combat(self):
         from ok.ui.qt.tasks.tasks_page import visible_tasks
         from src.look.tasklist import TaskList
@@ -322,10 +361,10 @@ class PageTests(unittest.TestCase):
         view.rebuild(*visible_tasks(self.executor([])))
         self.assertEqual([r.name for r in view.rows if '自动战斗' in r.name], ['自动战斗（常驻）'])
 
-    def test_hidden_combat_still_starts_from_command_line(self):
+    def test_combat_still_starts_from_command_line(self):
         from ok import OK
         app = object.__new__(OK)
-        for flags, once, _, _ in ROUTES:
+        for flags, once, triggers, _ in ROUTES:
             if 'CombatTask' not in once:
                 continue
             for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
@@ -338,7 +377,7 @@ class PageTests(unittest.TestCase):
                         task, live = app.get_task(int(target) if target.isdecimal() else target)
                         self.assertEqual(type(task).__name__, 'CombatTask')
                         self.assertFalse(live)
-                        self.assertFalse(task.visible)
+                        self.assertEqual(task.visible, 'CombatAssist' not in triggers)
 
     def test_overlay_skips_last_hidden_combat(self):
         from src.overlay_keys import Hotkeys

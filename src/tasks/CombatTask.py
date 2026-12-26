@@ -32,9 +32,14 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
                                     TIMEOUT: 300})
         self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
         if type(self) is CombatTask:  # 子类改完自身设置后再排
-            self.visible = not task_registry.definition(self).advanced_for
             self.entry_title = '只打一场'
             self.arrange_settings()
+
+    def post_init(self):
+        super().post_init()
+        if type(self) is CombatTask:
+            host = task_registry.definition(self).advanced_for
+            self.visible = not any(type(t).__name__ == host and t.visible for t in self.executor.trigger_tasks)
 
     def arrange_settings(self):
         task_settings.arrange(
