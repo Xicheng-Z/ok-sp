@@ -228,7 +228,7 @@ class Poster:
             at, hard = stats.total if stats.ended else stats.pity, stats.pool.hard
             slot, color = QRectF(left+10, card.y()+86, each-20, 5), SPENT if stats.ended else BARS[tone(at, hard)]
             self._say(stats.pool.name, slot.x(), card.y()+74, 10, 'soft')
-            self._say(f'{at}/{hard}', slot.right(), card.y()+74, 10, 'text', 600, RIGHT)
+            self._say(f'{at}{"+"*stats.least}/{hard}', slot.right(), card.y()+74, 10, 'text', 600, RIGHT)
             bar(painter, slot, at/hard, self._color(color), track=self._color('track'))
 
     def _pool(self, stats, rect, across):
@@ -236,6 +236,7 @@ class Poster:
         self._glass(rect)
         used = self._say(stats.pool.name, rect.x()+PAD, rect.y()+27, 18, 'text', 900, serif=True)
         words = f'{stats.total} 抽 · {len(stats.golds)} 个五星'+f' · 平均 {short(stats.average)} 抽出金'*(across > 1)
+        words += ' · 没读全'*bool(stats.gap)
         self._say(words, rect.right()-PAD, rect.y()+28, 11.5, 'soft', align=RIGHT, room=rect.width()-2*PAD-used-10)
         wide = (rect.width()-2*PAD+16)/across
         for i, gold in enumerate(stats.golds):
@@ -248,7 +249,7 @@ class Poster:
         portrait(painter, QRectF(rect.x(), middle-20, 40, 40), gold, lit, dim)
         shade, left, right = 'full' if gold.full else gold.tone, rect.x()+51, rect.right()-22
         self._say('抽', right, middle+3, 11, 'soft', align=RIGHT)
-        used = self._say(str(gold.pulls), right-14, middle, 19, DIGITS[shade], 700, RIGHT)
+        used = self._say(gold.count, right-14, middle, 19, DIGITS[shade], 700, RIGHT)
         slot = QRectF(left, middle+7, right-14-max(used, 24)-8-left, 6)
         room = slot.width()-27*gold.up
         size = next((size for size in (14, 13, 12) if self._wide(gold.name, size, 600) <= room), 11)

@@ -78,7 +78,7 @@ class ReadingTests(unittest.TestCase):
         """每页 5 条地喂进去，返回 (记录, 看了几页)。"""
         reading, sheets = Reading(pool, saved), [rows[at:at+5] for at in range(0, len(rows), 5)] or [[]]
         for number, sheet in enumerate(sheets, 1):
-            if reading.add(sheet, number == len(sheets)):
+            if reading.add(sheet, number == len(sheets), number):
                 return reading, number
 
     def test_a_whole_pool(self):
@@ -100,10 +100,47 @@ class ReadingTests(unittest.TestCase):
         rows, more = ten(40, '红蔷薇')+singles(10), singles(4, 90)
         saved = pulls('2001', rows)
         for name, wrong, known in (
-                ('又回到第一页', more+rows[:6]+more, ()), ('十连少一条', rows[:3]+rows[4:], ()), ('十连多一条', rows[:1]+rows, ()),
-                ('和存过的名字不同', ten(40, '海基')+singles(10), saved), ('少了存过的一条', more+singles(9), pulls('2001', singles(10)))):
+                ('又回到第一页', more+rows[:6]+more, ()), ('和存过的名字不同', ten(40, '海基')+singles(10), saved),
+                ('少了存过的一条', more+singles(9), pulls('2001', singles(10)))):
             with self.subTest(name), self.assertRaises(Unclear):
                 self.read(wrong, known)
+
+    @staticmethod
+    def split(first, seconds):
+        """一次十连，前 first 条比其余的晚几秒。"""
+        late = str(datetime.fromisoformat(moment(40))+timedelta(seconds=seconds))
+        rows = ten(40, '红蔷薇')
+        return [Row(row.name, late, row.star, row.up) for row in rows[:first]]+rows[first:]
+
+    def test_a_ten_pull_written_down_in_two_seconds_is_still_one(self):
+        for before in range(5):     # 从一页的第几行开始都一样
+            for first in range(1, 10):
+                rows = singles(before, 90)+self.split(first, 1+first % 2)+singles(7)
+                reading, _ = self.read(rows)
+                self.assertEqual((reading.rows, reading.gap), (rows, None))
+                again, looked = self.read(rows, pulls('2001', rows))
+                self.assertEqual((again.pulls(), again.gap, looked), ([], None, 1))
+
+    def test_a_group_that_is_neither_one_nor_ten_is_kept_and_marked(self):
+        """页码一页不缺，条数却说不通：不猜是哪种情况，照样读完，写明在哪一页、可能少几条。"""
+        one, pull, rest = singles(1, 90), ten(40, '红蔷薇'), singles(7)
+        for name, rows, page, why, most in (
+                ('只有九条', one+pull[1:]+rest, 3, '有一次十连只看到 9 条', 1), ('多了一条', one+pull[:1]+pull+rest, 3, '有 11 条在同一秒', 0),
+                ('隔得太久', one+self.split(4, 3)+rest, 2, '有一次十连只看到 4 条', 6),
+                ('两秒里还是不够', one+self.split(4, 1)[:-1]+rest, 3, '有一次十连只看到 9 条', 1)):
+            with self.subTest(name):
+                reading, _ = self.read(rows)
+                self.assertEqual((reading.rows, reading.gap), (rows, dict(page=page, why=why, least=0, most=most, cut=False)))
+        self.assertIsNone(self.read(one+pull[:4])[0].gap)   # 半年前的那次十连，游戏里可能只剩几条
+
+    def test_stopping_early_says_how_many_are_left(self):
+        rows = singles(110)
+        for saved, total, left in (((), 29, (31, 35)), ((), 23, (1, 5)), (pulls('2001', singles(20, -200)), 29, (11, 15)),
+                                   ((), 22, (0, 0))):    # 最后一种：页数对不上，不编一个数
+            reading = Reading('2001', saved)
+            reading.add(rows, False, 22)
+            reading.stop(23, total, '没有翻过去')
+            self.assertEqual((reading.gap['least'], reading.gap['most'], reading.gap['cut']), (*left, True))
 
     def test_a_refused_page_leaves_the_earlier_ones_alone(self):
         rows = singles(10)
@@ -195,6 +232,7 @@ class PageTests(unittest.TestCase):
 
     def test_anything_doubtful_is_no_page(self):
         far = str(START-timedelta(days=300))
+        self.assertEqual(ui.doubt(self.picture(), self.task), '')
         for name, change in {
                 '两份时间不同': {'again': [self.times[0], self.times[1], moment(8)]},
                 '时间缺一位': {'times': [time[:-1] for time in self.times], 'again': [time[:-1] for time in self.times]},
@@ -204,6 +242,16 @@ class PageTests(unittest.TestCase):
                 '卡池名没读对': {'pool': '限时'}, '说不清颜色': {'lines': [('红蔷薇', (60, 170, 60), False), *self.lines[1:]]}}.items():
             with self.subTest(name), patch.multiple(self, **change):
                 self.assertIsNone(self.page())
+                self.assertNotEqual(ui.doubt(self.picture(), self.task), '')
+
+    def test_it_can_say_what_was_unclear(self):
+        """停下时写明第几页的哪一处，玩家说一句就知道该查什么。"""
+        for doubt, change in {
+                '第 3 行的时间': {'again': [self.times[0], self.times[1], moment(8)]}, '第 1 行的名字': {'lines': [('新来的人', self.GOLD, False), *self.lines[1:]]},
+                '页码': {'number': ''}, '翻页箭头': {'number': '1/2'}, '卡池名': {'pool': '限时'},
+                '行数': {'number': '2/3', 'arrows': {ui.BACK: True, ui.NEXT: True}}}.items():
+            with self.subTest(doubt), patch.multiple(self, **change):
+                self.assertEqual(ui.doubt(self.picture(), self.task), doubt)
 
     def test_the_page_number_is_read_with_a_wide_slash_too(self):
         """页数多了以后，斜线常被认成全角的「／」，2560×1440 和 4K 的窗口里最多。"""
@@ -222,7 +270,7 @@ class PageTests(unittest.TestCase):
     def test_rows_that_are_still_fading_in_are_no_page(self):
         frame = self.picture()
         faded = cv2.addWeighted(frame, .3, np.full_like(frame, 217), .7, 0)
-        self.assertIsNone(ui.page(faded, self.task))
+        self.assertEqual((ui.page(faded, self.task), ui.doubt(faded, self.task)), (None, ''))   # 不是没认清，是还没显示出来
         y = round(ui.TOP+ui.STEP)
         frame[y-15:y+15, ui.TIME[0]:ui.TIME[1]] = 217   # 名字有了，时间还没出来
         self.assertIsNone(ui.page(frame, self.task))
@@ -276,6 +324,7 @@ class Game:
 
     def __init__(self, rows, place=None):
         self.rows, self.place, self.now = rows, place or HOME, 100.
+        self.unread, self.slow = {}, {}     # {(卡池, 第几页): 哪一处认不清}；{(卡池, 第几页): 空着几秒才显示}
         self.pool, self.number, self.content, self.open, self.lost = '2001', 1, 1, False, False
         self.ready = self.toast = 0.
         self.asked, self.limit, self.refused, self.never = deque(), 17, 0, ()
@@ -321,6 +370,7 @@ class Game:
             self.number += 1
             if self.ask():
                 self.content, self.lost = 1 if self.lost else self.content+1, False
+                self.ready = self.now+self.slow.get((self.pool, self.number), 0)
             else:
                 self.ready, self.lost = self.now+.3, True   # 淡出再回来，还是那几行
         else:
@@ -345,7 +395,9 @@ class Game:
     def next_frame(self):
         self.now += .05
         page, frame = self.page(), np.zeros((4, 4, 3), np.uint8).view(Frame)
-        frame.place, frame.sheet, frame.uid, frame.busy = self.place, page, self.uid, self.now < self.toast
+        frame.doubt = page and self.unread.get((self.pool, page.number), '') or ''
+        frame.place, frame.uid, frame.busy = self.place, self.uid, self.now < self.toast
+        frame.sheet = None if frame.doubt else page
         frame.chosen = ui.POOLS[self.pool]
         frame.options = {ui.POOLS[pool]: point for pool, point in self.options().items()} if self.open else {}
         frame.look = np.random.default_rng(abs(hash(page and page.rows)) if page else 1).integers(0, 255, (8, 8, 3), np.uint8)
@@ -381,6 +433,7 @@ class FlowTests(unittest.TestCase):
         order = importer.Order(self.store, lambda *said: (seen if seen is not None else []).append(said))
         screens = dict(
             page=lambda frame, task: frame.sheet if frame.place == importer.BOX else None, table=lambda frame: frame.look,
+            doubt=lambda frame, task: frame.doubt,
             busy=lambda frame, task: frame.busy, box=lambda frame, task: frame.place == importer.BOX,
             stage=lambda frame, task: game.ICON if frame.place == importer.STAGE else None,
             entry=lambda frame, task: game.ENTRY if frame.place == MENU else None, uid=lambda frame, task: frame.uid,
@@ -403,6 +456,10 @@ class FlowTests(unittest.TestCase):
 
     def stored(self):
         return self.store.load(UID)[0]
+
+    def left(self):
+        """没读全的卡池留着什么：{卡池: (记录, 差在哪)}"""
+        return {pool: (part['pulls'], part['gap']) for pool, part in self.store.partial(UID).items()}
 
     def everything(self, rows, *pools):
         return merge([], [pull for pool in pools or rows for pull in pulls(pool, rows[pool])])
@@ -449,7 +506,7 @@ class FlowTests(unittest.TestCase):
 
         result, error = self.run_with(Game(rows), page=page)
         self.assertEqual((error and str(error), result.read.get('2001')), (None, 145))
-        self.assertEqual(self.stored(), self.everything(rows))
+        self.assertEqual((self.stored(), self.left()), (self.everything(rows), {}))
 
     def test_a_refused_request_starts_the_pool_again(self):
         game = Game(self.ROWS)
@@ -470,14 +527,57 @@ class FlowTests(unittest.TestCase):
         game = Game(self.ROWS)
         game.never = ('3001', '1002')   # 一直没有显示出来，不当作没有记录
         result, error = self.run_with(game)
-        self.assertEqual(str(error), '有卡池没有读出来：「限定武器」第 1 页没有显示出来；「常驻武器」第 1 页没有显示出来')
+        self.assertEqual(str(error), '有卡池没有读出来：「限定武器」（限时独白）第 1 页没有显示出来；「常驻武器」（固定独白）第 1 页没有显示出来')
         self.assertEqual((list(result.read), game.place), (['2001', '1001', '4001'], HOME))
         self.assertEqual(self.stored(), self.everything(self.ROWS, '2001', '1001', '4001'))
         self.assertLess(game.now-100, 120)
-        broken = {**self.ROWS, '2001': singles(4, 90)+ten(80)[1:]+singles(3)}
+        broken = {**self.ROWS, '2001': singles(4, 90)+ten(80)[1:]+singles(3, 60)+self.ROWS['2001']}
         result, error = self.run_with(Game(broken))
-        self.assertEqual(str(error), '有卡池没有读出来：「限定角色」第 3 页十连的条数不对')
-        self.assertEqual(self.stored(), self.everything(self.ROWS))    # 这一遍补上了刚才缺的两个，没读通的没有动
+        self.assertEqual(str(error), '有卡池没有读全：「限定角色」（限时剧目）第 3 页有一次十连只看到 9 条，读到的 16 条先留着，可能少 1 条')
+        self.assertEqual(self.stored(), self.everything(self.ROWS))    # 这一遍补上了刚才缺的两个，说不通的没有混进来
+        self.assertEqual([len(kept) for kept, _ in self.left().values()], [16])
+
+    LONG = {**ROWS, '2001': ten(900, '雷可司')+singles(3, 500)+ten(400, '红蔷薇')+singles(102)}   # 25 页
+
+    def test_a_page_that_cannot_be_read_keeps_what_came_before(self):
+        """读到的不丢，另外放着，写明停在第几页、为什么、还差几条；认得出以后从头读一遍就补全，一条不重。"""
+        game = Game(self.LONG)
+        game.unread['2001', 23] = '页码'
+        result, error = self.run_with(game)
+        self.assertEqual(str(error), '有卡池没有读全：「限定角色」（限时剧目）第 23 页的页码没有认清，读到的 110 条先留着，还差 11 到 15 条')
+        self.assertIn('再点也一样', known_cause(str(error)).action)
+        read = pulls('2001', self.LONG['2001'][:110])
+        self.assertEqual(self.left(), {'2001': (read, dict(page=23, why='的页码没有认清', least=11, most=15, cut=True))})
+        self.assertEqual(self.stored(), self.everything(self.LONG, *list(self.LONG)[1:]))
+        self.assertEqual((game.place, '2001' in result.read, sum(result.added.values())), (HOME, False, 56))
+        self.assertLess(game.now-100, 260)      # 第二遍还停在同一页就不再试
+        later = {**self.LONG, '2001': singles(3, 990)+self.LONG['2001']}    # 又抽了三次，那一页也认得出了
+        result, error = self.run_with(Game(later))
+        self.assertEqual((error, result.added['2001'], self.left()), (None, 128, {}))
+        self.assertEqual(self.stored(), self.everything(later))
+
+    def test_a_pool_already_stored_is_not_touched_by_a_half_read_one(self):
+        self.run_with(Game(self.ROWS))
+        rows = {**self.ROWS, '2001': singles(30, 90)+self.ROWS['2001']}
+        game = Game(rows)
+        game.unread['2001', 4] = '第 2 行'
+        _, error = self.run_with(game)
+        self.assertEqual(str(error), '有卡池没有读全：「限定角色」（限时剧目）第 4 页的第 2 行没有认清，读到的 15 条先留着，还差 13 到 17 条')
+        self.assertEqual((self.stored(), self.left()['2001'][0]), (self.everything(self.ROWS), pulls('2001', rows['2001'][:15])))
+        game = Game(rows)
+        game.unread['2001', 2] = '页码'      # 这次停得更早：还留着上次读到的
+        _, error = self.run_with(game)
+        self.assertEqual(str(error), '有卡池没有读全：「限定角色」（限时剧目）第 2 页的页码没有认清，上次读到的更多，还留着上次的')
+        self.assertEqual(self.left()['2001'][1]['page'], 4)
+        _, error = self.run_with(Game(rows))
+        self.assertEqual((error, self.stored(), self.left()), (None, self.everything(rows), {}))
+
+    def test_a_page_that_comes_late_is_waited_for(self):
+        game = Game(self.ROWS)
+        game.slow['3001', 4] = 10   # 空了十秒才显示，不用从头再来
+        _, error = self.run_with(game)
+        self.assertEqual((error, self.stored()), (None, self.everything(self.ROWS)))
+        self.assertEqual([name for _, name in game.clicks].count('gacha_next'), sum(-(-len(rows)//5)-1 for rows in self.ROWS.values()))
 
     def test_the_game_keeps_refusing(self):
         game = Game(self.ROWS)
@@ -487,6 +587,16 @@ class FlowTests(unittest.TestCase):
         self.assertRegex(str(error), '^游戏一直提示「网络繁忙」：停在「限定武器」第 [12] 页$')
         self.assertEqual((list(result.read), self.stored()), (['2001'], self.everything(self.ROWS, '2001')))
         self.assertEqual(game.place, HOME)
+
+    def test_what_was_read_before_a_refusal_is_kept(self):
+        game = Game(self.ROWS)
+        turn_to = game.turn_to
+        game.turn_to = lambda pool: (setattr(game, 'limit', 3 if pool == '3001' else 17), turn_to(pool))
+        _, error = self.run_with(game)
+        self.assertEqual(str(error), '有卡池没有读全：「限定武器」（限时独白）第 3 页没有翻过去，读到的 10 条先留着，还差 16 到 20 条')
+        self.assertIn('过几分钟再点', known_cause(str(error)).action)
+        self.assertEqual(self.left()['3001'][0], pulls('3001', self.ROWS['3001'][:10]))
+        self.assertEqual(self.stored(), self.everything(self.ROWS, '2001', '1001', '1002', '4001'))
 
     def test_a_pool_without_records(self):
         rows = {**self.ROWS, '1002': []}
@@ -687,10 +797,14 @@ class StartTests(unittest.TestCase):
                 (RuntimeError('游戏一直提示「网络繁忙」：停在「限定武器」第 2 页'),
                  ('游戏一直提示「网络繁忙」', '停在「限定武器」第 2 页。过几分钟再点「一键导入」。')),
                 (RuntimeError('没有打开破幕页'), ('没有打开破幕页', '回到大世界，再点「一键导入」。')),
-                (RuntimeError('有卡池没有读出来：「常驻武器」第 1 页没有显示出来'),
-                 ('有卡池没有读出来', '「常驻武器」第 1 页没有显示出来。还没抽过的卡池不用管；抽过的，再点一次「一键导入」。')),
-                (RuntimeError('有卡池没有读出来：「限定武器」第 1 页没有显示出来；「首演角色」第 2 页没有翻过去'),
-                 ('有卡池没有读出来', '「限定武器」第 1 页没有显示出来；「首演角色」第 2 页没有翻过去。回到大世界，再点「一键导入」。'))):
+                (RuntimeError('有卡池没有读出来：「常驻武器」（固定独白）第 1 页没有显示出来'),
+                 ('有卡池没有读出来', '「常驻武器」（固定独白）第 1 页没有显示出来。还没抽过的卡池不用管；抽过的，再点一次「一键导入」。')),
+                (RuntimeError('有卡池没有读全：「限定武器」（限时独白）第 1 页没有显示出来；「首演角色」（首演剧目）第 2 页没有翻过去，读到的 5 条先留着，还差 41 到 45 条'),
+                 ('有卡池没有读全', '「限定武器」（限时独白）第 1 页没有显示出来；「首演角色」（首演剧目）第 2 页没有翻过去，读到的 5 条先留着，还差 41 到 45 条。'
+                  '过几分钟再点「一键导入」会从头补全；总停在同一页，就把这句话和那一页的截图（遮住 UID）发到交流群。')),
+                (RuntimeError('有卡池没有读全：「限定角色」（限时剧目）第 23 页的页码没有认清，读到的 110 条先留着，还差 31 到 35 条'),
+                 ('有卡池没有读全', '「限定角色」（限时剧目）第 23 页的页码没有认清，读到的 110 条先留着，还差 31 到 35 条。'
+                  '再点也一样：把这句话和那一页的截图（遮住 UID）发到交流群，更新后再点「一键导入」会从头补全。'))):
             with self.subTest(outcome):
                 native = NS()
                 native.hwnd_window = NS(visible_monitors=[native])
@@ -745,6 +859,25 @@ class RecordTests(unittest.TestCase):
         self.assertEqual({path.name for path in self.store.folder.iterdir()}, {f'{UID}.json', '42.json'})
         self.store.delete('42')
         self.assertEqual(self.store.accounts(), [UID])
+
+    def test_a_half_read_pool_stays_apart_until_it_is_whole(self):
+        gap = dict(page=2, why='没有翻过去', least=1, most=5, cut=True)
+        old, new = [self.pull(1)], [self.pull(second) for second in (5, 9)]
+        self.store.add(UID, old)
+        path = self.store.folder/f'{UID}.json'
+        self.assertNotIn('partial', path.read_text('utf-8'))    # 都读全时，文件和以前一样
+        self.assertTrue(self.store.keep(UID, '2001', new, gap))
+        self.assertEqual((self.store.load(UID)[0], self.store.partial(UID)), (old, {'2001': {'pulls': new, 'gap': gap}}))
+        self.assertFalse(self.store.keep(UID, '2001', new[1:], gap))    # 上次读到的更多
+        self.store.add(UID, [self.pull(3, pool='3001')], '3001')
+        self.assertEqual(list(self.store.partial(UID)), ['2001'])
+        self.assertEqual(self.store.add(UID, [self.pull(4), *new], '2001'), 3)
+        self.assertEqual((len(self.store.load(UID)[0]), self.store.partial(UID)), (5, {}))
+        for broken in ('[]', '{"2001":{}}', '{"2001":{"pulls":[{}],"gap":{}}}', '{"2001":{"pulls":[],"gap":{}}}'):
+            path.write_text('{"uid":"%s","savedAt":1,"pulls":[],"partial":%s}' % (UID, broken), 'utf-8')
+            with self.subTest(broken), self.assertRaises(GachaError) as caught:
+                self.store.partial(UID)
+            self.assertEqual(caught.exception.kind, 'damaged')
 
     def test_a_failed_write_keeps_the_old_file(self):
         self.store.add(UID, [self.pull(1)])
@@ -803,6 +936,23 @@ class StatsTests(unittest.TestCase):
             ('石中流火之谜', 46, 'mid', ''), ('红蔷薇', 34, 'low', ''), ('雷可司', 27, 'mid', '')])
         self.assertEqual([gold.cycle for gold in summary.golds if gold.full], [
             [('海基', 62, True), ('灰姑娘', 38, False)], [('秩序与罚之谜', 22, True), ('血洗礼之谜', 58, False)]])
+
+    def test_what_was_not_read_is_never_counted_as_known(self):
+        """缺口后面第一个五星、第一个 UP 不知道一共用了几抽：写成「只多不少」，也不拿来算平均。"""
+        plan = {'2001': [('红蔷薇', 34, True), ('海基', 62, False), ('灰姑娘', 38, True), ('雾宁', 12, False), 41]}
+        rows, gap = self.pulls(plan), dict(page=23, why='没有翻过去', least=31, most=35, cut=True)
+        for before, known in ((0, []), (40, rows[:40])):    # 以前一条没存过；存过的和这次读到的接不上
+            summary = summarize(known, {'2001': {'pulls': rows[60:], 'gap': gap}})
+            role = summary.pools[0]
+            self.assertEqual([(gold.name, gold.count, gold.full) for gold in role.golds][:3],
+                             [('雾宁', '12', False), ('灰姑娘', '38', False), ('海基', '36+', False)])
+            self.assertEqual((role.total, role.since, role.pity, role.least), (before+127, 41, 53, False))
+            self.assertEqual((role.status, summary.note), ('没读全，还差 31 到 35 条', '限定角色没读全，先按读到的算'))
+            self.assertEqual((role.average, role.per_up), ((12+38+34*bool(before))/(2+bool(before)), 34 if before else None))
+        late = summarize([], {'2001': {'pulls': rows[-50:], 'gap': gap}}).pools[0]    # 读到的里面没有 UP
+        self.assertEqual((late.pity, late.least, late.per_up, late.average), (50, True, None, None))
+        odd = summarize([], {'2001': {'pulls': rows, 'gap': {**gap, 'cut': False, 'most': 7}}}).pools[0]    # 一页没漏，抽数照算
+        self.assertEqual((odd.status, odd.per_up, odd.least), ('没读全，可能少 7 条', 67, False))
 
     def test_nothing_yet(self):
         summary = summarize([])

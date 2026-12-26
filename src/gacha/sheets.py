@@ -1,13 +1,16 @@
 """把「破幕记录」一页一页拼成一个卡池的记录。只管对不对，不看画面。
 
 游戏里从新到旧排，一次十连的十条时间相同。对得上才收；整页都存过就不用再翻，更早的上次已经存好。
+没能读到头，或者有一次十连条数不对，读到的照样留着，gap 里写明在第几页、为什么、还差几条。
 """
 from dataclasses import dataclass
-from itertools import groupby
+from datetime import datetime
+from itertools import accumulate, groupby, takewhile
 
 from src.gacha.names import STARS
 
-TEN = 10
+PAGE, TEN = 5, 10
+NEAR = 2    # 十连的十条偶尔跨过整秒，记成差一两秒的两组。分开抽的隔着动画，实录里最近的两次单抽隔 3 秒
 
 
 class Unclear(Exception):
@@ -27,39 +30,58 @@ class Reading:
 
     def __init__(self, pool, saved=()):
         self.pool, self.rows = pool, []
+        self.gap = None  # 没读全时 {page 第几页, why 为什么, least 和 most 还差几条, cut 更早的没读到}
         self.saved = {time: [pull['name'] for pull in group]
                       for time, group in groupby(reversed(saved), lambda pull: pull['time'])}
 
-    def add(self, rows, last):
-        """收下一页，last 是不是最后一页。返回读完了没有；对不上抛 Unclear，之前收的不受影响。"""
+    def add(self, rows, last, page=0):
+        """收下第 page 页，last 是不是最后一页。返回读完了没有；对不上抛 Unclear，之前收的不受影响。"""
         found = self.rows+list(rows)
-        self._check(found, last)
+        count = _odd(self._check(found))
         self.rows = found
+        if count and not self.gap:  # 一页都没漏，条数却说不通：不猜，照样留着，记下是哪一页
+            why = f'有一次十连只看到 {count} 条' if count < TEN else f'有 {count} 条在同一秒'
+            self.gap = dict(page=page, why=why, least=0, most=max(0, TEN-count), cut=False)
         return last or all(row.time in self.saved for row in rows)
 
-    def _check(self, rows, last):
+    def stop(self, page, total, why):
+        """没能读到头，停在第 page 页，一共 total 页。最后一页有几条不知道，所以还差几条是一个范围。"""
+        known = sum(row.time not in self.saved for row in self.rows)+sum(map(len, self.saved.values()))
+        most = max(0, total*PAGE-known)
+        self.gap = dict(page=page, why=why, least=min(most, max(1, most-PAGE+1)), most=most, cut=True)
+
+    def _check(self, rows):
+        """时间要从新到旧，和存过的重叠的地方要一样。返回 [(时间, [名字])]，一秒一组。"""
         if any(new.time < old.time for new, old in zip(rows, rows[1:])):
             raise Unclear('时间没有从新到旧')
         groups = [(time, [row.name for row in group]) for time, group in groupby(rows, lambda row: row.time)]
         for number, (time, names) in enumerate(groups, 1):
             saved = self.saved.get(time)
-            if number < len(groups):
-                if len(names) not in (1, TEN):
-                    raise Unclear('十连的条数不对')
-            elif len(names) > TEN:
-                raise Unclear('十连的条数不对')
-            elif saved:  # 最后一组可能还没翻完；到头时也可能缺几条，游戏只留最近半年
+            if saved and number == len(groups):  # 最后一组可能还没翻完；到头时也可能缺几条，游戏只留最近半年
                 saved = saved[:len(names)]
             if saved and not (len(names) == len(saved) and all(map(_same, names, saved))):
                 raise Unclear('和存过的对不上')
         read = {time for time, _ in groups}
         if rows and any(time > rows[-1].time and time not in read for time in self.saved):
             raise Unclear('少了存过的记录')
+        return groups
 
     def pulls(self):
         """还没存过的，从旧到新，和 records 同一格式。"""
         return [{'pool': self.pool, 'name': row.name, 'time': row.time, 'star': row.star, 'up': row.up}
                 for row in reversed(self.rows) if row.time not in self.saved]
+
+
+def _odd(groups):
+    """一次抽一条或十条，十条可以分在前后两秒里。返回第一处说不通的有几条，都说得通是 0；最后一组可能还没翻完。"""
+    while groups:
+        first = datetime.fromisoformat(groups[0][0])
+        near = list(takewhile(lambda group: (first-datetime.fromisoformat(group[0])).total_seconds() <= NEAR, groups))
+        counts = list(accumulate(len(names) for _, names in near))
+        if TEN not in counts and counts[0] != 1:
+            return 0 if len(near) == len(groups) and counts[-1] < TEN else counts[-1]
+        groups = groups[counts.index(TEN)+1 if TEN in counts else 1:]
+    return 0
 
 
 def _same(name, saved):

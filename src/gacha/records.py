@@ -2,6 +2,7 @@
 
 一条记录是 {pool, name, time, star, up}，从旧到新，和小程序的备份文件同一格式。
 游戏里的记录没有编号，只能按「同一秒、同一卡池」成组合并：没见过的组加进来，已有的不删也不改。
+没读全的卡池另放在 partial 里，不混进读全的记录；下次从头读，读全了才并进来，partial 里的那份就清掉。
 """
 import json
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 from src.gacha import GachaError
 
 FOLDER = Path(__file__).resolve().parents[2]/'configs'/'gacha'
-FIELDS = {'pool', 'name', 'time', 'star', 'up'}
+FIELDS, GAP = {'pool', 'name', 'time', 'star', 'up'}, {'page', 'why', 'least', 'most', 'cut'}
 
 
 def unnamed(kind):
@@ -43,35 +44,60 @@ class Store:
     @unnamed('damaged')
     def load(self, uid):
         """返回 (记录, 上次导入的时间戳)；还没有存过时是 ([], 0)。读不出来就报 damaged，不当成没有。"""
+        return self._read(uid)[:2]
+
+    @unnamed('damaged')
+    def partial(self, uid):
+        """没读全的卡池：{卡池 id: {pulls 读到的，从旧到新, gap 差在哪，见 sheets.Reading}}。"""
+        return self._read(uid)[2]
+
+    def _read(self, uid):
         path = self._path(uid)
         if not path.exists():
-            return [], 0
+            return [], 0, {}
         try:
             data = json.loads(path.read_text('utf-8'))
-            pulls, saved = data['pulls'], data['savedAt']/1000
-            sound = data['uid'] == uid and all(FIELDS <= pull.keys() for pull in pulls)
+            pulls, saved, partial = data['pulls'], data['savedAt']/1000, data.get('partial', {})
+            every = pulls+[pull for part in partial.values() for pull in part['pulls']]
+            sound = (data['uid'] == uid and all(FIELDS <= pull.keys() for pull in every)
+                     and all(GAP <= part['gap'].keys() for part in partial.values()))
         except (ValueError, LookupError, TypeError, AttributeError):
             sound = False
         if not sound:
             raise GachaError('damaged')
-        return pulls, saved
+        return pulls, saved, partial
 
     @unnamed('disk')
-    def add(self, uid, fresh):
-        """并入新取到的记录，返回多了几条。先写临时文件再换名，写到一半断电也不会损坏原来的。"""
-        before = self.load(uid)[0]
+    def add(self, uid, fresh, pool=''):
+        """并入新取到的记录，返回多了几条。pool 是这次读全的卡池，上次没读全时留的那份就不要了。"""
+        before, partial = self.load(uid)[0], self.partial(uid)
         pulls = merge(before, fresh)
+        partial.pop(pool, None)
+        self._write(uid, pulls, partial)
+        return len(pulls)-len(before)
+
+    @unnamed('disk')
+    def keep(self, uid, pool, pulls, gap):
+        """没读全的卡池先单独留着，返回留了没有；上次留的更多，就还用上次的。"""
+        partial = self.partial(uid)
+        if pool in partial and len(partial[pool]['pulls']) > len(pulls):
+            return False
+        partial[pool] = {'pulls': pulls, 'gap': gap}
+        self._write(uid, self.load(uid)[0], partial)
+        return True
+
+    def _write(self, uid, pulls, partial):
+        """先写临时文件再换名，写到一半断电也不会损坏原来的。"""
         path = self._path(uid)
         temporary = path.with_suffix('.saving')
-        text = json.dumps({'uid': uid, 'savedAt': int(time.time()*1000), 'pulls': pulls},
-                          ensure_ascii=False, separators=(',', ':'))
+        data = {'uid': uid, 'savedAt': int(time.time()*1000), 'pulls': pulls}
+        text = json.dumps(data | {'partial': partial} if partial else data, ensure_ascii=False, separators=(',', ':'))
         self.folder.mkdir(parents=True, exist_ok=True)
         with open(temporary, 'w', encoding='utf-8') as file:
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary, path)
-        return len(pulls)-len(before)
 
     @unnamed('kept')
     def delete(self, uid):
