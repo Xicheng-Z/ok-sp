@@ -1,17 +1,18 @@
 """「模式切换」弹窗：游戏自己弹出来，问要不要把简化模式换成经典模式。自动战斗离不开简化模式，所以只点「取消」。
 
-坐标为 1920×1080。依据是一张只截到部分窗口的 1080p 截图；这类弹窗都在窗口正中，按此放回整幅画面。"""
+坐标为 1920×1080。弹窗本身照玩家的 1080p 截图量，那张只截到部分窗口；在整幅画面里的位置按同一样式的 4K 弹窗
+「客房寻珍」和几种「提示」对齐：左右居中，上下在正中偏上 1 像素。"""
 from time import monotonic
 
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import find, read
 from src.resolution import BASE, normalize_frame, supported_size
 
-TITLE_AREA, TEXT_AREA = (445, 305, 600, 353), (290, 503, 1630, 553)
-CANCEL_AREA, CONFIRM_AREA = (700, 698, 876, 758), (1044, 698, 1220, 758)
+TITLE_AREA, TEXT_AREA = (445, 302, 600, 350), (290, 501, 1630, 551)
+CANCEL_AREA, CONFIRM_AREA = (700, 696, 876, 756), (1044, 696, 1220, 756)
 TITLE, QUESTION = '模式切换', ('简化模式', '是否切换为经典模式')
 # 按钮正中一行，文字两边各两处：「取消」黑底，「确认」金底。绝大多数画面在这里就排除，不用认字
-ROW, DARK, GOLD = 728, (668, 720, 856, 908), (1012, 1064, 1200, 1252)
+ROW, DARK, GOLD = 726, (668, 720, 856, 908), (1012, 1064, 1200, 1252)
 CLICKS, CLOSING = 3, 1.5  # 最多点几次；点过以后等它关掉的秒数
 
 

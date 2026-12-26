@@ -23,9 +23,9 @@ except ImportError:
     mode_prompt = None
 
 ASKED = '您的操作水平完全能够应对简化模式下的战斗，是否切换为经典模式？即使暂不切换，后续也可在设置中自行更改'
-CANCEL, CONFIRM = (788, 728), (1132, 728)
+CANCEL, CONFIRM = (788, 726), (1132, 726)
 BUTTONS = ('取消', *CANCEL), ('确认', *CONFIRM)
-WORDS = ('模式切换', 519, 328), (ASKED, 960, 528), *BUTTONS
+WORDS = ('模式切换', 519, 326), (ASKED, 960, 526), *BUTTONS
 WORLD = ()
 GOLD, GOLD_DIM = (168, 211, 226), (97, 150, 172)    # 金底上有一道光来回走：玩家截图里的，和录像里量到最暗的
 
@@ -35,9 +35,9 @@ def picture(words=WORDS, *, back=40, black=10, gold=GOLD, size=(1920, 1080)):
     frame = np.empty((1080, 1920, 3), np.uint8)
     frame[:] = back
     if words:
-        frame[300:780, 422:1500] = 18
-        frame[700:756, 629:948], frame[700:756, 973:1292] = (189, 227, 239), gold   # 黑底按钮有一圈亮边
-        frame[702:754, 631:946] = black
+        frame[298:779, 421:1500] = 18
+        frame[698:754, 629:948], frame[698:754, 973:1292] = (189, 227, 239), gold   # 黑底按钮有一圈亮边
+        frame[700:752, 631:946] = black
     return frame if size == (1920, 1080) else cv2.resize(frame, size, interpolation=cv2.INTER_CUBIC)
 
 
@@ -81,7 +81,7 @@ class ReadingTests(unittest.TestCase):
                 ('退出战斗', '是否保留进度并退出？'), ('住宿激励', '消耗精力获得住宿激励'), ('提示', '是否确认向塞西莉赠送礼物？'),
                 ('模式切换', '是否切换为简化模式？'), ('模式切换', ''), ('操作模式', ASKED), ('', ASKED)):
             with self.subTest(title=title, text=text):
-                words = (title, 519, 328), (text, 960, 528), *BUTTONS
+                words = (title, 519, 326), (text, 960, 526), *BUTTONS
                 self.assertIsNone(mode_prompt.cancel_button(picture(), Reader([w for w in words if w[0]])))
 
     def test_both_buttons_must_be_read_at_their_places(self):
@@ -153,7 +153,7 @@ class Game:
     def play(self, pictures):
         """任务连着取这么多张画面，返回它有没有看到弹窗。"""
         with self.clock():
-            return any([(self.task.next_frame()[728, 1200] == GOLD).all() for _ in range(pictures)])
+            return any([(self.task.next_frame()[CONFIRM[1], 1200] == GOLD).all() for _ in range(pictures)])
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
@@ -169,8 +169,8 @@ class AnswerTests(unittest.TestCase):
         self.assertIsNone(game.driver.point)
 
     def test_one_picture_or_a_change_before_the_press_gets_no_click(self):
-        other = ('提示', 519, 328), ('是否返回登录界面？', 960, 528), *BUTTONS
-        moving = (*WORDS[:2], ('取消', 788, 712), BUTTONS[1])
+        other = ('提示', 519, 326), ('是否返回登录界面？', 960, 526), *BUTTONS
+        moving = (*WORDS[:2], ('取消', 788, 710), BUTTONS[1])
         for name, script in (('只闪过一张', (WORDS, WORLD)), ('还在滑进来', (moving, WORDS)), ('按下前关了', (WORDS, WORDS, WORLD)),
                              ('按下前换成别的弹窗', (WORDS, WORDS, other))):
             with self.subTest(name):

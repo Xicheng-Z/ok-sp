@@ -187,7 +187,7 @@ class AssistTests(unittest.TestCase):
             def next_frame(self):   # 真的点击见 test_mode_prompt
                 asked.append(1)
                 shown[0] = False
-        with patch.object(module.mode_prompt, 'cancel_button', lambda frame, _: (788, 728) if frame == 'box' else None), \
+        with patch.object(module.mode_prompt, 'cancel_button', lambda frame, _: (788, 726) if frame == 'box' else None), \
                 patch.object(module.combat, 'frame_hit'), patch.object(module.combat, 'Player') as player, \
                 patch.object(module.combat, 'run_combat', lambda *_, **__: fights.append(1) or ''):
             player.return_value.step.return_value = {'page': 'unknown'}
