@@ -341,7 +341,10 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
         }
         base_extras = {
             'extra_coffee': {'领取次数': 0},
-            'extra_hotel': {'刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取', '四层速刷': False},
+            'extra_hotel': {
+                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取',
+                '四层速刷': False, '自动点会员特权': True,
+            },
             'extra_idle': {'消耗模式': '部分', '部分领取次数': 1},
             'extra_vine': {'领取次数': 0},
             'extra_street': {'领取次数': 0, '抓几个就停': 3},
@@ -351,12 +354,27 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
         dlg_order1, dlg_d1 = rdialog.current_order_and_digest(base_cfg, extra_configs=base_extras)
         self.assertEqual((order1, d1), (dlg_order1, dlg_d1))
 
-        # 改变未勾选追加玩法（红藤秘弈=False）与非白名单字段，不得误伤本轮摘要
+        # 改变未勾选追加玩法（红藤秘弈=False；或关闭旅馆后改自动点会员特权）与非白名单字段，不得误伤本轮摘要
         _, d_unselected = plan_order_and_digest(
             {**base_cfg, 'account': 'bob@example.com', 'uid': '11223344'},
             extra_configs={**base_extras, 'extra_vine': {'领取次数': 5}},
         )
         self.assertEqual(d1, d_unselected)
+
+        no_hotel_cfg = {**base_cfg, '希尔伯特旅馆': False}
+        _, d_no_hotel_on = plan_order_and_digest(no_hotel_cfg, extra_configs=base_extras)
+        _, d_no_hotel_off = plan_order_and_digest(
+            no_hotel_cfg,
+            extra_configs={**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '自动点会员特权': False}},
+        )
+        self.assertEqual(d_no_hotel_on, d_no_hotel_off)
+        self.assertEqual(
+            rdialog.current_order_and_digest(no_hotel_cfg, extra_configs=base_extras),
+            rdialog.current_order_and_digest(
+                no_hotel_cfg,
+                extra_configs={**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '自动点会员特权': False}},
+            ),
+        )
 
         # 每一项消费授权、共享预算、旅馆宝箱/倍率与已选追加玩法变化，保存端与预览端必须同步改变且保持一致
         for label, changed_cfg, changed_extra in (
@@ -375,6 +393,7 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
             ('旅馆领奖倍率变更', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '领奖倍率': '双倍领取'}}),
             ('旅馆刷取次数变更', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '刷取次数': 3}}),
             ('旅馆四层速刷切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '四层速刷': True}}),
+            ('旅馆自动点会员特权切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '自动点会员特权': False}}),
             ('速清消耗模式切换', base_cfg, {**base_extras, 'extra_idle': {'消耗模式': '全部', '部分领取次数': 1}}),
             ('速清部分领取次数变更', base_cfg, {**base_extras, 'extra_idle': {'消耗模式': '部分', '部分领取次数': 3}}),
             ('狼人领取次数变更', base_cfg, {**base_extras, 'extra_street': {'领取次数': 2, '抓几个就停': 3}}),
@@ -696,6 +715,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             daily.config['自动刷狼人'] = False
             hotel.config['自动领取宝箱奖励'] = False
             hotel.config['领奖倍率'] = '单倍领取'
+            hotel.config['自动点会员特权'] = True
             coffee.config['领取次数'] = 0
 
             # 1. 保存端与预览端使用同一套逻辑，配置不变时完全一致
@@ -775,6 +795,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 ('咖啡领取次数', lambda: coffee2.config.__setitem__('领取次数', 2), lambda: coffee2.config.__setitem__('领取次数', 0)),
                 ('旅馆自动领宝箱', lambda: hotel2.config.__setitem__('自动领取宝箱奖励', True), lambda: hotel2.config.__setitem__('自动领取宝箱奖励', False)),
                 ('旅馆领奖倍率', lambda: hotel2.config.__setitem__('领奖倍率', '双倍领取'), lambda: hotel2.config.__setitem__('领奖倍率', '单倍领取')),
+                ('旅馆自动点会员特权', lambda: hotel2.config.__setitem__('自动点会员特权', False), lambda: hotel2.config.__setitem__('自动点会员特权', True)),
             )
             for label, apply_change, revert_change in mutations:
                 with self.subTest(mutation=label):

@@ -261,12 +261,28 @@ class ResumePreviewLogicTests(unittest.TestCase):
             '保存执行报告': False,
         }
         extras_cfg = {
-            'extra_hotel': {'刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取', '四层速刷': False},
+            'extra_hotel': {
+                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取',
+                '四层速刷': False, '自动点会员特权': True,
+            },
             'extra_coffee': {'领取次数': 0},
         }
         rt_order, rt_digest = plan_order_and_digest(cfg, extra_configs=extras_cfg)
         dlg_order, dlg_digest = rdialog.current_order_and_digest(cfg, extra_configs=extras_cfg)
         self.assertEqual((rt_order, rt_digest), (dlg_order, dlg_digest))
+
+        # 已选旅馆仅切换「自动点会员特权」时两端摘要同步变化；未选旅馆时切换该项不影响摘要
+        perks_off_extras = {**extras_cfg, 'extra_hotel': {**extras_cfg['extra_hotel'], '自动点会员特权': False}}
+        self.assertEqual(
+            plan_order_and_digest(cfg, extra_configs=perks_off_extras),
+            rdialog.current_order_and_digest(cfg, extra_configs=perks_off_extras),
+        )
+        self.assertNotEqual(dlg_digest, rdialog.current_order_and_digest(cfg, extra_configs=perks_off_extras)[1])
+        cfg_no_hotel = {**cfg, '希尔伯特旅馆': False}
+        self.assertEqual(
+            rdialog.current_order_and_digest(cfg_no_hotel, extra_configs=extras_cfg),
+            rdialog.current_order_and_digest(cfg_no_hotel, extra_configs=perks_off_extras),
+        )
 
         # 1. 旧版未含消费键的断点仍可读出，但在新版含消费键的预览下禁止沿用旧授权
         old_order, old_digest = plan_order_and_digest(cfg, extra_configs=extras_cfg, include_spending_keys=False)
