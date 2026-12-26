@@ -48,6 +48,13 @@ def result(key, status, note):
     return ModuleResult(IDS[key], status, key, EvidenceLevel.LIVE_PARTIAL, note=note)
 
 
+def notify_started(task):
+    """追加任务自己取得窗口租约并通过待核检查后才通知日常。返回大世界的租约不算。"""
+    started = getattr(getattr(task, 'within', None), '_extra_started', None)
+    if callable(started):
+        started()
+
+
 def run_one(daily, key):
     """跑一个，返回（结果，还能不能往下做）。"""
     task = task_of(daily, key)
@@ -102,6 +109,8 @@ def run(daily, report, keys, *, on_progress=None):
         report.returned_home, report.returned_menu = None, False     # 之后停在哪，退回大世界时才知道
         found, onward = run_one(daily, key)
         report.modules.append(found)
+        if found.status is ModuleStatus.UNCERTAIN:
+            report.pending = True
         quiet = found.status is ModuleStatus.COMPLETED
         daily_order.finish(daily)
         _notify('extra_done')

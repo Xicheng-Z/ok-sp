@@ -511,6 +511,309 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
 
+    def _checkpoint_task(self):
+        from ok.util.config import Config
+        from src.tasks import DailyUnifiedTask as mod
+
+        self.enterContext(patch.object(Config, 'config_folder', str(self.tmp)))
+        self.enterContext(patch.object(mod.og, 'my_app', MagicMock(), create=True))
+        self.enterContext(patch.object(mod, 'ActionJournal', self._journal))
+        self.enterContext(patch.object(extras, 'go_home', return_value=None))
+        executor = MagicMock(exit_event=MagicMock(is_set=lambda: False), exit_after_task=False)
+        task = mod.DailyUnifiedTask(executor=executor, app=None)
+        task.load_config()
+        for label in daily_order.KEYS.values():
+            if label in task.config:
+                task.config[label] = False
+        for key, value in {
+            '保存执行报告': False, '城市地产': True, '自动执行授权': True, '跨任务共享预算': True,
+            '共享精力上限': 30, '共享精力预留': 0, '共享空闲行程上限': 40, '共享空闲行程预留': 0,
+        }.items():
+            task.config[key] = value
+        return task
+
+    def _journal(self):
+        return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
+
+    def test_reentry_before_first_save_cannot_reset_the_active_budget(self):
+        task = self._checkpoint_task()
+        budgets = []
+
+        def spend(t, lease, actions):
+            original = t.shared_budget
+            self.assertTrue(original.energy.begin('test', 30, balance=120, authorized=30))
+            self.assertTrue(original.energy.confirm('test', balance=90, verified=True))
+            budgets.append(original)
+            t.run()
+            return _ok_result('estate', '城市地产')
+
+        module = _ScriptModule('estate', '城市地产', '城市地产', 10, spend)
+        with patch.object(task, 'build_modules', return_value=[module]) as build, patch.object(task, 'log_warning') as warn:
+            task.run()
+        warn.assert_called_once()
+        self.assertEqual(len(budgets), 1)
+        saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
+        self.assertEqual((saved.budget.energy_used, saved.budget.energy_remaining), (30, 0))
+        self.assertIs(task.shared_budget, budgets[0])
+        self.assertEqual((task.shared_budget.energy_used, task.shared_budget.energy_remaining), (30, 0))
+        build.assert_called_once()
+
+    def test_initialization_error_releases_the_round_without_writing(self):
+        task = self._checkpoint_task()
+        with patch.object(task, 'build_modules', side_effect=RuntimeError('初始化失败')):
+            with self.assertRaisesRegex(RuntimeError, '初始化失败'):
+                task.run()
+        self.assertFalse((self.tmp / 'daily-resume.json').exists())
+        next_run = create_recorder_for_task(task, task.config)
+        self.addCleanup(next_run.close)
+        self.assertTrue(next_run.try_begin())
+
+    def test_first_extra_interrupted_after_charge_preserves_budget_but_busy_preserves_file(self):
+        from ok.task.exceptions import FinishedException
+        from src.tasks import ActivityTask
+        from src.daily_flow.actions import acquire_window_lease
+
+        task = self._checkpoint_task()
+        module = _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产'))
+        with patch.object(task, 'build_modules', return_value=[module]):
+            task.run()
+        path = self.tmp / 'daily-resume.json'
+        before = path.read_bytes()
+        task.config['城市地产'] = False
+        task.config['咖啡工坊'] = True
+        coffee = ActivityTask.CoffeeTask(executor=task.executor, app=None)
+        coffee.load_config()
+        coffee.config['领取次数'] = 1
+        task.executor.onetime_tasks = [task, coffee]
+        self.enterContext(patch.object(task, 'build_modules', return_value=[]))
+        self.enterContext(patch.object(ActivityTask, 'ActionJournal', self._journal))
+
+        def spend_then_exit(*args):
+            account = task.shared_budget.idle_trip
+            self.assertTrue(account.begin('test', 10, balance=80, authorized=10))
+            self.assertTrue(account.confirm('test', balance=70, verified=True))
+            raise FinishedException()
+
+        with patch.object(ActivityTask, 'run_activity', side_effect=spend_then_exit) as play:
+            with self.subTest('未取得追加任务租约'), acquire_window_lease():
+                task.run()
+                play.assert_not_called()
+                self.assertEqual(path.read_bytes(), before)
+            with self.subTest('已取得租约并核验消费，中断时还未返回结果'):
+                with self.assertRaises(FinishedException):
+                    task.run()
+                play.assert_called_once()
+                saved = CheckpointStore(path).load()
+                self.assertEqual((saved.budget.idle_trip_used, saved.budget.idle_trip_remaining), (10, 30))
+                self.assertEqual(saved.stop_reason, 'exiting')
+                self.assertEqual(saved.order, ('extra_coffee',))
+                self.assertNotEqual(saved.items[0].state, 'done')
+
+    def test_first_extra_covers_task_disabled_f10_pending_and_preexisting_pending_protection(self):
+        """仅勾选追加任务全场景补齐：开跑前待核保旧断点、TaskDisabledException、F10、待核落盘与待核+中断及 #484 重启防清零。"""
+        from ok.task.exceptions import FinishedException, TaskDisabledException
+        from src import daily_resume_dialog as rdialog
+        from src.daily_flow import reward_budget
+        from src.tasks import ActivityTask
+
+        task = self._checkpoint_task()
+        seed_mod = _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产'))
+        with patch.object(task, 'build_modules', return_value=[seed_mod]):
+            task.run()
+        path = self.tmp / 'daily-resume.json'
+        seed_bytes = path.read_bytes()
+
+        task.config['城市地产'] = False
+        task.config['咖啡工坊'] = True
+        task.config['红藤秘弈'] = True
+        coffee = ActivityTask.CoffeeTask(executor=task.executor, app=None)
+        coffee.load_config()
+        coffee.config['领取次数'] = 1
+        vine_ran = [0]
+
+        class VineTask:
+            config = {'领取次数': 0}
+
+            def run(self):
+                vine_ran[0] += 1
+                self.outcome = Failure('红藤秘弈', '完成', Kind.FINISHED, '完成')
+
+        task.executor.onetime_tasks = [task, coffee, VineTask()]
+        self.enterContext(patch.object(task, 'build_modules', return_value=[]))
+        self.enterContext(patch.object(ActivityTask, 'ActionJournal', self._journal))
+
+        # 1. 开跑前已有咖啡待核记录 -> assert_clear 在 notify_started 前拦下，不激活、不覆盖旧断点、不删原待核记录
+        coffee_plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '咖啡领奖待核', mutating=True)
+        pre_journal = self._journal().for_module('coffee')
+        pre_journal.begin(coffee_plan)
+        pre_pending_bytes = pre_journal.path.read_bytes()
+        with patch.object(ActivityTask, 'run_activity') as play, \
+             patch.object(task, 'claim_again') as claim_mock:
+            task.run()
+            play.assert_not_called()
+            claim_mock.assert_not_called()
+        self.assertEqual(vine_ran[0], 0)
+        self.assertEqual(path.read_bytes(), seed_bytes)
+        self.assertEqual(pre_journal.path.read_bytes(), pre_pending_bytes)
+        pre_journal.path.unlink()
+
+        # 2. 取得租约并核验消费 10/40 后抛 TaskDisabledException -> 落盘已用 10/剩 30、stop_reason=task_disabled、不为 done
+        def spend_then_disable(*args):
+            account = task.shared_budget.idle_trip
+            self.assertTrue(account.begin('t-dis', 10, balance=80, authorized=10))
+            self.assertTrue(account.confirm('t-dis', balance=70, verified=True))
+            raise TaskDisabledException()
+
+        with patch.object(ActivityTask, 'run_activity', side_effect=spend_then_disable), \
+             patch.object(task, 'claim_again') as claim_mock:
+            with self.assertRaises(TaskDisabledException):
+                task.run()
+            claim_mock.assert_not_called()
+        self.assertEqual(vine_ran[0], 0)
+        cp_dis = CheckpointStore(path).load()
+        self.assertEqual((cp_dis.budget.idle_trip_used, cp_dis.budget.idle_trip_remaining), (10, 30))
+        self.assertEqual(cp_dis.stop_reason, 'task_disabled')
+        self.assertEqual({i.module_id: i.state for i in cp_dis.items}['extra_coffee'], 'not_started')
+
+        # 联合 #484 重启防清零：重启新建空白 SharedBudget 不得清零已用 10 或放行消费
+        blank_sb = reward_budget.SharedBudget.start(task.config)
+        model_blank = rdialog.inspect_resume(
+            CheckpointStore(path),
+            current_order=cp_dis.order, current_config_digest=cp_dis.config_digest, current_config=task.config,
+            current_cycle_key='2026-12-26', current_account_digest='acct_1',
+            current_budget=blank_sb, journal=self._journal(),
+        )
+        self.assertEqual(model_blank.effective_budget.source, 'restart_reset_blocked')
+        self.assertEqual(model_blank.effective_budget.idle_trip_used, 10)
+        self.assertFalse(model_blank.can_execute_spending)
+        self.assertFalse(model_blank.auto_start)
+
+        # 3. 取得租约并核验消费 10/40 后触发 F10 硬停 -> 落盘已用 10/剩 30、stop_reason=f10、禁后续追加与补领
+        def spend_then_f10(*args):
+            account = task.shared_budget.idle_trip
+            self.assertTrue(account.begin('t-f10', 10, balance=80, authorized=10))
+            self.assertTrue(account.confirm('t-f10', balance=70, verified=True))
+            hard_stop('按住 F10，停止本次前台操作')
+            return '已按 F10 停止'
+
+        with patch.object(ActivityTask, 'run_activity', side_effect=spend_then_f10), \
+             patch.object(task, 'claim_again') as claim_mock:
+            try:
+                task.run()
+            finally:
+                INTERRUPTIONS.clear()
+            claim_mock.assert_not_called()
+        self.assertEqual(vine_ran[0], 0)
+        cp_f10 = CheckpointStore(path).load()
+        self.assertEqual((cp_f10.budget.idle_trip_used, cp_f10.budget.idle_trip_remaining), (10, 30))
+        self.assertEqual(cp_f10.stop_reason, 'f10')
+        self.assertNotEqual({i.module_id: i.state for i in cp_f10.items}['extra_coffee'], 'done')
+
+        # 4. 取得租约并核验消费 10/40 后写入真实待核记录（正常返回 UNCERTAIN）-> 锁预算、记 pending_locked、保留待核文件、禁后续追加与补领
+        def spend_then_pending(t, native, lease, journal, *rest):
+            account = task.shared_budget.idle_trip
+            self.assertTrue(account.begin('t-pend', 10, balance=80, authorized=10))
+            self.assertTrue(account.confirm('t-pend', balance=70, verified=True))
+            journal.begin(coffee_plan)
+            return '领奖结果不明，保留待核验记录'
+
+        with patch.object(ActivityTask, 'run_activity', side_effect=spend_then_pending), \
+             patch.object(task, 'claim_again') as claim_mock:
+            task.run()
+            claim_mock.assert_not_called()
+        self.assertEqual(vine_ran[0], 0)
+        pending_file = self.tmp / 'daily-pending-coffee.json'
+        self.assertTrue(pending_file.is_file())
+        cp_pend = CheckpointStore(path).load()
+        self.assertTrue(cp_pend.budget.locked)
+        self.assertFalse(cp_pend.budget.confirmed)
+        self.assertEqual(cp_pend.budget.idle_trip_used, 10)
+        self.assertIsNone(cp_pend.budget.idle_trip_remaining)
+        self.assertEqual(cp_pend.stop_reason, 'pending_locked')
+        self.assertEqual({i.module_id: i.state for i in cp_pend.items}['extra_coffee'], 'pending')
+
+        model_pend = rdialog.inspect_resume(
+            CheckpointStore(path),
+            current_order=cp_pend.order, current_config_digest=cp_pend.config_digest, current_config=task.config,
+            current_cycle_key='2026-12-26', current_account_digest='acct_1',
+            current_budget=reward_budget.SharedBudget.start(task.config), journal=self._journal(),
+        )
+        self.assertFalse(model_pend.can_execute_spending)
+        self.assertIn('咖啡工坊', model_pend.pending_titles)
+        pending_file.unlink()
+
+        # 5. 取得租约并核验消费 10/40 后写入真实待核记录并紧接抛 FinishedException / TaskDisabledException -> 保留已用、锁预算、保留待核文件
+        for exc_cls, expected_reason in ((FinishedException, 'exiting'), (TaskDisabledException, 'task_disabled')):
+            with self.subTest(exc=exc_cls.__name__):
+                def spend_pending_then_raise(t, native, lease, journal, *rest, _exc=exc_cls):
+                    account = task.shared_budget.idle_trip
+                    self.assertTrue(account.begin('t-pr', 10, balance=80, authorized=10))
+                    self.assertTrue(account.confirm('t-pr', balance=70, verified=True))
+                    journal.begin(coffee_plan)
+                    raise _exc()
+
+                with patch.object(ActivityTask, 'run_activity', side_effect=spend_pending_then_raise):
+                    with self.assertRaises(exc_cls):
+                        task.run()
+                self.assertTrue(pending_file.is_file())
+                cp_pr = CheckpointStore(path).load()
+                self.assertTrue(cp_pr.budget.locked)
+                self.assertFalse(cp_pr.budget.confirmed)
+                self.assertEqual(cp_pr.budget.idle_trip_used, 10)
+                self.assertIsNone(cp_pr.budget.idle_trip_remaining)
+                self.assertEqual(cp_pr.stop_reason, expected_reason)
+                pending_file.unlink()
+
+    def test_combat_extra_hotel_notifies_started_only_after_lease_and_saves_charge_on_interrupt(self):
+        """CombatTask 子类（HotelTask）仅在取得窗口租约并通过待核检查后激活；消费后中断落盘，单独运行无副作用。"""
+        from ok.task.exceptions import TaskDisabledException
+        from src.daily_flow.actions import acquire_window_lease
+        from src.tasks import CombatTask, HotelTask
+
+        task = self._checkpoint_task()
+        task.config['共享精力上限'] = 60
+        seed_mod = _ScriptModule('estate', '城市地产', '城市地产', 10, lambda *_: _ok_result('estate', '城市地产'))
+        with patch.object(task, 'build_modules', return_value=[seed_mod]):
+            task.run()
+        path = self.tmp / 'daily-resume.json'
+        seed_bytes = path.read_bytes()
+
+        task.config['城市地产'] = False
+        task.config['希尔伯特旅馆'] = True
+        hotel = HotelTask.HotelTask(executor=task.executor, app=None)
+        hotel.load_config()
+        hotel.config['自动领取宝箱奖励'] = True
+        task.executor.onetime_tasks = [task, hotel]
+        self.enterContext(patch.object(task, 'build_modules', return_value=[]))
+        self.enterContext(patch.object(CombatTask, 'ActionJournal', self._journal))
+
+        def spend_energy_then_disable(native, lease, journal):
+            account = task.shared_budget.energy
+            self.assertTrue(account.begin('h-1', 60, balance=120, authorized=60))
+            self.assertTrue(account.confirm('h-1', balance=60, verified=True))
+            raise TaskDisabledException()
+
+        with patch.object(hotel, 'run_flow', side_effect=spend_energy_then_disable) as flow:
+            with self.subTest('租约被占保旧断点'), acquire_window_lease():
+                task.run()
+                flow.assert_not_called()
+                self.assertEqual(path.read_bytes(), seed_bytes)
+            with self.subTest('拿租约确认消耗 60/60 后 TaskDisabledException 落盘'):
+                with self.assertRaises(TaskDisabledException):
+                    task.run()
+                flow.assert_called_once()
+                saved = CheckpointStore(path).load()
+                self.assertEqual((saved.budget.energy_used, saved.budget.energy_remaining), (60, 0))
+                self.assertEqual(saved.stop_reason, 'task_disabled')
+                self.assertEqual(saved.order, ('extra_hotel',))
+                self.assertNotEqual(saved.items[0].state, 'done')
+
+        # 独立运行（无父任务 within=None）调用 extras.notify_started 安全无副作用
+        with patch.object(hotel, 'run_flow', return_value='旅馆完成') as solo_flow:
+            hotel.within = None
+            hotel.run()
+            solo_flow.assert_called_once()
+
     def test_real_daily_unified_task_entry_writes_checkpoint_and_protects_negative_cases(self):
         """真实 DailyUnifiedTask.run 入口正反例（不手动调用 on_progress）：落盘、未核验点击、共享预算、中断/F10/待核/窗口未恢复禁追加与补领、未授权/重复启动/过期回调/写失败保旧断点。"""
         from ok.task.exceptions import FinishedException
@@ -629,8 +932,10 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 config = {'领取次数': 0}
 
                 def run(self):
-                    coffee_ran[0] += 1
-                    self.outcome = Failure('咖啡工坊', '完成', Kind.FINISHED, '完成')
+                    with default_lease_manager().acquire():
+                        extras.notify_started(self)
+                        coffee_ran[0] += 1
+                        self.outcome = Failure('咖啡工坊', '完成', Kind.FINISHED, '完成')
 
             executor.onetime_tasks = [task, CoffeeTask()]
 

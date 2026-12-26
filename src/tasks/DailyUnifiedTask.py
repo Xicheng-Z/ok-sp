@@ -18,7 +18,7 @@ from src.daily_flow.modules import combat, energy_refill, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task
+from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task, plan_order_and_digest
 from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
                                    report_failure, result_rows)
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -255,22 +255,13 @@ class DailyUnifiedTask(BaseSPTask):
         config.setdefault('侦探行令', False)
         config.setdefault(gift_plan.ENABLED, False)
         config.setdefault(estate_assist.ENABLED, False)
-        self.shared_budget = reward_budget.SharedBudget.start(config)
-        self.check_runtime()
-        self._daily_simple_confirmed = False
-        journal = ActionJournal()
-        if self.shared_budget is not None:
-            self.shared_budget.check_records(journal)
-        gateway = ActionGateway(self, journal)
-        self.clear_results()
-        modules = self.build_modules()
-        recorder = create_recorder_for_task(
-            self, config, fallback_order=[m.module_id for m in modules],
-        )
+        # 同一任务实例可能仍在执行。取得轮次权之前不能替换它的预算或重置进度。
+        recorder = create_recorder_for_task(self, config)
         if not recorder.try_begin():
             self.log_warning('已有正在执行的一键日常，跳过重复启动以保护旧断点', screenshot=False)
             return
         last_report = None
+        journal = None
 
         def _on_progress(rep, stage, exc=None):
             nonlocal last_report
@@ -278,15 +269,26 @@ class DailyUnifiedTask(BaseSPTask):
             if stage == 'acquired':
                 recorder.activate()
                 return
-            if stage == 'extra_done' and not recorder.activated and rep.overall_status == 'no_work':
-                recorder.activate()
             if self.shared_budget is not None:
                 self.shared_budget.check_records(journal)
             recorder.on_progress(rep, exc=exc)
 
-        self.checkpoint_journal = journal
-        self._checkpoint_progress = _on_progress
         try:
+            self.shared_budget = reward_budget.SharedBudget.start(config)
+            self.check_runtime()
+            self._daily_simple_confirmed = False
+            journal = ActionJournal()
+            if self.shared_budget is not None:
+                self.shared_budget.check_records(journal)
+            gateway = ActionGateway(self, journal)
+            self.clear_results()
+            modules = self.build_modules()
+            if not recorder.order:
+                recorder.order, recorder.config_digest = plan_order_and_digest(
+                    config, daily=self, fallback_order=[m.module_id for m in modules])
+            self.checkpoint_journal = journal
+            self._checkpoint_progress = _on_progress
+            self._extra_started = recorder.activate
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
@@ -310,9 +312,12 @@ class DailyUnifiedTask(BaseSPTask):
             self.show_results(report)
         except BaseException as exc:
             if last_report is not None:
+                if self.shared_budget is not None and journal is not None:
+                    self.shared_budget.check_records(journal)
                 recorder.on_progress(last_report, exc=exc)
             raise
         finally:
+            self._extra_started = None
             self._checkpoint_progress = None
             self.checkpoint_journal = None
             recorder.close()
