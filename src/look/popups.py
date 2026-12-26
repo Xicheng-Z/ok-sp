@@ -194,7 +194,7 @@ class Bed(Card):
 
     def __init__(self, card):
         super().__init__(card.window())
-        self.card, self.pane = card, None
+        self.card, self.pane, self.size_ = card, None, None
         self.grow.heard += getattr(card, 'heard', [])
         self.wait = QTimer(self, singleShot=True, interval=120)
         self.wait.timeout.connect(self.again)
@@ -224,7 +224,7 @@ class Bed(Card):
         self.lean = float(a.center().x() > goal.center().x()), float(goal.y() < a.y())
         set_style_property(card, 'glass', True)
         card._anchor.installEventFilter(self)
-        self.on = self.moving = True
+        self.on, self.moving, self.size_ = True, True, self.win.size()
         unseen(card, True)
         self.seat(goal, now)
         if now:
@@ -299,7 +299,7 @@ class Bed(Card):
 
     def resized(self):
         """窗口变了大小：卡片马上跟过去，毛玻璃等停手了再重新铺。"""
-        self.on = False  # 这一下不用滑
+        self.on, self.size_ = False, self.win.size()  # 这一下不用滑
         self.card.reposition()
         self.on = True
         self.seat(self.card.geometry(), True)
@@ -325,7 +325,7 @@ class Bed(Card):
         elif obj is card._anchor and kind == QEvent.Hide:
             self.clearMask()
             card.close_popover()
-        elif not self.on:
+        elif not self.on or self.win.size() != self.size_:  # 窗口正在变大小：等它排好，上面那一支再跟过去
             return False
         elif obj is card and kind == QEvent.LayoutRequest or obj is card._anchor and kind in (QEvent.Move, QEvent.Resize):
             card.reposition()
@@ -540,9 +540,12 @@ def moved(card):
         card.bed.moved()
 
 
-def closed(card):
-    if hasattr(card, 'bed') and card.isHidden():
-        card.bed.shut()
+def closing(original):
+    def close(card, *_):  # 直接接在关闭按钮上，会多带一个参数
+        original(card)
+        if hasattr(card, 'bed') and card.isHidden():
+            quietly(card.bed.shut)
+    return close
 
 
 def own(original):
@@ -553,12 +556,12 @@ def own(original):
 
 
 def quietly(call, *args):
-    """过渡做不成就算了，对话框照样打开。"""
+    """过渡做不成就算了，东西照样打开、照样关上。"""
     try:
         return call(*args)
     except Exception as error:
         from src.look import _log
-        _log('对话框的过渡没有做成', error)
+        _log('弹出的过渡没有做成', error)
 
 
 def opening(original):
@@ -621,7 +624,6 @@ def patches():
     from ok.ui.qt.kit.dialogs import Dialog
     from ok.ui.qt.kit.feedback import _ToastHost
     from ok.ui.qt.shell.connection import ConnectionPopover
-    return [(Dialog, 'open', opening), (Popover, '_is_own_popup', own)], [
-        (Popover, 'popup', opened), (Popover, 'reposition', moved), (Popover, 'close_popover', closed),
-        (Dialog, '_finish', finished), (Dialog, '_fit', fitted), (_ToastHost, 'layout', stacked),
-        (ConnectionPopover, '__init__', folders)]
+    return [(Dialog, 'open', opening), (Popover, 'close_popover', closing), (Popover, '_is_own_popup', own)], [
+        (Popover, 'popup', opened), (Popover, 'reposition', moved), (Dialog, '_finish', finished),
+        (Dialog, '_fit', fitted), (_ToastHost, 'layout', stacked), (ConnectionPopover, '__init__', folders)]

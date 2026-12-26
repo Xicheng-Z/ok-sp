@@ -96,6 +96,17 @@ class PopupTests(unittest.TestCase):
         self.assertEqual(bed.shape(1)[0].toRect(), card.geometry())
         self.assertIsNone(card.graphicsEffect())  # 换回真的了
 
+    def test_close_button_inside_the_card_works(self):
+        card = self.card()
+        card.rows[0].clicked.connect(card.close_popover)
+        card.popup(self.button, above=False)
+        self.settle()
+        card.rows[0].click()
+        self.assertFalse(card.isVisible())
+        self.assertTrue(card.bed.isVisible())  # 真的马上关掉，画出来的收回去
+        self.settle()
+        self.assertFalse(card.bed.isVisible())
+
     def test_turning_round_half_way_starts_from_where_it_is(self):
         card = self.card()
         card.popup(self.button, above=False)
