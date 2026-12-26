@@ -21,7 +21,7 @@ ADVANCED = '高级设置'
 AUTO = '自动历练'
 
 try:
-    from src.daily_flow.modules import bounty, combat, training_options, training_run as tr
+    from src.daily_flow.modules import bounty, combat, street_hunt, training_options, training_run as tr
     from src.daily_flow.modules.training_goal import GOAL, ONLY
 except ModuleNotFoundError as error:
     if error.name != 'numpy':
@@ -51,13 +51,16 @@ def make(name):
     from src.tasks.CombatTask import CombatTask
     from src.tasks.DailyUnifiedTask import DailyUnifiedTask
     from src.tasks.HotelTask import HotelTask
+    from src.tasks.StreetHuntTask import StreetHuntTask
     from src.tasks.TrainingTask import TrainingTask
     cls = {'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
-           'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask, 'BountyTask': BountyTask}[name]
+           'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask, 'BountyTask': BountyTask,
+           'StreetHuntTask': StreetHuntTask}[name]
     return cls(executor=SimpleNamespace(scene=None), app=None)
 
 
-ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTask', 'HotelTask', 'BountyTask')
+ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTask', 'HotelTask', 'BountyTask',
+         'StreetHuntTask')
 
 
 def first_screen():
@@ -71,6 +74,7 @@ def first_screen():
         'VineTask': ['领取次数'],
         'HotelTask': [hotel, '旅馆自动选人', '旅馆选牌策略'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
+        'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE],
     }
 
 
@@ -140,9 +144,10 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn('单场测试', task.name)
             self.assertNotIn('最高已解锁）', task.name)
         self.assertEqual([texts[n].name for n in ORDER],
-                         ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）', '自动悬赏'])
+                         ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）', '自动悬赏',
+                          '自动刷狼人（实验）'])
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
-        self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取消耗 20 点行程。')
+        self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取按关卡消耗 4～20 点行程。')
         self.assertEqual(vine.config_description['领取次数'], '按份数计，0 不领奖，每份消耗 5 点行程。')
         self.assertIn('不可撤销', vine.config_description['E_s 自动出售知情者换卡'])
         self.assertIn('不刷新', vine.config_description['使用秘密线索升级牌型'])
@@ -174,6 +179,7 @@ class LayoutTests(unittest.TestCase):
             config = make(name).default_config
             self.assertEqual(config['领取次数'], 0)
             self.assertIs(config['通关后进入下一关'], True)
+        self.assertEqual(make('StreetHuntTask').default_config['领取次数'], 0)
         config = make('VineTask').default_config
         self.assertEqual(config['红藤出牌策略'], '上游新策略 E_s')
         for key in ('使用秘密线索升级牌型', 'E_s 自动出售知情者换卡', '通关后切换下一位已解锁角色', '胜利领奖后继续下一关'):
@@ -338,6 +344,23 @@ class SavedConfigTests(unittest.TestCase):
                 task = self.load(name)
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
+
+    def test_hotel_difficulty_default_and_saved_choices(self):
+        self.assertEqual(self.load('HotelTask').config['旅馆难度'], '最低')
+        for mode in ('最低', '最高', '最高-X', '难度 IV'):
+            self.write('HotelTask', {'旅馆难度': mode, 'X（降低档数）': 3})
+            task = self.load('HotelTask')
+            self.assertIn(mode, task.config_type['旅馆难度']['options'])
+            self.assertEqual((task.config['旅馆难度'], task.config['X（降低档数）']), (mode, 3))
+
+    def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
+        key = '领取旅馆免费奖励'
+        self.write('HotelTask', {'刷取次数': 2})
+        task = self.load('HotelTask')
+        self.assertIs(task.config[key], True)
+        self.assertIn(key, task.advanced_keys)
+        task.config[key] = False
+        self.assertIs(self.load('HotelTask').config[key], False)
 
     def test_vine_total_limit_default_and_saved_values(self):
         """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""
@@ -524,6 +547,16 @@ class OffscreenFormTests(unittest.TestCase):
                 form.update_config()
                 self.assertEqual(self.visible(form), shown)
                 self.assertTrue(row.title_label.text().endswith('▸'))
+
+    def test_hotel_offset_only_for_highest_minus(self):
+        task, form = self.form('HotelTask')
+        combo = form.config_widget_by_key['旅馆难度'].combo_box
+        options = ['最低', '难度 I', '难度 II', '难度 III', '难度 IV', '难度 V', '最高', '最高-X']
+        self.assertEqual(task.config_type['旅馆难度']['options'], options)
+        for index in reversed(range(len(options))):
+            combo.setCurrentIndex(index)
+            self.assertEqual('X（降低档数）' in self.visible(form), options[index] == '最高-X')
+            self.assertEqual(task.config['旅馆难度'], options[index])
 
     def test_tooltips_reach_rows(self):
         task, form = self.form('VineTask')

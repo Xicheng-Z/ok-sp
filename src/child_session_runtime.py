@@ -17,7 +17,7 @@ import time
 
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
-from src.daily_flow.camera_turn import check_run, check_view_turn
+from src.daily_flow.camera_turn import check_run, check_view_turn, turn
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
@@ -698,53 +698,27 @@ class ChildInputBase:
                 self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
         return True
 
-    def _turn_relative(self, step, guard):
-        if not supported_size(self.size):
-            raise RuntimeError("视角调整尺寸不明")
-        w, h = self.size
-        step = round(step * w / 1920)
-        self.point = None
-        with self._guarded():
-            guard()
-            self.clickable()
-            probe = self._probe()
-            self._require_front(probe)
-            cursor = probe.get("cursor_client")
-            if cursor is None or not probe.get("cursor_inside") or not probe.get("cursor_on_game"):
-                raise RuntimeError("子会话鼠标不在游戏客户区，未调整视角")
-            x = int(cursor[0])
-            if not 0 <= x + step < w:
-                launch = ((w - step) // 2 if abs(step) >= w // 2 else w // 2, h // 2)
-                guard()
-                self._call("move", x=int(launch[0]), y=int(launch[1]))
-                time.sleep(.05)
-                guard()
-                after = self._probe(int(launch[0]), int(launch[1]))
-                self._require_front(after)
-                if (after.get("cursor_client") is None
-                        or any(abs(int(a) - int(b)) > 5 for a, b in zip(after["cursor_client"][:2], launch))):
-                    raise RuntimeError("子会话鼠标回中未确认，未调整视角")
-                if not after.get("point_clear") or not after.get("cursor_at_point") or not after.get("cursor_on_game"):
-                    raise RuntimeError("子会话鼠标回中被遮挡，未调整视角")
-                return "recentered"
-            if not 0 <= x + step < w:
-                return "edge_retry"
-            guard()
-            probe = self._probe(int(x + step), int(cursor[1]))
-            self._require_front(probe)
-            if not probe.get("point_clear"):
-                raise RuntimeError("子会话转向落点被遮挡，未调整视角")
-            self._call("move_relative", dx=int(step), dy=0)
-            guard()
-            return "turned"
-
     def training_turn(self, direction, guard, *, divisor=1):
-        step = {"left": -500, "right": 500, "left_small": -500, "right_small": 500,
-                "left_edge": -1500, "right_edge": 1500,
-                "left_far": -1500, "right_far": 1500}.get(direction)
+        # 和 LiveInput.training_turn 一样
+        step = {"left": -1000, "right": 1000, "left_small": -1000, "right_small": 1000,
+                "left_edge": -3000, "right_edge": 3000,
+                "left_far": -3000, "right_far": 3000}.get(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
             raise RuntimeError("历练视角方向、步长或尺寸不明")
-        return self._turn_relative(round(step / divisor), guard)
+        turn(self, round(step / divisor), guard)
+        return "turned"
+
+    def center_cursor(self, units, guard):
+        """约定见 LiveInput.center_cursor。"""
+        x, y = self.size[0] // 2, self.size[1] // 2
+        with self._guarded():
+            guard()
+            self.move(x, y)
+            time.sleep(.07)
+            self.check()
+            self.point = None
+            if not self._probe(x + units, y).get("point_clear"):
+                raise RuntimeError("子会话转向落点被遮挡，未调整视角")
 
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
@@ -916,6 +890,7 @@ class ChildInput(ChildInputBase):
 
 class ChildEstateInput(ChildInputBase):
     """Estate-only driver: same journal/lock contract as src.estate_input.EstateInput."""
+    journal = None
 
     def send(self, action, boxes):
         with self._guarded():
@@ -942,7 +917,10 @@ class ChildEstateInput(ChildInputBase):
                 self._require_front(probe)
                 if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
                     raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
-                if action in (BONUS, INCOME):
+                if action in (BONUS, INCOME) and self.journal:
+                    self.token = self.journal.begin_estate(action)
+                    self.pending = action
+                elif action in (BONUS, INCOME):
                     if self.pending is not None:
                         raise RuntimeError('上一笔提交尚未核验，未点击。')
                     # Must be on disk before the press. Any failure leaves the pending marker.
@@ -961,7 +939,10 @@ class ChildEstateInput(ChildInputBase):
     def confirmed(self, action):
         if self.pending != action:
             raise RuntimeError("提交与回执不匹配。")
-        LOCK.unlink()
+        if self.journal:
+            self.journal.confirm(self.token, action)
+        else:
+            LOCK.unlink()
         self.pending = None
 
 
@@ -1506,7 +1487,8 @@ TITLE_LOAD_TIMEOUT = 120.0
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
-                     'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.AutoEstateTask')
+                     'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.StreetHuntTask',
+                     'src.tasks.AutoEstateTask')
 
 
 def _task_needs_title_entry(task):
@@ -1593,14 +1575,11 @@ def _task_start_page(frame, task):
         return None
     from ok.task.exceptions import FinishedException, TaskDisabledException
     try:
-        from src.daily_flow.modules.pc_ui import read_pc
-        view = read_pc(frame, task, features, 'roam')
+        return task.main_page(frame)
     except (FinishedException, TaskDisabledException):
         raise
     except Exception:
         return None
-    from src.daily_flow.modules.reward_ui import HOME, MENU
-    return view.page if view.page in (HOME, MENU) else None
 
 
 def maybe_enter_title_for_executor(executor, f10):

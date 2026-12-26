@@ -13,18 +13,21 @@ import time
 import cv2
 import numpy as np
 
+from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_walk import Door, Look
 from src.daily_flow.modules.training_reward_vision import f_prompt
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
 MARKS = 'sp_auto_hotel_marks_1920x1080_0_0.png'        # 每行一种标记，字高 48，名字中心在 (132, 140)
 PROMPT = 'sp_auto_hotel_prompt_1920x1080_78_294.png'   # 「选择一扇门进入下一房间」，字和描边以外为 0
+WORDS = (0, 45), (61, 104), (103, 147), (181, 228)     # 其中「选择」「扇门」「进入」「房间」各占哪几列
 KEY = 'sp_auto_training_reward_f_1920x1080_928_548.png'   # 交互提示的 F 键
 ROW, FULL = 164, 48
 KIND = ('战斗门', '精英门', '首领门', '精英门', '补给门', '事件门',     # 各行是什么，第四行是「战斗·困难」
         '住宿激励', '退房离店', '恢复生命值', '战斗门')
 SHOP, TABLE, LONG = 4, 8, 9                            # 商人头上也是「补给商店」，与补给门同一行；餐桌；「无伤战斗」这类名字
 START = '开战点'                                       # 进门后按 F 开打的沙漏，头上的名字和进来的那扇门一样
+EVENT = '事件门'                                       # 事件房里的电话或人，头上的名字和图标也和事件门一样
 HEAD, TAIL, ICON = 0, 1, 2                             # 标记的三块：前两个字、后两个字、图标
 MIDDLE = 82, 174                                       # 各块占哪几列
 NAME = {HEAD: (33, 132), TAIL: (132, 231), ICON: MIDDLE}
@@ -34,8 +37,8 @@ PARTS = ({HEAD: (82, 183), ICON: MIDDLE}, NAME, {HEAD: (33, 132), TAIL: (132, 23
 DRAWN = {(LONG, TAIL): 1, (LONG, ICON): 0}             # 前两个字不认，后两个字和图标用别的行的图
 FIGHT = {0: HEAD, 1: TAIL, 2: TAIL, 3: HEAD, LONG: TAIL}   # 哪几行的哪一块是「战斗」
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .70；像七成时要另一块也认准
-SIZES = [11.5*1.16**i for i in range(11)]              # 每个字 11～54 像素；门标在进门以前到不了 40，只试前九个
-TOP = 500                                              # 标记都在这一行以上
+SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
+TOP = 500                                              # 这一行以上按所有常用字号找
 
 
 class Mark(NamedTuple):
@@ -145,10 +148,15 @@ def _spots(white):
 def _search(white, words, sizes):
     """整张画面里找这几块名字，返回认准的标记。"""
     found = []
-    for x, y, r, b in _spots(white):
+    spots = [(x, y, r, min(b, TOP), sizes) for x, y, r, b in _spots(white[:TOP])]
+    if len(white) > TOP:
+        # 远门的字高约 11～14 像素，往上多看一行，免得切断名字。
+        start = TOP-20
+        spots.extend((x, y+start, r, b+start, sizes[:2]) for x, y, r, b in _spots(white[start:]))
+    for x, y, r, b, scales in spots:
         half = _half(white[y:b, x:r])
         for row, part in words:
-            for score, mark in _rough(half, row, part, sizes):
+            for score, mark in _rough(half, row, part, scales):
                 if score > .55:
                     score, mark = _check(white, part, mark._replace(x=x+mark.x, y=y+mark.y))
                     found.append((score, part, mark))
@@ -158,6 +166,20 @@ def _search(white, words, sizes):
         if mark and all(abs(mark.x-m.x) > 2*m.size or abs(mark.y-m.y) > m.size for m in marks):
             marks.append(mark)
     return marks
+
+
+def _prompt_line(line):
+    """「选择一扇门进入下一房间」有多像、向右偏多少。
+
+    窗口大小不同，字距也不同（1080p 时整句短 5 像素），整句一起比会错开，所以每两个字各比各的，取第三像的。"""
+    prompt = _picture(PROMPT)
+    found = []
+    for x, r in WORDS:
+        word = prompt[:, x:r]
+        score, at, _ = _match(line[:, x:r+64], word, (word > 0).astype(np.uint8))
+        found.append((score, round(at-(r-x-1)/2)-32))
+    score = sorted(found)[1][0]
+    return score, next(shift for s, shift in found if s >= score)       # 靠左的字离房号近，偏得一样多
 
 
 def _person(mark):
@@ -174,21 +196,26 @@ def _prompt(frame):
 
 
 def _row(kind):
+    if kind == START:
+        return 0                                          # 沙漏头上写的是「战斗」
     return SHOP if kind == '补给商店' else KIND.index(kind)
 
 
 class DoorEyes:
     """每次取一张新画面。不带 door 时站着认全部门标；带 door 时只找这一扇，先看它该在的地方。
 
-    kind 给出「住宿激励」「退房离店」「补给商店」（商人）「恢复生命值」或「开战点」时，只看这一种标记，不看门。
+    kind 给出「住宿激励」「退房离店」「补给商店」（商人）「恢复生命值」「开战点」或 EVENT 时，只看这一种标记，不看门。
     ahead(画面) 核对左上角是不是已经换成下一间的房号：脚碰到门槛就换，人可能还在门外，被门框挡着。
+    shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
 
-    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None):
-        self.capture, self.kind, self.clock, self.ahead = capture, kind, clock, ahead
+    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None, shop=None):
+        self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
+        self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0
         self.number = None                  # 开始时左上角的房间号
-        self.shop = False                   # 这间房里有商人，「补给商店」不是门
+        self.known = shop is not None
+        self.shop = bool(shop)              # 这间房里有商人，「补给商店」不是门
         self.marks = []                     # 上次看到的标记：整张认时是全部，跟着走时是那一个
         self.past = deque(maxlen=8)         # 最近几张的 (时间, 缩小的画面)
 
@@ -205,20 +232,28 @@ class DoorEyes:
         doors = tuple(Door(self.kind or KIND[m.row], m.x, m.y, m.size) for m in seen)
         here = self._here(frame)
         onward = not here and self.ahead is not None and self.ahead(frame)
+        if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
+            here = counter(frame, self.task) is not None
         return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), None, frame,
-                    prompt=self.kind is not None and _prompt(frame), next=onward)
+                    prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
+
+    def fresh(self):
+        """等转完后再取新画面，只核对房号，不找门标。碰到门口的光以后，房号已经是下一间的也行。"""
+        frame = self.capture()
+        here = self._here(frame) or self.ahead is not None and self.ahead(frame)
+        return frame if here and self.number is not None else None
 
     # ---- 标记 ----
     def _wide(self, frame, words):
         """整幅上半部里认出的标记。"""
-        white = _white(frame[:TOP])
+        white = _white(frame[:self.bottom])
         white[100:345, :330] = 0                          # 左上角的字另看
-        marks = _search(white, words, SIZES if self.kind else SIZES[:9])
+        marks = _search(white, words, SIZES if self.kind else SIZES[1:10])
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         if self.kind == '补给商店':
             return merchant
-        # 商人离得远时只看高低分不清；有餐桌的也一定是补给房
-        self.shop = self.shop or bool(merchant) or any(m.row == TABLE for m in marks)
+        if not self.known:                  # 商人离得远时只看高低分不清；有餐桌的也一定是补给房
+            self.shop = self.shop or bool(merchant) or any(m.row == TABLE for m in marks)
         return [m for m in marks if not (self.shop and m.row == SHOP)]
 
     def _all(self, frame):
@@ -227,14 +262,14 @@ class DoorEyes:
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
-        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
+        marks = self._wide(frame, ((0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), (5, TAIL), (TABLE, HEAD)))
         return [m for m in marks if m.row != TABLE]
 
     def _follow(self, frame, door):
         """先在预计的位置附近找，找不到再看整幅上半部。"""
         known = [m for m in self.marks if self.kind or KIND[m.row] == door.kind]
         old = min(known, key=lambda m: abs(m.x-door.x)+abs(m.y-door.y), default=Mark(_row(door.kind), 0, 0, 18))
-        image, left, top = _cut(frame[:TOP], door.x, door.y-40, 260, 240)
+        image, left, top = _cut(frame[:self.bottom], door.x, door.y-40, 260, 240)
         white = _white(image)
         half = _half(white)
         for part in PARTS[old.row]:
@@ -253,11 +288,9 @@ class DoorEyes:
         white = _white(frame[142:325, 10:350])            # 转视角时这些字会一起左右晃
         shift = 0
         if self.kind is None:
-            prompt = _picture(PROMPT)
-            score, x, _ = _match(white[149:180, 36:328], prompt, (prompt > 0).astype(np.uint8))
+            score, shift = _prompt_line(white[149:180, 36:328])
             if score < .6:
                 return False
-            shift = round(x-(prompt.shape[1]-1)/2)-32
         strip = np.maximum(white[:46], 120)
         if self.number is None:
             core = strip[1:45, 37+shift:99+shift]         # 房间号是纯白的，「/12」是灰的

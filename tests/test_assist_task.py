@@ -1,8 +1,10 @@
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 try:
+    import numpy as np
     import win32api  # noqa: F401
     from src.tasks import AssistTask as module
 except ImportError as error:
@@ -41,6 +43,17 @@ class AssistTests(unittest.TestCase):
         self.run_twice(task, idle=.2)
         self.assertEqual(task.engaged, 0)
 
+    def test_waits_while_a_start_is_resizing_the_window(self):
+        """启动正在调整窗口时先让开，不当成故障关掉开关；调整完照常接手。"""
+        from src.daily_flow.actions import acquire_window_lease
+        task = Probe()
+        with acquire_window_lease():
+            self.assertEqual(self.run_twice(task), (False, True))
+        self.assertEqual(task.engaged, 0)
+        self.assertIn('先让开', task.info['状态'])
+        self.run_twice(task)
+        self.assertEqual(task.engaged, 1)
+
     def test_player_input_or_covered_window_only_steps_aside(self):
         for error in (blocked('所选窗口不在前台，已停止输入。'), RuntimeError('检测到手动技能按键，停止战斗任务'),
                       RuntimeError('限时战斗任务达到总超时')):
@@ -48,6 +61,16 @@ class AssistTests(unittest.TestCase):
             self.run_twice(task)
             self.assertIn('先让开', task.info['状态'])
             task.executor.pause.assert_not_called()
+
+    def test_wrong_window_size_is_corrected_instead_of_ignored(self):
+        for size, wrong in (((1920, 1200), True), ((1024, 768), True), ((1920, 1080), False), ((2560, 1440), False)):
+            with self.subTest(size=size):
+                fix = MagicMock()
+                task = SimpleNamespace(frame=np.zeros((*size[::-1], 3), np.uint8), _bound=True,
+                                       executor=SimpleNamespace(feature_set=MagicMock()))
+                with patch.dict(sys.modules, {'src.windows': SimpleNamespace(fix_live_size=fix)}):
+                    picture = module.Assist.picture(task)
+                self.assertEqual((picture is None, fix.called, task._bound), (wrong, wrong, not wrong))
 
     def test_f10_pauses_and_other_errors_are_reported(self):
         task = Probe(RuntimeError('按下 F10，停止本次前台操作'))

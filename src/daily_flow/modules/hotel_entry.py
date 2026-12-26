@@ -11,6 +11,7 @@ from src.daily_flow.modules.training_reward_vision import f_prompt, hud_key
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
 TODO_TITLE = '待办事项'
+START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
 NO_TEAM = '配置阵容·难度'  # 目标档位还没配队
 LEAVE_PAGE = '关掉当前页面', 'esc'
 _TODO_SIBLINGS = ('城中漫游', '历练', '假想实验', '作战范式')
@@ -195,36 +196,52 @@ def _menu_todo_pos(frame, task, hit):
     return None
 
 
+def _tier_title(frame, task, selected):
+    """登记页和续订页右侧的「难度X」。补读只为了读准，文字、笔画和选中档仍须一致，否则返回 None。"""
+    title = _text(frame,task,(1430,132,1565,174))
+    if title in ('', '难度'):
+        title = _text(frame,task,(1428,134,1530,176))
+    # 2K 下两条竖线会多读成三条。换个范围补读，仍须与笔画和选中档一致。
+    if selected == 'II' and title == '难度III':
+        ink = frame[142:168, 1487:1524, :3].min(axis=2) > 105
+        if not difficulty.two_bars(ink.sum(axis=0)):
+            return None
+        title = _text(frame,task,(1420,130,1540,180))
+    # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
+    # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
+    if (selected == 'III' and title != '难度III'
+            and re.fullmatch(r'难度I{0,5}', title)):
+        title = _text(frame,task,(1430,136,1524,169))
+    return title if difficulty.title_matches(frame, title, selected) else None
+
+
 def _registration(frame, task):
     slots = difficulty.read_slots(frame)
     if not slots:
         return None
     selected, highest = slots
-    wanted = difficulty.target(getattr(task, 'config', {}), highest)
+    config = getattr(task, 'config', {})
+    wanted = difficulty.target(config, highest)
     if not wanted or _text(frame,task,(1430,97,1650,138)) != LAYER:
         return None
     button = _text(frame,task,(1539,953,1742,1026))
     # 退出一局后默认选中最高档，那一档还没配队时按钮是「配置阵容」。
     if button not in ('登记入住', '配置阵容'):
         return None
+    mode = config.get(difficulty.MODE)
+    if mode in difficulty.FIXED and difficulty.FIXED[mode] != wanted and not task.info_get('旅馆难度调整'):
+        task.info_set('旅馆难度调整', f'{mode} 还没解锁，改打难度 {wanted}')
     if wanted != selected:
         # 点击徽章内侧，避开难度文字与选中光带。
         x = difficulty.CENTERS[difficulty.TIERS.index(wanted)]
         return '选择难度' + wanted, (x+17, 959)
-    title = _text(frame,task,(1430,132,1565,174))
-    if title in ('', '难度'):
-        title = _text(frame,task,(1428,134,1530,176))
-    # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
-    # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
-    if (selected == 'III' and title != '难度III'
-            and re.fullmatch(r'难度I{0,5}', title)):
-        title = _text(frame,task,(1430,136,1524,169))
-    if not difficulty.title_matches(frame, title, selected):
+    if not _tier_title(frame, task, selected):
         return None
     # 金色按钮有明暗动画，分别核实文字两侧亮底。点击左翼以便悬停后再读文字。
+    dark, span = difficulty.levels(frame)
     for x in (1510, 1700):
         wing = frame[970:1006,x:x+65,:3]
-        if (wing.min(axis=2) > 116).mean() < .70 or wing[:,:,1].mean() < 160:
+        if (wing.min(axis=2) > dark + .40*span).mean() < .70 or wing[:,:,1].mean() < dark + .68*span:
             return None
     return ('登记入住难度' if button == '登记入住' else NO_TEAM) + wanted, (1518, 988)
 
@@ -278,7 +295,7 @@ def entry_action(frame, task, hit):
             return '进入希尔伯特旅馆', 'f'
         if (re.fullmatch(r'1/[1-9][0-9]*', _text(frame,task,(49,111,160,187)).replace('进度',''))
                 and LAYER in _text(frame,task,(50,238,370,276))
-                and _text(frame,task,(72,287,365,328)) == '与目标交互后开启战斗'):
+                and _text(frame,task,(72,287,365,328)) in START_LINES):
             return '第一房开启战斗', 'f'
         return None
 
@@ -293,7 +310,9 @@ def entry_action(frame, task, hit):
         return '打开待办事项', todo_pos
 
     # 左上、右下（或左侧）、右上三处都认到才算大世界，和日常检查战斗设置同一套核对。
-    if (battle_mode.classify(hit, lambda: hud_key(frame, _features(task))) or ('',))[0] == 'world':
+    mode = battle_mode.classify(hit, lambda: hud_key(frame, _features(task)),
+                                tab_key=lambda: hud_key(frame, _features(task), 'hud_tab'))
+    if mode and mode[0] == 'world':
         return '打开主菜单', 'esc'
     return None
 
@@ -313,16 +332,18 @@ def outside_run(frame, task, hit):
 def room_start(frame, task):
     """This is not a generic F action; the runtime also binds it to the room counter."""
     if (_text(frame, task, (1050,537,1300,590)) != '开启战斗'
-            or _text(frame, task, (72,287,365,328)) != '与目标交互后开启战斗'):
+            or _text(frame, task, (72,287,365,328)) not in START_LINES):
         return False
     # 红毯上孤立的 F 常被 OCR 丢弃。仅在漏读时用完整交互条补证，冲突键不放行。
     return _prompt_key_f(frame, task, '开启战斗')
 
 
-def start_waiting(frame, task):
-    """这间要走到沙漏旁按 F 才开打，现在还没有 F 提示。"""
+def start_waiting(frame, task, renewed):
+    """这间要走到沙漏旁按 F 才开打，现在还没有 F 提示。
+
+    左上角只写「开启战斗」时，续订回来的（renewed）才算：从门走进会自己开打的房间，头一秒写的也是这句。"""
     return (getattr(frame, 'shape', ())[:2] == (1080, 1920)
-            and _text(frame, task, (72,287,365,328)) == '与目标交互后开启战斗'
+            and _text(frame, task, (72,287,365,328)) in (START_LINES if renewed else START_LINES[:1])
             and not _text(frame, task, (913,533,983,599)) and not _text(frame, task, (1050,537,1300,590)))
 
 
@@ -337,12 +358,8 @@ def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | No
         return None
     if _text(frame, task, (1430, 97, 1650, 138)) != LAYER:
         return None
-    if expected:
-        title = _text(frame, task, (1430, 132, 1565, 174))
-        if title in ('', '难度'):
-            title = _text(frame, task, (1428, 134, 1530, 176))
-        if not difficulty.title_matches(frame, title, expected):
-            return None
+    if expected and not _tier_title(frame, task, expected):
+        return None
     if _text(frame, task, (1635, 953, 1850, 1026)) != '续订客房':
         return None
     # 左侧「终止并结算」是深底；只允许点击右侧两翼均亮金的「续订客房」。
@@ -361,7 +378,4 @@ def renew_tier(frame, task) -> str | None:
     if not slots:
         return None
     selected, _ = slots
-    title = _text(frame, task, (1430, 132, 1565, 174))
-    if title in ('', '难度'):
-        title = _text(frame, task, (1428, 134, 1530, 176))
-    return selected if difficulty.title_matches(frame, title, selected) else None
+    return selected if _tier_title(frame, task, selected) else None

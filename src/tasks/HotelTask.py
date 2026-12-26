@@ -6,6 +6,7 @@ from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 from src.daily_flow.modules import combat, hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy, hotel_special
 from src.daily_flow.modules.hotel import run_hotel
+from src.daily_flow.modules.hotel_free import CFG_FREE
 from src.daily_flow.modules.hotel_progress import HotelRound
 
 CFG_RUN_COUNT = '刷取次数'
@@ -23,6 +24,7 @@ class HotelTask(CombatTask):
                              '按设置选择辉煌岁月难度，优先走战斗门，并按主控与流派智能选择催化剂、'
                              '礼宾卡、随机事件和免费纪念品。补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
+                             '走不进下一扇门时停手等 3 分钟，手动走进去再松开键盘鼠标，就自动接着打。'
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
             self.default_config.pop(option, None)
@@ -30,6 +32,7 @@ class HotelTask(CombatTask):
         hotel_roster.configure(self)
         hotel_policy.configure(self)
         self.default_config[CFG_RUN_COUNT] = 1
+        self.default_config[CFG_FREE] = True
         self.config_type[CFG_RUN_COUNT] = {'min': 1, 'max': 99}
         self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
@@ -54,7 +57,7 @@ class HotelTask(CombatTask):
             if key in descriptions}
         task_settings.arrange(
             self, [hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER, hotel_policy.MODE],
-            [CFG_RUN_COUNT, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
+            [CFG_RUN_COUNT, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
              hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP, hotel_roster.CFG_ELEMENT, hotel_roster.CFG_STYLE,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_policy.TRACK,
@@ -62,9 +65,9 @@ class HotelTask(CombatTask):
              combat.HOTEL_DODGE, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
-                hotel_difficulty.MODE: '按登记页已解锁的档位选择。',
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
                 hotel_policy.MODE: '牌名不全或不在现行表时选中间。',
+                CFG_FREE: '最后一轮退房后领每周报酬和积分兑换，不动会员特权。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99）；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
@@ -98,6 +101,9 @@ class HotelTask(CombatTask):
         if self._hotel_deadline is not None and monotonic() >= self._hotel_deadline:
             raise RuntimeError('旅馆任务达到总超时')
 
+    def task_journal(self, journal):
+        return journal.for_module('hotel') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else journal
+
     def run_flow(self, native, lease, journal):
         total = max(1, min(99, int(self.config.get(CFG_RUN_COUNT, 1) or 1)))
         timeout = int(self.config['总超时（秒）'])
@@ -107,7 +113,7 @@ class HotelTask(CombatTask):
             for idx in range(1, total + 1):
                 self._hotel_deadline = monotonic() + timeout
                 self.info_set('旅馆轮次', f'{idx}/{total}')
-                receipt = HotelRound()
+                receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True)
                 last_result = run_hotel(self, native, lease, journal, receipt)
                 if not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都停在本局，不开下一轮
                     return last_result if total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'

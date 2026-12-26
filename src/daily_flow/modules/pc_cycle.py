@@ -7,7 +7,7 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules import roam_paging
-from src.daily_flow.modules.roam import ReceiptWatch, recheck_reason, receipt_same
+from src.daily_flow.modules.roam import Arrival, ReceiptWatch, recheck_reason, receipt_same
 from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
 
@@ -439,7 +439,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             submitted.add(identity)
             attempt += 1
             before = current
-            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows,
+            current = claim(current, key, Arrival(before, gateway.clock), overlay=not rows,
                             watch=ReceiptWatch(before, overlay=not rows))
             if paging is not None:
                 paging.claim_verified()
@@ -449,6 +449,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             submitted.update(f'gift:{tier}' for tier in gifts if tier in current.payload[3])
             if rows and current.payload[0] == total:
                 notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
+            extra = current.payload[0] - total - sum(v for _, v in rows)
+            if rows and extra > 0:
+                notes.append(f'列表下方的任务也一起领了（足迹多 {extra}）')
         covered = roam_paging.coverage(total, done, ended=paging is not None and paging.ended)
         tail = '' if limited else '，' + covered  # 已知还有可领项时不谈列表覆盖
         if total < 100 and not identity:
@@ -472,7 +475,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             current, pressed = leave_with_retry(current, destinations, stable, send, gateway, module)
             if pressed:
                 notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
-    if current.page == MENU and (not keep_menu or partial):
+    # 菜单型模块可以停在主菜单交接；未完成（partial）并不等于页面不明。
+    # 后续模块同样支持从主菜单进入时，不为“重开菜单”先 Esc 回大世界。
+    if current.page == MENU and not keep_menu:
         current = goto(current, ESC, {HOME})
     if current.page not in (HOME, MENU):
         raise FlowError('未确认返回主界面')

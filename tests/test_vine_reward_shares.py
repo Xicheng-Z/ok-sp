@@ -2,7 +2,7 @@
 
 真实 run_activity、FrameGate、vine.Player、result_action、read_reward、claim_once 和待核记录；画面、OCR 读数、
 时钟和点击是替身，读数按 tests.test_vine_skip.Page 的坐标给出。不证明实机份数、跳过或到账。
-「－」按钮没有画面，默认不启用；减少份数的用例用假的按钮位置核对流程，坐标不代表实机。
+按钮形状用合成图测试，调整流程单独模拟读数。
 """
 import gc
 from pathlib import Path
@@ -91,7 +91,7 @@ class Dial:
         self.selected = self.step(self.selected)
 
 
-MINUS = (700, 600)
+MINUS = (795, 524)
 
 
 class Settlement(Game):
@@ -181,7 +181,7 @@ class SharesCase(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
-        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt').for_module('vine')
 
     def game(self, settings, *pages, after=()):
         gc.collect()        # 替身之间互相引用，不及时回收会留下大量整帧画面
@@ -252,9 +252,22 @@ class NoClaimTests(SharesCase):
                 self.assertEqual(game.keys, [])
                 self.assert_nothing_spent(game)
 
+    def test_last_stage_skips_then_retries_only_the_requested_number(self):
+        settings = {**LAST, '末关额外次数': 1}
+        free = Page(*row('30'))
+        free.marks = dict(items=.95, exit_free=.95, again2=.95)
+        offer = preview('15/15', '消耗:75')
+        game = self.game(settings, offer, free, 'round', 'win_summary', offer, after=['challenge'])
+        self.assertEqual(game.keys, ['skip_reward', 'result', 'round', 'win_summary'], game.result)
+        self.assert_nothing_spent(game)
+        blocked = Page(('消耗:75', 1217, 932))
+        blocked.marks = free.marks
+        game = self.game(settings, offer, blocked, after=['challenge'])
+        self.assertEqual(game.keys, ['skip_reward'])
+        self.assert_nothing_spent(game)
+
     def test_last_stage_or_no_advance_stops_with_the_reading(self):
-        for settings, why in ((ONLY, '未开启「通关后进入下一关」'), (LAST, '已标记末关'),
-                              ({**LAST, '末关额外次数': 2}, '已标记末关')):
+        for settings, why in ((ONLY, '未开启「通关后进入下一关」'), (LAST, '已标记末关')):
             for quantity, fee in (('15/15', '消耗:75'), ('8/8', '消耗:40'), ('3/15', '消耗:5'), ('15/15', None)):
                 with self.subTest(settings=settings, quantity=quantity, fee=fee):
                     game = self.game(settings, preview(quantity, fee), after=['challenge'])
@@ -324,7 +337,6 @@ class ClaimTests(SharesCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_more_than_the_allowance_or_balance_is_never_claimed_without_the_control(self):
-        self.assertIsNone(vine_reward.SHARE_MINUS)
         for quantity, fee, count, energy, goal in (('15/15', '消耗:75', 10, 240, 10), ('15/15', '消耗:75', 1, 240, 1),
                                                    ('8/8', '消耗:40', 7, 240, 7), ('8/8', '消耗:40', 10, 30, 6),
                                                    ('2/15', '消耗:10', 1, 240, 1), ('36/36', '消耗:180', 10, 240, 10)):
@@ -335,7 +347,7 @@ class ClaimTests(SharesCase):
                     self.assertEqual(game.keys, [])
                     self.assert_nothing_spent(game)
                     for text in (f'已选 {quantity} 份、标价 {fee[3:]} 点', f'剩余授权 {count} 份（{count*5} 点）',
-                                 f'空闲行程 {energy} 点', f'应减到 {goal} 份', '没有核对过调整按钮'):
+                                 f'空闲行程 {energy} 点', f'应减到 {goal} 份', '未确认减号按钮'):
                         self.assertIn(text, game.result)
                     cause = failure.known_cause(game.result)
                     self.assertEqual(cause.kind, failure.Kind.NOT_SUBMITTED)
@@ -521,7 +533,7 @@ class ClaimTests(SharesCase):
     def test_remaining_shares_are_announced_after_a_claim(self):
         game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, '40000'),
                          after=[*START, preview('8/8', '消耗:40', energy=200), 'challenge'])
-        self.assertIn(('红藤结算', '已核验领取 8 份，剩余 2 份，下一局若选中更多会停手'), game.infos)
+        self.assertIn(('红藤结算', '已核验领取 8 份，剩余 2 份'), game.infos)
         cause = failure.known_cause(game.result)
         self.assertIn('应减到 2 份', cause.reason)
         self.assertIn('在结算页手动减到上述份数后领取', cause.action)
@@ -616,7 +628,7 @@ class ClaimTests(SharesCase):
     def test_unread_amount_still_reduces_the_allowance_but_is_not_called_received(self):
         game = self.game({**PAY_NEXT, '领取次数': 10}, preview('8/8', '消耗:40'), received(200, ''),
                          after=[*START, preview('2/15', '消耗:10', energy=200), received(190, '10000')])
-        self.assertIn(('红藤结算', '已核验消耗 40 点（8 份）；道具数量未读清，剩余 2 份，下一局若选中更多会停手'), game.infos)
+        self.assertIn(('红藤结算', '已核验消耗 40 点（8 份）；道具数量未读清，剩余 2 份'), game.infos)
         self.assertEqual(game.result, '已核验领取 10/10，消耗 50 点空闲行程，末笔道具 10000，其中 1 笔道具数量未读清')
         cause = failure.known_cause(game.result)
         self.assertEqual((cause.kind, cause.reason, cause.action), (failure.Kind.VERIFIED, game.result, '在背包里核对道具是否到账'))
@@ -777,7 +789,7 @@ class SafetyNetTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
-        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt').for_module('vine')
         self.task = NS(config={'领取次数': 10}, sleep=Mock())
         self.native = Mock()
         self.reads = 0
@@ -851,12 +863,28 @@ class LoopCapTests(SharesCase):
         self.assertFalse([v for k, v in game.infos if k == '已核验领取'])
 
 
+class MinusTests(unittest.TestCase):
+    def test_only_active_ring_with_one_horizontal_bar(self):
+        import cv2
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        color = (180, 225, 234)
+        def locate():
+            return vine_reward.share_minus(frame)
+        cv2.rectangle(frame, (785, 523), (805, 526), color, -1)
+        self.assertIsNone(locate())
+        cv2.circle(frame, MINUS, 22, color, 1)
+        self.assertEqual(locate(), MINUS)
+        self.assertIsNone(vine_reward.share_minus(frame // 2))
+        cv2.rectangle(frame, (794, 514), (797, 534), color, -1)
+        self.assertIsNone(locate())
+
+
 class ReduceTests(SharesCase):
-    """减少份数的流程。按钮位置是假的，只在这里打开。"""
+    """单独验证逐次减少份数的流程，模拟按钮识别结果。"""
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(vine_reward, 'SHARE_MINUS', new=lambda *a: MINUS))
+        self.enterContext(patch.object(vine_reward, 'share_minus', new=lambda *a: MINUS))
 
     def reduce(self, dial, count=10, after=received(190, '50000')):
         return self.game({**PAY, '领取次数': count}, dial, after, after=['challenge'])
@@ -871,6 +899,12 @@ class ReduceTests(SharesCase):
                     self.assertEqual((dial.presses, game.keys.count('vine_claim')), (selected-goal, 1))
                     self.assertFalse(self.journal.has_pending())
                     self.assertIn(f'{goal}/{count}', [v for k, v in game.infos if k == '已核验领取'])
+
+    def test_total_must_still_match_when_reducing_to_one(self):
+        dial = Dial(2, 15, show=lambda d: (f'{d.selected}/{d.total-d.presses}', f'消耗:{d.selected*5}'))
+        game = self.reduce(dial, count=1)
+        self.assertEqual(game.keys, ['vine_minus'])
+        self.assert_nothing_spent(game)
 
     def test_any_unexpected_change_stops_without_claiming(self):
         cases = {'一次减两份': dict(step=lambda n: n-2), '反而增加': dict(step=lambda n: n+1), '没有反应': dict(step=lambda n: n),
@@ -924,14 +958,14 @@ class ReduceTests(SharesCase):
 
     def test_a_point_outside_the_preview_area_is_never_pressed(self):
         for point in (CLAIM_POINT, (799, 989), (1330, 880), (100, 600), None):
-            with self.subTest(point=point), patch.object(vine_reward, 'SHARE_MINUS', new=lambda *a: point):
+            with self.subTest(point=point), patch.object(vine_reward, 'share_minus', new=lambda *a: point):
                 game = self.reduce(Dial(15, 15))
                 self.assertEqual(game.keys, [])
                 self.assert_nothing_spent(game)
 
     def test_control_lost_halfway_stops(self):
         dial = Dial(15, 15)
-        with patch.object(vine_reward, 'SHARE_MINUS', new=lambda *a: MINUS if dial.selected > 12 else None):
+        with patch.object(vine_reward, 'share_minus', new=lambda *a: MINUS if dial.selected > 12 else None):
             game = self.reduce(dial)
         self.assertEqual(game.keys, ['vine_minus']*3)
         self.assert_nothing_spent(game)

@@ -77,6 +77,19 @@ class CoffeeTest(unittest.TestCase):
         self.frame[211:239, 1535:1563] = 245
         self.assertNotIn('click', self.step(*keys, 'next'))
 
+    def test_gold_ring_counts_as_selected_whether_it_glints_or_not(self):
+        keys = ('beans', 'cups', 'wine', 'medium')
+        mark = self.frame[211:239, 1680:1708]
+        for gold in ((172, 219, 238), (135, 187, 209)):     # 同一个选中环反光亮和暗的时候
+            with self.subTest(gold):
+                mark[:] = 20
+                cv2.circle(mark, (14, 14), 12, gold, 5)
+                cv2.circle(mark, (14, 14), 5, gold, -1)
+                self.assertEqual(self.step(*keys)['label'], '中杯')
+        mark[:] = 20
+        cv2.circle(mark, (14, 14), 12, (70, 100, 108), 2)   # 没选中时只有一圈暗边
+        self.assertEqual(self.step(*keys)['label'], '酒香型')
+
     def test_unclear_ingredient_is_not_empty(self):
         keys = ('extras', 'syrup', 'wine', 'large')
         self.frame[253:276, 385:419] = 250

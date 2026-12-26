@@ -240,7 +240,7 @@ class ReadReasonTest(unittest.TestCase):
             value = read_reward(self.frame, self.task, self.hit, why=why)
         return value, why
 
-    TITLE = (880, 164, 1048, 234)
+    TITLE = (880, 175, 1048, 225)
     FEE = (1235, 906, 1380, 953)
     CLAIM = (1210, 957, 1402, 1020)
     AMOUNT = (908, 716, 1012, 770)
@@ -322,7 +322,7 @@ class ReadReasonTest(unittest.TestCase):
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
             value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',)})
-        self.assertEqual(value, Reward('ready', '竞秘成功', 240, (1330, 989)))
+        self.assertEqual(value, Reward('ready', '竞秘成功', 240, (1330, 989), total=3))
         self.assertEqual(why, [])
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):

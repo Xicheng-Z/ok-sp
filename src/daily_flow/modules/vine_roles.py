@@ -215,6 +215,11 @@ def next_role_arrow(frame):
     return None
 
 
+def same_arrow(before, after):
+    """两眼看到的是不是同一个右箭头。落点按亮度定，画面稍亮稍暗就差一个像素，相差 3 个像素以内算同一处。"""
+    return bool(before and after and max(abs(before[0]-after[0]), abs(before[1]-after[1])) <= 3)
+
+
 def same_entry_action(before, after):
     if any(before.get(key) != after.get(key)
            for key in ('page', 'label', 'chapter', 'chapter_progress', 'resuming')):
@@ -257,7 +262,7 @@ class RoleAdvance:
             self.since=now
         candidate=(chapter,point)
         previous,self.arm=self.arm,candidate
-        return candidate if previous == candidate else None
+        return candidate if previous and previous[0] == chapter and same_arrow(previous[1], point) else None
 
     def dispatch(self, chapter, now):
         self.visited.add(chapter[0])

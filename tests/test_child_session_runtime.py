@@ -271,8 +271,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         driver = adapter.foreground_input()
         client.state["cursor_client"] = [960, 540]
         guard = Mock()
+        def turned():
+            return [kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"]
         self.assertEqual(driver.training_turn("right", guard), "turned")
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move_relative"], [{"dx": 500, "dy": 0}])
+        self.assertEqual(turned(), [959, 41])
         driver.view_turn(-2400, guard)
         self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0}), ("move", {"x": 960, "y": 540})])
         looks = iter((False, True))
@@ -280,22 +282,22 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual([kw["key"] for cmd, kw in client.calls if cmd == "key_down"], ["w", "d"])
         self.assertEqual(client.state["down"], [])
         client.state["cursor_client"] = [10, 540]
-        before = client.names().count("move_relative")
-        original_move = client.call
-        def move_to(cmd, **kw):
-            result = original_move(cmd, **kw)
-            if cmd == "move":
-                client.state["cursor_client"] = [kw["x"], kw["y"]]
-            return result
-        client.call = move_to
-        self.assertEqual(driver.training_turn("left", guard), "recentered")
-        client.call = original_move
-        self.assertEqual(client.names().count("move_relative"), before)
-        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move"][-1], {"x": 960, "y": 540})
-        client.state["point_clear"] = False
-        with self.assertRaises(RuntimeError):
-            driver.training_turn("right", guard)
-        client.state["point_clear"] = True
+        client.calls.clear()
+        self.assertEqual(driver.training_turn("left_far", guard), "turned")
+        self.assertEqual(turned(), [-959, -959, -959, -123])
+        self.assertEqual([cmd for cmd in client.names() if cmd.startswith("move")], ["move", "move_relative", "move"]*4)
+        self.assertTrue(all(kw == {"x": 960, "y": 540} for cmd, kw in client.calls if cmd == "move"))
+        client.calls.clear()
+        for field, why in (("point_clear", "covered"), ("cursor_at_point", "光标偏移"), ("cursor_on_game", "不在游戏客户区")):
+            client.state[field] = False
+            with self.assertRaisesRegex(RuntimeError, why):
+                driver.training_turn("right", guard)
+            client.state[field] = True
+        probe = driver._probe
+        with patch.object(driver, "_probe", side_effect=lambda x=None, y=None: dict(probe(x, y), point_clear=x == 960)):
+            with self.assertRaisesRegex(RuntimeError, "落点被遮挡"):
+                driver.training_turn("right", guard)
+        self.assertEqual(turned(), [])
         client.state["cursor_client"] = [960, 540]
         driver.training_scroll((1160, 672), guard)
         with self.assertRaisesRegex(RuntimeError, "不重复"):
@@ -1194,7 +1196,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
                 self.device_manager = fake_manager(config)
-                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"})
+                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
+                                                     config_options={"ok-sp": SimpleNamespace(config_type={})})
         def fake_ok(config):
             seen["config"] = config
             from ok.child_session import host
@@ -1202,7 +1205,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             return App(config)
         basic = SimpleNamespace(name="ok-sp")
         with patch("pyappify.is_package_install", return_value=True), \
-             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), \
+             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), patch("src.look.install"), \
              patch("ok.util.GlobalConfig.basic_options", basic), \
              patch("ok.util.GlobalConfig.CREATE_DESKTOP_SHORTCUT", "d"), \
              patch("ok.util.GlobalConfig.CREATE_START_MENU_SHORTCUT", "m"), \
@@ -1215,6 +1218,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(app.device_manager.config["capture"], "ChildSession")
         self.assertIsNone(app.device_manager._temp_capture)
         self.assertEqual(app.device_manager._ok_switch_seq, 1)
+        # 尺寸不对时一律自动改，框架自己的开关不再起作用，不显示。
+        self.assertEqual(app.global_config.config_options["ok-sp"].config_type,
+                         {"Auto Resize Game Window": {"hidden": True}})
 
     def test_main_child_session_flag_skips_host_window_discovery(self):
         import importlib

@@ -1,15 +1,16 @@
 """OK 原生一键日常入口：每次点击运行执行一轮。"""
-from ok import BaseTask, og
+from ok import og
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode
+from src.daily_flow import battle_mode, daily_order
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.detective import DetectiveModule
-from src.daily_flow.modules import gift, gift_plan
+from src.daily_flow.modules import estate_assist, gift, gift_plan
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
 from src import task_settings
@@ -31,7 +32,7 @@ def migrate_config(raw, config):
     return training_run.migrate_daily(raw, config)
 
 
-class DailyUnifiedTask(BaseTask):
+class DailyUnifiedTask(BaseSPTask):
     manual_daily = True
 
     def __init__(self, *args, **kwargs):
@@ -39,7 +40,8 @@ class DailyUnifiedTask(BaseTask):
         self.icon = icon('scan')
         self.name = '一键日常'
         self.description = '从大世界或主菜单开始。历练默认关闭，开启并授权后才消耗精力。按住 F10 停止。'
-        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、邮件、历练、每日送礼、城中漫游/足迹和侦探行令。'
+        self.instructions = ('从大世界或主菜单开始，依次处理城市地产、地产协助、邮件、历练、每日送礼、城中漫游/足迹和侦探行令。'
+                             '地产协助默认关闭；开启后领取完成的协助，让原来的人接着去，再给空着的地产派角色，不花东西。'
                              '每日送礼默认关闭；开启后给同伴送他喜欢的礼物，不够时用古董币买，可以关掉购买或限制花费。'
                              '历练默认关闭；开启后按分类选择直达副本，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
@@ -47,6 +49,7 @@ class DailyUnifiedTask(BaseTask):
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         self.default_config.update({
             '城市地产': True,
+            estate_assist.ENABLED: False,
             '邮件': True,
         })
         training_run.configure(self, daily=True)
@@ -60,16 +63,18 @@ class DailyUnifiedTask(BaseTask):
             **gift_plan.DEFAULTS,
             '保存执行报告': True,
             TIMEOUT: 600,
+            daily_order.KEY: [],
         })
         self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
         self.config_type.update(gift_plan.CONFIG_TYPE)
         task_settings.arrange(
             self, [training_run.training_options.AUTO],
-            ['城市地产', '邮件', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
+            ['城市地产', estate_assist.ENABLED,
+             '邮件', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
              combat.OPTIONAL['dodge'], combat.FINISH, '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, energy_refill.LIMIT, TIMEOUT],
             descriptions={**combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。',
-                          **gift_plan.DESCRIPTIONS},
+                          **estate_assist.DESCRIPTIONS, **gift_plan.DESCRIPTIONS},
             tips=combat.TIPS)
 
     def load_config(self):
@@ -95,14 +100,15 @@ class DailyUnifiedTask(BaseTask):
                                                   title, DailyTraining.evidence_level,
                                                   note=reason.removeprefix('已跳过，')))
             target = training_run.OFF
-        return [
+        return daily_order.apply([
             EstateModule(),
+            estate_assist.EstateAssistModule(),
             MailModule(profiles.get('mail')),
             *([DailyTraining(target)] if target != training_run.OFF else []),
             gift.GiftModule(),  # 足迹里有「向任意角色送出1份礼物」，先送再领
             RoamModule(profiles.get('roam')),
             DetectiveModule(profiles.get('detective')),
-        ]
+        ], config)
 
     def check_exit_policy(self):
         if self.executor.exit_event.is_set():
@@ -197,6 +203,7 @@ class DailyUnifiedTask(BaseTask):
         config.setdefault('自动执行授权', True)
         config.setdefault('侦探行令', False)
         config.setdefault(gift_plan.ENABLED, False)
+        config.setdefault(estate_assist.ENABLED, False)
         self.check_runtime()
         self._daily_simple_confirmed = False
         journal = ActionJournal()
@@ -209,7 +216,8 @@ class DailyUnifiedTask(BaseTask):
         report = orchestrator.run()
         orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
         for skipped in getattr(self, '_build_skips', ()):
-            insert_skipped(report, skipped, DailyTraining.order, orders)
+            order = daily_order.place(training_run.training_options.AUTO, config, DailyTraining.order)
+            insert_skipped(report, skipped, order, orders)
         self.show_results(report)
         try:
             if config.get('保存执行报告', True):
@@ -227,9 +235,10 @@ class DailyUnifiedTask(BaseTask):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
-            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW)
+            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS)
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]
+        daily_order.forget(self)
 
     def show_results(self, report):
         # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。

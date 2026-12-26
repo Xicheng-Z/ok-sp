@@ -10,11 +10,8 @@ from src.daily_flow.modules.riding_reward import _energy
 NEEDS = ('vine_reward_claim', 'vine_reward_preview', 'vine_reward_coin')
 COST = 5            # 每份奖励的空闲行程。「领取次数」按份数授权，一次可领多份（#230）
 AMOUNT = 5000       # 每份道具数量
-# 份数「－」按钮的定位函数 (frame, task, hit) -> 坐标或 None。还没有带该按钮的结算画面，不猜坐标，保持 None：
-# 需要减少份数时不领取并说明。核对画面后在这里接入，其余流程已就绪，见 _reduce。
-SHARE_MINUS = None
-# 「－」只可能在奖励预览区内。坐标落在底部按钮行时一律不点，防止误触领取。
-MINUS_AREA = (560, 480, 1360, 880)
+# #230 的 1920×1080 画面，减号中心 (795, 524)。只允许在按钮中心落点。
+MINUS_AREA = (792, 521, 799, 528)
 # 提交前标价或行程读数短暂缺失时，最多再取几帧新画面复读（#66）。只在未发送领奖前使用。
 REREADS = 3
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
@@ -44,7 +41,7 @@ REASONS = {
     'unknown': '证据不足，无法确认领奖页',
     'price_missing': '标价或份数读数缺失',
     'energy_missing': '空闲行程读数缺失',
-    'no_minus': '需要先减少份数，但还没有核对过调整按钮的画面',
+    'no_minus': '需要先减少份数，但未确认减号按钮',
     'adjust': '调整份数后读数不符',
 }
 # 仅这几类在提交前复读新帧；其余原因当帧即停。
@@ -68,7 +65,7 @@ class Reward:
     energy: int
     point: tuple[int, int] | None = None
     shares: int = 1             # ready 为选中份数；paid 为到账道具折合的份数，见 _paid_shares
-    total: int | None = None    # 多份预览的可领总数；单份沿用原读数，不填
+    total: int | None = None    # 有份数控件时的可领总数
     minus: tuple[int, int] | None = None
 
     @property
@@ -189,6 +186,26 @@ def _seen_amount(frame, task, hit):
                       or hit('vine_exit_free', *EXIT_BOX)) else 0
 
 
+def share_minus(frame):
+    """在已核验的多份预览上确认亮色圆环和唯一横线。拒绝灰色、加号和遮挡。"""
+    import numpy as np
+
+    if not isinstance(frame, np.ndarray) or frame.shape != (1080, 1920, 3):
+        return None
+    patch = frame[497:552, 768:823]
+    y, x = np.ogrid[-27:28, -27:28]
+    radius = np.hypot(x, y)
+    brightness = patch.min(axis=2)
+    # 圆环半径约 22，每个象限都应有连续可见的边。
+    ring = (brightness >= 105) & (radius >= 20) & (radius <= 24)
+    if any(part.sum() < 22 for part in (ring[:27, :27], ring[:27, 28:], ring[28:, :27], ring[28:, 28:])):
+        return None
+    bar = (brightness >= 135) & (radius < 19)
+    if (bar[25:30, 16:39].sum() >= 60 and bar[26:29, 19:36].all()
+            and not (bar & ((abs(y) > 3) | (abs(x) > 12))).any()):
+        return 795, 524
+
+
 def read_reward(frame, task, hit, *, why=None, many=False):
     """返回 Reward 或 None。why 为列表时，返回 None 前追加一个 REASONS 原因代码；
     额外的诊断识别只在 why 给出且原判断未通过时进行，不改变原读取顺序和返回值。
@@ -214,7 +231,7 @@ def _read_page(frame, task, hit, why, many):
         return miss('unknown')
     if not hit('vine_items', 837, 353, 1082, 465, threshold=.84):
         return miss(_round_win(hit) if why is not None else 'unknown')
-    title = _read(frame, task, 880, 164, 1048, 234)
+    title = _read(frame, task, 880, 175, 1048, 225)
     if title not in tuple((t,) for t in OUTCOMES):
         return miss('unstable')
     failed = hit('vine_failed', 806, 140, 1114, 251, threshold=.85)
@@ -253,13 +270,13 @@ def _read_page(frame, task, hit, why, many):
         if re.fullmatch(r'1/[1-9][0-9]{0,2}',quantity) and result_action(frame,task)=='skip':
             reason = _page_doubt(frame, task, parse_preview(quantity, f'消耗:{COST}'))
             if reason is None:
-                return Reward('ready',title[0],energy,(1330,989))
+                return Reward('ready', title[0], energy, (1330, 989), total=int(quantity[2:]))
         elif re.fullmatch(r'[1-9][0-9]{0,2}/[1-9][0-9]{0,2}', quantity) and not quantity.startswith('1/'):
             shown = parse_preview(quantity, ''.join(_read(frame, task, *FEE)))
             if shown.agrees and result_action(frame, task) == 'skip':
                 reason = _page_doubt(frame, task, shown)
                 if reason is None:
-                    minus = SHARE_MINUS(frame, task, hit) if SHARE_MINUS else None
+                    minus = share_minus(frame)
                     return Reward('ready', title[0], energy, (1330, 989), shown.selected, shown.total, minus)
         if why is not None and reason is None:
             reason = _preview_reason(frame, task, quantity, _read)
@@ -327,9 +344,9 @@ def _reduce(task, native, observe, check, view, goal):
             if isinstance(getattr(native, 'point', None), tuple) and observe() != now:
                 raise RuntimeError('调整份数前读数变化，未点击')
         native.click_client('vine_minus', view.minus, guard)
-        # 减到单份后 read_reward 沿用原来的单份读数，不带总数和按钮。
+        # 减到单份后减号可能置灰，仍须核对原总数。
         wanted = (replace(view, shares=view.shares-1) if view.shares > 2
-                  else Reward(view.state, view.outcome, view.energy, view.point))
+                  else replace(view, shares=1, minus=None))
         seen = None
         for _ in range(ADJUST_READS):
             task.sleep(.12)

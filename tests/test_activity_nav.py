@@ -92,6 +92,37 @@ class NavigationTests(unittest.TestCase):
 class BrightSkyTests(unittest.TestCase):
     """天空太亮时左上角整块 H 模板没过线。画面用仓库内模板合成，不含游戏截图。"""
 
+    def test_inner_keys_open_menu_and_confirm_activity_markers(self):
+        from types import SimpleNamespace as NS
+        from tests.test_training_reward_glow import template
+        keys = {'sp_auto_'+name: NS(mat=template(name)) for name in ('hud_h', 'hud_tab')}
+        from tests.test_combat_task_entry import load_entry
+        task = load_entry().BaseSPTask()
+        task.executor.feature_set = NS(feature_dict=keys)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for name, x, y in (('hud_h', 322, 41), ('hud_tab', 1822, 1026)):
+            key = keys['sp_auto_'+name].mat
+            h, w = key.shape[:2]
+            frame[y+4:y+h-4, x+4:x+w-4] = key[4:-4, 4:-4]
+
+        hits = {}
+        def hit(name, *args, **kwargs):
+            return hits.get(name)
+
+        def match(frame, features, spec, *args):
+            return (1838, 104) if spec.name == 'sp_auto_hud_alt' else None
+
+        with patch('src.daily_flow.modules.pc_ui.unique_hit', match):
+            for mode in ('coffee', 'vine'):
+                self.assertEqual(nav.observe(mode, frame, task, hit), ('menu', 'esc'))
+        for mode, markers, action in (
+                ('coffee', dict(coffee_nav_cup=(839, 375), coffee_nav_counter=(837, 433)), ('approach', 'w')),
+                ('vine', dict(vine_nav_cards=(944, 266), vine_nav_title=(946, 312)), ('approach', 'w')),
+                ('riding', dict(ride_nav_key=(947, 561), ride_nav_talk=(1100, 561)), ('talk', 'f'))):
+            frame[546:582, 1006:1216] = 235
+            hits = markers
+            self.assertEqual(nav.observe(mode, frame, task, hit, local_only=True), action, mode)
+
     def start_from_world(self, border):
         """用真的 run_activity 走到第一次操作。整块模板一律当作没过线，只看补充核对。"""
         from pathlib import Path
@@ -111,12 +142,15 @@ class BrightSkyTests(unittest.TestCase):
                 answers.append((hit('hud_h', 310, 25, 365, 88, threshold=.84), hit('menu_anchor', 250, 255, 475, 355)))
                 return {'page': 'unknown'}
 
-        window, task = NS(hwnd=1), Mock()
+        from tests.test_combat_task_entry import load_entry
+        window, task = NS(hwnd=1), load_entry().BaseSPTask()
+        task.sleep = Mock()
+        task.check_exit_policy = Mock()
         features = NS(check_size=lambda frame: True, feature_exists=lambda name: True,
                       feature_dict={'sp_auto_hud_h': NS(mat=key)})
         task.executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0)
         task.config = {'总超时（秒）': 60, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False, '领取次数': 0}
-        task.ocr.return_value = []
+        task.ocr = Mock(return_value=[])
 
         def next_frame():
             task.executor._last_frame_time += 1

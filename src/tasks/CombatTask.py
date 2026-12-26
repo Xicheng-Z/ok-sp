@@ -1,5 +1,5 @@
 """独立手动入口。仅在玩家进入限时战斗后运行。"""
-from ok import BaseTask
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -14,7 +14,7 @@ from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, r
 TIMEOUT = '总超时（秒）'
 
 
-class CombatTask(stop_outcome.StopReport, BaseTask):
+class CombatTask(stop_outcome.StopReport, BaseSPTask):
     evidence = (('取帧过慢', '取帧过慢'), ('普攻释放', '普攻释放'))
 
     def __init__(self, *args, **kwargs):
@@ -55,12 +55,16 @@ class CombatTask(stop_outcome.StopReport, BaseTask):
     def describe(self, outcome, info, run):
         return stop_outcome.combat_result(self.name, outcome, info, run)
 
+    def task_journal(self, journal):
+        return journal
+
     @stop_outcome.reported
     def run(self):
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal)
+            journal = self.task_journal(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:

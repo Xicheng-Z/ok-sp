@@ -18,10 +18,20 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src import look
+    if look.wanted(config['config_folder']):  # 选了原版界面就完全不装
+        look.install()
     from src.template_scale import install as install_template_scale
     install_template_scale()
-    config['global_configs'] = [ConfigOption(
-        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False},
+    from src.ocr_button import install as install_ocr_button
+    install_ocr_button()
+    config['global_configs'] = [look.option(), ConfigOption(
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
+                       '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False},
+        config_description={
+            '分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。',
+            'F10 快捷开关常驻战斗': '默认关闭。开启后无前台任务时按 F10 一键开关常驻自动战斗。',
+        },
         description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
                      '红藤重新识别次数': {'min': 1, 'max': 5},
@@ -31,6 +41,12 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
+    if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
+        # 无界面模式不会触发 Preview.on_show_main_window。
+        from src.windows import install_game_start
+        install_game_start(app.headless_app)
+    # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
+    app.global_config.config_options[basic_options.name].config_type['Auto Resize Game Window'] = {'hidden': True}
     if first:
         options = app.global_config.get_config(basic_options)
         options['Start/Stop'] = 'None'
@@ -46,21 +62,22 @@ def create_app(config):
 
 
 def register_tasks(config, *, combat=False, activities=False):
-    """普通入口的七项任务由 build_config 按首屏顺序给出；这里只为 --combat、--activities 收窄。诊断入口不改。"""
+    """普通入口的八项任务由 build_config 按首屏顺序给出；这里只为 --combat、--activities 收窄。诊断入口不改。"""
     tasks = config['onetime_tasks']
     if not any(item[1] == 'DailyUnifiedTask' for item in tasks):
         return
     if combat:
         config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
     elif activities:
-        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
+        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'CoffeeIdleTask', 'VineTask')]
     if combat or activities:  # 只做单项任务，不带实时辅助
-        from src.config import ASSIST_TASKS
+        from src.config import ASSIST_TASKS, PAGE_TASKS
+        config['onetime_tasks'] += [list(item) for item in PAGE_TASKS]
         config['trigger_tasks'] = [item for item in config.get('trigger_tasks', []) if tuple(item) not in ASSIST_TASKS]
 
 
 # v0.0.33 的外部编号。默认列表顺序已按首屏重排，旧编号一律换成类名，不按新位置解释。
-LEGACY_NUMBERS = {1: 'DailyUnifiedTask', 3: 'CoffeeTask', 4: 'VineTask',
+LEGACY_NUMBERS = {3: 'CoffeeTask', 4: 'VineTask',
                   6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}
 LEGACY_NAMES = {'自动战斗（单场测试）': 'CombatTask', '自动历练（最高已解锁）': 'TrainingTask'}
 RIDING = ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）')
@@ -68,7 +85,7 @@ ESTATE = ('GameEstateTask', 'AutoEstateTask', '自动地产收益领取', '自�
 
 
 def resolve_task_args(argv, *, combat=False, activities=False):
-    """保留 v0.0.33 的外部编号和旧任务名，防止旧计划任务因列表变化而启动另一项。"""
+    """保留专项和旧任务映射，普通桌面编号 1 留给启动任务，防止旧计划任务因列表变化而启动另一项。"""
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('-t', '--task')
@@ -83,7 +100,7 @@ def resolve_task_args(argv, *, combat=False, activities=False):
     if name in ESTATE or (not combat and not activities and number == 2):
         raise RuntimeError('独立地产入口已移除，地产收益请用一键日常领取。请删除或调整旧计划任务。未启动游戏。')
     target = LEGACY_NAMES.get(name)
-    if not combat and not activities and number in LEGACY_NUMBERS and number != 1:
+    if not combat and not activities and number in LEGACY_NUMBERS:
         target = LEGACY_NUMBERS[number]
     if target:
         argv[:] = [*rest, '--task', target]
@@ -160,13 +177,14 @@ def main():
         if child_session:
             from src.windows import connect_child_session
             config = connect_child_session()
-        elif task:
-            from src.launcher import connect_task
-            config = connect_task()
         else:
             config = game_config()
         if config:
             register_tasks(config, combat=combat, activities=activities)
+            if not child_session:
+                # 专项入口保留原有编号，普通桌面的第一项只启动并登录。
+                tasks = config['onetime_tasks']
+                tasks.insert(len(tasks) if combat or activities else 0, ['src.tasks.LauncherTask', 'LauncherTask'])
     if config:
         create_app(config).start()
 
