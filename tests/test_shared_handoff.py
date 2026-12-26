@@ -145,7 +145,7 @@ class DailyHandoffTests(unittest.TestCase):
         root = Path(folder.name)
         self.journal = lambda *a, **k: ActionJournal(root/'pending.json', root/'estate.txt')
 
-    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, **config):
+    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, **config):
         """跑一遍一键日常：只勾 key 和后面的一个替身任务。返回（报告，后面那个有没有跑，最后有没有补领）。"""
         from src.tasks import ActivityTask as tasks, DailyUnifiedTask as module
         from src.daily_flow.modules import go_home
@@ -170,6 +170,7 @@ class DailyHandoffTests(unittest.TestCase):
             task.next_frame, task.sleep, task.ocr = cafe.next_frame, cafe.sleep, cafe.label
         daily.main_page = lambda frame, *_: {'world': go_home.HOME, 'menu': go_home.MENU}.get(cafe.page)
         first = DailyReport.create().finish('completed')
+        first.round_stopped = stopped       # 日常本身已整轮停手（#449）
         first.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件'))
         again = DailyReport.create().finish('completed')
         again.returned_home = True
@@ -212,6 +213,21 @@ class DailyHandoffTests(unittest.TestCase):
         self.assert_handed_over(result, ModuleStatus.COMPLETED, '已核验领取 1/15，消耗 20 点', '共享额度剩余 0，不足 20', '不再开下一局')
         self.assertEqual((cafe.rounds, cafe.balance, cafe.clicks.count('coffee_claim'), cafe.page), (1, 180, 1, 'world'))
         self.assertTrue(any('共享额度剩余 0，不足 20' in note for note in result[0].notes))
+
+    def test_a_used_up_cap_hands_over_but_a_stopped_round_does_not(self):
+        # 并排对照（#449）：额度用完是正常结束，后面照常；整轮停手后不再启动追加任务和补领。
+        for name, stopped, late in (('额度用完', False, False), ('日常已停手', True, False), ('额度用完后按了 F10', False, True)):
+            with self.subTest(name):
+                self.setUp()
+                cafe = Cafe()
+                if late:
+                    cafe.on_page = lambda page, cafe=cafe: page == 'world' and cafe.rounds and setattr(
+                        INTERRUPTIONS, 'hard_stop', '已按 F10 停止')
+                _, ran, claimed = self.play(IDLE, cafe, limit=20, stopped=stopped)
+                self.assertEqual((self.mine.status, ran, claimed, cafe.rounds), {
+                    '额度用完': (ModuleStatus.COMPLETED, True, True, 1),
+                    '日常已停手': (ModuleStatus.PENDING, False, False, 0),
+                    '额度用完后按了 F10': (ModuleStatus.COMPLETED, False, False, 1)}[name])
 
     def test_reserve_after_a_verified_round(self):
         for key, config in ((IDLE, {}), (COFFEE, {'领取次数': 3})):

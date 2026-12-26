@@ -558,6 +558,36 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
 
 
+def wait_for_clock(hit):
+    """演出中也要看倒计时，避免提前去找奖励。"""
+    if hit('combat_clock', 870, 140, 999, 214, .74):
+        return '计时仍在，已松键等候战斗提示恢复'
+
+
+def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait, hold=None, charge=None):
+    """Submit one already validated choice; an unknown result keeps the pending record.
+
+    hold 在提交前按记录标识占用共享额度，charge 在核验到账后入账（#374）；都只在有共享预算时起作用。"""
+    token = journal.begin(plan)
+    if not token:
+        raise RuntimeError('未取得领取记录')
+    try:
+        check_budget()
+        if hold is not None:
+            hold(token)
+        receipt.submitted = True
+        submit()
+        result = wait({'result'}, 14)
+        if charge is not None:
+            charge(token)
+        journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
+        receipt.verified = True
+    except Exception:
+        journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
+        raise
+    return result
+
+
 def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None,
             direct_only=False, turn_probe=None, measure_turn=None, expected_energy=None, from_restart=False,
             retry_next=False, reserve=0, on_entry=None, remaining_authorization=None):
@@ -724,7 +754,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     break
                 if fresh.page in candidates and _same_view(previous, fresh):
                     search.reason = f'连续两帧确认 {fresh.page}，交给接近流程'
-                    task.info_set('历练导航', f"累计补找 {search.turns} 次后确认新指引：{fresh.page}")
+                    task.info_set('历练导航', f'累计补找 {search.turns} 次后看到宝箱')
                     return fresh
                 if fresh.page not in candidates | fallback | {'unknown'}:
                     search.reason = f'离开战后画面：{fresh.page}'
@@ -844,7 +874,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         exit_reason = f'已交回转向 {near.handoffs} 次，目标仍反复离开近点'
                         break
                     near.handoffs += 1
-                    task.info_set('历练导航', f'{near.stage}：目标稳定变为 {fresh.page}，交回转向复核')
+                    task.info_set('历练导航', f'{near.stage}：宝箱已离开近处，重新对准')
                     return fresh
                 direction = same_target(fresh) if movement(fresh) else None
                 if direction:
@@ -1016,7 +1046,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         break
                     if fresh.page in routes and _same_view(previous, fresh):
                         search.reason = f'转向后原地重读，连续两帧确认 {fresh.page}'
-                        task.info_set('历练导航', f'转向后原地重读确认指引：{fresh.page}')
+                        task.info_set('历练导航', '转向后重新看到宝箱')
                         return fresh
                     if fresh.page not in routes | search_pages | {'unknown'}:
                         search.reason = f'重读时离开战后画面：{fresh.page}'
@@ -1296,7 +1326,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True, watch=training_combat_nav.recorder(task)))
+    task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
+                                          resume_wait=12, watch=training_combat_nav.recorder(task)))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
@@ -1335,30 +1366,31 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt.shared_stop = shared.blocked(2*limit, balance=baseline, authorized=remaining_authorization)
     plan = ActionPlan('training','training_reward',desired,'training_confirm',
                       f'{target}，入场前精力 {baseline}，{label}标价 {limit}，核对历练成功及获得页面',mutating=True)
-    token = journal.begin(plan)
-    if not token:
-        raise RuntimeError('未取得领取记录')
-    try:
-        check_budget()
-        if shared is not None and not shared.begin(token, limit, balance=baseline, authorized=remaining_authorization):
+    held = None
+
+    def hold(token):
+        """先占用共享精力额度，占不到就不提交。"""
+        nonlocal held
+        if shared is None:
+            return
+        if not shared.begin(token, limit, balance=baseline, authorized=remaining_authorization):
             raise RuntimeError(shared.blocked(limit, balance=baseline, authorized=remaining_authorization)
                                or '历练共享预算记录未建立，未提交领取')
-        def confirm_guard():
-            check_budget()
-            if shared is not None and (reward_budget.shared_resource(task, 'energy') is not shared
-                                       or shared.pending != token):
-                raise RuntimeError('共享精力预算已变化，已停止历练')
+        held = token
 
-        receipt.submitted = True
-        native.click_client('training_confirm', view.point, confirm_guard)
-        result = wait({'result'}, 14)
+    def confirm_guard():
+        check_budget()
+        if shared is not None and (reward_budget.shared_resource(task, 'energy') is not shared or shared.pending != held):
+            raise RuntimeError('共享精力预算已变化，已停止历练')
+
+    def charge(token):
         if shared is not None and not shared.confirm_charge(token, limit, verified=True):
             raise RuntimeError('历练共享预算扣费未核验，不重试')
-        journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
-        receipt.verified = True
-    except Exception:
-        journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
-        raise
+
+    result = _confirm_reward(
+        journal, receipt, plan, label, check_budget=check_budget, wait=wait, hold=hold, charge=charge,
+        submit=lambda: native.click_client('training_confirm', view.point, confirm_guard),
+    )
     # 结算页读不到余额：预留生效或一键日常时不凭预计值原地续战，退回入口核实后再进。
     if (retry_next and shared is None and not reserve and baseline-limit >= limit
             and result.retry_point and result.retry_label_cost == 30):
