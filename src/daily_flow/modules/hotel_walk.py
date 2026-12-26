@@ -24,13 +24,13 @@ GONE = 'gone'            # 读不到房号了，也没见它变成下一间：�
 
 KINDS = '战斗门', '精英门', '首领门', '补给门', '事件门'     # 几扇门都看得到时先走哪种
 FIGHTS = KINDS[:3]                                           # 看到这几种就直接去，不再环视
+GATE = '门洞'                                                # 图标和名字都认不出来，只看到门洞的门
 
 RUNS = {'w': 0, 'wd': 45, 'd': 90, 's': 180, 'a': -90, 'wa': -45}   # 按住哪些键、往镜头正前方偏右多少度跑
 FOCAL, BOOM, SHOULDER = 960, 2.3, .73   # 焦距；镜头在角色身后、右侧多少米
 VIEWS = [(tilt, high) for high in (2.21, 1.8, 1.35) for tilt in range(10)]   # 镜头往下看多少度、门标比镜头高多少米：各间房不同
 SPEED, GAIN, SLOW = 4.3, 12., 8.4    # 每秒跑多少米；起步、换方向时和松键后，每秒能变多少（画面还会往前滑约 1.1 米）
 LEAD = .2                # 角色跑在画面前面约 .1 秒，按键再过约 .1 秒才起作用：决定往哪边跑时按这么多秒以后的位置算
-RATE = .0062             # 仍有其他任务引用这个旧值，旅馆用 turn_rate.TURN
 SETTLE = .35             # 转视角有时一下到位，有时要这么多秒才转完
 UNSURE = 8.              # 起跑时要转多过这么多度，先站着转好、核对过再跑
 FIRST = 3.               # 不用转就能起跑时，也先转这么多度，核对比例
@@ -39,6 +39,10 @@ STUCK = .15              # 按着键而画面不动，累计这么多秒算被�
 NEAR = 2.6               # 离要去的东西这么近以后，只一下一下地走
 CLOSE = 3.3              # 离门这么近时，门标已经到了画面顶上，看不到是正常的
 SCAN = -34, 54, 108, 162, 216, 268   # 环视时依次看哪些方向。先往左一点：门可能正好在自己的头后面
+TRIES = 5                # 一个方向最多认几张：图标、名字每张重新认；门洞要几张放在一起看，头两张里什么都没动就不再看
+LEG, LEGS = 5., 12       # 朝门洞每走这么多米，停下重新认一次图标和名字；最多走几段
+FLOOR, LEAN = 1.2, 8     # 按门洞底边算远近时，当作镜头平视时离地 1.2 米、往下看 8 度。各间房不同，只算得出大概
+LIGHT = 1.2              # 碰到门口的光、房号变成下一间时，人离门约多少米
 MOVES = 0, 180, 90, -90, 0   # 看完一圈什么都没有时，依次往开始时的哪个方向换地方
 
 
@@ -60,7 +64,8 @@ class Look:
     doors: tuple = ()            # 认准的门标（Door）；full 为 False 时只含正在跟的那一扇
     full: bool = False           # 是否认过整张画面。只有 True 时，doors 为空才说明这个方向没有门
     still: bool = False          # 与上一张新画面相比，人物以外的场景几乎没动
-    gate: tuple | None = None    # 贴近门时看到的门洞：(中心 x, 宽)；看不准为 None
+    gates: tuple | None = ()     # 看准的门洞（hotel_gate.Gate），近的在前；None 表示要在原地再给一张才说得准
+    saw: tuple = ()              # 图标、名字、门洞各有多像，写日志用
     picture: object = field(default=None, repr=False, compare=False)
     prompt: bool = False         # 有要找的那样东西的 F 提示；只在找物品标记时看
     next: bool = False           # 房号已经变成下一间。碰到门口的光就变，人可能还在门外
@@ -191,6 +196,10 @@ class DoorWalker:
         self.wrong = None                        # 上次绕到哪个方向进门，重新找门时也记着
         self.line = None                         # 到了门口就一直朝着这个方向
         self.scan, self.moves = None, 0          # 环视：(开始时的朝向, 看过几个方向)；换过几次地方
+        self.looks, self.saw = 0, ()             # 这个方向认过几张；各样最像的有多像
+        self.legs, self.vain = 0, []             # 朝门洞走过几段；走不进去的门洞在哪
+        self.sight, self.lit = None, None        # 刚才看到的门洞在哪个方向；房号变的时候人在哪
+        self.report = ''                         # 要写进日志的一句话
         self.leave = None                        # 正在换地方：(从哪里, 朝哪个方向)
         self.last = self.start = self.done = None
         self.counted = self.clear = None         # 房号从什么时候起变成下一间；从什么时候起算过了门、又没被挡住
@@ -297,7 +306,7 @@ class DoorWalker:
             if abs(error) > 4+3*hypot(turning, place):
                 times = 1+error/turned if abs(turned) > 4 else 0.
                 if not .2 < times < 5 or place > 15:
-                    if look.full:
+                    if look.full or self.goal and self.goal.kind == GATE:
                         self.doors.append(Place(d.kind, self._spot(*spot), look.t, self.turned))
                     continue
                 # 只错一次是游戏放大了这次转动；连着两次错得一样，才是比例不同
@@ -420,7 +429,9 @@ class DoorWalker:
         return self._next(look, walking)
 
     def _next(self, look, walking):
-        return self._search(look) if self.goal is None else self._go(look)
+        if self.goal is None:
+            return self._search(look)
+        return self._toward(look) if self.goal.kind == GATE else self._go(look)
 
     def _through(self, look):
         """房号变了以后，人是不是真的进去了：碰到门口的光房号就变，那时可能还在门外，被门框挡着，或正在往回退。"""
@@ -451,7 +462,13 @@ class DoorWalker:
             self.leave = None
             if gone < 1.5 and self.moves < len(MOVES):       # 这边走不开，换个方向
                 return self._move(look)
-        if not look.full:
+        if self.back:                            # 门洞没走进去
+            (x, z), size = self.back
+            if self.held < STUCK and hypot(self.ran[0]-x, self.ran[1]-z) < size:
+                return self._send('s', '没走进门，退开重新对准')
+            self.back, way, self.sight = None, self.sight, None
+            return self._send(TURN, '停下再认一次门标', wrap(way-15-self.final))
+        if not look.full and not look.doors:
             return self._send(LOOK, f'环视找{self.name}')
 
         best = min(self.doors, key=self._rank, default=None)
@@ -459,7 +476,25 @@ class DoorWalker:
         if best and (self._rank(best)[0] < self.want or seen == len(SCAN)):
             self.goal, self.scan, self.blind, self.lost, self.base = best, None, 0., 0, None
             self.want = max(self.want, self._rank(best)[0]+1)
+            self.looks, self.saw, self.sight = 0, (), None
             return self._go(look)
+        if best is None:
+            self.looks, self.saw = self.looks+1, tuple(map(max, look.saw, self.saw or look.saw))
+            if look.gates is None and self.looks < TRIES:
+                return self._send(LOOK, f'环视找{self.name}')
+            if self.saw:
+                self.report = '第 {} 处第 {} 个方向：图标最像 {:.2f}，名字最像 {:.2f}，门洞最像 {:.2f}'.format(
+                    self.moves+1, seen+1, *self.saw)
+            spot, seen_at = self.legs < LEGS and self._nearest(look.gates or ()), look.t
+            if not spot and self.sight is not None:      # 刚才还看得到，现在被挡住或太近了：朝那边再走一段
+                spot, seen_at = self._along(self.sight, LEG+1), 0.
+            self.sight = None
+            if spot:
+                self.goal, self.scan, self.blind = Place(GATE, spot, seen_at, self.turned), None, 0.
+                self.looks, self.saw, self.legs, self.way = 0, (), self.legs+1, None
+                self.report += f'，朝门洞走，大约 {hypot(*self._ahead(spot, 0)):.0f} 米'
+                return self._toward(look)
+        self.looks, self.saw = 0, ()
         if seen < len(SCAN):
             self.scan = start, seen+1
             return self._send(TURN, f'环视找{self.name}', wrap(start+SCAN[seen]-self.final))
@@ -473,6 +508,51 @@ class DoorWalker:
     def _move(self, look):
         self.leave, self.moves, self.held = (self.ran, MOVES[self.moves]), self.moves+1, 0.
         return self._search(look)
+
+    def _nearest(self, gates):
+        """最近的门洞在平面上哪里。走不进去过两次的不算；房号已经变了时，只算碰到光的那一扇。"""
+        for gate in gates:
+            fall = max(.1, atan((gate.y-540)/FOCAL)+radians(LEAN))
+            # 房号已经变了，再走一次时往里多算一米半：远近只估得出大概，算近了会以为已经进去了
+            depth = (FLOOR+BOOM*sin(radians(LEAN)))/tan(fall)+1.5*(self.lit is not None)
+            x, z = self._spot((gate.x-960)/FOCAL*depth+SHOULDER, depth-BOOM)
+            if (sum(hypot(x-a, z-b) < 3 for a, b in self.vain) < 2
+                    and (self.lit is None or hypot(x-self.lit[0], z-self.lit[1]) < 5)):
+                return x, z
+
+    def _along(self, way, far):
+        dx, dz = rotate(0, far, way)
+        return self.at[0]+dx, self.at[1]+dz
+
+    def _toward(self, look):
+        """朝门洞走。远近算不准，走一段就停下重新认；一认出图标或名字就照它们的来。"""
+        ahead = self._ahead(self.goal.spot, self.final, LEAD)
+        way = self.final+bearing(ahead) if self.line is None else self.line
+        if look.next and self.lit is None:       # 碰到门口的光：门就在前面
+            self.lit, self.line, self.goal.spot = self.at, way, self._along(way, LIGHT)
+            if abs(wrap(way-self.final)) > 15:   # 斜着跑时镜头一直在转，被门框挡住也看不出来
+                return self._send(TURN, '转向门', wrap(way-self.final))
+        elif hypot(*ahead) < 1.5 and self.keys:
+            self.line = way
+        # 到了门口却走不进去；或过了它一米半房号还没变：不是门，或贴着墙滑开了
+        missed = self.line is not None and not look.next and self._ahead(self.goal.spot, self.line)[1] < -1.5
+        if self.held >= STUCK:
+            missed = self.line is not None or self.blocks > 15
+            self.way, self.held, self.blocks = None, 0., self.blocks+1
+            self._bump()
+        if look.doors or missed or self.blind > LEG and not look.next:
+            self.sight = way if self.goal.t else None    # 上次也没看到它，就不再往那边走
+            if missed:
+                self.vain.append(self.goal.spot)
+                self.back, self.sight, self.blocks = (self.ran, 3.), way, 0
+            self.goal = self.line = None
+            if look.doors or missed:
+                return self._search(look)
+            return self._send(TURN, '停下再认一次门标', wrap(way-15-self.final))      # 让门洞落在人物右边，不被挡住
+        door = wrap(way-self.final)
+        if self.line is not None:
+            return self._head(look, door, door, hypot(*ahead), '走向门洞')
+        return self._pass(look, self.goal.spot, door, hypot(*ahead))
 
     def _hidden(self, look):
         """门标该看得到却没看到。被自己的头或左上角的字盖住的不算，离得太近、门标在画面顶上的也不算。"""
@@ -587,13 +667,17 @@ class DoorWalker:
             self.wrong = self.front              # 确实往这边绕才记，换边后还在等画面时不算
             dx, dz = rotate(0, 2.8, self.front)   # 留够横移一扇门再加身位的距离
             spot = spot[0]-dx, spot[1]-dz
+        return self._pass(look, spot, door, far)
+
+    def _pass(self, look, spot, door, far):
+        """跑向 spot，绕开挡过路的地方；门在偏右 door 度、far 米。"""
         if self.bumps and (far > 2.6 or spot != self.goal.spot):
             if self.way is None or hypot(*self._ahead(self.way, 0, LEAD)) < .8:
                 self.way = detour(self.at, spot, self.bumps)
             spot = self.way
         aim = bearing(self._ahead(spot, self.final, LEAD))
         side = wrap(aim-door)
-        return self._head(look, aim, door, far, '走向门' if spot == self.goal.spot or abs(side) < 10
+        return self._head(look, aim, door, far, f'走向{GATE if self.goal.kind == GATE else self.name}' if spot == self.goal.spot or abs(side) < 10
                           else '前面挡住了，往右绕' if side > 0 else '前面挡住了，往左绕')
 
     def _head(self, look, aim, door, far, reason):
@@ -816,6 +900,9 @@ def _walk(native, see, guard, walker, note, wait):
     intent = walker.decide(see(walker.door))
     while intent.action not in (PASSED, ARRIVED, STOP, GONE):
         guard()
+        if note and walker.report:
+            note(walker.report)
+            walker.report = ''
         if note and intent.reason != said:
             said = intent.reason
             note(said)

@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
+from unicodedata import normalize
 
 from src.daily_flow.modules.bounty_ui import find, read
 from src.daily_flow.template_match import Feature, unique_hit
@@ -119,10 +120,13 @@ def page(frame, task):
     for text, (x, y) in sorted(read(sheet, task, (0, 0, 940, len(sheet)), scale=1.5), key=lambda word: word[1]):
         spot = y//high, (x >= 300)+(x >= 590)
         words[spot] = words.get(spot, '')+text
-    number, pool = re.fullmatch(r'(\d+)/(\d+)', words.get((shown, 0), '')), words.get((shown, 1), '')
+    number, pool = _number(words.get((shown, 0), '')), words.get((shown, 1), '')
+    if not number:      # 和别的字挤在一起没认清，单独放大再看一次
+        again = sorted(read(frame, task, NUMBER, scale=2.5), key=lambda word: word[1])
+        number = _number(''.join(text for text, _ in again))
     if not number or shown and pool not in POOLS.values():
         return None
-    number, total = map(int, number.groups())
+    number, total = number
     if (_lit(frame, NEXT) != (number < total) or _lit(frame, BACK) != (number > 1)    # 页码读错时和箭头对不上
             or shown < LINES and number < total):
         return None
@@ -179,6 +183,12 @@ def _star(ink):
     if max(blue, green, red)-min(blue, green, red) < 40:
         return 3
     return 4 if blue > red > green else 5 if red > green > blue else 0
+
+
+def _number(text):
+    """「23/29」→ (23, 29)，读不成是 None。页数多了以后，斜线常被认成全角的「／」，2560×1440 和 4K 的窗口里最多。"""
+    found = re.fullmatch(r'(\d+)/(\d+)', normalize('NFKC', text))
+    return found and tuple(map(int, found.groups()))
 
 
 def _lit(frame, point):

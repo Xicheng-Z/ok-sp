@@ -429,6 +429,8 @@ class StopReport:
     _stop_run = Run()
     # 停用任务：独立活动写一行；战斗类任务也用它拒绝「完成后退出」，不写成手动停止。
     show_disabled = False
+    # 一键日常接着跑它时：within 是那个日常任务，结果并进日常的报告，不单独弹窗；outcome 是最近一次的结果。
+    within = outcome = None
     evidence = ()  # (信息栏键, 详情里的名称)，写入详情前脱敏
 
     def note_start(self, journal):
@@ -444,7 +446,7 @@ class StopReport:
         info = getattr(self, 'info', None)
         info = info if isinstance(info, dict) else {}
         try:
-            result = self.describe(outcome, info, self._stop_run)
+            result = self.outcome = self.describe(outcome, info, self._stop_run)
             disabled = type(outcome).__name__ == 'TaskDisabledException'
             if disabled and not self.show_disabled and not result.pending:
                 return
@@ -458,7 +460,7 @@ class StopReport:
         self.info_set('结果', line)
         try:
             self._log('log_info', line)
-            if result.quiet or disabled and not result.pending:
+            if result.quiet or disabled and not result.pending or self.within is not None:
                 return
             from ok import og
             # 待核验记录引起的报错会弹出 #143 的提示，详情交给那个窗口。

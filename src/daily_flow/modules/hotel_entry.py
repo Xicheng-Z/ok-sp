@@ -9,7 +9,9 @@ from src.daily_flow.modules import hotel_difficulty as difficulty
 from src.daily_flow.modules.training_reward_vision import f_prompt, hud_key
 
 HOTEL = '希尔伯特旅馆'
-LAYER = '辉煌岁月层级'
+# 大厅里三块层级牌子左侧的钥匙牌。点这里，光标不会挡住牌子上的字，没点上时还认得出、能再点。
+PLATES = dict(zip(difficulty.LEVELS, ((1080, 981), (1381, 907), (1593, 806))))
+OPEN_LEVEL = tuple(f'选择{name}层级' for name in PLATES)
 TODO_TITLE = '待办事项'
 START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
 NO_TEAM = '配置阵容·难度'  # 目标档位还没配队
@@ -215,6 +217,27 @@ def _tier_title(frame, task, selected):
     return title if difficulty.title_matches(frame, title, selected) else None
 
 
+def page_level(frame, task):
+    """登记页和续订页是哪个层级的：左上、右上两处都要写着它，不是这两页返回 None。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    header = _text(frame, task, (100,29,297,98))
+    name = difficulty.level_in(header)
+    if (name and HOTEL in header and TODO_TITLE not in header
+            and _text(frame, task, (1430,97,1650,138)) == name + '层级'):
+        return name
+    return None
+
+
+def lobby_level(frame, task, name):
+    """旅馆大厅里，点开这个层级的牌子。牌子上方有一排小花，字的前后常多读出 Xgx 这样的几个字母。"""
+    x, y = PLATES[name]
+    if (name + '层级' in _text(frame, task, (x+35, y-34, x+270, y+30))
+            and '每周报酬' in _text(frame, task, (72,285,235,356))):
+        return f'选择{name}层级', (x, y)
+    return None
+
+
 def _registration(frame, task):
     slots = difficulty.read_slots(frame)
     if not slots:
@@ -222,7 +245,7 @@ def _registration(frame, task):
     selected, highest = slots
     config = getattr(task, 'config', {})
     wanted = difficulty.target(config, highest)
-    if not wanted or _text(frame,task,(1430,97,1650,138)) != LAYER:
+    if not wanted or not page_level(frame, task):
         return None
     button = _text(frame,task,(1539,953,1742,1026))
     # 退出一局后默认选中最高档，那一档还没配队时按钮是「配置阵容」。
@@ -279,22 +302,19 @@ def entry_action(frame, task, hit):
         return None
     header = _text(frame,task,(100,29,297,98))
     if HOTEL in header and TODO_TITLE not in header:
-        if LAYER in header:
+        if difficulty.level_in(header):
             reg = _registration(frame, task)
             if reg is not None:
                 return reg
             return renew_action(frame, task)
-        if (_text(frame,task,(1115,947,1350,1011)) == LAYER
-                and '每周报酬' in _text(frame,task,(72,285,235,356))):
-            return '选择辉煌岁月层级', (1235,981)
-        return None
+        return lobby_level(frame, task, getattr(task, 'config', {}).get(difficulty.LEVEL, difficulty.LEVELS[0]))
 
     interaction = _text(frame,task,(1050,537,1300,590))
     if interaction in (HOTEL,'开启战斗') and _prompt_key_f(frame, task, interaction):
         if interaction == HOTEL:
             return '进入希尔伯特旅馆', 'f'
         if (re.fullmatch(r'1/[1-9][0-9]*', _text(frame,task,(49,111,160,187)).replace('进度',''))
-                and LAYER in _text(frame,task,(50,238,370,276))
+                and difficulty.level_in(_text(frame,task,(50,238,370,276)))
                 and _text(frame,task,(72,287,365,328)) in START_LINES):
             return '第一房开启战斗', 'f'
         return None
@@ -321,12 +341,10 @@ def outside_run(frame, task, hit):
     """已不在这一局里：旅馆大厅、登记页或大世界、主菜单。能「续订客房」的登记页只是保留了进度，不算。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return False
-    header = _text(frame, task, (100,29,297,98))
-    if HOTEL in header and LAYER in header and TODO_TITLE not in header:
-        return (_text(frame, task, (1430,97,1650,138)) == LAYER
-                and _text(frame, task, (1539,953,1742,1026)) in ('登记入住', '配置阵容'))
+    if page_level(frame, task):
+        return _text(frame, task, (1539,953,1742,1026)) in ('登记入住', '配置阵容')
     action = entry_action(frame, task, hit)
-    return bool(action and action[0] in ('选择辉煌岁月层级', '打开主菜单', '打开待办事项'))
+    return bool(action and action[0] in (*OPEN_LEVEL, '打开主菜单', '打开待办事项'))
 
 
 def room_start(frame, task):
@@ -353,10 +371,7 @@ def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | No
     if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
             or not callable(getattr(task, 'ocr', None))):
         return None
-    header = _text(frame, task, (100, 29, 297, 98))
-    if HOTEL not in header or LAYER not in header:
-        return None
-    if _text(frame, task, (1430, 97, 1650, 138)) != LAYER:
+    if not page_level(frame, task):
         return None
     if expected and not _tier_title(frame, task, expected):
         return None

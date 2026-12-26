@@ -569,6 +569,18 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         listener = keyboard.Listener(win32_event_filter=watch_f10)
         listener.start()
         listener.wait()
+        loading = getattr(controller, 'ocr_loading', None)
+        if loading and loading():
+            notify('正在准备文字识别，准备好就继续。')
+            while True:
+                if cancelled():
+                    return False
+                if not loading():
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('等待文字识别超时，未运行任务。')
+                controller.exit_event.wait(.1)
+            deadline = time.monotonic() + controller.start_timeout
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
         original = _visible_game()
         if task is not None:

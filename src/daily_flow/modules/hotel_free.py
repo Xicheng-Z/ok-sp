@@ -15,8 +15,6 @@ CFG_FREE = '领取旅馆免费奖励'
 WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
 CORNER = (1845, 61)
 ENTRIES = {WEEKLY: (130, 315), POINTS: (110, 420)}
-LEVEL = (1235, 981)
-LEVEL_KEY = (1080, 981)  # 点同一按钮左侧的钥匙牌，避免光标挡住「月」字。
 HEADER = (100, 29, 297, 98)
 
 
@@ -31,11 +29,9 @@ def _button(frame):
 
 
 def _difficulty(frame, task):
-    if _button(frame) != 'back':
-        return False
-    title = _text(frame, task, HEADER)
-    return (hotel_entry.HOTEL in title and hotel_entry.LAYER in title and hotel_entry.TODO_TITLE not in title
-            and hotel_entry.outside_run(frame, task, None))
+    """停在哪个层级的登记页；保留着一局、能续订的不算。"""
+    level = hotel_entry.page_level(frame, task) if _button(frame) == 'back' else None
+    return level if level and hotel_entry.outside_run(frame, task, None) else None
 
 
 def _dot(frame, x, y):
@@ -51,7 +47,7 @@ def lobby(frame, task):
     # 每周报酬浮层后面也能读到大厅文字，标题必须仍然明亮。
     if (_button(frame) != 'close' or (frame[29:98, 100:297, :3].min(axis=2) > 160).sum() < 200
             or hotel_entry.HOTEL not in _text(frame, task, HEADER)
-            or hotel_entry.entry_action(frame, task, None) != ('选择辉煌岁月层级', LEVEL)):
+            or (hotel_entry.entry_action(frame, task, None) or [None])[0] not in hotel_entry.OPEN_LEVEL):
         return None
     dots = {WEEKLY: _dot(frame, 177, 290), POINTS: _dot(frame, 137, 395)}
     return dots if None not in dots.values() else None
@@ -223,9 +219,9 @@ def collect(task, native, journal, read, guard):
             if record.has_pending():
                 break
         if back:
-            click('返回辉煌岁月层级', LEVEL_KEY, at_lobby)
+            click(f'返回{back}层级', hotel_entry.PLATES[back], at_lobby)
             if wait(at_level) is None:
-                notes.append('未确认回到辉煌岁月层级')
+                notes.append(f'未确认回到{back}层级')
     except _Changed:
         notes.append('领奖画面或设置变了，已停手')
     return '，'.join(notes) or '没有可领的免费奖励'

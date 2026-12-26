@@ -158,3 +158,72 @@ class TurnTest(unittest.TestCase):
         frames = iter((view(0), None))
         self.assertFalse(tr.measure(self, lambda: next(frames), lambda: None, lambda t: None))
         self.assertEqual(steps[len(CALM):], [tr.PROBE])
+
+
+class ReadyTest(unittest.TestCase):
+    """任务开始转视角前站着核对一次。game() 为现在每个单位真的转多少度。"""
+    def check(self, game, known, blind=(), settled=()):
+        """返回结果、发过的单位。第 blind 次取画面时页面被挡住；settled 是以前量定过的比例。"""
+        self.yaw, self.steps, asked = 0., [], []
+
+        def move(units, guard):
+            self.steps.append(units)
+            self.yaw += units*game()
+
+        def picture():
+            asked.append(1)
+            return None if len(asked)-1 in blind else view(self.yaw)
+
+        self.view_turn, self.rate = move, tr.TurnRate()
+        self.rate.settled = list(settled)
+        if known:
+            self.rate.learn(1000, known*1000)
+        with patch.object(tr, 'TURN', self.rate):
+            return tr.ready(self, picture, lambda: None, lambda t: None)
+
+    def test_known_rate_that_still_holds(self):
+        """记着的比例还对：转 3 度、转回来就够了，不恢复也不重新量。"""
+        for rate in (.00128, .0062, .0261):
+            with self.subTest(rate=rate):
+                self.assertTrue(self.check(lambda: rate, rate))
+                self.assertEqual(self.steps, [round(3/rate), -round(3/rate)])
+                self.assertEqual(self.rate.value, rate)
+
+    def test_player_moved_the_mouse_since(self):
+        """玩家动过鼠标：同样的单位转了 4.2 倍，恢复以后重新量，不照着错的比例转。"""
+        self.assertTrue(self.check(lambda: .0062 if sum(abs(s) == 2 for s in self.steps) >= len(CALM) else .0261, .0062))
+        self.assertEqual(self.steps.count(tr.PROBE), 1)
+        self.assertAlmostEqual(self.rate.value, .0062, delta=.0003)
+        self.assertAlmostEqual(self.yaw, 0, delta=.06)
+
+    def test_rate_settled_before_is_used_at_once(self):
+        """30 帧时比例在两种之间变来变去。两种都量定过，转这 3 度就认得出，不去恢复：恢复反而可能把好的弄坏。"""
+        for known, now in ((.0062, .0261), (.0261, .0062)):
+            with self.subTest(known=known):
+                self.assertTrue(self.check(lambda: now, known, settled=(.0062, .0261)))
+                self.assertEqual(self.steps, [round(3/known), -round(3/known)])
+                self.assertAlmostEqual(self.rate.value, now, delta=.1*now)
+                self.assertTrue(self.rate.known)
+
+    def test_player_changed_the_sensitivity_since(self):
+        self.assertTrue(self.check(lambda: .0124, .0062))
+        self.assertAlmostEqual(self.rate.value, .0124, delta=.0004)
+
+    def test_never_measured(self):
+        self.assertTrue(self.check(lambda: .0124, None))
+        self.assertEqual(self.steps[:len(CALM)], [-2, 2]*(len(CALM)//2))
+        self.assertAlmostEqual(self.rate.value, .0124, delta=.0004)
+
+    def test_covered_page(self):
+        """随时被挡住都安静停下：比例不变，已经转出去的转回来。"""
+        for known, blind, sent in ((.0062, 0, 0), (.0062, 1, 2), (None, 0, 0), (None, 1, len(CALM)), (None, 2, len(CALM)+2)):
+            with self.subTest(known=known, blind=blind):
+                self.assertFalse(self.check(lambda: .0062, known, {blind}))
+                self.assertEqual((len(self.steps), sum(self.steps)), (sent, 0))
+                self.assertEqual((self.rate.value, self.rate.known), (.0062, bool(known)))
+
+    def test_nothing_to_compare(self):
+        """夜里、白墙前两张画面对不上：不猜，比例不变，视角仍在原处。"""
+        with patch.object(tr, 'turned', return_value=None):
+            self.assertFalse(self.check(lambda: .0124, .0062))
+        self.assertEqual((sum(self.steps), self.rate.value), (0, .0062))
