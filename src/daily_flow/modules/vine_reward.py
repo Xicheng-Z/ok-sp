@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
 
+from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import read_idle_balance as _energy
 from src.daily_flow.reward_budget import claim_allowed
@@ -413,7 +414,12 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             return _unsent(reason, f'，已重读 {REREADS} 次新画面仍未恢复')
         misses += 1
         task.sleep(.12)
-    goal = _goal(before, budget)
+    shared = reward_budget.shared_resource(task, 'idle_trip')
+    available = budget if shared is None else shared.available(balance=before.energy, authorized=budget)
+    if shared is not None and available < COST:
+        reason = shared.blocked(COST, balance=before.energy, authorized=budget)
+        return Claim(0, NOT_SUBMITTED, 'shared_budget', f'{NOT_SUBMITTED}：{reason}')
+    goal = _goal(before, available)
     if goal < 1:
         return _unsent('energy' if before.energy < COST else 'unauthorised')
     if before.shares != goal:
@@ -462,6 +468,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if not enabled(count):
             detail = '点击前领奖授权或上限变化'
             raise RuntimeError('已关闭红藤领奖或预算变化')
+        if shared is not None and reward_budget.shared_resource(task, 'idle_trip') is not shared:
+            raise RuntimeError('红藤领奖共享预算已变化')
         if isinstance(getattr(native, 'point', None), tuple) and not unchanged():
             detail = '点击前复核画面变化'
             raise RuntimeError('领奖页、价格或行程在点击前变化，未提交')
@@ -471,6 +479,9 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if not enabled(count):
             detail = '点击前领奖授权或上限变化'
             raise RuntimeError('已关闭红藤领奖或预算变化')
+        if shared is not None and not shared.begin(token, before.cost, balance=before.energy, authorized=budget):
+            detail = shared.blocked(before.cost, balance=before.energy, authorized=budget) or '红藤领奖记录未能绑定共享预算'
+            raise RuntimeError(detail)
         native.click_client('vine_claim', before.point, input_guard)
         detail = REASONS['receipt']
         prior = None
@@ -494,11 +505,17 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 detail = '回执与预期不符（行程扣减）'
                 raise RuntimeError('整局结算或行程扣减不一致')
             unread = unread+1 if proof == 'unread' else 0
-            if proof == 'exact' and prior == after:
-                text = f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，获得道具 {count*AMOUNT}'
-                journal.confirm(token, plan.expected_effect)
-                return Claim(before.cost, VERIFIED, None, text)
-            if count > 1 and unread >= UNREAD_FRAMES and not conflict:
+            exact = proof == 'exact' and prior == after
+            if exact or (count > 1 and unread >= UNREAD_FRAMES and not conflict):
+                # 即使道具数量吻合，也只能用实读余额核对共享预算，不能抹去自然恢复的差额。
+                if shared is not None and not shared.confirm(token, balance=after.energy, verified=True):
+                    detail = '空闲行程扣减与共享预算不符'
+                    raise RuntimeError(detail)
+                if exact:
+                    text = (f'{VERIFIED}：{before.outcome}，领取 {count} 份，消耗 {before.cost} 点空闲行程，'
+                            f'获得道具 {count*AMOUNT}')
+                    journal.confirm(token, plan.expected_effect)
+                    return Claim(before.cost, VERIFIED, None, text)
                 text = f'{VERIFIED}消耗 {before.cost} 点（{count} 份）；道具数量未读清'
                 journal.confirm(token, text)
                 return Claim(before.cost, VERIFIED, 'amount_unread', text)
