@@ -292,7 +292,11 @@ class DoorEyes:
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
-        return [m for m in self._wide(frame, NAMES) if m.row != TABLE]
+        marks = [m for m in self._wide(frame, NAMES) if m.row != TABLE]
+        if marks and all(KIND[m.row] != '战斗门' for m in marks):     # 宝箱的标记常盖住「战斗」的名字：再看图标，免得去打困难的
+            marks += [m for m in self._wide(frame, ICONS[:2])
+                      if all(abs(m.x-o.x) > 2*m.size or abs(m.y-o.y) > m.size for o in marks)]
+        return marks
 
     def _again(self, frame, moving):
         """照平常的认法没有门标：图标单独认；画面里有东西在动时，名字可能压在门洞的膜上，和它周围比着再认。认准的标准不变。"""

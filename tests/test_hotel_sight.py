@@ -170,6 +170,15 @@ class DoorEyesTests(unittest.TestCase):
         self.see(page)
         self.assertDoors(self.see(page), ('精英门', 960, 330))
 
+    def test_fight_door_whose_name_is_covered_is_seen_beside_other_doors(self):
+        """宝箱房里「住宿激励」的标记盖住「战斗」两个字，只认出旁边的「战斗·困难」，就去打难的了。"""
+        for size in (*SIZES, (1280, 720)):
+            for row, kind in ((HARD, '精英门'), (EVENT, '事件门')):
+                with self.subTest(size=size, kind=kind):
+                    self.setUp()
+                    look = self.see(view((row, 953, 407, 19), (FIGHT, 1303, 403, 19.5, (LEFT, RIGHT)), (GIFT, 1300, 444, 18), size=size))
+                    self.assertDoors(look, (kind, 953, 407), ('战斗门', 1303, 403))
+
     def film(self, seed, *marks):
         """一扇大门，整片都是亮的、一直在动的膜，名字像游戏里那样叠在膜上。"""
         page = cv2.resize(room(), (1920, 1080), interpolation=cv2.INTER_AREA)
