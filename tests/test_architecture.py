@@ -18,7 +18,6 @@ PAGES = ('src.look', 'src.preview', 'src.workshop_page', 'src.axis_page', 'src.g
 DATA = ('src.workshop', 'src.workshop_cloud', 'src.task_registry')
 # 仅保留具体的旧引用。去掉旧调用时同步删掉对应项，不给整个目录豁免。
 LEGACY = {
-    (MODULES + '.combat', MODULES + '.training_combat_nav'),  # #298 历练观察器迁回调用方
     (MODULES + '.estate', 'src.tasks.EstateTask.read_estate'),
     (MODULES + '.estate_assist', 'src.tasks.EstateTask.read_estate'),
 }
@@ -100,6 +99,7 @@ class ArchitectureTests(unittest.TestCase):
             ('hotel_walk', MODULES + '.exploration.locate.Fix'),
             ('marker_walk', MODULES + '.hotel_walk'),
             ('combat', MODULES + '.training_run'),
+            ('combat', MODULES + '.training_combat_nav'),
             ('estate', 'src.tasks.EstateTask.GameEstateTask'),
         ]:
             self.assertTrue(check_edge(MODULES + '.' + source, target), target)
