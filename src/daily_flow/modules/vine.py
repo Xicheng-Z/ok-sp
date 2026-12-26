@@ -158,39 +158,71 @@ def free_retry(state, retries, limit):
         return '重新挑战', point
 
 
+def _multi_reason(task):
+    """领取次数为 0 时，多份预览不跳过的原因。"""
+    config = getattr(task, 'config', {})
+    if config.get('当前关为末关') is True:
+        return '领取次数为 0 且已标记末关，未领取也未跳过'
+    return '领取次数为 0 且未开启「通关后进入下一关」，未领取也未跳过'
+
+
 def _win_title_ok(frame, task):
     # 避开标题上沿金色饰纹，防止 OCR 在「竞秘成功」前额外读出 D；保留原大框作兜底。
     return (_text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利')
             or _text(frame, task, (798, 146, 1122, 259)) in ('竞秘胜利', '竞秘成功'))
 
 
-def _result(frame, task, hit):
+def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
-    if not lost and not _win_title_ok(frame, task):
+    if not lost and (old_loss or not _win_title_ok(frame, task)):
         return {'page': 'unknown'}
     if not lost:
         paid_exit = continue_paid(task) and getattr(task, 'vine_paid_receipt', False) is True
-        if skip_to_next(task) or paid_exit:
+        if repeat or skip_to_next(task) or paid_exit:
             from src.daily_flow.modules.vine_skip import result_action
-            why = []
-            action = result_action(frame, task, why=why)
+            why, seen = [], []
+            action = result_action(frame, task, why=why, seen=seen)
             # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
-            if action == 'skip' and not paid_exit:
-                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989)}
+            if action == 'skip' and not paid_exit and not skipped:
+                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989),
+                        **({'repeat': True} if repeat else {}),
+                        **({'preview': f'奖励预览{seen[0]}'} if seen else {})}
+            if action == 'exit' and repeat:
+                # 即使没见过跳过页，也必须先确认没有费用和付费提示，再核对免费重开按钮。
+                if not hit('exit_free', 595, 948, 811, 1020) or hit('cost', 1200, 891, 1410, 967):
+                    return {'page': 'transition'}
+                again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
+                if not again or not 1150 <= again[0] <= 1260:
+                    return {'page': 'transition'}
+                return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': True, 'repeat': True}
             if action == 'exit':
                 return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
+            if not action and seen and not seen[0].agrees:
+                why.append(f'奖励预览{seen[0]}')
             return {'page':'transition', 'exit_block':why[0]} if why else {'page':'transition'}
-        amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
+        # 「选中/总数」的第一个数是当前选中份数，游戏可能预先选满（15/15）。领取次数大于 0 时由
+        # vine_reward.claim_once 按剩余授权核对份数和费用；这里只处理不领奖又不跳过的情况。
+        amount = not getattr(task, 'config', {}).get('领取次数') and re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
         if (amount and int(amount[1]) > 1
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
-            return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
+            from src.daily_flow.modules.vine_skip import FEE, parse_preview
+            preview = parse_preview(amount[0], _text(frame, task, FEE))
+            return {'page': 'stuck', 'label': f'竞秘成功，奖励预览{preview}。{_multi_reason(task)}，请手动选择领取或跳过'}
     again = None
     cost = hit('cost', 1200, 891, 1410, 967)
-    if hit('exit', 536, 946, 714, 1031) and cost:
+    exit_button = hit('exit', 536, 946, 714, 1031)
+    if exit_button and cost:
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
     elif not cost and hit('exit_free', 595, 948, 811, 1020):
         again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
+    # 旧败局的多份奖励会让费用模板失配。只补认三按钮中间的免费重开。
+    if (old_loss and not again and exit_button
+            and _text(frame, task, (850, 960, 1090, 1017)) == '重新挑战'
+            and _text(frame, task, (1210, 957, 1402, 1020)) == '领取奖励'):
+        again = (974, 988)
+    if old_loss and not again:
+        return {'page': 'transition'}
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
 
@@ -210,8 +242,8 @@ def entry_gap(where, item, detail, **extra):
     return {'page': 'unknown', 'unconfirmed': item, 'where': where, 'detail': detail, **extra}
 
 
-def _stage(frame, match, chapter=None, *, rules_text=False):
-    """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。
+def _stage(frame, match, chapter=None, *, rules_text=False, task=None):
+    """只用下方的开始、继续或等待结算时的单按钮。续局左侧的提前结算不能点。
 
     证据暂缺时返回 entry_gap，说明缺的是角色（立绘或规则锚点）、进度（续局进度条）还是按钮。"""
     foreign = chapter is not None and chapter[0] != 1
@@ -224,7 +256,18 @@ def _stage(frame, match, chapter=None, *, rules_text=False):
     resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
     begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.81)
     anchored = rules or (foreign and rules_text)
-    if anchored and resume and progress and finish and not begin:
+    waiting = _text(frame, task, (1590, 897, 1746, 944)) == '等待结算'
+    if waiting:
+        if (not anchored or begin or resume or progress or finish
+                or _text(frame, task, (1587, 966, 1750, 1012)) != '结算'):
+            return entry_gap('stage', '按钮', '关卡页结算按钮未确认')
+        # 单独的结算按钮是黑底亮字，核对文字和上下亮边，不能用开始按钮的亮底判断。
+        if (frame[972:1004, 1593:1616, :3].mean() >= 95
+                or (frame[974:1003, 1645:1689, :3].min(axis=2) > 165).sum() < 100
+                or any(frame[y:y+7, 1520:1815, :3].max(axis=0).mean() < 120 for y in (957, 1013))):
+            return entry_gap('stage', '按钮', '关卡页「结算」未亮起')
+        label, point = '结算', (1667, 988)
+    elif anchored and resume and progress and finish and not begin:
         label, point = '继续游戏', resume
     elif (begin and not (resume or progress or finish)
           and (anchored or match('stage_rules', *rule_box, threshold=.85))):
@@ -235,11 +278,11 @@ def _stage(frame, match, chapter=None, *, rules_text=False):
     elif resume and finish and not progress and not begin:
         return entry_gap('stage', '进度', '关卡页续局进度未确认')
     else:
-        return entry_gap('stage', '按钮', '关卡页开始或继续按钮未确认')
+        return entry_gap('stage', '按钮', '关卡页开始、继续或结算按钮未确认')
     x, y = point
     if not (975 <= y <= 1003 and abs(x-(1777 if resume else 1668)) <= 22):
         return entry_gap('stage', '按钮', f'关卡页「{label}」位置不符')
-    if frame[y-16:y+16, x-74:x-51, :3].mean() < 165:
+    if not waiting and frame[y-16:y+16, x-74:x-51, :3].mean() < 165:
         return entry_gap('stage', '按钮', f'关卡页「{label}」未亮起')
     state = {'page': 'stage', 'click': point, 'label': label}
     if foreign:
@@ -262,6 +305,7 @@ class Player:
         self._audit = None
         self._audit_log = None
         self.chapter = None
+        self.settling = None
         self._expect_resume = False
         self.ongoing_owner = None
         self._challenge_seen = None
@@ -281,6 +325,8 @@ class Player:
         self.receipts = 0
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
+        self.free_repeat = self.repeat_skipped = False
+        self._multi_seen = None     # 上一帧读到的多份奖励预览，两帧相同才停手（#230）
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
         # 没有采用第二份证据的原因：{文字: floor 整块得分低于下限 / rule 规则弹窗在场 / words 字样和文字都不成立}。
@@ -422,6 +468,10 @@ class Player:
             self._round_seen = False
         if page in ('challenge', 'stage'):
             self.chapter = state.get('chapter', (1, 8))
+        if page == 'stage' and state.get('label') == '结算':
+            self.settling = 'stage'
+        elif self.settling:
+            self.settling = page if page in ('loss_summary', 'win_summary') else None
         if page == 'challenge':
             self._expect_resume = state.get('resuming') is True
         if page == 'stage' and state.get('label') == '继续游戏' and self.chapter:
@@ -498,6 +548,12 @@ class Player:
         self._page_gap = None
         self.prompt_basis, self.prompt_refused = {}, {}
         state = self._step(frame, task, hit)
+        if self.settling and 'click' in state:
+            # 结算和统计页各点一次，只接收对应的下一页。
+            allowed = {'stage': ('loss_summary', 'win_summary', 'skip_reward', 'exit_win'),
+                       'loss_summary': ('challenge',), 'win_summary': ('skip_reward', 'exit_win')}
+            if state['page'] not in allowed[self.settling]:
+                return {'page': 'unknown'}
         return {**state, 'gap': self._page_gap} if state == {'page': 'unknown'} and self._page_gap else state
 
     def _step(self, frame, task, hit):
@@ -533,18 +589,30 @@ class Player:
         title = tutorial_title(frame, task)
         if title:
             return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
-        if match('items', 837, 353, 1082, 465, threshold=.84):
-            return _result(frame, task, match)
+        old_loss = self.settling == 'loss_summary'
+        if (match('items', 837, 353, 1082, 465, threshold=.84)
+                or old_loss and _text(frame, task, (883, 371, 1040, 456)) == '获得道具'):
+            state = _result(frame, task, match, repeat=self.free_repeat, skipped=self.repeat_skipped,
+                            old_loss=old_loss)
+            if state['page'] == 'stuck':
+                # 份数或标价可能有一帧读错。须两张新帧读数相同才停手；这里只是停手，不影响领取的核对。
+                seen, self._multi_seen = self._multi_seen, state
+                return state if seen == state else {'page': 'transition'}
+            self._multi_seen = None
+            return state
         failed = match('failed', 806, 140, 1114, 251, threshold=.85)
         if failed or match('summary_score', 610, 467, 860, 586, threshold=.84):
             # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
             prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
-            if (match('summary_score', 610, 467, 860, 586, threshold=.84)
-                    and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
-                    and not match('cost', 1200, 891, 1410, 967)
+            stats = (match('summary_score', 610, 467, 860, 586, threshold=.84)
+                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84))
+            if not stats and self.settling and failed:
+                stats = (_text(frame, task, (650, 493, 830, 546)) == '最高传闻价值'
+                         and _text(frame, task, (1090, 493, 1300, 546)) == '常用牌型')
+            if (stats and not match('cost', 1200, 891, 1410, 967)
                     and (failed or _text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利'))):
                 if not prompt and blank_hint(_text(frame, task, (779, 975, 1139, 1045)), '点击空白处继续'):
-                    prompt = (960, 1004)
+                    prompt = (960, 1002) if self.settling and failed else (960, 1004)
                 if prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021:
                     self._key = None
                     return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
@@ -552,7 +620,7 @@ class Player:
             return unknown
         if match('stage_title', 62, 13, 284, 131, threshold=.82):
             def stage_action(*args, **kwargs):
-                state = _stage(frame, match, *args, **kwargs)
+                state = _stage(frame, match, *args, task=task, **kwargs)
                 if self._expect_resume and state.get('label') == '开始竞秘':
                     return unknown
                 return state

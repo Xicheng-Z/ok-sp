@@ -90,7 +90,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.lock = Mock()
         self.lock.tryLock.return_value = True
         self.enterContext(patch.object(og, 'device_manager', manager))
-        self.enterContext(patch.object(windows.time, 'monotonic', side_effect=lambda: self.now))
+        self.enterContext(patch.object(windows, 'time', SimpleNamespace(monotonic=lambda: self.now, time=windows.time.time)))
         self.enterContext(patch.object(windows, '_start_lock', return_value=self.lock))
         self.visible = self.enterContext(patch.object(windows, '_visible_game', return_value=self.game))
         self.identify = self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
@@ -102,7 +102,9 @@ class GameDeviceStartTest(unittest.TestCase):
                                     reason='没有发现启动器', hint=None)
         self.make_play = self.enterContext(patch('src.game_start.LauncherPlay', return_value=self.play))
         self.f10 = self.enterContext(patch.object(windows, '_f10_pressed', return_value=False))
-        self.events = self.enterContext(patch('ok.core.events.communicate')).starting_emulator.emit
+        signals = self.enterContext(patch('ok.core.events.communicate'))
+        self.events = signals.starting_emulator.emit
+        self.notice = signals.notification.emit
 
     def advance(self, seconds):
         self.now += seconds
@@ -206,6 +208,36 @@ class GameDeviceStartTest(unittest.TestCase):
                    side_effect=windows.pywintypes.error(1461, 'GetMonitorInfo', '')):
             windows._refresh_monitors(window)
         self.assertEqual(window.monitors_bounds, ['旧'])
+
+    def test_task_waits_only_for_unfinished_ocr_before_checking_the_game(self):
+        self.ctrl.ocr_loading = lambda: self.now < .2
+        self.visible.side_effect = lambda: self.game if self.now >= .2 else self.fail('还没准备好就查了窗口')
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        self.notice.assert_called_once()
+        self.assertIn('文字识别', self.notice.call_args.args[0])
+        self.assertLess(self.now, 1)
+        self.notice.reset_mock()
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        self.notice.assert_not_called()
+
+    def test_stalled_ocr_stops_at_the_start_timeout(self):
+        from src.daily_flow.failure import Kind, known_cause
+        self.ctrl.ocr_loading = lambda: self.now < 10
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.assertAlmostEqual(self.now, self.ctrl.start_timeout)
+        self.visible.assert_not_called()
+        message = self.events.call_args.args[1]
+        self.assertIn('文字识别', message)
+        self.assertEqual(known_cause(message).kind, Kind.TIMEOUT)
+
+    def test_cancel_while_waiting_for_ocr_never_starts_the_game(self):
+        self.ctrl.ocr_loading = lambda: self.now < 1
+        self.f10.side_effect = lambda: self.now >= .1
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.visible.assert_not_called()
+        self.request.assert_not_called()
+        self.listener.return_value.stop.assert_called_once_with()
 
     def test_open_game_is_reused_and_wgc_checked(self):
         self.assertTrue(windows._start_game_device(self.ctrl, initial_refresh_done=True))

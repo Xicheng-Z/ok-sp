@@ -12,6 +12,7 @@ import secrets
 import time
 
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.window_lease import LeaseBusy, acquire_window_lease
 # 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
 from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, HOTEL_FREE, LEGACY_ESTATE, VINE_SHOP,
                                           BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
@@ -435,7 +436,8 @@ _MODULE_CHECK = {
     'signin': '活动签到：打开对应签到页，查看该日格子是否已领取。',
     'mail': '邮件：打开邮箱，查看邮件附件是否已领取。',
     'roam': '城中漫游/足迹：打开待办事项，查看该项礼盒和勾选是否已领取。',
-    'detective': '侦探行令：打开纪事和行录，查看经验和领取按钮是否已变化。',
+    'detective': '侦探行令：核对纪事经验和行录奖励。纪事显示本周经验上限 12000/12000 时，按钮亮着也领不了。'
+                 '确认当时只提示「已达本周经验上限」、经验没变，就归档这笔纪事记录，下周刷新后再领。行录奖励可照常领。',
 }
 _ESTATE_CHECK = '城市地产：查看地产收益和里程碑奖励是否已领取、余额是否已增加。'
 _GENERIC_CHECK = '在游戏内打开对应页面，查看该笔操作是否已生效。'
@@ -685,9 +687,8 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         same_folder = False
     if not same_folder:  # 归档进行中标记按自身目录找原记录，目录不同就无法在中断后判断
         raise PendingArchiveError('记录文件与日常记录不在同一目录，不能在助手内归档；保留原记录。')
-    from src.daily_flow.actions import LeaseBusy, default_lease_manager
     try:
-        lease = (lease_manager or default_lease_manager()).acquire()
+        lease = acquire_window_lease(lease_manager)
     except LeaseBusy as error:
         raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
     guard = None

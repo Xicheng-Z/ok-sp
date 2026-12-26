@@ -558,6 +558,15 @@ class RealRecordTests(Fixture):
         self.journal.reserve_overlay_close(token, 'mail')
         self.assertTrue(self.only_record().archivable)
 
+    def test_old_detective_record_explains_when_to_archive(self):
+        journal = self.journal.for_module('detective')
+        journal.begin(ActionPlan('detective', 'detective-3', 'pass_tasks', 'pass_tasks_claim',
+                                 '等待界面回执', mutating=True))
+        hint = self.only_record().check_hint()
+        for phrase in ('纪事', '12000/12000', '经验没变', '归档', '下周刷新后再领', '行录', '不能确认时保留记录'):
+            self.assertIn(phrase, hint)
+        self.assertTrue(journal.has_pending())
+
     def test_hints_follow_the_action_not_just_the_module(self):
         hints = {}
         for name in self.PLANS:
@@ -3025,7 +3034,7 @@ class RecoveryOffscreenTests(Fixture):
                 self.addCleanup(communicate.notification.disconnect, app._on_notification)
             self.assertEqual([(text, icon) for _w, icon, text, _s in window.pages],
                              [('待核验记录', 'alert'), ('打轴', 'timer'),
-                              ('抽卡总结', 'layers')])
+                              ('抽卡总结', 'layers'), ('路线编辑', 'globe')])
             page = window.pages[0][0]
             self.assertIn('1 笔', page.summary.text())
             # 其他测试可能重新导入过 src.overview：用 preview 实际引用的那份模块。

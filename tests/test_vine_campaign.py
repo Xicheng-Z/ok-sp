@@ -269,7 +269,7 @@ class RewardReasonCampaignTests(unittest.TestCase):
         reads = list(samples)
         seen = []
 
-        def read(frame, task, hit, *, why=None):
+        def read(frame, task, hit, *, why=None, **_):
             # 每次读数都必须是活动刚取得的新帧，且不重复。
             self.assertIs(frame, self.frames[-1])
             self.assertFalse(any(frame is f for f in seen))

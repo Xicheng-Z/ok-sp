@@ -176,6 +176,30 @@ class AssistTests(unittest.TestCase):
             watch(False, True, 10)
             self.assertNotIn('状态', task.info)  # 只说一次
 
+    def test_resident_fight_closes_the_mode_question_and_goes_on_waiting(self):
+        """打完后弹出「模式切换」：没有战斗画面也要接手，点掉「取消」就接着等，不当成开打。"""
+        shown, asked, fights = [True], [], []
+
+        class Fight(Probe, module.CombatAssist):
+            config, picture = {}, lambda self: 'box' if shown[0] else 'world'
+            seen, engage = module.CombatAssist.seen, module.CombatAssist.engage
+
+            def next_frame(self):   # 真的点击见 test_mode_prompt
+                asked.append(1)
+                shown[0] = False
+        with patch.object(module.mode_prompt, 'cancel_button', lambda frame, _: (788, 726) if frame == 'box' else None), \
+                patch.object(module.combat, 'frame_hit'), patch.object(module.combat, 'Player') as player, \
+                patch.object(module.combat, 'run_combat', lambda *_, **__: fights.append(1) or ''):
+            player.return_value.step.return_value = {'page': 'unknown'}
+            task = Fight()
+            task.executor.feature_set = None
+            self.assertEqual((self.run_twice(task), asked), ((False, True), [1]))
+            self.assertEqual(self.run_twice(task), (False, False))
+            shown[0], task.config = True, {module.BG_INPUT: True}     # 后台出招时不动真实光标，也就点不了
+            task.can_run_window = lambda: True
+            self.assertEqual(self.run_twice(task), (False, False))
+        self.assertEqual((asked, fights), ([1], []))
+
     def test_f10_while_waiting_pauses_for_good(self):
         task = Probe()
         self.assertEqual(self.run_twice(task, f10=(True, True)), (False, False))
