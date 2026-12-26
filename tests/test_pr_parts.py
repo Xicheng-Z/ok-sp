@@ -29,7 +29,7 @@ class PrPartsTests(unittest.TestCase):
         self.assertEqual(re.findall(r'^ +- part: (\d+)$', WORKFLOW, re.M), ['1', '2', '3', '4', '5'])
         patterns = re.findall(r"^ +pattern: '([^']+)'$", WORKFLOW, re.M)
         self.assertEqual(len(patterns), 5)
-        self.assertIn("python -m unittest discover -s tests -p '${{ matrix.pattern }}' -v", WORKFLOW)
+        self.assertIn("python -X faulthandler -m unittest discover -s tests -p '${{ matrix.pattern }}' -v", WORKFLOW)
         names = {path.name for path in TESTS.glob('test*.py')}
         # 包括短文件名、尚未出现的首字母和后缀。
         chars = ascii_letters + digits + '_中'

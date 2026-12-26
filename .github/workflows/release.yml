@@ -157,7 +157,7 @@ jobs:
           if ($LASTEXITCODE) { throw '解压失败' }
           $app = Join-Path $target 'ok-sp/data/apps/ok-sp'
           Set-Location "$app/working"
-          & "$app/python/python.exe" -B -X utf8 -c "import os,sys,unittest;sys.path.insert(0,os.getcwd());import pyappify;assert pyappify.is_package_install();r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests', pattern=os.environ['PATTERN']));sys.exit(not r.wasSuccessful() or not r.testsRun)"
+          & "$app/python/python.exe" -B -X utf8 -X faulthandler -c "import os,sys,unittest;sys.path.insert(0,os.getcwd());import pyappify;assert pyappify.is_package_install();r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests', pattern=os.environ['PATTERN']));sys.exit(not r.wasSuccessful() or not r.testsRun)"
           if ($LASTEXITCODE) { throw '包内测试失败' }
 
   publish:
