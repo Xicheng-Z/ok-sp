@@ -6,8 +6,7 @@ from datetime import datetime, timedelta
 import re
 from unicodedata import normalize
 
-from src.daily_flow.modules.bounty_ui import find, read
-from src.daily_flow.ocr import UID_AREA, uid
+from src.daily_flow.ocr import UID_AREA, find, read, uid
 from src.daily_flow.template_match import Feature, unique_hit
 from src.gacha.names import STARS, closest
 from src.gacha.sheets import Row
