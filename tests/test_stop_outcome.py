@@ -425,10 +425,10 @@ class CombatTests(RunCase):
 
 
 class HotelTests(RunCase):
-    def stay(self, scenes, error=None, info=None, **options):
+    def stay(self, scenes, error=None, info=None, settings=None, **options):
         """用 tests/test_hotel_flow.py 的画面替身，但从 HotelTask.run 进入真实 run_hotel。"""
         real = hotel.run_hotel
-        task = self.task = self.make('HotelTask')
+        task = self.task = self.make('HotelTask', **(settings or {}))
         case = hotels.HotelFlowTests()
 
         def run(double, native, lease, journal):
@@ -525,6 +525,20 @@ class HotelTests(RunCase):
                 self.assertEqual('停在第 1/3 轮' in line, not done)
                 self.assertEqual('无需操作' in line, done)
 
+    def test_a_stay_joined_after_its_last_fight_is_followed_by_the_next(self):
+        """末房早就打完才接手：没有要领的宝箱，退房后第 2 轮照样登记入住。末房是自己打的、没领到宝箱，仍停在第 1 轮。"""
+        scene, special, last = hotels.scene, hotel.hotel_special, (12, 12)
+        after = [scene('unknown'), scene('register'), scene('unknown'), scene('start', (1, 10), 'I'), scene('paid')]
+        for name, pages, lap in (('从末房接手', [scene('check', last, 'I'), scene('end')], '2/2'),
+                                 ('从退房结算页接手', [scene('end')], '2/2'),
+                                 ('末房是自己打的', [scene('start', last, 'I'), scene('battle'), scene('end')], '1/2')):
+            with self.subTest(name), \
+                 patch.object(special, 'checkout_prompt', side_effect=lambda f, *a: f[0] == 'check'), \
+                 patch.object(special, 'checkout_action', side_effect=lambda f, *a, **k: f[0] == 'check' and ('退房离店', 'f')), \
+                 patch.object(special, 'summary_exit', side_effect=lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT):
+                self.stay(pages + after, settings={'刷取次数': 2, special.CFG_CLAIM_REWARD: True, '领取旅馆免费奖励': False})
+                self.assertEqual(self.task.info['旅馆轮次'], lap)
+
     def test_rounds_left_are_named_with_what_to_do(self):
         for value, advice in (('旅馆战斗失败，未终止结算或重新挑战', '重新启动'), ('住宿中止，不视为通关，未退出或重新挑战', '重新启动'),
                               ('已点击退房结算页退出，未操作奖励或重新挑战。', '重新启动'),
@@ -549,6 +563,7 @@ class HotelTests(RunCase):
             with self.subTest(value[:12]):
                 self.assertIn('（刷取次数 1，已打完 1 轮）｜建议：想连着刷几局，在高级设置调大「刷取次数」',
                               self.outcome(value))
+        self.assertIn('1 只刷一轮', self.task.config_description['刷取次数'])
 
     def test_hotel_free_rewards_off(self):
         task = self.task = self.make('HotelTask', **{'领取旅馆免费奖励': False})

@@ -5,7 +5,7 @@ from time import monotonic
 
 from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
 from src.daily_flow.modules.coffee_nav import enter_prompt
-from src.daily_flow.modules.coffee_reward import result_view
+from src.daily_flow.modules.coffee_reward import COSTS, price, result_view
 from src.daily_flow.modules.coffee_order import (
     BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, NAMES as _NAMES, SYRUPS as _SYRUPS, recover_addin,
 )
@@ -276,13 +276,14 @@ class Player:
         self.blocked = None, 0.
         self.campaign_level = self.next_level = None
         self.campaign_played = self.campaign_won = self.next_was_locked = False
+        self.or_next = False    # 只知道是同价的两关之一：campaign_level 或它的后一关
 
     def after_click(self, state, task):
         if state['page'] == 'list' and 'level' in state:
             level = self.level = state['level']
             self.opening = monotonic()
             if self.next_level is not None or (level < LAST and campaign_enabled(task)):
-                self.campaign_level, self.next_level = level, None
+                self.campaign_level, self.next_level, self.or_next = level, None, False
                 self.campaign_played = False
                 self.next_was_locked = state.get('next_locked', False)
         elif state['page'] == 'campaign_exit':
@@ -332,6 +333,15 @@ class Player:
             return {'page': 'stuck', 'label': '已关闭下一关或调整领奖设置，停止自动连关'}
         if find('complete', 839, 151, 1080, 244):
             self.order = None
+            if self.campaign_level is None and self.campaign_played and campaign_enabled(task):
+                # 从制作中接手的：画面上没有关名，按价格认。4、6、15 点各有两关，20 点是末关。
+                cost = price(frame, task, hit)
+                if cost:
+                    self.campaign_level, self.or_next = 2*COSTS.index(cost), cost != COSTS[-1]
+                else:
+                    state = self._wait_or_stop({'page': 'transition', 'why': '没读清结算页的价格'}, 8)
+                    if state['page'] == 'transition':
+                        return state
             if self.campaign_level is not None:
                 if self.next_level is not None:
                     # 点过一次了：有首通奖励时会再出一页，要点「退出」。旧结算可能还在，不重发。
@@ -371,7 +381,12 @@ class Player:
                     # 等待此前未解锁的紧邻关真正解锁
                     return self._wait_or_stop({
                         'page': 'transition', 'why': f'「{STAGES[self.campaign_level]}」没有通关，下一关还没解锁'}, 8)
-            action = _business(frame, find, task, expected=self.next_level)
+            ahead = self.next_level
+            if ahead is not None and self.or_next:
+                # 列表打开时选中的是最后一个解锁的关，不是刚打完的。后一关已经有星，就从它后面接着打。
+                listing = levels(frame, require_selected=False)
+                ahead += bool(listing and len(listing[0]) > ahead and listing[0][ahead])
+            action = _business(frame, find, task, expected=ahead)
             level = action.get('level')
             if opened and level != self.campaign_level:
                 return {'page': 'transition'}  # 开局已派发，等制作画面。同一个按钮还亮着就交给执行层补点
@@ -386,7 +401,7 @@ class Player:
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
             self.entered, self.opening = True, None
-            self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
+            self.campaign_played |= self.next_level is None
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
             # 切页时已选标志会先消失，等卡片的白色底栏恢复，防止把动画当作未选。
@@ -449,7 +464,7 @@ class Player:
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
             self.order = self.opening = None
-            self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
+            self.campaign_played |= self.next_level is None
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
             bright = frame[899:909, 1661:1671, 1].mean() > 210

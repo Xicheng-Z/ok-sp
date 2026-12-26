@@ -1433,6 +1433,13 @@ class HotelFlowTests(unittest.TestCase):
             'other_tier': ('登记入住难度III', (1518, 988)),
             'tier': ('选择难度I', (116, 959)),
             'lobby': ('选择辉煌岁月层级', (1235, 981)),
+            'renew': ('续订客房', (1742, 988)),
+        }
+        roster = hotel.hotel_roster
+        team = roster.TeamState(active='cinderella', members=('cinderella', 'tinsley', None, None), source='hotel_slots', confidence=1.0)
+        picked = {
+            'roster': roster.RosterDecision(True, 'register', ('选人登记入住', (1715, 988)), team=team, reason='完成'),
+            'grey': roster.RosterDecision(True, 'ready', None, team=team, reason='等「登记入住」亮起'),
         }
         cards = {
             'c': ('选择催化剂', (960, 512)),
@@ -1457,6 +1464,8 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
             patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, *a: entries.get(f[0])),
+            patch.object(hotel.hotel_entry, 'renew_tier', return_value='I'),
+            patch.object(roster, 'roster_action', side_effect=lambda f, *a, **kw: picked.get(f[0])),
             patch.object(hotel.hotel_cards, 'cards_action', side_effect=lambda f, *a, **kw: cards.get(f[0])),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
             patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
@@ -1513,6 +1522,23 @@ class HotelFlowTests(unittest.TestCase):
         reg_clicks = [(t, pt) for t, label, pt in clicks if label == 'hotel_登记入住难度I']
         self.assertEqual(len(reg_clicks), 2)
         self.assertIn('非免费', msg)
+
+    def test_pick_page_and_renew_are_clicked_again_only_while_nothing_changed(self):
+        """选人页的「登记入住」和「续订客房」偶尔点了没反应：那一页原样停着、按钮还亮，才再点，最多两次。"""
+        room = scene('paid', (1, 12), 'I')
+        for page, label in (('roster', '选人登记入住'), ('renew', '续订客房')):
+            for name, pages, count, said in (
+                    ('一直没反应', lambda t: scene(page), 1 + hotel.REGISTER_MAX_RETRIES, '已点击并重试登记入住'),
+                    ('第二次点上了', lambda t: scene(page) if t < 7 else room, 2, '非免费'),
+                    ('读图很慢', lambda t: scene(page) if t < 1 else scene('unknown') if t < 40 else room, 1, '非免费'),
+                    ('按钮灰了', lambda t: scene(page) if t < 1 else scene('grey'), 1, '未重复提交'),
+                    ('退回大厅', lambda t: scene(page) if t < 1 else scene('lobby'), 1, '未重复提交')):
+                with self.subTest(label, case=name):
+                    message, clicks, _ = self._run_register_scenario(pages)
+                    self.assertEqual([what for _, what, _ in clicks], ['hotel_'+label]*count)
+                    self.assertEqual(len({point for *_, point in clicks}), 1)
+                    self.assertTrue(all(b[0]-a[0] >= hotel.REGISTER_RETRY_WAIT for a, b in zip(clicks, clicks[1:])))
+                    self.assertIn(said, message)
 
     def test_register_retry_requires_roster_not_submitted(self):
         now = [0.]
