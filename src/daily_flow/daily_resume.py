@@ -39,12 +39,14 @@ STATE_LABELS = {
     'failed': '失败',
 }
 
-# 涉及精力或空闲行程消耗的模块及其资源种类（与 #374 对齐）
+# 涉及精力或空闲行程消耗的模块及其资源种类（与 #374 对齐：含历练/周本与咖啡/红藤/速清/狼人）
 SPENDING_MODULES = {
     'training': 'energy',
+    'weekly': 'energy',
     'extra_coffee': 'idle_trip',
     'extra_vine': 'idle_trip',
     'extra_idle': 'idle_trip',
+    'extra_street': 'idle_trip',
 }
 
 # 禁止写入断点文件的隐私、截图和完整配置键
@@ -133,7 +135,14 @@ def compute_config_digest(order: Iterable[str], options: dict | None = None) -> 
 
 @dataclass(frozen=True)
 class BudgetSnapshot:
-    """本轮已确认消耗与剩余预算快照（只读对接 #374 共享预算状态）。"""
+    """本轮已确认消耗与剩余预算快照（只读对接 #374 共享预算状态，不重复实现预算系统）。
+
+    三种状态：
+    1. 明确关闭共享预算：enabled=False（沿用各任务独立授权）
+    2. 已启用但额度未知或已锁定：enabled=True 且 (not confirmed or locked or remaining is None)
+    3. 已启用且已核实剩余额度：enabled=True, confirmed=True, not locked, remaining is not None
+    """
+    enabled: bool = True
     confirmed: bool = False
     energy_used: int = 0
     energy_remaining: int | None = None
@@ -143,16 +152,22 @@ class BudgetSnapshot:
     source: str = 'unconnected'
 
     def __post_init__(self):
-        if not isinstance(self.confirmed, bool) or not isinstance(self.locked, bool):
-            raise CheckpointError('corrupt', '预算确认与锁定状态须为布尔值')
+        if (not isinstance(self.enabled, bool) or not isinstance(self.confirmed, bool)
+                or not isinstance(self.locked, bool)):
+            raise CheckpointError('corrupt', '预算启用、确认与锁定状态须为布尔值')
         _non_neg_int(self.energy_used, 'energy_used')
         _optional_non_neg_int(self.energy_remaining, 'energy_remaining')
         _non_neg_int(self.idle_trip_used, 'idle_trip_used')
         _optional_non_neg_int(self.idle_trip_remaining, 'idle_trip_remaining')
         object.__setattr__(self, 'source', _clean_text(self.source, '预算来源', required=True, max_len=64))
 
+    @classmethod
+    def disabled(cls) -> 'BudgetSnapshot':
+        """明确声明共享预算功能已关闭（沿用各任务原有独立授权）。"""
+        return cls(enabled=False, confirmed=False, source='disabled')
+
     def remaining_for(self, resource_kind: str) -> int | None:
-        if not self.confirmed or self.locked:
+        if not self.enabled or not self.confirmed or self.locked:
             return None
         if resource_kind == 'energy':
             return self.energy_remaining
@@ -160,8 +175,18 @@ class BudgetSnapshot:
             return self.idle_trip_remaining
         return None
 
+    def state_for(self, resource_kind: str) -> tuple[str, int | None]:
+        """返回 ('disabled' | 'unconfirmed' | 'verified', remaining)。"""
+        if not self.enabled:
+            return 'disabled', None
+        rem = self.remaining_for(resource_kind)
+        if rem is None:
+            return 'unconfirmed', None
+        return 'verified', rem
+
     def to_dict(self) -> dict:
         return {
+            'enabled': self.enabled,
             'confirmed': self.confirmed,
             'energy_used': self.energy_used,
             'energy_remaining': self.energy_remaining,
@@ -177,6 +202,7 @@ class BudgetSnapshot:
             raise CheckpointError('corrupt', 'budget 须为对象')
         _check_forbidden(data, 'budget')
         return cls(
+            enabled=data.get('enabled', True),
             confirmed=data.get('confirmed', False),
             energy_used=data.get('energy_used', 0),
             energy_remaining=data.get('energy_remaining'),
@@ -190,12 +216,13 @@ class BudgetSnapshot:
     def from_shared_budget(cls, shared) -> 'BudgetSnapshot':
         """只读适配 #374 共享预算状态对象，不依赖其具体类名或私有实现。"""
         if shared is None:
-            return cls(confirmed=False, source='unconnected')
+            return cls(enabled=True, confirmed=False, source='unconnected')
         if isinstance(shared, cls):
             return shared
         if isinstance(shared, dict):
             return cls.from_dict(shared)
         return cls(
+            enabled=bool(getattr(shared, 'enabled', True)),
             confirmed=bool(getattr(shared, 'confirmed', False)),
             energy_used=int(getattr(shared, 'energy_used', 0) or 0),
             energy_remaining=getattr(shared, 'energy_remaining', None),
@@ -504,15 +531,17 @@ class CheckpointStore:
             self.path.unlink(missing_ok=True)
 
 
-def _live_pending_records(journal: ActionJournal | None, live_records=None):
+def _resolve_pending_records(journal: ActionJournal | None, live_records=None) -> tuple[bool, tuple]:
+    """核对实时待核验记录来源：必须显式提供 journal 或已核对的记录集合，缺失绝不等于零笔待核验。"""
     if live_records is not None:
-        return tuple(live_records)
-    if journal is None:
-        return ()
-    return tuple(list_pending_records(journal))
+        return True, tuple(live_records)
+    if journal is not None:
+        return True, tuple(list_pending_records(journal))
+    return False, ()
 
 
 _MODULE_JOURNAL_SCOPE = {
+    'weekly': 'weekly',
     'extra_coffee': 'coffee',
     'extra_idle': 'coffee',
     'extra_vine': 'vine',
@@ -535,6 +564,100 @@ def _module_locked_by_pending(module_id: str, records) -> bool:
     return False
 
 
+def _budget_state_for(budget: BudgetSnapshot | None, resource_kind: str) -> tuple[str, int | None]:
+    if budget is None:
+        return 'unconfirmed', None
+    return budget.state_for(resource_kind)
+
+
+def _decide_step(
+    module_id: str,
+    title: str,
+    state: str,
+    *,
+    mode: str,
+    remaining_units: int | None,
+    records: tuple,
+    budget: BudgetSnapshot | None,
+    free_overrides: frozenset[str],
+) -> ResumeStepDecision:
+    """续跑与新一轮共用的单模块待核验与共享预算门禁。"""
+    locked_now = (mode == 'resume' and state == 'pending') or _module_locked_by_pending(module_id, records)
+    if locked_now:
+        reason = (
+            '存在历史待核验记录，开始新一轮亦不可绕开，请先在待核验记录中核对归档。'
+            if mode == 'new_round'
+            else '存在待核验记录，续跑绝不重发。'
+        )
+        return ResumeStepDecision(module_id, title, 'pending', 'block_pending', reason)
+
+    if mode == 'resume' and state == 'done':
+        return ResumeStepDecision(module_id, title, 'done', 'skip_done', '上轮已确认完成，跳过不重做。')
+
+    res_kind = None if module_id in free_overrides else SPENDING_MODULES.get(module_id)
+    b_state, rem_budget = (_budget_state_for(budget, res_kind) if res_kind is not None else ('not_applicable', None))
+
+    if mode == 'resume' and state == 'partial':
+        if remaining_units is None:
+            return ResumeStepDecision(
+                module_id, title, 'partial', 'recheck_partial',
+                '上轮部分完成但剩余次数未核清，禁止整项无条件重放，须先核清剩余步骤。',
+                resource_kind=res_kind, budget_remaining=rem_budget,
+            )
+        if remaining_units == 0:
+            return ResumeStepDecision(
+                module_id, title, 'partial', 'skip_done',
+                '核清剩余次数为 0，无需重复执行。',
+                remaining_units=0,
+            )
+
+    if res_kind is not None:
+        if b_state == 'unconfirmed':
+            return ResumeStepDecision(
+                module_id, title, state, 'block_unconfirmed_budget',
+                '共享预算已启用但剩余额度未核实或已锁定，停止继续消费。',
+                remaining_units=remaining_units if (mode == 'resume' and state == 'partial') else None,
+                resource_kind=res_kind,
+            )
+        if b_state == 'verified' and rem_budget <= 0:
+            return ResumeStepDecision(
+                module_id, title, state, 'skip_budget_exhausted',
+                '本轮剩余预算为 0，跳过消费项。',
+                remaining_units=remaining_units if (mode == 'resume' and state == 'partial') else None,
+                resource_kind=res_kind, budget_remaining=0,
+            )
+
+    if mode == 'resume' and state == 'partial':
+        suffix = '（共享预算已关闭，沿用独立授权）' if b_state == 'disabled' else ''
+        return ResumeStepDecision(
+            module_id, title, 'partial', 'run_remaining',
+            f'仅继续剩余 {remaining_units} 次/步，不整项重放{suffix}。',
+            remaining_units=remaining_units, resource_kind=res_kind, budget_remaining=rem_budget,
+        )
+
+    if mode == 'new_round':
+        if b_state == 'disabled':
+            reason = '共享预算已关闭，按新一轮沿用各任务独立授权执行。'
+        elif b_state == 'verified':
+            reason = f'按新一轮执行（已核实剩余预算 {rem_budget}）。'
+        else:
+            reason = '按新一轮执行。'
+        return ResumeStepDecision(
+            module_id, title, 'not_started', 'run', reason,
+            resource_kind=res_kind, budget_remaining=rem_budget,
+        )
+
+    reason = (
+        '共享预算已关闭，沿用各任务独立授权继续执行。'
+        if b_state == 'disabled'
+        else '保留原顺序继续执行剩余项。'
+    )
+    return ResumeStepDecision(
+        module_id, title, state, 'run', reason,
+        resource_kind=res_kind, budget_remaining=rem_budget,
+    )
+
+
 def preview_resume(
     checkpoint: DailyCheckpoint | None,
     *,
@@ -548,7 +671,7 @@ def preview_resume(
     load_error: CheckpointError | None = None,
 ) -> ResumePreview:
     """只读生成续跑预览，区分已完成/未开始/部分完成/待核验/失败，并检查是否可安全沿用旧进度。"""
-    records = _live_pending_records(journal, live_pending_records)
+    pending_verified, records = _resolve_pending_records(journal, live_pending_records)
     lock_files = tuple(sorted({getattr(r, 'file_name', str(r)) for r in records}))
 
     if load_error is not None:
@@ -566,10 +689,9 @@ def preview_resume(
             live_pending_files=lock_files,
         )
 
-    # 结合实时待核验记录更新模块视图（点击后核验前崩溃仍由实时锁兜底）
     effective_items: list[ResumeItem] = []
     for item in checkpoint.items:
-        if _module_locked_by_pending(item.module_id, records) and item.state != 'pending':
+        if pending_verified and _module_locked_by_pending(item.module_id, records) and item.state != 'pending':
             effective_items.append(replace(
                 item, state='pending',
                 note='检测到实时待核验记录，不可重发',
@@ -578,6 +700,20 @@ def preview_resume(
             effective_items.append(item)
 
     groups = {state: tuple(i for i in effective_items if i.state == state) for state in ITEM_STATES}
+
+    if not pending_verified:
+        return ResumePreview(
+            can_resume=False,
+            reason_code='pending_unverified',
+            message='未提供实时待核验记录来源（journal 或已核对的空锁集合），不能按无锁处理，已停止沿用旧进度。',
+            done=groups['done'],
+            not_started=groups['not_started'],
+            partial=groups['partial'],
+            pending=groups['pending'],
+            failed=groups['failed'],
+            live_pending_files=(),
+            budget=checkpoint.budget,
+        )
 
     if in_progress:
         return ResumePreview(
@@ -663,22 +799,19 @@ def decide_resume(
     journal: ActionJournal | None = None,
     live_pending_records=None,
     current_budget=None,
+    free_override_modules: Iterable[str] = (),
     in_progress: bool = False,
     load_error: CheckpointError | None = None,
 ) -> ResumePlan:
     """根据用户显式选择（'resume' 或 'new_round'）生成离线执行决策。
 
-    核心不变量：
-    - 已确认完成的不重做；
-    - 待核验的绝不重发，即使选 'new_round' 也不能绕开历史待核验锁；
-    - 部分完成未核清剩余次数时不整项重放；
-    - 涉及消费的模块在未确认剩余额度时不继续消费。
+    续跑与新一轮共用待核验与三态共享预算门禁：
+    - 必须提供真实 journal 或已核对的 live_pending_records（缺失绝不当成零笔待核验）；
+    - 已确认完成的不重做；待核验的绝不重发（即使新一轮也不能绕开历史待核验锁）；
+    - 区分共享预算明确关闭（沿用独立授权）、已启用但额度未知（阻断消费）与已核实有余额。
     """
     if mode not in ('resume', 'new_round'):
         raise ValueError(f'不支持的恢复模式：{mode!r}')
-
-    records = _live_pending_records(journal, live_pending_records)
-    ordered = tuple(current_order)
 
     if in_progress:
         return ResumePlan(
@@ -688,186 +821,81 @@ def decide_resume(
             message='本轮任务正在执行，已拦截重复点击。',
         )
 
+    pending_verified, records = _resolve_pending_records(journal, live_pending_records)
+    if not pending_verified:
+        return ResumePlan(
+            mode=mode,
+            allowed=False,
+            reason_code='pending_unverified',
+            message='未提供实时待核验记录来源（journal 或已核对的空锁集合），不能按无锁执行。',
+        )
+
+    ordered = tuple(current_order)
+    free_overrides = frozenset(free_override_modules)
+
     if mode == 'new_round':
         budget = BudgetSnapshot.from_shared_budget(current_budget) if current_budget is not None else None
-        steps: list[ResumeStepDecision] = []
-        runnable: list[str] = []
-        blocked_pending: list[str] = []
-        blocked_budget: list[str] = []
-        for mod_id in ordered:
-            title = daily_order.KEYS.get(mod_id, mod_id)
-            if _module_locked_by_pending(mod_id, records):
-                blocked_pending.append(mod_id)
-                steps.append(ResumeStepDecision(
-                    mod_id, title, 'pending', 'block_pending',
-                    '存在历史待核验记录，开始新一轮亦不可绕开，请先在待核验记录中核对归档。',
-                ))
-                continue
-            res_kind = SPENDING_MODULES.get(mod_id)
-            if res_kind is not None and budget is not None:
-                rem = budget.remaining_for(res_kind)
-                if rem is None:
-                    blocked_budget.append(mod_id)
-                    steps.append(ResumeStepDecision(
-                        mod_id, title, 'not_started', 'block_unconfirmed_budget',
-                        '共享预算剩余额度未确认或已锁定，暂停消费。',
-                        resource_kind=res_kind,
-                    ))
-                    continue
-                if rem <= 0:
-                    steps.append(ResumeStepDecision(
-                        mod_id, title, 'not_started', 'skip_budget_exhausted',
-                        '本轮可用预算为 0，跳过消费。',
-                        resource_kind=res_kind, budget_remaining=0,
-                    ))
-                    continue
-                runnable.append(mod_id)
-                steps.append(ResumeStepDecision(
-                    mod_id, title, 'not_started', 'run',
-                    f'按新一轮执行（剩余预算 {rem}）。',
-                    resource_kind=res_kind, budget_remaining=rem,
-                ))
-                continue
-            runnable.append(mod_id)
-            steps.append(ResumeStepDecision(mod_id, title, 'not_started', 'run', '按新一轮执行。'))
-
-        msg = (
-            f'新一轮计划已生成：可执行 {len(runnable)} 项，待核验锁定 {len(blocked_pending)} 项。'
-            if not blocked_pending else
-            f'新一轮保留历史待核验保护：锁定 {len(blocked_pending)} 项，不绕开待核验记录。'
+        targets = [(mod_id, daily_order.KEYS.get(mod_id, mod_id), 'not_started', None) for mod_id in ordered]
+    else:
+        preview = preview_resume(
+            checkpoint,
+            current_cycle_key=current_cycle_key,
+            current_account_digest=current_account_digest,
+            current_config_digest=current_config_digest,
+            current_order=ordered,
+            live_pending_records=records,
+            in_progress=in_progress,
+            load_error=load_error,
         )
-        return ResumePlan(
-            mode='new_round',
-            allowed=True,
-            reason_code='ok',
-            message=msg,
-            steps=tuple(steps),
-            runnable_module_ids=tuple(runnable),
-            blocked_pending_modules=tuple(blocked_pending),
-            blocked_budget_modules=tuple(blocked_budget),
+        if not preview.can_resume or checkpoint is None:
+            return ResumePlan(
+                mode='resume',
+                allowed=False,
+                reason_code=preview.reason_code,
+                message=preview.message,
+                budget=preview.budget,
+            )
+        budget = (
+            BudgetSnapshot.from_shared_budget(current_budget)
+            if current_budget is not None
+            else checkpoint.budget
+        )
+        targets = [(item.module_id, item.title, item.state, item.remaining_units) for item in checkpoint.items]
+
+    steps: list[ResumeStepDecision] = []
+    runnable: list[str] = []
+    blocked_pending: list[str] = []
+    blocked_budget: list[str] = []
+
+    for mod_id, title, state, rem_units in targets:
+        decision = _decide_step(
+            mod_id,
+            title,
+            state,
+            mode=mode,
+            remaining_units=rem_units,
+            records=records,
             budget=budget,
+            free_overrides=free_overrides,
         )
+        steps.append(decision)
+        if decision.action in ('run', 'run_remaining'):
+            runnable.append(mod_id)
+        elif decision.action == 'block_pending':
+            blocked_pending.append(mod_id)
+        elif decision.action == 'block_unconfirmed_budget':
+            blocked_budget.append(mod_id)
 
-    # mode == 'resume'
-    preview = preview_resume(
-        checkpoint,
-        current_cycle_key=current_cycle_key,
-        current_account_digest=current_account_digest,
-        current_config_digest=current_config_digest,
-        current_order=ordered,
-        live_pending_records=records,
-        in_progress=in_progress,
-        load_error=load_error,
+    label = '新一轮' if mode == 'new_round' else '续跑'
+    msg = (
+        f'{label}计划已就绪：待执行 {len(runnable)} 项，待核验阻断 {len(blocked_pending)} 项，'
+        f'预算未核实阻断 {len(blocked_budget)} 项。'
     )
-    if not preview.can_resume or checkpoint is None:
-        return ResumePlan(
-            mode='resume',
-            allowed=False,
-            reason_code=preview.reason_code,
-            message=preview.message,
-            budget=preview.budget,
-        )
-
-    # 优先使用调用方最新核对的预算，否则回退断点记录中的预算
-    budget = (
-        BudgetSnapshot.from_shared_budget(current_budget)
-        if current_budget is not None
-        else checkpoint.budget
-    )
-    steps = []
-    runnable = []
-    blocked_pending = []
-    blocked_budget = []
-
-    for item in checkpoint.items:
-        locked_now = item.state == 'pending' or _module_locked_by_pending(item.module_id, records)
-        if locked_now:
-            blocked_pending.append(item.module_id)
-            steps.append(ResumeStepDecision(
-                item.module_id, item.title, 'pending', 'block_pending',
-                '存在待核验记录，续跑绝不重发。',
-            ))
-            continue
-
-        if item.state == 'done':
-            steps.append(ResumeStepDecision(
-                item.module_id, item.title, 'done', 'skip_done',
-                '上轮已确认完成，跳过不重做。',
-            ))
-            continue
-
-        res_kind = SPENDING_MODULES.get(item.module_id)
-        rem_budget = budget.remaining_for(res_kind) if (res_kind is not None and budget is not None) else None
-
-        if item.state == 'partial':
-            if item.remaining_units is None:
-                steps.append(ResumeStepDecision(
-                    item.module_id, item.title, 'partial', 'recheck_partial',
-                    '上轮部分完成但剩余次数未核清，禁止整项无条件重放，须先核清剩余步骤。',
-                    resource_kind=res_kind, budget_remaining=rem_budget,
-                ))
-                continue
-            if item.remaining_units == 0:
-                steps.append(ResumeStepDecision(
-                    item.module_id, item.title, 'partial', 'skip_done',
-                    '核清剩余次数为 0，无需重复执行。',
-                    remaining_units=0,
-                ))
-                continue
-            if res_kind is not None:
-                if rem_budget is None:
-                    blocked_budget.append(item.module_id)
-                    steps.append(ResumeStepDecision(
-                        item.module_id, item.title, 'partial', 'block_unconfirmed_budget',
-                        '剩余预算未确认或已锁定，禁止继续消费。',
-                        remaining_units=item.remaining_units, resource_kind=res_kind,
-                    ))
-                    continue
-                if rem_budget <= 0:
-                    steps.append(ResumeStepDecision(
-                        item.module_id, item.title, 'partial', 'skip_budget_exhausted',
-                        '本轮剩余预算已耗尽，停止继续消费。',
-                        remaining_units=item.remaining_units, resource_kind=res_kind, budget_remaining=0,
-                    ))
-                    continue
-            runnable.append(item.module_id)
-            steps.append(ResumeStepDecision(
-                item.module_id, item.title, 'partial', 'run_remaining',
-                f'仅继续剩余 {item.remaining_units} 次/步，不整项重放。',
-                remaining_units=item.remaining_units, resource_kind=res_kind, budget_remaining=rem_budget,
-            ))
-            continue
-
-        # state in ('not_started', 'failed')
-        if res_kind is not None:
-            if rem_budget is None:
-                blocked_budget.append(item.module_id)
-                steps.append(ResumeStepDecision(
-                    item.module_id, item.title, item.state, 'block_unconfirmed_budget',
-                    '未确认剩余额度或预算已锁定，停止继续消费。',
-                    resource_kind=res_kind,
-                ))
-                continue
-            if rem_budget <= 0:
-                steps.append(ResumeStepDecision(
-                    item.module_id, item.title, item.state, 'skip_budget_exhausted',
-                    '本轮剩余预算为 0，跳过消费项。',
-                    resource_kind=res_kind, budget_remaining=0,
-                ))
-                continue
-
-        runnable.append(item.module_id)
-        steps.append(ResumeStepDecision(
-            item.module_id, item.title, item.state, 'run',
-            '保留原顺序继续执行剩余项。',
-            resource_kind=res_kind, budget_remaining=rem_budget,
-        ))
-
     return ResumePlan(
-        mode='resume',
+        mode=mode,
         allowed=True,
         reason_code='ok',
-        message=f'续跑计划已就绪：待执行 {len(runnable)} 项，待核验阻断 {len(blocked_pending)} 项，预算未确认阻断 {len(blocked_budget)} 项。',
+        message=msg,
         steps=tuple(steps),
         runnable_module_ids=tuple(runnable),
         blocked_pending_modules=tuple(blocked_pending),

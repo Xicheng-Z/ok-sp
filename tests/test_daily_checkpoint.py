@@ -81,6 +81,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_account_digest='acct_hash_a1',
             current_config_digest=self.digest,
             current_order=ORDER,
+            live_pending_records=(),
         )
         self.assertTrue(preview.can_resume)
         self.assertTrue(preview.requires_user_action)
@@ -95,6 +96,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_account_digest='acct_hash_a1',
             current_config_digest=self.digest,
             current_order=ORDER,
+            live_pending_records=(),
         )
         self.assertTrue(plan.allowed)
         self.assertEqual(plan.runnable_module_ids, ('training', 'roam', 'extra_coffee', 'extra_bounty'))
@@ -122,6 +124,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_account_digest='acct_hash_a1',
             current_config_digest=self.digest,
             current_order=ORDER,
+            live_pending_records=(),
         )
         by_id = {s.module_id: s for s in plan.steps}
         self.assertEqual(by_id['training'].action, 'recheck_partial')
@@ -166,6 +169,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_config_digest=self.digest,
             current_order=ORDER,
             journal=journal,
+            current_budget=BudgetSnapshot.disabled(),
         )
         self.assertIn('training', new_plan.blocked_pending_modules)
         self.assertNotIn('training', new_plan.runnable_module_ids)
@@ -189,6 +193,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_account_digest='acct_hash_a1',
             current_config_digest=self.digest,
             current_order=ORDER,
+            live_pending_records=(),
         )
         self.assertEqual(set(plan.blocked_budget_modules), {'training', 'extra_coffee'})
         self.assertEqual(plan.runnable_module_ids, ('roam', 'extra_bounty'))
@@ -211,7 +216,7 @@ class DailyCheckpointTests(unittest.TestCase):
         )
         for label, kwargs, expected_code in cases:
             with self.subTest(label=label):
-                plan = decide_resume(cp, mode='resume', current_order=ORDER, **kwargs)
+                plan = decide_resume(cp, mode='resume', current_order=ORDER, live_pending_records=(), **kwargs)
                 self.assertFalse(plan.allowed)
                 self.assertEqual(plan.reason_code, expected_code)
                 self.assertTrue(plan.message)
@@ -228,6 +233,7 @@ class DailyCheckpointTests(unittest.TestCase):
             current_account_digest='acct_hash_a1',
             current_config_digest=self.digest,
             current_order=ORDER,
+            live_pending_records=(),
             load_error=ctx.exception,
         )
         self.assertFalse(bad_plan.allowed)
@@ -239,6 +245,118 @@ class DailyCheckpointTests(unittest.TestCase):
         with self.assertRaises(CheckpointError) as ctx2:
             DailyCheckpoint.from_dict(bad_dict)
         self.assertEqual(ctx2.exception.code, 'unsafe')
+
+    def test_review_408_missing_pending_source_and_three_budget_states_with_street_and_weekly(self):
+        """#408 审查复现：
+        1. 缺失 journal/live_pending_records 不得视为已核实零笔待核验（resume 与 new_round 均阻断）；
+        2. 区分明确关闭共享预算、已启用但额度未知、已核实有余额，且 new_round 与 resume 共用检查；
+        3. 覆盖狼人（extra_street）与周本（weekly）的实际消费范围。
+        """
+        full_order = ('estate', 'training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street', 'extra_bounty')
+        digest = compute_config_digest(full_order, {'preset': 'full'})
+        cp = from_daily_report(
+            _make_interrupted_report(),
+            full_order,
+            cycle_key='2026-12-26',
+            account_digest='acct_hash_a1',
+            config_digest=digest,
+            budget=BudgetSnapshot(enabled=True, confirmed=False, energy_remaining=None, idle_trip_remaining=None),
+            partial_remaining={'training': 1},
+        )
+
+        # 1. 不提供 journal 或 live_pending_records：preview 与两种 decide_resume 均不得按无锁放行
+        pv_missing = preview_resume(
+            cp,
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_a1',
+            current_config_digest=digest,
+            current_order=full_order,
+        )
+        self.assertFalse(pv_missing.can_resume)
+        self.assertEqual(pv_missing.reason_code, 'pending_unverified')
+
+        for mode in ('resume', 'new_round'):
+            plan_no_src = decide_resume(
+                cp,
+                mode=mode,
+                current_cycle_key='2026-12-26',
+                current_account_digest='acct_hash_a1',
+                current_config_digest=digest,
+                current_order=full_order,
+                current_budget=BudgetSnapshot.disabled(),
+            )
+            self.assertFalse(plan_no_src.allowed, mode)
+            self.assertEqual(plan_no_src.reason_code, 'pending_unverified', mode)
+
+        # 2. new_round 传入 current_budget=None（或 enabled=True 且 confirmed=False）：全部 6 个消费项（含狼人、周本）均被阻断
+        all_spending = {'training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street'}
+        for bad_budget in (None, BudgetSnapshot(enabled=True, confirmed=False, source='shared_budget_374')):
+            new_unknown = decide_resume(
+                cp,
+                mode='new_round',
+                current_cycle_key='2026-12-26',
+                current_account_digest='acct_hash_a1',
+                current_config_digest=digest,
+                current_order=full_order,
+                live_pending_records=(),
+                current_budget=bad_budget,
+            )
+            self.assertTrue(new_unknown.allowed)
+            self.assertEqual(set(new_unknown.blocked_budget_modules), all_spending)
+            self.assertEqual(new_unknown.runnable_module_ids, ('estate', 'extra_bounty'))
+
+        # 3. 明确关闭共享预算（BudgetSnapshot.disabled()）：沿用各任务独立授权，new_round 与 resume 均不因共享预算拦下
+        new_disabled = decide_resume(
+            cp,
+            mode='new_round',
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_a1',
+            current_config_digest=digest,
+            current_order=full_order,
+            live_pending_records=(),
+            current_budget=BudgetSnapshot.disabled(),
+        )
+        self.assertEqual(new_disabled.blocked_budget_modules, ())
+        self.assertEqual(new_disabled.runnable_module_ids, full_order)
+
+        res_disabled = decide_resume(
+            cp,
+            mode='resume',
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_a1',
+            current_config_digest=digest,
+            current_order=full_order,
+            live_pending_records=(),
+            current_budget=BudgetSnapshot.disabled(),
+        )
+        self.assertEqual(res_disabled.blocked_budget_modules, ())
+        self.assertEqual(res_disabled.runnable_module_ids, ('training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street', 'extra_bounty'))
+
+        # 4. 已启用且已核实余额：仅放行有余额的资源类型（精力有余额 40、空闲行程为 0 时，历练与周本可跑，咖啡/红藤/速清/狼人跳过）
+        verified_budget = BudgetSnapshot(
+            enabled=True,
+            confirmed=True,
+            energy_used=20,
+            energy_remaining=40,
+            idle_trip_used=40,
+            idle_trip_remaining=0,
+            source='shared_budget_374',
+        )
+        res_verified = decide_resume(
+            cp,
+            mode='resume',
+            current_cycle_key='2026-12-26',
+            current_account_digest='acct_hash_a1',
+            current_config_digest=digest,
+            current_order=full_order,
+            live_pending_records=(),
+            current_budget=verified_budget,
+        )
+        self.assertEqual(res_verified.blocked_budget_modules, ())
+        self.assertEqual(res_verified.runnable_module_ids, ('training', 'weekly', 'extra_bounty'))
+        by_id = {s.module_id: s for s in res_verified.steps}
+        self.assertEqual(by_id['weekly'].budget_remaining, 40)
+        self.assertEqual(by_id['extra_street'].action, 'skip_budget_exhausted')
 
 
 if __name__ == '__main__':
