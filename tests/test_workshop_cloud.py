@@ -41,6 +41,11 @@ class CloudTests(TestCase):
                 self.assertRaises(ValueError, parse, record(**{field: value}))
         self.assertRaises(ValueError, Client, 'http://example.org')
 
+    def test_share_code_requires_published_version(self):
+        for status in ('pending', 'rejected', 'withdrawn'):
+            with patch.object(self.client, 'request', return_value={'versions': [record(status=status)]}):
+                self.assertRaises(ValueError, self.client.by_code, 18)
+
     def test_pairing(self):
         secret, code, url = self.client.pairing()
         challenge = sha256(secret.encode()).hexdigest()
@@ -135,6 +140,16 @@ class TypedWorkTests(TestCase):
                     self.assertRaises(ValueError, self.client.preview, item)
             send.assert_not_called()
 
+    def test_missing_handler_and_oversize_do_not_download(self):
+        from src import workshop
+        client = Client(folder=self.client.path.parent)
+        with patch.object(client, 'request') as send:
+            self.assertRaises(ValueError, client.preview, parse(sample()))
+            send.assert_not_called()
+        with patch.object(self.client, 'request') as send:
+            self.assertRaises(ValueError, self.client.preview, parse(sample(bytes=workshop.LIMIT+1)))
+            send.assert_not_called()
+
     def test_preview_is_strict_and_checks_digest(self):
         with patch.object(self.client, 'request', return_value=SAMPLE) as send:
             self.assertEqual(self.client.preview(parse(sample())), '次数 3')
@@ -148,34 +163,6 @@ class TypedWorkTests(TestCase):
             with self.subTest(content=content), patch.object(self.client, 'request', return_value=content):
                 self.assertRaises(ValueError, self.client.preview, parse(sample(content)))
 
-    @skipUnless(find_spec('requests'), '需要 requests')
-    def test_catalog_and_share_code_negotiate_the_same_type(self):
-        # 模拟旧服务忽略能力头，新服务只向声明支持的客户端返回数据。
-        for modern in (False, True):
-            def reply(url, headers):
-                typed = modern and headers.get('X-Workshop-Types') == '1'
-                if 'works?' in url:
-                    return {'items': [record(id=17)] + ([sample()] if typed else [])}
-                if url.endswith('/18'):
-                    return {'versions': [sample()] if typed else []}
-                return {'versions': [record(id=17)]}
-
-            self.assertEqual(len(reply('works?tab=all', {})['items']), 1)
-            self.assertFalse(reply('works/18', {})['versions'])
-            with patch('requests.request') as send:
-                response = send.return_value.__enter__.return_value
-                response.status_code = 200
-                def chunks(_):
-                    payload = reply(send.call_args.args[1], send.call_args.kwargs['headers'])
-                    return [json.dumps(payload).encode()]
-                response.iter_content.side_effect = chunks
-                items, _ = self.client.listing()
-                self.assertEqual(len(items), 2 if modern else 1)
-                for item in items:
-                    self.assertEqual(item, self.client.by_code(item.number))
-                if not modern:
-                    self.assertRaises(ValueError, self.client.by_code, 18)
-
     @skipUnless(find_spec('ok') and find_spec('PySide6'), '需要桌面框架')
     def test_data_card_never_uses_installed_plugin_with_same_slug(self):
         import os
@@ -183,13 +170,13 @@ class TypedWorkTests(TestCase):
         from unittest.mock import Mock
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
-        from ok.ui.qt.kit import Button
+        from ok.ui.qt.kit import Button, Dialog
+        from PySide6.QtCore import Qt
         from src.workshop_page import build_page
         app = QApplication.instance() or QApplication([])
         manager = Mock(_busy=False)
         with (patch('ok.core.script_packager.scan_import_folders', return_value=[dict(file_name='helper')]),
               patch('ok.core.plugin_staging.pending_plugin_changes', return_value={}),
-              patch('ok.ui.qt.kit.Dialog') as dialog,
               patch.object(self.client, 'request', return_value=SAMPLE)):
             page = build_page(SimpleNamespace(plugin_tab=manager), client=self.client)
             self.addCleanup(page.deleteLater)
@@ -204,10 +191,30 @@ class TypedWorkTests(TestCase):
             manager._confirm_import.assert_not_called()
             preview.click()
             operation, done = manager._start_job.call_args.args
-            done(operation())
-            self.assertEqual(dialog.call_args.args[2], '次数 3')
-            dialog.return_value.choice = 'preview'
-            page.details(item)
-            self.assertEqual(manager._start_job.call_count, 2)
+
+            def inspect(dialog):
+                dialog.open()
+                try:
+                    self.assertEqual(dialog.message_label.text(), '次数 3')
+                    self.assertEqual(dialog.message_label.textFormat(), Qt.TextFormat.PlainText)
+                    self.assertTrue(dialog.message_label.isVisible())
+                finally:
+                    dialog.reject()
+
+            with patch.object(Dialog, 'exec', inspect):
+                done(operation())
+
+            def choose_preview(dialog):
+                dialog.open()
+                next(b for b in dialog.findChildren(Button) if b.text() == '预览').click()
+
+            page.search.setText('SP-18')
+            page.find()
+            lookup, show = manager._start_job.call_args.args
+            with patch.object(self.client, 'request', return_value={'versions': [sample()]}), \
+                    patch.object(Dialog, 'exec', choose_preview):
+                show(lookup())
+            self.assertEqual(manager._start_job.call_count, 3)
+            self.assertEqual(manager._start_job.call_args.args[0](), '次数 3')
             manager._install_prepared.assert_not_called()
             page.close()

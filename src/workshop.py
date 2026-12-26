@@ -1,5 +1,5 @@
 """创意工坊目录。只读数据，浏览时不下载或导入插件代码。"""
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 import hashlib
 import json
 from pathlib import Path
@@ -30,6 +30,7 @@ class WorkInfo:
     description: str
     category: str
     version: str
+    minimum: str = field(default='0.0.0', kw_only=True)
 
     @property
     def compatible(self):
@@ -41,7 +42,6 @@ class Plugin(WorkInfo):
     repo: str = ''
     asset: str = ''
     sha256: str = ''
-    minimum: str = '0.0.0'
 
     @property
     def release(self):

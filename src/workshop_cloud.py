@@ -17,7 +17,6 @@ LOCAL = 'http://127.0.0.1:8787'
 
 @dataclass(frozen=True)
 class Work(ws.WorkInfo):
-    minimum: str
     sha256: str
     kind: str
     schema: int
@@ -139,7 +138,7 @@ class Client:
     def request(self, endpoint, data=None, limit=2*1024*1024, binary=False, public=False):
         import requests
         headers = {'X-Workshop': '1'}
-        if endpoint.startswith(('works?', 'works/')):
+        if endpoint.startswith(('works?', 'works/', 'download/')):
             headers['X-Workshop-Types'] = '1'
         if self.token and not public:
             headers['Authorization'] = 'Bearer '+self.token
@@ -178,7 +177,10 @@ class Client:
         versions = self.request(f'works/{number}')['versions']
         if not isinstance(versions, list) or not versions:
             raise ValueError('未找到作品')
-        item = parse(next((v for v in versions if v['status'] == 'published'), versions[0]))
+        published = next((v for v in versions if isinstance(v, dict) and v.get('status') == 'published'), None)
+        if published is None:
+            raise ValueError('未找到公开作品')
+        item = parse(published)
         if str(item.number) != str(number):
             raise ValueError('分享码与作品不一致')
         return item
@@ -249,7 +251,10 @@ class Client:
                 or doc['kind'] != item.kind or type(doc['schema']) is not int or doc['schema'] != item.schema
                 or not isinstance(doc['data'], dict)):
             raise ValueError('数据格式与目录不一致')
-        return self.previews[item.kind, item.schema](doc['data'])
+        text = self.previews[item.kind, item.schema](doc['data'])
+        if not isinstance(text, str) or not text.strip() or len(text) > 32768:
+            raise ValueError('预览内容无效')
+        return text
 
     def prepare(self, item):
         if not item.is_plugin:

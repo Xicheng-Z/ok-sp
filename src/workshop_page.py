@@ -427,7 +427,10 @@ def build_page(window, *, online=False, client=None):
 
             def show(text):
                 self.working(False, '仅预览，未应用任何设置。')
-                dialog = Dialog(self, item.name, text, ok_text='关闭', scroll_message=True)
+                dialog = Dialog(self, item.name, '', ok_text='关闭', scroll_message=True)
+                dialog.message_label.setTextFormat(Qt.TextFormat.PlainText)
+                dialog.message_label.setText(text)
+                dialog.message_label.setVisible(True)
                 dialog.set_cancel_visible(False)
                 dialog.exec()
                 dialog.deleteLater()
