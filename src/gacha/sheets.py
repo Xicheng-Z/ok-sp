@@ -1,16 +1,15 @@
 """把「破幕记录」一页一页拼成一个卡池的记录。只管对不对，不看画面。
 
-游戏里从新到旧排，一次十连的十条时间相同。对得上才收；整页都存过就不用再翻，更早的上次已经存好。
+游戏里从新到旧排，一次十连的十条时间相同或分在相邻两秒。整页都存过就不用再翻，更早的上次已经存好。
 没能读到头，或者有一次十连条数不对，读到的照样留着，gap 里写明在第几页、为什么、还差几条。
 """
 from dataclasses import dataclass
-from datetime import datetime
-from itertools import accumulate, groupby, takewhile
+from datetime import datetime, timedelta
+from itertools import groupby
 
 from src.gacha.names import STARS
 
 PAGE, TEN = 5, 10
-NEAR = 2    # 十连的十条偶尔跨过整秒，记成差一两秒的两组。分开抽的隔着动画，实录里最近的两次单抽隔 3 秒
 
 
 class Unclear(Exception):
@@ -37,7 +36,9 @@ class Reading:
     def add(self, rows, last, page=0):
         """收下第 page 页，last 是不是最后一页。返回读完了没有；对不上抛 Unclear，之前收的不受影响。"""
         found = self.rows+list(rows)
-        count = _odd(self._check(found))
+        groups = self._check(found)
+        fresh = [(time, len(names)) for time, names in groups if time not in self.saved]
+        count = _odd(fresh, last or len(fresh) < len(groups))
         self.rows = found
         if count and not self.gap:  # 一页都没漏，条数却说不通：不猜，照样留着，记下是哪一页
             why = f'有一次十连只看到 {count} 条' if count < TEN else f'有 {count} 条在同一秒'
@@ -72,15 +73,25 @@ class Reading:
                 for row in reversed(self.rows) if row.time not in self.saved]
 
 
-def _odd(groups):
-    """一次抽一条或十条，十条可以分在前后两秒里。返回第一处说不通的有几条，都说得通是 0；最后一组可能还没翻完。"""
-    while groups:
-        first = datetime.fromisoformat(groups[0][0])
-        near = list(takewhile(lambda group: (first-datetime.fromisoformat(group[0])).total_seconds() <= NEAR, groups))
-        counts = list(accumulate(len(names) for _, names in near))
-        if TEN not in counts and counts[0] != 1:
-            return 0 if len(near) == len(groups) and counts[-1] < TEN else counts[-1]
-        groups = groups[counts.index(TEN)+1 if TEN in counts else 1:]
+def _odd(groups, done):
+    """只拼相邻两秒、正好十条的两组。返回第一处说不通的条数，页尾没翻完的等下一页。"""
+    at = 0
+    while at < len(groups):
+        when, count = groups[at]
+        at += 1
+        if count == TEN:
+            continue
+        if at < len(groups):
+            older, more = groups[at]
+            if datetime.fromisoformat(when)-datetime.fromisoformat(older) == timedelta(seconds=1):
+                if count+more == TEN:
+                    at += 1
+                    continue
+                if count > 1 and count+more < TEN:
+                    count += more
+                    at += 1
+        if count != 1:
+            return 0 if not done and at == len(groups) and count < TEN else count
     return 0
 
 

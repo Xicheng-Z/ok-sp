@@ -486,7 +486,9 @@ def progress(stats):
     """本池抽了多少，离上次五星多远。"""
     words = [f'本池 {stats.total} 抽', f'距上次五星 {stats.since} 抽']
     if stats.gap:
-        words = [f'第 {stats.gap["page"]} 页{stats.gap["why"]}', f'读到 {stats.total} 抽']
+        words = [f'第 {stats.gap["page"]} 页{stats.gap["why"]}']
+        if stats.total:
+            words.append(f'读到 {stats.total} 抽')
     return ' · '.join(words+['歪了仍累计 UP 保底']*(stats.since != stats.pity))
 
 
@@ -637,7 +639,7 @@ class Records(Painted):
         words += ['没读全']*bool(stats.gap and not self.only)
         write(painter, line.adjusted(used+12, 1, 0, 1), ' · '.join(words), 12, 'text_secondary')
         if self.only:
-            words = stats.status+(f' · {progress(stats)}' if stats.total else '')
+            words = stats.status+(f' · {progress(stats)}' if stats.total or stats.gap else '')
             write(painter, line.translated(0, 23), words, 12, 'text_secondary')
         if stats.total and not stats.golds:
             write(painter, line.translated(0, 52), '这个池还没有五星记录', color='text_secondary')

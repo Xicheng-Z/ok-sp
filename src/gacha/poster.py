@@ -95,7 +95,7 @@ class Poster:
         """[(卡池, 位置, 一行几个)] 和下面从哪接着画。
 
         限定池占整行，一行两个；常驻和首演各占半行，最多的那个也占整行更省地方时就占整行。"""
-        pools = [stats for stats in self.summary.pools if stats.golds]
+        pools = [stats for stats in self.summary.pools if stats.golds or stats.gap]
         rest = sorted((stats for stats in pools if not stats.pool.limited), key=lambda stats: len(stats.golds))
         return min((self._arrange(pools, rest), self._arrange(pools, rest[:-1])), key=lambda found: found[1])
 
@@ -235,7 +235,9 @@ class Poster:
         """一个卡池一张卡片。"""
         self._glass(rect)
         used = self._say(stats.pool.name, rect.x()+PAD, rect.y()+27, 18, 'text', 900, serif=True)
-        words = f'{stats.total} 抽 · {len(stats.golds)} 个五星'+f' · 平均 {short(stats.average)} 抽出金'*(across > 1)
+        words = f'{stats.total} 抽 · {len(stats.golds)} 个五星'
+        if across > 1 and stats.average is not None:
+            words += f' · 平均 {short(stats.average)} 抽出金'
         words += ' · 没读全'*bool(stats.gap)
         self._say(words, rect.right()-PAD, rect.y()+28, 11.5, 'soft', align=RIGHT, room=rect.width()-2*PAD-used-10)
         wide = (rect.width()-2*PAD+16)/across

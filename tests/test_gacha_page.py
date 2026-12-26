@@ -178,6 +178,21 @@ class GachaPageTests(unittest.TestCase):
         drawn = self.drawn_words(page.pools)+self.drawn_words(page.records)+self.poster_words(page.summary)
         self.assertEqual([word for word in drawn if '没读' in word or word.endswith('+')], [])
 
+    def test_a_pool_without_gold_still_shows_its_gap_on_the_poster(self):
+        gap = dict(page=2, why='没有翻过去', least=1, most=5, cut=True)
+        self.store.keep('1', '1001', pulls('1001', [], 5), gap)
+        page = self.page()
+        self.assertIn('常驻角色没读全', page.summary.note)
+        self.assertIn('5 抽 · 0 个五星 · 没读全', self.poster_words(page.summary))
+
+    def test_first_page_problem_stays_visible_after_reopening(self):
+        gap = dict(page=1, why='的页码没有认清', least=0, most=0, cut=True)
+        self.store.keep('1', '1001', [], gap)
+        page = self.page()
+        page.pools.pick('1001')
+        self.settle()
+        self.assertIn('没读全，还差几条不确定 · 第 1 页的页码没有认清', self.drawn_words(page.records))
+
     def test_second_press_cancels(self):
         def importer(store, progress, stop):
             stop.wait(5)

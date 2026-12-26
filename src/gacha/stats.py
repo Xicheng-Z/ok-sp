@@ -106,7 +106,7 @@ def missing(gap):
     """还差 31 到 35 条。"""
     if not gap['cut']:
         return f'可能少 {gap["most"]} 条' if gap['most'] else '条数对不上'
-    return f'还差 {gap["least"]} 到 {gap["most"]} 条' if gap['most'] else '更早的没有读到'
+    return f'还差 {gap["least"]} 到 {gap["most"]} 条' if gap['most'] else '还差几条不确定'
 
 
 def summarize(pulls, partial=None):
@@ -118,6 +118,10 @@ def summarize(pulls, partial=None):
     got = len(role.golds)+len(weapon.golds)
     share = f'{floor(100*(role.ups+weapon.ups)/got+.5)}%' if got else '—'
     title, note = _luck([role, weapon])
+    half = [stats.pool.name for stats in pools if stats.gap]
+    if half:
+        names = '、'.join(half) if len(half) <= 2 else f'{len(half)} 个卡池'
+        note = f'{names}没读全，先按读到的算'
     total = len(pulls)+sum(len(part['pulls']) for part in partial.values())
     return Summary(total, pools, golds, title, note,
                    [(str(total), '', '总抽数'), (share, '', '限定池 UP 占比'), (str(len(golds)), '', '五星数'),
@@ -155,16 +159,13 @@ def _pool(pool, pulls, part=None):
 
 def _luck(limited):
     got = sum(stats.whole for stats in limited)
-    half = '、'.join(stats.pool.name for stats in limited if stats.gap)
     if not got:
-        return '等待 UP', f'{half}没读全，先按读到的算' if half else '限定池还没出过 UP'
+        return '等待 UP', '限定池还没出过 UP'
     spent = sum(stats.spent for stats in limited)  # 正在垫的不算
     mean = sum(stats.whole/stats.pool.rate for stats in limited)
     worst = sum(stats.whole*stats.pool.hard for stats in limited)
     at = spent/mean if spent <= mean else 1+(spent-mean)/(worst-mean)
     title = next(name for top, name in TITLES if at <= top)
-    if half:
-        return title, f'{half}没读全，先按读到的算'
     if got < 5:
         return title, f'限定池才 {got} 个 UP，称号先看个乐'
     return title, f'{got} 个 UP 花了 {spent} 抽，按概率平均要 {floor(mean+.5)} 抽'
