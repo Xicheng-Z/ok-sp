@@ -11,6 +11,12 @@ FAST_TAP_SECONDS = .07
 FAST_TAP_INTERVAL = .10
 MAX_LEAVE_CLICKS = 4
 LEAVE_RETRY_SECONDS = .35
+REGEN = 2       # 从领奖前读数到点「跳过」只有几秒，与历练相同，最多容许恢复 2 点
+
+
+def _same_balance(now, energy, spare):
+    """没有花过行程。spare 时余额够付，核实之后可能又恢复一两点；变少或多出更多都不算。"""
+    return now is not None and energy <= now <= energy + (REGEN if spare else 0)
 
 
 def skip_point(frame, task, hit, energy, *, spare=False):
@@ -18,7 +24,7 @@ def skip_point(frame, task, hit, energy, *, spare=False):
     if type(energy) is not int or not 0 <= energy < (301 if spare else coffee_reward.COST):
         return None
     view = coffee_reward.result_view(frame, task, hit)
-    if not view or view['layout'] not in ('two', 'three') or coffee_reward.balance(frame, task) != energy:
+    if not view or view['layout'] not in ('two', 'three') or not _same_balance(coffee_reward.balance(frame, task), energy, spare):
         return None
     point = hit('coffee_skip', 520, 945, 795, 1040, .85)
     if point and 520 <= point[0] <= 795 and 956 <= point[1] <= 1022:

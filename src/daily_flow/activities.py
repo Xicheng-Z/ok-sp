@@ -253,7 +253,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     shared = reward_budget.shared_resource(task, 'idle_trip') if count else None
     if shared is not None:
         # 价格不明的关按最低一档核对：连最便宜的都付不起，就不为领奖开局。
-        why = shared.exhausted(reward.COSTS[0] if mode == 'coffee' and not idle_clear else reward.COST)
+        why = shared.cannot_start(reward.COSTS[0] if mode == 'coffee' and not idle_clear else reward.COST)
         if why and mode == 'vine':
             task.vine_free, task.vine_claimed, count = why, claimed(), 0      # 不领奖照样能打，跳过奖励
         elif why:

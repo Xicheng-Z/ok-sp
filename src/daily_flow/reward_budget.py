@@ -1,4 +1,5 @@
 """活动共享的单笔领取预算检查；每个玩法仍自行核验页面和费用。"""
+from time import monotonic
 
 
 def claim_allowed(config, budget, cost, *, max_count=10):
@@ -20,6 +21,10 @@ def idle_limit(config):
     if mode == '部分' and type(count) is int and 1 <= count <= IDLE_MAX_CLAIMS:
         return count
     return 0
+
+
+# 上次读到余额后，每过这么多秒最多当作恢复 1 点。精力约 6 分钟 1 点，空闲行程的速度没有核实，按快一倍算。
+REGEN_SECONDS = 180
 
 
 def _points(value):
@@ -84,6 +89,14 @@ class ResourceBudget:
             return ''
         return self._shortfall(cost, balance)
 
+    def cannot_start(self, cost):
+        """再开一局也领不了时返回原因。用上次核验的余额核对，留出读数之后可能恢复的点数；差得不多就照常开局，到结算页看实际余额。"""
+        why = self.exhausted(cost)
+        if why or self._balance is None or self.pending or self.journal_locked or not _points(cost) or not cost:
+            return why
+        regained = 1 + int((monotonic()-self._read_at) // REGEN_SECONDS)
+        return self._shortfall(cost, self._balance) if self._balance + regained - cost < self.reserve else ''
+
     @property
     def balance(self):
         """最近一笔核验时实读的扣后余额；没有实读时为 None。"""
@@ -130,7 +143,7 @@ class ResourceBudget:
         cost, before, _ = self._entries[token]
         if before - balance != cost:
             return False
-        self._balance = balance
+        self._balance, self._read_at = balance, monotonic()
         return self._record(token, balance)
 
     def confirm_charge(self, token, cost, *, verified):

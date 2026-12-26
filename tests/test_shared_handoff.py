@@ -15,7 +15,7 @@ import numpy as np
 from src.daily_flow import extras, failure, reward_budget, stop_outcome
 from src.daily_flow.contracts import ActionPlan, ModuleResult, ModuleStatus
 from src.daily_flow.failure import redact
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward, vine, vine_reward
 from src.daily_flow.report import DailyReport
 from src.daily_flow.stop_outcome import Run, vine_result
@@ -25,6 +25,7 @@ from tests.test_vine_reward_shares import SharesCase, preview, received
 from tests.test_vine_skip import Page, row
 
 HAS_OK = all(importlib.util.find_spec(name) for name in ('ok', 'PySide6'))
+START_BUDGET = reward_budget.SharedBudget.start.__func__
 COFFEE, IDLE, LATER = '咖啡工坊', '速清空闲行程', '自动悬赏'
 CLAIM, SKIP, AGAIN3, EXIT, AGAIN = (1298, 990), (622, 990), (960, 990), (705, 990), (1214, 990)
 
@@ -242,6 +243,60 @@ class DailyHandoffTests(unittest.TestCase):
                 self.assertNotIn('coffee_claim', cafe.clicks)
                 self.assertEqual(cafe.clicks.count(('activity_result', SKIP)), 1)
 
+    def spent_before(self, balance, minutes=0):
+        """本轮前面的任务已核验领过一笔，扣后余额为 balance，距现在 minutes 分钟。"""
+        now = [1000.]
+
+        def start(cls, config):
+            made = START_BUDGET(cls, config)
+            made.idle_trip.begin('earlier', 20, balance=balance+20, authorized=20)
+            self.assertTrue(made.idle_trip.confirm('earlier', balance=balance, verified=True))
+            now[0] += minutes*60
+            return made
+        self.enterContext(patch.object(reward_budget, 'monotonic', lambda: now[0]))
+        self.enterContext(patch.object(reward_budget.SharedBudget, 'start', classmethod(start)))
+
+    def test_a_known_balance_below_cost_and_reserve_starts_nothing(self):
+        cases = ((IDLE, 20, 80, 70, {}), (IDLE, 20, 10, 0, {}), (COFFEE, 4, 72, 70, {'领取次数': 2}))
+        for key, price, balance, reserve, config in cases:
+            with self.subTest(key, balance=balance):
+                self.setUp()
+                self.spent_before(balance)
+                cafe = Cafe(balance)
+                self.assert_handed_over(self.play(key, cafe, limit=300, reserve=reserve, **config), ModuleStatus.SKIPPED_NO_WORK,
+                                        f'余额 {balance} 扣除 {price} 后低于预留 {reserve}', '没有开始')
+                self.assertEqual((cafe.rounds, cafe.clicks), (0, []))
+
+    def test_points_that_may_have_come_back_are_checked_at_the_settlement(self):
+        # 差得不多，或过了很久：照常开一局，到结算页按实际余额决定。
+        for known, minutes, actual, claims in ((89, 0, 89, 0), (89, 0, 90, 1), (80, 30, 90, 1), (80, 26, 90, None)):
+            with self.subTest(known=known, minutes=minutes, actual=actual):
+                self.setUp()
+                self.spent_before(known, minutes)
+                cafe = Cafe(actual)
+                self.play(IDLE, cafe, limit=300, reserve=70)
+                self.assertIs(self.mine.status, ModuleStatus.SKIPPED_NO_WORK if claims is None else ModuleStatus.COMPLETED)
+                self.assertEqual((cafe.rounds, cafe.clicks.count('coffee_claim')), (int(claims is not None), claims or 0))
+
+    def test_points_that_come_back_while_leaving_do_not_spoil_the_end(self):
+        for change, fine in ((1, True), (2, True), (3, False), (-1, False)):
+            with self.subTest(change=change):
+                self.setUp()
+                cafe, reads = Cafe(), []
+                real = cafe.reward
+
+                def reward(*args, **kwargs):
+                    value = real(*args, **kwargs)
+                    reads.append(value)
+                    if len(reads) == 3:         # 领奖前三次读数刚一致
+                        cafe.balance += change
+                    return value
+                cafe.reward = reward
+                _, ran, claimed = self.play(IDLE, cafe, limit=300, reserve=190)
+                self.assertEqual((self.mine.status is ModuleStatus.COMPLETED, ran, claimed), (fine,)*3, self.mine.note)
+                self.assertEqual(cafe.clicks.count(('activity_result', SKIP)), int(fine))
+                self.assertNotIn('coffee_claim', cafe.clicks)
+
     def test_nothing_is_started_with_an_empty_cap(self):
         for key, limit in ((IDLE, 0), (IDLE, 19), (COFFEE, 3)):
             with self.subTest(key, limit=limit):
@@ -401,6 +456,15 @@ class VineHandoffTests(SharesCase):
         self.assertIn('变化，停止点击', game.result)
         self.assertNotIn('skip_reward', game.keys)
         self.assert_nothing_spent(game)
+
+    def test_a_record_left_by_someone_else_stops_the_skip(self):
+        game = NS(clicks=[])
+        native = NS(point=None, click_client=lambda *args: game.clicks.append(args))
+        self.journal.for_module('vine').begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '空闲行程 240 → 235', mutating=True))
+        from src.daily_flow.modules import vine_skip
+        with patch.object(vine_skip, 'result_action', return_value='skip'), self.assertRaises(PendingOperationError):
+            vine_reward.leave_unpaid(NS(sleep=Mock(), info_set=Mock()), native, self.journal.for_module('vine'), Mock(), Mock(), Mock())
+        self.assertEqual(game.clicks, [])
 
     def test_skip_that_is_not_confirmed_is_not_a_normal_end(self):
         blank = Page(title='', heading='', left='', right='')
@@ -564,6 +628,26 @@ class StreetHandoffTests(street.Records):
             self.hunt(city, owner(15))
         self.assertNotIn('giveup', city.log)
 
+    def test_an_unread_balance_is_neither_paid_nor_declined(self):
+        city = street.Street(street.wolf(street.SPOTS[0]))
+        real = street.street_ui.balance
+        with patch.object(street.hunt.HuntRun, 'exhausted', lambda *a: ''):      # 只看窗口里的这一次
+            def play():
+                with patch.object(street.Street, 'readers', self.blind_purse):
+                    return self.hunt(city, owner(15))
+            with self.assertRaisesRegex(RuntimeError, '余额未确认'):
+                play()
+        self.assertIs(street.street_ui.balance, real)
+        self.assertEqual((city.trips, city.log.count('claim'), city.log.count('giveup')), (262, 0, 0))
+
+    @staticmethod
+    def blind_purse(city, real=street.Street.readers if street.hunt else None):
+        found = real(city)
+        for module, readers in found:
+            if module is street.street_ui:
+                readers['balance'] = lambda frame, task, area=None: city.trips if not area and frame.page == 'city' else None
+        return found
+
     def test_locked_budget_still_stops(self):
         shared = owner(300)
         city = street.Street(street.wolf(street.SPOTS[0]))
@@ -603,6 +687,24 @@ class ExhaustedTests(unittest.TestCase):
                 (budget(0, journal_locked=True), 20, 100, ''), (budget(0, _pending='x'), 20, 100, '')):
             with self.subTest(cost=cost, balance=balance, want=want):
                 self.assertEqual(made.exhausted(cost, balance), want)
+
+    def test_start_leaves_room_for_points_that_may_have_come_back(self):
+        now = [0.]
+        with patch.object(reward_budget, 'monotonic', lambda: now[0]):
+            budget = reward_budget.ResourceBudget(300, 70)
+            self.assertEqual(budget.cannot_start(20), '')           # 还没读过余额：只看额度
+            self.assertEqual(budget.cannot_start(301), '共享额度剩余 300，不足 301')
+            budget.begin('a', 20, balance=100, authorized=20)
+            budget.confirm('a', balance=80, verified=True)
+            for cost, minutes, want in ((20, 0, False), (11, 0, True), (12, 0, False), (12, 2.9, False), (12, 3, True), (20, 26.9, False),
+                                        (20, 27, True)):
+                now[0] = minutes*60
+                with self.subTest(cost=cost, minutes=minutes):
+                    self.assertEqual(budget.cannot_start(cost), '' if want else f'余额 80 扣除 {cost} 后低于预留 70')
+            now[0] = 0
+            self.assertEqual(budget.cannot_start(None), '')
+            budget.journal_locked = True
+            self.assertEqual(budget.cannot_start(20), '')
 
     def test_balance_is_the_last_one_really_read(self):
         budget = reward_budget.ResourceBudget(100, 0)
