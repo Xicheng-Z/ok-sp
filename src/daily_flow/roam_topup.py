@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Callable, Iterable
 
-from src.daily_flow import daily_order, extras
+from src.daily_flow import daily_order, extras, reward_budget
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import (
     TIERS,
@@ -33,6 +33,8 @@ FREE_TOPUP_TASKS = {
     'extra_bounty': '自动悬赏',
     'extra_street': '自动刷狼人',
 }
+ALWAYS_FREE_TASKS = frozenset({'estate', 'mail', 'extra_bounty'})
+CONDITIONAL_FREE_TASKS = frozenset({'gift', 'extra_street'})
 PAID_TOPUP_TASKS = {
     'training': '自动历练',
     'extra_coffee': '咖啡工坊',
@@ -41,6 +43,7 @@ PAID_TOPUP_TASKS = {
 }
 SUPPORTED_TOPUP_TASKS = {**FREE_TOPUP_TASKS, **PAID_TOPUP_TASKS}
 EXCLUDED_TASKS = frozenset({'extra_hotel', '希尔伯特旅馆'})
+_LABEL_TO_CAP = {label: cap for cap, label in SUPPORTED_TOPUP_TASKS.items()}
 
 _TASK_ORDER = {
     key: idx
@@ -58,6 +61,8 @@ class TopupStep:
     free: bool = True
     cost: tuple[tuple[str, int], ...] = ()
     task_label: str = ''
+    capability: str = ''
+    cost_state: str = 'confirmed_free'  # 'confirmed_free' | 'paid' | 'unknown_cost'
 
 
 @dataclass(frozen=True)
@@ -118,14 +123,82 @@ def _task_label(cand: Candidate) -> str:
     return SUPPORTED_TOPUP_TASKS.get(cand.capabilities, cand.key)
 
 
-def _to_step(cand: Candidate) -> TopupStep:
+def _lookup_task_config(capability: str, task_configs: dict | None) -> dict | None:
+    if not isinstance(task_configs, dict):
+        return None
+    label = SUPPORTED_TOPUP_TASKS.get(capability, '')
+    for key in (capability, label):
+        if key and isinstance(task_configs.get(key), dict):
+            return task_configs[key]
+    return None
+
+
+def classify_task_cost(
+    capability: str,
+    cand_cost: tuple[tuple[str, int], ...] = (),
+    task_configs: dict | None = None,
+) -> tuple[str, str]:
+    """区分已确认免费（confirmed_free）、明确付费（paid）与费用未知（unknown_cost）。
+
+    绝不把缺少成本字段的付费任务或本机已开启付费开关的条件任务放进免费池。
+    """
+    if capability not in SUPPORTED_TOPUP_TASKS:
+        return 'unknown_cost', '未在已核对的支持补足任务清单内，费用未知，禁止当作免费执行'
+
+    cfg = _lookup_task_config(capability, task_configs)
+    label = SUPPORTED_TOPUP_TASKS[capability]
+
+    if capability == 'extra_idle':
+        if cfg is None:
+            return 'unknown_cost', '速清空闲行程缺少本机设置，费用未知，不得当作免费执行'
+        mode = cfg.get('消耗模式', '全部')
+        if mode == '全部' or reward_budget.idle_limit(cfg) > 0:
+            return 'paid', '速清空闲行程会消耗全部或部分空闲行程，关消费时禁止执行'
+        return 'unknown_cost', '速清空闲行程费用未确认，不得当作免费任务'
+
+    if capability in PAID_TOPUP_TASKS:
+        if cand_cost:
+            return 'paid', f'{label} 涉及资源消耗'
+        return 'unknown_cost', f'{label} 属于资源消耗类任务且缺少费用字段，按费用未知拦截'
+
+    if capability == 'extra_street':
+        if cand_cost:
+            return 'paid', '自动刷狼人候选带有资源消耗'
+        if cfg is None:
+            return 'unknown_cost', '未读取自动刷狼人本机设置，无法确认领取次数是否为 0（费用未知）'
+        claims = cfg.get('领取次数', 0)
+        if type(claims) is int and claims == 0:
+            return 'confirmed_free', ''
+        return 'paid', '自动刷狼人已开启付费领奖（领取次数 > 0），关消费时禁止执行'
+
+    if capability == 'gift':
+        if cand_cost:
+            return 'paid', '每日送礼候选带有资源消耗'
+        if cfg is None:
+            return 'unknown_cost', '未读取每日送礼本机设置，无法确认是否关闭自动购买（费用未知）'
+        buy = cfg.get('礼物不够就去买', True)
+        if buy is False:
+            return 'confirmed_free', ''
+        return 'paid', '每日送礼已开启自动购买（礼物不够就去买），关消费时禁止执行'
+
+    if capability in ALWAYS_FREE_TASKS:
+        if cand_cost:
+            return 'paid', f'{label} 候选带有资源消耗'
+        return 'confirmed_free', ''
+
+    return 'unknown_cost', f'{label} 费用未知'
+
+
+def _to_step(cand: Candidate, cost_state: str = 'confirmed_free') -> TopupStep:
     return TopupStep(
         kind='claim' if cand.claimable else 'task',
         key=cand.key,
         expected_points=cand.points,
-        free=not cand.cost,
+        free=cost_state == 'confirmed_free',
         cost=cand.cost,
         task_label=_task_label(cand),
+        capability=cand.capabilities,
+        cost_state=cost_state,
     )
 
 
@@ -169,6 +242,7 @@ def advise_topup(
     attempted: Iterable[str] = (),
     allow_spend: bool = False,
     budget_checker: Callable[[Candidate], tuple[bool, str]] | None = None,
+    task_configs: dict | None = None,
     pending: bool = False,
 ) -> TopupAdvice:
     """只读计算足迹缺口与下一步建议。先领已完成项和礼盒，再优先免费任务。"""
@@ -294,12 +368,21 @@ def advise_topup(
         if cand.capabilities not in auth_set:
             skipped.append((cand.key, '未获得该任务执行授权'))
             continue
-        if not cand.cost:
+
+        cost_state, cost_reason = classify_task_cost(cand.capabilities, cand.cost, task_configs)
+        if cost_state == 'confirmed_free':
             free_pool.append(cand)
             continue
-        # 涉及资源消耗：必须同时满足显式开关与 #374 预算接口审批
+        if cost_state == 'unknown_cost':
+            skipped.append((cand.key, cost_reason))
+            continue
+
+        # 涉及资源消耗（paid）：必须同时满足显式开关、明确费用与 #374 预算接口审批
         if not allow_spend:
-            skipped.append((cand.key, '消费补足默认关闭，待用户显式开启'))
+            skipped.append((cand.key, f'消费补足默认关闭：{cost_reason}'))
+            continue
+        if not cand.cost:
+            skipped.append((cand.key, f'费用未知（缺少具体消耗数值，无法核对预算）：{cost_reason}'))
             continue
         if budget_checker is None:
             skipped.append((cand.key, '尚未接入 #374 共享预算接口，暂不执行消费补足'))
@@ -317,7 +400,7 @@ def advise_topup(
     # 优先纯免费组合补满
     free_combo = _pick_best_combo(free_pool, deficit, balances)
     if free_combo is not None:
-        steps = tuple(_to_step(c) for c in free_combo)
+        steps = tuple(_to_step(c, 'confirmed_free') for c in free_combo)
         return TopupAdvice(
             status='recommend_free',
             current_points=view.points,
@@ -334,7 +417,8 @@ def advise_topup(
     if paid_pool:
         mixed_combo = _pick_best_combo([*free_pool, *paid_pool], deficit, balances)
         if mixed_combo is not None:
-            steps = tuple(_to_step(c) for c in mixed_combo)
+            paid_keys = {c.key for c in paid_pool}
+            steps = tuple(_to_step(c, 'paid' if c.key in paid_keys else 'confirmed_free') for c in mixed_combo)
             return TopupAdvice(
                 status='recommend_paid',
                 current_points=view.points,
@@ -349,7 +433,7 @@ def advise_topup(
 
     # 虽无法凑满 100，但若有可用免费项，列出只读建议与剩余缺口
     if free_pool:
-        steps = tuple(_to_step(c) for c in free_pool)
+        steps = tuple(_to_step(c, 'confirmed_free') for c in free_pool)
         gain = sum(c.points for c in free_pool)
         remain = max(0, deficit - gain)
         return TopupAdvice(
@@ -376,12 +460,36 @@ def advise_topup(
     )
 
 
-def make_extras_runner(daily):
-    """复用 #366 extras.run_one 执行已适配的追加任务，不另起第二套任务队列。"""
+def make_extras_runner(
+    daily,
+    *,
+    allow_spend: bool = False,
+    budget_checker: Callable[[Candidate], tuple[bool, str]] | None = None,
+):
+    """复用 #366 extras.run_one 执行已适配的追加任务，并在派发前再次核查任务类型与本机实际配置。"""
     def _run(step: TopupStep) -> tuple[bool, bool, str]:
         label = step.task_label
+        if label in EXCLUDED_TASKS or step.capability in EXCLUDED_TASKS:
+            return False, False, '旅馆独立维护，禁止通过足迹补满派发'
         if label not in extras.TASKS:
             return False, False, f'{label} 未接入追加任务接力'
+        task = extras.task_of(daily, label)
+        if task is None:
+            return False, False, f'未找到已注册的 {label} 任务实例'
+        cap = step.capability or _LABEL_TO_CAP.get(label, '')
+        live_cfg = getattr(task, 'config', None)
+        live_map = {cap: live_cfg} if isinstance(live_cfg, dict) and cap else {}
+        cost_state, reason = classify_task_cost(cap, step.cost, live_map)
+        if cost_state == 'unknown_cost':
+            return False, False, f'派发前拦截（费用未知）：{reason}'
+        if cost_state == 'paid':
+            if not allow_spend:
+                return False, False, f'派发前拦截（已关闭消费）：{reason}'
+            if not step.cost or budget_checker is None:
+                return False, False, '派发前拦截：消费任务缺少费用或未接入 #374 共享预算核对'
+            ok_budget, b_reason = budget_checker(Candidate(step.key, step.expected_points, cap, step.cost))
+            if not ok_budget:
+                return False, False, f'派发前拦截（预算未通过）：{b_reason}'
         mod_result, onward = extras.run_one(daily, label)
         if mod_result.status is ModuleStatus.UNCERTAIN or not onward:
             return False, True, mod_result.note or '任务结果待核验'
@@ -399,6 +507,7 @@ def run_topup_loop(
     scheduled: Iterable[str] = (),
     allow_spend: bool = False,
     budget_checker: Callable[[Candidate], tuple[bool, str]] | None = None,
+    task_configs: dict | None = None,
     run_claim: Callable[[TopupStep], tuple[bool, bool]] | None = None,
     run_task: Callable[[TopupStep], tuple[bool, bool, str]] | None = None,
     takeover_check: Callable[[], bool] | None = None,
@@ -422,6 +531,7 @@ def run_topup_loop(
         scheduled=scheduled,
         allow_spend=allow_spend,
         budget_checker=budget_checker,
+        task_configs=task_configs,
         pending=bool(pending_check and pending_check()),
     )
     suggested_names = tuple(s.key for s in initial_advice.suggested_order)
@@ -470,6 +580,7 @@ def run_topup_loop(
             attempted=attempted,
             allow_spend=allow_spend,
             budget_checker=budget_checker,
+            task_configs=task_configs,
             pending=bool(pending_check and pending_check()),
         )
         last_skipped = advice.skipped_reasons
@@ -606,6 +717,13 @@ def run_topup_loop(
                 stop_reason='未提供任务接力执行器，仅输出只读建议。',
                 skipped_reasons=last_skipped,
             )
+        # 派发前再次核查费用状态与本机配置，杜绝免费入口误触发消费
+        cap = step.capability or _LABEL_TO_CAP.get(step.task_label, '')
+        cost_state, cost_reason = classify_task_cost(cap, step.cost, task_configs)
+        if cost_state == 'unknown_cost' or (cost_state == 'paid' and not allow_spend):
+            attempted.add(step.key)
+            last_skipped = (*last_skipped, (step.key, cost_reason))
+            continue
         attempted.add(step.key)
         ok, pending_now, task_note = run_task(step)
         executed_tasks.append(step.task_label)

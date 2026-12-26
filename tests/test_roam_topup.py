@@ -1,17 +1,23 @@
 """城中漫游智能补足迹离线测试（#377）。"""
 from dataclasses import replace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.daily_plan import TIERS, Candidate, Snapshot
 from src.daily_flow.roam_topup import (
+    TopupStep,
     advise_topup,
     make_extras_runner,
     run_topup_loop,
 )
 
-ALL_FREE = {'claim', 'gift', 'estate', 'mail', 'gift_free', 'extra_bounty', 'extra_street'}
+ALL_FREE = {'claim', 'gift', 'estate', 'mail', 'extra_bounty', 'extra_street'}
+SAFE_FREE_CONFIGS = {
+    'extra_street': {'领取次数': 0},
+    'gift': {'礼物不够就去买': False},
+}
 
 
 class RoamTopupTests(unittest.TestCase):
@@ -29,7 +35,8 @@ class RoamTopupTests(unittest.TestCase):
         s3_done = Snapshot('2026-12-26', 100, (c2,), frozenset(), TIERS)
 
         # 只读试算先验证不执行任何操作（按 daily_order.EXTRAS 默认顺序，自动刷狼人在自动悬赏之前）
-        dry = run_topup_loop(lambda: s0, registered=ALL_FREE, authorized=ALL_FREE, enabled=ALL_FREE, dry_run=True)
+        dry = run_topup_loop(lambda: s0, registered=ALL_FREE, authorized=ALL_FREE, enabled=ALL_FREE,
+                             task_configs=SAFE_FREE_CONFIGS, dry_run=True)
         self.assertEqual(dry.outcome, 'dry_run')
         self.assertEqual(dry.executed_tasks, ())
         self.assertEqual(dry.suggested_order, ('task:street',))
@@ -55,6 +62,7 @@ class RoamTopupTests(unittest.TestCase):
             registered=ALL_FREE,
             authorized=ALL_FREE,
             enabled=ALL_FREE,
+            task_configs=SAFE_FREE_CONFIGS,
             run_claim=run_claim,
             run_task=run_task,
             dry_run=False,
@@ -163,6 +171,7 @@ class RoamTopupTests(unittest.TestCase):
             registered=ALL_FREE,
             authorized=ALL_FREE,
             enabled=ALL_FREE,
+            task_configs=SAFE_FREE_CONFIGS,
             run_task=lambda step: (calls.append(step.key), (True, False, '无新进展'))[1],
             dry_run=False,
         )
@@ -190,13 +199,86 @@ class RoamTopupTests(unittest.TestCase):
             Snapshot('2026-12-26', 80, (Candidate('task:bounty', 20, 'extra_bounty'),)),
             registered=ALL_FREE, authorized=ALL_FREE, enabled=ALL_FREE,
         ).next_step
-        runner = make_extras_runner(object())
+        bounty_task = type('BountyTask', (), {'config': {}})()
+        daily = SimpleNamespace(executor=SimpleNamespace(onetime_tasks=[bounty_task]))
+        runner = make_extras_runner(daily, allow_spend=False)
         with patch('src.daily_flow.extras.run_one',
                    return_value=(ModuleResult('extra_bounty', ModuleStatus.COMPLETED, '自动悬赏',
                                               EvidenceLevel.LIVE_PARTIAL, note='完成'), True)) as mocked:
             ok, pending, note = runner(step)
         mocked.assert_called_once()
         self.assertEqual((ok, pending, note), (True, False, '完成'))
+
+    def test_review_406_unknown_cost_and_paid_local_configs_blocked_when_spend_disabled(self):
+        """#406 审查复现：区分已确认免费与费用未知；红藤缺费用、狼人开付费领奖、送礼自动买、速清全部行程在关消费时一律不执行，保留只读建议。"""
+        caps = ALL_FREE | {'extra_vine', 'extra_idle', 'unknown_mod'}
+        snap = Snapshot(
+            '2026-12-26', 80,
+            (
+                Candidate('task:vine_nocost', 20, 'extra_vine', cost=()),         # 红藤缺费用
+                Candidate('task:street_paid', 20, 'extra_street', cost=()),       # 狼人开启付费领奖
+                Candidate('task:gift_autobuy', 20, 'gift', cost=()),              # 送礼默认/开启自动购买
+                Candidate('task:idle_all', 20, 'extra_idle', cost=()),            # 速清全部行程
+                Candidate('task:unknown', 20, 'unknown_mod', cost=()),            # 未在支持列表，费用未知
+            ),
+            balances=(('idle_trip', 100), ('coin', 50000)),
+        )
+        paid_configs = {
+            'extra_vine': {'领取次数': 1},
+            'extra_street': {'领取次数': 2},
+            'gift': {'礼物不够就去买': True},
+            'extra_idle': {'消耗模式': '全部'},
+        }
+
+        # 1. 筛选阶段：allow_spend=False 时全部不得进入免费池，仅保留只读建议与跳过原因
+        adv = advise_topup(snap, registered=caps, authorized=caps, enabled=caps,
+                           allow_spend=False, task_configs=paid_configs)
+        self.assertEqual(adv.status, 'insufficient')
+        self.assertIsNone(adv.next_step)
+        reasons = dict(adv.skipped_reasons)
+        self.assertIn('费用未知', reasons['task:vine_nocost'])
+        self.assertIn('付费领奖', reasons['task:street_paid'])
+        self.assertIn('自动购买', reasons['task:gift_autobuy'])
+        self.assertIn('速清', reasons['task:idle_all'])
+        self.assertIn('费用未知', reasons['task:unknown'])
+
+        # 2. 缺少本机配置时，条件免费项（狼人/送礼）按费用未知拦截，不得伪装免费
+        adv_no_cfg = advise_topup(
+            Snapshot('2026-12-26', 80, (Candidate('task:street', 20, 'extra_street'), Candidate('task:gift', 20, 'gift'))),
+            registered=caps, authorized=caps, enabled=caps, allow_spend=False, task_configs=None,
+        )
+        self.assertEqual(adv_no_cfg.status, 'insufficient')
+        self.assertIsNone(adv_no_cfg.next_step)
+        no_cfg_reasons = dict(adv_no_cfg.skipped_reasons)
+        self.assertIn('费用未知', no_cfg_reasons['task:street'])
+        self.assertIn('费用未知', no_cfg_reasons['task:gift'])
+
+        # 3. 派发前二次核查：make_extras_runner 读取实时本机任务配置，allow_spend=False 时拒绝派发付费/未知任务
+        street_paid_task = type('StreetHuntTask', (), {'config': {'领取次数': 2}})()
+        vine_task = type('VineTask', (), {'config': {'领取次数': 1}})()
+        idle_task = type('CoffeeIdleTask', (), {'config': {'消耗模式': '全部'}})()
+        daily = SimpleNamespace(executor=SimpleNamespace(onetime_tasks=[street_paid_task, vine_task, idle_task]))
+        runner = make_extras_runner(daily, allow_spend=False)
+
+        with patch('src.daily_flow.extras.run_one') as mocked:
+            for step in (
+                TopupStep('task', 'task:street', 20, free=True, task_label='自动刷狼人', capability='extra_street'),
+                TopupStep('task', 'task:vine', 20, free=True, task_label='红藤秘弈', capability='extra_vine'),
+                TopupStep('task', 'task:idle', 20, free=True, task_label='速清空闲行程', capability='extra_idle'),
+            ):
+                ok, pending, note = runner(step)
+                self.assertFalse(ok)
+                self.assertFalse(pending)
+                self.assertTrue(note)
+        mocked.assert_not_called()
+
+        # 4. 仅当本机配置明确为免费（狼人领取次数=0、送礼关闭自动补买）时才允许进入免费池
+        adv_safe = advise_topup(
+            Snapshot('2026-12-26', 80, (Candidate('task:gift', 20, 'gift'), Candidate('task:street', 20, 'extra_street'))),
+            registered=caps, authorized=caps, enabled=caps, allow_spend=False, task_configs=SAFE_FREE_CONFIGS,
+        )
+        self.assertEqual(adv_safe.status, 'recommend_free')
+        self.assertEqual(adv_safe.next_step.key, 'task:gift')
 
 
 if __name__ == '__main__':
