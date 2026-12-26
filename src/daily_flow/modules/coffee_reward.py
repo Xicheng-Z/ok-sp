@@ -211,7 +211,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             check()
             if not allowed():
                 raise RuntimeError('咖啡领取次数或剩余行程无效')
-            if shared is not None and reward_budget.shared_resource(task, 'idle_trip') is not shared:
+            if shared is not None and (reward_budget.shared_resource(task, 'idle_trip') is not shared or shared.pending != token):
                 raise RuntimeError('咖啡领奖共享预算已变化')
 
         if shared is not None and not shared.begin(token, before.cost, balance=before.energy, authorized=budget):

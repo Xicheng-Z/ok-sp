@@ -1343,8 +1343,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if shared is not None and not shared.begin(token, limit, balance=baseline, authorized=remaining_authorization):
             raise RuntimeError(shared.blocked(limit, balance=baseline, authorized=remaining_authorization)
                                or '历练共享预算记录未建立，未提交领取')
+        def confirm_guard():
+            check_budget()
+            if shared is not None and (reward_budget.shared_resource(task, 'energy') is not shared
+                                       or shared.pending != token):
+                raise RuntimeError('共享精力预算已变化，已停止历练')
+
         receipt.submitted = True
-        native.click_client('training_confirm', view.point, check_budget)
+        native.click_client('training_confirm', view.point, confirm_guard)
         result = wait({'result'}, 14)
         if shared is not None and not shared.confirm_charge(token, limit, verified=True):
             raise RuntimeError('历练共享预算扣费未核验，不重试')
@@ -1509,7 +1515,11 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         raise RuntimeError('当前历练目标未适配，未执行')
     task.info_set(TARGET, target)
 
+    shared = reward_budget.shared_resource(task, 'energy') if direct_only else None
+
     def settings():
+        if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
+            raise RuntimeError('共享精力预算已变化，已停止历练')
         if (chosen() if chosen else training_options.selected(task.config, daily=direct_only)) != target:
             raise RuntimeError('历练目标已变化，本轮停止')
         if cost(task) != original_rate or authorized(task) != original_allow:
@@ -1530,14 +1540,14 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     if prepare:
         prepare(task, native, lease, journal, session.sample, session.guard)
     if original_allow:
-        shared = reward_budget.shared_resource(task, 'energy') if direct_only else None
         refill_policy = policy
         if shared is not None:
             # 不为共享额度以外的场次用药。
             runs = 0 if shared.pending or shared.journal_locked else min(policy.runs, shared.remaining // policy.cost)
             refill_policy = replace(policy, runs=runs)
         if refill_policy.runs:
-            energy_refill.before_training(task, native, journal, session.sample, session.guard, refill_policy, potions)
+            energy_refill.before_training(task, native, journal, session.sample, session.guard, refill_policy, potions,
+                                          shared_reserve=shared.reserve if shared is not None else 0)
     return run_rounds(policy, task, native, lease, journal, session.sample, session.guard, target=target,
                       receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe, measure_turn=session.measure_turn)
 

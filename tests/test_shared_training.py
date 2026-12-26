@@ -105,3 +105,32 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.assertFalse(self.receipt.verified)
         self.assertEqual(self.moves.count('training_enter'), 1)
+
+    def test_revoked_after_binding_never_presses_reward(self):
+        self.task.config.update({reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 60})
+        shared = self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+
+        def guard():
+            if shared.energy.pending:
+                self.task.config[reward_budget.ENERGY_LIMIT] = 0
+
+        with self.assertRaisesRegex(RuntimeError, '共享预算设置已变更'):
+            self.play(tr.Scene('list', (872, 458), 240), guard=guard,
+                      policy=tr.RunPolicy.read(self.task, daily=True))
+        self.assertNotIn('training_confirm', self.moves)
+        self.assertTrue(self.journal.has_pending())
+        self.assertTrue(shared.locked)
+
+    def test_reserve_must_not_waste_or_increase_refills(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        refill = tr.energy_refill
+        policy = tr.RunPolicy(60, 1, 60)
+        for balance, reserve, expected in ((0, 60, 0), (60, 60, 0), (0, 0, 1)):
+            task = SimpleNamespace(config={refill.LIMIT: 2}, sleep=Mock(), info_set=Mock())
+            with self.subTest(balance=balance, reserve=reserve), patch.object(refill, 'refill') as use:
+                refill.before_training(task, Mock(), Mock(), lambda: tr.Scene('list', (872, 458), balance),
+                                       Mock(), policy, shared_reserve=reserve)
+                self.assertEqual(use.call_count, expected)
+                if expected:
+                    self.assertEqual(use.call_args.args[-2], 1)

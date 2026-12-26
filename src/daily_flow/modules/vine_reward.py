@@ -468,7 +468,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if not enabled(count):
             detail = '点击前领奖授权或上限变化'
             raise RuntimeError('已关闭红藤领奖或预算变化')
-        if shared is not None and reward_budget.shared_resource(task, 'idle_trip') is not shared:
+        if shared is not None and (reward_budget.shared_resource(task, 'idle_trip') is not shared or shared.pending != token):
             raise RuntimeError('红藤领奖共享预算已变化')
         if isinstance(getattr(native, 'point', None), tuple) and not unchanged():
             detail = '点击前复核画面变化'
