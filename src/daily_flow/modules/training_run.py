@@ -11,24 +11,22 @@ from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
+from src.daily_flow.modules.training_reward_walk import walk_reward
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key)
+    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key, take_label)
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
 from src.daily_flow.template_match import Feature, unique_hit
+from src.daily_flow.modules.training_entry import ALLOW, RATE, SINGLE, DOUBLE, TrainingSkip, authorized, cost
 
 
-ALLOW = '允许消耗精力领奖'
-RATE = '领取倍率'
 RUNS = '连续挑战上限（场）'
 BUDGET = '本轮精力预算（0仅单场）'  # 已保存配置的键名，不改
 RESERVE = '预留精力（0不预留）'
 RESERVE_MAX = 240  # 历练余额读数的分母
-SINGLE = '单倍（30精力）'
-DOUBLE = '双倍（60精力）'
 NEEDS = tuple('training_'+key for key in (
     'heading', 'prep', 'book', 'go', 'target', 'exercise', 'route', 'map', 'travel',
     'clear1', 'reward_f', 'portal1', 'portal2',
@@ -75,10 +73,6 @@ class NearBudget:
     aim_divisor: int = NEAR_AIM_DIVISOR
     entries: int = 0
     handoffs: int = 0
-
-
-class TrainingSkip(RuntimeError):
-    """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
 
 class TargetUnavailable(TrainingSkip):
@@ -311,11 +305,6 @@ class RunPolicy:
         return count
 
 
-def cost(task):
-    rate = task.config.get(RATE)
-    return 30 if rate == SINGLE else 60 if rate == DOUBLE else None
-
-
 @dataclass(frozen=True)
 class CostEstimate:
     """运行前展示的消耗上限，不代表实际扣除。reason 非空时不作任何消费承诺。"""
@@ -370,10 +359,6 @@ def estimate(config, *, daily=False):
                             reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
     return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
                         reserve=policy.reserve, daily=daily)
-
-
-def authorized(task):
-    return task.config.get(ALLOW) is True and cost(task) is not None
 
 
 def locked_detail(frame, hit):
@@ -542,6 +527,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
                 words = read_region_words(frame, task, x-40, y+14, x+40, y+54)
                 distance = re.fullmatch(r'([0-9]{1,3})m', ''.join(words), re.IGNORECASE)
                 if distance:
+                    if int(distance[1]) >= 100:  # 同屏的远处任务也标着米数
+                        return Scene()
                     view = replace(view, reward_distance=int(distance[1]))
             except (RuntimeError, AttributeError):
                 pass  # 无距离读数时仍复核标记，不将未知判定为近点。
@@ -555,6 +542,30 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if locked_detail(frame, hit):
         return _difficulty(frame,task,hit,target,None)
     return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
+
+
+def wait_for_clock(hit):
+    """演出中也要看倒计时，避免提前去找奖励。"""
+    if hit('combat_clock', 870, 140, 999, 214, .74):
+        return '计时仍在，已松键等候战斗提示恢复'
+
+
+def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait):
+    """Submit one already validated choice; an unknown result keeps the pending record."""
+    token = journal.begin(plan)
+    if not token:
+        raise RuntimeError('未取得领取记录')
+    try:
+        check_budget()
+        receipt.submitted = True
+        submit()
+        result = wait({'result'}, 14)
+        journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
+        receipt.verified = True
+    except Exception:
+        journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
+        raise
+    return result
 
 
 def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None,
@@ -662,15 +673,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             raise RuntimeError('没有可执行的历练动作')
         task.sleep(.06)
 
-    turn_checked = measure_turn is None
+    calibrated = turn_rate.TURN.known if measure_turn is None else None
 
     def check_turn(check):
         """本场头一次要转视角前，站着核对转角。刚核对过返回 True：过了几秒，手上的画面旧了，要重新看过再决定转不转。"""
-        nonlocal turn_checked
-        if turn_checked:
+        nonlocal calibrated
+        if calibrated is not None:
             return False
-        turn_checked = True
-        measure_turn(check)
+        calibrated = bool(measure_turn(check))
         return True
 
     def search_limit(last, why=None):
@@ -708,7 +718,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     break
                 if fresh.page in candidates and _same_view(previous, fresh):
                     search.reason = f'连续两帧确认 {fresh.page}，交给接近流程'
-                    task.info_set('历练导航', f"累计补找 {search.turns} 次后确认新指引：{fresh.page}")
+                    task.info_set('历练导航', f'累计补找 {search.turns} 次后看到宝箱')
                     return fresh
                 if fresh.page not in candidates | fallback | {'unknown'}:
                     search.reason = f'离开战后画面：{fresh.page}'
@@ -828,7 +838,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         exit_reason = f'已交回转向 {near.handoffs} 次，目标仍反复离开近点'
                         break
                     near.handoffs += 1
-                    task.info_set('历练导航', f'{near.stage}：目标稳定变为 {fresh.page}，交回转向复核')
+                    task.info_set('历练导航', f'{near.stage}：宝箱已离开近处，重新对准')
                     return fresh
                 direction = same_target(fresh) if movement(fresh) else None
                 if direction:
@@ -1000,7 +1010,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         break
                     if fresh.page in routes and _same_view(previous, fresh):
                         search.reason = f'转向后原地重读，连续两帧确认 {fresh.page}'
-                        task.info_set('历练导航', f'转向后原地重读确认指引：{fresh.page}')
+                        task.info_set('历练导航', '转向后重新看到宝箱')
                         return fresh
                     if fresh.page not in routes | search_pages | {'unknown'}:
                         search.reason = f'重读时离开战后画面：{fresh.page}'
@@ -1276,7 +1286,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True, watch=training_combat_nav.recorder(task)))
+    task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
+                                          resume_wait=12, watch=training_combat_nav.recorder(task)))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
@@ -1288,7 +1299,20 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         # 每次重新看画面；方向只在稳定找到奖励提示后才交给接近流程。
         search.open_round('战后未见奖励标记')
         view = search_reward(view, reward_routes, 'right', initial=True)
-    view = approach(view, 'reward_walk', 'reward_prompt')
+
+    def check_walk():
+        check_budget()
+        journal.assert_clear()
+
+    marker = view.reward_marker or view.reward_edge
+    if marker:
+        check_walk()
+        check_turn(check_walk)
+    if marker and calibrated:
+        view = walk_reward(task, native, sample, check_walk, measure_turn, search, monotonic, marker)
+    else:
+        # 没量到转角时仍按原来的小步和上限逐次核对。
+        view = approach(view, 'reward_walk', 'reward_prompt')
     send(view, True)
     view = wait({'single','double'})
     if view.energy != baseline and regenerated(baseline, view.energy):
@@ -1310,19 +1334,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     check_budget()
     plan = ActionPlan('training','training_reward',desired,'training_confirm',
                       f'{target}，入场前精力 {baseline}，{label}标价 {limit}，核对历练成功及获得页面',mutating=True)
-    token = journal.begin(plan)
-    if not token:
-        raise RuntimeError('未取得领取记录')
-    try:
-        check_budget()
-        receipt.submitted = True
-        native.click_client('training_confirm', view.point, check_budget)
-        result = wait({'result'}, 14)
-        journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
-        receipt.verified = True
-    except Exception:
-        journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
-        raise
+    result = _confirm_reward(
+        journal, receipt, plan, label, check_budget=check_budget, wait=wait,
+        submit=lambda: native.click_client('training_confirm', view.point, check_budget),
+    )
     # 结算页读不到余额：预留生效或一键日常时不凭预计值原地续战，退回入口核实后再进。
     if retry_next and not reserve and baseline-limit >= limit and result.retry_point and result.retry_label_cost == 30:
         check_budget()
@@ -1387,7 +1402,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
         def picture():
             view, frame = sample(True, with_frame=True)
             return frame if view.page in (*TURNS, 'reward_world', 'reward_search_world', 'reward_walk', 'reward_adjacent') else None
-        turn_rate.ready(native, picture, check, task.sleep)
+        return turn_rate.ready(native, picture, check, task.sleep)
 
     def sample(reward=False, *, leaving=False, with_frame=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
@@ -1405,7 +1420,10 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             checked = True
 
         def hit(name,x,y,r,b,threshold=.90):
-            return unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),threshold)
+            point = unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),threshold)
+            if not point and reward and name == 'training_take' and plain_key():
+                return take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
+            return point
 
         def edge_hit(name,x,y,r,b,threshold):
             return unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),
@@ -1463,6 +1481,8 @@ def open_session(task, native, lease, *, target, settings, navigable=False):
             except Exception as exc:
                 turn_last = turn_pending = None
                 task.info_set('历练转向诊断', f'画面比对不可用（{type(exc).__name__}）')
+        if reward and (view.reward_marker or view.reward_edge):
+            view = replace(view, picture=frame)
         return (view, frame) if with_frame else view
 
     return SimpleNamespace(sample=sample, guard=guard, turn_probe=arm_turn_probe, measure_turn=measure_turn)

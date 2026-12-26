@@ -167,7 +167,7 @@ class ActionJournal:
         try:
             data = self.path.read_bytes()
             if _json_record_fields(VINE_SHOP, data)[3]:
-                self.archive_problem = '记录不是局内商店的升级或出售'
+                self.archive_problem = '记录不是局内商店的购买、出售或更换'
                 return False
             if expected is None or _digest(data) != expected:
                 self.archive_problem = '记录在开新局后出现或有变化'
@@ -258,7 +258,7 @@ class ActionJournal:
             detail = ActionJournal(self._root)._format_pending_detail()
             return f'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（{detail}）。'
         for record in records.values():
-            if not record.archivable:
+            if blocks_all_inputs(record):
                 return self._item_message(record)
         for record in records.values():
             if affects(record.kind, self.kind):
@@ -397,12 +397,20 @@ _SCOPES = {
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
+    'hotel_perks': '旅馆会员特权',
     **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
 }
 
 
 def affects(kind, module):
     return kind == module or any(kind in group and module in group for group in (_ENERGY, _TRIPS))
+
+
+def blocks_all_inputs(record) -> bool:
+    """只有可归档的已知分项记录才能单独限项。旧记录、异常保护及未知来源均阻止整轮。"""
+    kind = getattr(record, 'kind', record)  # 离线计划也接受已核对的分项名称。
+    return not (isinstance(kind, str) and kind in _SCOPES
+                and getattr(record, 'archivable', True) is True)
 
 
 _TRIP_TEXT = '锁定咖啡、红藤和刷狼人消耗空闲行程的领奖。免费刷关和出牌不受影响。'
@@ -420,9 +428,11 @@ _ACTION_CHECK = {
     'coffee:coffee_reward': '咖啡工坊领奖：查看空闲行程是否已扣减 4～20（按关卡）、奖励道具是否已到账。',
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
+    'hotel_perks:activate': '在旅馆大厅打开「会员特权」，核对特权是否已激活、会员印章是否按标价扣减。',
     'vine:vine_reward': '红藤秘弈整局结算领奖：查看结算页领奖按钮是否已变为已领取、空闲行程是否已扣减、奖励道具是否已到账。',
     'vine:shop_upgrade': '红藤秘弈局内商店升级：在本局商店查看该牌型等级是否已提升、秘密线索是否已扣减。',
     'vine:shop_sell': '红藤秘弈局内商店出售：在本局查看该牌是否已从库存移除、秘密线索是否已返还。',
+    'vine:shop_refresh': '红藤秘弈更换商品：查看桌边服务是否出现新商品、秘密线索是否按标价扣减。',
     'gift:gift_give': '每日送礼：打开送礼页，查看「今日可赠送」次数和背包里的礼物是否已减少。',
     'gift:gift_buy': '每日送礼购买：打开银河商港的「内幕交换」，查看古董币是否已减少、背包里的礼物是否已增加。',
     'street:street_reward': '自动刷狼人领奖：查看空闲行程是否已扣减 10 或 20、古董币是否已到账。',

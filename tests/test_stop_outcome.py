@@ -425,6 +425,17 @@ class CombatTests(RunCase):
 
 
 class HotelTests(RunCase):
+    def test_door_handoff_alerts_keep_their_text_level_and_duration(self):
+        from src import log_overlay
+        task = self.make('HotelTask')
+        with patch.object(log_overlay, 'alert') as alert:
+            task.show_hotel_handoff(waiting=True)
+            alert.assert_called_once_with(((log_overlay.WARN, '请手动走进下一扇门'),
+                                           (log_overlay.INFO, '进门后松手就接着打（最多等 3 分钟）')), 4.)
+            alert.reset_mock()
+            task.show_hotel_handoff(waiting=False)
+            alert.assert_called_once_with([(log_overlay.GOOD, '自动接着打了，键盘鼠标先别动')], 5.)
+
     def stay(self, scenes, error=None, info=None, settings=None, **options):
         """用 tests/test_hotel_flow.py 的画面替身，但从 HotelTask.run 进入真实 run_hotel。"""
         real = hotel.run_hotel
@@ -728,6 +739,24 @@ class TrainingSingleTests(Training):
         self.assertIn('自动历练 · 第 1 场领奖｜已提交待核验：', line)
         self.assertIn(CHECK_FIRST, line)
         self.assertEqual(self.shown[0].record, 'daily-pending-training.json')
+        self.assertTrue(self.journal.for_module('training').has_pending())
+
+    def test_claim_guard_refusal_after_record_before_click_is_unclear(self):
+        def before(task):
+            original_begin = ActionJournal.begin
+
+            def begin(journal, plan):
+                token = original_begin(journal, plan)
+                if plan.action_id == 'training_reward':
+                    task.config[tr.ALLOW] = False
+                return token
+
+            self.enterContext(patch.object(ActionJournal, 'begin', begin))
+
+        line = self.enter(self.play(), RuntimeError, before=before)
+        self.assertIn('提交结果不明', line)
+        self.assertNotIn('已提交', line)
+        self.assertEqual(self.game.claims, {})
         self.assertTrue(self.journal.for_module('training').has_pending())
 
     def test_claim_interrupted_during_the_click_is_unclear(self):
@@ -1314,6 +1343,7 @@ class KnownTextTests(unittest.TestCase):
         'daily_flow/modules/training_run.py': ('execute', 'run_rounds', 'run_training'),
         'daily_flow/modules/training_queue.py': (), 'daily_flow/modules/training_nav.py': (),
         'daily_flow/modules/training_return.py': (), 'daily_flow/modules/training_reward_search.py': (),
+        'daily_flow/modules/vine_wait.py': ('late_stop', '_hand_stop', '_timeout'),
         'daily_flow/modules/vine.py': (), 'daily_flow/modules/vine_nav.py': (), 'daily_flow/modules/vine_roles.py': (),
         'daily_flow/modules/vine_reward.py': (), 'daily_flow/modules/vine_shop.py': (), 'daily_flow/modules/vine_sale.py': (),
         'daily_flow/modules/coffee_reward.py': (), 'daily_flow/modules/marker_walk.py': (),
