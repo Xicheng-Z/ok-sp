@@ -1,6 +1,7 @@
 """旅馆特殊页与免费纪念品选择，识别补给商店、宝箱和退房提示。"""
 import re
 
+from src.daily_flow.modules.hotel_door import whole
 from src.daily_flow.modules.training_reward_vision import button_key, f_prompt
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.ocr import blank_hint
@@ -395,7 +396,7 @@ def phone_dialogue(frame, task, room, *, begun=False):
     """
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
-    counter = _read(frame, task, 36, 88, 213, 185)
+    counter = whole(_read(frame, task, 36, 88, 213, 185))
     number = f'{room[0]}/{room[1]}' if room else next((w for w in counter if re.fullmatch('[1-9][0-9]?/[1-9][0-9]?', w)), '')
     if sorted(counter) != sorted(('进度', number)):
         return None

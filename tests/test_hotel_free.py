@@ -20,6 +20,8 @@ from tests.test_daily_flow import FakeModule
 
 GOLD = (130, 190, 225)
 CELLS = {WEEKLY: (737, 503), POINTS: (350, 834)}
+PLATES = {'辉煌岁月': (1115, 947, 1350, 1011), '窃语与秘辛': (1416, 873, 1651, 937), '摩登时代': (1628, 772, 1863, 836)}
+KEYS = {'辉煌岁月': (1080, 981), '窃语与秘辛': (1381, 907), '摩登时代': (1593, 806)}  # 牌子左边的钥匙牌
 
 
 class LobbyTests(unittest.TestCase):
@@ -29,16 +31,17 @@ class LobbyTests(unittest.TestCase):
         self.task = NS(config={}, sleep=lambda n: None)
         self.native = NS(point=None, click_client=self.click)
         self.here, self.dots, self.actions = 'lobby', set(), []
+        self.level = '辉煌岁月'
         self.mode, self.popups, self.hint, self.flash = '', 0, '点击空白区域关闭', 0
         self.enterContext(patch.object(hotel_entry, '_text', self.text))
         self.enterContext(patch.object(free, '_text', self.text))
 
     def text(self, frame, task, box):
         if self.here == 'level':
-            return {free.HEADER: '希尔伯特旅馆辉煌岁月层级', (1430, 97, 1650, 138): '辉煌岁月层级',
+            return {free.HEADER: f'希尔伯特旅馆{self.level}层级', (1430, 97, 1650, 138): self.level+'层级',
                     (1539, 953, 1742, 1026): '登记入住'}.get(box, '')
         if self.here == 'lobby':
-            return {free.HEADER: '希尔伯特旅馆', (1115, 947, 1350, 1011): '辉煌岁月层级',
+            return {free.HEADER: '希尔伯特旅馆', **{plate: name+'层级' for name, plate in PLATES.items()},
                     (72, 285, 235, 356): '每周报酬', (69, 385, 185, 436): 'Lv.7'}.get(box, '')
         if self.here == 'got':
             return {free.gift_ui.GOT_AREA: '已获得', free.gift_ui.GOT_HINT_AREA: self.hint}.get(box, '')
@@ -91,9 +94,9 @@ class LobbyTests(unittest.TestCase):
         if point == free.CORNER:
             self.assertIn(self.here, ('level', WEEKLY, POINTS))
             self.here = 'lobby'
-        elif point == (1080, 981):
+        elif point in KEYS.values():
             self.assertEqual(self.here, 'lobby')
-            self.here = 'level'
+            self.here, self.level = 'level', next(name for name in KEYS if KEYS[name] == point)
         elif self.here == 'lobby':
             self.kind = {(130, 315): WEEKLY, (110, 420): POINTS}[point]
             self.assertIn(self.kind, self.dots)
@@ -179,9 +182,18 @@ class LobbyTests(unittest.TestCase):
         self.assertLess(self.actions[-1][0], 1115)
 
     def test_nothing_returns_to_the_original_level(self):
-        self.here = 'level'
-        self.collect()
-        self.assertEqual(self.actions, [free.CORNER, (1080, 981)])
+        for self.level, point in KEYS.items():
+            level = self.level
+            with self.subTest(level):
+                self.actions.clear()
+                self.here = 'level'
+                self.assertNotIn('未确认', self.collect())
+                self.assertEqual(self.actions, [free.CORNER, point])
+                self.assertEqual((self.here, self.level), ('level', level))
+
+    def test_another_page_with_a_back_arrow_is_not_a_level_page(self):
+        self.here = POINTS
+        self.assertIsNone(free._difficulty(self.read(), self.task))
 
     def test_one_or_both_and_two_popups(self):
         for items in ((WEEKLY,), (POINTS,), (WEEKLY, POINTS)):

@@ -5,7 +5,7 @@ from pathlib import Path
 from src.config import config_from_env
 
 
-def create_app(config):
+def create_app(config, close=None):
     from pyappify import is_package_install
     if (not is_package_install() and not Path('.git').exists()
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
@@ -40,7 +40,11 @@ def create_app(config):
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
-    app = OK(config)
+    if close is None:
+        app = OK(config)
+    else:
+        from src.startup import create
+        app = create(OK, config, close)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
@@ -145,7 +149,7 @@ def _consume_flag(argv, flag):
     return found
 
 
-def main():
+def main(close=None):
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
     if pyappify.is_package_install():
@@ -186,12 +190,23 @@ def main():
                 tasks = config['onetime_tasks']
                 tasks.insert(len(tasks) if combat or activities else 0, ['src.tasks.LauncherTask', 'LauncherTask'])
     if config:
-        create_app(config).start()
+        create_app(config, close).start()
+
+
+def launch():
+    # 在消费参数前分流。路径不支持时，框架会直接显示错误窗口。
+    folder = Path(__file__).resolve().parent
+    if (sys.platform == 'win32' and len(sys.argv) == 1 and not os.getenv('OK_SP_GAME_EXE', '').strip()
+            and str(folder).isascii()):
+        from src.startup import desktop
+        desktop(main, folder)
+    else:
+        main()
 
 
 if __name__ == '__main__':
     try:
-        main()
+        launch()
     except Exception as exc:
         import ctypes
         import traceback

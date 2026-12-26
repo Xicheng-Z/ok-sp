@@ -1200,5 +1200,7 @@ def patches():
         (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
         (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),
         (LogPage, 'showEvent', file_updates), (DiagnosisPage, 'showEvent', file_updates)]
+    from src.look import settings
+    more, later = settings.patches()
     more_change, more_after = popups.patches()
-    return change + more_change, after + more_after
+    return change + more + more_change, after + later + more_after

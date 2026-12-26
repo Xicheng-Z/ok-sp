@@ -19,6 +19,7 @@ from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
+from src.daily_flow.key_runtime import one_action
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -209,6 +210,7 @@ class WindowIdentity:
 class ChildInputBase:
     """Shared guarded primitives; mixin is used by plain and estate drivers."""
     is_child_session = True
+    acting = False  # 正在做一次输入，由 one_action 记
 
     def __init__(self, adapter, *, estate=False):
         self._switch_seq = _switch_seq()  # 之后只要切换过，即使切回来，这个驱动也不再发送
@@ -433,6 +435,11 @@ class ChildInputBase:
     def held_names(self):
         return sorted(self._held_keys | self._held_buttons)
 
+    @property
+    def busy(self):
+        """约定见 LiveInput.busy。有人在子会话里按着键时，动手前的核对本来就会停下。"""
+        return self.acting or bool(self.held_names())
+
     def release_all(self, suppress=False, *, retry_stalled=False):
         errors = []
         with self._lock:
@@ -645,6 +652,7 @@ class ChildInputBase:
             return lambda x, y: 0 <= x < 1920 and 0 <= y < 1080
         return None
 
+    @one_action
     def send_reward_esc(self, guard):
         self.point = None
         guard()
@@ -660,6 +668,7 @@ class ChildInputBase:
             raise RuntimeError("日常目标超出允许区域")
         self.click_client(action, point, guard)
 
+    @one_action
     def click_client(self, action, point, guard, *, once=None):
         """once 是包住最后一次按下的上下文管理器：全部核验通过后才进入，用来在发送前登记只能点一次的操作。"""
         x, y = point
@@ -698,6 +707,7 @@ class ChildInputBase:
                 self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
         return True
 
+    @one_action
     def training_turn(self, direction, guard, *, divisor=1):
         step = training_units(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
@@ -705,6 +715,7 @@ class ChildInputBase:
         turn(self, round(step / divisor), guard)
         return "turned"
 
+    @one_action
     def center_cursor(self, units, guard):
         """约定见 LiveInput.center_cursor。"""
         x, y = self.size[0] // 2, self.size[1] // 2
@@ -717,6 +728,7 @@ class ChildInputBase:
             if not self._probe(x + units, y).get("point_clear"):
                 raise RuntimeError("子会话转向落点被遮挡，未调整视角")
 
+    @one_action
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
         with self._guarded():
@@ -811,6 +823,7 @@ class ChildInputBase:
             self._require_front(probe, check_blocked=True)
             return set(probe.get("down") or [])
 
+    @one_action
     def view_turn(self, units, guard):
         """发一次横移转视角，约定见 LiveInput.view_turn。"""
         check_view_turn(units, self.size)
@@ -825,6 +838,7 @@ class ChildInputBase:
             self._call("move_relative", dx=units, dy=0)
             self._call("move", x=x, y=y)
 
+    @one_action
     def run(self, keys, seconds, guard, release_when):
         """按住方向键跑，约定见 LiveInput.run。"""
         check_run(keys, seconds, release_when)
@@ -850,6 +864,7 @@ class ChildInputBase:
             raise RuntimeError("不支持的操作")
         self._guarded_activity_keys(keys, seconds, guard, release_when)
 
+    @one_action
     def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
         guard()

@@ -7,6 +7,7 @@ from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
+from src.daily_flow import mode_prompt
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, map_travel, qte, story
@@ -174,11 +175,16 @@ class CombatAssist(FightAssist, CombatTask):
 
     def seen(self, frame):
         from types import SimpleNamespace
+        if not self.wants_background() and mode_prompt.cancel_button(frame, self):
+            return True
         only = SimpleNamespace(config={combat.SINGLE: self.config.get(combat.SINGLE)})
         hit = combat.frame_hit(frame, self.executor.feature_set)
         return combat.Player(untimed=True).step(frame, only, hit)['page'] == 'combat'
 
     def engage(self, native, lease):
+        if mode_prompt.cancel_button(self.picture(), self):     # 没在战斗时弹出来的：取新画面时会关掉它，接着等
+            self.next_frame()
+            return
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', '看到战斗，接手')
