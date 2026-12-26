@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from time import monotonic, sleep
 
 from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.key_vision import hud_key
@@ -179,7 +180,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
 
 
 def _play(task, native, lease, journal, mode, player_cls, templates, controls):
-    from src.daily_flow.modules import activity_nav
+    activity = ACTIVITIES[mode]
     idle_clear = mode == 'coffee' and getattr(task, 'idle_clear', False) is True
     started = monotonic()
     time_limit = int(task.config['总超时（秒）'])
@@ -220,8 +221,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             return f'领取次数须为 0 到 {max_count} 的整数'
         return '领取次数须为 0 到 10 的整数'
     if count:
-        from src.daily_flow.modules import coffee_reward, vine_reward, riding_reward
-        reward = {'coffee': coffee_reward, 'vine': vine_reward, 'riding': riding_reward}[mode]
+        reward = activity.load_reward()
         task.info_set('本轮行程上限', count * reward.COST)
     reward_checked = False
     entered_coffee = False
@@ -650,6 +650,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.sleep(.3)
             continue
         if starting and page == 'unknown' and not state.get('reason') and not state.get('gap'):
+            from src.daily_flow.modules import activity_nav
             first = activity_nav.observe(mode, frame, task, nav_matcher(frame))
             if first:
                 status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, nav_matcher)

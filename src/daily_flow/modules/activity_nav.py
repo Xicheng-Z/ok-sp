@@ -1,18 +1,31 @@
 """从大世界、主菜单或活动现场开始。每次只接受当前帧确认的下一步。"""
+from collections.abc import Mapping
 from time import monotonic
 
-from src.daily_flow.modules import coffee_nav, riding_nav, vine_nav
+from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud
 
-ROUTES = {'coffee': coffee_nav, 'vine': vine_nav, 'riding': riding_nav}
-CARDS = {'coffee': (100, 723, 274, 850), 'riding': (380, 723, 598, 850),
-         'vine': (695, 723, 887, 850)}
+
+class _Routes(Mapping):
+    """保留 ROUTES[mode] 及回放工具的映射接口，取值时才加载对应的导航。"""
+
+    def __getitem__(self, mode):
+        return ACTIVITIES[mode].load_navigation()
+
+    def __iter__(self):
+        return iter(ACTIVITIES)
+
+    def __len__(self):
+        return len(ACTIVITIES)
+
+
+ROUTES = _Routes()
 # 底部文字只确认活动名称，交互目标限定在同列图案内。
-CARD_ART = {'coffee': (98, 441, 308, 646), 'riding': (392, 424, 590, 633),
-            'vine': (689, 428, 882, 641)}
+CARDS = {mode: activity.card for mode, activity in ACTIVITIES.items()}
+CARD_ART = {mode: activity.art for mode, activity in ACTIVITIES.items()}
 AREAS = {'city': (370, 544, 534, 646), 'hub': (850, 324, 1066, 491)}
 LABELS = {'menu': '打开主菜单', 'city': '城中动向', 'hub': '万能事务',
-          'coffee': '咖啡工坊', 'vine': '红藤秘弈', 'riding': '皇家骑术竞技赛',
+          **{mode: activity.label for mode, activity in ACTIVITIES.items()},
           'course': '白日大道教堂北区', 'travel': '快速移动', 'approach': '靠近活动',
           'align': '对正咖啡柜台',
           'near': '靠近接待员', 'interact': '进入红藤秘弈', 'talk': '与接待员对话',
@@ -53,12 +66,11 @@ def observe(mode, frame, task, hit, local_only=False):
 def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
     if not first or first[0] == 'ready':
         return
+    activity = ACTIVITIES[mode]
     route = ROUTES[mode]
     if first[0] in ('menu', 'city', 'hub', mode):
         needed = (*route.NEEDS, 'activity_'+mode, 'activity_'+mode+'_art',
-                  'activity_hub', 'activity_city', 'hud_h')
-        if mode == 'coffee':
-            needed += ('coffee_enter_hint', 'coffee_enter_key')
+                  'activity_hub', 'activity_city', 'hud_h', *activity.extra_templates)
         if not all(task.executor.feature_set.feature_exists('sp_auto_'+k) for k in needed):
             return '活动导航模板不完整，请从活动现场启动'
     # 支持从链路中途接手。第一次操作之后不能跳过必要的页面确认。
@@ -68,12 +80,12 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                  'approach': ('approach', 'interact', 'ready'), 'near': ('near', 'talk'),
                  'interact': ('ready',), 'talk': ('join',), 'join': ('ready',)}
     align = None
-    if mode == 'coffee':
+    if activity.align:
         # 咖啡工坊落地后可能未正对柜台：先按同一柜台的位置横移纠偏，对正后再前进。
         following.update(travel=following['travel']+('align',),
                          approach=following['approach']+('align',),
                          align=('align', 'approach', 'ready'))
-        align = coffee_nav.Aligner()
+        align = route.Aligner()
     last, previous, moved = None, first, 0
     start = monotonic()
     while True:
@@ -98,7 +110,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             return
         # 动画时位置可能微移。只在连续两帧一致后派发一次，移动每段都需新证据。
         # 咖啡纠偏容许同一柜台 1–几像素的识别抖动；判断进展用最新一帧的位置。
-        if not (current == previous or align and coffee_nav.steady(previous, current)):
+        if not (current == previous or align and route.steady(previous, current)):
             previous = current
             continue
         problem = align and align.check(key, target, monotonic())
@@ -109,7 +121,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         if key == 'menu' and target == 'esc':
             native.send_reward_esc(guard)
         elif key in ('approach', 'near') and target == 'w':
-            if moved >= (12 if mode == 'vine' else 8):
+            if moved >= activity.forward_limit:
                 return '未找到活动交互提示，已停止前进'
             native.activity_keys(('w',), .12, lambda: guard(holding=True))
             moved += 1
