@@ -269,6 +269,26 @@ class NoClaimTests(SharesCase):
         self.assertEqual(game.keys, ['skip_reward'])
         self.assert_nothing_spent(game)
 
+    def test_repeat_limits_and_changes_before_direct_free_retry(self):
+        for invalid in (31, -1, True, '1'):
+            game = Settlement(self.journal, START, **LAST, 末关额外次数=invalid).play()
+            self.assertEqual(game.keys, [])
+            self.assertIn('末关额外次数', game.result)
+        free = Page(*row('30'))
+        free.marks = dict(items=.95, exit_free=.95, again2=.95)
+        game = Settlement(self.journal, [*START, free, 'challenge'], **LAST, 末关额外次数=1)
+        click = game.native.click_client
+
+        def change(key, point, guard):
+            if key == 'activity_result':
+                game.config['末关额外次数'] = 0
+            click(key, point, guard)
+
+        game.native.click_client = change
+        game.play()
+        self.assertEqual(game.keys, START)
+        self.assertIn('设置已变更', game.result)
+
     def test_last_stage_or_no_advance_stops_with_the_reading(self):
         for settings, why in ((ONLY, '未开启「通关后进入下一关」'), (LAST, '已标记末关')):
             for quantity, fee in (('15/15', '消耗:75'), ('8/8', '消耗:40'), ('3/15', '消耗:5'), ('15/15', None)):

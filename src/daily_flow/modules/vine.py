@@ -195,7 +195,7 @@ def _result(frame, task, hit, *, repeat=False, skipped=False):
                 again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
                 if not again or not 1150 <= again[0] <= 1260:
                     return {'page': 'transition'}
-                return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': True}
+                return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': True, 'repeat': True}
             if action == 'exit':
                 return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
             if not action and seen and not seen[0].agrees:

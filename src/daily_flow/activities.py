@@ -192,6 +192,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         idle_mode = task.config.get('消耗模式', '全部')
         repeats, marked_last, advance = 0, False, False
     else:
+        if mode == 'vine' and (type(task.config.get('末关额外次数')) is not int
+                               or not 0 <= task.config['末关额外次数'] <= 30):
+            return '末关额外次数须为 0 到 30 的整数'
         repeats = int(task.config['末关额外次数'])
         marked_last = task.config['当前关为末关'] is True
         advance = task.config['通关后进入下一关'] is True
@@ -439,7 +442,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             idle, idle_tick = idle + min(tick-idle_tick, VINE_STALL_STEP), tick
             if idle >= VINE_STALL_SECONDS:
                 raise vine_stop(f'牌局停滞：累计 {idle:.0f} 秒没有新进展（停滞上限 {VINE_STALL_SECONDS} 秒）')
-            player.free_repeat = not count and marked_last and played and 0 < repeats <= repeat_limit <= 30
+            player.free_repeat = not count and marked_last and played and repeats > 0
             player.read_pass = read_pass
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
