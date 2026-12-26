@@ -47,6 +47,12 @@ class HotelEntryTests(unittest.TestCase):
                 self.words.update({key: 'F', (49,111,160,187): '进度1/12', (50,238,370,276): LAYER+'难度III'})
                 self.assertEqual(self.read(), ('第一房开启战斗', 'f') if starts else None)
 
+    def test_start_line_with_the_hook_prompt_floating_beside_it(self):
+        self.words[72,287,365,328] = '与目标交互后开启战斗F'
+        self.assertFalse(entry.start_waiting(self.frame, self.task, False))
+        self.words[72,287,294,328] = '与目标交互后开启战斗'
+        self.assertTrue(entry.start_waiting(self.frame, self.task, False))
+
     def test_lobby_requires_hotel_layer_and_weekly_context(self):
         self.words[(100,29,297,98)] = entry.HOTEL
         self.words[(1115,947,1350,1011)] = LAYER
@@ -127,6 +133,39 @@ class HotelEntryTests(unittest.TestCase):
             if gamma not in (.6, 1.5) or action is not None:
                 self.assertEqual(action, ('续订客房', (1742,988)), (width, gamma))
 
+    def colored_slots(self, selected, highest):
+        self.registration(selected, highest)
+        for i, x in enumerate(difficulty.CENTERS[:highest+1]):
+            stripe, glow = ((160,125,60), (80,60,25)) if i == selected else ((70,60,40), (26,20,18))
+            if i >= 3:  # 红底档和蓝底档亮度相同，蓝色分量不同。
+                stripe, glow = stripe[::-1], glow[::-1]
+            self.frame[1001:1009,x-25:x+139] = stripe
+            self.frame[1009:1017,x-25:x+125] = glow
+
+    def check_slots_at_each_size(self, expected):
+        for width in (1280, 1920, 2560, 3840):
+            with self.subTest(expected=expected, width=width):
+                raw = cv2.resize(self.frame, (width, width*9//16), interpolation=cv2.INTER_AREA)
+                self.assertEqual(difficulty.read_slots(normalize_frame(raw)), expected)
+
+    def test_colored_slots_with_each_unlock_limit(self):
+        for j, highest in enumerate(difficulty.TIERS):
+            for i, selected in enumerate(difficulty.TIERS[:j+1]):
+                self.colored_slots(i, j)
+                self.check_slots_at_each_size((selected, highest))
+
+    def test_two_lit_slots_with_different_colors_or_brightness(self):
+        self.colored_slots(0, 3)
+        x = difficulty.CENTERS[3]
+        self.frame[1001:1009,x-25:x+139] = (60,125,160)
+        self.frame[1009:1017,x-25:x+125] = (25,60,80)
+        self.check_slots_at_each_size(None)
+
+        self.registration(0, 1)
+        self.frame[1003:1006,383:503] = 145
+        self.frame[1009:1017,358:508,0] = 49
+        self.check_slots_at_each_size(None)
+
     def test_ambiguous_slots_never_select_a_tier(self):
         for case in ('其他页面', '缺锁', '解锁不连续', '两档发光', '只有底边发亮'):
             self.registration(2)
@@ -203,9 +242,10 @@ class HotelEntryTests(unittest.TestCase):
         for name in difficulty.LEVELS:
             titles = {(100,29,297,98): entry.HOTEL+name+'层级', (1430,97,1650,138): name+'层级'}
             with self.subTest(name):
-                self.registration()
+                self.colored_slots(0, 3)
                 self.words.update(titles)
                 self.assertEqual(entry.page_level(self.frame, self.task), name)
+                self.assertEqual(entry.renew_tier(self.frame, self.task), 'I')
                 self.assertEqual(self.read(), ('登记入住难度I', (1518,988)))
                 self.assertTrue(entry.outside_run(self.frame, self.task, lambda *a, **k: None))
                 self.words[(1539,953,1742,1026)] = '配置阵容'
