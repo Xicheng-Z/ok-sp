@@ -22,7 +22,7 @@ class ReconnectTests(unittest.TestCase):
         old = live.Window(10, 101, 1., 'C:\\Game\\'+live.GAME_EXE, 'SilverPalace  ', live.GAME_CLASS, (1920,1080))
         self.old = old
         self.current = replace(old, hwnd=20, pid=202, started=2.)
-        self.win = SimpleNamespace(hwnd=20,top_hwnd=20,top_offset_x=0,top_offset_y=0)
+        self.win = SimpleNamespace(visible_monitors=[], hwnd=20,top_hwnd=20,top_offset_x=0,top_offset_y=0)
         self.capture = SimpleNamespace(hwnd_window=self.win, capture_hwnd=20)
         self.candidates = [(20, old.title, live.GAME_EXE, old.path)]
         self.enterContext(patch.object(live,'_selected',old))
@@ -121,7 +121,7 @@ class ReconnectTests(unittest.TestCase):
         self.activate.assert_not_called()
 
     def test_reconnect_only_before_first_module(self):
-        adapter = windows.地产前台键鼠(self.capture,self.win)
+        adapter = windows.SPInteraction(self.capture,self.win)
         with patch.object(og,'executor',SimpleNamespace(is_executor_thread=lambda: True)), \
              patch.object(live,'LiveInput') as create, \
              patch('src.estate_input.EstateInput') as estate:
@@ -161,7 +161,7 @@ class ReconnectTests(unittest.TestCase):
                 live.LiveInput(self.capture, refresh=False)
 
     def test_new_input_refreshes_missing_capture_and_writes_back(self):
-        adapter = windows.地产前台键鼠(None, None)
+        adapter = windows.SPInteraction(None, SimpleNamespace(visible_monitors=[]))
         fresh = SimpleNamespace(hwnd_window=self.win, capture_hwnd=20)
         with patch.object(og, 'executor', SimpleNamespace(is_executor_thread=lambda: True)), \
              patch.object(windows, 'ensure_capture', return_value=fresh) as ensure, \

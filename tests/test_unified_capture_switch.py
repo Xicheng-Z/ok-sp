@@ -28,13 +28,13 @@ class UnifiedCaptureTests(unittest.TestCase):
 
     def test_child_entry_offers_both_and_pairs_the_input(self):
         config = windows.connect_child_session()
-        dm = self.manager(config, capture='WGC')
+        dm = self.manager(config, capture='WGC', interaction='地产前台键鼠')
         self.assertEqual(dm.available_capture_methods(), ['WGC', 'ChildSession'])
-        self.assertEqual(dm.available_interaction_methods(), ['地产前台键鼠'])
+        self.assertEqual(dm.available_interaction_methods(), ['SPInteraction'])
         dm.set_capture('ChildSession')
         self.assertEqual(dm.available_interaction_methods(), ['ChildSession'])
         dm.set_capture('WGC')
-        self.assertIs(dm.win_interaction_class, windows.地产前台键鼠)
+        self.assertIs(dm.win_interaction_class, windows.SPInteraction)
 
     def test_default_launch_never_shows_or_loads_the_child_session(self):
         """包括上次用 --child-session 时保存了 ChildSession 的情况。"""
@@ -45,16 +45,16 @@ class UnifiedCaptureTests(unittest.TestCase):
             dm = self.use(self.manager(config, capture='ChildSession', interaction='ChildSession'))
             self.assertEqual(dm.available_capture_methods(), ['WGC'])
             self.assertEqual(dm.get_preferred_capture(), 'WGC')
-            self.assertEqual(dm.get_preferred_interaction(), '地产前台键鼠')
-            self.assertIs(dm.win_interaction_class, windows.地产前台键鼠)
+            self.assertEqual(dm.get_preferred_interaction(), 'SPInteraction')
+            self.assertIs(dm.win_interaction_class, windows.SPInteraction)
             self.assertFalse(dm.uses_child_session())
             self.assertFalse(windows._use_child_backend(dm))
             driver = Mock()
-            self.assertIs(windows.地产前台键鼠(None)._new_input(driver), driver.return_value)
+            self.assertIs(windows.SPInteraction(None, dm.hwnd_window)._new_input(driver), driver.return_value)
 
     def test_host_input_is_blocked_while_the_child_session_is_used_or_failed(self):
         dm = self.use(self.manager(windows.connect_child_session(), capture='ChildSession'))
-        host = windows.地产前台键鼠(None)
+        host = windows.SPInteraction(None, dm.hwnd_window)
         late = estate_live.LiveInput.__new__(estate_live.LiveInput)  # 切换前创建的驱动
         late.capture, late.hwnd_window = SimpleNamespace(capture_hwnd=0), None
         late.check_window, late.target = Mock(), 101

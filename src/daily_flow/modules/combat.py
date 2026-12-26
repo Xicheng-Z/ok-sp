@@ -726,6 +726,11 @@ class CursorCovered(WindowTemporarilyBlocked):
     """光标处被其他窗口遮挡，尚未按下或已松开。只有它进入战斗内的有限复核，失焦仍直接停止。"""
 
 
+def win32_foreground(native):
+    import win32gui
+    return win32gui.GetForegroundWindow() == native.target
+
+
 def _cursor_covered(native):
     # 子会话由自身检查光标处窗口，不在宿主侧读取。
     if getattr(native, 'is_child_session', False):
@@ -760,26 +765,27 @@ def _controller(native, guard, on_attempt=None):
         native._wait_keys_clear(guard)
     else:
         native.clickable()
-    if getattr(native, 'is_child_session', False):
-        def child_controller(button):
+    if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
+        def session_controller(button):
             pair = native._key_controller(button)
             guard()
             if on_attempt:
                 on_attempt()
             return pair
-        native.manual_keys_pressed()
-        return child_controller
+        if getattr(native, 'is_child_session', False):
+            native.manual_keys_pressed()
+        elif win32_foreground(native):
+            _check_manual_skills(guard)
+        return session_controller
     import win32gui
     _check_manual_skills(guard)
     def controller(button):
+        pair = native._key_controller(button)
         if button not in ('left', 'right', 'middle'):
             if _cursor_covered(native):
                 raise CursorCovered('鼠标所在位置被其他窗口遮挡')
-            pair = native._key_controller(button)
         else:
-            from pynput import mouse
             import time
-            pair = mouse.Controller(), native.get_mouse_button(button)
             for attempt in range(4):
                 pos = win32gui.GetCursorPos()
                 x, y = win32gui.ScreenToClient(native.target, pos)
@@ -989,7 +995,8 @@ def run_combat(task, native, lease, journal, *, training=False, player=None, all
         while True:
             guard()
             native.clickable()
-            if not getattr(native, 'is_child_session', False):
+            if not getattr(native, 'is_child_session', False) and (
+                    not getattr(native, 'is_background', False) or win32_foreground(native)):
                 _check_manual_skills(guard)
             left = end - monotonic()
             if left <= 0:

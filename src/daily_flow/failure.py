@@ -263,6 +263,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'按下 F10，停止本次前台操作|窗口失焦时检测到手动按键或鼠标，停止输入|检测到按键或鼠标(?:持续)?按下，停止输入'
      r'|光标偏移，停止点击|检测到手动按键，停止活动输入|用户接管或手动停止', _T, None, ''),
     (r'活动已暂停，停止按键', _T, '任务已暂停', ''),
+    (r'任务或会话已切换，停止输入', _T, None, ''),
     (r'窗口失焦或用户接管，未(?:补)?按 Esc 返回', _S, None, _ACTIONS[Kind.FOCUS]),
     (r'所选窗口已关闭、隐藏或最小化', _S, None, RECONNECT),
     (r'窗口、进程或客户区发生变化，已停止输入|WGC 截图目标已切换，停止本次前台操作|坐标不一致', _S, None, RECONNECT),

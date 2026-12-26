@@ -89,7 +89,7 @@ def fake_manager(config):
                          _temp_capture=None, config={"capture": "WGC"}, handler=Mock(), do_start=Mock(),
                          get_exe_path=lambda device: None)
     dm.get_preferred_capture = dm._active_capture = lambda: dm.config["capture"]
-    dm._active_interaction = lambda: "地产前台键鼠"
+    dm._active_interaction = lambda: "SPInteraction"
     dm.set_capture = lambda capture: dm.config.update(capture=capture)
     dm.set_interaction = Mock()
     return dm
@@ -114,9 +114,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         full = connect_child_session()
         self.assertIn("child_session", full)
         self.assertTrue(full["windows"]["start_exe"])
-        from src.windows import 地产前台键鼠
+        from src.windows import SPInteraction
         self.assertEqual(full["windows"]["capture_method"], ["WGC"])
-        self.assertEqual(full["windows"]["interaction"], [地产前台键鼠])
+        self.assertEqual(full["windows"]["interaction"], [SPInteraction])
         self.assertIn(["src.tasks.DailyUnifiedTask", "DailyUnifiedTask"], full["onetime_tasks"])
         self.assertNotIn(["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
 

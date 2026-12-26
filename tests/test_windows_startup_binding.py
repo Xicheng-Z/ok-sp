@@ -46,7 +46,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
             self.assertEqual(config["windows"]["hwnd_class"], GAME_CLASS)
             self.assertIs(config["windows"]["title"], GAME_TITLE_RE)
             self.assertEqual(config["windows"]["capture_method"], ["WGC"])
-            self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠])
+            self.assertEqual(config["windows"]["interaction"], [windows.SPInteraction])
             self.assertFalse(config["windows"]["start_exe"])
             self.assertTrue(config["oksp_start_from_ui"])
             self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])

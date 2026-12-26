@@ -59,9 +59,9 @@ class Assist(TriggerTask):
         hwnd = getattr(window, 'hwnd', 0)
         return bool(hwnd and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd))
 
-    def acquire_input(self):
+    def acquire_input(self, lease):
         if self.wants_background():
-            return self.executor.interaction.background_input()
+            return self.executor.interaction.background_input(lease)
         return self.executor.interaction.foreground_input()
 
     def picture(self):
@@ -102,7 +102,7 @@ class Assist(TriggerTask):
             with acquire_window_lease() as lease:
                 if self.rebind or not self._bound:
                     self.executor.interaction.on_run()  # OK 只替普通任务调用；不调就不会绑定游戏窗口
-                native = self.acquire_input()
+                native = self.acquire_input(lease)
                 self._bound = True
                 try:
                     result = self.engage(native, lease)

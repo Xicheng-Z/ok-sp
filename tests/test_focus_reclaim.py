@@ -256,9 +256,9 @@ class FocusReclaimTests(unittest.TestCase):
 
         for mode in (True, False):
             obj = object.__new__(estate_live.LiveInput)
+            obj.is_background = mode
             obj.target = 100
             obj.size = (1920, 1080)
-            obj.is_background = mode
             obj.identity = None
             obj.point = None
             obj.hwnd_window = SimpleNamespace(hwnd=100, top_hwnd=100, top_offset_x=0, top_offset_y=0)

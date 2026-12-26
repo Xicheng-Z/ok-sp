@@ -25,6 +25,7 @@ class TrainingScrollTests(unittest.TestCase):
         self.enterContext(patch('ok.device.interaction_methods.pynput.time', SimpleNamespace(sleep=lambda _: None)))
         window = SimpleNamespace(hwnd=42, top_hwnd=42, top_offset_x=0, top_offset_y=0)
         native = self.native = live.LiveInput.__new__(live.LiveInput)
+        native.interaction = self.mouse.messages
         native.target = 42
         native.identity = object()
         native.size = (1920, 1080)
@@ -47,25 +48,25 @@ class TrainingScrollTests(unittest.TestCase):
     def test_native_scroll_is_single_down_not_click(self):
         self.native.training_scroll(self.point, self.guard)
         self.assertEqual(self.mouse.position, (1410, 797))
-        self.mouse.scroll.assert_called_once_with(0, -1)
-        self.mouse.press.assert_not_called()
+        self.mouse.messages.scroll.assert_called_once_with(1160, 672, -1, binding=self.native)
+        self.mouse.messages.click.assert_not_called()
         self.mouse.click.assert_not_called()
         self.assertIsNone(self.native.point)
         self.assertEqual(self.guard.call_count, 2)
         with self.assertRaisesRegex(RuntimeError, '不重复'):
             self.native.training_scroll(self.point, self.guard)
-        self.mouse.scroll.assert_called_once()
+        self.mouse.messages.scroll.assert_called_once()
 
     def test_hotel_scroll_checks_every_tick_and_aborts_on_page_change(self):
         self.assertEqual(self.native.hotel_scroll(self.guard, 3, Mock(side_effect=[True, True, False])), 2)
         self.assertEqual(self.mouse.position, (440, 865))
-        self.assertEqual(self.mouse.scroll.call_count, 2)
+        self.assertEqual(self.mouse.messages.scroll.call_count, 2)
         self.assertIsNone(self.native.point)
         self.assertFalse(self.native._training_scrolled)
-        self.mouse.scroll.side_effect = lambda *_: setattr(self.focus, 'return_value', 99)
+        self.mouse.messages.scroll.side_effect = lambda *args, **kwargs: setattr(self.focus, 'return_value', 99)
         with self.assertRaisesRegex(RuntimeError, '不在前台'):
             self.native.hotel_scroll(self.guard, 3, lambda: True)
-        self.assertEqual(self.mouse.scroll.call_count, 3)
+        self.assertEqual(self.mouse.messages.scroll.call_count, 3)
         self.assertIsNone(self.native.point)
         with self.assertRaises(RuntimeError):
             self.native.hotel_scroll(self.guard, 4, lambda: True)
@@ -284,13 +285,13 @@ class TrainingScrollTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'WGC'):
             self.native.training_scroll(self.point, self.guard)
         self.assertEqual(self.mouse.position, (10, 15))
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
 
     def test_supported_resolution_maps_scroll_point(self):
         self.native.size = (1280, 720)
         self.native.training_scroll(self.point, self.guard)
         self.assertEqual(self.mouse.position, (1023, 573))
-        self.mouse.scroll.assert_called_once_with(0, -1)
+        self.mouse.messages.scroll.assert_called_once_with(773, 448, -1, binding=self.native)
 
     def test_unguarded_move_or_covered_target_never_scrolls(self):
         self.owner.return_value = 17
@@ -301,7 +302,7 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '偏移'):
                 self.native.training_scroll(self.point, self.guard)
         self.assertIsNone(self.native.point)
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
 
     def test_changed_coordinates_and_guard_cancellation(self):
         with patch.object(self.native.capture, 'get_abs_cords', return_value=(1420, 798)):
@@ -311,20 +312,20 @@ class TrainingScrollTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '已取消'):
             self.native.training_scroll(self.point, self.guard)
         self.assertIsNone(self.native.point)
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
 
     def test_focus_loss_after_move_and_backend_error_are_not_retried(self):
         self.focus.side_effect = [42, 42, 10]
         with self.assertRaisesRegex(RuntimeError, '不在前台'):
             self.native.training_scroll(self.point, self.guard)
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
         self.focus.side_effect = None
-        self.mouse.scroll.side_effect = OSError('模拟滚轮错误')
+        self.mouse.messages.scroll.side_effect = OSError('模拟滚轮错误')
         with self.assertRaises(OSError):
             self.native.training_scroll(self.point, self.guard)
         with self.assertRaisesRegex(RuntimeError, '不重复'):
             self.native.training_scroll(self.point, self.guard)
-        self.mouse.scroll.assert_called_once_with(0, -1)
+        self.mouse.messages.scroll.assert_called_once_with(1160, 672, -1, binding=self.native)
         self.assertIsNone(self.native.point)
 
     def test_click_client_tolerates_jitter_and_retries_cursor_drift(self):
@@ -385,8 +386,8 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '持续按下'):
                 self.native._wait_keys_clear()
 
-    def test_real_pynput_click_chain_handles_0_3_and_20px_drift(self):
-        # 保留真实 PynputInteraction.move / click 调用链，只替换底层鼠标和 Win32。
+    def test_foreground_click_chain_handles_0_3_and_20px_drift(self):
+        # 验证真实光标悬停检查及发往交互层的客户区坐标。
         for drift in (0, 3):
             with self.subTest(drift=drift):
                 self.mouse.reset_mock()
@@ -394,8 +395,7 @@ class TrainingScrollTests(unittest.TestCase):
                 with patch.object(live.win32gui, 'GetCursorPos',
                                   side_effect=lambda d=drift: (self.mouse.position[0] + d, self.mouse.position[1] - d)):
                     self.native.click_client('activity_hand', (691, 965), self.guard)
-                self.mouse.press.assert_called_once_with('left')
-                self.mouse.release.assert_called_once_with('left')
+                self.mouse.messages.click.assert_called_once_with(691, 965, name='activity_hand', down_time=.06, binding=self.native)
                 self.assertEqual(self.native._click_tol, 0)
 
         # 20px 偏移：第一次悬停偏离，重试时受控清旧目标后通过真实 move() 归位并点击一次。
@@ -416,8 +416,7 @@ class TrainingScrollTests(unittest.TestCase):
              patch.object(self.native, 'move', side_effect=count_move):
             self.native.click_client('activity_hand', (691, 965), self.guard)
         self.assertEqual(moves, 2)
-        self.mouse.press.assert_called_once_with('left')
-        self.mouse.release.assert_called_once_with('left')
+        self.mouse.messages.click.assert_called_once_with(691, 965, name='activity_hand', down_time=.06, binding=self.native)
         self.assertEqual(self.native._click_tol, 0)
 
         # 持续 20px 偏移：6 次归位后停止，绝不按下鼠标。
@@ -429,7 +428,7 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '连续多次尝试归位光标仍发生偏移'):
                 self.native.click_client('activity_hand', (691, 965), self.guard)
         self.assertEqual(moves, 6)
-        self.mouse.press.assert_not_called()
+        self.mouse.messages.click.assert_not_called()
         self.assertEqual(self.native._click_tol, 0)
 
         # 直接调用 clickable() 仍保持 0px 严格校验，不全局放宽其他动作。
@@ -442,7 +441,7 @@ class TrainingScrollTests(unittest.TestCase):
         origin = [250, 125]
         moved = [False]
         pressed_at = []
-        self.mouse.press.side_effect = lambda _: pressed_at.append(self.mouse.position)
+        self.mouse.messages.click.side_effect = lambda *args, **kwargs: pressed_at.append(self.mouse.position)
 
         def sleep_and_move(seconds):
             if not moved[0] and seconds in (.045, .09):
@@ -470,7 +469,7 @@ class TrainingScrollTests(unittest.TestCase):
                 self.native.click_client('activity_hand', (691, 965), self.guard)
         self.assertEqual(pressed_at, [])
 
-        # _settle_cursor 返回后、最终 PynputInteraction.click() 前窗口移动：必须拦截。
+        # _settle_cursor 返回后、最终交互层点击 前窗口移动：必须拦截。
         origin[0] = 250
         pressed_at.clear()
         orig_click = self.native.click
@@ -504,7 +503,7 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '页面已变'):
                 self.native.click_client('activity_hand', (691, 965), fake_guard)
         self.assertEqual(guard_calls, 3)
-        self.mouse.press.assert_not_called()
+        self.mouse.messages.click.assert_not_called()
 
         # send_reward_esc 等待松键后同样必须重跑 guard；失败则不得发送 Esc。
         held[0] = False
@@ -548,7 +547,7 @@ class TrainingScrollTests(unittest.TestCase):
         with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=fake_key):
             sent = self.native.hotel_scroll(self.guard, 1, fake_still)
         self.assertEqual(sent, 0)
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
 
         # 场景 2：光标偏移 20px 触发重归位，期间页面切走 -> 滚轮 0 次、返回 0。
         self.mouse.reset_mock()
@@ -562,13 +561,13 @@ class TrainingScrollTests(unittest.TestCase):
         with patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_before_scroll):
             sent = self.native.hotel_scroll(self.guard, 1, lambda: next(still_states))
         self.assertEqual(sent, 0)
-        self.mouse.scroll.assert_not_called()
+        self.mouse.messages.scroll.assert_not_called()
 
-        # 场景 3：3px 抖动经真实 PynputInteraction.scroll() -> move() -> clickable() 正常滚 1 格。
+        # 场景 3：3px 抖动经 clickable() 检查 正常滚 1 格。
         self.mouse.reset_mock()
         with patch.object(live.win32gui, 'GetCursorPos',
                           side_effect=lambda: (self.mouse.position[0] + 3, self.mouse.position[1] - 2)):
             sent = self.native.hotel_scroll(self.guard, 1, lambda: True)
         self.assertEqual(sent, 1)
-        self.mouse.scroll.assert_called_once_with(0, -1)
+        self.mouse.messages.scroll.assert_called_once_with(190, 740, -1, binding=self.native)
         self.assertEqual(self.native._click_tol, 0)

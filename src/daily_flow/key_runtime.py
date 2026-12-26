@@ -43,3 +43,24 @@ def check_key_runtime(task):
     if getattr(task, 'paused', False) or getattr(executor, 'paused', False):
         raise RuntimeError('活动已暂停，停止按键')
     executor.check_enabled(check_pause=False)
+
+
+def input_check(interaction, lease):
+    """绑定当前任务，派发前复核执行线程、窗口租约和会话。"""
+    from ok import og
+    from src.daily_flow.actions import refused
+
+    executor = og.executor
+    task = getattr(executor, "current_task", None)
+
+    def check():
+        if lease is not None:
+            lease.assert_valid()
+        if (task is None or not executor.is_executor_thread() or executor.current_task is not task
+                or executor.interaction is not interaction):
+            raise refused('任务或会话已切换，停止输入')
+        check_key_runtime(task)
+
+    if lease is not None:
+        check()
+    return check

@@ -16,10 +16,10 @@ import threading
 import time
 
 from src.config import GAME_CLASS, GAME_EXE, child_selected
-from src.daily_flow.actions import default_lease_manager, refused
+from src.daily_flow.actions import acquire_window_lease, default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
-from src.daily_flow.key_runtime import one_action
+from src.daily_flow.key_runtime import input_check, one_action
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -1084,6 +1084,21 @@ class ChildSessionAdapter:
             self._drivers = [item for item in self._drivers if item not in replaced]
             self._drivers.append(driver)
         return driver
+
+    def send_key(self, key, down_time=0.02):
+        """子会话只通过 Agent 发送返回键。"""
+        if key not in ('esc', 'ESC') or down_time != 0.02:
+            raise ValueError('仅支持默认时长的 Esc')
+        with acquire_window_lease() as lease:
+            check = input_check(self, lease)
+            driver = self.foreground_input()
+            try:
+                driver.send_reward_esc(check)
+            finally:
+                driver.on_destroy()
+                monitors = driver.hwnd_window.visible_monitors
+                if driver in monitors:
+                    monitors.remove(driver)
 
     def foreground_input(self):
         return self._new(False)

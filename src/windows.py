@@ -1,16 +1,21 @@
 """将窗口元数据查询限制在程序路径，不查询命令行。"""
+from contextlib import ExitStack, contextmanager
 import os
+import win32con
 import threading
 import time
 import psutil
 import win32process
 import win32gui
 import pywintypes
+from src.daily_flow.key_runtime import input_check
 from src.wgc_compat import install as install_wgc_compat
 
 install_wgc_compat()
 
 from ok import DoNothingInteraction
+from ok.device.interaction_methods.keys import WM_XBUTTONUP
+from ok.device.interaction_methods.post_message import PostMessageInteraction
 from ok.util import win32_window
 
 
@@ -29,12 +34,66 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
-class 地产前台键鼠(只读):
+class SPInteraction(PostMessageInteraction):
+    """普通桌面使用 OK 窗口消息，旧任务暂时保留专用驱动入口。"""
     _fresh_task = False
 
-    def __init__(self, capture, hwnd_window=None):
+    def __init__(self, capture, hwnd_window):
         super().__init__(capture, hwnd_window)
-        self.hwnd_window = hwnd_window
+        self._operation = threading.local()
+
+    def on_destroy(self):
+        monitors = self.hwnd_window.visible_monitors
+        if self in monitors:
+            monitors.remove(self)
+        super().on_destroy()
+
+    @contextmanager
+    def dispatch(self, binding=None):
+        """普通输入独占一次窗口，战斗沿用整场绑定，计时线程也能松键。"""
+        from src.daily_flow.actions import acquire_window_lease
+        from src.estate_live import WindowBinding
+
+        with ExitStack() as stack:
+            if binding is None:
+                check = input_check(self, stack.enter_context(acquire_window_lease()))
+                binding = self._new_input(WindowBinding)
+            else:
+                check = binding.check_task
+            self._operation.active = check, binding
+            try:
+                yield binding
+            finally:
+                del self._operation.active
+
+    def post(self, message, wParam, lParam, hwnd=None):
+        active = getattr(self._operation, 'active', None)
+        if active is None:
+            raise RuntimeError('窗口消息必须在任务输入期间发送')
+        check, binding = active
+        # 暂停或切换会话时，仍向原窗口释放已按下的键。
+        if message not in (win32con.WM_KEYUP, win32con.WM_LBUTTONUP,
+                           win32con.WM_RBUTTONUP, win32con.WM_MBUTTONUP, WM_XBUTTONUP):
+            check()
+            binding._check_binding()
+            if (hwnd or self.hwnd) != binding.target:
+                raise RuntimeError('输入目标已切换')
+        return super().post(message, wParam, lParam, hwnd=binding.target)
+
+    def send_key(self, key, down_time=0.02, *, binding=None):
+        with self.dispatch(binding):
+            return super().send_key(key, down_time)
+
+    def click(self, x=-1, y=-1, *, binding=None, **kwargs):
+        with self.dispatch(binding) as binding:
+            w, h = binding.size
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError('点击目标超出游戏客户区')
+            return super().click(x, y, **kwargs)
+
+    def scroll(self, x, y, scroll_amount, *, binding=None):
+        with self.dispatch(binding):
+            return super().scroll(x, y, scroll_amount)
 
     def on_run(self):
         # OK 在入队与执行前均调用。只允许执行线程为新任务打开一次重连机会。
@@ -54,20 +113,32 @@ class 地产前台键鼠(只读):
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
             capture = ensure_capture()
             self.capture = capture
-            self.hwnd_window = getattr(capture, 'hwnd_window', self.hwnd_window)
+            if self.hwnd_window is not capture.hwnd_window:
+                self.on_destroy()
+                self.hwnd_window = capture.hwnd_window
+                self.hwnd_window.visible_monitors.append(self)
+                self._dynamic_target_hwnd = 0
+                self._activated_hwnds = ()
         return driver(capture, refresh=initial)
+
+    def _task_input(self, driver, lease=None):
+        native = self._new_input(driver)
+        native.interaction = self
+        native.check_task = input_check(self, lease)
+        return native
 
     def foreground_input(self):
         from src.estate_live import LiveInput
-        return self._new_input(LiveInput)
+        return self._task_input(LiveInput)
 
-    def background_input(self):
+    def background_input(self, lease):
+        from functools import partial
         from src.estate_live import LiveInput
-        return self._new_input(lambda capture, refresh=False: LiveInput(capture, refresh=refresh, background=True))
+        return self._task_input(partial(LiveInput, background=True), lease)
 
     def estate_input(self):
         from src.estate_input import EstateInput
-        return self._new_input(EstateInput)
+        return self._task_input(EstateInput)
 
 
 def configure(config):
@@ -104,7 +175,7 @@ def connect_game(*, diagnostics=False):
         raise RuntimeError(f'{size_problem(exc.window.size)}。请在游戏里改成 16:9（如 1920×1080）再启动。'
                            '「高级」里开着「分辨率不对时自动改」时，也可以正常打开助手点一次开始，助手会帮你改。') from exc
     config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    config['windows'].update(capture_method=['WGC'], interaction=[SPInteraction])
     return config
 
 
@@ -112,7 +183,7 @@ def game_config(*, diagnostics=False):
     from src.config import build_config, GAME_CLASS, GAME_EXE, GAME_TITLE_RE
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
-        config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+        config['windows'].update(capture_method=['WGC'], interaction=[SPInteraction])
         config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
     return config
 
