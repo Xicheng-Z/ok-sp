@@ -471,6 +471,15 @@ class HotelTests(RunCase):
         with patch.object(importlib.import_module('src.tasks.HotelTask'), 'run_hotel', run):
             return self.finish(task, type(value) if isinstance(value, BaseException) else None)
 
+    def test_chest_search_result_keeps_the_actual_ending(self):
+        for note, ending, kind in (
+                ('未找到宝箱，继续走门', '保留进度重进超时，已停止输入。', '等待超时'),
+                ('未找到宝箱，继续退房', '已点击退房结算页退出，未操作奖励或重新挑战。', '已结束')):
+            with self.subTest(note):
+                line = self.outcome(ending, {'旅馆奖励': note})
+                self.assertIn(f'{kind}：{note}。{ending.rstrip("。")}', line)
+                self.assertNotIn('已领取', line)
+
     def test_each_known_ending(self):
         cases = [
             ('已点击退房结算页退出，未操作奖励或重新挑战。', '已结束'), ('旅馆战斗失败，未终止结算或重新挑战', '已结束'),
@@ -480,6 +489,7 @@ class HotelTests(RunCase):
             ('已点击登记入住，未核实房间进度，未重复提交。', '等待超时'),
             ('已尝试进入希尔伯特旅馆（重试 3/3），未核实加载完成或旅馆大厅，已停止按键。', '等待超时'),
             ('当前显示难度 II，与目标难度 III 不符，已停止。', '识别冲突'), ('房号或总数与已确认进度不符，未继续输入。', '识别冲突'),
+            ('续订后应在 2/12 或 3/12，实际房号为 4/12，已停止输入。', '识别冲突'),
             ('未确认旅馆难度 III。请从旅馆大厅或显示房间进度和难度的页面启动。', '页面未识别'),
             ('点了几次「摩登时代层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。', '运行停止'),
             ('保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', '识别冲突'),
@@ -590,6 +600,7 @@ class HotelTests(RunCase):
         task.sleep = lambda n: None
 
         def run(task, native, lease, journal, receipt):
+            task.info['旅馆奖励'] = '未找到宝箱，继续走门'
             return hotel_reward.claim_once(task, native, journal, lambda: None, lambda: None)
         with patch.object(module, 'run_hotel', run), \
              patch.object(hotel_reward, 'read_offer', return_value=hotel_reward.Offer(79, 60, (1007, 760))), \
@@ -598,6 +609,7 @@ class HotelTests(RunCase):
         self.assertEqual(len(clicks), 1)
         self.assertIn('住宿激励', line)
         self.assertIn('领奖已点击，未核验结果', line)
+        self.assertNotIn('继续走门', line)
         self.assertEqual(self.shown[-1].record, 'daily-pending-hotel.json')
 
     def test_claim_that_was_not_clicked_is_not_reported_later(self):
