@@ -557,6 +557,12 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
 
 
+def wait_for_clock(hit):
+    """演出中也要看倒计时，避免提前去找奖励。"""
+    if hit('combat_clock', 870, 140, 999, 214, .74):
+        return '计时仍在，已松键等候战斗提示恢复'
+
+
 def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait):
     """Submit one already validated choice; an unknown result keeps the pending record."""
     token = journal.begin(plan)
@@ -1294,7 +1300,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True, watch=training_combat_nav.recorder(task)))
+    task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
+                                          resume_wait=12, watch=training_combat_nav.recorder(task)))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
