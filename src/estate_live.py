@@ -28,6 +28,15 @@ from src.resolution import client_point, scale_point, supported_size, unsupporte
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
 # 能按住的鼠标键、功能键、字母和数字，程序会按的都在里面。不含日文键盘上松开后仍显示按着的切换键。
 HOLDABLE = (1, 2, 4, 5, 6, 8, 9, 13, 16, 17, 18, 27, *range(32, 93))
+RECLAIM_FOCUS_SWITCH = '失焦自动抢回焦点'
+
+
+def _reclaim_enabled():
+    try:
+        from ok import og
+        return og.global_config.get_config('高级').get(RECLAIM_FOCUS_SWITCH) is True
+    except Exception:
+        return False
 
 
 class _PostDevice:
@@ -382,14 +391,16 @@ class LiveInput(PynputInteraction):
         super().scroll(x, y, scroll_amount)
 
     def _wait_initial_foreground(self):
-        # 只有新任务的首次绑定允许请求一次前台。后续模块与执行中失焦均直接停止。
+        # 只有新任务的首次绑定允许请求一次前台。后续模块与执行中失焦默认直接停止。
         self._check_binding()
         deadline = time.monotonic() + 1.5
         if win32gui.GetForegroundWindow() != self.target:
             try:
                 win32gui.SetForegroundWindow(self.target)
             except pywintypes.error as exc:
-                raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
+                from src.game_start import focus_window
+                if not focus_window(self.target):
+                    raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
         since = None
         while True:
             self._check_binding()
@@ -403,6 +414,26 @@ class LiveInput(PynputInteraction):
             elif now - since >= .1:
                 return
             time.sleep(min(.025, deadline-now))
+
+    def _reclaim_foreground(self, *, timeout=0.8, force_top=False):
+        """在启用「失焦自动抢回焦点」且无手动按键/F10 时，尝试把绑定游戏窗口拉回前台。"""
+        self._check_binding()
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
+            return False
+        if win32gui.GetForegroundWindow() == self.target and not force_top:
+            return True
+        from src.game_start import focus_window
+        focus_window(self.target)
+        deadline = time.monotonic() + timeout
+        while True:
+            self._check_binding()
+            if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
+                return False
+            if win32gui.GetForegroundWindow() == self.target:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(.025, max(0.0, deadline - time.monotonic())))
 
     def check_window(self, window):
         if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
@@ -427,8 +458,9 @@ class LiveInput(PynputInteraction):
         if win32gui.GetForegroundWindow() != self.target:
             if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
                 raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
-            # 弹窗或其他程序抢走前台：一键日常可在窗口恢复后从当前步骤继续。
-            raise blocked('所选窗口不在前台，已停止输入。')
+            # 不在持键路径内同步等待拉回焦点：先立即抛出 blocked 让外层松键，再由恢复阶段尝试拉回并走 2 秒新帧核对。
+            reclaim = self._reclaim_foreground if _reclaim_enabled() else None
+            raise blocked('所选窗口不在前台，已停止输入。', reclaim=reclaim)
 
     def clickable(self):
         self.check()
@@ -444,10 +476,15 @@ class LiveInput(PynputInteraction):
             pos = win32gui.GetCursorPos()
             tol = getattr(self, '_click_tol', 0)
             if max(abs(pos[0] - target_screen[0]), abs(pos[1] - target_screen[1])) > tol:
+                # 真实光标偏移可能是用户松键后的手动接管，不自动移回，立即停止。
                 raise hard_stop('光标偏移，停止点击。')
             if (win32gui.WindowFromPoint(pos) != self.target
                     or win32gui.WindowFromPoint(target_screen) != self.target):
-                raise blocked('目标被遮挡，停止点击。', self.point)
+                reclaim = ((lambda: self._reclaim_foreground(force_top=True))
+                           if _reclaim_enabled() and not any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS)
+                           else None)
+                # 先立即抛出 blocked 让外层松键，再由恢复阶段尝试置顶并重新识别新帧。
+                raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim)
         return True
 
     @staticmethod
