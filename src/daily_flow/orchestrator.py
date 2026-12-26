@@ -19,7 +19,7 @@ from src.daily_flow.contracts import (
     ModuleStatus,
 )
 from src.daily_flow import daily_order
-from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, list_pending_records
+from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, classify_block, list_pending_records
 from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, MAX_RESUMES, UNCLEAR_INPUT
@@ -282,7 +282,11 @@ class DailyOrchestrator:
         root = self.actions.journal
         if root.has_pending():
             message = root.pending_message()
+            blocked_file = classify_block(message).file_name
             for module in enabled:
+                hint = getattr(module, 'pending_hint', '')
+                if hint and isinstance(root, ActionJournal) and root.for_module(module.module_id).path.name == blocked_file:
+                    report.pending_hint = hint
                 report.modules.append(self._result(module, ModuleStatus.UNCERTAIN, message))
             report.pending = True
             report.notes.append(message)
@@ -315,12 +319,27 @@ class DailyOrchestrator:
             self.actions.clock = self.clock
             stopped = timed_out = False
             continued = False
+            previous = locks.copy()
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:
                     report.modules.append(self._result(
                         module, ModuleStatus.PENDING, '前序步骤停止，未执行。'))
                     continue
+                record = previous.get(module.module_id)
+                check = getattr(module, 'check_pending', None)
+                # 只允许本项核对开跑前已有的记录。归档后仍要核对其余记录，不能接纳被换过的文件。
+                if (record and record == locks.get(module.module_id) and callable(check)
+                        and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
+                        and not root.has_pending() and records() == locks):
+                    INTERRUPTIONS.clear()
+                    try:
+                        if check(self.task, lease, self.actions, record) is True:
+                            del locks[record.kind]
+                    except Exception as error:
+                        if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
+                            raise
+                        stopped = True
                 if root.has_pending() or records() != locks:
                     message = root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。'
                     report.pending = True
@@ -330,8 +349,12 @@ class DailyOrchestrator:
                     report.notes.append(message)
                     continue
                 if record := locked(module):
+                    hint = getattr(module, 'pending_hint', '')
+                    if hint and len(locks) == 1:
+                        report.pending_hint = hint
+                    note = hint or f'{record.title}待核验（{record.file_name}）。{record.scope}'
                     report.modules.append(self._result(
-                        module, ModuleStatus.SKIPPED_PENDING, f'{record.title}待核验（{record.file_name}）。{record.scope}'))
+                        module, ModuleStatus.SKIPPED_PENDING, note))
                     continue
                 if deadline is not None and self.clock() >= deadline:
                     stopped = timed_out = True

@@ -269,6 +269,13 @@ class ActionJournal:
         return {kind: record for kind in _SCOPES if (path := self._path(kind)).exists()
                 and (record := _snapshot(kind, path)) is not None}
 
+    def pending_effect(self, record):
+        """只读同一笔完整记录的预期变化，不把原文带入界面或报告。"""
+        current, data = _snapshot_with_data(self.kind, self.path)
+        if current == record and record.archivable:
+            return json.loads(data)['expected_effect']
+        return ''
+
     def assert_clear(self) -> None:
         message = self.pending_message()
         if message:
@@ -382,8 +389,8 @@ class ActionJournal:
         self._written = record
 
 
-# ---- 人工核对后逐笔归档（#68） ----
-# 归档只把玩家确认已人工核对的那一笔记录原样移入 pending-archive，并另存一份归档结果。
+# ---- 核对后逐笔归档（#68） ----
+# 归档只把已核对的那一笔记录原样移入 pending-archive，并另存一份归档结果。
 # 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
 
 ARCHIVE_DIR_NAME = 'pending-archive'
@@ -675,9 +682,23 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
     """
     if confirmed is not True:
         raise PendingArchiveError('未经玩家确认，不归档。')
+    try:
+        lease = acquire_window_lease(lease_manager)
+    except LeaseBusy as error:
+        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
+    with lease:
+        return archive_checked_record(record, journal=journal or ActionJournal(), lease=lease,
+                                      basis='玩家在助手内确认已人工核对',
+                                      note='人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。')
+
+
+def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lease, basis: str, note: str) -> ArchiveResult:
+    """持有窗口租约的调用方提供核对依据。副本和结果写好后才移出原件。"""
+    lease.assert_valid()
+    if not basis.strip():
+        raise PendingArchiveError('缺少核验证据，不能清除待核验记录。')
     if not record.archivable or not record.digest:
         raise PendingArchiveError(record.refusal or '该记录不能在助手内归档。')
-    journal = journal or ActionJournal()
     paths = dict(_record_paths(journal))
     path = paths.get(record.kind)
     if path is None or path.name != record.file_name:
@@ -688,10 +709,6 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         same_folder = False
     if not same_folder:  # 归档进行中标记按自身目录找原记录，目录不同就无法在中断后判断
         raise PendingArchiveError('记录文件与日常记录不在同一目录，不能在助手内归档；保留原记录。')
-    try:
-        lease = acquire_window_lease(lease_manager)
-    except LeaseBusy as error:
-        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
     guard = None
     try:
         current, verified = _snapshot_with_data(record.kind, path)
@@ -732,8 +749,8 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             'created_at': current.created_at,
             'sha256': record.digest,
             'archived_at': _now(),
-            'basis': '玩家在助手内确认已人工核对',
-            'note': '人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。',
+            'basis': basis,
+            'note': note,
             'status': '已归档',
             'status_note': f'本文件写入后才移出原记录；若 configs 中仍有 {path.name} 且内容相同，说明移出未完成，保护仍有效。',
         }
@@ -747,7 +764,7 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         try:
             guard = _write_guard(journal, path, released, target, result_path, record.digest)
         except PendingArchiveError:
-            # 结果文件已写成「已归档」，它的摘要会被当作玩家核对过的内容：必须改掉再报错。
+            # 结果文件已写成「已归档」，它的摘要会被当作核对过的内容，必须改掉再报错。
             _mark_result(result_path, result, '未归档：无法写入归档进行中标记，原记录保留在原位')
             raise
         _IN_FLIGHT.add(guard.name)
@@ -832,7 +849,6 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
     finally:
         if guard is not None:
             _IN_FLIGHT.discard(guard.name)
-        lease.release()
 
 
 def _write_new_bytes(path: Path, data: bytes) -> None:
@@ -991,7 +1007,7 @@ def _guard_data(guard: Path) -> dict | None:
 
 
 def _verified_archive_hashes(folder: Path) -> set[str]:
-    """已完成归档（玩家确认人工核对）的内容摘要。"""
+    """已完成归档的内容摘要。"""
     hashes = set()
     try:
         results = _matching(folder, _list_names(folder), '*.result.json')
@@ -1013,7 +1029,7 @@ def _guard_resolved(guard: Path) -> bool:
 
     已解决：移出的文件不存在；或与核对摘要一致；或与任一记录文件（日常、咖啡、红藤商店、地产）
     当前内容逐字节相同（已放回或已迁移，由该记录按平时规则保护）；或与某次已完成归档的内容相同
-    （玩家已确认人工核对过这份内容）。注意：手动删除 .released 文件会让标记视为已解决。
+    （这份内容已经核对过）。注意：手动删除 .released 文件会让标记视为已解决。
     """
     data = _guard_data(guard)
     if data is None:
