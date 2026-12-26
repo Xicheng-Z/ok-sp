@@ -171,6 +171,15 @@ class CalibrateTest(unittest.TestCase):
         with patch.object(self.features, 'view', split):
             self.assertEqual(self.measure().matched, 0)
 
+        def odd(stamp, crop):  # 个别帧比例不对：只丢掉这些帧
+            view = steady(stamp, crop)
+            wrong = view is not None and int(stamp * 5) % 8 == 0
+            return cal.View(stamp, crop, view.matrix * 1.5, view.inliers, view.points) if wrong else view
+        with patch.object(self.features, 'view', odd):
+            result = self.measure()
+        self.assertTrue(cal.MIN_FRAMES <= result.matched < cal.MAX_FRAMES, result.matched)
+        self.assertLess(abs(result.scale / 1.2 - 1), .015)
+
         def drifting(stamp, crop):
             view = steady(stamp, crop)
             if view is None:
@@ -186,6 +195,34 @@ class CalibrateTest(unittest.TestCase):
         view = self.features.view(1.0, self.ground[200:420, 200:440])
         self.assertLess(hypot(*(view.at((0, 0)) - (200.5, 200.5))), .5)
         self.assertLess(angle_diff(view.rotation, 0), .5)
+
+    def test_every_shape_rule_is_needed(self):
+        samples = list(recording(self.ground))
+        for name, shape, used in (('都合格', (.76, 0, 8), True), ('圆内不够吻合', (.74, 0, 8), False),
+                                  ('圆外也吻合', (.9, 1, 8), False), ('边界看不清', (.9, 0, 7), False)):
+            with self.subTest(name), patch.object(cal, '_shape', return_value=(131, 112, 78, 8, *shape)):
+                result = cal.calibrate(samples, self.ground, self.features)
+                self.assertEqual((result.center is not None, result.scale is not None), (used, used))
+        views = [self.features.view(*s) for s in samples[:6]]
+        self.assertIsNotNone(cal._shape(views, self.ground))
+        agree, known = cal._agreement(views, self.ground)
+        with patch.object(cal, '_agreement', return_value=(agree * .2, known)):
+            self.assertIsNone(cal._shape(views, self.ground))
+
+    def test_feature_seen_twice_on_the_map_is_not_used(self):
+        rng = np.random.default_rng(6)
+        rows = np.abs(rng.normal(0, 1, (6, 128))).astype(np.float32)
+        rows[1] = rows[0] + .01  # 地图上两处几乎一样
+        features = cal.FeatureMap.__new__(cal.FeatureMap)
+        features.descriptors = cal._root(rows)
+        nearest, clear = features._pairs(cal._root(rows[[0, 3]] + rng.uniform(0, .2, (2, 128)).astype(np.float32)))
+        self.assertEqual((nearest[1], clear.tolist()), (3, [False, True]))
+
+    def test_matches_crowded_on_one_icon_are_not_used(self):
+        rng = np.random.default_rng(7)
+        for width, used in ((10, False), (90, True)):
+            screen = (100 + rng.uniform(0, width, (30, 2))).astype(np.float32)
+            self.assertEqual(cal.FeatureMap._fit(screen, screen * 1.3 + 50) is not None, used)
 
 
 class CalibrateToolTest(unittest.TestCase):

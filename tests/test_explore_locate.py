@@ -108,11 +108,22 @@ class MatcherTest(unittest.TestCase):
                                        ('jump', (400.0, 300.0), False), ('flat', None, False)):
             with self.subTest(reason=reason, position=position):
                 matcher = Matcher(self.ground, FIXED)
-                with patch.object(matcher, '_locate', return_value=Match(reason, position, None, .5)):
+                with patch.object(matcher, '_locate', return_value=(Match(reason, position, None, .5), [])):
                     self.assertEqual(matcher.locate(crop).ok, used)
         matcher = Matcher(self.ground, FIXED)
-        with patch.object(matcher, '_locate', return_value=Match('ambiguous', (400.0, 300.0), None, .9)), \
-                patch.object(matcher._textured, '_locate', return_value=Match('covered', (400.0, 300.0), None, .9)):
+        with patch.object(matcher, '_locate', return_value=(Match('ambiguous', (400.0, 300.0), None, .9), [])), \
+                patch.object(matcher._textured, '_locate', return_value=(Match('covered', (400.0, 300.0), None, .9), [])):
+            self.assertEqual(matcher.locate(crop).reason, 'ambiguous')
+
+    def test_texture_also_compares_the_places_found_without_it(self):
+        # 纹理图自己的粗搜索漏掉相似街区时，仍要和原图找到的那一处比较，不能当成只有一处。
+        ground = self.ground.copy()
+        ground[500:700, 700:900] = ground[200:400, 300:500]
+        matcher = Matcher(ground, FIXED)
+        crop = render(ground, FIXED, (400, 300, 0))
+        best = matcher._locate(crop, None, None)[0].position  # 两处一样，原图选中哪一处都可以
+        with patch.object(matcher._textured, '_coarse', return_value=[(.9, best, 0.0)]):
+            self.assertTrue(matcher._textured._locate(relief(crop, 6.0), None, None)[0].ok)
             self.assertEqual(matcher.locate(crop).reason, 'ambiguous')
 
     def test_texture_is_the_same_however_the_map_is_cut(self):

@@ -390,29 +390,32 @@ class Matcher:
             raise ValueError('裁图须为 8 位灰度或 BGR 正方形，且不小于小地图可用区域')
         if crop.ndim == 3:
             crop = cv2.cvtColor(crop[..., :3], cv2.COLOR_BGR2GRAY)
-        match = self._locate(crop, near, radius)
+        match, peaks = self._locate(crop, near, radius)
         if self._textured is None or match.reason not in ('no_match', 'ambiguous', 'covered') or not match.position:
             return match
         # 原图分不清时再比纹理。纹理图自己须满足全部条件，且与原图的最佳候选是同一处，才采用。
-        second = self._textured._locate(relief(crop, RELIEF), near, radius)
+        # 原图的全部候选也要在纹理图上比一遍，否则纹理图漏掉相似街区时会误以为只有一处。
+        second, _ = self._textured._locate(relief(crop, RELIEF), near, radius, peaks)
         same = second.ok and hypot(second.position[0] - match.position[0],
                                    second.position[1] - match.position[1]) <= RELIEF_AGREE
         return second if same else match
 
-    def _locate(self, crop, near, radius):
+    def _locate(self, crop, near, radius, known=()):
+        """返回 (结果, 粗搜索的候选)。known 为另外须一并比较的候选。"""
         rules, spec = self.rules, self.spec
         crop = crop.astype(np.float32)
         yy, xx = np.mgrid[:crop.shape[0], :crop.shape[1]] - (crop.shape[0] - 1) / 2
         r = np.hypot(xx, yy)
         if crop[(r <= spec.outer) & (r >= spec.inner)].std() < rules.texture_min:
-            return Match('flat')
+            return Match('flat'), []
         reach = None if near is None else radius + rules.surround
-        refined = [b for b in (self._refine(crop, p) for p in self._coarse(crop, near, reach)) if b]
+        peaks = self._coarse(crop, near, reach)
+        refined = [b for b in (self._refine(crop, p) for p in (*peaks, *known)) if b]
         if not refined:
-            return Match('no_match')
+            return Match('no_match'), peaks
         score, position, rotation = max(refined, key=lambda b: b[0])
         if score < rules.score_min:
-            return Match('no_match', position, None, score)
+            return Match('no_match', position, None, score), peaks
 
         def far(p):
             return hypot(p[0] - position[0], p[1] - position[1]) > rules.exclusion
@@ -433,7 +436,7 @@ class Matcher:
             rotation = 0.0
         elif reason != 'ok' or self._rotation_gap(crop, position, rotation) < rules.angle_margin:
             rotation = None
-        return Match(reason, position, rotation, score, runner_up, agree)
+        return Match(reason, position, rotation, score, runner_up, agree), peaks
 
 
 class Tracker:
