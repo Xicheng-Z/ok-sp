@@ -50,11 +50,18 @@ def spec(task, key):
     return found if isinstance(found, dict) else {}
 
 
+def _button(task, key):
+    """配置里只有按钮定义、没有保存值的项（如「周本耗尽记录」）。"""
+    found = spec(task, key)
+    return found.get('type') == 'button' or (
+        'type' not in found and ('buttons' in found or 'callback' in found))
+
+
 def shown(task, keys):
     """按当前的值，把跟着出现的子项排在各自的上一级后面。"""
     out = []
     for key in keys:
-        if key == ADVANCED or key in out or key not in task.config:
+        if key == ADVANCED or key in out or (key not in task.config and not _button(task, key)):
             continue
         out.append(key)
         subs = spec(task, key).get('sub_configs') or {}
@@ -133,7 +140,7 @@ def setting_keys(task, names, keys):
 
 def groups(task):
     """高级设置分成几组。没认出来的都进「其他」，不会漏。"""
-    rest = [k for k in getattr(task, 'advanced_keys', ()) if k in task.config]
+    rest = [k for k in getattr(task, 'advanced_keys', ()) if k in task.config or _button(task, k)]
     out = []
 
     def take(name, symbol, keys, text):
@@ -192,15 +199,18 @@ def daily_items(task):
     def giving(t, _):
         return f'{config[gift.PEOPLE]} 人 · 每人 {config[gift.EACH]} 件'
 
+    from src import daily_extended_ui as extended
+
     def training(t, _):
-        target = run.training_options.selected(config, daily=True) if config.get(auto) else config.get(run.TARGET)
-        if config.get(auto) and target not in run.TARGETS:
-            return '还没有选副本'
-        if config.get(auto) and config.get(run.ALLOW) is not True:
-            return '还没有允许消耗精力'
-        return f'{target} · {str(config[run.RATE]).split("（")[0]}'
+        return extended.training_summary(t)
 
     fight = [k for k in fighting() if k in getattr(task, 'advanced_keys', ())]
+    from src.daily_flow import consumption_plan as cp
+    from src.daily_flow import reward_budget
+    weekly_keys = (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(),
+                   '重案回顾阶段', '周本自动一键装配')
+    training_keys = (cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
+                     energy_refill.LIMIT, reward_budget.ENABLED, run.BUDGET, run.RESERVE, *fight)
     return [
         ('每日领取', [
             ('城市地产', '城市地产', 'home', '收取地产收益', (), ()),
@@ -213,8 +223,9 @@ def daily_items(task):
             (gift.ENABLED, '每日送礼', 'gift', giving, (gift.PEOPLE, gift.EACH, gift.BUY),
              (gift.PEOPLE, gift.EACH, gift.BUY, gift.ANY, gift.ONLY, gift.SKIP))]),
         ('消耗精力', [
-            (auto, '自动历练', 'sword', training, (run.TARGET, run.ALLOW, run.RATE, energy_refill.LIMIT),
-             (run.TARGET, run.ALLOW, run.RATE, energy_refill.LIMIT, run.BUDGET, run.RESERVE, *fight))]),
+            (auto, '自动历练', 'sword', training, (cp.TRAIN_MODE_KEY,), training_keys),
+            ('自动重案回顾', '重案回顾', 'star', extended.weekly_summary,
+             (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values()), weekly_keys)]),
         *([('日常做完接着跑', after)] if (after := after_items(task)) else []),
         ('更多设置', [(None, '运行', 'clock', minutes, *[tuple(
             k for k in getattr(task, 'advanced_keys', ()) if short(k) in ('总超时', '保存执行报告', '跨任务共享预算'))] * 2)])]
@@ -954,6 +965,23 @@ class AdvancedRow(Field):
                     'stop' if active else 'play')
 
 
+def limit_weekly_counts(owner, key):
+    """新任务页里两个周本次数是原生 Stepper：一项改大后，自动把另一项压到合计不超过 3。"""
+    from src.daily_flow import consumption_plan as cp
+    keys = tuple(cp.WEEK_COUNT_KEYS.values())
+    if key not in keys:
+        return
+    other = next((k for k in keys if k != key), None)
+    field = next((f for f in getattr(owner, 'fields', ()) if getattr(f, 'key', None) == other), None)
+    control = getattr(field, 'control', None)
+    if other is None or not hasattr(control, 'turn'):
+        return
+    value = owner.task.config.get(key, 0)
+    allowed = max(0, cp.WEEKLY_MAX_COUNT - value) if type(value) is int else 0
+    if control.value > allowed:
+        control.turn(allowed - control.value, 1)
+
+
 class Sheet(QWidget):
     """点箭头：这一块自己展开成设置，改完收回去。最上面一行就是它本身，小结跟着设置变；半路再点会原路折返。"""
     PAD, WIDE, HEAD = 60, 316, 64
@@ -963,6 +991,9 @@ class Sheet(QWidget):
         super().__init__(self.host)
         self.desk, self.owner, self.tile, self.count = desk, owner, tile, count
         self.task, self.on, self.ready, self.images, self.fields = tile.task, False, False, [], []
+        self.plan, self.plain_keys, self.plan_after = None, [], None
+        from src import daily_extended_ui as extended
+        self.WIDE = extended.sheet_width(self.task, tile)
         self.back = None
         self.grow = Spring(0, WINDOW, .002, [self.follow])
         self.rows = QWidget(self)
@@ -971,7 +1002,9 @@ class Sheet(QWidget):
         task = registry.advanced_task(self.task) if tile.key == ADVANCED else None
         self.action = AdvancedRow(self, task) if task else None
         self.all = None
-        if tile.task is not owner.task or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys)):
+        if (tile.task is not owner.task
+                or extended.has_full_settings(self.task, tile)
+                or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)
             self.all.clicked.connect(lambda: desk.unfold(self))
         self.build()
@@ -985,7 +1018,25 @@ class Sheet(QWidget):
         self.raise_()
 
     def build(self):
-        deal(self, self.rows, shown(self.task, self.keys), 'line')
+        from src import daily_extended_ui as extended
+        from src.daily_flow import consumption_plan as cp
+        if self.plan is not None:
+            self.plan.hide()
+            self.plan.setParent(None)
+            self.plan.deleteLater()
+            self.plan = None
+        keys = extended.sheet_field_keys(self.task, shown(self.task, self.keys))
+        if type(self.task).__name__ == 'DailyUnifiedTask' and cp.EDIT_TRAIN_PLAN_KEY in keys:
+            # 内嵌清单编辑器：不进 deal 的 Field 列表，由 arrange 按自身高度排在原生字段后面。
+            from src.consumption_ui import InlineTrainingPlanEditor
+            keys = [k for k in keys if k != cp.EDIT_TRAIN_PLAN_KEY]
+            self.plan = InlineTrainingPlanEditor(self.task)
+            self.plan.setParent(self.rows)
+            self.plan.value_changed.connect(self.plan_edited)
+            self.plan.show()
+            self.WIDE = max(316, min(500, self.plan.preferred_width() + 16))
+        self.plain_keys = list(keys)
+        deal(self, self.rows, keys, 'line')
 
     def toggle_settings(self):
         # 同名设置也不能复用常驻的控件，它们写入不同的配置文件。
@@ -993,6 +1044,11 @@ class Sheet(QWidget):
             field.hide()
             field.deleteLater()
         self.fields = []
+        if self.plan is not None:
+            self.plan.hide()
+            self.plan.setParent(None)
+            self.plan.deleteLater()
+            self.plan = None
         editing = self.task is self.tile.task
         self.task = self.action.task if editing else self.tile.task
         self.keys = [*common(self.task), *self.task.advanced_keys] if editing else self.tile.keys
@@ -1009,6 +1065,11 @@ class Sheet(QWidget):
             self.action.show()
             if not editing:
                 y += self.action.height()
+        if self.plan is not None:
+            high = max(44, self.plan.fit_height(self.WIDE - 16))
+            self.plan.setGeometry(0, y, self.WIDE - 16, high)
+            self.plan.show()
+            y += high
         if self.all:
             self.all.setGeometry(0, y, self.WIDE - 16, 38)
             self.all.show()
@@ -1018,10 +1079,20 @@ class Sheet(QWidget):
         self.follow()
 
     def edited(self, key):
-        if [f.key for f in self.fields if f.reveal.to] != shown(self.task, self.keys):
+        limit_weekly_counts(self, key)
+        from src import daily_extended_ui as extended
+        if [f.key for f in self.fields if f.reveal.to] != extended.sheet_field_keys(self.task, shown(self.task, self.keys)):
             self.build()
+        elif self.plan is not None:
+            QTimer.singleShot(0, self, lambda: (self.arrange(), self.follow()))
         self.tile.say.say(self.tile.words())
         self.desk.edited(self)
+
+    def plan_edited(self, *_):
+        """清单行变化后立即更新小结，并在本轮事件结束后重新量高度。"""
+        self.tile.say.say(self.tile.words())
+        self.desk.edited(self)
+        QTimer.singleShot(0, self, lambda: (self.arrange(), self.follow()))
 
     def turn(self, on=None):
         on = not self.on if on is None else on
@@ -1029,7 +1100,7 @@ class Sheet(QWidget):
             return
         self.on = on
         if self.rows.isVisible() or not self.images:
-            rows = [*self.fields, self.all, self.action]
+            rows = [*self.fields, self.plan, self.all, self.action]
             self.images = [picture(f) for f in sorted(filter(None, rows), key=lambda f: f.y())]
         self.rows.hide()
         self.shoot()
@@ -1194,17 +1265,44 @@ class CardsBody(Panel):
     def __init__(self, desk, task, keys, more, area):
         super().__init__(desk, task, None)
         self.area, self.keys, self.fields = area, keys, []
+        self.plan, self.plain_keys = None, []
         self.tiles = [Tile(self, name, name, symbol, text, own, own) for name, symbol, own, text in more]
         self.title = 0
         self.build()
 
     def build(self):
-        deal(self, self, shown(self.task, self.keys), 'card')
+        from src import daily_extended_ui as extended
+        from src.daily_flow import consumption_plan as cp
+        if self.plan is not None:
+            self.plan.hide()
+            self.plan.setParent(None)
+            self.plan.deleteLater()
+            self.plan = None
+        keys = extended.sheet_field_keys(self.task, shown(self.task, self.keys))
+        self.plan_after = None
+        if type(self.task).__name__ == 'DailyUnifiedTask' and cp.EDIT_TRAIN_PLAN_KEY in keys:
+            from src.consumption_ui import InlineTrainingPlanEditor
+            self.plan_after = keys.index(cp.EDIT_TRAIN_PLAN_KEY)
+            keys = [k for k in keys if k != cp.EDIT_TRAIN_PLAN_KEY]
+            self.plan = InlineTrainingPlanEditor(self.task)
+            self.plan.setParent(self)
+            self.plan.value_changed.connect(self.plan_edited)
+            self.plan.show()
+        self.plain_keys = list(keys)
+        deal(self, self, keys, 'card')
+        self.arrange()
 
     def edited(self, key):
-        if [f.key for f in self.fields if f.reveal.to] != shown(self.task, self.keys):
+        limit_weekly_counts(self, key)
+        from src import daily_extended_ui as extended
+        if [f.key for f in self.fields if f.reveal.to] != extended.sheet_field_keys(self.task, shown(self.task, self.keys)):
             self.build()
         self.dims()
+        self.desk.edited(self)
+
+    def plan_edited(self, *_):
+        """整页里改清单后也立即重新排卡，避免下面的原生字段被遮挡。"""
+        self.arrange()
         self.desk.edited(self)
 
     def dims(self):
@@ -1217,7 +1315,18 @@ class CardsBody(Panel):
 
     def arrange(self):
         x, wide = Cards.LEFT, min(max(self.width() - Cards.LEFT - 14, 280), 900)
-        y = place_fields(self.fields, x, 8, wide, 10)
+        if self.plan is not None and self.plan_after is not None:
+            # 「全部设置」和卡片小窗同序：消耗方式下面紧接着清单，不再藏在整页最后。
+            before, after = self.fields[:self.plan_after], self.fields[self.plan_after:]
+            y = place_fields(before, x, 8, wide, 10)
+            high = max(44, self.plan.fit_height(wide))
+            self.plan.setGeometry(x, y, wide, high)
+            self.plan.show()
+            y += high + 10
+            y = place_fields(after, x, y, wide, 10)
+            self.fields = [*before, *after]
+        else:
+            y = place_fields(self.fields, x, 8, wide, 10)
         self.title, reset = y + 10, self.desk.reset
         if reset.parent() is self:
             reset.move(int(x + wide - reset.width()), y + 4)
