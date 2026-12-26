@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import main
 from src import task_registry as registry
 from src.config import build_config
 
-# OK 登记顺序，含只从命令行启动的单场战斗。
+# OK 登记顺序，含高级设置里的单场战斗。
 MANUAL = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'CoffeeIdleTask',
           'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask']
 ASSIST = ['CombatAssist', 'AxisTask', 'StoryAssist', 'TravelAssist']
@@ -204,6 +204,109 @@ class PageTests(unittest.TestCase):
                 self.assertEqual([(title, [type(r.task).__name__ for r in rows]) for title, rows in view.parts],
                                  [(title, names) for title, names in expected if names])
                 self.assertEqual([r.task for r in view.rows if r.live], triggers)
+
+    def combat_page(self, original=False):
+        from ok import og
+        from ok.ui.qt.tasks.tasks_page import TasksPage
+        from ok.util.config import Config
+        from src import task_settings
+        from src.look import motion, style
+
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Config, 'config_folder', folder))
+        path = Path(folder, 'CombatTask.json')
+        path.write_text('{"总超时（秒）": 123}', encoding='utf-8')
+        executor = self.executor([])
+        live = next(t for t in executor.trigger_tasks if type(t).__name__ == 'CombatAssist')
+        once = next(t for t in executor.onetime_tasks if type(t).__name__ == 'CombatTask')
+        executor.trigger_tasks, executor.onetime_tasks = [live], [once]
+        executor.onetime_task_queue = []
+        executor.paused = True
+        for task in (once, live):
+            task.load_config()
+            task._enabled = False
+        self.enterContext(patch.object(og, 'executor', executor, create=True))
+        app = SimpleNamespace(tr=lambda s: s, start_controller=SimpleNamespace(start=Mock()))
+        self.enterContext(patch.object(og, 'app', app, create=True))
+        self.enterContext(patch.object(og, 'task_manager', None, create=True))
+        self.enterContext(patch.object(motion, 'animations', lambda: False))
+        if original:
+            self.enterContext(patch.object(TasksPage, '_build_filters', TasksPage._build_filters))
+            task_settings.install_advanced()
+        page = TasksPage()
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.dispose)
+        if not original:
+            from src.look import desk
+            style.fill()
+            self.addCleanup(style.restore)
+            self.assertTrue(desk.attach(page))
+            self.addCleanup(desk.detach, page)
+        page.resize(1080, 760)
+        page.show()
+        self.addCleanup(page.hide)
+        self.app.processEvents()
+        return page, live, once, path
+
+    def test_original_advanced_section(self):
+        from ok import og
+        page, live, once, _ = self.combat_page(original=True)
+        section = page.advanced_section
+        self.assertFalse(section.is_expanded())
+        self.assertIs(page.selected_task, live)
+        section.header.click()
+        row, = section.rows
+        self.assertEqual(row.name_label.text(), '只打一场')
+        row.picked.emit(once)
+        self.assertIs(page.detail.form.task, once)
+        self.assertEqual(once.config['总超时（秒）'], 123)
+        row.action_button.click()
+        og.app.start_controller.start.assert_called_once_with(once)
+        page.refresh_tasks()
+        self.assertEqual([r.task for r in section.rows], [once])
+        self.assertIs(page.selected_task, once)
+
+    def test_advanced_row_uses_saved_manual_task(self):
+        from ok import og
+        from src.look import desk
+        from src.log_overlay import _task_name
+        from src.overlay_keys import running_task
+        page, live, once, path = self.combat_page()
+        view = page.desk
+        body = view.cards.body
+        tile = next(t for t in body.tiles if t.key == '高级设置')
+        self.assertIsNone(view.sheet)
+        view.open_sheet(body, tile, 0)
+        sheet = view.sheet
+        self.addCleanup(view.close_sheet, True)
+        row = sheet.action
+        self.assertTrue(row.isVisible())
+        self.assertTrue(row.settings.isVisible())
+        self.assertGreaterEqual(row.y(), sheet.fields[-1].geometry().bottom())
+        self.assertEqual((row.name, row.text), ('只打一场', '打完这一场就停，开打前会自己切成简化模式'))
+        row.settings.click()
+        self.assertTrue(all(f.task is once for f in sheet.fields))
+        self.assertCountEqual([f.key for f in sheet.fields], [*desk.common(once), *once.advanced_keys])
+        key = '总超时（秒）'
+        timeout = next(f.control for f in sheet.fields if f.key == key)
+        self.assertEqual(timeout.value, 123)
+        timeout.turn(1)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))[key], 183)
+        row.settings.click()
+        self.assertEqual(next(f.control.value for f in sheet.fields if f.key == key), 300)
+        row.go.click()
+        og.app.start_controller.start.assert_called_once_with(once)
+        self.assertFalse(live.enabled)
+        once._enabled = True
+        once.executor.current_task = once
+        self.assertIs(running_task(), once)
+        self.assertEqual(_task_name('CombatTask'), '自动战斗')
+        view.refresh()
+        self.assertTrue(view.timer.isActive())
+        self.assertEqual(row.go.accessibleName(), '停止')
+        with patch.object(desk.base, 'stop_task') as stop_task:
+            row.go.click()
+            stop_task.assert_called_once_with(once)
 
     def test_original_page_has_one_auto_combat(self):
         from ok.ui.qt.tasks.tasks_page import display_name, visible_tasks
