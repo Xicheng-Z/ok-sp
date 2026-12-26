@@ -3,6 +3,7 @@ import re
 from unicodedata import normalize
 
 WEEKLY_LIMIT = 12000
+WEEKLY_FULL = '已达本周经验上限，下周刷新后再领'
 
 
 def read_pass_xp(frame, task, is_record):
