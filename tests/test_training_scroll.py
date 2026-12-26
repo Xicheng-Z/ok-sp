@@ -126,6 +126,19 @@ class TrainingScrollTests(unittest.TestCase):
                                        side_effect=lambda p: setattr(self.mouse, 'position', p)))
         return sent
 
+    def test_chest_turns_use_measured_angles(self):
+        from src.daily_flow import turn_rate
+        sent = self.pointer()
+        with patch.object(turn_rate, 'TURN', turn_rate.TurnRate()) as rate:
+            for gain in (.2, .4, 1, 2, 4.2, 8.4):
+                rate.learn(1000, 6.2*gain)
+                for direction, angle, divisor in (('right', 6.2, 1), ('left_small', -6.2, 8),
+                                                  ('left_edge', -18.6, 1), ('right_far', 18.6, 2)):
+                    with self.subTest(gain=gain, direction=direction):
+                        sent.clear()
+                        self.native.training_turn(direction, self.guard, divisor=divisor)
+                        self.assertAlmostEqual(sum(dx for dx, _ in sent)*rate.value, angle/divisor, delta=.05)
+
     def test_turns_are_the_same_at_every_window_size_and_stay_inside(self):
         """转多少度只跟横移量有关。以前按窗口宽度缩放，1080p 只转 4K 的一半，24 次补找转不满一圈。"""
         sent, pauses = self.pointer(), []

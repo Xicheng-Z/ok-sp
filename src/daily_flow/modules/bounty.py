@@ -7,12 +7,13 @@ from math import atan2, degrees
 from time import monotonic
 from types import SimpleNamespace
 
+from src.daily_flow import turn_rate
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import bounty_ui as ui, story
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
-from src.daily_flow.modules.marker_walk import ARRIVED, DEGREES, Eyes, walk_to
+from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, start_gain, walk_to
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
@@ -151,6 +152,11 @@ class BountyRun:
 
     def world(self, frame):
         return self.task.in_world(frame, 'detective')
+
+    def picture(self):
+        """量转角用的新画面；不在大世界时为 None。"""
+        frame = self.frame()
+        return frame if self.world(frame) else None
 
     def bounty_page(self, frame):
         """悬赏令可能挡在告示板上。只读到接取按钮也能返回，接取时再核对名字。"""
@@ -295,9 +301,13 @@ class BountyRun:
             if panel.fight:
                 return ui.challenge(sight.picture, self.task) or self.fighting(sight.picture)
             return ui.prompt(sight.picture, self.task, ui.TALK)
+
+        def walk():
+            turn_rate.ready(self.native, self.picture, self.guard, self.task.sleep)
+            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near)
         # 窗口失焦时键已经松开：等它恢复，再照新画面重新走。一段路最多等 3 次。
         self.reading.clear()
-        return self.reading.read(lambda: walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near))
+        return self.reading.read(walk)
 
     def reach(self, panel):
         """传送并走到目标跟前。没走到就重新传送一次；还不行就停下。"""
@@ -415,7 +425,7 @@ class BountyRun:
     # ---- 告示板 ----
     def open_board(self):
         """从大世界里告示板附近走到跟前并打开。快速移动的落点正对告示板，偏了就照板上方的名字对准。"""
-        task = self.task
+        task, checked = self.task, False
         for _ in range(BOARD_STEPS):
             frame = self.fresh()
             if ui.prompt(frame, task, ui.BOARD):
@@ -424,8 +434,10 @@ class BountyRun:
                 return
             label = ui.board_label(frame, task)
             off = degrees(atan2(label[0]-960, FOCAL)) if label else 0
-            if abs(off) > 15:
-                self.send(lambda: self.native.hotel_turn_step(max(-600, min(600, round(off*.9/DEGREES))), self.guard))
+            if abs(off) > 15 and not checked:       # 要转了才核对转角，核对完视角还在原处
+                checked = self.send(lambda: turn_rate.ready(self.native, self.picture, self.guard, task.sleep))
+            elif abs(off) > 15:
+                self.send(lambda: self.native.hotel_turn_step(max(-600, min(600, round(off*.9/start_gain()))), self.guard))
             else:
                 self.send(lambda: self.native.activity_keys(('w',), .3, self.guard, release_when=lambda: False))
             task.sleep(.3)

@@ -19,7 +19,7 @@ try:
     from src.daily_flow.failure import Kind
     from src.daily_flow.journal import ActionJournal
     from src.daily_flow.modules import bounty, bounty_ui as ui, marker_walk, pc_ui, street_hunt as hunt, street_ui
-    from src.daily_flow.modules.hotel_walk import RATE
+    from src.daily_flow import turn_rate
     from src.daily_flow.modules.marker_vision import PATROL
     from src.daily_flow.modules.reward_ui import HOME, MENU
     from src.daily_flow.modules.street_ui import SPOTS
@@ -174,6 +174,10 @@ class Street:
         self.near_already = False           # 人比思维图钉离巡逻点近，游戏会再问一次
         self.ambush = None                  # 从什么时候起，走着走着有别的敌人扑上来
         self.unmarked = 0                   # 头几次揭发后红标没锁在正中：没人打他，他就接着走路，这场散了
+        self.rate, self.aim = turn_rate.START, 1.       # 每个鼠标单位转多少度；按住右键时再乘几倍
+        self.nudge, self.loud = None, 0     # 玩家什么时候动一下鼠标；动过以后还要来回动几小下，游戏才不再放大
+        self.dark = False                   # 两张画面怎么也比不出转了多少
+        self.observed = []
         self.turned = -9.                   # 上次转视角的时候
         self.slips = False                  # 「揭发」亮着，准星却已经不在人身上
         self.stiff = False                  # 按着右键时点左键没有反应，松开马上点才行
@@ -424,12 +428,26 @@ class Street:
 
     def turn(self, units, guard, *, observing=False):
         assert observing == (self.held == 'right') and 0 < abs(units) <= 20000
-        self.yaw = wrap(self.yaw+units*RATE*(6 if self.now-self.turned < .3 else 1))        # 连着转会被当成甩鼠标
+        if observing:
+            self.observed.append((self.bearing(self.people[0].x, self.people[0].y), units))
+        loud = self.amplified()
+        if abs(units) == 2:
+            self.loud = max(0, self.loud-1)
+            return
+        late = self.now-self.turned < .3        # 上一下还没转完又转，叠在一起
+        self.yaw = wrap(self.yaw+units*self.rate*(self.aim if observing else 1)*loud*(6 if late else 1))
         self.turned = self.now
 
     def steer(self, step, guard):
+        """一步两个单位，分成 120 个单位一片连着发：放大时只有头一片被放大。"""
         assert self.held in (None, 'w') and 0 < abs(step) <= 1600
-        self.yaw = wrap(self.yaw+step*marker_walk.DEGREES)
+        self.yaw = wrap(self.yaw+(2*step+(self.amplified()-1)*max(-120, min(120, 2*step)))*self.rate)
+
+    def amplified(self):
+        """玩家动过鼠标以后，游戏把单独的一下放大约 4.2 倍。"""
+        if self.nudge is not None and self.now >= self.nudge:
+            self.nudge, self.loud = None, len(turn_rate.CALM)
+        return 4.2 if self.loud else 1
 
     # ---- 战斗 ----
     def combat(self, task, native, lease, journal, **options):
@@ -458,10 +476,14 @@ class Street:
             def __call__(self, frame):
                 before, self.before = self.before, frame.place
                 return before == frame.place
+        def turned(before, after):
+            angle = wrap(after.place[2]-before.place[2])
+            return None if self.dark or abs(angle) > turn_rate.FURTHEST else angle
         clock = lambda: self.now
         pages = {'city': street_ui.CITY, 'affairs': street_ui.AFFAIRS, 'map': street_ui.MAP}
         shown = lambda name, point: lambda frame, *_: point if frame.page == name else None
         return (
+            (turn_rate, dict(TURN=turn_rate.TurnRate(), turned=turned)),
             (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
             (bounty, dict(monotonic=clock)),
             (marker_walk, dict(find_marker=find_marker, Stillness=Stillness)),
@@ -566,6 +588,132 @@ class FlowTests(Records):
             street = Street(wolf(SPOTS[0], pace=pace))
             street.lag, street.flicker = .3, .2
             self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1), pace)
+
+    def test_turn_and_observation_have_independent_rates(self):
+        for gain in (.2, .4, 1, 2, 4.2, 8.4):
+            for aim in (.15, .2, .4, 1, 2, 4.2, 8.4, 9):
+                with self.subTest(gain=gain, aim=aim):
+                    street = Street()
+                    street.rate *= gain
+                    street.aim = aim
+                    street.people.append(wolf(street, 6, 0))
+                    self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 0, 1, 1))
+                    self.assertAlmostEqual(street.observed[0][0], 10, delta=.1)
+                    if len(street.observed) >= 3:
+                        angle, units = street.observed[2]
+                        self.assertLess(abs(angle-units*street.rate*aim-10), 10)
+
+    def test_someone_walking_nearby_does_not_throw_the_aim_off(self):
+        """按住右键时人自己也在走，尖角的变化不全是转出来的。算错一次倍数，下一下就会甩出去一百多度。"""
+        for pace in ((1.2, 0.), (0., -1.2), (1.1, 1.1)):
+            for right in (-7, -4, 4, 7):
+                with self.subTest(pace=pace, right=right):
+                    street = Street()
+                    street.people.append(wolf(street, right, 3, pace=pace))
+                    self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 0, 1, 1))
+                    self.assertLess(max(abs(units*street.rate) for _, units in street.observed), 45)
+
+    def test_first_walk_to_a_patrol_point_uses_the_measurement(self):
+        street = Street(wolf(SPOTS[0]))
+        street.rate *= 4.2
+        gains = []
+
+        def steer(step, guard):
+            gains.append(turn_rate.TURN.value)
+            Street.steer(street, step, guard)
+
+        street.steer = steer
+        with patch.object(turn_rate, 'measure', wraps=turn_rate.measure) as measure:
+            self.play(street, **{hunt.LIMIT: 1})
+        self.assertAlmostEqual(gains[0], street.rate)
+        self.assertEqual(measure.call_count, 1)
+
+    def hunter(self, street, native):
+        task = NS(sleep=street.sleep, info_set=lambda *_: None, executor=NS(feature_set=None),
+                  main_page=lambda frame, *_: pc_ui.read_pc(frame).page, in_world=lambda frame, *_: frame.page == 'world')
+        return hunt.HuntRun(task, native, NS(), self.journal, hunt.settings({}), person=street)
+
+    def test_every_walk_to_a_patrol_point_checks_the_turn_once(self):
+        street = Street()
+        with stage(street) as native, patch.object(turn_rate, 'ready', wraps=turn_rate.ready) as ready:
+            run = self.hunter(street, native)
+            for walks in (1, 2):
+                street.x, street.y = SPOTS[0].x+30, SPOTS[0].y-60
+                self.assertIsNotNone(run.approach(SPOTS[0].reach))
+                self.assertEqual(ready.call_count, walks)
+
+    def test_a_moved_mouse_is_noticed_and_made_good(self):
+        """玩家动过鼠标，下一次转会转过头：看得出真的转了多少，大转补回来；再下一次转之前先让游戏恢复、重新量。"""
+        for degrees in (5, -12, 20, 25, 26, -80, 180):
+            street = Street()
+            with self.subTest(degrees), stage(street) as native:
+                run = self.hunter(street, native)
+                run.turn(10)
+                street.loud, start = 8, street.yaw
+                run.turn(degrees)
+                louder = 1 if abs(degrees) > 25 else 4.2
+                self.assertAlmostEqual(wrap(street.yaw-start-degrees*louder), 0, delta=.2)
+                self.assertAlmostEqual(turn_rate.TURN.value, street.rate*louder, places=4)      # 记下了，重新量不成时就照这个转
+                start = street.yaw
+                run.turn(-10)
+                self.assertAlmostEqual(wrap(street.yaw-start), -10, delta=.1)
+                self.assertAlmostEqual(turn_rate.TURN.value, street.rate)
+
+    def test_a_rate_settled_before_needs_no_new_check(self):
+        """30 帧时比例在两种之间变来变去：转完看出变成了量定过的另一种，就照它转，不停下来恢复。"""
+        for degrees in (5, 20):
+            street = Street()
+            with self.subTest(degrees), stage(street) as native, patch.object(turn_rate, 'ready', wraps=turn_rate.ready) as ready:
+                run = self.hunter(street, native)
+                run.turn(10)
+                turn_rate.TURN.settled = [street.rate, 4.2*street.rate]
+                street.loud, start = 8, street.yaw
+                run.turn(degrees)
+                run.turn(-10)
+                self.assertAlmostEqual(wrap(street.yaw-start), degrees*4.2-10, delta=.2)
+                self.assertEqual((ready.call_count, street.loud), (1, 8))
+
+    def test_the_direction_is_read_after_the_turn_is_checked(self):
+        """核对转角要一两秒，人会走开：先核对，再看他在哪边。"""
+        street = Street()
+        street.people.append(wolf(street, 0, -10, pace=(1.2, 0.)))
+        with stage(street) as native:
+            self.hunter(street, native).face()
+        self.assertLess(abs(street.bearing(street.people[0].x, street.people[0].y)), 8)
+
+    def test_a_mouse_moved_at_any_moment_does_not_spoil_the_hunt(self):
+        whole = Street(wolf(SPOTS[0]))
+        self.play(whole, **{hunt.LIMIT: 1})
+        for nudge in np.linspace(0, whole.now-22, 30):
+            street = Street(wolf(SPOTS[0]))
+            street.nudge = nudge
+            with self.subTest(nudge=nudge):
+                self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
+
+    def test_the_hunt_goes_on_when_nothing_can_be_compared(self):
+        """认不出大世界、偶尔一张认不出、夜里两张画面对不上：照原来的比例转，不因此停下。"""
+        real, luck = hunt.HuntRun.picture, Random(1)
+        for name, picture, dark in (('都认不出', lambda run: None, False), ('时好时坏', lambda run: luck.choice((None, real(run))), False),
+                                    ('对不上', real, True)):
+            street = Street(wolf(SPOTS[0]))
+            street.dark = dark
+            with (self.subTest(name), patch.object(hunt.HuntRun, 'picture', picture),
+                  patch.object(turn_rate, 'measure', wraps=turn_rate.measure) as measure,
+                  patch.object(hunt.HuntRun, 'approach', autospec=True, side_effect=hunt.HuntRun.approach) as walks):
+                self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
+                if dark:            # 比不出来就不再每转一下都量，下次出发时才再试
+                    self.assertEqual(measure.call_count, walks.call_count)
+
+    def test_no_turn_while_the_world_is_not_on_the_screen(self):
+        for degrees in (10, 90):
+            street = Street(page='menu')
+            with self.subTest(degrees), stage(street) as native:
+                run = self.hunter(street, native)
+                run.turn(degrees)
+                self.assertEqual((street.yaw, run.sure), (0, None))
+                street.page = 'world'
+                run.turn(degrees)
+                self.assertAlmostEqual(street.yaw, degrees, delta=.2)
 
     def test_one_right_here_is_caught_before_the_map_is_opened(self):
         for right, down in ((9, 0), (0, 5), (-1, 1), (0, -15)):
