@@ -49,18 +49,17 @@ def _same(point, other):
 
 
 def _driver(task):
-    """任务正在用的键鼠，都登记在这里。只读画面、只往后台发消息、或正按着鼠标键（攻击、街头揭发看人）时没有。"""
-    for driver in task.executor.method.hwnd_window.visible_monitors:
-        if hasattr(driver, 'click_client') and not getattr(driver, 'is_background', False):
-            held = driver._held_buttons if hasattr(driver, '_held_buttons') else driver._any_input_held()  # 前者是子会话
-            return None if held else driver
-    return None
+    """任务正在用的键鼠，都登记在这里。只读画面、只往后台发消息时没有；正在走路、出招或点别的东西（busy）时不能用。"""
+    drivers = [driver for driver in task.executor.method.hwnd_window.visible_monitors
+               if hasattr(driver, 'click_client') and not getattr(driver, 'is_background', False)]
+    return drivers[0] if drivers and not any(driver.busy for driver in drivers) else None
 
 
 def next_frame(task, capture):
     """取一张新画面。上面是「模式切换」弹窗时，先点「取消」关掉，再把画面交给任务。capture 是框架自己的取帧。
 
-    连续两张都认出来、光标停到「取消」上以后再看一张还是它，才按下。现在不能点就原样交给任务，下一张再说。"""
+    连续两张都认出来、光标停到「取消」上以后再看一张还是它，才按下。任务正按着键或点到一半时，弹窗的画面原样交给它，
+    由它照自己的规则松开或作罢，之后取的下一张再点。"""
     frame = capture()
     point = cancel_button(frame, task)
     driver = point and _driver(task)
@@ -80,7 +79,7 @@ def next_frame(task, capture):
         except _Changed:
             return capture()
         finally:
-            driver.point = None     # 可能插在任务自己的操作中间，不留下点击目标
+            driver.point = None     # 不留下点击目标，任务接着核对光标时不拿它比
         until = monotonic() + CLOSING
         while monotonic() < until:
             frame = capture()
