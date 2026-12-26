@@ -4,7 +4,7 @@ from math import hypot
 from time import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import theme
@@ -430,19 +430,34 @@ class Cover(QWidget):
             hole.addEllipse(self.at, r, r)
             p.setClipPath(hole)
             p.drawPixmap(0, 0, self.after)
+            p.setClipping(False)
+            label = self.win.brand.label
+            self.win.brand.draw(p, QRectF(label.mapTo(self.win, QPoint()), label.size()))
 
 
-def repaint(win, name, night, at, menu=None):
-    """换成四套里的一套，从点的地方铺开。途中再点，就从当时的画面接着来。"""
+def spread(win, change, at):
+    """换颜色，从点的地方铺开。途中再点，就从当时的画面接着来。"""
+    from ok.ui.qt.kit.tabs import TabStrip
     show = animations() and win.isVisible()
     before = win.grab() if show else None
     if win.cover is not None:
         win.cover.stop()
-    style.choose(name, night)
-    if menu is not None:
-        menu.again()
+    change()
     if show:
+        for strip in win.findChildren(TabStrip):  # 刚点的那一格先到位，不然铺完了亮块才跳过去
+            for spring in (strip._indicator.a, strip._indicator.b) if isinstance(strip._indicator, Slide) else ():
+                spring.jump(spring.to)
         win.cover = Cover(win, before, win.grab(), QPointF(at))
+
+
+def repaint(win, name, night, at, menu=None):
+    """换成四套里的一套。"""
+    def change():
+        style.choose(name, night)
+        if menu is not None:
+            menu.again()
+
+    spread(win, change, at)
 
 
 class LookButton(QAbstractButton):
@@ -530,18 +545,48 @@ class Capsules:
                 glass.plate(p, rect, 'pill', self.win.devicePixelRatioF(), radius=17, lit=.4 * over.x)
 
 
-def portrait(win):
-    """题头最左边是软件自己的头像，按当前屏幕的清晰度画。"""
-    label = win.title_bar.icon_label
+class Brand:
+    """题头最左边的图标：夜里是月亮，白天是太阳，换的时候一个变成另一个。"""
 
-    def paint(_, event):
+    def __init__(self, label):
+        self.label = label
+        self.day = Spring(not glass.dark(), (.62, .86), heard=[label.update])
+        theme.changed.connect(lambda: self.day.aim(not glass.dark()))
+        watch(label, self.event)
+
+    def event(self, _, event):
         if event.type() == QEvent.Paint:
-            with QPainter(label) as p:
-                p.drawPixmap(0, 0, win.windowIcon().pixmap(label.size(), label.devicePixelRatioF()))
+            with QPainter(self.label) as p:
+                p.setRenderHints(SMOOTH)
+                self.draw(p, QRectF(self.label.rect()))
             return True
 
-    label.setFixedSize(36, 36)
-    watch(label, paint)
+    def draw(self, p, rect):
+        x, k = self.day.x, cut(self.day.x)
+        night, day = (style.TOKENS[glass.PLAIN, dark] for dark in (True, False))
+        top, end, ink = (blend(QColor(night[c]), QColor(day[c]), k) for c in ('pill', 'pill_end', 'ink'))
+        brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        brush.setColorAt(0, top)
+        brush.setColorAt(1, end)
+        solid(p, rect, 10, brush)
+        p.save()
+        p.translate(rect.center())
+        p.rotate(-70 * (1 - x))
+        r = mix(6.6, 3.7, x)
+        body, bite = QPainterPath(), QPainterPath()
+        body.addEllipse(QPointF(0, 0), r, r)
+        far = mix(4.3, 11, x)
+        bite.addEllipse(QPointF(far * .34, -far * .94), 5.6, 5.6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        p.drawPath(body.subtracted(bite))
+        out = cut((x - .35) / .65, 0, 1.15)
+        if out > .01:
+            p.setPen(QPen(ink, 1.7, Qt.SolidLine, Qt.RoundCap))
+            for _ in range(8):
+                p.drawLine(QPointF(0, -5.9), QPointF(0, -5.9 - 1.9 * out))
+                p.rotate(45)
+        p.restore()
 
 
 def header(win):
@@ -549,14 +594,15 @@ def header(win):
     bar, title = win.run_bar, win.title_bar
     row = title.layout()
     title.setFixedHeight(64)
-    row.setContentsMargins(22, 0, 14, 0)
+    row.setContentsMargins(26, 0, 14, 0)
     row.setSpacing(12)
     for at, stretch in ((3, 0), (4, 1), (5, 0)):
         row.setStretch(at, stretch)
     title.title_label.setObjectName('brand')
+    title.icon_label.setFixedSize(28, 28)
     title.badge_label.setMaximumWidth(96)
     title.badge_label.setToolTip(title.badge_label.text())
-    portrait(win)
+    win.brand = Brand(title.icon_label)
     row.insertWidget(6, LookButton(win))
     for button in (title.minimize_button, title.maximize_button, title.close_button):
         button.setFixedSize(38, 34)
@@ -749,7 +795,7 @@ def undress(win):
     from ok.ui.qt.kit.feedback import set_toast_anchor
     if hasattr(win, 'look_eye'):
         win.removeEventFilter(win.look_eye)
-    for name in ('look_paint', 'ground', 'cover', 'capsules'):
+    for name in ('look_paint', 'ground', 'cover', 'capsules', 'brand'):
         win.__dict__.pop(name, None)
     nav, body = win.navigation, win.body.layout()
     nav.__dict__.pop('set_badge', None)
@@ -944,10 +990,11 @@ class Slide:
     def rect(self):
         return None
 
-    def draw(self):
+    def mark(self):
+        """亮块现在在哪。"""
         item = self.target
         if item is None or not item.isVisibleTo(self.host):
-            return
+            return None
         box = item.geometry()
         if not self.is_animating():
             for spring, x in ((self.a, box.left()), (self.b, box.right() + 1)):
@@ -955,7 +1002,12 @@ class Slide:
         elif self.b.to != box.right() + 1 or self.a.to != box.left():
             self.a.aim(box.left())
             self.b.aim(box.right() + 1)
-        mark = QRectF(self.a.x, box.top(), max(4., self.b.x - self.a.x), box.height())
+        return QRectF(self.a.x, box.top(), max(4., self.b.x - self.a.x), box.height())
+
+    def draw(self):
+        mark = self.mark()
+        if mark is None:
+            return
         with QPainter(self.host) as p:
             p.setRenderHints(SMOOTH)
             r = min(mark.width(), mark.height()) / 2
@@ -976,12 +1028,33 @@ def strip_paint(original):
     return paint
 
 
+def tab_text(original):
+    """分段里的字：亮块盖到哪，哪里才换颜色，不会字先变了亮块还没到。"""
+    def paint(label, event):
+        strip = label.parentWidget().parentWidget()
+        slide = getattr(strip, '_indicator', None)
+        mark = slide.mark() if isinstance(slide, Slide) else None
+        if mark is None:
+            return original(label, event)
+        rect = QRectF(label.rect())
+        lit, dim = glass.shape(mark.translated(-label.mapTo(strip, QPoint())), min(mark.width(), mark.height()) / 2), QPainterPath()
+        dim.addRect(rect)
+        with QPainter(label) as p:
+            p.setRenderHints(SMOOTH)
+            for path, color, weight in ((dim.subtracted(lit), 'text_secondary', 400), (lit, 'ink', 600)):
+                p.setClipPath(path)
+                p.setFont(font(13, weight))
+                p.setPen(tone(color))
+                p.drawText(rect, CENTER, label.text())
+    return paint
+
+
 def switch_paint(button, _event):
     s = button.__dict__.get('slide')
     if s is None:
         s = button.slide = Spring(button.isChecked(), (.32, .74), heard=[button.update])
-    if s.to != button.isChecked() and s not in clock.moving:
-        s.x = s.to = float(button.isChecked())
+    if s.to != button.isChecked():
+        s.aim(button.isChecked())  # 不发信号改的（例如重置），也滑过去
     with QPainter(button) as p:
         p.setRenderHints(SMOOTH)
         p.setOpacity(1 if button.isEnabled() else .45)
@@ -1158,7 +1231,7 @@ def patches():
     from ok.ui.qt.kit.inputs import ComboBox
     from ok.ui.qt.kit.motion import AnimatedStackedWidget
     from ok.ui.qt.kit.switch import Switch
-    from ok.ui.qt.kit.tabs import TabStrip
+    from ok.ui.qt.kit.tabs import TabStrip, _TabText
     from ok.ui.qt.kit.window import ContentLayer, WindowButton
     from ok.ui.qt.settings.GlobalConfigTab import GlobalConfigTab
     from ok.ui.qt.settings.settings_page import SettingsPage
@@ -1174,6 +1247,7 @@ def patches():
         (Switch, 'paintEvent', lambda _: switch_paint),
         (Switch, '_animate', lambda _: switch_slide),
         (TabStrip, 'paintEvent', strip_paint),
+        (_TabText, 'paintEvent', tab_text),
         (Button, 'paintEvent', button_paint),
         (ComboBox, 'showPopup', popup),
         (ScreenshotView, 'paintEvent', screenshot)]
@@ -1182,6 +1256,8 @@ def patches():
         (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
         (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),
         (LogPage, 'showEvent', file_updates), (DiagnosisPage, 'showEvent', file_updates)]
-    from src.look import settings
-    more, later = settings.patches()
-    return change + more, after + later
+    from src.look import pages, settings
+    for more, later in (settings.patches(), pages.patches()):
+        change += more
+        after += later
+    return change, after

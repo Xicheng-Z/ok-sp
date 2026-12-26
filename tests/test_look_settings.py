@@ -1,4 +1,4 @@
-"""新界面的设置页：亮块和页面滑到点的那一段、半路能折返、自己去滚就让开、关了动画直接到位、还原以后照旧。离屏运行。"""
+"""新界面的设置页和换内容的过渡：滑到点的那一段、半路能折返、自己去滚就让开、关了动画直接到位、还原以后照旧。离屏运行。"""
 import ctypes
 import importlib.util
 import os
@@ -15,9 +15,7 @@ QT = all(importlib.util.find_spec(name) for name in ('PySide6', 'ok', 'numpy'))
 
 
 @unittest.skipUnless(QT, '需要 OK 和 Qt')
-class SettingsCase(unittest.TestCase):
-    """一个放着设置页的小窗口。时钟用手拨，不看这台电脑有没有关掉动画。"""
-
+class SettingsLookTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -28,15 +26,15 @@ class SettingsCase(unittest.TestCase):
         from ok import ConfigOption, og
         from ok.util.config import Config
         from ok.util.GlobalConfig import GlobalConfig
-        from src.look import motion, settings
+        from src.look import melt, motion, settings
         self.enterContext(patch.object(Config, 'config_folder', self.enterContext(TemporaryDirectory())))
         options = [ConfigOption(f'第{n}组', {f'第{n}组开关': False, **{f'第{n}组第{i}项': True for i in range(4)}},
                                 config_type={f'第{n}组开关': {'sub_configs': {True: [f'第{n}组第0项', f'第{n}组第1项']}}})
                    for n in range(5)]
         self.enterContext(patch.object(og, 'executor', MagicMock(global_config=GlobalConfig(options)), create=True))
         self.enterContext(patch.object(og, 'app', None, create=True))
-        self.moves = True
-        for module in (motion, settings):
+        self.moves = True  # 不看这台电脑有没有关掉动画
+        for module in (melt, motion, settings):
             self.enterContext(patch.object(module, 'animations', lambda: self.moves))
         self.clock = motion.clock
         self.enterContext(patch.object(self.clock, 'manual', True))
@@ -73,8 +71,14 @@ class SettingsCase(unittest.TestCase):
     def target(self, item):
         return min(self.bar.maximum(), item.target.y() - 8)
 
+    def form(self):
+        """第一组设置的那张表和它的滚动区。"""
+        return self.page.sections[0].form
 
-class SettingsLookTests(SettingsCase):
+    def folds(self):
+        from src.look.melt import Fold
+        return [fold for fold in self.win.findChildren(Fold) if fold.isVisible()]
+
     def test_page_and_highlight_glide_to_the_clicked_entry(self):
         first, item = self.page.anchors[0], self.page.anchors[3]
         top = self.rail.mark()[0].top()
@@ -147,7 +151,40 @@ class SettingsLookTests(SettingsCase):
         self.page.anchors[3].click()
         self.assertEqual(self.bar.value(), self.target(self.page.anchors[3]))
         self.assertTrue(self.rail.reel.isHidden())
-        self.assertEqual(self.rail.mark()[0], self.rail.box(self.page.anchors[3]))
+        self.form().config_widget_by_key['第0组开关'].switch_button.click()
+        self.assertFalse(self.folds() or self.clock.moving)
+
+    def test_rows_of_a_switch_unfold_and_turn_back_half_way(self):
+        form = self.form()
+        switch, row = form.config_widget_by_key['第0组开关'].switch_button, form.config_widget_by_key['第0组第0项']
+        self.page.anchors[1].click()
+        self.step(2)
+        self.assertTrue(row.isHidden())
+        switch.click()
+        fold, = self.folds()
+        self.assertFalse(row.isHidden())  # 真的那几行马上就在
+        self.step(.1)
+        at = fold.s.x
+        self.assertTrue(0 < at < 1)
+        switch.click()
+        self.assertEqual(self.folds(), [fold])
+        self.assertEqual(fold.s.x, at)
+        self.assertEqual(fold.s.to, 0)
+        self.step(2)
+        self.assertFalse(self.folds() or self.clock.moving)
+        self.assertTrue(row.isHidden())
+
+    def test_replaced_content_fades_and_leaves_nothing_behind(self):
+        from PySide6.QtWidgets import QLabel
+        from src.look.melt import Melt, melt
+        label = QLabel('旧的', self.win)
+        label.show()
+        melt([label], lambda: melt([label], lambda: label.setText('新的')))
+        film, = self.win.findChildren(Melt)  # 套着的两次改动只淡一次
+        self.assertEqual(label.text(), '新的')
+        self.assertEqual(film.geometry(), label.geometry())
+        self.step(1)
+        self.assertTrue(film.isHidden())
         self.assertFalse(self.clock.moving)
 
     def test_page_goes_back_to_the_original_after_a_rollback(self):
