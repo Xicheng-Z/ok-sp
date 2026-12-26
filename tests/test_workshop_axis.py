@@ -181,6 +181,31 @@ class SaveTests(TestCase):
         self.store.save(AXIS)
         self.assertEqual(self.store.free('测试队'), '测试队 2')
 
+    def test_choice_not_recorded_means_nothing_saved(self):
+        """#431 jie200598：只有「甲队」、没有「正在使用」记录时，新存的「测试队」会排到前面。
+        记不下原来的选择就不存新轴：原轴内容、轴列表和正在使用的轴都不变。"""
+        mine = axis.replace(AXIS, name='甲队')
+        self.store.save(mine)
+        with patch.object(self.store, 'use', side_effect=OSError('拒绝访问')):
+            self.assertRaises(OSError, wa.save, payload(), self.store)
+        self.assertEqual(self.store.names(), ['甲队'])
+        self.assertEqual(self.store.load('甲队'), mine)
+        self.assertEqual(self.store.using(), '甲队')
+
+    def test_half_written_axis_is_removed(self):
+        """新轴写到一半失败时，删掉这次新建的文件，原来的一切不变。"""
+        mine = axis.replace(AXIS, name='甲队')
+        self.store.save(mine)
+
+        def broken(new):
+            self.store._file(new.name).write_text('名称: 写了一半', 'utf-8')
+            raise OSError('磁盘已满')
+        with patch.object(self.store, 'save', side_effect=broken):
+            self.assertRaises(OSError, wa.save, payload(), self.store)
+        self.assertEqual(self.store.names(), ['甲队'])
+        self.assertEqual(self.store.load('甲队'), mine)
+        self.assertEqual(self.store.using(), '甲队')
+
     def test_name_of_only_dots_is_refused(self):
         for name in ('...', '. .', ' . '):
             with self.subTest(name=name):

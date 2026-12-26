@@ -62,15 +62,25 @@ def preview(payload):
 
 
 def save(payload, store=None):
-    """另存为一条新的轴，返回存下的名字。重名时自动加序号，不覆盖已有的轴，也不切换正在使用的轴。"""
+    """另存为一条新的轴，返回存下的名字。重名时自动加序号，不覆盖已有的轴，也不切换正在使用的轴。
+
+    哪一步失败都不留下改动（#431）：
+    - 没有「正在使用」记录时，打轴页按名字排序取第一条，新轴可能排到前面。所以先把原来那条记下来，记不下就不存新轴。
+    - 新轴写到一半失败时，删掉这次新建的文件。"""
     axis = read(payload)
     store = store or data.Store()
     before = store.using()
-    name = store.save(replace(axis, name=store.free(axis.name)))
-    if before and store.using() != before:
-        # 没有「正在使用」记录时按名字排序取第一条，新存的轴可能排到前面，这里写回原来那条。
+    name = store.free(axis.name)
+    if before:
         store.use(before)
-    return name
+    try:
+        return store.save(replace(axis, name=name))
+    except BaseException:
+        try:
+            store.delete(name)  # free 保证这个文件原来不存在，删掉的只会是这次写的
+        except OSError:
+            pass  # 删不掉也照常报原来的错
+        raise
 
 
 def export(axis):
