@@ -1534,7 +1534,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         refill_policy = policy
         if shared is not None:
             # 不为共享额度以外的场次用药。
-            runs = 0 if shared.pending else min(policy.runs, shared.remaining // policy.cost)
+            runs = 0 if shared.pending or shared.journal_locked else min(policy.runs, shared.remaining // policy.cost)
             refill_policy = replace(policy, runs=runs)
         if refill_policy.runs:
             energy_refill.before_training(task, native, journal, session.sample, session.guard, refill_policy, potions)

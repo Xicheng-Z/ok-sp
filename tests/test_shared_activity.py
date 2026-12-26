@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.daily_flow import reward_budget
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee_reward as coffee, vine_reward as vine
 
 
@@ -15,7 +16,7 @@ def preview(shares, balance=80):
 class SharedActivityTests(unittest.TestCase):
     def setUp(self):
         self.task = SimpleNamespace(config={'领取次数': 3}, sleep=Mock(), info_set=Mock())
-        self.journal = Mock()
+        self.journal = Mock(spec=ActionJournal)
         self.journal.coffee_reward.return_value = self.journal
         self.journal.begin.side_effect = ['first', 'second']
         self.clicks = []
@@ -35,7 +36,7 @@ class SharedActivityTests(unittest.TestCase):
                 self.assertTrue(self.shared.pending)
 
         native = SimpleNamespace(click_client=click)
-        return module.claim_once(self.task, native, Mock(), self.journal, Mock(side_effect=frames),
+        return module.claim_once(self.task, native, Mock(spec=['assert_valid']), self.journal, Mock(side_effect=frames),
                                  Mock(), authorized)
 
     def coffee_claim(self, price=20, after=80):

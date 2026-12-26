@@ -577,7 +577,7 @@ class HuntRun(BountyRun):
             looked = True
         try:
             if budget is not None and not budget.begin(token, price, balance=before, authorized=authorized):
-                raise RuntimeError(budget.blocked(price, balance=before, authorized=authorized))
+                raise RuntimeError(budget.blocked(price, balance=before, authorized=authorized) or '单项授权不足')
             self.native.click_client(f'{self.KEY}_claim', point, last_look)
             if self.wait(lambda frame: street_ui.receipt(frame, task, coins), 4):
                 verified = budget is None or budget.confirm_charge(token, price, verified=True)
@@ -591,6 +591,8 @@ class HuntRun(BountyRun):
             self.journal.confirm(token, plan.expected_effect)
         except Exception as error:
             if not looked and self.journal.withdraw_unsent(token):      # 还没按就停下了，没有这一笔
+                if budget is not None:
+                    budget.withdraw_unsent(token)
                 raise
             self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + type(error).__name__)
             raise RuntimeError('自动刷狼人领奖结果不明，保留待核验记录，不重试') from error

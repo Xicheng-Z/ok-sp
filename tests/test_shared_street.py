@@ -65,6 +65,7 @@ class SharedStreetTests(sim.Records):
             self.claim()
         self.assertNotIn('claim', self.street.log)
         self.assertEqual(self.budget.spent, 0)
+        self.assertIsNone(self.budget.pending)
 
     def test_missing_receipt_uses_exact_observed_balance_including_zero(self):
         self.street.silent, self.street.trips = True, 20
