@@ -68,7 +68,7 @@ class AxisAssist:
         self._lock = RLock()
         self._follow = self._play = None   # 这一场的进度；两种打法共用
         self._player = self._keys = None
-        self._fighting = self._driving = self._over = self._simple = False
+        self._fighting = self._driving = self._over = self._simple = self._charging = False
         self._seen_at = self._began = self._tapped = -1e9
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
@@ -253,12 +253,13 @@ class AxisAssist:
             for note in play.notes[noted:]:
                 self._note = now, note
                 self.info_set('打轴', note)
-        if move == 'attack' and not self._simple:
-            if now-self._tapped < TAP:
+        if self._simple:
+            return MOVES['attack' if move == 'charge' else move]
+        charged, self._charging = self._charging, move == 'charge'
+        if move == 'attack':
+            if charged or now-self._tapped < TAP:  # 蓄力打完先松开，再接着点
                 return None
             self._tapped, move = now, 'tap'
-        elif move == 'charge' and self._simple:
-            move = 'attack'
         return MOVES[move]
 
     # 提示条 ------------------------------------------------------------

@@ -179,7 +179,7 @@ class ProgramTests(Case):
 
         def run_combat(*_, choose_attack, **__):
             words.append(self.task.view().words)
-            for _ in range(48):
+            for _ in range(60):
                 self.now += .04
                 move = choose_attack(None, self.state, self.now)
                 moves.append((self.now, self.task._play.track.step.kind, move))
@@ -200,6 +200,8 @@ class ProgramTests(Case):
             taps = [t for t, _, move in moves if move == module.MOVES['tap']]
             self.assertGreater(len(taps), 7)
             self.assertGreaterEqual(min(b-a for a, b in zip(taps, taps[1:])), module.TAP)
+            after = [move for (_, was, _), (_, kind, move) in zip(moves, moves[1:]) if (was, kind) == ('charge', 'attack')]
+            self.assertEqual(after, [None])  # 蓄力打完先松开
 
 
 class CombatTests(unittest.TestCase):
