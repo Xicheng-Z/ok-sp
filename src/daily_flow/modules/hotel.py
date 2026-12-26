@@ -950,6 +950,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 else:
                     task.sleep(.15)
                 continue
+            home = level or chosen  # 保留的是哪个层级的进度，就只回哪个层级
+            shown = hotel_entry.page_level(frame, task)
+            if shown not in (None, home):
+                return stop(f'保留的是「{home}」的进度，打开的却是「{shown}」，没有续订。')
             if reenter_state == 'saved':
                 renew = hotel_entry.renew_action(frame, task, expected=expected)
                 if renew and now - reenter_last_action >= .6:
@@ -961,10 +965,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task.info_set('旅馆重进', '已点击「续订客房」，等待回到房间')
                     task.sleep(.60)
                     continue
-                lobby = hotel_entry.entry_action(frame, task, hit)
-                if lobby and lobby[0] in hotel_entry.OPEN_LEVEL and now - reenter_last_action >= .8:
-                    name = level or chosen  # 保留的是哪个层级的进度，就回哪个层级
-                    native.click_client(f'hotel_选择{name}层级', hotel_entry.PLATES[name], guard)
+                lobby = hotel_entry.lobby_level(frame, task, home)
+                if lobby and now - reenter_last_action >= .8:
+                    native.click_client('hotel_'+lobby[0], lobby[1], guard)
                     reenter_last_action = now
                     task.sleep(.45)
                     continue

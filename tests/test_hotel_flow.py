@@ -26,6 +26,7 @@ class HotelFlowTests(unittest.TestCase):
     away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
     child = False  # 游戏在子会话里
     event_mark = staticmethod(lambda frame: None)   # 画面里看得到哪样东西的标记
+    signs = {'lobby': tuple(hotel.hotel_entry.PLATES)}   # 大厅的画面里，哪几块层级牌子读得出
 
     def visit(self, task, look, click, say, *, clock):
         say('看过货架')
@@ -141,8 +142,11 @@ class HotelFlowTests(unittest.TestCase):
                    'todo_tab':('切换希尔伯特旅馆页签',(952,239)),
                    'todo_card':('点击希尔伯特旅馆卡片',(574,526)),
                    'wagon':('进入希尔伯特旅馆','f'),
-                   'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择难度I',(116,959)),
+                   'tier':('选择难度I',(116,959)),
                    'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
+        plate = lambda f, task, name: ((f'选择{name}层级', hotel.hotel_entry.PLATES[name])
+                                       if name in self.signs.get(f[0], ()) else None)
+        wanted = task.config.get(hotel.hotel_difficulty.LEVEL, '辉煌岁月')
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
                   'l':('选择礼宾卡',hotel.hotel_cards.CARD_CENTERS[courtesy_slot-1]), 'lc':('确认礼宾卡',(1638,989))}
         cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'])
@@ -166,7 +170,8 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.battle_mode, 'available', return_value=True),
             patch.object(hotel.battle_mode, 'ensure_simple'),
             patch.object(hotel.battle_mode, 'classify', return_value=('in_combat',None) if simple else None),
-            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0])),
+            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0]) or plate(f, task, wanted)),
+            patch.object(hotel.hotel_entry, 'lobby_level', side_effect=plate),
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
             patch.object(hotel.hotel_entry, 'outside_run', side_effect=lambda f,*a: f[0] in ('home','lobby','tier','register')),
             patch.object(hotel.hotel_cards, 'cards_action', side_effect=lambda f,*a,**kw: cards.get(f[0])),
@@ -259,6 +264,30 @@ class HotelFlowTests(unittest.TestCase):
                 _, actions = self.simulate([scene('tier'), scene('register'), scene('paid')], config=chosen)
                 self.assertEqual(actions, ['hotel_选择难度I','hotel_登记入住难度I'])
                 self.assertEqual(said(), notes)
+
+    def test_reenter_goes_only_through_the_sign_and_the_page_of_the_level_it_saved(self):
+        """自己走进了设置以外的层级，再存进度重进：读到那个层级的牌子才点，设置里那块认不认得出都一样；续订页写着别的层级就不点。"""
+        kept, chosen = '窃语与秘辛', '摩登时代'
+        self.signs = {'chosen': (chosen,), 'kept': (kept,)}
+        door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')
+        saved, back = ['w','esc','hotel_保留进度'], [f'hotel_选择{kept}层级','hotel_续订客房','w']
+        for name, pages, page, expected, said in (
+                ('只读得出设置里那块', [scene('chosen')]*600, kept, saved, '保留进度重进超时，已停止输入。'),
+                ('后来读出了要回的那块', [scene('chosen')]*9+[scene('kept')]*2+[scene('renew')]*5, kept, saved+back, None),
+                ('设置里那块读不出', [scene('kept')]*2+[scene('renew')]*5, kept, saved+back, None),
+                ('续订页是别的层级', [scene('kept')]*2+[scene('renew')]*30, chosen, saved+back[:1],
+                 f'保留的是「{kept}」的进度，打开的却是「{chosen}」，没有续订。')):
+            with (self.subTest(name),
+                  patch.object(hotel.hotel_door, 'room_level', new=lambda f, task: kept if f[1] else None),
+                  patch.object(hotel.hotel_entry, 'page_level', new=lambda f, task: page if f[0]=='renew' else None),
+                  patch.object(hotel.hotel_special, 'pause_save_action', new=lambda f, task:
+                               ('保留进度',(210,898)) if f[0]=='pause' else None),
+                  patch.object(hotel.hotel_entry, 'renew_action', new=lambda f, task, *, expected:
+                               ('续订客房',(1742,988)) if f[0]=='renew' else None)):
+                message, actions = self.simulate([door]*5+[lost]*5+[scene('pause')]*5+pages+[door]*5+[scene('paid')]*3,
+                                                 count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
+                self.assertEqual(actions, expected)
+                self.assertEqual(message, said or message)
 
     def test_a_level_that_does_not_open_is_said_at_once(self):
         message, actions = self.simulate([scene('lobby')]*900, count=1)
