@@ -6,7 +6,7 @@
 from src.daily_flow import daily_order
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.failure import Kind
+from src.daily_flow.failure import Kind, redact
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_retry import INTERRUPTIONS
 
@@ -31,13 +31,13 @@ def task_of(daily, key):
                  if type(task).__name__ == TASKS[key]), None)
 
 
-def go_home(daily):
+def go_home(daily, leave=True):
     from src.daily_flow.modules.go_home import HomeRun
     journal = ActionJournal()
     with acquire_window_lease() as lease:
         native = daily.executor.interaction.foreground_input()
         try:
-            HomeRun(daily, native, lease, journal).run()
+            HomeRun(daily, native, lease, journal, leave).run()
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
@@ -67,7 +67,7 @@ def run_one(daily, key):
     if ended is None:
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
     status = ModuleStatus.UNCERTAIN if ended.pending else STATUS.get(ended.kind, ModuleStatus.FAILED)
-    return result(key, status, ended.brief()), not ended.pending
+    return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), not ended.pending
 
 
 def stopped(report):
@@ -79,14 +79,14 @@ def stopped(report):
 
 def run(daily, report, keys):
     """依次跑 keys，结果接在 report 后面。都做完而且回到了大世界才返回 True。"""
-    first, halt = report.overall_status, STOPPED if stopped(report) else ''
+    first, halt, quiet = report.overall_status, STOPPED if stopped(report) else '', True
     for key in keys:
         daily.check_runtime()
         if not halt:
             daily_order.begin(daily, IDS[key])
             daily.info_set('当前模块', key)
             try:
-                go_home(daily)
+                go_home(daily, quiet)
             except RuntimeError as error:
                 halt = f'开始前没有回到大世界：{error}'
         if halt:
@@ -95,14 +95,17 @@ def run(daily, report, keys):
             continue
         found, onward = run_one(daily, key)
         report.modules.append(found)
+        quiet = found.status is ModuleStatus.COMPLETED
         daily_order.finish(daily)
         if not onward or INTERRUPTIONS.hard_stop:
             halt = STOPPED
     if not halt:
         try:
-            go_home(daily)
+            go_home(daily, quiet)
+            report.returned_home, report.returned_menu = True, False
         except RuntimeError as error:
             halt = f'全部做完后没有回到大世界：{error}'
+            report.returned_home = report.returned_menu = False
             report.notes.append(halt)
     mine = {module.status for module in report.modules if module.module_id in daily_order.EXTRAS}
     if first == 'no_work':      # 日常一项没勾，只跑这几个

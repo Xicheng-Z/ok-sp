@@ -37,13 +37,14 @@ class ExtraTests(unittest.TestCase):
     def setUp(self):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
-        self.log, self.away = [], 0
+        self.log, self.away, self.leaves = [], 0, []
         self.enterContext(patch.object(extras, 'go_home', self.go_home))
         self.report = DailyReport.create().finish('completed')
         self.report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED))
 
-    def go_home(self, _daily):
+    def go_home(self, _daily, leave=True):
         self.log.append('回大世界')
+        self.leaves.append(leave)
         if self.away:
             self.away -= 1
             if not self.away:
@@ -66,8 +67,8 @@ class ExtraTests(unittest.TestCase):
         daily = self.daily()
         self.assertTrue(extras.run(daily, self.report, [HOTEL, VINE]))
         self.assertEqual(self.log, ['回大世界', HOTEL, '回大世界', VINE, '回大世界'])
-        self.assertEqual(self.rows(), {'邮件': '已完成', HOTEL: '已完成', VINE: '已完成'})
-        self.assertEqual(self.report.overall_status, 'completed')
+        self.assertEqual(self.rows(), {'邮件': '已完成', HOTEL: '已完成：原因', VINE: '已完成：原因'})     # 写明是怎么结束的
+        self.assertEqual((self.report.overall_status, self.report.returned_home), ('completed', True))
         self.assertIs(self.tasks[HOTEL].seen, daily)        # 跑的时候知道自己在日常里，不单独弹窗
         self.assertIsNone(self.tasks[HOTEL].within)
 
@@ -81,7 +82,8 @@ class ExtraTests(unittest.TestCase):
         rows = self.rows()
         self.assertIn('没有认出旅馆大厅', rows[HOTEL])
         self.assertIn('行程不足', rows[COFFEE])
-        self.assertEqual((rows[VINE], self.report.overall_status), ('已完成', 'partial'))
+        self.assertEqual((rows[VINE], self.report.overall_status), ('已完成：原因', 'partial'))
+        self.assertEqual(self.leaves, [True, False, False, True])       # 没有正常结束的，停在结算页就留给用户
 
     def test_everything_after_a_real_stop_is_left_alone(self):
         def manual(task):
@@ -147,7 +149,8 @@ class ExtraTests(unittest.TestCase):
         extras.run(daily, self.report, [HOTEL, VINE])
         self.assertEqual({key: seen[0][key][0] for key in ('邮件', HOTEL, VINE)}, {'邮件': 'done', HOTEL: 'now', VINE: 'wait'})
         daily.running = False
-        self.assertEqual({key: daily_order.progress(daily)[key][0] for key in (HOTEL, VINE)}, {HOTEL: 'done', VINE: 'done'})
+        self.assertEqual({key: daily_order.progress(daily)[key][:2] for key in ('邮件', HOTEL, VINE)},
+                         {'邮件': ('done', '已完成'), HOTEL: ('done', '原因'), VINE: ('done', '原因')})
 
     def test_order_keeps_them_behind_the_daily_items(self):
         with patch.object(daily_order, 'shown', True):
@@ -177,7 +180,7 @@ class HomeTests(unittest.TestCase):
         class Home(go_home.HomeRun):
             def __init__(self):
                 self.native = NS(send_reward_esc=lambda guard: press('Esc'))
-                self.task = None
+                self.task, self.exit = None, (626, 988)
 
             def guard(self):
                 pass
@@ -217,6 +220,22 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.run_home(MENU, {MENU: HOME}), ([(MENU, 'Esc')], HOME))
         self.assertEqual(self.run_home(HOME, {}), ([], HOME))
 
+    def test_leaves_the_result_page_of_a_finished_round(self):
+        from src.daily_flow.modules.go_home import CORNER, HOME, RESULT
+        roles = 'close', '红藤秘弈'
+        self.assertEqual(self.run_home(RESULT, {RESULT: roles, roles: HOME}), ([(RESULT, (626, 988)), (roles, CORNER)], HOME))
+
+    def test_only_the_exit_next_to_try_again_is_pressed(self):
+        from src.daily_flow.modules import go_home
+        exit_, skip, again, claim = ('退出', (626, 988)), ('跳过并退出', (619, 988)), ('重新挑战', (975, 988)), ('领取奖励', (1307, 988))
+        for words, want in (((exit_, again, claim), (626, 988)), ((claim, again, skip), (619, 988)),
+                            ((('退出', (706, 989)), ('重新挑战', (1215, 988))), (706, 989)),
+                            ((exit_,), None), ((exit_, claim), None), ((again, claim), None), ((('跳过', (705, 989)), claim), None),
+                            ((('退出', (1400, 988)), again), None), ((exit_, skip, again), None), ((), None)):
+            with self.subTest(words=[word for word, _ in words]), \
+                 patch.object(go_home, '_ocr_boxes', return_value=[(word, at, None) for word, at in words]):
+                self.assertEqual(go_home.leave_button(object(), None), want)
+
     def test_unknown_or_stuck_pages_are_not_clicked_through(self):
         self.assertEqual(self.run_home(None, {}), ([], '没有认出能退回大世界的画面'))
         page = ('close', '咖啡工坊')
@@ -229,12 +248,16 @@ class HomeTests(unittest.TestCase):
     def test_a_page_needs_both_the_golden_corner_and_a_title(self):
         from src.daily_flow.modules import go_home
         run = go_home.HomeRun.__new__(go_home.HomeRun)
-        run.task = MagicMock()
-        for page, corner, title, want in (('home', 'close', '标题', 'home'), (None, 'close', '咖啡工坊', ('close', '咖啡工坊')),
-                                          (None, 'close', '', None), (None, None, '咖啡工坊', None)):
-            run.task.main_page.return_value = page
-            with self.subTest(page=page, corner=corner, title=title), patch.object(go_home, '_button', return_value=corner), \
-                 patch.object(go_home, '_text', return_value=title):
+        run.task, run.leave = MagicMock(), True
+        done, exit_ = go_home.RESULT, (626, 988)
+        for page, corner, title, button, leave, want in (
+                ('home', 'close', '标题', exit_, True, 'home'), (None, 'close', '咖啡工坊', None, True, ('close', '咖啡工坊')),
+                (None, 'close', '', exit_, True, None), (None, None, '咖啡工坊', None, True, None),
+                (None, None, '', exit_, True, done), (None, None, '', exit_, False, None)):
+            run.task.main_page.return_value, run.leave = page, leave
+            with self.subTest(page=page, corner=corner, title=title, leave=leave), \
+                 patch.object(go_home, '_button', return_value=corner), patch.object(go_home, '_text', return_value=title), \
+                 patch.object(go_home, 'leave_button', return_value=button):
                 self.assertEqual(run.place(object()), want)
 
 

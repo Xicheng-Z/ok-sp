@@ -162,7 +162,10 @@ def progress(task):
             group, label = words.status_label(result)
             reason = '' if result.status is ModuleStatus.COMPLETED else words.display_reason(result)
         key = KEYS.get(result.module_id)
-        out[key] = (states.get(group, 'fail'), f'{label}：{reason}' if reason else label, note.times.get(key, 0.))
+        text = f'{label}：{reason}' if reason else label
+        if result.module_id in EXTRAS and result.status is ModuleStatus.COMPLETED:
+            text = words.display_reason(result)  # 「没有可接的悬赏」比「已完成」有用
+        out[key] = (states.get(group, 'fail'), text, note.times.get(key, 0.))
     if now:
         info = dict(getattr(task, 'info', None) or {})
         out[now[0]] = (('now', _news(now[0], info, note), monotonic() - now[1]) if running
