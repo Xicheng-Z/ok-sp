@@ -16,6 +16,7 @@ from src.daily_flow.modules import (
     hotel_difficulty,
     hotel_door,
     hotel_entry,
+    hotel_fight,
     hotel_free,
     hotel_reward,
     hotel_roster,
@@ -146,7 +147,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     gate = FrameGate()
     features = task.executor.feature_set
     boss = BossObjective(task)
-    detector = combat.Player(extra_objective=boss, timed_only=True)
+    detector = hotel_fight.RoomPlayer(boss)
 
     def alive():
         lease.assert_valid()
@@ -322,20 +323,31 @@ def run_hotel(task, native, lease, journal, receipt=None):
             w_kind, w_names, w_left, w_cost, w_tickets, w_at = refresh_waiting
             cur_exact = _exact_card_names(frame, w_kind)
             cards_changed = bool(cur_exact and cur_exact != w_names)
-            fee_ok = True
+            new_info = hotel_cards.parse_refresh_info(
+                ''.join(_read(frame, task, *hotel_cards.REFRESH_INFO_BOX))
+            )
+            count_anomaly = new_info is not None and new_info[1] < w_left - 1
+            count_ok = new_info is not None and new_info[1] == w_left - 1
+            ticket_anomaly = False
+            ticket_ok = True
             if w_cost > 0:
-                new_info = hotel_cards.parse_refresh_info(
-                    ''.join(_read(frame, task, *hotel_cards.REFRESH_INFO_BOX))
-                )
                 new_tickets = hotel_cards.ticket_balance(frame, task)
-                fee_ok = bool(
-                    new_info is not None
-                    and new_info[1] < w_left
-                    and new_tickets is not None
+                ticket_anomaly = (
+                    new_tickets is not None
                     and w_tickets is not None
-                    and new_tickets <= w_tickets - w_cost
+                    and new_tickets < w_tickets - w_cost
                 )
-            if cards_changed and fee_ok:
+                ticket_ok = (
+                    new_tickets is not None
+                    and w_tickets is not None
+                    and new_tickets == w_tickets - w_cost
+                )
+            if count_anomaly or ticket_anomaly:
+                task._hotel_refresh_blocked.add((w_kind, w_names))
+                task._hotel_refresh_page_blocked = True
+                refresh_waiting = None
+                task.info_set('旅馆选卡策略', '刷新扣费或次数变化异常，本页不再刷新，改为直接选最优牌')
+            elif cards_changed and count_ok and ticket_ok:
                 refresh_waiting = None
             elif monotonic() - w_at < 2.5:
                 return None
@@ -1314,11 +1326,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 retries.clear()
                 last_sent.clear()
             # 子循环还会自行重新核对战斗 HUD，再开始按键。
-            result = combat.run_combat(task, native, lease, journal, extra_objective=boss,
-                                       allow_manual_skills=False, hotel=True)
+            result = combat.run_combat(task, native, lease, journal, allow_manual_skills=False,
+                                       player=hotel_fight.RoomPlayer(boss, task))
             task.info_set('战斗结果', result)
             # 子循环超时不等于战斗已结束。仅允许本房重新核实两帧 HUD 后接回一次。
-            if result == combat.HOTEL_HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
+            if result == hotel_fight.HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
                 retries['恢复旅馆战斗'] = 1
                 changed = monotonic()
                 task.info_set('旅馆复核', '战斗画面超时，等待重新核实战斗或战后页面')
@@ -1451,7 +1463,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     previous = None
                     task.sleep(.12)
                     continue
-                refresh_snapshot = (r_kind, r_exact, r_pt, r_left, r_cost, r_coins)
+                refresh_snapshot = [(r_kind, r_exact, r_pt, r_left, r_cost, r_coins)]
 
             def before_click():
                 guard()
@@ -1474,19 +1486,22 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     guard()
                 if refresh_action and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
-                    r_kind, r_exact, r_pt, r_left, r_cost, _ = refresh_snapshot
+                    r_kind, r_exact, r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
                     f_exact = _exact_card_names(fresh, r_kind)
                     f_ref = hotel_cards.refresh_button(fresh, task, r_kind)
                     if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
                             or f_exact != r_exact
                             or f_ref is None
                             or f_ref[0] != r_pt
+                            or f_ref[1] != r_left
                             or f_ref[2] != r_cost):
                         raise _ChangedBeforeClick
+                    f_coins = None
                     if f_ref[2] > 0:
                         f_coins = hotel_cards.ticket_balance(fresh, task)
-                        if f_coins is None or f_coins < f_ref[2]:
+                        if f_coins is None or f_coins != r_coins or f_coins < f_ref[2]:
                             raise _ChangedBeforeClick
+                    refresh_snapshot[0] = (r_kind, f_exact, f_ref[0], f_ref[1], f_ref[2], f_coins)
                     guard()
                 elif card_action and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
@@ -1549,7 +1564,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return None
 
             if refresh_action:
-                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot
+                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
                 task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
                 task._hotel_refresh_blocked.add((r_kind, r_exact))
                 refresh_waiting = (r_kind, r_exact, r_left, r_cost, r_coins, monotonic())

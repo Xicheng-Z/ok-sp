@@ -34,7 +34,7 @@ class HotelFlowTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(hotel.fight_icon, 'visible', return_value=False))
-        self.enterContext(patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})))
+        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})))
 
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
@@ -189,7 +189,7 @@ class HotelFlowTests(unittest.TestCase):
                          hotel.hotel_special.SOUVENIR_STOP if f[0].startswith('souvenir') else None),
             patch.object(hotel.hotel_special, 'free_souvenir', side_effect=lambda f,*a,**kw:
                          {'souvenir':('选择纪念品',(516,580)), 'souvenir_ok':('确认纪念品',(1638,989))}.get(f[0])),
-            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f,*a:
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda f,*a:
                          {'page':'combat' if f[0]=='battle' else 'unknown'})),
             patch.object(hotel.combat, 'run_combat', battle),
             patch.object(hotel.fight_icon, 'visible', side_effect=lambda f: f[0] == 'soon'),
@@ -204,7 +204,7 @@ class HotelFlowTests(unittest.TestCase):
                 item.stop()
         if battle.called:
             self.assertTrue(all(not c.kwargs['allow_manual_skills'] for c in battle.call_args_list))
-            self.assertTrue(all(c.kwargs['hotel'] for c in battle.call_args_list))
+            self.assertTrue(all(c.kwargs['player'] for c in battle.call_args_list))
         return message, actions
 
     @staticmethod
@@ -483,7 +483,7 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(actions, ['esc'])
             self.assertIn('请先开启简化模式', message)
         with self.subTest('战斗画面丢了，只再接一次'):
-            _, actions = self.simulate([pause]+[fight, scene('unknown')]*4, battle_result=hotel.combat.HOTEL_HUD_TIMEOUT)
+            _, actions = self.simulate([pause]+[fight, scene('unknown')]*4, battle_result=hotel.hotel_fight.HUD_TIMEOUT)
             self.assertEqual(actions, ['esc']+['combat']*2)
 
     def test_a_fight_after_a_hotel_page_is_taken_over_at_once(self):
@@ -813,10 +813,10 @@ class HotelFlowTests(unittest.TestCase):
         start = [scene('start',(3,10),'I')]*5 + [scene('battle')]*2
         recovered = [scene('unknown'), scene('battle'), scene('battle')]
         _, actions = self.simulate(start + recovered*3, count=1,
-                                   battle_result=hotel.combat.HOTEL_HUD_TIMEOUT)
+                                   battle_result=hotel.hotel_fight.HUD_TIMEOUT)
         self.assertEqual(actions, ['f','combat','combat'])
         _, actions = self.simulate(start + [scene('unknown'), scene('battle'), scene('paid')], count=1,
-                                   battle_result=hotel.combat.HOTEL_HUD_TIMEOUT)
+                                   battle_result=hotel.hotel_fight.HUD_TIMEOUT)
         self.assertEqual(actions, ['f','combat'])
 
     def test_shop_escape_once_then_wait_for_exit_prompt(self):
@@ -1698,7 +1698,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
             patch.object(hotel, '_read', side_effect=lambda f, t, *box: ('20|剩余次数：3/3',)),
-            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
             patch.object(hotel.fight_icon, 'visible', return_value=False),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: ((2, 12), 'I')),
             patch.object(hotel.hotel_door, 'room_prompt', return_value=None),
@@ -1712,3 +1712,95 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
         self.assertTrue(task._hotel_refresh_page_blocked)
         self.assertIn('key:1', clicks)
+
+    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None):
+        now = [0.]
+        clicks = []
+        calls = [0]
+        window = SimpleNamespace(hwnd=19)
+        blank_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(
+            config={'旅馆智能选卡': True, '自动刷新三选一': True, '旅馆选牌策略': '伤害', '伤害类型偏向': '普攻'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: (calls.__setitem__(0, calls[0] + 1), blank_frame)[1],
+            ocr=lambda **kw: (),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        def cur():
+            st = state_fn(now[0], len(clicks), calls[0])
+            if drift_on_fresh and drift_on_fresh[0] == calls[0]:
+                return drift_on_fresh[1]
+            return st
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=19, point=(0, 0),
+            check=lambda: None,
+            send_reward_esc=lambda check: None,
+            click_client=lambda label, pt, check: (check(), clicks.append(label)),
+            activity_keys=lambda ks, sec, check, release_when=None: clicks.append(f'key:{ks[0]}'),
+        )
+        def fake_cards_action(frame, t, **kw):
+            names, info, coins, tag = cur()
+            if tag == 'refresh' and not getattr(t, '_hotel_refresh_page_blocked', False):
+                return '刷新催化剂', hotel.hotel_cards.REFRESH_POINT
+            if getattr(t, '_hotel_refresh_page_blocked', False):
+                return '选择催化剂', hotel.hotel_cards.CARD_CENTERS[0]
+            return None
+
+        with (
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, '_read', side_effect=lambda f, t, *box: (f'{cur()[1][0]}|剩余次数：{cur()[1][1]}/{cur()[1][2]}',)),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.fight_icon, 'visible', return_value=False),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: ((2, 12), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if now[0] >= stop_at else None),
+            patch.object(hotel.hotel_cards, 'card_names', side_effect=lambda f, t, k: cur()[0]),
+            patch.object(hotel.hotel_cards, 'refresh_button', side_effect=lambda f, t, k: (hotel.hotel_cards.REFRESH_POINT, cur()[1][1], cur()[1][0])),
+            patch.object(hotel.hotel_cards, 'ticket_balance', side_effect=lambda f, t: cur()[2]),
+            patch.object(hotel.hotel_cards, 'cards_action', side_effect=fake_cards_action),
+        ):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        return task, clicks
+
+    def test_refresh_before_click_rejects_count_or_balance_drift(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        for label, changed_info, changed_coins in (
+                ('剩余次数变化', (20, 2, 3), 200),
+                ('余额变化', (20, 3, 3), 180)):
+            with self.subTest(label):
+                drifted = [False]
+                def state(t, n_clicks, n_calls):
+                    # 第 1~3 帧（含 confirm）保持原样，进入 before_click（第 4 帧）时发生漂移
+                    if n_calls >= 4 and not drifted[0]:
+                        drifted[0] = True
+                        return old_names, changed_info, changed_coins, 'refresh'
+                    if drifted[0]:
+                        return old_names, changed_info, changed_coins, 'stop'
+                    return old_names, (20, 3, 3), 200, 'refresh'
+                task, clicks = self._run_refresh_case(state, stop_at=1.5)
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 0)
+
+    def test_refresh_anomalies_lock_page_and_never_repeat(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        cases = (
+            ('一次减少2次', (20, 3, 3), 200, (20, 1, 3), 180),
+            ('多扣招待券', (20, 3, 3), 200, (20, 2, 3), 160),
+            ('免费刷新未恰减1', (0, 3, 3), 200, (0, 1, 3), 200),
+            ('免费刷新次数不变', (0, 3, 3), 200, (0, 3, 3), 200),
+        )
+        for label, b_info, b_coins, a_info, a_coins in cases:
+            with self.subTest(label):
+                def state(t, n_clicks, _c):
+                    if n_clicks == 0:
+                        return old_names, b_info, b_coins, 'refresh'
+                    return new_names, a_info, a_coins, 'refresh'
+                task, clicks = self._run_refresh_case(state, stop_at=4.0)
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
+                self.assertTrue(task._hotel_refresh_page_blocked)
+                self.assertIn('key:1', clicks)

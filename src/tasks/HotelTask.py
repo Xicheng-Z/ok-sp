@@ -4,7 +4,7 @@ from time import monotonic
 from src import task_settings
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
-from src.daily_flow.modules import combat, hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy, hotel_special
+from src.daily_flow.modules import combat, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special
 from src.daily_flow.modules.hotel import run_hotel
 from src.daily_flow.modules.hotel_free import CFG_FREE
 from src.daily_flow.modules.hotel_progress import HotelRound
@@ -42,7 +42,7 @@ class HotelTask(CombatTask):
         }
         self.default_config[hotel_special.CFG_FOUR_FLOOR] = False
         # 旅馆沿用专用的闪避开关和识别适配；普攻、格挡、闪避默认开启，开场锁敌默认关闭。
-        self.default_config[combat.HOTEL_DODGE] = True
+        self.default_config[hotel_fight.DODGE] = True
         self.default_config[hotel_strategy.CFG_SMART_CARDS] = True
         self.default_config[hotel_strategy.CFG_AUTO_REFRESH] = True
         self.default_config[combat.OPTIONAL['parry']] = True
@@ -63,7 +63,7 @@ class HotelTask(CombatTask):
              hotel_roster.CFG_LINEUP,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             combat.HOTEL_DODGE, TIMEOUT],
+             hotel_fight.DODGE, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
@@ -79,7 +79,7 @@ class HotelTask(CombatTask):
                 hotel_strategy.CFG_AUTO_REFRESH: '默认开启，单次消耗 20 招待券（上限 3 次）；在高级设置中可关闭。',
                 hotel_policy.TRACK: '偏向普攻/技能/绝技催化剂，选定后强绑定契合礼宾卡与纪念品。',
                 hotel_policy.WISHLIST: '逗号分隔，置顶优先于三档策略与联动评分。',
-                combat.HOTEL_DODGE: '核对战斗中的中央 Shift 和闪避提示。',
+                hotel_fight.DODGE: '核对战斗中的中央 Shift 和闪避提示。',
             },
             tips={
                 **combat.TIPS, **moved,
@@ -117,7 +117,7 @@ class HotelTask(CombatTask):
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
-                combat.HOTEL_DODGE: combat.TIPS[combat.OPTIONAL['dodge']],
+                hotel_fight.DODGE: combat.TIPS[combat.OPTIONAL['dodge']],
             })
 
     def load_config(self):
