@@ -1,9 +1,11 @@
 import json
 import os
+import socket
 import socketserver
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -19,7 +21,7 @@ try:
     from PySide6.QtWidgets import QApplication, QWidget
     from ok.ui.qt.about.UpdateCard import UpdateCard
     from ok.ui.qt.kit import Toast
-    from pyappify import calculate_update_notes, is_greater_version, package_update
+    from pyappify import calculate_update_notes, is_greater_version, package_update, updates
 except ImportError:
     UpdateCard = None
 
@@ -96,7 +98,8 @@ class UpdateNoticeTests(unittest.TestCase):
         window = self.window = QWidget()
         self.addCleanup(window.deleteLater)
         self.card = card = UpdateCard('v0.0.9', self.api, parent=window, exit_event=threading.Event())
-        window.about_tab = SimpleNamespace(update_card=card, check_for_updates=card.check_for_updates)
+        window.about_tab = SimpleNamespace(update_card=card, mirrorchyan_card=None,
+                                           check_for_updates=card.check_for_updates)
         window.switch_to = Mock()
         window._game_starting_or_started = lambda: True
         window._startup_update_check = lambda: None
@@ -201,25 +204,41 @@ class UpdateNoticeTests(unittest.TestCase):
         self.wait_for(self.card.update_button.click)
         self.api.update_to_version.assert_called_once_with('v0.0.10', exit_event=self.card.exit_event)
 
-    def update_from(self, url, *, windows, bundled):
-        """点「更新」，让 PyAppify 真的去这个网址读更新索引。windows 和 bundled 是两处根证书。返回框架收到的结果。"""
+    def update_from(self, url, *, windows, bundled, proxy=None, timeout=5):
+        """点「更新」，让 PyAppify 真的去这个网址读更新索引。返回框架收到的结果。
+
+        windows 和 bundled 是两处根证书，proxy 是这时 Windows 设置里开着的代理。只换掉读到的值，不改系统设置。
+        """
         package = {'version': 'v0.0.9', 'index_name': 'update.json',
                    'update': {'sources': [{'type': 'github', 'repo': 'Xicheng-Z/ok-sp'}]}}
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.api.update_to_version = lambda version, exit_event: package_update._package_plan(folder, package, version, 5)
+        self.api.update_to_version = lambda version, exit_event: package_update._package_plan(
+            folder, package, version, timeout)
         results = []
         self.card._update_finished.connect(results.append)
         self.check()
         installed = [(ssl.PEM_cert_to_DER_cert(root.read_text()), 'x509_asn', True) for root in windows]
-        urllib.request.install_opener(None)
-        with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), patch.dict(os.environ, no_proxy='*'), \
+        setting = {'ProxyEnable': bool(proxy), 'ProxyServer': proxy, 'ProxyOverride': '<local>'}
+        with patch.object(package_update, 'GITHUB_DOWNLOAD', url + '/{name}'), \
+                patch('urllib.request.getproxies_environment', return_value={}), \
+                patch('winreg.QueryValueEx', new=lambda key, name: (setting[name], 1)), \
                 patch('ssl.enum_certificates', new=lambda store: installed if store == 'ROOT' else []), \
                 patch('certifi.where', return_value=bundled) as self.bundle:
             self.wait_for(self.card.update_button.click)
         return results[-1]
 
+    def assert_explained(self, reason, raw, logged, mirror=''):
+        """红字是中文原因，下面写着怎么办，旁边能点「下载」，原文只留在日志里。"""
+        self.assertIn(reason, self.card.status_label.text())
+        self.assertNotIn(raw, self.card.status_label.text())
+        self.assertIn(raw, logged.output[-1])
+        self.assertEqual(self.card.notes_edit.text(), update_notice.HELP[reason] + mirror + update_notice.MANUAL_HELP)
+        self.assertFalse(self.card.download_button.isHidden())
+
     def test_bundled_roots_fill_in_for_one_windows_lacks(self):
         url, root, requests = https_site(self)
+        original = urllib.request.build_opener()
+        urllib.request.install_opener(original)
         with self.assertLogs('ok', 'WARNING') as logged:
             successful, value = self.update_from(url, windows=[], bundled=root)
         self.assertTrue(successful, value)
@@ -227,7 +246,7 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertEqual(len(logged.records), 1)
         self.assertIn('unable to get local issuer certificate', logged.output[0])
         self.assertTrue(self.card.download_button.isHidden())
-        self.assertIsNone(urllib.request._opener)  # 下次点会重新读证书和代理设置
+        self.assertIs(urllib.request._opener, original)
 
     def test_roots_already_in_windows_need_no_second_try(self):
         url, root, requests = https_site(self)
@@ -236,8 +255,54 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertEqual(requests, ['/update.json'])
         self.bundle.assert_not_called()
 
+    def test_switching_the_proxy_off_needs_no_restart(self):
+        url, root, _ = https_site(self)
+        for proxy in ('127.0.0.1:9', None):  # 先走一个没有程序在听的代理，再关掉它
+            successful, value = self.update_from(url, windows=[root], bundled=root, proxy=proxy)
+            self.assertEqual(successful, proxy is None, value)
+
+    def test_proxy_without_an_answer_is_explained(self):
+        url, root, requests = https_site(self)
+        silent = socket.create_server(('127.0.0.1', 0))  # 接了连接，一直不回话
+        self.addCleanup(silent.close)
+        with self.assertLogs('ok', 'ERROR') as logged:
+            successful, _ = self.update_from(url, windows=[root], bundled=root, timeout=0.5,
+                                             proxy=f'127.0.0.1:{silent.getsockname()[1]}')
+        self.assertFalse(successful)
+        self.assertEqual(requests, [])
+        self.assert_explained(update_notice.NOT_CONNECTED, 'timed out', logged)
+
+    def test_launcher_failures_are_explained(self):
+        self.api.get_version_list = lambda **options: updates.get_version_list(timeout=0.5, **options)
+        for reason, answer in ((update_notice.LAUNCHER_SILENT, None),
+                               (update_notice.NOT_CONNECTED, 'Failed to load app: Failed to fetch updates for ok-sp')):
+            def launcher(command, **options):
+                self.assertIn('--get-version-list', command)
+                if answer:
+                    Path(command[command.index('--response-file') + 1]).write_text(json.dumps({'error': answer}))
+
+            with self.subTest(reason), patch('pyappify.launcher.subprocess.Popen', new=launcher), \
+                    patch('pyappify.pyappify_version', '2.0.1'), patch('pyappify.pyappify_executable', __file__), \
+                    self.assertLogs('ok', 'ERROR') as logged:
+                self.wait_for(self.card.check_button.click)
+            self.assert_explained(reason, answer or 'Timed out waiting for a response from PyAppify', logged)
+
+    def test_slow_check_says_what_to_do_meanwhile(self):
+        answer = threading.Event()
+        entries = self.api.get_version_list.return_value
+        self.api.get_version_list.side_effect = lambda **options: answer.wait(30) and entries
+        with patch.object(update_notice, 'SLOW_AFTER', 1):
+            self.card.check_button.click()
+        end = time.monotonic() + 10
+        while not self.card.notes_edit.text() and time.monotonic() < end:
+            self.app.processEvents()
+        self.assertEqual(self.card.notes_edit.text(), update_notice.SLOW_HELP)
+        self.wait_for(answer.set)
+        self.assertIn('修复卡顿', self.card.notes_edit.text())
+
     def test_wrong_certificate_is_refused_and_explained(self):
         _, other, _ = https_site(self)
+        self.window.about_tab.mirrorchyan_card = object()  # 能换更新源的安装方式
         for case, address, trusted in (('没人认识的根证书', '127.0.0.1', False), ('别的网站的证书', '127.0.0.2', True)):
             with self.subTest(case):
                 url, root, requests = https_site(self, address)
@@ -246,11 +311,8 @@ class UpdateNoticeTests(unittest.TestCase):
                     successful, _ = self.update_from(url, windows=roots, bundled=roots[0])
                 self.assertFalse(successful)
                 self.assertEqual(requests, [])
-                self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
-                self.assertNotIn('SSL', self.card.status_label.text())
-                self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
-                self.assertIn('CERTIFICATE_VERIFY_FAILED', logged.output[-1])
-        self.assertFalse(self.card.download_button.isHidden())
+                self.assert_explained(update_notice.CERTIFICATE_FAILED, 'CERTIFICATE_VERIFY_FAILED', logged,
+                                      update_notice.MIRROR_HELP)
         with patch('ok.ui.qt.about.UpdateCard.QDesktopServices') as desktop:
             self.card.download_button.click()
         self.assertEqual(desktop.openUrl.call_args.args[0].toString(), update_notice.RELEASES)
@@ -266,11 +328,10 @@ class UpdateNoticeTests(unittest.TestCase):
 
     def test_manual_check_is_tried_again_and_explained_too(self):
         self.api.get_version_list.side_effect = RuntimeError('[SSL: CERTIFICATE_VERIFY_FAILED]')
-        with self.assertLogs('ok', 'ERROR'):
+        with self.assertLogs('ok', 'ERROR') as logged:
             self.wait_for(self.card.check_button.click)
         self.assertEqual(self.api.get_version_list.call_count, 2)
-        self.assertIn(update_notice.CERTIFICATE_FAILED, self.card.status_label.text())
-        self.assertEqual(self.card.notes_edit.text(), update_notice.CERTIFICATE_HELP)
+        self.assert_explained(update_notice.CERTIFICATE_FAILED, 'CERTIFICATE_VERIFY_FAILED', logged)
 
     def test_launcher_or_checkout_does_not_fetch(self):
         self.api.is_package_install.return_value = False
