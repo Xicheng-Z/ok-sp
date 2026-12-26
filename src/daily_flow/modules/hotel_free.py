@@ -16,6 +16,7 @@ WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
 CORNER = (1845, 61)
 ENTRIES = {WEEKLY: (130, 315), POINTS: (110, 420)}
 LEVEL = (1235, 981)
+LEVEL_KEY = (1080, 981)  # 点同一按钮左侧的钥匙牌，避免光标挡住「月」字。
 HEADER = (100, 29, 297, 98)
 
 
@@ -117,13 +118,33 @@ def collect(task, native, journal, read, guard):
     def click(label, point, still):
         def check():
             guard()
-            if task.config.get(CFG_FREE, True) is not True or (native.point is not None and not still(read())):
+            # 光标落上去后按钮会亮一下，那一瞬间可能认不出来，多看几张。
+            if task.config.get(CFG_FREE, True) is not True or (native.point is not None and wait(still, 1) is None):
                 raise _Changed
         native.click_client('hotel_' + label, point, check)
         task.sleep(.35)
 
     def at_lobby(frame):
         return lobby(frame, task) is not None
+
+    def wait_lobby():
+        previous = None
+        seen = False
+
+        def stable(frame):
+            nonlocal previous, seen
+            dots = lobby(frame, task)
+            if dots is not None:
+                seen = True
+                if dots == previous:
+                    return True
+            previous = dots
+            return False
+
+        frame = wait(stable)
+        if frame is None:
+            notes.append('旅馆大厅画面未稳定，已停手' if seen else '未确认回到旅馆大厅')
+        return frame
 
     def at_level(frame):
         return _difficulty(frame, task)
@@ -179,9 +200,9 @@ def collect(task, native, journal, read, guard):
         back = at_level(frame)
         if back:
             click('返回旅馆大厅', CORNER, at_level)
-            frame = wait(at_lobby)
+            frame = wait_lobby()
             if frame is None:
-                return '没认出旅馆大厅，未领免费奖励'
+                return '，'.join(notes + ['未领免费奖励'])
         for kind, name in HOTEL_FREE.items():
             if not lobby(frame, task)[kind]:
                 continue
@@ -194,15 +215,15 @@ def collect(task, native, journal, read, guard):
             frame = read()
             if can_close(frame, task, kind):
                 click('关闭' + name, CORNER, lambda f: can_close(f, task, kind))
-                frame = wait(at_lobby)
-                if frame is None:
-                    return '，'.join(notes + ['未确认回到旅馆大厅'])
             elif not at_lobby(frame):
                 return '，'.join(notes + ['没认出返回按钮，已停手'])
+            frame = wait_lobby()
+            if frame is None:
+                return '，'.join(notes)
             if record.has_pending():
                 break
         if back:
-            click('返回辉煌岁月层级', LEVEL, at_lobby)
+            click('返回辉煌岁月层级', LEVEL_KEY, at_lobby)
             if wait(at_level) is None:
                 notes.append('未确认回到辉煌岁月层级')
     except _Changed:

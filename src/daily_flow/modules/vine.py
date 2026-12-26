@@ -13,10 +13,11 @@ from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
     card_center_x, discard_confirmed, discard_count, read_hand, selection_matches, unread_reason,
 )
-from src.daily_flow.modules.vine_prompt import BLANK, PROMPT_POINT, START, lettering_confirmed
+from src.daily_flow.modules.vine_prompt import BLANK, CLUE, PROMPT_POINT, START, lettering_confirmed
 from src.daily_flow.modules.vine_roles import (
     ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
 )
+from src.daily_flow.modules.vine_shop import shop_page
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -58,6 +59,18 @@ def _one(hit, keys, prefix, region, threshold):
     return value
 
 
+def _any_counter_hit(match, keys, prefix, region, threshold):
+    """判断该组数字模板是否已有命中（区分全未命中与多数字冲突）；多数字冲突时不走 OCR 兜底。"""
+    for relax in (False, True) if getattr(match, 'counter_relax', False) else (False,):
+        kw = {'relax': True} if relax else {}
+        if any(match(prefix+str(v), *region, threshold=threshold, **kw) for v in keys):
+            return True
+        clear_threshold = .80 if (relax or getattr(match, 'read_relax', False)) else .94
+        if prefix == 'p' and match('p1_clear', 1235, 673, 1265, 710, threshold=clear_threshold):
+            return True
+    return False
+
+
 def _play_ready(match, active):
     return match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81)
 
@@ -77,6 +90,22 @@ def _text(frame, task, box):
     x, y, r, b = box
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2)
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+
+
+def _button_count(frame, task, box, label, keys):
+    """半透明弃牌/出牌按钮叠在 3D 荷官动态背景前时，模板会因背景变动掉分；仅在模板未命中时用完整文案 OCR 兜底。"""
+    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+        return None
+    if getattr(frame, 'shape', None) is None or frame.shape[:2] != (1080, 1920):
+        return None
+    m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', _text(frame, task, box))
+    if not m:
+        import cv2
+        x, y, r, b = box
+        crop = cv2.resize(frame[y:b, x:r, :3], None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        text = ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+        m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', text)
+    return int(m[1]) if m and int(m[1]) in keys else None
 
 
 def tutorial_title(frame, task):
@@ -485,10 +514,10 @@ class Player:
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
 
-        def match(name, *box, threshold=.90, relax=False):
-            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+        def match(name, *box, threshold=.90, relax=False, strict=False):
+            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽；strict 照原阈值读。
             base = threshold
-            if self.read_pass and len(name) == 2:
+            if self.read_pass and len(name) == 2 and not strict:
                 if name[0] in 'pad' and name[1].isdigit():
                     threshold = max(.72, threshold - .02 * self.read_pass)
                 elif name[0] in 'rs' and name[1] in RANKS:
@@ -560,7 +589,8 @@ class Player:
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
             prompt = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
-            if not match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2]):
+            if not (match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2])
+                    or self._reads(frame, task, match, WIN_CLUE[0], CLUE)):
                 return unknown
             settle = (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
                       and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头')
@@ -650,11 +680,10 @@ class Player:
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
-        if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
-            point = match('next', 1060, 901, 1335, 1037, threshold=.80)
-            if point:
-                self._key = None
-                return {'page': 'shop', 'click': point, 'label': '下一回合'}
+        point = shop_page(frame, hit)
+        if point:
+            self._key = None
+            return {'page': 'shop', 'click': point, 'label': '下一回合'}
         size_box = (897, 979, 1031, 1048)
         count = 8 if match('size', *size_box, threshold=.83) else None
         edge = False
@@ -665,6 +694,9 @@ class Player:
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
+            # 2560×1440 窗口缩回来后三个字各偏约一个像素，模板只有 .80。文字也读成 8/8 时两种读法一致，牌数已经确认，
+            # 和模板达到 .83 时同样处理：可以用弃牌按钮的局部复核和次数的文字兜底，也不必再比其他张数的布局。
+            edge = edge and size != '8/8'
         order = match('order', 282, 853, 431, 946, threshold=.82)
         discard = order and match('discard', 623, 653, 719, 725, threshold=.81)
         table = discard and not match('rule', 831, 187, 1095, 326)
@@ -699,10 +731,27 @@ class Player:
             return {'page': 'unknown', 'reason': '手牌未读全', **({'unread': why} if why else {})}
         cards, raised = data
         active = bool(raised)
+        play_ocr = None
         if not review and not _play_ready(match, active):
-            return {'page':'unknown','reason':'出牌按钮未确认'}
+            if edge or _play_ready(match, not active):
+                return {'page': 'unknown', 'reason': '出牌按钮未确认'}
+            play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+            bright_play = hasattr(frame, '__array_interface__') and frame[675:705, 1101:1141, :3].mean() >= 151
+            if play_ocr is None or bright_play != active:
+                return {'page': 'unknown', 'reason': '出牌按钮未确认'}
         discards = review['discards'] if review else _discards_left(match)
+        if (not review and not edge and discards is None
+                and not _any_counter_hit(match, range(5), 'd', (693, 657, 734, 726), .78)):
+            discards = _button_count(frame, task, (570, 653, 760, 725), '弃牌', range(5))
         plays = review['plays'] if review else _plays_left(match, active)
+        if not review and not edge:
+            if plays is None:
+                if not _any_counter_hit(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78):
+                    if play_ocr is None:
+                        play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+                    plays = play_ocr
+            elif play_ocr is not None and plays != play_ocr:
+                plays = None
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))

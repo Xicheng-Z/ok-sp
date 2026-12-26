@@ -116,9 +116,12 @@ def key_inside(frame, template, area=(310, 25, 365, 88), rows=slice(3, -3), cols
 KEY_INSIDE = .93
 
 
-def hud_key(frame, features):
-    """整块 H 模板没过线时的补充判断：键帽底板半透明，多云天空或强光会拉低整块得分。"""
-    feature = getattr(features, 'feature_dict', {}).get('sp_auto_hud_h') if features is not None else None
+def hud_key(frame, features, name='hud_h'):
+    """整块 H 或 Tab 模板没过线时的补充判断：键帽底板半透明，多云天空或强光会拉低整块得分。"""
+    feature = getattr(features, 'feature_dict', {}).get('sp_auto_'+name)
+    if name == 'hud_tab' and feature is not None:
+        # Tab 外框更宽，只比中间的字。720p 整块 0.737，去掉四边后 0.957。
+        return key_inside(frame, feature.mat, (1812, 1018, 1873, 1058), slice(4, -4), slice(4, -4))
     return feature is not None and key_inside(frame, feature.mat)
 
 

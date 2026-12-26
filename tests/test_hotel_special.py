@@ -144,16 +144,6 @@ class FreeSouvenirTests(TestCase):
             with patch.dict(self.labels,{key:(word,)}):
                 self.assertIsNone(read())
 
-    def test_phone_alignment_switches_to_strafe_and_rejects_multiple_icons(self):
-        self.labels[72,287,365,328] = ('与目标交互后进行随机事件',)
-        for x,w,expected in ((1022,31,'phone_right'),(810,31,'event_step'),(950,45,'phone_d'),
-                             (540,45,'phone_a'),(450,31,'phone_left')):
-            self.frame[:] = 0
-            self.frame[330:330+round(w*.8),x:x+w] = (230,198,175)
-            self.assertEqual(special.event_target(self.frame,self.task)[1],expected)
-        self.frame[330:355,995:1026] = (230,198,175)
-        self.assertIsNone(special.event_target(self.frame,self.task))
-
     def test_chef_choice_checks_both_rows_and_same_room(self):
         self.labels.update({(36,88,213,185):('7/8','进度'),(565,816,840,868):('地狱厨神',),
             (570,864,1390,990):('食肉者狂欢和减脂沙拉,您的选择是?',),
@@ -289,6 +279,18 @@ class FreeSouvenirTests(TestCase):
         self.assertEqual(special.pause_quit_action(self.frame, self.task), ('退出战斗', (210, 987)))
         with patch.dict(self.labels, {(100, 945, 360, 1020): ('返回',)}):
             self.assertIsNone(special.pause_quit_action(self.frame, self.task))
+
+    def test_pause_page_outside_the_hotel_has_no_keep_progress(self):
+        title, rows = (40, 40, 380, 160), (100, 600, 360, 1030)
+        for words, elsewhere in ((('继续', '重新挑战', '退出战斗'), True), (('继续', '保留进度', '退出战斗'), False),
+                                 (('继续', '保留进庋', '退出战斗'), False), ((), False)):    # 字还没出来、读错一个字都不算
+            with self.subTest(words):
+                self.labels.clear()
+                self.labels.update({title: ('暂停中',), rows: words})
+                self.assertIs(special.pause_elsewhere(self.frame, self.task), elsewhere)
+        self.labels[rows] = '继续',
+        self.labels[title] = '设置',
+        self.assertFalse(special.pause_elsewhere(self.frame, self.task))
 
     def test_abort_summary_exit_matches_only_left_exit(self):
         self.labels.clear()

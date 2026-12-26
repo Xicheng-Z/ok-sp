@@ -18,14 +18,20 @@ def create_app(config):
     configure(config)
     from src.task_settings import install as install_task_settings
     install_task_settings()
+    from src import look
+    if look.wanted(config['config_folder']):  # 选了原版界面就完全不装
+        look.install()
     from src.template_scale import install as install_template_scale
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
-    config['global_configs'] = [ConfigOption(
+    config['global_configs'] = [look.option(), ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
-                       '分辨率不对时自动改': True},
-        config_description={'分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。'},
+                       '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False},
+        config_description={
+            '分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。',
+            'F10 快捷开关常驻战斗': '默认关闭。开启后无前台任务时按 F10 一键开关常驻自动战斗。',
+        },
         description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
                      '红藤重新识别次数': {'min': 1, 'max': 5},
@@ -66,9 +72,10 @@ def register_tasks(config, *, combat=False, activities=False):
     if combat:
         config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
     elif activities:
-        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask')]
+        config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'CoffeeIdleTask', 'VineTask')]
     if combat or activities:  # 只做单项任务，不带实时辅助
-        from src.config import ASSIST_TASKS
+        from src.config import ASSIST_TASKS, PAGE_TASKS
+        config['onetime_tasks'] += [list(item) for item in PAGE_TASKS]
         config['trigger_tasks'] = [item for item in config.get('trigger_tasks', []) if tuple(item) not in ASSIST_TASKS]
 
 

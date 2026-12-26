@@ -1792,7 +1792,7 @@ class PendingRecordsOffscreenTests(Fixture):
         dialog.select_record('daily-pending-coffee.json')
         seen = self.answer_box(dialog, button=CANCEL)
         self.assertEqual(seen['buttons'], [ARCHIVE, CANCEL])  # 不是系统自带的 Yes / No
-        for part in ('咖啡工坊 20 行程领奖记录', 'coffee:coffee_reward', 'daily-pending-coffee.json',
+        for part in ('咖啡工坊领奖记录', 'coffee:coffee_reward', 'daily-pending-coffee.json',
                      '归档后解除的保护', '锁定咖啡、骑术、红藤和刷狼人消耗空闲行程的领奖', ARCHIVE_DIR_NAME, '不代表到账',
                      '不会领取、重跑或计入已核验'):
             self.assertIn(part, seen['text'])
@@ -2125,6 +2125,7 @@ RAISE_SITES = [
     ('src/daily_flow/journal.py', '本次弹层关闭权限无效', ''),
     ('src/daily_flow/journal.py', '待核验记录与本次回执不匹配，保留原记录。', 'kept'),
     ('src/daily_flow/journal.py', '缺少核验证据，不能清除待核验记录。', 'kept'),
+    ('src/daily_flow/journal.py', '待核验记录一直被其他程序占用，没能更新，这一笔按结果不明保留。', 'kept'),
 ]
 
 
@@ -2269,7 +2270,7 @@ class RecoveryOffscreenTests(Fixture):
         message = self.message(self.journal.coffee_reward())
         prompt = self.prompt(message)
         text = self.prompt_text(prompt)
-        self.assertIn('咖啡工坊 20 行程领奖记录', text)
+        self.assertIn('咖啡工坊领奖记录', text)
         self.assertIn('coffee:coffee_reward', text)
         self.assertIn('2026-12-19', text)
         self.assertIn('影响', text)
@@ -3022,7 +3023,9 @@ class RecoveryOffscreenTests(Fixture):
             app.on_show_main_window(window)
             if hasattr(app, '_on_notification'):  # disconnect(None) 会清掉全部订阅
                 self.addCleanup(communicate.notification.disconnect, app._on_notification)
-            self.assertEqual([(text, icon) for _w, icon, text, _s in window.pages], [('待核验记录', 'alert')])
+            self.assertEqual([(text, icon) for _w, icon, text, _s in window.pages],
+                             [('待核验记录', 'alert'), ('打轴', 'timer'),
+                              ('抽卡总结', 'layers')])
             page = window.pages[0][0]
             self.assertIn('1 笔', page.summary.text())
             # 其他测试可能重新导入过 src.overview：用 preview 实际引用的那份模块。

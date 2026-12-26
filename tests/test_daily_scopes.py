@@ -36,6 +36,9 @@ class Files(Fixture):
                       plan('detective', 'detective-1', 'pass_tasks', 'pass_tasks_claim'),
                       plan('detective', 'detective-2', 'pass_track', 'pass_track_claim'),
                       plan('gift', 'gift_give', 'gift', 'gift_submit'),
+                      plan('estate_assist', 'assist_claim', '城市地产', 'assist_claim'),
+                      plan('estate_assist', 'assist_again', '协助报告', 'assist_again'),
+                      plan('estate_assist', 'assist_start', '角色列表', 'assist_start'),
                       plan('training', 'training_reward', 'single', 'training_confirm'),
                       plan('training', 'training_restart', 'result', 'training_retry'),
                       plan('hotel', 'hotel_reward', 'result', '单倍领取'),
@@ -50,7 +53,7 @@ class Files(Fixture):
                 self.assertFalse(self.journal.has_pending())
                 record, = list_pending_records(self.journal)
                 self.assertEqual(record.kind, claim.module_id)
-                self.assertEqual(record.file_name, f'daily-pending-{claim.module_id}.json')
+                self.assertEqual(record.file_name, f'daily-pending-{claim.module_id.replace("_", "-")}.json')
                 self.assertEqual((self.dir / record.file_name).read_bytes(), raw)
                 self.assertIn('锁定', record.scope)
                 self.archive(record)

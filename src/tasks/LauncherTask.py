@@ -1,12 +1,12 @@
 """普通桌面启动控制器连接成功后，由 OK 在所选任务之前执行登录。"""
-from ok import BaseTask
+from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import TaskDisabledException
 
 from src.launcher import enter_game
 from src.windows import _start_game_device
 
 
-class LauncherTask(BaseTask):
+class LauncherTask(BaseSPTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '启动白银之城'
