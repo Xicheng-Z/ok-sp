@@ -136,7 +136,7 @@ def _paid(text):
     return bool(PAID_TEXT.search(text)) or text != '奖励' and any(text in phrase for phrase in PAID_PHRASES)
 
 
-def _exit_block(frame, task):
+def exit_block(frame, task, *, claimed):
     """按钮已确认为「退出」「重新挑战」后，返回仍不能退出的原因；没有付费迹象时返回 None。
 
     不看道具在哪、有几件、叫什么。首通数量只作为「不是付费份数」的判断，不代表已扣费或已到账。"""
@@ -149,7 +149,6 @@ def _exit_block(frame, task):
     if labels != ['退出', '重新挑战']:
         return '整页复读未确认两个按钮'
     # 本轮领奖已核验时，「已领取」只是回执；未领奖却出现它，说明状态不符，仍不点。
-    claimed = getattr(task, 'vine_paid_receipt', False) is True
     for text, rect in words:
         if _inside(rect, LEFT_LABEL) or _inside(rect, RIGHT_LABEL) or claimed and text == '已领取':
             continue
@@ -199,7 +198,8 @@ def result_action(frame, task, why=None, seen=None):
         if right_style == 'light' and preview.agrees and '需要耗费空闲行程领取' in description:
             return 'skip'
     if left == '退出' and right == '重新挑战' and right_style == 'dark':
-        block = '仍显示付费消耗' if cost else _exit_block(frame, task)
+        claimed = getattr(task, 'vine_paid_receipt', False) is True
+        block = '仍显示付费消耗' if cost else exit_block(frame, task, claimed=claimed)
         if block is None:
             return 'exit'
         if why is not None:

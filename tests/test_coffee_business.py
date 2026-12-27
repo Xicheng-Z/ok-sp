@@ -246,7 +246,7 @@ class BusinessTest(unittest.TestCase):
         from src.daily_flow.activities import run_activity
         win = NS(hwnd=1)
         native = NS(hwnd_window=win, target=1, size=(1920,1080), point=None,
-                    check=Mock(), click_client=Mock(), send_reward_esc=Mock())
+                    check=Mock(), click_client=Mock(), send_reward_esc=Mock(), center_cursor=Mock())
         ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
 
         def next_frame():
@@ -288,3 +288,24 @@ class BusinessTest(unittest.TestCase):
         native.click_client.assert_called_once()
         self.assertEqual(native.click_client.call_args.args[1], (1214,990))
         self.assertIn('2/2', status)
+
+    def test_paid_coffee_still_waits_five_seconds_without_moving(self):
+        end = dict(page='result', layout='two', won=True)
+        paid = dict(page='result', layout='paid', won=True)
+        times = iter((4.9, 5.1))
+        now = 0.
+
+        def sleep(seconds):
+            nonlocal now
+            if seconds == .12:
+                now = next(times)
+
+        self.task.sleep = sleep
+        with patch('src.daily_flow.activities.monotonic', new=lambda: now), \
+                patch.object(self.reward, 'claim_once', return_value=20) as claim:
+            status, native = self.run_views([dict(page='beans'), end, end, paid, paid, paid], 领取次数=2)
+        self.assertEqual(now, 5.1)
+        self.assertEqual(status, '已核验领取 1/2，未确认重新挑战，停止')
+        claim.assert_called_once()
+        native.center_cursor.assert_not_called()
+        native.click_client.assert_not_called()

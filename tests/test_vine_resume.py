@@ -242,7 +242,7 @@ class ResumeTests(unittest.TestCase):
         self.shop(other)
         self.assertEqual(other.strategy.knowers, p.strategy.knowers)
 
-    def test_stop_after_purchase_before_leaving_shop(self):
+    def test_stop_after_purchase_with_no_banner_before_leaving_shop(self):
         self.money = '10'
         self.shop(self.won())
         game = shops.Game(ActionJournal(self.path.with_name('pending.json')), ['shop'], shops=['ok'])
@@ -253,8 +253,7 @@ class ResumeTests(unittest.TestCase):
                 raise shops.Interrupted
 
         game.task.info_set = stop
-        with patch.object(vine_shop, '_buy_one', new=lambda *a: (True, {'同族': (80, 12)})), \
-                self.assertRaises(shops.Interrupted):
+        with self.assertRaises(shops.Interrupted):
             game.run()
         self.money = '7'
         p = self.player()

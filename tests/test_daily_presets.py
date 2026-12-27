@@ -69,6 +69,26 @@ class PresetTests(TestCase):
             with self.assertRaises(ValueError):
                 presets.validate(dict(saved, options={**saved['options'], key: 1}))
 
+    def test_goal_and_topup_round_trip_without_granting_resource_use(self):
+        from src.daily_flow import consumption_plan as cp, roam_topup as top
+        config = settings()
+        config.update({**top.DEFAULTS, top.ENABLED_KEY: True, top.IDLE: True, top.ENERGY: True,
+                       cp.AUTO: True, cp.GOAL: True, cp.ONLY: True, cp.RATE_KEY: cp.RATE_AUTO})
+        saved = presets.capture(config)
+        self.assertEqual(saved['options']['rate'], 3)
+        config.update({cp.GOAL: False, cp.ONLY: False, top.ENABLED_KEY: False,
+                       top.ENERGY: False, top.IDLE: False, cp.RATE_KEY: cp.SINGLE})
+        config.update(presets.changes(config, saved, order.KEYS))
+        self.assertEqual((config[cp.GOAL], config[cp.ONLY], config[top.ENABLED_KEY]), (True, True, True))
+        self.assertEqual(config[cp.RATE_KEY], cp.RATE_AUTO)
+        self.assertFalse(config[top.ENERGY] or config[top.IDLE] or config[cp.ALLOW])
+        for name in ('goal', 'only', 'energy', 'idle'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                presets.validate(dict(saved, options={**saved['options'], name: 1}))
+        del saved['options']['idle']
+        with self.assertRaises(ValueError):
+            presets.validate(saved)
+
     def test_existing_config_without_presets_is_not_rewritten(self):
         config = settings()
         del config[order.KEY]

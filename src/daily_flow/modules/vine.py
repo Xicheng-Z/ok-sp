@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
 from src.daily_flow.ocr import blank_hint, read_region_words
-from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
@@ -27,7 +26,7 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
 # 8/8 模板在部分归一化画面边缘漏读（维护者离线测得约 .819，正常阈值 .83）。新设的下限只用于
 # size，数值与按钮数字重读下限相同但不是同一判断；仅在 OCR 不给出其他数字、牌桌标志齐全、
-# 八张布局读全且 9/11 张布局读不出时才按 8 张处理，不改全局阈值。
+# 八张布局读全且其他张数的布局都读不出时才按 8 张处理，不改全局阈值。
 SIZE_EDGE = .79
 # 已提交后等待新手牌时，外层只对按钮数字逐档复核（counter_pass），下限同原重读，且不高于原阈值；
 # 每帧先按原阈值读，读不出唯一数字才用复核档位。
@@ -191,6 +190,34 @@ def _win_title_ok(frame, task):
             or _text(frame, task, (798, 146, 1122, 259)) in ('竞秘胜利', '竞秘成功'))
 
 
+def _paid_retry(frame, task, hit, won, moved):
+    """只在本局已核验到账、还要重打时看右按钮。预览也有「获得道具」。"""
+    from src.daily_flow.modules.vine_skip import COST_STRIP, HEADING_BOX, LEFT_LABEL, RIGHT_LABEL, exit_block
+
+    lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
+    if (not hit('items', 837, 353, 1082, 465, threshold=.84)
+            or won != (not lost) or won and not _win_title_ok(frame, task)):
+        return {'page': 'unknown', 'retry_buttons': '两个按钮都没认出'}
+    left = hit('exit_free', 595, 948, 811, 1020)
+    right = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
+    blocked = (hit('cost', 1200, 891, 1410, 967)
+               or hit('reward_claim', 1225, 941, 1387, 1024, threshold=.86)
+               or hit('reward_preview', 886, 651, 1034, 757, threshold=.88))
+    again = right if left and not blocked else None
+    if moved and not again:
+        exit_text = _text(frame, task, LEFT_LABEL) == '退出'
+        retry_text = _text(frame, task, RIGHT_LABEL) == '重新挑战'
+        if (left and not right and not blocked and exit_text and retry_text
+                and hit('reward_coin', 856, 436, 1071, 603, threshold=.88)
+                and _text(frame, task, HEADING_BOX) == '获得道具' and not _text(frame, task, COST_STRIP)
+                and not exit_block(frame, task, claimed=True)):
+            again = (1216, 989)  # 右按钮文字框中心，仍须两帧和落位复核
+        left, right = left or exit_text, right or retry_text
+    seen = ('两个按钮都已认出' if left and right else '只认出「退出」' if left
+            else '只认出「重新挑战」' if right else '两个按钮都没认出')
+    return {'page': 'result', 'won': won, 'again': again, 'retry_buttons': seen}
+
+
 def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
@@ -347,6 +374,8 @@ class Player:
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
         self.free_repeat = self.repeat_skipped = False
+        self.retry_won = None  # 本局到账后要重打时才记下胜负。开新局会换 Player。
+        self.retry_moved = False
         self._multi_seen = None     # 上一帧读到的多份奖励预览，两帧相同才停手（#230）
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
@@ -645,6 +674,10 @@ class Player:
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         title = tutorial_title(frame, task)
+        if self.retry_won is not None:
+            if title:
+                return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
+            return _paid_retry(frame, task, match, self.retry_won, self.retry_moved)
         if title:
             return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
         old_loss = self.settling == 'loss_summary'
@@ -841,11 +874,6 @@ class Player:
             if carousel_gap and not table:
                 return carousel_gap
             return gap(review['missing']) if review else unknown
-        if count not in vine_rules.LIVE_HAND_COUNTS:
-            # 牌位没有实机画面依据：数量已读准也不给出手牌状态，不会有点击（#193）。
-            # 弃牌按钮受亮底影响时，上面的局部复核已读过牌，结果在这里丢弃。
-            return {'page': 'unknown', 'reason': f'手牌 {count} 张的牌位还没有用实机画面核对，暂不操作',
-                    'unsupported': True}
         data = (review['data'] if review else read_hand(frame, match) if count == 8
                 else read_hand(frame, match, count))
         if edge and (not data or any(read_hand(frame, match, n) for n in HAND_COUNTS if n != 8)):

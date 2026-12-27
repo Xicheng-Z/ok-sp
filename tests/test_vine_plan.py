@@ -1,4 +1,4 @@
-"""牌桌独立策略与回执。部分局面取自 silverpalace-auto/test_strategy.py、
+"""牌桌独立策略与回执。部分局面取自 silverpalace-auto/test_strategy.py（低位 A 见 7cd3ef67）、
 test_planner.py，Copyright (c) 2026 Gloaming02，MIT，见 licenses/silverpalace-auto-MIT.txt。
 """
 import unittest
@@ -12,8 +12,56 @@ from src.daily_flow.modules.vine_plan import (
     CLASSIC_POLICY, ES_POLICY, LOCAL_POLICY, Strategy, check_action, convert, read_scores, read_round,
 )
 from src.daily_flow.modules.vine_shop import Offer
-from src.daily_flow.vine_engine import advise, planner, rollout
+from src.daily_flow.vine_engine import advise, planner, rollout, score
 from tests.test_vine_recog import _frame, _hit, _corner
+
+
+class LowAceTests(unittest.TestCase):
+    def test_low_ace_straight_and_skip(self):
+        st = dict(knowers=[dict(id='named', name='跳跃')], levels={}, plays=4, disc=3, seen=[])
+        for hand, kind in (('AM 2R 3S 4F 5M', '连环'), ('AM 2M 3M 4M 5M', '族中秘闻')):
+            with self.subTest(hand=hand):
+                self.assertEqual(score.classify(hand.split()), kind)
+        for hand, kind in (('AM 3R 4S 5F 6M', '连环'), ('AM 3M 5M 7M 9M', '族中秘闻')):
+            with self.subTest(hand=hand):
+                self.assertEqual(advise.evaluate(hand.split(), st)['牌型'], kind)
+
+    def test_ace_points_and_straight_limits(self):
+        for hand, kind, points in (('aY 2R 3B 4G 5Y', '连环', 260), ('aY 2Y 3Y 4Y 5Y', '族中秘闻', 1250),
+                                   ('aY 3R 4B 5G 6Y', '散证', 21), ('aY 3Y 5Y 7Y 9Y', '同族', 510),
+                                   ('qY kR aB 2G 3Y', '散证', 21), ('kY aR 2B 3G 4Y', '散证', 21),
+                                   ('tY jR qB kG aY', '连环', 364)):
+            with self.subTest(hand=hand):
+                cards = hand.split()
+                self.assertEqual(vine.score(cards)[:2], (kind, points))
+                result = advise.evaluate(list(map(convert, cards)), dict(knowers=[], levels={}))
+                self.assertEqual((result['牌型'], result['分数']), (kind, points))
+
+    def test_keep_low_ace_draw(self):
+        hand = 'aY kR 9B 8G 7Y 4G 3B 2R'.split()
+        for policy in (LOCAL_POLICY, CLASSIC_POLICY, ES_POLICY):
+            with self.subTest(policy=policy):
+                s = Strategy()
+                s.policy = policy
+                self.assertEqual(s.decide(hand, 1, 1, 225, {})[:2], ('discard', (1, 2, 3, 4)))
+
+    def test_high_target_keeps_low_ace_draw(self):
+        hand = 'aY kR 9B 8G 7Y 4G 3B 2R'.split()
+        self.assertEqual(Strategy().decide(hand, 3, 4, 1500, {})[:2], ('discard', (1, 2, 3, 4)))
+
+    def test_low_ace_proposals(self):
+        for hand, owned, run in (('AM KR QS 8F 5M 4F 3S 2R', set(), 'AM 5M 4F 3S 2R'),
+                                 ('AM KM QS 8F 5M 4M 3M 2M', set(), 'AM 5M 4M 3M 2M'),
+                                 ('AM KR QS JF 9R 7M 5M 3M', {'跳跃'}, 'AM 9R 7M 5M 3M')):
+            with self.subTest(hand=hand):
+                self.assertIn(tuple(run.split()), rollout.proposals(tuple(hand.split()), owned))
+
+    def test_tied_kickers_leave_low_ace_draw(self):
+        cards = 'AM KR KS 9F 6M 4F 3S 2R'.split()
+        st = dict(plays=2, disc=0, knowers=[], levels={})
+        choices = advise.solve(cards, st)
+        moves = rollout.kicker_moves(cards, st, choices, ('play', [2, 3], choices[0]))
+        self.assertIn([2, 3, 4, 5], [move['位置'] for move in moves])
 
 
 class VinePlanTest(unittest.TestCase):
