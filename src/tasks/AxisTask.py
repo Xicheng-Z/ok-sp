@@ -73,6 +73,7 @@ class AxisAssist:
         self._fighting = self._driving = self._over = self._simple = self._charging = False
         self._seen_at = self._began = self._tapped = -1e9
         self._waiting_at = None
+        self._recovered = 0       # 程序打时已经处理过几次断线恢复
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
         self.arrange_settings()
@@ -236,7 +237,7 @@ class AxisAssist:
             self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
             with self._lock:
                 self._play.fresh(self._follow.give(monotonic()))
-                self._driving = True
+                self._driving, self._recovered = True, reconnect.recoveries()
                 if not self._simple:
                     self._note = monotonic(), CLASSIC
             try:
@@ -275,6 +276,9 @@ class AxisAssist:
             if play is None:  # 开关刚被关掉
                 return None
             noted, slot = len(play.notes), self._slot(frame, play.axis)
+            if self._recovered != reconnect.recoveries():
+                self._recovered = reconnect.recoveries()
+                play.reconnected()
             move = play.next(Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                                   state['ultimate_dim'], team_wheel.charged(frame)), now)
             # 监听线程记录的是实际时间。只在新请求时记一次，不能把等回执的帧当成新请求。

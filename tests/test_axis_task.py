@@ -228,6 +228,26 @@ class ProgramTests(Case):
                         self.play(fight)
                     self.assertEqual(self.task.view().n, step + sent)
 
+    def test_a_hold_cut_by_an_outage_starts_over(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+        held = []
+
+        def fight(*_, choose_attack, person, **kwargs):
+            now = module.reconnect.task_clock(module.monotonic)
+            self.task.sleep = lambda seconds: setattr(self, 'now', self.now + seconds)
+            for n in range(40):
+                if n == 12:
+                    end = self.now + 10
+                    module.reconnect.wait(self.task, lambda: self.now >= end or None, lambda: None, clock=module.monotonic)
+                self.now += .1
+                held.append(choose_attack(None, self.state, now()) is module.MOVES['hold_skill'])
+            return '战斗画面消失，已停止'
+
+        self.play(fight)
+        # 恢复后连着按满两秒，断线前那一秒不算
+        self.assertEqual((held[12:32], held[33:]), ([True]*20, [False]*7))
+
     def test_dark_skill_at_takeover_is_still_dark_after_reconnect(self):
         self.frames(.3)
 

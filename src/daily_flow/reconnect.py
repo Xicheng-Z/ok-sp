@@ -42,6 +42,11 @@ def recoveries():
     return _recoveries.get()
 
 
+def offline():
+    """到现在一共断线多少秒。任务时钟不含这段时间，画面上的东西却照常在变。"""
+    return _spent.get()
+
+
 class NetworkTimeout(RuntimeError):
     """网络重连超时。"""
 

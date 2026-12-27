@@ -11,6 +11,7 @@ import numpy as np
 from src.daily_flow import reconnect
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.frame_gate import FrameGate, read_frame
+from src.daily_flow.idle_balance import Balance
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules import (
     bounty, estate, estate_assist, gift, hotel_walk, marker_walk, pc_ui, qte,
@@ -141,9 +142,9 @@ class ReconnectTests(unittest.TestCase):
         from src.daily_flow.modules import energy_refill as refill
         g = self.game_at(10)
         journal = self.journal()
-        choose = refill.Refill('choose', 10, 10)
-        used = refill.Refill('choose', 9, 70)
-        views = iter([choose, choose, refill.Refill('amount', 10, 10), refill.Refill('amount', 10, 10),
+        choose = refill.Refill('choose', 10, Balance(10, 240))
+        used = refill.Refill('choose', 9, Balance(70, 240))
+        views = iter([choose, choose, refill.Refill('amount', 10, Balance(10, 240)), refill.Refill('amount', 10, Balance(10, 240)),
                       used, None])
 
         def read():
@@ -155,7 +156,7 @@ class ReconnectTests(unittest.TestCase):
 
         with (patch.object(refill, 'read', new=lambda v, _: v), patch.object(refill, '_text', return_value='70/240'),
               self.assertRaises(RuntimeError)):
-            refill.refill(g, g.native, journal, read, g.check, (1682, 61), 10, 1)
+            refill.refill(g, g.native, journal, read, g.check, (1682, 61), Balance(10, 240), 1)
         self.assertEqual(g.sent, ['energy_plus', 'energy_choose', 'energy_confirm'])
         self.assertTrue(journal.has_pending())
 
@@ -175,7 +176,7 @@ class ReconnectTests(unittest.TestCase):
                         self.outage()
                     return reads
 
-                offer = reward.Offer(120, 60, (1007, 760))
+                offer = reward.Offer(120, 240, 60, (1007, 760))
                 with (patch.object(reward, 'read_offer', new=lambda *_: offer),
                       patch.object(reward, 'energy', new=lambda *_: None),
                       patch.object(reward, '_text', new=lambda *_: '已获得')):
@@ -427,6 +428,22 @@ class ReconnectTests(unittest.TestCase):
                 self.assertIsInstance(result, str)
                 self.assertEqual(states[3], 'unknown')
                 self.assertEqual(fights.answers(sim), [(10.44, 'right')])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_a_new_prompt_after_an_outage_is_not_the_old_one(self):
+        """断线前刚按过一次化解。断得比提示的时限久，恢复后看到的是新的一次，要重新看清两帧再按；断得短还算同一次。"""
+        for seconds, again in ((10, True), (.3, False)):
+            with self.subTest(seconds=seconds):
+                sim = self.game = fights.Sim()
+                sequence = fights.frames('2A 2P') + [(.16, 'U')] + fights.frames('5P', start=.16+seconds)
+                with (patch.object(fights, 'Sim', new=lambda: sim),
+                      patch.object(reconnect, 'is_reconnecting', new=lambda *_: .16 <= sim.now < .16+seconds)):
+                    _, result, _ = fights.play('独立战斗', sequence)
+                self.assertIsInstance(result, str)
+                times = [time for time, key in fights.answers(sim) if key == 'right']
+                self.assertEqual(len(times), 1+again)
+                if again:
+                    self.assertGreater(times[1], .16+seconds)
 
     @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
     def test_fight_releases_and_requires_new_pair(self):

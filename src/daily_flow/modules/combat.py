@@ -549,16 +549,18 @@ class Decision:
             self.opening = True
         self.consumed.pop(action, None)
 
-    def interrupt(self, now=None, sighted=()):
-        """sighted：页面未确认、但画面中仍看得到的提示。"""
+    def interrupt(self, now=None, sighted=(), offline=0.):
+        """sighted：页面未确认、但画面中仍看得到的提示。offline：刚断线了多久，时钟里没有这段时间。"""
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
         # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废；
         # 中断前已在战斗画面中确认消失的，仍按原来的时限作废。只漏检几帧、尚未确认的从头计，
         # 看不到画面的时间不能补足 PROMPT_CLEAR。
-        self.prompts = {k: [seen, True, 0, ended, back]
+        # 提示的时限按实际时间算：断线久了，恢复后看到的是新提示，不能被断线前那次压住。
+        self.prompts = {k: [seen-offline, True, 0, ended, back]
                         for k, (seen, answered, _, ended, back) in self.prompts.items() if answered}
+        self.sighted = {k: seen-offline for k, seen in self.sighted.items()}
         # 已响应的提示一直看得到就仍是同一段：续记时间，但不在这类画面上响应，也不为没响应过的提示留证据。
         for flag in sighted:
             if self._current(flag, now):
@@ -956,7 +958,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic as clock
-    from src.daily_flow.reconnect import recoveries, task_clock
+    from src.daily_flow.reconnect import offline, recoveries, task_clock
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate, read_frame
 
@@ -1041,7 +1043,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         return raw
 
     last_report = None
-    recovered = recoveries()
+    recovered, lost_before = recoveries(), offline()
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
     try:
@@ -1050,10 +1052,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             attack_hold.check()
             frame = read_frame(gate, task, native, guard, capture=capture, release=attack_hold.stop)
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
-                recovered = recoveries()
                 if player is not None:
                     player.reset_recognition()
-                decision.interrupt()
+                decision.interrupt(offline=offline()-lost_before)
+                recovered, lost_before = recoveries(), offline()
                 evidence = SkillEvidence()
                 full = last_frame = None
                 cleared = 0
