@@ -7,7 +7,7 @@ from src.daily_flow.modules.reward_types import (
     TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.daily_flow.modules.detective_reader import verified as pass_verified, weekly_refused
+from src.daily_flow.modules.detective_reader import verified as pass_verified, weekly_refused, weekly_full, still_lit
 from src.daily_flow.modules.pass_xp import WEEKLY_FULL, WEEKLY_LIMIT
 from src.daily_flow.modules import roam_paging
 from src.daily_flow.modules.roam_reader import Arrival, ReceiptWatch, recheck_reason, receipt_same
@@ -213,6 +213,7 @@ def _turn_roam_page(module, current, paging, claims, task, stable, send):
 
 def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
     notes = []
+    pass_finished = False
     partial = False
     if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
         # 只清除其他轮遗留的标记；同一轮（同一网关）被打断后接着做时保留，恢复仍须守候。
@@ -236,7 +237,6 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError('领取记录缺失')
         def is_result(v):
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
-                    or (key == 'pass_tasks_claim' and weekly_refused(view, v))
                     or (not require_overlay and confirmed(v)))
         wait_result, wait_confirmed = is_result, confirmed
         equal, last_pair = None, []
@@ -273,8 +273,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             task.info_set('漫游复核', reason)
             raise FlowError(reason) from error
         check()
-        if key == 'pass_tasks_claim' and weekly_refused(view, result):
-            gateway.journal.confirm(receipt.token, '游戏提示已达上限，连续新帧数字未变')
+        if key in ('pass_tasks_claim', 'pass_track_claim') and (
+                weekly_refused(view, result) or still_lit(result, key)):
+            gateway.journal.confirm(receipt.token, '行令本次点击后已达周上限或按钮仍亮，未计到账')
             return result
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
@@ -378,7 +379,25 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 notes.append(f'{title}入口复核{entry_rechecks}次后出现')
             current = goto(current, key, {destination})
     elif current.page in (TRACK, TASKS):
-        # 先收纪事经验，升级后重读行录。只接受相同页签的新画面回执。
+        # 同一轮失焦恢复也不重置点击上限。纪事与行录各自最多提交两次。
+        if getattr(module, '_pass_gateway', None) is not gateway:
+            module._pass_gateway = gateway
+            module._pass_clicks = {}
+        clicks = module._pass_clicks
+
+        def collect_pass(before, key):
+            lit = 0
+
+            def settled(v):
+                nonlocal lit
+                if pass_verified(before, v) or weekly_refused(before, v):
+                    return True
+                # 给弹层、经验和按钮刷新留时间。stable 还会再等一张一致的新帧。
+                lit = lit + 1 if still_lit(v, key) else 0
+                return lit >= 8
+
+            return claim(before, key, settled)
+
         if current.page == TRACK:
             current = goto(current, 'pass_tasks_tab', {TASKS})
         for kind, label in ((TASKS, '纪事'), (TRACK, '行录')):
@@ -387,16 +406,25 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 current = goto(current, 'pass_track_tab', {TRACK})
                 if any(a is not None and b is not None and a != b for a,b in zip(xp,current.payload[1:4])):
                     raise FlowError('行令切页后等级或经验不一致，未提交行录领取')
-            state = current.payload[0]
-            if kind == TASKS and current.payload[3] == WEEKLY_LIMIT:
+            key = kind + '_claim'
+            if weekly_full(current):
                 notes.append(label+WEEKLY_FULL)
-            elif state == 'done':
+                pass_finished = True
+            elif current.payload[0] == 'done':
                 notes.append(label+'当前无待领')
-            elif state == 'ready' and current.target(kind+'_claim'):
+            elif current.payload[0] == 'ready' and current.target(key):
                 before = current
-                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
-                if weekly_refused(before, current):
+                for attempt in range(clicks.get(key, 0), 2):
+                    before, current = current, collect_pass(current, key)
+                    clicks[key] = attempt + 1
+                    if not still_lit(current, key):
+                        break
+                if still_lit(current, key):
+                    notes.append(label+'一键收取已点击两次，按钮仍亮，本轮结束，未计到账')
+                    pass_finished = True
+                elif weekly_refused(before, current):
                     notes.append('纪事'+WEEKLY_FULL)
+                    pass_finished = True
                 elif kind == TASKS:
                     old_weekly, new_weekly = before.payload[3], current.payload[3]
                     notes.append(f'纪事经验 +{new_weekly-old_weekly}' if
@@ -512,7 +540,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     if current.page not in (HOME, MENU):
         raise FlowError('未确认返回主界面')
     status = (ModuleStatus.PARTIAL if partial else ModuleStatus.COMPLETED
-              if counts.verified else ModuleStatus.SKIPPED_NO_WORK)
+              if counts.verified or pass_finished else ModuleStatus.SKIPPED_NO_WORK)
     if current.page == MENU:
         notes.append('已回到主菜单，继续下一项')
     result = module.result(status, counts, current.page == HOME, '，'.join(notes))

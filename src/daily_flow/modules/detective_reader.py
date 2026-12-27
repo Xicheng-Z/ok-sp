@@ -14,7 +14,7 @@ def marker(hit):
 
 
 def read_pass(frame, task, hit):
-    from src.daily_flow.ocr import region_is
+    from src.daily_flow.ocr import read_region_words
     if frame.shape[:2] != (1080, 1920) or not marker(hit):
         return Snapshot()
     track = hit('pass_track_title', 94, 56, 184, 114, threshold=.80)
@@ -47,7 +47,8 @@ def read_pass(frame, task, hit):
     targets = [Target(other + '_tab', tab)]
     state = proof = 'unknown'
     # 纪事到上限后按钮仍可能亮着，鼠标停在上面时颜色也会变。行录照常看按钮。
-    if tasks and region_is(frame, task, WEEKLY_TIP, '已达本周经验上限'):
+    tip = read_region_words(frame, task, *WEEKLY_TIP) if tasks and callable(getattr(task, 'ocr', None)) else ()
+    if ''.join(tip) in ('已达本周经验上限', '本周经验已达上限', '本周经验达到上限', '周经验到达上限'):
         state, proof = 'blocked', 'weekly_tip'
     elif not button and min(left, right) > 175:
         state, proof = 'done', 'inactive_bulk'
@@ -59,10 +60,21 @@ def read_pass(frame, task, hit):
     return page(active, targets, (state, *xp, track_dot, tasks_dot, proof))
 
 
+def weekly_full(view):
+    """纪事的封顶提示和周进度各自有效，行录奖励不受影响。"""
+    return (view.page == TASKS and len(view.payload) >= 4
+            and (view.payload[3] == WEEKLY_LIMIT or view.payload[-1] == 'weekly_tip'))
+
+
 def weekly_refused(before, after):
-    """只认本次点击后纪事页的完整提示，等级和两处经验都要读全且没变。"""
-    return (before.page == after.page == TASKS and after.payload[-1:] == ('weekly_tip',)
-            and None not in before.payload[1:4] and before.payload[1:4] == after.payload[1:4])
+    """已满但没有可核实的经验增量时，只结束纪事，不记到账。"""
+    return before.page == TASKS and weekly_full(after) and not verified(before, after)
+
+
+def still_lit(view, key):
+    return (view.page in (TASKS, TRACK) and key == view.page + '_claim'
+            and view.payload[:1] == ('ready',) and view.payload[-1:] == ('active_bulk',)
+            and view.target(key) is not None and not weekly_full(view))
 
 
 def _xp_increased(before, after):
