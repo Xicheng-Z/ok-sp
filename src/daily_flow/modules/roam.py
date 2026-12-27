@@ -22,6 +22,23 @@ from src.daily_flow.modules.reward_cycle import RewardModule
 UNREAD, UNREAD_TRAINING = 'roam_unread', 'roam_unread_training'  # 只确认了标题
 
 
+def _account(journal, frame, task, *, create=False):
+    """画面上的账号摘要。识别引擎出错按没读到处理。停止任务、退出助手、F10 和接管照常抛出。"""
+    try:
+        from ok.task.exceptions import FinishedException, TaskDisabledException
+        stops = FinishedException, TaskDisabledException
+    except ImportError:
+        stops = ()
+    try:
+        return account_mark(journal, uid(frame, task), create=create)
+    except stops:
+        raise
+    except Exception:
+        if INTERRUPTIONS.hard_stop:  # F10 和接管只是普通的 RuntimeError，靠这个标记认
+            raise
+        return None
+
+
 class RoamModule(RewardModule):
     module_id, title, config_key, order = 'roam', '城中漫游/足迹', '城中漫游/足迹', 40
     mode, page = 'roam', ROAM
@@ -38,10 +55,7 @@ class RoamModule(RewardModule):
         if key != 'footprint_claim' or frame is None:
             return super().claim_effect(before, key, task, journal, frame)
         total, _, gifts, done = before.payload[:4]
-        try:
-            account = account_mark(journal, uid(frame, task), create=True)
-        except Exception:
-            account = None  # 识别引擎出错不影响领取，提交前网关仍会查停止和窗口
+        account = _account(journal, frame, task, create=True)
         return (f'足迹礼盒 {gifts[0]} 档，足迹 {total}，已领 {"/".join(map(str, done)) or "无"}，'
                 f'游戏日 {local_cycle(datetime.now(timezone.utc)) or "未确认"}，账号 {account or "未读到"}')
 
@@ -79,7 +93,7 @@ class RoamModule(RewardModule):
         if review.seen is None:
             return keep(f'没有读清漫游页（{reason}）')
         now_total, _, _, now_done = review.seen
-        if any(account_mark(journal, uid(frame, task)) != match['account'] for frame in review.frames):
+        if any(_account(journal, frame, task) != match['account'] for frame in review.frames):
             return keep('账号不同或没读清')
         if not same_day():
             return keep('核对时换了游戏日')
