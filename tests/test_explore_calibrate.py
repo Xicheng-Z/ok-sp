@@ -360,6 +360,20 @@ class CalibrateToolTest(unittest.TestCase):
         self.assertTrue(result['record_next'])
         self.assertNotIn(self.tmp.name, out)
 
+    def test_full_turn_counts_only_when_the_player_confirms_it(self):
+        """「镜头转过一整圈」只能来自命令行选项，不加时不得当作已确认。"""
+        folder = self.tmp / 'frames'
+        folder.mkdir()
+        (folder / '000.png').write_bytes(cv2.imencode('.png', np.zeros((1080, 1920, 3), np.uint8))[1].tobytes())
+        args = ('calibrate', folder, '--pack', write_pack(self.tmp), '--fps', 5, '--near', 300, 300)
+        for extra, confirmed in (((), False), (('--camera-turned',), True)):
+            with self.subTest(extra=extra), \
+                    patch.object(explore_replay.packs, 'load_ground', return_value=synthetic_map(1)), \
+                    patch.object(explore_replay.calibrate, 'calibrate',
+                                 side_effect=explore_replay.ReplayError('到此为止')) as measure:
+                self.assertEqual(self.call(*args, *extra)[0], 2)
+                self.assertIs(measure.call_args.kwargs['camera_turned'], confirmed)
+
     def test_bad_position_is_reported(self):
         frames = [(i, i / 10, np.zeros((1080, 1920, 3), np.uint8)) for i in range(5)]
         origin, samples = explore_replay.calibration_samples(iter(frames), (1900, 10), 100)
