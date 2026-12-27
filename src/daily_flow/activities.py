@@ -1132,35 +1132,40 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             if stop:
                                 raise RuntimeError(stop)
                         if page == 'hand':
-                            # 悬停动画可能让牌角短暂倾斜，刚点的牌也可能还在落定。这时补读新帧，不重发点击；
-                            # 点选单张最多三张，出牌、弃牌只多看一张且不放宽容差。已读出的冲突和页面变化均立即拦截。
-                            # 点选单张时只缺弃牌按钮等局部证据、已读出的内容与原决策一致（#187）同样补读；
-                            # 恢复后仍须与原决策完全相同才点，且只点一次。
+                            # 手牌还在动时只等新画面。按钮等其他证据仍按原次数补读，已读出的变化立即停手。
                             def unread(seen):
-                                return player.incomplete_hand(seen) or card and player.evidence_gap(seen, state)
+                                if seen.get('missing'):
+                                    return (card or seen['missing'] == '手牌') and player.evidence_gap(seen, state)
+                                return player.incomplete_hand(seen)
                             looked = 0
                             if unread(current):
                                 gap = current.get('missing')
                                 why = current.get('reason') or f'{gap}未确认'
                                 task.info_set('牌局状态', f'悬停时{why}，重新核对原牌位')
+                                until = monotonic() + 1.5
+                                limit = min(3 if card else 1, reread_limit)
                                 try:
-                                    for attempt in range(1, min(3 if card else 1, reread_limit)+1):
+                                    while True:
+                                        moving = current.get('reason') == '手牌未读全' or current.get('missing') == '手牌'
+                                        if looked >= limit and not (moving and monotonic() < until):
+                                            break
                                         if current.get('missing') and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
                                             break       # 新手牌到首次点击的期限已到，不再补读
-                                        task.sleep(.06 if card else .2)
+                                        task.sleep(.06 if card else .1 if moving else .2)
                                         fresh = read_frame()
-                                        if card:
-                                            # 仅补读期间沿用普通重识别的两档容差，不能影响下一次操作。
-                                            player.read_pass = max(read_pass, min(attempt,2))
+                                        looked += 1
+                                        # 只在原有点选补读次数内多放宽两档，额外等待和提交不比认出这手牌时更宽。
+                                        player.read_pass = max(read_pass, min(looked, 2)) if card and looked <= limit else read_pass
                                         current = player.step(fresh, task, matcher(fresh))
                                         guard()
-                                        looked = attempt
                                         if not unread(current):
                                             break
                                 finally:
                                     player.read_pass = read_pass
-                                if (gap and current == state and fresh_hand
-                                        and monotonic()-changed > VINE_WAIT_SECONDS):
+                                if moving and unread(current) and monotonic() >= until:
+                                    slot = current.get('unread') or '手牌未读全'
+                                    raise RuntimeError(f'红藤等了 1.5 秒仍有牌没停稳，未提交（{label}：{slot}）')
+                                if gap and current == state and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
                                     # 补读开始时未到期、恢复时已到期：期限不因补读延长。
                                     raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap}未确认，恢复时已超过点选期限）')
                             if getattr(player, 'skipped_rounds', 0) > rounds_seen:
