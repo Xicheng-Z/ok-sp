@@ -163,9 +163,10 @@ class HuntRun(BountyRun):
     def onward(self, here):
         """从大世界往高危人员地图走一页。"""
         if here == street_ui.CITY and self.plan.claims:
-            self.poor = self.wait(lambda frame: street_ui.balance(frame, self.task) in range(DEAREST), 0)
+            balance = self.wait(lambda frame: street_ui.balance(frame, self.task), 0)
+            self.poor = balance is not None and balance.amount < DEAREST
             if reward_budget.shared_resource(self.task, 'idle_trip') is not None:
-                self.short = self.exhausted(self.wait(lambda frame: street_ui.balance(frame, self.task), 0))
+                self.short = self.exhausted(balance.amount if balance else None)
         point = None if here == HOME else self.wait(lambda frame: street_ui.onward(frame, self.task, here), 6,
                                                     '菜单里没找到「侦破高危人员」')
         self.act((lambda: self.click('next', point)) if point else lambda: self.native.send_reward_esc(self.guard),
@@ -858,7 +859,8 @@ class HuntRun(BountyRun):
     def claim(self, price, point):
         """窗口里的价钱核对过才来。点一次「领取」，看到到账才算领到；看不清就保留记录并停下，不再点。"""
         task, coins = self.task, price*WORTH
-        before = self.wait(lambda frame: street_ui.balance(frame, task, street_ui.PURSE_AREA), 3)
+        purse = self.wait(lambda frame: street_ui.balance(frame, task, street_ui.PURSE_AREA), 3)
+        before = purse.amount if purse else None
         budget = reward_budget.shared_resource(task, 'idle_trip')
 
         def authorization():
@@ -888,12 +890,13 @@ class HuntRun(BountyRun):
                 return
             frame = self.frame()
             now = street_ui.offer(frame, task)
-            if not now or now[0] != price or dist(now[1], point) > SAME:
+            if (not now or now[0] != price or dist(now[1], point) > SAME
+                    or street_ui.balance(frame, task, street_ui.PURSE_AREA) != purse):
                 raise RuntimeError('点「领取」前窗口变了，没有领，请手动处理')
             if budget is not None:
                 # begin 已锁住本笔额度，按下前核对同一份预算、授权与余额。
                 if (reward_budget.shared_resource(task, 'idle_trip') is not budget or budget.pending != token
-                        or authorization() < price or street_ui.balance(frame, task, street_ui.PURSE_AREA) != before):
+                        or authorization() < price):
                     raise RuntimeError('点「领取」前空闲行程预算、授权或余额变了，没有领，请手动处理')
             looked = True
         try:
@@ -902,11 +905,16 @@ class HuntRun(BountyRun):
             self.native.click_client(f'{self.KEY}_claim', point, last_look)
             if self.wait(lambda frame: street_ui.receipt(frame, task, coins), 4):
                 verified = budget is None or budget.confirm_charge(token, price, verified=True)
-            elif budget is None:
-                verified = self.paid(before-price)
             else:
-                after = self.city_balance()
-                verified = after == before-price and budget.confirm(token, balance=after, verified=True)
+                # 没赶上到账提示，回城中动向核对。独立运行时仍容许自然恢复 1 点。
+                self.open_city()
+                after = self.wait(lambda frame: street_ui.balance(frame, task), 5)
+                if after is None or after.cap != purse.cap:
+                    verified = False
+                elif budget is None:
+                    verified = after.amount in (before-price, before-price+1)
+                else:
+                    verified = before-price == after.amount and budget.confirm(token, balance=after.amount, verified=True)
             if not verified:
                 raise RuntimeError('点了「领取」没有读到到账')
             self.journal.confirm(token, plan.expected_effect)
@@ -920,24 +928,9 @@ class HuntRun(BountyRun):
         self.claimed.append(price)
         task.info_set(CLAIMED, f'{len(self.claimed)} 次，花了 {sum(self.claimed)} 点空闲行程')
 
-    def paid(self, left):
-        """到账那一行只出现两秒，没赶上就去城中动向看：空闲行程正好剩这么多（中间可能刚回了 1 点）。"""
-        self.open_city()
-        return self.wait(lambda frame: street_ui.balance(frame, self.task), 5) in (left, left+1)
-
     def open_city(self):
         while (here := self.where()) != street_ui.CITY:
             self.onward(here)
-
-    def city_balance(self):
-        self.open_city()
-
-        # wait 忽略假值，余额恰好为零也要能连续两帧读到。
-        def read(frame):
-            balance = street_ui.balance(frame, self.task)
-            return (balance,) if balance is not None else None
-        result = self.wait(read, 5)
-        return result[0] if result else None
 
     # ---- 一轮 ----
     def run(self):

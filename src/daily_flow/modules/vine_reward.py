@@ -66,6 +66,7 @@ class Reward:
     state: str
     outcome: str
     energy: int
+    cap: int | None
     point: tuple[int, int] | None = None
     shares: int = 1             # ready 为选中份数；paid 为到账道具折合的份数，见 _paid_shares
     total: int | None = None    # 有份数控件时的可领总数
@@ -156,7 +157,7 @@ def _seen_amount(frame, task, hit):
     奖励预览页也有胜负标题和「获得道具」，同一位置还显示份数，所以至少要有一项只在到账页出现的证据：
     金币图标、免费退出按钮，或「退出」「重新挑战」字样。份数写法、标价或「跳过」「领取奖励」还在时，
     画面仍是预览或正在切换，数字可能是份数，不算。
-    份数和总份数各不超过两位：读到四位以上的数字或「万」时不可能是份数，不论画面上还有什么都算。"""
+    份数和总份数各不超过三位：读到四位以上的数字或「万」时不可能是份数，不论画面上还有什么都算。"""
     from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL
     from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
@@ -207,7 +208,7 @@ def read_reward(frame, task, hit, *, why=None, many=False):
     if many and value is None:
         shares = _seen_amount(frame, task, hit)
         if shares:
-            return Reward('amount', '', -1, shares=shares)
+            return Reward('amount', '', -1, None, shares=shares)
     return value
 
 
@@ -231,9 +232,10 @@ def _read_page(frame, task, hit, why, many):
     failed = hit('vine_failed', 806, 140, 1114, 251, threshold=.85)
     if bool(failed) != (title[0] == '竞秘失败'):
         return miss('unstable')
-    energy = _energy(frame, task)
-    if energy is None:
+    reading = _energy(frame, task)
+    if reading is None:
         return miss('energy_missing')
+    energy, cap = reading
     claim = hit('vine_reward_claim', 1225, 941, 1387, 1024, threshold=.86)
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
@@ -260,7 +262,7 @@ def _read_page(frame, task, hit, why, many):
             else:
                 amount = _read(frame, task, 908, 716, 1012, 770)
                 if amount == (str(AMOUNT),):
-                    return Reward('ready', title[0], energy, claim)
+                    return Reward('ready', title[0], energy, cap, claim)
                 reason = 'price' if amount else 'price_missing'
     if win:
         action = result_action(frame, task)
@@ -271,7 +273,7 @@ def _read_page(frame, task, hit, why, many):
             if reason is None:
                 point = (1298, 1009) if three else (1330, 989)
                 minus = share_minus(frame) if shown.selected > 1 else None
-                return Reward('ready', title[0], energy, point, shown.selected, shown.total, minus)
+                return Reward('ready', title[0], energy, cap, point, shown.selected, shown.total, minus)
         if why is not None and reason is None:
             reason = _preview_reason(quantity, fee)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
@@ -279,9 +281,9 @@ def _read_page(frame, task, hit, why, many):
         if _read(frame, task, 883, 371, 1040, 456) == ('获得道具',):
             amount = _read(frame, task, *AMOUNT_BOX)
             if amount == (str(AMOUNT),):
-                return Reward('paid', title[0], energy)
+                return Reward('paid', title[0], energy, cap)
             if many:
-                return Reward('paid', title[0], energy, shares=_paid_shares(amount))
+                return Reward('paid', title[0], energy, cap, shares=_paid_shares(amount))
     if reason is None:
         reason = 'unstable' if coin else ('energy' if energy < COST else 'unknown')
     return miss(reason)
@@ -298,7 +300,7 @@ def _ready_reason(value, why):
     if value.outcome not in OUTCOMES:
         # 防御：真实 read_reward 的标题已限于 OUTCOMES，此分支只防替身或日后改动传入回合胜利。
         return 'round_win' if '回合' in str(value.outcome) else 'unknown'
-    if type(value.energy) is not int or not 0 <= value.energy <= 300:
+    if type(value.energy) is not int or not 0 <= value.energy <= 999:
         return 'unknown'
     if type(value.shares) is not int or value.shares < 1:
         return 'unknown'
@@ -404,6 +406,8 @@ def _receipt(after, expected, risen):
     'exact'   道具数量恰为预期份数，行程恰好少掉费用，或另外自然恢复了 REGEN 点（含点击前已看到的）；
     'unread'  没有读到道具数量，行程恰好少掉费用，不容许自然恢复：只能证明消耗；
     'amount'  读到的道具数量不符；'wait' 行程多出恢复的点数，要等道具数量读清；'energy' 行程不符。"""
+    if after.cap != expected.cap:
+        return 'energy'
     gained = after.energy - expected.energy
     if gained not in ({REGEN} if risen else {0, REGEN}):
         return 'energy'
@@ -502,7 +506,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     if before.shares != goal or before.cost > before.energy or not enabled(before.shares):
         return _unsent('unauthorised')
     count = before.shares
-    expected = Reward('paid', before.outcome, before.energy-before.cost, shares=count)
+    expected = Reward('paid', before.outcome, before.energy-before.cost, before.cap, shares=count)
     plan = ActionPlan('vine', 'vine_reward', 'result', 'vine_claim',
                       f'{before.outcome}，领取 {count} 份，空闲行程 {before.energy} → {expected.energy}，获得道具 {count*AMOUNT}',
                       mutating=True)
@@ -575,7 +579,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 # 行程还没更新、或到账页其他证据没读全时也先记下。数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
                 conflict = True
                 detail = '到账道具数量与份数不符'
-            if not after or after.state != 'paid' or count > 1 and 0 <= after.energy-before.energy <= REGEN:
+            if (not after or after.state != 'paid'
+                    or count > 1 and after.cap == before.cap and 0 <= after.energy-before.energy <= REGEN):
                 prior, unread = None, 0         # 还没到账，或行程数字还没更新
                 continue
             proof = _receipt(after, expected, risen)

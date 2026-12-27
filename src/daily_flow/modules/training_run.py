@@ -28,7 +28,7 @@ from src.daily_flow.modules.training_entry import ALLOW, RATE, SINGLE, DOUBLE, T
 RUNS = '连续挑战上限（场）'
 BUDGET = '本轮精力预算（0仅单场）'  # 已保存配置的键名，不改
 RESERVE = '预留精力（0不预留）'
-RESERVE_MAX = 240  # 历练余额读数的分母
+RESERVE_MAX = 240  # 预留设置的取值范围
 NEEDS = tuple('training_'+key for key in (
     'heading', 'prep', 'book', 'go', 'target', 'exercise', 'route', 'map', 'travel',
     'clear1', 'reward_f', 'portal1', 'portal2',
@@ -121,6 +121,7 @@ class TrainingReceipt:
     # 已核验的场次后，因预算、预计余额或预留不足而正常停止（不是异常）。只记在首场回执上。
     limit_reached: bool = field(default=False, compare=False)
     shared_stop: str = field(default='', compare=False)
+    energy_cap: int | None = None
     # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
@@ -450,10 +451,10 @@ def _difficulty(frame, task, hit, target, enter):
     expected = target+'·'+'一二三四五六'[selected-1]+'阶'
     if text((1432,88,1720,157)) != expected:
         return Scene()
-    energy = _balance(task,frame,1623)
+    energy, cap = _balance(task,frame,1623)
     if selected != highest:
-        return Scene('difficulty',level_point(highest),energy,highest)
-    return Scene('enter',enter,energy,highest)
+        return Scene('difficulty',level_point(highest),energy,highest,energy_cap=cap)
+    return Scene('enter',enter,energy,highest,energy_cap=cap)
 
 
 def _entry_fee_ocr(frame, task):
@@ -567,7 +568,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
                  for roi in ((761,451,941,508),(763,585,1013,640))]
         if texts != [('x30获取奖励',),('x60获取2倍奖励',)]:
             return unknown
-        energy = _balance(task, frame, 1742)
+        energy, cap = _balance(task, frame, 1742)
         if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
             return unknown
         def radio(key, y):
@@ -580,9 +581,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         def dots(y):
             return (frame[y-5:y+6, 1309:1320, :3].min(axis=2) > 93).sum()
         if one and not two and empty2 and not empty1 and dots(477) >= 45 and dots(611) < 10:
-            return Scene('single', confirm, energy, alternate=empty2)
+            return Scene('single', confirm, energy, alternate=empty2, energy_cap=cap)
         if two and not one and empty1 and not empty2 and dots(611) >= 45 and dots(477) < 10:
-            return Scene('double', confirm, energy, alternate=empty1)
+            return Scene('double', confirm, energy, alternate=empty1, energy_cap=cap)
         return unknown
 
     if hit('combat_clock',870,140,999,214,.74):
@@ -704,6 +705,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if limit == 60 and not view.double_badge:
                     view = Scene()
             if view.page in accepted and _same_view(last, view):
+                if view.energy is not None:
+                    if receipt.energy_cap is not None and receipt.energy_cap != view.energy_cap:
+                        raise TrainingSkip('精力上限前后不一致，已停止历练')
+                    receipt.energy_cap = view.energy_cap
                 return view
             stable_world = ((view.page in (search_pages if search_fallback else {'reward_world'})
                              or (search_fallback and view.page == search_edge))
@@ -1887,8 +1892,10 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 prepare(task, native, lease, journal, sample, guard)
                 reentered = True
             current = receipt if index == 0 and receipt is not None else TrainingReceipt()
-            if index and receipt is not None:
-                receipt.later_rounds.append(current)
+            if index:
+                current.energy_cap = played[-1].energy_cap
+                if receipt is not None:
+                    receipt.later_rounds.append(current)
             played.append(current)
             on_entry = (lambda balance, confirmed, paid=index: show_effective(balance, confirmed, paid)) if policy.reserve else None
             # 全部消耗按本场可能领取的最高倍率授权。次数消耗和旧预算只减去已核验的费用。

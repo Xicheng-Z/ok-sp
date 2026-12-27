@@ -236,7 +236,7 @@ class LoopStops(unittest.TestCase):
               patch.object(special, 'checkout_action', new=lambda *a: None),
               patch.object(special, 'reward_hud_visible', new=lambda f, *a: f[0] == 'chest'),
               patch.object(hotel_reward, 'popup', new=lambda f, *a: f[0] == 'popup'),
-              patch.object(hotel_reward, 'read_offer', new=lambda *a: hotel_reward.Offer(179, 60, (1007, 760)))):
+              patch.object(hotel_reward, 'read_offer', new=lambda *a: hotel_reward.Offer(179, 240, 60, (1007, 760)))):
             try:
                 game.simulate(frames, config={special.CFG_CLAIM_REWARD: True}, journal=journal, on_input=record)
             except RuntimeError as error:

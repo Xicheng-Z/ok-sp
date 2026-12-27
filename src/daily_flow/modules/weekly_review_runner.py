@@ -592,14 +592,10 @@ def _recovery_target(frame):
 
 @dataclass(frozen=True)
 class ClaimPanel:
-    """领奖面板的识别结果。
-
-    旧实现用 OCR 读精力/消耗数字，字一淡或正在淡入就会把真实面板判成“没认到”。
-    现在领奖链只看画面几何与颜色比例，不再读取文字，也不再声称读到了精力数字。
-    energy/cost 保留为 None 只为兼容旧调用方的字段形态。
-    """
-    energy: object
-    cost: object
+    """领奖面板已认出，文字未读清时保留空值。"""
+    energy: int | None
+    cap: int | None
+    cost: int | None
     visually_confirmed: bool = False
 
 
@@ -693,18 +689,16 @@ def _claim_panel_readings(task, frame):
     row = _compact_text(_joined(task, frame, PANEL_ROW_REGION))
     match = re.search(r'消耗[^0-9]{0,4}(\d+)[^0-9]{0,4}获取奖励', row)
     cost = int(match.group(1)) if match else None
-    read = _energy(_read(task, frame, PANEL_ENERGY_REGION), ())
-    energy = read[0] if read else None
-    return energy, cost
+    energy, cap = _energy(_read(task, frame, PANEL_ENERGY_REGION), ()) or (None, None)
+    return energy, cap, cost
 
 
 def _claim_world_energy(task, frame):
     """领奖回到大世界后重读右上角当前精力；OCR 未读出返回 None。"""
     try:
-        read = _energy(_read(task, frame, WORLD_ENERGY_REGION), ())
+        return _energy(_read(task, frame, WORLD_ENERGY_REGION), ())
     except RuntimeError:
         return None
-    return read[0] if read else None
 
 
 def _claim_panel(task, frame):
@@ -720,17 +714,15 @@ def _claim_panel(task, frame):
         buttons = _compact_text(_joined(task, frame, PANEL_BUTTONS_REGION))
         if '放弃奖励' not in buttons or '领取奖励' not in buttons:
             return None
-        energy, cost = _claim_panel_readings(task, frame)
-        return ClaimPanel(energy=energy, cost=cost)
+        return ClaimPanel(*_claim_panel_readings(task, frame))
     if _claim_visual_state(frame) != 'reward_panel':
         return None
     try:
-        energy, cost = _claim_panel_readings(task, frame)
+        return ClaimPanel(*_claim_panel_readings(task, frame), visually_confirmed=True)
     except RuntimeError:
         # 点击后等面板消失时 OCR 可能正遇到转场；保持“仍是面板、读数未知”，
         # 由点击前的数值核对停手，而不会因文字暂淡把面板误判成已消失。
-        energy, cost = None, None
-    return ClaimPanel(energy=energy, cost=cost, visually_confirmed=True)
+        return ClaimPanel(None, None, None, visually_confirmed=True)
 
 
 def _claim_exhausted_notice(task, frame):
@@ -1250,7 +1242,7 @@ class WeeklyReviewModule:
                             '已停止本次周本。')
             return stop(ModuleStatus.UNCONFIRMED,
                         f'领奖面板已确认，但{denied}；未写待核记录、未点击确认，需人工核对。')
-        plan_text = (f'重案回顾「{dungeon}」领奖确认：面板当前精力 {panel.energy}/240、'
+        plan_text = (f'重案回顾「{dungeon}」领奖确认：面板当前精力 {panel.energy}/{panel.cap}、'
                      f'消耗 {panel.cost} 精力领取 x1 奖励；点击后须确认面板消失、出现'
                      f'「历练成功／获得」结算页并回到大世界，重新读到精力减少 {CLAIM_COST} '
                      f'后才核验扣费')
@@ -1354,7 +1346,7 @@ class WeeklyReviewModule:
         def read_world_energy():
             value = _claim_world_energy(task, capture_inflight())
             last_energy[0] = value
-            return value
+            return value.amount if value and value.cap == panel.cap else None
 
         def energy_verified(value):
             return (isinstance(value, int)
@@ -1364,7 +1356,7 @@ class WeeklyReviewModule:
                                 limit=CLAIM_RETURN_WORLD_FRAMES)
         if post_energy is None:
             last = last_energy[0]
-            observed = f'最后读到精力 {last}' if isinstance(last, int) else '未能从右上角读到精力数字'
+            observed = f'最后读到精力 {last}' if last else '未能从右上角读到精力数字'
             gateway.journal.mark_uncertain(
                 token, f'已点击领奖并确认回到大世界，但未核验精力扣减（领奖前 {panel.energy}、'
                        f'消耗 {panel.cost}，{observed}）；不重试，请人工核对精力是否已扣减')

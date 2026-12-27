@@ -173,8 +173,8 @@ class CoffeeRunTests(unittest.TestCase):
 
     BEANS = {'page': 'beans', 'click': (1506, 277), 'label': '冰块', 'cards': ('ice',)}
     RESULT = {'page': 'result', 'won': True, 'again': None, 'next': None, 'last': None, 'exit': None, 'layout': 'two'}
-    READY = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)
-    PAID = coffee_reward.Reward('paid', 240, 0, None, 20000)
+    READY = coffee_reward.Reward('ready', 260, 300, 20, (1298, 988), 0)
+    PAID = coffee_reward.Reward('paid', 240, 300, 0, None, 20000)
 
     def paid_states(self):
         return [{'page': 'beans'}, self.RESULT]
