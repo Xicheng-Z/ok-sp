@@ -169,6 +169,23 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(self.verified, [3, 0])
         self.assertEqual(self.strategy.money, 0)
 
+    def test_missed_upgrades_accumulate_across_refresh(self):
+        self.balance = 10
+        self.names[0] = '琥珀拉格'
+
+        def act():
+            if self.sent[-1][0] == 'vine_refresh':
+                self.change()
+                self.names[0] = '琥珀拉格'
+            else:
+                self.balance -= 3
+                self.names[0] = ''
+
+        self.after = act
+        self.assertEqual(self.shop(), {'成对': (60, 6)})
+        self.assertEqual(self.strategy.latest_levels, {'成对': (60, 6)})
+        self.assertEqual(self.verified, [7, 3, 0])
+
     def test_only_verified_clues_button_and_complete_shelf(self):
         for field, values in [('balance', [6, None]), ('price', ['3', '5', '14', '40', '4枚', '']),
                               ('button', ['确认', '']), ('dialog', ['提示']),

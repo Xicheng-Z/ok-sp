@@ -1147,7 +1147,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 else:
                     try:
                         updated = handle_shop(task, native, lease, vine_shop_journal, shop_frame, guard,
-                                              strategy=player.strategy, on_verified=shop_verified)
+                                              strategy=player.strategy, levels=player.levels, on_verified=shop_verified)
                     except VineStop as stop:
                         stop.unsettled = vine_shop_journal.has_pending()
                         raise
@@ -1159,7 +1159,6 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         task.info_set('红藤商店', '本笔购买结果未确认，跳过购物，不影响其他任务')
                         updated = {}
                 if updated:
-                    player.levels.update(updated)
                     task.info_set('本局升级', str(updated))
                 previous = None
                 changed = monotonic()

@@ -66,7 +66,7 @@ class EmptySlotTests(unittest.TestCase):
             with self.subTest(size=size):
                 frame = shop(33, size)
                 self.assertLess(whole(frame), .90)
-                self.assertEqual(self.buy(frame), ((True, {}), False, 1))
+                self.assertEqual(self.buy(frame), ((True, {'同族': (65, 9)}), False, 1))
 
     def test_arm_without_the_sign_is_not_an_empty_slot(self):
         for size in SIZES:
