@@ -48,7 +48,8 @@ class VinePlanTest(unittest.TestCase):
                     for number in (None, '0/1', f'{total}/{total}', f'{total-2}/{total}'):
                         s.round = number
                         self.assertIsNone(s.prefer([flush]))
-                        self.assertFalse(s.should_refresh(8, 4, 0))
+                        # 边沁的牌组没有利息，不用留。
+                        self.assertEqual(s.should_refresh(8, 4, 0), role == 4 and number == f'{total-2}/{total}')
 
     def test_last_shop_compares_all_verified_upgrades_and_skips_seals(self):
         s = Strategy()

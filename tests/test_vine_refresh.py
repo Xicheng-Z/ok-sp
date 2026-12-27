@@ -386,12 +386,25 @@ class ShopPlanTests(unittest.TestCase):
         self.plan.role = None
         self.assertFalse(self.plan.should_refresh(50, 4, 0))
         self.plan.round_shape = (8, 4, 3)
-        for role in (2, 6):
-            self.plan.role = role
-            self.assertFalse(self.plan.should_refresh(50, 4, 0))
         self.plan.role = 1
         self.plan.policy = vine_plan.LOCAL_POLICY
         self.assertFalse(self.plan.should_refresh(50, 4, 0))
+
+    def test_other_opponents_change_goods_once_interest_is_kept(self):
+        """钱够吃满四档利息后，多出来的拿去换货；边沁没有利息，留够一瓶拉格就换。"""
+        for role, total, least in ((2, 8, 24), (3, 14, 24), (5, 10, 24), (6, 16, 24), (4, 12, 7)):
+            for policy in (vine_plan.CLASSIC_POLICY, vine_plan.ES_POLICY):
+                self.plan.role, self.plan.policy = role, policy
+                with self.subTest(role=role, policy=policy):
+                    self.plan.round = f'1/{total}'
+                    self.assertTrue(self.plan.should_refresh(least, 4, 0))
+                    self.assertFalse(self.plan.should_refresh(least-1, 4, 0))
+                    self.assertFalse(self.plan.should_refresh(least+1, 6, 2))
+                    self.plan.round = f'{total}/{total}'
+                    self.assertFalse(self.plan.should_refresh(50, 4, 0))
+
+            self.plan.round, self.plan.policy = f'1/{total}', vine_plan.LOCAL_POLICY
+            self.assertFalse(self.plan.should_refresh(50, 4, 0))
 
     def test_focus_before_last_shop_and_keep_old_policy_outside(self):
         other = shop.Offer('四家族', (40, 4), 20, (0, 222), (894, 697),

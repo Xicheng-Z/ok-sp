@@ -184,12 +184,15 @@ class Strategy:
                   no_face=self.role == 3)
         return market.rate(st, offer.name, offer.description)
 
+    def _round_numbers(self):
+        match = re.fullmatch(r'([1-9]\d?)/([1-9]\d?)', self.round or '')
+        return tuple(map(int, match.groups())) if match else (None, None)
+
     def _shop_rounds(self):
         """中途接手后重挑战可能没有角色记录，只能用已见过的手牌和次数判断购物条件。"""
-        match = re.fullmatch(r'([1-9]\d?)/([1-9]\d?)', self.round or '')
-        if not match:
+        rnd, total = self._round_numbers()
+        if not rnd:
             return None, None
-        rnd, total = map(int, match.groups())
         resumed = self.role is None and self.round_shape == (8, 4, 3)
         if (self.role == 1 or resumed) and self.policy in (CLASSIC_POLICY, ES_POLICY):
             if total == 14 and rnd < total:
@@ -201,17 +204,30 @@ class Strategy:
     def shop_round(self):
         return self._shop_rounds()[0]
 
-    def should_refresh(self, money, price, count):
+    def refresh_rounds(self):
+        """这家店可以考虑换货时，返回第几回合、共几回合。红蔷薇以外的对手每家店都可以。"""
         rnd, total = self._shop_rounds()
+        if not rnd and self.role not in (None, 1) and self.policy != LOCAL_POLICY:
+            rnd, total = self._round_numbers()
+        return (rnd, total) if rnd and rnd < total else (None, None)
+
+    def should_refresh(self, money, price, count):
+        rnd, total = self.refresh_rounds()
         if not rnd or count not in (0, 1) or not 4 <= price <= 4+count:
             return False
-        # 前期保留四档利息。最后三店逐步放开，换完至少还买得起一瓶拉格。
-        return money-price >= min(20, 3+6*(total-1-rnd))
+        # 前期保留四档利息。最后三店逐步放开，换完至少还买得起一瓶拉格。边沁的牌组没有利息，攒着没用。
+        return money-price >= (3 if self.role == 4 else min(20, 3+6*(total-1-rnd)))
 
     def _enhanced_shop(self, offers):
         # 上游估值曲线仅对应 14 回合。只评价我们已核验可购买的商品。
+        # 劳伦打满 14 回合时目标分相同，只是没有人物牌。末店余钱作废，改按商品分值买。
         rnd = self.shop_round()
-        if self.role != 1 or not rnd or not self.round_shape:
+        if self.role == 3 and not rnd:
+            match = re.fullmatch(r'([1-9]|1[0-2])/14', self.round or '')
+            rnd = match and int(match[1])
+        elif self.role != 1:
+            return None, False
+        if not rnd or not self.round_shape:
             return None, False
         white = [o for o in offers if o.category == 'white']
         if not white or any(o.owned != len(self.knowers) for o in white):
@@ -226,7 +242,7 @@ class Strategy:
             return None, True
         hand, plays, disc = self.round_shape
         items = [dict(name=o.name, desc=o.description, price=o.price) for o in candidates]
-        state = dict(knowers=self.knowers, levels=self.latest_levels, slots=capacities.pop(),
+        state = dict(knowers=self.knowers, levels=self.latest_levels, slots=capacities.pop(), no_face=self.role == 3,
                      base_hand=max(1, hand-sum(k['name']=='特权' for k in self.knowers)),
                      max_plays=plays, max_disc=disc)
         shop = es_value.ValueShop(state, candidates[0].clues, rnd, es_value.TARGETS)

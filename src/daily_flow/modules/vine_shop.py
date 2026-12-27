@@ -465,7 +465,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, on_
                         continue
                     return updated
             if (task.config.get(REFRESH_OPTION) is True and not seen_offer and refreshes < 2 and frame is not None
-                    and strategy is not None and strategy.shop_round()):
+                    and strategy is not None and strategy.refresh_rounds()[0]):
                 view = _refresh_view(frame, task, hit)
                 if (view and expected_balance in (None, view.clues)
                         and strategy.should_refresh(view.clues, view.price, refreshes)):
