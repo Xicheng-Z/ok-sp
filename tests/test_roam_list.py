@@ -569,9 +569,21 @@ class DefaultOffTests(RoamListCase):
                  self.journal.has_pending(), world.reads, round(self.clock(), 2))
         return hashlib.sha256(repr(facts).encode()).hexdigest()[:12]
 
+    def test_hard_stop_does_not_read_again_or_press_escape(self):
+        world = self.world(todos(4), start='roam')
+
+        def stop(w):
+            if w.reads == 2:
+                raise hard_stop('已停止输入。')
+
+        world.on_read = stop
+        self.assertFalse(self.play(world).returned_home)
+        self.assertEqual((world.reads, world.sent), (2, []))
+
     def test_default_path_matches_the_recorded_baseline(self):
         # 基线由 #171 合入前的 main（b6270ac）生成；只比较输入和结果，不比较说明文字。
-        # 只有序号 24 后来更新过：可见的最后一行可领，点一次连同看不到的下一行一起领走，原来停下，现在确认到账。
+        # 序号 24：点最后一行时连同看不到的下一行一起领走，已确认到账。
+        # 序号 11、23、37、41、52、70：强制停手后不再读图尝试返回，41 和 70 也不再按 Esc。
         # 有意改变漫游默认行为时，核对差异后在旧、新源码上各跑一次 random_run 再更新。
         golden = json.loads(Path(__file__).with_name('roam_list_golden.json').read_text(encoding='utf8'))
         self.assertEqual(len(golden), 80)

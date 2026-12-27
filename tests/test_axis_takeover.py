@@ -16,7 +16,7 @@ try:
     from src.tasks import AssistTask as assist, AxisTask as module
 except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
-from src.daily_flow import axis, axis_keys, player_input
+from src.daily_flow import axis, axis_keys, player_input, reconnect
 from src.daily_flow.modules import combat, team_wheel
 from tests.test_axis_sender import Scheduled
 from tests.test_axis_task import make
@@ -93,11 +93,13 @@ class Fight(Sim):
             self.listener.feed(item, self.now)
 
     def press(self, key):
+        self.events.append((self.now, 'down', key))
         self.down.add(key)
         self.play('程序', key)
         self.report(key, True, None)
 
     def release(self, key):
+        self.events.append((self.now, 'up', key))
         self.down.discard(key)
         self.touched = self.now
         self.report(key, False, None)
@@ -238,14 +240,12 @@ class TakeOverTests(unittest.TestCase):
                     self.assertFalse(fight.down)
                     Sim.press(fight, key)
                 else:
-                    fight.events.append((fight.now, 'down', key))
                     super().press(key)
 
             def release(fight, key):
                 if key in ('right', 'shift'):
                     Sim.release(fight, key)
                 else:
-                    fight.events.append((fight.now, 'up', key))
                     super().release(key)
 
         for flag, key in (('parry', 'right'), ('dodge', 'shift')):
@@ -256,6 +256,55 @@ class TakeOverTests(unittest.TestCase):
                 times = [t for t, _, k in fight.events if k == 'left']
                 self.assertAlmostEqual(times[1]-times[0]+times[3]-times[2], .9)
                 self.assertFalse(fight.down)
+
+    def outage(self, text, start, seconds, length):
+        """第 start 秒起断线 seconds 秒，打到第 length 秒。返回这场战斗和每个键的 (键, 按下, 松开)。"""
+        class Offline(Fight):
+            def offline(fight, *_):
+                return 100+start <= fight.now < 100+start+seconds
+
+            def run(fight, found):
+                with (patch.object(reconnect, 'wall_time', lambda: fight.now),
+                      patch.object(reconnect, 'is_reconnecting', fight.offline)):
+                    super().run(found)
+
+            def press(fight, key):
+                self.assertFalse(fight.offline())
+                super().press(key)
+
+        fight = Offline(text, seconds=length)
+        self.assertFalse(fight.down)
+        spans, down = [], {}
+        for time, way, key in fight.events:
+            if way == 'down':
+                down[key] = round(time-100, 2)
+            else:
+                spans.append((key, down.pop(key), round(time-100, 2)))
+                self.assertFalse(spans[-1][1] < start and spans[-1][2] > start+FRAME+.01, spans)  # 看到断线就松开
+        return fight, spans
+
+    def test_outage_lets_go_and_waits_only_the_time_left(self):
+        _, spans = self.outage('队伍: 灰姑娘\n1 按住普攻, 等待 0.9秒, 松开普攻, 等待 5秒', 1., 10, 14)
+        self.assertEqual([key for key, *_ in spans], ['left', 'left'])
+        self.assertAlmostEqual(sum(up-down for _, down, up in spans), .9)
+
+    def test_outage_starts_a_cut_hold_over_unless_the_skill_is_used_up(self):
+        for seconds, holds in ((10, 2), (4, 1)):  # 技能放完暗 8 秒
+            with self.subTest(seconds):
+                fight, spans = self.outage('队伍: 灰姑娘\n1 长按技能 2秒, 普攻 9秒', 1.5, seconds, seconds+5)
+                skills = [up-down for key, down, up in spans if key == 'e']
+                self.assertEqual(len(skills), holds)
+                self.assertLess(skills[0], 2)
+                if holds == 2:
+                    self.assertAlmostEqual(skills[1], 2)
+                self.assertGreater(spans[-1][1], 1.5+seconds)  # 接着往下打
+
+    def test_outage_after_a_switch_or_a_skill_does_not_press_it_again(self):
+        whole = Fight(TWO, seconds=6)
+        for at in whole.times[:3]:
+            with self.subTest(at):
+                fight, _ = self.outage(TWO, at+.01, 10, 20)
+                self.assertEqual(fight.log[:4], [('程序', 'e', 1), ('程序', '2', 1), ('程序', 'e', 2), ('程序', '1', 2)])
 
     def test_switch_while_holding_excludes_only_our_left_button(self):
         from src import estate_live as live

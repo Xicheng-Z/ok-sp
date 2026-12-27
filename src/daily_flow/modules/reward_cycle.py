@@ -1,6 +1,7 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
 from src.daily_flow.menu import TODO_LOCKED
+from src.daily_flow.reconnect import NetworkTimeout
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
@@ -166,6 +167,8 @@ class RewardModule:
             matched = other = on_same = 0
             for attempt in range(budget):
                 view = sample()
+                if isinstance(read, NativeReader) and read.gate.resumed:
+                    previous = None
                 progress.rechecks += 1
                 if pc:
                     task.info_set('当前页面', view.page)
@@ -347,8 +350,11 @@ class RewardModule:
             if staged:
                 # 先固定停止时的阶段，返回过程不覆盖。
                 reason = self.stage_note(progress, error, pending, counts.verified)
+            if isinstance(error, NetworkTimeout):
+                return self.result(status, counts, False, str(error) + ('，领取结果不明，未重试' if pending else ''))
             recovered = False
-            if pc and not pending and not at_home and not gateway.expired() and not interrupted:
+            if (pc and not pending and not at_home and not gateway.expired()
+                    and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)

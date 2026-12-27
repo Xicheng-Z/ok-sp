@@ -232,6 +232,10 @@ class Player:
                     or (right-x)*(bottom-y) > 256000):
                 raise ValueError('战斗预警需指定已核实的局部区域')
             self.prompts[name] = tuple(box)
+        self.reset_recognition()
+
+    def reset_recognition(self):
+        """重连后先重新确认战斗，目标行和中央提示都不能沿用。"""
         self.reject = ''  # 最近一帧未确认战斗的原因，供回放和排查
         self.clock = False
         # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
@@ -545,16 +549,18 @@ class Decision:
             self.opening = True
         self.consumed.pop(action, None)
 
-    def interrupt(self, now=None, sighted=()):
-        """sighted：页面未确认、但画面中仍看得到的提示。"""
+    def interrupt(self, now=None, sighted=(), offline=0.):
+        """sighted：页面未确认、但画面中仍看得到的提示。offline：刚断线了多久，时钟里没有这段时间。"""
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
         # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废；
         # 中断前已在战斗画面中确认消失的，仍按原来的时限作废。只漏检几帧、尚未确认的从头计，
         # 看不到画面的时间不能补足 PROMPT_CLEAR。
-        self.prompts = {k: [seen, True, 0, ended, back]
+        # 提示的时限按实际时间算：断线久了，恢复后看到的是新提示，不能被断线前那次压住。
+        self.prompts = {k: [seen-offline, True, 0, ended, back]
                         for k, (seen, answered, _, ended, back) in self.prompts.items() if answered}
+        self.sighted = {k: seen-offline for k, seen in self.sighted.items()}
         # 已响应的提示一直看得到就仍是同一段：续记时间，但不在这类画面上响应，也不为没响应过的提示留证据。
         for flag in sighted:
             if self._current(flag, now):
@@ -954,9 +960,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     提供 sender 时，由 choose_attack 给它安排按键。其他动作前先清空计划并松键。
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
-    from time import monotonic
+    from time import monotonic as clock
+    from src.daily_flow.reconnect import offline, recoveries, task_clock
     from src.daily_flow.key_runtime import check_key_runtime
-    from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.frame_gate import FrameGate, read_frame
+
+    monotonic = task_clock(clock)
     gate, decision, evidence = FrameGate(), Decision(), SkillEvidence()
     features = task.executor.feature_set
     rules = player or Player  # 普通战斗的 Player 等第一张画面到了、识别图备好再建
@@ -1027,8 +1036,24 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
     attack_hold = AttackHold()
-    previous_frame = None
+    previous_frame = recognition_start = None
+
+    def let_go():
+        if sender is not None:
+            sender.pause()
+        attack_hold.stop()
+
+    def capture():
+        nonlocal previous_frame, recognition_start
+        raw = task.next_frame()
+        recognition_start = monotonic()
+        if raw is not None and raw is previous_frame:
+            raise RuntimeError('重复的画面对象，停止输入')
+        previous_frame = raw
+        return raw
+
     last_report = None
+    recovered, lost_before = recoveries(), offline()
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
     try:
@@ -1039,12 +1064,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if sender is not None:
                 sender.check()
             attack_hold.check()
-            raw = task.next_frame()
-            recognition_start = monotonic()
-            if raw is not None and raw is previous_frame:
-                raise RuntimeError('重复的画面对象，停止输入')
-            previous_frame = raw
-            frame = gate.accept(raw, task.executor, client_size=native.size)
+            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
+            if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
+                if player is not None:
+                    player.reset_recognition()
+                decision.interrupt(offline=offline()-lost_before)
+                recovered, lost_before = recoveries(), offline()
+                evidence.finish()           # 断线前放出的技能没法再核对，记为不明，次数照旧累计
+                full = last_frame = None
+                cleared = 0
             guard()
             if (frame.shape[:2] != (1080, 1920) or not supported_size(native.size)
                     or task.executor.method.hwnd_window is not native.hwnd_window
@@ -1062,12 +1090,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
             spot = qte.find(frame) if qte_turn else None
             if spot:
-                if sender is not None:
-                    sender.pause()
-                attack_hold.stop()
+                let_go()
                 decision.interrupt()
-                note = qte.play(task, native, lambda: gate.accept(task.next_frame(), task.executor,
-                                                                  client_size=native.size), guard, spot)
+                note = qte.play(task, native, lambda: read_frame(gate, task, native, guard), guard, spot)
                 if note:
                     task.info_set('状态', note)
                 if note == qte.GIVE_UP:  # 交给玩家，由外层等圆盘消失
@@ -1089,9 +1114,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else '普攻会断续'))
             if handoff and state['page'] == 'combat' and now - recognition_start > frame_limit:
                 # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
-                if sender is not None:
-                    sender.pause()
-                attack_hold.stop()
+                let_go()
                 decision.interrupt()
                 stale_frames += 1
                 if stale_frames == 1:

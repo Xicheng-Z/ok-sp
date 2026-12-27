@@ -5,6 +5,7 @@ from time import perf_counter, sleep
 
 from src.daily_flow.axis_play import Event
 from src.daily_flow.modules import combat
+from src.daily_flow.reconnect import offline
 
 TICK = .016     # Windows 上带时限的等锁要到下一个时钟刻度才醒，最多晚这么久
 FRESH = .5      # 按键前核对领取记录没有待核验的，这么久以内查过就不再查
@@ -34,6 +35,7 @@ class Sender:
         self.timer = self.error = self.thread = None
         self.until = 0.
         self.cleared = -1e9
+        self.before, self.lost = offline(), 0.
         self.closed = False
         self.attacks = self.presses = 0
 
@@ -46,10 +48,20 @@ class Sender:
         if self.error:
             raise self.error
 
+    def now(self):
+        """不含断线的时间。断线秒数只有主线程读得到，恢复时由它记下。"""
+        return perf_counter()-self.lost
+
+    def reconnected(self):
+        """断线时键已松开、计划已清空。从断线前那一刻接着走，领取记录重新核对。"""
+        with self.wake:
+            self.lost, self.cleared = offline()-self.before, -1e9
+            self.play.reconnected()
+
     def fill(self, seen, simple, clicked):
         with self.wake:
             self.check()
-            now = perf_counter()
+            now = self.now()
             events = self.play.plan(seen, now, simple)
             # 点按还没结束时保留原定松键时刻。持续按住的键每帧都要重新确认。
             keep = {e.key for e in events if e.at == now}
@@ -91,7 +103,7 @@ class Sender:
             if not self.keys:
                 self.timer = None
                 return
-            left = self.renew-perf_counter()
+            left = self.renew-self.now()
             if left > 0:
                 try:
                     self._arm(left)
@@ -109,17 +121,17 @@ class Sender:
 
     def _clear(self):
         self.journal.assert_clear()
-        self.cleared = perf_counter()
+        self.cleared = self.now()
 
     def _down(self, key):
         if key in self.keys:
             return False
-        if perf_counter()-self.cleared > FRESH:
+        if self.now()-self.cleared > FRESH:
             self._clear()
         controller = combat._controller(self.native, self.guard, own_left='left' in self.keys)
         device, code = controller(key)
         self.guard()
-        now = perf_counter()
+        now = self.now()
         with self.lock:
             if now >= self.until:
                 return False
@@ -140,14 +152,14 @@ class Sender:
         return True
 
     def _step(self):
-        now = perf_counter()
+        now = self.now()
         if not self.until or now >= self.until or self.keys and now >= self.renew:
             self.pause()
             return None
         self.guard()
         if self.keys and combat._cursor_covered(self.native):
             raise combat.CursorCovered('普攻时鼠标所在位置被其他窗口遮挡')
-        now = perf_counter()
+        now = self.now()
         if not self.queue or self.queue[0].at > now:
             end = self.queue[0].at if self.queue else self.until
             if end-now > .04 and now-self.cleared > FRESH/2:
@@ -163,7 +175,7 @@ class Sender:
                 with self.lock:
                     sent = self._up(event.key)
             if sent:
-                self.timing.record(abs(perf_counter()-event.at))
+                self.timing.record(abs(self.now()-event.at))
         if self.until and sent:
             self.play.reached(event)
         return 0.
@@ -200,7 +212,7 @@ class Sender:
             self._release()
         with self.wake:
             self.queue.clear()
-            self.play.pause(perf_counter())
+            self.play.pause(self.now())
             self.wake.notify()
             self.check()
 

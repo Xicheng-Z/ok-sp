@@ -1,8 +1,9 @@
 """从 AutoEstateTask 提取的共享地产执行循环，不改变 EstateRun 的判定规则。"""
 from dataclasses import dataclass, replace
-from time import monotonic
 from typing import Any, Callable, Iterable
 
+from src.daily_flow import reconnect
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.estate import ESTATE, pair
@@ -75,7 +76,7 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 tick_view = replace(view, milestone_ready=False)
             pending = flow.pending
             notes_before = len(flow.notes)
-            action = flow.tick(tick_view, monotonic())
+            action = flow.tick(tick_view, monotonic(), real_now=reconnect.wall_time())
             if locked_milestone:
                 if BONUS not in locked_actions:
                     locked_actions.append(BONUS)
@@ -140,7 +141,7 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 # 驱动已发送：入页计时从这里开始，发送前复读和前台核对不占用等待时间（#90）。
                 dispatched = getattr(flow, 'dispatched', None)
                 if callable(dispatched):
-                    dispatched(action, monotonic())
+                    dispatched(action, monotonic(), real_now=reconnect.wall_time())
                 action_count += 1
                 if mutating:
                     mutating_dispatched += 1

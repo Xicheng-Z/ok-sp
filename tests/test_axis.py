@@ -431,6 +431,28 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(moves[2:22], ['hold_skill']*20)
         self.assertEqual(set(moves[23:]), {'attack'})
 
+    def test_a_hold_cut_by_an_outage_is_not_added_up(self):
+        """按到 0.8 秒断线松了键。还亮着就从头按满；已经暗了不再按，也不等满十二秒。"""
+        def cut(text, seen, first=1.):
+            play = Play(axis.parse(f'队伍: 灰姑娘\n灰姑娘 {text}, 普攻 9秒'))
+            for n in range(round(first*10)):
+                play.next(Seen(1, True), n/10)
+            play.reconnected()  # 任务时钟不含断线时间，下一眼紧接着上一眼
+            return play, [play.next(seen, first+n/10) for n in range(40)]
+
+        play, moves = cut('长按技能 2秒', Seen(1, True))
+        self.assertEqual(moves[:20], ['hold_skill']*20)
+        self.assertEqual((set(moves[21:]), play.notes), ({'attack'}, []))
+        play, moves = cut('长按技能 2秒', Seen(1, False, True))
+        self.assertEqual(set(moves), {'attack'})
+        self.assertEqual(play.track.step.kind, 'attack')
+        self.assertIn('断线时没按满', play.notes[0])
+        moves = cut('长按普攻 2秒', Seen(1))[1]
+        self.assertEqual((moves[:19], set(moves[21:])), (['charge']*19, {'attack'}))
+        # 已经按满的长按、按过一次的技能都不重来
+        self.assertNotIn('hold_skill', cut('长按技能 1秒', Seen(1, True), 1.3)[1])
+        self.assertNotIn('e', cut('技能', Seen(1, False, True), .3)[1])
+
     def test_heavy_attack_is_told_apart_from_normal_attacks(self):
         play = Play(axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1.2秒, 普攻 5秒'))
         moves = [play.next(Seen(1), n/10) for n in range(40)]

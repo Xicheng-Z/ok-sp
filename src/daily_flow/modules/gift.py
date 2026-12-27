@@ -6,11 +6,11 @@
 没看到就留待核记录，不重做。"""
 from datetime import datetime, timedelta, timezone
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
@@ -71,7 +71,7 @@ class GiftRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def previous_counts(self, name, account):
         """仅凭送礼页的次数认不出是谁，重新选人并核对「向某某赠送礼物」的提示。"""
@@ -85,7 +85,7 @@ class GiftRun:
 
         def read():
             self.guard()
-            frame = self.gate.accept(executor.next_frame(time_out=3), executor, client_size=self.native.size)
+            frame = read_frame(self.gate, self.task, self.native, self.guard, capture=lambda: executor.next_frame(time_out=3))
             now = ui.gift_page(frame, self.task)
             if now and account_mark(self.gateway.journal, uid(frame, self.task)) == account:
                 return now.today, now.left
@@ -101,6 +101,8 @@ class GiftRun:
         end, previous = monotonic() + seconds, None
         while monotonic() < end:
             value = check(self.frame())
+            if self.gate.resumed:
+                previous = None
             if value and previous and same(value, previous):
                 return value
             previous = value
@@ -119,11 +121,14 @@ class GiftRun:
         """做一次动作并等结果。刚切页时游戏会吞掉点击，没反应再做。只用于不花东西的导航。
 
         一直没等到时返回 None；给了 missing 就抛出。"""
+        before = recoveries()
         for _ in range(tries):
             action()
             value = self.wait(check, seconds)
             if value:
                 return value
+            if recoveries() != before:  # 断线后没认出目的页，不能再按原位置点
+                break
         if missing:
             raise RuntimeError(missing)
         return None
@@ -330,11 +335,14 @@ class GiftRun:
         """点一下格子，返回上面新的「已选」。看清还是原来的件数才再点一次；看不清就停下，再点可能选多。"""
         seen = lambda frame: ui.picked(frame, card)
         more = lambda frame: now if (now := seen(frame)) and now.chosen > before else None
+        start = recoveries()
         for _ in range(2):
             self.click('card', card.point)
             now = self.wait(more, 2) or self.wait(seen, 1, '看不清选了几件礼物，没有送出')
             if now.chosen > before:
                 return now
+            if recoveries() != start:
+                break
         raise RuntimeError('没能选中礼物')
 
     def select(self, cards, want):

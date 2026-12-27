@@ -1,13 +1,15 @@
 """希尔伯特旅馆。仅操作已识别的入口、战斗、免费选卡和战斗门。"""
 import re
 from dataclasses import replace
-from time import monotonic, sleep
+from time import sleep
+
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import (
     combat,
     fight_icon,
@@ -121,11 +123,14 @@ class BossObjective:
         self.task = task
         self.last = None
         self.checked = -1.
+        self.recoveries = recoveries()
 
     def __call__(self, frame):
         import cv2
         now = monotonic()
         line = frame[249:291, 72:260, :3]
+        if self.recoveries != recoveries():
+            self.last, self.checked, self.recoveries = None, -1., recoveries()
         if self.last is not None and now - self.checked < 2:
             if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0,0] > .78:
                 return True
@@ -161,8 +166,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
         journal.assert_clear()
 
     def sample(check=guard):
+        nonlocal previous
         check()
-        frame = keep(gate.accept(task.next_frame(), task.executor, client_size=native.size))
+        frame = keep(read_frame(gate, task, native, check))
+        if gate.resumed:
+            previous = None
         if (task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('旅馆任务窗口发生变化')

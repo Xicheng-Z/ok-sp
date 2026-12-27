@@ -87,6 +87,26 @@ class ReminderTests(Case):
         self.frames(FIGHT_LOST+1, 'unknown')
         self.assertIsNone(self.task.view())
 
+    def test_reconnect_keeps_the_current_step(self):
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.assertEqual(self.task.view().n, 2)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False, True])):
+            self.task.run()
+            self.assertIsNone(self.task.view())
+            self.now += 10
+            self.task.run()
+            self.assertEqual(self.task.view().n, 2)
+            self.assertFalse(self.task._follow.held)
+            self.task.run()
+            self.now += 70
+            from src.daily_flow.window_retry import INTERRUPTIONS
+            self.addCleanup(INTERRUPTIONS.clear)
+            with self.assertRaises(module.reconnect.NetworkTimeout):
+                self.task.run()
+
     def test_reminder_never_sends_input(self):
         self.task.on_foreground, self.task.picture = lambda: True, lambda: 'frame'
         self.task.engage = MagicMock()
@@ -96,6 +116,19 @@ class ReminderTests(Case):
                 self.task.run()
         self.task.engage.assert_not_called()
         self.task.executor.pause.assert_not_called()
+        self.assertEqual(self.task.view().n, 1)
+
+    def test_reconnect_does_not_finish_a_hold_without_the_key(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False])):
+            self.task.run()
+            self.now += 10
+            self.task.run()
+        self.frames(2.1)
         self.assertEqual(self.task.view().n, 1)
 
     def test_reminder_stops_listening_before_pause_without_reloading_assists(self):
@@ -152,6 +185,81 @@ class ProgramTests(Case):
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
+
+    def test_strip_uses_wall_time_after_network_wait(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, self.state, before)
+            self.assertIsNotNone(self.task.view())
+            return '战斗画面消失'
+
+        self.play(fight)
+
+    def test_only_a_key_sent_for_this_step_counts_after_reconnect(self):
+        spent = module.reconnect._spent
+        self.addCleanup(spent.reset, spent.set(0.))
+        for step, key in ((1, 'e'), (3, '2')):
+            for sent in (False, True):
+                with self.subTest(key=key, sent=sent):
+                    self.task.finish()
+                    self.frames(.3)
+
+                    def fight(*_, choose_attack, **kwargs):
+                        self.task._play.track.n = step
+                        now = module.reconnect.task_clock(module.monotonic)
+                        self.task.sleep = lambda seconds: setattr(self, 'now', self.now + seconds)
+                        end = self.now + 10
+                        module.reconnect.wait(self.task, lambda: True if self.now >= end else None,
+                                              lambda: None, clock=module.monotonic)
+                        self.now += .1
+                        events = choose_attack(None, self.state, now())
+                        if key == 'e':
+                            self.now += .2  # 等角色站稳
+                            events = choose_attack(None, self.state, now())
+                        self.assertEqual((events[0].key, events[0].down), (key, True))
+                        if sent:
+                            self.task._play.reached(events[0])
+                        raise RuntimeError('检测到手动操作键盘或鼠标')
+
+                    with self.assertRaisesRegex(RuntimeError, '手动'):
+                        self.play(fight)
+                    self.assertEqual(self.task.view().n, step + sent)
+
+    def test_dark_skill_at_takeover_is_still_dark_after_reconnect(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, person, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, dict(self.state, skill_ready=False, skill_dim=True), before)
+            person.keys.append(('e', True, self.now))
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
+        self.assertIn('还没好', self.task.view().words)
+
+    def test_interrupted_hold_is_not_a_completed_skill_at_takeover(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+
+        def fight(*_, choose_attack, sender, **kwargs):
+            choose_attack(None, self.state, self.now)
+            self.now += .2
+            pressed = choose_attack(None, self.state, self.now)[0]
+            self.assertEqual((pressed.key, pressed.down), ('e', True))
+            self.task._play.reached(pressed)
+            sender.pause()
+            self.now += 10  # 重连时已松键，玩家在等待中接管
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
 
     def test_axis_finisher_has_priority_over_automatic_pursuit(self):
         from tests.test_finisher import FinisherTest

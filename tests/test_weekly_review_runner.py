@@ -183,7 +183,7 @@ class _FakeGameCase(TestCase):
             self.game.glow = (960, 300)
         return 'turned'
 
-    def _weekly_scan_for_glow(self, guard, observe, *, max_units=18000):
+    def _weekly_scan_for_glow(self, guard, observe, *, max_units=18000, progress=None):
         guard()
         self.native.calls.append(('continuous_scan', max_units))
         if ('look_up',) in self.native.calls:

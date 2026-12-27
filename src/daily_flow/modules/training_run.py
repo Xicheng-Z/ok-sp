@@ -1,15 +1,15 @@
 """国服历练。独立入口按场数与总预算连续挑战，默认单场；一键日常不设场数，按预算、余额和预留逐场续战。"""
 from dataclasses import dataclass, field, replace
 from itertools import count
-from time import monotonic
 import re
 from types import SimpleNamespace
+from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
 from src.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
 from src.daily_flow.modules.street_vision import watching
@@ -691,11 +691,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
-        last = None
+        last, seen = None, recoveries()
         stable_world = False
         while monotonic() < until:
             guard()
             view = sample(reward)
+            if seen != recoveries():     # 断线前后的画面不算连续两帧
+                last, seen = None, recoveries()
             if view.page == 'result' and 'result' in accepted:
                 # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
                 if limit == 30 and view.double_badge:
@@ -920,7 +922,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 seen = sample(True)
                 return (same_target(seen) != 'w' or seen.reward_recovered or seen.reward_distance is None
                         or not 5 < seen.reward_distance <= distance)
-            native.activity_keys(('w',), min(LAND, (distance-3)/SPEED), check_budget, release_when=release)
+            with release_on_reconnect():
+                native.activity_keys(('w',), min(LAND, (distance-3)/SPEED), check_budget, release_when=release)
 
         active_pages = {'reward_walk','reward_adjacent','reward_prompt','reward_world',
                         'reward_search_world','unknown',*TURNS}
@@ -1609,11 +1612,13 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
     def sample(reward=False, *, leaving=False, with_frame=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
         guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('历练窗口或客户区变化')
+        if gate.resumed:
+            turn_pending = turn_last = marker_last = near_hint = None
         if not checked:
             from src.daily_flow.modules.training_level import NEEDS as LEVEL_NEEDS
             if not features.check_size(frame) or not all(

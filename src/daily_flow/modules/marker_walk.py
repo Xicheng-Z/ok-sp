@@ -9,10 +9,10 @@ walk_to 把决定交给现有的输入函数。方位和距离目前由 marker_v
 
 跑动速度取自录像；绕行已在街上实测，跳跃时机还需实机校准。
 """
-import time
 from dataclasses import dataclass, field, replace
 from math import asin, degrees
 
+from src.daily_flow.reconnect import monotonic, release_on_reconnect
 from src.daily_flow import turn_rate
 from src.daily_flow.modules.marker_vision import QUEST, Stillness, find_marker
 from src.daily_flow.walk_intent import ARRIVED, JUMP, LOOK, SIDE, STEP, STOP, TURN, WALK, Intent, stop, wrap
@@ -345,7 +345,7 @@ class Eyes:
     capture() 返回归一化后的新画面；取不到、重复或过期时由它抛异常（例如 FrameGate.accept）。
     kind 和 name 的含义同 find_marker。"""
 
-    def __init__(self, capture, task, kind=QUEST, name='', clock=time.monotonic):
+    def __init__(self, capture, task, kind=QUEST, name='', clock=monotonic):
         self.capture, self.task, self.kind, self.name, self.clock = capture, task, kind, name, clock
         self.count, self.stillness = 0, Stillness()
 
@@ -408,7 +408,8 @@ def follow(native, look, guard, turn, steer, jump=None):
                 elif following.action == WALK and following.step:
                     steer(following.step, guard)
                 return following.release
-            native.activity_keys(('w',), intent.seconds, guard, release_when=release)
+            with release_on_reconnect():
+                native.activity_keys(('w',), intent.seconds, guard, release_when=release)
         # 走动中已经看过新画面并决定松键时，直接执行那个决定。
         intent = following if following is not None and following.release else look()
     return intent

@@ -680,6 +680,7 @@ class DailyTests(unittest.TestCase):
             for note in (f'未完成 {secret}', f'ValueError: {secret}', f'未完成；{secret}'):
                 with self.subTest(name, note=note[:12]), tempfile.TemporaryDirectory() as folder:
                     report = self.run_daily(outcome(ModuleStatus.FAILED, note, title='邮件'))
+                    report.run_id = 'feedface'      # 随机编号里偶尔会有 6789，不是泄露
                     report.notes.append(note)
                     view = report.to_observation()
                     path = report.save(folder)
