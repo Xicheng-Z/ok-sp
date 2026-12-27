@@ -11,8 +11,8 @@ from time import monotonic
 from types import SimpleNamespace
 
 from src import axis_local, axis_overlay, task_settings
-from src.daily_flow import axis, axis_keys
-from src.daily_flow.axis_follow import Follow
+from src.daily_flow import axis, axis_keys, reconnect
+from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, fight_icon, finisher, team_wheel
@@ -84,6 +84,8 @@ class AxisAssist:
         self._player = self._keys = None
         self._fighting = self._driving = self._over = self._simple = self._charging = False
         self._seen_at = self._began = self._tapped = -1e9
+        self._waiting_at = None
+        self._recovered = 0       # 程序打时已经处理过几次断线恢复
         self._red_at = self._finish_after = -1e9
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
@@ -107,6 +109,8 @@ class AxisAssist:
             self._listen(False)  # 在别的窗口里打字不算
             return False
         if self.config.get(WHO) == PROGRAM:
+            if self._waiting_at is not None:
+                self.finish()  # 等待中从只提醒改成程序打，重新确认队伍
             return super().run()
         if f10_down():
             self.finish()
@@ -114,8 +118,29 @@ class AxisAssist:
             self.info_set('状态', '已按 F10 停止实时辅助')
             return False
         frame = self.picture()
-        if frame is not None:
-            self.watch(frame, monotonic())
+        if frame is None:
+            return False
+        now = monotonic()
+        if self._waiting_at is not None:
+            reconnect.remaining(self, now-self._waiting_at)
+        if reconnect.is_reconnecting(frame, self):
+            if self._fighting and self._waiting_at is None:
+                self._waiting_at = now
+                self._listen(False)
+                self.info_set('网络', reconnect.WAITING)
+            return False
+        if self._waiting_at is not None:
+            with self._lock:
+                pause = now-self._waiting_at
+                self._seen_at += pause
+                if self._follow:
+                    began = self._follow.began
+                    self._follow.fresh()  # 暂停监听时玩家可能已经松键
+                    if began is not None and self._follow.step.kind in RUNNING:
+                        self._follow.began = began + pause
+                self._waiting_at = None
+            self.info_set('网络', reconnect.RESUMED)
+        self.watch(frame, now)
         return False
 
     def seen(self, frame):
@@ -189,6 +214,7 @@ class AxisAssist:
         self._listen(False)
         with self._lock:
             self._follow = self._play = self._player = None
+        self._waiting_at = None
         self._fighting = self._over = False
         self._reason = ''
         axis_overlay.hide()
@@ -226,7 +252,7 @@ class AxisAssist:
                 self._play.fresh(self._follow.give(monotonic()))
                 player = AxisPlayer if self._follow.has_finish else None
                 self._red_at = -1e9
-                self._driving = True
+                self._driving, self._recovered = True, reconnect.recoveries()
                 if not self._simple:
                     self._note = monotonic(), CLASSIC
             try:
@@ -245,8 +271,10 @@ class AxisAssist:
             follow, play = self._follow, self._play
             if follow is None:
                 return
-            sent = hands.sent.get(follow.key(play.track.step), -1e9)
-            follow.take(play, play.pressed is not None and sent >= play.pressed, now)
+            sent = hands.sent.get(follow.key(follow.step), -1e9)
+            # 长按只收到按下，不能证明已经按够了。
+            used = not follow.step.seconds and play.pressed is not None and sent >= self._requested_at
+            follow.take(play, used, now)
             for key, down, time in list(hands.keys):
                 if now-time <= hands.SPAN:
                     (follow.press if down else follow.release)(key, time)
@@ -255,13 +283,18 @@ class AxisAssist:
 
     def act(self, frame, state, now):
         """轮到普攻的这一帧，轴里该做什么。"""
-        self._seen_at = now
+        # 提示条由界面线程按实际时间显示，出招仍按扣除重连的战斗时间。
+        self._seen_at = monotonic()
         self._look_mode(frame)
         with self._lock:
             play = self._play
             if play is None:  # 开关刚被关掉
                 return None
             noted, slot = len(play.notes), self._slot(frame, play.axis)
+            if self._recovered != reconnect.recoveries():
+                self._recovered = reconnect.recoveries()
+                self._red_at = -1e9     # 断线前后的两张红圈不算连续
+                play.reconnected()
             # 和红圈追击一样，单帧闪过不按，按过后留出间隔。
             finish = _finish(play.track.step, frame, state)
             previous, self._red_at = self._red_at, now if finish else -1e9
@@ -269,12 +302,15 @@ class AxisAssist:
                 finish = None
             move = play.next(Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                                   state['ultimate_dim'], team_wheel.charged(frame), finish), now)
+            # 监听线程记录的是实际时间。只在新请求时记一次，不能把等回执的帧当成新请求。
+            if play.pressed == now:
+                self._requested_at = self._seen_at
             if move == axis.KINDS['finish'].key:
                 self._finish_after = now+combat.FINISH_GAP
             # 玩家抢着按技能时，要知道当时亮没亮
-            self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), now)
+            self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), self._seen_at)
             for note in play.notes[noted:]:
-                self._note = now, note
+                self._note = self._seen_at, note
                 self.info_set('打轴', note)
         if self._simple:
             return MOVES['attack' if move == 'charge' else move]
@@ -290,7 +326,7 @@ class AxisAssist:
         """给提示条画的当前状态；没有内容时为 None。界面线程调用。"""
         now = monotonic()
         with self._lock:
-            if not self._fighting or self._over or now-self._seen_at > self.lost_after:
+            if self._waiting_at is not None or not self._fighting or self._over or now-self._seen_at > self.lost_after:
                 return None
             follow, play = self._follow, self._play
             if follow is None:

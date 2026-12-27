@@ -1,8 +1,8 @@
 """输入与动作核验入口。窗口租约仍可从本模块导入。"""
 import logging
-from time import monotonic
 from typing import Any, Callable, Protocol, Sequence
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan, ActionReceipt
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_lease import (LeaseBusy, WindowLease, WindowLeaseManager,

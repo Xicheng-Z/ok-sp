@@ -55,6 +55,15 @@ class Play:
         self.tries = 0
         self.stray = 0.
         self.away = False     # 按完后画面消失过一阵
+        self.cut = False      # 长按技能按到一半断线了
+
+    def reconnected(self):
+        """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
+        self.calm, self.dark = 0., dict.fromkeys(self.dark, 0.)
+        step = self.track.step
+        if self.spent < step.seconds and (step.kind == 'charge' or step.kind == 'hold_skill' and self.pressed is not None):
+            self.fresh()
+            self.cut = step.kind == 'hold_skill'
 
     def _note(self, text):
         self.notes.append(text)
@@ -152,7 +161,9 @@ class Play:
         elif self.here < LANDED:
             return 'idle'
         elif not lit:
-            if step.optional and self.dark[kind] >= SKIP_DARK and self.calm >= RECOVER:
+            if (step.optional or self.cut) and self.dark[kind] >= SKIP_DARK and self.calm >= RECOVER:
+                if self.cut:
+                    self._note(f'{describe(step)}断线时没按满，已经用掉了，先往下打')
                 return None
             if self.spent >= LIT_WAIT:
                 self._note(f'{describe(step)}一直没亮，跳过')

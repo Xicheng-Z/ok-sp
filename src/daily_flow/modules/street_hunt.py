@@ -5,7 +5,7 @@
 12-25 在国服实机跑过：4K 全屏和 2K 窗口里揭发并打完八个，4K 下领奖两次；1080p 窗口和夜里还没有跑过。"""
 from dataclasses import dataclass
 from math import dist, inf
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, release_on_reconnect
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.contracts import ActionPlan
@@ -422,8 +422,13 @@ class HuntRun(BountyRun):
                 self.task.sleep(turn_rate.SETTLE)
             facing, placed = None, monotonic()
             start = placed
-            self.native.activity_keys(('w',), LEG, self.guard, release_when=lambda: look(True))
+            with release_on_reconnect():
+                self.native.activity_keys(('w',), LEG, self.guard, release_when=lambda: look(True))
             walked += monotonic()-start
+            if self.gate.resumed:
+                sent = facing = None
+                way.rest()
+                look()
         if route and not searching:
             if result is None:
                 if route.path:
@@ -578,6 +583,21 @@ class HuntRun(BountyRun):
                 self.turn(ASIDE)
         return True
 
+    def walk_for(self, key, seconds, halt, resume):
+        """只在重连打断持键时核对能否继续。目标变了就提前结束这一趟。"""
+        while seconds > 0:
+            start = monotonic()
+            with release_on_reconnect():
+                self.native.activity_keys((key,), seconds, self.guard, release_when=halt)
+                return False
+            seconds -= monotonic()-start
+            frame = self.frame()
+            if not self.walkable(frame):
+                raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+            if not resume(frame):
+                return True
+        return False
+
     def ahead(self, seconds):
         """往前走，外圈变红就停。跳不过去返回 True，让找人的一方换方向。"""
         still, since, jumps, blocked = Still(), None, 0, False
@@ -600,7 +620,13 @@ class HuntRun(BountyRun):
             self.jump(frame, SLANT if jumps else 0)
             jumps, since = jumps+1, now
             return False
-        self.native.activity_keys(('w',), seconds, self.guard, release_when=halt)
+
+        def resume(frame):
+            nonlocal still, since
+            still, since = Still(), None
+            return not self.alarmed(frame)
+
+        self.walk_for('w', seconds, halt, resume)
         return blocked
 
     def face(self, color=RED):
@@ -730,7 +756,14 @@ class HuntRun(BountyRun):
                 hold_keys(press, ('w',), LOOK, self.guard, lambda: look() or not aim.walk)
                 walking = False
             return done
-        hold_keys(press, ('right',), 2*LOOK+LOCKED, self.guard, look)
+        interrupted = True
+        with release_on_reconnect():
+            hold_keys(press, ('right',), 2*LOOK+LOCKED, self.guard, look)
+            interrupted = False
+        if interrupted:
+            if not struck and not self.wait(self.walkable, 2):
+                raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+            return bool(struck)
         if struck and ready:        # 按着右键点没有反应，就松开马上再点一次：12-23 成功的那次是这样点的
             hold_keys(press, ('left',), .08, self.guard)
         if away:
@@ -776,11 +809,13 @@ class HuntRun(BountyRun):
         task, left = self.task, False
         loot = lambda frame: street_ui.loot(frame, task)
 
-        def gilded(frame):      # 人常常就站在奖励跟前，已经能按 F；旁边还有伪装者时外圈是红的
+        def gilded(frame):
             ring = read_ring(frame)
-            return loot(frame) or ring is not None and ring.color == GOLD
+            return ring is not None and ring.color == GOLD
+
         for _ in range(TRIES):
-            if not self.wait(gilded, 5):
+            # 人常常就站在奖励跟前，已经能按 F；旁边还有伪装者时外圈是红的
+            if not self.wait(lambda frame: loot(frame) or gilded(frame), 5):
                 break
             self.say('去拿奖励')
             if not self.wait(loot, 0):
@@ -788,7 +823,9 @@ class HuntRun(BountyRun):
                 for _ in range(4):      # 松开 W 还会滑出一步，走过头就一点点往回退
                     if self.wait(loot, .5):
                         break
-                    self.native.activity_keys(('s',), .3, self.guard, release_when=lambda: loot(self.frame()))
+                    if self.walk_for('s', .3, lambda: loot(self.frame()),
+                                     lambda frame: not loot(frame) and gilded(frame)):
+                        break
             left = not self.wait(loot, .5)
             if left:
                 continue
