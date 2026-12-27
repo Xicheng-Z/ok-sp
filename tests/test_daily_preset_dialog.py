@@ -40,6 +40,17 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(dict(self.config), self.original)
         self.assertEqual(self.path.read_bytes(), self.before)
 
+    def test_review_shows_goal_and_local_permission(self):
+        from src.daily_flow import consumption_plan as cp
+        self.config.update({cp.GOAL: True, cp.ONLY: False, cp.RATE: cp.RATE_AUTO})
+        data = plans.capture({**self.config, cp.ONLY: True, '自动历练': True})
+        shown = dialog.review(self.task, data)
+        self.assertIn('按培养目标（仅当前危情等级）', dict(shown.lines)['历练目标'])
+        self.assertNotIn('实战锻炼', str(shown.lines))
+        self.assertIn('自动选择', dict(shown.lines)['精力设置'])
+        self.assertNotIn(cp.ALLOW, shown.patch)
+        self.assertIn('未允许', dict(shown.lines)['历练授权'])
+
     def test_apply_once_and_keep_local_settings(self):
         shown = dialog.review(self.task, self.data)
         self.unchanged()

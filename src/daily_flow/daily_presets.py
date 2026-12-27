@@ -5,13 +5,13 @@ from pathlib import Path
 import re
 import tempfile
 
-from src.daily_flow import daily_order
+from src.daily_flow import consumption_plan as cp, daily_order
 from src.daily_flow.modules import training_options, training_run as training
 from src.task_registry import ADVANCED
 
 SCHEMA = 1
 TIMEOUT, REPORT = '总超时（秒）', '保存执行报告'
-RATES = {1: training.SINGLE, 2: training.DOUBLE}
+RATES = {1: training.SINGLE, 2: training.DOUBLE, 3: cp.RATE_AUTO}
 IDS = {label: key for key, label in daily_order.KEYS.items()}
 OPTIONS = {'budget', 'reserve', 'rate', 'timeout', 'report', 'group', 'target'}
 MAX_SIZE = 512 * 1024
@@ -31,10 +31,11 @@ def validate(data):
     if not data['order'] or not set(data['enabled']).issubset(data['order']):
         raise ValueError('方案的执行顺序不完整')
     opts = data['options']
-    if not isinstance(opts, dict) or set(opts) != OPTIONS or type(opts['report']) is not bool:
+    if (not isinstance(opts, dict) or set(opts) - {'goal', 'only'} != OPTIONS
+            or any(type(opts.get(k, False)) is not bool for k in ('goal', 'only', 'report'))):
         raise ValueError('方案设置不完整或含有不支持的字段')
     for name, low, high in (('budget', 0, 480), ('reserve', 0, training.RESERVE_MAX),
-                            ('rate', 1, 2), ('timeout', 60, 3600)):
+                            ('rate', 1, 3), ('timeout', 60, 3600)):
         if type(opts[name]) is not int or not low <= opts[name] <= high:
             raise ValueError(f'方案参数 {name} 超出范围（{low}～{high}）')
     group, target = opts['group'], opts['target']
@@ -56,7 +57,8 @@ def capture(config):
         'options': {'budget': config.get(training.BUDGET, 180), 'reserve': config.get(training.RESERVE, 0),
                     'rate': next((n for n, v in RATES.items() if v == config.get(training.RATE, training.SINGLE)), None),
                     'timeout': config.get(TIMEOUT, 600), 'report': config.get(REPORT, True),
-                    'group': group, 'target': config.get(group, training_options.CHOOSE)},
+                    'group': group, 'target': config.get(group, training_options.CHOOSE),
+                    **{name: True for name, key in (('goal', cp.GOAL), ('only', cp.ONLY)) if config.get(key) is True}},
     })
 
 
@@ -89,13 +91,23 @@ def changes(config, data, available):
         training.TARGET: opts['group'], opts['group']: opts['target'],
         TIMEOUT: opts['timeout'], REPORT: opts['report'],
     })
+    for key, name in ((cp.GOAL, 'goal'), (cp.ONLY, 'only')):
+        if key in config or name in opts:
+            expected[key] = opts.get(name, False)
     return {k: v for k, v in expected.items() if config.get(k) != v}
+
+
+def target_text(data):
+    opts = data['options']
+    if opts.get('goal'):
+        return '按培养目标' + ('（仅当前危情等级）' if opts.get('only') else '（全部材料）')
+    return f"{opts['group']} / {opts['target']}"
 
 
 def parameters(data):
     o = data['options']
     budget = str(o['budget']) if o['budget'] else '0（仅单场，仍可能消耗精力）'
-    return (f"{o['group']} / {o['target']} · {RATES[o['rate']]} · 预算 {budget} · 预留 {o['reserve']}",
+    return (f"{target_text(data)} · {RATES[o['rate']]} · 预算 {budget} · 预留 {o['reserve']}",
             f"超时 {o['timeout']} 秒 · {'保存' if o['report'] else '不保存'}执行报告")
 
 

@@ -157,8 +157,9 @@ def configure(task, *, daily=False):
     task.default_config[energy_refill.LIMIT] = 0
     task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
     if daily:
-        task.default_config[training_options.AUTO] = False
-        task.config_type[training_options.AUTO] = {'sub_configs': {True: [TARGET, ALLOW]}}
+        task.default_config.update({training_options.AUTO: False, training_options.GOAL: False, training_options.ONLY: False})
+        task.config_type[training_options.AUTO] = {'sub_configs': {True: [training_options.GOAL, TARGET, ALLOW]}}
+        task.config_type[training_options.GOAL] = {'sub_configs': {True: [training_options.ONLY]}}
     descriptions = {
         RATE: '单倍 30 精力/场，双倍 60 精力/场。',
         RESERVE: '领奖后至少保留的精力，0 不预留。',
@@ -172,6 +173,8 @@ def configure(task, *, daily=False):
     if daily:
         descriptions.update({
             training_options.AUTO: '开启后选择副本；消耗精力需另行授权。',
+            training_options.GOAL: '整轮打培养目标里第一个能直达的副本，没有就按原设置打。',
+            training_options.ONLY: '同步游戏里的同名开关，结束后不改回。',
             ALLOW: '关闭时不消耗精力。',
             BUDGET: '本轮最多消耗的精力，含首场。',
         })
@@ -398,7 +401,8 @@ def estimate(config, *, daily=False):
     target = training_options.selected(config, daily=daily)
     if daily and target == OFF:
         return CostEstimate(reason='历练未启用')
-    if target not in TARGETS:
+    goal = daily and config.get(training_options.GOAL) is True and config.get(training_options.AUTO) is True
+    if target not in TARGETS and not (goal and target is None):
         return CostEstimate(reason='重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '未选择可执行的分类和副本')
     if config.get(ALLOW) is not True:
         return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）')
@@ -415,8 +419,9 @@ def estimate(config, *, daily=False):
     if not rounds:
         return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
                             reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
-    return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
-                        reserve=policy.reserve, daily=daily)
+    estimate = CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
+                            reserve=policy.reserve, daily=daily)
+    return replace(estimate, summary='按培养目标 · ' + estimate.text()) if goal else estimate
 
 
 def locked_detail(frame, hit):
@@ -1698,7 +1703,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
             raise RuntimeError('共享精力预算已变化，已停止历练')
         chosen_target = chosen() if chosen else training_options.selected(task.config, daily=direct_only)
-        if not explicit and chosen_target != target:
+        if (chosen or not explicit) and chosen_target != target:
             raise RuntimeError('历练目标已变化，本轮停止')
         if (cost(task) != original_rate or authorized(task) != original_allow
                 or explicit and plan_settings() != original_plan):

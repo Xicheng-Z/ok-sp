@@ -1324,6 +1324,13 @@ class VineTests(RunCase):
 
 
 class KnownTextTests(unittest.TestCase):
+    def test_training_goal_reasons(self):
+        from src.daily_flow.failure import Kind, known_cause
+        self.assertEqual(known_cause('培养目标里没有可打的副本，也没选备用副本').kind, Kind.NOT_RUN)
+        for reason in ('未读到培养目标列表', '没能把游戏里的「仅显示当前危情等级所需材料」打开',
+                       '资金筹集：没有副本直达按钮，且未确认回到大世界或主菜单，已停止'):
+            self.assertIsNotNone(known_cause(reason), reason)
+
     def test_locked_todo_is_not_a_failure(self):
         from src.daily_flow.failure import Kind, known_cause
         from src.daily_flow.menu import TODO_LOCKED

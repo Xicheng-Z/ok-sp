@@ -254,6 +254,56 @@ class DailyPlanExecutorTests(TestCase):
         # 合规约束：官方「允许消耗精力领奖」仍是所有历练路径（含新清单）的必需授权。
         self.task.config[tr.ALLOW] = True
 
+    def test_goal_keeps_rate_budget_and_per_row_charge_limits(self):
+        entries = ((tr.EXERCISE, 90), ('资金筹集', 30))
+        self.task.config.update({cp.GOAL: True, tr.BUDGET: 60, tr.RESERVE: 30,
+                                 cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config((tr.EXERCISE, '资金筹集')),
+                                 cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(entries)})
+        for mode, rate, expected in ((cp.MODE_COUNT, cp.RATE_AUTO, [60, 30, 30]),
+                                     (cp.MODE_COUNT, tr.SINGLE, [30] * 4),
+                                     (cp.MODE_ALL, tr.SINGLE, [60, 60]),
+                                     (cp.MODE_LEGACY, tr.DOUBLE, [60])):
+            self.task.config.update({cp.TRAIN_MODE_KEY: mode, tr.RATE: rate})
+            before = self.task.config.copy()
+            game = PlanGame(150)
+            def session(*args, settings, **kwargs):
+                return SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance),
+                                       guard=settings, turn_probe=None, measure_turn=None)
+
+            def execute(*args, target, charge_limit, reserve, **kwargs):
+                self.assertEqual((target, reserve), ('纯化实验', 30))
+                return game.execute(*args, charge_limit=charge_limit or 60, **kwargs)
+
+            with self.subTest(mode=mode, rate=rate), acquire_window_lease() as lease, \
+                    patch.object(daily_training.training_goal, 'choose', return_value='纯化实验') as choose, \
+                    patch.object(tr, 'open_session', session), patch.object(daily_training.training_nav, 'prepare'), \
+                    patch.object(tr, 'execute', execute), patch.object(daily_training, '_back_in_world', return_value=True):
+                module = next(m for m in self.task.build_modules() if m.module_id == 'training')
+                self.assertIn('按培养目标', module.title)
+                result = module.run(self.task, lease, self.gateway)
+                choose.assert_called_once()
+                self.assertEqual(game.fees, expected, result.note)
+                self.assertEqual(result.status, ModuleStatus.COMPLETED, result.note)
+                self.assertEqual(result.verified_actions, len(expected))
+                self.assertIn('纯化实验', result.title)
+                self.assertEqual(self.task.config, before)
+
+    def test_goal_obeys_shared_energy_and_potion_limit(self):
+        self.task.config.update({cp.GOAL: True, tr.energy_refill.LIMIT: 2,
+                                 reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 30})
+        self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+        session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=30),
+                                  guard=lambda: None, turn_probe=None, measure_turn=None)
+        with acquire_window_lease() as lease, patch.object(tr, 'open_session', return_value=session), \
+                patch.object(daily_training.training_goal, 'choose', return_value='纯化实验'), \
+                patch.object(daily_training.training_nav, 'prepare'), patch.object(tr.energy_refill, 'refill') as use, \
+                patch.object(tr, 'run_rounds') as rounds:
+            module = next(m for m in self.task.build_modules() if m.module_id == 'training')
+            module.run(self.task, lease, self.gateway)
+        use.assert_not_called()
+        self.assertEqual(self.task._daily_all_battles, (('纯化实验', 1, True),))
+        self.assertTrue(rounds.call_args.kwargs['single_last'])
+
     def test_count_refill_through_daily_entry(self):
         for rate, budget, balance, limit, shared, expected in (
                 (cp.SINGLE, 90, 30, 1, 30, 0),

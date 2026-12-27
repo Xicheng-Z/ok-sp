@@ -51,6 +51,24 @@ class PresetTests(TestCase):
         self.assertIn('邮件', summary)
         self.assertNotIn('private-', summary)
 
+    def test_goal_and_filter_round_trip_and_old_plan_resets_both(self):
+        from src.daily_flow import consumption_plan as cp
+        config = settings()
+        old = presets.capture(config)
+        config.update({cp.GOAL: True, cp.ONLY: True, cp.RATE: cp.RATE_AUTO, '自动历练': True})
+        saved = presets.capture(config)
+        self.assertIn('按培养目标', presets.preview(saved))
+        self.assertIn('仅当前危情等级', presets.preview(saved))
+        self.assertNotIn('实战锻炼', presets.preview(saved))
+        config.update(presets.changes(config, old, order.KEYS))
+        self.assertEqual((config[cp.GOAL], config[cp.ONLY]), (False, False))
+        config.update(presets.changes(config, saved, order.KEYS))
+        self.assertEqual((config[cp.GOAL], config[cp.ONLY], config[cp.RATE]), (True, True, cp.RATE_AUTO))
+        self.assertIs(config[cp.ALLOW], False)
+        for key in ('goal', 'only'):
+            with self.assertRaises(ValueError):
+                presets.validate(dict(saved, options={**saved['options'], key: 1}))
+
     def test_existing_config_without_presets_is_not_rewritten(self):
         config = settings()
         del config[order.KEY]

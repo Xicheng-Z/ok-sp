@@ -154,7 +154,7 @@ class InlineTrainingPlanEditorTests(_TaskCase):
         form.config_widget_by_key[AUTO].switch_button.setChecked(True)
         self.app.processEvents()
         self.assertEqual(_shown(form),
-                         [AUTO, '历练目标', '日常筹备', ALLOW, '高级设置'])
+                         [AUTO, cp.GOAL, '历练目标', '日常筹备', ALLOW, '高级设置'])
         form.config_widget_by_key['高级设置'].switch_button.setChecked(True)
         self.app.processEvents()
         shown = _shown(form)
@@ -166,6 +166,29 @@ class InlineTrainingPlanEditorTests(_TaskCase):
         self.assertEqual(editor.mode, cp.MODE_ALL)
         self.assertEqual(editor.rows, [])
         self.assertEqual(task.config[cp.TRAIN_MODE_KEY], cp.MODE_ALL)
+
+    def test_goal_updates_inline_preview_without_erasing_manual_selection(self):
+        task, form, editor = self.editor(mode=cp.MODE_ALL)
+        editor.add_row()
+        original = task.config[cp.TRAIN_ALL_PLAN_KEY]
+        switch = form.config_widget_by_key[cp.GOAL].switch_button
+        for on in (True, False):
+            switch.setChecked(on)
+            self.app.processEvents()
+            self.assertEqual('按培养目标' in editor.summary.text(), on)
+            self.assertEqual(task.config[cp.TRAIN_ALL_PLAN_KEY], original)
+            self.assertIs(task.config[ALLOW], False)
+
+    def test_old_settings_keep_their_dungeon_until_goal_is_enabled(self):
+        task, form = self.make_form(_old_saved())
+        self.assertIs(task.config[cp.GOAL], False)
+        self.assertNotIn(cp.ONLY, _shown(form))
+        form.config_widget_by_key[cp.GOAL].switch_button.setChecked(True)
+        self.app.processEvents()
+        self.assertIn(cp.ONLY, _shown(form))
+        self.assertIs(task.config[cp.ONLY], False)
+        self.assertEqual(task.config['日常筹备'], '实战锻炼')
+        self.assertIn('按培养目标', tr.estimate(task.config, daily=True).text())
 
     def test_editor_values_persist_in_hidden_plan_keys(self):
         task, form, editor = self.editor(mode=cp.MODE_COUNT)

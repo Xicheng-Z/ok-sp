@@ -210,6 +210,20 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    def test_daily_training_goal_in_quick_and_full_settings(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.look import desk
+        self.daily.config['自动历练'] = True
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        for keys in (tile.keys, tile.every):
+            self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
+            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.daily.config[cp.GOAL] = True
+        for keys in (tile.keys, tile.every):
+            self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.assertIn('按培养目标', tile.words())
+        self.assertIs(self.daily.config[cp.ALLOW], False)
+
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):
         d = self.desk
         self.pick(self.training)

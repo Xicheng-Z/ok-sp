@@ -74,9 +74,10 @@ def review(task, data):
         old, new = current['options'][key], data['options'][key]
         return show(new) if old == new else f'{show(old)} → {show(new)}'
 
-    lines.append(('历练目标', diff('group') + ' / ' + diff('target')))
+    old, new = plans.target_text(current), plans.target_text(data)
+    lines.append(('历练目标', new if old == new else f'{old} → {new}'))
     lines.append(('精力设置', ' · '.join((
-        diff('rate', lambda n: '单倍' if n == 1 else '双倍'),
+        diff('rate', lambda n: plans.RATES[n].split('（')[0]),
         '预算 ' + diff('budget', lambda n: str(n) if n else '仅单场'),
         '预留 ' + diff('reserve')))))
     lines.append(('运行设置', '超时 ' + diff('timeout') + ' 秒 · ' +
