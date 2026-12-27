@@ -53,28 +53,27 @@ def _draw(ground, gone, dx, dy, zoom, angle):
     return view
 
 
-def _window(gray, x, y, size, reach):
-    """只切出要找的那一块再交给真实函数，所以答案不会受窗口以外影响，可以按窗口内容记住。"""
+def _once(key, gray, x, y, size, reach, real):
+    """同一块窗口只问真实函数一次，交给它的是整张画面。
+
+    之后别的画面上有同样的窗口，也用第一张的答案：真实函数若还受窗口以外影响，只有第一次看得出来。
+    ALIKE、CONTRAST 等常量不在 key 里：改动它们的用例须直接调用真实函数。
+    """
     left, top = max(0, x - reach), max(0, y - reach)
-    window = gray[top:y + size + reach, left:x + size + reach].copy()
-    return window, x - left, y - top, (sha256(window).digest(), window.shape, x - left, y - top)
+    window = gray[top:y + size + reach, left:x + size + reach]
+    key += sha256(window.copy()).digest(), window.shape, x - left, y - top
+    if key not in _answers:
+        _answers[key] = real()
+    return _answers[key]
 
 
 def _alone_once(gray, x, y, *args, **kwargs):
     reach = kwargs.get('reach', args[2] if len(args) > 2 else cw.AWAY)
-    window, x, y, key = _window(gray, x, y, cw.PATCH, reach)
-    key += args, *kwargs.items()
-    if key not in _answers:
-        _answers[key] = _alone(window, x, y, *args, **kwargs)
-    return _answers[key]
+    return _once((args, *kwargs.items()), gray, x, y, cw.PATCH, reach, lambda: _alone(gray, x, y, *args, **kwargs))
 
 
 def _match_once(gray, part, x, y, reach):
-    window, x, y, key = _window(gray, x, y, len(part), reach)
-    key += part.tobytes(), reach
-    if key not in _answers:
-        _answers[key] = _match(window, part, x, y, reach)
-    return _answers[key]
+    return _once((part.tobytes(), reach), gray, x, y, len(part), reach, lambda: _match(gray, part, x, y, reach))
 
 
 def start(first, boxes):
@@ -134,6 +133,26 @@ class SharedTests(WatchCase):
         for name in ('marks', 'tiles', 'ground', 'enough', 'looks', 'boxes'):
             self.assertEqual(getattr(again, name), getattr(fresh, name), name)
         self.assertTrue(np.array_equal(again.gray, fresh.gray) and np.array_equal(again.last, fresh.last))
+
+    def test_two_watches_do_not_share_what_they_leave_out(self):
+        """start() 总是给副本，看不出两个 Watch 之间有没有共用的东西，所以这里直接建两个。"""
+        x, y, w, h = TARGET
+
+        def cover(view):  # 箱子的左边和脚下右边一带
+            view[y:y + h, x:x + 60] = view[y + h:, x + 100:x + 500] = 0
+        first = self.frame()
+        with mock.patch.object(cw, '_alone', _alone_once):
+            used = Watch(first, (TARGET,))
+            clean = deepcopy(used)
+            for _ in range(cw.LOOKS):
+                self.assertTrue(used.look(self.frame(paint=cover)).still)
+            second = Watch(first, (TARGET,))
+        for name in ('tiles', 'ground'):
+            self.assertLess(len(getattr(used, name)[0]), len(getattr(clean, name)[0]), name)  # 对照：第一个确实去掉了一些
+            self.assertEqual(getattr(second, name), getattr(clean, name), name)
+        for shown, expected in (({}, SAME), ({'gone': (TARGET,)}, CHANGED)):
+            view = self.frame(**shown)
+            self.assertEqual((second.look(view), clean.look(view)), (expected, expected))
 
 
 class StillTests(WatchCase):
