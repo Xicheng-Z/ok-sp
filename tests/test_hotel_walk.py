@@ -195,6 +195,29 @@ class SimulatedWalkTest(unittest.TestCase):
                 self.assertEqual((end.action, world.keys, world.violations), (STOP, (), 0))
 
     # ---- 门标认不出来，只看得到门洞 ----
+    def test_hall_sign_beats_nearby_false_doorways(self):
+        """大厅里背对或侧对首领门，正前方的灯饰像门洞。先转到能读出门标，一步也不朝灯饰走。"""
+        doors = (sim.exit_far(0, 22, '首领门'),)
+        walls = sim.closed(-16, -16, 16, 22, doors)
+        for yaw in (180, 85, -85):
+            fakes = tuple(hw.rotate(x, 10, yaw) for x in (-5, 3))
+            room = sim.Room('大厅', doors, walls, yaw=yaw, down=7, dim=60., miss=0., fakes=fakes)
+            with self.subTest(yaw=yaw):
+                result = self.walk(room, 20)
+                self.assertEqual(result.walker.legs, 0)
+
+    def test_scan_again_after_missing_a_doorway(self):
+        """退开后，撞过的近门洞和没试过的远门洞同时出现。看完一圈再试远的。"""
+        walker = hw.DoorWalker()
+        near, far = Gate(960., 700., 200., .9), Gate(1400., 540., 120., .9)
+        walker.vain.append((.73, 2.5))
+        for n in range(len(hw.SCAN)+1):
+            walker.decide(Look(1.+n, n, full=True, gates=(near, far) if n == 0 else ()))
+            if n < len(hw.SCAN):
+                self.assertIsNone(walker.goal)
+        self.assertEqual(walker.goal.kind, hw.GATE)
+        self.assertGreater(walker.goal.spot[0], 4.)
+
     def test_unreadable_marks_lead_through_the_open_doorway(self):
         """门标走到 6 米以内才认得出，或一直认不出；镜头往下看 7 度，和实机一样。"""
         for dim, rooms in ((6., sim.cases()[::2]), (.01, [room for room in sim.cases()[1::2] if '门扇' not in room.name])):

@@ -9,6 +9,7 @@ from src.daily_flow.key_vision import hud_key
 from src.daily_flow.modules import detective_reader as detective
 from src.daily_flow.modules.pc_page import _red, page
 
+PENDING_EXIT = 'pending_exit'
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
 NEEDS = {
@@ -87,7 +88,7 @@ def activity_hud(frame, task, hit, threshold):
     return hud_key(frame, getattr(getattr(task, 'executor', None), 'feature_set', None))
 
 
-def read_pc(frame, task, features, mode, *, read_page=None):
+def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
     if frame.shape[:2] != (1080, 1920):
         raise ValueError('请使用 1920×1080 客户区')
     def hit(name, x, y, r, b, threshold=.84, *, mirror=False, **part):
@@ -116,6 +117,9 @@ def read_pc(frame, task, features, mode, *, read_page=None):
     if h and not (tab or j) and (esc or alt):
         tab = hud_key(frame, features, 'hud_tab')
     home = h and (tab or j) and (esc or alt)
+    if exit_page and not (home or menu or label):
+        if name := exit_page(frame, task):
+            return Snapshot(PENDING_EXIT, payload=(name,))
     if read_page:
         result = read_page(frame, task, hit, home, menu, label)
         if result is not None:

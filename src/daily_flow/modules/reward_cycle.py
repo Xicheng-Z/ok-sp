@@ -273,7 +273,7 @@ class RewardModule:
                 current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
                     v.page == MENU and (v.target(ENTRY[self.mode]) is not None
                                         or v.payload == (TODO_LOCKED,))), budget=36)
-                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
+                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu, reader=read)
                 if staged and progress.carried:
                     # 同一轮窗口恢复后接着做：保留被打断前已核验的领取，不当作无待领。
                     result.note = f'{result.note}，被打断前已核验领取 {progress.carried} 次'.lstrip('，')

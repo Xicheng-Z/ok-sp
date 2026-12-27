@@ -5,9 +5,14 @@ import re
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.vine_engine.market import matches_effect
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 CAPACITY = {'white': 5, 'red': 2}
+MISREAD_NAMES = {
+    '李生之冠': ('孪生之冠', '打出的传闻包含成对类型+50传闻'),
+    '血薔之冠': ('血蔷之冠', '蔷薇花色传闻计分时+3可信度'),
+}
 # 标题下面的深红徽记有镂空又半透明，亮房间的墙会透上来，整块得分随之下降，字不变（#336）。
 # 两个按钮仍按原门槛认，所以标题不设整块下限，也不复读文字。
 TITLE = Line('桌边服务', ('shop', (421, 225), (52, 168, 3)), (4, 44), ((11, 50), (49, 88), (88, 126), (126, 164)),
@@ -100,7 +105,8 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
             continue
         words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
-        price_text = re.fullmatch(r'([1-9])\|?购买', ''.join(words))
+        # 带强化的知情者标价会到两位数，按钮位置不变（实机 10、11）。上限同 market.affordable。
+        price_text = re.fullmatch(r'([1-9]|1[0-8])\|?购买', ''.join(words))
         if not price_text:
             continue
         price = int(price_text[1])
@@ -131,6 +137,12 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         owned, capacity = pair
         special = ''
         if category == 'white':
+            if name in MISREAD_NAMES:
+                name, expected = MISREAD_NAMES[name]
+                if expected not in effect:
+                    continue
+            if not matches_effect(name, effect):
+                continue
             if '手牌上限+1' in effect:
                 if not include_full and getattr(task, 'vine_hand_count', None) != 8:
                     continue
@@ -145,7 +157,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                 # 只放行已有读牌/计数能力覆盖的知情者，避免买后改变操作规则。
                 continue
             elif (not any(word in effect for word in ('传闻', '可信度'))
-                  and not (name == '同盟' and '同一花色' in effect)):
+                  and name != '白银生长' and not (name == '同盟' and '同一花色' in effect)):
                 continue
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue

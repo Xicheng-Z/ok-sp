@@ -245,7 +245,7 @@ def reference(cards):
     n = sorted((order[c[0].upper()] for c in cards), reverse=True)
     same = sorted((n.count(v) for v in set(n)), reverse=True)
     suited = len(cards) == 5 and all(c[1] == cards[0][1] for c in cards)
-    run = len(cards) == 5 and n == list(range(n[0], n[0]-5, -1))
+    run = n == [14, 5, 4, 3, 2] or n == list(range(n[0], n[0]-5, -1))
     points = lambda values: sum(11 if v == 14 else 10 if v > 10 else v for v in values)
     many = [v for v in n if n.count(v) > 1]
     for name, fits, used in (

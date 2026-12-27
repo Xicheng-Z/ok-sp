@@ -23,6 +23,7 @@ class HotelFlowTests(unittest.TestCase):
     near = {}      # 走向哪样东西时，哪些画面算到了旁边
     offers = {}    # 哪些画面中间有交互提示，写着什么
     holding = staticmethod(lambda now: False)    # 玩家这时有没有按着键盘或鼠标
+    last_input = staticmethod(lambda now: 0)    # 最近一次键鼠操作的时间
     away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
     child = False  # 游戏在子会话里
     event_mark = staticmethod(lambda frame: None)   # 画面里看得到哪样东西的标记
@@ -107,6 +108,7 @@ class HotelFlowTests(unittest.TestCase):
                 return Look(now[0], len(self.taken), here=frame[0] in PROMPTED+('supply', 'blind') and frame[1] == room,
                             doors=(Door(found[0][2:], 950, 230),) if found else (), full=door is None, picture=frame)
             see.shop = False
+            see._still = lambda frame, now: frame[0] != 'moving'
             return see
 
         def walk(native, see, guard, walker, note):
@@ -143,6 +145,7 @@ class HotelFlowTests(unittest.TestCase):
         native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
+                                 center_cursor=lambda units, check: check(),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
                                  run=lambda keys, seconds, check, release_when: record(keys, check))
         if journal is None:
@@ -166,6 +169,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
             patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
+            patch.object(hotel.player_input, 'last_input_tick', new=lambda: self.last_input(now[0])),
             patch.object(hotel, 'window_away', side_effect=lambda: self.away(now[0])),
             patch.object(hotel, 'sleep', side_effect=task.sleep),
             patch.object(hotel, 'DoorEyes', autospec=True, side_effect=eyes),

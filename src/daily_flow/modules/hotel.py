@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 from time import monotonic, sleep
 
-from src.daily_flow import battle_mode
+from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.key_runtime import check_key_runtime
@@ -54,6 +54,7 @@ MAX_PAGES = 8  # 最多退几层
 MARK_SECONDS = 2.  # 进门后房号先出来，录像里过了 0.75 秒才显示门标和餐桌上的字；多留些余量，最多等这么久
 HAND_NOTE = ('请手动走进下一扇门', '进门后松手就接着打（最多等 3 分钟）')
 GO_ON_NOTE = '自动接着打了，键盘鼠标先别动'
+CORNER_TURNS = 12, -24, 24, -24
 # 鼠标键、Shift Ctrl Alt Esc Win、空格、123、WASD、EFQ
 PLAYER_KEYS = 1, 2, 4, 16, 17, 18, 27, 32, 49, 50, 51, 65, 68, 69, 70, 81, 83, 87, 91, 92
 # 连着弹出几页也逐页处理；它们不算在去旅馆的路上走了一步
@@ -762,6 +763,50 @@ def run_hotel(task, native, lease, journal, receipt=None):
         effective_tier = None if run.room and authorized and moving else tier
         return raw, effective_tier, action, names
 
+    corner = None
+    turns = 0
+
+    def read_corner(frame, raw, tier, last):
+        """只在这间房里停着等左上角时转。中间换过画面就重新计时，玩家动过就让开。"""
+        nonlocal turns
+        if (not run.room or run.door_walked or loading or run.pending_card or reason or cards
+                or '退房离店' in run.sent or turns >= len(CORNER_TURNS)
+                or raw is not None and (raw != run.room or authorized or tier)):
+            return
+        if (fight_icon.visible(frame) or not authorized and detector.step(frame, task, hit)['page'] == 'combat'
+                or hotel_entry.page_open(frame, task) or hotel_shop.is_open(frame, task)):
+            return
+        if not (raw or hotel_door.room_level(frame, task)
+                or hotel_door.room_prompt(frame, task, progress=run.room, allow_reward_line=True)):
+            return
+        tick = player_input.last_input_tick()
+        eyes, since, previous_tick = last or (DoorEyes(lambda: frame, task), taken, tick)
+        if player_pressing() or tick != previous_tick:
+            turns = len(CORNER_TURNS)
+            return
+        if not eyes._still(frame, taken):
+            since = taken
+        if taken-since >= 4:
+            # 一次转角可能拆成几段。转动本身也会更新系统输入时间，这时单看玩家的操作。
+            with player_input.PlayerInput() as player:
+                def check_turn():
+                    guard()
+                    if player.any_input or player_pressing():
+                        raise RuntimeError('检测到手动操作键盘或鼠标')
+
+                check_turn()
+                if player_input.last_input_tick() != tick:
+                    turns = len(CORNER_TURNS)
+                    return
+                task.info_set('旅馆寻路', '左上角读不清，转一点视角再看')
+                camera_turn.turn(native, turn_rate.TURN.units(CORNER_TURNS[turns]), check_turn)
+                tick = player_input.last_input_tick()
+                check_turn()
+            turns += 1
+            task.sleep(turn_rate.SETTLE)
+            since = monotonic()
+        return eyes, since, tick
+
     icon_since = None
 
     def battle_view(frame, hit):
@@ -790,6 +835,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return stop(door_wait.by_hand)
             if show_handoff is not None:
                 show_handoff(waiting=True)
+        last_corner, corner = corner, None
         frame, hit = sample()
         taken = monotonic()
         battle = battle_view(frame, hit)
@@ -809,6 +855,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         last_tier_room = raw if expected and tier == expected else None
         before = run.room
         if door_wait.observe(raw, battle):
+            turns, last_corner = 0, None
             room = run.room
             walked_in = bool(before)
             pending_raw_names = None
@@ -961,6 +1008,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if retries.get(check_in):
                     return stop('已点击并重试登记入住，仍未核实房间进度，已停止输入。')
                 return stop('已点击登记入住，未核实房间进度，未重复提交。')
+            if run.room and raw == run.room and not authorized and tier is None:
+                return stop('读不清左上角的旅馆难度。请稍微转动视角或走一步，再启动任务。')
             if run.room and run.room[0] == run.room[1]:
                 return stop('已读到末房，未核实成功结算或领奖。请检查当前界面。')
             if run.room and expected is None:
@@ -1045,18 +1094,20 @@ def run_hotel(task, native, lease, journal, receipt=None):
             sleep(decision.delay)
             continue
         if not action:
+            corner = read_corner(frame, raw, tier, last_corner)
             previous = None
             misses += 1
             if misses == 3:
-                if last_entry_reject:
-                    task.info_set('旅馆复核', f'{last_entry_reject}，房间={run.room}，难度={tier or "未读到"}')
-                else:
-                    stage = (
-                        '等待旅馆加载与入场动画' if wagon_entering else
-                        '等待旅馆传送完成' if card_teleporting else
-                        '等待房间进度' if loading else '等待页面稳定'
-                    )
-                    task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
+                stage = last_entry_reject or (
+                    '等待旅馆加载与入场动画' if wagon_entering else
+                    '等待旅馆传送完成' if card_teleporting else
+                    '等待房间进度' if loading else '等待页面稳定'
+                )
+                if run.room:
+                    stage += f'，第 {run.room[0]}/{run.room[1]} 间'
+                if tier:
+                    stage += f'，难度 {tier}'
+                task.info_set('旅馆复核', stage)
             task.sleep(.12)
             continue
         misses = 0
