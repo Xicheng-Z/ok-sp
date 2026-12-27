@@ -96,8 +96,17 @@ class GoodsTests(unittest.TestCase):
         self.assertEqual([(o.name, o.kind, o.description) for o in self.offers()],
                          [('孪生之冠', '孪生之冠', pair), ('血蔷之冠', '血蔷之冠', rose)])
         self.add((0, 0), 'white', '李生之冠', pair.replace('+50', '+5'), 6)
-        self.add((540, 0), 'white', '血薔之冠', rose, 10)
+        self.add((540, 0), 'white', '血薔之冠', rose, 19)
         self.assertEqual(self.offers(), ())
+
+    def test_two_digit_prices_are_read_whole(self):
+        """带强化的知情者卖 10、11 条线索。买得起才算，读不成 1 到 18 的不算。"""
+        text = '普通蔷薇花色传闻计分时+3可信度愉悦:可信度x1.5'
+        for price, clues, bought in ((10, 10, True), (11, 20, True), (18, 18, True), (10, 9, False),
+                                     (0, 20, False), (19, 30, False), (100, 200, False), ('1O', 20, False)):
+            with self.subTest(price=price, clues=clues):
+                self.add((0, 0), 'white', '血蔷之冠', text, price)
+                self.assertEqual([(o.name, o.price) for o in self.offers(clues)], [('血蔷之冠', price)] if bought else [])
 
     def test_full_inventory_skips_white_and_red_but_keeps_yellow(self):
         self.stock.update(white='知情者5/5', red='火漆印章2/2')

@@ -43,7 +43,7 @@ class HandWait:
         """新手牌、胜利页和点击前复核共用同一期限，迟到的有效帧也不接受。"""
         limit = max(self.wait, REDEAL_DEADLINE)
         if elapsed >= limit:
-            phase = state['reason'] if state.get('unsupported') else PHASES[self.phase or 'transition']
+            phase = PHASES[self.phase or 'transition']
             return (f'新手牌确认超过提交后 {limit:.0f} 秒（{phase}，复核 {self.reviews} 次），'
                     f'未接受迟到画面，停止操作')
         return ''

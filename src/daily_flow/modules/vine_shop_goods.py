@@ -104,7 +104,8 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
             continue
         words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
-        price_text = re.fullmatch(r'([1-9])\|?购买', ''.join(words))
+        # 带强化的知情者标价会到两位数，按钮位置不变（实机 10、11）。上限同 market.affordable。
+        price_text = re.fullmatch(r'([1-9]|1[0-8])\|?购买', ''.join(words))
         if not price_text:
             continue
         price = int(price_text[1])

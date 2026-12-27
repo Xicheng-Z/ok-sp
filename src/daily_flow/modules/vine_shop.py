@@ -62,7 +62,7 @@ def _all_offers(frame, task, hit, *, include_full=False):
                                 name=name, description=label[1]))
     for offer in _extra_offers(frame, task, hit, clues, include_full=include_full):
         if (isinstance(offer, Offer) and type(offer.price) is int
-                and 1 <= offer.price <= min(9, clues) and offer.clues == clues
+                and 1 <= offer.price <= clues and offer.clues == clues
                 and offer.category in ('upgrade', 'white', 'red')
                 and all(offer.slot != old.slot for old in offers)):
             offers.append(offer)
