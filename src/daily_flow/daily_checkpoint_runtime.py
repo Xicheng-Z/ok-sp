@@ -32,6 +32,7 @@ from src.daily_flow.journal import (
     DEFAULT_PENDING_PATH,
     LEGACY_ESTATE_PENDING_PATH,
 )
+from src.daily_flow import roam_topup
 from src.daily_flow.report import DailyReport
 from src.daily_flow.resume_budget import (
     SHARED_BUDGET_ENABLED_KEY, SHARED_BUDGET_LIMIT_KEYS, BudgetSnapshot, snapshot_shared_budget,
@@ -42,12 +43,12 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 DIGEST_OPTION_KEYS = (
     '自动历练', '历练目标', '日常筹备', '潜质探索', '行装整顿', '手法积累', '重案回顾',
     '领取倍率', '本轮精力预算（0仅单场）', '预留精力（0不预留）', '体力药上限（每次运行，0不用）',
-    '保存执行报告', '总超时（秒）',
+    '保存执行报告', '总超时（秒）', roam_topup.ENABLED_KEY, roam_topup.WOLF, roam_topup.HOTEL,
 )
 
 # 主任务消费授权与跨任务共享预算白名单键（对齐 gift_plan / training_run / #435 reward_budget）
 SPENDING_DIGEST_OPTION_KEYS = (
-    '允许消耗精力领奖',
+    '允许消耗精力领奖', roam_topup.IDLE, roam_topup.ENERGY,
     '每日送礼', '每天送几个人', '每人送几件', '礼物不够就去买', '先买哪种',
     '古董币至少留多少', '最多花多少古董币', '只送给这些人', '不送这些人', '不喜欢的也送',
     '跨任务共享预算', '共享精力上限', '共享精力预留', '共享空闲行程上限', '共享空闲行程预留',
@@ -170,6 +171,8 @@ def training_plan_digest_options(config: Mapping | None) -> dict[str, object]:
     if not isinstance(config, Mapping):
         return {}
     from src.daily_flow import consumption_plan as plan
+    if roam_topup.ENERGY in roam_topup.allowed(config):
+        config = {**config, '自动历练': True}
     if not plan.new_plan_active(config):
         return {}
     mode = config.get(plan.TRAIN_MODE_KEY)
@@ -260,6 +263,9 @@ def plan_order_and_digest(
     keys = (*DIGEST_OPTION_KEYS, *SPENDING_DIGEST_OPTION_KEYS) if include_spending_keys else DIGEST_OPTION_KEYS
     options: dict[str, object] = {}
     for key in keys:
+        # 旧设置补入默认值后，关闭补满的断点仍可沿用。
+        if key in roam_topup.DEFAULTS and not roam_topup.enabled(config):
+            continue
         if key not in config:
             continue
         ok, safe_val = _safe_digest_value(config.get(key))

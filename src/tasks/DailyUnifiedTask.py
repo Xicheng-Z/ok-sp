@@ -1,11 +1,14 @@
 """OK 原生一键日常入口：每次点击运行执行一轮。"""
+from copy import copy
+
 from ok import og
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode, daily_order, extras, reward_budget
+from src.daily_flow import battle_mode, daily_order, extras, reward_budget, roam_topup
+from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
@@ -23,7 +26,7 @@ from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task, plan_order_and_digest
 from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
-                                   report_failure, result_rows)
+                                   final_modules, report_failure, result_rows)
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 
@@ -85,7 +88,8 @@ def preview(daily, config, shared, estimate):
     energy = shared.energy
     cost = estimate.cost or 1
     maximum = min(estimate.max_energy, energy.limit // cost * cost)
-    total = 0
+    extra_energy, total = roam_topup.preview(config)
+    maximum = min(energy.limit, maximum + extra_energy)
     for key in extras.chosen(config):
         other = extras.task_of(daily, key)
         if other is None:
@@ -148,6 +152,7 @@ class DailyUnifiedTask(BaseSPTask):
             combat.OPTIONAL['dodge']: True,
             combat.FINISH: False,
             '城中漫游/足迹': True,
+            **roam_topup.DEFAULTS,
             '侦探行令': True,
             **gift_plan.DEFAULTS,
             **reward_budget.DEFAULTS,
@@ -159,6 +164,8 @@ class DailyUnifiedTask(BaseSPTask):
             daily_order.KEY: [],
         })
         self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
+        self.config_type['城中漫游/足迹'] = {'sub_configs': {True: [roam_topup.ENABLED_KEY]}}
+        self.config_type[roam_topup.ENABLED_KEY] = {'sub_configs': {True: list(roam_topup.LABELS)}}
         self.config_type.update(gift_plan.CONFIG_TYPE)
         self.config_type.update(reward_budget.CONFIG_TYPE)
         self.config_type[WEEKLY_TOGGLE] = {
@@ -182,7 +189,8 @@ class DailyUnifiedTask(BaseSPTask):
                           weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',
                           weekly_review_runner.ASSEMBLE_KEY: '默认不改反应釜。尚未适配，开启时重案回顾会拒绝执行。',
                           weekly_review.LEDGER_UI_KEY: '查看或清除本机本周的重案回顾耗尽缓存；清除后会重新向游戏确认次数。',
-                          **estate_assist.DESCRIPTIONS, **gift_plan.DESCRIPTIONS, **extras.DESCRIPTIONS},
+                          **estate_assist.DESCRIPTIONS, **gift_plan.DESCRIPTIONS, **roam_topup.DESCRIPTIONS,
+                          **extras.DESCRIPTIONS},
             tips=combat.TIPS)
 
     def load_config(self):
@@ -202,6 +210,8 @@ class DailyUnifiedTask(BaseSPTask):
             for name, line in zip(('共享精力预览', '共享行程预览'), preview(self, config, shared, estimate)):
                 self.info_set(name, line)
         self.info_set(training_run.ESTIMATE, ('单项上限，仍受共享预算限制。' if shared else '') + estimate.text())
+        if roam_topup.enabled(config):
+            self.info_set('足迹补满预览', roam_topup.preview_text(config))
         options = training_run.training_options
         target = options.selected(config, daily=True)
         self._build_skips = []
@@ -438,6 +448,15 @@ class DailyUnifiedTask(BaseSPTask):
             gateway = ActionGateway(self, journal)
             self.clear_results()
             modules = self.build_modules()
+            more = extras.chosen(config)
+            self._started_extras = set()
+            topup = Topup(self, config, gateway) if roam_topup.enabled(config) else None
+            if topup and not more:
+                order = daily_order.arranged(config)
+                later = order[order.index('城中漫游/足迹')+1:]
+                defer = any(config.get(key) is True for key in later
+                            if key in ('城市地产', '每日送礼', '自动历练', WEEKLY_TOGGLE))
+                topup.attach(modules, defer=defer)
             if not recorder.order:
                 recorder.order, recorder.config_digest = plan_order_and_digest(
                     config, daily=self, fallback_order=[m.module_id for m in modules])
@@ -453,9 +472,16 @@ class DailyUnifiedTask(BaseSPTask):
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
             _insert_build_skips(report, getattr(self, '_build_skips', ()), config, orders)
             recorder.on_progress(report)
-            more = extras.chosen(config)
-            if more and extras.run(self, report, more):
-                self.claim_again(config, report)
+            through = not more or extras.run(self, report, more)
+            if through and more:
+                self.claim_again(config, report, topup=topup)
+            if through and topup and not extras.stopped(report):
+                if not more and defer and topup.total is not None and topup.total < roam_topup.TARGET_POINTS:
+                    self.claim_again(config, report, topup=topup, roam_only=True)
+                topup.run(report)
+                recorder.on_progress(report)
+            elif topup and report.pending and not report.round_stopped:
+                topup.run(report)       # 有一笔待核验、其他项目照做时不补，只写明还差多少
             if self.shared_budget is not None:
                 self.shared_budget.check_records(journal)
                 for name, note in zip(('共享精力结算', '共享行程结算'), self.shared_budget.summary()):
@@ -470,6 +496,7 @@ class DailyUnifiedTask(BaseSPTask):
                 recorder.on_progress(last_report, exc=exc)
             raise
         finally:
+            self._started_extras = None
             self._extra_started = None
             self._checkpoint_progress = None
             self.checkpoint_journal = None
@@ -486,14 +513,51 @@ class DailyUnifiedTask(BaseSPTask):
             self.info_set('任务结果', report.summary())
             og.my_app.ready.emit(None, report.to_observation())
 
-    def claim_again(self, config, report):
+    def topup_training(self, settings, report):
+        daily = copy(self)
+        daily.config = settings
+        daily.within = self
+        check = daily.check_exit_policy
+
+        def guard():
+            check()
+            if (roam_topup.ENERGY not in roam_topup.allowed(self.config)
+                    or self.config.get(training_run.ALLOW) is not True
+                    or self.config.get(training_run.RESERVE, 0) != settings.get(training_run.RESERVE, 0)):
+                raise RuntimeError('历练目标或授权已变化')
+
+        daily.check_exit_policy = guard
+        target = training_run.training_options.selected(settings, daily=True)
+        module = DailyTraining(target)
+        with daily_order.aside(daily):
+            run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
+                                    config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+        report.notes += run.notes
+        report.action_count += run.action_count
+        report.verified_count += run.verified_count
+        report.returned_home, report.returned_menu = run.returned_home, run.returned_menu
+        report.round_stopped |= run.round_stopped
+        if extras.stopped(run):
+            report.pending |= run.pending
+            report.modules += run.modules
+            report.finish(run.overall_status)
+            return '历练已停止'
+        if not run.modules or run.modules[0].status is not ModuleStatus.COMPLETED:
+            return display_reason(run.modules[0]) if run.modules else '未开始历练'
+        return ''
+
+    def claim_again(self, config, report, *, topup=None, roam_only=False):
         """接着跑的任务也会推进足迹和行令，最后再领一次。没有新的可领时，保留前面那次的结果；没领成时两次都写明。"""
         if INTERRUPTIONS.hard_stop or extras.stopped(report):
             return
         modules = [module for module in self.build_modules() if module.module_id in ('roam', 'detective')
                    and config.get(daily_order.MODULES[module.module_id]) is True]
+        if roam_only:
+            modules = [module for module in modules if module.module_id == 'roam']
         if not modules:
             return
+        if topup:
+            topup.attach(modules)
         with daily_order.aside(self):
             again = DailyOrchestrator(self, modules, ActionGateway(self, ActionJournal()), config=config,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
@@ -508,9 +572,13 @@ class DailyUnifiedTask(BaseSPTask):
         report.verified_count += again.verified_count
         report.returned_home, report.returned_menu = again.returned_home, again.returned_menu
         report.pending = report.pending or again.pending
+        report.round_stopped |= again.round_stopped
         status = report.overall_status
         if again.pending:
             status = again.overall_status
+        elif (topup and status == 'partial' and again.overall_status == 'completed'
+              and not report.round_stopped and all(m.status in fine for m in final_modules(report.modules))):
+            status = 'completed'
         elif status == 'completed' and again.overall_status != 'completed':
             status = 'not_returned' if again.overall_status == 'not_returned' else 'partial'
         report.finish(status)
@@ -523,7 +591,7 @@ class DailyUnifiedTask(BaseSPTask):
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
             for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS,
-                                                      '共享精力预览', '共享行程预览', '共享精力结算', '共享行程结算')
+                                                      '足迹补满预览', '共享精力预览', '共享行程预览', '共享精力结算', '共享行程结算')
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]
         daily_order.forget(self)
