@@ -335,6 +335,14 @@ def refresh_binding(capture):
     _selected = target
 
 
+def _check_relative_input(driver):
+    # 旧前台驱动不提供后台标志。后台战斗仅在游戏处于前台时可转向。
+    if (getattr(driver, 'sync_cursor', False) is True
+            or (getattr(driver, 'is_background', False) is True
+                and win32gui.GetForegroundWindow() != driver.target)):
+        raise hard_stop('转视角需要前台操作，请关闭后台 PostMessage 后重试。')
+
+
 def _check_f10():
     from ok import og
     tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
@@ -866,11 +874,6 @@ class LiveInput(PynputInteraction):
                 self.check_window(self.hwnd_window)
                 self._post.post(win32con.WM_ACTIVATEAPP, 0, app_thread, hwnd=self.target)
 
-    def _check_relative_input(self):
-        # 相对位移和右键拖动直接作用于桌面。旧后台战斗仅在游戏位于前台时可沿用原路径。
-        if self.sync_cursor or (self.is_background and win32gui.GetForegroundWindow() != self.target):
-            raise hard_stop('转视角需要前台操作，请关闭后台 PostMessage 后重试。')
-
     @one_action
     def training_turn(self, direction, guard, *, divisor=1):
         step = training_units(direction)
@@ -884,7 +887,7 @@ class LiveInput(PynputInteraction):
         """转视角前把光标放到窗口正中，确认停稳、没有按着键，正中和落点都没有被别的窗口盖住；不成立就不转。
 
         等 .07 秒：玩家动过鼠标以后，隔得太近的几次横移只有头一次被放大，前后转得不一样，见 view_turn。"""
-        self._check_relative_input()
+        _check_relative_input(self)
         x, y = self.size[0]//2, self.size[1]//2
         self._settle_cursor((x, y), .07, guard)
         self.point = None
@@ -901,7 +904,7 @@ class LiveInput(PynputInteraction):
         单位是扫视一段；找光球偏轴时也按实测偏差传入更短的同向连续位移，
         让镜头一次平滑滑到位，而非按固定档位分段跳转。
         """
-        self._check_relative_input()
+        _check_relative_input(self)
         if not supported_size(self.size):
             raise RuntimeError('周本平滑转向尺寸不明')
         if not isinstance(units, int) or not units or abs(units) > 900 or units % 20:
@@ -942,7 +945,7 @@ class LiveInput(PynputInteraction):
         等待识别再转下一段。每个事件前仍执行生产 guard，异常或完成都在 finally
         释放右键，鼠标线程的错误原样抛给调用方。回中只发生在鼠标抵达右边界时。
         """
-        self._check_relative_input()
+        _check_relative_input(self)
         if not supported_size(self.size):
             raise RuntimeError('周本连续扫描尺寸不明')
         if (not callable(observe) or not isinstance(max_units, int)
@@ -1009,7 +1012,7 @@ class LiveInput(PynputInteraction):
     @one_action
     def weekly_look_up(self, guard):
         """周本战后稍抬视角：两次共约 1400 像素；仍能看见地板和屋顶缺口，不把镜头抬到只见天花板。"""
-        self._check_relative_input()
+        _check_relative_input(self)
         if not supported_size(self.size):
             raise RuntimeError('周本抬头尺寸不明')
         w, h = self.size
@@ -1038,7 +1041,7 @@ class LiveInput(PynputInteraction):
     @one_action
     def hotel_turn_step(self, step, guard):
         """按相对步长分片平滑转动旅馆视角；每片<=60且间隔20ms落入引擎线性区，撞边先安全回位再续发。"""
-        self._check_relative_input()
+        _check_relative_input(self)
         if type(step) is not int or step == 0 or abs(step) > 1600 or not supported_size(self.size):
             raise RuntimeError('旅馆视角步长或尺寸不明')
         import win32con
@@ -1102,7 +1105,7 @@ class LiveInput(PynputInteraction):
         转多少度跟移动量、镜头灵敏度成正比；玩家动过鼠标以后还会被游戏放大约 4.2 倍，见 turn_rate。
         连着转时两次之间至少隔 .05 秒，否则后面几次按没放大算，前后不一样。
         """
-        self._check_relative_input()
+        _check_relative_input(self)
         check_view_turn(units, self.size, down)
         import win32con
         self.point = None
@@ -1121,7 +1124,7 @@ class LiveInput(PynputInteraction):
 
     def hotel_steer(self, step, guard):
         """按住 W 走门期间的轻量单次水平纠偏（<=60），无 sleep 阻塞。"""
-        self._check_relative_input()
+        _check_relative_input(self)
         if type(step) is not int or step == 0 or abs(step) > 60 or not supported_size(self.size):
             raise RuntimeError('旅馆行进微调步长或尺寸不明')
         return self.hotel_turn_step(step, guard)

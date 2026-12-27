@@ -21,9 +21,11 @@ class LauncherTask(BaseSPTask):
             interaction = self.executor.interaction
             interaction.on_run()
             # OK 先执行登录任务。跟随后面首个启用任务的输入方式，不能提前抢焦点。
-            with self.executor.lock:
-                following = next((item for item in self.executor.onetime_task_queue
-                                  if item is not self and item.enabled), None)
+            following = None
+            queue = getattr(self.executor, 'onetime_task_queue', None)
+            if isinstance(queue, list):
+                with self.executor.lock:
+                    following = next((item for item in queue if item is not self and item.enabled), None)
             wants_background = getattr(following, 'wants_background', None)
             global_post = getattr(interaction, 'post_enabled', lambda: False)() is True
             if (global_post or (callable(wants_background) and wants_background() is True)) and hasattr(interaction, 'background_input'):
