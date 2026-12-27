@@ -27,7 +27,7 @@ from tests.test_vine_skip import Page, row
 
 HAS_OK = all(importlib.util.find_spec(name) for name in ('ok', 'PySide6'))
 START_BUDGET = reward_budget.SharedBudget.start.__func__
-COFFEE, IDLE, LATER = '咖啡工坊', '速清空闲行程', '自动悬赏'
+COFFEE, IDLE, VINE, LATER = '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动悬赏'
 CLAIM, SKIP, AGAIN3, EXIT, AGAIN = (1298, 990), (622, 990), (960, 990), (705, 990), (1214, 990)
 
 
@@ -151,9 +151,11 @@ class DailyHandoffTests(unittest.TestCase):
         """跑一遍一键日常：只勾 key 和后面的一个替身任务。返回（报告，后面那个有没有跑，最后有没有补领）。"""
         from src.tasks import ActivityTask as tasks, DailyUnifiedTask as module
         from src.daily_flow.modules import go_home
-        kind = {COFFEE: tasks.CoffeeTask, IDLE: tasks.CoffeeIdleTask}[key]
+        kind = {COFFEE: tasks.CoffeeTask, IDLE: tasks.CoffeeIdleTask, VINE: tasks.VineTask}[key]
         extra = kind(executor=cafe.executor, app=None)
         extra.config = {**extra.default_config, **config}
+        if key == VINE:
+            extra.run = lambda: self.play_vine(extra, cafe)
         ran, rounds = [], []
 
         class BountyTask:
@@ -231,6 +233,87 @@ class DailyHandoffTests(unittest.TestCase):
                     '额度用完': (ModuleStatus.COMPLETED, True, True, 1),
                     '日常已停手': (ModuleStatus.PENDING, False, False, 0),
                     '额度用完后按了 F10': (ModuleStatus.COMPLETED, False, False, 1)}[name])
+
+    def play_vine(self, extra, cafe):
+        """真实 run_activity、vine.Player 和 claim_once 打 self.pages；停在能退出的结算页时交给真实的退回大世界。"""
+        import tests.test_vine_reward_shares as sim
+        from src.daily_flow import template_match
+        from src.daily_flow.modules import go_home
+        game = self.vine = sim.Settlement(self.journal(), [*sim.START, *self.pages], **{
+            vine.RETRY_OPTION: 0, vine.PAID_ADVANCE_OPTION: True, '通关后进入下一关': True, '领取次数': 3})
+        game.task.within = extra.within
+        game.task.main_page, game.task.check_exit_policy = lambda *_: None, lambda: None
+        game.executor.check_enabled = lambda **_: None
+        real, seen = game.capture, [0]
+
+        def capture():
+            seen[0] = seen[0]+1 if self.late is not None and game.screen is self.late[0] else 0
+            if self.late and seen[0] == self.late[1]:
+                game.now += 1e5         # 在这一页到了总时限
+                if self.stop_then:
+                    game.native.check = Mock(side_effect=RuntimeError('已按 F10 停止'))
+            return real()
+        game.task.next_frame = capture
+
+        def words(frame, *_):
+            page = game.page_of(frame)
+            return [(text, (round(x), round(y)), None) for text, x, y, _ in page.words] if page else []
+        with patch('src.daily_flow.activities.unique_hit', template_match.unique_hit), \
+                patch('src.daily_flow.modules.bounty.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
+            game.play()
+        extra.vine_free, extra.vine_claimed = game.task.vine_free, game.task.vine_claimed
+        extra.outcome = extra.describe(game.result, {}, Run())
+        words = [(text, (round(x), round(y)), None) for text, x, y, _ in getattr(game.screen, 'words', ())]
+        with patch.object(go_home, '_ocr_boxes', lambda *_: words):
+            cafe.page = 'paid' if go_home.leave_button(object(), None) else 'blank'
+
+    late = stop_then = None
+    FREE = Page(*row('30'))
+
+    def test_vine_ends_at_the_next_settlement_and_hands_over(self):
+        ready = preview('1/15', '消耗:5')
+        for name, pages, limit, reserve, keys, said in (
+                ('领完最后一份', (ready, received(235)), 5, 0, ['vine_claim'], ('已核验领取 1/3', '共享额度剩余 0，不足 5')),
+                ('结算页才发现', (ready, self.FREE), 50, 238, ['skip_reward'], ('0/3', '余额 240 扣除 5 后低于预留 238')),
+                ('开局前就不够', (ready, self.FREE), 4, 0, ['skip_reward'], ('0/3', '共享额度剩余 4，不足 5'))):
+            with self.subTest(name):
+                self.setUp()
+                self.pages, cafe = pages, Cafe()
+                self.assert_handed_over(self.play(VINE, cafe, limit=limit, reserve=reserve), ModuleStatus.COMPLETED, *said)
+                self.assertEqual(self.vine.keys[4:], keys)
+                self.assertEqual((cafe.page, self.shared.idle_trip.spent), ('world', 5*keys.count('vine_claim')))
+
+    def test_vine_at_its_time_limit_needs_a_confirmed_exit(self):
+        ready = preview('1/15', '消耗:5')
+        for name, late, stop, fine in (('能退出的结算页', (self.FREE, 1), False, True), ('奖励预览', (ready, 2), False, False),
+                                       ('牌局里', ('round', 1), False, False), ('能退出但按了 F10', (self.FREE, 1), True, False)):
+            with self.subTest(name):
+                self.setUp()
+                self.pages, self.late, self.stop_then, cafe = (ready, self.FREE), late, stop, Cafe()
+                _, ran, claimed = self.play(VINE, cafe, limit=4)
+                self.assertEqual((self.mine.status is ModuleStatus.COMPLETED, ran, claimed), (fine,)*3, self.mine.note)
+                self.assertNotIn('vine_claim', self.vine.keys)
+                if fine:
+                    self.assertIn('已到总时限，停在可以退出的页面', self.mine.note)
+
+    def test_a_stall_or_a_pending_record_is_never_a_normal_end(self):
+        from src.daily_flow import activities
+        for expired, pending, fine in ((True, False, True), (False, False, False), (True, True, False)):
+            with self.subTest(expired=expired, pending=pending):
+                task, journal = NS(vine_free='共享额度剩余 4，不足 5', vine_claimed='0/3'), NS(has_pending=lambda: pending)
+                with patch.object(activities, '_play', side_effect=activities.VineStop('停了', None, expired)), \
+                        patch.object(activities, '_can_leave', return_value=True):
+                    said = activities.run_activity(task, None, None, journal, 'vine', None, ())
+                self.assertEqual(said != '停了', fine)
+                self.assertTrue(task.vine_cut_short)
+
+    def test_vine_time_limit_without_a_used_up_cap_is_unchanged(self):
+        self.pages, self.late = (preview('1/15', '消耗:5'), received(235)), None
+        paid = self.pages[1]
+        self.late = paid, 4
+        _, ran, claimed = self.play(VINE, Cafe(), limit=300)
+        self.assertEqual((self.mine.status, ran, claimed), (ModuleStatus.FAILED, False, False), self.mine.note)
+        self.assertIn('总时限已到', self.mine.note)
 
     def test_reserve_after_a_verified_round(self):
         for key, config in ((IDLE, {}), (COFFEE, {'领取次数': 3})):
@@ -426,44 +509,40 @@ class VineHandoffTests(SharesCase):
 
     FREE = Page(*row('30'))         # 跳过后的免费退出页
 
-    def test_the_last_paid_share_is_followed_by_free_games(self):
+    def test_ends_at_the_receipt_of_the_last_paid_share(self):
         for within, said in ((owner(5), '共享额度剩余 0，不足 5'), (owner(50, 233), '余额 235 扣除 5 后低于预留 233')):
             with self.subTest(said):
                 self.setUp()
-                game = self.play(preview('1/15', '消耗:5'), received(235, words=(('已领取', 960, 520),)),
-                                 'challenge', 'stage', 'round', 'win_summary', preview('1/15', '消耗:5', energy=235), self.FREE, within=within)
-                self.assertEqual(game.keys, ['vine_claim', 'exit_win', 'challenge', 'stage', 'round', 'win_summary',
-                                             'skip_reward', 'exit_win', 'challenge', 'stage'])
-                self.assertEqual((game.task.vine_free, game.task.vine_claimed), (said, '1/3'))
+                game = self.play(preview('1/15', '消耗:5'), received(235), within=within)
+                self.assertEqual(game.keys, ['vine_claim'])
+                self.assert_normal_end(game, '已核验领取 1/3', said, '不再开下一局')
                 self.assertFalse(self.journal.has_pending())
 
-    def test_an_unpaid_first_preview_is_skipped_and_the_next_stage_starts(self):
+    def test_an_empty_cap_plays_one_free_game(self):
         for quantity, fee in (('1/15', '消耗:5'), ('8/8', '消耗:40')):
             with self.subTest(quantity):
                 self.setUp()
-                game = self.play(preview(quantity, fee), self.FREE, within=owner(50, 238))
-                self.assertEqual(game.keys, ['skip_reward', 'exit_win', 'challenge', 'stage'])
-                self.assertEqual(game.task.vine_claimed, '0/3')
-                self.assert_nothing_spent(game)
+                game = self.play(preview(quantity, fee), self.FREE, within=owner(4))
+                self.assertEqual((game.keys, game.claims), (['skip_reward'], []))
+                self.assert_normal_end(game, '已核验领取 0/3', '共享额度剩余 4，不足 5', '跳过领奖')
 
-    def test_empty_cap_plays_for_free_from_the_start(self):
-        game = self.play(preview('1/15', '消耗:5'), self.FREE, within=owner(4))
-        self.assertEqual((game.keys, game.claims), (['skip_reward', 'exit_win', 'challenge', 'stage'], []))
-        self.assertEqual(game.task.vine_free, '共享额度剩余 4，不足 5')
+    def test_a_settlement_with_its_own_exit_is_not_clicked(self):
+        from src.daily_flow.modules import vine_skip
+        native = NS(click_client=Mock())
+        for hits, want in ((('vine_exit', 'vine_again'), ''), (('vine_exit',), '未确认「跳过」'), ((), '未确认「跳过」')):
+            with self.subTest(hits), patch.object(vine_skip, 'result_action', return_value=None):
+                self.assertEqual(vine_reward.leave_unpaid(NS(sleep=Mock()), native, self.journal, Mock(),
+                                                          lambda frame: lambda name, *a, **k: name in hits, Mock()), want)
+        native.click_client.assert_not_called()
 
-    def test_without_a_next_stage_the_reward_is_skipped_and_it_ends(self):
-        stop = {'通关后进入下一关': False}
-        for quantity, fee in (('1/15', '消耗:5'), ('8/8', '消耗:40')):
-            with self.subTest(quantity):
+    def test_an_unpaid_reward_is_skipped_and_it_ends(self):
+        for quantity, fee, stop in (('1/15', '消耗:5', {}), ('8/8', '消耗:40', {}), ('8/8', '消耗:40', {'通关后进入下一关': False})):
+            with self.subTest(quantity, stop=stop):
                 self.setUp()
                 game = self.play(preview(quantity, fee), self.FREE, within=owner(50, 238), **stop)
                 self.assertEqual(game.keys, ['skip_reward'])
                 self.assert_normal_end(game, '已核验领取 0/3', '余额 240 扣除 5 后低于预留 238', '跳过领奖')
                 self.assert_nothing_spent(game)
-        self.setUp()
-        game = self.play(preview('1/15', '消耗:5'), received(235), within=owner(5), **stop)
-        self.assertEqual(game.keys, ['vine_claim'])
-        self.assert_normal_end(game, '已核验领取 1/3', '消耗 5 点', '共享额度剩余 0，不足 5')
 
     def test_a_page_that_changes_before_the_skip_is_not_clicked(self):
         import tests.test_vine_reward_shares as sim
@@ -494,12 +573,12 @@ class VineHandoffTests(SharesCase):
         self.assertEqual(game.keys, ['skip_reward'])
         self.assertIs(failure.known_cause(game.result).kind, failure.Kind.TIMEOUT)
 
-    def test_a_game_taken_over_midway_also_leaves_its_paid_page(self):
+    def test_a_game_taken_over_midway_ends_the_same_way(self):
         import tests.test_vine_reward_shares as sim     # 从牌局中接手，不知道是哪位角色
         paid = received(235, words=(('已领取', 960, 520),))
         with patch.object(sim, 'START', ['round', 'win_summary']):
             game = self.play(preview('1/15', '消耗:5'), paid, within=owner(5), begin=False)
-        self.assertEqual(game.keys, ['round', 'win_summary', 'vine_claim', 'exit_win'])
+        self.assertEqual(game.keys, ['round', 'win_summary', 'vine_claim'])
 
     def test_off_keeps_claiming(self):
         game = self.play(preview('1/15', '消耗:5'), received(235), 'challenge', 'stage', 'round', 'win_summary',
@@ -538,17 +617,17 @@ class LossHandoffTests(unittest.TestCase):
         campaign.CampaignTests.click, campaign.CampaignTests.simulate, campaign.RewardReasonCampaignTests.capture,
         campaign.RewardReasonCampaignTests.run_reads, campaign.RewardReasonCampaignTests.ready)
 
-    def test_a_loss_that_took_the_last_share_is_tried_again_for_free(self):
+    def test_a_loss_that_took_the_last_share_ends_there(self):
         campaign.RewardReasonCampaignTests.setUp(self)
         self.settings['领取次数'] = 3
         self.task.within = owner(5)
         before, after = self.ready(False)
-        paid, unpaid = dict(self.end, again=(1214, 989)), dict(self.end, again=(965, 988))
+        paid = dict(self.end, again=(1214, 989))
         with patch.object(vine_reward, 'read_reward', Mock(side_effect=[before]*4+[after]*2)):
-            outcome = self.simulate([self.start]*2+[paid]*6+[self.start]*3+[unpaid]*4)
-        self.assertEqual([key for key, _ in self.inputs], ['activity_round', 'vine_claim', 'activity_result', 'activity_round'])
-        self.assertEqual((self.task.vine_claimed, self.task.vine_free), ('1/3', '共享额度剩余 0，不足 5'))
-        self.assertIs(failure.known_cause(outcome).kind, failure.Kind.FINISHED)
+            outcome = self.simulate([self.start]*2+[paid]*6)
+        self.assertEqual([key for key, _ in self.inputs], ['activity_round', 'vine_claim'])
+        self.assertIn('已核验领取 1/3，消耗 5 点空闲行程；共享额度剩余 0，不足 5', outcome)
+        self.assertIs(failure.known_cause(outcome).kind, failure.Kind.VERIFIED)
         self.assertFalse(self.journal.has_pending())
 
 
