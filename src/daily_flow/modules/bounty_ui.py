@@ -7,6 +7,8 @@ from functools import lru_cache
 from math import ceil, hypot
 import re
 
+from src.daily_flow.ocr import find, read
+
 # 点击位置
 MENU_NEXT = (1679, 516)                     # 主菜单右侧的翻页箭头
 PANEL_BACK = (1846, 61)                     # 详情栏右上角的返回
@@ -55,29 +57,6 @@ class Slot:
     """告示板的一格。"""
     name: str | None        # 能接的悬赏；已接走、等刷新的为 None（那种也写着问号，但没有等级字母，下面有时间）
     wait: int | None = None  # 还有多少秒补新的
-
-
-def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
-    """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
-    import cv2
-    x0, y0, x1, y1 = area
-    crop = frame[y0:y1, x0:x1, :3]
-    if scale != 1:
-        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    if tilt:
-        rim = 40  # 多取一圈再转，四角不会缺
-        crop = frame[y0-rim:y1+rim, x0-rim:x1+rim, :3]
-        size = crop.shape[1::-1]
-        crop = cv2.warpAffine(crop, cv2.getRotationMatrix2D((size[0]/2, size[1]/2), -tilt, 1), size)[rim:-rim, rim:-rim]
-    boxes = task.ocr(frame=crop, threshold=threshold, log=False, screenshot=False)
-    return [(re.sub(r'\s', '', b.name), (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
-            for b in boxes or ()]
-
-
-def find(frame, task, area, name, **options):
-    """唯一含有这几个字的位置。图标有时被读成一个字粘在前后，所以不要求整句相同。"""
-    points = [point for text, point in read(frame, task, area, **options) if name in text]
-    return points[0] if len(points) == 1 else None
 
 
 def named(words):

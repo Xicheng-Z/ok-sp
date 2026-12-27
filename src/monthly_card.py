@@ -1,16 +1,18 @@
 """月卡弹窗：买了月卡时，每个游戏日第一次进入大世界会出现。卡面上方写「剩余天数:23」，下方写「点击领取」。
+领取后卡面翻开，下方换成「点击空白区域关闭」，停在这一页等玩家关掉。
 
-连续两张新画面都认出、按下前再认一次，才点「点击领取」。每次启动最多点一次。
-弹窗还在不能说明没有到账。5 秒后仍确认是原弹窗，就按一次 Esc，之后只等大世界或主菜单。
+连续两张新画面都认出、按下前再认一次，才点「点击领取」，领完再点空白处关闭。两页每次启动各最多点一次。
+弹窗还在不能说明没有到账。5 秒后仍确认是同一页，就按一次 Esc，之后只等大世界或主菜单。
 认不出的画面不碰。
 """
 import time
 from unicodedata import normalize
 
-from src.daily_flow.ocr import read_region_words
+from src.daily_flow.ocr import blank_hint, read_region_words
 
 DAYS, BUTTON = (800, 262, 1140, 345), (870, 815, 1050, 885)  # 两处文字所在的区域，坐标为 1920×1080
 CLAIM = '领取月卡', (960, 850)
+CLAIMED = '关闭月卡弹窗', (960, 910)  # 已经领过，点文字下方的空白处
 TRIES = 3     # 「已获得」最多尝试关闭几次
 RETRY = 5.0   # 输入后等画面变化
 WAIT = 45.0   # 认出弹窗后，最多再等这么久回到大世界或主菜单
@@ -53,14 +55,18 @@ class MonthlyCard:
                     return '关闭「已获得」', close.point
             text = words(*DAYS)
             days = ''.join(char for char in text if char.isdigit())
-            if '剩余天数' not in text or not days or words(*BUTTON) != '点击领取':
+            if '剩余天数' not in text or not days:
+                return None
+            below = words(*BUTTON)
+            target = CLAIM if below == '点击领取' else CLAIMED if blank_hint(below, '点击空白区域关闭') else None
+            if target is None:
                 return None
             if self.days is not None and days != self.days:
                 if not self.sent:
                     self.days = None  # 按下前换了画面，重新认两张
                 return None
             self.days = days
-            return CLAIM
+            return target
         except (FinishedException, TaskDisabledException):
             raise
         except Exception:  # 识别出错按没认出处理
@@ -95,7 +101,7 @@ class MonthlyCard:
 
     def press(self, driver, target, guard):
         """按下前画面变化会中断输入，只有发出后才登记。"""
-        if target == CLAIM and CLAIM in self.sent:
+        if target in (CLAIM, CLAIMED) and target in self.sent:
             driver.send_reward_esc(guard)
             self.esc_until = time.monotonic() + RETRY
             return '月卡弹窗还在，已按 Esc'

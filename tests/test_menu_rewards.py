@@ -198,7 +198,7 @@ class MenuVision(unittest.TestCase):
 
         self.task = SimpleNamespace(ocr=ocr, info_set=lambda *_: None)
 
-        def find(frame, features, spec, threshold):
+        def find(frame, features, spec, threshold, **part):
             name = spec.name.removeprefix('sp_auto_')
             if name == 'menu_arrow' and frame.strides[1] < 0:
                 name = 'right'
@@ -213,7 +213,7 @@ class MenuVision(unittest.TestCase):
         return pc_ui.read_pc(self.frame, self.task, None, mode, read_page=read_page)
 
     def test_menu_requires_page_and_target(self):
-        self.marks.update(menu_anchor=True, menu_label=True, rep_entry=True, right=(239, 518))
+        self.marks.update(menu_anchor=True, events_entry=True, rep_entry=True, right=(239, 518))
         self.words[89, 160] = [box('38', 80, 44)]
         self.assertEqual(self.read().target('rep_entry').point, (960, 210))
         self.assertEqual(self.read('achievement').target('menu_arrow').point, (1680, 518))
@@ -223,7 +223,7 @@ class MenuVision(unittest.TestCase):
         self.assertIsNone(self.read('achievement').target('menu_arrow'))
         self.marks.update(menu_arrow=(240, 516), achievement_entry=(1467, 453))
         self.assertEqual(self.read('achievement'), Snapshot())
-        del self.marks['menu_label']
+        del self.marks['events_entry']
         self.assertEqual(self.read('achievement'), OTHER)
 
     def test_run_and_recovery_use_the_same_menu_reader(self):
@@ -243,7 +243,7 @@ class MenuVision(unittest.TestCase):
             return self.frame.copy()
 
         def menu():
-            self.marks = dict(menu_anchor=True, menu_label=True, rep_entry=True, right=(239, 518))
+            self.marks = dict(menu_anchor=True, events_entry=True, rep_entry=True, right=(239, 518))
 
         def enter(key, point, guard):
             native.sent.append((key, point))

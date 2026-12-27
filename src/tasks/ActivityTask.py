@@ -144,17 +144,20 @@ class VineTask(_ActivityTask):
         from src.daily_flow.modules.vine_sale import SALE_OPTION
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
         from src.daily_flow.modules.vine_shop import OPTION as SHOP_OPTION, REFRESH_OPTION
+        from src.daily_flow.modules.vine_speed import OPTION as SPEED_OPTION
+        self.default_config[SPEED_OPTION] = True
         self.default_config.update({POLICY_OPTION: ES_POLICY, SHOP_OPTION: True, REFRESH_OPTION: True, SALE_OPTION: True,
                                     AUTO_ROLE_OPTION: True, vine.PAID_ADVANCE_OPTION: True, vine.RETRY_OPTION: 3,
                                     TIMEOUT: 7200, VINE_MIGRATED: True})
         self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
         task_settings.arrange(
-            self, [CLAIMS],
+            self, [CLAIMS, SPEED_OPTION],
             [POLICY_OPTION, SHOP_OPTION, REFRESH_OPTION, SALE_OPTION, AUTO_ROLE_OPTION, vine.PAID_ADVANCE_OPTION,
              vine.RETRY_OPTION, NEXT, LAST, TIMEOUT],
             descriptions={
                 CLAIMS: '按份数计，0 不领奖，每份消耗 5 点行程。',
+                SPEED_OPTION: '使用游戏自带的倍速按钮，下一局也会保留。',
                 POLICY_OPTION: '默认 E_s。',
                 SHOP_OPTION: '只用本局线索，不消耗行程。关闭后不买、不卖、不更换。',
                 REFRESH_OPTION: '只花本局的秘密线索，每家店最多换两次。',

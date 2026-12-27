@@ -3,6 +3,7 @@ from time import monotonic
 from pathlib import Path
 from src.resolution import supported_size
 
+from src.daily_flow.menu import first_page_mark
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.template_match import Feature, unique_hit
@@ -51,7 +52,7 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
             return None
         return ('simple', close) if simple else ('classic', classic)
 
-    if hit('menu_anchor',250,255,475,355,.84) and hit('menu_label',490,568,632,644,.82):
+    if hit('menu_anchor',250,255,475,355,.84) and first_page_mark(hit):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
     if ((s('simple_hud', 1730,483,1906,536,threshold=.70) or simple and simple())

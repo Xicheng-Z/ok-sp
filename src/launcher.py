@@ -42,8 +42,10 @@ def enter_game(interaction, task, *, already_running):
     from src.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
+        YOUNG_PROCESS,
         task_start_page as _task_start_page,
         title_entry_snapshot as _title_entry_snapshot,
+        title_screen,
     )
 
     from src.daily_flow.frame_gate import FrameGate
@@ -55,7 +57,8 @@ def enter_game(interaction, task, *, already_running):
     from src.monthly_card import MonthlyCard
 
     driver = interaction.foreground_input()
-    international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
+    identity = getattr(driver, 'identity', None)
+    international = game_start._global_install(getattr(identity, 'path', None))
 
     def title_target(frame):
         if international:
@@ -67,6 +70,11 @@ def enter_game(interaction, task, *, already_running):
     class TitleChanged(Exception):
         """国际服标题特效造成短暂漏识别，按下前重新等待。"""
 
+    def still_loading(frame):
+        """玩家自己开了游戏就点「运行」：进程刚启动，画面又认不出来，按加载处理。"""
+        age = time.time() - getattr(identity, 'started', 0)
+        return 0 <= age < YOUNG_PROCESS and title_screen(frame, task)[0] in ('other', 'unreadable')
+
     def matches(frame):
         current = title_target(frame)
         return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
@@ -75,6 +83,7 @@ def enter_game(interaction, task, *, already_running):
         deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
         previous = None
         attempts = 0
+        waiting = False
         retry_at = 0
         card = MonthlyCard(task)
 
@@ -119,9 +128,16 @@ def enter_game(interaction, task, *, already_running):
                 frame = next_frame()
                 # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
                 if already_running:
-                    if not title_target(frame) and not card.target(frame):
+                    if title_target(frame) or card.target(frame):
+                        already_running = False
+                    elif not still_loading(frame):
                         return
-                    already_running = False
+                    else:
+                        if not waiting:
+                            waiting = True
+                            task.log_info("游戏刚启动，还在加载，等待进入游戏")
+                        task.sleep(1)
+                        continue
                 page = _task_start_page(frame, task)
                 if page and page == previous:
                     driver.check()

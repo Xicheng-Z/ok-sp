@@ -1,11 +1,11 @@
 """#442 旅馆过门前后对照。走门替身的 w 代表走一趟，F 用来开战。"""
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
-from src.daily_flow import key_runtime, ocr, window_retry
+from src.daily_flow import key_runtime, ocr, stop_outcome, window_retry
 from src.daily_flow.modules import hotel, hotel_walk
 from tests import test_hotel_flow as flow, test_hotel_walk as walk
 from tests.test_hotel_flow import scene
@@ -112,9 +112,19 @@ class DoorWaitTests(unittest.TestCase):
             with self.subTest(event):
                 self.check_walk(event)
 
-    def check_walk(self, event):
+    def test_stop_while_walking(self):
+        for event, kind in (('目标被遮挡，停止点击。', '窗口失焦'),
+                            ('所选窗口不在前台，已停止输入。', '窗口失焦'),
+                            ('按下 F10，停止本次前台操作', '手动接管'),
+                            ('检测到按键或鼠标按下（鼠标左键），停止输入。', '手动接管'),
+                            (window_retry.UNCLEAR_INPUT, '提交结果不明')):
+            with self.subTest(event):
+                self.check_walk(event, holding=kind)
+
+    def check_walk(self, event, holding=None):
         game = walk.InputTest()
         game.setUp()
+        game.keyboard.release = Mock(wraps=game.keyboard.release)
         native = game.native
         native.hwnd_window, native.target, native.size = NS(hwnd=17), 17, (1920, 1080)
         native.check = lambda: None
@@ -125,6 +135,14 @@ class DoorWaitTests(unittest.TestCase):
         def sleep(seconds):
             nonlocal now
             now += seconds
+
+        def interrupt():
+            if game.keyboard.down:
+                self.assertEqual(game.keyboard.down, {'w'})
+                stopped.append((now, len(game.turned)))
+                if holding == '窗口失焦':
+                    raise window_retry.blocked(event)
+                raise window_retry.hard_stop(event)
 
         def check():
             if event and len(calls) == 6:
@@ -157,10 +175,14 @@ class DoorWaitTests(unittest.TestCase):
 
         task = NS(config={'旅馆难度': '难度 III'}, executor=executor, next_frame=capture, sleep=sleep, ocr=read,
                   check_exit_policy=check, info_set=lambda k, v: rooms.append(v) if k == '旅馆房间' else None)
+        stopped = []
+        if holding:
+            native.check = interrupt
+        log = window_retry.InterruptionLog()
         with (patch.object(hotel, 'monotonic', new=lambda: now),
               patch.object(key_runtime, 'monotonic', new=lambda: now), patch.object(key_runtime, 'sleep', new=sleep),
               patch.object(ocr, '_kept', (None, {}, {})),
-              patch.object(window_retry, 'INTERRUPTIONS', window_retry.InterruptionLog()),
+              patch.object(window_retry, 'INTERRUPTIONS', log), patch.object(stop_outcome, 'INTERRUPTIONS', log),
               patch.object(hotel, 'FrameGate', new=lambda: NS(accept=lambda f, *a, **kw: f)),
               patch.object(hotel, 'DoorEyes', new=eyes),
               patch.object(hotel, 'walk_through', new=lambda *a: hotel_walk.walk_through(*a, wait=sleep)),
@@ -169,12 +191,21 @@ class DoorWaitTests(unittest.TestCase):
               patch.object(hotel.fight_icon, 'visible', new=lambda f: False)):
             args = task, native, NS(assert_valid=lambda: None), NS(assert_clear=lambda: None)
             if event:
+                run = stop_outcome.Run.begin(args[-1])
                 with self.assertRaises(RuntimeError) as caught:
                     hotel.run_hotel(*args)
                 self.assertEqual(str(caught.exception), event)
+                if holding:
+                    shown = stop_outcome.hotel_result('旅馆', caught.exception, {}, run)
+                    self.assertIn(f'{holding}：{event.rstrip("。")}', shown.headline())
             else:
                 self.assertEqual(hotel.run_hotel(*args), CONFLICT)
         self.assertEqual(rooms, ['2/12'] if event else ['2/12', '3/12'])
         self.assertEqual((game.keyboard.presses, game.keyboard.down), (1, set()))
+        game.keyboard.release.assert_called_once_with('w')
+        if holding:
+            self.assertEqual(stopped, [(now, len(game.turned))])
+            self.assertEqual(game.held, [False])
+            return
         self.assertEqual(game.held, [False, True, True, False, False, False])
         self.assertEqual(calls, [5, 6, 6, 5, 5, 5] + ([] if event else [5, 12, 5, 1]))

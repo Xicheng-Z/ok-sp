@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.daily_flow import reward_budget
+from src.daily_flow.contracts import ActionPlan
 from tests import test_training_run as simulation
 
 tr = simulation.tr
@@ -127,6 +128,56 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.assertFalse(self.receipt.verified)
         self.assertEqual(self.moves.count('training_enter'), 1)
+
+    def test_the_budget_is_charged_only_after_the_receipt(self):
+        shared = reward_budget.ResourceBudget(60, 0)
+        steps, real = [], shared.confirm_charge
+
+        def submit():
+            steps.append(('press', shared.spent, bool(shared.pending)))
+
+        def wait(*_):
+            steps.append(('receipt', shared.spent, bool(shared.pending)))
+            return 'result'
+
+        def confirm(token):
+            return tr._confirm_reward(self.journal, self.receipt, ActionPlan(
+                'training', 'training_reward', '单倍', 'training_confirm', '测试', mutating=True), '单倍',
+                check_budget=lambda: None, submit=submit, wait=wait, charge=token,
+                hold=lambda token: shared.begin(token, 60, balance=240, authorized=60))
+        self.receipt = tr.TrainingReceipt()
+        self.assertEqual(confirm(lambda token: real(token, 60, verified=True)), 'result')
+        self.assertEqual(steps, [('press', 0, True), ('receipt', 0, True)])
+        self.assertEqual((shared.spent, shared.pending), (60, None))
+
+    def test_no_receipt_charges_nothing_and_keeps_the_claim(self):
+        shared = reward_budget.ResourceBudget(180, 0)
+        with patch.object(shared, 'confirm_charge', wraps=shared.confirm_charge) as charge, self.assertRaises(RuntimeError):
+            self.daily(shared, 'interrupt')
+        charge.assert_not_called()
+        self.assertEqual((shared.spent, bool(shared.pending)), (0, True))
+
+    def test_the_same_budget_and_claim_are_checked_just_before_the_press(self):
+        for change in ('claim', 'budget'):
+            with self.subTest(change):
+                self.setUp()
+                shared, other = reward_budget.ResourceBudget(180, 0), reward_budget.ResourceBudget(180, 0)
+                current, real = [shared], shared.begin
+
+                def begin(*args, **kwargs):
+                    done = real(*args, **kwargs)
+                    if change == 'claim':
+                        shared._pending = 'someone else'
+                    else:
+                        current[0] = other
+                    return done
+                shared.begin, self.receipt = begin, tr.TrainingReceipt()
+                with patch.object(reward_budget, 'shared_resource', lambda *_: current[0]), \
+                        self.assertRaisesRegex(RuntimeError, '共享精力预算已变化'):
+                    self.play(tr.Scene('list', (872, 458), 240), None, receipt=self.receipt,
+                              policy=tr.RunPolicy.read(self.task, daily=True))
+                self.assertNotIn('training_confirm', self.moves)
+                self.assertTrue(self.journal.has_pending())
 
     def test_revoked_after_binding_never_presses_reward(self):
         self.task.config.update({reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 60})

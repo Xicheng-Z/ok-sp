@@ -1,15 +1,21 @@
 """#385 同一组标记、米数和中断，分别跑悬赏、狼人巡逻点、历练战后。只模拟画面和输入。
-狼人只测小地图对不上时的标记走法，测到交给贴墙绕行为止。历练测到按 F 为止。
+逐帧用例核对按键顺序。连续场地还跑刷狼人的小地图寻路。历练测到按 F 为止。
 """
+import ast
+from importlib import import_module
+from pathlib import Path
+import sys
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
-from src.daily_flow import key_runtime, turn_rate
+from src.daily_flow import key_runtime, modules, turn_rate
 from src.daily_flow.modules import bounty, marker_walk as mw, street_hunt as hunt, training_run as tr
 from src.daily_flow.modules.marker_vision import screen_bearing
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
+from tests.marker_walk_sim import wall
 from tests.training_approach_sim import Handoff
+from tests.training_walk_sim import RewardWorld
 
 
 def marker(dx=0, metres=40):
@@ -117,6 +123,7 @@ class Road:
         journal = NS(assert_clear=lambda: None)
         if entry == tr:
             session = tr.open_session(self, self, lease, target=tr.EXERCISE, settings=lambda: None)
+            self.guard = session.guard
             tr.execute(self, self, lease, journal, lambda reward: self.frame() if reward else tr.Scene('battle'),
                        session.guard, from_restart=True, expected_energy=100, measure_turn=lambda check: True)
         elif entry == bounty:
@@ -128,13 +135,36 @@ class Road:
             person = NS(acting=lambda: self.held and self.event == '接管')
             run = hunt.HuntRun(self, self, lease, journal, NS(claims=0), person=person)
             self.guard = run.guard
-            run.wait = lambda *args: True
-            run.alarmed = lambda picture: picture == PROMPT
-            run.along = self.along
-            return run.approach_by_mark(10)
+            return self.patrol(run)
+
+    def patrol(self, run):
+        run.wait = lambda *args: True
+        run.alarmed = lambda picture: picture == PROMPT
+        run.along = self.along
+        return run.approach_by_mark(10)
 
 
-class WalkCases:
+class Playback:
+    def run_road(self, road, entry):
+        with patch.object(key_runtime, 'monotonic', road.clock), patch.object(key_runtime, 'sleep', road.sleep), \
+                patch.object(turn_rate, 'TURN', turn_rate.TurnRate()), patch.object(turn_rate, 'ready', lambda *a: True), \
+                patch.object(hunt, 'monotonic', road.clock), patch.object(tr, 'monotonic', road.clock), \
+                patch.object(mw.Eyes, '__call__', lambda eyes: road.see()), \
+                patch.object(bounty.street_vision, 'watching', lambda frame: None), \
+                patch.object(bounty.ui, 'prompt', lambda picture, *a: picture == PROMPT), \
+                patch.object(tr.combat, 'run_combat', lambda *a, **kw: None):
+            try:
+                road.end = road.run(entry)
+            except Handoff:
+                road.end = '交接'
+            except RuntimeError as error:
+                road.end = str(error)
+            finally:
+                self.assertFalse(road.held, road.calls)
+        return road
+
+
+class WalkCases(Playback):
     # 31aad27 的悬赏、巡逻点。转向按步数记，历练按鼠标单位记。
     turn, steer = 1241, [('微调', 60)]
     finish, aside, wall, retry = [], ['d', '-d'], [], []
@@ -144,22 +174,7 @@ class WalkCases:
 
     def play(self, *frames, first=marker(), event=None):
         road = Road(first, frames, event)
-        with patch.object(key_runtime, 'monotonic', road.clock), patch.object(key_runtime, 'sleep', road.sleep), \
-                patch.object(turn_rate, 'TURN', turn_rate.TurnRate()), patch.object(turn_rate, 'ready', lambda *a: True), \
-                patch.object(hunt, 'monotonic', road.clock), patch.object(tr, 'monotonic', road.clock), \
-                patch.object(mw.Eyes, '__call__', lambda eyes: road.see()), \
-                patch.object(bounty.street_vision, 'watching', lambda frame: None), \
-                patch.object(bounty.ui, 'prompt', lambda picture, *a: picture == PROMPT), \
-                patch.object(tr.combat, 'run_combat', lambda *a, **kw: None):
-            try:
-                road.end = road.run(self.entry)
-            except Handoff:
-                road.end = '交接'
-            except RuntimeError as error:
-                road.end = str(error)
-            finally:
-                self.assertFalse(road.held, road.calls)
-        return road
+        return self.run_road(road, self.entry)
 
     def test_turn_steer_and_arrive(self):
         for side in (1, -1):
@@ -251,3 +266,268 @@ class TrainingTests(WalkCases, unittest.TestCase):
         self.assertGreater(road.durations[0], 1)
         self.assertGreater(len(road.durations), 1)
         self.assertEqual(set(road.durations[1:]), {.12})
+
+
+class HotelTests(unittest.TestCase):
+    def test_hotel_without_map_or_marker_walk(self):
+        from tests import hotel_walk_sim as sim
+        from tests.test_import_cycles import runtime_imports
+
+        root = Path(modules.__file__).parent
+        blocked = {'exploration', 'marker_walk', 'marker_vision', 'street_map', 'street_ground',
+                   'street_way', 'street_routes', 'street_hunt', 'bounty', 'training_run', 'training_reward_walk'}
+        hotels = {path.stem for path in root.glob('hotel*.py')}
+        prefix = modules.__name__ + '.'
+        for name in hotels:
+            tree = ast.parse((root / (name+'.py')).read_text(encoding='utf-8'))
+            for line, target in runtime_imports(tree, modules.__name__):
+                direct = target.removeprefix(prefix).split('.')[0]
+                self.assertNotIn(direct, blocked, f'{name}:{line} 引用了 {target}')
+
+        # 同一进程里可能已加载过旅馆和探索。清掉父包上的旧引用，再从头导入旅馆。
+        with patch.dict(sys.modules), patch.dict(vars(modules)):
+            for name in hotels | blocked:
+                vars(modules).pop(name, None)
+                sys.modules.pop(prefix+name, None)
+            for name in blocked:
+                sys.modules[prefix+name] = None
+            for name in sorted(hotels):
+                import_module(prefix+name)
+            with patch.object(sim, 'hw', modules.hotel_walk):
+                result = sim.run(sim.hall('空房间直走'))
+            self.assertTrue(result.passed, result.reason)
+            self.assertEqual(result.violations, 0)
+
+
+class Course(Road):
+    """同一个目标和矮栏。第一下 W 起计时，按各入口的取帧时刻给出位置和读数。"""
+
+    def __init__(self, angle=0, hidden=0, outage='', low=False, event=None, prompt=True, metres=True, distance=40):
+        super().__init__(None, (), event)
+        self.world = RewardWorld(angle, 1920, lag=.2)
+        self.world.target = (0., distance)
+        if low:
+            self.world.c.low = (wall(-1, 10, 1, 10),)
+        self.hidden, self.outage, self.prompt, self.metres = hidden, outage, prompt, metres
+        self.start = self.stop = None
+        self.trace, self.samples = [], []
+        self.notes = []
+
+    def log_info(self, text):
+        self.notes.append(text)
+
+    def sleep(self, seconds):
+        self.world.down = 'w' in self.held
+        if not self.held.intersection(('a', 'd')):    # 横移由 shuffle 一次走完
+            self.world.advance(seconds)
+        self.t += seconds
+
+    def check(self):
+        if self.event and self.held and self.stop is None:
+            self.stop = len(self.trace)
+        super().check()
+
+    def press(self, key):
+        super().press(key)
+        self.trace.append((self.t, key))
+        if key == 'w' and self.start is None:
+            self.start = self.t
+        if key == 'space':
+            self.world.airborne = self.world.t+.5
+        if key in ('a', 'd'):
+            self.world.shuffle(1 if key == 'd' else -1)
+
+    def release(self, key):
+        super().release(key)
+        self.trace.append((self.t, '-'+key))
+
+    def view_turn(self, units, guard):
+        super().view_turn(units, guard)
+        self.world.yaw += units*turn_rate.START
+        self.trace.append((self.t, self.calls[-1]))
+
+    def hotel_turn_step(self, step, guard):
+        self.view_turn(2*step, guard)
+
+    hotel_steer = hotel_turn_step
+
+    def in_world(self, view, _):
+        return True
+
+    def frame(self):
+        self.guard()
+        w = self.world
+        elapsed = self.t-self.start if self.start is not None else -1
+        covered = 0 <= elapsed < self.hidden
+        self.no_map = (self.outage == '起步无图' or self.outage == '无图' and elapsed >= 0
+                       or self.outage == '切换时丢标' and elapsed >= hunt.LOST)
+        lost = self.no_map or self.outage in ('无定位', '切换时丢标') and elapsed >= 0
+        self.at = None if lost else (w.x, w.z, w.yaw)
+        if self.entry == hunt and (self.no_map or w.distance() <= hunt.AT):
+            covered = True     # 巡逻点到跟前会消失。没有小地图时也读不到它的方位。
+        angle, far = w.bearing(), round(w.distance())
+        if not self.metres:
+            far = None
+        self.mark = None if covered else NS(bearing=angle, metres=far)
+        if covered:
+            view = COVERED
+        elif w.distance() <= w.c.tip:
+            view = PROMPT if self.prompt else marker(0, far)
+        elif self.entry == tr:
+            # 正后方只给下沿箭头，不能把它当成正前方的宝箱。
+            if abs(angle) == 180:
+                x, y, _ = w.on_screen()
+                view = tr.Scene('reward_left_edge', reward_edge=(round(x), round(y)))
+            else:
+                view = w.marker()
+        else:
+            view = marker(0, far)
+        self.count += 1
+        self.samples.append((self.t, view, 'w' in self.held))
+        self.sleep(w.c.lag)
+        return view
+
+    def see(self):
+        view = self.frame()
+        mark = self.mark
+        return mw.Sight(self.t, self.count, mark and mark.bearing, mark and mark.metres, picture=view)
+
+    def patrol(self, run):
+        run.journal.path = Path(__file__)
+        run.frame = self.frame
+        ring = lambda f: None if self.no_map else hunt.Ring(hunt.PLAIN)
+        with patch.object(bounty, 'monotonic', self.clock), patch.object(hunt, 'watching', lambda f: False), \
+                patch.object(hunt, 'read_ring', ring), patch.object(hunt, 'Ground', lambda: lambda f, t: self.at), \
+                patch.object(hunt, 'find_marker', lambda *a, **kw: self.mark), \
+                patch.object(hunt.street_map, 'read', lambda f: None), \
+                patch.object(hunt.street_ui, 'can_climb', lambda *a: False):
+            return run.approach(10)
+
+
+class CourseTests(Playback, unittest.TestCase):
+    entries = (tr, bounty, hunt)
+
+    def walk(self, entry, **scene):
+        road = Course(**scene)
+        self.run_road(road, entry)
+        road.arrived = road.end == {tr: '交接', bounty: mw.ARRIVED, hunt: 0}[entry]
+        if road.stop is not None:
+            self.assertEqual(road.trace[road.stop:], [(road.start, '-w')])
+        if road.arrived:
+            views = [view for _, view, _ in road.samples]
+            if entry == tr:
+                self.assertEqual(views[-3:], [PROMPT]*3)
+                self.assertEqual(road.calls[-3:], ['-w', 'f', '-f'])
+            elif entry == bounty:
+                self.assertEqual(views[-1], PROMPT)
+            else:
+                self.assertLessEqual(round(road.world.distance()), hunt.AT)
+        return road
+
+    def reached(self, entry, **scene):
+        road = self.walk(entry, **scene)
+        reason = '没走到巡逻点' if entry == hunt and road.end is None else road.end
+        self.assertTrue(road.arrived, (reason, road.t, road.trace))
+        return road
+
+    def test_same_four_directions(self):
+        for angle in (0, -90, 90, 180):
+            for entry in self.entries:
+                with self.subTest(angle=angle, entry=entry.__name__):
+                    road = self.reached(entry, angle=angle)
+                    first = road.calls[0]
+                    if angle:
+                        self.assertEqual(first[0], '转向')
+                        if angle != 180:
+                            self.assertGreater(first[1]*angle, 0)
+                    else:
+                        self.assertEqual(first, 'w')
+                    self.assertIn('w', road.calls)
+                    self.assertLess(abs(mw.wrap(road.world.yaw)), 35)
+
+    def test_cover(self):
+        for seconds in (.5, 2, float('inf')):
+            for entry in self.entries:
+                with self.subTest(seconds=seconds, entry=entry.__name__):
+                    road = self.walk(entry, hidden=seconds)
+                    hidden = [held for _, view, held in road.samples if view == COVERED]
+                    self.assertTrue(hidden[0])
+                    if entry == hunt:
+                        # 定位仍在，巡逻点有记下的坐标，能继续走到那里。
+                        self.assertTrue(hidden[1])
+                        self.assertTrue(road.arrived, road.end)
+                    else:
+                        self.assertFalse(any(hidden[1:]))
+                        # 宝箱要等同一标记，悬赏的星标被挡久了可以侧移找回。
+                        self.assertEqual('d' in road.calls, entry == bounty and seconds >= 2)
+                        if seconds == float('inf'):
+                            self.assertIn('未重获' if entry == tr else '看不到目标标记', road.end)
+                            self.assertEqual(road.calls.count('w'), 1)
+                        else:
+                            self.assertTrue(road.arrived, road.end)
+                            self.assertGreaterEqual(road.calls.count('w'), 2)
+
+    def test_map_missing(self):
+        for outage in ('无定位', '无图'):
+            for entry in self.entries:
+                with self.subTest(outage=outage, entry=entry.__name__):
+                    road = self.walk(entry, outage=outage)
+                    if entry != hunt:
+                        self.assertTrue(road.arrived, road.end)
+                    elif outage == '无图':
+                        self.assertIsNone(road.end)
+                        self.assertEqual(road.calls, ['w', '-w'])
+                    else:
+                        # 定位对不上但图标还在，先松键，等定位超时再按标记走。
+                        self.assertTrue(road.arrived, road.end)
+                        self.assertIn('小地图对不上，照标记的方向走', road.notes)
+                        self.assertGreaterEqual(road.trace[2][0]-road.start, hunt.LOST)
+
+    def test_low_rail(self):
+        for entry in self.entries:
+            with self.subTest(entry=entry.__name__):
+                road = self.reached(entry, low=True)
+                # 量过转角的历练要把宝箱留在画面里，只小角度绕行。街上先试跳。
+                if entry == tr:
+                    self.assertNotIn('space', road.calls)
+                    self.assertTrue(any(isinstance(c, tuple) and c[0] == '转向' for c in road.calls))
+                else:
+                    self.assertEqual(road.calls.count('space'), 1)
+                    self.assertEqual(road.calls[road.calls.index('space')+1], '-space')
+
+    def test_interruptions(self):
+        for event in ('接管', 'F10', '失焦'):
+            for entry in self.entries:
+                with self.subTest(event=event, entry=entry.__name__):
+                    road = self.walk(entry, event=event)
+                    reason = '手动操作' if event == '接管' and entry == hunt else event
+                    self.assertIn(reason, road.end)
+                    self.assertEqual([a for _, a in road.trace], ['w', '-w'])
+                    self.assertEqual(road.stop, 1)
+
+    def test_distance_alone_does_not_prove_interaction(self):
+        for entry in self.entries:
+            with self.subTest(entry=entry.__name__):
+                road = self.walk(entry, prompt=False)
+                self.assertEqual(road.arrived, entry == hunt, road.end)
+                self.assertNotIn('f', road.calls)
+                if entry != hunt:
+                    self.assertLessEqual(road.world.nearest, road.world.c.tip)
+
+    def test_no_distance_and_map_lost_far_away(self):
+        road = self.walk(hunt, metres=False, outage='无图')
+        self.assertIsNone(road.end)
+        self.assertEqual(road.calls, ['w', '-w'])
+
+    def test_marker_gone_when_switching_to_it(self):
+        road = self.walk(hunt, outage='切换时丢标')
+        self.assertIn('小地图对不上，照标记的方向走', road.notes)
+        self.assertIsNone(road.end)
+        self.assertEqual(road.calls, ['w', '-w'])
+
+    def test_no_map_before_departure_is_not_a_nearby_spot(self):
+        missing = self.walk(hunt, outage='起步无图')
+        self.assertIsNone(missing.end)
+        self.assertEqual(missing.calls, [])
+        nearby = self.reached(hunt, distance=4)
+        self.assertEqual(nearby.calls, [])
