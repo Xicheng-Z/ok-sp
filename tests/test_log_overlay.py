@@ -37,6 +37,17 @@ class LogOverlayTests(unittest.TestCase):
         self.assertIsNone(lo.translate('HotelTask', 'info_set 旅馆寻路 ' + scores))
         self.assertEqual(lo.translate('HotelTask', 'info_set 旅馆寻路 环视找门'), (lo.INFO, '旅馆寻路：环视找门'))
 
+    def test_support_count_stays_in_its_fight(self):
+        lo.translate('HotelTask', 'info_set 状态 看到战斗，接手')
+        lo.translate('HotelTask', 'info_set 右键派发次数 1')
+        self.assertEqual(lo.translate('HotelTask', 'info_set 支援技次数 2'), (lo.INFO, '战斗中：化解 1 次，支援技 2 次'))
+        lo.translate('HotelTask', 'info_set 战斗结果 看到战斗胜利横幅，支援技 2 次')
+        self.assertEqual(lo.translate('HotelTask', 'info_set Shift 派发次数 1'), (lo.INFO, '战斗中：闪避 1 次'))
+        lo.translate('HotelTask', 'info_set 支援技次数 1')
+        lo.reset()
+        self.assertEqual(lo.translate('CombatTask', 'info_set 右键派发次数 1'), (lo.INFO, '战斗中：化解 1 次'))
+        lo.reset()
+
     def test_fight_counts_share_one_line(self):
         lo.reset()
         for text in ('状态 看到战斗，接手', '右键派发次数 1', 'Shift 派发次数 1', '右键派发次数 2', 'F 追击次数 1'):

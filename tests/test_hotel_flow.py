@@ -215,7 +215,7 @@ class HotelFlowTests(unittest.TestCase):
             for item in reversed(patches):
                 item.stop()
         if battle.called:
-            self.assertTrue(all(not c.kwargs['allow_manual_skills'] for c in battle.call_args_list))
+            self.assertTrue(all(c.kwargs.get('allow_manual_skills', True) for c in battle.call_args_list))
             self.assertTrue(all(c.kwargs['player'] for c in battle.call_args_list))
         return message, actions
 
@@ -882,8 +882,11 @@ class HotelFlowTests(unittest.TestCase):
     def test_hud_timeout_allows_one_verified_reentry_only(self):
         start = [scene('start',(3,10),'I')]*5 + [scene('battle')]*2
         recovered = [scene('unknown'), scene('battle'), scene('battle')]
-        _, actions = self.simulate(start + recovered*3, count=1,
-                                   battle_result=hotel.hotel_fight.HUD_TIMEOUT)
+        with patch.object(hotel.hotel_support, 'Support', wraps=hotel.hotel_support.Support) as support:
+            _, actions = self.simulate(start + recovered*3, count=1,
+                                       battle_result=hotel.hotel_fight.HUD_TIMEOUT)
+        support.assert_called_once()
+        self.info.assert_any_call('战斗结果', hotel.hotel_fight.HUD_TIMEOUT+'，支援技 0 次')
         self.assertEqual(actions, ['f','combat','combat'])
         _, actions = self.simulate(start + [scene('unknown'), scene('battle'), scene('paid')], count=1,
                                    battle_result=hotel.hotel_fight.HUD_TIMEOUT)

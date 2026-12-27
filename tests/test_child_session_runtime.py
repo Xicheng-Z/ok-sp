@@ -92,6 +92,23 @@ class WindowBindingTests(unittest.TestCase):
         self.enterContext(patch.object(rt, "_f10_pressed", return_value=False))
         self.addCleanup(rt.INTERRUPTIONS.clear)
 
+    def test_digit_keys_are_owned_only_between_press_and_release(self):
+        from src import child_session_agent as agent
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        for key in '234':
+            self.assertEqual(agent._vks_for(None, key), {ord(key)})
+            self.assertIn(ord(key), agent._VK_LIST)
+            device, code = driver._key_controller(key)
+            device.press(code)
+            driver.check()
+            self.assertEqual(client.state['down'], [ord(key)])
+            device.release(code)
+            self.assertEqual(client.state['down'], [])
+        client.state['down'] = [ord('4')]
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            device.press(code)
+
     def test_window_changes_after_last_probe(self):
         for field, value in (("hwnd", 202), ("game_pid", 89), ("width", 1280), ("height", 720)):
             with self.subTest(field=field):

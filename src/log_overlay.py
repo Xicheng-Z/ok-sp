@@ -16,7 +16,7 @@ ASK = '请移动一下鼠标'  # 等玩家动手的提示：标黄，玩家动�
 QUIET_AFTER = 8.  # 实时辅助这么多秒没有新消息就收成一条淡标题，不挡剧情
 ROW = .0496  # 行高占小窗宽度的比例
 FIGHT = '战斗中：'  # 战斗计数只占一行，原地更新
-_PRESSED = {'右键派发次数': '化解', 'Shift 派发次数': '闪避', 'F 追击次数': '追击'}
+_PRESSED = {'右键派发次数': '化解', 'Shift 派发次数': '闪避', 'F 追击次数': '追击', '支援技次数': '支援技'}
 _fight = {}  # 本场已按的次数
 INFO, GOOD, WARN, BAD = 'info', 'good', 'warn', 'bad'
 
@@ -58,7 +58,7 @@ def translate(source, text, level=logging.INFO):
             return (INFO, value if value in _ACTIONS.values() else f'点击「{value}」') if _CHINESE.search(value) else None
         if key.startswith('结果 · '):
             return _grade(value), f'{key[5:]}：{value}'
-        if value == '看到战斗，接手':
+        if value == '看到战斗，接手' or key == '战斗结果':
             _fight.clear()
         if held := re.match(r'先让开：检测到按键或鼠标(?:持续)?按下（([^）]+)），停止输入', value):
             return WARN, f'先让开：松开{held[1]}后自动继续。没按住就按一下再松开'
@@ -146,6 +146,7 @@ def reset(title=''):
     """新一轮任务开始：清空旧内容，标题先写任务名。"""
     with _lock:
         _lines.clear()
+        _fight.clear()
         _state.update(module=title, since=time.time(), ended=None)
         _state['version'] += 1
 
