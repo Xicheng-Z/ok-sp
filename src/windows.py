@@ -437,6 +437,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     from ok.core.events import communicate
     from src.daily_flow.actions import LeaseBusy, acquire_window_lease
     from src.estate_live import approve_start
+    from src.daily_flow.failure import redact
     from src.start_queue import paused_holder
     from pynput import keyboard
     from src.game_start import LauncherPlay, check_launch_install, request_start
@@ -493,7 +494,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         nonlocal confirmed, reason, room
         if not match:
             return None
-        check_launch_install(game_path, match[3])
+        if game_path:
+            check_launch_install(game_path, match[3], exact=play.registered_launcher is not None)
         changed = '游戏客户端已变化，已取消本次启动。请确认窗口后重新点击开始。'
         if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
             raise RuntimeError(changed)
@@ -607,7 +609,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
                         desktop, psutil.process_iter(['name']), dispatch,
-                        game_path=game_path,
+                        game_path=game_path, play=play,
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )
                 notify(message + '会尝试唤起官方启动器并点击「开始游戏」，不处理登录或更新。')
@@ -719,6 +721,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     except (RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error) as exc:
         if not cancelled():
             controller.cancel_start()
+            _log(redact(str(exc)))
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
     finally:

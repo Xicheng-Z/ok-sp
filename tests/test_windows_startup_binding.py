@@ -296,7 +296,8 @@ class GameDeviceStartTest(unittest.TestCase):
         self.visible.side_effect = lambda: self.game if self.now >= .75 else None
         self.wgc.side_effect = lambda *a: self.now >= 1.75
         launcher = Path('D:/Games/SilverPalaceLauncherCN/Launcher.exe')
-        def try_launch(_desktop, _processes, _url, *, game_path, open_launcher):
+        def try_launch(_desktop, _processes, _url, *, game_path, open_launcher, play):
+            self.assertIs(play, self.play)
             self.assertTrue(open_launcher(launcher))
             return '已请求启动'
         self.request.side_effect = try_launch
