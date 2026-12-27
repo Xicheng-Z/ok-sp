@@ -919,10 +919,10 @@ class LiveInput(PynputInteraction):
                        | win32con.SWP_NOSENDCHANGING)
 
     @contextmanager
-    def _sync_window(self, client, foreground, action=None):
+    def _sync_window(self, client, foreground, action=None, *, hover_only=False):
         """默认移窗跟随，增量模式在松开后再重放用户移动。任务结束统一居中。"""
         hwnd, window = self.target, self.hwnd_window
-        motion = _mouse_guard(foreground, follow=True) if self.track_motion else nullcontext()
+        motion = _mouse_guard(foreground, follow=True) if self.track_motion and not hover_only else nullcontext()
         with self._position_lock, motion:
             self.check()
             if win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED:
@@ -972,6 +972,9 @@ class LiveInput(PynputInteraction):
             self.check()
             if any(item[0] != hwnd for item in window.hwnds):
                 raise hard_stop('WindowPos 点击目标变化，取消点击。')
+            if hover_only:
+                yield
+                return
             stop = threading.Event()
             errors = []
 
@@ -1051,6 +1054,17 @@ class LiveInput(PynputInteraction):
         app_thread = None
         origin = None
         protect_sync = protect and sync_cursor
+        physical_hover = sync_cursor or window_pos
+
+        def verify_hover(expected):
+            guard()
+            if self.point != expected:
+                raise hard_stop('后台悬停目标已改变，停止输入。')
+            if win32gui.GetForegroundWindow() != foreground:
+                raise hard_stop('前台窗口变化，停止后台点击。')
+            if foreground == self.target and self._any_input_held():
+                raise hard_stop('检测到手动输入，停止后台点击。')
+
         self._click_tol = 0
         try:
             if not background:
@@ -1081,7 +1095,11 @@ class LiveInput(PynputInteraction):
                     self.check()
                 with self._bg_lock():
                     self._post.try_activate(force=True)
-                    self.move(*client)
+                    if physical_hover:
+                        # 只预发消息，等光标或窗口落位后再用 point 触发复读或登记提交。
+                        self._post.move(*client)
+                    else:
+                        self.move(*client)
                 time.sleep(timing.hover)
             # 复核画面和启动鼠标钩子期间也可能开始拖动。等待时必须先解除保护。
             for attempt in range(4):
@@ -1096,13 +1114,7 @@ class LiveInput(PynputInteraction):
                     else:
                         raise hard_stop('鼠标拖动或按住超过两秒，未移动光标。')
                 if background:
-                    guard()
-                    if self.point != client:
-                        raise hard_stop('后台悬停目标已改变，停止输入。')
-                    if win32gui.GetForegroundWindow() != foreground:
-                        raise hard_stop('前台窗口变化，停止后台点击。')
-                    if foreground == self.target and self._any_input_held():
-                        raise hard_stop('检测到手动输入，停止后台点击。')
+                    verify_hover(None if physical_hover else client)
                 self.clickable()
                 if any(item[0] != self.target for item in self.hwnd_window.hwnds):
                     raise hard_stop('存在其他候选窗口，停止 PostMessage 点击。')
@@ -1114,9 +1126,18 @@ class LiveInput(PynputInteraction):
                             sync = self._sync_cursor(client, foreground, origin, active)
                         else:
                             sync = nullcontext()
-                        with sync as align, _post_button(self._post, hovered=background,
-                                                        align_button=align if window_pos else None):
-                            self._post.click(*client, name=action, down_time=timing.hold, move=False)
+                        with sync as align:
+                            if physical_hover:
+                                self.point = client
+                                verify_hover(client)
+                                self.clickable()
+                                if any(item[0] != self.target for item in self.hwnd_window.hwnds):
+                                    raise hard_stop('存在其他候选窗口，停止 PostMessage 点击。')
+                                if active and not active():
+                                    raise hard_stop('鼠标保护已失效，停止后台点击。')
+                            with _post_button(self._post, hovered=background,
+                                              align_button=align if window_pos else None):
+                                self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break
                 except _BusyBeforeMove:
                     if attempt == 3:
@@ -1148,8 +1169,12 @@ class LiveInput(PynputInteraction):
             # 红藤读牌、复核结算仅需移开悬停，不转向，不接管桌面光标。
             guard()
             try:
-                self.move(x, y)
-                time.sleep(.07)
+                if self.window_pos:
+                    with self._bg_lock(), self._sync_window((x, y), win32gui.GetForegroundWindow(), hover_only=True):
+                        time.sleep(.07)
+                else:
+                    self.move(x, y)
+                    time.sleep(.07)
             finally:
                 self.point = None
             guard()

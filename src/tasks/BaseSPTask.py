@@ -1,6 +1,5 @@
 """白银之城任务共用的取画面和页面判断。"""
 from ok import BaseTask
-from ok.task.exceptions import TaskDisabledException
 
 from src.daily_flow import mode_prompt
 from src.daily_flow.modules.reward_ui import HOME, MENU
@@ -12,6 +11,7 @@ def background_clicks(task):
 
 
 def stop_for_camera(task, name):
+    from ok.task.exceptions import TaskDisabledException
     task.log_warning(f'{name}可能需要转视角，后台点击不支持。请在左上角窗口菜单选择「前台键鼠」后重试。',
                      notify=True, screenshot=False)
     raise TaskDisabledException()

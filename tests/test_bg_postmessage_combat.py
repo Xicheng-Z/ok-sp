@@ -369,6 +369,50 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 mock(obj, key, side_effect=AssertionError('WindowPos 不应接管光标'))
         return native
 
+    def test_window_pos_clears_hover_without_click_or_cursor_sync(self):
+        native = self.window_fixture()
+        native.track_motion = True
+        native.center_cursor(0, MagicMock())
+        self.assertEqual(estate_live.win32gui.ClientToScreen(100, (960, 540)), self.cursor)
+        self.assertFalse(any(a[1] in (513, 514) for a, _ in self.sent))
+        self.assertIsNone(native.point)
+        with self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+            native.center_cursor(10, MagicMock())
+
+    def test_window_pos_guard_rejects_changed_page_after_placement(self):
+        native = self.window_fixture()
+        def guard():
+            if native.point is not None:
+                self.assertEqual(estate_live.win32gui.ClientToScreen(100, native.point), self.cursor)
+                raise RuntimeError('悬停后画面变化')
+        with self.assertRaisesRegex(RuntimeError, '悬停后画面变化'):
+            native.click_client('activity_city', (450, 600), guard)
+        self.assertFalse(any(a[1] in (513, 514) for a, _ in self.sent))
+
+    def test_cursor_guard_rejects_changed_page_after_move_and_restores(self):
+        native, post, _, capture = self._make_bg_input()
+        native.sync_cursor = True
+        native.check = native.check_window = MagicMock()
+        native._mouse_held = MagicMock(return_value=False)
+        goal = capture.get_abs_cords.return_value = (450, 600)
+        def guard():
+            if native.point is not None:
+                self.assertEqual(cursor(), goal)
+                raise RuntimeError('悬停后画面变化')
+        with (
+            patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999),
+            patch.object(estate_live.win32process, 'GetWindowThreadProcessId', return_value=(77, 42)),
+            patch.object(estate_live.win32gui, 'ClientToScreen', return_value=goal),
+            patch.object(estate_live.win32gui, 'GetCursorPos', return_value=(30, 40)) as cursor,
+            patch.object(estate_live.win32api, 'SetCursorPos') as restore,
+            patch.object(estate_live.PynputInteraction, 'move', side_effect=lambda *a: setattr(cursor, 'return_value', goal)),
+            patch.object(estate_live.time, 'sleep'),
+            self.assertRaisesRegex(RuntimeError, '悬停后画面变化'),
+        ):
+            native.click_client('training_tab', goal, guard)
+        post.click.assert_not_called()
+        restore.assert_called_once_with((30, 40))
+
     def test_window_pos_centers_on_start_click_and_error_release(self):
         from src.daily_flow.window_lease import acquire_window_lease
         native = self.window_fixture()
