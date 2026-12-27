@@ -23,7 +23,7 @@ class EstateInput(LiveInput):
         x, y = point
         w, h = self.size
         client = round(x*w/1920), round(y*h/1080)
-        background = self.is_background is True
+        background = getattr(self, 'is_background', False) is True
         if not background:
             self._settle_cursor(client, .09)
         if action in (BONUS, INCOME) and self.journal:

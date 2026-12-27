@@ -73,7 +73,9 @@ class 地产前台键鼠(只读):
 
     def foreground_input(self, *, no_steal_focus=False):
         from src.estate_live import LiveInput
-        return self._new_input(LiveInput, no_steal_focus=no_steal_focus)
+        if no_steal_focus:
+            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
+        return self._new_input(LiveInput)
 
     def background_input(self):
         from src.estate_live import LiveInput
@@ -85,6 +87,10 @@ class 地产前台键鼠(只读):
 
 
 class 后台PostMessage(地产前台键鼠):
+    def foreground_input(self, *, no_steal_focus=False):
+        from src.estate_live import LiveInput
+        return self._new_input(LiveInput, no_steal_focus=no_steal_focus)
+
     @staticmethod
     def post_enabled():
         return True
