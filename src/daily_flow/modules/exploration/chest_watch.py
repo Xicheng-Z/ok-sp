@@ -28,16 +28,16 @@ STILL_SHARE = .35  # 总数和三个四分之一画面里，都至少有这么�
 MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 # 位置底边附近和下方、左右这么远以内的地面：至少几块地标，多少须留在原位；最多看几块；自己周围几像素内相像不要紧
 NEAR, MIN_NEAR, NEAR_SHARE, MAX_NEAR, LOOSE = 300, 8, .5, 60, 5
-MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 TILE, MIN_TILES = 30, 6  # 位置内的小格边长；至少几个可靠的小格
-KEPT, SAME_SHARE = .8, .5  # 小格的相关系数达到前者算原样；可靠的小格至少有后者那么多原样
-LOOKS = 2  # 开始变化之前先看几次，挑出可靠的小格
+KEPT, SAME_SHARE = .8, .8  # 小格的相关系数达到前者算原样；可靠的小格至少有后者那么多原样
+LOOKS, LOST_SHARE = 2, 1 / 3  # 开始变化之前先看几次，挑出可靠的小格；去掉的超过后者就不用这个位置
 
 
 @dataclass(frozen=True)
 class Seen:
     still: bool = False  # 镜头与第一张相比没有动
     same: tuple = ()  # 与给出的位置一一对应：还和第一张一样
+    ground: tuple = ()  # 同上：它脚下那一带的地标还在原处
 
 
 def _touch(x, y, size, box, margin=0):
@@ -117,6 +117,7 @@ class Watch:
         self.marks = list(islice((mark for mark in order[:MAX_TRIED] if not _repeats(self.gray, small, *mark)), MAX_PATCHES))
         self.tiles = [self._tiles(i, box) for i, box in enumerate(self.boxes)]
         self.ground = [self._ground(box, small) for box in self.boxes]
+        self.enough = [max(MIN_TILES, len(tiles) - int(LOST_SHARE * len(tiles))) for tiles in self.tiles]
         self.looks, self.last = 0, self.gray
 
     @staticmethod
@@ -158,10 +159,11 @@ class Watch:
         gray = self._read(frame)
         frozen, self.last = np.array_equal(gray, self.last), gray
         if frozen or not self._still(gray):
-            return Seen(False, (False,) * len(self.boxes))
-        same = tuple(self._same(gray, *spot) for spot in zip(self.tiles, self.ground))
+            return Seen(False, *[(False,) * len(self.boxes)] * 2)
+        ground = tuple(self._foot(gray, marks) for marks in self.ground)
+        same = [self._same(gray, *spot) for spot in zip(self.tiles, self.enough)]
         self.looks += 1
-        return Seen(True, same)
+        return Seen(True, tuple(a and b for a, b in zip(same, ground)), ground)
 
     def _find(self, gray, marks):
         """留在原位的地标，以及挪了位置的有几块。其余的找不到：被挡住，或挪得更远。"""
@@ -180,10 +182,14 @@ class Watch:
         return (len(placed) >= max(MIN_PATCHES, STILL_SHARE * len(self.marks)) and held >= MIN_QUARTERS
                 and moved <= MOVED_SHARE * len(placed))
 
-    def _same(self, gray, tiles, ground):
+    def _foot(self, gray, marks):
+        placed, _ = self._find(gray, marks)
+        if self.looks < LOOKS:  # 一开始就被挡着的（角色、特效、路人）不可靠，去掉
+            marks[:] = placed
+        return len(marks) >= MIN_NEAR and len(placed) >= NEAR_SHARE * len(marks)
+
+    def _same(self, gray, tiles, enough):
         kept = [tile for tile in tiles if _match(gray, self._part(self.gray, *tile), *tile, 1)[0] >= KEPT]
-        placed, _ = self._find(gray, ground)
-        if self.looks < LOOKS:  # 一开始就在变或被挡着的（角色、特效、路人）不可靠，去掉
-            tiles[:], ground[:] = kept, placed
-        return (len(tiles) >= MIN_TILES and len(kept) >= SAME_SHARE * len(tiles)
-                and len(ground) >= MIN_NEAR and len(placed) >= NEAR_SHARE * len(ground))
+        if self.looks < LOOKS:
+            tiles[:] = kept
+        return len(tiles) >= enough and len(kept) >= SAME_SHARE * len(tiles)
