@@ -30,7 +30,7 @@ PIVOT_GAP = 3.0         # 转动中心与圆心最多相差几个像素
 AGREE_MIN = 0.25        # 小地图内的吻合程度下限
 TURN_SEEN = 20.0        # 上方方向变化超过它才算地图在转
 STILL = 2.0             # 上方始终在正北的允许偏差
-NORTH_SHARE = 0.8       # 至少多大比例的画面上方为正北，才考虑地图不转
+SEEN_SHARE = 0.7        # 至少多大比例的画面与地图对上，才能断定地图不转
 WALKED = 0.5            # 地图不转时，至少要走出半径的几成，才采信圆心和半径
 WINDOW = 9
 ONE_ZOOM = '录像中小地图的缩放变了：请保持同一个缩放重录，或用 --start、--end 只选一段'
@@ -286,20 +286,22 @@ def _blend(samples):
             for i in range(0, len(samples) - BLEND + 1, 2)]
 
 
-def calibrate(samples, ground, features=None, camera_turned=False):
+def calibrate(samples, ground, features=None, turned_both=False):
     """samples 为 [(时间, 灰度裁图)]，裁图大小相同、在画面中的位置相同。
 
-    camera_turned 由录像的人确认镜头转过一整圈。程序看不出镜头转没转，没有确认时不断定「地图不转」。"""
+    turned_both 由录像的人确认：镜头转过一整圈，角色也朝过明显不同的方向。地图可能随镜头转，也可能随角色转，
+    程序看不出两者转没转；没有确认时不断定「地图不转」，看到地图转过时确认也不算数。"""
     everything = list(samples)
     result = Result(frames=len(everything))
     notes = result.notes
     features = features or FeatureMap(ground)
     samples, views, found = _views(features, everything)
+    blended = False
     if len(views) < max(MIN_FRAMES, len(samples) / 4):
         # 小地图透出场景时，转镜头让场景变化而地图不动，平均后场景变淡。地图会转或在走动时平均只会变糊，对不上。
-        blended = _views(features, _blend(everything))
-        if len(blended[1]) >= max(MIN_FRAMES, len(blended[0]) / 4):
-            samples, views, found = blended
+        averaged = _views(features, _blend(everything))
+        if len(averaged[1]) >= max(MIN_FRAMES, len(averaged[0]) / 4):
+            blended, (samples, views, found) = True, averaged
             notes['平均'] = f'单帧对不上，改用每 {BLEND} 帧平均；小地图可能半透明'
     result.matched = len(views)
     notes['画面'] = f'抽取 {len(samples)} 帧，{len(views)} 帧与地图对上，每帧一致的特征点中位数 ' \
@@ -353,32 +355,39 @@ def calibrate(samples, ground, features=None, camera_turned=False):
         result.missing.append('比例测不准：请录原始画质，录像中不要改变地图缩放')
 
     turned = max(angle_diff(a.rotation, b.rotation) for a in views for b in views)
-    north = [v for v in views if angle_diff(v.rotation, 0) <= STILL]
     walked = max(hypot(*(a.at((x, y)) - b.at((x, y)))) for a in views for b in views) / scale
     pivots = _pivots(views)
     near = [p for p in pivots if hypot(p[0] - x, p[1] - y) <= PIVOT_GAP]
-    if len(north) >= NORTH_SHARE * len(views):
-        notes['转动'] = f'{len(north)}/{len(views)} 帧上方为正北'
-        if camera_turned:
-            result.rotates = False
-            notes['转动'] += '，录像的人确认镜头转过一整圈，所以地图不转；圆心即玩家位置是假设，请用大地图核对'
-        else:
-            notes['转动'] += '；程序看不出镜头转没转，不断定地图不转'
-            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈。如果录像里确实已经转过一整圈，请加 --camera-turned 再运行')
+    # 先看有没有转过的证据：只要转过，多少画面朝北都不能说明地图不转。
+    others = [v for v in found if angle_diff(v.rotation, 0) > STILL]  # 比例不合而剔除的画面也算
+    if turned >= TURN_SEEN and len(near) >= 3 and len(near) >= len(pivots) / 2:
+        located, result.rotates = True, True
+        notes['转动'] = (f'上方方向最多相差 {turned:.0f} 度；{len(pivots)} 组转动中有 {len(near)} 组的中心'
+                        f'与圆心相差不超过 {PIVOT_GAP:.0f} 像素，地图会转')
+    elif others:
+        # 误配的帧方向也会乱变，所以这里既不断定会转，也不断定不转。
+        located = False
+        notes['转动'] = (f'{len(others)} 帧上方不是正北，最多相差 {turned:.0f} 度；{len(pivots)} 组转动中有 {len(near)} 组的中心'
+                        f'与圆心相差不超过 {PIVOT_GAP:.0f} 像素，不足以判断是否会转，圆心也未得到核对')
+        result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
+                              '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
+    else:
         located = walked >= radius * WALKED  # 画面内容没有变化时，边缘处的地图纹理会让圆偏移
         if not located:
             notes['形状'] += '；画面内容变化太少，圆心和半径不采信，请走动一段再录'
             result.missing.append('走动需要更多：请向前多走几秒')
-    else:
-        notes['转动'] = (f'上方方向最多相差 {turned:.0f} 度；{len(pivots)} 组转动中有 {len(near)} 组的中心'
-                        f'与圆心相差不超过 {PIVOT_GAP:.0f} 像素')
-        # 误配的帧方向也会乱变，所以还须原地转动的中心与圆心相符，才算地图在转。
-        located = turned >= TURN_SEEN and len(near) >= 3 and len(near) >= len(pivots) / 2
-        result.rotates = True if located else None
-        if not located:
-            notes['转动'] += '，不足以判断是否会转，圆心也未得到核对'
-            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
-                                  '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
+        notes['转动'] = f'{len(views)} 帧上方都是正北'
+        if not turned_both:
+            notes['转动'] += '；程序看不出镜头和角色转没转，不断定地图不转'
+            result.missing.append('镜头需要转更多：请站着不动把镜头慢慢转一整圈，再让角色往回跑几秒。'
+                                  '如果录像里这两样都已经做到，请加 --turned-both 再运行')
+        elif blended or len(found) < SEEN_SHARE * len(samples):
+            # 转过的画面可能恰好是没对上的那些；平均后的画面本来就只剩没转的。
+            notes['转动'] += '；但没对上的画面较多，其中可能有转过的，不断定地图不转'
+            result.missing.append('对上的画面不够多，不能断定地图不转：请到四周有房子的室外街道重录')
+        else:
+            result.rotates = False
+            notes['转动'] += '，录像的人确认镜头和角色都转过，所以地图不转；圆心即玩家位置是假设，请用大地图核对'
     if located:
         result.center, (result.outer, result.inner) = result.guess[:2], result.guess[2:]
     if result.complete:

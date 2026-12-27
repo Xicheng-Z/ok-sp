@@ -213,6 +213,67 @@ class MatcherTest(unittest.TestCase):
                       np.random.default_rng(102))
         self.assertEqual(Matcher(ground, spec).locate(crop).reason, 'ambiguous')
 
+    def test_player_at_the_border_is_not_taken_for_a_similar_place(self):
+        # 圆形区域伸出地图，真实位置不能给出；地图内另有一处很像。原来会确认那一处。
+        def scene(spec, u, v, seed, outside):
+            ground, r = synthetic_map(seed, 620, 500), 78
+            ground[:, :170 if u > 310 else 0] = 90  # 部分边缘是水面，比较时会跳过
+            ground[:170 if v > 250 else 0] = 90
+            wide = cv2.copyMakeBorder(ground, 160, 160, 160, 160, outside, value=70)
+            here = wide[v + 160 - r:v + 160 + r, u + 160 - r:u + 160 + r].astype(np.float32)
+            x, y = (400, 340) if u < 310 and v < 250 or v == 0 else (190, 160)
+            ground[y - r:y + r, x - r:x + r] = here * .85 + ground[y - r:y + r, x - r:x + r] * .15
+            wide[160:660, 160:780] = ground
+            return ground, render(wide, spec, (u + 160, v + 160, 70.0 if spec.rotates else 0.0),
+                                  Look(icons=2, noise=4), np.random.default_rng(seed)), (x, y)
+        places = ((45, 230), (575, 260), (300, 40), (330, 465), (50, 50), (580, 455), (0, 240), (630, 270), (300, -14), (300, -28), (50, 300))
+        for spec in (FIXED, TURNING):
+            for i, (u, v) in enumerate(places):
+                ground, crop, rival = scene(spec, u, v, 30 + i, (cv2.BORDER_REFLECT, cv2.BORDER_CONSTANT)[i % 2 if i < 7 else 0])
+                matcher = Matcher(ground, spec)
+                with self.subTest(rotates=spec.rotates, place=(u, v)):
+                    with patch.object(matcher, '_border_rival', return_value=False):
+                        self.near(matcher.locate(crop), rival, 3)  # 没有这条规则时会误认
+                    match = matcher.locate(crop)
+                    self.assertEqual((match.reason, match.rotation is None), ('ambiguous', spec.rotates))
+                    if (u, v) == (50, 300):  # 已锁定在相似的那一处、只查附近时同样要发现
+                        with patch.object(matcher, '_border_rival', return_value=False):
+                            self.near(matcher.locate(crop, rival, 20), rival, 3)
+                        self.assertEqual(matcher.locate(crop, rival, 20).reason, 'ambiguous')
+
+    def test_border_rival_limits(self):
+        # 初筛、粗比、细比的分数与同一块画面在接受位置上的分数，决定是否算相似。
+        matcher, spot = Matcher(self.ground, FIXED), (30.0, 300.0)
+        for scout, coarse, fine, same, rival in ((.5, .5, .72, .7, True), (.5, .5, .66, .7, True), (.5, .5, .64, .7, False),
+                                                 (.36, .5, .7, .6, True), (.34, .5, .7, .6, False), (.5, .46, .7, .6, True),
+                                                 (.5, .44, .7, .6, False), (.9, .71, .9, .9, True), (.9, .69, .9, .9, False)):
+            with self.subTest(scout=scout, coarse=coarse, fine=fine, same=same), \
+                    patch.object(matcher, '_partial', side_effect=[[(v, spot, 0.0)] for v in (scout, coarse, fine)]), \
+                    patch.object(matcher, '_same_part', return_value=same):
+                self.assertIs(matcher._border_rival(None, (400, 300), 0.0, None, None), rival)
+
+    def test_ordinary_places_near_the_border_are_still_found(self):
+        rng = np.random.default_rng(12)
+        for spec in (FIXED, TURNING):
+            matcher = Matcher(self.ground, spec)
+            for place in ((82, 300), (940, 420), (500, 84), (610, 684), (84, 86), (512, 384)):
+                with self.subTest(rotates=spec.rotates, place=place):
+                    crop = render(self.ground, spec, (*place, 200.0 if spec.rotates else 0.0), rng=rng)
+                    self.near(matcher.locate(crop), place)
+
+    def test_border_comparison_uses_the_same_part_of_the_picture(self):
+        # 画面左半来自 (400, 300)，右半是别处。边缘位置只露出左半（或转过来后的左半）时，只拿左半比较。
+        crop = render(self.ground, TURNING, (400, 300, 0), Look(noise=0, icons=0)).astype(np.float32)
+        other = render(self.ground, TURNING, (700, 500, 0), Look(noise=0, icons=0)).astype(np.float32)
+        middle = crop.shape[1] // 2
+        crop[:, middle:] = other[:, middle:]
+        matcher = Matcher(self.ground, TURNING)
+        # 圆心在右边界、朝向 0：地图内是左半。朝向 90：画面左方对应地图上方，圆心在下边界时地图内是左半。
+        for spot, turn in (((1024.0, 300.0), 0.0), ((400.0, 768.0), 90.0), ((0.0, 300.0), 180.0), ((400.0, 0.0), 270.0)):
+            self.assertGreater(matcher._same_part(crop, (400, 300), 0.0, spot, turn), .95, (spot, turn))
+        for spot, turn in (((0.0, 300.0), 0.0), ((400.0, 0.0), 90.0)):
+            self.assertLess(matcher._same_part(crop, (400, 300), 0.0, spot, turn), .4, (spot, turn))
+
     def test_minimap_covering_almost_the_whole_map(self):
         for size, scale, outer in ((256, 1, 124), (300, 4, 36)):
             ground, spec = synthetic_map(3, size, size), MinimapSpec(scale, outer, 5, False)

@@ -72,8 +72,8 @@ class CalibrateTest(unittest.TestCase):
             return found[key]
         cls.features.view = once
 
-    def measure(self, camera_turned=False, **kw):
-        return cal.calibrate(recording(self.ground, **kw), self.ground, self.features, camera_turned)
+    def measure(self, turned_both=False, **kw):
+        return cal.calibrate(recording(self.ground, **kw), self.ground, self.features, turned_both)
 
     def check(self, result, center, outer, scale, rotates):
         self.assertTrue(result.complete, result.notes)
@@ -96,7 +96,8 @@ class CalibrateTest(unittest.TestCase):
         samples = list(recording(self.ground, rotates=False, opacity=.6, walk=False, frames=30))
         single, real = {crop.tobytes() for _, crop in samples}, self.features.view
         with patch.object(self.features, 'view', lambda t, c: None if c.tobytes() in single else real(t, c)):
-            result = cal.calibrate(samples, self.ground, self.features)
+            result = cal.calibrate(samples, self.ground, self.features, turned_both=True)
+        self.assertIsNone(result.rotates)  # 平均后只剩没转的画面，确认也不算数
         self.assertIn('半透明', result.notes['平均'])
         self.assertLess(abs(result.scale / 1.2 - 1), .015)
         self.assertIsNone(result.center)  # 站着不动时圆心没有得到核对
@@ -134,9 +135,10 @@ class CalibrateTest(unittest.TestCase):
         result = cal.calibrate(samples, self.ground, self.features)
         self.assertEqual((result.rotates, result.complete), (None, False))
         self.assertIsNotNone(result.center)
-        self.assertIn('--camera-turned', result.missing[0])
+        self.assertIn('--turned-both', result.missing[0])
+        self.assertIn('角色往回跑', result.missing[0])  # 地图也可能随角色转，只转镜头不够
         self.assertNotIn('next', explore_replay.calibrated(result, (0, 0)))
-        self.assertIs(cal.calibrate(samples, self.ground, self.features, camera_turned=True).rotates, False)
+        self.assertIs(cal.calibrate(samples, self.ground, self.features, turned_both=True).rotates, False)
         # 地图确实转过时，确认与否都不影响结论。
         self.assertIs(self.measure(True).rotates, True)
 
@@ -159,19 +161,40 @@ class CalibrateTest(unittest.TestCase):
         with patch.object(cal, '_shape', return_value=(131, 112, 78, 2, .9, 0, 10)):
             self.assertEqual(self.measure().inner, 6)
 
-    def test_a_few_mismatched_frames_do_not_make_the_map_turn(self):
+    def test_seen_turning_beats_a_north_majority_and_the_confirmation(self):
+        # 多数画面朝北，但地图确实转过：确认镜头和角色都转过也不能改成「不转」。
+        still = [(t, c) for t, c in recording(self.ground, turn=False, walk=False, facing=0.0, frames=6)]
+        turning = [(t + 1.2, c) for t, c in recording(self.ground, walk=False, facing=20.0, frames=8)][:4]
+        north = [(t + 2, c) for t, c in recording(self.ground, turn=False, facing=0.0, frames=18)]
+        for confirmed in (False, True):
+            result = cal.calibrate(still + turning + north[3:], self.ground, self.features, confirmed)
+            self.assertIs(result.rotates, True, result.notes)
+        # 只有一帧转过，不足以断定会转，更不能断定不转。
+        result = cal.calibrate(still + turning[:1] + north[3:], self.ground, self.features, True)
+        self.assertEqual((result.rotates, result.complete), (None, False), result.notes)
+        self.assertIn('不是正北', result.notes['转动'])
+
+    def test_turned_frames_dropped_for_their_scale_still_count(self):
         steady = self.features.view
 
-        def noisy(stamp, crop):
+        def odd(stamp, crop):  # 两帧上方不朝北，比例也与多数不同
             view = steady(stamp, crop)
-            if view is None or int(stamp * 5) % 8:
+            if view is None or int(round(stamp * 5)) % 11:
                 return view
-            turn = np.array([[0., -1.], [1., 0.]]) @ view.matrix[:, :2]
+            turn = 1.5 * np.array([[0., -1.], [1., 0.]]) @ view.matrix[:, :2]
             return cal.View(stamp, crop, np.hstack([turn, view.matrix[:, 2:]]), view.inliers, view.points)
-        with patch.object(self.features, 'view', noisy):
-            self.assertIs(self.measure(True, rotates=False).rotates, False)
-        with patch.object(self.features, 'view', noisy), patch.object(cal, 'NORTH_SHARE', 1.0):
-            self.assertIsNone(self.measure(True, rotates=False).rotates)
+        with patch.object(self.features, 'view', odd):
+            result = self.measure(True, rotates=False)
+        self.assertIsNotNone(result.scale)
+        self.assertEqual((result.rotates, result.complete), (None, False))
+
+    def test_not_turning_needs_enough_matched_frames(self):
+        # 转过的画面可能恰好是没对上的那些。
+        samples = list(recording(self.ground, rotates=False))
+        noise = np.random.default_rng(8).integers(0, 255, (BOX, BOX), np.uint8)
+        lost = [(t, noise if i % 5 < 2 else crop) for i, (t, crop) in enumerate(samples)]
+        self.assertIsNone(cal.calibrate(lost, self.ground, self.features, turned_both=True).rotates)
+        self.assertIs(cal.calibrate(samples, self.ground, self.features, turned_both=True).rotates, False)
 
     def test_too_little_turning_says_what_to_record(self):
         # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。
@@ -361,18 +384,18 @@ class CalibrateToolTest(unittest.TestCase):
         self.assertNotIn(self.tmp.name, out)
 
     def test_full_turn_counts_only_when_the_player_confirms_it(self):
-        """「镜头转过一整圈」只能来自命令行选项，不加时不得当作已确认。"""
+        """「镜头和角色都转过」只能来自命令行选项，不加时不得当作已确认。"""
         folder = self.tmp / 'frames'
         folder.mkdir()
         (folder / '000.png').write_bytes(cv2.imencode('.png', np.zeros((1080, 1920, 3), np.uint8))[1].tobytes())
         args = ('calibrate', folder, '--pack', write_pack(self.tmp), '--fps', 5, '--near', 300, 300)
-        for extra, confirmed in (((), False), (('--camera-turned',), True)):
+        for extra, confirmed in (((), False), (('--turned-both',), True)):
             with self.subTest(extra=extra), \
                     patch.object(explore_replay.packs, 'load_ground', return_value=synthetic_map(1)), \
                     patch.object(explore_replay.calibrate, 'calibrate',
                                  side_effect=explore_replay.ReplayError('到此为止')) as measure:
                 self.assertEqual(self.call(*args, *extra)[0], 2)
-                self.assertIs(measure.call_args.kwargs['camera_turned'], confirmed)
+                self.assertIs(measure.call_args.kwargs['turned_both'], confirmed)
 
     def test_bad_position_is_reported(self):
         frames = [(i, i / 10, np.zeros((1080, 1920, 3), np.uint8)) for i in range(5)]
