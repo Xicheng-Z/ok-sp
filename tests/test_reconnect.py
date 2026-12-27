@@ -10,7 +10,7 @@ import numpy as np
 
 from src.daily_flow import activities, failure
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import coffee
+from src.daily_flow.modules import coffee, vine_wait
 from src.daily_flow.reconnect import is_reconnecting
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from src.resolution import normalize_frame
@@ -193,7 +193,7 @@ class NetworkTests(unittest.TestCase):
                         when = lambda: g.screen == 'shop' and {
                             '商店': g.reads == 0, '购买后': bool(g.sales),
                             '下一回合': g.native.point is not None}[phase]
-                        with self.interrupt_read(g, when, duration):
+                        with self.interrupt_read(g, when, duration), patch.object(vine_wait, 'monotonic', new=lambda: g.now):
                             self.assertIn('确认提示', g.run())
                         self.assertEqual([key for _, key in g.inputs],
                                          ['activity_round', 'vine_upgrade', 'activity_shop', 'activity_round'])

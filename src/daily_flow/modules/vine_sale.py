@@ -7,6 +7,7 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine import market
 from src.daily_flow.modules.vine_shop_goods import stock
+from src.daily_flow.modules.vine_wait import shop_frames
 
 # 左侧列表及弹层布局参考 silverpalace-auto/es_shop.py @ 4adeadae3c44
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
@@ -20,7 +21,8 @@ class Sale:
 
 
 def _core(text):
-    # 成长卡的实时数字会随打法变化，不把数字差当成两种卡。
+    # 货架上的「普通」不是效果，成长卡的实时数字也会变。
+    text = text.removeprefix('普通').replace('×', 'x')
     return re.sub(r'\d|[^\w\u4e00-\u9fff]', '', re.split(r'(?:宿命|恐惧|狡猾|愉悦|怵悦)[:：]', text)[0])
 
 
@@ -35,11 +37,15 @@ def same_description(text, card, held):
     return best >= .88 and best - max(rivals, default=0.) >= .08
 
 
+def _buttons(frame, task, row):
+    return task.ocr(frame=frame[:, :, :3], x=482/1920, y=(row-27)/1080,
+                    to_x=545/1920, to_y=(row+27)/1080, threshold=.86)
+
+
 def read_sale(frame, task, row, card, held, expected):
     if getattr(frame,'shape',())[:2] != (1080,1920):
         return None
-    boxes = task.ocr(frame=frame[:, :, :3], x=482/1920, y=(row-27)/1080,
-                     to_x=545/1920, to_y=(row+27)/1080, threshold=.86)
+    boxes = _buttons(frame, task, row)
     if len(boxes or ()) != 1 or boxes[0].name.strip() not in ('出售','卖出'):
         return None
     box = boxes[0]
@@ -58,8 +64,41 @@ def read_sale(frame, task, row, card, held, expected):
     return Sale((cx,cy),expected)
 
 
+class _SaleChanged(Exception):
+    """悬停后读数变了，还没按下出售。"""
+
+
+def _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original, note='没看清出售弹层，这次不卖'):
+    def close_guard():
+        check_input()
+        if not unchanged(*sample()):
+            raise RuntimeError('未确认回到商店，未出售')
+        check_input()
+
+    # 两列货架中间是空白。只点一次，不用可能退出商店的返回键。
+    native.click_client('vine_close_sale', (960, 540), close_guard)
+    # 出售弹层不一定挡住标题，按钮没认出来也不代表已经关了。
+    area = 428, row-27, 637, row+200
+    background = _read(original, task, *area)
+    if not any(background):
+        raise RuntimeError('未确认回到商店，未出售')
+    restored = 0
+    for frame, hit, _ in shop_frames(task, sample, 3):
+        if (unchanged(frame, hit) and not any(b.name.strip() in ('出售', '卖出')
+                                              for b in _buttons(frame, task, row) or ())
+                and _read(frame, task, *area) == background
+                and all_offers(frame, task, hit, include_full=True)):
+            restored += 1
+            if restored == 2:
+                task.info_set('出售知情者', note)
+                return
+        else:
+            restored = 0
+    raise RuntimeError('未确认回到商店，未出售')
+
+
 def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_offers,shop,clues,refund):
-    """只开一个已核验格。售价与文字多帧一致才允许一次写入。"""
+    """只开一个已核验格。每次点出售前重新核对售价与文字。"""
     capacity, before = offer.capacity, offer.clues
     if (type(index) is not int or not 0 <= index < len(held)
             or not 1 <= refund <= 9 or capacity != len(held) or capacity > 6):
@@ -82,10 +121,14 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
             raise RuntimeError('红藤自动卖卡已关闭')
     def sample():
         check()
-        return read()
-    def source():
-        frame,hit=sample()
-        if not shop(frame,hit) or stock(frame,task,'white') != stock_before or clues(frame,task)!=before:
+        result = read()
+        check()
+        return result
+    def unchanged(frame, hit):
+        return (frame is not None and shop(frame, hit)
+                and stock(frame, task, 'white') == stock_before and clues(frame, task) == before)
+    def source(frame, hit):
+        if not unchanged(frame, hit):
             return None
         if not any(offer.matches(a) for a in all_offers(frame,task,hit,include_full=True)):
             return None
@@ -96,53 +139,80 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
     if not enabled():
         return None
     journal.assert_clear()
-    row=source()
-    if row is None or source()!=row:
+    original, hit = sample()
+    row = source(original, hit)
+    if row is None or source(*sample()) != row:
         return None
     def open_guard():
         check_input()
-        if getattr(native,'point',None) is not None and source()!=row:
+        if getattr(native,'point',None) is not None and source(*sample()) != row:
             raise RuntimeError('知情者槽位、余额或替换商品已变化')
     native.click_client('vine_inspect_knower',(340,row),open_guard)
-    task.sleep(.35)
-    def proposal():
-        frame,hit=sample()
-        if stock(frame,task,'white')!=stock_before or clues(frame,task)!=before:
-            return None
-        return read_sale(frame,task,row,card,held,refund)
-    proposed=proposal()
-    if proposed is None or proposal()!=proposed:
-        raise RuntimeError('出售弹层的名称、效果或售价未复核，未出售')
+    def proposal(frame, hit):
+        check_input()
+        if unchanged(frame, hit):
+            return read_sale(frame, task, row, card, held, refund)
+
     plan=ActionPlan('vine','shop_sell','shop','vine_sell',
                     f"出售{card['name']}；库存 {capacity} → {capacity-1}，线索 {before} → {before+refund}",
                     mutating=True)
-    token=None
     def sale_guard():
         nonlocal token
         check_input()
         if getattr(native,'point',None) is None:
             return
-        if proposal()!=proposed:
-            raise RuntimeError('出售目标最后复核不符，未出售')
+        if proposal(*sample()) != proposed:
+            if token:
+                raise RuntimeError('出售目标最后复核不符，未出售')
+            raise _SaleChanged
         check_input()
-        token=journal.begin(plan)
+        if not token:
+            token=journal.begin(plan)
         if not token:
             raise RuntimeError('无法记录出售，未提交')
-    try:
-        native.click_client('vine_sell',proposed.point,sale_guard)
-        if not token:
-            raise RuntimeError('出售派发边界未记录')
-        hits=0
-        for _ in range(15):
-            task.sleep(.20)
-            frame,hit=sample()
-            paid=shop(frame,hit) and stock(frame,task,'white')==(capacity-1,capacity) and clues(frame,task)==before+refund
-            hits=hits+1 if paid else 0
-            if hits==2:
-                journal.confirm(token,plan.expected_effect)
-                return before+refund
-        raise RuntimeError('未确认库存和退款')
-    except Exception as exc:
-        if token:
-            journal.mark_uncertain(token,'红藤出售待核：'+type(exc).__name__)
-        raise
+    for attempt in range(2):
+        proposed = None
+        for frame, hit, _ in shop_frames(task, sample, 3):
+            current = proposal(frame, hit)
+            if current is not None and current == proposed:
+                break
+            proposed = current
+        else:
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
+
+        token = None
+        try:
+            native.click_client('vine_sell', proposed.point, sale_guard)
+            if not token:
+                raise RuntimeError('出售派发边界未记录')
+            hits = 0
+            same = True
+            for frame, hit, long_enough in shop_frames(task, sample):
+                visible = frame is not None and shop(frame, hit)
+                inventory = stock(frame, task, 'white') if visible else None
+                balance = clues(frame, task) if visible else None
+                paid = inventory == (capacity-1, capacity) and balance == before+refund
+                hits = hits+1 if paid else 0
+                if hits == 2:
+                    check()
+                    journal.confirm(token, plan.expected_effect)
+                    return before+refund
+                same = (same and inventory == stock_before and balance == before
+                        and read_sale(frame, task, row, card, held, refund) == proposed)
+                if same and long_enough:
+                    check()
+                    journal.confirm(token, '出售未生效，出售弹层、库存和秘密线索未变')
+                    break
+            else:
+                raise RuntimeError('未确认库存和退款')
+        except _SaleChanged:
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
+        except Exception as exc:
+            if token:
+                journal.mark_uncertain(token, '红藤出售待核：'+type(exc).__name__)
+            raise
+        # 原弹层仍在，不再点知情者格。补点前复核原商品和槽位。
+        journal.assert_clear()
+        if attempt == 0 and source(*sample()) != row:
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
+    return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original, '出售两次都没点上，这次不卖')

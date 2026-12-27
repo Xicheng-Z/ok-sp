@@ -60,7 +60,8 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None
     if ((hit('hud_h',310,25,365,88,.80) or bright_key and bright_key())
-            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_j',38,134,108,220,.81)
+            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_tab',1780,966,1895,1027,.80)    # 骑着马时高一格
+                 or hit('hud_j',38,134,108,220,.81)
                  or tab_key and tab_key())
             and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
         return 'world', None
