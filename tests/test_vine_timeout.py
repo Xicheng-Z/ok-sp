@@ -672,7 +672,7 @@ class LimitReportTests(StateCase):
         self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
 
     def test_limit_after_a_claim_click_stays_uncertain(self):
-        before = vine_reward.Reward('ready', '竞秘失败', 50, (1306, 989))
+        before = vine_reward.Reward('ready', '竞秘失败', 50, 300, (1306, 989))
         game = Script([(ROUND, 0.), (LOST, 1.)])
         real = game.native.click_client
 

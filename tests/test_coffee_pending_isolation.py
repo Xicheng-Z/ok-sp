@@ -195,7 +195,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         self.assertIn('咖啡工坊领奖', str(err.exception))
         paid_native.click_client.assert_not_called()
         # 直接调用 claim_once 同样被锁定，绝不点击
-        ready = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)
+        ready = coffee_reward.Reward('ready', 260, 300, 20, (1298, 988), 0)
         with self.assertRaises(PendingOperationError):
             coffee_reward.claim_once(paid_task, paid_native, NS(assert_valid=Mock()),
                                      journal, lambda: ready, Mock(), 20)
@@ -261,8 +261,8 @@ class CoffeePendingIsolationTests(unittest.TestCase):
     def test_coffee_claim_post_submit_obstruction_only_rereads_and_never_reclicks(self):
         """咖啡领奖点击后遇到短暂遮挡，只读新帧核验到账（2 秒×最多 3 次），绝不重发点击。"""
         journal = ActionJournal(self.root_path, self.legacy_estate)
-        ready = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)
-        paid = coffee_reward.Reward('paid', 240, 0, None, 20000)
+        ready = coffee_reward.Reward('ready', 260, 300, 20, (1298, 988), 0)
+        paid = coffee_reward.Reward('paid', 240, 300, 0, None, 20000)
         sleeps = []
         task = NS(config={'领取次数': 1}, sleep=lambda s: sleeps.append(s), info_set=Mock())
         native = Mock()

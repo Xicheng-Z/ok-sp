@@ -5,6 +5,7 @@ from src.daily_flow import reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.idle_balance import Balance
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.key_vision import hud_key
 from src.daily_flow.modules import vine_rules
@@ -948,11 +949,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
                 if idle_clear:
                     energy = reward.balance(frame, task)
-                    if energy is not None and energy < reward.COST and state.get('layout') in ('two', 'three'):
-                        task.info_set('剩余空闲行程', f'{energy}/300')
+                    if energy is not None and energy.amount < reward.COST and state.get('layout') in ('two', 'three'):
+                        task.info_set('剩余空闲行程', str(energy))
                         end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard, skip_energy=energy)
                         return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
-                                f'剩余 {energy}/300，{end}')
+                                f'剩余 {energy}，{end}')
                 budget = (count-completed) * reward.COST
                 # 红藤：已提交待核验时补上此前的已核验数，不把本笔计为零消耗（#66）。
                 uncertain = reward.RewardUncertain if mode == 'vine' else ()
@@ -978,7 +979,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     energy = task._coffee_last_energy
                     end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard, skip_energy=energy, spare=True)
                     return (f'已核验领取 {claimed()}，消耗 {spent} 点空闲行程；{cost.text}，这一份没有领；'
-                            f'剩余 {energy}/300，{end}')
+                            f'剩余 {energy}，{end}')
                 if not cost or (mode == 'vine' and (cost != shares*reward.COST or shares > count-completed)):
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {claimed()}，'
@@ -995,11 +996,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 unread_claims += unread_amount
                 if idle_clear:
                     idle_after_energy = getattr(task, '_coffee_last_energy', None)
-                    if type(idle_after_energy) is not int or not 0 <= idle_after_energy <= 300:
+                    if not isinstance(idle_after_energy, Balance):
                         return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
                                 '未读到剩余空闲行程，已停止')
-                    task.info_set('剩余空闲行程', f'{idle_after_energy}/300')
-                    idle_finished = idle_after_energy < reward.COST or completed == count
+                    task.info_set('剩余空闲行程', str(idle_after_energy))
+                    idle_finished = idle_after_energy.amount < reward.COST or completed == count
                 if shared is not None and completed < count and not idle_finished:
                     # 再开一局仍领同一档：付不起就不开。
                     price = cost if mode == 'coffee' else reward.COST
@@ -1455,7 +1456,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard)
                     more = f'{shared_end}，不再开下一局；' if shared_end else ''
                     return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；{more}'
-                            f'剩余 {idle_after_energy}/300，{end}')
+                            f'剩余 {idle_after_energy}，{end}')
                 if mode == 'vine':
                     task.vine_hand_count = None
                     task.vine_paid_receipt = False

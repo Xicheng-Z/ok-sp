@@ -624,7 +624,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(CombatTask, 'ActionJournal', self._journal))
         self.enterContext(patch.object(reward, 'popup', lambda frame, task: 'energy' in frame))
         self.enterContext(patch.object(reward, '_text', lambda frame, task, box: frame.get(box, '')))
-        self.enterContext(patch.object(reward, 'energy', lambda frame, task: 180 if 'energy' in frame else None))
+        self.enterContext(patch.object(reward, 'energy', lambda frame, task: reward.parse_balance(frame.get('energy', ''))))
         hotel.sleep = MagicMock()
         clicks, costs = [], []
 
@@ -690,8 +690,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         def first(extra):
             extras.notify_started(extra)
-            ready = coffee.Reward('ready', 100, 20, (1298, 990), 0)
-            paid = coffee.Reward('paid', 80, 0, None, 20000)
+            ready = coffee.Reward('ready', 100, 300, 20, (1298, 990), 0)
+            paid = coffee.Reward('paid', 80, 300, 0, None, 20000)
             read = MagicMock(side_effect=[ready]*3 + [paid]*2)
             coffee.claim_once(extra, native, lease, self._journal(), read, task.check_runtime, 20)
             extra.outcome = ending(Kind.FINISHED)
@@ -700,7 +700,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             raise FinishedException()
 
         def second(extra):
-            paid = vine.Reward('paid', '竞秘胜利', 70, shares=2)
+            paid = vine.Reward('paid', '竞秘胜利', 70, 300, shares=2)
             read = MagicMock(side_effect=[preview(3)]*3 + [preview(2)]*2 + [paid]*2)
             vine.claim_once(extra, native, lease, self._journal().for_module('vine'),
                             read, task.check_runtime, 15)

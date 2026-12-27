@@ -267,7 +267,7 @@ class DailyPlanExecutorTests(TestCase):
             before = self.task.config.copy()
             game = PlanGame(150)
             def session(*args, settings, **kwargs):
-                return SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance),
+                return SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance, energy_cap=240),
                                        guard=settings, turn_probe=None, measure_turn=None)
 
             def execute(*args, target, charge_limit, reserve, **kwargs):
@@ -292,7 +292,7 @@ class DailyPlanExecutorTests(TestCase):
         self.task.config.update({cp.GOAL: True, tr.energy_refill.LIMIT: 2,
                                  reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 30})
         self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
-        session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=30),
+        session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=30, energy_cap=240),
                                   guard=lambda: None, turn_probe=None, measure_turn=None)
         with acquire_window_lease() as lease, patch.object(tr, 'open_session', return_value=session), \
                 patch.object(daily_training.training_goal, 'choose', return_value='纯化实验'), \
@@ -321,7 +321,7 @@ class DailyPlanExecutorTests(TestCase):
                                      reward_budget.ENERGY_LIMIT: shared or 0})
             self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
             game = PlanGame(balance)
-            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance),
+            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance, energy_cap=240),
                                       guard=lambda: None, turn_probe=None, measure_turn=None)
 
             def refill(*args):
@@ -352,7 +352,7 @@ class DailyPlanExecutorTests(TestCase):
                 (cp.MODE_ALL, 30, dict(direct_only=True, auto_rate=True, all_plan_targets=targets), 3),
                 (cp.MODE_COUNT, None, dict(direct_only=True, charge_limits=(30, 30, 30)), 0)):
             self.task.config[cp.TRAIN_MODE_KEY] = mode
-            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=balance),
+            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=balance, energy_cap=240),
                                       guard=lambda: None, turn_probe=None, measure_turn=None)
             with self.subTest(mode=mode, options=options), patch.object(tr, 'open_session', return_value=session), \
                     patch.object(tr.energy_refill, 'monotonic', side_effect=range(10)), \

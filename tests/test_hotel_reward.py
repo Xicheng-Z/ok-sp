@@ -81,6 +81,12 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.pressed, [('hotel_'+name, (x, 760))])
                 self.assertFalse(self.journal.has_pending())
 
+    def test_changed_cap_is_not_a_deduction(self):
+        with self.assertRaisesRegex(RuntimeError, '结果不明'):
+            self.claim(*[offer()]*4, {'energy': '119/350'}, GOT, GOT)
+        self.assertEqual(len(self.pressed), 1)
+        self.assertTrue(self.journal.has_pending())
+
     def test_receipt_confirms_even_if_the_deduction_was_missed(self):
         """奖励页盖住了余额，读不到；或者只读错过一次、几次读到的都不一样，后来又读对了。"""
         for after in ([GOT, GOT], [energy(59), GOT, GOT], [energy(59), energy(58), energy(59), GOT, GOT],
@@ -152,7 +158,7 @@ class ClaimOnceTests(TestCase):
                     frame = np.zeros((1080, 1920, 3), np.uint8)
                     frame[46:72, icon:icon+31] = frame[46:72, 1844:1862] = light
                     frame[46:72, text:1830:8] = frame[46:72, text+1:1830:8] = light
-                    self.assertEqual(reward.energy(frame, task), 150)
+                    self.assertEqual(reward.energy(frame, task), (150, 240))
                     strip = seen.pop()
                     self.assertEqual(strip.shape[1], 1841-text+6)
                     self.assertFalse(strip[:, :6].any())

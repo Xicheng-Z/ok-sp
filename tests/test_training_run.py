@@ -27,6 +27,12 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_energy_cap_must_match_the_entry_at_claim_time(self):
+        with self.assertRaisesRegex(tr.TrainingSkip, '精力上限'):
+            self.play(tr.replace(self.first, energy_cap=350), 'cap_change')
+        self.assertNotIn('training_confirm', self.moves)
+        self.assertFalse(self.journal.has_pending())
+
     def test_small_energy_regen_during_battle_is_accepted(self):
         receipt = tr.TrainingReceipt()
         self.play(self.first, 'regen', receipt=receipt)
@@ -194,6 +200,8 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
+            if outcome == 'cap_change' and page == 'single':
+                return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
             if outcome == 'approach' and seen[page] == 3:
                 if page == 'gate_walk':
@@ -672,8 +680,8 @@ class TrainingRunTest(unittest.TestCase):
             with patch.object(training_level,'read_levels',return_value=(index,3)), \
                     patch.object(tr,'_read',side_effect=[[SimpleNamespace(text=value)] for value in
                                  ('实战锻炼','实战锻炼·'+number+'阶')]), \
-                    patch.object(tr,'_balance',return_value=135):
-                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3))
+                    patch.object(tr,'_balance',return_value=(135, 350)):
+                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3,energy_cap=350))
         anchors.clear()
         self.assertIsNone(tr.recognize(image,self.task,hit).point)
 
@@ -855,10 +863,11 @@ class TrainingRunTest(unittest.TestCase):
 
         def inspect(price):
             text = ([SimpleNamespace(text=price)], [SimpleNamespace(text='x60获取2倍奖励')])
-            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=30):
+            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=(30, 240)):
                 return tr.recognize(frame, self.task, hit, in_run=True)
 
         self.assertEqual(inspect('x30获取奖励').page, 'single')
+        self.assertEqual(inspect('x30获取奖励').energy_cap, 240)
         self.assertEqual(inspect('x60获取奖励').page, 'unknown')
         frame[606:617, 1309:1320] = 200
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
