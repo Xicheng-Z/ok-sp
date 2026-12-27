@@ -40,6 +40,9 @@ WIN_CLUE = ('win_clue', (1233, 397, 1540, 502), .70)
 WIN_PROMPT = ('blank', (800, 911, 1143, 1012), .76)
 ROUND_GOAL = ('goal', (1190, 467, 1460, 605), .80)       # 回合开始页的对手得分栏
 ROUND_BOX = (1627, 63, 1741, 107)
+CAROUSEL_RULE_BOX = (240, 427, 611, 514)
+# 边沁的第三行到 y=990，按行距再留一行，避开底部延迟显示。
+STAGE_RULE_BOX = (455, 900, 817, 1024)
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -660,7 +663,7 @@ class Player:
                     return unknown
                 return state
 
-            stage_rules = _text(frame, task, (455, 900, 817, 978))
+            stage_rules = _text(frame, task, STAGE_RULE_BOX)
             seen = role_from_rules(stage_rules)
             if seen is not None and self.chapter is not None and seen != self.chapter[0]:
                 # 规则明确是其他角色：先报冲突，不再凭红蔷薇立绘兜底点击。
@@ -724,7 +727,7 @@ class Player:
             self._challenge_seen = point if near else None
             top = point[1] - 24 if btn_ok and not strict else 916
             bright = (frame[top:top+49, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000
-            rules_text = _text(frame, task, (240, 427, 611, 514))
+            rules_text = _text(frame, task, CAROUSEL_RULE_BOX)
             rose_hit = match('rose', 211, 312, 517, 470)
             role = role_from_rules(rules_text)
             if role is not None and role != 1 and rose_hit:

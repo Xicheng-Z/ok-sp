@@ -20,7 +20,7 @@ from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import vine, vine_progress, vine_reward, vine_roles, vine_shop, vine_skip
 from tests.test_vine_redeal import AFTER, H0, SCORE_BOX, Features, Scene
 
-ROLE_RULES, ROLE_STATUS, STAGE_RULES = (240, 427, 611, 514), (1500, 972, 1840, 1016), (455, 900, 817, 978)
+ROLE_RULES, ROLE_STATUS, STAGE_RULES = vine.CAROUSEL_RULE_BOX, (1500, 972, 1840, 1016), vine.STAGE_RULE_BOX
 STAGE_EFFECT, WIN_TITLE = (1464, 255, 1565, 285), (880, 175, 1048, 225)
 STAGE = {'stage_title': .9, 'stage_rose': .9, 'stage_rules': .9}
 SHOP = {'shop': .9, 'refresh': .9, 'next': .9, 'shop_ledger': .95}
