@@ -191,6 +191,34 @@ def _win_title_ok(frame, task):
             or _text(frame, task, (798, 146, 1122, 259)) in ('竞秘胜利', '竞秘成功'))
 
 
+def _paid_retry(frame, task, hit, won, moved):
+    """只在本局已核验到账、还要重打时看右按钮。预览也有「获得道具」。"""
+    from src.daily_flow.modules.vine_skip import COST_STRIP, HEADING_BOX, LEFT_LABEL, RIGHT_LABEL, exit_block
+
+    lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
+    if (not hit('items', 837, 353, 1082, 465, threshold=.84)
+            or won != (not lost) or won and not _win_title_ok(frame, task)):
+        return {'page': 'unknown', 'retry_buttons': '两个按钮都没认出'}
+    left = hit('exit_free', 595, 948, 811, 1020)
+    right = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
+    blocked = (hit('cost', 1200, 891, 1410, 967)
+               or hit('reward_claim', 1225, 941, 1387, 1024, threshold=.86)
+               or hit('reward_preview', 886, 651, 1034, 757, threshold=.88))
+    again = right if left and not blocked else None
+    if moved and not again:
+        exit_text = _text(frame, task, LEFT_LABEL) == '退出'
+        retry_text = _text(frame, task, RIGHT_LABEL) == '重新挑战'
+        if (left and not right and not blocked and exit_text and retry_text
+                and hit('reward_coin', 856, 436, 1071, 603, threshold=.88)
+                and _text(frame, task, HEADING_BOX) == '获得道具' and not _text(frame, task, COST_STRIP)
+                and not exit_block(frame, task, claimed=True)):
+            again = (1216, 989)  # 右按钮文字框中心，仍须两帧和落位复核
+        left, right = left or exit_text, right or retry_text
+    seen = ('两个按钮都已认出' if left and right else '只认出「退出」' if left
+            else '只认出「重新挑战」' if right else '两个按钮都没认出')
+    return {'page': 'result', 'won': won, 'again': again, 'retry_buttons': seen}
+
+
 def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
@@ -347,6 +375,8 @@ class Player:
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
         self.free_repeat = self.repeat_skipped = False
+        self.retry_won = None  # 本局到账后要重打时才记下胜负。开新局会换 Player。
+        self.retry_moved = False
         self._multi_seen = None     # 上一帧读到的多份奖励预览，两帧相同才停手（#230）
         # 本帧由第二份证据确认的提示：{文字: lettering 逐字笔画 / text 区域文字}（#241）。只供诊断。
         self.prompt_basis = {}
@@ -645,6 +675,10 @@ class Player:
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         title = tutorial_title(frame, task)
+        if self.retry_won is not None:
+            if title:
+                return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
+            return _paid_retry(frame, task, match, self.retry_won, self.retry_moved)
         if title:
             return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
         old_loss = self.settling == 'loss_summary'

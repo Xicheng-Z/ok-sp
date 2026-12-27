@@ -429,6 +429,26 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             raise Reconnected
         return current
 
+    def save_unrecognized(frame):
+        save = getattr(task, 'screenshot', None)
+        if callable(save):
+            guard()
+            # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
+            save(name='红藤未识别', frame=frame)
+
+    def wait_retry():
+        nonlocal previous
+        previous = None
+        if page == 'result' and not player.retry_moved:
+            # 领奖后鼠标可能还压在「重新挑战」上。只移开一次，窗口被挡交给下一帧。
+            player.retry_moved = True
+            if hasattr(native, 'center_cursor'):
+                try:
+                    native.center_cursor(0, guard)
+                except WindowTemporarilyBlocked:
+                    pass
+        task.sleep(.12)
+
     def nav_matcher(frame):
         def hit(name, x, y, r, b, threshold=.90):
             return unique_hit(frame, features, Feature('sp_auto_'+name,
@@ -706,6 +726,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         guard()
         now = monotonic()
         elapsed = now-changed
+        buttons = state.get('retry_buttons')
+        if buttons:
+            # 道具和按钮未必同时出现。慢机每帧约 .4 秒，连同重读间隔，10 秒约能看 19 帧。
+            if elapsed >= 10:
+                save_unrecognized(frame)
+                return f'已核验领取 {claimed()}，{buttons}，未确认可以重新挑战，停止'
+            if page == 'unknown':
+                wait_retry()
+                continue
         if pending_hand:
             decision = pending_hand.step(now, elapsed, state, player, waiting_animation, lambda: _vine_win_stage(hit))
             if page in ('round_win', 'win_settle') and decision.stop:
@@ -796,11 +825,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     continue
             if hand_stop or partial_hand or now - last_seen > 18:
                 if mode == 'vine':
-                    save = getattr(task, 'screenshot', None)
-                    if callable(save):
-                        guard()
-                        # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
-                        save(name='红藤未识别', frame=frame)
+                    save_unrecognized(frame)
                     if state.get('gap'):
                         # 不是手牌超时：页面已认出，写明缺哪一项（#241）。
                         return f'红藤{_vine_gap(state)}（已等 {now-changed:.0f} 秒），未点击，停止操作'
@@ -983,6 +1008,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     # 从牌局中接手时不知道是哪位角色，退出去也认不出下一关，同样重打这一关。
                     task.vine_paid_receipt = bool(state.get('won') is True and continue_paid(task)
                                                   and not stay and getattr(player, 'chapter', None))
+                    if not task.vine_paid_receipt and completed < count and not shared_end:
+                        player.retry_won = state.get('won')
                 task.info_set('已核验领取', claimed())
                 task.info_set('本轮已核验行程消耗', spent)
                 if mode == 'vine' and completed < count:
@@ -1031,6 +1058,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     point = state.get('again')
                     label = '重新挑战'
                     if not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
+                        if buttons:
+                            wait_retry()
+                            continue
                         if now-changed > 5:
                             return f'已核验领取 {claimed()}，未确认重新挑战，停止'
                         task.sleep(.12)
@@ -1145,6 +1175,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                   to_x=(x+110)/1920, to_y=(y+34)/1080, threshold=.86)
                 if [b.name.strip() for b in labels] != [label]:
                     if wait_reconnect(frame):
+                        continue
+                    if buttons:
+                        wait_retry()
                         continue
                     return '结算按钮未确认'
                 if label == '下一关':
