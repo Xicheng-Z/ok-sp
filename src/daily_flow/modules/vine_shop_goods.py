@@ -5,6 +5,7 @@ import re
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.vine_engine.market import matches_effect
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 CAPACITY = {'white': 5, 'red': 2}
@@ -140,6 +141,8 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                 name, expected = MISREAD_NAMES[name]
                 if expected not in effect:
                     continue
+            if not matches_effect(name, effect):
+                continue
             if '手牌上限+1' in effect:
                 if not include_full and getattr(task, 'vine_hand_count', None) != 8:
                     continue
@@ -154,7 +157,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                 # 只放行已有读牌/计数能力覆盖的知情者，避免买后改变操作规则。
                 continue
             elif (not any(word in effect for word in ('传闻', '可信度'))
-                  and not (name == '同盟' and '同一花色' in effect)):
+                  and name != '白银生长' and not (name == '同盟' and '同一花色' in effect)):
                 continue
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue
