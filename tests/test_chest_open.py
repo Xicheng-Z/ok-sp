@@ -194,7 +194,7 @@ class BeforePressTests(Scene):
     def test_defaults_are_unknown(self):
         self.assertEqual(Chest((0, 0, 1, 1)).state, State.UNKNOWN)
         self.assertEqual(Prompt(), Prompt(None, False, '', False))
-        self.assertEqual(View(), View('unknown', (), None, co.UNKNOWN, None, False, (), False))
+        self.assertEqual(View(), View('unknown', (), None, co.UNKNOWN, None, False, (), False, False))
 
     def test_opened_or_restricted_target_is_reported_without_press(self):
         self.assertIn('已开', self.play([view(U, O, U)]).reason)

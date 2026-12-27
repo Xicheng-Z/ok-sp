@@ -81,6 +81,39 @@ class JoinTests(opens.Scene):
             with self.subTest(name):
                 self.unknown(after)
 
+    def test_sidestep_with_a_pickup_is_not_an_opening(self):
+        # 没按上，人又横移了：远处的墙没动，提示没了，还捡到了旁边的东西。
+        plain = self.frame
+
+        def layered(dx=0, **kwargs):
+            view = plain(dx=dx, **kwargs)
+            view[:640] = watches.FIGURE[:640]  # 远处
+            return view
+
+        def low(dx=0, **kwargs):
+            view = plain(dx=dx, **kwargs)
+            view[:700] = watches.FIGURE[:700]  # 远处占得更多，镜头判断看不出来
+            return view
+        for make in (layered, low):
+            self.frame = make
+            for step in (8, 20, 60):
+                with self.subTest(make.__name__, step=step):
+                    aside = {'dx': step}
+                    self.assertFalse(self.unknown([(aside, ()), (aside, ()), (aside, LIST)]).opened)
+            gone = {'gone': (TARGET,)}  # 对照：同样的远处，人没动、箱子真的没了
+            self.assertFalse(self.run_once([(gone, ()), (gone, LIST)]).pending)
+
+    def test_ground_only_matters_while_the_chest_changes(self):
+        # 箱子变样后脚下被光影打断，不影响之后等列表。
+        gone = {'gone': (TARGET,)}
+
+        def lit(view):
+            x, y, w, h = TARGET
+            view[y + h + 5:, x - 330:x + w + 600] = watches.FIGURE[y + h + 5:, x - 330:x + w + 600]
+        dark = {**gone, 'paint': lit}
+        self.assertFalse(self.run_once([(gone, ()), (gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,)).pending)
+        self.assertFalse(self.unknown([(gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,)).opened)
+
     def test_list_must_appear_soon_after_the_press(self):
         gone = {'gone': (TARGET,)}
         self.assertFalse(self.run_once([(gone, ())] * 10 + [(gone, LIST)]).pending)  # 约 2.7 秒
@@ -148,8 +181,13 @@ class EyesTests(opens.Scene):
                 reader.words = words
                 view = eyes(self.frame(**shown))
                 self.assertEqual(tuple(chest.state for chest in view.chests), states)
-                self.assertEqual((view.still, view.no_prompt, view.empty), (bool(states), not words, ()))
+                self.assertEqual((view.still, view.ground, view.no_prompt, view.empty), (bool(states), bool(states), not words, ()))
                 self.assertEqual(view.prompt, co.Prompt(None, True, 'f', False) if words else None)
+
+        # 脚下只看目标自己的，旁边箱子的不能代替。
+        for feet, expected in (((False, True), False), ((True, False), True)):
+            eyes.watch = NS(look=lambda frame: watches.Seen(True, (False, False), feet))
+            self.assertIs(eyes(self.frame()).ground, expected)
 
 
 class ChangedRuleTests(opens.Scene):
@@ -161,9 +199,9 @@ class ChangedRuleTests(opens.Scene):
         def seen(states=(U, C, U), **fields):
             chests = tuple(co.Chest((x, 400, 100, 80), state) for x, state in zip(opens.XS, states))
             return co.View(**{'page': co.WORLD, 'chests': chests, 'reward': co.RECEIVED, 'reward_owner': co.LISTED, 'still': True,
-                              'no_prompt': True, **fields})
+                              'no_prompt': True, 'ground': True, **fields})
         self.assertFalse(self.play([opens.READY], [seen()]).pending)
-        for name, frames in {'镜头未知': [seen(still=False)], '菜单': [seen(page='menu')], '旁边的变了': [seen((C, C, U))],
+        for name, frames in {'脚下未知': [seen(ground=False)], '脚下不是明确的真': [seen(ground='unknown')], '镜头未知': [seen(still=False)], '菜单': [seen(page='menu')], '旁边的变了': [seen((C, C, U))],
                              '少了一个': [seen((U, C))], '目标没变': [seen((U, X, U))], '还有提示': [seen(prompt=co.Prompt(1))],
                              '没有提示未确认': [seen(no_prompt=False)], '只有一次': [seen(), seen(no_prompt=False)],
                              '列表没有归属': [seen(reward_owner=None)],

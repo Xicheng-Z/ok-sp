@@ -56,6 +56,7 @@ class View:
     still: bool = False  # 已用箱子以外的固定地标确认，镜头与本次第一张画面相比没有动；第一张为真表示地标看得清，可作基准
     empty: tuple = ()  # 已确认看得见、没有遮挡、也没有箱子的位置，写原来的框
     no_prompt: bool = False  # 已确认此刻没有交互提示；prompt 为 None 只表示没读到
+    ground: bool = False  # 已确认目标脚下没有动。远处的墙不动时 still 也可能为真，人其实横移了
 
     @property
     def clear(self):
@@ -134,8 +135,8 @@ class _Track:
                 and any(_near(box, self.first[self.index].box) for box in view.empty))
 
     def changed(self, view):
-        """目标不再是第一张的样子，提示也没了，其他箱子没变。还要有新出现的奖励才算打开。"""
-        return (view.clear and self.placed(view) and view.chests[self.index].state is State.CHANGED
+        """目标不再是第一张的样子而脚下没动，提示也没了，其他箱子没变。还要有新出现的奖励才算打开。"""
+        return (view.clear and view.ground is True and self.placed(view) and view.chests[self.index].state is State.CHANGED
                 and view.prompt is None and view.no_prompt is True)
 
     def gained(self, view, fresh=False):

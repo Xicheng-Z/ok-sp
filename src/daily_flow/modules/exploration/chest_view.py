@@ -25,9 +25,10 @@ class Eyes:
         if self.watch is None:
             self.watch = Watch(frame, self.boxes)
             still, same = self.watch.ready, (self.watch.ready,) * len(self.boxes)
+            ground = same
         else:
             seen = self.watch.look(frame)
-            still, same = seen.still, seen.same
+            still, same, ground = seen.still, seen.same, seen.ground
         if page != chest_open.WORLD:
             return View()
         prompt, items = chest_read.read_prompt(frame, self.task), chest_read.read_items(frame, self.task)
@@ -38,4 +39,5 @@ class Eyes:
         reward, owner = {chest_read.NONE: (chest_open.NONE, None),
                          chest_read.SHOWN: (chest_open.RECEIVED, chest_open.LISTED)}.get(items.kind, (chest_open.UNKNOWN, None))
         ask = Prompt(self.target if self.alone is True else None, True, prompt.key.lower(), self.free) if opens else None  # 键盘接口用小写
-        return View(page, chests, ask, reward, owner, still, no_prompt=prompt.kind == chest_read.NONE)
+        return View(page, chests, ask, reward, owner, still, no_prompt=prompt.kind == chest_read.NONE,
+                    ground=ground[self.target])
