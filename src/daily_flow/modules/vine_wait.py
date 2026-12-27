@@ -16,10 +16,11 @@ SHOW_LIMIT = 90
 SETTLE_SECONDS = 12.0
 
 
-def shop_frames(task, sample, seconds=12, interval=.2):
+def shop_frames(task, sample, seconds=12, interval=.2, *, since=None):
     """入口检查新帧。重连或取帧中断后，这一笔只等回执，不再判定没点上。"""
-    previous = monotonic()
-    deadline = previous + seconds
+    now = monotonic()
+    previous = now if since is None else since
+    deadline = now + seconds
     first = None
     continuous = True
     for _ in range(round(seconds / interval)):
