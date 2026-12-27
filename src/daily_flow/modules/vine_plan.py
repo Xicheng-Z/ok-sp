@@ -88,6 +88,7 @@ class Strategy:
         self.policy = LOCAL_POLICY
         self.role = None
         self.round_shape = None
+        self.hand_limit = None  # 牌堆空了、手牌不满时，游戏标着的手牌上限
         self.latest_levels = {}
         self.stock = None
         self.refreshes = 0
@@ -122,7 +123,7 @@ class Strategy:
             st['suits'] = 'MF'
             st['copies'] = 2
         if plays + discards > 0:
-            sizes = len(cards), plays, discards
+            sizes = max(len(cards), self.hand_limit or 0), plays, discards
             if self.round_shape is not None:
                 sizes = tuple(max(a,b) for a,b in zip(self.round_shape,sizes))
             self.round_shape = sizes
@@ -136,7 +137,8 @@ class Strategy:
         if not pile:
             # 没牌可补，保留弃牌次数参与计分，同分时少带走余牌。算分的口径跟着选中的策略。
             path = 'empty_pile'
-            choices = advise.solve(list(map(convert, known)), dict(st, enhanced=not classic), discards=discards)
+            st['enhanced'] = not classic
+            choices = advise.solve(list(map(convert, known)), st, discards=discards)
             best = choices[0]
             if plays == 2 and needed and best['分数'] <= needed:
                 best = strategy.two_play_finish(choices, st, needed + 1, best) or best

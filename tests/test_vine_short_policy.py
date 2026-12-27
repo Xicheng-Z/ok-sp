@@ -76,6 +76,33 @@ class ShortHandPolicyTests(unittest.TestCase):
                         strategy.receipt(dict(cards=cards, choice=chosen, action="play", plays=1, discards=0), levels)
                     self.assertIs(counted.call_args.args[1]["enhanced"], full)
 
+    def test_two_last_plays_share_one_way_of_scoring(self):
+        """最后一战让第二手翻倍。两手一起看也要算上孪生之冠，先出散证、再出同族才够。"""
+        cards = ("8B", "2G", "3B", "aR", "2B", "tY", "6Y", "5G")
+        for policy in (vine_plan.LOCAL_POLICY, vine_plan.ES_POLICY, HIGH):
+            with self.subTest(policy=policy):
+                strategy = vine_plan.Strategy()
+                strategy.policy, strategy.pile = policy, 0
+                strategy.knowers = [dict(id="alliance", name="同盟"), dict(id="named", name="孪生之冠"),
+                                    dict(id="named", name="最后一战")]
+                levels = {"同族": (65, 8)}
+                action, chosen, name, first = strategy.decide(cards, 0, 2, 2179, levels)
+                self.assertEqual((action, chosen, name), ("play", (3,), "散证"))
+                left = cards[:3] + cards[4:]
+                _, _, name, last = strategy.decide(left, 0, 1, 2179-first, levels)
+                self.assertEqual(name, "同族")
+                self.assertGreater(first+last, 2179)
+
+    def test_taking_over_a_short_hand_keeps_the_limit_for_the_next_shop(self):
+        player = vine.Player()
+        cards = CARDS[2:4]
+        kw = dict(cards=cards, raised=(0, 1), plays=1, discards=3, task=self.task(HIGH))
+        frame = table(cards, raised=(0, 1), plays=1, discards=3)
+        for _ in range(4):
+            if "click" in read(player, frame=frame.copy(), **kw):
+                break
+        self.assertEqual(player.strategy.round_shape, (8, 1, 3))
+
     def test_nonempty_pile_still_dispatches_the_selected_policy(self):
         for policy, path in ((vine_plan.LOCAL_POLICY, "high_target_heuristic"),
                              (vine_plan.CLASSIC_POLICY, "upstream_classic"),

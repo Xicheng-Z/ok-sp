@@ -1039,6 +1039,7 @@ class Player:
                 self.record.hand(self.strategy, frame, task, plays, discards, scores[0])
                 key = cards, discards, plays, scores, tuple(sorted(self.levels.items())), short
             self.strategy.pile = 0 if short else _pile(_text(frame, task, PILE_BOX))
+            self.strategy.hand_limit = short[0] if short else None
             started = perf_counter_ns()
             self._choice = self.strategy.decide(cards, discards, plays, needed, self.levels)
             self._audit_count += 1
