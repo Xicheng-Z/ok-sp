@@ -661,7 +661,7 @@ class ChildInputBase:
         return "turned"
 
     @one_action
-    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS):
+    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS, progress=None):
         """原地连续转一整圈找白光；约定见 LiveInput.weekly_scan_for_glow。
 
         子会话的输入线程按同一时钟配速连续发相对位移，每小步前后都核对前台与
@@ -678,7 +678,8 @@ class ChildInputBase:
         start = (round(WEEKLY_SCAN_START_X * w / 1920), row)
         recenter_x = round(WEEKLY_SCAN_RECENTER_X * w / 1920)
         stop_event = threading.Event()
-        state = {"moved": 0}
+        state = {} if progress is None else progress
+        state["moved"] = 0
         worker_error = [None]
 
         def near(pos, target):

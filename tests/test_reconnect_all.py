@@ -360,13 +360,26 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(g.messages, [WAIT])
         self.assertFalse(g.sent)
 
-    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
-    def test_weekly_releases_shift_when_panel_opens(self):
+    def weekly_case(self):
         from tests import test_weekly_review_runner as weekly
         g = self.game_at(10)
         case = weekly.WeeklyClaimTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
+        self.enterContext(patch.object(reconnect, 'wall_time', new=lambda: g.now + case.clock[0]))
+
+        def sleep(seconds):
+            self.assertFalse(case.game.walking)
+            g.sleep(seconds)
+
+        case.task.sleep, case.task.info_set = sleep, g.info_set
+        return case
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_releases_shift_when_panel_opens(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        case = self.weekly_case()
+        g = self.game
         capture = case.task.next_frame
         g.next_frame()
 
@@ -375,17 +388,162 @@ class ReconnectTests(unittest.TestCase):
                 return g.next_frame()
             return capture()
 
-        def sleep(seconds):
-            self.assertFalse(case.game.walking)
-            g.sleep(seconds)
-
         case.task.next_frame, case.task.ocr = read, words
-        case.task.sleep, case.task.info_set = sleep, g.info_set
         result = case._run_claim()
         self.assertIn(WAIT, g.messages)
-        self.assertEqual(result.status, weekly.ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(result.status, ModuleStatus.COMPLETED, result.note)
         self.assertEqual(len(case._activities('w')), 1)
         self.assertEqual(case.game.claim_clicks, 1)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_roof_walk_resumes_only_the_time_left(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        for cuts in ((.05,), (6.,), (11.9,), (.1, 8.)):
+            with self.subTest(cuts=cuts):
+                case = self.weekly_case()
+                pending = list(cuts)
+
+                def offline(frame, task):
+                    if pending and case.game.walking and case.game.walked + 1e-6 >= pending[0]:
+                        pending.pop(0)
+                        return True
+                    return False
+
+                with patch.object(reconnect, 'is_reconnecting', new=offline):
+                    result = case._run_claim(glow=None, roof=(960, 200), prompt_at=20)
+                self.assertEqual(self.game.messages.count(WAIT), len(cuts))
+                self.assertEqual([round(c[2], 2) for c in case._activities('w')],
+                                 [12., *(round(12.-at, 2) for at in cuts)])
+                self.assertAlmostEqual(case.game.walked, 12.)
+                self.assertEqual(result.status, ModuleStatus.UNCONFIRMED)
+                self.assertFalse(case._confirm_clicks())
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_roof_walk_rechecks_page_and_target_before_moving(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        for change in ('白光', '屋顶偏移', '页面变化', '屋顶消失', '次数耗尽'):
+            with self.subTest(change=change):
+                case = self.weekly_case()
+                game = case.game
+                turns = []
+
+                def offline(frame, task):
+                    if game.walking and not self.game.messages:
+                        if change == '白光':
+                            game.glow = (1300, 400)
+                        elif change == '屋顶偏移':
+                            game.roof = (1250, 200)
+                        elif change == '屋顶消失':
+                            game.roof = None
+                        else:
+                            game.state = 'exhausted' if change == '次数耗尽' else 'unknown'
+                            game.glow = (960, 400)  # 换页后残留的亮点不能带动输入
+                        return True
+                    return False
+
+                def align(*args, **kwargs):
+                    turns.append(args[0])
+                    game.glow, game.roof = (960, 400), (960, 200)
+
+                case.native.weekly_scan_turn = case.native.training_turn = align
+                with patch.object(reconnect, 'is_reconnecting', new=offline):
+                    result = case._run_claim(glow=None, roof=(960, 200))
+                if change in ('白光', '屋顶偏移'):
+                    self.assertEqual(len(turns), 1)
+                    self.assertEqual(turns[0] == 'right_small', change == '屋顶偏移')
+                    self.assertEqual(result.status, ModuleStatus.COMPLETED, result.note)
+                    self.assertEqual(game.claim_clicks, 1)
+                else:
+                    self.assertFalse(turns)
+                    self.assertEqual(len(case._activities('w')), 1)
+                    self.assertEqual(game.during_walk_f, 1)
+                    self.assertFalse(case._confirm_clicks())
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_reconnect_on_roof_and_after_claim_never_repeats_the_click(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        case = self.weekly_case()
+
+        def offline(frame, task):
+            waits = self.game.messages.count(WAIT)
+            return (case.game.walking and not waits) or (case.game.claim_clicks and waits == 1)
+
+        with patch.object(reconnect, 'is_reconnecting', new=offline):
+            result = case._run_claim(glow=None, roof=(960, 200), claim_closes=False)
+        self.assertEqual(self.game.messages.count(WAIT), 2)
+        self.assertEqual(len(case._confirm_clicks()), 1)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(case.gateway.journal.has_pending())
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_scan_finishes_only_the_remaining_arc(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        for raised, changed in ((False, False), (True, False), (False, True)):
+            with self.subTest(raised=raised, changed=changed):
+                case = self.weekly_case()
+                arcs = []
+
+                def scan(guard, observe, *, max_units, progress):
+                    if (('look_up',) in case.native.calls) != raised:
+                        return None
+                    arcs.append(max_units)
+                    if len(arcs) == 1:
+                        progress['moved'] = 3500
+                        if changed:
+                            case.game.state = 'unknown'
+                    else:
+                        case.game.glow = (960, 400)
+                    return observe()
+
+                def offline(frame, task):
+                    return bool(arcs and not self.game.messages)
+
+                case.native.weekly_scan_for_glow = scan
+                with patch.object(reconnect, 'is_reconnecting', new=offline):
+                    result = case._run_claim(glow=None)
+                if changed:
+                    self.assertEqual(arcs, [12000])
+                    self.assertNotIn(('look_up',), case.native.calls)
+                    self.assertIn('接近目标时页面变化', result.note)
+                else:
+                    self.assertEqual(arcs, [12000, 8500])
+                    self.assertEqual(result.status, ModuleStatus.COMPLETED, result.note)
+
+    def test_street_resumes_walk_or_stops_on_changed_page(self):
+        for key in ('w', 's'):
+            for page in ('路上', '到了', '未知'):
+                with self.subTest(key=key, page=page):
+                    g = self.game_at(10)
+                    run = street_hunt.HuntRun(g, g.native, g.lease, None, NS(claims=0), person=NS(acting=lambda: False))
+                    run.walkable = lambda frame: page != '未知'
+                    run.alarmed = lambda frame: page == '到了'
+                    times = []
+
+                    def hold(keys, seconds, guard, release_when):
+                        times.append(seconds)
+                        g.now += .1
+                        if len(times) == 1:
+                            g.hold(keys, seconds, guard, release_when)
+
+                    g.native.activity_keys = hold
+                    g.next_frame()
+                    if key == 'w':
+                        walk = lambda: run.ahead(3.)
+                    else:
+                        run.say = lambda *_: None
+                        run.follow = lambda *_: None
+                        run.wait = lambda check, seconds: seconds == 5
+                        walk = lambda: run.collect('巡逻点')
+                    with (patch.object(street_hunt, 'TRIES', 1),
+                          patch.object(street_hunt, 'read_ring', new=lambda _: street_hunt.Ring(street_hunt.GOLD)),
+                          patch.object(street_hunt.street_ui, 'loot', new=lambda *_: page == '到了')):
+                        if page == '未知':
+                            with self.assertRaisesRegex(RuntimeError, '大世界画面'):
+                                walk()
+                        else:
+                            walk()
+                    expected = [3., 2.9] if key == 'w' else [.3, .2, .3, .3, .3]
+                    self.assertEqual([round(t, 2) for t in times], expected if page == '路上' else expected[:1])
 
     def test_daily_budget_and_next_item(self):
         from src.daily_flow.journal import NoPendingJournal

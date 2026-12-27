@@ -718,7 +718,7 @@ class LiveInput(PynputInteraction):
         return 'turned'
 
     @one_action
-    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS):
+    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS, progress=None):
         """原地连续转一整圈找白光；取帧/识别在调用线程，鼠标在独立线程同步连续走。
 
         旧实机 helper 的做法：一次 RIGHTDOWN 后按时钟配速连续发相对位移，直到
@@ -749,7 +749,9 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('周本连续扫描鼠标未到起点，未调整视角')
         guard()
         stop_event = threading.Event()
-        state = {'moved': 0}
+        # 重连中断取帧时，调用方也能在松开右键后读到实际转过的距离。
+        state = {} if progress is None else progress
+        state['moved'] = 0
         worker_error = [None]
 
         def rotate():

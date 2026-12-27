@@ -290,6 +290,42 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(released, [True])
         self.assertIn(WAIT, [c.args[1] for c in t.task.info_set.call_args_list])
 
+    def test_coffee_rechecks_empty_gauge_after_interrupted_hold(self):
+        for empty in (True, False):
+            with self.subTest(empty=empty):
+                t = self.table(None)
+                dark, player, holds = dim().base, coffee.Player(), []
+                t.native.capture = NS(get_frame_for_probe=lambda _: dark)
+
+                def hold(keys, seconds, guard, release_when):
+                    self.assertTrue(release_when())
+                    holds.append(keys)
+
+                def capture():
+                    t.executor._last_frame_time += 1
+                    if holds and t.clock.now < 1:
+                        return dark.copy()
+                    if len(holds) == 2 or t.clock.now > 1.2:
+                        raise StopIteration
+                    frame = np.zeros_like(dark)
+                    frame[899:909, 1661:1671, 1] = 230
+                    if holds and not empty:
+                        frame[516:777, 1271:1287, 2] = 200
+                    return frame
+
+                def find(frame, fs, spec, threshold):
+                    if frame[899, 1661, 1] == 230 and spec.name in ('sp_auto_coffee_heat', 'sp_auto_coffee_powder'):
+                        return 1305, 449
+
+                t.task.next_frame, t.native.activity_keys = capture, hold
+                with (patch.object(activities, 'monotonic', new=lambda: t.clock.now),
+                      patch.object(activities, 'unique_hit', new=find),
+                      patch.object(coffee, '_heat_target', new=lambda *_: 449),
+                      self.assertRaises(StopIteration)):
+                    activities.run_activity(t.task, t.native, NS(assert_valid=lambda: None),
+                                            NS(assert_clear=lambda: None), 'coffee', lambda: player, ())
+                self.assertEqual(len(holds), 2 if empty else 1)
+
     def test_coffee_order_survives_hover_and_unknown_page(self):
         for duration in (3, 40):
             for hover in (True, False):

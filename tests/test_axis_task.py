@@ -118,6 +118,19 @@ class ReminderTests(Case):
         self.task.executor.pause.assert_not_called()
         self.assertEqual(self.task.view().n, 1)
 
+    def test_reconnect_does_not_finish_a_hold_without_the_key(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False])):
+            self.task.run()
+            self.now += 10
+            self.task.run()
+        self.frames(2.1)
+        self.assertEqual(self.task.view().n, 1)
+
     def test_reminder_stops_listening_before_pause_without_reloading_assists(self):
         self.frames(.3)
         self.assertIsNotNone(self.task.view())
@@ -183,6 +196,68 @@ class ProgramTests(Case):
             return '战斗画面消失'
 
         self.play(fight)
+
+    def test_old_key_after_reconnect_does_not_count_for_a_new_request(self):
+        spent = module.reconnect._spent
+        self.addCleanup(spent.reset, spent.set(0.))
+        for step, key in ((1, 'e'), (3, '2')):
+            for sent in (False, True):
+                with self.subTest(key=key, sent=sent):
+                    self.task.finish()
+                    self.frames(.3)
+
+                    def fight(*_, choose_attack, person, **kwargs):
+                        self.task._play.track.n = step
+                        now = module.reconnect.task_clock(module.monotonic)
+                        self.task.sleep = lambda seconds: setattr(self, 'now', self.now + seconds)
+                        end = self.now + 10
+                        module.reconnect.wait(self.task, lambda: True if self.now >= end else None,
+                                              lambda: None, clock=module.monotonic)
+                        person.sent[key] = self.now  # 恢复后上一次按出的同名键
+                        self.now += .1
+                        move = choose_attack(None, self.state, now())
+                        if key == 'e':
+                            self.now += .2  # 等角色站稳
+                            move = choose_attack(None, self.state, now())
+                        self.assertEqual(move, module.MOVES[key])
+                        if sent:
+                            person.sent[key] = self.now
+                        raise RuntimeError('检测到手动操作键盘或鼠标')
+
+                    with self.assertRaisesRegex(RuntimeError, '手动'):
+                        self.play(fight)
+                    self.assertEqual(self.task.view().n, step + sent)
+
+    def test_dark_skill_at_takeover_is_still_dark_after_reconnect(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, person, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, dict(self.state, skill_ready=False, skill_dim=True), before)
+            person.keys.append(('e', True, self.now))
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
+        self.assertIn('还没好', self.task.view().words)
+
+    def test_interrupted_hold_is_not_a_completed_skill_at_takeover(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+
+        def fight(*_, choose_attack, person, **kwargs):
+            choose_attack(None, self.state, self.now)
+            self.now += .2
+            self.assertEqual(choose_attack(None, self.state, self.now), module.MOVES['hold_skill'])
+            person.sent['e'] = self.now
+            self.now += 10  # 重连时已松键，玩家在等待中接管
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
 
     def test_waits_for_the_team_check(self):
         self.assertEqual(self.frames(.3), [False, True, True])

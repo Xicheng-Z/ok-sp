@@ -1493,7 +1493,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     from src.daily_flow.modules.coffee import heat_release
                     def release():
                         live = normalize_frame(native.capture.get_frame_for_probe(.04))
-                        return heat_release(live, state['target_y']) is not False or is_reconnecting(live, task)
+                        if is_reconnecting(live, task):
+                            player.heated = False  # 松开后重新看槽和按钮，空槽才允许再次控火
+                            return True
+                        return heat_release(live, state['target_y']) is not False
                     native.activity_keys(('space',), 1.1, lambda: guard(holding=True), release_when=release)
                 else:
                     native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))

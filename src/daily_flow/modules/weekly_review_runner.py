@@ -859,6 +859,21 @@ class WeeklyReviewModule:
                 return _eternal_glow_point(image)
             return _current_glow(image)
 
+        def scan(locate, remaining):
+            while remaining > 0:
+                progress = {}
+                with release_on_reconnect():
+                    return native.weekly_scan_for_glow(
+                        guard, lambda: locate(capture()), max_units=remaining, progress=progress)
+                # 右键已松开。先确认仍在战后画面，目标入镜就不再转。
+                frame = capture()
+                if not _victory_visible(task, frame):
+                    raise RuntimeError('接近目标时页面变化，停止移动')
+                found = locate(frame)
+                if found is not None:
+                    return found
+                remaining -= progress['moved']
+
         def wait_glow(seconds=1.2):
             """光球进入屏幕后还要一小段加载时间；不要拿第一帧就判没有。"""
             end = monotonic() + seconds
@@ -983,9 +998,7 @@ class WeeklyReviewModule:
         glow = locate_glow(capture())
         roof = None
         if glow is None:
-            with release_on_reconnect():
-                glow = native.weekly_scan_for_glow(
-                    guard, lambda: locate_glow(capture()), max_units=CLAIM_SCAN_UNITS)
+            glow = scan(locate_glow, CLAIM_SCAN_UNITS)
         if glow is None:
             # 扫描停在终点时主线程可能刚错过末帧；停下后只复核这一帧。
             glow = locate_glow(capture())
@@ -1010,11 +1023,7 @@ class WeeklyReviewModule:
                 # 抬头不会让镜头自动朝向屋顶缺口。实拍旧 helper 曾在抬头后
                 # 再转 7311 单位才看见屋顶；只检查一帧就是漏光/漏屋顶的真因。
                 # 抬着视角继续连续环视；期间先看见白光就停止找屋顶并按光走。
-                found = None
-                with release_on_reconnect():
-                    found = native.weekly_scan_for_glow(
-                        guard, lambda: _recovery_target(capture()),
-                        max_units=CLAIM_ROOF_SCAN_UNITS)
+                found = scan(_recovery_target, CLAIM_ROOF_SCAN_UNITS)
                 if found is not None:
                     kind, point = found
                     if kind == 'glow':
@@ -1107,18 +1116,29 @@ class WeeklyReviewModule:
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
-        while walked < walk_limit - .05 and steer_count < CLAIM_APPROACH_BURSTS:
+        while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
-            remaining = max(.05, walk_limit - walked)
+            remaining = walk_limit - walked
             burst_started = monotonic()
             interrupted = True
             with release_on_reconnect():
                 native.activity_keys(('w', 'shift'), remaining, guard,
                                      release_when=watch_while_walking)
                 interrupted = False
-            if interrupted:
-                steer_to = locate_glow(capture())
             elapsed = max(0.0, min(remaining, monotonic() - burst_started))
+            if interrupted:
+                # 重连只结束这次持键。先看弹窗是否已经打开，再按新画面选方向。
+                walked += elapsed
+                frame = capture()
+                if walked >= walk_limit or not _victory_visible(task, frame):
+                    break
+                glow = locate_glow(frame)
+                if glow is None:
+                    if roof is None or _roof_point(frame) is None or not aim_roof():
+                        break
+                elif not aim_glow():
+                    break
+                continue
             if notice_darkened:
                 walked += elapsed
                 break

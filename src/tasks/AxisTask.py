@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from src import axis_overlay, task_settings
 from src.daily_flow import axis, axis_keys, reconnect
-from src.daily_flow.axis_follow import Follow
+from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, fight_icon, team_wheel
@@ -122,7 +122,7 @@ class AxisAssist:
                 if self._follow:
                     began = self._follow.began
                     self._follow.fresh()  # 暂停监听时玩家可能已经松键
-                    if began is not None:
+                    if began is not None and self._follow.step.kind in RUNNING:
                         self._follow.began = began + pause
                 self._waiting_at = None
             self.info_set('网络', reconnect.RESUMED)
@@ -255,8 +255,10 @@ class AxisAssist:
             follow, play = self._follow, self._play
             if follow is None:
                 return
-            sent = hands.sent.get(follow.key(play.track.step), -1e9)
-            follow.take(play, play.pressed is not None and sent >= play.pressed, now)
+            sent = hands.sent.get(follow.key(follow.step), -1e9)
+            # 长按只收到按下，不能证明已经按够了。
+            used = not follow.step.seconds and play.pressed is not None and sent >= self._requested_at
+            follow.take(play, used, now)
             for key, down, time in list(hands.keys):
                 if now-time <= hands.SPAN:
                     (follow.press if down else follow.release)(key, time)
@@ -275,8 +277,10 @@ class AxisAssist:
             noted, slot = len(play.notes), self._slot(frame, play.axis)
             move = play.next(Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                                   state['ultimate_dim'], team_wheel.charged(frame)), now)
-            # 玩家抢着按技能时，要知道当时亮没亮
-            self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), now)
+            # 监听线程记录的是实际时间。只在新请求时记一次，不能把等回执的帧当成新请求。
+            if play.pressed == now:
+                self._requested_at = self._seen_at
+            self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), self._seen_at)
             for note in play.notes[noted:]:
                 self._note = self._seen_at, note
                 self.info_set('打轴', note)
