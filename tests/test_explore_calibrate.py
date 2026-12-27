@@ -186,6 +186,11 @@ class CalibrateTest(unittest.TestCase):
         result = cal.calibrate(samples[:100], self.ground, self.features)
         self.assertIs(result.rotates, True, result.notes)
         self.assertNotIn(cal.CUT_SHORT, result.missing)
+        for few in (samples[50:210], [(i * 2.0, crop) for i, (_, crop) in enumerate(samples[60:72])]):  # 32 秒；只有 12 帧但相隔 2 秒
+            with patch.object(cal, 'MAX_FRAMES', 30):  # 用实际的抽取数，时长上限才对得上
+                result = cal.calibrate(few, self.ground, self.features)
+            self.assertIsNone(result.rotates)
+            self.assertNotIn(cal.CUT_SHORT, result.missing)
 
     def test_too_little_turning_says_what_to_record(self):
         # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。
