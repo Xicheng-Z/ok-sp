@@ -144,9 +144,10 @@ class ReminderTests(Case):
 
 
 class ProgramTests(Case):
-    def play(self, run_combat):
+    def play(self, run_combat, clock=None):
         self.task.config[module.WHO] = module.PROGRAM
-        with patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
+        with patch('src.daily_flow.axis_sender.perf_counter', clock or (lambda: self.now)), \
+                patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
                 patch.object(module.axis_keys.Hands, '__enter__', lambda hands: hands), \
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
@@ -165,8 +166,9 @@ class ProgramTests(Case):
             for n in range(16):
                 state = dict(self.state, bridged=n == 3)
                 frame = red if n in (3, 4) or n >= 6 else missing
-                moves.append(choose_attack(frame, state, self.now+n/10))
-            self.assertEqual([n for n, move in enumerate(moves) if move and move.key == 'f'], [7])
+                self.now += .1
+                moves.append(choose_attack(frame, state, self.now))
+            self.assertEqual([n for n, move in enumerate(moves) if any(e.down and e.key == 'f' for e in move)], [7])
             return '结束'
 
         self.play(run_combat)
@@ -184,29 +186,35 @@ class ProgramTests(Case):
     def test_player_takes_over_and_the_program_goes_on_from_the_arrow(self):
         self.frames(.3)
         moves = []
+        reports = []
+        self.task.log_info = reports.append
 
         def fight(seconds, error=None):
             def run_combat(*_, choose_attack, allow_manual_skills, **__):
                 self.assertFalse(allow_manual_skills)
                 for _ in range(round(seconds*10)):
                     self.now += .1
-                    moves.append(choose_attack(None, self.state, self.now))
+                    events = choose_attack(None, self.state, self.now)
+                    moves.append(next((e.key for e in events if e.down and e.at == self.now), None))
                 if error:
                     raise RuntimeError(error)
                 return '战斗画面消失，已停止。共操作 9 次'
             return run_combat
         with self.assertRaisesRegex(RuntimeError, '手动'):
             self.play(fight(1.5, '检测到手动操作键盘或鼠标'))
-        self.assertEqual(moves[:4], [None, None, module.combat.Attack('e', '打轴 E'), None])  # 等人站稳，按一下，再停一下
-        self.assertIn(module.MOVES['attack'], moves)
+        self.assertEqual(reports, [])
+        self.assertEqual(moves[:4], [None, None, 'e', None])  # 等人站稳，按一下，再停一下
+        self.assertIn('left', moves)
         self.assertEqual(self.task.view().n, 2)
         self.task.pressed('2', self.now)  # 玩家接着打，箭头跟着走
         self.assertEqual(self.task.view().n, 4)
         moves.clear()
         self.slot = 2
         self.assertEqual(self.play(fight(.3)), '战斗结束，继续等下一场')
-        self.assertEqual(moves, [None, None, module.combat.Attack('e', '打轴 E')])
+        self.assertEqual(moves, [None, None, 'e'])
         self.assertIsNone(self.task.view())
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0].startswith('打轴计时：'))
 
     def test_skipped_person_is_explained_on_the_strip(self):
         self.frames(.3)
@@ -224,33 +232,39 @@ class ProgramTests(Case):
     def test_attack_follows_the_control_mode_of_the_game(self):
         """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，长按普攻才一直按住。"""
         self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1秒'), ''
-        moves = []
+        from tests.test_axis_sender import Scheduled, Sim
+        self.enterContext(patch.object(module, 'Sender', Scheduled))
+        self.enterContext(patch.object(module.combat, '_cursor_covered', lambda _: False))
 
-        def run_combat(*_, choose_attack, **__):
-            words.append(self.task.view().words)
-            for _ in range(60):
-                self.now += .04
-                move = choose_attack(None, self.state, self.now)
-                moves.append((self.now, self.task._play.track.step.kind, move))
-                self.simple = False  # 看到过一次就算，后面几帧看不清不影响
+        def run_combat(*_, choose_attack, sender, **__):
+            self.assertEqual(self.task.view().words, '' if simple else module.CLASSIC)
+            sender.start(lambda: None)
+            try:
+                for _ in range(60):
+                    sim.advance(sim.now+.04)
+                    self.now = sim.now
+                    choose_attack(None, self.state, self.now)
+                    self.simple = False  # 看到过一次就算，后面几帧看不清不影响
+            finally:
+                sender.close()
             return '已识别目标完成，已停止单场任务'
+
         for simple in (True, False):
-            self.simple, words = simple, []
-            moves.clear()
+            self.simple = simple
             self.frames(.3)
-            self.play(run_combat)
-            used = {kind: {move for _, was, move in moves if was == kind} for kind in ('attack', 'charge')}
+            sim = Sim()
+            sim.now = self.now
+            with patch.object(module.combat, '_controller', lambda *a, **k: lambda key: (sim, key)), \
+                    patch('src.daily_flow.axis_sender.Timer', sim.timer):
+                self.play(run_combat, clock=lambda: sim.now)
+            self.assertFalse(sim.down)
+            spans = [round(b[0]-a[0], 3) for a, b in zip(sim.events[::2], sim.events[1::2])]
             if simple:
-                self.assertEqual((words, used), ([''], dict.fromkeys(used, {module.MOVES['attack']})))
-                continue
-            self.assertEqual(words, [module.CLASSIC])
-            self.assertEqual(used['attack'], {module.MOVES['tap'], None})
-            self.assertEqual(used['charge'], {module.MOVES['charge']})
-            taps = [t for t, _, move in moves if move == module.MOVES['tap']]
-            self.assertGreater(len(taps), 7)
-            self.assertGreaterEqual(min(b-a for a, b in zip(taps, taps[1:])), module.TAP)
-            after = [move for (_, was, _), (_, kind, move) in zip(moves, moves[1:]) if (was, kind) == ('charge', 'attack')]
-            self.assertEqual(after, [None])  # 蓄力打完先松开
+                self.assertEqual(spans[:2], [1., 1.])
+            else:
+                self.assertEqual(spans[:11], [.05]*10+[1.])
+                self.assertEqual([round(t-sim.events[0][0], 2) for t, _, _ in sim.events[:20:2]],
+                                 [i/10 for i in range(10)])
 
 
 class CombatTests(unittest.TestCase):
@@ -262,7 +276,10 @@ class CombatTests(unittest.TestCase):
 
         def choose(frame, state, now):
             self.asked.append(now)
-            return module.MOVES[next(moves, 'hold_skill')]
+            attack = module.combat.Attack
+            return {'attack': attack('left', '左键普攻', .1), 'tap': attack('left', '左键普攻', .05),
+                    'charge': attack('left', '长按左键', .3), 'hold_skill': attack('e', '长按 E', .3),
+                    'idle': None, '1': attack('1', '打轴 1'), 'e': attack('e', '打轴 E')}[next(moves, 'hold_skill')]
 
         config = make(AxisTask).config
         options = dict(choose_attack=choose, allow_manual_skills=False)

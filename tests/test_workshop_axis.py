@@ -65,7 +65,7 @@ class ReadTests(TestCase):
         store = axis.Store(folder)
         old = cloud.Client(folder=folder, previews=HANDLERS)
         client = cloud.Client(folder=folder, previews=workshop_page.PREVIEWS)
-        for line in ('技能', '技能{<b>等一下</b>}', '处决', '奇袭, 技能'):
+        for line in ('技能', '技能{<b>等一下</b>}', '处决', '奇袭, 技能', '按住普攻, 等待 1秒, 松开普攻', '普攻 0.17秒'):
             with self.subTest(line=line):
                 found = axis.parse('队伍: 灰姑娘\n1 ' + line)
                 content = wa.export(found)
@@ -75,6 +75,9 @@ class ReadTests(TestCase):
                 self.assertEqual(old.supports_preview(item), version == 1)
                 with patch.object(client, 'request', return_value=content):
                     preview = client.preview(item)
+                    if '按住普攻' in line:
+                        self.assertIn('继续按住左键 1 秒', preview)
+                        self.assertIn('松开左键', preview)
                     if '{' in line:
                         self.assertIn('备注：<b>等一下</b>', preview)
                     else:

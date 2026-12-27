@@ -18,6 +18,7 @@ except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
 from src.daily_flow import axis, axis_keys, player_input
 from src.daily_flow.modules import combat, team_wheel
+from tests.test_axis_sender import Scheduled
 from tests.test_axis_task import make
 from tests.test_combat_parry_timing import Sim
 
@@ -162,6 +163,8 @@ class Fight(Sim):
             stack.enter_context(patch.dict('sys.modules', system))
             for target, name, value in (
                     (axis_keys, 'time', timer), (player_input, 'time', timer),
+                    (module, 'Sender', Scheduled), ('src.daily_flow.axis_sender', 'Timer', self.timer),
+                    ('src.daily_flow.axis_sender', 'perf_counter', clock),
                     (module, 'monotonic', clock), (assist, 'monotonic', clock),
                     ('src.daily_flow.key_runtime', 'monotonic', clock), ('src.daily_flow.key_runtime', 'sleep', wait),
                     (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', lambda: False),
@@ -224,6 +227,48 @@ class TakeOverTests(unittest.TestCase):
                 return super().picture()
 
         CheckClock(TWO, seconds=.2)
+
+    def test_defence_releases_the_hold_before_pressing_then_finishes_the_wait(self):
+        class Defence(Fight):
+            def state(fight, *_):
+                return dict(super().state(), **{flag: 101.05 < fight.now < 101.38})
+
+            def press(fight, key):
+                if key in ('right', 'shift'):
+                    self.assertFalse(fight.down)
+                    Sim.press(fight, key)
+                else:
+                    fight.events.append((fight.now, 'down', key))
+                    super().press(key)
+
+            def release(fight, key):
+                if key in ('right', 'shift'):
+                    Sim.release(fight, key)
+                else:
+                    fight.events.append((fight.now, 'up', key))
+                    super().release(key)
+
+        for flag, key in (('parry', 'right'), ('dodge', 'shift')):
+            with self.subTest(flag):
+                fight = Defence('队伍: 灰姑娘\n1 按住普攻, 等待 0.9秒, 松开普攻, 等待 5秒', seconds=3)
+                self.assertEqual([(way, k) for _, way, k in fight.events],
+                                 [(way, k) for k in ('left', key, 'left') for way in ('down', 'up')])
+                times = [t for t, _, k in fight.events if k == 'left']
+                self.assertAlmostEqual(times[1]-times[0]+times[3]-times[2], .9)
+                self.assertFalse(fight.down)
+
+    def test_switch_while_holding_excludes_only_our_left_button(self):
+        from src import estate_live as live
+        native = live.LiveInput.__new__(live.LiveInput)
+        native.check = lambda: None
+        down = {1}
+        with patch.object(live.win32api, 'GetAsyncKeyState', lambda k: 0x8000 if k in down else 0):
+            with self.assertRaisesRegex(RuntimeError, '鼠标左键'):
+                native._wait_keys_clear(retries=0)
+            self.assertFalse(native._wait_keys_clear(retries=0, ours=1))
+            down.add(16)
+            with self.assertRaisesRegex(RuntimeError, 'Shift'):
+                native._wait_keys_clear(retries=0, ours=1)
 
     def check(self, text, *player, wants, **more):
         """wants：头几下依次是谁按的什么、按时谁在场。"""

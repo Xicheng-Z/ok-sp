@@ -102,6 +102,8 @@ class Follow:
         if key not in ('shift', 'lmb') and not (kind and self._asked() and self.dark(kind, now, self.shown)):
             self.recent.append((key, now))
         step = self.step
+        if step.kind == 'release' and key == 'lmb':
+            return
         if key == self.key(step):
             if KINDS[step.kind].lit and self.dark(step.kind, now):
                 self.slip = Slip(now, f'{KINDS[step.kind].name}还没好')
@@ -150,11 +152,16 @@ class Follow:
         step = self.step
         if step.kind == 'wait':
             return '先等一下'
+        if step.kind in ('hold', 'release'):
+            return '该'+describe(step)
         return f'该{describe(step, self.axis.team)}' if step.switches else f'该按{KINDS[step.kind].name}'
 
     def release(self, key, now):
         self.held.discard(key)
         step = self.step
+        if key == 'lmb' and step.kind == 'release':
+            self._done(now)
+            return
         if key == self.key(step) and step.kind in ('hold_skill', 'charge') and self.began is not None:
             if now - self.began >= step.seconds*ENOUGH:
                 self._done(now)
