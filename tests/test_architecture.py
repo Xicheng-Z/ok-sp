@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FLOW = 'src.daily_flow'
 MODULES = FLOW + '.modules'
 # modules 既有玩法，也有多个玩法共享的识别和执行组件。这里只允许后者互相引用。
-SHARED = {'combat', 'fight_icon', 'finisher', 'qte', 'marker_walk', 'marker_vision'}
+SHARED = {'combat', 'fight_icon', 'finisher', 'qte', 'marker_walk', 'marker_vision', 'clue_search'}
 CORE = {FLOW + '.' + name for name in (
     'actions', 'contracts', 'frame_gate', 'journal', 'journal_parse', 'ocr', 'template_match',
     'turn_rate', 'orchestrator',
@@ -169,6 +169,7 @@ class ArchitectureTests(unittest.TestCase):
             ('marker_walk', MODULES + '.hotel_walk'),
             ('combat', MODULES + '.training_run'),
             ('combat', MODULES + '.training_combat_nav'),
+            ('clue_search', MODULES + '.bounty_ui'),
             ('estate', 'src.tasks.EstateTask.GameEstateTask'),
             ('estate', 'src.tasks.EstateTask.read_estate'),
             ('estate_assist', 'src.tasks.EstateTask.read_estate'),

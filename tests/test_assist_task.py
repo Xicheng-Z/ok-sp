@@ -14,6 +14,9 @@ from src.daily_flow.window_retry import blocked
 
 
 class Probe(module.Assist):
+    config = {module.story.SEARCH: False}
+    _clue_count = None
+
     def __init__(self, error=None):
         self.engaged, self.error, self.info = 0, error, {}
         monitors = []
@@ -223,7 +226,7 @@ class AssistTests(unittest.TestCase):
             seen, engage = module.StoryAssist.seen, module.StoryAssist.engage
             run_loop = lambda self, *_, **__: 1
         task, now = Story(), [0.]
-        with patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
+        with patch.object(module, 'PlayerInput'), patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
                 patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control, \
                 patch.object(module.qte, 'find', new=lambda _: None):
             def watch(shown, able, seconds):
@@ -288,7 +291,8 @@ class AutoPlayTests(unittest.TestCase):
             if current[0] is None:
                 raise Over
             return np.zeros((1080, 1920, 3), np.uint8)
-        task = SimpleNamespace(config={story_task.MODE: mode or story_task.AUTO}, executor=None, next_frame=next_frame,
+        task = SimpleNamespace(config={story_task.MODE: mode or story_task.AUTO, module.story.SEARCH: False},
+                               executor=None, next_frame=next_frame,
                                info_set=lambda *a: None, sleep=lambda s: None, notification=lambda *a, **k: None)
         native = SimpleNamespace(size=(1920, 1080), check=lambda: None,
                                  click_client=lambda name, point, guard: clicked.append(name))

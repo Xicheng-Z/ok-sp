@@ -771,6 +771,27 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(known_cause(str(caught.exception)).kind, Kind.PARTIAL)
         self.assertNotIn('bounty_finish', game.log)
 
+    def test_observe_keeps_the_original_input_order(self):
+        """提取前用同一假悬赏记录的顺序。没点上、看不到和点满 30 次都照旧。"""
+        eye, finish = 'bounty_clue', 'bounty_finish'
+        for clues, lost, expected in (
+            ([1, 3, 3], set(), ['s', eye, 's', 's', eye, eye, finish]),
+            ([1, 3, 3], {eye, finish}, ['s', eye, eye, 's', 's', eye, eye, finish, finish]),
+            ([1, 3, 99], set(), ['s', eye, 's', 's', eye] + list('sss' + 'w'*9)),
+            ([0], set(), [eye]*30),
+        ):
+            with self.subTest(clues=clues, lost=lost):
+                game = Game(held=case('狼来了', 'watch'), lost=lost)
+                game.page, game.near, game.clues, game.left = 'watch', 0, clues, list(range(len(clues)))
+                if clues == [0]:
+                    game.on_clue = lambda point: None
+                if finish in expected:
+                    self.play(game, lambda run: run.observe('前置0'))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, '身上的线索没找齐'):
+                        self.play(game, lambda run: run.observe('前置0'))
+                self.assertEqual(game.log, expected)
+
     def test_a_talk_that_never_ends_stops_the_run(self):
         game = Game(held=case('狼来了', 'talk'))
         game.speak = lambda how: None

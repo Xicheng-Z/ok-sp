@@ -612,6 +612,26 @@ class OffscreenFormTests(unittest.TestCase):
         self.assertTrue(self.installed)
         self.assertTrue(settings().install())
 
+    def test_story_clues_share_one_switch_in_both_interfaces(self):
+        from ok.ui.qt.tasks.config_form import ConfigForm
+        from src.look import controls, desk
+        from src.tasks.AssistTask import StoryAssist
+        task = StoryAssist(executor=SimpleNamespace(scene=None), app=None)
+        task.load_config()
+        key = '自动查线索'
+        self.assertEqual(desk.common(task), ['模式', key])
+        self.assertTrue(0 < len(task.config_description[key]) <= 36)
+        form = ConfigForm(task, task.config, task.default_config, task.config_description, task.config_type)
+        self.addCleanup(form.deleteLater)
+        native = form.config_widget_by_key[key].switch_button
+        self.assertTrue(native.isChecked())
+        native.setChecked(False)
+        field = controls.Field(task, key)
+        self.addCleanup(field.deleteLater)
+        self.assertFalse(field.control.isChecked())
+        field.control.click()
+        self.assertIs(task.config[key], True)
+
     def test_collapsed_by_default_and_toggle_does_not_touch_saved_config(self):
         expected = first_screen()
         for name in ORDER:

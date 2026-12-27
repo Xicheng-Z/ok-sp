@@ -1,14 +1,16 @@
 """剧情辅助：在剧情里自动点「跳过」，或打开游戏自带的自动播放。
 
-只在识别到右上角剧情按钮、或「剧情梗概」确认框时点击；同一目标须连续两帧一致才点。
+剧情按钮、确认框和观察线索都先用两帧确认。
 游戏窗口不在前台时只等待，不点击。剧情里出现带 F 徽标的选项时按 F 选当前项。"""
 from time import monotonic
 
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 
+from src import log_overlay
 from src.daily_flow.actions import acquire_window_lease, check_task_runtime
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import qte, story
 from src.daily_flow.player_input import last_input_tick
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -21,6 +23,10 @@ NUDGE_AFTER = 3
 NUDGE = '没点上，请移动一下鼠标，动了会自动继续'
 
 
+class _Changed(Exception):
+    """光标移过去时目标变了，取消本次点击。"""
+
+
 class StoryTask(BaseSPTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -29,7 +35,9 @@ class StoryTask(BaseSPTask):
         self.description = ('跳过：剧情一出现就点右上角跳过，并确认「跳过剧情」。'
                             '自动播放：自动播放没开时点开一次。两种模式遇到选项都按 F。'
                             '过场剧情里游戏有时不认模拟点击，会提示碰一下鼠标，碰后自动继续。开着就一直等剧情出现。')
-        self.default_config.update({MODE: SKIP})
+        self.default_config.update({MODE: SKIP, story.SEARCH: True})
+        self.config_description[story.SEARCH] = '观察时自动找白色眼睛，找齐线索后点「结束观察」。'
+        self.observation = story.Observation()
         self.config_type[MODE] = {'type': 'drop_down', 'options': [SKIP, AUTO]}
 
     def run(self):
@@ -53,6 +61,7 @@ class StoryTask(BaseSPTask):
             return f'未知模式：{mode}'
         gate = FrameGate()
         pending = None
+        previous = None  # 上一张待确认的线索读数
         quiet_until = 0.
         skips = 0
         tries = 0  # 本段剧情里连续点了几次跳过/自动，剧情仍在
@@ -60,9 +69,9 @@ class StoryTask(BaseSPTask):
         notified = False
         story_seen = monotonic()
 
-        def guard():
+        def guard(check=check_task_runtime):
             lease.assert_valid()
-            check_task_runtime(self)
+            check(self)
             if player_acting is not None and player_acting():
                 raise RuntimeError('检测到手动操作键盘或鼠标')
             native.check()
@@ -76,7 +85,7 @@ class StoryTask(BaseSPTask):
                 if qte.unfinished(frame):  # 留给玩家按，圆盘消失前什么都不做
                     if lost_after:
                         return skips
-                    pending = None
+                    pending = previous = None
                     self.sleep(.1)
                     continue
                 spot = qte.find(frame)
@@ -85,12 +94,16 @@ class StoryTask(BaseSPTask):
                                                                       client_size=native.size), guard, spot)
                     if note:
                         self.info_set('状态', note)
-                    pending, story_seen = None, monotonic()
+                    pending, previous, story_seen = None, None, monotonic()
                     continue
                 now = monotonic()
                 target = None
-                in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
-                if in_story:
+                score, skip = story.skip_button(frame)
+                in_story = score >= story.SKIP_SCORE
+                count = None
+                if self.config.get(story.SEARCH, True):
+                    count = self.observation.read(frame, self, now, in_story)
+                if in_story or count:
                     story_seen = now
                 elif lost_after and now - story_seen > lost_after:
                     return skips
@@ -106,13 +119,20 @@ class StoryTask(BaseSPTask):
                         # 剧情按钮不在时，同一位置可能是别的圆形按钮，不看也不点。
                         state, point = story.auto_button(frame) if in_story else (None, None)
                         target = ('auto', point) if state == 'off' else None
+                    elif in_story:
+                        target = ('skip', skip)
+                    else:  # 确认框只读两小块文字，约 40ms，每帧都看
+                        point = story.summary_skip(frame, self)
+                        target = ('confirm', point) if point else None
+                if count and not target and now >= quiet_until and not (mode == AUTO and story.summary_skip(frame, self)):
+                    pending = None
+                    if previous == count:
+                        previous = None
+                        self.observe(frame, count, native, guard, gate)
                     else:
-                        score, point = story.skip_button(frame)
-                        if score >= story.SKIP_SCORE:
-                            target = ('skip', point)
-                        else:  # 确认框只读两小块文字，约 40ms，每帧都看
-                            point = story.summary_skip(frame, self)
-                            target = ('confirm', point) if point else None
+                        previous = count
+                    continue
+                previous = None
                 if target is not None and target[0] in ('skip', 'auto') and waiting_tick is not None:
                     if last_input_tick() == waiting_tick:
                         pending = None
@@ -166,6 +186,42 @@ class StoryTask(BaseSPTask):
             except WindowTemporarilyBlocked as blocked:
                 if lost_after:
                     raise
-                pending = None
+                pending = previous = None
                 self.info_set('状态', f'等待游戏窗口回到前台：{blocked}')
                 self.sleep(1)
+
+    def observe(self, frame, count, native, guard, gate):
+        watch = self.observation
+        action, target = watch.step(frame, self, count, monotonic)
+        guard(check_key_runtime)
+        if action == 'stop':
+            watch.leave = True
+            found, total = map(int, count.split('/'))
+            log_overlay.push(f'还差 {total-found} 条线索没找到，请手动看一下', log_overlay.WARN)
+        elif action == 'view':
+            native.run((target,), .4, lambda: guard(check_key_runtime),
+                       lambda: monotonic() - watch.started >= story.LIMIT)
+            watch.moved += 1
+        elif target:
+            def last_look():
+                guard()
+                if native.point is None:
+                    return
+                fresh = gate.accept(self.next_frame(), self.executor, client_size=native.size)
+                in_story = story.skip_button(fresh)[0] >= story.SKIP_SCORE
+                if (watch.read(fresh, self, monotonic(), in_story) != count or story.summary_skip(fresh, self)
+                        or qte.find(fresh)):
+                    raise _Changed
+                kind, point = watch.step(fresh, self, count, monotonic)
+                if kind != action or not point or max(abs(a-b) for a, b in zip(point, target)) > 4:
+                    raise _Changed
+                guard()
+            try:
+                native.click_client('story_' + action, target, last_look)
+            except _Changed:
+                return
+            if action == 'finish':
+                watch.leave = True  # 接着读新画面，确认观察页消失前不再点
+            else:
+                watch.clicks += 1
+            self.sleep(.4)
