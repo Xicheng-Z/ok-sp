@@ -404,6 +404,15 @@ class CalibrateToolTest(unittest.TestCase):
         self.assertTrue(result['record_next'])
         self.assertNotIn(self.tmp.name, out)
 
+    def test_two_or_three_frames_far_apart_are_too_few_not_a_crash(self):
+        blank = np.zeros((BOX, BOX), np.uint8)
+        for count in (1, 2, 3):
+            with self.subTest(count=count):
+                result = cal.calibrate([(i * 2.5, blank) for i in range(count)], synthetic_map(1))
+                self.assertIsNone(result.scale)
+                self.assertFalse(result.complete)
+                self.assertTrue(result.missing)
+
     def test_bad_position_is_reported(self):
         frames = [(i, i / 10, np.zeros((1080, 1920, 3), np.uint8)) for i in range(5)]
         origin, samples = explore_replay.calibration_samples(iter(frames), (1900, 10), 100)

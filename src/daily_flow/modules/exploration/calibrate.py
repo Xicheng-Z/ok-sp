@@ -263,7 +263,7 @@ def _views(features, samples):
     """均匀抽取。录像长、这样抽会相隔太久时，先抽一半，其余优先补在地图转过的间隔里，否则求不出转动中心。"""
     total = min(len(samples), MAX_FRAMES)
     dense = total < 2 or samples[-1][0] - samples[0][0] <= DENSE_SECONDS * total
-    first = total if dense else total // 2
+    first = total if dense else max(2, total // 2)  # 首尾两帧先取，才有间隔可补
     tried = {i: features.view(*samples[i]) for i in (round(x) for x in np.linspace(0, len(samples) - 1, first))}
     while len(tried) < total:
         i = _next_sample(samples, tried)
