@@ -215,6 +215,39 @@ def discard_count(frame):
         return seen[0]
 
 
+@lru_cache(maxsize=3)
+def _counter_glyphs(prefix):
+    import cv2
+
+    at = DIGIT_AT if prefix == 'd' else (1240, 678)
+    glyphs = {}
+    for n in range(0 if prefix == 'd' else 1, 5):
+        key = 'p1_clear' if prefix == 'p' and n == 1 else f'{prefix}{n}'
+        image = template_image(key, at, (27, 20, 3))
+        if image is None:
+            return None
+        digit = image[slice(*DIGIT_ROWS), slice(*DIGIT_COLUMNS)]
+        glyphs[n] = cv2.cvtColor(digit, cv2.COLOR_BGR2GRAY)
+    return glyphs
+
+
+def button_digit(frame, prefix):
+    """小窗里括号会偏移。只比括号内的数字，须唯一且与整句文字相符。"""
+    import cv2
+
+    glyphs = _counter_glyphs(prefix)
+    if not glyphs:
+        return None
+    x = DIGIT_AT[0] if prefix == 'd' else 1240
+    area = cv2.cvtColor(frame[672:710, x-6:x+26, :3], cv2.COLOR_BGR2GRAY)
+    found = {n for n, glyph in glyphs.items() if cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED).max() >= .78}
+    if prefix == 'd':
+        edge = discard_count(frame)
+        if edge is not None:
+            found.add(edge)
+    return found.pop() if len(found) == 1 else None
+
+
 def _card_top(band, left):
     """检测连续亮边和牌身。只查两个已知牌位附近，排除上方亮按钮。"""
     import numpy as np

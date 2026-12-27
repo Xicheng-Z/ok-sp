@@ -1,6 +1,6 @@
 """红藤任务和纯策略之间的转换。单局状态只在核实回执后更新。
 
-选牌检查与成长逻辑移植自 silverpalace-auto/pilot.py，cb9afc49。
+选牌检查与成长逻辑移植自 silverpalace-auto/pilot.py，cb9afc49、b796ac5d。
 Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 """
 from collections import Counter
@@ -107,7 +107,7 @@ class Strategy:
                 or any(not isinstance(c, str) or len(c) != 2 or c[0] not in RANKS or c[1] not in SUIT for c in known)):
             raise ValueError('手牌、比分或次数异常')
         st = dict(plays=plays, disc=discards, last_play=plays == 1, levels=levels,
-                  knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round)
+                  knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round, no_face=self.role == 3)
         if plays + discards > 0:
             sizes = len(cards), plays, discards
             if self.round_shape is not None:
@@ -155,12 +155,17 @@ class Strategy:
                                      last_play=hand['plays'] == 1),
                                      discards=hand['discards'])
             self.played[result['牌型']] += 1
+            unused = len(cards) - len(result['计分牌'])
             pair, five = result['牌型'] in strategy.PAIR, len(result['计分牌']) == 5
             for k in self.knowers:
                 if k['name'] == '双射之冠' and pair:
                     k['red'] = k.get('red', 0) + 8
                 if k['name'] == '饱和集' and five:
                     k['red'] = k.get('red', 0) + 4
+                if k['name'] == '孤行之冠' and unused:
+                    k['red'] = k.get('red', 0) + 4 * unused
+                if k['name'] == '稳定结构' and unused == 2:
+                    k['red'] = k.get('red', 0) + 10
 
     def won_round(self, discards):
         if discards >= 3:
@@ -172,7 +177,7 @@ class Strategy:
         if offer.name == '弃子之冠' and not self.shop_round():
             return None
         # 库拉蒂只有月亮和羽毛，按计分时使用的花色判断。
-        if self.role == 6 and advise.suit_bonus.get(offer.name) in ('R', 'S'):
+        if self.role == 6 and (offer.name in market.EFFECTS or advise.suit_bonus.get(offer.name) in ('R', 'S')):
             return None
         slots = getattr(offer, 'capacity', None) or 5
         if offer.category == 'white':
