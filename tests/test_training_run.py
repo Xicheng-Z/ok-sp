@@ -27,6 +27,31 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
+        gate = tr.Scene('gate_walk')
+        high = tr.Scene('gate_walk', gate_at_top=True)
+        prompt = tr.Scene('open_prompt')
+        for target, tail in (('滚石的炮火', [high, high, tr.Scene('gate_clock'), tr.Scene()]),
+                             ('实战锻炼', [gate, gate])):
+            with self.subTest(target=target):
+                views = iter([gate]*7 + tail + [prompt]*4)
+                actions = []
+                def press(keys, duration, guard, release_when=None):
+                    if keys == ('f',):
+                        actions.append('f')
+                        raise StopIteration('到达入口')
+                    self.assertEqual(keys, ('w',))
+                    self.assertTrue(.12 < duration <= 2.16)
+                    actions.append('down')
+                    for _ in range(6):
+                        self.assertFalse(release_when())
+                    self.assertTrue(release_when())
+                    actions.append('up')
+                with self.assertRaisesRegex(StopIteration, '到达入口'):
+                    tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
+                               lambda reward: next(views), lambda: None, target=target)
+                self.assertEqual(actions, ['down', 'up', 'f'])
+
     def test_stone_gate_final_step_is_bounded_and_requires_fresh_evidence(self):
         clock, prompt, lost = tr.Scene('gate_clock'), tr.Scene('open_prompt'), tr.Scene()
         def run(sequence, *, high=True, target='滚石的炮火'):
@@ -35,21 +60,23 @@ class TrainingRunTest(unittest.TestCase):
             now = [0.]
             self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
             keys = []
-            def press(buttons, duration, guard):
+            def press(buttons, duration, guard, release_when=None):
                 keys.append((buttons[0], duration))
+                if release_when:
+                    self.assertTrue(release_when())
             with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
                 tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
                            lambda reward: next(views, lost), lambda: None, target=target)
             return keys
 
-        step, interact = ('w', .12), ('f', .06)
-        self.assertEqual(run([lost]+[clock]*3+[prompt]*3), [step, step, interact])
-        self.assertEqual(run([clock]*3+[clock]*60), [step, step])  # 提示一直未出现也不再走
-        self.assertEqual(run([clock, clock]+[prompt]*4), [step, interact])
-        self.assertEqual(run([clock, clock, lost]), [step])
-        self.assertEqual(run([clock]*3, high=False), [step])
-        self.assertEqual(run([clock]*3, target='狼王的狩猎'), [step])
-        self.assertEqual(run([]), [step])
+        hold, step, interact = ('w', 18*.12), ('w', .12), ('f', .06)
+        self.assertEqual(run([lost]+[clock]*3+[prompt]*3), [hold, step, interact])
+        self.assertEqual(run([clock]*60), [hold, step])  # 提示一直未出现也不再走
+        self.assertEqual(run([clock]*3+[prompt]*4), [hold, interact])
+        self.assertEqual(run([clock]*3+[lost]), [hold])
+        self.assertEqual(run([clock]*4, high=False), [hold])
+        self.assertEqual(run([clock]*4, target='狼王的狩猎'), [hold])
+        self.assertEqual(run([]), [hold])
 
     def test_near_clock_rejects_missing_or_conflicting_structure(self):
         import numpy as np
@@ -135,7 +162,7 @@ class TrainingRunTest(unittest.TestCase):
                             retry_label_cost=30 if outcome in ('retry','retry_charged','retry_uncertain') else None),
                         'training_result': tr.Scene('open_prompt')}[name]
 
-        def keys(buttons, seconds, guard):
+        def keys(buttons, seconds, guard, release_when=None):
             guard()
             self.moves.append(buttons[0])
             if outcome == 'cross' and buttons[0] == 'd':
@@ -148,6 +175,8 @@ class TrainingRunTest(unittest.TestCase):
                         'reward_walk': tr.Scene('reward_prompt'),
                         'reward_prompt': one() if initial == 'single' else two()
                         }[state[0].page]
+            if release_when:
+                self.assertTrue(release_when())
 
         def combat(*args, wait_reason, resume_wait, watch):
             self.assertIs(wait_reason, tr.wait_for_clock)

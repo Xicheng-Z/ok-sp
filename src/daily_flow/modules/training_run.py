@@ -10,7 +10,7 @@ from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
-from src.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
+from src.daily_flow.modules import combat, energy_refill, marker_walk, training_combat_nav, training_targets, training_options
 from src.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
 from src.daily_flow.modules.street_vision import watching
 from src.daily_flow.modules.training_reward_walk import walk_reward
@@ -1099,6 +1099,59 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                            f'左={near.steps["a"]}/5，右={near.steps["d"]}/5，向前={near.advances}/36，'
                            f'跨过={near.crossings}，对准转向={near.aims}/{NEAR_AIM_CAP}，进入近点={near.entries} 次，交回转向={near.handoffs} 次；未领奖')
 
+    def approach_gate(view):
+        """与战后宝箱共用持键和松键流程。入口只看同名标记和开启提示，不估算米数。"""
+        if view.page != 'gate_walk':
+            return view
+        remaining = 18 * .12  # 沿用原有累计前进上限，丢标后重新确认不重置。
+        reason = '未确认目标指引或交互提示，停止移动'
+        for _ in range(3):
+            started = None
+            near_gate = False
+            last = view
+
+            def look(walking=False):
+                nonlocal started, near_gate, last
+                if not walking and started is not None:
+                    return marker_walk.stop('到达前进时限')
+                guard()
+                journal.assert_clear()
+                last = sample(False)
+                if last.page == 'open_prompt':
+                    return marker_walk.Intent(marker_walk.ARRIVED, '已看到开启历练提示')
+                if last.page != 'gate_walk' or (not walking and not _same_view(view, last)):
+                    return marker_walk.stop('松键后原地复核入口')
+                near_gate = target == '滚石的炮火' and last.gate_at_top
+                if not walking:
+                    task.info_set('历练导航', '持续走向历练入口')
+                    started = monotonic()
+                return marker_walk.Intent(marker_walk.WALK, '走向历练入口', seconds=remaining)
+
+            end = marker_walk.follow(native, look, guard, turn=None, steer=None)
+            if end.action == marker_walk.ARRIVED:
+                return wait({'open_prompt'}, 3, reason=reason)
+            if last.page not in ('gate_walk', 'world', 'unknown', 'gate_clock'):
+                raise RuntimeError('接近目标时页面变化，停止移动')
+            if started is not None:
+                remaining -= monotonic() - started
+            if remaining <= 0:
+                return wait({'open_prompt'}, 3, reason=reason)
+            routes = {'gate_walk', 'open_prompt'}
+            if near_gate and remaining >= .12:
+                routes.add('gate_clock')
+            view = wait(routes, 3, reason=reason)
+            if view.page == 'open_prompt':
+                return view
+            if view.page == 'gate_clock':
+                # 惯性停下后仍在门外，沿用三帧复核后最多补一步的保护。
+                guard()
+                journal.assert_clear()
+                if _same_view(view, sample(False)):
+                    task.info_set('历练导航', '已确认滚石入口近景，补走一步')
+                    native.activity_keys(('w',), .12, guard)
+                return wait({'open_prompt'}, 3, reason='未确认开启历练提示，不再前进')
+        raise RuntimeError('入口反复丢失，停止移动')
+
     def approach(view, walk, prompt):
         routes = {walk,prompt}
         if reward:
@@ -1228,7 +1281,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             if view.page == walk and moves < 18:
                 native.activity_keys(('w',), .12, check)
                 if moves == 0:
-                    task.info_set('历练导航', '走向奖励' if reward else '走向历练入口')
+                    task.info_set('历练导航', '走向奖励')
                 moves += 1
                 last_edge, edge_streak = None, 0
                 last_walk = monotonic()
@@ -1311,20 +1364,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             # Keep the short final approach from a just-confirmed centered box.
             # An off-center target lost after a turn uses in-place reacquisition.
             can_search = reward and direction is not None and (turned_direction is not None or not can_step)
-            # 只有刚刚朝屏顶的同名滚石入口走过，才接受文字出屏后的近景。
-            near_gate = (not reward and target == '滚石的炮火' and fresh.page == 'gate_walk'
-                         and fresh.gate_at_top and moves < 18)
-            view = wait(routes | {'gate_clock'} if near_gate else routes,
-                        .64 if can_search else 3, allow_final_step=can_step,
+            view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
                         search_fallback=can_search, allow_unread_search=can_search,
                         reason='未确认目标指引或交互提示，停止移动')
-            if near_gate and view.page == 'gate_clock':
-                guard()
-                journal.assert_clear()
-                if _same_view(view, sample(False)):
-                    task.info_set('历练导航', '已确认滚石入口近景，补走一步')
-                    native.activity_keys(('w',), .12, guard)
-                return wait({prompt}, 3, reason='未确认开启历练提示，不再前进')
             if can_search and view.page in search_pages | {'unknown'}:
                 view = reread()
             settling = can_search
@@ -1402,7 +1444,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return '未授权精力，未确认快速移动'
         send(view, True)
         view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
-    view = approach(view, 'gate_walk', 'open_prompt')
+    view = approach_gate(view)
     if view.page == 'open_prompt':
         send(view)
         view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')

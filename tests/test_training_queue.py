@@ -209,9 +209,14 @@ class FakeGame:
         if self.hook:
             self.hook(self, name)
 
-    def keys(self, keys, seconds, guard):
+    def keys(self, keys, seconds, guard, release_when=None):
         guard()
-        self.case.assertEqual(seconds, .06 if keys == ('f',) else .12)
+        if self.state.page == 'gate_walk':
+            self.case.assertTrue(callable(release_when))
+            self.case.assertEqual(keys, ('w',))
+            self.case.assertLessEqual(seconds, 18*.12)
+        else:
+            self.case.assertEqual(seconds, .06 if keys == ('f',) else .12)
         self.moves.append((self.target, keys[0]))
         self.state = {'gate_walk': Scene('open_prompt'),
                       'open_prompt': Scene('enter', (1675, 987), self.energy, 4),
@@ -220,6 +225,8 @@ class FakeGame:
                       }[self.state.page]
         if self.hook:
             self.hook(self, keys[0])
+        if release_when:
+            self.case.assertTrue(release_when())
 
     def esc(self, guard):
         guard()
