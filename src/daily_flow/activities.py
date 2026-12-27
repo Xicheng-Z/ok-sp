@@ -768,6 +768,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 task.info_set('牌局状态', '当前选牌画面未确认' + ('（新手牌已确认）' if fresh_hand else '')
                               + '，期间不点击')
                 waiting_animation = True
+                if fresh_hand and hasattr(native, 'center_cursor'):
+                    # 刚点过「弃牌」或「出牌」，鼠标还停在按钮上，按钮会变亮。后面又是亮色衣物时，字就看不清了。
+                    # 只移到桌面中央，不点击。窗口被挡时由下一次取帧按原规则处理。
+                    try:
+                        native.center_cursor(0, guard)
+                    except WindowTemporarilyBlocked:
+                        pass
             partial_hand = mode == 'vine' and bool(state.get('reason'))
             if partial_hand:
                 # 抬牌动画尚未结束，仅短等新帧，不降低识别阈值、不补点。
