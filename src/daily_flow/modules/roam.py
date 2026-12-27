@@ -9,7 +9,7 @@ from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import uid
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.reward_types import (
-    ESC, HOME, MENU, OVERLAY, ROAM, UNKNOWN, TODO_TRAINING, Snapshot, Target,
+    ESC, HOME, MENU, OVERLAY, ROAM, UNKNOWN, TODO_TRAINING, FlowError, Snapshot, Target,
 )
 from src.daily_flow.modules.roam_reader import (
     DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_boxes, _red, page, roam_paging,
@@ -19,7 +19,7 @@ from src.daily_flow.modules.roam_reader import (
 )
 from src.daily_flow.modules.reward_cycle import RewardModule
 
-UNREAD = 'roam_unread'  # 标题已确认，读数不清
+UNREAD, UNREAD_TRAINING = 'roam_unread', 'roam_unread_training'  # 只确认了标题
 
 
 class RoamModule(RewardModule):
@@ -70,8 +70,9 @@ class RoamModule(RewardModule):
         review = RoamReview(self.profile)
         result = review.run(task, lease, gateway)
         reason = result.note
-        if review.opened and not result.returned_home or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
-            if not self._go_home(task, lease, gateway):
+        if (review.opened and (not result.returned_home or review.waiting)
+                or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked):
+            if not self._go_home(task, lease, gateway, review.waiting):
                 keep(f'核对中途停止，没有确认回到大世界（{reason}）')
                 raise RuntimeError('核对足迹旧记录时停止')  # 总调度据此不再继续后面的项目
             return keep(f'没有读清漫游页，已退回大世界（{reason}）')
@@ -94,7 +95,7 @@ class RoamModule(RewardModule):
         add_note(f'足迹 {tier} 档的旧记录已核对：' + ('已领取。' if claimed else '现在仍可领取，按上次没有领到处理。'))
         return True
 
-    def _go_home(self, task, lease, gateway):
+    def _go_home(self, task, lease, gateway, waiting):
         """核对没做成时只退出、不再读数。F10、接管、窗口没恢复或认不出页面时返回 False。"""
         if INTERRUPTIONS.blocked and not INTERRUPTIONS.hard_stop:
             wait = getattr(task, 'wait_window_ready', None)
@@ -105,32 +106,82 @@ class RoamModule(RewardModule):
         if INTERRUPTIONS.hard_stop:
             return False
         # 途中再失焦或被接管时不算退回，见 _roam_paged。
-        return RoamLeave(self.profile).run(task, lease, gateway).returned_home is True
+        return RoamLeave(self.profile, waiting).run(task, lease, gateway).returned_home is True
 
 
 EFFECT = re.compile(r'足迹礼盒 (?P<tier>\d{2,3}) 档，足迹 (?P<total>\d{2,3})，已领 (?P<done>无|\d{2,3}(?:/\d{2,3})*)，'
                     r'游戏日 (?P<day>cn:\d{4}-\d{2}-\d{2})，账号 (?P<account>[0-9a-f]{24})', re.ASCII)
 
 
-class RoamReview(RoamModule):
-    """只读核对用：打开漫游页，记下连续两张一致的画面，再退回大世界。不领取。"""
-    seen, opened = None, False
+def _effect(source, key):
+    """从 source 页按下 key 后应当看到的页面。"""
+    if key == 'roam_entry':
+        return {ROAM, TODO_TRAINING, UNREAD, UNREAD_TRAINING}
+    if key == 'roam_tab':
+        return {ROAM, UNREAD}
+    return {HOME: {MENU}, MENU: {HOME}}.get(source, {MENU, HOME})
+
+
+class _Tracked:
+    """按下前记住这一次按键，连续两张新画面看到它的效果才划掉。"""
+
+    def __init__(self, driver, run):
+        self.driver, self.run = driver, run
+
+    def send(self, action, boxes):
+        self.run.waiting = (self.run.last, action)
+        return self.driver.send(action, boxes)
+
+
+class _RoamExit(RoamModule):
+    """核对和退出共用。按键迟迟没有效果时不再按键，免得两次 Esc 先后生效，把菜单又打开。"""
     _roam_paged = True  # 失焦或被接管后，收尾也不按 Esc
+    WAITS = 52          # 与进入页面的等待相同
+
+    def __init__(self, profile=None, waiting=None):
+        super().__init__(profile)
+        self.waiting, self.last = waiting, None  # 还没看到效果的按键：(按下时的页面, 动作)
 
     def execute(self, task, lease, gateway, driver, read, **options):
-        self.frames = deque(maxlen=2)
-
         def look():
             view = read()
-            if self.seen is None:
-                self.frames.append(read.frame)
+            if self.waiting and view.page == self.last and view.page in _effect(*self.waiting):
+                self.waiting = None
+            self.last = view.page
+            self.looked(read)
             return view
-        return super().execute(task, lease, gateway, driver, look, **options)
+
+        for _ in range(self.WAITS):
+            if not self.waiting:
+                break
+            look()
+            task.sleep(.15)
+        if self.waiting:
+            raise FlowError('上一次按键一直没有看到效果，不再按键')
+        return super().execute(task, lease, gateway, _Tracked(driver, self), look, **options)
+
+    def looked(self, read):
+        pass
+
+
+class RoamReview(_RoamExit):
+    """只读核对用：打开漫游页，记下连续两张一致的画面，再退回大世界。不领取。"""
+    seen, opened = None, False
+
+    def __init__(self, profile=None):
+        super().__init__(profile)
+        self.frames = deque(maxlen=2)
+
+    def looked(self, read):
+        if self.seen is None:
+            self.frames.append(read.frame)
 
     def collect(self, current, counts, goto, move, claim):
         self.opened = True
         # 上次停在漫游页时先退出，只认重新打开后的读数。
-        if current.page in self.resume_pages:
+        if current.page == TODO_TRAINING:  # 这一页只交付切到漫游的目标，没有 Esc
+            current = goto(current, 'roam_tab', {ROAM})
+        if current.page == ROAM:
             current = goto(current, ESC, {MENU, HOME})
         if current.page == HOME:
             current = goto(current, ESC, {MENU})
@@ -163,15 +214,16 @@ class LeaveReader:
                 (h, w), (x, y) = mark.shape[:2], point
                 shown = frame[max(0, y-h//2):y+h//2, max(0, x-w//2):x+w//2, :3]
                 covered = shown.mean() < mark.mean() * .85 or dialog_buttons(frame)
-                return Snapshot() if covered else page(UNREAD)
+                return Snapshot() if covered else page(UNREAD if name == 'roam' else UNREAD_TRAINING)
         return None
 
 
-class RoamLeave(RoamModule):
+class RoamLeave(_RoamExit):
     """只从已确认的漫游页或主菜单退回大世界，最多按两次 Esc。"""
-    resume_pages = frozenset({UNREAD})
+    resume_pages = frozenset({UNREAD, UNREAD_TRAINING})
     page_reader = LeaveReader
-    _roam_paged = True
 
     def collect(self, current, counts, goto, move, claim):
-        return goto(current, ESC, {MENU, HOME}) if current.page == UNREAD else current, '', True
+        if current.page in self.resume_pages:
+            current = goto(current, ESC, {MENU, HOME})
+        return current, '', True

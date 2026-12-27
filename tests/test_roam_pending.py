@@ -21,9 +21,8 @@ except ImportError:
 from src.daily_flow.daily_plan import TIERS
 from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal
 from src.daily_flow.modules import pc_ui, roam
-from src.daily_flow.modules.pc_page import page
 from src.daily_flow.modules.reward_types import (
-    CLOSE, ESC, HOME, MENU, OVERLAY, PC, ROAM, TODO_TRAINING, Snapshot, Target,
+    CLOSE, ESC, HOME, MENU, OVERLAY, PC, ROAM, TODO_TRAINING,
 )
 from src.daily_flow.modules.reward_ui import Profile
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
@@ -47,40 +46,77 @@ class Game:
         self.page, self.landing, self.rows = HOME, ROAM, ()
         self.sent, self.shots, self.uids = [], 0, []
         self.unreadable = self.covered = self.recovers = False
+        self.late, self.queue = {}, []     # 第几次按键晚多少张画面才生效
         self.on_shot = self.on_click = lambda *_: None
-
-    def view(self, mode='roam'):
-        if self.page == ROAM and self.unreadable:
-            return Snapshot()
-        if self.page == MENU:
-            return page(MENU, (Target('roam_entry', (559, 481)) if mode == 'roam' else Target('pass_entry', (1466, 460)),))
-        if self.page == OVERLAY:
-            return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),))
-        if self.page == TODO_TRAINING:
-            return Snapshot() if self.unreadable else page(TODO_TRAINING, (Target('roam_tab', (380, 240)),))
-        if self.page != ROAM:
-            return page(self.page) if self.page == HOME else Snapshot()
-        levels = sorted((t for t in TIERS if t <= self.total), reverse=True)
-        gifts = tuple(t for t in levels if t not in self.done)
-        targets = (Target('roam_claim', (1542, 364)),) if self.rows else (
-            (Target('footprint_claim', (328, SPOTS[gifts[0]])),) if gifts else ())
-        return page(ROAM, targets, (self.total, self.rows, gifts, tuple(t for t in levels if t in self.done)))
 
     def read_uid(self, frame):
         if not frame[0, 0, 0]:
             raise AssertionError('只能从漫游页的画面读账号')
         return self.uids.pop(0) if self.uids else self.uid
 
+    # 页面一律由真的 read_pc 和 read_roam 读出，这里只给模板命中、文字和像素。
     def hit(self, frame, features, spec, *_, **__):
-        """退出时走真的 read_pc，只替换模板匹配。"""
-        shown = {HOME: ('hud_h', 'hud_tab', 'hud_esc'), MENU: ('menu_anchor', 'pass_entry', 'roam_entry'),
-                 ROAM: ('roam',), TODO_TRAINING: ('todo_training',)}.get(self.page, ())
-        if spec.name[len('sp_auto_'):] in shown:
-            return {'sp_auto_roam_entry': (559, 481), 'sp_auto_todo_training': (120, 66)}.get(spec.name, (393, 236))
+        name = spec.name[len('sp_auto_'):]
+        x, y, right, bottom = (round(v*n) for v, n in zip(spec.region, (1920, 1080)*2))
+        center = (x+right)//2, (y+bottom)//2
+        shown = {HOME: {'hud_h', 'hud_tab', 'hud_esc'}, MENU: {'menu_anchor', 'pass_entry', 'roam_entry'},
+                 OVERLAY: {'obtained', 'close_text'}, ROAM: {'roam', 'foot'},
+                 TODO_TRAINING: {'todo_training', 'training_on'} | (set() if self.unreadable else {'roam_off'}),
+                 }.get(self.page, set())
+        if name in shown:
+            return (559, 481) if name == 'roam_entry' else center
+        if self.page != ROAM:
+            return None
+        if name == 'roam_claim':
+            return (1542, 390) if self.rows and y <= 390 <= bottom else None
+        tier = next((t for t, spot in SPOTS.items() if spot == center[1]), None)
+        state = 'gift_locked' if tier and tier > self.total else 'gift_done' if tier in self.done else 'gift'
+        return center if tier and name == state else None
+
+    def paint(self, frame):
+        if self.page not in (ROAM, TODO_TRAINING):
+            return
+        light = 100 if self.covered else 200
+        if self.page == TODO_TRAINING:
+            frame[24:110, 26:222] = frame[205:276, 520:710] = light
+            return
+        frame[0, 0] = 1
+        frame[191:281, 290:497] = light
+        for tier, y in SPOTS.items():
+            if tier <= self.total and tier not in self.done:
+                frame[y-19:y+19, 309:347] = 200
+                frame[y-27:y-15, 346:358] = 0, 0, 200
+        if self.rows:
+            frame[377:404, 1488:1503] = 200
+
+    def number(self, crop, det):
+        """足迹总数，单行识别。"""
+        return [[(str(self.total), .5 if self.unreadable else .99)]]
+
+    def words(self, frame, **_):
+        """任务列表的文字，坐标换算回裁下来的那一块。"""
+        height, width = frame.shape[:2]
+        rows = self.rows or (('未完成', 20),)
+        texts = [(rows[0][0], 700, 380), ('进度1/1' if self.rows else '进度0/1', 700, 432),
+                 (f'+{rows[0][1]}', 1300, 390), ('领取' if self.rows else '前往', 1542, 390)]
+        return [SimpleNamespace(name=text, x=(x-516)/1129*width, y=(y-285)/581*height, width=0, height=0)
+                for text, x, y in texts]
 
     def press(self, key):
         self.sent.append(key)
         self.on_click(key)
+        wait = self.late.get(len(self.sent), 0)
+        if wait:
+            self.queue.append((self.shots + wait, key))
+        else:
+            self.act(key)
+
+    def arrive(self):
+        due, self.queue = [k for n, k in self.queue if n <= self.shots], [q for q in self.queue if q[0] > self.shots]
+        for key in due:
+            self.act(key)
+
+    def act(self, key):
         if key == ESC:
             self.page = {HOME: MENU, MENU: HOME, ROAM: MENU, TODO_TRAINING: MENU}[self.page]
         elif key == 'roam_entry':
@@ -129,16 +165,16 @@ class Executor:
         self.method = SimpleNamespace(hwnd_window=native.hwnd_window)
         self.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True, feature_dict={
             f'sp_auto_{name}': SimpleNamespace(mat=np.full((40, 120, 3), 200, np.uint8)) for name in ('roam', 'todo_training')})
+        self.ocr_lib = lambda name: SimpleNamespace(ocr=game.number)
         self.exit_event, self.check_enabled = SimpleNamespace(is_set=lambda: False), lambda: None
 
     def next_frame(self):
         self.game.shots += 1
+        self.game.arrive()
         self.game.on_shot(self.game.shots)
         self._last_frame_time += 1
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[0, 0] = self.game.page == ROAM
-        if self.game.page in (ROAM, TODO_TRAINING):
-            frame[24:281, 26:497] = 100 if self.game.covered else 200
+        self.game.paint(frame)
         return frame
 
 
@@ -149,24 +185,18 @@ def play(game, folder, now=lambda: NOW, **config):
     task.config = {key: False if type(value) is bool else value for key, value in task.config.items()}
     task.config.update({'自动执行授权': True, '城中漫游/足迹': True, **config})
     task.show_results = Mock()
+    task.ocr = game.words
     task.wait_window_ready = lambda *_: game.recovers
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda *_: now()
     entry = {'ActionJournal': lambda: ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt'),
              'load_local_profiles': lambda: {k: Profile(execution_scope=PC) for k in ('roam', 'detective')}}
-    real = pc_ui.read_pc
-
-    def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
-        if read_page:
-            return real(frame, task, features, mode, read_page=read_page)
-        return game.view(mode)
     INTERRUPTIONS.clear()
     with patch.dict(type(task).run.__globals__, entry), patch.object(roam, 'datetime', clock, create=True), \
             patch('src.daily_flow.journal._now', lambda: now().isoformat(timespec='seconds')), \
             patch('src.daily_flow.daily_checkpoint_runtime.DEFAULT_CHECKPOINT_PATH', folder.parent / 'resume.json'), \
             patch('src.daily_flow.battle_mode.ensure_simple'), \
             patch('src.daily_flow.mode_prompt.next_frame', lambda task, take: take()), \
-            patch.object(pc_ui, 'read_pc', read_pc), \
             patch.object(pc_ui, 'unique_hit', game.hit), patch.object(pc_ui, 'hud_key', lambda *_: None), \
             patch.object(pc_ui, '_estate_home', lambda *_: False), \
             patch.object(roam, 'uid', lambda frame, _: game.read_uid(frame), create=True):
@@ -511,16 +541,69 @@ class RoamPendingTests(Fixture):
         game.landing = 'elsewhere'
         self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
 
-    def test_entry_that_does_not_open_goes_home_from_the_menu(self):
+    def test_entry_click_without_effect_is_not_followed_by_a_key(self):
         game, raw = self.leave()
         game.landing = MENU
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+
+    def test_late_esc_is_waited_for_instead_of_sent_again(self):
+        # 第 3 次按键：从漫游页退出。第一段等 52 张，收尾再看几张，都还没生效。
+        game, raw = self.leave()
+        game.late = {3: 80}
+        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+
+    def test_late_esc_from_the_menu_is_not_sent_again(self):
+        game, raw = self.leave()
+        game.late = {4: 80}
+        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+
+    def test_late_esc_that_never_lands_stops(self):
+        for press in (3, 4):
+            with self.subTest(press=press):
+                game, raw = self.leave()
+                game.late = {press: 9999}
+                self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', ESC, ESC][:press])
+                self.path.unlink()
+
+    def test_world_seen_before_the_late_esc_lands_is_not_home_yet(self):
+        # 打开菜单的 Esc 晚到：等待期间一直是大世界，不能当作已经退回。
+        game, raw = self.leave()
+        game.late = {1: 80}
         report = self.play(game, 侦探行令=True)
-        self.assertEqual((self.path.read_bytes(), self.archived()), (raw, []))
-        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC, 'pass_entry'])
-        self.assertFalse(report.modules[0].actions)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(game.sent, [ESC, ESC, ESC, 'pass_entry'])   # 晚到的打开菜单，退回，再由行令打开
+        self.assertIn('已退回大世界', '\n'.join(report.notes))
+        self.path.unlink()
+        game, raw = self.leave()
+        game.late = {1: 9999}
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC])
+
+    def test_one_stray_frame_does_not_count_as_the_esc_landing(self):
+        game, raw = self.leave()
+        game.late, after = {3: 9999}, []
+
+        def flash(_):
+            if len(game.sent) == 3:
+                after.append(1)
+                game.page = MENU if len(after) == 70 else ROAM
+        game.on_shot = flash
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', ESC])
+        self.assertGreater(len(after), 80)
+
+    def test_tab_click_without_effect_is_not_followed_by_a_key(self):
+        game, raw = self.leave()
+        game.landing, game.late = TODO_TRAINING, {3: 9999}
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', 'roam_tab'])
+
+    def test_left_open_on_the_training_tab(self):
+        game, raw = self.leave()
+        game.page = TODO_TRAINING
+        self.play(game)
+        self.assertEqual(game.sent[:5], ['roam_tab', ESC, 'roam_entry', ESC, ESC])
+        self.settled(raw, '60 档已领取')
 
     def test_f10_or_takeover_while_leaving_an_unreadable_page_stops(self):
-        for shown in (40, 61, 63):      # 还在等读数；开始认标题；按 Esc 前复读
+        for shown in (40, 61, 63, 65):      # 还在等读数；开始认标题；确认页面；按 Esc 前复读
             with self.subTest(shown=shown):
                 game, raw = self.leave()
                 game.unreadable, seen = True, []
