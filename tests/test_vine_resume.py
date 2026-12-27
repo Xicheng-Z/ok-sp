@@ -187,6 +187,24 @@ class ResumeTests(unittest.TestCase):
         p.after_click(dict(page='round_win'))
         return p
 
+    def test_unscored_growth_across_three_plays_and_restart(self):
+        p = self.start()
+        s = p.strategy
+        s.knowers[:2] = [dict(id='named', name='孤行之冠', red=10), dict(id='named', name='稳定结构')]
+        hand = dict(cards=CARDS, choice=(0, 1, 3, 5), plays=4, discards=3, action='discard')
+        s.receipt(hand, LEVELS)
+        self.assertEqual([k.get('red', 0) for k in s.knowers[:2]], [10, 0])
+        # 三次都是一对 8，依次带两张、一张、两张不计分牌。孤行原有狡猾加成。
+        for plays, choice, expected in ((4, (0, 1, 3, 5), [18, 10]), (3, (0, 1, 5), [22, 10]),
+                                        (2, (0, 1, 5, 6), [30, 20])):
+            s.receipt(dict(hand, action='play', choice=choice, plays=plays), LEVELS)
+            self.assertEqual([k.get('red', 0) for k in s.knowers[:2]], expected)
+        self.plays, self.score = 1, 5500
+        p.record.receipt(s, self.plays, self.discards, self.score)
+        other = self.player()
+        self.hand(other, NEXT)
+        self.assertEqual(other.strategy.knowers, s.knowers)
+
     def test_verified_play_and_discard_resume_before_next_decision(self):
         for action in ('play', 'discard'):
             with self.subTest(action=action):

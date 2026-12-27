@@ -99,6 +99,12 @@ class GoodsTests(unittest.TestCase):
         self.add((540, 0), 'white', '血薔之冠', rose, 19)
         self.assertEqual(self.offers(), ())
 
+    def test_income_knower_needs_the_exact_income_effect(self):
+        self.add((0, 0), 'white', '白银生长', '普通回合结束时获得4则秘密线索。', 5)
+        self.add((540, 0), 'white', '白银生长', '回合结束时获得5则秘密线索。', 5)
+        self.add((0, 222), 'white', '其他商品', '回合结束时获得4则秘密线索。', 5)
+        self.assertEqual([(o.name, o.slot) for o in self.offers()], [('白银生长', (0, 0))])
+
     def test_two_digit_prices_are_read_whole(self):
         """带强化的知情者卖 10、11 条线索。买得起才算，读不成 1 到 18 的不算。"""
         text = '普通蔷薇花色传闻计分时+3可信度愉悦:可信度x1.5'
