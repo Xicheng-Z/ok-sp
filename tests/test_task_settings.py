@@ -152,6 +152,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(vine.config_description['领取次数'], '按份数计，0 不领奖，每份消耗 5 点行程。')
         self.assertIn('下一局也会保留', vine.config_description['两倍速出牌'])
         self.assertIn('不可撤销', vine.config_description['E_s 自动出售知情者换卡'])
+        self.assertIn('高分稳过', vine.config_tooltip['E_s 自动出售知情者换卡'])
         self.assertEqual(vine.config_description['自动更换商品'], '只花本局的秘密线索，每家店最多换两次。')
         self.assertIn('不消耗行程', vine.config_description['使用秘密线索升级牌型'])
         self.assertIn('不消耗精力', texts['DailyUnifiedTask'].config_description[tr.ALLOW])
