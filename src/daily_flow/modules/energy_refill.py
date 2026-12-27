@@ -1,7 +1,7 @@
 """用稳定剂（体力药）补精力。只认整句「消耗1稳定剂补充60精力」，选中其他补充方式（如黄色货币）时一律不确认。"""
 from dataclasses import dataclass
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import blank_hint, read_region_words
@@ -115,12 +115,12 @@ def before_training(task, native, journal, sample, guard, policy, used=None, cos
             count = bottles_for_costs(view.energy, costs, shared_reserve, count)
     if not count:
         return
-    from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.frame_gate import FrameGate, read_frame
     from src.resolution import supported_size
     gate = FrameGate()
 
     def frame():
-        value = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        value = read_frame(gate, task, native, guard)
         if (value.shape[:2] != (1080, 1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):

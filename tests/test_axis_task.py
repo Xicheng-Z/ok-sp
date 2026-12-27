@@ -87,6 +87,26 @@ class ReminderTests(Case):
         self.frames(FIGHT_LOST+1, 'unknown')
         self.assertIsNone(self.task.view())
 
+    def test_reconnect_keeps_the_current_step(self):
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.assertEqual(self.task.view().n, 2)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False, True])):
+            self.task.run()
+            self.assertIsNone(self.task.view())
+            self.now += 10
+            self.task.run()
+            self.assertEqual(self.task.view().n, 2)
+            self.assertFalse(self.task._follow.held)
+            self.task.run()
+            self.now += 70
+            from src.daily_flow.window_retry import INTERRUPTIONS
+            self.addCleanup(INTERRUPTIONS.clear)
+            with self.assertRaises(module.reconnect.NetworkTimeout):
+                self.task.run()
+
     def test_reminder_never_sends_input(self):
         self.task.on_foreground, self.task.picture = lambda: True, lambda: 'frame'
         self.task.engage = MagicMock()
@@ -151,6 +171,18 @@ class ProgramTests(Case):
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
+
+    def test_strip_uses_wall_time_after_network_wait(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, self.state, before)
+            self.assertIsNotNone(self.task.view())
+            return '战斗画面消失'
+
+        self.play(fight)
 
     def test_waits_for_the_team_check(self):
         self.assertEqual(self.frames(.3), [False, True, True])

@@ -1,5 +1,6 @@
 """向已确认的 Windows 游戏客户区派发前台输入。"""
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -762,7 +763,7 @@ class LiveInput(PynputInteraction):
                 worker_error[0] = exc
                 stop_event.set()
 
-        rotator = threading.Thread(target=rotate, name='ok-sp-weekly-smooth-scan', daemon=True)
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), name='ok-sp-weekly-smooth-scan', daemon=True)
         rotator.start()
         point = None
         observer_error = None

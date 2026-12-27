@@ -29,13 +29,13 @@ from datetime import datetime
 import logging
 import os
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, release_on_reconnect
 
 from src.daily_flow import battle_mode
 from src.daily_flow import reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import combat, training_combat_nav, weekly_review
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, read_pc
@@ -983,8 +983,9 @@ class WeeklyReviewModule:
         glow = locate_glow(capture())
         roof = None
         if glow is None:
-            glow = native.weekly_scan_for_glow(
-                guard, lambda: locate_glow(capture()), max_units=CLAIM_SCAN_UNITS)
+            with release_on_reconnect():
+                glow = native.weekly_scan_for_glow(
+                    guard, lambda: locate_glow(capture()), max_units=CLAIM_SCAN_UNITS)
         if glow is None:
             # 扫描停在终点时主线程可能刚错过末帧；停下后只复核这一帧。
             glow = locate_glow(capture())
@@ -1009,9 +1010,11 @@ class WeeklyReviewModule:
                 # 抬头不会让镜头自动朝向屋顶缺口。实拍旧 helper 曾在抬头后
                 # 再转 7311 单位才看见屋顶；只检查一帧就是漏光/漏屋顶的真因。
                 # 抬着视角继续连续环视；期间先看见白光就停止找屋顶并按光走。
-                found = native.weekly_scan_for_glow(
-                    guard, lambda: _recovery_target(capture()),
-                    max_units=CLAIM_ROOF_SCAN_UNITS)
+                found = None
+                with release_on_reconnect():
+                    found = native.weekly_scan_for_glow(
+                        guard, lambda: _recovery_target(capture()),
+                        max_units=CLAIM_ROOF_SCAN_UNITS)
                 if found is not None:
                     kind, point = found
                     if kind == 'glow':
@@ -1108,8 +1111,13 @@ class WeeklyReviewModule:
             steer_to = None
             remaining = max(.05, walk_limit - walked)
             burst_started = monotonic()
-            native.activity_keys(('w', 'shift'), remaining, guard,
-                                 release_when=watch_while_walking)
+            interrupted = True
+            with release_on_reconnect():
+                native.activity_keys(('w', 'shift'), remaining, guard,
+                                     release_when=watch_while_walking)
+                interrupted = False
+            if interrupted:
+                steer_to = locate_glow(capture())
             elapsed = max(0.0, min(remaining, monotonic() - burst_started))
             if notice_darkened:
                 walked += elapsed
@@ -1454,7 +1462,7 @@ class WeeklyReviewModule:
 
             def capture(clear=True):
                 guard(clear)
-                frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+                frame = read_frame(gate, task, native, lambda: guard(clear))
                 if frame.shape[:2] != (1080, 1920):
                     raise RuntimeError('周本流程只验证了 1920x1080 客户区')
                 guard(clear)

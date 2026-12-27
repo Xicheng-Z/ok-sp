@@ -9,6 +9,7 @@ import time
 from unicodedata import normalize
 
 from src.daily_flow.ocr import blank_hint, read_region_words
+from src.daily_flow.reconnect import task_clock
 
 DAYS, BUTTON = (800, 262, 1140, 345), (870, 815, 1050, 885)  # 两处文字所在的区域，坐标为 1920×1080
 CLAIM = '领取月卡', (960, 850)
@@ -28,6 +29,7 @@ class MonthlyCard:
 
     def __init__(self, task):
         self.task = task
+        self.now = task_clock(time.monotonic)
         self.sent = {}        # 点过的地方：(次数, 什么时候可以再点)
         self.days = None      # 领取前最后一次认出的剩余天数
         self.esc_until = None  # 按 Esc 后只等返回，不再输入
@@ -86,14 +88,14 @@ class MonthlyCard:
     def after_esc(self):
         if self.esc_until is None:
             return False
-        if time.monotonic() >= self.esc_until:
+        if self.now() >= self.esc_until:
             raise RuntimeError(STUCK)
         return True
 
     def ready(self, target):
         """这一处现在能不能点。刚点过的先等画面变化；试满次数还在就停止。"""
         count, again = self.sent.get(target, (0, 0.))
-        if time.monotonic() < again:
+        if self.now() < again:
             return False
         if count >= TRIES:
             raise RuntimeError(STUCK)
@@ -103,11 +105,11 @@ class MonthlyCard:
         """按下前画面变化会中断输入，只有发出后才登记。"""
         if target in (CLAIM, CLAIMED) and target in self.sent:
             driver.send_reward_esc(guard)
-            self.esc_until = time.monotonic() + RETRY
+            self.esc_until = self.now() + RETRY
             return '月卡弹窗还在，已按 Esc'
         driver.click_client('monthly_card', target[1], guard)
         count = self.sent.get(target, (0, 0.))[0] + 1
-        self.sent[target] = count, time.monotonic() + RETRY
+        self.sent[target] = count, self.now() + RETRY
         return target[0] if count == 1 else f'{target[0]}（第 {count} 次）'
 
     def handle(self, frame, driver, next_frame):
@@ -117,7 +119,7 @@ class MonthlyCard:
         if target is None:
             return False
         if self.until is None:
-            self.until = time.monotonic() + WAIT
+            self.until = self.now() + WAIT
         if target == before and self.ready(target):
             self.previous = None  # 点过以后重新认两张
 

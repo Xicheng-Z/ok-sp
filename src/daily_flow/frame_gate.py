@@ -2,6 +2,8 @@
 from math import isfinite
 from typing import Any
 
+from src.daily_flow import reconnect
+
 
 def _same_capture(frame, previous) -> bool:
     """同一次捕获：同一对象，或与上一帧共用像素内存（视图、原地更新的缓存）。
@@ -34,6 +36,27 @@ def _stamp_problem(stamp, last):
     return None
 
 
+def read_frame(gate, task, native, guard, *, capture=None, release=None):
+    """照常检查每张新帧。重连时先松键，只将恢复后的新画面交给调用方。"""
+    gate.resumed = False
+    capture = capture or task.next_frame
+    frame = gate.accept(capture(), task.executor, client_size=native.size)
+    if not reconnect.is_reconnecting(frame, task):
+        return frame
+    if release:
+        release()
+
+    def fresh():
+        return gate.accept(capture(), task.executor, client_size=native.size)
+
+    def check():
+        guard()
+        native.check()
+
+    gate.resumed = True
+    return reconnect.wait_for_frame(task, fresh, check)
+
+
 class FrameGate:
     """复用 OK TaskExecutor 的捕获时间，拒绝重复旧帧作为独立证据（#69）。
 
@@ -47,6 +70,7 @@ class FrameGate:
     def __init__(self):
         self._frame = None
         self._time = None
+        self.resumed = False
         # 一旦传过 viewport，此后每帧都比较有效布局；_legacy 记录上一次旧式调用的布局
         # （未给 client_size 时记为 'unknown'），供首次传 viewport 时比较。
         self._viewport = None

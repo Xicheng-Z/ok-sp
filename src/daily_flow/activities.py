@@ -1,7 +1,7 @@
 """独立活动任务。付费领奖均需用户开启并设置行程上限。"""
 from time import monotonic
 
-from src.daily_flow import reward_budget
+from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.frame_gate import FrameGate
@@ -60,10 +60,6 @@ class VineStop(RuntimeError):
 
 class _VineRecheckMiss(Exception):
     """发送前复核帧仍在同页或过渡（回合胜利提示闪动、位置微移；入口页单帧证据暂缺）：本次不点，继续观察。"""
-
-
-class _NetworkTimeout(RuntimeError):
-    """网络重连超时。"""
 
 
 # 回合胜利发送前复核连续未通过的上限；超过即停止，不点击。
@@ -162,7 +158,7 @@ def _can_leave(task, native, lease, journal):
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
     try:
         return _play(task, native, lease, journal, mode, player_cls, templates)
-    except (_NetworkTimeout, RetryExhausted) as error:
+    except (reconnect.NetworkTimeout, RetryExhausted) as error:
         if hasattr(task, 'vine_cut_short'):
             task.vine_cut_short = True
         return str(error)
@@ -321,7 +317,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
     def unpaid_end():
         """共享额度用完：离开没领的奖励预览，停在能退出的结算页，按正常结束返回。"""
-        end = reward.leave_unpaid(task, native, journal, read_frame, matcher, guard)
+        end = reward.leave_unpaid(task, native, journal, route_frame, matcher, guard)
         return (f'已核验领取 {claimed()}，消耗 {spent} 点空闲行程；{task.vine_free}，跳过领奖' + (end and '；' + end))
 
     def round_started(clicked):
@@ -353,7 +349,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             check_key_runtime(task)
         else:
             check_task_runtime(task)
-        if monotonic() >= deadline:
+        if not reconnect.waiting() and monotonic() >= deadline:
             if mode == 'vine':
                 top = '（已是最大值）' if longest is not None and time_limit >= longest else ''
                 raise vine_stop(f'本次任务总时限已到：从启动算起已 {monotonic()-started:.0f} 秒，上限 {time_limit} 秒{top}', expired=True)
@@ -385,7 +381,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         return resumed, resumed
 
     def wait_reconnect(sample):
-        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed
+        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed, started, deadline
         since = monotonic()
         if not is_reconnecting(sample, task):
             return False
@@ -397,18 +393,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 native.clickable()
             return fresh
 
-        task.info_set('网络', '网络重新连接中，等它恢复')
-        while True:
-            remaining = since + 60 - monotonic()
-            if remaining > 0:
-                task.sleep(min(.25, remaining))
-            if monotonic() - since >= 60:
-                guard()
-                raise _NetworkTimeout('网络一直在重新连接，已停下')
-            if not is_reconnecting(window_retry.read(probe), task):
-                break
-        # 只顺延各步的等待，任务总时限和已发出的操作、待核回执保持不变。
+        def clear():
+            fresh = window_retry.read(probe)
+            if not is_reconnecting(fresh, task):
+                return fresh
+
+        reconnect.wait(task, clear, lambda: window_retry.read(guard), clock=monotonic)
         pause = monotonic() - since
+        started += pause
+        deadline += pause
         changed += pause
         last_seen += pause
         idle_tick += pause
@@ -420,8 +413,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if hasattr(player, 'resume_after_pause'):
             player.resume_after_pause(pause)
         previous = result_before = stage_proposed = None
-        task.info_set('网络', '已恢复，重新核对画面')
         return True
+
+    def route_frame():
+        # 导航和离开结算页时不会调用 read_state，也要等重连。
+        frame = read_frame()
+        while wait_reconnect(frame):
+            frame = read_frame()
+        return frame
 
     def read_state(sample, find):
         current = player.step(sample, task, find)
@@ -711,7 +710,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             from src.daily_flow.modules import activity_nav
             first = activity_nav.observe(mode, frame, task, nav_matcher(frame))
             if first:
-                status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, nav_matcher)
+                status = activity_nav.navigate(mode, first, task, native, journal, guard, route_frame, nav_matcher)
                 if status:
                     return status
                 starting = False
@@ -948,7 +947,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     energy = reward.balance(frame, task)
                     if energy is not None and energy < reward.COST and state.get('layout') in ('two', 'three'):
                         task.info_set('剩余空闲行程', f'{energy}/300')
-                        end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard, skip_energy=energy)
+                        end = coffee_idle.finish(task, native, journal, route_frame, matcher, guard, skip_energy=energy)
                         return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；'
                                 f'剩余 {energy}/300，{end}')
                 budget = (count-completed) * reward.COST
@@ -959,7 +958,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 except Reconnected:
                     continue
                 except RuntimeError as error:
-                    if isinstance(error.__cause__, _NetworkTimeout):
+                    if isinstance(error.__cause__, reconnect.NetworkTimeout):
                         raise error.__cause__
                     if not isinstance(error, uncertain):
                         raise
@@ -974,7 +973,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         return unpaid_end()
                     from src.daily_flow.modules import coffee_idle
                     energy = task._coffee_last_energy
-                    end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard, skip_energy=energy, spare=True)
+                    end = coffee_idle.finish(task, native, journal, route_frame, matcher, guard, skip_energy=energy, spare=True)
                     return (f'已核验领取 {claimed()}，消耗 {spent} 点空闲行程；{cost.text}，这一份没有领；'
                             f'剩余 {energy}/300，{end}')
                 if not cost or (mode == 'vine' and (cost != shares*reward.COST or shares > count-completed)):
@@ -1152,7 +1151,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         stop.unsettled = vine_shop_journal.has_pending()
                         raise
                     except VineShopUncertain as error:
-                        if isinstance(error.__cause__, _NetworkTimeout):
+                        if isinstance(error.__cause__, reconnect.NetworkTimeout):
                             raise error.__cause__
                         if not vine_shop_journal.has_pending() or journal.has_pending():
                             raise
@@ -1447,7 +1446,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             previous = None
             if page == 'result':
                 if idle_clear and idle_finished:
-                    end = coffee_idle.finish(task, native, journal, read_frame, matcher, guard)
+                    end = coffee_idle.finish(task, native, journal, route_frame, matcher, guard)
                     more = f'{shared_end}，不再开下一局；' if shared_end else ''
                     return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；{more}'
                             f'剩余 {idle_after_energy}/300，{end}')
@@ -1494,7 +1493,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     from src.daily_flow.modules.coffee import heat_release
                     def release():
                         live = normalize_frame(native.capture.get_frame_for_probe(.04))
-                        return heat_release(live, state['target_y']) is not False
+                        return heat_release(live, state['target_y']) is not False or is_reconnecting(live, task)
                     native.activity_keys(('space',), 1.1, lambda: guard(holding=True), release_when=release)
                 else:
                     native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))

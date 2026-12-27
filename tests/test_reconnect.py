@@ -8,11 +8,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from src.daily_flow import activities, failure
+from src.daily_flow import activities, failure, reconnect
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee
 from src.daily_flow.reconnect import is_reconnecting
-from src.daily_flow.window_retry import WindowTemporarilyBlocked
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 from src.resolution import normalize_frame
 from tests.test_vine_receipt import H0, H1, NOTICE, PLAY1, PLAY_KEY, Table, select
 from tests.test_vine_redeal import TABLE, Scene
@@ -52,6 +52,10 @@ class RecognitionTests(unittest.TestCase):
 
 
 class NetworkTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.addCleanup(reconnect._spent.reset, reconnect._spent.set(0.))
+
     def table(self, fault, **kw):
         t = Table([H0, H1], {H0: ('play', (0, 1), '散证', 30), H1: PLAY1},
                   max_inputs=4, fault=fault, **kw)
@@ -94,6 +98,16 @@ class NetworkTests(unittest.TestCase):
                     self.assertEqual([c.args[1] for c in t.task.info_set.call_args_list].count(WAIT), 1)
                     if phase in ('出牌前', '补读时'):
                         self.assertEqual([c.args[1] for c in t.native.click_client.call_args_list].count(PLAY_KEY[1]), 2)
+
+    def test_navigation_pauses_total_limit(self):
+        from src.daily_flow.modules import activity_nav
+        screen = dim()
+        t = self.table(lambda t: Scene() if not t.clock.now else screen if t.clock.now < 10 else None, timeout=5)
+        t.max_inputs = 3
+        with patch.object(activity_nav, 'observe', side_effect=[('menu', 'esc'), ('ready', None)]):
+            t.run()
+        self.assertIn(WAIT, [c.args[1] for c in t.task.info_set.call_args_list])
+        self.assertEqual(t.inputs, [select(0), select(1), PLAY_KEY])
 
     def test_readable_hand_skips_network_check(self):
         t = self.table(None)
@@ -142,16 +156,13 @@ class NetworkTests(unittest.TestCase):
                     t.native.clickable = check
                 else:
                     t.native.check = check
-                if event == '重连超时':
+                if event in ('重连超时', '总时限'):
                     self.assertEqual(t.run(), STOP)
                     self.assertEqual(t.clock.now, 60)
                     self.assertTrue(t.task.vine_cut_short)
                     cause = failure.known_cause(STOP)
                     self.assertEqual(cause.kind, failure.Kind.TIMEOUT)
                     self.assertIn('检查网络', cause.action)
-                elif event == '总时限':
-                    self.assertIn('总时限已到', t.run())
-                    self.assertEqual(t.clock.now, 2)
                 elif event == '失焦':
                     self.assertIn('失焦仍未恢复', t.run())
                     self.assertLess(t.clock.now, 10)
@@ -249,6 +260,35 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(g.result, STOP)
             self.assertEqual(g.keys.count('vine_claim'), 1)
             self.assertTrue(journal.for_module('vine').has_pending())
+
+    def test_coffee_releases_space_before_waiting(self):
+        t = self.table(None)
+        dark = dim().base
+        t.native.capture = NS(get_frame_for_probe=lambda _: dark)
+        brewing = {'page': 'brew', 'keys': ('space',), 'seconds': .95, 'target_y': 449}
+        player = NS(step=lambda f, *_: brewing if f[0, 0, 0] == 200 else {'page': 'transition'})
+        released = []
+
+        def hold(keys, seconds, guard, release_when):
+            released.append(release_when())
+
+        def capture():
+            t.executor._last_frame_time += 1
+            if not released:
+                return np.full_like(dark, 200)
+            if t.clock.now < 1:
+                return dark.copy()
+            if t.clock.now < 1.2:
+                return np.zeros_like(dark)
+            raise StopIteration
+
+        t.task.next_frame, t.native.activity_keys = capture, hold
+        with (patch.object(activities, 'monotonic', new=lambda: t.clock.now),
+              patch.object(coffee, 'heat_release', return_value=False), self.assertRaises(StopIteration)):
+            activities.run_activity(t.task, t.native, NS(assert_valid=lambda: None),
+                                    NS(assert_clear=lambda: None), 'coffee', lambda: player, ())
+        self.assertEqual(released, [True])
+        self.assertIn(WAIT, [c.args[1] for c in t.task.info_set.call_args_list])
 
     def test_coffee_order_survives_hover_and_unknown_page(self):
         for duration in (3, 40):

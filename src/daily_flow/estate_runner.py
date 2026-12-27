@@ -1,8 +1,8 @@
 """从 AutoEstateTask 提取的共享地产执行循环，不改变 EstateRun 的判定规则。"""
 from dataclasses import dataclass, replace
-from time import monotonic
 from typing import Any, Callable, Iterable
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.estate import ESTATE, pair

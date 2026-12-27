@@ -1,8 +1,8 @@
 """城市地产自动适配器：复用 EstateRun、EstateSession 和现有 LiveInput。"""
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import (
@@ -10,7 +10,7 @@ from src.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
@@ -64,8 +64,7 @@ class EstateModule:
 
         def next_image():
             driver.check()
-            frame = task.next_frame()
-            frame = gate.accept(frame, task.executor, client_size=driver.size)
+            frame = read_frame(gate, task, driver, lambda: check_task_runtime(task))
             from src.resolution import supported_size
             if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
                     or task.executor.method.hwnd_window is not driver.hwnd_window

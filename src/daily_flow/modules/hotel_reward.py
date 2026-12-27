@@ -3,10 +3,10 @@
 奖励页会盖住精力，读不到余额不要紧；同一个对不上的余额读到两次，就算有「已获得」也留待核验。"""
 from dataclasses import dataclass, replace
 import re
-from time import monotonic
 
 import numpy as np
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules import hotel_special as special

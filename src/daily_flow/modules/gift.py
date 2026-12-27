@@ -6,11 +6,11 @@
 没看到就留待核记录，不重做。"""
 from datetime import datetime, timedelta, timezone
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
@@ -71,7 +71,7 @@ class GiftRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def previous_counts(self, name, account):
         """仅凭送礼页的次数认不出是谁，重新选人并核对「向某某赠送礼物」的提示。"""
@@ -85,7 +85,7 @@ class GiftRun:
 
         def read():
             self.guard()
-            frame = self.gate.accept(executor.next_frame(time_out=3), executor, client_size=self.native.size)
+            frame = read_frame(self.gate, self.task, self.native, self.guard, capture=lambda: executor.next_frame(time_out=3))
             now = ui.gift_page(frame, self.task)
             if now and account_mark(self.gateway.journal, uid(frame, self.task)) == account:
                 return now.today, now.left
@@ -98,9 +98,13 @@ class GiftRun:
 
     def wait(self, check, seconds, missing=None):
         """连续两帧结果相同才算数。超时返回 None；给了 missing 就抛出。"""
+        self.reconnected = False
         end, previous = monotonic() + seconds, None
         while monotonic() < end:
             value = check(self.frame())
+            if self.gate.resumed:
+                self.reconnected = True
+                previous = None
             if value and previous and same(value, previous):
                 return value
             previous = value
@@ -124,6 +128,8 @@ class GiftRun:
             value = self.wait(check, seconds)
             if value:
                 return value
+            if self.reconnected:  # 断线后没认出目的页，不能再按原位置点
+                break
         if missing:
             raise RuntimeError(missing)
         return None

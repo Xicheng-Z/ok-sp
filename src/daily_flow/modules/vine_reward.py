@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan

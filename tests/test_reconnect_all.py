@@ -1,0 +1,482 @@
+"""在任务运行中插入合成的重连画面。时钟只推进模拟时间。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from src.daily_flow import reconnect
+from src.daily_flow.actions import ActionGateway
+from src.daily_flow.frame_gate import FrameGate, read_frame
+from src.daily_flow.journal import ActionJournal
+from src.daily_flow.modules import (
+    bounty, estate, estate_assist, gift, hotel_walk, marker_walk, pc_ui, qte,
+    reward_ui, street_hunt, training_run,
+)
+from src.daily_flow.walk_intent import ARRIVED, WALK, Intent
+from src.daily_flow.window_retry import INTERRUPTIONS
+from src.gacha import importer
+from tests import test_combat_entries as fights
+from tests.test_reconnect import STOP, WAIT, dim, words
+
+
+CASES = ((1, None), (10, None), (70, None), (10, 'F10'))
+
+
+class Game:
+    """第一帧是原页，第二帧开始断线，恢复后换页。同一对缓存交替使用。"""
+    def __init__(self, seconds, stop=None):
+        self.now, self.seconds, self.stop = 100., seconds, stop
+        self.reads = 0
+        self.start = None
+        self.sent, self.messages, self.held = [], [], ()
+        window = NS(hwnd=1, visible_monitors=[])
+        features = NS(check_size=lambda _: True, feature_exists=lambda _: True)
+        self.executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=1.,
+                           check_enabled=lambda **kw: None, next_frame=self.next_frame)
+        self.native = NS(size=(1920, 1080), hwnd_window=window, target=1, check=self.check,
+                         activity_keys=self.hold, run=self.hold, click_client=self.click)
+        self.lease = NS(assert_valid=lambda: None)
+        self.config = {gift.ENABLED: True, estate_assist.ENABLED: True, '总超时（秒）': 10}
+
+    def info_set(self, key, text):
+        if key == '网络':
+            self.messages.append(text)
+
+    def check_exit_policy(self):
+        if self.gateway.expired():
+            raise RuntimeError('日常总超时')
+
+    def check(self):
+        if self.stop and self.start is not None and self.now >= self.start + .5:
+            raise RuntimeError(self.stop)
+
+    def sleep(self, seconds):
+        if self.held:
+            raise AssertionError('等网络时还没松键')
+        self.now += seconds
+
+    def next_frame(self):
+        self.reads += 1
+        self.executor._last_frame_time += 1
+        if self.reads == 1:
+            return self.before
+        if self.start is None:
+            self.start = self.now
+        if self.now < self.start + self.seconds:
+            return self.dark[self.reads % 2]
+        return self.after[self.reads % 2]
+
+    ocr = staticmethod(words)
+
+    def hold(self, keys, seconds, guard, release_when):
+        self.sent.append(keys)
+        self.held = keys
+        try:
+            guard()
+            release_when()
+        finally:
+            self.held = ()
+
+    def click(self, action, point, guard):
+        guard()
+        self.sent.append(action)
+
+
+class ReconnectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Game.before = np.full((1080, 1920, 3), 200, np.uint8)
+        Game.after = [np.full_like(Game.before, 220) for _ in range(2)]
+        Game.dark = [dim().base for _ in range(2)]
+
+    def setUp(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.addCleanup(reconnect._spent.reset, reconnect._spent.set(0.))
+        self.enterContext(patch.object(reconnect, 'wall_time', new=lambda: self.game.now))
+
+    def game_at(self, duration, stop=None):
+        INTERRUPTIONS.clear()
+        reconnect._spent.set(0.)
+        self.game = Game(duration, stop)
+        self.game.gateway = ActionGateway(self.game, None)
+        self.game.gateway.deadline = reconnect.monotonic() + 2
+        return self.game
+
+    def test_lists(self):
+        for entry in ('悬赏', '刷狼人', '送礼', '地产协助', '抽卡'):
+            for duration, stop in CASES:
+                with self.subTest(entry, duration=duration, stop=stop):
+                    g = self.game_at(duration, stop)
+                    args = g, g.native, g.lease
+                    run = {'悬赏': bounty.BountyRun(*args, None, None),
+                           '刷狼人': street_hunt.HuntRun(*args, None, NS(claims=0), person=NS(acting=lambda: False)),
+                           '送礼': gift.GiftRun(*args, g.gateway, None),
+                           '地产协助': estate_assist.EstateAssistRun(*args, g.gateway),
+                           '抽卡': importer.GachaRun(*args, None)}[entry]
+                    seen = []
+
+                    def check(frame):
+                        seen.append(int(frame[0, 0, 0]))
+                        return seen[-1] == 220
+
+                    if stop or duration == 70:
+                        with self.assertRaisesRegex(RuntimeError, stop or STOP):
+                            run.wait(check, 1)
+                        self.assertAlmostEqual(g.now - g.start, .5 if stop else 60)
+                        self.assertEqual(seen, [200])
+                    else:
+                        self.assertTrue(run.wait(check, 1))
+                        self.assertEqual(seen, [200, 220, 220])
+                        self.assertFalse(g.gateway.expired())
+                    self.assertEqual(g.sent, [])
+                    self.assertEqual(g.messages.count(WAIT), 1)
+
+    def test_walk_and_hold(self):
+        for entry in ('走门', '追标记', '长按 F'):
+            for duration, stop in (*CASES, (10, '窗口失焦')):
+                with self.subTest(entry, duration=duration, stop=stop):
+                    g = self.game_at(duration, stop)
+                    gate = FrameGate()
+
+                    def read():
+                        return read_frame(gate, g, g.native, g.check_exit_policy)
+
+                    def decide(frame, walking=False):
+                        if frame is g.before:
+                            return Intent('w' if entry == '走门' else WALK, '前进', seconds=2)
+                        self.assertEqual(frame[0, 0, 0], 220)
+                        return Intent(ARRIVED, '已到')
+
+                    def walk():
+                        if entry == '走门':
+                            walker = NS(decide=decide, door=None, strange=False, last=NS(picture=None, here=False))
+                            return hotel_walk.walk_through(g.native, lambda _: read(), g.check, walker)
+                        if entry == '追标记':
+                            return marker_walk.follow(g.native, lambda **kw: decide(read(), **kw), g.check, None, None)
+                        read()
+                        return qte.play(g, g.native, read, g.check, (960, 540))
+
+                    if stop or duration == 70:
+                        with self.assertRaisesRegex(RuntimeError, stop or STOP):
+                            walk()
+                        self.assertEqual(g.now - g.start, .5 if stop else 60)
+                    elif entry == '长按 F':
+                        self.assertIsNone(walk())
+                    else:
+                        self.assertEqual(walk().action, ARRIVED)
+                    self.assertFalse(g.held)
+                    self.assertEqual(g.sent, [('f',) if entry == '长按 F' else ('w',)])
+                    self.assertIn(WAIT, g.messages)
+
+    def test_daily_readers(self):
+        for mode in ('mail', 'reputation', 'achievement', 'roam', 'detective', 'signin', 'estate', 'training'):
+            for duration, stop in CASES:
+                with self.subTest(mode, duration=duration, stop=stop):
+                    g = self.game_at(duration, stop)
+                    driver = reward_ui.NativeRewardDriver(g.native, g, g.lease, g.gateway)
+                    if mode == 'training':
+                        session = training_run.open_session(g, g.native, g.lease, target=training_run.EXERCISE,
+                                                            settings=lambda: None)
+                        reader = session.sample
+                    elif mode == 'estate':
+                        reader = estate.EstateModule._next_image(g, g.native)
+                    else:
+                        reader = reward_ui.NativeReader(g, driver, reward_ui.Profile(execution_scope=reward_ui.PC), mode)
+
+                    def value(frame, *args, **kw):
+                        return int(frame[0, 0, 0])
+
+                    with (patch.object(pc_ui, 'read_pc', new=value),
+                          patch.object(training_run, 'recognize', new=value),
+                          patch.object(estate, '_read_estate', new=lambda task, f, _: value(f))):
+                        self.assertEqual(reader(), 200)
+                        if stop or duration == 70:
+                            with self.assertRaisesRegex(RuntimeError, stop or STOP):
+                                reader()
+                        else:
+                            self.assertEqual(reader(), 220)
+                            self.assertFalse(g.gateway.expired())
+                    self.assertIn(WAIT, g.messages)
+                    self.assertFalse(g.sent)
+
+    def test_claim_waits_for_receipt_or_leaves_record(self):
+        for seconds, stop in CASES:
+            with self.subTest(seconds=seconds, stop=stop), TemporaryDirectory() as folder:
+                g = self.game_at(seconds, stop)
+                journal = g.gateway.journal = ActionJournal(Path(folder)/'pending.json', Path(folder)/'estate.txt')
+                run = estate_assist.EstateAssistRun(g, g.native, g.lease, g.gateway)
+                run.place = lambda frame: estate_assist.ESTATE
+
+                def submit():
+                    return run.submit('assist_claim', estate_assist.ESTATE, '协助奖励已领取', estate_assist.ui.ICON,
+                                      lambda frame: frame is g.before,
+                                      lambda: run.wait(lambda frame: frame[0, 0, 0] == 220, 1, '没有收到报告'))
+
+                if stop or seconds == 70:
+                    with self.assertRaisesRegex(RuntimeError, stop or STOP):
+                        submit()
+                    self.assertTrue(journal.has_pending())
+                else:
+                    self.assertTrue(submit())
+                    self.assertFalse(journal.has_pending())
+                self.assertEqual(g.sent, ['assist_claim'])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_fight_releases_and_requires_new_pair(self):
+        for entry in fights.ENTRIES:
+            for duration, stop in CASES:
+                with self.subTest(entry, duration=duration, stop=stop):
+                    self.game_at(duration)
+                    sim = self.game = fights.Sim()
+                    sequence = fights.frames('3A') + [(.12 + n*.25, 'U') for n in range(duration*4)]
+                    sequence += fights.frames('6A', start=.12+duration)
+                    with (patch.object(fights, 'Sim', new=lambda: sim),
+                          patch.object(reconnect, 'is_reconnecting', new=lambda *_: .12 <= sim.now < .12+duration)):
+                        _, result, _ = fights.play(entry, sequence, event='f10' if stop else None, at=.5)
+                    self.assertFalse(sim.down)
+                    self.assertEqual(fights.lefts(sim, 'up')[0], .12)
+                    if stop or duration == 70:
+                        self.assertIn('F10' if stop else STOP, str(result))
+                        self.assertEqual(len(fights.lefts(sim)), 1)
+                    else:
+                        self.assertIsInstance(result, str)
+                        self.assertEqual(fights.lefts(sim)[1], round(duration+.16, 2))
+
+    def test_hotel_after_door(self):
+        from tests.test_hotel_flow import HotelFlowTests, scene
+        case = HotelFlowTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        with (patch.object(reconnect, 'wall_time', new=lambda: case.taken[-1] if case.taken else 0),
+              patch.object(reconnect, 'is_reconnecting', new=lambda frame, _: frame[0] == '断线')):
+            _, actions = case.simulate([scene('door', (1, 10), 'I'), scene('断线'),
+                                        scene('start', (2, 10), 'I'), scene('battle'), scene('paid')])
+        case.info.assert_any_call('网络', WAIT)
+        self.assertEqual(actions, ['w', 'f', 'combat'])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_cards(self):
+        from tests import test_weekly_review_runner as weekly
+        g = self.game_at(10)
+        case = weekly.WeeklyRunnerFlowTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        capture = case.task.next_frame
+        case.task.sleep, case.task.ocr, case.task.info_set = g.sleep, words, g.info_set
+        g.next_frame()
+
+        def read():
+            if case.game.state == 'cards' and (g.start is None or g.now < g.start + 10):
+                return g.next_frame()
+            return capture()
+
+        case.task.next_frame = read
+        with patch.object(weekly.runner.combat, 'run_combat', return_value='战斗画面消失，已停止。共操作 3 次'):
+            case._run(重案回顾副本=weekly.wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
+        self.assertIn(WAIT, g.messages)
+        self.assertEqual(case._clicks(), ['weekly_category', 'weekly_card', 'weekly_enter', 'weekly_start_battle'])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_start_rechecks_title(self):
+        from src import child_title, launcher, title_readonly
+        g = self.game_at(10)
+        g.log_info = lambda text: None
+        with (patch.object(title_readonly, 'title_entry_snapshot', new=lambda f, _: f is g.before),
+              patch.object(title_readonly, 'task_start_page', new=lambda f, _: None if f is g.before else 'home'),
+              patch.object(launcher, 'time', NS(monotonic=lambda: g.now))):
+            launcher.enter_game(NS(foreground_input=lambda: g.native), g, already_running=False)
+        self.assertIn(WAIT, g.messages)
+        self.assertFalse(g.sent)
+        g = self.game_at(10)
+        g.next_frame()
+        with (patch.object(child_title, 'time', NS(monotonic=lambda: g.now)),
+              patch.object(child_title, 'title_screen', return_value=('game', []))):
+            entry = child_title.TitleEntry(NS(_ok_title_started_pid=None, _ok_title_seen_pid=None), g, NS(pressed=False))
+            entry.driver = NS(size=g.native.size, identity=NS(pid=1), _probe=g.check,
+                              _require_front=lambda *a, **kw: None)
+            deadline = entry.deadline
+            self.assertEqual(entry.look(), ('game', None))
+            self.assertEqual(entry.deadline, deadline+10)
+        self.assertIn(WAIT, g.messages)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_story_and_travel_discard_old_target(self):
+        from src.tasks import AssistTask, StoryTask
+        g = self.game_at(10)
+        g.config[StoryTask.MODE] = StoryTask.AUTO
+        with (patch.object(qte, 'find', return_value=None), patch.object(qte, 'unfinished', return_value=False),
+              patch.object(StoryTask.story, 'skip_button', new=lambda f: (float(f is g.before), (10, 10))),
+              patch.object(StoryTask.story, 'auto_button', return_value=('off', (20, 20))),
+              patch.object(StoryTask.story, 'option_key', return_value=(0., None))):
+            self.assertEqual(StoryTask.StoryTask.run_loop(g, g.native, g.lease, lost_after=.2), 0)
+        self.assertIn(WAIT, g.messages)
+        self.assertFalse(g.sent)
+        g = self.game_at(1)
+        g.next_frame()
+        g.picture = lambda: g.dark[g.reads % 2] if g.now < g.start + 1 else g.after[g.reads % 2]
+        g._next_picture = lambda guard: AssistTask.TravelAssist._next_picture(g, guard)
+        g._travel = NS(still=lambda f, name: f is g.before)
+        check = AssistTask.TravelAssist._recheck(g, '传送', g.check)
+        check()
+        with self.assertRaises(AssistTask._Changed):
+            check()
+        self.assertIn(WAIT, g.messages)
+        self.assertFalse(g.sent)
+
+    def test_no_second_navigation_click_on_unknown_page(self):
+        g = self.game_at(1)
+        run = gift.GiftRun(g, g.native, g.lease, g.gateway, None)
+        self.assertIsNone(run.act(lambda: run.click('companions', (10, 10)), lambda _: None, seconds=.5))
+        self.assertIn(WAIT, g.messages)
+        self.assertEqual(g.sent, ['gift_companions'])
+
+    def test_claim_changed_before_press(self):
+        g = self.game_at(10)
+        with TemporaryDirectory() as folder:
+            journal = g.gateway.journal = ActionJournal(Path(folder)/'pending.json', Path(folder)/'estate.txt')
+            run = estate_assist.EstateAssistRun(g, g.native, g.lease, g.gateway)
+            run.place = lambda frame: estate_assist.ESTATE
+            self.assertIs(run.frame(), g.before)
+            with self.assertRaisesRegex(RuntimeError, '动作前页面或目标变化'):
+                run.submit('assist_claim', estate_assist.ESTATE, '协助奖励已领取', estate_assist.ui.ICON,
+                           lambda frame: frame is g.before, self.fail)
+            self.assertFalse(journal.has_pending())
+        self.assertIn(WAIT, g.messages)
+        self.assertFalse(g.sent)
+
+    def test_stale_frame_during_wait(self):
+        g = self.game_at(1)
+        driver = reward_ui.NativeRewardDriver(g.native, g, g.lease, g.gateway)
+        reader = reward_ui.NativeReader(g, driver, reward_ui.Profile(execution_scope=reward_ui.PC), 'mail')
+        with patch.object(pc_ui, 'read_pc', return_value='邮件'):
+            self.assertEqual(reader(), '邮件')
+            g.next_frame = lambda: g.dark[0]
+            g.executor._last_frame_time += 1
+            with self.assertRaisesRegex(RuntimeError, '无独立新帧证据'):
+                reader()
+        self.assertEqual(g.messages, [WAIT])
+        self.assertFalse(g.sent)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_releases_shift_when_panel_opens(self):
+        from tests import test_weekly_review_runner as weekly
+        g = self.game_at(10)
+        case = weekly.WeeklyClaimTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        capture = case.task.next_frame
+        g.next_frame()
+
+        def read():
+            if case.game.state == 'panel' and (g.start is None or g.now < g.start + 10):
+                return g.next_frame()
+            return capture()
+
+        def sleep(seconds):
+            self.assertFalse(case.game.walking)
+            g.sleep(seconds)
+
+        case.task.next_frame, case.task.ocr = read, words
+        case.task.sleep, case.task.info_set = sleep, g.info_set
+        result = case._run_claim()
+        self.assertIn(WAIT, g.messages)
+        self.assertEqual(result.status, weekly.ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(len(case._activities('w')), 1)
+        self.assertEqual(case.game.claim_clicks, 1)
+
+    def test_daily_budget_and_next_item(self):
+        from src.daily_flow.journal import NoPendingJournal
+        from tests.test_daily_flow import DailyOrchestrator, FakeModule
+
+        class First(FakeModule):
+            def run(self, task, lease, gateway, **kw):
+                gate = FrameGate()
+                for _ in range(2):
+                    read_frame(gate, task, task.native, lease.assert_valid)
+                return super().run(task, lease, gateway)
+
+        for duration in (10, 70):
+            with self.subTest(duration=duration):
+                g = self.game_at(duration)
+                g.gateway.journal = NoPendingJournal()
+                g.config.update({'自动执行授权': True, '总超时（秒）': 2})
+                second = FakeModule('b', '成就奖励', 20)
+                report = DailyOrchestrator(g, [First('a', '邮件'), second], g.gateway).run()
+                self.assertIn(WAIT, g.messages)
+                self.assertEqual(second.calls, int(duration == 10))
+                if duration == 70:
+                    self.assertIn(STOP, ''.join(report.notes))
+                else:
+                    self.assertEqual(report.overall_status, 'completed')
+
+    def test_hotel_shop_waits_after_purchase(self):
+        from tests.test_hotel_shop import Counter, ShopTests, hotel_policy, shop
+        g = self.game_at(10)
+        g.config[hotel_policy.MODE] = '生存优先'
+        g._hotel_team = None
+        case = ShopTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        gate, counter = FrameGate(), Counter(200)
+        g.next_frame()
+
+        def look():
+            if counter.page == 'gained' and g.start is None:
+                read_frame(gate, g, g.native, g.check)
+            counter.tick(.3)
+            g.sleep(.3)
+            return counter
+
+        bought, _ = shop.visit(g, look, counter.click, lambda _: None, sleep=g.sleep)
+        self.assertIn(WAIT, g.messages)
+        self.assertEqual(bought, ['火欧珀'])
+        self.assertEqual([name for name, _ in counter.clicks].count('购买'), 1)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_assist_skips_trigger_and_reports_timeout(self):
+        from tests.test_assist_task import Probe, module
+        task = Probe()
+        task.ocr = words
+        task.picture = lambda: Game.dark[0]
+        with patch.object(module, 'f10_down', return_value=False):
+            self.assertFalse(task.run())
+            self.assertFalse(task.run())
+            self.assertEqual(task.engaged, 0)
+        task._pending_mode = 1
+        task.config = {module.AUTO_SIMPLE: True}
+        with (patch.object(module, 'ActionJournal', return_value=NS(assert_clear=lambda: None)), patch.object(module, 'PlayerInput'),
+              patch.object(module, 'player_idle', return_value=100),
+              patch.object(module.battle_mode, 'available', return_value=True),
+              patch.object(module.battle_mode, 'ensure_simple', side_effect=reconnect.NetworkTimeout(STOP)),
+              self.assertRaisesRegex(reconnect.NetworkTimeout, STOP)):
+            module.CombatAssist._open_simple(task, NS(identity=1, busy=False), None)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_scan_thread_shares_the_remaining_time(self):
+        from contextlib import nullcontext
+        from threading import current_thread
+        from src import child_session_runtime, estate_live
+        g = self.game_at(10)
+        gate = FrameGate()
+        g.next_frame()
+        read_frame(gate, g, g.native, g.check)
+        main = current_thread()
+
+        def guard():
+            g.check_exit_policy()
+            if current_thread() is not main:
+                raise RuntimeError('已核对剩余时间')
+
+        scan = NS(size=g.native.size, _guarded=nullcontext, target=1, hwnd_window=g.native.hwnd_window,
+                  capture=g.native, _wait_keys_clear=lambda _: None, move=lambda *p: setattr(g, 'pos', p))
+        with (patch.object(estate_live, 'win32gui') as gui, patch.object(estate_live, 'win32api'),
+              patch.object(estate_live, '_weekly_scan_rotate', new=lambda **kw: kw['guard']())):
+            gui.ClientToScreen.side_effect = lambda hwnd, p: p
+            gui.WindowFromPoint.return_value = 1
+            gui.GetCursorPos.side_effect = lambda: g.pos
+            for driver in (estate_live.LiveInput, child_session_runtime.ChildInput):
+                with self.subTest(driver=driver), self.assertRaisesRegex(RuntimeError, '已核对剩余时间'):
+                    driver.weekly_scan_for_glow(scan, guard, lambda: None)

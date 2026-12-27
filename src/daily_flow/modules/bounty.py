@@ -4,11 +4,11 @@
 游戏一次只能接一个悬赏，所以做不了时停在那里，说清卡在哪一步；不放弃悬赏，也不花任何东西。"""
 from dataclasses import dataclass
 from math import atan2, degrees
-from time import monotonic
 from types import SimpleNamespace
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow import turn_rate
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
@@ -92,7 +92,7 @@ class BountyRun:
     def frame(self):
         """取一张新画面，窗口失焦时马上抛出。按着键时只能用它，先松开键才能等。"""
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def fresh(self):
         """没按着键时取一张新画面：窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
@@ -120,6 +120,8 @@ class BountyRun:
             frame = self.reading.read(self.frame)
             if self.reading.count > waits:      # 刚等过窗口恢复：之前看到的不算，重新计时
                 end, previous, seen = monotonic() + seconds, None, 0
+            if self.gate.resumed:
+                previous, seen = None, 0
             value, seen = check(frame), seen + 1
             if value and value == previous:
                 return value

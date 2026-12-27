@@ -16,6 +16,7 @@ from math import atan, atan2, cos, degrees, exp, hypot, radians, sin, tan
 import time
 
 from src.daily_flow import turn_rate
+from src.daily_flow.reconnect import release_on_reconnect
 from src.daily_flow.camera_turn import RUN_LIMITS
 from src.daily_flow.walk_intent import ARRIVED, LOOK, STOP, TURN, Intent, stop, wrap
 
@@ -1001,6 +1002,7 @@ def _walk(native, see, guard, walker, note, wait):
                     previous = following.step
                     native.view_turn(following.step, guard)
                 return False
-            native.run(tuple(intent.action), intent.seconds, guard, release)
+            with release_on_reconnect():
+                native.run(tuple(intent.action), intent.seconds, guard, release)
         intent = following if following is not None and following.action != intent.action else walker.decide(see(walker.door))
     return intent

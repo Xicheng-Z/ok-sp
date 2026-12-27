@@ -10,6 +10,7 @@ with a not-sent error rather than reactivating a window.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass
 import os
 import threading
@@ -738,7 +739,7 @@ class ChildInputBase:
                 worker_error[0] = exc
                 stop_event.set()
 
-        rotator = threading.Thread(target=rotate, name="ok-sp-weekly-child-scan", daemon=True)
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), name="ok-sp-weekly-child-scan", daemon=True)
         rotator.start()
         point = None
         observer_error = None

@@ -951,9 +951,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
-    from time import monotonic
+    from time import monotonic as clock
+    from src.daily_flow.reconnect import task_clock
     from src.daily_flow.key_runtime import check_key_runtime
-    from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.frame_gate import FrameGate, read_frame
+
+    monotonic = task_clock(clock)
     gate, decision, evidence = FrameGate(), Decision(), SkillEvidence()
     features = task.executor.feature_set
     rules = player or Player  # 普通战斗的 Player 等第一张画面到了、识别图备好再建
@@ -1022,7 +1025,17 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
     attack_hold = AttackHold()
-    previous_frame = None
+    previous_frame = recognition_start = None
+
+    def capture():
+        nonlocal previous_frame, recognition_start
+        raw = task.next_frame()
+        recognition_start = monotonic()
+        if raw is not None and raw is previous_frame:
+            raise RuntimeError('重复的画面对象，停止输入')
+        previous_frame = raw
+        return raw
+
     last_report = None
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
@@ -1030,12 +1043,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         while True:
             guard()
             attack_hold.check()
-            raw = task.next_frame()
-            recognition_start = monotonic()
-            if raw is not None and raw is previous_frame:
-                raise RuntimeError('重复的画面对象，停止输入')
-            previous_frame = raw
-            frame = gate.accept(raw, task.executor, client_size=native.size)
+            frame = read_frame(gate, task, native, guard, capture=capture, release=attack_hold.stop)
+            if gate.resumed:
+                decision.interrupt()
+                evidence = SkillEvidence()
+                full = last_frame = None
+                cleared = 0
             guard()
             if (frame.shape[:2] != (1080, 1920) or not supported_size(native.size)
                     or task.executor.method.hwnd_window is not native.hwnd_window
@@ -1054,8 +1067,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if spot:
                 attack_hold.stop()
                 decision.interrupt()
-                note = qte.play(task, native, lambda: gate.accept(task.next_frame(), task.executor,
-                                                                  client_size=native.size), guard, spot)
+                note = qte.play(task, native, lambda: read_frame(gate, task, native, guard), guard, spot)
                 if note:
                     task.info_set('状态', note)
                 if note == qte.GIVE_UP:  # 交给玩家，由外层等圆盘消失

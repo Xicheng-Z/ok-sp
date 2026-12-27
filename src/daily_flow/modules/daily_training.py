@@ -4,7 +4,7 @@ from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow import battle_mode, consumption_plan as consumption, reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_goal, training_nav, training_return, training_run
 from src.resolution import supported_size
 
@@ -18,7 +18,7 @@ def _back_in_world(task, native, lease, gateway):
         check_task_runtime(task)
         gateway.journal.assert_clear()
         native.check()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, lease.assert_valid)
         if (gateway.expired() or frame.shape[:2] != (1080, 1920)
                 or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
