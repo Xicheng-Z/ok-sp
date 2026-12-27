@@ -38,6 +38,7 @@ NEEDS_PLATFORM = {
     'src.look.settings': 'Qt',
     'src.look.shell': 'Qt',
     'src.look.tasklist': 'Qt',
+    'src.look.workshop': 'Qt 工坊卡片和详情',
     'src.offline': 'OK 与 Qt 本地工具界面',
     'src.overview': 'OK 界面组件与 Qt',
     'src.preview': 'OK 调试界面与 Qt',
