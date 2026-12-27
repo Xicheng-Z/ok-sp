@@ -226,12 +226,14 @@ def evaluator(cards, st, need):
             end = offset+len(picked)
             hand = tuple(sorted(advise.without(hand, picked)+deck[offset:end], key=order))
             offset = end
+            if not hand:
+                return need - left
             (points, used, boost), combo = max(
                 ((score(x, plays == 1, disc, pairs, fives), x) for x in proposals(hand, owned)),
                 key=lambda item: item[0][0])
             if points >= left:
                 return need - left + points
-            if disc and (plays==1 or points*plays < left*.85):
+            if disc and offset < len(deck) and (plays==1 or points*plays < left*.85):
                 kind = 'discard'
                 _, suits = groups(hand,'同盟' in owned)
                 suit = max(suits.values(),key=len)
