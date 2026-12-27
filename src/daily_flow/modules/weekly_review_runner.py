@@ -233,6 +233,7 @@ class WeeklyPlayer(combat.Player):
     def extra(self, name, frame, task, find):
         if name == 'objective':
             return self.objective(frame)
+        return super().extra(name, frame, task, find)
 
     def options(self, task):
         # 独立入口没有普攻开关。一键日常里明确关掉的仍然不按。
