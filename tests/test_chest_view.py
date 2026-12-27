@@ -2,6 +2,7 @@
 
 Watch、read_prompt、read_items、open_once、网关、待核验记录和持键都是真实实现；只替换画面来源、识别引擎和键盘。
 """
+from dataclasses import replace
 from pathlib import Path
 import unittest
 from types import SimpleNamespace as NS
@@ -53,23 +54,52 @@ class JoinTests(opens.Scene):
         """按过一次，没有算成功，保留记录。"""
         result = self.run_once(*args, **kwargs)
         self.assert_released()
-        self.assertEqual((result.pressed, result.pending, self.journal.has_pending(), self.done), (True, True, True, set()))
+        self.assertEqual((result.pressed, result.opened, result.pending, self.journal.has_pending(), self.done),
+                         (True, False, True, True, set()))
+        self.assertNotIn('变了、有新列表', result.reason)
         self.journal.path.unlink()
         return result
+
+    def candidate(self, *args, **kwargs):
+        """目标变了、也有新列表：最好的情况也只是候选，不算打开，不清除记录，不记入已处理。"""
+        result = self.run_once(*args, **kwargs)
+        self.assert_released()
+        self.assertEqual((result.opened, result.reward, result.pending, self.journal.has_pending(), self.done),
+                         (False, co.SHOWN, True, True, set()))
+        self.assertIn('变了、有新列表', result.reason)
+        self.journal.path.unlink()
 
     def untouched(self, *args, **kwargs):
         result = self.run_once(*args, **kwargs)
         self.assert_untouched(result)
         return result
 
-    def test_opened_chest_with_a_new_list(self):
+    def test_changed_chest_with_a_new_list_is_only_a_candidate(self):
         gone = {'gone': (TARGET,)}
-        result = self.run_once([({}, ()), (gone, ()), (gone, ()), (gone, LIST)])
-        self.assert_released()
-        self.assertEqual((result.opened, result.reward, result.pending, self.done), (True, co.RECEIVED, False, {'box-1'}))
-        self.assertFalse(self.journal.has_pending())
-        # 只有一个箱子，没有旁边可以对照时也一样。
-        self.assertFalse(self.run_once([(gone, ()), (gone, LIST)], boxes=(TARGET,)).pending)
+        self.candidate([({}, ()), (gone, ()), (gone, ()), (gone, LIST)])
+        self.candidate([(gone, ()), (gone, LIST)], boxes=(TARGET,))  # 只有一个箱子，没有旁边可以对照
+
+    def test_covered_chest_and_a_pickup_never_clear_the_record(self):
+        # 没按上，目标被挡住，提示没了，又捡到旁边的东西：和真的打开看不出差别。
+        x, y, w, h = TARGET
+
+        def cover(view):
+            view[y:y + h, x:x + w] = watches.FIGURE[y:y + h, x:x + w]
+        self.candidate([({'paint': cover}, ()), ({'paint': cover}, LIST)])
+        with self.subTest('记录还在，不再按'):
+            self.run_once([({'paint': cover}, LIST)])
+            with self.assertRaises(PendingOperationError):
+                self.run_once([({}, ())])
+            self.assertEqual(self.keyboard.events, [])
+
+    def test_second_list_is_not_the_first(self):
+        # 第一份 3 秒内出现又没了，另一份到 3 秒后才出现。
+        gone = {'gone': (TARGET,)}
+        self.assertEqual(self.unknown([(gone, LIST)] + [(gone, ())] * 13 + [(gone, LIST)]).reward, co.UNKNOWN)
+        # 中间只是没读准，不算没有；都在 3 秒内也行。
+        torn = (word('编号甲', 1674, 408),)
+        self.candidate([(gone, LIST)] + [(gone, torn)] * 13 + [(gone, LIST)])
+        self.candidate([(gone, LIST), (gone, ()), (gone, LIST)])
 
     def test_each_missing_proof_leaves_the_result_unknown(self):
         gone, neither, moved = {'gone': (TARGET,)}, {'gone': (TARGET, OTHER)}, {'gone': (TARGET,), 'dx': 30}
@@ -99,9 +129,9 @@ class JoinTests(opens.Scene):
             for step in (8, 20, 60):
                 with self.subTest(make.__name__, step=step):
                     aside = {'dx': step}
-                    self.assertFalse(self.unknown([(aside, ()), (aside, ()), (aside, LIST)]).opened)
+                    self.unknown([(aside, ()), (aside, ()), (aside, LIST)])
             gone = {'gone': (TARGET,)}  # 对照：同样的远处，人没动、箱子真的没了
-            self.assertFalse(self.run_once([(gone, ()), (gone, LIST)]).pending)
+            self.candidate([(gone, ()), (gone, LIST)])
 
     def test_ground_only_matters_while_the_chest_changes(self):
         # 箱子变样后脚下被光影打断，不影响之后等列表。
@@ -111,14 +141,14 @@ class JoinTests(opens.Scene):
             x, y, w, h = TARGET
             view[y + h + 5:, x - 330:x + w + 600] = watches.FIGURE[y + h + 5:, x - 330:x + w + 600]
         dark = {**gone, 'paint': lit}
-        self.assertFalse(self.run_once([(gone, ()), (gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,)).pending)
-        self.assertFalse(self.unknown([(gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,)).opened)
+        self.candidate([(gone, ()), (gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,))
+        self.unknown([(gone, ()), (dark, ()), (dark, LIST)], boxes=(TARGET,))
 
     def test_list_must_appear_soon_after_the_press(self):
         gone = {'gone': (TARGET,)}
-        self.assertFalse(self.run_once([(gone, ())] * 10 + [(gone, LIST)]).pending)  # 约 2.7 秒
+        self.candidate([(gone, ())] * 10 + [(gone, LIST)])  # 约 2.7 秒
         # 识别很慢时，第一次看到在 3 秒内就算，第二次可以晚一点。
-        self.assertFalse(self.run_once([(gone, ())] * 2 + [(gone, LIST)], cost=.75).pending)
+        self.candidate([(gone, ())] * 2 + [(gone, LIST)], cost=.75)
         self.assertEqual(self.unknown([(gone, ())] * 14 + [(gone, LIST)]).reward, co.UNKNOWN)  # 约 3.7 秒：不是这次的
 
     def test_list_already_there_blocks_the_press(self):
@@ -129,8 +159,8 @@ class JoinTests(opens.Scene):
 
     def test_chest_that_comes_back_was_not_opened(self):
         gone = {'gone': (TARGET,)}
-        self.assertFalse(self.unknown([(gone, ()), (gone, ()), ({}, ()), (gone, LIST)]).opened)
-        self.assertFalse(self.unknown([(gone, ()), (gone, ()), ({}, ASK), (gone, LIST)]).opened)
+        self.unknown([(gone, ()), (gone, ()), ({}, ()), (gone, LIST)])
+        self.unknown([(gone, ()), (gone, ()), ({}, ASK), (gone, LIST)])
 
     def test_nothing_is_pressed_without_every_fact(self):
         self.untouched([({}, ())], alone=False)  # 不知道提示属于哪个箱子
@@ -152,7 +182,7 @@ class JoinTests(opens.Scene):
                 self.unknown([({}, ())], cost=cost)
                 self.assertLess(self.seconds, 2.5 * (cost + co.INTERVAL) + co.VERIFY_SECONDS + 2 * (cost + co.INTERVAL))
         gone = {'gone': (TARGET,)}
-        self.assertFalse(self.run_once([(gone, ()), (gone, LIST)], cost=.75).pending)  # 最慢时仍来得及
+        self.candidate([(gone, ()), (gone, LIST)], cost=.75)  # 最慢时仍来得及
 
     def test_too_slow_to_trust_the_last_look(self):
         with self.assertRaisesRegex(RuntimeError, '动作超时，未发送'):
@@ -184,32 +214,66 @@ class EyesTests(opens.Scene):
                 self.assertEqual((view.still, view.ground, view.no_prompt, view.empty), (bool(states), bool(states), not words, ()))
                 self.assertEqual(view.prompt, co.Prompt(None, True, 'f', False) if words else None)
 
+        # 物品列表只作候选，不能说成已到账。
+        for words, expected in ((LIST, (co.SHOWN, co.LISTED)), ((), (co.NONE, None))):
+            reader.words = words
+            view = eyes(self.frame())
+            self.assertEqual((view.reward, view.reward_owner), expected)
+
         # 脚下只看目标自己的，旁边箱子的不能代替。
         for feet, expected in (((False, True), False), ((True, False), True)):
             eyes.watch = NS(look=lambda frame: watches.Seen(True, (False, False), feet))
             self.assertIs(eyes(self.frame()).ground, expected)
 
 
-class ChangedRuleTests(opens.Scene):
-    """open_once 自己也核对，不靠识别层替它把关。"""
+class UpgradeTests(opens.Scene):
+    """候选怎样才能升为到账：同一目标另外确认已开或消失，而且列表是这次的。现在的识别给不出前一项。"""
 
-    def test_changed_target_needs_everything_else_unchanged(self):
+    def seen(self, state=co.State.CHANGED, others=(co.State.UNOPENED,) * 2, **fields):
+        states = (others[0], *([state] if state else []), others[1])
+        xs = opens.XS if state else (opens.XS[0], opens.XS[2])
+        chests = tuple(co.Chest((x, 400, 100, 80), one) for x, one in zip(xs, states))
+        return co.View(**{'page': co.WORLD, 'chests': chests, 'reward': co.SHOWN, 'reward_owner': co.LISTED, 'still': True,
+                          'no_prompt': True, 'ground': True, **fields})
+
+    def finish(self, *frames):
+        result = self.play([opens.READY], frames)
+        self.assert_released()
+        self.assertEqual((result.pending, self.journal.has_pending(), self.done), (result.pending, result.pending, set() if result.pending else {'box-2'}))
+        self.journal.path.unlink(missing_ok=True)
+        self.keyboard.events.clear()
+        return result.opened, result.reward, result.pending
+
+    def test_opened_or_gone_plus_the_new_list(self):
+        none = {'reward': co.NONE, 'reward_owner': None}
+        opened, gone = self.seen(co.State.OPENED), self.seen(None, empty=(opens.SPOT,))
+        self.assertEqual(self.finish(opened), (True, co.RECEIVED, False))
+        self.assertEqual(self.finish(gone), (True, co.RECEIVED, False))
+        self.assertEqual(self.finish(self.seen(), self.seen(), opened), (True, co.RECEIVED, False))
+        self.assertEqual(self.finish(replace(opened, **none)), (True, co.UNKNOWN, True))  # 没有列表
+        self.assertEqual(self.finish(replace(opened, reward_owner=None)), (True, co.UNKNOWN, True))  # 列表没有归属
+        self.assertEqual(self.finish(replace(opened, reward_owner=1)), (True, co.SHOWN, True))  # 别的奖励只是显示了，不是列表
+        # 连续确认消失后，原位又出现箱子：前后矛盾，之后的列表也不算
+        self.assertEqual(self.finish(*[replace(gone, **none)] * 4, self.seen(**none), gone), (False, co.UNKNOWN, True))
+
+    def test_changed_alone_never_upgrades_even_if_called_received(self):
+        for level in (co.SHOWN, co.RECEIVED):
+            self.assertEqual(self.finish(self.seen(reward=level)), (False, co.SHOWN, True))
+
+    def test_candidate_needs_everything_else_unchanged(self):
         U, X, C = co.State.UNOPENED, co.State.UNKNOWN, co.State.CHANGED
-
-        def seen(states=(U, C, U), **fields):
-            chests = tuple(co.Chest((x, 400, 100, 80), state) for x, state in zip(opens.XS, states))
-            return co.View(**{'page': co.WORLD, 'chests': chests, 'reward': co.RECEIVED, 'reward_owner': co.LISTED, 'still': True,
-                              'no_prompt': True, 'ground': True, **fields})
-        self.assertFalse(self.play([opens.READY], [seen()]).pending)
-        for name, frames in {'脚下未知': [seen(ground=False)], '脚下不是明确的真': [seen(ground='unknown')], '镜头未知': [seen(still=False)], '菜单': [seen(page='menu')], '旁边的变了': [seen((C, C, U))],
-                             '少了一个': [seen((U, C))], '目标没变': [seen((U, X, U))], '还有提示': [seen(prompt=co.Prompt(1))],
-                             '没有提示未确认': [seen(no_prompt=False)], '只有一次': [seen(), seen(no_prompt=False)],
-                             '列表没有归属': [seen(reward_owner=None)],
-                             '旁边的变了又变回来': [seen((C, C, U))] * 2 + [seen(no_prompt=False)],
-                             '镜头未知时才变': [seen(still=False)] * 2 + [seen(no_prompt=False)]}.items():
+        for name, frames in {'脚下未知': [self.seen(ground=False)], '脚下不是明确的真': [self.seen(ground='unknown')],
+                             '镜头未知': [self.seen(still=False)], '菜单': [self.seen(page='menu')], '旁边的变了': [self.seen(others=(C, U))],
+                             '目标没变': [self.seen(X)], '还有提示': [self.seen(prompt=co.Prompt(1))],
+                             '没有提示未确认': [self.seen(no_prompt=False)], '只有一次': [self.seen(), self.seen(no_prompt=False)],
+                             '旁边的变了又变回来': [self.seen(others=(C, U))] * 2 + [self.seen(no_prompt=False)],
+                             '镜头未知时才变': [self.seen(still=False)] * 2 + [self.seen(no_prompt=False)],
+                             '已开和变样各一次': [self.seen(co.State.OPENED), self.seen(), self.seen(no_prompt=False)],
+                             '又变回原样': [self.seen()] * 3 + [self.seen(X)]}.items():
             with self.subTest(name):
                 result = self.play([opens.READY], frames)
-                self.assertTrue(result.pressed and result.pending)
+                self.assertTrue(result.pressed and result.pending and not result.opened)
+                self.assertNotIn('目标变了', result.reason)
                 self.journal.path.unlink()
 
 

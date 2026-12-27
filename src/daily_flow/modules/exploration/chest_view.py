@@ -12,6 +12,7 @@ class Eyes:
 
     boxes 是这一刻看得见的全部箱子，target 是目标的序号。page(画面) 只在确认是大世界时返回 WORLD。
     alone 为真表示调用方已确认只有目标在交互范围内：提示固定在一处，自己看不出属于哪个箱子。
+    只报目标变了没有、有没有新列表，证明不了打开，所以现在每次都以待核验结束，不清除记录。
     free 为真表示调用方已确认不要钱：读到「开启宝箱」不等于免费。
     """
 
@@ -37,7 +38,7 @@ class Eyes:
         chests = tuple(Chest(box, State.CHANGED if not kept else State.UNOPENED if opens and i == self.target else State.UNKNOWN)
                        for i, (box, kept) in enumerate(zip(self.boxes, same))) if still else ()
         reward, owner = {chest_read.NONE: (chest_open.NONE, None),
-                         chest_read.SHOWN: (chest_open.RECEIVED, chest_open.LISTED)}.get(items.kind, (chest_open.UNKNOWN, None))
+                         chest_read.SHOWN: (chest_open.SHOWN, chest_open.LISTED)}.get(items.kind, (chest_open.UNKNOWN, None))
         ask = Prompt(self.target if self.alone is True else None, True, prompt.key.lower(), self.free) if opens else None  # 键盘接口用小写
         return View(page, chests, ask, reward, owner, still, no_prompt=prompt.kind == chest_read.NONE,
                     ground=ground[self.target])

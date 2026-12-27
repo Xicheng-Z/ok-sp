@@ -14,7 +14,7 @@ from src.daily_flow.journal_parse import ID, LONG_DIGITS
 
 WORLD, REWARD = 'world', 'reward'  # REWARD：盖住画面的奖励弹层
 UNKNOWN, NONE, SHOWN, RECEIVED = 'unknown', 'none', 'shown', 'received'  # 奖励证据
-LISTED = 'listed'  # reward_owner：物品列表不指明位置，按「操作后新出现」归属
+LISTED = 'listed'  # reward_owner：物品列表不指明位置。操作后新出现的只算候选，目标另行确认已开或消失后才算到账
 CONFIRM_FRAMES = 2  # 连续新帧数；发送前网关另取一张
 GONE_FRAMES = 4  # 消失须连续确认的新帧数，防止识别漏掉几帧，初值
 CONFIRM_BUDGET, VERIFY_BUDGET, INTERVAL = 12, 40, .15  # 初值，待录像校准
@@ -135,7 +135,7 @@ class _Track:
                 and any(_near(box, self.first[self.index].box) for box in view.empty))
 
     def changed(self, view):
-        """目标不再是第一张的样子而脚下没动，提示也没了，其他箱子没变。还要有新出现的奖励才算打开。"""
+        """目标不再是第一张的样子而脚下没动，提示也没了，其他箱子没变。可能只是被挡住，所以不算打开。"""
         return (view.clear and view.ground is True and self.placed(view) and view.chests[self.index].state is State.CHANGED
                 and view.prompt is None and view.no_prompt is True)
 
@@ -143,8 +143,8 @@ class _Track:
         """归到本目标的奖励证据。看不到目标时，须指明是它原来的位置。弹层上看不到地标，只作证据，不作结论。"""
         owner = view.reward_owner
         if owner == LISTED:
-            ours = view.clear and fresh
-        elif isinstance(owner, tuple):
+            return SHOWN if view.clear and fresh else UNKNOWN
+        if isinstance(owner, tuple):
             ours = (view.clear or view.page == REWARD) and _near(owner, self.first[self.index].box)
         else:
             ours = view.clear and self.placed(view) and owner == self.index
@@ -245,7 +245,8 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
                              target_ok=lambda seen, boxes: bool(boxes)
                              and _verdict(seen, track.index, key) == 'ready').token
 
-    pressed, listed = gateway.clock(), None  # listed：第一次看到物品列表的时间
+    pressed, listed = gateway.clock(), None  # listed：这一份物品列表第一次看到的时间
+    ours = changed = False  # 操作后有新列表；目标和第一张不一样了。两样都有也只是候选
     opened = vanished = looked = False  # looked：连续读成已开，不要求镜头确认，只用来发现矛盾
     reward, hits = UNKNOWN, {}
     try:
@@ -255,23 +256,31 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
             task.sleep(INTERVAL)
             view = look()
             back = track.back(view)
-            if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (vanished and back - {State.CHANGED}):
-                opened = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
+            if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (
+                    vanished and back) or (changed and back - {State.CHANGED, State.OPENED}):
+                opened = changed = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
                 break
             state = view.chests[track.index].state if view.clear and track.placed(view) else State.UNKNOWN
-            if listed is None and view.reward_owner == LISTED:
+            if view.reward == NONE:  # 已确认没有列表：之后再出现的是另一份
+                listed = None
+            elif listed is None and view.reward_owner == LISTED:
                 listed = gateway.clock()
             fresh = listed is not None and listed - pressed <= REWARD_SECONDS
-            facts = (state, track.gained(view, fresh), view.clear and track.gone(view), 'looked' if State.OPENED in back else None,
-                     'changed' if track.changed(view) else None)
+            gained = track.gained(view, fresh)
+            facts = (state, gained, view.clear and track.gone(view), 'looked' if State.OPENED in back else None,
+                     'changed' if track.changed(view) else None, 'ours' if view.reward_owner == LISTED and gained == SHOWN else None)
             hits = {fact: hits.get(fact, 0) + 1 for fact in facts}
             for level in (SHOWN, RECEIVED):
                 if hits.get(level, 0) >= CONFIRM_FRAMES and reward != RECEIVED:
                     reward = level
             looked = looked or hits.get('looked', 0) >= CONFIRM_FRAMES
-            vanished = vanished or hits.get(True, 0) >= GONE_FRAMES or hits.get('changed', 0) >= CONFIRM_FRAMES
+            vanished = vanished or hits.get(True, 0) >= GONE_FRAMES
+            changed = changed or hits.get('changed', 0) >= CONFIRM_FRAMES
+            ours = ours or hits.get('ours', 0) >= CONFIRM_FRAMES
             opened = (opened or hits.get(State.OPENED, 0) >= CONFIRM_FRAMES
                       or vanished and reward in (SHOWN, RECEIVED))
+            if opened and ours:
+                reward = RECEIVED
             if opened and reward == RECEIVED and view.clear and (track.placed(view) or track.absent(view)):
                 gateway.journal.confirm(token, '同一目标连续新帧由未开变为已开或消失，且奖励到账')
                 done.add(target_id)
@@ -282,6 +291,7 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
         raise
     reason = ('已开且奖励已到账，但没有回到可核对的画面' if opened and reward == RECEIVED
               else '已开，奖励未确认到账' if opened else '奖励已到账，开箱状态未确认' if reward == RECEIVED
-              else '目标已消失，没有奖励证据' if vanished else '开箱结果不明')
+              else '目标已消失，没有奖励证据' if vanished else '目标变了、有新列表，不能证明已打开' if changed and ours
+              else '目标变了，没有新列表' if changed else '开箱结果不明')
     gateway.journal.mark_uncertain(token, reason)
     return Outcome(target_id, True, opened, reward, True, f'{reason}，保留待核验记录，不重试')
