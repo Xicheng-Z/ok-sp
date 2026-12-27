@@ -15,7 +15,7 @@ from src.daily_flow.modules import vine_plan, vine_sale, vine_shop as shop, vine
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 
-class RefreshTests(unittest.TestCase):
+class ShopCase(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -46,7 +46,6 @@ class RefreshTests(unittest.TestCase):
         self.frame[947:986, 582:616] = cv2.resize(icon, (34, 39), interpolation=cv2.INTER_AREA)
         self.enterContext(patch.object(shop, 'template_image', new=lambda *a: icon))
         self.enterContext(patch.object(shop, '_read', new=self.words))
-        self.enterContext(patch.object(shop, '_extra_offers', new=self.offers))
         self.enterContext(patch.object(shop, 'lettering_confirmed', new=lambda *a: False))
         self.enterContext(patch.object(goods, 'lettering_confirmed', new=lambda *a: False))
 
@@ -89,7 +88,7 @@ class RefreshTests(unittest.TestCase):
         self.native.point = point
         self.before()
         guard()
-        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.journal.has_pending(), key != 'vine_inspect_knower')
         self.sent.append((key, point))
         self.after()
 
@@ -107,6 +106,12 @@ class RefreshTests(unittest.TestCase):
         return shop.handle_shop(self.task, self.native, self.lease, self.journal,
                                 lambda: (self.frame, self.hit), lambda: None, strategy=self.strategy,
                                 on_verified=lambda: self.verified.append(self.balance))
+
+
+class RefreshTests(ShopCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(shop, '_extra_offers', new=self.offers))
 
     def test_reads_each_price_twice_and_limits_each_shop(self):
         self.shop()
@@ -544,3 +549,214 @@ class ShopPlanTests(unittest.TestCase):
             self.plan.role = None
             self.assertTrue(self.plan.should_refresh(24, 4, 0))
             self.assertIsNone(self.plan.sell_pair([offer]))
+
+
+class EsShopTests(ShopCase):
+    """从读商品到核对每笔收支，两种出牌策略走同一套商店流程。"""
+    policy = vine_plan.ES_POLICY
+
+    def setUp(self):
+        super().setUp()
+        self.strategy.policy = self.policy
+        self.strategy.round_shape = (8, 4, 3)
+        self.task.config[vine_plan.POLICY_OPTION] = self.policy
+        self.task.config[vine_sale.SALE_OPTION] = True
+        self.enterContext(patch.object(goods, '_read', new=self.words))
+        self.frame[290:470, 449:463] = 180
+        self.names[0] = ''
+        self.owned = 0
+        self.cost = '5'
+        self.effect = '打出的传闻包含成对类型，这名知情者获得+8可信度'
+        self.after = self.buy
+
+    def words(self, frame, task, x, y, r, b):
+        if x == 246:
+            return (f'知情者{self.owned}/5',)
+        if (x, y) == (821, 460):
+            return self.cost, '购买'
+        if (x, y) == (589, 285):
+            return self.names[0], self.effect
+        return super().words(frame, task, x, y, r, b)
+
+    def buy(self):
+        self.balance -= int(self.cost)
+        if self.names[0] != '四彩拉格':
+            self.owned += 1
+        self.names[0] = ''
+
+    def change_then_buy(self):
+        if self.sent[-1][0] == 'vine_refresh':
+            self.change()
+            if self.balance <= 20:
+                self.names[0] = '双射之冠'
+        else:
+            self.buy()
+
+    def test_grey_button_under_pointer_then_buy_with_last_clues(self):
+        def blocked(units, guard):
+            guard()
+            self.missing.add('vine_refresh')
+            raise WindowTemporarilyBlocked
+
+        self.task.ocr = lambda **kw: [NS(name='5'), NS(name='更换')]
+        self.balance = 8
+        self.cost = '4'
+        self.after = self.change_then_buy
+        self.native.center_cursor = blocked
+        self.shop()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968)), ('vine_upgrade', (894, 475))])
+        self.assertEqual(self.verified, [4, 0])
+        self.assertEqual(self.strategy.knowers[0]['name'], '双射之冠')
+        self.assertFalse(self.journal.has_pending())
+
+    def test_saved_clues_pay_for_two_changes_before_buying(self):
+        self.strategy.round = '2/14'
+        self.balance = 29
+        self.after = self.change_then_buy
+        self.shop()
+        self.assertEqual(self.verified, [25, 20, 15])
+        self.assertEqual(self.strategy.refreshes, 2)
+        self.assertEqual(self.strategy.stock, (1, 5))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_last_shop_skips_face_card_for_lauren_and_spends_last_clues(self):
+        self.strategy.role = 3
+        self.balance = 11
+        self.cost = '11'
+        self.names[0] = '加冕'
+        self.effect = '传闻'
+        self.task.config[shop.REFRESH_OPTION] = False
+        self.shop()
+        self.assertFalse(self.sent)
+        self.names[0] = '奇巧之冠'
+        self.effect = '奇数传闻(A、9、7、5、3)计分时+31传闻'
+        self.shop()
+        self.assertEqual(self.verified, [0])
+        self.assertEqual(self.strategy.knowers[0]['paid'], 11)
+
+    def test_last_shop_spends_reserve_on_a_rarely_played_hand(self):
+        self.strategy.role = 2
+        self.strategy.round = '12/14'
+        self.frame[290:470, 449:463] = (30, 140, 170)
+        self.names[0] = '四彩拉格'
+        self.effect = '提升四家族等级,+40传闻+4可信度'
+        self.balance, self.cost = 3, '3'
+        self.shop()
+        self.assertFalse(self.sent)
+        self.strategy.round = '13/14'
+        self.assertEqual(self.shop(), {'四家族': (120, 12)})
+        self.assertEqual(self.verified, [0])
+
+    def test_unreadable_page_or_unconfirmed_price_never_buys(self):
+        self.task.config[shop.REFRESH_OPTION] = False
+        self.names[0] = '双射之冠'
+        self.balance = 10
+        for self.cost in ('11', '1O', '', '19'):
+            with self.subTest(cost=self.cost):
+                self.shop()
+        self.cost = '10'
+        self.missing.add('vine_shop')
+        self.shop()
+        self.missing.clear()
+        self.task.sleep = lambda _: setattr(self, 'cost', '9' if self.cost == '10' else '10')
+        self.shop()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_ten_knowers_and_growth_after_verified_play(self):
+        from tests.test_vine_knowers import CARDS
+        for name, (text, _, old, wrong) in CARDS.items():
+            with self.subTest(name=name):
+                self.strategy = vine_plan.Strategy()
+                self.strategy.policy = self.policy
+                self.strategy.round = '13/14'
+                self.names[0] = name
+                self.balance = 5
+                self.owned = int(name == '群像')
+                if self.owned:
+                    self.strategy.knowers = [dict(id='named', name='首秀')]
+                self.effect = text
+                self.strategy.role = 6
+                self.shop()
+                self.assertEqual(self.balance, 5)
+                self.strategy.role = 2
+                self.effect = text.replace(old, wrong)
+                self.shop()
+                self.assertEqual(self.balance, 5)
+                self.effect = text
+                self.shop()
+                self.assertEqual(self.balance, 0)
+                card = self.strategy.knowers[-1]
+                self.assertEqual(card['name'], name)
+                self.strategy.receipt(dict(cards='9Y 9R 4B 2G'.split(), choice=(0, 1, 2, 3),
+                                           action='play', plays=2, discards=1), {})
+                self.assertEqual(card.get('red', 0), {'孤行之冠': 8, '稳定结构': 10}.get(name, 0))
+                self.assertFalse(self.journal.has_pending())
+
+    def full_shop(self, refund='+3', replacement_price='10'):
+        self.owned = 5
+        self.names[0] = '双射之冠'
+        self.balance = 10
+        self.cost = '10'
+        self.task.config[shop.REFRESH_OPTION] = False
+        desc = '羽毛花色传闻计分时+3可信度'
+        self.strategy.knowers = [
+            dict(id='named', name=n, paid=6, description=desc if i == 0 else '其他效果', fated=i != 0)
+            for i, n in enumerate(('长风之冠', '节俭', '同谋', '首秀', '饱和集'))]
+        stock = NS(name='知情者5/5', center=lambda: (320, 229))
+        sell = NS(name='出售', center=lambda: (511, 277))
+        self.task.ocr = lambda **kw: [stock if kw['x'] == 246/1920 else sell]
+        popup = {491: '长风之冠', 428: desc, 427: refund}
+        self.enterContext(patch.object(vine_sale, '_read', new=lambda f, t, x, *a: (popup[x],)))
+
+        def act():
+            key = self.sent[-1][0]
+            if key == 'vine_sell':
+                self.balance += 3
+                self.owned -= 1
+                self.cost = replacement_price
+            elif key == 'vine_upgrade':
+                self.buy()
+
+        self.after = act
+
+    def test_full_shop_checks_refund_then_replaces_one_card(self):
+        self.full_shop()
+        self.task.config[vine_sale.SALE_OPTION] = False
+        self.shop()
+        self.assertFalse(self.sent)
+        self.task.config[vine_sale.SALE_OPTION] = True
+        self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertEqual([k['name'] for k in self.strategy.knowers],
+                         ['节俭', '同谋', '首秀', '饱和集', '双射之冠'])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_wrong_sale_price_stops_before_selling(self):
+        self.full_shop('+2')
+        with self.assertRaisesRegex(RuntimeError, '售价未复核'):
+            self.shop()
+        self.assertEqual(self.sent, [('vine_inspect_knower', (340, 277))])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_new_price_after_sale_stops_before_buying(self):
+        self.full_shop(replacement_price='11')
+        with self.assertRaisesRegex(RuntimeError, '替换商品变更'):
+            self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertEqual(self.verified, [13])
+        self.assertEqual(self.strategy.stock, (4, 5))
+
+    def test_switching_policy_in_popup_cancels_sale(self):
+        self.full_shop()
+        other = vine_plan.HIGHSCORE_POLICY if self.policy == vine_plan.ES_POLICY else vine_plan.ES_POLICY
+        self.after = lambda: self.task.config.update({vine_plan.POLICY_OPTION: other})
+        with self.assertRaisesRegex(RuntimeError, '自动卖卡已关闭'):
+            self.shop()
+        self.assertEqual(self.sent, [('vine_inspect_knower', (340, 277))])
+        self.assertFalse(self.journal.has_pending())
+
+
+class HighscoreShopTests(EsShopTests):
+    policy = vine_plan.HIGHSCORE_POLICY

@@ -149,6 +149,29 @@ class TopupTests(unittest.TestCase):
         self.assertEqual(training.estimate(self.settings, daily=True).max_runs, 2)
         self.assertEqual(self.settings[training.BUDGET], 120)
 
+    def test_topup_needs_manual_target_even_when_daily_goal_has_no_fallback(self):
+        from src.daily_flow import consumption_plan as plan
+        opts = training.training_options
+        self.config.update({ENERGY: True, opts.AUTO: True, opts.GOAL: True, opts.ONLY: True,
+                            opts.DEFAULT_GROUP: opts.CHOOSE, plan.TRAIN_MODE_KEY: plan.MODE_ALL,
+                            plan.TRAIN_COUNT_PLAN_KEY: '[]', plan.TRAIN_ALL_PLAN_KEY: '[]'})
+        self.assertTrue(plan.training_plan(self.config).ok)
+        self.assertIn('历练目标', self.play(60, [E]))
+        self.assertFalse(self.calls)
+
+    def test_topup_uses_first_manual_target_and_preserves_daily_goal(self):
+        from src.daily_flow import consumption_plan as plan
+        opts = training.training_options
+        self.config.update({ENERGY: True, opts.AUTO: True, opts.GOAL: True, opts.ONLY: True,
+                            plan.TRAIN_MODE_KEY: plan.MODE_ALL, training.RATE: plan.RATE_AUTO,
+                            plan.TRAIN_ALL_PLAN_KEY: plan.training_all_to_config(['燃烧实验', '实战锻炼'])})
+        self.play(60, [E], (120, []))
+        self.assertEqual(self.calls, [ENERGY, '领'])
+        self.assertEqual(opts.selected(self.settings, daily=True), '燃烧实验')
+        self.assertFalse(self.settings[opts.GOAL])
+        self.assertFalse(self.settings[opts.ONLY])
+        self.assertEqual((self.settings[training.BUDGET], self.settings[energy_refill.LIMIT]), (90, 0))
+
     def test_no_target_or_permission(self):
         self.config[ENERGY] = True
         self.config[training.ALLOW] = False

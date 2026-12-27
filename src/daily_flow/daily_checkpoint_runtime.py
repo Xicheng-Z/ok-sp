@@ -171,12 +171,15 @@ def training_plan_digest_options(config: Mapping | None) -> dict[str, object]:
     if not isinstance(config, Mapping):
         return {}
     from src.daily_flow import consumption_plan as plan
+    options: dict[str, object] = {}
+    if config.get(plan.AUTO) is True and config.get(plan.GOAL) is True:
+        options.update({plan.GOAL: True, plan.ONLY: config.get(plan.ONLY) is True})
+    # 只开足迹补满时也要核对手选清单，但不启用日常历练的培养选项。
     if roam_topup.ENERGY in roam_topup.allowed(config):
-        config = {**config, '自动历练': True}
+        config = {**config, plan.AUTO: True}
     if not plan.new_plan_active(config):
-        return {}
-    mode = config.get(plan.TRAIN_MODE_KEY)
-    options: dict[str, object] = {plan.TRAIN_MODE_KEY: mode}
+        return options
+    options[plan.TRAIN_MODE_KEY] = config.get(plan.TRAIN_MODE_KEY)
     entries = plan.training_count_entries_from_config(config)
     if entries is None:
         options[plan.TRAIN_COUNT_PLAN_KEY] = str(config.get(plan.TRAIN_COUNT_PLAN_KEY, ''))
@@ -596,6 +599,12 @@ def create_recorder_for_task(
             legacy_path=folder / LEGACY_ESTATE_PENDING_PATH.name,
         )
 
+    def _extra_modules():
+        yield from getattr(task, '_build_skips', ())
+        # 模块还没有结果时也保留本轮选好的目标。已有结果时由快照优先取结果。
+        for module in getattr(task, '_planned_modules', ()):
+            yield ModuleResult(module.module_id, ModuleStatus.PENDING, module.title)
+
     return RuntimeCheckpointRecorder(
         active_store,
         order,
@@ -605,7 +614,7 @@ def create_recorder_for_task(
         budget_supplier=lambda: getattr(task, 'shared_budget', None),
         budget_config=config,
         journal_supplier=_resolve_journal,
-        extra_modules_supplier=lambda: getattr(task, '_build_skips', ()),
+        extra_modules_supplier=_extra_modules,
         on_error=_warn,
         persist=persist,
     )

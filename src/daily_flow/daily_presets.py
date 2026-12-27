@@ -5,13 +5,13 @@ from pathlib import Path
 import re
 import tempfile
 
-from src.daily_flow import daily_order, roam_topup as top
+from src.daily_flow import consumption_plan as cp, daily_order, roam_topup as top
 from src.daily_flow.modules import training_options, training_run as training
 from src.task_registry import ADVANCED
 
 SCHEMA = 1
 TIMEOUT, REPORT = '总超时（秒）', '保存执行报告'
-RATES = {1: training.SINGLE, 2: training.DOUBLE}
+RATES = {1: training.SINGLE, 2: training.DOUBLE, 3: cp.RATE_AUTO}
 IDS = {label: key for key, label in daily_order.KEYS.items()}
 OPTIONS = {'budget', 'reserve', 'rate', 'timeout', 'report', 'group', 'target'}
 TOPUP = {'topup': top.ENABLED_KEY, 'wolf': top.WOLF, 'hotel': top.HOTEL, 'idle': top.IDLE, 'energy': top.ENERGY}
@@ -32,11 +32,13 @@ def validate(data):
     if not data['order'] or not set(data['enabled']).issubset(data['order']):
         raise ValueError('方案的执行顺序不完整')
     opts = data['options']
-    if (not isinstance(opts, dict) or set(opts) not in (OPTIONS, OPTIONS | TOPUP.keys())
-            or type(opts['report']) is not bool or any(type(opts[k]) is not bool for k in TOPUP if k in opts)):
+    # 培养选项各自可省略，补满选项必须整组保存或整组缺省。
+    if (not isinstance(opts, dict)
+            or set(opts) - {'goal', 'only'} not in (OPTIONS, OPTIONS | TOPUP.keys())
+            or any(type(opts[k]) is not bool for k in ('report', 'goal', 'only', *TOPUP) if k in opts)):
         raise ValueError('方案设置不完整或含有不支持的字段')
     for name, low, high in (('budget', 0, 480), ('reserve', 0, training.RESERVE_MAX),
-                            ('rate', 1, 2), ('timeout', 60, 3600)):
+                            ('rate', 1, 3), ('timeout', 60, 3600)):
         if type(opts[name]) is not int or not low <= opts[name] <= high:
             raise ValueError(f'方案参数 {name} 超出范围（{low}～{high}）')
     group, target = opts['group'], opts['target']
@@ -60,7 +62,8 @@ def capture(config):
                     'budget': config.get(training.BUDGET, 180), 'reserve': config.get(training.RESERVE, 0),
                     'rate': next((n for n, v in RATES.items() if v == config.get(training.RATE, training.SINGLE)), None),
                     'timeout': config.get(TIMEOUT, 600), 'report': config.get(REPORT, True),
-                    'group': group, 'target': config.get(group, training_options.CHOOSE)},
+                    'group': group, 'target': config.get(group, training_options.CHOOSE),
+                    **{name: config[key] for name, key in (('goal', cp.GOAL), ('only', cp.ONLY)) if key in config}},
     })
 
 
@@ -98,13 +101,32 @@ def changes(config, data, available):
         training.TARGET: opts['group'], opts['group']: opts['target'],
         TIMEOUT: opts['timeout'], REPORT: opts['report'],
     })
+    if cp.GOAL in config or 'goal' in opts:
+        expected[cp.GOAL] = _goal(opts, config)
+    if cp.ONLY in config or 'only' in opts:
+        expected[cp.ONLY] = opts.get('only', True)
     return {k: v for k, v in expected.items() if config.get(k) != v}
+
+
+def _goal(opts, config):
+    """旧方案没存培养目标开关。方案里选好了副本，或者本机列过清单的，仍照原来的打。"""
+    return opts.get('goal', opts['target'] == training_options.CHOOSE and not cp.listed(config))
+
+
+def target_text(data, config=None):
+    """给了本机配置就写应用后真正会打什么。清单只存在本机，不随方案走。"""
+    opts = data['options']
+    if _goal(opts, config or {}):
+        text = '按培养目标' + ('（仅当前危情等级）' if opts.get('only', True) else '（全部材料）')
+        return text if config is not None or 'goal' in opts else text + '，本机列过清单的仍按清单'
+    mode = cp.listed(config or {})
+    return f'按本机的{mode}清单' if mode else f"{opts['group']} / {opts['target']}"
 
 
 def parameters(data):
     o = data['options']
     budget = str(o['budget']) if o['budget'] else '0（仅单场，仍可能消耗精力）'
-    return (f"{o['group']} / {o['target']} · {RATES[o['rate']]} · 预算 {budget} · 预留 {o['reserve']}",
+    return (f"{target_text(data)} · {RATES[o['rate']]} · 预算 {budget} · 预留 {o['reserve']}",
             f"超时 {o['timeout']} 秒 · {'保存' if o['report'] else '不保存'}执行报告")
 
 

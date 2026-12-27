@@ -77,6 +77,12 @@ def migrate_config(raw, config):
             raw.pop(old, None)
             config.pop(old, None)
     if training:
+        # 和单独的自动历练一样：升级前自己选过副本或列过清单的，保持原来的打法。
+        options = training_run.training_options
+        if (options.GOAL not in raw and config.get(options.AUTO) is True
+                and (consumption.listed(raw) or options.selected(config, daily=True) not in (None, options.OFF))):
+            dict.__setitem__(config, options.GOAL, False)
+            notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
     return notes + consumption.migrate_weekly(raw, config)
 
@@ -128,7 +134,7 @@ class DailyUnifiedTask(BaseSPTask):
         self.instructions = ('从大世界或主菜单开始，依次处理城市地产、地产协助、邮件、声望奖励、成就奖励、历练、每日送礼、城中漫游/足迹和侦探行令。'
                              '地产协助默认关闭；开启后领取完成的协助，让原来的人接着去，再给空着的地产派角色，不花东西。'
                              '每日送礼默认关闭；开启后给同伴送他喜欢的礼物，不够时用古董币买，可以关掉购买或限制花费。'
-                             '历练默认关闭；开启后按分类选择直达副本，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
+                             '历练默认关闭；开启后可按培养目标或手选副本打，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
                              '每场结算核验后才继续。运行开始时显示本轮预计最多消耗。'
                              '还可以勾上旅馆、咖啡、红藤、刷狼人、悬赏和速清空闲行程：日常做完后依次接着跑，'
@@ -217,6 +223,7 @@ class DailyUnifiedTask(BaseSPTask):
         self._build_skips = []
         training = []
         auto = config.get(options.AUTO) is True
+        goal = auto and config.get(options.GOAL) is True
         new_plan = training_run.new_plan_active(config)
         if auto and new_plan:
             # 一键日常的新消耗计划：次数消耗按每个副本的预算与倍率逐场执行；
@@ -236,6 +243,8 @@ class DailyUnifiedTask(BaseSPTask):
             if not reason and config.get(training_run.ALLOW) is not True:
                 reason = f'未授权消耗精力（「{training_run.ALLOW}」未开启）'
             if reason:
+                if goal:
+                    title = '历练 · 按培养目标'
                 self.info_set('历练', reason)
                 self._build_skips.append(ModuleResult(DailyTraining.module_id, ModuleStatus.NOT_AUTHORIZED,
                                                       title, DailyTraining.evidence_level, note=reason))
@@ -245,16 +254,22 @@ class DailyUnifiedTask(BaseSPTask):
                 training = [DailyTrainingAll(consumption.training_all_targets_from_config(config))]
         else:
             target = options.selected(config, daily=True)
-            if target != training_run.OFF and (target not in training_run.TARGETS or not training_run.authorized(self)):
+            valid = target in training_run.TARGETS or (goal and target is None)
+            if target != training_run.OFF and (not valid or not training_run.authorized(self)):
                 reason = ('跳过重案回顾，尚未适配编队' if target == '永恒与瞬息'
                           else '已跳过，请选择分类和副本，并允许消耗精力领奖')
                 self.info_set('历练', reason)
                 title = f'历练 · {target}' if target in training_run.TARGETS else '历练'
+                if goal:
+                    title = '历练 · 按培养目标'
                 self._build_skips.append(ModuleResult(DailyTraining.module_id, ModuleStatus.NOT_AUTHORIZED,
                                                       title, DailyTraining.evidence_level,
                                                       note=reason.removeprefix('已跳过，')))
                 target = training_run.OFF
             training = [DailyTraining(target)] if target != training_run.OFF else []
+        self._planned_modules = training if goal else ()
+        if self._planned_modules:
+            training[0].use_goal(config)
         weekly_enabled = config.get(WEEKLY_TOGGLE) is True
         weekly_reason = consumption.execution_reason_for_weekly(config) if weekly_enabled else None
         if weekly_reason:

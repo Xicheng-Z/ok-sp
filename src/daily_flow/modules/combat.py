@@ -186,7 +186,7 @@ def training_visible(frame, hit):
     """历练入口和战斗循环共享同一套限时目标条件。"""
     return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
                 and _timed_objective(frame, hit)
-                and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
+                and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))
 
 
 # 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
@@ -248,6 +248,8 @@ class Player:
 
     def extra(self, name, frame, task, find):
         """玩法的补充识别：倒计时 clock、目标行 objective、E 键 e_key、闪避提示 dodge 没认出时再问一次，认得出就返回位置或 True。"""
+        if name == 'e_key':
+            return fight_icon.e_key(frame)
 
     def _switches(self, task):
         """化解、闪避两项是否开启。"""
