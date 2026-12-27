@@ -5,6 +5,8 @@
 """
 from collections import Counter
 from dataclasses import dataclass
+from itertools import islice
+from math import isfinite
 
 import cv2
 import numpy as np
@@ -19,14 +21,17 @@ FIXED = ((0, 0, 370, 340), (0, 740, 340, 1080), (1740, 740, 1920, 1080), (1380, 
 PATCH, STEP = 48, 24  # 地标小块的边长和间隔
 REACH = 4  # 找地标时上下左右各看几个像素
 AWAY = 24  # 地标在这么远以内须独一无二，否则平移后仍可能对上
+COARSE, WIDE, LIKELY = 4, 240, .6  # 再在缩小几倍的画面上往更远处找，相关系数达到后者的回原图核对
 ALIKE = .9  # 相关系数达到它才算同一小块
 CONTRAST = 6.  # 灰度标准差低于它的小块没有内容
 MIN_PATCHES, MIN_QUARTERS, MIN_EACH = 24, 3, 3  # 地标太少，或不到三个四分之一画面各有几块，不下结论
-MAX_PATCHES = 200  # 够多时均匀取这么多，省时间
-STILL_SHARE = .35  # 至少这么多地标留在原位（误差 1 像素）
+MAX_PATCHES, MAX_TRIED = 200, 600  # 够多时均匀取这么多；最多试这么多块，省时间
+STILL_SHARE = .35  # 总数和三个四分之一画面里，都至少有这么多地标留在原位（误差 1 像素）
+# 位置底边附近和下方、左右这么远以内的地面：至少几块地标，多少须留在原位；最多看几块；自己周围几像素内相像不要紧
+NEAR, MIN_NEAR, NEAR_SHARE, MAX_NEAR, LOOSE = 300, 8, .5, 60, 5
 MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 TILE, MIN_TILES, MIN_ABOVE = 30, 6, 3  # 位置内的小格边长；位置内、上方至少要有几个可靠的小格
-KEPT, CHANGED = .8, .5  # 小格与第一张的相关系数：不低于前者算原样，低于后者算变了
+KEPT, CHANGED = .8, .5  # 小格与第一张的相关系数：不低于前者算原样，低于后者算变了；没有内容的两样都不算
 SETTLED = 10.  # 小格与这段时间里每一次相比，平均差不超过它才算稳定
 LOOKS, GAP = 2, .1  # 开始变化之前先看几次，挑出可靠的小格；两次之间至少隔几秒
 SETTLE = 1.  # 变样以后要稳定这么多秒，正在消失、打开的途中不算
@@ -53,26 +58,51 @@ def _free(x, y, size, boxes, margin=0):
 
 
 def _match(gray, part, x, y, reach):
-    """part 在 (x, y) 附近最像的地方：(相关系数, 偏离几像素)。画面这里没有内容时为 0。"""
+    """part 在 (x, y) 附近最像的地方：(相关系数, 偏离几像素)。画面这里没有内容时为 None。"""
     size = len(part)
     if gray[y:y + size, x:x + size].std() < CONTRAST:
-        return 0., 0
+        return None, 0
     left, top = max(0, x - reach), max(0, y - reach)
     found = cv2.matchTemplate(gray[top:y + size + reach, left:x + size + reach], part, cv2.TM_CCOEFF_NORMED)
     _, score, _, (column, row) = cv2.minMaxLoc(found)
     return score, max(abs(left + column - x), abs(top + row - y))
 
 
-def _landmark(gray, x, y):
-    """有内容，而且附近没有另一处与它相像。重复的花纹、栏杆和长直边都不算。"""
+def _landmark(gray, x, y, contrast=2 * CONTRAST, loose=1):
+    """有内容，而且附近（loose 像素以外）没有另一处与它相像。重复的花纹、栏杆和长直边都不算。"""
     part = gray[y:y + PATCH, x:x + PATCH]
-    if part.std() < 2 * CONTRAST:
+    if part.std() < contrast:
         return False
     left, top = max(0, x - AWAY), max(0, y - AWAY)
     found = cv2.matchTemplate(gray[top:y + PATCH + AWAY, left:x + PATCH + AWAY], part, cv2.TM_CCOEFF_NORMED)
     row, column = y - top, x - left
-    found[max(0, row - 1):row + 2, max(0, column - 1):column + 2] = 0
+    found[max(0, row - loose):row + loose + 1, max(0, column - loose):column + loose + 1] = 0
     return found.max() < ALIKE
+
+
+def _repeats(gray, small, x, y):
+    """远处还有没有一样的：先在缩小的画面上找，再回原图核对。平移一整个周期时，重复的花纹会全部对上。"""
+    size, reach = PATCH // COARSE, WIDE // COARSE
+    column, row = x // COARSE, y // COARSE
+    left, top = max(0, column - reach), max(0, row - reach)
+    found = cv2.matchTemplate(small[top:row + size + reach, left:column + size + reach],
+                              small[row:row + size, column:column + size], cv2.TM_CCOEFF_NORMED)
+    own = max(0, row - top - 3), max(0, column - left - 3)
+    found[own[0]:row - top + 4, own[1]:column - left + 4] = 0
+    for _ in range(3):
+        _, score, _, (a, b) = cv2.minMaxLoc(found)
+        if score < LIKELY:
+            return False
+        u, v = max(0, (left + a - 1) * COARSE), max(0, (top + b - 1) * COARSE)
+        area = gray[v:v + PATCH + 2 * COARSE, u:u + PATCH + 2 * COARSE]
+        if min(area.shape) >= PATCH and cv2.matchTemplate(area, gray[y:y + PATCH, x:x + PATCH], cv2.TM_CCOEFF_NORMED).max() >= ALIKE:
+            return True
+        found[max(0, b - 1):b + 2, max(0, a - 1):a + 2] = 0
+    return False
+
+
+def _quarters(marks):
+    return Counter((2 * x + PATCH > SIZE[0], 2 * y + PATCH > SIZE[1]) for x, y in marks)
 
 
 class Watch:
@@ -87,7 +117,11 @@ class Watch:
         self.boxes = tuple(tuple(int(n) for n in box) for box in boxes)
         marks = [(x, y) for y in range(0, SIZE[1], STEP) for x in range(0, SIZE[0], STEP)
                  if _free(x, y, PATCH, self.boxes, ABOVE) and _landmark(self.gray, x, y)]
-        self.marks = marks[::-(-len(marks) // MAX_PATCHES) or 1]
+        small = cv2.resize(self.gray, None, fx=1 / COARSE, fy=1 / COARSE, interpolation=cv2.INTER_AREA)
+        step = -(-len(marks) // MAX_PATCHES) or 1
+        order = [mark for start in range(step) for mark in marks[start::step]]  # 先均匀取一遍，不够再补
+        self.marks = list(islice((mark for mark in order[:MAX_TRIED] if not _repeats(self.gray, small, *mark)), MAX_PATCHES))
+        self.near = [self._ground(box, small) for box in self.boxes]
         self.tiles = [(self._tiles(i, box), self._tiles(i, (box[0], box[1] - ABOVE, box[2], ABOVE)))
                       for i, box in enumerate(self.boxes)]
         self.looks, self.past, self.settled = 0, [], False  # past：最近 SETTLE 秒里的画面
@@ -105,14 +139,22 @@ class Watch:
                 for x in range(box[0], box[0] + box[2] - TILE + 1, TILE)
                 if _free(x, y, TILE, others) and self._part(self.gray, x, y).std() >= CONTRAST]
 
+    def _ground(self, box, small):
+        """箱子脚下那一带的地标：不高于底边，所以不会比箱子更远。远处的墙不动，不说明这里没动。"""
+        x, y, w, h = box
+        found = [(a, b) for b in range(max(0, y + h - PATCH), min(y + h + NEAR, SIZE[1]) - PATCH + 1, STEP)
+                 for a in range(max(0, x - NEAR), min(x + w + NEAR, SIZE[0]) - PATCH + 1, STEP)
+                 if _free(a, b, PATCH, self.boxes, TILE) and _landmark(self.gray, a, b, CONTRAST, LOOSE)]
+        found = found[::-(-len(found) // MAX_NEAR) or 1]
+        return [(a, b) for a, b in found if not _repeats(self.gray, small, a, b)]
+
     @staticmethod
     def _part(gray, x, y, size=TILE):
         return gray[y:y + size, x:x + size]
 
     @staticmethod
     def _spread(marks):
-        quarters = Counter((2 * x + PATCH > SIZE[0], 2 * y + PATCH > SIZE[1]) for x, y in marks)
-        return len(marks) >= MIN_PATCHES and sum(n >= MIN_EACH for n in quarters.values()) >= MIN_QUARTERS
+        return len(marks) >= MIN_PATCHES and sum(n >= MIN_EACH for n in _quarters(marks).values()) >= MIN_QUARTERS
 
     @property
     def ready(self):
@@ -124,6 +166,8 @@ class Watch:
         gray, unknown = self._read(frame), Seen(False, (UNKNOWN,) * len(self.boxes))
         frozen = np.array_equal(gray, self.last)
         self.last = gray
+        if not isfinite(now):
+            raise ValueError('画面时间无效')
         if frozen or (self.when is not None and now - self.when < GAP):
             return unknown
         self.when = now
@@ -133,20 +177,34 @@ class Watch:
         while len(self.past) > 1 and now - self.past[1][0] >= SETTLE:
             self.past.pop(0)
         self.settled = bool(self.past) and now - self.past[0][0] >= SETTLE
-        spots = tuple(self._spot(gray, *tiles) for tiles in self.tiles)
+        spots = tuple(self._spot(gray, *tiles) if self._beside(gray, near) else UNKNOWN
+                      for tiles, near in zip(self.tiles, self.near))
         self.looks += 1
         self.past.append((now, gray))
         return Seen(True, spots)
 
-    def _still(self, gray):
+    def _find(self, gray, marks):
+        """留在原位的地标，以及挪了位置的有几块。其余的找不到：被挡住，或挪得更远。"""
         placed, moved = [], 0
-        for x, y in self.marks:
+        for x, y in marks:
             score, away = _match(gray, self._part(self.gray, x, y, PATCH), x, y, REACH)
-            if score >= ALIKE:
+            if score is not None and score >= ALIKE:
                 placed += [(x, y)] if away <= 1 else []
                 moved += away > 1
-        return (self._spread(placed) and len(placed) >= STILL_SHARE * len(self.marks)
+        return placed, moved
+
+    def _still(self, gray):
+        placed, moved = self._find(gray, self.marks)
+        whole, left = _quarters(self.marks), _quarters(placed)
+        held = sum(left[quarter] >= max(MIN_EACH, STILL_SHARE * count) for quarter, count in whole.items())
+        return (len(placed) >= max(MIN_PATCHES, STILL_SHARE * len(self.marks)) and held >= MIN_QUARTERS
                 and moved <= MOVED_SHARE * len(placed))
+
+    def _beside(self, gray, near):
+        placed, _ = self._find(gray, near)
+        if self.looks < LOOKS:  # 一开始就被挡着的不用
+            near[:] = placed
+        return len(near) >= MIN_NEAR and len(placed) >= NEAR_SHARE * len(near)
 
     def _calm(self, gray, x, y):
         return self.settled and all(cv2.absdiff(self._part(gray, x, y), self._part(old, x, y)).mean() <= SETTLED
@@ -155,16 +213,19 @@ class Watch:
     def _spot(self, gray, inside, above):
         def scores(tiles):
             return [_match(gray, self._part(self.gray, x, y), x, y, 1)[0] for x, y in tiles]
+
+        def same(found):
+            return [score is not None and score >= KEPT for score in found]
         now, over = scores(inside), scores(above)
         if self.looks < LOOKS:  # 一开始就在变的小格（角色、特效、路人）不可靠，去掉
-            inside[:] = [tile for tile, score in zip(inside, now) if score >= KEPT]
-            above[:] = [tile for tile, score in zip(above, over) if score >= KEPT]
+            inside[:] = [tile for tile, kept in zip(inside, same(now)) if kept]
+            above[:] = [tile for tile, kept in zip(above, same(over)) if kept]
             return SAME if len(inside) >= MIN_TILES else UNKNOWN
         if len(inside) < MIN_TILES:
             return UNKNOWN
-        kept = sum(score >= KEPT for score in now) / len(now)
+        kept = sum(same(now)) / len(now)
         if kept >= SAME_SHARE:
             return SAME
-        changed = sum(score < CHANGED and self._calm(gray, *tile) for score, tile in zip(now, inside)) / len(now)
-        clear = len(above) >= MIN_ABOVE and sum(score >= KEPT for score in over) >= ABOVE_SHARE * len(over)
+        changed = sum(score is not None and score < CHANGED and self._calm(gray, *tile) for score, tile in zip(now, inside)) / len(now)
+        clear = len(above) >= MIN_ABOVE and sum(same(over)) >= ABOVE_SHARE * len(over)
         return GONE if kept <= LEFT_SHARE and changed >= GONE_SHARE and clear else UNKNOWN

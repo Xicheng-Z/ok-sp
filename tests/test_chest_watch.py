@@ -81,6 +81,34 @@ class StillTests(WatchCase):
             if shift >= 2:
                 self.assertFalse(seen.still, shift)
 
+    def test_far_wall_staying_put_does_not_hide_a_step_sideways(self):
+        # 人横移时远处几乎不动，脚下和箱子动得多。
+        def scene(shift, horizon):
+            view = self.frame(dx=shift)
+            view[:horizon] = FIGURE[:horizon]
+            return view
+        for horizon in (450, 640, 700):
+            with self.subTest(horizon):
+                self.watch, self.clock = Watch(scene(0, horizon), (TARGET,)), 0.
+                self.assertEqual([self.look(scene(0, horizon)) for _ in range(2)], [Seen(True, (SAME,))] * 2)
+                for shift in (3, 8, 20, 60):
+                    for _ in range(WAIT + 1 if shift == 20 else 1):
+                        seen = self.look(scene(shift, horizon))
+                        self.assertEqual(seen.spots, (UNKNOWN,), shift)
+                        if horizon <= 640:
+                            self.assertFalse(seen.still, shift)
+
+    def test_tiled_floor_moving_by_one_tile_under_a_still_wall(self):
+        self.ground = np.tile(noise(96, 96, 5, 2), (15, 23, 1))[:GROUND.shape[0], :GROUND.shape[1]]
+
+        def scene(shift):
+            view = self.frame(dx=shift, gone=(OTHER,))
+            view[:700] = FIGURE[:700]
+            return view
+        self.watch, self.clock = Watch(scene(0), (TARGET,)), 0.
+        for shift in [0] * 2 + [96] * (WAIT + 1):
+            self.assertEqual(self.look(scene(shift)).spots, (UNKNOWN,))
+
     def test_people_and_animals_moving_do_not_matter(self):
         self.begin()
 
@@ -148,6 +176,9 @@ class StillTests(WatchCase):
                 self.watch.look(bad, 99)
             with self.assertRaises(ValueError):
                 Watch(bad, (TARGET,))
+        for when in (float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                self.watch.look(self.frame(), when)
 
 
 class LandmarkTests(WatchCase):
@@ -166,18 +197,31 @@ class LandmarkTests(WatchCase):
         self.check_never_ready(dx=2)
 
     def test_repeating_pattern_cannot_prove_the_camera_is_still(self):
-        # 栏杆、地砖：正好平移一个周期就完全重合。
-        for tile in (noise(20, 20, 5, 2), noise(1, 24, 6, 2).repeat(24, 0)):
+        # 栏杆、地砖：正好平移一个周期就完全重合。周期从很密到大块地砖。
+        for tile in (noise(1, 24, 6, 2).repeat(24, 0), *(noise(size, size, 5, 2) for size in (20, 30, 48, 60, 96, 150))):
             high, wide = GROUND.shape[:2]
             with self.subTest(tile.shape):
                 self.ground = np.tile(tile, (high // len(tile) + 1, wide // len(tile) + 1, 1))[:high, :wide]
                 self.check_never_ready(dx=len(tile))
 
     def test_repeating_pattern_among_real_landmarks_does_not_hide_a_pan(self):
-        tile, self.ground = noise(24, 24, 5, 2), GROUND.copy()
-        self.ground[:, :1500] = np.tile(tile, (60, 70, 1))[:GROUND.shape[0], :1500]
-        self.begin()
-        self.assertFalse(self.look(dx=24).still)
+        for size in (24, 48, 96, 150):
+            with self.subTest(size):
+                self.ground = GROUND.copy()
+                self.ground[:, :1500] = np.tile(noise(size, size, 5, 2), (1400 // size, 1500 // size + 1, 1))[:GROUND.shape[0], :1500]
+                self.begin()
+                self.assertFalse(self.look(dx=size).still)
+
+    def test_looking_far_for_repeats_is_bounded(self):
+        # 只核对去找远处相像的次数，不计时，免得在慢机器上误报。
+        self.ground = np.tile(noise(96, 96, 5, 2), (15, 23, 1))[:GROUND.shape[0], :GROUND.shape[1]]
+        tried, real = [], cw._repeats
+        self.addCleanup(setattr, cw, '_repeats', real)
+        self.addCleanup(setattr, cw, 'MAX_TRIED', cw.MAX_TRIED)
+        cw._repeats, cw.MAX_TRIED = lambda *args: tried.append(1) or real(*args), 40
+        Watch(self.frame(), (TARGET,))
+        self.assertLessEqual(len(tried), 40 + cw.MAX_NEAR)
+        self.assertGreaterEqual(len(tried), 40)
 
     def test_a_handful_of_landmarks_is_not_enough(self):
         self.ground = np.full_like(GROUND, 120)
@@ -260,6 +304,48 @@ class SpotTests(WatchCase):
             view[y - 200:y + h + 80, x - 10:x + w + 10] = FIGURE[y - 200:y + h + 80, x - 10:x + w + 10]
         self.assertEqual(self.spots(WAIT + 6, paint=person), [UNKNOWN] * (WAIT + 6))
 
+    def test_dimming_glow_or_shadow_is_not_gone(self):
+        x, y, w, h = TARGET
+
+        def dim(gain):
+            return lambda view: view.__setitem__(slice(None), (view * gain).astype(np.uint8))
+
+        def glow(view):
+            view[y:y + h, x:x + w] = np.clip(view[y:y + h, x:x + w] * .1 + 225, 0, 255)
+
+        def shadow(view):
+            view[y + h // 2:y + h + 60, x - 40:x + w + 40] //= 8
+        plain = CHESTS[TARGET]
+        self.addCleanup(CHESTS.__setitem__, TARGET, plain)
+        for contrast in (10, 30):
+            CHESTS[TARGET] = (130 + (plain.astype(float) - 130) * contrast / 30).astype(np.uint8)
+            for name, paint in {'暗到七成': dim(.7), '暗到一半': dim(.5), '光照在上面': glow, '影子盖住下半': shadow}.items():
+                with self.subTest(name, contrast=contrast):
+                    self.begin()
+                    self.assertNotIn(GONE, self.spots(WAIT + 3, paint=paint))
+
+    def test_known_limit_bare_ground_afterwards_stays_unknown(self):
+        # 箱子没了以后露出没有花纹的地面：与变暗、过亮分不清，不下结论。
+        x, y, w, h = TARGET
+        self.begin()
+
+        def bare(view):
+            view[y:y + h, x:x + w] = 120
+        self.assertEqual(set(self.spots(WAIT + 3, gone=(TARGET,), paint=bare)), {UNKNOWN})
+
+    def test_ground_around_must_be_seen(self):
+        # 箱子四周的地面没有花纹，或全被盖住：说不出它有没有动。
+        x, y, w, h = TARGET
+        self.ground = GROUND.copy()
+        self.ground[y + EDGE + 90:, x + EDGE - 330:x + EDGE + w + 330] = 120
+        self.assertEqual(self.begin(gone=(OTHER,)), [Seen(True, (UNKNOWN,))] * cw.LOOKS)
+        self.ground = GROUND
+        self.begin()
+
+        def carpet(view):
+            view[y + h + 5:, x - 330:x + w + 330] = FIGURE[y + h + 5:, x - 330:x + w + 330]
+        self.assertEqual(set(self.spots(3, paint=carpet)), {UNKNOWN})
+
     def test_known_limit_low_motionless_cover_looks_like_gone(self):
         x, y, w, h = TARGET
         self.begin()
@@ -267,6 +353,9 @@ class SpotTests(WatchCase):
         def crate(view):
             view[y:y + h, x:x + w] = FIGURE[y:y + h, x:x + w]
         self.assertEqual(self.spots(WAIT + 1, paint=crate)[-1], GONE)
+        # 第一张里就有东西挡着，后来走开、露出箱子：同样看着像变了。
+        self.begin(paint=crate)
+        self.assertEqual(self.spots(WAIT + 1)[-1], GONE)
 
     def test_picture_frozen_half_way_is_unknown(self):
         self.begin()
@@ -289,6 +378,10 @@ class SpotTests(WatchCase):
         self.assertTrue(all(seen.spots == (SAME,) for seen in self.begin(paint=flicker)))
         self.assertTrue(all(tile[0] >= x + 60 for tile in self.watch.tiles[0][0]))
         self.assertEqual(self.spots(WAIT + 1, gone=(TARGET,), paint=flicker)[-1], GONE)
+
+        def busy_floor(view):  # 脚下的地面大半一直在变，剩下的仍可作准
+            view[y + h - 40:, x - 330:x + w + 170] = noise(1080 - y - h + 40, w + 500, int(self.clock * 1000))
+        self.assertEqual([seen.spots for seen in self.begin(paint=busy_floor, looks=5)], [(SAME,)] * 5)
 
     def test_spot_without_enough_to_compare_is_unknown(self):
         x, y, w, h = TARGET
