@@ -4,12 +4,12 @@
 from dataclasses import replace
 from html import escape
 
-from src.axis_overlay import paint_link, paint_tile
+from src import axis_cells, axis_local, axis_share
+from src.axis_cells import GAP, TILE
 from src.daily_flow import axis as data, axis_advice
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
-TILE, GAP = 74, 8
 SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动打完后一直重复'))
 PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'gauge', 'dodge', 'wait')
 HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按住 E', 'ultimate': '按一下 Q',
@@ -20,7 +20,7 @@ HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按
 
 def build_page(store=None, parent=None):
     from PySide6.QtCore import QRectF, QSize, Qt, Signal
-    from PySide6.QtGui import QColor, QPainter, QPen
+    from PySide6.QtGui import QPainter, QPen
     from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
                                    QWidget)
     from ok.ui.qt.kit import Button, Card, ComboBox, Label, NumberBox, Switch, confirm, show_toast, theme
@@ -39,7 +39,7 @@ def build_page(store=None, parent=None):
             self.setSizePolicy(policy)
 
         def columns(self, width=None):
-            return max(1, ((self.width() if width is None else width)-self.edge*2+GAP)//(TILE+GAP))
+            return axis_cells.columns(self.width() if width is None else width, self.edge)
 
         def heightForWidth(self, width):
             rows = -(-max(1, len(self.steps))//self.columns(width))
@@ -51,8 +51,7 @@ def build_page(store=None, parent=None):
         minimumSizeHint = lambda self: QSize(TILE, TILE+GAP)
 
         def cell(self, i):
-            columns = self.columns()
-            return QRectF(self.edge+i % columns*(TILE+GAP), i//columns*(TILE+GAP), TILE, TILE)
+            return axis_cells.cell(i, self.columns(), self.edge)
 
         def at(self, point):
             return next((i for i in range(len(self.steps)) if self.cell(i).contains(point)), -1)
@@ -89,8 +88,7 @@ def build_page(store=None, parent=None):
             painter.end()
 
         def draw(self, painter, i, step):
-            paint_tile(painter, self.cell(i).adjusted(3, 3, -3, -3), step, self.slot(i), self.team, now=i == self.hover,
-                       solid=True)
+            axis_cells.draw(painter, self.cell(i), step, self.slot(i), self.team, selected=i == self.hover)
 
 
     class Palette(Tiles):
@@ -113,7 +111,7 @@ def build_page(store=None, parent=None):
         moved = Signal(int, int)
         chosen = Signal()
         linked = Signal(int)
-        edge = 14
+        edge = axis_cells.EDGE
 
         def __init__(self, first=1, parent=None):
             super().__init__(parent)
@@ -186,22 +184,11 @@ def build_page(store=None, parent=None):
                 painter.end()
 
         def link(self, painter, i, faint):
-            """连上前一格；前一格在上一行末尾时，两头各画半截。"""
-            here, last = self.cell(i).adjusted(3, 3, -3, -3), self.cell((i or len(self.steps))-1).adjusted(3, 3, -3, -3)
-            color = theme.color('accent')
-            if i and last.top() == here.top():
-                paint_link(painter, last, here, faint, color)
-                return
-            paint_link(painter, here.translated(-TILE-GAP, 0), here, faint, color)
-            paint_link(painter, last, last.translated(TILE+GAP, 0), faint, color)
+            axis_cells.link(painter, self.cell((i or len(self.steps))-1), self.cell(i), i, faint)
 
         def draw(self, painter, i, step):
-            paint_tile(painter, self.cell(i).adjusted(3, 3, -3, -3), step, self.slot(i), self.team,
-                       now=i == self.selected and self.active, solid=True)
-            if i == self.hover and i != self.selected:
-                painter.setPen(QPen(QColor(255, 255, 255, 120), 1.5))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(self.cell(i).adjusted(3, 3, -3, -3), 10, 10)
+            axis_cells.draw(painter, self.cell(i), step, self.slot(i), self.team,
+                            selected=i == self.selected and self.active, hover=i == self.hover and i != self.selected)
 
 
     class AxisPage(QWidget):
@@ -214,7 +201,7 @@ def build_page(store=None, parent=None):
             self._loading = False
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
-            scroll = QScrollArea()
+            self.scroll = scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -228,7 +215,13 @@ def build_page(store=None, parent=None):
             page.setAlignment(Qt.AlignmentFlag.AlignTop)
             top = QVBoxLayout()
             top.setSpacing(8)
-            top.addWidget(Label('打轴', 'display'))
+            heading = QHBoxLayout()
+            heading.addWidget(Label('打轴', 'display'))
+            heading.addStretch()
+            self.share_button = Button('分享到工坊', 'export', 'primary', 'small')
+            self.share_button.clicked.connect(lambda: axis_share.share(self, self.axis))
+            heading.addWidget(self.share_button)
+            top.addLayout(heading)
             top.addWidget(Label('编好每个人上场后依次做什么，再到「实时辅助」打开「打轴」，在那里选自己打还是程序打。'
                                 '点一下格子可以改，按住能拖动换位置，右上角的「?」表示没亮就跳过。'
                                 '点两格中间可以连起来（合轴）：紧跟上一步按，不等它放完。',
@@ -267,15 +260,18 @@ def build_page(store=None, parent=None):
             card, layout = self._card()
             row = QHBoxLayout()
             row.setSpacing(8)
-            row.addWidget(Label('正在用', 'strong'))
+            self.mode = Label('正在用', 'strong')
+            row.addWidget(self.mode)
             self.names = ComboBox()
             self.names.setMinimumWidth(190)
             self.names.activated.connect(lambda _: self.open(self.names.currentText()))
             row.addWidget(self.names)
+            self.use_button = Button('选用这套轴', 'check', 'primary', 'small')
+            self.use_button.clicked.connect(lambda: self.open(self.names.currentText()))
+            row.addWidget(self.use_button)
             self.title = QLineEdit()
             self.title.setPlaceholderText('给这套轴起个名字')
             self.title.setMinimumWidth(170)
-            self.title.setMaxLength(30)
             self.title.editingFinished.connect(self.rename)
             self.title_label = Label('名字', 'secondary')
             row.addWidget(self.title_label)
@@ -299,6 +295,7 @@ def build_page(store=None, parent=None):
             row.addWidget(self.delete_button)
             layout.addLayout(row)
             self.status = Label('', 'secondary', word_wrap=True)
+            self.status.setTextFormat(Qt.PlainText)
             layout.addWidget(self.status)
             self.advice = Label('', 'secondary', word_wrap=True)
             layout.addWidget(self.advice)
@@ -417,15 +414,24 @@ def build_page(store=None, parent=None):
             if [self.names.itemText(i) for i in range(self.names.count())] != self.store.names():
                 self.reload()
 
-        def reload(self):
+        def view(self, name):
+            self.reload(name)
+            self.names.setFocus()
+            self.scroll.verticalScrollBar().setValue(0)
+
+        def reload(self, name=''):
             names = self.store.names()
             self._loading = True
             self.names.clear()
             self.names.addItems(names)
             self._loading = False
-            self.open(self.store.using()) if names else self.show_axis(None)
+            self.active = axis_local.selected(self.store)
+            if names:
+                self.open(name or self.active or names[0], use=False)
+            else:
+                self.show_axis(None)
 
-        def open(self, name):
+        def open(self, name, *, use=True):
             try:
                 found, problem = self.store.load(name, draft=True), ''
             except AxisError as error:
@@ -433,7 +439,9 @@ def build_page(store=None, parent=None):
             except (OSError, UnicodeError) as error:
                 found, problem = None, f'「{name}」读不出来：{error}'
             self.names.setCurrentText(name)
-            self.store.use(name)
+            if use:
+                self.store.use(name)
+                self.active = name
             self.section = 'loop'
             for board in self.boards.values():
                 board.selected = -1
@@ -451,6 +459,10 @@ def build_page(store=None, parent=None):
 
         def refresh(self, problem=''):
             found = self.axis
+            viewing = bool(found and found.name != self.active)
+            self.mode.setText('查看中' if viewing else '正在用')
+            self.use_button.setVisible(viewing)
+            self.share_button.setEnabled(False)
             advice = axis_advice.tips(found) if found else []
             self.advice.setText('建议：' + '；'.join(advice))
             self.advice.setVisible(bool(advice))
@@ -459,6 +471,7 @@ def build_page(store=None, parent=None):
                 self._say(problem, 'danger' if problem else 'text_secondary')
                 return
             self._loading = True
+            self.title.setMaxLength(max(self.store.LONGEST, len(found.name.encode('utf-16-le'))//2))
             self.title.setText(found.name)
             for n, box in enumerate(self.people):
                 box.setCurrentText(found.team[n] if n < len(found.team) else EMPTY)
@@ -494,8 +507,13 @@ def build_page(store=None, parent=None):
                 self.joined.setChecked(step.joined)
                 self._loading = False
             problems = data.check(found)
+            self.share_button.setEnabled(not problems)
+            self.use_button.setEnabled(not problems)
             if problems:
                 self._say('还不能用：' + '；'.join(problems), 'warning')
+            elif viewing:
+                state = f'正在用「{self.active}」' if self.active else '还没有选用轴'
+                self._say(state + '。点「选用这套轴」才会切换，打轴开关不变。', 'text_secondary')
             else:
                 self._say('已保存，可以用了。改动从下一场战斗开始生效。', 'success')
 
@@ -510,11 +528,12 @@ def build_page(store=None, parent=None):
 
         def change(self, **fields):
             """改一处，立即保存。"""
-            self.axis = replace(self.axis, **fields)
+            changed = replace(self.axis, **fields)
             try:
-                self.store.save(self.axis)
-            except OSError as error:
-                show_toast(self, f'没存上：{error}', tone='danger')
+                axis_local.edit(self.store, changed, self.axis.name)
+                self.axis = changed
+            except OSError:
+                show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
             self.refresh()
 
         # 操作 --------------------------------------------------------------
@@ -529,12 +548,16 @@ def build_page(store=None, parent=None):
             if self._loading or self.axis is None or not name or name == self.axis.name:
                 return
             old = self.axis.name
-            self.axis = replace(self.axis, name=self.store.free(name))
-            self.store.save(self.axis)
-            self.store.use(self.axis.name)
-            if self.store._file(old) != self.store._file(self.axis.name):
-                self.store.delete(old)
-            self.reload()
+            try:
+                saved = axis_local.edit(self.store, replace(self.axis, name=self.store.free(name)), old)
+                if old == self.active:
+                    self.store.use(saved)
+                if old != saved:
+                    self.store.delete(old)
+                self.reload(saved)
+            except OSError:
+                self.reload(old)
+                show_toast(self, '没能改名，请检查磁盘空间和文件权限。', tone='danger')
 
         def remove(self):
             name = self.names.currentText()

@@ -310,6 +310,18 @@ class CombatTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_first_workshop_copy_waits_for_a_choice(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            found = axis.parse(TEXT)
+            store.save(found)
+            store.use('')
+            with patch.object(axis, 'Store', return_value=store):
+                self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+                store.use(found.name)
+                self.assertEqual(module.chosen(), (found, ''))
+
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)
         for task in (ours, fight):

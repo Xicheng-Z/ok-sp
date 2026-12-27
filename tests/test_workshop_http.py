@@ -7,7 +7,7 @@ from io import BytesIO
 import json
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest import TestCase, skipUnless
+from unittest import SkipTest, TestCase, skipUnless
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -56,7 +56,11 @@ def service(modern):
             self.end_headers()
             self.wfile.write(body)
 
-    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+    try:
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+    except PermissionError:
+        raise SkipTest('当前环境不允许打开本机端口') from None
+    with server:
         worker = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         worker.start()
         try:

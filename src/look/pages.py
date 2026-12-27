@@ -319,11 +319,13 @@ def patches():
     from ok.ui.qt.shell.lazy_page import LazyPage
     from ok.ui.qt.shell.log_page import LogPage
     from ok.ui.qt.tasks.config_form import ConfigContentMixin
-    from src import workshop_page
+    from src import axis_share, workshop_page
+    from src.look import axis_preview
     from src.look.workshop import Gallery
     from src.overview import PendingPage
     view, viewer = lambda page: [page.view], lambda page: [page.view.parentWidget()]
     change = [
+        (axis_share, 'preview', lambda original: axis_preview.share),
         (workshop_page, 'build_page', lambda original: partial(original, gallery=Gallery)),
         (ConfigContentMixin, '_ConfigContentMixin__apply_sub_config_visibility', unfolding(rows)),
         (LogPage, '_apply_filter', melting(view)), (LogPage, 'clear', melting(view)),

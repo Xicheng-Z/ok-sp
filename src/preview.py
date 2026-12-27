@@ -84,6 +84,7 @@ class Preview(QObject):
             page = LazyPage(build_page)
             page.setObjectName('ok_sp_axis')
             window.add_page(page, 'timer', TITLE, 'run')
+            window.axis_tab = page
         except Exception:  # 编辑页打不开不影响其他任务
             from ok.util.logger import Logger
             Logger.get_logger(__name__).exception('打轴页没有加载')

@@ -10,7 +10,7 @@ from threading import RLock
 from time import monotonic
 from types import SimpleNamespace
 
-from src import axis_overlay, task_settings
+from src import axis_local, axis_overlay, task_settings
 from src.daily_flow import axis, axis_keys
 from src.daily_flow.axis_follow import Follow
 from src.daily_flow.axis_play import Play, Seen
@@ -31,7 +31,7 @@ CLASSIC = '经典模式：化解和闪避要你自己按'
 def chosen():
     """正在用的轴；没有或写坏了时返回 (None, 原因)。"""
     store = axis.Store()
-    name = store.using()
+    name = axis_local.selected(store)
     if not name:
         return None, NO_AXIS
     try:
