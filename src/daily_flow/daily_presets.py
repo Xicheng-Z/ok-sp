@@ -63,7 +63,7 @@ def capture(config):
                     'rate': next((n for n, v in RATES.items() if v == config.get(training.RATE, training.SINGLE)), None),
                     'timeout': config.get(TIMEOUT, 600), 'report': config.get(REPORT, True),
                     'group': group, 'target': config.get(group, training_options.CHOOSE),
-                    **{name: True for name, key in (('goal', cp.GOAL), ('only', cp.ONLY)) if config.get(key) is True}},
+                    **{name: config[key] for name, key in (('goal', cp.GOAL), ('only', cp.ONLY)) if key in config}},
     })
 
 
@@ -103,14 +103,14 @@ def changes(config, data, available):
     })
     for key, name in ((cp.GOAL, 'goal'), (cp.ONLY, 'only')):
         if key in config or name in opts:
-            expected[key] = opts.get(name, False)
+            expected[key] = opts.get(name, True)
     return {k: v for k, v in expected.items() if config.get(k) != v}
 
 
 def target_text(data):
     opts = data['options']
-    if opts.get('goal'):
-        return '按培养目标' + ('（仅当前危情等级）' if opts.get('only') else '（全部材料）')
+    if opts.get('goal', True):
+        return '按培养目标' + ('（仅当前危情等级）' if opts.get('only', True) else '（全部材料）')
     return f"{opts['group']} / {opts['target']}"
 
 

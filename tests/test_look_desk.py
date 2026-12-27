@@ -230,13 +230,14 @@ class DeskTests(unittest.TestCase):
         from src.look import desk
         self.daily.config['自动历练'] = True
         tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        self.assertIn('按培养目标', tile.words())
+        self.assertIs(self.daily.config[cp.ONLY], True)
         for keys in (tile.keys, tile.every):
             self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
-            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
-        self.daily.config[cp.GOAL] = True
-        for keys in (tile.keys, tile.every):
             self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
-        self.assertIn('按培养目标', tile.words())
+        self.daily.config[cp.GOAL] = False
+        for keys in (tile.keys, tile.every):
+            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
         self.assertIs(self.daily.config[cp.ALLOW], False)
 
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):

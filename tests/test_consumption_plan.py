@@ -237,6 +237,9 @@ class DefaultsAndComplianceTests(unittest.TestCase):
         config = dict(new_task().default_config)
         config[training_options.AUTO] = True
         task = SimpleNamespace(config=config)
+        self.assertTrue(cp.training_plan(config).ok)
+        self.assertFalse(tr.authorized(task))
+        config[cp.GOAL] = False
         self.assertFalse(tr.authorized(task))
         self.assertFalse(cp.training_plan(config).ok)
         config[cp.TRAIN_MODE_KEY] = cp.MODE_NONE

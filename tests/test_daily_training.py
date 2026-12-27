@@ -40,13 +40,13 @@ class DailyTrainingTests(TestCase):
         self.task.config[AUTO] = True  # 以下用例都已开启自动历练；默认关闭见下一项
         self.gateway = ActionGateway(self.task, NoPendingJournal())
 
-    def test_defaults_keep_training_off_until_switch_target_and_spend_are_all_set(self):
+    def test_defaults_keep_training_off_until_enabled_and_authorized(self):
         self.assertEqual(getattr(tr.training_options, 'AUTO', None), AUTO)
         default = self.task.default_config
         self.assertIs(default[AUTO], False)
         self.assertEqual(self.task.config_type[AUTO]['sub_configs'], {True: [tg.GOAL, tr.TARGET, tr.ALLOW]})
-        self.assertIs(default[tg.GOAL], False)
-        self.assertIs(default[tg.ONLY], False)
+        self.assertIs(default[tg.GOAL], True)
+        self.assertIs(default[tg.ONLY], True)
         self.assertEqual(default[tr.TARGET], tr.training_options.DEFAULT_GROUP)
         self.assertEqual(default['日常筹备'], tr.training_options.CHOOSE)
         self.assertEqual(self.task.config_type[tr.TARGET]['options'], [*tr.training_options.GROUPS])
@@ -106,6 +106,7 @@ class DailyTrainingTests(TestCase):
         self.task.executor.interaction.foreground_input.assert_not_called()
 
     def test_one_receipt_then_home_before_roam(self):
+        self.task.config[tg.GOAL] = False
         self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
         modules = self.task.build_modules()
         names = [m.module_id for m in modules]
@@ -234,7 +235,7 @@ class DailyGoalTests(TestCase):
     def setUp(self):
         DailyTrainingTests.setUp(self)
         self.task._daily_simple_confirmed = True
-        self.task.config.update({tg.GOAL: True, tg.ONLY: True, tr.ALLOW: True})
+        self.task.config[tr.ALLOW] = True
         self.choose = self.enterContext(patch.object(tg, 'choose', return_value='纯化实验'))
         self.back = self.enterContext(patch.object(daily_training.training_return, 'back', return_value='world'))
         self.enterContext(patch.object(daily_training, '_back_in_world', return_value=True))
@@ -261,6 +262,17 @@ class DailyGoalTests(TestCase):
         self.assertIn('按培养目标', modules['training'].title)
         self.assertEqual(modules['weekly_review'].entries, (('永恒与瞬息', 1),))
         self.choose.assert_not_called()
+
+    def test_default_goal_takes_priority_and_switching_off_uses_saved_target(self):
+        self.task.config.update({tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE})
+        with patch.object(tr, 'run_training', return_value='停在入口') as run:
+            self.assertIn('按培养目标', self.modules()[0].title)
+            self.play()
+            self.assertEqual(run.call_args.kwargs['target'], '纯化实验')
+            self.task.config[tg.GOAL] = False
+            self.play()
+            self.assertEqual(run.call_args.kwargs['target'], tr.EXERCISE)
+        self.choose.assert_called_once()
 
     def test_unreadable_or_empty_without_backup_skips_and_continues(self):
         for error, reason in ((tr.TrainingSkip('未读到培养目标列表'), '未读到培养目标列表'),

@@ -154,6 +154,10 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(vine.config_description['自动更换商品'], '只花本局的秘密线索，每家店最多换两次。')
         self.assertIn('不消耗行程', vine.config_description['使用秘密线索升级牌型'])
         self.assertIn('不消耗精力', texts['DailyUnifiedTask'].config_description[tr.ALLOW])
+        daily = texts['DailyUnifiedTask'].config_description
+        self.assertIn('关闭或没有可打目标时用手选副本', daily[GOAL])
+        self.assertIn('关闭看全部', daily[ONLY])
+        self.assertIn('同步修改游戏内设置，结束后不改回', daily[ONLY])
         self.assertIn('不消耗精力', texts['TrainingTask'].config_description[tr.ALLOW])
         for name in ('DailyUnifiedTask', 'TrainingTask'):
             self.assertIn('消耗', getattr(texts[name], 'config_tooltip', {}).get(tr.ALLOW, ''))
@@ -284,6 +288,29 @@ class SavedConfigTests(unittest.TestCase):
     def daily_cap(self, config):
         plan = tr.estimate(dict(config, **{AUTO: True}), daily=True)
         return plan.max_runs, plan.max_energy
+
+    def test_daily_goal_defaults_only_fill_missing_settings(self):
+        name = 'DailyUnifiedTask'
+        saved = {AUTO: True, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True,
+                 tr.RATE: tr.DOUBLE, tr.BUDGET: 120, tr.RESERVE: 30, tr.energy_refill.LIMIT: 2}
+        for switches in ({}, {GOAL: False}, {ONLY: False}, {GOAL: True, ONLY: False},
+                         {GOAL: False, ONLY: True}, {GOAL: False, ONLY: False}):
+            with self.subTest(switches=switches):
+                self.write(name, {**saved, **switches})
+                expected = {**saved, GOAL: True, ONLY: True, **switches}
+                task = self.load(name)
+                self.assertEqual(self.daily_cap(task.config), (2, 120))
+                disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+                for config in (task.config, disk, self.load(name).config):
+                    self.assertEqual({key: config[key] for key in expected}, expected)
+
+    def test_daily_goal_without_spending_consent_cannot_start_training(self):
+        self.write('DailyUnifiedTask', {AUTO: True, tr.energy_refill.LIMIT: 2, tr.BUDGET: 120})
+        task = self.load('DailyUnifiedTask')
+        self.assertEqual((task.config[GOAL], task.config[ONLY], task.config[tr.ALLOW]), (True, True, False))
+        self.assertFalse(tr.authorized(task))
+        self.assertEqual(self.daily_cap(task.config), (0, 0))
+        self.assertNotIn('training', [module.module_id for module in task.build_modules()])
 
     def test_interrupted_migration_never_widens_on_restart(self):
         # 审查用例 B：迁移进行中进程中断，重启后不能按新格式把预算 180 当上限。
@@ -668,7 +695,7 @@ class OffscreenFormTests(unittest.TestCase):
         self.assertFalse(hidden & set(self.visible(form)))
         form.config_widget_by_key[AUTO].switch_button.setChecked(True)
         shown = self.visible(form)
-        self.assertEqual(shown[:6], [AUTO, GOAL, tr.TARGET, training_options.DEFAULT_GROUP, tr.ALLOW, ADVANCED])
+        self.assertEqual(shown[:7], [AUTO, GOAL, ONLY, tr.TARGET, training_options.DEFAULT_GROUP, tr.ALLOW, ADVANCED])
         self.assertEqual([g for g in training_options.GROUPS if g in shown], [training_options.DEFAULT_GROUP])
         target = form.config_widget_by_key[tr.TARGET].combo_box
         target.setCurrentIndex(list(training_options.GROUPS).index('潜质探索'))

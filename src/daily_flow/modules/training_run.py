@@ -157,7 +157,7 @@ def configure(task, *, daily=False):
     task.default_config[energy_refill.LIMIT] = 0
     task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
     if daily:
-        task.default_config.update({training_options.AUTO: False, training_options.GOAL: False, training_options.ONLY: False})
+        task.default_config.update({training_options.AUTO: False, training_options.GOAL: True, training_options.ONLY: True})
         task.config_type[training_options.AUTO] = {'sub_configs': {True: [training_options.GOAL, TARGET, ALLOW]}}
         task.config_type[training_options.GOAL] = {'sub_configs': {True: [training_options.ONLY]}}
     descriptions = {
@@ -173,8 +173,8 @@ def configure(task, *, daily=False):
     if daily:
         descriptions.update({
             training_options.AUTO: '开启后选择副本；消耗精力需另行授权。',
-            training_options.GOAL: '整轮打培养目标里第一个能直达的副本，没有就按原设置打。',
-            training_options.ONLY: '同步游戏里的同名开关，结束后不改回。',
+            training_options.GOAL: '整轮打培养目标里第一个能直达的副本。关闭或没有可打目标时用手选副本。',
+            training_options.ONLY: '只看当前危情等级所需材料，关闭看全部。同步修改游戏内设置，结束后不改回。',
             ALLOW: '关闭时不消耗精力。',
             BUDGET: '本轮最多消耗的精力，含首场。',
         })

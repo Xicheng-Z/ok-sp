@@ -51,20 +51,21 @@ class PresetTests(TestCase):
         self.assertIn('邮件', summary)
         self.assertNotIn('private-', summary)
 
-    def test_goal_and_filter_round_trip_and_old_plan_resets_both(self):
+    def test_old_plan_defaults_goal_and_filter_on_and_saved_choices_round_trip(self):
         from src.daily_flow import consumption_plan as cp
         config = settings()
         old = presets.capture(config)
-        config.update({cp.GOAL: True, cp.ONLY: True, cp.RATE: cp.RATE_AUTO, '自动历练': True})
-        saved = presets.capture(config)
-        self.assertIn('按培养目标', presets.preview(saved))
-        self.assertIn('仅当前危情等级', presets.preview(saved))
-        self.assertNotIn('实战锻炼', presets.preview(saved))
-        config.update(presets.changes(config, old, order.KEYS))
-        self.assertEqual((config[cp.GOAL], config[cp.ONLY]), (False, False))
-        config.update(presets.changes(config, saved, order.KEYS))
-        self.assertEqual((config[cp.GOAL], config[cp.ONLY], config[cp.RATE]), (True, True, cp.RATE_AUTO))
-        self.assertIs(config[cp.ALLOW], False)
+        self.assertIn('按培养目标（仅当前危情等级）', presets.preview(old))
+        for goal, only in ((False, False), (False, True), (True, False), (True, True)):
+            config.update({cp.GOAL: goal, cp.ONLY: only, cp.RATE: cp.RATE_AUTO, '自动历练': True})
+            saved = presets.capture(config)
+            self.assertEqual('实战锻炼' in presets.preview(saved), not goal)
+            self.assertEqual('全部材料' in presets.preview(saved), goal and not only)
+            config.update(presets.changes(config, old, order.KEYS))
+            self.assertEqual((config[cp.GOAL], config[cp.ONLY]), (True, True))
+            config.update(presets.changes(config, saved, order.KEYS))
+            self.assertEqual((config[cp.GOAL], config[cp.ONLY], config[cp.RATE]), (goal, only, cp.RATE_AUTO))
+            self.assertIs(config[cp.ALLOW], False)
         for key in ('goal', 'only'):
             with self.assertRaises(ValueError):
                 presets.validate(dict(saved, options={**saved['options'], key: 1}))
