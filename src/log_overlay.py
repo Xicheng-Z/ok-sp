@@ -23,6 +23,7 @@ INFO, GOOD, WARN, BAD = 'info', 'good', 'warn', 'bad'
 # 每帧都在刷的读数和内部诊断，不进小窗
 _HIDDEN = {'识别页面', '当前页面', '当前页', '主界面复核', '识别依据', '识别状态', '识别文字块数', '余额', '普通收益',
            '里程碑可领', '冷却秒数', '剩余秒数', '执行报告', '目标窗口', '交互方式', '战斗识别', '结论', '结果统计',
+           '旅馆定位', '旅馆停止前证据',
            '化解提示段数', '闪避提示段数', '普攻释放', '历练预计消耗', '操作模式检查', '技能回执', '上次操作意图', 'Log', 'Error'}
 _HIDDEN_WORDS = ('诊断', '统计', '权限级别', '耗时')
 _HIDDEN_VALUES = ('鼠标回中', '转向后指引未连续确认')
@@ -47,7 +48,8 @@ def translate(source, text, level=logging.INFO):
     if text.startswith('info_set '):
         key, _, value = _split_info(text[len('info_set '):])
         if (key in _HIDDEN or any(w in key for w in _HIDDEN_WORDS) or not value
-                or value.startswith(_HIDDEN_VALUES)):
+                or value.startswith(_HIDDEN_VALUES)
+                or key == '旅馆寻路' and re.match(r'第 \d+ 处第 \d+ 个方向：', value)):
             return None
         if key == '当前模块':
             return GOOD, f'▶ 开始：{value}'
@@ -105,8 +107,8 @@ def _grade(text):
     return WARN if re.search(r'未完成|未开始|停止', text) else INFO
 
 
-def push(text, grade=INFO):
-    """任意线程可调用。与上一条相同的只刷新时间。"""
+def push(text, grade=INFO, last=False):
+    """任意线程可调用。与上一条相同的只刷新时间。last：这一轮到此结束。"""
     with _lock:
         if _lines and (_lines[-1][2] == text or text.startswith(FIGHT) and _lines[-1][2].startswith(FIGHT)):
             _lines[-1] = (time.time(), grade, text)
@@ -114,7 +116,7 @@ def push(text, grade=INFO):
             _lines.append((time.time(), grade, text))
         if text.startswith('▶ 开始：'):
             _state.update(module=text[5:], since=time.time(), ended=None)
-        elif text.startswith('任务结果：') and _state['module']:
+        elif last or text.startswith('任务结果：') and _state['module']:
             _state.update(module='本轮结束', ended=time.time())
         _state['version'] += 1
 
@@ -140,11 +142,11 @@ def alert_box(w, h, rows, em):
     return (w-width)//2, round(h*.1), width, height
 
 
-def reset():
-    """新一轮任务开始：清空旧内容。"""
+def reset(title=''):
+    """新一轮任务开始：清空旧内容，标题先写任务名。"""
     with _lock:
         _lines.clear()
-        _state.update(module='', since=time.time(), ended=None)
+        _state.update(module=title, since=time.time(), ended=None)
         _state['version'] += 1
 
 
@@ -155,17 +157,23 @@ def _task_name(class_name):
 
 
 class _Feed(logging.Handler):
+    task = ''  # 这一轮跑的任务；一键日常里接着跑的那些任务，结果不算这一轮结束
+
     def emit(self, record):
         try:
             message = record.getMessage()
-            if message.startswith('TaskExecutor:get queued onetime_task '):
-                reset()
-                push('任务启动：' + _task_name(message.rsplit(' ', 1)[-1]), GOOD)
+            start = re.match(r'TaskExecutor:get (?:queued|one enabled) onetime_task (.+)', message)
+            if start:
+                self.task = _task_name(start[1])
+                reset(self.task)
+                push('任务启动：' + self.task, GOOD)
                 return
             match = _LINE.match(message)
             found = match and translate(match['source'], match['text'], record.levelno)
             if found:
-                push(found[1], found[0])
+                # 启动日志用任务名，结果日志用类名。
+                last = found[1].startswith('结果：') and _task_name(match['source']) == self.task
+                push(found[1], found[0], last)
         except Exception:
             pass  # 小窗不能影响日志本身
 

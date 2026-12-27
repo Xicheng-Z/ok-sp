@@ -1048,15 +1048,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
             previous = None
             misses += 1
             if misses == 3:
-                if last_entry_reject:
-                    task.info_set('旅馆复核', f'{last_entry_reject}，房间={run.room}，难度={tier or "未读到"}')
-                else:
-                    stage = (
-                        '等待旅馆加载与入场动画' if wagon_entering else
-                        '等待旅馆传送完成' if card_teleporting else
-                        '等待房间进度' if loading else '等待页面稳定'
-                    )
-                    task.info_set('旅馆复核', f'{stage}，房间={run.room}，难度={tier or "未读到"}')
+                stage = last_entry_reject or (
+                    '等待旅馆加载与入场动画' if wagon_entering else
+                    '等待旅馆传送完成' if card_teleporting else
+                    '等待房间进度' if loading else '等待页面稳定'
+                )
+                if run.room:
+                    stage += f'，第 {run.room[0]}/{run.room[1]} 间'
+                if tier:
+                    stage += f'，难度 {tier}'
+                task.info_set('旅馆复核', stage)
             task.sleep(.12)
             continue
         misses = 0

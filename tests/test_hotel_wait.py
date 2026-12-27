@@ -20,8 +20,8 @@ SAME = [scene('unknown', (2, 12), 'I')]*251
 END = [scene('paid')]*3  # 让已接回的流程停在固定的替身页面
 STOP = '非免费，停止'
 CONFLICT = '房号或总数与已确认进度不符，未继续输入。'
-LOADING = '等待房间进度，房间=(2, 12)，难度=未读到'
-STILL = '等待页面稳定，房间=(2, 12)，难度=I'
+LOADING = '等待房间进度，第 2/12 间'
+STILL = '等待页面稳定，第 2/12 间，难度 I'
 REENTER = '走门后没有进入下一间，已按 Esc 准备保留进度并续订重进（第 1/1 次）'
 SAVED = '已点击「保留进度」，等待返回旅馆界面'
 
@@ -41,6 +41,15 @@ class DoorWaitTests(unittest.TestCase):
         wait.wait_by_hand(flow.NO_DOOR)
         self.assertEqual(wait.step(lambda: 179.99, run.room, 0, False, lambda: False, self.fail).delay, .12)
         self.assertEqual(wait.step(lambda: 180., run.room, 0, False, lambda: False, self.fail).stop, flow.NO_DOOR)
+
+    def test_review_shows_only_known_room_and_difficulty(self):
+        for room, tier, text in ((None, None, '等待页面稳定'), (None, 'II', '等待页面稳定，难度 II'),
+                                 ((9, 12), None, '等待页面稳定，第 9/12 间'),
+                                 ((9, 12), 'II', '等待页面稳定，第 9/12 间，难度 II')):
+            with self.subTest(room=room, tier=tier):
+                game = flow.HotelFlowTests()
+                game.simulate([scene('unknown', room, tier), scene('paid')], config={'旅馆难度': '难度 II'})
+                self.assertEqual(game.told('旅馆复核'), [text])
 
     def test_frames(self):
         cases = (
@@ -76,7 +85,7 @@ class DoorWaitTests(unittest.TestCase):
             ('保留后一直加载', GAP + SAME + pause + [BLANK]*600, [('esc', 30.), ('hotel_保留进度', 30.7)], 120.79,
              '保留进度重进超时，已停止输入。', [STILL], [REENTER, SAVED]),
             ('末房', [scene('door', (11, 12), 'I')]*4 + [scene('dim')] + [scene('unknown', (12, 12), 'I')]*260,
-             [], 30.12, '已读到末房，未核实成功结算或领奖。请检查当前界面。', ['等待页面稳定，房间=(12, 12)，难度=I'], []),
+             [], 30.12, '已读到末房，未核实成功结算或领奖。请检查当前界面。', ['等待页面稳定，第 12/12 间，难度 I'], []),
         )
         for name, frames, sent, elapsed, stop, status, reentry in cases:
             with self.subTest(name):
