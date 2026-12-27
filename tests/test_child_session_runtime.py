@@ -15,6 +15,25 @@ from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
 class TrainingTurnTests(unittest.TestCase):
+    def test_jump_while_running_releases_space_before_w_even_on_stop(self):
+        from src.daily_flow.modules.marker_walk import jump_forward
+        for stop in (False, True):
+            adapter, client, _ = make_adapter()
+            with self.subTest(stop=stop), patch.object(rt, '_f10_pressed', return_value=False):
+                driver = adapter.foreground_input()
+                def guard():
+                    if stop and 'space' in driver._held_keys:
+                        raise RuntimeError('按下 F10')
+                def jump():
+                    jump_forward(driver, guard, lambda text: None, 25)
+                    return True
+                with self.assertRaisesRegex(RuntimeError, 'F10') if stop else nullcontext():
+                    driver.activity_keys(('w',), 1., guard, release_when=jump)
+                self.assertEqual([(cmd, args['key']) for cmd, args in client.calls if cmd in ('key_down', 'key_up')],
+                                 [('key_down', 'w'), ('key_down', 'space'), ('key_up', 'space'), ('key_up', 'w')])
+                self.assertEqual(client.state['down'], [])
+                self.assertFalse(driver._held_keys)
+
     def test_child_chest_turns_follow_measured_rate(self):
         from src.daily_flow import turn_rate
         driver = SimpleNamespace(size=(1920, 1080))
@@ -77,8 +96,8 @@ class LauncherClient:
 
 def start_parts(calls):
     """单次发送直接交给 call；等窗口只记录为 stable。两者的行为见 tests/test_child_start.py。"""
-    return (patch.object(rt, "_send_once", lambda client, identity, cmd, kwargs: client.call(cmd, **kwargs)),
-            patch.object(rt, "_ready_connection", lambda *args: nullcontext()),
+    return (patch("src.child_session_transport._send_once", lambda client, identity, cmd, kwargs: client.call(cmd, **kwargs)),
+            patch("src.child_session_transport._ready_connection", lambda *args: nullcontext()),
             patch("src.child_start.wait_for_window", lambda *args: calls.append(("stable", {})) or (True, None)))
 
 
@@ -591,7 +610,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             # observe leftover files from another run in the real checkout.
             source = Path(__file__).resolve().parents[1]
             (project / 'src' / '__init__.py').write_text('', encoding='utf8')
-            for name in ('child_session_agent.py', 'child_session_paths.py'):
+            for name in ('child_session_agent.py', 'child_session_paths.py', 'launcher_readonly.py'):
                 (project / 'src' / name).write_bytes((source / 'src' / name).read_bytes())
             override = Path(tmp) / 'custom state dir'
             env = dict(os.environ)
@@ -844,7 +863,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 with patch("ok.og", SimpleNamespace(device_manager=dm)), \
                      patch.object(rt, "start_game_via_launcher", fake_launch), \
                      patch("src.child_start._listen_f10", return_value=None), \
-                     patch("src.child_start.request_entry") as entry:
+                     patch.object(rt, "request_entry") as entry:
                     result = wrapped(controller, {"device": "windows"}, True)
                 self.assertEqual(result, expected_original)
                 self.assertEqual(entry.call_count, 1 if expected_launcher and expected_original else 0)

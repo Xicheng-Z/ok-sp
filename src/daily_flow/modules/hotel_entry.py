@@ -4,6 +4,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow import battle_mode
+from src.daily_flow.menu import todo_point
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules import hotel_difficulty as difficulty
 from src.daily_flow.modules.hotel_door import objective
@@ -188,7 +189,7 @@ def _menu_todo_pos(frame, task, hit):
     )
     if not menu_context:
         return None
-    roam = hit('roam_entry', 501, 445, 619, 515, threshold=.85)
+    roam = todo_point(hit)
     if roam is not None:
         return roam
     if _text(frame, task, (402, 582, 502, 622)) != '城中动向':

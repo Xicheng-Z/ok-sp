@@ -110,6 +110,39 @@ class PcCycleTests(unittest.TestCase):
                 self.run_screens(module, page(MENU))
                 self.assertEqual(self.sent, [])
 
+    def test_locked_roam_hands_menu_to_mail_and_reports_skips_together(self):
+        from src.daily_flow.contracts import ModuleResult
+        from src.daily_flow.menu import TODO_LOCKED
+        from src.daily_flow.report import result_rows
+        profile = Profile(execution_scope=PC)
+        roam, mail = RoamModule(profile), MailModule(profile)
+        mail.order = roam.order + 1
+        locked = page(MENU, payload=(TODO_LOCKED,))
+        self.assertEqual(self.run_screens(RoamModule, self.home, locked, self.home).status,
+                         ModuleStatus.SKIPPED_NO_WORK)
+        self.assertEqual(self.sent, [ESC, ESC])
+        self.sent.clear()
+
+        def simulate(module, task, lease, gateway, **options):
+            views = iter([locked] if module is roam else [self.menu, self.done, self.menu])
+            self.current = next(views)
+            def send(key, _):
+                self.sent.append(key)
+                self.current = next(views)
+            return module.execute(task, lease, gateway, SimpleNamespace(send=send),
+                                  lambda: self.current, **options)
+
+        with patch('src.daily_flow.modules.reward_cycle.RewardModule.run', simulate):
+            report = DailyOrchestrator(self.task, [roam, mail], self.gateway,
+                                       config={'自动执行授权': True}).run()
+        self.assertEqual(self.sent, ['mail_entry', ESC])
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertTrue(report.returned_menu)
+        self.assertFalse(self.journal.has_pending())
+        report.modules.append(ModuleResult('training', ModuleStatus.SKIPPED_NO_WORK, '历练', note=TODO_LOCKED))
+        rows = [(key, value) for key, value in result_rows(report) if '未解锁' in value]
+        self.assertEqual(rows, [('结果 · 城中漫游/足迹、历练', '已跳过：' + TODO_LOCKED)])
+
     def test_both_calendar_orders_check_each_once(self):
         menu = page(MENU, (Target('events_entry', (449, 481)),))
         ready = (DONE, READY) + (WAIT,)*5

@@ -1,9 +1,11 @@
-"""日志小窗的快捷键：长按 F10 开启或结束，F8 关闭或重新打开小窗。
+"""日志小窗的快捷键：长按 F10 开启，按 F10 结束，F8 关闭或重新打开小窗。
 
 只在游戏或助手窗口位于前台时响应；小窗关着时 F10 只用来停止，不开启任务。没有任务在跑时，开启的是最近用过的那项：某个任务，或实时辅助。
-任务由自己的 F10 检查停下；这里只负责把实时辅助一起停掉，避免任务刚停又被接手。"""
+记住本轮按下的 F10，交给任务自己检查，同时停掉实时辅助，避免任务刚停又被接手。"""
 import threading
 import time
+
+from src.daily_flow.player_input import remember_f10
 
 F8, F10 = 0x77, 0x79
 HOLD = .6          # 长按秒数
@@ -250,6 +252,7 @@ class Hotkeys:
         self.enabled = enabled  # 小窗是否打开
         self.last = None        # 最近用过的任务；None 表示实时辅助（没打开任何一项时用一键日常）
         self.stopping = False
+        self.f10_held = False
         self.asked = 0.         # 上次要求开启的时刻，供小窗立刻显示「正在开启」
         self.quick_logic = QuickToggleLogic()
         self.logic = KeyLogic()
@@ -290,13 +293,20 @@ class Hotkeys:
     def poll(self, active):
         import win32api
         import win32con
+        quick = quick_toggle_enabled()
+        task = None if quick else running_task()
+        started = task.start_time if task is not None else None  # 先认准这一轮，读键时可能已换任务
         down = [bool(win32api.GetAsyncKeyState(k) & 0x8000) for k in (F10, F8)]
+        pressed = down[0] and not self.f10_held
+        self.f10_held = down[0]
+        if pressed and task is not None:
+            remember_f10(task, started)
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
                (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
             down = [False, False]
             self.logic.since = None
             self.quick_logic.cancel()
-        if quick_toggle_enabled():
+        if quick:
             now = time.monotonic()
             executor, start_controller = _resolve_runtime()
             if executor is not None:
@@ -311,7 +321,6 @@ class Hotkeys:
                 self.toggle()
             return
         self.quick_logic.cancel()
-        task = running_task()
         waiting = assisting()
         if task is not None and getattr(task, 'visible', True):     # 页面上点的导入不算，长按 F10 仍是原来那项
             self.last = task

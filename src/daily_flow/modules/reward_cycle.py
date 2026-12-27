@@ -1,14 +1,15 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
+from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
-from src.daily_flow.modules.reward_ui import (
-    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, Profile,
-    NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
-    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, required_features,
+from src.daily_flow.modules.reward_types import (
+    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, LOCKED, OBSERVE_SIGNIN,
+    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, ENTRY, FlowError, UnstableEvidence, PRESEND_REJECTED,
 )
+from src.daily_flow.modules.reward_ui import Profile, NativeReader, NativeRewardDriver, required_features
 
 ROUTES = {
     'signin': ((HOME, ESC, MENU), (MENU, 'events_entry', EVENTS),
@@ -27,15 +28,6 @@ class Counts:
     actions: int = 0
     verified: int = 0
     sequence: int = 0
-
-
-class FlowError(RuntimeError):
-    pass
-
-
-class UnstableEvidence(FlowError):
-    """stable() 用完复核次数仍未取得连续两帧一致的预期页面。文字与 FlowError 相同，
-    只供调用方按类型识别（#89），不改变任何模块的说明。"""
 
 
 class DriverProbe:
@@ -70,14 +62,10 @@ class Progress:
     carried: int = 0            # 同一轮被打断前已核验的领取次数
 
 
-# ActionGateway 在记账和发送前、因复读页面或目标不符而拒绝时的原文。只按原文精确识别，
-# 原文变化时不再重试（偏向停止）。
-PRESEND_REJECTED = '动作前页面或目标变化，本次未发送。'
-
-
 class RewardModule:
     supports_menu = False
     resume_pages = frozenset()
+    page_reader = collect = None
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
@@ -282,9 +270,9 @@ class RewardModule:
             gateway.journal.assert_clear()
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
-                from src.daily_flow.modules.pc_ui import ENTRY
                 current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
-                    v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
+                    v.page == MENU and (v.target(ENTRY[self.mode]) is not None
+                                        or v.payload == (TODO_LOCKED,))), budget=36)
                 result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
                 if staged and progress.carried:
                     # 同一轮窗口恢复后接着做：保留被打断前已核验的领取，不当作无待领。
@@ -451,7 +439,7 @@ class RewardModule:
             allowed = (set() if scope == OBSERVE_SIGNIN else
                        {'signin_claim'} if scope == SINGLE_CLAIM_MANUAL_DISMISS else None)
             driver = NativeRewardDriver(native, task, lease, gateway, allowed_actions=allowed)
-            reader = NativeReader(task, driver, self.profile, self.mode)
+            reader = NativeReader(task, driver, self.profile, self.mode, page_reader=self.page_reader)
             if scope == OBSERVE_SIGNIN:
                 return self.observe(task, reader)
             return self.execute(task, lease, gateway, driver, reader,

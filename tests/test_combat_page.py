@@ -81,10 +81,14 @@ def read_all(rows, times=None, options=(True, True)):
     config = {combat.OPTIONAL['parry']: options[0], combat.OPTIONAL['dodge']: options[1], combat.ATTACK: True}
     task, image = SimpleNamespace(config=config), np.zeros((1080, 1920, 3), np.uint8)
     player, decision, out = combat.Player(), combat.Decision(), []
-    for index, (frame, row) in enumerate(rows):
-        now = times[index] if times else float(row['t_s'])
-        state = player.step(image, task, scored_hit(scene(row)), now)
-        out.append((frame, state, decision.next_action(state, config, now)))
+    # 证据里没有画面，每帧传入的都是同一张黑图：战斗图标真查一次，后面用同一个结果，不重复匹配。
+    look = combat.fight_icon.visible
+    seen = look(image)
+    with patch.object(combat.fight_icon, 'visible', lambda frame: seen if frame is image else look(frame)):
+        for index, (frame, row) in enumerate(rows):
+            now = times[index] if times else float(row['t_s'])
+            state = player.step(image, task, scored_hit(scene(row)), now)
+            out.append((frame, state, decision.next_action(state, config, now)))
     return out
 
 
