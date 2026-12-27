@@ -10,9 +10,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 try:
     import numpy as np
@@ -47,6 +47,8 @@ class Game:
         self.sent, self.shots, self.uids = [], 0, []
         self.unreadable = self.covered = self.recovers = False
         self.late, self.queue = {}, []     # 第几次按键晚多少张画面才生效
+        self.native = None                 # 换成真的驱动时由用例给出
+        self.refuse = self.fail = lambda number: None   # 第几次按键在按下前被拒、按下后出错
         self.on_shot = self.on_click = lambda *_: None
 
     def read_uid(self, frame):
@@ -147,19 +149,23 @@ class Native:
         return True
 
     def send_reward_esc(self, guard):
-        guard()
-        self.game.press(ESC)
+        self.send(ESC, guard)
 
     def send_reward_point(self, action, point, guard):
+        self.send(action, guard)
+
+    def send(self, key, guard):
         guard()
-        self.game.press(action)
+        self.game.refuse(len(self.game.sent)+1)
+        self.game.press(key)
+        self.game.fail(len(self.game.sent))
 
 
 class Executor:
     """属性名与 OK TaskExecutor 一致，见 StandInTests。"""
 
     def __init__(self, game):
-        native = Native(game)
+        native = game.native or Native(game)
         self.game, self._last_frame_time = game, 0
         self.interaction = SimpleNamespace(foreground_input=lambda: native)
         self.method = SimpleNamespace(hwnd_window=native.hwnd_window)
@@ -214,6 +220,26 @@ def crash(folder):
     game.on_click = die
     play(game, Path(folder))
     os._exit(1)
+
+
+class Refused:
+    """第 number 次按键第一次要按下时拒绝，之后窗口恢复。"""
+
+    def __init__(self, number, error):
+        self.number, self.error, self.hits = number, error, 0
+
+    def __call__(self, number):
+        if number == self.number and not self.hits:
+            self.hits += 1
+            raise self.error()
+
+
+def lost_focus():
+    return blocked('所选窗口不在前台，已停止输入。')
+
+
+def released_badly():
+    return OSError('松开按键失败')
 
 
 @unittest.skipIf(np is None, '需要 NumPy')
@@ -680,6 +706,188 @@ class RoamPendingTests(Fixture):
     def test_record_holds_no_account_number(self):
         _, raw = self.leave()
         self.assertNotIn(UID.encode(), raw)
+
+
+    def test_focus_lost_just_before_the_press_goes_on(self):
+        for number in (1, 2, 3, 4):     # 开菜单、点入口、退出漫游、退出菜单
+            with self.subTest(number=number):
+                game, raw = self.leave()
+                game.refuse, game.recovers = Refused(number, lost_focus), True
+                report = self.play(game, 侦探行令=True)
+                self.assertEqual(game.refuse.hits, 1)
+                self.went_on(report, game, raw)
+                self.path.unlink()
+
+    def went_on(self, report, game, raw):
+        self.assertEqual((self.path.read_bytes(), self.archived(), game.claims), (raw, [], 0))
+        self.assertEqual(game.sent[-2:], [ESC, 'pass_entry'])
+        self.assertIn('已退回大世界', '\n'.join(report.notes))
+        self.assertNotIn('核对中途停止', '\n'.join(report.notes))
+
+    def test_error_after_the_press_waits_and_never_presses_twice(self):
+        keys = [ESC, 'roam_entry', ESC, ESC]
+        for number in (1, 2, 3, 4):
+            with self.subTest(number=number):
+                game, raw = self.leave()
+                game.fail, game.late = Refused(number, released_badly), {number: 9999}
+                self.stopped(self.play(game, 侦探行令=True), game, raw, keys[:number])
+                self.path.unlink()
+
+    def test_focus_lost_after_the_press_still_waits_for_that_key(self):
+        game, raw = self.leave()
+        game.recovers, game.late, lost = True, {3: 9999}, []
+
+        def lose(_):
+            if len(game.sent) == 3 and not lost:
+                lost.append(1)
+                raise lost_focus()
+        game.on_shot = lose
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', ESC])
+        self.assertTrue(lost)
+
+    def test_other_refusals_are_not_taken_as_unpressed(self):
+        game, raw = self.leave()
+        game.refuse = Refused(3, lambda: RuntimeError('坐标不一致'))
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+
+
+class Pad:
+    """pynput 的键盘和鼠标。按下就交给假游戏，光标位置只记下来。"""
+    spot = (0, 0)
+
+    def __init__(self, game):
+        self.game, self.down = game, []
+
+    def modules(self):
+        pad = self
+
+        class Mouse:
+            position = property(lambda _: pad.spot, lambda _, spot: setattr(pad, 'spot', tuple(spot)))
+            press = staticmethod(lambda button: pad.press(pad.game.native.action))
+            release = staticmethod(lambda button: pad.release())
+
+        keyboard = ModuleType('pynput.keyboard')
+        keyboard.Key, keyboard.Controller = {'esc': ESC}, lambda: SimpleNamespace(
+            press=pad.press, release=lambda key: pad.release())
+        mouse = ModuleType('pynput.mouse')
+        mouse.Controller, mouse.Button = Mouse, SimpleNamespace(left='left')
+        whole = ModuleType('pynput')
+        whole.keyboard, whole.mouse = keyboard, mouse
+        return {'pynput': whole, 'pynput.keyboard': keyboard, 'pynput.mouse': mouse}
+
+    def press(self, key):
+        self.down.append(key)
+        self.game.press(key)
+
+    def release(self):
+        self.down.pop()
+        self.game.fail(len(self.game.sent))
+
+
+def load_live():
+    """真的 estate_live 源码，只把系统接口换成替身。Linux 上没有 pywin32，也用这一份。"""
+    try:
+        import src.estate_live  # noqa: F401  Windows 上先载入真的依赖，别让它们记住替身
+    except ImportError:
+        pass
+    names = ('psutil', 'pywintypes', 'win32api', 'win32con', 'win32gui', 'win32process', 'win32security',
+             'ok.device.capture_methods.windows_graphics')
+    stubs = {name: MagicMock() for name in names}
+    stubs['pywintypes'].error = type('error', (Exception,), {})
+    stubs[names[-1]].WindowsGraphicsCaptureMethod = object
+    kept = {name: sys.modules.get(name) for name in names}
+    sys.modules.update(stubs)
+    try:
+        spec = importlib.util.spec_from_file_location('roam_pending_live', ROOT / 'src/estate_live.py')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    finally:
+        for name, old in kept.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+        sys.modules.pop('roam_pending_live', None)
+    return module
+
+
+@unittest.skipIf(np is None or not importlib.util.find_spec('ok'), '需要 NumPy 和 OK 输入库')
+class RealDriverTests(RoamPendingTests):
+    """LiveInput 和 OK 的 PynputInteraction 都是真的，走到 pynput 才换成假游戏。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.live = load_live()
+
+        class Driver(cls.live.LiveInput):
+            def click(self, *args, name=None, **kwargs):
+                self.action = name  # 假游戏按动作名响应，不按坐标
+                super().click(*args, name=name, **kwargs)
+        cls.Driver = Driver
+
+    def setUp(self):
+        super().setUp()
+        live = self.live
+        self.checks, self.lose = [], lambda: False
+        live.win32api.GetAsyncKeyState = lambda key: 0
+        live.win32gui.GetForegroundWindow = self.foreground
+        live.win32gui.WindowFromPoint = lambda spot: 7
+        live.win32gui.ClientToScreen = lambda hwnd, spot: tuple(spot)
+        live.win32gui.GetCursorPos = lambda: self.pad.spot
+        self.enterContext(patch.object(live, 'host_input_ready', lambda _: True))
+        self.enterContext(patch.object(live, '_reclaim_enabled', lambda: False))
+        self.enterContext(patch.object(live, 'time', SimpleNamespace(sleep=lambda _: None)))
+
+    def foreground(self):
+        return 999 if self.game.native.acting and self.lose() else 7
+
+    def play(self, game, **config):
+        native = object.__new__(self.Driver)
+        native.target, native.size, native.identity = 7, (1920, 1080), 'game'
+        native.is_background, native.acting, native.point, native._click_tol = False, False, None, 0
+        native.hwnd_window = SimpleNamespace(hwnd=7, top_hwnd=7, top_offset_x=0, top_offset_y=0, visible_monitors=[])
+        native.capture = SimpleNamespace(capture_hwnd=7, get_abs_cords=lambda x, y: (x, y))
+        self.game, game.native, self.pad = game, native, Pad(game)
+        with patch.dict(sys.modules, self.pad.modules()), \
+                patch.object(self.live.Window, 'identify', lambda _: 'game'):
+            report = super().play(game, **config)
+        self.assertEqual(self.pad.down, [])
+        return report
+
+    def test_focus_lost_just_before_the_press_goes_on(self):
+        """一次按键里每一处前台核对都轮流失焦一次。"""
+        for number in (1, 2, 3, 4):
+            place = 0
+            while True:
+                place += 1
+                game, raw = self.leave()
+                game.recovers, seen, hits = True, [], []
+
+                def lose():
+                    if len(game.sent) == number-1 and not hits:
+                        seen.append(1)
+                        if len(seen) == place:
+                            hits.append(1)
+                            return True
+                self.lose = lose
+                report = self.play(game, 侦探行令=True)
+                self.lose = lambda: False
+                if not hits:
+                    break
+                with self.subTest(number=number, place=place):
+                    self.went_on(report, game, raw)
+                for item in sorted(self.dir.rglob('daily-pending*')):
+                    item.unlink()
+            for item in sorted(self.dir.rglob('daily-pending*')):
+                item.unlink()
+            self.assertGreaterEqual(place-1, 2 if number != 2 else 5)
+
+    def test_other_refusals_are_not_taken_as_unpressed(self):
+        game, raw = self.leave()
+        stop = Refused(3, lambda: RuntimeError('窗口、进程或客户区发生变化，已停止输入。'))
+        self.lose = lambda: stop(len(game.sent)+1)
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
 
 
 class StandInTests(unittest.TestCase):

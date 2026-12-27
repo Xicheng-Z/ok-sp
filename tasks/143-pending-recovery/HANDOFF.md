@@ -5,7 +5,7 @@
 - 一行状态：足迹礼盒的待核记录，重启后重新打开漫游页核对。合成测试通过，未实机验证，未推送
 - 下一步具体动作：维护者在漫游页（待办事项）确认左下角 UID 清晰可读；再制造一次「点了礼盒后立刻结束助手」，重新运行一键日常，看是否自动归档
 - 已做改动：
-  - roam.py：claim_effect 在点礼盒前写下档位、足迹、已领档位、游戏日、账号摘要；check_pending 由总调度在本项开始前调用；RoamReview 只打开页面、读连续两张一致的画面、退回大世界；RoamLeave 在读不清时只认页签标题，按正常出口退回大世界，最多两次 Esc。上一次按键没看到效果时先等它生效，等不到就停，不再按键
+  - roam.py：claim_effect 在点礼盒前写下档位、足迹、已领档位、游戏日、账号摘要；check_pending 由总调度在本项开始前调用；RoamReview 只打开页面、读连续两张一致的画面、退回大世界；RoamLeave 在读不清时只认页签标题，按正常出口退回大世界，最多两次 Esc。上一次按键没看到效果时先等它生效，等不到就停，不再按键。按下前就因失焦或遮挡被拒的（WindowTemporarilyBlocked）不算按过，窗口恢复后照常退出
   - reward_cycle.py：领取记录的预期变化改由 claim_effect 给出，其他模块仍是「等待界面回执」
   - reward_ui.py：NativeReader 保留最近一张已核对的画面，供读 UID
   - checkpoint_identity.py：account_mark 从 gift.py 移来，送礼照旧使用，盐文件仍是 gift.salt

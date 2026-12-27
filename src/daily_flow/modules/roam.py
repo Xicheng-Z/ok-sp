@@ -7,7 +7,7 @@ from src.daily_flow.checkpoint_identity import account_mark, local_cycle
 from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import uid
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 from src.daily_flow.modules.reward_types import (
     ESC, HOME, MENU, OVERLAY, ROAM, UNKNOWN, TODO_TRAINING, FlowError, Snapshot, Target,
 )
@@ -129,8 +129,15 @@ class _Tracked:
         self.driver, self.run = driver, run
 
     def send(self, action, boxes):
+        if self.run.waiting:  # 出错后的收尾也走这里
+            raise FlowError('上一次按键还没看到效果，不再按键')
         self.run.waiting = (self.run.last, action)
-        return self.driver.send(action, boxes)
+        try:
+            return self.driver.send(action, boxes)
+        except WindowTemporarilyBlocked:
+            # 驱动只在按下前的窗口核对里抛这一种，这一下确定没按。其余错误分不清，仍等它的效果。
+            self.run.waiting = None
+            raise
 
 
 class _RoamExit(RoamModule):
