@@ -165,13 +165,14 @@ class CountTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn('click', step(table(TEN), play(4), size=text)[0])
 
-    def test_eight_is_still_only_accepted_by_its_template(self):
+    def test_eight_without_the_template_needs_text_and_layout(self):
         frame = table(EIGHT)
         real = hit_on(frame)
         def hit(name, *a, threshold=.90):
             return None if name == 'vine_size' else real(name, *a, threshold=threshold)
         self.assertEqual(step(frame, play(4))[0]['page'], 'hand')
-        self.assertNotIn('click', step(frame, play(4), size='8/8', hit=hit)[0])
+        self.assertNotIn('click', step(frame, play(4), hit=hit)[0])
+        self.assertEqual(step(frame, play(4), size='8/8', hit=hit)[0].get('cards'), EIGHT)
 
     def test_count_and_layout_must_agree(self):
         for cards, text in ((TEN, '9/9'), (TEN, '11/11'), (NINE, '10/10'), (ELEVEN, '10/10')):
