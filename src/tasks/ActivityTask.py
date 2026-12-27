@@ -50,13 +50,19 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
             native = self.executor.interaction.foreground_input()
             try:
                 extras.notify_started(self)
-                if getattr(native, 'is_background', False):
+                if getattr(native, 'is_background', False) is True:
                     self.info_set('输入方式', '后台 PostMessage，同步光标并归位' + ('，短时鼠标保护' if native.protect_mouse else ''))
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
                 self.show_outcome(status)
             finally:
-                native.on_destroy()
+                destroy = getattr(native, 'on_destroy', None)
+                if callable(destroy):
+                    destroy()
+                else:
+                    monitors = native.hwnd_window.visible_monitors
+                    if native in monitors:
+                        monitors.remove(native)
 
 
 class CoffeeTask(_ActivityTask):

@@ -19,7 +19,7 @@ def describe_interactions(window):
     if group is None or hasattr(group, 'post_description'):
         return
     from src.windows import 后台PostMessage, 地产前台键鼠
-    group.post_description = '测试中 · 可切换到其他窗口。点击时光标短暂移动后归位，请勿最小化游戏。'
+    group.post_description = '测试中 · 可切换到其他窗口。光标短暂移动后归位。开启保护时可能丢失鼠标点击，请勿最小化游戏。'
     set_options = group.set_options
 
     def described(options, current=0):
