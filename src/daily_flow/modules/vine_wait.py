@@ -1,4 +1,5 @@
-"""红藤每次出牌或弃牌后，只等这一手的回执，不发送输入。"""
+"""红藤牌桌与商店的画面等待，不发送输入。"""
+from time import monotonic
 from typing import NamedTuple
 
 
@@ -13,6 +14,22 @@ TABLE_WAIT = 30
 SHOW_LIMIT = 90
 # 计分完，剩下的手牌先抬回来，再发新牌或播「竞秘成功」。实测从手牌露头到胜利页认出来要 5.5 秒。
 SETTLE_SECONDS = 12.0
+
+
+def shop_frames(task, sample, seconds=12, interval=.2):
+    """由入口的 FrameGate 保证新帧。第三项表示从第一张新画面起是否已看够 2.5 秒。"""
+    deadline = monotonic() + seconds
+    first = None
+    for _ in range(round(seconds / interval)):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        task.sleep(min(interval, remaining))
+        frame, hit = sample()
+        now = monotonic()
+        if first is None:
+            first = now
+        yield frame, hit, now - first >= 2.5
 
 
 class Decision(NamedTuple):
