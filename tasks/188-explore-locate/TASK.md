@@ -62,7 +62,7 @@
 python -I tools/explore_replay.py calibrate 录像.mp4 --pack 数据包目录 --client 0 0 1920 1080 --near 小地图大致中心X Y
 ```
 全部测出时，按输出里的 `next` 参数运行 `run`。有「无法判断」时：
-- `record_next` 写明还缺什么、下一段该怎么录，例如「转动太少」
+- `record_next` 写明还缺什么、下一段该怎么录，例如「转动太少」。录像超过约 30 秒时，用 `--start`、`--end` 只取转镜头前后的一段
 - `unconfirmed` 是看得清、但没有得到核对的圆，可能偏几个像素，只供参考
 - 没有看到地图转动时只写「无法判断」，不会写「不转」；圆心也没有得到核对，列在 `unconfirmed`。确知不转时，用那个圆，在 `run` 里不加 `--rotates` 自行指定
 

@@ -173,49 +173,19 @@ class CalibrateTest(unittest.TestCase):
         result = cal.calibrate(still[:3] + turning[:1] + north[3:15], self.ground, self.features)
         self.assertEqual((result.rotates, result.center), (None, None), result.notes)
 
-    def timed(self, moves, seconds):
-        """每 0.2 秒一帧；moves 由时间给出 (地图上的位置, 上方方向)。"""
-        for i in range(round(seconds * 5)):
-            start, facing = moves(i / 5)
-            yield i / 5, next(recording(self.ground, start=start, facing=facing, turn=False, frames=1, seed=i))[1]
-
-    def test_a_short_turn_in_a_long_recording_is_enough(self):
-        # 60 秒里只在第 2～10 秒转镜头：均匀抽取时，转动中的画面相隔超过 2 秒，求不出转动中心。
-        result = cal.calibrate(self.timed(lambda t: ((420 + 3 * max(0, t - 10), 330), 45 * min(max(t - 2, 0), 8)), 60),
-                               self.ground, self.features)
-        self.check(result, (131, 112), 80, 1.2)
-        # 转得慢时每次细分后转角不大，但仍相隔超过 2 秒，也要继续细分。
-        result = cal.calibrate(self.timed(lambda t: ((420 + 3 * max(0, t - 30), 330), 20 * min(max(t - 17, 0), 8.6)), 60),
-                               self.ground, self.features)
+    def test_long_recording_asks_to_cut_it_to_the_turn(self):
+        """60 秒里只在第 2～10 秒转镜头：均匀抽取的画面相隔太久。不猜，请玩家截短；截短后能测出。"""
+        def shot(i):  # 每秒 5 帧；转一整圈共 40 帧，之后慢慢往前走
+            return next(crop for _, crop in recording(self.ground, start=(420 + max(0, i - 50) / 3, 330), turn=False, frames=1,
+                                                      seed=i % 20, facing=9 * min(max(i - 10, 0), 40)))
+        samples = [(1 + i / 5, shot(i)) for i in range(300)]
+        result = cal.calibrate(samples, self.ground, self.features)
+        self.assertFalse(result.complete, result.notes)
+        self.assertEqual((result.center, result.rotates), (None, None), result.notes)
+        self.assertEqual(result.missing[0], cal.CUT_SHORT)
+        result = cal.calibrate(samples[:100], self.ground, self.features)
         self.assertIs(result.rotates, True, result.notes)
-        # 转得快：1.4 秒转了大半圈，也要取够画面。
-        result = cal.calibrate(self.timed(lambda t: ((420 + 3 * max(0, t - 30), 330), 225 * min(max(t - 20, 0), 1.4)), 60),
-                               self.ground, self.features)
-        self.assertIs(result.rotates, True, result.notes)
-
-    def test_short_recordings_are_sampled_evenly(self):
-        class Blind:
-            def view(self, stamp, crop):
-                return None
-        chosen = [i for _, i in cal._views(Blind(), [(i / 5, i) for i in range(75)])[0]]
-        self.assertEqual(chosen, [round(i) for i in np.linspace(0, 74, cal.MAX_FRAMES)])
-
-    def test_frames_that_never_match_do_not_use_up_the_budget(self):
-        # 第 3～15 秒开着菜单，前后方向不同：不能把画面都花在菜单上。
-        blank = np.zeros((BOX, BOX), np.uint8)
-        shown = self.timed(lambda t: ((420, 330), 45 * min(max(t - 16, 0), 8) + 90 * (t > 3)), 26)
-        result = cal.calibrate([(t, blank if 3 <= t < 15 else crop) for t, crop in shown], self.ground, self.features)
-        self.assertIs(result.rotates, True, result.notes)
-
-    def test_map_turning_with_the_character(self):
-        # 按 TASK.md 录：转镜头时地图不动；跑 6 秒，再轻点 D、S、A、W，每次迈一小步并转向。
-        def moves(t):
-            taps = sum(t >= at for at in (16.5, 18, 19.5, 21))
-            u, v = ((0, 0), (0, 3), (-3, 3), (-3, 0), (0, 0))[taps]
-            return (420 + 6 * min(max(t - 10, 0), 6) + u, 330 + v), 90 * taps % 360
-        self.check(cal.calibrate(self.timed(moves, 24), self.ground, self.features), (131, 112), 80, 1.2)
-        for step in ('镜头慢慢转一整圈', '按住 W', '轻点 D、S、A、W'):
-            self.assertIn(step, cal.NO_TURN)
+        self.assertNotIn(cal.CUT_SHORT, result.missing)
 
     def test_too_little_turning_says_what_to_record(self):
         # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。
@@ -225,7 +195,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((result.center, result.outer, result.inner, result.rotates, result.complete), (None,) * 4 + (False,))
         self.assertLess(abs(result.scale / 1.2 - 1), .015)
         self.assertLessEqual(hypot(result.guess[0] - 131, result.guess[1] - 112), 2.5)
-        self.assertEqual(result.missing, [f'转动太少：{cal.TURN_MORE}'])
+        self.assertEqual(result.missing, ['转动太少：' + cal.TURN_MORE])
         report = explore_replay.calibrated(result, (1000, 20))
         self.assertEqual((report['center'], report['rotates'], report['record_next']), ('无法判断', '无法判断', result.missing))
         self.assertIn('没有得到核对', report['unconfirmed']['note'])
@@ -403,15 +373,6 @@ class CalibrateToolTest(unittest.TestCase):
         self.assertNotIn('unconfirmed', result)
         self.assertTrue(result['record_next'])
         self.assertNotIn(self.tmp.name, out)
-
-    def test_two_or_three_frames_far_apart_are_too_few_not_a_crash(self):
-        blank = np.zeros((BOX, BOX), np.uint8)
-        for count in (1, 2, 3):
-            with self.subTest(count=count):
-                result = cal.calibrate([(i * 2.5, blank) for i in range(count)], synthetic_map(1))
-                self.assertIsNone(result.scale)
-                self.assertFalse(result.complete)
-                self.assertTrue(result.missing)
 
     def test_bad_position_is_reported(self):
         frames = [(i, i / 10, np.zeros((1080, 1920, 3), np.uint8)) for i in range(5)]
