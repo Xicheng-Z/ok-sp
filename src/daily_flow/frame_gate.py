@@ -38,9 +38,10 @@ def _stamp_problem(stamp, last):
 
 def read_frame(gate, task, native, guard, *, capture=None, release=None):
     """照常检查每张新帧。重连时先松键，只将恢复后的新画面交给调用方。"""
-    gate.resumed = False
+    before = reconnect.recoveries()
     capture = capture or task.next_frame
     frame = gate.accept(capture(), task.executor, client_size=native.size)
+    gate.resumed = reconnect.recoveries() != before
     if not reconnect.is_reconnecting(frame, task):
         return frame
     if release:

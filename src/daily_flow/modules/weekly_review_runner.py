@@ -29,7 +29,7 @@ from datetime import datetime
 import logging
 import os
 import re
-from src.daily_flow.reconnect import monotonic, release_on_reconnect
+from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src.daily_flow import battle_mode
 from src.daily_flow import reward_budget
@@ -196,12 +196,15 @@ class WeeklyBossObjective:
         self.task = task
         self.last = None
         self.checked = -1.0
+        self.recoveries = recoveries()
 
     def __call__(self, frame):
         import cv2
 
         now = monotonic()
         line = frame[238:315, 45:390, :3]
+        if self.recoveries != recoveries():
+            self.last, self.checked, self.recoveries = None, -1., recoveries()
         if self.last is not None and now - self.checked < 2:
             if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0, 0] > .78:
                 return True
@@ -280,9 +283,10 @@ def _wait_for(task, sample, accept, *, limit=WAIT_FRAMES, sleep=.1):
     previous = _MISSING
     for index in range(limit):
         state = sample()
-        if state == previous and accept(state):
+        current = state, recoveries()
+        if current == previous and accept(state):
             return state
-        previous = state
+        previous = current
         if index + 1 < limit:
             task.sleep(sleep)
     return None

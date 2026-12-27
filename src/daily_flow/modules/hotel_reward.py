@@ -6,7 +6,7 @@ import re
 
 import numpy as np
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules import hotel_special as special
@@ -101,10 +101,12 @@ def claim_once(task, native, journal, read, guard):
 
     def quote():
         """跨过弹窗淡入，隔开的三帧完全一致才算核实。"""
-        offer, same = None, 0
+        offer, same, online = None, 0, recoveries()
         for _ in range(12):
             check()
             seen = read_offer(read(), task, multiple)
+            if online != recoveries():      # 断线前后的画面不算连续
+                offer, online = None, recoveries()
             same = same+1 if seen and seen == offer else 0
             if same == 2:
                 return offer
@@ -143,9 +145,13 @@ def claim_once(task, native, journal, read, guard):
             deadline = monotonic()+10
             deducted = False
             got = wrong = 0
+            online = recoveries()
             odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
+                if online != recoveries():
+                    got = wrong = 0
+                    online = recoveries()
                 now = energy(frame, task)
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
                 if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点

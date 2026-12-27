@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, replace
 from itertools import count
 import re
 from types import SimpleNamespace
-from src.daily_flow.reconnect import monotonic, release_on_reconnect
+from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
@@ -690,11 +690,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
-        last = None
+        last, seen = None, recoveries()
         stable_world = False
         while monotonic() < until:
             guard()
             view = sample(reward)
+            if seen != recoveries():     # 断线前后的画面不算连续两帧
+                last, seen = None, recoveries()
             if view.page == 'result' and 'result' in accepted:
                 # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
                 if limit == 30 and view.double_badge:

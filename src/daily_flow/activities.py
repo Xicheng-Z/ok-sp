@@ -934,14 +934,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     continue
 
                 def reward_frame(**kwargs):
-                    while True:
-                        sample = read_frame()
-                        value = reward.read_reward(sample, task, matcher(sample), **kwargs)
-                        if value is not None or not wait_reconnect(sample):
-                            return value
-                        # 领奖前的读数带 why，作废这一轮。点击后只续读回执，不重进领奖。
+                    before = reconnect.recoveries()
+                    sample = read_frame()
+                    value = reward.read_reward(sample, task, matcher(sample), **kwargs)
+                    if before != reconnect.recoveries() or wait_reconnect(sample):
+                        # 领奖前作废这一轮。点击后只断开连续帧，继续等同一笔回执。
                         if kwargs.get('why') is not None:
                             raise Reconnected
+                        return None
+                    return value
 
                 if idle_clear:
                     energy = reward.balance(frame, task)
@@ -1129,8 +1130,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 from src.daily_flow.modules.vine_shop import VineShopUncertain, handle_shop
 
                 def shop_frame():
+                    before = reconnect.recoveries()
                     sample = read_frame()
-                    if wait_reconnect(sample):
+                    if before != reconnect.recoveries() or wait_reconnect(sample):
                         # 重连打断了本笔核验，不能把前后两张相同画面当成没点上。
                         return None, None
                     return sample, matcher(sample)

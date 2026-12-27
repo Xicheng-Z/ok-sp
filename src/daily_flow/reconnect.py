@@ -13,6 +13,7 @@ RESUMED = '已恢复，重新核对画面'
 
 # 只扣除当前执行线程的重连时间。按键时长、窗口租约、日期和截图时间仍用原时钟。
 _spent = ContextVar('reconnect_seconds', default=0.)
+_recoveries = ContextVar('reconnect_count', default=0)
 _since = ContextVar('reconnect_since', default=None)
 _holding = ContextVar('holding', default=False)
 
@@ -34,6 +35,11 @@ def monotonic():
 
 def waiting():
     return _since.get() is not None
+
+
+def recoveries():
+    """取帧内部也可能等过重连。前后次数不同时，画面不能算连续。"""
+    return _recoveries.get()
 
 
 class NetworkTimeout(RuntimeError):
@@ -101,6 +107,7 @@ def _wait(task, probe, guard, clock):
             frame = probe()
             check()
             if frame is not None:
+                _recoveries.set(recoveries() + 1)
                 task.info_set('网络', RESUMED)
                 return frame
     finally:

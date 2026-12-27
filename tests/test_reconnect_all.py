@@ -1,4 +1,5 @@
 """在任务运行中插入合成的重连画面。时钟只推进模拟时间。"""
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -104,6 +105,136 @@ class ReconnectTests(unittest.TestCase):
         self.game.gateway = ActionGateway(self.game, None)
         self.game.gateway.deadline = reconnect.monotonic() + 2
         return self.game
+
+    def outage(self):
+        g = self.game
+        g.next_frame()
+        read_frame(FrameGate(), g, g.native, g.check)
+        self.assertIn(WAIT, g.messages)
+
+    def journal(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        return ActionJournal(root/'pending.json', root/'estate.txt')
+
+    def test_training_result_cannot_span_an_outage(self):
+        from tests.test_training_run import TrainingRunTest
+        g = self.game_at(10)
+        case = TrainingRunTest()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.task.sleep = g.sleep
+        reads = 0
+
+        def sample(view):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                self.outage()
+            return view if reads <= 2 else training_run.Scene()
+
+        with self.assertRaises(RuntimeError):
+            case.play(case.first, result_sample=sample)
+        self.assertEqual(case.moves.count('training_confirm'), 1)
+        self.assertTrue(case.journal.has_pending())
+
+    def test_potion_needs_a_fresh_pair_after_reconnect(self):
+        from src.daily_flow.modules import energy_refill as refill
+        g = self.game_at(10)
+        journal = self.journal()
+        choose = refill.Refill('choose', 10, 10)
+        used = refill.Refill('choose', 9, 70)
+        views = iter([choose, choose, refill.Refill('amount', 10, 10), refill.Refill('amount', 10, 10),
+                      used, None])
+
+        def read():
+            view = next(views, refill.Refill())
+            if view is None:
+                self.outage()
+                return used
+            return view
+
+        with (patch.object(refill, 'read', new=lambda v, _: v), patch.object(refill, '_text', return_value='70/240'),
+              self.assertRaises(RuntimeError)):
+            refill.refill(g, g.native, journal, read, g.check, (1682, 61), 10, 1)
+        self.assertEqual(g.sent, ['energy_plus', 'energy_choose', 'energy_confirm'])
+        self.assertTrue(journal.has_pending())
+
+    def test_hotel_requires_fresh_quotes_and_receipts_after_reconnect(self):
+        from src.daily_flow.modules import hotel_reward as reward, hotel_special
+        for cut in (2, 4, 5):
+            with self.subTest(cut=cut):
+                g = self.game_at(10)
+                g.config[hotel_special.CFG_CLAIM_REWARD] = True
+                journal = self.journal()
+                reads = 0
+
+                def read():
+                    nonlocal reads
+                    reads += 1
+                    if reads == cut:
+                        self.outage()
+                    return reads
+
+                offer = reward.Offer(120, 60, (1007, 760))
+                with (patch.object(reward, 'read_offer', new=lambda *_: offer),
+                      patch.object(reward, 'energy', new=lambda *_: None),
+                      patch.object(reward, '_text', new=lambda *_: '已获得')):
+                    self.assertEqual(reward.claim_once(g, g.native, journal, read, g.check), (60, ''))
+                # 断线后的那张画面算新的第一张，还要再看到一张一样的
+                self.assertEqual(reads, {2: 6, 4: 5, 5: 6}[cut])
+                self.assertEqual(len(g.sent), 1)
+                self.assertFalse(journal.has_pending())
+
+    def test_nested_wait_breaks_a_pair_even_when_the_picture_is_unchanged(self):
+        for entry in ('悬赏', '刷狼人', '送礼', '地产协助'):
+            with self.subTest(entry=entry):
+                g = self.game_at(10)
+                gate = FrameGate()
+                g.next_frame = lambda: read_frame(gate, g, g.native, g.check, capture=g.executor.next_frame)
+                args = g, g.native, g.lease
+                run = {'悬赏': bounty.BountyRun(*args, None, None),
+                       '刷狼人': street_hunt.HuntRun(*args, None, NS(claims=0), person=NS(acting=lambda: False)),
+                       '送礼': gift.GiftRun(*args, g.gateway, None),
+                       '地产协助': estate_assist.EstateAssistRun(*args, g.gateway)}[entry]
+                seen = []
+                self.assertTrue(run.wait(lambda _: seen.append(g.now) or True, 1))
+                self.assertEqual(len(seen), 3)
+                self.assertIn(WAIT, g.messages)
+
+    def test_bounty_does_not_repeat_after_waiting_for_a_receipt_or_rechecking_the_poster(self):
+        for during in ('回执', '原页'):
+            with self.subTest(during=during):
+                g = self.game_at(10)
+                g.gateway.deadline += 10
+                run = bounty.BountyRun(g, g.native, g.lease, None, None)
+                if during == '原页':
+                    def read():
+                        if g.now >= 101.5:
+                            return g.executor.next_frame()
+                        g.executor._last_frame_time += 1
+                        return g.before.copy()
+                    g.next_frame = read
+                with self.assertRaisesRegex(RuntimeError, '没有确认接到'):
+                    run.act(lambda: run.click('accept', (1, 2)), lambda _: True, lambda _: False,
+                            '没有确认接到', seconds=4)
+                self.assertIn(WAIT, g.messages)
+                self.assertEqual(g.sent, ['bounty_accept'])
+
+    def test_board_rechecks_the_game_countdown_after_reconnect(self):
+        g = self.game_at(10)
+        g.gateway.deadline += 10
+        run = bounty.BountyRun(g, g.native, g.lease, None, None)
+        run.rest(5)
+        self.assertEqual(g.now, g.start + 10)
+
+    def test_gift_does_not_select_an_extra_item_after_reconnect(self):
+        g = self.game_at(10)
+        g.gateway.deadline += 10
+        run = gift.GiftRun(g, g.native, g.lease, g.gateway, None)
+        with patch.object(gift.ui, 'picked', new=lambda *_: gift.ui.Picked(0, False)), self.assertRaises(RuntimeError):
+            run.add(NS(point=(1, 2)), 0)
+        self.assertIn(WAIT, g.messages)
+        self.assertEqual(g.sent, ['gift_card'])
 
     def test_lists(self):
         for entry in ('悬赏', '刷狼人', '送礼', '地产协助', '抽卡'):
@@ -223,6 +354,79 @@ class ReconnectTests(unittest.TestCase):
                     self.assertTrue(submit())
                     self.assertFalse(journal.has_pending())
                 self.assertEqual(g.sent, ['assist_claim'])
+
+    def test_estate_uses_elapsed_time_for_growth_and_cooldown_only(self):
+        from src.estate import CITY, ESTATE, HOME, MENU, View
+        from src.estate_run import BONUS, INCOME, EstateRun
+        from tests.test_daily_flow_estate import FakeDriver, income_boxes, shared_cycle
+
+        ready = View(ESTATE, (12000, 400), (356, 12), (90, 40), True, None, (10, 30), 6, False, False)
+        zero = replace(ready, amount=(0, 0), available=False, cooldown=299)
+        grown = replace(zero, amount=(222, 6), cooldown=259)
+        bonus = replace(ready, milestone_ready=True)
+        paid = replace(ready, amount=(12222, 406), balance=(100, 70), milestone=(80, 10))
+        for start, first, after, action in (
+                (ready, zero, grown, INCOME),
+                (ready, zero, replace(grown, amount=(900, 6)), None),
+                (bonus, None, paid, BONUS),
+                (ready, None, ready, None)):
+            with self.subTest(action=action, amount=after.amount):
+                g = self.game_at(40)
+                driver = FakeDriver()
+                flow = EstateRun(reconnect.monotonic(), stop_uncertain=True, income_status_only=True)
+                flow.expected = ESTATE
+                views = iter([start, start, *([first] if first else []), None, after, after,
+                              *([View(CITY)]*2 + [View(MENU)]*2 + [View(HOME)]*2 if action else [])])
+
+                def read():
+                    view = next(views, after)
+                    g.now += .2
+                    if view is None:
+                        self.outage()
+                        view = next(views)
+                    return view, income_boxes() + [NS(name=BONUS, center=lambda: (120, 400))], ()
+
+                cycle, _ = shared_cycle(read, flow, driver)
+                self.assertEqual(driver.confirmations, [action] if action else [])
+                self.assertEqual(driver.sent.count(INCOME), 1)
+                self.assertEqual(cycle.pending, None if action == INCOME else INCOME)
+                self.assertEqual(g.messages.count(WAIT), 1)
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_boss_title_is_read_again_after_reconnect(self):
+        from src.daily_flow.modules import hotel, weekly_review_runner as weekly
+
+        for module, reader, title in ((hotel, hotel.BossObjective, '击败首领'),
+                                      (weekly, weekly.WeeklyBossObjective, NS(text='击败首领'))):
+            with self.subTest(module=module.__name__):
+                g = self.game_at(10)
+                check = reader(g)
+                frame = g.before.copy()
+                frame[250:290, 90:250:2] = 0
+                labels = iter([(title,), ()])
+                with patch.object(module, '_read', new=lambda *_: next(labels)):
+                    self.assertTrue(check(frame))
+                    self.outage()
+                    self.assertFalse(check(frame.copy()))
+                    self.assertIsNone(next(labels, None))
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_combat_does_not_pair_a_weak_frame_across_reconnect(self):
+        strong = dict(fights.HUD, combat_single_active=(240, 271, .95))
+        weak = dict(strong, **fights.PARRY, combat_objective_light=(144, 270, .65))
+        del weak['combat_objective']
+        for before, after in (('2A P', 'I P'), ('3S', '2L')):
+            with self.subTest(before=before):
+                sim = self.game = fights.Sim()
+                sequence = fights.frames(before) + [(.12, 'U')] + fights.frames(after + ' 5A 2P', start=10.12)
+                states = []
+                with (patch.dict(fights.SCENES, S=strong, L=weak, I=fights.PARRY),
+                      patch.object(fights, 'Sim', new=lambda: sim),
+                      patch.object(reconnect, 'is_reconnecting', new=lambda *_: .12 <= sim.now < 10.12)):
+                    _, result, _ = fights.play('独立战斗', sequence, watch=lambda state, now: states.append(state['page']))
+                self.assertIsInstance(result, str)
+                self.assertEqual(states[3], 'unknown')
+                self.assertEqual(fights.answers(sim), [(10.44, 'right')])
 
     @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
     def test_fight_releases_and_requires_new_pair(self):
@@ -374,6 +578,30 @@ class ReconnectTests(unittest.TestCase):
 
         case.task.sleep, case.task.info_set = sleep, g.info_set
         return case
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_weekly_needs_two_fresh_receipts_after_reconnect(self):
+        from tests.test_weekly_review_runner import ModuleStatus
+        case = self.weekly_case()
+        reads = 0
+
+        def offline(frame, task):
+            nonlocal reads
+            if frame.state == 'claimed':
+                reads += 1
+                # 前两帧是领奖面板消失，第三帧开始看结算。重连后只剩一帧结算。
+                if reads == 5:
+                    case.game.state = 'unknown'
+                return reads == 4
+            return False
+
+        with patch.object(reconnect, 'is_reconnecting', new=offline):
+            result = case._run_claim()
+        self.assertIn(WAIT, self.game.messages)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual((case.game.claim_clicks, case.game.result_clicks), (1, 0))
+        self.assertFalse(any(c[:2] == ('click', 'weekly_claim_result_confirm') for c in case.native.calls))
+        self.assertTrue(case.gateway.journal.has_pending())
 
     @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
     def test_weekly_releases_shift_when_panel_opens(self):

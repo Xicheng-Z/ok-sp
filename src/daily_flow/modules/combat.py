@@ -232,6 +232,10 @@ class Player:
                     or (right-x)*(bottom-y) > 256000):
                 raise ValueError('战斗预警需指定已核实的局部区域')
             self.prompts[name] = tuple(box)
+        self.reset_recognition()
+
+    def reset_recognition(self):
+        """重连后先重新确认战斗，目标行和中央提示都不能沿用。"""
         self.reject = ''  # 最近一帧未确认战斗的原因，供回放和排查
         self.clock = False
         # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
@@ -952,7 +956,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic as clock
-    from src.daily_flow.reconnect import task_clock
+    from src.daily_flow.reconnect import recoveries, task_clock
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate, read_frame
 
@@ -1037,6 +1041,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         return raw
 
     last_report = None
+    recovered = recoveries()
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
     try:
@@ -1044,7 +1049,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             guard()
             attack_hold.check()
             frame = read_frame(gate, task, native, guard, capture=capture, release=attack_hold.stop)
-            if gate.resumed:
+            if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
+                recovered = recoveries()
+                if player is not None:
+                    player.reset_recognition()
                 decision.interrupt()
                 evidence = SkillEvidence()
                 full = last_frame = None

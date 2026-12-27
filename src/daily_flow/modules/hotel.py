@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 from time import sleep
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
@@ -123,11 +123,14 @@ class BossObjective:
         self.task = task
         self.last = None
         self.checked = -1.
+        self.recoveries = recoveries()
 
     def __call__(self, frame):
         import cv2
         now = monotonic()
         line = frame[249:291, 72:260, :3]
+        if self.recoveries != recoveries():
+            self.last, self.checked, self.recoveries = None, -1., recoveries()
         if self.last is not None and now - self.checked < 2:
             if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0,0] > .78:
                 return True

@@ -1,7 +1,7 @@
 """用稳定剂（体力药）补精力。只认整句「消耗1稳定剂补充60精力」，选中其他补充方式（如黄色货币）时一律不确认。"""
 from dataclasses import dataclass
 import re
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import blank_hint, read_region_words
@@ -140,9 +140,10 @@ def refill(task, native, journal, frame, guard, plus, balance, count, used=None)
         while monotonic() < until:
             guard()
             view = read(frame(), task)
-            if view.page in pages and view == last:
+            now = view, recoveries()     # 断线前后的画面不算连续两帧
+            if view.page in pages and now == last:
                 return view
-            last = view
+            last = now
             task.sleep(.1)
         raise RuntimeError('未确认体力药页面，停止补充')
 
@@ -186,10 +187,12 @@ def refill(task, native, journal, frame, guard, plus, balance, count, used=None)
     click('energy_close', (1449, 294))
     # 「已获得」会在关掉补充页后才弹出。等到带「+」的页面重新露出且精力读数一致才算完。
     x = plus[0]-111
-    began, seen = monotonic(), 0
+    began, seen, online = monotonic(), 0, recoveries()
     while monotonic()-began < 10:
         guard()
         now = frame()
+        if online != recoveries():
+            seen, online = 0, recoveries()
         if read(now, task).page == 'obtained':
             click('energy_obtained', (960, 900))
             seen = 0
