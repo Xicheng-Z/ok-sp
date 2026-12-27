@@ -1,18 +1,18 @@
 """城中漫游列表的覆盖判断与翻页决策（#169）。只看已读出的行，不取画面、不发送输入。
 
-可领任务排在最前，点一次可同时领取多行。日常只看首屏，翻页仅供离线测试。"""
+可领任务排在最前，点一次可同时领取多行。领取只看首屏，补满时另行只读翻页。"""
 from dataclasses import dataclass
 
 from src.daily import DONE, READY, TODO
 from src.daily_flow.daily_plan import TIERS
 from src.daily_flow.modules.reward_types import ROAM, Snapshot, Target
 
-# 原生输入未接入翻页。
+# 领取流程不翻页。
 SCROLL_ENABLED = False
 
 FINISHED, ENDED, UNCONFIRMED = '已领完五档', '已查到末尾', '未确认剩余列表'
 DOWN, UP = 'roam_scroll_down', 'roam_scroll_up'
-# 列表中部，避开右侧按钮列。未经实机校准，启用前须核对。
+# 列表中部，避开右侧按钮列。补满时在此滚动。
 SCROLL_POINT = (1080, 575)
 MAX_CLAIMS = 12              # 与漫游每轮提交上限一致，翻页不增加次数
 MAX_SCROLLS = 12             # 含核对末尾用的上翻和下翻

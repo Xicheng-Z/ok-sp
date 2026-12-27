@@ -931,7 +931,7 @@ class LiveInput(PynputInteraction):
         return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
 
     @one_action
-    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
+    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None, upward=False):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
 
@@ -972,7 +972,7 @@ class LiveInput(PynputInteraction):
                 self.point = point
                 self._click_tol = tol
                 try:
-                    self.scroll(*point, -1)
+                    self.scroll(*point, 1 if upward else -1)
                 finally:
                     self._click_tol = 0
             return ticks

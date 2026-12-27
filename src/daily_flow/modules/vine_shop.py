@@ -6,12 +6,14 @@ from unicodedata import normalize
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.modules.vine_recog import template_image
+from src.daily_flow.modules.vine_rules import VALUES
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
     SLOTS, TITLE, Offer, shop_page, shop_ready as _shop,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.vine_engine.market import LAGER
 
 OPTION = '使用秘密线索升级牌型'
 REFRESH_OPTION = '自动更换商品'
@@ -81,7 +83,6 @@ def _banner(frame, task, offer):
     words = _read(frame, task, 785, 236, 1148, 338)
     if len(words) != 3:
         return None
-    from src.daily_flow.modules.vine_rules import VALUES
     title = re.fullmatch(r'(.+?)([1-9][0-9]?)级', words[0])
     if title and title[1] in VALUES and title[1] != offer.kind:
         raise RuntimeError('升级动画与所选牌型不一致')
@@ -263,8 +264,8 @@ def _refresh(task, native, journal, sample, check, view):
 
 
 def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
-             full_baseline=False):
-    """每笔独立记账，返回是否升级及已核验分值；明确拒购返回 False。"""
+             full_baseline=False, levels=None):
+    """每笔独立记账，返回是否成交及更新后的牌型分值。"""
     def check():
         lease.assert_valid()
         guard()
@@ -282,6 +283,11 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 _full_notice(frame, task, offer.category) else '')
 
     check()
+    estimate = None
+    if offer.category == 'upgrade' and LAGER.get(offer.name) == (offer.kind, *offer.delta):
+        # 中途接手时已知分值可能偏低，先加上这次增量，下次读全动画再按实际分值校正。
+        base, mult = (levels or {}).get(offer.kind, VALUES[offer.kind])
+        estimate = base + offer.delta[0], mult + offer.delta[1]
     expected = offer.clues-offer.price
     plan = ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade',
                       f'{offer.name or offer.kind}，秘密线索 {offer.clues} → {expected}', mutating=True)
@@ -361,7 +367,6 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 available = any(replace(offer, clues=expected).matches(candidate)
                                 for candidate in _all_offers(frame, task, hit))
             # 商品已消失且余额精确扣减，双帧可独立确认成交。
-            # 仅在确实读到升级动画前后数值时才更新估分。
             if not available or clues != expected or refused:
                 settled = False
                 continue
@@ -371,7 +376,8 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 journal.confirm(token, f'{plan.expected_effect}，{evidence}')
                 if offer.effect == 'hand_limit':
                     task.vine_hand_count = 9
-                return True, {offer.kind: confirmed} if offer.category == 'upgrade' and confirmed else {}
+                values = confirmed or estimate
+                return True, {offer.kind: values} if offer.category == 'upgrade' and values else {}
             settled = True
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
@@ -379,9 +385,12 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 
-def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, on_verified=lambda: None):
+def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, levels=None, on_verified=lambda: None):
     """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。每笔核验后调用 on_verified。"""
     updated = {}
+    levels = getattr(strategy, 'latest_levels', levels)
+    if levels is None:
+        levels = {}
     blocked = set()
     limit = None
     expected_balance = None
@@ -493,13 +502,12 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, on_
                 blocked.add((offer.kind, offer.slot))
                 continue
         bought, values = _buy_one(task, native, lease, journal, read, guard,
-                                  offer, refusal_baseline, full_baseline)
+                                  offer, refusal_baseline, full_baseline, levels)
         attempts += 1
         if bought:
             if strategy is not None:
                 strategy.bought(offer)
-                if hasattr(strategy, 'latest_levels'):
-                    strategy.latest_levels.update(values)
+            levels.update(values)
             on_verified()
             updated.update(values)
             expected_balance = offer.clues - offer.price

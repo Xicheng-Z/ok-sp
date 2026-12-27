@@ -50,14 +50,18 @@ def result(key, status, note):
 
 def notify_started(task):
     """追加任务自己取得窗口租约并通过待核检查后才通知日常。返回大世界的租约不算。"""
-    started = getattr(getattr(task, 'within', None), '_extra_started', None)
+    daily = getattr(task, 'within', None)
+    started = getattr(daily, '_extra_started', None)
+    if getattr(daily, '_started_extras', None) is not None:
+        daily._started_extras.add(type(task).__name__)
     if callable(started):
         started()
 
 
-def run_one(daily, key):
+def run_one(daily, key, *, task=None):
     """跑一个，返回（结果，还能不能往下做）。"""
-    task = task_of(daily, key)
+    if task is None:
+        task = task_of(daily, key)
     if task is None:
         return result(key, ModuleStatus.NOT_IMPLEMENTED, '没有找到这个任务'), True
     task.outcome, task.within = None, daily

@@ -21,7 +21,7 @@ def _five_alike(cards):
 
 
 def score(cards, levels=None):
-    """返回牌型、估分和参与计分的牌索引。A 只按高位参与顺子。同牌面的牌按张计，索引各自独立。"""
+    """返回牌型、估分和参与计分的牌索引。A 可接在 2 前或 K 后，仍计 11 分。同牌面的牌按张计，索引各自独立。"""
     if (not 1 <= len(cards) <= 5
             or any(len(c) != 2 or c[0] not in RANKS or c[1] not in 'RYGB' for c in cards)):
         raise ValueError('牌组不合法')
@@ -30,7 +30,7 @@ def score(cards, levels=None):
     ranks = [RANKS.index(c[0])+2 for c in cards]
     freq = Counter(ranks)
     flush = len(cards) == 5 and len({c[1] for c in cards}) == 1
-    straight = len(freq) == 5 and max(freq)-min(freq) == 4
+    straight = len(freq) == 5 and (max(freq)-min(freq) == 4 or set(freq) == {2, 3, 4, 5, 14})
     if straight and flush:
         kind = '族中秘闻'
     elif 4 in freq.values():
@@ -91,14 +91,15 @@ def _draw_keep(cards, ranks, counted, *, seen=None):
         return suit
     if len(pairs) >= 2:
         return [i for i, n in enumerate(ranks) if n in pairs[:2]]
-    if seen is not None and len(suit) == 2 and left(suit) > 7:
+    low = [n for n in (2, 3, 4, 5, 14) if n in freq]
+    if len(low) != 4 and seen is not None and len(suit) == 2 and left(suit) > 7:
         return suit
-    # 四张连续且两端都有补牌空间时，优先于只差中间一张。
-    runs = []
+    # 2、3、4、5 可以补 A 或 6，优先于只差一张且只有一种补法的牌。
+    runs = [(False, low)] if len(low) == 4 else []
     for high in range(14, 5, -1):
         nums = [n for n in range(high-4, high+1) if n in freq]
         if len(nums) == 4:
-            both_ends = nums[-1]-nums[0] == 3 and nums[0] > 2 and nums[-1] < 14
+            both_ends = nums[-1]-nums[0] == 3 and nums[-1] < 14
             runs.append((both_ends, nums))
     if runs:
         return [ranks.index(n) for n in max(runs)[1]]

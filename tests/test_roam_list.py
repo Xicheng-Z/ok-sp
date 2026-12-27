@@ -350,6 +350,37 @@ class CoverageCauseTests(unittest.TestCase):
 class DefaultOffTests(RoamListCase):
     enabled = False
 
+    def test_unreadable_topup_list_still_runs_detective(self):
+        from unittest.mock import MagicMock
+        from src.daily_flow.modules.detective import DetectiveModule
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.roam_runner import Topup
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        from tests.test_detective import Driver, Screens, HOME_VIEW, MENU_VIEW, TASKS_DONE, TRACK_DONE
+
+        config = {'自动执行授权': True, '城中漫游/足迹': True, '足迹自动补满': True, '侦探行令': True}
+        self.task.config, self.task.executor, self.task._started_extras = config, SimpleNamespace(), set()
+        world = self.world(todos(3), total=40, done=(40, 20))
+        world.driver, world.read_page = MagicMock(gateway=self.gateway), None
+        roam, detective = RoamModule(Profile(execution_scope=PC)), DetectiveModule(Profile(execution_scope=PC))
+        roam.run = lambda *args, **kw: roam.execute(*args, world, world, **kw)
+        screens = Screens(self.clock, ([HOME_VIEW], [MENU_VIEW], [TASKS_DONE], [TRACK_DONE], [HOME_VIEW]))
+        driver = Driver(screens, self.task)
+        detective.run = lambda *args, **kw: detective.execute(*args, driver, screens, **kw)
+        runner = Topup(self.task, config, self.gateway)
+        runner.attach([roam])
+        with patch('src.daily_flow.player_input.PlayerInput') as person, patch.object(runner, 'extra') as extra:
+            person.return_value.__enter__.return_value.any_input = False
+            report = DailyOrchestrator(self.task, [roam, detective], self.gateway,
+                                       lease_manager=WindowLeaseManager(), clock=self.clock).run()
+            runner.run(report)
+        self.assertEqual(world.sent, ['roam_entry', ESC])
+        self.assertEqual([m.status for m in report.modules], [ModuleStatus.PARTIAL, ModuleStatus.SKIPPED_NO_WORK])
+        self.assertIn('pass_entry', driver.sent)
+        self.assertFalse(INTERRUPTIONS.hard_stop or report.round_stopped)
+        extra.assert_not_called()
+        self.assertIn('任务列表没读清', report.notes[-1])
+
     def test_one_click_takes_both_rows_above_five_checked_gifts(self):
         # 12 月 27 日：第三行「前往」移到首行，左侧五档始终打勾。
         rows = [ready('任务甲', 30), ready('任务乙', 40), todo('任务丙'), todo('任务丁')]
@@ -375,6 +406,16 @@ class DefaultOffTests(RoamListCase):
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 0))
         self.assertIn('足迹差额 +30，消失 2 行合计 +70', result.note)
         self.assertTrue(self.journal.has_pending())
+
+    def test_inspect_only_after_all_claims_and_before_leaving(self):
+        world = self.world([ready('登录游戏', 20), *todos(4)], total=40, done=(40, 20))
+        module = RoamModule(Profile(execution_scope=PC))
+        seen = []
+        module.inspect_list = lambda total, reader: seen.append((total, reader, tuple(world.sent)))
+        with WindowLeaseManager().acquire() as lease:
+            module.execute(self.task, lease, self.gateway, world, world)
+        self.assertEqual(seen, [(60, world, ('roam_entry', 'roam_claim', 'footprint_claim', CLOSE))])
+        self.assertEqual(world.sent[-1], ESC)
 
     def test_no_claim_above_open_rows_needs_no_scroll(self):
         world = self.world(todos(5), total=40, done=(40, 20))

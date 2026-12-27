@@ -211,7 +211,7 @@ def _turn_roam_page(module, current, paging, claims, task, stable, send):
     return after, paging.landed(current, after) or not after.payload[1]
 
 
-def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
+def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False, reader=None):
     notes = []
     partial = False
     if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
@@ -494,6 +494,13 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         elif not identity and (rows or gifts):
             notes.append(f'{paging.reason}，新出现的可领取项目未领')
         notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5{tail}')
+
+        inspect = getattr(module, 'inspect_list', None)
+        if inspect and not identity and not order_conflict and not rows and not gifts:
+            module._roam_paged = True
+            if inspect(total, reader) is False:
+                # 列表可能没回到原位，退出前重新确认漫游页。
+                current = stable(lambda view: view.page == ROAM)
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),

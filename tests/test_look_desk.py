@@ -151,6 +151,21 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(clock.jobs)
         self.assertTrue(self.page.timer.isActive())
 
+    def test_roam_sheet_shows_only_topup_and_its_enabled_options(self):
+        from src.daily_flow import roam_topup as top
+        self.pick(self.daily)
+        clock.settle()
+        board = self.desk.board
+        board.open(next(t for t in board.tiles if t.key == '城中漫游/足迹'))
+        sheet = self.desk.sheet
+        for enabled in (False, True, False):
+            sheet.fields[0].control.setChecked(enabled)
+            clock.settle()
+            self.assertEqual([f.key for f in sheet.fields], list(top.DEFAULTS) if enabled else [top.ENABLED_KEY])
+            for field in sheet.fields:
+                self.assertEqual((field.name, field.text), (field.key, top.DESCRIPTIONS[field.key]))
+                self.assertTrue(field.parts().get('text'))
+
     def test_every_manual_task_opens(self):
         """左边能点的手动任务都点一遍，各自只显示自己的设置。"""
         from importlib import import_module
