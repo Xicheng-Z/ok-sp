@@ -15,9 +15,10 @@ WARNING = '插件可运行代码，请核对来源。'
 STATUS = {'published': '已发布', 'pending': '待审核', 'rejected': '已退回', 'withdrawn': '已下架'}
 # 桌面端认得的纯数据格式（#387、#378）。只在这里登记，不按投稿内容找处理函数。
 AXIS = (workshop_axis.KIND, workshop_axis.SCHEMA)
-PREVIEWS = {AXIS: workshop_axis.preview}
+AXIS_EXTENDED = (workshop_axis.KIND, workshop_axis.EXTENDED)
+PREVIEWS = dict.fromkeys((AXIS, AXIS_EXTENDED), workshop_axis.preview)
 # 能另存的格式：(按钮文字, 另存函数, 存好后的提示)。另存函数只收校验过外层的 data，返回存下的名字。
-SAVERS = {AXIS: ('另存到打轴', workshop_axis.save, '已另存为「{}」，到「打轴」里选用。正在使用的轴没有改动。')}
+SAVERS = dict.fromkeys((AXIS, AXIS_EXTENDED), ('另存到打轴', workshop_axis.save, '已另存为「{}」，到「打轴」里选用。正在使用的轴没有改动。'))
 # 数据作品下载、校验失败时给玩家看的原因。只用固定说法，不回显投稿里的文字（#378）。
 CHANGED = '下载到的内容和工坊登记的不一致，可能在传输中被改动，已拒绝。'
 UNAVAILABLE = '这个版本现在不能下载，可能还没发布、已下架或需要升级助手。'

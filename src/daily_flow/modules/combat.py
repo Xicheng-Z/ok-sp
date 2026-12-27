@@ -944,7 +944,7 @@ class AttackHold:
 def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills=True,
                lost_after=None, untimed=False, person=None, choose_attack=None, watch=None,
                wait_reason=None, resume_wait=6, on_mode=None):
-    """只打眼前这一场，不操作战后页面。player：玩法自己的 Player 子类实例，不传就是普通的单场战斗。
+    """只打眼前这一场，不操作战后页面。player 可传玩法的 Player 实例，也可传子类，等首帧核验模板后再创建。
 
     untimed 也接无倒计时战斗。开战前等 45 秒，开战后等 resume_wait 秒；lost_after 同时指定两段时长。
     开战后画面不明时，wait_reason(hit) 返回等候理由就从当前帧重新计时，仍不出招。
@@ -957,6 +957,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     gate, decision, evidence = FrameGate(), Decision(), SkillEvidence()
     features = task.executor.feature_set
     rules = player or Player  # 普通战斗的 Player 等第一张画面到了、识别图备好再建
+    if isinstance(player, type):
+        player = None
     handoff, frame_limit = rules.handoff, rules.frame_limit or PROMPT_STALE
     deadline = monotonic() + min(900, max(10, int(task.config['总超时（秒）'])))
     last_pair = last_seen = last_clock = monotonic()
@@ -1047,7 +1049,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 if task.config.get(SINGLE) is True and not all(
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
-                player = Player(prompt_regions(features, task.config), untimed=untimed)
+                player = rules(prompt_regions(features, task.config), untimed=untimed)
+                handoff = player.handoff
 
             qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
             spot = qte.find(frame) if qte_turn else None

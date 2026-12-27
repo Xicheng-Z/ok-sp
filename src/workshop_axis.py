@@ -1,6 +1,6 @@
 """工坊里的战斗轴（#378）：纯数据，只校验、预览和另存，不执行投稿内容，也不开始战斗。
 
-作品格式（kind=axis，schema=1）：
+作品格式（kind=axis，schema=1 或 2）：
 
     {"kind": "axis", "schema": 1, "data": {"text": "<打轴页「导出」得到的文字>"}}
 
@@ -12,7 +12,7 @@ import json
 
 from src.daily_flow import axis as data
 
-KIND, SCHEMA = 'axis', 1
+KIND, SCHEMA, EXTENDED = 'axis', 1, 2
 MAX_TEXT = 8000    # 字符数。一条轴通常几百字
 MAX_LINES = 120
 MAX_STEPS = 200
@@ -45,7 +45,7 @@ def read(payload):
 
 def _line(step, team):
     marks = '（没亮就跳过）' * step.optional + '（紧跟上一步）' * step.joined
-    return data.how(step, team) + marks
+    return data.how(step, team) + marks + ('  备注：' + step.note if step.note else '')
 
 
 def preview(payload):
@@ -87,5 +87,6 @@ def export(axis):
     """打包成工坊作品内容（UTF-8 JSON）。导出前同样校验，坏轴不导出。只含轴本身，不带账号、路径或设置。"""
     payload = {'text': data.dump(axis)}
     read(payload)
-    doc = {'kind': KIND, 'schema': SCHEMA, 'data': payload}
+    extended = any(step.note or step.kind in ('finish', 'ambush') for step in axis.steps)
+    doc = {'kind': KIND, 'schema': EXTENDED if extended else SCHEMA, 'data': payload}
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf8')

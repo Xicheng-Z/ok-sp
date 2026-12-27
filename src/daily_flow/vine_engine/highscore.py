@@ -121,7 +121,8 @@ def _exact_finish(choices, st, need):
 def _samples(cards, st, count=SAMPLES):
     """构造均衡的确定性牌堆样本，所有候选动作共享同一批未见牌序列。"""
     pool = mc.unseen(cards, st)
-    if not pool:
+    size = strategy.available(pool, st)
+    if not size:
         return []
     rng = random.Random('|'.join(cards) + f"/{st['plays']}/{st['disc']}/{len(pool)}/highscore")
     out = []
@@ -131,7 +132,7 @@ def _samples(cards, st, count=SAMPLES):
         for idx, first in enumerate(deck[:count - len(out)]):
             rest = deck[:idx] + deck[idx + 1:]
             rng.shuffle(rest)
-            out.append((first, *rest))
+            out.append((first, *rest[:size - 1]))
     return out
 
 
@@ -155,7 +156,10 @@ def choose(cards, st, need):
             return 'play', list(finish['位置']), finish
 
     pool = mc.unseen(cards, s)
-    if len(pool) < 5:
+    available = strategy.available(pool, s)
+    if not available:
+        return 'play', list(best['位置']), best
+    if available < 5:
         return strategy.plan(cards, s, need, choices=choices)
 
     # 2. 构造候选动作集合：强出牌 + 弃牌 + 带废牌出牌滤牌（cycle）。
@@ -239,17 +243,25 @@ def choose(cards, st, need):
         pairs, fives = mc.gain(b0) if kind == 'play' else (0, 0)
         picked = [i - 1 for i in idx1]
         offset = 0
-        while p > 0 and total < need and offset + len(picked) <= len(deck):
-            for i in picked:
+        while p > 0 and total < need:
+            # 最后一次可能补不齐，没补到的牌位从手牌中移除。
+            draws = len(deck) - offset
+            for i in picked[:draws]:
                 hand[i] = deck[offset]
                 offset += 1
+            if draws < len(picked):
+                for i in sorted(picked[draws:], reverse=True):
+                    hand.pop(i)
+                if not hand:
+                    break
             ordered = tuple(sorted(hand, key=mc.order))
             (pts, used, cname, boost), combo = max(
                 ((score_combo(x, p == 1, d, pairs, fives), x) for x in mc.proposals(ordered, owned)),
                 key=lambda t: t[0][0],
             )
             gap = need - total
-            if pts >= gap or (p == 1 and not d) or (p > 1 and (pts >= 400 or (pts * p >= gap and len(used) == 5))):
+            if (offset == len(deck) or pts >= gap or (p == 1 and not d)
+                    or (p > 1 and (pts >= 400 or (pts * p >= gap and len(used) == 5)))):
                 total += pts
                 p -= 1
                 pairs += boost[0]

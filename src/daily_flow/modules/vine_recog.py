@@ -9,7 +9,7 @@ from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
 
-from src.daily_flow.modules.vine_rules import HAND_COUNTS, MASKED, RANKS
+from src.daily_flow.modules.vine_rules import HAND_COUNTS, LIVE_HAND_COUNTS, MASKED, RANKS
 
 
 # 两个槽读到同一牌面时的核对（#196），见 _twin_conflict。清单内 26 份实机牌角的墨色、纸色中位数相差不超过 3；
@@ -33,6 +33,9 @@ SHOWN_SCORE, SHOWN_LEAD = .90, .08
 
 
 def _slot_x(count, i):
+    if count < 8:
+        # 劳伦 5/8，手牌中心 969，牌距 113.6。点选位置在牌角右侧 35 像素。
+        return round(934 + (i - (count-1)/2)*113.6)
     if count == 11:
         # 上游 v1.0.20 的 before/raised 两张实机图；本项目自有模板复读。
         return round(534 + 80.1*i)
@@ -50,6 +53,11 @@ def _layout(band, count):
     """按亮带估计重叠间距。牌数以当前牌桌的完整读数为准，不从上一手继承。"""
     import numpy as np
 
+    if count not in HAND_COUNTS:
+        # 张数只看文字。两端紧邻的牌位也有牌时，不能把一长排的中间几张当成整手。
+        if any(_card_top(band, _slot_x(count, i)-16) is not None for i in (-1, count)):
+            return ()
+        return [_card_top(band, _slot_x(count, i)-16) for i in range(count)]
     columns = np.flatnonzero((band[:, 300:1700] > 215).sum(axis=0) > 60) + 300
     if not len(columns):
         return ()
@@ -493,7 +501,7 @@ def _start(frame, count):
     """整手共用的前置检查，返回 (各槽牌顶, 牌角模板) 或 None。"""
     import numpy as np
 
-    if (type(count) is not int or count not in HAND_COUNTS or not isinstance(frame, np.ndarray)
+    if (type(count) is not int or count not in LIVE_HAND_COUNTS or not isinstance(frame, np.ndarray)
             or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4)) or frame.dtype != np.uint8):
         return None
     templates = _templates()
@@ -518,7 +526,7 @@ def _scan(frame, hit, count):
         cards.append(face)
         if up:
             raised.append(i)
-    if len(raised) > 5 or count - cards.count(MASKED) < 5:
+    if len(raised) > 5 or count - cards.count(MASKED) < min(5, count):
         return None
     # 牌面相同不代表同一张牌（#196）：每个牌位是一张实体牌，只有位置和明暗对不上时才拒绝。
     slots = {i: (face, i in raised) for i, face in enumerate(cards)}
@@ -638,13 +646,13 @@ def selection_matches(frame, before, after) -> bool:
         return False
     count = before.get('hand_size')
     cards = before.get('cards')
-    if (count not in HAND_COUNTS or not isinstance(cards, tuple) or len(cards) != count
+    if (count not in LIVE_HAND_COUNTS or not isinstance(cards, tuple) or len(cards) != count
             or before.get('action') not in ('play', 'discard')
             or any(type(s.get(k)) is not int for s in (before, after) for k in ('hand_size', 'plays', 'discards'))
             or before.get('plays') not in range(1, 5) or before.get('discards') not in range(5)
             or (before['action'] == 'discard' and not before['discards'])
             or any(before.get(k) != after.get(k)
-                   for k in ('cards', 'hand_size', 'plays', 'discards', 'scores', 'action', 'choice'))):
+                   for k in ('cards', 'hand_size', 'plays', 'discards', 'scores', 'action', 'choice', 'limit'))):
         return False
     old, new, choice = before.get('selected'), after.get('selected'), before.get('choice')
     for slots in (old, new, choice):

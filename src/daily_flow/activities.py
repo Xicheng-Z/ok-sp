@@ -83,6 +83,8 @@ VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
 def _vine_step(pending_hand, last_click, starting, advancing, shopping):
     """停止说明里的当前步骤。只写固定名称，不含牌面、分数或识别文字。"""
     if pending_hand is not None:
+        if pending_hand.ends_round:
+            return '等待回合结算'
         return '等待计分与新手牌' if pending_hand.counter == 'plays' else '等待弃牌后的新手牌'
     if shopping and (last_click is None or last_click[0] == 'round_win'):
         return '局内商店'
@@ -877,7 +879,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 progressed()
             hand_count = state.get('hand_size', len(state.get('cards', ())))
             if hand_count in vine_rules.LIVE_HAND_COUNTS:
-                task.vine_hand_count = hand_count
+                task.vine_hand_count = state.get('limit', hand_count)
         if pending_hand and page == 'hand':
             if decision.stop:
                 return decision.stop
@@ -1260,8 +1262,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             def unread(seen):
                                 if seen.get('missing'):
                                     return (card or seen['missing'] == '手牌') and player.evidence_gap(seen, state)
-                                return player.incomplete_hand(seen)
-                            looked = 0
+                                return player.incomplete_hand(seen) or player.half_seen(seen, state)
+                            looked, half = 0, False
                             if unread(current):
                                 gap = current.get('missing')
                                 why = current.get('reason') or f'{gap}未确认'
@@ -1270,7 +1272,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                 limit = min(3 if card else 1, reread_limit)
                                 try:
                                     while True:
-                                        moving = current.get('reason') == '手牌未读全' or current.get('missing') == '手牌'
+                                        # 短手牌漏读一眼后要重新凑两张新画面，和牌没停稳一样只在这 1.5 秒里等。
+                                        half = half or player.half_seen(current, state)
+                                        moving = (current.get('reason') == '手牌未读全' or current.get('missing') == '手牌'
+                                                  or player.half_seen(current, state))
                                         if looked >= limit and not (moving and monotonic() < until):
                                             break
                                         if current.get('missing') and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
@@ -1289,9 +1294,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                 if moving and unread(current) and monotonic() >= until:
                                     slot = current.get('unread') or '手牌未读全'
                                     raise RuntimeError(f'红藤等了 1.5 秒仍有牌没停稳，未提交（{label}：{slot}）')
-                                if gap and current == state and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
+                                if (gap or half) and current == state and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
                                     # 补读开始时未到期、恢复时已到期：期限不因补读延长。
-                                    raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap}未确认，恢复时已超过点选期限）')
+                                    raise RuntimeError(f'红藤点击前牌桌证据不足，未点击（{label}：{gap or "手牌"}未确认，恢复时已超过点选期限）')
                             if getattr(player, 'skipped_rounds', 0) > rounds_seen:
                                 # 复核时才看出已换到新回合：本次不点，回到主循环从头读新手牌。
                                 raise _VineRecheckMiss('已换到新回合')

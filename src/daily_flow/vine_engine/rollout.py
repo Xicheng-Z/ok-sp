@@ -165,7 +165,7 @@ def last_stand(cards, st, need):
         if finish:
             return 'play', finish['位置'], finish
     pool = unseen(cards, st)
-    if len(pool) < 5:
+    if strategy.available(pool, st) < 5:
         return None
 
     # 比较直接打、保留计分牌、留同族和留对子或三张同点。每种留法都用真实牌位。
@@ -226,12 +226,14 @@ def evaluator(cards, st, need):
             end = offset+len(picked)
             hand = tuple(sorted(advise.without(hand, picked)+deck[offset:end], key=order))
             offset = end
+            if not hand:
+                return need - left
             (points, used, boost), combo = max(
                 ((score(x, plays == 1, disc, pairs, fives), x) for x in proposals(hand, owned)),
                 key=lambda item: item[0][0])
             if points >= left:
                 return need - left + points
-            if disc and (plays==1 or points*plays < left*.85):
+            if disc and offset < len(deck) and (plays==1 or points*plays < left*.85):
                 kind = 'discard'
                 _, suits = groups(hand,'同盟' in owned)
                 suit = max(suits.values(),key=len)
@@ -246,7 +248,7 @@ def evaluator(cards, st, need):
 def search(cards, st, need, base, actions, stats):
     pool = unseen(cards, st)
     rng = random.Random('|'.join(cards)+f"/{need}/{st['disc']}/{st['plays']}")
-    if len(pool) < 5*(st['plays']+st['disc']-1):
+    if strategy.available(pool, st) < 5*(st['plays']+st['disc']-1):
         return base
     rollout = evaluator(cards, st, need)
     wins = [0]*len(actions)
