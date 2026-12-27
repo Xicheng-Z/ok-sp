@@ -41,6 +41,10 @@ class PauseWait:
         self.menu_at = self.sent_at = float('-inf')
         self.blank = None
 
+    def pressed(self, now):
+        """Esc 已经发完。从这一刻算隔了多久，不把认画面和发键的时间算进去。"""
+        self.last_action = self.sent_at = now
+
     def read(self, frame, task, room):
         target = self.button(frame, task)
         menu = target or any(hotel_special.pause_texts(frame, task))
@@ -72,12 +76,11 @@ class PauseWait:
         previous = self.blank
         self.blank = None
         if self.menu:
-            self.menu, self.menu_at = False, now
+            self.menu, self.menu_at = False, clock()
         if action == 'esc':
-            if now - max(self.menu_at, self.sent_at) < ESC_AGAIN:
-                return Decision(.15)
-            self.sent_at = now
-            return Decision(.40, action=action)
+            # now 是认这张画面之前的时刻。画面得在上次按键 3.5 秒以后才拍，才说明那一下没被收下。
+            again = now - max(self.menu_at, self.sent_at) >= ESC_AGAIN
+            return Decision(.40, action=action) if again else Decision(.15)
         if action in (hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE):
             if previous == action and now >= self.close_after:
                 return Decision(.15, action=action)

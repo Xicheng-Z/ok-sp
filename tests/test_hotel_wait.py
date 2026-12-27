@@ -132,7 +132,9 @@ class PauseTests(unittest.TestCase):
     def look(self, now, words, room=None):
         self.words = words
         action = self.wait.step(lambda: now, self.frame, self.task, room).action
-        if action:
+        if action == 'esc':
+            self.wait.pressed(now)
+        elif action:
             self.wait.last_action = now
         return action
 
@@ -188,6 +190,27 @@ class PauseTests(unittest.TestCase):
                         self.assertGreaterEqual(round(sent[1]-menu_at_real, 6), 3.5)
                     else:
                         self.assertLess(sent[1]-sent[0], 3.5+2*gap+.01)
+
+    def test_slow_reading_does_not_shorten_the_gap_between_two_presses(self):
+        """第一张画面认了很久才按 Esc，接着来了快的新画面。间隔从按完算起，不能把刚打开的菜单又关掉。"""
+        for reading in (.1, 1., 3.2, 5.):
+            with self.subTest(reading=reading):
+                self.wait, self.words, clock = PauseWait(0., special.pause_quit_action), {}, [0.]
+
+                def step(read):
+                    ticks = iter((clock[0], clock[0]+read, clock[0]+read))
+                    action = self.wait.step(lambda: next(ticks), self.frame, self.task, self.room).action
+                    clock[0] += read
+                    if action == 'esc':
+                        clock[0] += .06
+                        self.wait.pressed(clock[0])
+                    return action
+                self.assertEqual(step(reading), 'esc')
+                sent = clock[0]
+                while clock[0] - sent < 3.5:
+                    self.assertIsNone(step(.1))
+                    clock[0] += .15
+                self.assertEqual(step(.1), 'esc')
 
     def test_late_gift_and_fading_menu_at_different_frame_rates(self):
         gift = {special.BATTLE_TITLE: '已获得', (560, 840, 1360, 1060): '点击空白处关闭'}

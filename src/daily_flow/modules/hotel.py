@@ -299,7 +299,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         action = decision.action
         if action == 'esc':
             native.activity_keys(('esc',), .06, guard)
-            pause.last_action = monotonic()
+            pause.pressed(monotonic())
         elif action in (hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE):
             def before_close():
                 guard()
