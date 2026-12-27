@@ -7,6 +7,7 @@ WEEKLY_TIP = 640, 142, 1290, 176  # 点了领不到时顶部弹出的那句提�
 # 未解锁付费行令时领取后的弹窗。左侧按钮通往购买，绝不输出它的坐标。
 GOT_TITLE, GOT_BUTTONS = (874, 205, 1046, 256), (480, 930, 1390, 1025)
 UNLOCK, CONFIRM = (784, 976), (1127, 977)
+GOLD, GOLD_SHOWN = (slice(666, 686), slice(892, 912)), 190  # 左按钮文字两侧的金底，完全显示时平均 234
 NEEDS = ('pass_title', 'pass_track_title', 'pass_tasks_title', 'pass_track_on', 'pass_tasks_on',
          'pass_track_tab', 'pass_tasks_tab', 'pass_lane', 'pass_free_check', 'pass_lock',
          'pass_daily', 'pass_done', 'pass_tick', 'pass_collect', 'pass_guard')
@@ -63,8 +64,12 @@ def read_pass(frame, task, hit):
 
 
 def reward_popup(frame, task):
-    """标题、左「解锁…」、右「确认」都在原位，且这一排没有别的字时，只给出「确认」。"""
+    """标题、左「解锁…」、右「确认」都在原位，且这一排没有别的字时，只给出「确认」。
+
+    淡入途中或被别的面板压暗时文字也读得出来，这时点可能无效，所以先等金底够亮。压暗后亮度一样稳定，不能只比前后两张。"""
     from src.daily_flow.ocr import read, region_is
+    if sum(frame[960:995, side, :3].max(axis=2).mean() for side in GOLD) / 2 < GOLD_SHOWN:
+        return None
     if not region_is(frame, task, GOT_TITLE, '获得道具'):
         return None
     buttons = sorted(read(frame, task, GOT_BUTTONS), key=lambda found: found[1])

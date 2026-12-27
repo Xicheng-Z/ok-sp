@@ -41,7 +41,7 @@ class Game(base.Game):
         self.ready, self.popup, self.tab = set(ready or (TASKS, TRACK)), popup, TASKS
         self.title, self.buttons = ['获得道具'], [UNLOCK, CONFIRM]
         self.bought, self.spots, self.spot = False, [], None
-        self.ocr_error = None
+        self.ocr_error, self.shown = None, 1.     # 弹窗显示了几成
 
     def hit(self, frame, features, spec, *args, **options):
         name = spec.name[len('sp_auto_'):]
@@ -58,11 +58,15 @@ class Game(base.Game):
         return super().hit(frame, features, spec, *args, **options)
 
     def look(self):
-        return (self.page, self.page in self.ready) if self.page in (TASKS, TRACK) else super().look()
+        return ((self.page, self.page in self.ready) if self.page in (TASKS, TRACK) else
+                (self.page, self.shown) if self.page == OVERLAY and self.popup == 'new' else super().look())
 
     def paint(self, frame):
         if self.page in (TASKS, TRACK):
             frame[960:1020, 1280:1520] = 5 if self.page in self.ready else 230
+        elif self.page == OVERLAY and self.popup == 'new':     # 截图上左按钮文字两侧的底色
+            frame[950:1005, 643:793] = [round(v*self.shown) for v in (220, 241, 246)]
+            frame[950:1005, 793:942] = [round(v*self.shown) for v in (158, 207, 222)]
         else:
             super().paint(frame)
 
@@ -243,6 +247,7 @@ class Cases:
             '标题不同': dict(title=['获得物品']), '没有标题': dict(title=[]), '标题多一行': dict(title=['获得道具', '道具']),
             '没有确认': dict(buttons=[UNLOCK]), '没有解锁': dict(buttons=[CONFIRM]), '都没有': dict(buttons=[]),
             '左右对调': dict(buttons=[('确认', *UNLOCK[1:]), (UNLOCK[0], *CONFIRM[1:])]),
+            '左右对调且倒着读出': dict(buttons=[(UNLOCK[0], *CONFIRM[1:]), ('确认', *UNLOCK[1:])]),
             '两个确认': dict(buttons=[('确认', *UNLOCK[1:]), CONFIRM]),
             '两个解锁': dict(buttons=[UNLOCK, (UNLOCK[0], *CONFIRM[1:])]),
             '多一个按钮': dict(buttons=[UNLOCK, ('返回', 955, 977), CONFIRM]),
@@ -259,6 +264,49 @@ class Cases:
                 vars(game).update(view)
                 self.stopped(game, self.play(game), 0)
                 self.clear()
+
+    def test_reading_order_does_not_matter(self):
+        game = Game()
+        game.buttons = [CONFIRM, UNLOCK]
+        self.assertFalse(self.play(game).pending)
+        self.assertEqual((game.sent, game.bought), (FULL, False))
+
+    def test_fade_in_gets_one_click_once_fully_shown(self):
+        steps, game, clicked = (.1, .1, .1, .35, .35, .35, .6, .6, .6, .75, .75, .75), Game(TASKS), []
+        frames = []
+
+        def shot(_):
+            if game.page == OVERLAY:
+                game.shown = steps[len(frames)] if len(frames) < len(steps) else 1.
+                frames.append(game.shown)
+        game.on_shot = shot
+        game.on_click = lambda key: key == PASS_CONFIRM and clicked.append((game.shown, len(frames)))
+        report = self.play(game)
+        self.assertEqual(clicked, [(1., len(steps)+3)])      # 全亮的两张加点击前复读
+        self.assertEqual((report.pending, report.verified_count, game.bought), (False, 1, False))
+
+    def test_dimmed_popup_is_never_clicked(self):
+        for shown in (.1, .35, .6, .75):
+            with self.subTest(shown=shown):
+                game = Game()
+                game.shown = shown
+                self.stopped(game, self.play(game), 0)
+                self.clear()
+
+    def test_a_darker_display_is_still_accepted(self):
+        game = Game(TASKS)
+        game.shown = .87           # 金底约 204，相当于截图按伽马 2.6 变暗
+        self.assertEqual((self.play(game).pending, game.spots), (False, [(1127, 977)]))
+
+    def test_popup_dimmed_just_before_the_click_is_left_alone(self):
+        game, frames = Game(), []
+
+        def shot(_):
+            if game.page == OVERLAY:
+                frames.append(1)
+                game.shown = 1. if len(frames) < 3 else .35
+        game.on_shot = shot
+        self.stopped(game, self.play(game), 0)
 
     def test_popup_that_changes_before_the_click_is_left_alone(self):
         """连续两张都对，点击前那一张左右对调了，之后一直如此。"""
