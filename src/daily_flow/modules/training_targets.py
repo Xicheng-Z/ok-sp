@@ -30,6 +30,31 @@ def direct(frame, hit):
         return button
 
 
+def _near_clock(frame):
+    """滚石入口近景。只提供门体证据，不能据此选副本或交互。"""
+    import cv2
+    import numpy as np
+    if frame is None:
+        return False
+    area = frame[:770, 400:1100, :3]
+    bright = ((area.min(axis=2) > 177) & (area[:, :, 0] >= area[:, :, 2])).astype(np.uint8)
+    mask = cv2.dilate(bright, np.ones((5, 5), np.uint8))
+    parts = cv2.connectedComponentsWithStats(mask)[2][1:]
+    large = [box for box in parts if box[4] > 35000]
+    if len(large) != 1:
+        return False
+    x, y, w, h, _ = large[0]
+    if not (250 <= w <= 390 and 555 <= h <= 755 and y <= 90 and 675 <= 400+x+w/2 <= 865):
+        return False
+    # 上檐与底座横贯门体，中间是两条细长立柱，钟摆两侧应大部分透空。
+    door = mask[:, x:x+w]
+    columns = door[310:480].mean(axis=0)
+    return bool(door[60:170].mean(axis=1).max() > .68
+                and door[510:660].mean(axis=1).max() > .60
+                and columns[:w//3].max() > .70 and columns[2*w//3:].max() > .85
+                and columns[w//3:2*w//3].mean() < .55)
+
+
 def recognize(frame, task, hit, target, *, bright_key=None):
     if target not in TARGETS or indirect(hit):
         return Scene()
@@ -63,17 +88,16 @@ def recognize(frame, task, hit, target, *, bright_key=None):
                 hit('training_'+key,641,221,1055,473,.76)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
-        labels = words((641,214,1056,464))
         group = category(target)
-        if labels == (target, group):
-            return Scene('gate_walk')
-        # 滚石传送落点的入口名在 y=194，原框有时只看得到下方的分类。
-        # 只在同一帧复读，要求上方唯一同名、下方同分类，两行紧邻且对齐。
-        if target == '滚石的炮火' and labels == (group,):
-            rows = _read(task, frame, (641,146,1056,464))
+        if target == '滚石的炮火' and callable(getattr(task, 'ocr', None)):
+            # 接近时两行一起向屏顶移动。用同一帧的完整纵向范围，避免裁掉其中一行。
+            rows = _read(task, frame, (641,0,1056,464))
             if tuple(w.text.strip().replace(' ', '') for w in rows) == (target, group):
                 name, kind = rows
-                if (146 < name.y*1080 < 214 <= kind.y*1080
-                        and 15 <= (kind.y-name.y)*1080 <= 42 and abs(kind.x-name.x)*1920 <= 24):
-                    return Scene('gate_walk')
+                if 15 <= (kind.y-name.y)*1080 <= 42 and abs(kind.x-name.x)*1920 <= 24:
+                    return Scene('gate_walk', gate_at_top=name.y*1080 <= 100)
+            elif not rows and _near_clock(frame):
+                return Scene('gate_clock')
+        elif words((641,214,1056,464)) == (target, group):
+            return Scene('gate_walk')
     return Scene()

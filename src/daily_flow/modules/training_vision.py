@@ -21,6 +21,7 @@ class Scene:
     # 屏边提示只用于转向，不作为画内标记、距离或交互依据。
     reward_edge: tuple | None = field(default=None, compare=False)
     picture: object = field(default=None, compare=False, repr=False)  # 战后核对转角和走动
+    gate_at_top: bool = False  # 同名入口即将移出画面，必须连续确认
 
 
 def _read(task, frame, region):

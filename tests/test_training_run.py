@@ -27,6 +27,46 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_stone_gate_final_step_is_bounded_and_requires_fresh_evidence(self):
+        clock, prompt, lost = tr.Scene('gate_clock'), tr.Scene('open_prompt'), tr.Scene()
+        def run(sequence, *, high=True, target='滚石的炮火'):
+            start = tr.Scene('gate_walk', gate_at_top=high)
+            views = iter([start]*3 + sequence)
+            now = [0.]
+            self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+            keys = []
+            def press(buttons, duration, guard):
+                keys.append((buttons[0], duration))
+            with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
+                           lambda reward: next(views, lost), lambda: None, target=target)
+            return keys
+
+        step, interact = ('w', .12), ('f', .06)
+        self.assertEqual(run([lost]+[clock]*3+[prompt]*3), [step, step, interact])
+        self.assertEqual(run([clock]*3+[clock]*60), [step, step])  # 提示一直未出现也不再走
+        self.assertEqual(run([clock, clock]+[prompt]*4), [step, interact])
+        self.assertEqual(run([clock, clock, lost]), [step])
+        self.assertEqual(run([clock]*3, high=False), [step])
+        self.assertEqual(run([clock]*3, target='狼王的狩猎'), [step])
+        self.assertEqual(run([]), [step])
+
+    def test_near_clock_rejects_missing_or_conflicting_structure(self):
+        import numpy as np
+        from src.daily_flow.modules.training_targets import _near_clock
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.assertFalse(_near_clock(frame))
+        frame[50:135, 620:910] = 255
+        frame[120:590, 680:711] = 255
+        frame[120:590, 841:872] = 255
+        frame[555:625, 625:905] = 255
+        self.assertTrue(_near_clock(frame))
+        frame[90:590, 407:493] = 255
+        self.assertFalse(_near_clock(frame))
+        frame[:, 400:500] = 0
+        frame[120:590, 680:872] = 255
+        self.assertFalse(_near_clock(frame))
+
     def test_small_energy_regen_during_battle_is_accepted(self):
         receipt = tr.TrainingReceipt()
         self.play(self.first, 'regen', receipt=receipt)

@@ -1302,9 +1302,20 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             # Keep the short final approach from a just-confirmed centered box.
             # An off-center target lost after a turn uses in-place reacquisition.
             can_search = reward and direction is not None and (turned_direction is not None or not can_step)
-            view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
+            # 只有刚刚朝屏顶的同名滚石入口走过，才接受文字出屏后的近景。
+            near_gate = (not reward and target == '滚石的炮火' and fresh.page == 'gate_walk'
+                         and fresh.gate_at_top and moves < 18)
+            view = wait(routes | {'gate_clock'} if near_gate else routes,
+                        .64 if can_search else 3, allow_final_step=can_step,
                         search_fallback=can_search, allow_unread_search=can_search,
                         reason='未确认目标指引或交互提示，停止移动')
+            if near_gate and view.page == 'gate_clock':
+                guard()
+                journal.assert_clear()
+                if _same_view(view, sample(False)):
+                    task.info_set('历练导航', '已确认滚石入口近景，补走一步')
+                    native.activity_keys(('w',), .12, guard)
+                return wait({prompt}, 3, reason='未确认开启历练提示，不再前进')
             if can_search and view.page in search_pages | {'unknown'}:
                 view = reread()
             settling = can_search

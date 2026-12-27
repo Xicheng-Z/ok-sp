@@ -26,14 +26,18 @@ class CatalogTest(unittest.TestCase):
         gate = Word('滚石的炮火', 862/1920, 194/1080)
         group = Word('行装整顿', 861/1920, 220/1080)
 
-        def read(rows, target='滚石的炮火', hud=True, first=(group,)):
+        def read(rows, target='滚石的炮火', hud=True):
             def words(_, frame, region):
-                return first if region == (641, 214, 1056, 464) else rows
+                x, y, right, bottom = region
+                return [w for w in rows if x <= w.x*1920 < right and y <= w.y*1080 < bottom]
             with patch.object(targets, '_read', words):
                 return targets.recognize(None, task, lambda key, *a: hud and key == 'hud_h', target).page
 
-        self.assertEqual(read([gate, group]), 'gate_walk')
-        self.assertEqual(read([], first=(gate, group)), 'gate_walk')
+        # 传送落点、短按一次 W 后及继续走近时，两行会一起上移。
+        for y in (280, 194, 160, 110, 40):
+            with self.subTest(y=y):
+                self.assertEqual(read([Word(gate.text, gate.x, y/1080),
+                                       Word(group.text, group.x, (y+27)/1080)]), 'gate_walk')
         self.assertEqual(read([gate, group], hud=False), 'unknown')
         self.assertEqual(read([gate, group], target='狼王的狩猎'), 'unknown')
         for rows in ([group], [gate], [gate, group, group], [group, gate],
