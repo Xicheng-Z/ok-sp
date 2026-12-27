@@ -67,6 +67,52 @@ def two_play_finish(choices, st, need, preferred):
                 return first
     return None
 
+GROWS = '双射之冠','饱和集','孤行之冠','稳定结构'
+def growth(name, play):
+    """打出这一手以后，会成长的知情者加多少，和出牌后记账的规则相同。"""
+    unused = len(play['出牌'])-len(play['计分牌'])
+    return {'双射之冠': 8*(play['牌型'] in PAIR), '饱和集': 4*(len(play['计分牌'])==5),
+            '孤行之冠': 4*unused, '稳定结构': 10*(unused==2)}[name]
+
+def finish(choices, st, need, limit=300000):
+    """牌堆空了：只用手上的牌找一条打得赢的顺序，返回第一手，打不赢返回 None。
+
+    最多四手、八到十张牌，每种顺序都按实际规则算知情者成长和最后一战。试到 limit 种还没有结果就放弃。"""
+    boosters = [k for k in st['knowers'] if k['name'] in GROWS]
+    masks = [sum(1 << (i-1) for i in c['位置']) for c in choices]
+    gains = [tuple(growth(k['name'], c) for k in boosters) for c in choices]
+    tables, lost, tried = {}, {}, 0
+
+    def table(grown, last):
+        if (grown, last) not in tables:
+            more = dict(zip(map(id, boosters), grown))
+            state = dict(st, last_play=last, plays=1 if last else 2,
+                         knowers=[dict(k, red=k.get('red',0)+more[id(k)]) if id(k) in more else k for k in st['knowers']])
+            scores = [advise.evaluate(c['出牌'], state, discards=st['disc'])['分数'] for c in choices]
+            tables[grown, last] = scores, sorted(range(len(choices)), key=lambda i: -scores[i])
+        return tables[grown, last]
+
+    def first(used, left, grown, gap):
+        nonlocal tried
+        if lost.get((used, left, grown), need+1) <= gap:
+            return None
+        scores, order = table(grown, left == 1)
+        for i in order:
+            if masks[i] & used:
+                continue
+            tried += 1
+            if scores[i] >= gap:
+                return i
+            if left == 1 or tried > limit:
+                break
+            if first(used | masks[i], left-1, tuple(map(sum, zip(grown, gains[i]))), gap-scores[i]) is not None:
+                return i
+        lost[used, left, grown] = min(gap, lost.get((used, left, grown), gap))
+        return None
+
+    hit = first(0, st['plays'], (0,)*len(boosters), need)
+    return None if hit is None else choices[hit]
+
 def plan(cards,st,need,*,choices=None):
     disc=st['disc'];plays=st['plays'];owned=names(st)
     if choices is None:

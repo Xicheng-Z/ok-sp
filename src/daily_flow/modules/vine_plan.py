@@ -140,11 +140,9 @@ class Strategy:
             st['enhanced'] = not classic
             choices = advise.solve(list(map(convert, known)), st, discards=discards)
             best = choices[0]
-            if needed and best['分数'] <= needed:
-                if plays == 2:
-                    best = strategy.two_play_finish(choices, st, needed + 1, best) or best
-                elif plays >= 3 and self.policy == HIGHSCORE_POLICY:
-                    best = highscore._exact_finish(choices, st, needed + 1) or best
+            if plays > 1 and needed and best['分数'] <= needed:
+                # 剩下的牌都看得见，几手怎么分直接算到底，四种策略都一样。
+                best = strategy.finish(choices, st, needed + 1) or best
             action, indices = 'play', best['位置']
         elif es:
             path = 'upstream_es'
