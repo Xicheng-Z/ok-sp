@@ -289,6 +289,8 @@ class DesktopInputTests(unittest.TestCase):
         driver = self.driver
         driver.hwnd_window.hwnds = [(101,)]
         driver.sync_cursor = True
+        # 只核对按下与松开的窗口绑定，真实鼠标移动不应干扰离线用例。
+        self.enterContext(patch.object(live.win32gui, 'GetCursorPos', return_value=(200, 300)))
         driver._sync_cursor = Mock(return_value=nullcontext())
         driver._post.try_activate = Mock()
         wm = live.win32con

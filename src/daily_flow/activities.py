@@ -219,7 +219,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         retry_limit = 3
     if type(retry_delay) is not int or not 1 <= retry_delay <= 5:
         retry_delay = 2
-    sync_coffee = mode == 'coffee' and getattr(native, 'sync_cursor', False) is True
+    window_pos = getattr(native, 'window_pos', False) is True
+    sync_coffee = mode == 'coffee' and (window_pos or getattr(native, 'sync_cursor', False) is True)
     list_candidate = None
     if sync_coffee:
         # 免费开始制作只给一次原页补点机会，不沿用红藤的多次重试。
@@ -1219,7 +1220,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                 raise RuntimeError('开始制作入口已变化，取消补点')
                             guard()
                     native.click_client('activity_list', point, still_listed)
-                    task.info_set('后台制作补点', '同步光标一次')
+                    task.info_set('后台制作补点', 'WindowPos 一次' if window_pos else '同步光标一次')
                 elif mode == 'coffee' and page in (
                         'result', 'campaign_exit', 'select', 'beans', 'extras', 'idle_leave', 'idle_confirm'):
                     def coffee_guard():

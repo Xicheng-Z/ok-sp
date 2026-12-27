@@ -81,6 +81,62 @@ class PopupTests(unittest.TestCase):
         from PySide6.QtCore import QPoint, QRect
         return QRect(widget.mapTo(self.win, QPoint()), widget.size())
 
+    def test_mode_switch_updates_only_its_own_advanced_setting(self):
+        from types import SimpleNamespace as NS
+        from ok import og
+        from ok.ui.qt.shell.connection import ConnectionPopover
+        from ok.ui.qt.tasks.config_editors import SwitchEditor
+        from src.preview import describe_interactions
+        from src.windows import game_config
+        keys = ('前台点击使用 PostMessage（实验）', '后台点击时短暂保护鼠标', 'WindowPos 鼠标增量跟随')
+        settings = dict.fromkeys(keys, False)
+        settings[keys[2]] = True
+        card = ConnectionPopover(self.win)
+        win = NS(run_bar=NS(popover=card))
+        advanced = NS(get_config=lambda _: settings)
+        options = [(c.__name__, '', None) for c in game_config()['windows']['interaction']]
+        group = card.interaction_group
+        with patch.object(og, 'global_config', advanced, create=True):
+            editor = SwitchEditor({}, settings, keys[2])
+            editor.setParent(self.win)
+            describe_interactions(win)
+            describe_interactions(win)
+            group.set_options(options, 2)
+            front, post, pos = group.cards
+            self.assertTrue(pos.input_switch.isChecked())
+            self.assertIn('松开后重放', pos.description_label.text())
+            pos.input_switch.click()
+            self.assertFalse(settings[keys[2]])
+            self.assertFalse(editor.switch_button.isChecked())
+            self.assertEqual(group.current(), 2)
+            post.clicked.emit()
+            self.assertTrue(pos.input_setting.isHidden())
+            self.assertIn('丢失', post.description_label.text())
+            post.input_switch.click()
+            self.assertEqual(list(settings.values()), [False, True, False])
+            front.clicked.emit()
+            self.assertEqual(front.input_switch.accessibleName(), keys[0])
+            self.assertTrue(post.input_setting.isHidden())
+            editor.switch_button.click()
+            group.set_options(options, 2)
+            self.assertTrue(pos.input_switch.isChecked())
+            card.popup(self.button, above=False)
+            self.settle()
+            for row in (front, post, pos):
+                row.clicked.emit()
+                self.app.processEvents()
+                self.settle()
+                text = row.description_label
+                self.assertGreaterEqual(text.height(), text.heightForWidth(text.width()))
+                self.assertTrue(row.input_switch.isVisible())
+            group.setEnabled(False)
+            self.assertFalse(pos.input_switch.isEnabled())
+            group.set_options([('子会话', '原有输入', None)], 0)
+            self.assertTrue(front.input_setting.isHidden())
+            self.assertEqual(front.description_label.text(), '原有输入')
+            group.set_options([], 0)
+            self.assertEqual(group.cards, [])
+
     def test_post_is_an_interaction_card_with_description(self):
         from types import SimpleNamespace
         from ok.ui.qt.shell.connection import ConnectionPopover, interaction_options
@@ -97,7 +153,12 @@ class PopupTests(unittest.TestCase):
                              get_preferred_interaction=lambda: '后台PostMessage')
         options, index, names = interaction_options(dm, {'device': 'windows'})
         card.interaction_group.set_options(options, index)
-        first, post = card.interaction_group.cards
+        first, post, window_pos = card.interaction_group.cards
+        self.assertIn('WindowPos', window_pos.title_label.text())
+        self.assertIn('请勿全屏', window_pos.description_label.text())
+        self.assertIn('频繁移动', window_pos.description_label.text())
+        self.assertIn('Win + Tab', window_pos.toolTip())
+        self.assertIn('桌面 2', window_pos.toolTip())
         self.assertEqual(first.title_label.text(), '前台键鼠')
         self.assertEqual(names[0], '地产前台键鼠')
         self.assertTrue(post.is_selected())

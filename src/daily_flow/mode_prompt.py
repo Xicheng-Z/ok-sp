@@ -52,7 +52,8 @@ def _driver(task):
     """任务正在用的键鼠，都登记在这里。只读画面、旧版后台战斗时没有；正在走路、出招或点别的东西（busy）时不能用。"""
     drivers = [driver for driver in task.executor.method.hwnd_window.visible_monitors
                if hasattr(driver, 'click_client') and (not getattr(driver, 'is_background', False)
-                                                       or getattr(driver, 'sync_cursor', False) is True)]
+                                                       or getattr(driver, 'sync_cursor', False) is True
+                                                       or getattr(driver, 'window_pos', False) is True)]
     return drivers[0] if drivers and not any(driver.busy for driver in drivers) else None
 
 

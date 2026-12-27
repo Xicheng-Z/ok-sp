@@ -13,22 +13,91 @@ from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
 
 def describe_interactions(window):
-    # 只补充本窗口的显示文案，选中、保存和驱动切换交给框架。
+    """沿用框架的模式选择和高级配置，只在当前模式的卡片内显示对应开关。"""
     card = getattr(getattr(window, 'run_bar', None), 'popover', None)
     group = getattr(card, 'interaction_group', None)
     if group is None or hasattr(group, 'post_description'):
         return
-    from src.windows import 后台PostMessage, 地产前台键鼠
-    group.post_description = '测试中 · 可切换到其他窗口。光标短暂移动后归位。开启保护时可能丢失鼠标点击，请勿最小化游戏。'
+    from ok import og
+    from ok.ui.qt.kit import Label, Switch
+    from ok.ui.qt.tasks.config_editors import SwitchEditor
+    from PySide6.QtWidgets import QWidget
+    from src.windows import 后台PostMessage, 后台WindowPos, 地产前台键鼠
+
+    group.post_description = '测试中 · 可遮挡，勿最小化。光标移到目标，点击后归位。'
+    modes = {
+        地产前台键鼠.__name__: (
+            '前台键鼠', '游戏需在前台且无遮挡。点击时移动真实鼠标。',
+            '前台点击使用 PostMessage（实验）', '消息点击',
+            '测试中 · 开启后用 PostMessage 点击，仍需游戏在前台。'),
+        后台PostMessage.__name__: (
+            '后台移光标 · PostMessage', group.post_description,
+            '后台点击时短暂保护鼠标', '鼠标保护',
+            '开启后每次拦截鼠标最多 0.2 秒，期间手动点击可能丢失。'),
+        后台WindowPos.__name__: (
+            '后台移窗 · WindowPos  ⓘ', '测试中 · 请勿全屏！运行时游戏窗口会频繁移动，默认不移动鼠标。',
+            'WindowPos 鼠标增量跟随', '增量跟随',
+            '增量跟随开启时，鼠标移动暂存最多 0.2 秒，松开后重放。'),
+    }
     set_options = group.set_options
+    names = []
+
+    def save(row, checked):
+        key = row.input_key
+        config = og.global_config.get_config('高级')
+        config[key] = checked
+        # 高级设置页可能已经打开，刷新它已创建的同一配置项。
+        for editor in card.window().findChildren(SwitchEditor):
+            if editor.config is config and editor.key == key:
+                editor.update_value()
+
+    def refresh(index):
+        config = og.global_config.get_config('高级') if getattr(og, 'global_config', None) else None
+        for i, (name, row) in enumerate(zip(names, group.cards)):
+            mode = modes.get(name)
+            row.title_label.setWordWrap(mode is None)
+            show = i == index and mode is not None and config is not None and mode[2] in config
+            if hasattr(row, 'input_setting'):
+                row.input_setting.setVisible(show)
+            if not mode:
+                continue
+            title, description, key, label, tip = mode
+            row.set_text(title, description + ('\n' + tip if show else ''))
+            if name == 后台WindowPos.__name__:
+                row.setToolTip('请用普通窗口模式，勿全屏、最大化或最小化。任务前后窗口会居中。\n'
+                               '为减少移窗干扰，按 Win + Tab 新建桌面 2，将游戏窗口拖到桌面 2，\n'
+                               '再切回桌面 1 正常操作。')
+            row.updateGeometry()
+            if not show:
+                continue
+            if not hasattr(row, 'input_setting'):
+                row.input_setting = QWidget(row)
+                layout = QVBoxLayout(row.input_setting)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(4)
+                row.input_label = Label('', 'secondary')
+                row.input_switch = Switch()
+                layout.addWidget(row.input_label, 0, Qt.AlignmentFlag.AlignHCenter)
+                layout.addWidget(row.input_switch, 0, Qt.AlignmentFlag.AlignHCenter)
+                row.layout().addWidget(row.input_setting, 0, Qt.AlignmentFlag.AlignVCenter)
+                row.input_switch.clicked.connect(lambda checked, r=row: save(r, checked))
+            row.input_key = key
+            row.input_label.setText(label)
+            row.input_switch.setAccessibleName(key)
+            row.input_switch.setToolTip(tip)
+            row.input_switch.setChecked(config.get(key) is True)
+        if card.isVisible():
+            # 切换后等 Qt 重新计算换行高度，避免仍用上一张卡片的高度。
+            group.updateGeometry()
+            QTimer.singleShot(0, card, card.reposition)
 
     def described(options, current=0):
-        rows = [('后台 PostMessage', group.post_description, badge) if title == 后台PostMessage.__name__
-                else ('前台键鼠', '游戏需保持在前台且无遮挡。点击时会移动鼠标。', badge) if title == 地产前台键鼠.__name__
-                else (title, description, badge) for title, description, badge in options]
-        set_options(rows, current)
+        names[:] = [name for name, _, _ in options]
+        set_options(options, current)
+        refresh(current)
 
     group.set_options = described
+    group.selected.connect(refresh)
 
 
 class Preview(QObject):

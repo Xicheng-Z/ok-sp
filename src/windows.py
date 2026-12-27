@@ -31,6 +31,7 @@ class 只读(DoNothingInteraction):
 
 class 地产前台键鼠(只读):
     _fresh_task = False
+    window_pos = False
 
     def __init__(self, capture, hwnd_window=None):
         super().__init__(capture, hwnd_window)
@@ -62,6 +63,10 @@ class 地产前台键鼠(只读):
         if no_steal_focus:
             # 常驻战斗只在玩家已切回游戏时打开设置，保留上游的前台检查。
             return driver(capture, refresh=initial, no_steal_focus=True)
+        if self.window_pos:
+            native = driver(capture, refresh=initial, background=True, window_pos=True)
+            native.begin_window_pos()
+            return native
         if self.post_enabled():
             from src.estate_live import _advanced_enabled
             native = driver(capture, refresh=initial, background=True, sync_cursor=True)
@@ -94,6 +99,10 @@ class 后台PostMessage(地产前台键鼠):
     @staticmethod
     def post_enabled():
         return True
+
+
+class 后台WindowPos(后台PostMessage):
+    window_pos = True
 
 
 def configure(config):
@@ -130,7 +139,7 @@ def connect_game(*, diagnostics=False):
         raise RuntimeError(f'{size_problem(exc.window.size)}。请在游戏里改成 16:9（如 1920×1080）再启动。'
                            '「高级」里开着「分辨率不对时自动改」时，也可以正常打开助手点一次开始，助手会帮你改。') from exc
     config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage])
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage, 后台WindowPos])
     return config
 
 
@@ -138,7 +147,7 @@ def game_config(*, diagnostics=False):
     from src.config import build_config, GAME_CLASS, GAME_EXE, GAME_TITLE_RE
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
-        config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage])
+        config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage, 后台WindowPos])
         config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
     return config
 

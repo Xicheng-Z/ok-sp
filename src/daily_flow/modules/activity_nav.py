@@ -98,7 +98,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                          align=('align', 'approach', 'ready'))
         align = route.Aligner()
     last, previous, moved = None, first, 0
-    sync = getattr(native, 'sync_cursor', False) is True
+    window_pos = getattr(native, 'window_pos', False) is True
+    sync = window_pos or getattr(native, 'sync_cursor', False) is True
     sync_coffee = mode == 'coffee' and sync
     pending = None
     sample = None
@@ -131,6 +132,11 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             if sample is not None:
                 page = LABELS.get(current[0], current[0]) if current else '未识别'
                 task.info_set('后台导航复核', f'{name}后读取 {frames} 帧，采样像素{"有" if changed else "无"}变化，最后识别：{page}')
+            if window_pos and mode == 'coffee' and last in ('approach', 'align'):
+                save = getattr(task, 'screenshot', None)
+                if callable(save) and frame is not None:
+                    save(name='咖啡柜台未确认', frame=frame)
+                task.info_set('咖啡柜台复核', f'前进 {moved} 次，横移 {align.count} 次，未确认交互提示')
             return f'{name}后未确认下一步，已停止导航'
         # 只有免费入口在每张新帧上始终保持原位才允许再点一次。一次未识别也取消资格。
         if pending is not None:
@@ -158,7 +164,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                         guard()
 
                 native.click_client('activity_'+key, point, still_here)
-                task.info_set('后台导航补点', f'{LABELS[key]} · 连续 {frames} 帧未切页 · 同步光标一次')
+                method = 'WindowPos' if window_pos else '同步光标'
+                task.info_set('后台导航补点', f'{LABELS[key]} · 连续 {frames} 帧未切页 · {method}一次')
                 continue
         if not current or (last and current[0] not in following[last]):
             previous = None

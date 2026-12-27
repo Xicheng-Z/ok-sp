@@ -13,6 +13,17 @@ from src.daily_flow.modules import activity_nav as nav
 
 
 class NavigationTests(unittest.TestCase):
+    def test_counter_timeout_records_frame_without_interaction(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        native = Mock(is_background=True, window_pos=True)
+        task = Mock()
+        with patch.object(nav, 'observe', side_effect=[('approach', 'w'), None]), \
+                patch.object(nav, 'monotonic', side_effect=lambda: 15 if task.sleep.call_count > 1 else 0):
+            nav.navigate('coffee', ('approach', 'w'), task, native, Mock(assert_clear=Mock()), Mock(), lambda: frame, Mock())
+        self.assertIs(task.screenshot.call_args.kwargs['frame'], frame)
+        native.activity_keys.assert_called_once()
+        native.click_client.assert_not_called()
+
     def test_coffee_card_settles_before_retry_and_remains_visible_for_diagnostics(self):
         card = ('coffee', (203, 544))
         frame = np.zeros((1080, 1920, 3), np.uint8)

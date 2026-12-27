@@ -214,9 +214,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         full = connect_child_session()
         self.assertIn("child_session", full)
         self.assertTrue(full["windows"]["start_exe"])
-        from src.windows import 地产前台键鼠, 后台PostMessage
+        from src.windows import 地产前台键鼠, 后台PostMessage, 后台WindowPos
         self.assertEqual(full["windows"]["capture_method"], ["WGC"])
-        self.assertEqual(full["windows"]["interaction"], [地产前台键鼠, 后台PostMessage])
+        self.assertEqual(full["windows"]["interaction"], [地产前台键鼠, 后台PostMessage, 后台WindowPos])
         self.assertIn(["src.tasks.DailyUnifiedTask", "DailyUnifiedTask"], full["onetime_tasks"])
         self.assertNotIn(["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
 
