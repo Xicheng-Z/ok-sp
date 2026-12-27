@@ -19,6 +19,10 @@ def unseen(cards, st):
     return [r+s for r in advise.RANKS if not (st.get('no_face') and r in 'JQK')
             for s in 'MRSF' if r+s not in known]
 
+def available(pool, st):
+    """中途接手时，没见过的牌面可能多于牌堆里的牌。"""
+    return min(len(pool), st.get('pile', len(pool)))
+
 def two_play_finish(choices, st, need, preferred):
     """Find a finish with cards already in hand. Ignore all future draws."""
     boosters = [k for k in st['knowers'] if k['name'] in ('双射之冠','饱和集')]
@@ -91,7 +95,8 @@ def plan(cards,st,need,*,choices=None):
 
 def draw(cards,st,goal,score):
     remaining=unseen(cards,st)
-    if len(remaining)<5:return []
+    size=min(5,available(remaining,st))
+    if not size:return []
     owned=names(st);counts=Counter(c[0] for c in cards)
     candidates=set()
     def keep(yes):
@@ -111,7 +116,7 @@ def draw(cards,st,goal,score):
             if count==3:
                 keep(lambda i,c:c[0]==rank)
     rng=random.Random(''.join(cards)+str(st['disc']))
-    samples=[rng.sample(remaining,5) for _ in range(16)]
+    samples=[rng.sample(remaining,size) for _ in range(16)]
     # Scope the cache to a decision: the score depends on the exact state
     # and left-to-right order. No approximation of the scores below the cap.
     @lru_cache(maxsize=32768)

@@ -125,6 +125,7 @@ class WaitTests(unittest.TestCase):
         game.task.ocr = ocr
         with patch('src.daily_flow.activities.monotonic', new=lambda: game.clock.now), acquire_window_lease() as lease:
             run_activity(game.task, game.native, lease, NS(assert_clear=Mock()), 'vine', game.make_player, ())
-        self.assertEqual(calls, [3, 1, 1, 1, 2, 4, 2, 0])
+        # 两手都已发齐，只有各自首次决策时多读一次牌堆。
+        self.assertEqual(calls, [4, 1, 1, 1, 2, 5, 2, 0])
         self.check_trace(game, [DISCARD_CLICK, SELECT_FIRST], 1.27,
                          [COUNTERS, '上一手待确认，等待新手牌：等待第二帧确认，复核 2 次，期间不点击', DISCARDED])

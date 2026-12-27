@@ -6,7 +6,9 @@ from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
 from src.daily_flow.ocr import blank_hint, read_region_words
-from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
+from src.daily_flow.modules.vine_rules import (
+    HAND_COUNTS, HAND_TEXTS, SHORT_HANDS, MASKED, RANKS, VALUES, choose, score, thrown_gone,
+)
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
 from src.daily_flow.modules.vine_recog import (
@@ -39,6 +41,7 @@ WIN_CLUE = ('win_clue', (1233, 397, 1540, 502), .70)
 WIN_PROMPT = ('blank', (800, 911, 1143, 1012), .76)
 ROUND_GOAL = ('goal', (1190, 467, 1460, 605), .80)       # 回合开始页的对手得分栏
 ROUND_BOX = (1627, 63, 1741, 107)
+PILE_BOX = (1547, 1004, 1647, 1040)
 CAROUSEL_RULE_BOX = (240, 427, 611, 514)
 # 边沁的第三行到 y=990，按行距再留一行，避开底部延迟显示。
 STAGE_RULE_BOX = (455, 900, 817, 1024)
@@ -94,6 +97,12 @@ def _text(frame, task, box):
     x, y, r, b = box
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2)
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+
+
+def _pile(text):
+    m = re.fullmatch(r'(0|[1-9][0-9]?)/([1-9][0-9])', text)
+    if m and int(m[1]) <= int(m[2]):
+        return int(m[1])
 
 
 def _bright_prompt(frame, task):
@@ -466,7 +475,7 @@ class Player:
             return self._submitted['discards'] - int(self._submitted['action'] == 'discard')
         return self._key[1] if self._key else None
 
-    def _review_table(self, frame, match, count, task):
+    def _review_table(self, frame, match, count, task, short=False):
         """「弃牌」整块模板未命中时，核对其余牌桌证据和按钮字样（#187）。
 
         规则弹窗在场，或手牌、出牌按钮与弃牌字样都不成立时返回 None，按原来的未知画面处理。
@@ -486,7 +495,7 @@ class Player:
                 # 应有次数只用来否决，不能代替读数。整块模板同时命中几个数字属于冲突，不走这里。
                 edge = discard_count(frame)
                 discards = edge if edge is not None and edge == self._known_discards() else None
-            if count == 8 and data and (not lettering or discards is None or plays is None):
+            if (count == 8 or short) and data and (not lettering or discards is None or plays is None):
                 checked = _checked_buttons(frame, task, match, active)
                 if checked:
                     discards, plays = checked
@@ -528,7 +537,7 @@ class Player:
             self.strategy.won_round(hand['discards'])
             if self.record:
                 self.record.receipt(self.strategy, hand['plays']-1, hand['discards'], None)
-        self._submitted = self._receipt = None
+        self._submitted = self._receipt = self._receipt_frame = None
 
     def new_round(self):
         """换到新回合：清空上一手的点选、决策和回合读数。本程序点了「回合开始」或商店的下一回合，
@@ -536,6 +545,7 @@ class Player:
         self._selecting = self._confirmed = self._choice = None
         self._numbers.clear()
         self.strategy.seen.clear()
+        self.strategy.pile = None
         self.strategy.refreshes = 0
         self.strategy.sold = self.strategy.hold = False
         self.strategy.round = self.strategy.money = self.strategy.target = None
@@ -581,30 +591,51 @@ class Player:
         if page == 'hand' and state['click'][1] == 692:
             self._numbers.clear()
             self._submitted = state
-            self._receipt = None
+            self._receipt = self._receipt_frame = None
             if self.record and state['action'] == 'play':
                 self.record.submitted(self.strategy, state)
             self._emit_audit('submitted', state)
         elif page == 'hand':
             self._selecting = state
-        elif page in ('round_win', 'win_settle', 'shop', 'round'):
+        elif page == 'loss_summary':
+            # 败局结束等待，不把这手记成进展或胜利。
+            self._submitted = self._receipt = self._receipt_frame = None
+        elif page in ('round_win', 'win_settle', 'shop', 'round', 'win_summary'):
             self._finish_round()
             if page in ('shop', 'round'):
                 self.new_round()
 
-    def _dealt(self, cards, raised, discards, plays, scores, frame=None):
+    def _matches_submission(self, cards, raised, discards, plays, scores, limit):
         old = self._submitted
-        if not old:
-            return True
+        if limit:
+            kept = [card for i, card in enumerate(old['cards']) if i not in old['choice']]
+            # 最后几张还在路上时，牌堆可能已显示 0。上一手读到的余量必须都发完。
+            pile = self.strategy.pile
+            if (limit != old.get('limit', len(old['cards']))
+                    or pile is not None and len(cards) != len(kept) + pile
+                    or any(cards.count(c) < kept.count(c) for c in kept)):
+                return False
+        elif old.get('limit'):
+            return False
         playing = old['action'] == 'play'
         if (raised or plays != old['plays'] - int(playing)
                 or discards != old['discards'] - int(not playing)
-                or not thrown_gone(old['cards'], old['choice'], cards)
-                or (old['scores'] and (not scores or scores[1] != old['scores'][1]
-                    or (scores[0] <= old['scores'][0] if playing else scores[0] != old['scores'][0])))):
+                or not thrown_gone(old['cards'], old['choice'], cards)):
+            return False
+        if not old['scores']:
+            return True
+        return (scores and scores[1] == old['scores'][1]
+                and (scores[0] > old['scores'][0] if playing else scores[0] == old['scores'][0]))
+
+    def _dealt(self, cards, raised, discards, plays, scores, frame=None, short=None):
+        """提交后和中途接手短手牌时，都要两次独立捕获读到同一手。"""
+        old = self._submitted
+        if not old and not short:
+            return True
+        if old and not self._matches_submission(cards, raised, discards, plays, scores, short and short[0]):
             self._receipt = self._receipt_frame = None
             return False
-        current = cards, discards, plays, scores
+        current = cards, discards, plays, scores, raised, short
         raw = self.raw_capture
         capture = raw[0] if raw and frame is not None and raw[1] is frame else frame
         if current != self._receipt:
@@ -614,12 +645,17 @@ class Player:
         if capture is not None and _same_capture(capture, self._receipt_frame):
             # 第二份读数须来自另一次捕获；同一缓存帧不能当作独立确认。
             return False
-        self._emit_audit('receipt', old, after=scores,
-                         reason='stable_same_target' if old['scores'] and scores else 'score_unavailable')
-        self.confirm_hand(old)
-        if self.record:
-            self.record.receipt(self.strategy, plays, discards, scores[0])
-        self._submitted = self._receipt = self._receipt_frame = None
+        if old:
+            self._emit_audit('receipt', old, after=scores,
+                             reason='stable_same_target' if old['scores'] and scores else 'score_unavailable')
+            self.confirm_hand(old)
+            if self.record:
+                self.record.receipt(self.strategy, plays, discards, scores[0])
+            self._submitted = None
+        if short:
+            self._receipt_frame = capture
+        else:
+            self._receipt = self._receipt_frame = None
         return True
 
     def _reads(self, frame, task, match, key, line):
@@ -653,6 +689,9 @@ class Player:
         self._page_gap = None
         self.prompt_basis, self.prompt_refused = {}, {}
         state = self._step(frame, task, hit)
+        # 发牌途中数量可能闪烁。中间缺一帧或回到满手，都要重新核对短手牌。
+        if self._receipt and self._receipt[-1] and self.wait_phase != 'second_frame' and not state.get('limit'):
+            self._receipt = self._receipt_frame = None
         if self.settling and 'click' in state:
             # 结算和统计页各点一次，只接收对应的下一页。
             allowed = {'stage': ('loss_summary', 'win_summary', 'skip_reward', 'exit_win'),
@@ -869,13 +908,22 @@ class Player:
         if point:
             self._key = None
             return {'page': 'shop', 'click': point, 'label': '下一回合'}
+        if self._submitted and self._submitted.get('ends_round'):
+            return {'page': 'transition'}
         size_box = (897, 979, 1031, 1048)
         count = 8 if match('size', *size_box, threshold=.83) else None
+        short = None
         edge = by_layout = False
         if count is None:
             size = self._number_text(frame, task, size_box)
             count = HAND_TEXTS.get(size)
-            if size == '8/8':
+            if size in SHORT_HANDS:
+                pile_text = _text(frame, task, PILE_BOX)
+                if _pile(pile_text) == 0:
+                    count, limit = SHORT_HANDS[size]
+                    short = limit, pile_text
+                    match.read_relax = False
+            elif size == '8/8':
                 # 低于边缘分时，第二份证据必须是按正常门槛读全的唯一八张布局。
                 by_layout = not match('size', *size_box, threshold=SIZE_EDGE)
                 if by_layout:
@@ -886,7 +934,7 @@ class Player:
         discard = order and match('discard', 623, 653, 719, 725, threshold=.81)
         table = discard and not match('rule', 831, 187, 1095, 326)
         # 只差「弃牌」整块模板时才局部复核；牌数须按原阈值读出，边缘读数不叠加放宽。
-        review = (self._review_table(frame, match, count, task)
+        review = (self._review_table(frame, match, count, task, short)
                   if order and not discard and count is not None and not edge else None)
         def gap(missing):
             why = review['unread']
@@ -907,7 +955,7 @@ class Player:
             if self._submitted:
                 self.wait_phase = 'count'
             return unknown
-        if not data:
+        if not data or short and MASKED in data[0]:
             why = unread_reason(frame, count, match)
             return {'page': 'unknown', 'reason': '手牌未读全', **({'unread': why} if why else {})}
         if self._submitted:
@@ -918,7 +966,7 @@ class Player:
         plays = review['plays'] if review else _plays_left(match, active)
         ready = bool(review or _play_ready(match, active))
         play_ocr = None
-        if by_layout and (not ready or discards is None or plays is None):
+        if (by_layout or short) and (not ready or discards is None or plays is None):
             checked = _checked_buttons(frame, task, match, active)
             if not checked:
                 return {'page': 'unknown', 'reason': COUNTER_REASON if ready else '出牌按钮未确认'}
@@ -967,12 +1015,12 @@ class Player:
                 return {'page':'transition'}
         if scores and scores[0] >= scores[1]:
             return {'page': 'transition'}
-        if not self._dealt(cards, raised, discards, plays, scores, frame):
+        if not self._dealt(cards, raised, discards, plays, scores, frame, short):
             if self._receipt is not None:
                 self.wait_phase = 'second_frame'
             return {'page': 'transition'}
         self.wait_phase = None
-        key = cards, discards, plays, scores, tuple(sorted(self.levels.items()))
+        key = cards, discards, plays, scores, tuple(sorted(self.levels.items())), short
         if key != self._key:
             needed = scores[1] - scores[0] if scores else None
             first = self.record and self.strategy.target is None
@@ -987,7 +1035,8 @@ class Player:
                     self.record.old = None
             if first:
                 self.record.hand(self.strategy, frame, task, plays, discards, scores[0])
-                key = cards, discards, plays, scores, tuple(sorted(self.levels.items()))
+                key = cards, discards, plays, scores, tuple(sorted(self.levels.items())), short
+            self.strategy.pile = 0 if short else _pile(_text(frame, task, PILE_BOX))
             started = perf_counter_ns()
             self._choice = self.strategy.decide(cards, discards, plays, needed, self.levels)
             self._audit_count += 1
@@ -1030,6 +1079,10 @@ class Player:
                  'hand_size': len(cards), 'scores': scores, 'choice': chosen, 'action': action,
                  'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards,
                  'audit': self._audit}
+        if short:
+            state['limit'] = short[0]
+            if action == 'play' and (plays == 1 or len(chosen) == count):
+                state['ends_round'] = True
         # 原画面未变化时只允许循环有限重试原牌。其余情况必须逐张确认，
         # 包括最后一张；不能因实际选牌恰好与期望相同就认定画面可靠。
         if self._selecting and self._selecting != state:

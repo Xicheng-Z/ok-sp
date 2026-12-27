@@ -82,6 +82,8 @@ VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
 def _vine_step(pending_hand, last_click, starting, advancing, shopping):
     """停止说明里的当前步骤。只写固定名称，不含牌面、分数或识别文字。"""
     if pending_hand is not None:
+        if pending_hand.ends_round:
+            return '等待回合结算'
         return '等待计分与新手牌' if pending_hand.counter == 'plays' else '等待弃牌后的新手牌'
     if shopping and (last_click is None or last_click[0] == 'round_win'):
         return '局内商店'
@@ -876,7 +878,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 progressed()
             hand_count = state.get('hand_size', len(state.get('cards', ())))
             if hand_count in vine_rules.LIVE_HAND_COUNTS:
-                task.vine_hand_count = hand_count
+                task.vine_hand_count = state.get('limit', hand_count)
         if pending_hand and page == 'hand':
             if decision.stop:
                 return decision.stop

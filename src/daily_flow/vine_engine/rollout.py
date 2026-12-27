@@ -165,7 +165,7 @@ def last_stand(cards, st, need):
         if finish:
             return 'play', finish['位置'], finish
     pool = unseen(cards, st)
-    if len(pool) < 5:
+    if strategy.available(pool, st) < 5:
         return None
 
     # 比较直接打、保留计分牌、留同族和留对子或三张同点。每种留法都用真实牌位。
@@ -246,7 +246,7 @@ def evaluator(cards, st, need):
 def search(cards, st, need, base, actions, stats):
     pool = unseen(cards, st)
     rng = random.Random('|'.join(cards)+f"/{need}/{st['disc']}/{st['plays']}")
-    if len(pool) < 5*(st['plays']+st['disc']-1):
+    if strategy.available(pool, st) < 5*(st['plays']+st['disc']-1):
         return base
     rollout = evaluator(cards, st, need)
     wins = [0]*len(actions)

@@ -27,9 +27,12 @@ class HandWait:
     def __init__(self, state, player, reread_limit):
         self.counter = 'plays' if state['action'] == 'play' else 'discards'
         self.before = state[self.counter]
+        self.ends_round = state.get('ends_round', False)
         self.receipt_base = getattr(player, 'receipts', 0)
         self.reread_limit = reread_limit
         self.wait = self.next_log = VINE_WAIT_SECONDS
+        if self.ends_round:
+            self.wait = SHOW_LIMIT
         self.phase = self.candidate = self.since = None
         self.reviews = 0
         self.evidence = False
@@ -43,6 +46,8 @@ class HandWait:
         """新手牌、胜利页和点击前复核共用同一期限，迟到的有效帧也不接受。"""
         limit = max(self.wait, REDEAL_DEADLINE)
         if elapsed >= limit:
+            if self.ends_round:
+                return self._timeout(None, '等待回合结算', elapsed)
             phase = PHASES[self.phase or 'transition']
             return (f'新手牌确认超过提交后 {limit:.0f} 秒（{phase}，复核 {self.reviews} 次），'
                     f'未接受迟到画面，停止操作')
@@ -121,6 +126,11 @@ class HandWait:
         page = state['page']
         if page in ('round_win', 'win_settle'):
             return Decision(stop=self.late_stop(elapsed, state))
+        if self.ends_round and page in ('hand', 'unknown', 'transition'):
+            late = self.late_stop(elapsed, state)
+            if late:
+                return Decision(stop=late)
+            return Decision(.20, status='' if waiting else '已提交最后一手，等待回合结算，期间不点击')
         if page == 'hand':
             return self._hand(elapsed, state, player, waiting)
         if page not in ('unknown', 'transition'):
