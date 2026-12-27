@@ -14,10 +14,24 @@ def order(card):
     return -advise.RANKS.index(card[0]), 'MRSF'.index(card[1])
 
 def unseen(cards, st):
-    """估算用的剩余牌：标准 52 种牌面去掉已见的。重复牌的来源和张数未知，不推测多出的牌；结果不会为负。"""
+    """估算用的剩余牌：默认标准四花色 52 张；支持角色牌堆规则（no_face、suits、copies）。"""
+    suits = st.get('suits') or 'MRSF'
+    copies = st.get('copies', 1)
+    if copies > 1:
+        seen = Counter(cards) + Counter(st.get('seen', []))
+        out = []
+        for r in advise.RANKS:
+            if st.get('no_face') and r in 'JQK':
+                continue
+            for s in suits:
+                card = r + s
+                left = copies - seen[card]
+                if left > 0:
+                    out.extend([card] * left)
+        return out
     known = set(cards) | set(st.get('seen', []))
     return [r+s for r in advise.RANKS if not (st.get('no_face') and r in 'JQK')
-            for s in 'MRSF' if r+s not in known]
+            for s in suits if r+s not in known]
 
 def two_play_finish(choices, st, need, preferred):
     """Find a finish with cards already in hand. Ignore all future draws."""
