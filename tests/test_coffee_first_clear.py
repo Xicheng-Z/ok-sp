@@ -24,6 +24,7 @@ class Shop:
     def __init__(self, stage=0, cleared=False, page='list'):
         self.page, self.stage, self.cleared = page, stage, cleared
         self.unlocked = len(STAGES)-1 if cleared else stage
+        self.cap = 300
         self.now, self.energy, self.amount = 0., 265, None
         self.clicks, self.claimed, self.started, self.then = [], [], [], None
 
@@ -42,7 +43,7 @@ class Shop:
                 'leaving': {}}[self.page]
 
     def words(self):
-        top = [(959, 202, '营业完成'), (860, 250, '经营评分'), (960, 407, '获得道具'), (1789, 61, f'{self.energy}/300')]
+        top = [(959, 202, '营业完成'), (860, 250, '经营评分'), (960, 407, '获得道具'), (1789, 61, f'{self.energy}/{self.cap}')]
         prize = [(960, 602, '1/1'), (960, 645, '耗费空闲行程'), (965, 736, str(self.amount or self.cost*1000))]
         return {'list': [(683, 250, STAGES[self.stage]), (940, 251, str(self.cost)),
                          *((180, round(232+106.67*i), name) for i, name in enumerate(STAGES))],
@@ -283,6 +284,14 @@ class CoffeePriceTest(unittest.TestCase):
             self.assertEqual(shop.clicks, [*clicks, ('leaving', (1131, 640))])
             self.assertEqual((shop.claimed, shop.pending), ([20]*claims, False))
 
+    def test_idle_clear_shows_the_same_cap_after_payment_or_skip(self):
+        for balance in (19, 20):
+            shop = Shop(6, False, page='making')
+            shop.cap, shop.energy = 350, balance
+            shop.go('first')
+            self.assertIn(f'剩余 {balance % 20}/350，已点击「退出」', shop.run(idle=True))
+            self.assertEqual(len(shop.claimed), balance // 20)
+
     def test_idle_clear_still_only_takes_twenty(self):
         """速清空闲行程写明每次消耗 20 点：停在别的关时启动，不按那一关的价格领。"""
         shop = Shop(2, cleared=True, page='making')
@@ -291,11 +300,11 @@ class CoffeePriceTest(unittest.TestCase):
         self.assertEqual((shop.claimed, shop.pending), ([], False))
 
     def test_receipt_must_match_this_price(self):
-        ready = coffee_reward.Reward('ready', 260, 6, (1298, 988), 0)
-        paid = coffee_reward.Reward('paid', 254, 0, None, 6000)
+        ready = coffee_reward.Reward('ready', 260, 300, 6, (1298, 988), 0)
+        paid = coffee_reward.Reward('paid', 254, 300, 0, None, 6000)
         self.assertTrue(coffee_reward.verified(ready, paid))
         for wrong in ((240, 6000), (256, 4000), (254, 4000), (254, 20000)):
-            self.assertFalse(coffee_reward.verified(ready, coffee_reward.Reward('paid', wrong[0], 0, None, wrong[1])))
+            self.assertFalse(coffee_reward.verified(ready, coffee_reward.Reward('paid', wrong[0], 300, 0, None, wrong[1])))
 
 
 if __name__ == '__main__':

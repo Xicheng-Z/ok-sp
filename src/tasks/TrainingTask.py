@@ -132,25 +132,21 @@ class TrainingTask(CombatTask):
             self._refuse(plan.reason)
             return True
         self.info_set(training_run.ESTIMATE, plan.text())
-        skipped = []
-        while True:
-            try:
-                target = training_goal.choose(self, native, lease, journal, prepare, skipped)
-            except training_goal.NoGoal as error:
-                self.info_set(training_goal.RESULT, stop_outcome.shown_text(f'{error}，改打上方副本'))
-                return False
-            except training_run.TrainingSkip as error:
-                self._refuse(str(error))
-                return True
-            unavailable = self._run_target(native, lease, journal, target, goal=True)
-            if not unavailable:
-                return True
-            # 只有点击本副本后读到不能直达、且已确认退回，才换列表中的下一个。
-            if not training_goal.leave(self, native, lease, journal, target):
-                reason = f'{target}：{unavailable}，且未确认回到大世界或主菜单，已停止'
-                self.show_outcome(training_run.TrainingSkip(reason), reason)
-                return True
-            skipped.append(target)
+
+        def play(target):
+            return self._run_target(native, lease, journal, target, goal=True)
+
+        selection = training_goal.Selection()
+        try:
+            selection.run(self, native, lease, journal, prepare, play)
+        except training_goal.ReturnFailed as error:
+            self.show_outcome(error, str(error))
+        except training_run.TrainingSkip as error:
+            self._refuse(str(error))
+        if selection.fallback is not None:
+            self.info_set(training_goal.RESULT, stop_outcome.shown_text(f'{selection.fallback}，改打上方副本'))
+            return False
+        return True
 
     def _run_target(self, native, lease, journal, target, *, goal=False):
         """打一个副本。按培养目标运行时，未入场且确认不能直达则返回原因，由调用方换下一个。"""
@@ -163,8 +159,7 @@ class TrainingTask(CombatTask):
             result = training_run.run_training(self, native, lease, journal, prepare=prepare, target=target,
                                                receipt=receipt, potions=self._potions, **({'chosen': chosen} if goal else {}))
         except training_run.TrainingSkip as error:
-            if (goal and isinstance(error, training_run.TargetUnavailable) and not journal.has_pending()
-                    and not any(r.entered or r.submitted for r in receipt.rounds)):
+            if goal and training_goal.can_retry(error, journal, receipt):
                 return str(error)
             result, skipped = f'未继续历练，{error}', error
             if receipt.planned_runs is None:

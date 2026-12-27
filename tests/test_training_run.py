@@ -27,6 +27,12 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_energy_cap_must_match_the_entry_at_claim_time(self):
+        with self.assertRaisesRegex(tr.TrainingSkip, '精力上限'):
+            self.play(tr.replace(self.first, energy_cap=350), 'cap_change')
+        self.assertNotIn('training_confirm', self.moves)
+        self.assertFalse(self.journal.has_pending())
+
     def test_small_energy_regen_during_battle_is_accepted(self):
         receipt = tr.TrainingReceipt()
         self.play(self.first, 'regen', receipt=receipt)
@@ -194,6 +200,8 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
+            if outcome == 'cap_change' and page == 'single':
+                return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
             if outcome == 'approach' and seen[page] == 3:
                 if page == 'gate_walk':
@@ -672,8 +680,8 @@ class TrainingRunTest(unittest.TestCase):
             with patch.object(training_level,'read_levels',return_value=(index,3)), \
                     patch.object(tr,'_read',side_effect=[[SimpleNamespace(text=value)] for value in
                                  ('实战锻炼','实战锻炼·'+number+'阶')]), \
-                    patch.object(tr,'_balance',return_value=135):
-                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3))
+                    patch.object(tr,'_balance',return_value=(135, 350)):
+                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3,energy_cap=350))
         anchors.clear()
         self.assertIsNone(tr.recognize(image,self.task,hit).point)
 
@@ -719,6 +727,73 @@ class TrainingRunTest(unittest.TestCase):
         self.task.config[tr.RATE] = tr.SINGLE
         self.play(self.first, 'switch_rate')
         self.assertNotIn('training_confirm', self.moves)
+
+    def settlement(self, *badges, marks=('done', 'got', 'exit')):
+        def hit(name, x, y, r, b, threshold):
+            if name == 'training_double':
+                self.assertEqual(threshold, .84)
+                return next(((u, v) for u, v in badges if x <= u < r and y <= v < b), None)
+            if name.removeprefix('training_') in marks:
+                return (708, 988) if name == 'training_exit' else (960, 242)
+
+        return tr.recognize(None, self.task, hit)
+
+    def test_settlement_badge_only_at_first_goods_in_either_layout(self):
+        single = tr.Scene('result', (708, 988))
+        double = tr.replace(single, double_badge=True)
+        self.assertEqual(self.settlement(), single)
+        for y in (452, 535):
+            with self.subTest(y=y):
+                self.assertEqual(self.settlement((628, y), (776, y)), double)
+                self.assertEqual(self.settlement((776, y)), single)
+        self.assertEqual(self.settlement((628, 493)), single)
+        self.assertEqual(self.settlement((628, 452), (628, 535)), tr.Scene())
+
+    def test_double_waits_for_late_one_row_badge(self):
+        receipt = tr.TrainingReceipt()
+        frames = iter([self.settlement(), self.settlement((776, 535)), self.settlement((776, 535)),
+                       self.settlement((628, 535)), self.settlement((628, 535))])
+
+        def sample(view):
+            if receipt.verified:
+                return view
+            self.assertTrue(self.journal.has_pending())
+            frame = next(frames, None)
+            self.assertIsNotNone(frame)
+            return frame
+
+        self.play(self.first, initial='double', receipt=receipt, result_sample=sample)
+        self.assertTrue(receipt.verified and receipt.exited)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(list(frames), [])
+
+    def test_single_refuses_one_row_double_badge(self):
+        self.task.config[tr.RATE] = tr.SINGLE
+        with self.assertRaisesRegex(RuntimeError, '双倍标记'):
+            self.play(self.first, result_sample=lambda view: self.settlement((628, 535)))
+        self.assertTrue(self.journal.has_pending())
+        self.assertNotIn('training_result', self.moves)
+
+    def test_settlement_720_needs_three_local_words_and_uses_exit_position(self):
+        from src import resolution
+        labels = {(960, 242): '历练成功', (959, 285): '获得', (706, 988): '退出历练'}
+
+        def read(task, frame, box):
+            x, y, r, b = box
+            return [SimpleNamespace(text=text, x=u/1920, y=v/1080)
+                    for (u, v), text in labels.items() if x <= u < r and y <= v < b]
+
+        with patch.object(resolution, '_LAST_SOURCE', [(1280, 720)]), patch.object(tr, '_read', read):
+            self.assertEqual(self.settlement((628, 535), marks=()),
+                             tr.Scene('result', (706, 988), double_badge=True))
+            self.assertEqual(self.settlement(marks=('done', 'exit')), tr.Scene('result', (708, 988)))
+            for point in list(labels):
+                with self.subTest(missing=labels[point]):
+                    word = labels.pop(point)
+                    self.assertEqual(self.settlement(marks=()), tr.Scene())
+                    labels[point] = word
+            labels[710, 988] = '退出历练'
+            self.assertEqual(self.settlement(marks=()), tr.Scene())
 
     def test_settlement_flicker_requires_two_new_result_frames_before_exit(self):
         receipt = tr.TrainingReceipt()
@@ -788,10 +863,11 @@ class TrainingRunTest(unittest.TestCase):
 
         def inspect(price):
             text = ([SimpleNamespace(text=price)], [SimpleNamespace(text='x60获取2倍奖励')])
-            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=30):
+            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=(30, 240)):
                 return tr.recognize(frame, self.task, hit, in_run=True)
 
         self.assertEqual(inspect('x30获取奖励').page, 'single')
+        self.assertEqual(inspect('x30获取奖励').energy_cap, 240)
         self.assertEqual(inspect('x60获取奖励').page, 'unknown')
         frame[606:617, 1309:1320] = 200
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')

@@ -96,8 +96,8 @@ class CoffeeClaimTest(unittest.TestCase):
     def setUp(self):
         from src.daily_flow.modules.coffee_reward import Reward, claim_once
         self.claim = claim_once
-        self.ready = Reward('ready', 260, 20, (1298, 988), 0)
-        self.paid = Reward('paid', 240, 0, None, 20000)
+        self.ready = Reward('ready', 260, 300, 20, (1298, 988), 0)
+        self.paid = Reward('paid', 240, 300, 0, None, 20000)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.journal = ActionJournal(Path(temp.name)/'daily.json', Path(temp.name)/'estate.txt').coffee_reward()
@@ -134,6 +134,17 @@ class CoffeeClaimTest(unittest.TestCase):
             self.assertEqual(self.run_claim(self.ready, self.ready, invalid), 0)
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
+
+    def test_cap_change_blocks_the_click_or_keeps_the_record(self):
+        before = replace(self.ready, energy=405, cap=350)
+        after = replace(self.paid, energy=385, cap=350)
+        self.assertEqual(self.run_claim(*[before, replace(before, cap=300), before]*6), 0)
+        self.native.click_client.assert_not_called()
+        self.assertEqual(self.run_claim(before, before, before, after, after), 20)
+        self.assertEqual(str(self.task._coffee_last_energy), '385/350')
+        with self.assertRaisesRegex(RuntimeError, '结果不明'):
+            self.run_claim(before, before, before, replace(after, cap=300), after, after)
+        self.assertTrue(self.journal.has_pending())
 
     def test_multiple_claims_need_a_new_ready_screen_and_budget(self):
         self.task.config = {'领取次数': 2, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0}

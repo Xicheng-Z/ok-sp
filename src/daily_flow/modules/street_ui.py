@@ -7,6 +7,7 @@ import re
 
 import numpy as np
 
+from src.daily_flow.idle_balance import parse_balance
 from src.daily_flow.modules.map_travel import panel_open
 from src.daily_flow.modules.reward_types import MENU
 from src.daily_flow.key_vision import f_prompt
@@ -93,8 +94,9 @@ def onward(frame, task, here):
 
 def balance(frame, task, area=BALANCE_AREA):
     """城中动向页（或领奖窗口）上的空闲行程；读不到为 None。"""
-    found = [int(m[1]) for text, _ in read(frame, task, area) if (m := re.fullmatch(r'(\d{1,3})/300\D?', text))]
-    return found[0] if len(found) == 1 else None
+    # 旁边的「+」有时连着读进来，有时读成别的字。多出一个带数字的词就不算读准。
+    words = [text for text, _ in read(frame, task, area) if re.search(r'\d', text)]
+    return parse_balance(re.sub(r'\D$', '', words[0])) if len(words) == 1 else None
 
 
 def spot(frame, task):

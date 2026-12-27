@@ -4,7 +4,7 @@ from itertools import count
 from time import monotonic
 import re
 from types import SimpleNamespace
-from src.resolution import supported_size
+from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
@@ -28,7 +28,7 @@ from src.daily_flow.modules.training_entry import ALLOW, RATE, SINGLE, DOUBLE, T
 RUNS = '连续挑战上限（场）'
 BUDGET = '本轮精力预算（0仅单场）'  # 已保存配置的键名，不改
 RESERVE = '预留精力（0不预留）'
-RESERVE_MAX = 240  # 历练余额读数的分母
+RESERVE_MAX = 240  # 预留设置的取值范围
 NEEDS = tuple('training_'+key for key in (
     'heading', 'prep', 'book', 'go', 'target', 'exercise', 'route', 'map', 'travel',
     'clear1', 'reward_f', 'portal1', 'portal2',
@@ -121,6 +121,7 @@ class TrainingReceipt:
     # 已核验的场次后，因预算、预计余额或预留不足而正常停止（不是异常）。只记在首场回执上。
     limit_reached: bool = field(default=False, compare=False)
     shared_stop: str = field(default='', compare=False)
+    energy_cap: int | None = None
     # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
@@ -157,8 +158,9 @@ def configure(task, *, daily=False):
     task.default_config[energy_refill.LIMIT] = 0
     task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
     if daily:
-        task.default_config[training_options.AUTO] = False
-        task.config_type[training_options.AUTO] = {'sub_configs': {True: [TARGET, ALLOW]}}
+        task.default_config.update({training_options.AUTO: False, training_options.GOAL: True, training_options.ONLY: True})
+        task.config_type[training_options.AUTO] = {'sub_configs': {True: [training_options.GOAL, TARGET, ALLOW]}}
+        task.config_type[training_options.GOAL] = {'sub_configs': {True: [training_options.ONLY]}}
     descriptions = {
         RATE: '单倍 30 精力/场，双倍 60 精力/场。',
         RESERVE: '领奖后至少保留的精力，0 不预留。',
@@ -172,6 +174,8 @@ def configure(task, *, daily=False):
     if daily:
         descriptions.update({
             training_options.AUTO: '开启后选择副本；消耗精力需另行授权。',
+            training_options.GOAL: '整轮打培养目标里第一个能直达的副本。关闭或没有可打目标时用手选副本。',
+            training_options.ONLY: '只看当前危情等级所需材料，关闭看全部。同步修改游戏内设置，结束后不改回。',
             ALLOW: '关闭时不消耗精力。',
             BUDGET: '本轮最多消耗的精力，含首场。',
         })
@@ -398,7 +402,8 @@ def estimate(config, *, daily=False):
     target = training_options.selected(config, daily=daily)
     if daily and target == OFF:
         return CostEstimate(reason='历练未启用')
-    if target not in TARGETS:
+    goal = daily and config.get(training_options.GOAL) is True and config.get(training_options.AUTO) is True
+    if target not in TARGETS and not (goal and target is None):
         return CostEstimate(reason='重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '未选择可执行的分类和副本')
     if config.get(ALLOW) is not True:
         return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）')
@@ -415,8 +420,9 @@ def estimate(config, *, daily=False):
     if not rounds:
         return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
                             reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
-    return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
-                        reserve=policy.reserve, daily=daily)
+    estimate = CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
+                            reserve=policy.reserve, daily=daily)
+    return replace(estimate, summary='按培养目标 · ' + estimate.text()) if goal else estimate
 
 
 def locked_detail(frame, hit):
@@ -445,10 +451,10 @@ def _difficulty(frame, task, hit, target, enter):
     expected = target+'·'+'一二三四五六'[selected-1]+'阶'
     if text((1432,88,1720,157)) != expected:
         return Scene()
-    energy = _balance(task,frame,1623)
+    energy, cap = _balance(task,frame,1623)
     if selected != highest:
-        return Scene('difficulty',level_point(highest),energy,highest)
-    return Scene('enter',enter,energy,highest)
+        return Scene('difficulty',level_point(highest),energy,highest,energy_cap=cap)
+    return Scene('enter',enter,energy,highest,energy_cap=cap)
 
 
 def _entry_fee_ocr(frame, task):
@@ -530,14 +536,27 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
 
+    def result_text(text, box):
+        if source_size() != (1280, 720):
+            return None
+        words = _read(task, frame, box)
+        if len(words) == 1 and words[0].text == text:
+            return round(words[0].x*1920), round(words[0].y*1080)
+
     unknown = Scene()
     if target not in TARGETS:
         return unknown
-    if mark('done', 838,185,1090,296,.84):
-        leave = mark('exit', 601,936,809,1037,.83)
-        if leave and mark('got', 895,253,1033,333):
+    # 720p 放大后字形会变。标题只读到「获得」上方，退出位置取实读文字中心。
+    if mark('done', 838,185,1090,296,.84) or result_text('历练成功', (850,206,1070,268)):
+        leave = mark('exit', 601,936,809,1037,.83) or result_text('退出历练', (601,936,809,1037))
+        if leave and (mark('got', 895,253,1033,333) or result_text('获得', (895,253,1033,333))):
+            # 只找首件物品的角标。两种排布同时命中时不能确认倍率。
+            two_rows = mark('double', 575,410,687,492,.84)
+            one_row = mark('double', 575,494,687,576,.84)
+            if two_rows and one_row:
+                return unknown
             retry_point, label_cost = _retry_cta(frame, task) if in_run else (None, None)
-            return Scene('result', leave, double_badge=bool(mark('double', 575,410,687,492,.84)),
+            return Scene('result', leave, double_badge=bool(two_rows or one_row),
                          retry_point=retry_point, retry_label_cost=label_cost)
         return unknown
     if mark('payout', 438,246,701,351):
@@ -549,7 +568,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
                  for roi in ((761,451,941,508),(763,585,1013,640))]
         if texts != [('x30获取奖励',),('x60获取2倍奖励',)]:
             return unknown
-        energy = _balance(task, frame, 1742)
+        energy, cap = _balance(task, frame, 1742)
         if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
             return unknown
         def radio(key, y):
@@ -562,9 +581,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         def dots(y):
             return (frame[y-5:y+6, 1309:1320, :3].min(axis=2) > 93).sum()
         if one and not two and empty2 and not empty1 and dots(477) >= 45 and dots(611) < 10:
-            return Scene('single', confirm, energy, alternate=empty2)
+            return Scene('single', confirm, energy, alternate=empty2, energy_cap=cap)
         if two and not one and empty1 and not empty2 and dots(611) >= 45 and dots(477) < 10:
-            return Scene('double', confirm, energy, alternate=empty1)
+            return Scene('double', confirm, energy, alternate=empty1, energy_cap=cap)
         return unknown
 
     if hit('combat_clock',870,140,999,214,.74):
@@ -684,6 +703,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if limit == 60 and not view.double_badge:
                     view = Scene()
             if view.page in accepted and _same_view(last, view):
+                if view.energy is not None:
+                    if receipt.energy_cap is not None and receipt.energy_cap != view.energy_cap:
+                        raise TrainingSkip('精力上限前后不一致，已停止历练')
+                    receipt.energy_cap = view.energy_cap
                 return view
             stable_world = ((view.page in (search_pages if search_fallback else {'reward_world'})
                              or (search_fallback and view.page == search_edge))
@@ -1698,7 +1721,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
             raise RuntimeError('共享精力预算已变化，已停止历练')
         chosen_target = chosen() if chosen else training_options.selected(task.config, daily=direct_only)
-        if not explicit and chosen_target != target:
+        if (chosen or not explicit) and chosen_target != target:
             raise RuntimeError('历练目标已变化，本轮停止')
         if (cost(task) != original_rate or authorized(task) != original_allow
                 or explicit and plan_settings() != original_plan):
@@ -1864,8 +1887,10 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 prepare(task, native, lease, journal, sample, guard)
                 reentered = True
             current = receipt if index == 0 and receipt is not None else TrainingReceipt()
-            if index and receipt is not None:
-                receipt.later_rounds.append(current)
+            if index:
+                current.energy_cap = played[-1].energy_cap
+                if receipt is not None:
+                    receipt.later_rounds.append(current)
             played.append(current)
             on_entry = (lambda balance, confirmed, paid=index: show_effective(balance, confirmed, paid)) if policy.reserve else None
             # 全部消耗按本场可能领取的最高倍率授权。次数消耗和旧预算只减去已核验的费用。

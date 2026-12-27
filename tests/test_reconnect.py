@@ -10,7 +10,7 @@ import numpy as np
 
 from src.daily_flow import activities, failure
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import coffee
+from src.daily_flow.modules import coffee, vine_wait
 from src.daily_flow.reconnect import is_reconnecting
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from src.resolution import normalize_frame
@@ -193,7 +193,7 @@ class NetworkTests(unittest.TestCase):
                         when = lambda: g.screen == 'shop' and {
                             '商店': g.reads == 0, '购买后': bool(g.sales),
                             '下一回合': g.native.point is not None}[phase]
-                        with self.interrupt_read(g, when, duration):
+                        with self.interrupt_read(g, when, duration), patch.object(vine_wait, 'monotonic', new=lambda: g.now):
                             self.assertIn('确认提示', g.run())
                         self.assertEqual([key for _, key in g.inputs],
                                          ['activity_round', 'vine_upgrade', 'activity_shop', 'activity_round'])
@@ -212,6 +212,32 @@ class NetworkTests(unittest.TestCase):
                         self.assertIn('已核验领取 1/1', g.result)
                         self.assertFalse(journal.for_module('vine').has_pending())
                     self.assertEqual([msg for _, msg in g.infos].count(WAIT), 1)
+
+    def test_reconnect_during_unsteady_reward_restarts_the_comparison(self):
+        from src.daily_flow.modules import vine_reward
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            journal = ActionJournal(root/'pending.json', root/'estate.txt')
+            game = Settlement(journal, [*START, preview('1/8', '消耗:5'), received(235)], **PAY)
+            read = vine_reward.read_reward
+            checks = []
+
+            def reward(frame, task, hit, **kwargs):
+                if kwargs.get('why') is not None and game.native.point is None:
+                    checks.append(len(game.claims))
+                    if len(checks) == 2:
+                        kwargs['why'].append('unstable')
+                        return None
+                return read(frame, task, hit, **kwargs)
+
+            with self.interrupt_read(game, lambda: len(checks) == 3, 8), \
+                    patch.object(vine_reward, 'read_reward', new=reward):
+                game.play()
+            self.assertIn(('网络', '已恢复，重新核对画面'), game.infos)
+            self.assertEqual(checks, [1]*4 + [2]*3)
+            self.assertEqual(game.keys, START + ['vine_claim'])
+            self.assertIn('已核验领取 1/1', game.result)
+            self.assertFalse(journal.for_module('vine').has_pending())
 
     def test_timeout_after_claim_keeps_the_record(self):
         with TemporaryDirectory() as folder:

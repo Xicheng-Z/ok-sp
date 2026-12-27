@@ -535,6 +535,33 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
     def _journal(self):
         return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
 
+    def test_goal_checkpoint_names_the_choice_before_entry_and_afterwards(self):
+        from src.daily_flow.modules import daily_training as daily, training_goal as goal, training_run as tr
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '自动历练': True, goal.GOAL: True, tr.ALLOW: True})
+        store = CheckpointStore(self.tmp / 'daily-resume.json')
+        titles = []
+
+        def train(*args, target, receipt, **kwargs):
+            titles.append(store.load().items[0].title)
+            receipt.verified = receipt.submitted = receipt.exited = True
+            return '已核验'
+
+        def prepare(*args):
+            task._daily_simple_confirmed = True
+
+        with patch.object(task, 'prepare_daily', prepare), patch.object(daily.battle_mode, 'available', return_value=True), \
+                patch.object(goal, 'choose', return_value='纯化实验'), patch.object(tr, 'run_training', train), \
+                patch.object(daily, '_back_in_world', return_value=True):
+            task.run()
+        saved = store.load()
+        preview = preview_resume(saved, current_cycle_key=saved.cycle_key, current_account_digest=saved.account_digest,
+                                 current_config_digest=saved.config_digest, journal=self._journal())
+        self.assertEqual(titles, ['历练 · 按培养目标 · 纯化实验'])
+        self.assertEqual(preview.done[0].title, titles[0])
+        self.assertEqual(task.daily_report.modules[0].title, titles[0])
+        self.assertIn('纯化实验', daily_order.progress(task)['自动历练'][1])
+
     def test_daily_gifts_use_only_their_own_purchase_limit_and_reserve(self):
         from src.daily_flow.modules import gift, gift_plan as rules, gift_ui as ui
 
@@ -597,7 +624,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(CombatTask, 'ActionJournal', self._journal))
         self.enterContext(patch.object(reward, 'popup', lambda frame, task: 'energy' in frame))
         self.enterContext(patch.object(reward, '_text', lambda frame, task, box: frame.get(box, '')))
-        self.enterContext(patch.object(reward, 'energy', lambda frame, task: 180 if 'energy' in frame else None))
+        self.enterContext(patch.object(reward, 'energy', lambda frame, task: reward.parse_balance(frame.get('energy', ''))))
         hotel.sleep = MagicMock()
         clicks, costs = [], []
 
@@ -663,8 +690,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         def first(extra):
             extras.notify_started(extra)
-            ready = coffee.Reward('ready', 100, 20, (1298, 990), 0)
-            paid = coffee.Reward('paid', 80, 0, None, 20000)
+            ready = coffee.Reward('ready', 100, 300, 20, (1298, 990), 0)
+            paid = coffee.Reward('paid', 80, 300, 0, None, 20000)
             read = MagicMock(side_effect=[ready]*3 + [paid]*2)
             coffee.claim_once(extra, native, lease, self._journal(), read, task.check_runtime, 20)
             extra.outcome = ending(Kind.FINISHED)
@@ -673,7 +700,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             raise FinishedException()
 
         def second(extra):
-            paid = vine.Reward('paid', '竞秘胜利', 70, shares=2)
+            paid = vine.Reward('paid', '竞秘胜利', 70, 300, shares=2)
             read = MagicMock(side_effect=[preview(3)]*3 + [preview(2)]*2 + [paid]*2)
             vine.claim_once(extra, native, lease, self._journal().for_module('vine'),
                             read, task.check_runtime, 15)
