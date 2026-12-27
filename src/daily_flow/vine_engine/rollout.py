@@ -1,4 +1,4 @@
-# silverpalace-auto/rollout.py @ cb9afc49b2a3a82a46810cbf821d21b014a68244
+# silverpalace-auto/rollout.py @ cb9afc49b2a3a82a46810cbf821d21b014a68244，本地补充低位 A（参照 7cd3ef67f7c02a5281394c2884bd3b68eac5b937）
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 """Shared deterministic multi-play search, independent of simulator and GUI."""
 from collections import Counter, defaultdict
@@ -47,6 +47,12 @@ def proposals(hand, owned):
         run = high[start:start+5]
         if advise.RANKS.index(run[0][0])-advise.RANKS.index(run[-1][0]) <= (8 if '跳跃' in owned else 4):
             yield tuple(run)
+    # 手牌按点数从大到小排，低位顺子要把最前的 A 和末尾四种点数合起来。
+    if 'A' in ranks and len(high) >= 5:
+        low = [-1] + [advise.RANKS.index(c[0]) for c in reversed(high[-4:])]
+        step = 2 if '跳跃' in owned else 1
+        if all(b-a <= step for a,b in zip(low, low[1:])):
+            yield (high[0], *high[-4:])
 
 
 def gain(result):
@@ -110,7 +116,8 @@ def kicker_moves(cards, st, choices, base):
     def potential(move):
         left = [c for i,c in enumerate(cards,1) if i not in move['位置']]
         ranks, suits = groups(left, '同盟' in owned)
-        run = max(sum(r in ranks for r in advise.RANKS[i:i+5]) for i in range(9))
+        runs = ('A2345', *(advise.RANKS[i:i+5] for i in range(9)))
+        run = max(sum(r in ranks for r in window) for window in runs)
         suit = max(map(len,suits.values()),default=0)
         pairs = sum(len(group)-1 for group in ranks.values())
         return (int(run>=4)+int(suit>=4), pairs, max(run,suit), sum(map(advise.val,left)))
