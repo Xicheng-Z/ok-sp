@@ -14,10 +14,13 @@ from src.daily_flow.journal_parse import ID, LONG_DIGITS
 
 WORLD, REWARD = 'world', 'reward'  # REWARD：盖住画面的奖励弹层
 UNKNOWN, NONE, SHOWN, RECEIVED = 'unknown', 'none', 'shown', 'received'  # 奖励证据
+LISTED = 'listed'  # reward_owner：物品列表不指明位置，按「操作后新出现」归属
 CONFIRM_FRAMES = 2  # 连续新帧数；发送前网关另取一张
 GONE_FRAMES = 4  # 消失须连续确认的新帧数，防止识别漏掉几帧，初值
 CONFIRM_BUDGET, VERIFY_BUDGET, INTERVAL = 12, 40, .15  # 初值，待录像校准
 STILL_PIXELS = 4  # 1920×1080 坐标下镜头不动时允许的识别抖动，初值
+REWARD_SECONDS = 3.  # 操作后这么久以内新出现的物品列表才算这次的
+VERIFY_SECONDS = 6.  # 核验总时限，与次数先到为准：等列表 3 秒，再留出最慢几次读取和一次复核
 EVIDENCE_SECONDS = 1.  # 发送前复读从取帧、识别到交给输入驱动的总时限，初值
 
 
@@ -26,6 +29,7 @@ class State(Enum):
     UNOPENED = 'unopened'
     OPENED = 'opened'
     RESTRICTED = 'restricted'
+    CHANGED = 'changed'  # 镜头没动，但和第一张不一样了；不说明是打开、消失还是被挡住
 
 
 @dataclass(frozen=True)
@@ -129,10 +133,17 @@ class _Track:
         return (elsewhere and self.absent(view)
                 and any(_near(box, self.first[self.index].box) for box in view.empty))
 
-    def gained(self, view):
+    def changed(self, view):
+        """目标不再是第一张的样子，提示也没了，其他箱子没变。还要有新出现的奖励才算打开。"""
+        return (view.clear and self.placed(view) and view.chests[self.index].state is State.CHANGED
+                and view.prompt is None and view.no_prompt is True)
+
+    def gained(self, view, fresh=False):
         """归到本目标的奖励证据。看不到目标时，须指明是它原来的位置。弹层上看不到地标，只作证据，不作结论。"""
         owner = view.reward_owner
-        if isinstance(owner, tuple):
+        if owner == LISTED:
+            ours = view.clear and fresh
+        elif isinstance(owner, tuple):
             ours = (view.clear or view.page == REWARD) and _near(owner, self.first[self.index].box)
         else:
             ours = view.clear and self.placed(view) and owner == self.index
@@ -233,24 +244,31 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
                              target_ok=lambda seen, boxes: bool(boxes)
                              and _verdict(seen, track.index, key) == 'ready').token
 
+    pressed, listed = gateway.clock(), None  # listed：第一次看到物品列表的时间
     opened = vanished = looked = False  # looked：连续读成已开，不要求镜头确认，只用来发现矛盾
     reward, hits = UNKNOWN, {}
     try:
         for _ in range(VERIFY_BUDGET):
+            if gateway.clock() - pressed > VERIFY_SECONDS:
+                break
             task.sleep(INTERVAL)
             view = look()
             back = track.back(view)
-            if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (vanished and back):
+            if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (vanished and back - {State.CHANGED}):
                 opened = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
                 break
             state = view.chests[track.index].state if view.clear and track.placed(view) else State.UNKNOWN
-            facts = state, track.gained(view), view.clear and track.gone(view), 'looked' if State.OPENED in back else None
+            if listed is None and view.reward_owner == LISTED:
+                listed = gateway.clock()
+            fresh = listed is not None and listed - pressed <= REWARD_SECONDS
+            facts = (state, track.gained(view, fresh), view.clear and track.gone(view), 'looked' if State.OPENED in back else None,
+                     'changed' if track.changed(view) else None)
             hits = {fact: hits.get(fact, 0) + 1 for fact in facts}
             for level in (SHOWN, RECEIVED):
                 if hits.get(level, 0) >= CONFIRM_FRAMES and reward != RECEIVED:
                     reward = level
             looked = looked or hits.get('looked', 0) >= CONFIRM_FRAMES
-            vanished = vanished or hits.get(True, 0) >= GONE_FRAMES
+            vanished = vanished or hits.get(True, 0) >= GONE_FRAMES or hits.get('changed', 0) >= CONFIRM_FRAMES
             opened = (opened or hits.get(State.OPENED, 0) >= CONFIRM_FRAMES
                       or vanished and reward in (SHOWN, RECEIVED))
             if opened and reward == RECEIVED and view.clear and (track.placed(view) or track.absent(view)):

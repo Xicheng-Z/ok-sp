@@ -347,7 +347,7 @@ class NotWiredTests(unittest.TestCase):
         def mentions(word):
             return {path.name for path in files if word in path.read_text(encoding='utf8')} - {word + '.py'}
         self.assertTrue(mentions('frame_gate'))  # 对照
-        self.assertEqual(mentions('chest_watch'), set())
+        self.assertEqual(mentions('chest_watch'), {'chest_view.py'})
 
 
 if __name__ == '__main__':
