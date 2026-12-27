@@ -5,6 +5,7 @@ import re
 
 from src.daily_flow.checkpoint_identity import account_mark, local_cycle
 from src.daily_flow.journal import archive_checked_record
+from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import uid
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.reward_types import (
@@ -17,6 +18,8 @@ from src.daily_flow.modules.roam_reader import (
     recheck_reason, ReceiptWatch,
 )
 from src.daily_flow.modules.reward_cycle import RewardModule
+
+UNREAD = 'roam_unread'  # 标题已确认，读数不清
 
 
 class RoamModule(RewardModule):
@@ -65,19 +68,21 @@ class RoamModule(RewardModule):
             return keep('不是同一个游戏日，或正处在 04:00 至 05:00')
 
         review = RoamReview(self.profile)
-        result = review.run(task, lease, gateway, keep_menu=True)
-        if INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked or not (result.returned_home or result.returned_menu):
-            keep(f'核对中途停止（{result.note}）')
-            raise RuntimeError('核对足迹旧记录时停止')  # 总调度据此不再继续后面的项目
+        result = review.run(task, lease, gateway)
+        reason = result.note
+        if review.opened and not result.returned_home or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
+            if not self._go_home(task, lease, gateway):
+                keep(f'核对中途停止，没有确认回到大世界（{reason}）')
+                raise RuntimeError('核对足迹旧记录时停止')  # 总调度据此不再继续后面的项目
+            return keep(f'没有读清漫游页，已退回大世界（{reason}）')
         if review.seen is None:
-            return keep(f'没有读清漫游页（{result.note}）')
-        now_total, _, gifts, now_done = review.seen
-        if len(review.frames) != 2 or any(account_mark(journal, uid(frame, task)) != match['account']
-                                          for frame in review.frames):
+            return keep(f'没有读清漫游页（{reason}）')
+        now_total, _, _, now_done = review.seen
+        if any(account_mark(journal, uid(frame, task)) != match['account'] for frame in review.frames):
             return keep('账号不同或没读清')
         if not same_day():
             return keep('核对时换了游戏日')
-        if now_total < total or not done <= set(now_done) or (tier in now_done) == (tier in gifts):
+        if now_total < total or not done <= set(now_done):
             return keep('页面上的足迹或档位和记录对不上')
         claimed = tier in now_done
         archive_checked_record(
@@ -85,9 +90,22 @@ class RoamModule(RewardModule):
             basis=f'同一账号，游戏日 {match["day"]}，重新打开漫游页，连续两张新画面显示 {tier} 档'
                   + ('已领取' if claimed else '仍可领取'),
             note='已核对这一档的状态，不区分是助手还是玩家领的，不计入本轮已核验次数。' if claimed else
-                 '上次没有领到。本轮重新读取页面后，按正常流程决定是否领取。')
-        add_note(f'足迹 {tier} 档的旧记录已核对：' + ('已领取。' if claimed else '上次没有领到，仍可领取。'))
+                 '现在仍可领取，按上次没有领到处理。本轮重新读取页面后，按正常流程决定是否领取。')
+        add_note(f'足迹 {tier} 档的旧记录已核对：' + ('已领取。' if claimed else '现在仍可领取，按上次没有领到处理。'))
         return True
+
+    def _go_home(self, task, lease, gateway):
+        """核对没做成时只退出、不再读数。F10、接管、窗口没恢复或认不出页面时返回 False。"""
+        if INTERRUPTIONS.blocked and not INTERRUPTIONS.hard_stop:
+            wait = getattr(task, 'wait_window_ready', None)
+            if not callable(wait) or not wait(lease, gateway):
+                return False
+            if not INTERRUPTIONS.hard_stop:
+                INTERRUPTIONS.clear()
+        if INTERRUPTIONS.hard_stop:
+            return False
+        # 途中再失焦或被接管时不算退回，见 _roam_paged。
+        return RoamLeave(self.profile).run(task, lease, gateway).returned_home is True
 
 
 EFFECT = re.compile(r'足迹礼盒 (?P<tier>\d{2,3}) 档，足迹 (?P<total>\d{2,3})，已领 (?P<done>无|\d{2,3}(?:/\d{2,3})*)，'
@@ -95,8 +113,9 @@ EFFECT = re.compile(r'足迹礼盒 (?P<tier>\d{2,3}) 档，足迹 (?P<total>\d{2
 
 
 class RoamReview(RoamModule):
-    """只读核对用：打开漫游页，记下连续两张一致的画面，再退回主菜单。不领取。"""
-    seen = None
+    """只读核对用：打开漫游页，记下连续两张一致的画面，再退回大世界。不领取。"""
+    seen, opened = None, False
+    _roam_paged = True  # 失焦或被接管后，收尾也不按 Esc
 
     def execute(self, task, lease, gateway, driver, read, **options):
         self.frames = deque(maxlen=2)
@@ -109,6 +128,7 @@ class RoamReview(RoamModule):
         return super().execute(task, lease, gateway, driver, look, **options)
 
     def collect(self, current, counts, goto, move, claim):
+        self.opened = True
         # 上次停在漫游页时先退出，只认重新打开后的读数。
         if current.page in self.resume_pages:
             current = goto(current, ESC, {MENU, HOME})
@@ -121,3 +141,37 @@ class RoamReview(RoamModule):
             current = goto(current, 'roam_tab', {ROAM})
         self.seen = current.payload[:4]
         return goto(current, ESC, {MENU, HOME}), '', True
+
+
+class LeaveReader:
+    """只认漫游或历练页签的标题，读数不清也能退出。标题变暗或有弹窗按钮说明上面盖着东西，不认。"""
+    HEADERS = {'roam': (290, 191, 497, 281), 'todo_training': (26, 24, 222, 110)}
+
+    def __init__(self, mode):
+        pass
+
+    @staticmethod
+    def overlay_title(frame, task):
+        return False
+
+    def __call__(self, frame, task, hit, home, menu, label):
+        if home or menu or label:
+            return None
+        for name, area in self.HEADERS.items():
+            if point := hit(name, *area):
+                mark = task.executor.feature_set.feature_dict['sp_auto_' + name].mat
+                (h, w), (x, y) = mark.shape[:2], point
+                shown = frame[max(0, y-h//2):y+h//2, max(0, x-w//2):x+w//2, :3]
+                covered = shown.mean() < mark.mean() * .85 or dialog_buttons(frame)
+                return Snapshot() if covered else page(UNREAD)
+        return None
+
+
+class RoamLeave(RoamModule):
+    """只从已确认的漫游页或主菜单退回大世界，最多按两次 Esc。"""
+    resume_pages = frozenset({UNREAD})
+    page_reader = LeaveReader
+    _roam_paged = True
+
+    def collect(self, current, counts, goto, move, claim):
+        return goto(current, ESC, {MENU, HOME}) if current.page == UNREAD else current, '', True

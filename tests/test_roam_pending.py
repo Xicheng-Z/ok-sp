@@ -20,7 +20,7 @@ except ImportError:
     np = None
 from src.daily_flow.daily_plan import TIERS
 from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal
-from src.daily_flow.modules import roam
+from src.daily_flow.modules import pc_ui, roam
 from src.daily_flow.modules.pc_page import page
 from src.daily_flow.modules.reward_types import (
     CLOSE, ESC, HOME, MENU, OVERLAY, PC, ROAM, TODO_TRAINING, Snapshot, Target,
@@ -46,15 +46,18 @@ class Game:
         self.total, self.done, self.uid = total, set(done), uid
         self.page, self.landing, self.rows = HOME, ROAM, ()
         self.sent, self.shots, self.uids = [], 0, []
+        self.unreadable = self.covered = self.recovers = False
         self.on_shot = self.on_click = lambda *_: None
 
-    def view(self):
+    def view(self, mode='roam'):
+        if self.page == ROAM and self.unreadable:
+            return Snapshot()
         if self.page == MENU:
-            return page(MENU, (Target('roam_entry', (559, 481)),))
+            return page(MENU, (Target('roam_entry', (559, 481)) if mode == 'roam' else Target('pass_entry', (1466, 460)),))
         if self.page == OVERLAY:
             return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),))
         if self.page == TODO_TRAINING:
-            return page(TODO_TRAINING, (Target('roam_tab', (380, 240)),))
+            return Snapshot() if self.unreadable else page(TODO_TRAINING, (Target('roam_tab', (380, 240)),))
         if self.page != ROAM:
             return page(self.page) if self.page == HOME else Snapshot()
         levels = sorted((t for t in TIERS if t <= self.total), reverse=True)
@@ -68,6 +71,13 @@ class Game:
             raise AssertionError('只能从漫游页的画面读账号')
         return self.uids.pop(0) if self.uids else self.uid
 
+    def hit(self, frame, features, spec, *_, **__):
+        """退出时走真的 read_pc，只替换模板匹配。"""
+        shown = {HOME: ('hud_h', 'hud_tab', 'hud_esc'), MENU: ('menu_anchor', 'pass_entry', 'roam_entry'),
+                 ROAM: ('roam',), TODO_TRAINING: ('todo_training',)}.get(self.page, ())
+        if spec.name[len('sp_auto_'):] in shown:
+            return {'sp_auto_roam_entry': (559, 481), 'sp_auto_todo_training': (120, 66)}.get(spec.name, (393, 236))
+
     def press(self, key):
         self.sent.append(key)
         self.on_click(key)
@@ -77,6 +87,8 @@ class Game:
             self.page = self.landing
         elif key == 'roam_tab':
             self.page = ROAM
+        elif key == 'pass_entry':
+            self.page = 'pass'
         elif key == 'footprint_claim':
             self.done.add(max(t for t in TIERS if t <= self.total and t not in self.done))
             self.page = OVERLAY
@@ -115,7 +127,8 @@ class Executor:
         self.game, self._last_frame_time = game, 0
         self.interaction = SimpleNamespace(foreground_input=lambda: native)
         self.method = SimpleNamespace(hwnd_window=native.hwnd_window)
-        self.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True)
+        self.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True, feature_dict={
+            f'sp_auto_{name}': SimpleNamespace(mat=np.full((40, 120, 3), 200, np.uint8)) for name in ('roam', 'todo_training')})
         self.exit_event, self.check_enabled = SimpleNamespace(is_set=lambda: False), lambda: None
 
     def next_frame(self):
@@ -124,6 +137,8 @@ class Executor:
         self._last_frame_time += 1
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[0, 0] = self.game.page == ROAM
+        if self.game.page in (ROAM, TODO_TRAINING):
+            frame[24:281, 26:497] = 100 if self.game.covered else 200
         return frame
 
 
@@ -134,17 +149,26 @@ def play(game, folder, now=lambda: NOW, **config):
     task.config = {key: False if type(value) is bool else value for key, value in task.config.items()}
     task.config.update({'自动执行授权': True, '城中漫游/足迹': True, **config})
     task.show_results = Mock()
+    task.wait_window_ready = lambda *_: game.recovers
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda *_: now()
     entry = {'ActionJournal': lambda: ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt'),
              'load_local_profiles': lambda: {k: Profile(execution_scope=PC) for k in ('roam', 'detective')}}
+    real = pc_ui.read_pc
+
+    def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
+        if read_page:
+            return real(frame, task, features, mode, read_page=read_page)
+        return game.view(mode)
     INTERRUPTIONS.clear()
     with patch.dict(type(task).run.__globals__, entry), patch.object(roam, 'datetime', clock, create=True), \
             patch('src.daily_flow.journal._now', lambda: now().isoformat(timespec='seconds')), \
             patch('src.daily_flow.daily_checkpoint_runtime.DEFAULT_CHECKPOINT_PATH', folder.parent / 'resume.json'), \
             patch('src.daily_flow.battle_mode.ensure_simple'), \
             patch('src.daily_flow.mode_prompt.next_frame', lambda task, take: take()), \
-            patch('src.daily_flow.modules.pc_ui.read_pc', lambda *_, **__: game.view()), \
+            patch.object(pc_ui, 'read_pc', read_pc), \
+            patch.object(pc_ui, 'unique_hit', game.hit), patch.object(pc_ui, 'hud_key', lambda *_: None), \
+            patch.object(pc_ui, '_estate_home', lambda *_: False), \
             patch.object(roam, 'uid', lambda frame, _: game.read_uid(frame), create=True):
         task.run()
     return task.show_results.call_args.args[0]
@@ -199,7 +223,7 @@ class RoamPendingTests(Fixture):
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(self.archived(), [])
         self.assertEqual(game.claims, 0)
-        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC] if opened else [])
+        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC] if opened else [])
         self.assertIn(reason, '\n'.join(report.notes))
         self.assertIn('记录保留', '\n'.join(report.notes))
 
@@ -208,7 +232,7 @@ class RoamPendingTests(Fixture):
         report = self.play(game)
         self.settled(raw, '60 档已领取')
         self.assertEqual(game.claims, 0)
-        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, 'roam_entry', ESC])   # 最后停在主菜单
+        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC, ESC, 'roam_entry', ESC])   # 最后停在主菜单
         self.assertFalse(report.pending)
         self.assertEqual((report.verified_count, report.modules[0].verified_actions), (0, 0))
         self.assertIn('足迹 60 档的旧记录已核对：已领取。', report.notes)
@@ -219,9 +243,11 @@ class RoamPendingTests(Fixture):
         game.on_click = lambda key: seen.append((key, self.path.exists()))
         report = self.play(game)
         self.settled(raw, '60 档仍可领取')
+        self.assertIn('现在仍可领取，按上次没有领到处理', '\n'.join(report.notes))
         self.assertEqual(game.claims, 1)
         # 核对期间原记录一直在。点礼盒时在的是本轮新写的那一笔。
-        self.assertEqual(seen, [(ESC, True), ('roam_entry', True), (ESC, True), ('roam_entry', False),
+        self.assertEqual(seen, [(ESC, True), ('roam_entry', True), (ESC, True), (ESC, True), (ESC, False),
+                                ('roam_entry', False),
                                 ('footprint_claim', True), (CLOSE, True), (ESC, False)])
         self.assertEqual((report.pending, report.verified_count), (False, 1))
 
@@ -433,16 +459,108 @@ class RoamPendingTests(Fixture):
                     self.assertIn('核对中途停止', '\n'.join(report.notes))
                     self.path.unlink()
 
-    def test_page_that_never_settles_keeps_the_record(self):
+    def kept_and_went_on(self, report, game, raw):
+        self.assertTrue(report.pending)
+        self.assertEqual((self.path.read_bytes(), self.archived(), game.claims), (raw, [], 0))
+        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC, ESC, 'pass_entry'])
+        self.assertIn('已退回大世界', '\n'.join(report.notes))
+        self.assertEqual(set(report.locks), {RECORD})
+
+    def stopped(self, report, game, raw, sent):
+        self.assertTrue(report.pending)
+        self.assertTrue(report.round_stopped)
+        self.assertEqual((self.path.read_bytes(), self.archived()), (raw, []))
+        self.assertEqual(game.sent, sent)
+        self.assertIn('核对中途停止', '\n'.join(report.notes))
+
+    def test_unreadable_page_is_left_and_the_other_items_go_on(self):
+        game, raw = self.leave()
+        game.unreadable = True
+        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+
+    def test_unreadable_training_tab_is_left_too(self):
+        game, raw = self.leave()
+        game.landing, game.unreadable = TODO_TRAINING, True
+        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+
+    def test_header_seen_through_the_world_or_menu_is_not_a_page_to_leave(self):
+        reader = roam.LeaveReader('roam')
+        for shown in ((1, None, None), (None, 1, None), (None, None, 1)):
+            self.assertIsNone(reader(None, None, lambda *_: self.fail('不该再认标题'), *shown))
+
+    def test_flickering_numbers_are_left_and_the_other_items_go_on(self):
         game, raw = self.leave()
 
         def flicker(count):
             if game.page == ROAM:
                 game.total = 60 + count % 2
         game.on_shot = flicker
-        report = self.play(game)
-        self.assertTrue(report.pending)
-        self.assertEqual((self.path.read_bytes(), self.archived(), game.claims), (raw, [], 0))
+        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+
+    def test_unreadable_page_under_a_popup_gets_no_blind_key(self):
+        game, raw = self.leave()
+        game.unreadable = game.covered = True
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+        game = Game()
+        game.unreadable = True
+        with patch.object(roam, 'dialog_buttons', lambda _: True):
+            self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+
+    def test_unknown_page_without_a_menu_stops(self):
+        game, raw = self.leave()
+        game.landing = 'elsewhere'
+        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+
+    def test_entry_that_does_not_open_goes_home_from_the_menu(self):
+        game, raw = self.leave()
+        game.landing = MENU
+        report = self.play(game, 侦探行令=True)
+        self.assertEqual((self.path.read_bytes(), self.archived()), (raw, []))
+        self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC, 'pass_entry'])
+        self.assertFalse(report.modules[0].actions)
+
+    def test_f10_or_takeover_while_leaving_an_unreadable_page_stops(self):
+        for shown in (40, 61, 63):      # 还在等读数；开始认标题；按 Esc 前复读
+            with self.subTest(shown=shown):
+                game, raw = self.leave()
+                game.unreadable, seen = True, []
+
+                def stop(_):
+                    seen.append(game.page == ROAM)
+                    if sum(seen) == shown:
+                        raise hard_stop('按下 F10，停止本次前台操作')
+                game.on_shot = stop
+                game.recovers = True
+                self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+                self.assertEqual(sum(seen), shown)
+                self.path.unlink()
+
+    def test_focus_that_comes_back_leaves_the_page_and_goes_on(self):
+        for recovers in (True, False):
+            with self.subTest(recovers=recovers):
+                game, raw = self.leave()
+                game.recovers, lost = recovers, []
+
+                def lose(_):
+                    if game.page == ROAM and not lost:
+                        lost.append(1)
+                        raise blocked('窗口被遮挡')
+                game.on_shot = lose
+                report = self.play(game, 侦探行令=True)
+                if recovers:
+                    self.kept_and_went_on(report, game, raw)
+                else:
+                    self.stopped(report, game, raw, [ESC, 'roam_entry'])
+                self.path.unlink()
+
+    def test_start_page_not_recognised_is_only_skipped_as_before(self):
+        game, raw = self.leave()
+        game.page = 'elsewhere'
+        report = self.play(game, 侦探行令=True)
+        self.assertEqual((game.sent, self.path.read_bytes()), ([], raw))
+        self.assertNotIn('核对中途停止', '\n'.join(report.notes))
+        self.assertGreater(len(report.modules), 1)
+        self.assertNotIn('前序步骤停止', report.modules[1].note)
 
     def test_crash_while_archiving_never_loses_the_record(self):
         for step in ('copy_written', 'result_written', 'guard_written', 'moved', 'checked'):
