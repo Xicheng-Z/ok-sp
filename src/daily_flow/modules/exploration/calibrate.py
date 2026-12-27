@@ -26,14 +26,20 @@ SPLIT_CENTER = 2.5      # 两半画面分别测得的圆心、半径最多相差
 SPLIT_RADIUS = 3.0
 EDGE_CLEAR = 8          # 沿圆周 12 段中，至少几段能看清「圆内吻合、圆外不吻合」
 TEXTURE = 5.0           # 大地图灰度起伏低于它时视为没有纹理
+PIVOT_SECONDS = 2.0     # 相隔不超过它的两帧才用来求转动中心
+PIVOT_TURN = 10.0       # 且至少转过这么多度
+SPLIT_TURN = 45.0       # 相邻两帧转过这么多时，在中间再取一帧
+DENSE_SECONDS = 1.0     # 均匀抽取时平均相隔不超过它，就不必另外细分
+GAP_MISSES = 3          # 一段间隔里有这么多帧对不上，就不再优先补
 PIVOT_GAP = 3.0         # 转动中心与圆心最多相差几个像素
 AGREE_MIN = 0.25        # 小地图内的吻合程度下限
 TURN_SEEN = 20.0        # 上方方向变化超过它才算地图在转
 STILL = 2.0             # 上方始终在正北的允许偏差
 WINDOW = 9
 ONE_ZOOM = '录像中小地图的缩放变了：请保持同一个缩放重录，或用 --start、--end 只选一段'
-NO_TURN = ('没有看到地图转动：请站着不动把镜头慢慢转一整圈，再让角色往回跑几秒。'
-           '若确知不转，也没有改过缩放，请用未确认的圆，在 run 里不加 --rotates 自行指定')
+TURN_MORE = ('请站着不动，用约 8 秒把镜头慢慢转一整圈；再按住 W 跑约 6 秒，松开；'
+             '然后依次轻点 D、S、A、W 让角色转向，每次点完等 1.5 秒')
+NO_TURN = f'没有看到地图转动：{TURN_MORE}。若确知不转，也没有改过缩放，请用未确认的圆，在 run 里不加 --rotates 自行指定'
 SEE_WHOLE = '小地图看不完整：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围；小地图很透明时也会这样'
 ZOOM_FRAMES = 3         # 至少几帧给出同一个别的比例，才算缩放变过
 ARROW = 0.08            # 中心总有玩家箭头：内半径至少取可用半径的这个比例
@@ -247,17 +253,42 @@ def _pivots(views):
     """相邻画面之间转动的不动点。原地转动时它就是玩家所在的位置。"""
     found = []
     for a, b in zip(views, views[1:]):
-        if angle_diff(a.rotation, b.rotation) < 10 or b.stamp - a.stamp > 2:
+        if angle_diff(a.rotation, b.rotation) < PIVOT_TURN or b.stamp - a.stamp > PIVOT_SECONDS:
             continue
         found.append(np.linalg.solve(a.matrix[:, :2] - b.matrix[:, :2], b.matrix[:, 2] - a.matrix[:, 2]))
     return np.array(found).reshape(-1, 2)
 
 
 def _views(features, samples):
-    if len(samples) > MAX_FRAMES:
-        samples = [samples[round(i)] for i in np.linspace(0, len(samples) - 1, MAX_FRAMES)]
-    views = [v for v in (features.view(*s) for s in samples) if v is not None]
-    return samples, _same_scale(views), views
+    """均匀抽取。录像长、这样抽会相隔太久时，先抽一半，其余优先补在地图转过的间隔里，否则求不出转动中心。"""
+    total = min(len(samples), MAX_FRAMES)
+    dense = total < 2 or samples[-1][0] - samples[0][0] <= DENSE_SECONDS * total
+    first = total if dense else total // 2
+    tried = {i: features.view(*samples[i]) for i in (round(x) for x in np.linspace(0, len(samples) - 1, first))}
+    while len(tried) < total:
+        i = _next_sample(samples, tried)
+        tried[i] = features.view(*samples[i])
+    views = [tried[i] for i in sorted(tried) if tried[i] is not None]
+    return [samples[i] for i in sorted(tried)], _same_scale(views), views
+
+
+def _next_sample(samples, tried):
+    """下一个要配对的画面：先补地图转过的间隔，再补最长的间隔，都取中间一帧。"""
+    good = {id(v) for v in _same_scale([v for v in tried.values() if v is not None])}
+    every = sorted(tried)
+    kept = [i for i in every if id(tried[i]) in good]
+    turning = []
+    for a, b in zip(kept, kept[1:]):
+        seconds, left = samples[b][0] - samples[a][0], [i for i in range(a + 1, b) if i not in tried]
+        turn = angle_diff(tried[a].rotation, tried[b].rotation)
+        # 转得快时继续细分，才凑得够组数。中间已有几帧对不上（例如开着菜单）时不再优先补。
+        if left and (turn >= SPLIT_TURN or turn >= PIVOT_TURN and seconds > PIVOT_SECONDS) \
+                and sum(a < i < b for i in every) < GAP_MISSES:
+            turning.append((seconds, left[len(left) // 2]))
+    if turning:
+        return max(turning)[1]
+    a, b = max(((a, b) for a, b in zip(every, every[1:]) if b - a > 1), key=lambda gap: samples[gap[1]][0] - samples[gap[0]][0])
+    return (a + b) // 2
 
 
 def _same_scale(views):
@@ -367,8 +398,8 @@ def calibrate(samples, ground, features=None):
         if all(angle_diff(v.rotation, 0) <= STILL for v in views):
             result.missing.append(NO_TURN)
         else:
-            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
-                                  '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
+            result.missing.append(f'转动太少：{TURN_MORE}' if turned < TURN_SEEN or len(pivots) < 3 else
+                                  f'转动时角色须留在原地，镜头转得慢一些：{TURN_MORE}')
     if result.complete:
         _try_locating(result, views, ground)
     return result
