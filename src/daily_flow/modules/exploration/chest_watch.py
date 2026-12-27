@@ -1,17 +1,15 @@
-"""把每张画面与第一张比较：镜头有没有动，指定的几个位置还是不是原样（#189）。未接入任何任务。
+"""把每张画面与第一张比较：镜头有没有动，指定的几个位置是不是还和原来一样（#189）。未接入任何任务。
 
-只读画面，不发送输入，也不认识宝箱：位置由调用方给出，结论只有「与第一张相同」「已变样且稳定」和
-「不知道」。宁可多答不知道，也不把动过的镜头说成没动、把被挡住的位置说成空了。
+只读画面，不发送输入，也不认识宝箱：位置由调用方给出。两个答案都只有「是」和「不能确认」。
+宁可多答不能确认，也不把动过的镜头说成没动、把变了的位置说成没变。
 """
 from collections import Counter
 from dataclasses import dataclass
 from itertools import islice
-from math import isfinite
 
 import cv2
 import numpy as np
 
-SAME, GONE, UNKNOWN = 'same', 'gone', 'unknown'
 SIZE = 1920, 1080
 # 常驻界面和交互提示所在的区域（左、上、右、下）。它们不随镜头移动，不能作地标。
 FIXED = ((0, 0, 370, 340), (0, 740, 340, 1080), (1740, 740, 1920, 1080), (1380, 0, 1920, 130),
@@ -27,22 +25,19 @@ CONTRAST = 6.  # 灰度标准差低于它的小块没有内容
 MIN_PATCHES, MIN_QUARTERS, MIN_EACH = 24, 3, 3  # 地标太少，或不到三个四分之一画面各有几块，不下结论
 MAX_PATCHES, MAX_TRIED = 200, 600  # 够多时均匀取这么多；最多试这么多块，省时间
 STILL_SHARE = .35  # 总数和三个四分之一画面里，都至少有这么多地标留在原位（误差 1 像素）
+MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 # 位置底边附近和下方、左右这么远以内的地面：至少几块地标，多少须留在原位；最多看几块；自己周围几像素内相像不要紧
 NEAR, MIN_NEAR, NEAR_SHARE, MAX_NEAR, LOOSE = 300, 8, .5, 60, 5
 MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
-TILE, MIN_TILES, MIN_ABOVE = 30, 6, 3  # 位置内的小格边长；位置内、上方至少要有几个可靠的小格
-KEPT, CHANGED = .8, .5  # 小格与第一张的相关系数：不低于前者算原样，低于后者算变了；没有内容的两样都不算
-SETTLED = 10.  # 小格与这段时间里每一次相比，平均差不超过它才算稳定
-LOOKS, GAP = 2, .1  # 开始变化之前先看几次，挑出可靠的小格；两次之间至少隔几秒
-SETTLE = 1.  # 变样以后要稳定这么多秒，正在消失、打开的途中不算
-SAME_SHARE, LEFT_SHARE, GONE_SHARE = .5, .25, .4  # 算原样；算变样时最多剩多少原样、至少多少变了且稳定
-ABOVE, ABOVE_SHARE = 60, .7  # 位置正上方这么高的一条须大多不变，否则可能有人站在前面
+TILE, MIN_TILES = 30, 6  # 位置内的小格边长；至少几个可靠的小格
+KEPT, SAME_SHARE = .8, .5  # 小格的相关系数达到前者算原样；可靠的小格至少有后者那么多原样
+LOOKS = 2  # 开始变化之前先看几次，挑出可靠的小格
 
 
 @dataclass(frozen=True)
 class Seen:
-    still: bool = False  # 为假只表示不能确认
-    spots: tuple = ()  # 与给出的位置一一对应
+    still: bool = False  # 镜头与第一张相比没有动
+    same: tuple = ()  # 与给出的位置一一对应：还和第一张一样
 
 
 def _touch(x, y, size, box, margin=0):
@@ -58,10 +53,10 @@ def _free(x, y, size, boxes, margin=0):
 
 
 def _match(gray, part, x, y, reach):
-    """part 在 (x, y) 附近最像的地方：(相关系数, 偏离几像素)。画面这里没有内容时为 None。"""
+    """part 在 (x, y) 附近最像的地方：(相关系数, 偏离几像素)。画面这里没有内容时为 0。"""
     size = len(part)
     if gray[y:y + size, x:x + size].std() < CONTRAST:
-        return None, 0
+        return 0., 0
     left, top = max(0, x - reach), max(0, y - reach)
     found = cv2.matchTemplate(gray[top:y + size + reach, left:x + size + reach], part, cv2.TM_CCOEFF_NORMED)
     _, score, _, (column, row) = cv2.minMaxLoc(found)
@@ -108,24 +103,21 @@ def _quarters(marks):
 class Watch:
     """以第一张画面为基准。boxes 是要看的位置 (x, y, 宽, 高)，画面为 1920×1080 的 BGR。
 
-    GONE 只表示这里与第一张不同、已经稳定，且正上方没有变。它不能证明原来的东西去了哪里：
-    换成另一样静止的东西，或被一样不动、又没有高出这个位置的东西挡住，看起来也是这样。
+    「不能确认一样」不说明原因：东西没了、打开了、被挡住、太暗或正在变，都是这个答案。
     """
 
     def __init__(self, first, boxes):
         self.gray = self._read(first)
         self.boxes = tuple(tuple(int(n) for n in box) for box in boxes)
         marks = [(x, y) for y in range(0, SIZE[1], STEP) for x in range(0, SIZE[0], STEP)
-                 if _free(x, y, PATCH, self.boxes, ABOVE) and _landmark(self.gray, x, y)]
+                 if _free(x, y, PATCH, self.boxes, PATCH) and _landmark(self.gray, x, y)]
         small = cv2.resize(self.gray, None, fx=1 / COARSE, fy=1 / COARSE, interpolation=cv2.INTER_AREA)
         step = -(-len(marks) // MAX_PATCHES) or 1
         order = [mark for start in range(step) for mark in marks[start::step]]  # 先均匀取一遍，不够再补
         self.marks = list(islice((mark for mark in order[:MAX_TRIED] if not _repeats(self.gray, small, *mark)), MAX_PATCHES))
-        self.near = [self._ground(box, small) for box in self.boxes]
-        self.tiles = [(self._tiles(i, box), self._tiles(i, (box[0], box[1] - ABOVE, box[2], ABOVE)))
-                      for i, box in enumerate(self.boxes)]
-        self.looks, self.past, self.settled = 0, [], False  # past：最近 SETTLE 秒里的画面
-        self.last, self.when = self.gray, None
+        self.tiles = [self._tiles(i, box) for i, box in enumerate(self.boxes)]
+        self.ground = [self._ground(box, small) for box in self.boxes]
+        self.looks, self.last = 0, self.gray
 
     @staticmethod
     def _read(frame):
@@ -161,34 +153,22 @@ class Watch:
         """第一张的地标够不够作基准。"""
         return self._spread(self.marks)
 
-    def look(self, frame, now):
-        """now 是取到画面的时间（秒）。与上一次一模一样的画面、隔得太近的画面都不下结论。"""
-        gray, unknown = self._read(frame), Seen(False, (UNKNOWN,) * len(self.boxes))
-        frozen = np.array_equal(gray, self.last)
-        self.last = gray
-        if not isfinite(now):
-            raise ValueError('画面时间无效')
-        if frozen or (self.when is not None and now - self.when < GAP):
-            return unknown
-        self.when = now
-        if not self._still(gray):
-            self.past.clear()
-            return unknown
-        while len(self.past) > 1 and now - self.past[1][0] >= SETTLE:
-            self.past.pop(0)
-        self.settled = bool(self.past) and now - self.past[0][0] >= SETTLE
-        spots = tuple(self._spot(gray, *tiles) if self._beside(gray, near) else UNKNOWN
-                      for tiles, near in zip(self.tiles, self.near))
+    def look(self, frame):
+        """与上一次一模一样的画面可能是卡住了，不下结论。"""
+        gray = self._read(frame)
+        frozen, self.last = np.array_equal(gray, self.last), gray
+        if frozen or not self._still(gray):
+            return Seen(False, (False,) * len(self.boxes))
+        same = tuple(self._same(gray, *spot) for spot in zip(self.tiles, self.ground))
         self.looks += 1
-        self.past.append((now, gray))
-        return Seen(True, spots)
+        return Seen(True, same)
 
     def _find(self, gray, marks):
         """留在原位的地标，以及挪了位置的有几块。其余的找不到：被挡住，或挪得更远。"""
         placed, moved = [], 0
         for x, y in marks:
             score, away = _match(gray, self._part(self.gray, x, y, PATCH), x, y, REACH)
-            if score is not None and score >= ALIKE:
+            if score >= ALIKE:
                 placed += [(x, y)] if away <= 1 else []
                 moved += away > 1
         return placed, moved
@@ -200,32 +180,10 @@ class Watch:
         return (len(placed) >= max(MIN_PATCHES, STILL_SHARE * len(self.marks)) and held >= MIN_QUARTERS
                 and moved <= MOVED_SHARE * len(placed))
 
-    def _beside(self, gray, near):
-        placed, _ = self._find(gray, near)
-        if self.looks < LOOKS:  # 一开始就被挡着的不用
-            near[:] = placed
-        return len(near) >= MIN_NEAR and len(placed) >= NEAR_SHARE * len(near)
-
-    def _calm(self, gray, x, y):
-        return self.settled and all(cv2.absdiff(self._part(gray, x, y), self._part(old, x, y)).mean() <= SETTLED
-                                    for _, old in self.past)
-
-    def _spot(self, gray, inside, above):
-        def scores(tiles):
-            return [_match(gray, self._part(self.gray, x, y), x, y, 1)[0] for x, y in tiles]
-
-        def same(found):
-            return [score is not None and score >= KEPT for score in found]
-        now, over = scores(inside), scores(above)
-        if self.looks < LOOKS:  # 一开始就在变的小格（角色、特效、路人）不可靠，去掉
-            inside[:] = [tile for tile, kept in zip(inside, same(now)) if kept]
-            above[:] = [tile for tile, kept in zip(above, same(over)) if kept]
-            return SAME if len(inside) >= MIN_TILES else UNKNOWN
-        if len(inside) < MIN_TILES:
-            return UNKNOWN
-        kept = sum(same(now)) / len(now)
-        if kept >= SAME_SHARE:
-            return SAME
-        changed = sum(score is not None and score < CHANGED and self._calm(gray, *tile) for score, tile in zip(now, inside)) / len(now)
-        clear = len(above) >= MIN_ABOVE and sum(same(over)) >= ABOVE_SHARE * len(over)
-        return GONE if kept <= LEFT_SHARE and changed >= GONE_SHARE and clear else UNKNOWN
+    def _same(self, gray, tiles, ground):
+        kept = [tile for tile in tiles if _match(gray, self._part(self.gray, *tile), *tile, 1)[0] >= KEPT]
+        placed, _ = self._find(gray, ground)
+        if self.looks < LOOKS:  # 一开始就在变或被挡着的（角色、特效、路人）不可靠，去掉
+            tiles[:], ground[:] = kept, placed
+        return (len(tiles) >= MIN_TILES and len(kept) >= SAME_SHARE * len(tiles)
+                and len(ground) >= MIN_NEAR and len(placed) >= NEAR_SHARE * len(ground))

@@ -1,6 +1,6 @@
-"""#189 与第一张画面比较：镜头没动、位置原样或已变样。画面全部是合成的随机花纹，不代表游戏里的样子。
+"""#189 与第一张画面比较：镜头没动、位置还和原来一样。画面全部是合成的随机花纹，不代表游戏里的样子。
 
-最怕的是说错：动了说没动，还在或被挡住说成空了。答「不知道」只是多等一会儿。
+最怕的是说错：动了说没动，变了说没变。答「不能确认」只是多等一会儿。
 """
 from pathlib import Path
 import unittest
@@ -9,12 +9,11 @@ import cv2
 import numpy as np
 
 from src.daily_flow.modules.exploration import chest_watch as cw
-from src.daily_flow.modules.exploration.chest_watch import GONE, SAME, UNKNOWN, Seen, Watch
+from src.daily_flow.modules.exploration.chest_watch import Seen, Watch
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET, OTHER = (900, 640, 180, 150), (1150, 640, 180, 150)
-STEP = .15
-WAIT = 7  # 每 .15 秒看一次，要这么多次才够稳定一秒
+SAME, CHANGED, UNSURE = Seen(True, (True,)), Seen(True, (False,)), Seen(False, (False,))
 EDGE = 130  # 世界比画面四周各多出这么多，平移后仍有内容
 
 
@@ -34,7 +33,6 @@ class WatchCase(unittest.TestCase):
 
     def setUp(self):
         self.grain = np.random.default_rng(9)
-        self.clock = 0.
 
     def frame(self, gone=(), dx=0., dy=0., zoom=1., angle=0., paint=None):
         world = self.ground.copy()
@@ -50,19 +48,18 @@ class WatchCase(unittest.TestCase):
         speck = self.grain.integers(-2, 3, (54, 96, 1), dtype=np.int16).repeat(20, 0).repeat(20, 1)
         return np.clip(view + speck, 0, 255).astype(np.uint8)  # 画面不会一模一样
 
-    def look(self, frame=None, step=STEP, **kwargs):
-        self.clock += step
-        return self.watch.look(self.frame(**kwargs) if frame is None else frame, self.clock)
+    def look(self, frame=None, **kwargs):
+        return self.watch.look(self.frame(**kwargs) if frame is None else frame)
 
     def begin(self, boxes=(TARGET,), looks=cw.LOOKS, **kwargs):
-        self.watch, self.clock = Watch(self.frame(**kwargs), boxes), 0.
+        self.watch = Watch(self.frame(**kwargs), boxes)
         return [self.look(**kwargs) for _ in range(looks)]
 
 
 class StillTests(WatchCase):
     def test_nothing_changes(self):
         for seen in self.begin((TARGET, OTHER), looks=6):
-            self.assertEqual(seen, Seen(True, (SAME, SAME)))
+            self.assertEqual(seen, Seen(True, (True, True)))
         self.assertLessEqual(len(self.watch.marks), 200)
 
     def test_any_real_camera_move_is_never_still(self):
@@ -70,7 +67,7 @@ class StillTests(WatchCase):
         for move in (*({'dx': d} for d in (2, 3, 5, 10, 24, 48, 96, 120)), *({'dy': d} for d in (-2, -3, -48, 96)),
                      {'dx': 1.6, 'dy': 1.6}, {'zoom': 1.01}, {'zoom': .99}, {'angle': .5}, {'angle': -.5}):
             with self.subTest(move):
-                self.assertEqual(self.look(**move), Seen(False, (UNKNOWN,)))
+                self.assertEqual(self.look(**move), UNSURE)
                 self.assertTrue(self.look().still)  # 对照：回到原处
 
     def test_slow_pan_adds_up(self):
@@ -89,14 +86,13 @@ class StillTests(WatchCase):
             return view
         for horizon in (450, 640, 700):
             with self.subTest(horizon):
-                self.watch, self.clock = Watch(scene(0, horizon), (TARGET,)), 0.
-                self.assertEqual([self.look(scene(0, horizon)) for _ in range(2)], [Seen(True, (SAME,))] * 2)
+                self.watch = Watch(scene(0, horizon), (TARGET,))
+                self.assertEqual([self.look(scene(0, horizon)) for _ in range(2)], [SAME] * 2)
                 for shift in (3, 8, 20, 60):
-                    for _ in range(WAIT + 1 if shift == 20 else 1):
-                        seen = self.look(scene(shift, horizon))
-                        self.assertEqual(seen.spots, (UNKNOWN,), shift)
-                        if horizon <= 640:
-                            self.assertFalse(seen.still, shift)
+                    seen = self.look(scene(shift, horizon))
+                    self.assertEqual(seen.same, (False,), shift)
+                    if horizon <= 640:
+                        self.assertFalse(seen.still, shift)
 
     def test_tiled_floor_moving_by_one_tile_under_a_still_wall(self):
         self.ground = np.tile(noise(96, 96, 5, 2), (15, 23, 1))[:GROUND.shape[0], :GROUND.shape[1]]
@@ -105,9 +101,9 @@ class StillTests(WatchCase):
             view = self.frame(dx=shift, gone=(OTHER,))
             view[:700] = FIGURE[:700]
             return view
-        self.watch, self.clock = Watch(scene(0), (TARGET,)), 0.
-        for shift in [0] * 2 + [96] * (WAIT + 1):
-            self.assertEqual(self.look(scene(shift)).spots, (UNKNOWN,))
+        self.watch = Watch(scene(0), (TARGET,))
+        for shift in (0, 0, 96, 96):
+            self.assertEqual(self.look(scene(shift)).same, (False,))
 
     def test_people_and_animals_moving_do_not_matter(self):
         self.begin()
@@ -152,39 +148,35 @@ class StillTests(WatchCase):
         for gain, offset in ((.6, 0), (1.25, 0), (1, 35), (.8, -20)):
             for _ in range(3):
                 seen = self.look(cv2.convertScaleAbs(self.frame(), alpha=gain, beta=offset))
-                self.assertEqual(seen, Seen(True, (SAME,)))
+                self.assertEqual(seen, SAME)
 
     def test_black_or_faded_frame_is_unknown(self):
         self.begin()
         for gain in (0, .02, .15):
             for _ in range(2):
-                self.assertEqual(self.look(cv2.convertScaleAbs(self.frame(gone=(TARGET,)), alpha=gain)), Seen(False, (UNKNOWN,)))
+                self.assertEqual(self.look(cv2.convertScaleAbs(self.frame(gone=(TARGET,)), alpha=gain)), UNSURE)
 
-    def test_identical_or_hurried_frames_are_unknown(self):
+    def test_picture_that_does_not_change_at_all_is_unsure(self):
         self.begin()
-        same = self.frame()
-        self.assertTrue(self.look(same).still)
-        self.assertEqual(self.look(same.copy()), Seen(False, (UNKNOWN,)))
-        self.look()
-        self.assertEqual(self.look(step=.05), Seen(False, (UNKNOWN,)))
-        self.assertTrue(self.look().still)
+        stuck = self.frame()
+        self.assertEqual(self.look(stuck), SAME)
+        for _ in range(3):
+            self.assertEqual(self.look(stuck.copy()), UNSURE)
+        self.assertEqual(self.look(), SAME)
 
     def test_wrong_picture_is_refused(self):
         self.begin()
         for bad in (None, np.zeros((720, 1280, 3), np.uint8), np.zeros((1080, 1920), np.uint8)):
             with self.assertRaises(ValueError):
-                self.watch.look(bad, 99)
+                self.watch.look(bad)
             with self.assertRaises(ValueError):
                 Watch(bad, (TARGET,))
-        for when in (float('nan'), float('inf')):
-            with self.assertRaises(ValueError):
-                self.watch.look(self.frame(), when)
 
 
 class LandmarkTests(WatchCase):
     def check_never_ready(self, **moves):
         for seen in self.begin(looks=2) + [self.look(**moves)]:
-            self.assertEqual(seen, Seen(False, (UNKNOWN,)))
+            self.assertEqual(seen, UNSURE)
         self.assertFalse(self.watch.ready)
 
     def test_flat_ground_has_no_landmarks(self):
@@ -228,7 +220,7 @@ class LandmarkTests(WatchCase):
         for x, y in ((500, 300), (1300, 300), (500, 850)):
             area = slice(y + EDGE, y + EDGE + 56), slice(x + EDGE, x + EDGE + 56)
             self.ground[area] = GROUND[area]
-        self.assertEqual(self.begin(gone=(OTHER,)), [Seen(False, (UNKNOWN,))] * cw.LOOKS)
+        self.assertEqual(self.begin(gone=(OTHER,)), [UNSURE] * cw.LOOKS)
         self.assertFalse(self.watch.ready)
         self.assertGreater(len(self.watch.marks), 9)
 
@@ -238,161 +230,74 @@ class LandmarkTests(WatchCase):
         self.check_never_ready()
 
 
-class SpotTests(WatchCase):
-    def spots(self, count, **kwargs):
-        return [self.look(**kwargs).spots[0] for _ in range(count)]
+class SameTests(WatchCase):
+    """位置不一样时只说「不能确认」，不说是没了、打开了还是被挡住。"""
 
-    def test_vanished_only_after_it_has_settled(self):
-        self.begin()
-        self.assertEqual(self.spots(WAIT + 3, gone=(TARGET,)), [UNKNOWN] * WAIT + [GONE] * 3)
-        self.assertEqual(self.spots(1), [SAME])  # 又回来了
+    def test_whatever_happened_to_the_chest_it_is_not_the_same(self):
+        x, y, w, h = TARGET
+
+        def put(top, left, bottom, right, seed=700):
+            return lambda view: view.__setitem__((slice(top, bottom), slice(left, right)), noise(bottom - top, right - left, seed))
+        for name, change in {
+                '没了': {'gone': (TARGET,)},
+                '没了，露出没有花纹的地面': {'paint': lambda view: view.__setitem__((slice(y, y + h), slice(x, x + w)), 120)},
+                '只剩下面一小半': {'paint': put(y, x, y + 90, x + w)},
+                '有人站在前面': {'paint': put(y - 200, x - 10, y + h + 20, x + w + 10)},
+                '低矮的东西挡住': {'paint': put(y, x, y + h, x + w)}}.items():
+            with self.subTest(name):
+                self.begin()
+                self.assertEqual(self.look(**change), CHANGED)
+                self.assertEqual(self.look(), SAME)  # 对照：恢复原样
 
     def test_neighbour_vanishing_is_told_apart(self):
         self.begin((TARGET, OTHER))
-        for _ in range(WAIT):
-            self.look(gone=(OTHER,))
-        self.assertEqual(self.look(gone=(OTHER,)).spots, (SAME, GONE))
+        self.assertEqual(self.look(gone=(OTHER,)), Seen(True, (True, False)))
         # 紧挨着、互相重叠的位置：旁边那个没了，不算在目标头上。
         near = (TARGET[0] + 90, TARGET[1], 180, 150)
         self.begin((TARGET, near))
-        self.assertTrue(all(tile[0] + cw.TILE <= near[0] for tile in self.watch.tiles[0][0]))
+        self.assertTrue(all(tile[0] + cw.TILE <= near[0] for tile in self.watch.tiles[0]))
 
-    def test_half_gone_is_not_gone(self):
-        self.begin()
-
-        def rest(view, left):
-            x, y, w, h = TARGET
-            view[y + h - left:y + h, x:x + w] = CHESTS[TARGET][h - left:]
-        for left, expected in ((120, SAME), (60, UNKNOWN)):
-            self.assertEqual(set(self.spots(WAIT + 3, gone=(TARGET,), paint=lambda view: rest(view, left))), {expected})
-        self.assertEqual(self.spots(WAIT + 1, gone=(TARGET,))[-1], GONE)
-
-    def test_dissolving_is_not_gone_until_it_ends(self):
-        self.begin()
+    def test_dark_or_washed_out_chest_is_not_confirmed(self):
         x, y, w, h = TARGET
-
-        def melt(view, left):
-            view[y + h - left:y + h, x:x + w] = CHESTS[TARGET][h - left:]
-            view[y + h - left - 6:y + h - left, x:x + w] = 255
-        for left in range(150, 6, -12):  # 从上到下约两秒
-            self.assertNotEqual(self.look(gone=(TARGET,), paint=lambda view: melt(view, left)).spots[0], GONE, left)
-
-    def test_moving_things_over_the_spot_are_not_gone(self):
-        x, y, w, h = TARGET
-
-        def walker(view, step):  # 比箱子高，慢慢走过
-            left = x - 150 + step * 14
-            view[y - 120:y + h + 60, left:left + 150] = FIGURE[y - 120:y + h + 60, 700:850]
-
-        def flames(view, step):  # 每次都不一样，盖住位置的大半
-            view[y:y + h, x:x + int(w * .8)] = noise(h, int(w * .8), 100 + step)
-        for paint in (walker, flames):
-            for gone in ((), (TARGET,)):
-                with self.subTest(paint.__name__, gone=gone):
-                    self.begin()
-                    for step in range(26):
-                        seen = self.look(gone=gone, paint=lambda view: paint(view, step))
-                        covered = paint is flames or 2 <= step <= 23
-                        if covered or not gone:
-                            self.assertNotEqual(seen.spots[0], GONE, step)
-
-    def test_someone_standing_in_front_is_not_gone(self):
-        x, y, w, h = TARGET
-        self.begin()
-
-        def person(view):
-            view[y - 200:y + h + 80, x - 10:x + w + 10] = FIGURE[y - 200:y + h + 80, x - 10:x + w + 10]
-        self.assertEqual(self.spots(WAIT + 6, paint=person), [UNKNOWN] * (WAIT + 6))
-
-    def test_dimming_glow_or_shadow_is_not_gone(self):
-        x, y, w, h = TARGET
-
-        def dim(gain):
-            return lambda view: view.__setitem__(slice(None), (view * gain).astype(np.uint8))
 
         def glow(view):
             view[y:y + h, x:x + w] = np.clip(view[y:y + h, x:x + w] * .1 + 225, 0, 255)
-
-        def shadow(view):
-            view[y + h // 2:y + h + 60, x - 40:x + w + 40] //= 8
-        plain = CHESTS[TARGET]
-        self.addCleanup(CHESTS.__setitem__, TARGET, plain)
-        for contrast in (10, 30):
-            CHESTS[TARGET] = (130 + (plain.astype(float) - 130) * contrast / 30).astype(np.uint8)
-            for name, paint in {'暗到七成': dim(.7), '暗到一半': dim(.5), '光照在上面': glow, '影子盖住下半': shadow}.items():
-                with self.subTest(name, contrast=contrast):
-                    self.begin()
-                    self.assertNotIn(GONE, self.spots(WAIT + 3, paint=paint))
-
-    def test_known_limit_bare_ground_afterwards_stays_unknown(self):
-        # 箱子没了以后露出没有花纹的地面：与变暗、过亮分不清，不下结论。
-        x, y, w, h = TARGET
         self.begin()
-
-        def bare(view):
-            view[y:y + h, x:x + w] = 120
-        self.assertEqual(set(self.spots(WAIT + 3, gone=(TARGET,), paint=bare)), {UNKNOWN})
+        self.assertEqual(self.look(paint=glow), CHANGED)
+        self.assertEqual(self.look(paint=lambda view: view.__setitem__(slice(None), (view * .7).astype(np.uint8))), SAME)
 
     def test_ground_around_must_be_seen(self):
         # 箱子四周的地面没有花纹，或全被盖住：说不出它有没有动。
         x, y, w, h = TARGET
         self.ground = GROUND.copy()
         self.ground[y + EDGE + 90:, x + EDGE - 330:x + EDGE + w + 330] = 120
-        self.assertEqual(self.begin(gone=(OTHER,)), [Seen(True, (UNKNOWN,))] * cw.LOOKS)
+        self.assertEqual(self.begin(gone=(OTHER,)), [CHANGED] * cw.LOOKS)
         self.ground = GROUND
         self.begin()
 
         def carpet(view):
             view[y + h + 5:, x - 330:x + w + 330] = FIGURE[y + h + 5:, x - 330:x + w + 330]
-        self.assertEqual(set(self.spots(3, paint=carpet)), {UNKNOWN})
-
-    def test_known_limit_low_motionless_cover_looks_like_gone(self):
-        x, y, w, h = TARGET
-        self.begin()
-
-        def crate(view):
-            view[y:y + h, x:x + w] = FIGURE[y:y + h, x:x + w]
-        self.assertEqual(self.spots(WAIT + 1, paint=crate)[-1], GONE)
-        # 第一张里就有东西挡着，后来走开、露出箱子：同样看着像变了。
-        self.begin(paint=crate)
-        self.assertEqual(self.spots(WAIT + 1)[-1], GONE)
-
-    def test_picture_frozen_half_way_is_unknown(self):
-        self.begin()
-        stuck = self.frame(gone=(TARGET,))
-        self.look(stuck)
-        for _ in range(WAIT + 3):
-            self.assertEqual(self.look(stuck.copy()), Seen(False, (UNKNOWN,)))
-
-    def test_moving_away_and_back_starts_settling_again(self):
-        self.begin()
-        self.assertEqual(self.spots(WAIT + 1, gone=(TARGET,))[-1], GONE)
-        self.assertFalse(self.look(gone=(TARGET,), dx=30).still)
-        self.assertEqual(self.spots(WAIT + 1, gone=(TARGET,)), [UNKNOWN] * WAIT + [GONE])
+        self.assertEqual(self.look(paint=carpet).same, (False,))
 
     def test_part_that_keeps_moving_is_left_out(self):
         x, y, w, h = TARGET
 
-        def flicker(view):
-            view[y - 60:y + h, x:x + 60] = noise(h + 60, 60, int(self.clock * 1000))
-        self.assertTrue(all(seen.spots == (SAME,) for seen in self.begin(paint=flicker)))
-        self.assertTrue(all(tile[0] >= x + 60 for tile in self.watch.tiles[0][0]))
-        self.assertEqual(self.spots(WAIT + 1, gone=(TARGET,), paint=flicker)[-1], GONE)
+        def busy(top, left, bottom, right):  # 每次都不一样
+            def paint(view):
+                view[top:bottom, left:right] = noise(bottom - top, right - left, int(self.grain.integers(1000, 9999)))
+            return paint
+        # 盖住位置的大半：一开始就在变的不用；之后再盖住剩下的，就不能确认。
+        self.assertEqual(self.begin(paint=busy(y, x, y + h, x + 90), looks=4), [SAME] * 4)
+        self.assertTrue(all(tile[0] >= x + 90 for tile in self.watch.tiles[0]))
+        self.assertEqual(self.look(paint=busy(y, x, y + h, x + w - 30)), CHANGED)
+        # 脚下的地面大半一直在变，剩下的仍可作准。
+        self.assertEqual(self.begin(paint=busy(y + h - 40, x - 330, 1080, x + w + 170), looks=5), [SAME] * 5)
 
-        def busy_floor(view):  # 脚下的地面大半一直在变，剩下的仍可作准
-            view[y + h - 40:, x - 330:x + w + 170] = noise(1080 - y - h + 40, w + 500, int(self.clock * 1000))
-        self.assertEqual([seen.spots for seen in self.begin(paint=busy_floor, looks=5)], [(SAME,)] * 5)
-
-    def test_spot_without_enough_to_compare_is_unknown(self):
+    def test_spot_without_enough_to_compare_is_not_confirmed(self):
         x, y, w, h = TARGET
         for name, box in {'太小': (x, y, 60, 60), '在界面下': (20, 20, 180, 150), '在画面外': (1900, 1000, 180, 150)}.items():
             with self.subTest(name):
-                self.assertEqual({seen.spots for seen in self.begin((box,), looks=5)}, {(UNKNOWN,)})
-        with self.subTest('正上方没有可比的'):
-            self.ground = GROUND.copy()
-            self.ground[y + EDGE - 70:y + EDGE, x + EDGE - 5:x + EDGE + w + 5] = 120
-            self.assertEqual(self.begin()[-1].spots, (SAME,))
-            self.assertEqual(self.spots(WAIT + 3, gone=(TARGET,)), [UNKNOWN] * (WAIT + 3))
+                self.assertEqual(self.begin((box,), looks=3), [CHANGED] * 3)
 
 
 class NotWiredTests(unittest.TestCase):
