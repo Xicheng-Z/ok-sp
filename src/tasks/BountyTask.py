@@ -18,16 +18,18 @@ class BountyTask(CombatTask):
                              '走不到、打不过或线索没找齐时会停下并写明卡在哪里。'
                              '窗口短暂失焦或被挡住时等约 6 秒，恢复后接着做；打斗中失焦、手动操作或按住 F10 时停止并松开按键。')
         self.default_config.pop(combat.SINGLE, None)  # 悬赏都没有倒计时，不需要这个开关
-        self.default_config.update({**bounty.DEFAULTS, TIMEOUT: 600})  # S 级目标只靠普攻也要打 3 分钟以上
+        self.default_config.update({**bounty.DEFAULTS, minimap_lock.ALLOW: False, TIMEOUT: 600})  # S 级目标只靠普攻也要打 3 分钟以上
         self.config_type[bounty.LIMIT] = {'min': 0, 'max': 99}
         self.arrange_settings()
 
     def arrange_settings(self):
-        common = list(bounty.DEFAULTS)
+        common = [*bounty.DEFAULTS, minimap_lock.ALLOW]
         fighting = [key for key in self.default_config if key not in common and not key.startswith('_')]
         task_settings.arrange(
             self, common, fighting,  # 怎么打沿用自动战斗的设置，平时不用改，收在高级里
-            descriptions={**combat.DESCRIPTIONS, **bounty.DESCRIPTIONS, TIMEOUT: '一场战斗最多打多久。'}, tips=combat.TIPS)
+            descriptions={**combat.DESCRIPTIONS, **bounty.DESCRIPTIONS, TIMEOUT: '一场战斗最多打多久。',
+                          minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
+            tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})
 
     def describe(self, outcome, info, run):
         return stop_outcome.bounty_result(self.name, outcome, info, run)

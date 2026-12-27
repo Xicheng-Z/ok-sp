@@ -4,7 +4,12 @@ import numpy as np
 
 from src.daily_flow import battle_mode, ocr
 
-STOP = '请在设置 → 其他把「小地图锁定」改成「锁定玩家视角」'
+ALLOW = '允许自动修改小地图锁定'
+DESCRIPTION = '开启后会切到「锁定玩家视角」，游戏会保留这个设置。'
+TIP = ('助手靠小地图认方向。默认只检查，不修改。请在「设置 → 其他 → 小地图锁定」选择「锁定玩家视角」。'
+       '开启后，本任务会在需要时自动切换，任务结束后游戏会保留这个设置。')
+MANUAL = '小地图已锁定方向，请在「设置 → 其他 → 小地图锁定」手动改成「锁定玩家视角」'
+STOP = '未确认小地图锁定状态，请在「设置 → 其他 → 小地图锁定」核对是否选了「锁定玩家视角」'
 FIXED, VIEW = '锁定方向', '锁定玩家视角'
 
 
@@ -99,7 +104,7 @@ def finish(task, native, read, current):
     native.clickable()
     native.send_key('e', down_time=.06)
     view = battle_mode.wait_page(page, task.sleep, 'fixed', 'view')
-    if view[0] == 'fixed':
+    if view[0] == 'fixed' and task.config.get(ALLOW) is True:
         click(view)
         click(battle_mode.wait_page(page, task.sleep, 'pick_view'))
         view = battle_mode.wait_page(page, task.sleep, 'view')
@@ -109,6 +114,7 @@ def finish(task, native, read, current):
     if back[0] == 'menu':
         native.send_reward_esc(lambda: check(read, back))
         battle_mode.wait_page(read, task.sleep, 'world')
+    return view[0] == 'view'
 
 
 def prepare(run):
@@ -122,11 +128,14 @@ def prepare(run):
 
     def before_close(read, current):
         try:
-            finish(run.task, run.native, read, current)
+            confirmed = finish(run.task, run.native, read, current)
         except RuntimeError as error:
             # F10 的结果栏优先显示手动停止，小窗仍要告诉玩家去哪里改。
             run.task.info_set('小地图', STOP)
             raise RuntimeError(STOP) from error
+        if not confirmed:
+            run.task.info_set('小地图', MANUAL)
+            raise RuntimeError(MANUAL)
 
     ready = follows_view() and follows_view()
     if battle_mode.available():

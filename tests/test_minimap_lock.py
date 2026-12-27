@@ -10,7 +10,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from src.daily_flow import battle_mode, click_policy, failure, minimap_lock as lock
+from src.daily_flow import battle_mode, click_policy, extras, failure, minimap_lock as lock
+from src.daily_flow.report import DailyReport
+
+ALLOW = '允许自动修改小地图锁定'
+PATH = '设置 → 其他 → 小地图锁定'
 
 
 class PictureTests(unittest.TestCase):
@@ -94,7 +98,7 @@ class SettingsTests(unittest.TestCase):
         window = NS(hwnd=7)
         executor = NS(method=NS(hwnd_window=window), feature_set=None, check_enabled=lambda **kw: None)
         self.task = NS(executor=executor, next_frame=lambda: NS(shape=(1080, 1920, 3)),
-                       sleep=self.advance, info_set=self.info.__setitem__, config={})
+                       sleep=self.advance, info_set=self.info.__setitem__, config={ALLOW: True})
         native = NS(size=(1920, 1080), target=7, hwnd_window=window, check=self.check, clickable=self.check,
                     send_reward_point=self.click, send_reward_esc=self.esc, send_key=self.key)
         self.run = NS(task=self.task, native=native, lease=NS(assert_valid=lambda: None),
@@ -154,6 +158,21 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(self.actions, [])
             self.follow = False
             self.stopped()
+
+    def test_fixed_without_explicit_permission_returns_home_and_explains(self):
+        for config in ({}, {ALLOW: False}, {ALLOW: '否'}):
+            with self.subTest(config=config):
+                self.task.config = config
+                self.actions.clear()
+                with self.assertRaisesRegex(RuntimeError, PATH) as caught:
+                    self.start()
+                self.assertEqual(self.actions[3:], ['e', 'esc', 'esc'])
+                self.assertEqual(self.page, 'world')
+                self.assertEqual(self.info['小地图'], str(caught.exception))
+                cause = failure.error_cause(caught.exception)
+                self.assertEqual(cause.kind, failure.Kind.STOPPED)
+                self.assertIn(PATH, cause.action)
+                self.assertIn(lock.VIEW, cause.action)
 
     def test_fixed_once_and_back_to_world_before_walking(self):
         self.start()
@@ -219,15 +238,113 @@ class SettingsTests(unittest.TestCase):
             self.stopped()
         self.assertEqual(self.actions[3:], ['e'])
 
+    def entries(self):
+        from src.tasks import BountyTask, CombatTask, StreetHuntTask
+
+        def walk():
+            self.actions.append('走路')
+            if isinstance(self.run.task, StreetHuntTask.StreetHuntTask):
+                return '已抓到设定的个数。选了 1 个巡逻点，走到 1 个，看到 1 个可疑的人，抓到 1 个，领奖 0 次'
+            return '已做完，本次完成 1 个悬赏'
+
+        def scene(task, *args, **kwargs):
+            self.run.task = task
+            self.run.run = walk
+            return self.run
+
+        self.enterContext(patch.object(BountyTask.bounty, 'BountyRun', scene))
+        self.enterContext(patch.object(StreetHuntTask.street_hunt, 'HuntRun', scene))
+        self.enterContext(patch.object(StreetHuntTask, 'PlayerInput', nullcontext))
+        self.enterContext(patch.object(CombatTask, 'ActionJournal', lambda: self.run.journal))
+        self.enterContext(patch.object(CombatTask, 'acquire_window_lease', lambda: nullcontext(self.run.lease)))
+        self.enterContext(patch.object(extras, 'go_home', lambda *args: self.assertEqual(self.page, 'world')))
+        self.run.native.hwnd_window.visible_monitors = []
+        executor = self.task.executor
+        executor.scene = None
+        executor.interaction = NS(foreground_input=lambda: self.run.native)
+        executor.onetime_tasks = [entry(executor=executor, app=None)
+                                  for entry in (StreetHuntTask.StreetHuntTask, BountyTask.BountyTask)]
+        for task in executor.onetime_tasks:
+            task.config = dict(task.default_config)
+            task.next_frame, task.sleep = self.task.next_frame, self.advance
+        return executor.onetime_tasks
+
     @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
-    def test_both_entries_stop_before_the_first_step(self):
-        from src.tasks import BountyTask, StreetHuntTask
-        self.next_page['e'] = 'unknown'
-        with (patch.object(BountyTask.bounty, 'BountyRun', lambda *args: self.run),
-              patch.object(StreetHuntTask.street_hunt, 'HuntRun', lambda *args, **kw: self.run),
-              patch.object(StreetHuntTask, 'PlayerInput', nullcontext)):
-            for entry in (BountyTask.BountyTask, StreetHuntTask.StreetHuntTask):
-                self.page = 'world'
-                with self.subTest(entry=entry), self.assertRaisesRegex(RuntimeError, lock.STOP):
-                    entry.run_flow(self.task, self.run.native, self.run.lease, self.run.journal)
-        self.assertNotIn('走路', self.actions)
+    def test_both_entries_check_before_walking(self):
+        clicked = [(1829, 216), (1628, 304)]
+        home = ['esc', 'esc']
+        for task in self.entries():
+            for allow, page, after, problem, expected in (
+                    (False, 'fixed', 'view', '', home),
+                    (False, 'view', 'view', '', home + ['走路']),
+                    (True, 'view', 'view', '', home + ['走路']),
+                    (True, 'fixed', 'view', '', clicked + home + ['走路']),
+                    (True, 'fixed', 'fixed', '', clicked),
+                    (True, 'fixed', 'view', '按下 F10，停止本次前台操作', clicked[:1]),
+                    (True, 'fixed', 'view', '所选窗口不在前台，已停止输入。', clicked[:1]),
+                    (False, 'unknown', 'view', '', []),
+                    (True, 'unknown', 'view', '', [])):
+                with self.subTest(task=task.name, allow=allow, page=page, after=after, problem=problem):
+                    self.actions.clear()
+                    self.page, self.problem = 'world', problem
+                    self.next_page.update(e=page, pick_view=after)
+                    task.config[ALLOW] = allow
+                    with nullcontext() if '走路' in expected else self.assertRaises(RuntimeError) as caught:
+                        task.run_flow(self.run.native, self.run.lease, self.run.journal)
+                    self.assertEqual(self.actions[3:], ['e', *expected])
+                    if page == 'unknown' or after == 'fixed':
+                        cause = failure.error_cause(caught.exception)
+                        self.assertEqual(cause.kind, failure.Kind.UNRECOGNIZED)
+                        self.assertIn('未确认', cause.reason)
+                        self.assertIn(PATH, cause.reason)
+
+    def daily(self):
+        return NS(executor=self.task.executor, config={ALLOW: True}, _started_extras=set(),
+                  check_runtime=lambda: None, check_exit_policy=lambda: None, info_set=self.info.__setitem__)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_daily_uses_each_tasks_own_permission_and_continues(self):
+        street, bounty = self.entries()
+        for first, second in ((street, bounty), (bounty, street)):
+            with self.subTest(first=first.name):
+                self.actions.clear()
+                first.config[ALLOW], second.config[ALLOW] = False, True
+                report = DailyReport.create().finish('completed')
+                keys = [t.name.removesuffix('（实验）') for t in (first, second)]
+                daily = self.daily()
+                daily.config[ALLOW] = first is street
+                self.assertTrue(extras.run(daily, report, keys))
+                self.assertIn(PATH, report.modules[0].note)
+                self.assertEqual(second.outcome.kind, failure.Kind.FINISHED)
+                self.assertFalse(report.round_stopped)
+                check = ['esc', (1560, 315), (1225, 60), 'e']
+                self.assertEqual(self.actions, [*check, 'esc', 'esc', *check, (1829, 216), (1628, 304),
+                                                'esc', 'esc', '走路'])
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_topup_permission_to_hunt_does_not_allow_changing_the_map(self):
+        from src.daily_flow import roam_topup as top
+        from src.daily_flow.contracts import ModuleResult, ModuleStatus
+        from src.daily_flow.roam_runner import Topup
+
+        street, _ = self.entries()
+        daily = self.daily()
+        daily.config.update({'城中漫游/足迹': True, top.ENABLED_KEY: True, top.WOLF: True})
+        report = DailyReport.create().finish('partial')
+        report.modules.append(ModuleResult('roam', ModuleStatus.PARTIAL, '城中漫游/足迹'))
+        journal = NS(for_module=lambda key: NS(has_pending=lambda: False))
+        runner = Topup(daily, daily.config, NS(journal=journal))
+        runner.total, runner.steps = 80, {top.WOLF: top.Step(top.WOLF, 1, 40)}
+        runner.run(report)
+        self.assertIn(PATH, report.notes[-1])
+        self.assertEqual(self.actions[3:], ['e', 'esc', 'esc'])
+        self.assertFalse(report.round_stopped)
+        self.assertIs(street.config[ALLOW], False)
+
+        self.actions.clear()
+        street.config[ALLOW], daily.config[ALLOW] = True, False
+        step = runner.steps[top.WOLF]
+        settings, reason = runner.prepare(step)
+        self.assertEqual(reason, '')
+        self.assertEqual(runner.extra(report, top.WOLF, settings), '')
+        self.assertEqual(self.actions[3:], ['e', (1829, 216), (1628, 304), 'esc', 'esc', '走路'])
