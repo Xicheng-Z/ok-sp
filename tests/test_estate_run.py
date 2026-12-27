@@ -322,6 +322,29 @@ class EstateRunTests(unittest.TestCase):
         self.back()
         self.assertEqual(self.keys.count(INCOME), 1)
 
+    def test_status_only_regrowth_at_356_and_12_per_minute(self):
+        from src.estate_run import _post_clear_regrowth_ok
+        before = replace(self.mid, amount=(12000, 400), rate=(356, 12))
+        zero = replace(before, amount=(0, 0), available=False, cooldown=299)
+        later = replace(zero, amount=(222, 6), cooldown=259)
+        # 04:19 是清零后约 40 秒的读数。核验期内先看到清零和第一笔增长就已确认。
+        self.assertTrue(_post_clear_regrowth_ok(before, zero, later, (1, 1), 1, 41))
+        self.runflow.income_status_only = True
+        self.show(before)
+        self.assertIsNone(self.runflow.tick(zero, self.time + 1))
+        self.assertEqual(self.runflow.tick(replace(zero, amount=(6, 0), cooldown=298), self.time + 2), ESC)
+        self.assertIsNone(self.runflow.pending)
+
+    def test_late_counter_does_not_replace_the_claim_check(self):
+        self.runflow.income_status_only = self.runflow.stop_uncertain = True
+        before = replace(self.mid, amount=(12000, 400), rate=(356, 12))
+        self.show(before)
+        zero = replace(before, amount=(0, 0), available=False, cooldown=299)
+        self.runflow.tick(zero, self.time + 1)
+        self.runflow.tick(replace(zero, amount=(222, 6), cooldown=259), self.time + 41)
+        self.assertTrue(self.runflow.finished)
+        self.assertEqual(self.runflow.pending, INCOME)
+
     def test_status_only_rejects_cooldown_only_single_zero_and_abnormal_regrowth(self):
         """#400 反例：不能只凭冷却、不能只凭单帧清零、不能接受超速率跳涨或未清零回弹，且绝不重试领取。"""
         before = View(ESTATE, (192558, 8462), (144, 24), (720, 399950), True, None, (50000, 30000), 6, False, False)

@@ -646,6 +646,13 @@ class HotelTests(RunCase):
         self.assertNotIn('住宿激励', line)
         self.assertFalse(self.shown[-1].record)
 
+    def test_hotel_stop_keeps_the_full_room_reading(self):
+        scene = hotels.scene
+        self.stay([scene('unknown', (9, 12), 'II'), scene('unknown'), scene('paid')], settings={'旅馆难度': '难度 II'})
+        evidence = '本帧房号未读到；确认房号=(9, 12)，本帧=None，本帧难度=未读到；'
+        self.assertEqual(self.task.info['旅馆定位'], evidence)
+        self.assertIn('停止前证据：' + evidence, self.shown[0].detail)
+
     def test_evidence_row_is_redacted_before_the_details(self):
         evidence = '没读到选门提示，直接找门；确认房号=(1, 10)，本帧=(1, 10)；'
         for secret in SECRETS:

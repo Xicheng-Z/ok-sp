@@ -300,10 +300,10 @@ class DailyUnifiedTask(BaseSPTask):
             if native in native.hwnd_window.visible_monitors:
                 native.hwnd_window.visible_monitors.remove(native)
 
-    def recover_daily(self, next_module, lease, gateway):
-        # 不按键。用下一项的原生识别器确认入口；有待核验记录时不试图恢复。
-        from src.daily_flow.modules.pc_ui import ENTRY
-        from src.daily_flow.modules.reward_ui import HOME, MENU, PC, NativeReader, NativeRewardDriver, Profile
+    def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None):
+        # 下一项确认入口。只有刚留下唯一待核记录的玩法可以指出能按 Esc 的页面。
+        from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
+        from src.daily_flow.modules.reward_ui import HOME, MENU, PC, UNKNOWN, NativeReader, NativeRewardDriver, Profile
         self.check_runtime()
         gateway.journal.assert_clear()
         mode = getattr(next_module, 'mode', 'roam')
@@ -314,24 +314,50 @@ class DailyUnifiedTask(BaseSPTask):
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
             read = NativeReader(self, driver, Profile(execution_scope=PC), mode,
                                 page_reader=getattr(next_module, 'page_reader', None))
-            previous = None
-            # 首轮加三轮只读复核，保留同一窗口和独立新帧检查。
-            from src.daily_flow.window_retry import INTERRUPTIONS
-            for index in range(24):
+            if getattr(native, 'is_child_session', False):
+                exit_page = None
+
+            def guard():
+                gateway.journal.assert_clear()
+                if gateway.journal.scoped_records() != {pending.kind: pending}:
+                    raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+                if INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
+                    raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
+                driver.guard(input_required=True)
+                native.clickable()
+
+            previous, presses, looks, loading = None, 0, 0, 0
+            while looks < 24:
                 if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
                     return None
-                if index and index % 6 == 0:
-                    self.info_set('返回复核', f'{index // 6}/3')
+                if looks and looks % 6 == 0:
+                    self.info_set('返回复核', f'{looks // 6}/3')
                 gateway.journal.assert_clear()
                 if gateway.expired():
                     return None
-                view = read()
+                view = read(exit_page=exit_page)
                 confirmed = ('home' if view.page == HOME else 'menu' if
                              view.page == MENU and getattr(next_module, 'supports_menu', False)
                              and view.target(ENTRY[mode]) is not None else None)
+                if exit_page:
+                    guard()
                 if confirmed and previous == view:
                     return confirmed
-                previous = view if confirmed else None
+                if exit_page and not confirmed:
+                    if loading and view.page == UNKNOWN:    # 按了 Esc 会先过一张过场画面，只等不按，至少等 10 秒
+                        loading, previous = loading-1, None
+                        self.sleep(.25)
+                        continue
+                    if presses >= 3 or view.page not in (PENDING_EXIT, MENU):
+                        return None
+                    if previous == view:
+                        native.send_reward_esc(guard)
+                        presses, loading = presses+1, 40
+                        previous = None
+                        self.sleep(.5)
+                        continue
+                previous = view if confirmed or exit_page else None
+                looks += 1
                 self.sleep(.15)
             return None
         finally:

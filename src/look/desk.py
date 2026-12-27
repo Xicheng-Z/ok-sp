@@ -1765,7 +1765,8 @@ class Desk(QWidget):
         self.sub.say(summary(task), still=not animate, start=.6)
         self.help.setVisible(bool(getattr(task, 'instructions', None)))
         self.busy = bool(base.task_active(task))
-        self.daily = bool(getattr(task, 'manual_daily', False))
+        # 单独的重案回顾借用一键日常的执行和收尾，没有日常那张清单，按普通任务显示自己的设置。
+        self.daily = bool(getattr(task, 'manual_daily', False)) and not getattr(task, 'weekly_only', False)
         self.words = ['全部', '已选', '本次进度'] if self.daily else ['设置', '本次进度']
         self.refresh()
         cached = self.cache.get(task)

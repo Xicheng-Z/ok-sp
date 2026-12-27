@@ -284,7 +284,7 @@ class IsolationTest(unittest.TestCase):
     （route / route_recorder），不得在顶层引用，且整个主程序与页面仍严格禁止引用定位四模块。
     """
     PACKAGE = ROOT / 'src/daily_flow/modules/exploration'
-    MODULES = ('geo', 'locate', 'pack', 'replay')
+    MODULES = ('calibrate', 'geo', 'locate', 'pack', 'replay')
     OFFLINE_ROUTE_MODULES = ('route', 'route_recorder')
     ALLOWED = {'dataclasses', 'math', 'json', 'os', 'pathlib', 're', 'contextlib', 'struct', 'time', 'cv2', 'numpy',
                'src.daily_flow.frame_gate'}
