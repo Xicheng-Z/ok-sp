@@ -86,6 +86,19 @@ class GoodsTests(unittest.TestCase):
     def offers(self, clues=20, **kwargs):
         return goods.read_offers(self.frame, self.task, self.hit, clues, **kwargs)
 
+    def test_correct_only_known_white_names_with_their_own_effect(self):
+        pair = '普通打出的传闻包含成对类型+50传闻狡猾:可信度+10'
+        rose = '普通蔷薇花色传闻计分时+3可信度'
+        self.add((0, 0), 'white', '李生之冠', pair, 6)
+        self.add((540, 0), 'white', '血薔之冠', rose, 5)
+        self.add((0, 222), 'white', '李生之冠', rose, 6)
+        self.add((540, 222), 'white', '血薔之冠', pair, 5)
+        self.assertEqual([(o.name, o.kind, o.description) for o in self.offers()],
+                         [('孪生之冠', '孪生之冠', pair), ('血蔷之冠', '血蔷之冠', rose)])
+        self.add((0, 0), 'white', '李生之冠', pair.replace('+50', '+5'), 6)
+        self.add((540, 0), 'white', '血薔之冠', rose, 10)
+        self.assertEqual(self.offers(), ())
+
     def test_full_inventory_skips_white_and_red_but_keeps_yellow(self):
         self.stock.update(white='知情者5/5', red='火漆印章2/2')
         self.add((0, 0), 'white', '双子之冠', '打出的传闻包含成对类型+50传闻', 3)

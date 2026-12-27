@@ -8,6 +8,10 @@ from src.daily_flow.ocr import read_region_words as _read
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 CAPACITY = {'white': 5, 'red': 2}
+MISREAD_NAMES = {
+    '李生之冠': ('孪生之冠', '打出的传闻包含成对类型+50传闻'),
+    '血薔之冠': ('血蔷之冠', '蔷薇花色传闻计分时+3可信度'),
+}
 # 标题下面的深红徽记有镂空又半透明，亮房间的墙会透上来，整块得分随之下降，字不变（#336）。
 # 两个按钮仍按原门槛认，所以标题不设整块下限，也不复读文字。
 TITLE = Line('桌边服务', ('shop', (421, 225), (52, 168, 3)), (4, 44), ((11, 50), (49, 88), (88, 126), (126, 164)),
@@ -131,6 +135,10 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         owned, capacity = pair
         special = ''
         if category == 'white':
+            if name in MISREAD_NAMES:
+                name, expected = MISREAD_NAMES[name]
+                if expected not in effect:
+                    continue
             if '手牌上限+1' in effect:
                 if not include_full and getattr(task, 'vine_hand_count', None) != 8:
                     continue
