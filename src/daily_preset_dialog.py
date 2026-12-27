@@ -76,7 +76,7 @@ def review(task, data):
         old, new = current['options'][key], data['options'][key]
         return show(new) if old == new else f'{show(old)} → {show(new)}'
 
-    old, new = plans.target_text(current), plans.target_text(data)
+    old, new = plans.target_text(current, task.config), plans.target_text(data, task.config)
     lines.append(('历练目标', new if old == new else f'{old} → {new}'))
     lines.append(('精力设置', ' · '.join((
         diff('rate', lambda n: plans.RATES[n].split('（')[0]),

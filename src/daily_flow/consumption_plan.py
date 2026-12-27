@@ -146,6 +146,13 @@ def training_all_targets_from_config(config) -> tuple[str, ...] | None:
     return tuple(targets)
 
 
+def listed(config):
+    """玩家自己列过清单的返回消耗方式，照清单打。默认的「全部消耗」没填清单不算。"""
+    mode = config.get(TRAIN_MODE_KEY)
+    if mode == MODE_COUNT or mode == MODE_ALL and training_all_targets_from_config(config):
+        return mode
+
+
 def training_count_to_config(entries) -> str:
     rows = []
     for target, energy in entries:

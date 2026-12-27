@@ -101,22 +101,26 @@ def changes(config, data, available):
         training.TARGET: opts['group'], opts['group']: opts['target'],
         TIMEOUT: opts['timeout'], REPORT: opts['report'],
     })
-    for key, name in ((cp.GOAL, 'goal'), (cp.ONLY, 'only')):
-        if key in config or name in opts:
-            expected[key] = opts.get(name, name == 'only' or not _picked(opts))
+    if cp.GOAL in config or 'goal' in opts:
+        expected[cp.GOAL] = _goal(opts, config)
+    if cp.ONLY in config or 'only' in opts:
+        expected[cp.ONLY] = opts.get('only', True)
     return {k: v for k, v in expected.items() if config.get(k) != v}
 
 
-def _picked(opts):
-    """旧方案没存培养目标开关。里面已经选好副本的，仍按那个副本打。"""
-    return opts['target'] != training_options.CHOOSE
+def _goal(opts, config):
+    """旧方案没存培养目标开关。方案里选好了副本，或者本机列过清单的，仍照原来的打。"""
+    return opts.get('goal', opts['target'] == training_options.CHOOSE and not cp.listed(config))
 
 
-def target_text(data):
+def target_text(data, config=None):
+    """给了本机配置就写应用后真正会打什么。清单只存在本机，不随方案走。"""
     opts = data['options']
-    if opts.get('goal', not _picked(opts)):
-        return '按培养目标' + ('（仅当前危情等级）' if opts.get('only', True) else '（全部材料）')
-    return f"{opts['group']} / {opts['target']}"
+    if _goal(opts, config or {}):
+        text = '按培养目标' + ('（仅当前危情等级）' if opts.get('only', True) else '（全部材料）')
+        return text if config is not None or 'goal' in opts else text + '，本机列过清单的仍按清单'
+    mode = cp.listed(config or {})
+    return f'按本机的{mode}清单' if mode else f"{opts['group']} / {opts['target']}"
 
 
 def parameters(data):
