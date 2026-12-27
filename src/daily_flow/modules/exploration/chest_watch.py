@@ -19,16 +19,15 @@ FIXED = ((0, 0, 370, 340), (0, 740, 340, 1080), (1740, 740, 1920, 1080), (1380, 
 PATCH, STEP = 48, 24  # 地标小块的边长和间隔
 REACH = 4  # 找地标时上下左右各看几个像素
 AWAY = 24  # 地标在这么远以内须独一无二，否则平移后仍可能对上
-COARSE, WIDE, LIKELY = 2, 240, .8  # 再在缩小几倍的画面上往更远处找，相关系数达到后者的回原图核对
-PROBES = 12  # 最多核对几处；核对不完的当作有重复
+WIDE = 240  # 选中的地标再往这么远处找，仍须独一无二
 ALIKE = .9  # 相关系数达到它才算同一小块
 CONTRAST = 6.  # 灰度标准差低于它的小块没有内容
 MIN_PATCHES, MIN_QUARTERS, MIN_EACH = 24, 3, 3  # 地标太少，或不到三个四分之一画面各有几块，不下结论
-MAX_PATCHES, MAX_TRIED = 200, 400  # 够多时均匀取这么多；最多试这么多块，省时间
+MAX_PATCHES, MAX_TRIED = 80, 160  # 够多时均匀取这么多；最多试这么多块，省时间
 STILL_SHARE = .35  # 总数和三个四分之一画面里，都至少有这么多地标留在原位（误差 1 像素）
 MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 # 位置底边附近和下方、左右这么远以内的地面：至少几块地标，多少须留在原位；最多看几块；自己周围几像素内相像不要紧
-NEAR, MIN_NEAR, NEAR_SHARE, MAX_NEAR, LOOSE = 300, 8, .5, 60, 5
+NEAR, MIN_NEAR, NEAR_SHARE, MAX_NEAR, LOOSE = 300, 8, .5, 40, 5
 TILE, MIN_TILES = 30, 6  # 位置内的小格边长；至少几个可靠的小格
 KEPT, SAME_SHARE = .8, .8  # 小格的相关系数达到前者算原样；可靠的小格至少有后者那么多原样
 LOOKS, LOST_SHARE = 2, 1 / 3  # 开始变化之前先看几次，挑出可靠的小格；去掉的超过后者就不用这个位置
@@ -64,37 +63,19 @@ def _match(gray, part, x, y, reach):
     return score, max(abs(left + column - x), abs(top + row - y))
 
 
-def _landmark(gray, x, y, contrast=2 * CONTRAST, loose=1):
-    """有内容，而且附近（loose 像素以外）没有另一处与它相像。重复的花纹、栏杆和长直边都不算。"""
+def _alone(gray, x, y, contrast=2 * CONTRAST, loose=1, reach=AWAY):
+    """有内容，而且 reach 以内（loose 像素以外）没有另一处与它相像。重复的花纹、栏杆和长直边都不算。
+
+    平移一整个周期时，重复的花纹会全部对上。在原图上逐处比较，不先缩小：缩小会漏掉细密花纹的副本。
+    """
     part = gray[y:y + PATCH, x:x + PATCH]
     if part.std() < contrast:
         return False
-    left, top = max(0, x - AWAY), max(0, y - AWAY)
-    found = cv2.matchTemplate(gray[top:y + PATCH + AWAY, left:x + PATCH + AWAY], part, cv2.TM_CCOEFF_NORMED)
+    left, top = max(0, x - reach), max(0, y - reach)
+    found = cv2.matchTemplate(gray[top:y + PATCH + reach, left:x + PATCH + reach], part, cv2.TM_CCOEFF_NORMED)
     row, column = y - top, x - left
     found[max(0, row - loose):row + loose + 1, max(0, column - loose):column + loose + 1] = 0
     return found.max() < ALIKE
-
-
-def _repeats(gray, small, x, y):
-    """远处还有没有一样的：先在缩小的画面上找，再回原图核对。平移一整个周期时，重复的花纹会全部对上。"""
-    size, reach = PATCH // COARSE, WIDE // COARSE
-    column, row = x // COARSE, y // COARSE
-    left, top = max(0, column - reach), max(0, row - reach)
-    found = cv2.matchTemplate(small[top:row + size + reach, left:column + size + reach],
-                              small[row:row + size, column:column + size], cv2.TM_CCOEFF_NORMED)
-    own = max(0, row - top - 3), max(0, column - left - 3)
-    found[own[0]:row - top + 4, own[1]:column - left + 4] = 0
-    for _ in range(PROBES):
-        _, score, _, (a, b) = cv2.minMaxLoc(found)
-        if score < LIKELY:
-            return False
-        u, v = max(0, (left + a - 1) * COARSE), max(0, (top + b - 1) * COARSE)
-        area = gray[v:v + PATCH + 2 * COARSE, u:u + PATCH + 2 * COARSE]
-        if min(area.shape) >= PATCH and cv2.matchTemplate(area, gray[y:y + PATCH, x:x + PATCH], cv2.TM_CCOEFF_NORMED).max() >= ALIKE:
-            return True
-        found[max(0, b - 1):b + 2, max(0, a - 1):a + 2] = 0
-    return cv2.minMaxLoc(found)[1] >= LIKELY  # 还有像的没核对完，不能当作独一无二
 
 
 def _quarters(marks):
@@ -111,13 +92,12 @@ class Watch:
         self.gray = self._read(first)
         self.boxes = tuple(tuple(int(n) for n in box) for box in boxes)
         marks = [(x, y) for y in range(0, SIZE[1], STEP) for x in range(0, SIZE[0], STEP)
-                 if _free(x, y, PATCH, self.boxes, PATCH) and _landmark(self.gray, x, y)]
-        small = cv2.resize(self.gray, None, fx=1 / COARSE, fy=1 / COARSE, interpolation=cv2.INTER_AREA)
+                 if _free(x, y, PATCH, self.boxes, PATCH) and _alone(self.gray, x, y)]
         step = -(-len(marks) // MAX_PATCHES) or 1
         order = [mark for start in range(step) for mark in marks[start::step]]  # 先均匀取一遍，不够再补
-        self.marks = list(islice((mark for mark in order[:MAX_TRIED] if not _repeats(self.gray, small, *mark)), MAX_PATCHES))
+        self.marks = list(islice((mark for mark in order[:MAX_TRIED] if _alone(self.gray, *mark, reach=WIDE)), MAX_PATCHES))
         self.tiles = [self._tiles(i, box) for i, box in enumerate(self.boxes)]
-        self.ground = [self._ground(box, small) for box in self.boxes]
+        self.ground = [self._ground(box) for box in self.boxes]
         self.enough = [max(MIN_TILES, len(tiles) - int(LOST_SHARE * len(tiles))) for tiles in self.tiles]
         self.looks, self.last = 0, self.gray
 
@@ -133,14 +113,14 @@ class Watch:
                 for x in range(box[0], box[0] + box[2] - TILE + 1, TILE)
                 if _free(x, y, TILE, others) and self._part(self.gray, x, y).std() >= CONTRAST]
 
-    def _ground(self, box, small):
+    def _ground(self, box):
         """箱子脚下那一带的地标：不高于底边，所以不会比箱子更远。远处的墙不动，不说明这里没动。"""
         x, y, w, h = box
         found = [(a, b) for b in range(max(0, y + h - PATCH), min(y + h + NEAR, SIZE[1]) - PATCH + 1, STEP)
                  for a in range(max(0, x - NEAR), min(x + w + NEAR, SIZE[0]) - PATCH + 1, STEP)
-                 if _free(a, b, PATCH, self.boxes, TILE) and _landmark(self.gray, a, b, CONTRAST, LOOSE)]
+                 if _free(a, b, PATCH, self.boxes, TILE) and _alone(self.gray, a, b, CONTRAST, LOOSE)]
         found = found[::-(-len(found) // MAX_NEAR) or 1]
-        return [(a, b) for a, b in found if not _repeats(self.gray, small, a, b)]
+        return [(a, b) for a, b in found if _alone(self.gray, a, b, CONTRAST, LOOSE, WIDE)]
 
     @staticmethod
     def _part(gray, x, y, size=TILE):

@@ -62,7 +62,7 @@ class StillTests(WatchCase):
     def test_nothing_changes(self):
         for seen in self.begin((TARGET, OTHER), looks=6):
             self.assertEqual(seen, Seen(True, (True, True), (True, True)))
-        self.assertLessEqual(len(self.watch.marks), 200)
+        self.assertLessEqual(len(self.watch.marks), 80)
 
     def test_any_real_camera_move_is_never_still(self):
         self.begin()
@@ -192,7 +192,8 @@ class LandmarkTests(WatchCase):
 
     def test_repeating_pattern_cannot_prove_the_camera_is_still(self):
         # 栏杆、地砖：正好平移一个周期就完全重合。周期从很密到大块地砖。
-        for tile in (noise(1, 24, 6, 2).repeat(24, 0), *(noise(size, size, 5, 2) for size in (20, 30, 48, 60, 96, 150))):
+        for tile in (noise(1, 24, 6, 2).repeat(24, 0), *(noise(size, size, 5, 2) for size in (20, 30, 48, 60, 96, 150)),
+                     noise(191, 191, 5, .7), noise(233, 233, 5, .7)):  # 最后两种又细又大
             high, wide = GROUND.shape[:2]
             with self.subTest(tile.shape):
                 self.ground = np.tile(tile, (high // len(tile) + 1, wide // len(tile) + 1, 1))[:high, :wide]
@@ -206,43 +207,34 @@ class LandmarkTests(WatchCase):
                 self.begin()
                 self.assertFalse(self.look(dx=size).still)
 
-    def test_copy_behind_many_rough_look_alikes_is_found_or_the_landmark_dropped(self):
-        # 缩小后一模一样、原图上并不像的几处排在前面，真正的副本在 192 像素外：核对不完也不能当作独一无二。
-        x, y = 800, 500
-
-        def rough(part, block):
-            return cv2.resize(cv2.resize(part, (48 // block,) * 2, interpolation=cv2.INTER_AREA), (48, 48), interpolation=cv2.INTER_NEAREST)
-
-        def picture(decoys, block, copy=True):
-            gray, own = noise(1080, 1920, 1)[:, :, 0].copy(), noise(48, 48, 21, 3)[:, :, 0].astype(float)
-            gray[y:y + 48, x:x + 48] = own
-            spots = [(dx, dy) for dy in (-192, -96, 96, 192) for dx in (-192, -96, 0, 96)]
-            for index, (dx, dy) in enumerate(spots[:decoys]):
-                detail = noise(48, 48, 60 + index, .6)[:, :, 0].astype(float)
-                gray[y + dy:y + dy + 48, x + dx:x + dx + 48] = np.clip(rough(own, block) + 1.2 * (detail - rough(detail, block)), 0, 255)
-            if copy:  # 副本略有噪声，缩小后排在这几处后面
-                gray[y:y + 48, x + 192:x + 240] = np.clip(own + np.random.default_rng(5).normal(0, 6, (48, 48)), 0, 255)
-            small = cv2.resize(gray, None, fx=1 / cw.COARSE, fy=1 / cw.COARSE, interpolation=cv2.INTER_AREA)
-            self.assertTrue(cw._landmark(gray, x, y))
-            return gray, small, x, y
-        for decoys, block in ((3, 4), (3, 2), (cw.PROBES, 2), (cw.PROBES + 3, 2)):
-            with self.subTest(decoys=decoys, block=block):
-                self.assertTrue(cw._repeats(*picture(decoys, block)))
-        self.assertTrue(cw._repeats(*picture(cw.PROBES + 3, 2, copy=False)))  # 没核对完：宁可不用
-        for decoys in (3, cw.PROBES):  # 对照：核对完了，确实没有
-            self.assertFalse(cw._repeats(*picture(decoys, 2, copy=False)))
-        self.assertFalse(cw._repeats(*picture(0, 2, copy=False)))
+    def test_fine_grained_copy_far_away_is_found(self):
+        # 细密花纹的副本落在奇数像素外：先缩小再找会漏掉。副本可以略亮、略有噪声。
+        ground = noise(1080, 1920, 1)[:, :, 0]
+        for grain in (.5, .8, 1.2, 2):
+            for dx, dy in ((191, 0), (-233, 97), (75, -151)):
+                with self.subTest(grain=grain, away=(dx, dy)):
+                    gray, own = ground.copy(), noise(48, 48, 21, grain)[:, :, 0]
+                    gray[500:548, 800:848] = own
+                    self.assertTrue(cw._alone(gray, 800, 500, reach=cw.WIDE))
+                    copy = own * .9 + 12 + np.random.default_rng(5).normal(0, 3, (48, 48))
+                    gray[500 + dy:548 + dy, 800 + dx:848 + dx] = np.clip(copy, 0, 255)
+                    self.assertTrue(cw._alone(gray, 800, 500))  # 近处确实没有
+                    self.assertFalse(cw._alone(gray, 800, 500, reach=cw.WIDE))
 
     def test_looking_far_for_repeats_is_bounded(self):
-        # 只核对去找远处相像的次数，不计时，免得在慢机器上误报。
+        # 只核对往远处找的次数，不计时，免得在慢机器上误报。
         self.ground = np.tile(noise(96, 96, 5, 2), (15, 23, 1))[:GROUND.shape[0], :GROUND.shape[1]]
-        tried, real = [], cw._repeats
-        self.addCleanup(setattr, cw, '_repeats', real)
+        tried, real = [], cw._alone
+        self.addCleanup(setattr, cw, '_alone', real)
         self.addCleanup(setattr, cw, 'MAX_TRIED', cw.MAX_TRIED)
-        cw._repeats, cw.MAX_TRIED = lambda *args: tried.append(1) or real(*args), 40
+
+        def count(*args, **kwargs):
+            tried.append('reach' in kwargs or len(args) == 6)
+            return real(*args, **kwargs)
+        cw._alone, cw.MAX_TRIED = count, 40
         Watch(self.frame(), (TARGET,))
-        self.assertLessEqual(len(tried), 40 + cw.MAX_NEAR)
-        self.assertGreaterEqual(len(tried), 40)
+        self.assertLessEqual(sum(tried), 40 + cw.MAX_NEAR)
+        self.assertGreaterEqual(sum(tried), 40)
 
     def test_a_handful_of_landmarks_is_not_enough(self):
         self.ground = np.full_like(GROUND, 120)
