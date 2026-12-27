@@ -135,7 +135,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
         with (
             patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999),
             patch.object(estate_live.win32gui, 'ClientToScreen', return_value=goal),
-            patch.object(estate_live.win32gui, 'GetCursorPos', side_effect=[(1, 1), (2, 2)]),
+            patch.object(estate_live.win32gui, 'GetCursorPos', side_effect=[(1, 1), goal, (2, 2)]),
             patch.object(estate_live.win32api, 'SetCursorPos') as restore,
             patch.object(estate_live.PynputInteraction, 'move') as move,
             patch.object(estate_live.time, 'sleep'),
@@ -175,7 +175,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
             sent.assert_not_called()
 
     def test_background_click_once_and_restore_only_if_cursor_still_at_goal(self):
-        for scenario in ('normal', 'busy', 'before', 'after', 'error'):
+        for scenario in ('normal', 'busy', 'before', 'during', 'after', 'error'):
             native, post, _, capture = self._make_bg_input()
             native.sync_cursor = True
             native.check = MagicMock()
@@ -206,13 +206,20 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 patch.object(estate_live.PynputInteraction, 'click', side_effect=AssertionError),
                 patch.object(estate_live.time, 'sleep'),
             ):
-                if scenario in ('normal', 'before', 'after'):
+                def guard():
+                    if scenario == 'during' and native.point is not None:
+                        cursor.return_value = (9, 9)
+
+                if scenario in ('before', 'during'):
+                    with self.assertRaisesRegex(RuntimeError, '光标偏离目标'):
+                        native.click_client('activity_hub', (450, 600), guard)
+                elif scenario in ('normal', 'after'):
                     native.click_client('activity_hub', (450, 600), MagicMock())
                 else:
                     with self.assertRaises(RuntimeError):
                         native.click_client('activity_hub', (450, 600), MagicMock())
                 self.assertEqual(move.call_count, int(scenario != 'busy'))
-                self.assertEqual(post.click.call_count, int(scenario != 'busy'))
+                self.assertEqual(post.click.call_count, int(scenario not in ('busy', 'before', 'during')))
                 if scenario in ('normal', 'error'):
                     restore.assert_called_once_with(origin)
                 else:

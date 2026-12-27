@@ -906,7 +906,9 @@ class LiveInput(PynputInteraction):
                 raise hard_stop('鼠标保护已失效，停止后台点击。')
             if not other_window and not idle_at(goal):
                 raise hard_stop('游戏前台检测到手动输入，停止点击。')
-            yield
+            if other_window and win32gui.GetCursorPos() != goal:
+                raise hard_stop('后台光标偏离目标，停止点击。')
+            yield goal
             time.sleep(.04)
             if not other_window and not active and not idle_at(goal):
                 raise hard_stop('点击后检测到手动接管，停止后续操作。')
@@ -1126,7 +1128,7 @@ class LiveInput(PynputInteraction):
                             sync = self._sync_cursor(client, foreground, origin, active)
                         else:
                             sync = nullcontext()
-                        with sync as align:
+                        with sync as placement:
                             if physical_hover:
                                 self.point = client
                                 verify_hover(client)
@@ -1135,8 +1137,11 @@ class LiveInput(PynputInteraction):
                                     raise hard_stop('存在其他候选窗口，停止 PostMessage 点击。')
                                 if active and not active():
                                     raise hard_stop('鼠标保护已失效，停止后台点击。')
+                                if sync_cursor and (win32gui.GetCursorPos() != placement
+                                                    or win32gui.ClientToScreen(self.target, client) != placement):
+                                    raise hard_stop('后台光标偏离目标，停止点击。')
                             with _post_button(self._post, hovered=background,
-                                              align_button=align if window_pos else None):
+                                              align_button=placement if window_pos else None):
                                 self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break
                 except _BusyBeforeMove:
