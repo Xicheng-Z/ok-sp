@@ -150,6 +150,64 @@ class ShopCase(unittest.TestCase):
                                 lambda: (self.frame, self.hit), lambda: None, strategy=self.strategy,
                                 on_verified=lambda: self.verified.append(self.balance))
 
+    def reconnect_after_click(self, key, error=None):
+        """走活动入口。提交后先看到原画面，再重连，恢复后仍然只有原画面。"""
+        from src.daily_flow import activities
+        from tests.test_reconnect import dim, words
+        from tests.test_vine_shop_newgame import Game
+
+        self.clock()
+        game = Game(self.root, ['shop'], **self.task.config)
+        overlay = dim().base
+        player = game.player()
+        player.strategy = self.strategy
+        player.step = lambda *a: (dict(page='stuck', label='购物结束') if self.sent else
+                                 dict(page='shop', click=(1209, 968), label='下一回合'))
+        self.native = game.native
+        self.native.click_client = self.click
+        ocr = getattr(self.task, 'ocr', game.ocr)
+        game.task.ocr = lambda frame, **kw: words(frame) or ocr(frame=frame, **kw)
+        game.task.sleep = self.next_picture
+        act = self.after
+        self.after = lambda: act() if self.sent[-1][0] != key else None
+
+        def capture():
+            game.executor._last_frame_time += 1
+            if [k for k, _ in self.sent].count(key) == 1 and .6 < self.now-self.click_times[-1] < 1:
+                return overlay
+            return self.frame.copy()
+
+        def hit(frame, features, spec, threshold):
+            if frame is not overlay:
+                x, y = spec.region[:2]
+                return self.hit(spec.name.removeprefix('sp_auto_'), round(x*1920), round(y*1080))
+
+        def run():
+            return activities.run_activity(game.task, game.native, self.lease, self.root, 'vine', lambda: player, ())
+
+        game.task.next_frame = capture
+        with patch.object(activities, 'monotonic', new=lambda: self.now), \
+                patch.object(activities, 'unique_hit', new=hit):
+            if error:
+                with self.assertRaisesRegex(RuntimeError, error):
+                    run()
+            else:
+                run()
+        self.assertIn(('网络', '已恢复，重新核对画面'), game.infos)
+        self.assertEqual([k for k, _ in self.sent if k != 'vine_inspect_knower'], [key])
+        self.assertTrue(self.journal.has_pending())
+
+    def blocked_after_click(self, key, error):
+        def blocked(units, guard):
+            raise WindowTemporarilyBlocked
+
+        self.native.center_cursor = blocked
+        self.after = lambda: None
+        with self.assertRaisesRegex(RuntimeError, error):
+            self.shop()
+        self.assertEqual([k for k, _ in self.sent], [key])
+        self.assertTrue(self.journal.has_pending())
+
 
 class PurchaseTests(ShopCase):
     def setUp(self):
@@ -179,6 +237,25 @@ class PurchaseTests(ShopCase):
     def pay(self):
         self.names[1 if self.sent[-1][1] == (1434, 475) else 2] = ''
         self.balance -= 3
+
+    def test_reconnect_keeps_purchase_pending(self):
+        self.reconnect_after_click('vine_upgrade')
+
+    def test_blocked_move_keeps_purchase_pending(self):
+        self.blocked_after_click('vine_upgrade', '升级结果不明')
+
+    def test_gap_between_unchanged_frames_rules_out_retry(self):
+        def wait(seconds):
+            self.next_picture(seconds)
+            if self.sent and .6 < self.now-self.click_times[-1] < 1:
+                self.now += 3
+
+        self.task.sleep = wait
+        self.after = lambda: None
+        with self.assertRaises(shop.VineShopUncertain):
+            self.shop()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.journal.has_pending())
 
     def test_missed_then_paid_once_on_slow_frames(self):
         self.after = lambda: self.pay() if len(self.sent) == 2 else None
@@ -280,6 +357,13 @@ class RefreshTests(ShopCase):
         if x == 246:
             return (self.held,)
         return super().words(frame, task, x, y, r, b)
+
+    def test_reconnect_keeps_refresh_pending(self):
+        self.reconnect_after_click('vine_refresh', '未确认新商品')
+
+    def test_blocked_move_keeps_refresh_pending(self):
+        self.clock()
+        self.blocked_after_click('vine_refresh', '未确认新商品')
 
     def test_missed_change_rechecks_then_counts_only_one_payment(self):
         self.clock()
@@ -940,6 +1024,7 @@ class EsShopTests(ShopCase):
         stock = NS(name=f'知情者{self.capacity}/{self.capacity}', center=lambda: (320, 229))
         self.row = 552 if sixth else 277
         self.popup = {491: '长风之冠', 428: desc, 427: refund}
+        self.background = ('桌边服务',)
         original = self.frame
         self.open = False
         self.notes = []
@@ -955,8 +1040,8 @@ class EsShopTests(ShopCase):
 
         def words(frame, task, x, y, r, b):
             if frame is original or not self.open:
-                return ()
-            return (self.popup[x],)
+                return self.background
+            return (self.popup[x],) if self.popup[x] else ()
 
         self.task.ocr = ocr
         self.enterContext(patch.object(vine_sale, '_read', new=words))
@@ -972,6 +1057,37 @@ class EsShopTests(ShopCase):
                 self.buy()
 
         self.after = act
+
+    def test_reconnect_keeps_sale_pending(self):
+        self.full_shop()
+        self.reconnect_after_click('vine_sell', '未确认库存和退款')
+
+    def test_empty_background_and_unreadable_popup_do_not_prove_closure(self):
+        self.full_shop('+2')
+        self.background = ()
+        self.after = lambda: setattr(self, 'open', True)
+        ocr = self.task.ocr
+        self.task.ocr = lambda **kw: [] if kw['x'] == 482/1920 else ocr(**kw)
+        self.popup[428] = ''
+        with self.assertRaisesRegex(RuntimeError, '未确认回到商店'):
+            self.shop()
+        self.assertEqual([k for k, _ in self.sent], ['vine_inspect_knower', 'vine_close_sale'])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_close_waits_for_two_frames_with_readable_goods(self):
+        self.full_shop('+2')
+        polls = []
+
+        def wait(seconds):
+            if self.sent and self.sent[-1][0] == 'vine_close_sale' and not self.notes:
+                polls.append(seconds)
+                self.cost = '' if len(polls) <= 2 else '10'
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(len(polls), 4)
+        self.assertIn('没看清出售弹层，这次不卖', self.notes)
+        self.assertEqual([k for k, _ in self.sent], ['vine_inspect_knower', 'vine_close_sale'])
 
     def test_missed_sale_rechecks_popup_then_replaces_once(self):
         self.full_shop()

@@ -232,7 +232,8 @@ def _leave_button(native, guard):
             guard()
             native.center_cursor(0, guard)
         except (WindowTemporarilyBlocked, RefreshChanged):
-            pass
+            return False
+    return True
 
 
 def _refresh(task, native, journal, sample, check, view):
@@ -268,9 +269,9 @@ def _refresh(task, native, journal, sample, check, view):
         native.click_client('vine_refresh', view.point, input_guard)
         if not token:
             raise RuntimeError('无法记录更换商品，未提交')
-        _leave_button(native, check_options)
+        moved = _leave_button(native, check_options)
         previous = None
-        same = view.held is not None and None not in view.names
+        same = moved and view.held is not None and None not in view.names
         for frame, hit, long_enough in shop_frames(task, sample):
             if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
                 previous = None  # 换货时货架会淡出再淡入
@@ -341,7 +342,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
     try:
         input_guard()
         native.click_client('vine_upgrade', offer.point, input_guard)
-        _leave_button(native, input_guard)
+        moved = _leave_button(native, input_guard)
         old = None
         confirmed = None
         settled = False
@@ -349,9 +350,12 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         rejected_settled = False
         debit_seen = False
         # 知情者、印章的库存随商品一起读。升级另外核对左栏知情者数量和上限。
-        same = held is not None if offer.category == 'upgrade' else offer.owned is not None
+        same = moved and (held is not None if offer.category == 'upgrade' else offer.owned is not None)
         for frame, hit, long_enough in shop_frames(task, sample, interval=.06):
-            if frame is None or frame.shape[:2] != (1080, 1920):
+            if frame is None:
+                same = settled = rejected_settled = False
+                continue
+            if frame.shape[:2] != (1080, 1920):
                 raise RuntimeError('升级期间窗口画面无效')
             clues = _clues(frame, task)
             debit_seen = debit_seen or (clues is not None and clues != offer.clues)

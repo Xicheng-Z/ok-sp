@@ -17,19 +17,28 @@ SETTLE_SECONDS = 12.0
 
 
 def shop_frames(task, sample, seconds=12, interval=.2):
-    """由入口的 FrameGate 保证新帧。第三项表示从第一张新画面起是否已看够 2.5 秒。"""
-    deadline = monotonic() + seconds
+    """入口检查新帧。重连或取帧中断后，这一笔只等回执，不再判定没点上。"""
+    previous = monotonic()
+    deadline = previous + seconds
     first = None
+    continuous = True
     for _ in range(round(seconds / interval)):
         remaining = deadline - monotonic()
         if remaining <= 0:
             break
         task.sleep(min(interval, remaining))
+        started = monotonic()
         frame, hit = sample()
         now = monotonic()
+        if frame is None:
+            deadline += now - started  # 重连期间不占用等回执的时间。
+        # OK 取帧失败后会等一秒再取。两张画面隔了这么久就不能证明期间没变化。
+        if frame is None or now - previous >= 1:
+            continuous = False
+        previous = now
         if first is None:
             first = now
-        yield frame, hit, now - first >= 2.5
+        yield frame, hit, continuous and now - first >= 2.5
 
 
 class Decision(NamedTuple):

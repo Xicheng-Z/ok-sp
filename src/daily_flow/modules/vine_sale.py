@@ -68,7 +68,7 @@ class _SaleChanged(Exception):
     """悬停后读数变了，还没按下出售。"""
 
 
-def _skip_sale(task, native, sample, check_input, unchanged, row, original, note='没看清出售弹层，这次不卖'):
+def _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original, note='没看清出售弹层，这次不卖'):
     def close_guard():
         check_input()
         if not unchanged(*sample()):
@@ -80,11 +80,14 @@ def _skip_sale(task, native, sample, check_input, unchanged, row, original, note
     # 出售弹层不一定挡住标题，按钮没认出来也不代表已经关了。
     area = 428, row-27, 637, row+200
     background = _read(original, task, *area)
+    if not any(background):
+        raise RuntimeError('未确认回到商店，未出售')
     restored = 0
     for frame, hit, _ in shop_frames(task, sample, 3):
         if (unchanged(frame, hit) and not any(b.name.strip() in ('出售', '卖出')
                                               for b in _buttons(frame, task, row) or ())
-                and _read(frame, task, *area) == background):
+                and _read(frame, task, *area) == background
+                and all_offers(frame, task, hit, include_full=True)):
             restored += 1
             if restored == 2:
                 task.info_set('出售知情者', note)
@@ -122,7 +125,8 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
         check()
         return result
     def unchanged(frame, hit):
-        return shop(frame, hit) and stock(frame, task, 'white') == stock_before and clues(frame, task) == before
+        return (frame is not None and shop(frame, hit)
+                and stock(frame, task, 'white') == stock_before and clues(frame, task) == before)
     def source(frame, hit):
         if not unchanged(frame, hit):
             return None
@@ -174,7 +178,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
                 break
             proposed = current
         else:
-            return _skip_sale(task, native, sample, check_input, unchanged, row, original)
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
 
         token = None
         try:
@@ -184,7 +188,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
             hits = 0
             same = True
             for frame, hit, long_enough in shop_frames(task, sample):
-                visible = shop(frame, hit)
+                visible = frame is not None and shop(frame, hit)
                 inventory = stock(frame, task, 'white') if visible else None
                 balance = clues(frame, task) if visible else None
                 paid = inventory == (capacity-1, capacity) and balance == before+refund
@@ -202,7 +206,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
             else:
                 raise RuntimeError('未确认库存和退款')
         except _SaleChanged:
-            return _skip_sale(task, native, sample, check_input, unchanged, row, original)
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
         except Exception as exc:
             if token:
                 journal.mark_uncertain(token, '红藤出售待核：'+type(exc).__name__)
@@ -210,5 +214,5 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
         # 原弹层仍在，不再点知情者格。补点前复核原商品和槽位。
         journal.assert_clear()
         if attempt == 0 and source(*sample()) != row:
-            return _skip_sale(task, native, sample, check_input, unchanged, row, original)
-    return _skip_sale(task, native, sample, check_input, unchanged, row, original, '出售两次都没点上，这次不卖')
+            return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
+    return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original, '出售两次都没点上，这次不卖')
