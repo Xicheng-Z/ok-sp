@@ -34,6 +34,52 @@ class HotelDoorTest(unittest.TestCase):
             with patch.dict(self.words,{box:words}):
                 self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
 
+    def test_slash_read_as_one_is_checked_with_a_second_reading(self):
+        """12-27 实机：打完停住的画面里「3/8」一直读成「3」「18」，28 秒没认出一次。换 1.5 倍单独读是对的。"""
+        wide, small, again = (30,108,395,281), (40,110,162,217), []
+        self.enterContext(patch.object(hotel_door, '_read_scaled', side_effect=lambda f,t,area,scale: again.append((area, scale)) or near))
+        self.words[wide] = ('进度','3','18','1058','辉煌岁月层级难度1','钩')
+        self.words[small] = ('进度','3','18')
+        near = [('进度',(0,0)), ('3/8',(0,0))]
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,8),None))
+        self.assertEqual(hotel_door.counter(self.frame,self.task), (3,8))
+        self.assertEqual(set(again), {(small, 1.5)})
+        for near in ([('进度',(0,0)), (text,(0,0))] for text in ('3/18', '5/8', '3/6', '318', '8/3', '')):
+            with self.subTest(near[1][0]):  # 两遍差的不只是斜杠，或者还是没读到斜杠
+                self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+                self.assertIsNone(hotel_door.counter(self.frame,self.task))
+        again.clear()
+        self.words[small] = ('进度','4/8')
+        self.assertEqual(hotel_door.counter(self.frame,self.task), (4,8))
+        self.assertEqual(again, [])  # 读得出来就不多读
+
+    def test_words_floating_over_the_corner_do_not_hide_the_number(self):
+        """12-27 实机：商人头上的「补给商店」叠在层级名上；墙上的花纹读成一串字，隔在「进度」和房号中间。"""
+        wide, small = (30,108,395,281), (40,110,162,217)
+        for words in (('进度','4/8','1058','神辉煌罗角层级难度'), ('进度','米米米米','4/8','1058','辉煌岁月层级难度')):
+            with self.subTest(words):
+                self.words.update({wide: words, small: ('进度','4/8')})
+                self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((4,8),None))
+                for alone in (('进度','5/8'), ('进度',), ('4/8',), ()):  # 和整块里的数不一样，或者没读全
+                    self.words[small] = alone
+                    self.assertIsNone(hotel_door.read_progress(self.frame,self.task))
+        self.words.update({wide: ('追踪进度','4/8','悬赏奖励'), small: ('进度','4/8')})  # 不是旅馆的那块字
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), (None,None))
+
+    def test_number_written_in_pieces_outvotes_the_small_reading(self):
+        """整块里的房号拆成两截、又隔着背景字时配不上「进度」。写明的分子或分母和单独读的不一样，就不采信单独读的。"""
+        wide, small, both = (30,108,395,281), (40,110,162,217), ('5/12','6/8')
+        for words, wrong in ((('进度','米米','6','/12'), both), (('进度','米米','6/','/12'), both), (('进度','米米','·6','/12'), both),
+                             (('进度','6','米米','/12'), both), (('进度6','米米','/12'), both),
+                             (('进度','米米','6/'), ('5/12',)), (('进度','6','米米'), ('5/12',)), (('进度','米米','/12'), ('6/8',)),
+                             (('进度',), ('12/6',))):  # 整块里没写明，单独读的分子也不能比分母大
+            for level in ('辉煌岁月层级难度', '神辉煌罗角层级难度'):  # 层级名读得出、被挡住，两条路都要拦
+                self.words[wide] = (*words, '1058', level)
+                for alone, room in (('6/12', (6,12)), *((text, None) for text in wrong)):
+                    with self.subTest((words, level, alone)):
+                        self.words[small] = ('进度', alone)
+                        self.assertEqual(hotel_door.read_progress(self.frame,self.task), room)
+
     def test_number_read_in_two_pieces_is_put_together(self):
         """4K 里「6/12」常被拆成「6」和「/12」。五张是同一间房里站着不动时三处各读出来的字，以前都不知道在哪间房。"""
         end, cut = ('515','摩登时代层级难度'), ('进度','6','/12')
