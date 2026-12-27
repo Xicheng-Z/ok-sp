@@ -6,7 +6,6 @@ import re
 
 from src.daily import Word, words_from_boxes
 from src.daily_flow.journal import archive_checked_record
-from src.daily_flow.journal_parse import UNSENT_FIELDS
 from src.daily_flow.modules.key_watch import KeyWatch, window_back
 from src.daily_flow.modules.pc_ui import page
 from src.daily_flow.modules.reward_cycle import RewardModule, FlowError
@@ -19,6 +18,8 @@ ACHIEVEMENT = 'reward_achievement'
 # 只翻页或选级的动作：点的时候在哪一页、点哪里。都不在领取按钮上。
 TURNS = {'reputation': {(MENU, 'rep_entry'), (REPUTATION, 'rep_level'), (SECOND, 'menu_back')},
          'achievement': {(MENU, 'menu_arrow'), (SECOND, 'achievement_entry'), (SECOND, 'menu_back')}}
+# 记录写盘时的字段和次序，见 ActionJournal.begin。
+FIELDS = ('token', 'module_id', 'action_id', 'target_key', 'expected_page', 'expected_effect', 'created_at', 'uncertain')
 CLAIM_ALL = '全部领取', '一键领取'  # 成就总览右下角，12 月 26 日的客户端写「全部领取」
 
 
@@ -286,9 +287,12 @@ def page_turn(journal, record, mode):
     try:
         data = journal.path.read_bytes()
         entry = json.loads(data)
+        # 逐字节比对，手改过、重复写同一字段的都不算。Windows 写盘时换行是 CRLF。
+        written = json.dumps(entry, ensure_ascii=False, indent=2).encode('utf8')
     except (OSError, ValueError, RecursionError):
         return None
-    if (not record.archivable or hashlib.sha256(data).hexdigest() != record.digest or set(entry) != UNSENT_FIELDS
+    if (not record.archivable or hashlib.sha256(data).hexdigest() != record.digest
+            or data.replace(b'\r\n', b'\n') != written or tuple(entry) != FIELDS
             or entry['module_id'] != mode or entry['uncertain'] or entry['expected_effect'] != '等待界面回执'
             or (entry['expected_page'], entry['target_key']) not in TURNS[mode]
             or datetime.fromisoformat(entry['created_at']) > datetime.now().astimezone()):

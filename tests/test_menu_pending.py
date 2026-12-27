@@ -366,12 +366,44 @@ class MenuPendingTests(Cases, Fixture):
                 game = Game()
                 self.assertTrue(self.play(game, REP).pending)
                 self.assertEqual((self.path(REP).read_bytes(), self.archived(), game.sent), (changed, [], []))
-        for data in (b'{', b'', b'[]', raw + b'x'):
+        def twice(name, first):
+            line = f'  "{name}": '.encode()
+            return raw.replace(line, line + json.dumps(first).encode() + b',\n' + line)
+        self.assertEqual(json.loads(twice('target_key', 'rep_claim')), entry)   # 只看解析结果分不出来
+        for data in (b'{', b'', b'[]', raw + b'x', raw + b'\n', twice('target_key', 'rep_claim'),
+                     twice('uncertain', 'OSError'), json.dumps(entry).encode(),
+                     json.dumps(dict(reversed(entry.items())), indent=2).encode()):
             with self.subTest(data=data[:3]):
                 self.path(REP).write_bytes(data)
                 game = Game()
                 self.assertTrue(self.play(game, REP).pending)
                 self.assertEqual((self.path(REP).read_bytes(), game.sent), (data, []))
+
+    def test_windows_line_ends_and_the_old_shared_file_still_count(self):
+        for name, ends in ((self.path(REP).name, b'\r\n'), ('daily-pending.json', b'\n'), ('daily-pending.json', b'\r\n')):
+            with self.subTest(name=name, ends=ends):
+                raw = self.leave(REP, 'rep_entry').replace(b'\r\n', b'\n').replace(b'\n', ends)
+                self.path(REP).unlink()
+                (self.dir / name).write_bytes(raw)
+                self.play(Game(), REP)
+                self.settled(REP, raw)
+                self.clean()
+
+    def test_menu_seen_on_one_frame_at_a_time_is_not_confirmed(self):
+        raw = self.leave(REP, 'rep_entry')
+        for odd in (0, 1):
+            with self.subTest(odd=odd):
+                game = Game()
+                game.page, game.on_shot = MENU, lambda shot: setattr(game, 'blank', shot % 2 == odd)
+                self.kept(REP, raw, self.play(game, REP))
+                self.assertEqual(game.sent, [])
+
+    def test_menu_is_not_confirmed_while_a_key_is_outstanding(self):
+        menu = menu_rewards.MenuReturn(ReputationModule())
+        menu.arrived = True
+        self.assertTrue(menu.confirmed)
+        menu.waiting = HOME, ESC
+        self.assertFalse(menu.confirmed)
 
     def test_file_changed_after_it_was_listed_is_not_judged(self):
         raw = self.leave(REP, 'rep_entry')
