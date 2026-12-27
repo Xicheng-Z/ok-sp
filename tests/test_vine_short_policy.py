@@ -1,6 +1,7 @@
 """核对各策略的短手牌判断。用合成牌桌，只读操作意图，不点击。"""
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from src.daily_flow.modules import vine, vine_plan
 from tests.test_vine_short_hand import CARDS, MORE, read, table
@@ -54,6 +55,26 @@ class ShortHandPolicyTests(unittest.TestCase):
                 self.assertEqual(player.strategy.policy, policy)
                 self.assertEqual((state["cards"], state["action"]), (dealt, "play"))
                 self.assertEqual(player.receipts, 1)
+
+    def test_empty_pile_scores_like_the_selected_policy(self):
+        """同盟的同族里有重复点数时，孪生之冠也加分。只有原版策略不算这一笔。"""
+        cards = ("qG", "8B", "7Y", "7B", "7G", "8G")
+        for policy, enhanced in ((vine_plan.LOCAL_POLICY, True), (vine_plan.CLASSIC_POLICY, False),
+                                 (vine_plan.ES_POLICY, True), (HIGH, True)):
+            for role in (None, 3, 6):
+                with self.subTest(policy=policy, role=role):
+                    strategy = vine_plan.Strategy()
+                    strategy.policy, strategy.role, strategy.pile = policy, role, 0
+                    strategy.knowers = [dict(id="alliance", name="同盟"), dict(id="named", name="孪生之冠")]
+                    full = enhanced and not (policy == vine_plan.ES_POLICY and role)
+                    levels = {"同族": (65, 8)}
+                    action, chosen, name, score = strategy.decide(cards, 0, 1, 1000, levels)
+                    self.assertEqual((action, name, score), ("play", "同族", 1240) if full else ("play", "三二互证", 882))
+                    self.assertEqual(strategy.decision_trace["path"], "empty_pile")
+                    self.assertEqual(strategy.decision_trace["scoring_mode"], "enhanced" if full else "standard")
+                    with patch.object(vine_plan.advise, "evaluate", wraps=vine_plan.advise.evaluate) as counted:
+                        strategy.receipt(dict(cards=cards, choice=chosen, action="play", plays=1, discards=0), levels)
+                    self.assertIs(counted.call_args.args[1]["enhanced"], full)
 
     def test_nonempty_pile_still_dispatches_the_selected_policy(self):
         for policy, path in ((vine_plan.LOCAL_POLICY, "high_target_heuristic"),

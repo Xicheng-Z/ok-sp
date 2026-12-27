@@ -130,21 +130,24 @@ class Strategy:
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
         # 更高分牌型。只用完整识别的可见牌，灰纹牌不参与。
+        # 有遮蔽牌时，以及对 3 号、6 号对手，E_s 照旧交给原版策略。
+        es = self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6)
+        classic = not es and self.policy in (CLASSIC_POLICY, ES_POLICY)
         if not pile:
-            # 没牌可补，保留弃牌次数参与计分，同分时少带走余牌。
+            # 没牌可补，保留弃牌次数参与计分，同分时少带走余牌。算分的口径跟着选中的策略。
             path = 'empty_pile'
-            choices = advise.solve(list(map(convert, known)), st, discards=discards)
+            choices = advise.solve(list(map(convert, known)), dict(st, enhanced=not classic), discards=discards)
             best = choices[0]
             if plays == 2 and needed and best['分数'] <= needed:
                 best = strategy.two_play_finish(choices, st, needed + 1, best) or best
             action, indices = 'play', best['位置']
-        elif self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6):
+        elif es:
             path = 'upstream_es'
             action, indices, best = es_play.choose(list(map(convert, known)), st, needed + 1)
         elif self.policy == HIGHSCORE_POLICY:
             path = 'highscore'
             action, indices, best = highscore.choose(list(map(convert, known)), st, needed + 1)
-        elif self.policy in (CLASSIC_POLICY, ES_POLICY):
+        elif classic:
             path = 'upstream_classic'
             hand = list(map(convert, known))
             action, indices, best = (rollout.last_stand(hand, st, needed + 1)
@@ -162,7 +165,8 @@ class Strategy:
         self.decision_trace = dict(path=path, chips=best['传闻'], multiplier=best['可信度'],
                                    scoring_cards=best['计分牌'], estimate=best['分数'],
                                    estimate_kind='played_combo' if action == 'play' else 'current_hand_preview',
-                                   scoring_mode='enhanced' if path in ('planner', 'upstream_es', 'highscore') else 'standard')
+                                   scoring_mode='enhanced' if path in ('planner', 'upstream_es', 'highscore')
+                                   or path == 'empty_pile' and not classic else 'standard')
         check_action(action, indices, len(known), discards)
         selected = tuple(sorted(visible[i - 1] for i in indices))
         return action, selected, best['牌型'], best['分数']
@@ -174,8 +178,10 @@ class Strategy:
         cards = list(map(convert, picked))
         self.seen.extend(cards)
         if hand['action'] == 'play':
-            result = advise.evaluate(cards, dict(knowers=self.knowers, levels=levels,
-                                     enhanced=not (self.decision_trace or {}).get('path') == 'upstream_classic',
+            trace = self.decision_trace or {}
+            classic = trace.get('path') == 'upstream_classic' or (
+                trace.get('path') == 'empty_pile' and trace['scoring_mode'] == 'standard')
+            result = advise.evaluate(cards, dict(knowers=self.knowers, levels=levels, enhanced=not classic,
                                      last_play=hand['plays'] == 1),
                                      discards=hand['discards'])
             self.played[result['牌型']] += 1
