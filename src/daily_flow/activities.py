@@ -218,6 +218,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         retry_limit = 3
     if type(retry_delay) is not int or not 1 <= retry_delay <= 5:
         retry_delay = 2
+    sync_coffee = mode == 'coffee' and getattr(native, 'sync_cursor', False) is True
+    list_candidate = None
+    if sync_coffee:
+        # 免费开始制作只给一次原页补点机会，不沿用红藤的多次重试。
+        retry_limit, retry_delay = 1, 2
     retried = 0
     if type(count) is not int or not 0 <= count <= max_count:
         if idle_clear:
@@ -506,6 +511,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             state = read_state(frame, hit)
         except Reconnected:
             continue
+        if list_candidate is not None and state != list_candidate:
+            list_candidate = None
         if settlement_sent and (state['page'], state.get('label')) == ('stage', '结算'):
             state = entry_gap('stage', '按钮', '已点过一次结算，关卡页仍在等待结算')
         page = state['page']
@@ -1096,7 +1103,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
             # 咖啡「开始制作」不花任何东西，列表还开着就是没点上，同样补点。
             safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win'))
-                          or (mode == 'coffee' and page == 'list'))
+                          or (mode == 'coffee' and page == 'list' and (not sync_coffee or list_candidate is not None)))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
             # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
@@ -1201,7 +1208,18 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     if player.before_card(task, native, frame, guard, read_hand):
                         previous = None
                         continue
-                if mode == 'coffee' and page in (
+                if sync_coffee and page == 'list' and retry:
+                    def still_listed():
+                        guard()
+                        journal.assert_clear()
+                        if native.point is not None:
+                            fresh = read_frame()
+                            if read_state(fresh, matcher(fresh)) != list_candidate:
+                                raise RuntimeError('开始制作入口已变化，取消补点')
+                            guard()
+                    native.click_client('activity_list', point, still_listed)
+                    task.info_set('后台制作补点', '同步光标一次')
+                elif mode == 'coffee' and page in (
                         'result', 'campaign_exit', 'select', 'beans', 'extras', 'idle_leave', 'idle_confirm'):
                     def coffee_guard():
                         guard()
@@ -1365,6 +1383,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 task.sleep(.06)
                 continue
             window_retry.clear()
+            if sync_coffee:
+                list_candidate = dict(state) if page == 'list' and not retry else None
             recheck_misses = 0
             entry_misses = 0
             if mode == 'coffee' and hasattr(player, 'after_click'):

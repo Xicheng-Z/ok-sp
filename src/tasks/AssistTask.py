@@ -48,7 +48,8 @@ class Assist(TriggerTask):
         return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def wants_background(self):
-        return False
+        interaction = getattr(getattr(self, 'executor', None), 'interaction', None)
+        return getattr(interaction, 'post_enabled', lambda: False)() is True
 
     def can_run_window(self):
         if not self.wants_background():
@@ -187,7 +188,7 @@ class CombatAssist(FightAssist, CombatTask):
             tips=combat.TIPS)
 
     def wants_background(self):
-        return bool(getattr(self, 'config', {}).get(BG_INPUT, False))
+        return super().wants_background() or bool(getattr(self, 'config', {}).get(BG_INPUT, False))
 
     def disable(self):
         self._pending_mode = None

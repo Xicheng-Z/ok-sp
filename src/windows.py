@@ -42,7 +42,11 @@ class 地产前台键鼠(只读):
         if og.executor.is_executor_thread():
             self._fresh_task = True
 
-    def _new_input(self, driver):
+    @staticmethod
+    def post_enabled():
+        return False
+
+    def _new_input(self, driver, *, background=False, no_steal_focus=False):
         from ok import og
         initial, self._fresh_task = self._fresh_task, False
         from src.config import host_input_ready
@@ -55,21 +59,35 @@ class 地产前台键鼠(只读):
             capture = ensure_capture()
             self.capture = capture
             self.hwnd_window = getattr(capture, 'hwnd_window', self.hwnd_window)
+        if no_steal_focus:
+            # 常驻战斗只在玩家已切回游戏时打开设置，保留上游的前台检查。
+            return driver(capture, refresh=initial, no_steal_focus=True)
+        if self.post_enabled():
+            from src.estate_live import _advanced_enabled
+            native = driver(capture, refresh=initial, background=True, sync_cursor=True)
+            native.protect_mouse = _advanced_enabled('后台点击时短暂保护鼠标')
+            return native
+        if background:
+            return driver(capture, refresh=initial, background=True)
         return driver(capture, refresh=initial)
 
     def foreground_input(self, *, no_steal_focus=False):
         from src.estate_live import LiveInput
-        if no_steal_focus:
-            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
-        return self._new_input(LiveInput)
+        return self._new_input(LiveInput, no_steal_focus=no_steal_focus)
 
     def background_input(self):
         from src.estate_live import LiveInput
-        return self._new_input(lambda capture, refresh=False: LiveInput(capture, refresh=refresh, background=True))
+        return self._new_input(LiveInput, background=True)
 
     def estate_input(self):
         from src.estate_input import EstateInput
         return self._new_input(EstateInput)
+
+
+class 后台PostMessage(地产前台键鼠):
+    @staticmethod
+    def post_enabled():
+        return True
 
 
 def configure(config):
@@ -106,7 +124,7 @@ def connect_game(*, diagnostics=False):
         raise RuntimeError(f'{size_problem(exc.window.size)}。请在游戏里改成 16:9（如 1920×1080）再启动。'
                            '「高级」里开着「分辨率不对时自动改」时，也可以正常打开助手点一次开始，助手会帮你改。') from exc
     config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage])
     return config
 
 
@@ -114,7 +132,7 @@ def game_config(*, diagnostics=False):
     from src.config import build_config, GAME_CLASS, GAME_EXE, GAME_TITLE_RE
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
-        config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+        config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage])
         config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
     return config
 

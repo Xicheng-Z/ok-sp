@@ -23,7 +23,8 @@ class EstateInput(LiveInput):
         x, y = point
         w, h = self.size
         client = round(x*w/1920), round(y*h/1080)
-        self._settle_cursor(client, .09)
+        if not self.is_background:
+            self._settle_cursor(client, .09)
         if action in (BONUS, INCOME) and self.journal:
             self.token = self.journal.begin_estate(action)
             self.pending = action
@@ -35,6 +36,8 @@ class EstateInput(LiveInput):
                 f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
                 f.flush()
                 os.fsync(f.fileno())
+        if self.is_background:
+            return self.click_client(action, point, self.check)
         self._click_tol = self._cursor_tol()
         try:
             self.click(name=action, down_time=.06)

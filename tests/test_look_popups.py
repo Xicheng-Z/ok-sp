@@ -81,6 +81,31 @@ class PopupTests(unittest.TestCase):
         from PySide6.QtCore import QPoint, QRect
         return QRect(widget.mapTo(self.win, QPoint()), widget.size())
 
+    def test_post_is_an_interaction_card_with_description(self):
+        from types import SimpleNamespace
+        from ok.ui.qt.shell.connection import ConnectionPopover, interaction_options
+        from PySide6.QtWidgets import QWidget
+        from src.preview import describe_interactions
+        from src.windows import game_config
+        parent = QWidget()
+        card = ConnectionPopover(parent)
+        window = SimpleNamespace(run_bar=SimpleNamespace(popover=card))
+        describe_interactions(window)
+        config = game_config()['windows']
+        dm = SimpleNamespace(windows_capture_config=config,
+                             available_interaction_methods=lambda _: [c.__name__ for c in config['interaction']],
+                             get_preferred_interaction=lambda: '后台PostMessage')
+        options, index, names = interaction_options(dm, {'device': 'windows'})
+        card.interaction_group.set_options(options, index)
+        first, post = card.interaction_group.cards
+        self.assertEqual(first.title_label.text(), '前台键鼠')
+        self.assertEqual(names[0], '地产前台键鼠')
+        self.assertTrue(post.is_selected())
+        self.assertEqual(names[index], '后台PostMessage')
+        self.assertIn('测试中', post.description_label.text())
+        self.assertIn('归位', post.description_label.text())
+        parent.deleteLater()
+
     def test_card_grows_out_of_its_button_and_can_be_used_at_once(self):
         card = self.card()
         card.popup(self.button, above=False)

@@ -70,14 +70,21 @@ def to_client(point, size):
     return x, y
 
 
+# 非同步后台模式只对这些入口额外通知应用状态。
+ENTRY_ACTIONS = frozenset(('activity_city', 'activity_hub', 'activity_coffee', 'activity_travel', 'activity_list'))
+
+
 class Timing(NamedTuple):
     hover: float = .09
     hold: float = .06
     retry: float = .35  # 仅限悬停偏移后的重新落位，不能用于重发点击。
+    app_settle: float = 0
 
 
-def timing(action, y, *, fast_ui=False):
+def timing(action, y, *, fast_ui=False, background=False, sync_cursor=False, protect_mouse=False):
     """按识别坐标判断手牌行。只有普通桌面为剧情和地图缩短等待。"""
+    if background and (sync_cursor or action in ENTRY_ACTIONS):
+        return Timing(hover=.10, hold=.04 if sync_cursor and protect_mouse else .096, app_settle=.18)
     if fast_ui and action.startswith(('story_', 'map_')):
         return Timing(.02, .04, .1)
     if action == 'activity_hand' and y in (780, 938, 965):

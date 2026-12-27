@@ -281,6 +281,53 @@ class DesktopInputTests(unittest.TestCase):
                          [(101, wm.WM_KEYDOWN), (101, wm.WM_KEYUP),
                           (101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
 
+    def test_synced_click_keeps_down_target_when_top_window_changes(self):
+        send = self.background_messages()
+        driver = self.driver
+        driver.hwnd_window.hwnds = [(101,)]
+        driver.sync_cursor = True
+        driver._sync_cursor = Mock(return_value=nullcontext())
+        driver._post.try_activate = Mock()
+        wm = live.win32con
+
+        def replace(hwnd, msg, *args):
+            if msg == wm.WM_LBUTTONDOWN:
+                driver.hwnd_window.top_hwnd = 202
+                live.win32gui.IsWindow.return_value = False
+
+        send.side_effect = replace
+        driver.click_client('activity_hub', (960, 400), Mock())
+        clicks = [c.args for c in send.call_args_list if c.args[1] in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP)]
+        self.assertEqual([(c[0], c[1]) for c in clicks], [(101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
+        self.assertEqual(clicks[0][3], clicks[1][3])
+
+    def test_background_scroll_respects_direction_and_page_change(self):
+        driver = self.driver
+        driver.is_background = driver.sync_cursor = True
+        driver.scroll = Mock()
+        for upward, delta in ((True, 1), (False, -1)):
+            sent = driver._scroll_once((900, 650), Mock(), upward=upward, ticks=2,
+                                       still_list=Mock(side_effect=[True, False]))
+            self.assertEqual(sent, 1)
+            driver.scroll.assert_called_once_with(900, 650, delta)
+            driver.scroll.reset_mock()
+
+    def test_global_post_does_not_emulate_desktop_camera_motion(self):
+        d = self.driver
+        d.is_background = d.sync_cursor = True
+        with patch.object(live.win32api, 'mouse_event') as event, patch.object(live.win32api, 'SetCursorPos') as move:
+            for action, args in [(d.view_turn, (300, Mock())), (d.weekly_scan_turn, (Mock(),)),
+                                 (d.weekly_scan_for_glow, (Mock(), Mock())), (d.weekly_look_up, (Mock(),)),
+                                 (d.hotel_turn_step, (20, Mock())), (d.center_cursor, (30, Mock()))]:
+                with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+                    action(*args)
+            d.sync_cursor = False
+            self.foreground.return_value = 999
+            with self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+                d.view_turn(300, Mock())
+            event.assert_not_called()
+            move.assert_not_called()
+
     def test_view_turn_never_clicks_even_with_background_selected(self):
         import win32con
         for background in (False, True):

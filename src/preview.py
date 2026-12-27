@@ -12,6 +12,25 @@ from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
 
+def describe_interactions(window):
+    # 只补充本窗口的显示文案，选中、保存和驱动切换交给框架。
+    card = getattr(getattr(window, 'run_bar', None), 'popover', None)
+    group = getattr(card, 'interaction_group', None)
+    if group is None or hasattr(group, 'post_description'):
+        return
+    from src.windows import 后台PostMessage, 地产前台键鼠
+    group.post_description = '测试中 · 可切换到其他窗口。点击时光标短暂移动后归位，请勿最小化游戏。'
+    set_options = group.set_options
+
+    def described(options, current=0):
+        rows = [('后台 PostMessage', group.post_description, badge) if title == 后台PostMessage.__name__
+                else ('前台键鼠', '游戏需保持在前台且无遮挡。点击时会移动鼠标。', badge) if title == 地产前台键鼠.__name__
+                else (title, description, badge) for title, description, badge in options]
+        set_options(rows, current)
+
+    group.set_options = described
+
+
 class Preview(QObject):
     ready = Signal(object, object)
     blocked = Signal(str, str)
@@ -41,6 +60,7 @@ class Preview(QObject):
         from ok import og
         from src import update_notice
         update_notice.install(window)
+        describe_interactions(window)
         from src.windows import install_auto_connect, install_game_start
         install_game_start(og.app)
         try:

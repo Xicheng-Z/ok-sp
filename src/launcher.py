@@ -38,7 +38,7 @@ def _global_title_point(boxes):
     return TITLE_ENTRY_CENTER if server_labels else None
 
 
-def enter_game(interaction, task, *, already_running):
+def enter_game(interaction, task, *, already_running, background=False):
     from src.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
@@ -56,7 +56,7 @@ def enter_game(interaction, task, *, already_running):
     )
     from src.monthly_card import MonthlyCard
 
-    driver = interaction.foreground_input()
+    driver = interaction.background_input() if background else interaction.foreground_input()
     identity = getattr(driver, 'identity', None)
     international = game_start._global_install(getattr(identity, 'path', None))
 
@@ -190,6 +190,9 @@ def enter_game(interaction, task, *, already_running):
         # 本函数的失焦记录不留给后续任务；硬停止记录保留。
         INTERRUPTIONS.blocked = None
         INTERRUPTIONS.blocked_point = None
-        monitors = driver.hwnd_window.visible_monitors
-        if driver in monitors:
-            monitors.remove(driver)
+        if background:
+            driver.on_destroy()
+        else:
+            monitors = driver.hwnd_window.visible_monitors
+            if driver in monitors:
+                monitors.remove(driver)

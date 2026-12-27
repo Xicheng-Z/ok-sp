@@ -3,6 +3,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -46,7 +47,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
             self.assertEqual(config["windows"]["hwnd_class"], GAME_CLASS)
             self.assertIs(config["windows"]["title"], GAME_TITLE_RE)
             self.assertEqual(config["windows"]["capture_method"], ["WGC"])
-            self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠])
+            self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠, windows.后台PostMessage])
             self.assertFalse(config["windows"]["start_exe"])
             self.assertTrue(config["oksp_start_from_ui"])
             self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])
@@ -117,11 +118,29 @@ class GameDeviceStartTest(unittest.TestCase):
         self.assertIs(self.ctrl.start_device, native)
         self.assertFalse(self.ctrl.start_exe)
 
+    def test_background_login_never_requests_foreground(self):
+        from src.tasks.LauncherTask import LauncherTask
+        executor = Mock()
+        executor.lock = threading.Lock()
+        task = LauncherTask(executor, SimpleNamespace(start_controller=self.ctrl))
+        executor.paused = False
+        task._enabled = True
+        executor.onetime_task_queue = [SimpleNamespace(enabled=False),
+                                       SimpleNamespace(enabled=True, wants_background=lambda: True)]
+        executor.onetime_tasks = [task]
+        with patch('src.tasks.LauncherTask.enter_game') as login:
+            task.run()
+            login.assert_called_once_with(executor.interaction, task, already_running=True, background=True)
+        executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
+        executor.interaction.foreground_input.assert_not_called()
+
     def test_login_task_uses_connection_result_and_blocks_daily_on_failure(self):
         from src.tasks.LauncherTask import LauncherTask
         executor, daily = Mock(), Mock()
         task = LauncherTask(executor, SimpleNamespace(start_controller=self.ctrl))
         executor.onetime_tasks = [task, daily]
+        executor.lock = threading.Lock()
+        executor.onetime_task_queue = [daily]
         executor.paused = False
         task._enabled = True
         self.assertTrue(task.enable_after_start)
