@@ -297,12 +297,22 @@ class SavedConfigTests(unittest.TestCase):
                          {GOAL: False, ONLY: True}, {GOAL: False, ONLY: False}):
             with self.subTest(switches=switches):
                 self.write(name, {**saved, **switches})
-                expected = {**saved, GOAL: True, ONLY: True, **switches}
+                expected = {**saved, GOAL: False, ONLY: True, **switches}   # 自己选过副本的不替他换
                 task = self.load(name)
                 self.assertEqual(self.daily_cap(task.config), (2, 120))
                 disk = json.loads(self.path(name).read_text(encoding='utf-8'))
                 for config in (task.config, disk, self.load(name).config):
                     self.assertEqual({key: config[key] for key in expected}, expected)
+
+    def test_daily_goal_is_on_after_an_update_when_no_dungeon_was_chosen(self):
+        from src.daily_flow import consumption_plan as cp
+        for saved, on in (({AUTO: True}, True), ({}, True), ({AUTO: False, '日常筹备': tr.EXERCISE}, True),
+                          ({AUTO: True, tr.TARGET: '日常筹备', '日常筹备': training_options.CHOOSE}, True),
+                          ({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_COUNT}, False)):
+            with self.subTest(saved=saved):
+                self.write('DailyUnifiedTask', {'邮件': True, **saved})
+                task = self.load('DailyUnifiedTask')
+                self.assertEqual((task.config[GOAL], task.config[ONLY]), (on, True))
 
     def test_daily_goal_without_spending_consent_cannot_start_training(self):
         self.write('DailyUnifiedTask', {AUTO: True, tr.energy_refill.LIMIT: 2, tr.BUDGET: 120})

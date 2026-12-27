@@ -103,13 +103,18 @@ def changes(config, data, available):
     })
     for key, name in ((cp.GOAL, 'goal'), (cp.ONLY, 'only')):
         if key in config or name in opts:
-            expected[key] = opts.get(name, True)
+            expected[key] = opts.get(name, name == 'only' or not _picked(opts))
     return {k: v for k, v in expected.items() if config.get(k) != v}
+
+
+def _picked(opts):
+    """旧方案没存培养目标开关。里面已经选好副本的，仍按那个副本打。"""
+    return opts['target'] != training_options.CHOOSE
 
 
 def target_text(data):
     opts = data['options']
-    if opts.get('goal', True):
+    if opts.get('goal', not _picked(opts)):
         return '按培养目标' + ('（仅当前危情等级）' if opts.get('only', True) else '（全部材料）')
     return f"{opts['group']} / {opts['target']}"
 

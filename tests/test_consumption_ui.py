@@ -179,17 +179,17 @@ class InlineTrainingPlanEditorTests(_TaskCase):
             self.assertEqual(task.config[cp.TRAIN_ALL_PLAN_KEY], original)
             self.assertIs(task.config[ALLOW], False)
 
-    def test_old_settings_keep_their_dungeon_when_goal_is_disabled(self):
+    def test_old_settings_keep_their_dungeon_until_goal_is_enabled(self):
         task, form = self.make_form(_old_saved())
+        self.assertIs(task.config[cp.GOAL], False)
+        self.assertNotIn(cp.ONLY, _shown(form))
+        self.assertNotIn('按培养目标', tr.estimate(task.config, daily=True).text())
+        form.config_widget_by_key[cp.GOAL].switch_button.setChecked(True)
+        self.app.processEvents()
         self.assertIn(cp.ONLY, _shown(form))
         self.assertIs(task.config[cp.ONLY], True)
-        self.assertIn('按培养目标', tr.estimate(task.config, daily=True).text())
-        form.config_widget_by_key[cp.GOAL].switch_button.setChecked(False)
-        self.app.processEvents()
-        self.assertNotIn(cp.ONLY, _shown(form))
-        self.assertIs(task.config[cp.ONLY], True)
         self.assertEqual(task.config['日常筹备'], '实战锻炼')
-        self.assertNotIn('按培养目标', tr.estimate(task.config, daily=True).text())
+        self.assertIn('按培养目标', tr.estimate(task.config, daily=True).text())
 
     def test_editor_values_persist_in_hidden_plan_keys(self):
         task, form, editor = self.editor(mode=cp.MODE_COUNT)

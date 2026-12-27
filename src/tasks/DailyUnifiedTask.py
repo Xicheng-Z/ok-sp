@@ -77,6 +77,13 @@ def migrate_config(raw, config):
             raw.pop(old, None)
             config.pop(old, None)
     if training:
+        # 和单独的自动历练一样：升级前自己选过副本或列过清单的，保持原来的打法。
+        options = training_run.training_options
+        if (options.GOAL not in raw and config.get(options.AUTO) is True
+                and (raw.get(consumption.TRAIN_MODE_KEY) == consumption.MODE_COUNT
+                     or options.selected(config, daily=True) not in (None, options.OFF))):
+            dict.__setitem__(config, options.GOAL, False)
+            notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
     return notes + consumption.migrate_weekly(raw, config)
 

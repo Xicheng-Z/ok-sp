@@ -51,18 +51,23 @@ class PresetTests(TestCase):
         self.assertIn('邮件', summary)
         self.assertNotIn('private-', summary)
 
-    def test_old_plan_defaults_goal_and_filter_on_and_saved_choices_round_trip(self):
+    def test_old_plan_keeps_its_own_dungeon_and_saved_choices_round_trip(self):
         from src.daily_flow import consumption_plan as cp
         config = settings()
         old = presets.capture(config)
-        self.assertIn('按培养目标（仅当前危情等级）', presets.preview(old))
+        self.assertIn('实战锻炼', presets.preview(old))
+        # 旧方案没选副本的，按新默认值打培养目标
+        empty = dict(old, options={**old['options'], 'target': presets.training_options.CHOOSE})
+        self.assertIn('按培养目标（仅当前危情等级）', presets.preview(empty))
+        config.update({cp.GOAL: False, cp.ONLY: False})
+        self.assertEqual([presets.changes(config, empty, order.KEYS)[key] for key in (cp.GOAL, cp.ONLY)], [True, True])
         for goal, only in ((False, False), (False, True), (True, False), (True, True)):
             config.update({cp.GOAL: goal, cp.ONLY: only, cp.RATE: cp.RATE_AUTO, '自动历练': True})
             saved = presets.capture(config)
             self.assertEqual('实战锻炼' in presets.preview(saved), not goal)
             self.assertEqual('全部材料' in presets.preview(saved), goal and not only)
             config.update(presets.changes(config, old, order.KEYS))
-            self.assertEqual((config[cp.GOAL], config[cp.ONLY]), (True, True))
+            self.assertEqual((config[cp.GOAL], config[cp.ONLY]), (False, True))
             config.update(presets.changes(config, saved, order.KEYS))
             self.assertEqual((config[cp.GOAL], config[cp.ONLY], config[cp.RATE]), (goal, only, cp.RATE_AUTO))
             self.assertIs(config[cp.ALLOW], False)
