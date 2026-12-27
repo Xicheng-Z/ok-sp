@@ -30,7 +30,7 @@ from src.daily_flow.modules import (
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
 from src.daily_flow.modules.hotel_wait import (
-    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, TAKEN_OVER,
+    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PauseWait, TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
@@ -227,7 +227,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     speedrun_state = None
     speedrun_deadline = 0.
     speedrun_last_action = 0.
-    speedrun_esc_count = 0
+    pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
     in_shop_room = False
@@ -275,15 +275,65 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return message
 
     def try_reenter(reason_msg):
-        nonlocal previous, last_problem
-        status = door_wait.begin_reentry(monotonic, authorized, reason_msg)
+        nonlocal previous, last_problem, pause
+        status = door_wait.begin_reentry(authorized, reason_msg)
         if not status:
             return False
         previous = last_problem = None
         task.info_set('旅馆重进', status)
-        native.activity_keys(('esc',), .06, guard)
-        task.sleep(.40)
+        pause = PauseWait(monotonic(), hotel_special.pause_save_action)
         return True
+
+    def wait_pause(frame, raw, tier, cards):
+        nonlocal pause, speedrun_state, speedrun_deadline, speedrun_last_action
+        saving = door_wait.phase == 'pause'
+        if saving:
+            diagnose('保留进度重进', raw, tier=tier)
+        if run.conflict:
+            return stop('房号或总数与已确认进度不符，未继续输入。')
+        if raw and expected and tier not in (None, expected):
+            reason = stop_reason(frame, raw, tier, cards)
+            if reason:
+                return stop(reason)
+        room = raw if raw == run.room and authorized else None
+        decision = pause.step(monotonic, frame, task, room)
+        if decision.timeout:
+            if saving:
+                return stop(f'未确认完整暂停菜单，无法保留进度重进，已停止输入。最后画面：{pause.last}。')
+            return stop(f'未确认完整暂停菜单，无法完成四层速刷退出。最后画面：{pause.last}。')
+        action = decision.action
+        if action == 'esc':
+            native.activity_keys(('esc',), .06, guard)
+            pause.pressed(monotonic())
+        elif action in (hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE):
+            def before_close():
+                guard()
+                if getattr(native, 'point', None) is not None:
+                    fresh, _ = sample()
+                    room_now, tier_now = hotel_door.room_evidence(fresh, task)
+                    if (pause.read(fresh, task, None)[1] != action or room_now != raw
+                            or stop_reason(fresh, room_now, tier_now) or monotonic() >= pause.deadline):
+                        raise _ChangedBeforeClick
+                    guard()
+            try:
+                native.click_client('hotel_'+action[0], action[1], before_close)
+                pause.last_action = monotonic()
+                pause.close_after = pause.last_action + .8
+            except _ChangedBeforeClick:
+                task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
+        elif action:
+            native.click_client('hotel_'+action[0], action[1], guard)
+            pause = None
+            now = monotonic()
+            if saving:
+                decision = door_wait.click(now, action, 'saved')
+                task.info_set('旅馆重进', decision.status)
+            else:
+                speedrun_state = 'quit_sent'
+                speedrun_deadline = now + LOAD_SECONDS
+                speedrun_last_action = now
+                task.info_set('旅馆速刷', '已点击「退出战斗」，等待结算或返回旅馆大厅')
+        task.sleep(decision.delay)
 
     def wait_by_hand(message):
         """走不进下一扇门：停手等玩家自己走，这间房里不再去找门。看到新房号、开打或弹出来的页面才接着来。"""
@@ -919,29 +969,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.sleep(.18)
             continue
 
+        if pause:
+            problem = wait_pause(frame, raw, tier, cards)
+            if problem:
+                return problem
+            continue
+
         if speedrun_state is not None:
             if monotonic() > speedrun_deadline:
                 return stop('四层速刷退出超时，已停止输入。')
             now = monotonic()
-            if speedrun_state == 'esc_sent':
-                quit_act = hotel_special.pause_quit_action(frame, task)
-                if quit_act and now - speedrun_last_action >= .6:
-                    native.click_client('hotel_退出战斗', quit_act[1], guard)
-                    speedrun_state = 'quit_sent'
-                    speedrun_deadline = now + LOAD_SECONDS
-                    speedrun_last_action = now
-                    task.info_set('旅馆速刷', '已点击「退出战斗」，等待结算或返回旅馆大厅')
-                    task.sleep(.45)
-                elif now - speedrun_last_action >= 3.5:
-                    if speedrun_esc_count >= 2:
-                        return stop('未检测到暂停菜单，无法完成四层速刷退出。')
-                    speedrun_esc_count += 1
-                    speedrun_last_action = now
-                    native.activity_keys(('esc',), .06, guard)
-                    task.sleep(.35)
-                else:
-                    task.sleep(.15)
-                continue
             if speedrun_state == 'quit_sent':
                 exit_btn = (hotel_special.abort_summary_exit(frame, task)
                             or hotel_special.summary_exit(frame, task, run.room)
@@ -970,9 +1007,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             decision = door_wait.reenter(monotonic, frame, task, raw, level or chosen, expected)
             if decision.stop:
                 return stop(decision.stop)
-            if decision.action == 'esc':
-                native.activity_keys(('esc',), .06, guard)
-            elif decision.action:
+            if decision.action:
                 label, point = decision.action
                 native.click_client('hotel_'+label, point, guard)
                 door_wait.last_action = monotonic()
@@ -1076,15 +1111,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 and run.room in receipt.won and not run.pending_card
                 and not run.door_walked and not reason and speedrun_state is None):
             if ((reward_done or not claim_on)
-                    and (not action or action == NEXT_DOOR)):
-                speedrun_state = 'esc_sent'
-                speedrun_esc_count = 1
-                speedrun_deadline = monotonic() + LOAD_SECONDS
-                speedrun_last_action = monotonic()
+                    and (not action or action in (NEXT_DOOR, hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE))):
+                speedrun_state = 'pause'
+                pause = PauseWait(monotonic(), hotel_special.pause_quit_action)
                 previous = None
-                task.info_set('旅馆速刷', '第四层精英已击败且奖励已按设置处理，按 Esc 退出本局')
-                native.activity_keys(('esc',), .06, guard)
-                task.sleep(.40)
+                task.info_set('旅馆速刷', '第四层精英已击败且奖励已按设置处理，准备退出本局')
+                problem = wait_pause(frame, raw, tier, cards)
+                if problem:
+                    return problem
                 continue
         # 按钮暂时读不出时，选牌标题还在就仍是同一页。
         page = cards or (action and action[0][2:])

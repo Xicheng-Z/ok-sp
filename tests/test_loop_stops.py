@@ -175,7 +175,7 @@ class LoopStops(unittest.TestCase):
             self.assertEqual(saved['page'], 'hand')
 
     def test_hotel_save_and_renew_stop_on_unclear_click(self):
-        for target, elapsed in (('hotel_保留进度', .7), ('hotel_续订客房', 1.69)):
+        for target, elapsed in (('hotel_保留进度', .7), ('hotel_续订客房', 1.51)):
             with self.subTest(target=target):
                 run = self.begin()
                 game, sent = flow.HotelFlowTests(), []
