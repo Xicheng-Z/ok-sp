@@ -7,6 +7,8 @@ import contextlib
 import gc
 import importlib.util
 import io
+import json
+import os
 import subprocess
 import sys
 import unittest
@@ -267,6 +269,168 @@ class LauncherCase(StartHarness):
         self.assertEqual((button or self.button).invoked, 0)
         self.assertRegex(self.error(), pattern)
         self.assertEqual(self.approved, [])
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class RegisteredLauncherTest(LauncherCase):
+    def setUp(self):
+        super().setUp()
+        self.entries = {}
+
+        def open_key(hive, key, reserved, access):
+            prefix = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
+            self.assertTrue(key.startswith(prefix))
+            root = self.entries.get((hive, key[len(prefix):], access))
+            if root is None:
+                raise FileNotFoundError
+            return contextlib.nullcontext({'InstallLocation': str(root)})
+
+        registry = SimpleNamespace(HKEY_LOCAL_MACHINE='机器', HKEY_CURRENT_USER='用户',
+                                   KEY_WOW64_64KEY=64, KEY_WOW64_32KEY=32, KEY_READ=1,
+                                   OpenKey=Mock(side_effect=open_key), QueryValueEx=lambda key, name: (key[name], 1))
+        self.enterContext(patch.dict(sys.modules, {'winreg': registry}))
+        self.lookup = registry.OpenKey
+        self.save_game('自选目录')
+
+    def save_game(self, folder):
+        path = self.world.exe(folder + '/Silver Palace/SilverPalace/Binaries/Win64/' + GAME_EXE)
+        self.manager.config['pc_full_path'] = self.desktop.path = self.game_path = str(path)
+        self.game_folder = path.parents[3]
+
+    def register(self, entry, hive='机器', view=64):
+        launcher = self.world.exe(entry)
+        self.entries[hive, launcher.parent.name, view | 1] = launcher.parent
+        return launcher
+
+    def monitor(self, entry, folder, version='1.2.8.2416'):
+        file = self.world.exe(Path(entry).parent / version / 'hesdk_monitor_meta.json')
+        file.write_text(json.dumps({'scan_dir': (folder / 'SilverPalace/Saved/Crashes').as_posix()}), encoding='utf8')
+        return file
+
+    def test_only_registered_launcher_and_same_client_ignoring_case(self):
+        launcher = self.register(NATIVE_EXE, '用户', 32)
+        self.desktop.path = self.game_path.upper()
+        self.on_open = lambda: self.show(own_label(), versioned_launcher(NATIVE_EXE))
+        self.assert_started()
+        self.assertEqual(self.opened, [str(launcher)])
+
+    def test_cn_monitor_selects_one_install_across_registry_views(self):
+        launcher = self.register(NATIVE_EXE)
+        self.register(NATIVE_EXE, '机器', 32)
+        self.register(GLOBAL_EXE)
+        self.monitor(NATIVE_EXE, self.game_folder)
+        self.on_open = lambda: self.show(own_label(), NATIVE_EXE)
+        self.assert_started()
+        self.assertEqual(self.opened, [str(launcher)])
+
+    def test_other_launcher_window_cannot_take_over(self):
+        self.register(NATIVE_EXE)
+        button = own_label()
+        self.on_open = lambda: self.show(button, '别处/Launcher.exe')
+        self.assert_no_click('安装目录不符', button)
+
+    def test_latest_monitor_selects_global_and_ignores_stale_cn_match(self):
+        self.register(NATIVE_EXE)
+        launcher = self.register(GLOBAL_EXE, '用户')
+        old = self.monitor(NATIVE_EXE, self.game_folder, '1.2.9.0')
+        os.utime(old, (1, 1))
+        self.monitor(NATIVE_EXE, self.game_folder.with_name('Silver Palace 2'))
+        self.monitor(GLOBAL_EXE, self.game_folder)
+        self.on_open = lambda: self.show(own_label(), versioned_launcher(GLOBAL_EXE), title='白银之城Global')
+        self.assert_started()
+        self.assertEqual(self.opened, [str(launcher)])
+
+    def test_two_entries_without_unique_match_stop_and_log_once(self):
+        self.register(NATIVE_EXE)
+        self.register(GLOBAL_EXE)
+        with patch.object(self.windows, '_log') as log:
+            self.assertFalse(self.start())
+        self.assertIn('未找到可核验的官方启动入口', self.error())
+        log.assert_called_once_with(self.error())
+        self.assertEqual(self.opened, [])
+
+    def test_unusable_or_conflicting_metadata_cannot_choose(self):
+        self.register(NATIVE_EXE)
+        self.register(GLOBAL_EXE)
+        file = self.monitor(NATIVE_EXE, self.game_folder)
+        valid = file.read_bytes()
+        for data in (b'{', b'[]', b' ' * 65536 + valid, b'{"scan_dir": "other"}', valid):
+            with self.subTest(size=len(data)):
+                file.write_bytes(data)
+                if data == valid:
+                    self.monitor(GLOBAL_EXE, self.game_folder)
+                with self.assertRaisesRegex(RuntimeError, '未找到可核验'):
+                    game_start.request_start(self.folder, (), self.opened.append, game_path=self.game_path,
+                                             open_launcher=self.opened.append)
+        self.assertEqual(self.opened, [])
+
+    def test_refuses_wrong_folder_missing_file_and_redirected_launcher(self):
+        launcher = self.register(NATIVE_EXE)
+        other = self.world.exe('别处/Launcher.exe')
+        key = next(iter(self.entries))
+        self.entries[key] = other.parent
+        self.assertIsNone(game_start._registered_launcher(self.game_path))
+        self.entries[key] = launcher.parent
+        resolve = Path.resolve
+        with patch.object(Path, 'resolve', lambda path, **kw: other if path == launcher else resolve(path, **kw)):
+            self.assertIsNone(game_start._registered_launcher(self.game_path))
+        launcher.unlink()
+        self.assertIsNone(game_start._registered_launcher(self.game_path))
+
+    def test_missing_or_nonstandard_client_skips_registry(self):
+        self.register(NATIVE_EXE)
+        Path(self.game_path).unlink()
+        for path in (self.game_path, self.world.exe(GAME_EXE)):
+            self.assertIsNone(game_start._registered_launcher(path))
+        self.lookup.assert_not_called()
+
+    def test_client_under_one_server_cannot_use_the_other(self):
+        for entry, other in ((NATIVE_EXE, GLOBAL_EXE), (GLOBAL_EXE, NATIVE_EXE)):
+            self.entries.clear()
+            self.register(other)
+            self.save_game(str(Path(entry).parent / '自选目录'))
+            self.assertIsNone(game_start._registered_launcher(self.game_path))
+
+    def test_refused_signature_opens_nothing(self):
+        launcher = self.register(NATIVE_EXE)
+        self.world.unsigned.add(launcher)
+        self.assertFalse(self.start())
+        self.assertIn('签名', self.error())
+        self.assertEqual(self.world.signature_checks, [str(launcher)])
+        self.assertEqual(self.opened, [])
+
+    def test_another_local_client_cannot_take_over(self):
+        launcher = self.register(NATIVE_EXE)
+        self.desktop.path = str(self.world.exe('另一份/' + GAME_EXE))
+        self.on_open = lambda: setattr(self.world, 'game_window', True)
+        self.assertFalse(self.start())
+        self.assertIn('安装目录不符', self.error())
+        self.assertEqual(self.opened, [str(launcher)])
+        self.assertEqual(self.approved, [])
+
+    def test_taptap_layout_still_uses_shortcut(self):
+        self.register(NATIVE_EXE)
+        self.save_game('754910/taptap')
+        self.on_open = lambda: self.show(own_label())
+        self.assert_started()
+        self.lookup.assert_not_called()
+        self.assertEqual(self.opened, [game_start.TAPTAP_URL])
+
+    def test_standard_install_never_queries_registry(self):
+        self.save_game('SilverPalaceLauncherCN')
+        launcher = self.world.exe(NATIVE_EXE)
+        self.on_open = lambda: self.show(own_label(), NATIVE_EXE)
+        self.assert_started()
+        self.lookup.assert_not_called()
+        self.assertEqual(self.opened, [str(launcher)])
+
+    def test_log_omits_user_path_in_start_error(self):
+        self.register(NATIVE_EXE)
+        with patch.object(self.windows.os, 'startfile', side_effect=OSError(r'无法打开 C:\Users\玩家甲\Launcher.exe')), \
+             patch.object(self.windows, '_log') as log:
+            self.assertFalse(self.start())
+        self.assertIn('玩家甲', self.error())
+        log.assert_called_once_with('无法打开 〈本地路径〉')
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')

@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 from itertools import chain, repeat
 from types import ModuleType
@@ -38,6 +39,7 @@ class LauncherTests(unittest.TestCase):
         driver = interaction.foreground_input.return_value
         driver.size = (2560, 1440)
         driver.hwnd_window.visible_monitors = [driver]
+        driver.identity.started = 0
         task.executor._last_frame_time = 1
         task.next_frame.return_value = np.zeros((1440, 2560, 3), np.uint8)
         with (
@@ -101,12 +103,14 @@ class TitleHarness:
     """
 
     def __init__(self, size=(1280, 720), *, title_until=None, home_at=None,
-                 home_after_click=5.0, already_running=False):
+                 home_after_click=5.0, already_running=False, age=5000):
         self.task, self.interaction = Mock(), Mock()
         self.task.ocr = lambda **_: []  # 没有月卡弹窗
         self.driver = driver = self.interaction.foreground_input.return_value
         driver.size = size
         driver.hwnd_window.visible_monitors = [driver]
+        # 游戏进程已启动多少秒，随模拟时钟增长
+        type(driver.identity).started = property(lambda _: time.time() - age - self.now())
         self.task.executor._last_frame_time = 0
         self.task.next_frame.side_effect = self.capture
         self.task.sleep.side_effect = lambda s: self.events.append(("sleep", s))
@@ -517,6 +521,36 @@ class EnterGameFocusTests(unittest.TestCase):
                 self.assertIsNone(h.run())
                 self.assertEqual(len(h.clicks), 1)
                 self.assert_clean(h)
+
+    def test_game_the_player_just_started_is_given_time_to_load(self):
+        """12-27 实机：玩家点了启动器就点「运行」，游戏还在加载，任务直接开始，认不出画面就停了。"""
+        def run(age, screen, title_from=20):
+            h = TitleHarness(already_running=True, age=age)
+            h.title = lambda frame, task: not h.clicks and h.now() >= title_from
+            with patch("src.title_readonly.title_screen", side_effect=lambda f, t: (screen(h.now()), ())):
+                self.assertIsNone(h.run())
+            return h
+        for state in ("other", "unreadable"):
+            with self.subTest(state=state):
+                h = run(10, lambda now: state)
+                self.assertEqual(len(h.clicks), 1)
+                self.assertGreaterEqual(h.clicks[0], 20)
+                self.assertEqual([e[1] for e in h.events if e[0] == "log"].count("游戏刚启动，还在加载，等待进入游戏"), 1)
+                self.assert_clean(h)
+        for name, age, screen, leaves in (
+                ("已经在游戏里", 10, lambda now: "game", 0),
+                ("加载完直接进了游戏", 60, lambda now: "other" if now < 8 else "game", 8),
+                ("启动很久了，认不出也照常开始", 121, lambda now: "other", 0),
+                ("等到两分钟还认不出，照常开始", 110, lambda now: "other", 10)):
+            with self.subTest(name):
+                h = run(age, screen, title_from=9999)
+                self.assertEqual((h.clicks, round(h.now())), ([], leaves))
+        h = TitleHarness(already_running=True, age=10)
+        h.title = lambda frame, task: False
+        h.driver.check.side_effect = lambda: (_ for _ in ()).throw(RuntimeError("按下 F10")) if h.now() >= 3 else None
+        with patch("src.title_readonly.title_screen", return_value=("other", ())):
+            self.assertIn("F10", str(h.run()))
+        self.assertEqual((h.clicks, h.now()), ([], 3))
 
     def test_running_game_off_title_returns_without_input(self):
         for size in self.SIZES:
