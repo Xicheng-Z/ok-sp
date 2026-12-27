@@ -103,11 +103,11 @@ def calibrated(result, origin):
         report['record_next'] = result.missing
     if center is None and result.guess is not None:
         x, y, outer, inner = result.guess
-        report['unconfirmed'] = {'note': '看到一个圆，但没有得到核对，只供参考，不能用于 run',
+        report['unconfirmed'] = {'note': '看到一个圆，但没有得到核对，可能偏几个像素，只供参考',
                                  'center': [round(x + origin[0]), round(y + origin[1])], 'outer': outer, 'inner': inner}
     if result.complete:
         report['next'] = (f'--center {center[0]} {center[1]} --scale {result.scale} --outer {result.outer:g} '
-                          f'--inner {result.inner:g}' + (' --rotates' if result.rotates else ''))
+                          f'--inner {result.inner:g}' + ' --rotates')
     return report
 
 
@@ -130,8 +130,6 @@ def _parser():
     run.add_argument('--rotation-means', choices=('unknown', 'camera', 'character'), default='unknown')
     run.add_argument('--truth')
     run.add_argument('--assume-ground', action='store_true', help='由使用者确认整段素材都在地面；不加则一律未确认')
-    measure.add_argument('--turned-both', action='store_true',
-                         help='由录像的人确认：录像里镜头转过一整圈，并且角色也朝过明显不同的方向（拐过弯或往回跑过）')
     for command in (run, measure):
         command.add_argument('source')
         command.add_argument('--pack', required=True)
@@ -166,7 +164,7 @@ def run(args):
         origin, samples = calibration_samples(select(frames, args.start, args.end, args.every), args.near, args.within)
         if not samples:
             raise ReplayError('所选时间段没有画面')
-        return calibrated(calibrate.calibrate(samples, packs.load_ground(pack), turned_both=args.turned_both), origin)
+        return calibrated(calibrate.calibrate(samples, packs.load_ground(pack)), origin)
     spec = locate.MinimapSpec(args.scale, args.outer, args.inner, args.rotates,
                               getattr(args, 'rotation_means', 'unknown'))
     ground = packs.load_ground(_open_pack(args.pack, args)) if args.pack else replay.synthetic_map(args.seed)
