@@ -211,6 +211,9 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
         return read_roam(frame, task, hit)
     if mode == 'mail' and not (h or tab or j or esc or alt):
         return Snapshot()
+    if mode == 'detective' and not (exit_page or h or tab or j or esc or alt):
+        if popup := detective.reward_popup(frame, task):
+            return popup
     if task is not None:
         confirmed = _estate_home(frame, task, features)
         matched = [name for name, pos in (('H', h), ('Tab', tab), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]

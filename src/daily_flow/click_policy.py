@@ -30,6 +30,7 @@ _REWARD_AREAS = {
     'pass_track_tab': (760, 25, 836, 102),
     'pass_track_claim': (1314, 950, 1498, 1025),
     'pass_tasks_claim': (1314, 950, 1498, 1025),
+    'pass_reward_confirm': (1040, 960, 1215, 995),  # 只在「确认」内侧，左边 942 以内是购买按钮
 }
 # 成就总览只在右半屏和左下区域查找领取按钮。
 _MULTI_AREAS = {'roam_entry': TODO_AREAS,

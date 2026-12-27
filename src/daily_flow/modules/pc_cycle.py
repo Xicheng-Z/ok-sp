@@ -3,7 +3,7 @@ from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_types import (
-    HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC, ENTRY, TODO_TRAINING,
+    HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, PASS_CONFIRM, ESC, ENTRY, TODO_TRAINING,
     TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -234,8 +234,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
+        closes = CLOSE, PASS_CONFIRM  # 「确认」只会由行令页的识别给出
         def is_result(v):
-            return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
+            return ((overlay and v.page == OVERLAY and any(v.target(k) for k in closes))
                     or (key == 'pass_tasks_claim' and weekly_refused(view, v))
                     or (not require_overlay and confirmed(v)))
         wait_result, wait_confirmed = is_result, confirmed
@@ -258,7 +259,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             result = (stable(wait_result, budget=230 if key == 'calendar_claim' else 44) if equal is None
                       else stable(wait_result, budget=44, equal=equal))
             if result.page == OVERLAY:
-                send(result, CLOSE, continuation=receipt.token)
+                send(result, next(k for k in closes if result.target(k)), continuation=receipt.token)
                 if watch is not None:
                     watch.closed()
                 result = (stable(wait_confirmed, budget=44) if equal is None

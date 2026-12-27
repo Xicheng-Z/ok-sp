@@ -6,6 +6,7 @@ HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN = (
     'reward_mail', 'reward_overlay', 'reward_unknown')
 ESC = 'reward_esc'
 CLOSE = 'reward_close_overlay'
+PASS_CONFIRM = 'pass_reward_confirm'  # 行令领取后「获得道具」弹窗右侧的「确认」，左侧是购买入口
 LOCKED = 'locked'
 OBSERVE_SIGNIN = 'signin_observe'
 SINGLE_CLAIM_MANUAL_DISMISS = 'signin_single_claim_manual_dismiss'

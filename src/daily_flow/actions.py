@@ -106,7 +106,8 @@ class ActionGateway:
             else:
                 if (not continuation_token or plan.mutating or driver_managed_pending
                         or plan.expected_page != 'reward_overlay'
-                        or plan.target_key != 'reward_close_overlay'):
+                        or (plan.target_key != 'reward_close_overlay'
+                            and (plan.module_id, plan.target_key) != ('detective', 'pass_reward_confirm'))):
                     raise RuntimeError('非法待核验续步')
                 self.journal.check_overlay_close(continuation_token, plan.module_id)
 
