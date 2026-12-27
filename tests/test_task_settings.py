@@ -309,6 +309,9 @@ class SavedConfigTests(unittest.TestCase):
         from src.daily_flow import consumption_plan as cp
         for saved, on in (({AUTO: True}, True), ({}, True), ({AUTO: False, '日常筹备': tr.EXERCISE}, True),
                           ({AUTO: True, tr.TARGET: '日常筹备', '日常筹备': training_options.CHOOSE}, True),
+                          ({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_ALL}, True),
+                          ({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_ALL,
+                            cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config([tr.EXERCISE])}, False),
                           ({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_COUNT}, False)):
             with self.subTest(saved=saved):
                 self.write('DailyUnifiedTask', {'邮件': True, **saved})

@@ -81,6 +81,8 @@ def migrate_config(raw, config):
         options = training_run.training_options
         if (options.GOAL not in raw and config.get(options.AUTO) is True
                 and (raw.get(consumption.TRAIN_MODE_KEY) == consumption.MODE_COUNT
+                     or raw.get(consumption.TRAIN_MODE_KEY) == consumption.MODE_ALL
+                     and consumption.training_all_targets_from_config(raw)
                      or options.selected(config, daily=True) not in (None, options.OFF))):
             dict.__setitem__(config, options.GOAL, False)
             notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
