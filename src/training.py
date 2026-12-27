@@ -1,8 +1,8 @@
 """Evidence-backed, read-only training and settlement summaries."""
 import re
 
-from src.daily_flow.idle_balance import parse_balance
-from src.daily_observation import RATIO, TRAIN, UNKNOWN, Item, Observation, parse_ratio as _ratio, words_from_boxes
+from src.daily_observation import (RATIO, TRAIN, UNKNOWN, Item, Observation, parse_balance, parse_ratio as _ratio,
+                                   words_from_boxes)
 
 SETTLE = '历练结算'
 CATEGORIES = {'日常筹备', '潜质探索', '行装整顿', '手法积累', '重案回顾'}

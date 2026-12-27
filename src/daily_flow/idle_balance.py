@@ -1,21 +1,5 @@
 """读取空闲行程和精力的余额与上限，不判定扣减或到账。"""
-import re
-from typing import NamedTuple
-
-
-class Balance(NamedTuple):
-    amount: int
-    cap: int
-
-    def __str__(self):
-        return f'{self.amount}/{self.cap}'
-
-
-def parse_balance(text, digits=3):
-    """两边都要读全。上限是整十数，使用补给后余额可能超过上限。"""
-    match = re.fullmatch(rf'([0-9]{{1,{digits}}})/([1-9][0-9]0)', text.strip())
-    if match:
-        return Balance(int(match[1]), int(match[2]))
+from src.daily_observation import Balance, parse_balance  # noqa: F401  各玩法从这里取
 
 
 def read_idle_balance(frame, task):
