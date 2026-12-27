@@ -120,7 +120,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
 
         point = view.reward_marker or view.reward_edge
         before = old.reward_marker or old.reward_edge
-        if not point or not before or view.page != old.page:
+        if not point or not before or view.page != old.page or view.reward_loops != old.reward_loops:
             return wait()
         x, y = point
         if max(abs(x-before[0]), abs(y-before[1])) > 42:
@@ -174,7 +174,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             holds += 1
             if holds > 36:
                 return mw.stop('前进已达本场上限')
-            task.info_set('历练导航', intent.reason + (f'，距宝箱 {distance} 米' if distance is not None else ''))
+            reason = '向远处双环短步接近，等待宝箱图标' if view.reward_loops else intent.reason
+            task.info_set('历练导航', reason + (f'，距宝箱 {distance} 米' if distance is not None else ''))
         return intent
 
     end = mw.follow(native, look, guard, turn, steer)

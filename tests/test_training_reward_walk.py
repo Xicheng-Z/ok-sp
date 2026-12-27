@@ -9,6 +9,22 @@ from tests.training_walk_sim import RewardWorld
 
 
 class RewardWalkTest(unittest.TestCase):
+    def test_distant_loops_hand_off_to_normal_marker_before_interaction(self):
+        class Distant(RewardWorld):
+            def marker(self):
+                view = super().marker()
+                if self.distance() > 14.6:
+                    x, y = view.reward_marker
+                    return tr.replace(view, reward_marker=(x, y+63), reward_distance=None, reward_loops=True)
+                return view
+
+        world = Distant(0, 2560).run()
+        self.reached(world)
+        self.assertIn('远处双环', str(world.notes))
+        steps = [v for k, v in world.calls if k == 'w']
+        self.assertEqual(steps[0], .12)
+        self.assertGreater(max(steps), 1.)
+
     def reached(self, world):
         self.assertFalse(world.reason, world.calls)
         self.assertFalse(world.down)

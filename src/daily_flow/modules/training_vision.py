@@ -22,6 +22,7 @@ class Scene:
     reward_edge: tuple | None = field(default=None, compare=False)
     picture: object = field(default=None, compare=False, repr=False)  # 战后核对转角和走动
     gate_at_top: bool = False  # 同名入口即将移出画面，必须连续确认
+    reward_loops: bool = False  # 远处双环只有方位，不提供米数或交互依据
 
 
 def _read(task, frame, region):

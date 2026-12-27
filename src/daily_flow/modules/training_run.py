@@ -592,6 +592,14 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             return unknown
         view = observe_reward_marker(frame, hit, edge_hit, marker_evidence, near_hint=near_hint, glow=glow,
                                      bright_key=bright_key, shape=shape)
+        if (view.page == 'reward_world' and target == '滚石的炮火' and near_hint is None
+                and frame is not None):
+            from src.daily_flow.modules.training_reward_vision import distant_loops, marker_direction
+            loops = distant_loops(frame)
+            if loops:
+                if marker_evidence is not None:
+                    marker_evidence['distant_loops'] = loops
+                return replace(marker_direction(loops), reward_loops=True)
         if view.reward_marker is not None:
             x, y = view.reward_marker
             try:
@@ -948,6 +956,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     exit_reason = '战后页面已变化'
                     break
                 if (fresh.page in TURNS and previous.page == fresh.page
+                        and previous.reward_loops == fresh.reward_loops
                         and continuous(fresh) and continuous(previous)
                         and (fresh.reward_marker is None) == (previous.reward_marker is None)
                         and (fresh.reward_marker is None or close(fresh.reward_marker, previous.reward_marker, 42))):
@@ -967,7 +976,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 elif monotonic()-lost_since >= NEAR_LOST:
                     exit_reason = f'连续 {NEAR_LOST:.0f} 秒未重获同一领奖标记'
                     break
-                if not (direction and direction == movement(previous)
+                if not (direction and direction == movement(previous) and previous.reward_loops == fresh.reward_loops
                         and close(fresh.reward_marker, previous.reward_marker, 42)):
                     previous = fresh  # 丢标、歧义、换位或 F 仅出现一帧时只补读，不走。
                     task.sleep(.10)
@@ -1658,7 +1667,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                          shape=shape if reward else None,
                          bright_key=bright_key, plain_key=plain_key)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
-                and not view.reward_recovered):
+                and not view.reward_recovered and not view.reward_loops):
             near_hint = view.reward_marker
         if navigable and not reward and (view.page == 'unknown'
                                          or leaving and view.page in ('open_prompt', 'gate_walk')):
