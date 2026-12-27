@@ -585,6 +585,9 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'有卡池没有读(?:出来|全)：.+', Kind.PARTIAL, None, IMPORT_LATER),
     (r'破幕记录里的 UID 前后不一致', _C, None, IMPORT_AGAIN),
     # 历练
+    (r'培养目标里没有可打的副本，也没选备用副本', Kind.NOT_RUN, None, '设置培养目标或选择备用副本'),
+    (r'未读到培养目标列表|没能把游戏里的「(?:仅显示当前危情等级所需材料)」(?:打开|关闭)', _U, None, '检查历练里的培养目标列表'),
+    (r'.{1,12}：.+，且未确认回到大世界或主菜单，已停止', _U, None, '回到大世界或主菜单再启动'),
     (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, LESS_RESERVE),
     (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后低于预留 \d+，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, LESS_RESERVE),
     (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:不足)，第 \d+ 项起未开始', Kind.FINISHED, None, MORE_ENERGY),

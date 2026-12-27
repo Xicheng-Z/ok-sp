@@ -535,6 +535,33 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
     def _journal(self):
         return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
 
+    def test_goal_checkpoint_names_the_choice_before_entry_and_afterwards(self):
+        from src.daily_flow.modules import daily_training as daily, training_goal as goal, training_run as tr
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '自动历练': True, goal.GOAL: True, tr.ALLOW: True})
+        store = CheckpointStore(self.tmp / 'daily-resume.json')
+        titles = []
+
+        def train(*args, target, receipt, **kwargs):
+            titles.append(store.load().items[0].title)
+            receipt.verified = receipt.submitted = receipt.exited = True
+            return '已核验'
+
+        def prepare(*args):
+            task._daily_simple_confirmed = True
+
+        with patch.object(task, 'prepare_daily', prepare), patch.object(daily.battle_mode, 'available', return_value=True), \
+                patch.object(goal, 'choose', return_value='纯化实验'), patch.object(tr, 'run_training', train), \
+                patch.object(daily, '_back_in_world', return_value=True):
+            task.run()
+        saved = store.load()
+        preview = preview_resume(saved, current_cycle_key=saved.cycle_key, current_account_digest=saved.account_digest,
+                                 current_config_digest=saved.config_digest, journal=self._journal())
+        self.assertEqual(titles, ['历练 · 按培养目标 · 纯化实验'])
+        self.assertEqual(preview.done[0].title, titles[0])
+        self.assertEqual(task.daily_report.modules[0].title, titles[0])
+        self.assertIn('纯化实验', daily_order.progress(task)['自动历练'][1])
+
     def test_daily_gifts_use_only_their_own_purchase_limit_and_reserve(self):
         from src.daily_flow.modules import gift, gift_plan as rules, gift_ui as ui
 

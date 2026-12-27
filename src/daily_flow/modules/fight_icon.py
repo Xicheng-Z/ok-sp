@@ -143,6 +143,37 @@ def full(frame, task):
     return count[1] if count and count[1] == count[2] != '0' else None
 
 
+def _e_cap(key):
+    """四边都比内侧亮。另查 E 的中横和底横，尤其要排除 F。"""
+    return (min(key[1:3, 4:16].mean()-key[3:5, 4:16].mean(),
+                key[19:, 4:16].mean()-key[17:19, 4:16].mean(),
+                key[5:16, :2].mean()-key[5:16, 3:5].mean(),
+                key[5:16, 18:].mean()-key[5:16, 15:17].mean()) >= 10
+            and key[10:12, 10:13].mean()-key[7:9, 10:13].mean() >= 20
+            and key[15:17, 10:14].mean()-key[13:15, 10:13].mean() >= 20)
+
+
+def e_key(frame):
+    """亮地和技能光会透过键帽外沿。只用内部字形定位，再核对同一位置的键框。"""
+    import cv2
+    mark = _image('sp_auto_combat_e_key_1920x1080_1758_887.png', cv2.IMREAD_GRAYSCALE)
+    if mark is None:
+        return None
+    # 缩放后细笔画发虚，模板也稍作柔化。四档缩放实测字形最低 0.830，无键背景最高 0.754。
+    letter = cv2.GaussianBlur(mark[3:-3, 3:-3], (3, 3), .6)
+    found = None
+    # 键帽 20×21，中心在 (1768, 897) 或 (1828, 897)，左右浮动 8、上下浮动 5。
+    for left in (1750, 1810):
+        area = cv2.cvtColor(frame[882:913, left:left+36, :3], cv2.COLOR_BGR2GRAY)
+        scores = cv2.matchTemplate(area[3:-3, 3:-3], letter, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score >= .78 and _e_cap(area[y:y+21, x:x+20]):
+            if found is not None:
+                return None
+            found = left+x+10, round(882+y+10.5)  # 与整键匹配一样对中心取整
+    return found
+
+
 def simple_mode(frame):
     """右侧的「简化模式」和圆形图标。去掉背景只比笔画：街头战斗 0.76 以上，没有这行字的对决强敌最高 0.34。
     按键栏有两种布局，左右差 60 像素，两处都要找。"""

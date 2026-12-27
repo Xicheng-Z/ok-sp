@@ -1322,6 +1322,13 @@ class VineTests(RunCase):
 
 
 class KnownTextTests(unittest.TestCase):
+    def test_training_goal_reasons(self):
+        from src.daily_flow.failure import Kind, known_cause
+        self.assertEqual(known_cause('培养目标里没有可打的副本，也没选备用副本').kind, Kind.NOT_RUN)
+        for reason in ('未读到培养目标列表', '没能把游戏里的「仅显示当前危情等级所需材料」打开',
+                       '资金筹集：没有副本直达按钮，且未确认回到大世界或主菜单，已停止'):
+            self.assertIsNotNone(known_cause(reason), reason)
+
     def test_locked_todo_is_not_a_failure(self):
         from src.daily_flow.failure import Kind, known_cause
         from src.daily_flow.menu import TODO_LOCKED
@@ -1373,6 +1380,7 @@ class KnownTextTests(unittest.TestCase):
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {
+        '核对翻页旧记录时停止': '只让总调度停下整轮，不显示。原因已另写进日报备注',
         '检测到按键或鼠标按下（…），停止输入。': ['检测到按键或鼠标按下（鼠标右键），停止输入。'],
         '检测到按键或鼠标持续按下（…），停止输入。': ['检测到按键或鼠标持续按下（Shift、Ctrl），停止输入。'],
         # 共享额度或预留用完（#374），原因由 ResourceBudget 拼成。

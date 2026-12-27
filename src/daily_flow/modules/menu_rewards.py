@@ -1,14 +1,25 @@
 """主菜单里的声望和成就奖励。只看履迹当前页和成就总览。"""
+from datetime import datetime
+import hashlib
+import json
 import re
 
 from src.daily import Word, words_from_boxes
+from src.daily_flow.journal import archive_checked_record
+from src.daily_flow.modules.key_watch import KeyWatch, window_back
 from src.daily_flow.modules.pc_ui import page
 from src.daily_flow.modules.reward_cycle import RewardModule, FlowError
 from src.daily_flow.modules.reward_ui import ESC, HOME, MENU, Snapshot, Target
+from src.daily_flow.window_retry import INTERRUPTIONS
 
 SECOND = 'menu_second'
 REPUTATION = 'reward_reputation'
 ACHIEVEMENT = 'reward_achievement'
+# 只翻页或选级的动作：点的时候在哪一页、点哪里。都不在领取按钮上。
+TURNS = {'reputation': {(MENU, 'rep_entry'), (REPUTATION, 'rep_level'), (SECOND, 'menu_back')},
+         'achievement': {(MENU, 'menu_arrow'), (SECOND, 'achievement_entry'), (SECOND, 'menu_back')}}
+# 记录写盘时的字段和次序，见 ActionJournal.begin。
+FIELDS = ('token', 'module_id', 'action_id', 'target_key', 'expected_page', 'expected_effect', 'created_at', 'uncertain')
 CLAIM_ALL = '全部领取', '一键领取'  # 成就总览右下角，12 月 26 日的客户端写「全部领取」
 
 
@@ -182,6 +193,37 @@ class MenuReward(RewardModule):
     resume_pages = {SECOND}
     page_reader = MenuReader
 
+    def check_pending(self, task, lease, gateway, record, add_note):
+        """上次停在翻页或选级时留下的记录：确认回到主菜单后归档。领取记录和说不清的都不动。"""
+        def keep(reason):
+            add_note(f'{self.title}的旧记录没有自动归档：{reason}。记录保留，请人工核对。')
+            return False
+
+        target = page_turn(gateway.journal.for_module(self.module_id), record, self.mode)
+        if not target:
+            return keep('不能确定只是翻页或选级')
+        menu = MenuReturn(self)
+        note = menu.run(task, lease, gateway, keep_menu=True).note
+        if not menu.confirmed:
+            if not interrupted() and not menu.touched:
+                return keep(f'没有确认回到主菜单（{note}）')  # 什么都没按过，页面还是开跑时那一页
+            touched, back = menu.touched, window_back(task, lease, gateway)
+            if back:
+                # 只再试一次。还有没生效的按键时，先等它生效。
+                menu = MenuReturn(self, menu.waiting)
+                note = menu.run(task, lease, gateway, keep_menu=True).note
+            if not menu.confirmed:
+                keep(f'没有确认回到主菜单（{note}）')
+                if touched or menu.touched or interrupted():
+                    raise RuntimeError('核对翻页旧记录时停止')  # 总调度据此不再继续后面的项目
+                return False
+        archive_checked_record(
+            record, journal=gateway.journal, lease=lease,
+            basis=f'记录与程序翻页时写下的完全一致（{target}），连续两张新画面确认在主菜单，没有还没生效的按键',
+            note='只是翻页/选级，未领取。不计到账，不补发动作。')
+        add_note(f'{self.title}的旧记录已归档：只是翻页/选级，未领取。')
+        return True
+
     def collect(self, current, counts, goto, move, claim):
         if current.page == HOME:
             current = goto(current, ESC, {MENU, SECOND})
@@ -234,6 +276,53 @@ class MenuReward(RewardModule):
         if current.page == SECOND:
             current = move(current, 'menu_back', lambda v: v.page == MENU)
         return current, note, partial
+
+
+def interrupted():
+    return bool(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
+
+
+def page_turn(journal, record, mode):
+    """整份记录都和翻页时写下的一样才返回动作名。发送时报过错的记成结果不明，不算。"""
+    try:
+        data = journal.path.read_bytes()
+        entry = json.loads(data)
+        # 逐字节比对，手改过、重复写同一字段的都不算。Windows 写盘时换行是 CRLF。
+        written = json.dumps(entry, ensure_ascii=False, indent=2).encode('utf8')
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (not record.archivable or hashlib.sha256(data).hexdigest() != record.digest
+            or data.replace(b'\r\n', b'\n') != written or tuple(entry) != FIELDS
+            or entry['module_id'] != mode or entry['uncertain'] or entry['expected_effect'] != '等待界面回执'
+            or (entry['expected_page'], entry['target_key']) not in TURNS[mode]
+            or datetime.fromisoformat(entry['created_at']) > datetime.now().astimezone()):
+        return None
+    return entry['target_key']
+
+
+class MenuReturn(KeyWatch, MenuReward):
+    """只回到主菜单首页：从大世界按 Esc，从第二页点返回箭头。不进声望和成就，不领取。"""
+    resume_pages = {MENU, SECOND}
+    goal = MENU
+
+    def __init__(self, module, waiting=None):
+        self.module_id, self.mode, self.title = module.module_id, module.mode, module.title
+        super().__init__(module.profile, waiting)
+
+    @staticmethod
+    def effect(source, key):
+        return {MENU, SECOND} if key == ESC else {MENU}
+
+    def simplify(self, view):
+        # 等级读数和入口认不认得出，都不影响已经在主菜单。
+        return page(MENU) if view.page == MENU else view
+
+    def collect(self, current, counts, goto, move, claim):
+        if current.page == HOME:
+            current = goto(current, ESC, {MENU, SECOND})
+        if current.page == SECOND:
+            current = goto(current, 'menu_back', {MENU})
+        return current, '', False
 
 
 class ReputationModule(MenuReward):

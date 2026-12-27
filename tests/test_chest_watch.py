@@ -2,8 +2,12 @@
 
 最怕的是说错：动了说没动，变了说没变。答「不能确认」只是多等一会儿。
 """
+from copy import deepcopy
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -30,32 +34,125 @@ CHESTS = {TARGET: noise(150, 180, 2), OTHER: noise(150, 180, 3)}
 FIGURE = noise(1080, 1920, 4)
 
 
+_grounds, _starts, _answers = {}, {}, {}
+_alone, _match = cw._alone, cw._match  # 真实函数
+
+
+@lru_cache(8)
+def _draw(ground, gone, dx, dy, zoom, angle):
+    """还没加噪点的画面，只读，各用例共用。ground 是 _grounds 里的编号。"""
+    world = _grounds[ground].copy()
+    for box, look in CHESTS.items():
+        if box not in gone:
+            x, y, w, h = box
+            world[y + EDGE:y + EDGE + h, x + EDGE:x + EDGE + w] = look
+    turn = cv2.getRotationMatrix2D((960 + EDGE, 540 + EDGE), angle, zoom)
+    turn[:, 2] -= EDGE + dx, EDGE + dy
+    view = cv2.warpAffine(world, turn, cw.SIZE, flags=cv2.INTER_LINEAR)
+    view.setflags(write=False)
+    return view
+
+
+def _once(key, gray, x, y, size, reach, real):
+    """同一块窗口只问真实函数一次，交给它的是整张画面。
+
+    之后别的画面上有同样的窗口，也用第一张的答案：真实函数若还受窗口以外影响，只有第一次看得出来。
+    ALIKE、CONTRAST 等常量不在 key 里：改动它们的用例须直接调用真实函数。
+    """
+    left, top = max(0, x - reach), max(0, y - reach)
+    window = gray[top:y + size + reach, left:x + size + reach]
+    key += sha256(window.copy()).digest(), window.shape, x - left, y - top
+    if key not in _answers:
+        _answers[key] = real()
+    return _answers[key]
+
+
+def _alone_once(gray, x, y, *args, **kwargs):
+    reach = kwargs.get('reach', args[2] if len(args) > 2 else cw.AWAY)
+    return _once((args, *kwargs.items()), gray, x, y, cw.PATCH, reach, lambda: _alone(gray, x, y, *args, **kwargs))
+
+
+def _match_once(gray, part, x, y, reach):
+    return _once((part.tobytes(), reach), gray, x, y, len(part), reach, lambda: _match(gray, part, x, y, reach))
+
+
+def start(first, boxes):
+    """真实的 Watch(first, boxes)，每次给出独立的副本。找地标约占这些用例三分之二的时间，同样的画面只算一次。"""
+    key = sha256(first).digest(), tuple(boxes)
+    with mock.patch.object(cw, '_alone', _alone_once):
+        _starts[key] = _starts.pop(key, None) or Watch(first, boxes)
+    if len(_starts) > 12:  # 去掉最久没用的
+        del _starts[next(iter(_starts))]
+    return deepcopy(_starts[key])
+
+
 class WatchCase(unittest.TestCase):
     ground = GROUND
 
     def setUp(self):
         self.grain = np.random.default_rng(9)
+        self.enterContext(mock.patch.object(cw, '_match', _match_once))
 
     def frame(self, gone=(), dx=0., dy=0., zoom=1., angle=0., paint=None):
-        world = self.ground.copy()
-        for box, look in CHESTS.items():
-            if box not in gone:
-                x, y, w, h = box
-                world[y + EDGE:y + EDGE + h, x + EDGE:x + EDGE + w] = look
-        turn = cv2.getRotationMatrix2D((960 + EDGE, 540 + EDGE), angle, zoom)
-        turn[:, 2] -= EDGE + dx, EDGE + dy
-        view = cv2.warpAffine(world, turn, cw.SIZE, flags=cv2.INTER_LINEAR)
+        self.ground.setflags(write=False)  # 画过的地面不能再改，否则共用的画面就不对了
+        if id(self.ground) not in _grounds and len(_grounds) >= 4:  # 每张约 9 MB，不多留；编号可能重用，画面要一起清掉
+            _grounds.clear()
+            _draw.cache_clear()
+        _grounds[id(self.ground)] = self.ground
+        view = _draw(id(self.ground), tuple(gone), dx, dy, zoom, angle)
         if paint:
+            view = view.copy()
             paint(view)
-        speck = self.grain.integers(-2, 3, (54, 96, 1), dtype=np.int16).repeat(20, 0).repeat(20, 1)
-        return np.clip(view + speck, 0, 255).astype(np.uint8)  # 画面不会一模一样
+        speck = cv2.resize(self.grain.integers(-2, 3, (54, 96, 1), dtype=np.int16), cw.SIZE, interpolation=cv2.INTER_NEAREST)
+        return cv2.add(view, cv2.merge([speck] * 3), dtype=cv2.CV_8U)  # 画面不会一模一样
 
     def look(self, frame=None, **kwargs):
         return self.watch.look(self.frame(**kwargs) if frame is None else frame)
 
     def begin(self, boxes=(TARGET,), looks=cw.LOOKS, **kwargs):
-        self.watch = Watch(self.frame(**kwargs), boxes)
+        self.grain = np.random.default_rng(9)  # 每次从同样的噪点开始，第一张相同时可以共用
+        self.watch = start(self.frame(**kwargs), boxes)
         return [self.look(**kwargs) for _ in range(looks)]
+
+
+class SharedTests(WatchCase):
+    def test_shared_baseline_equals_a_fresh_one(self):
+        """共用的结果和重新算的完全一样，用过、改过也不影响下一个用例。"""
+        first, boxes = self.frame(), (TARGET, OTHER)
+        fresh, used = Watch(first, boxes), start(first, boxes)
+        for part in (used.marks, *used.tiles, *used.ground):
+            self.assertTrue(part)
+            part.clear()
+        for shown in ({}, {'gone': (OTHER,)}, {'dx': 1}, {'dx': 9}, {'angle': .5}):
+            view = self.frame(**shown)
+            with mock.patch.object(cw, '_match', _match):
+                expected = deepcopy(fresh).look(view)
+            for _ in range(2):
+                self.assertEqual(start(first, boxes).look(view), expected, shown)
+        again = start(first, boxes)
+        for name in ('marks', 'tiles', 'ground', 'enough', 'looks', 'boxes'):
+            self.assertEqual(getattr(again, name), getattr(fresh, name), name)
+        self.assertTrue(np.array_equal(again.gray, fresh.gray) and np.array_equal(again.last, fresh.last))
+
+    def test_two_watches_do_not_share_what_they_leave_out(self):
+        """start() 总是给副本，看不出两个 Watch 之间有没有共用的东西，所以这里直接建两个。"""
+        x, y, w, h = TARGET
+
+        def cover(view):  # 箱子的左边和脚下右边一带
+            view[y:y + h, x:x + 60] = view[y + h:, x + 100:x + 500] = 0
+        first = self.frame()
+        with mock.patch.object(cw, '_alone', _alone_once):
+            used = Watch(first, (TARGET,))
+            clean = deepcopy(used)
+            for _ in range(cw.LOOKS):
+                self.assertTrue(used.look(self.frame(paint=cover)).still)
+            second = Watch(first, (TARGET,))
+        for name in ('tiles', 'ground'):
+            self.assertLess(len(getattr(used, name)[0]), len(getattr(clean, name)[0]), name)  # 对照：第一个确实去掉了一些
+            self.assertEqual(getattr(second, name), getattr(clean, name), name)
+        for shown, expected in (({}, SAME), ({'gone': (TARGET,)}, CHANGED)):
+            view = self.frame(**shown)
+            self.assertEqual((second.look(view), clean.look(view)), (expected, expected))
 
 
 class StillTests(WatchCase):
@@ -88,7 +185,8 @@ class StillTests(WatchCase):
             return view
         for horizon in (450, 640, 700):
             with self.subTest(horizon):
-                self.watch = Watch(scene(0, horizon), (TARGET,))
+                self.grain = np.random.default_rng(9)
+                self.watch = start(scene(0, horizon), (TARGET,))
                 self.assertEqual([self.look(scene(0, horizon)) for _ in range(2)], [SAME] * 2)
                 for shift in (3, 8, 20, 60):
                     seen = self.look(scene(shift, horizon))
@@ -318,7 +416,7 @@ class SameTests(WatchCase):
     def test_spot_mostly_changing_from_the_start_is_not_used(self):
         # 剩下的小格一直没变，也说明不了整个箱子没变。
         x, y, w, h = TARGET
-        self.watch = Watch(self.frame(), (TARGET,))
+        self.watch = start(self.frame(), (TARGET,))
         for step in range(5):
             seen = self.look(paint=lambda view: view.__setitem__((slice(y, y + h), slice(x, x + 90)), noise(h, 90, 800 + step)))
             self.assertFalse(seen.same[0] and step)
@@ -335,9 +433,8 @@ class SameTests(WatchCase):
 
     def test_spot_without_enough_to_compare_is_not_confirmed(self):
         x, y, w, h = TARGET
-        for name, box in {'太小': (x, y, 60, 60), '在界面下': (20, 20, 180, 150), '在画面外': (1900, 1000, 180, 150)}.items():
-            with self.subTest(name):
-                self.assertEqual([seen.same for seen in self.begin((box,), looks=3)], [(False,)] * 3)
+        boxes = (x, y, 60, 60), (20, 20, 180, 150), (1900, 1000, 180, 150)  # 太小、在界面下、在画面外，互不相干
+        self.assertEqual([(seen.still, seen.same) for seen in self.begin(boxes, looks=3)], [(True, (False,) * 3)] * 3)
 
 
 class NotWiredTests(unittest.TestCase):
