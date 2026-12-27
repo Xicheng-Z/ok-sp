@@ -34,15 +34,15 @@
 
 [下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.40/ok-sp-win32-Windows-full-v0.0.40.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.40)
 
-### v0.0.38 网盘下载
+### v0.0.40 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/f1d75de840de) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1Ce20s4oyqx4-xmbfmigE9A) | `fyy5` |
-| [迅雷云盘](https://pan.xunlei.com/s/VP9iDri90mIXYJtXjDNf6UObA1?pwd=idf8) | `idf8` |
+| [夸克网盘](https://pan.quark.cn/s/0f4fc34ebff1) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1veYplklOcEzDBReLjWEp_g) | `trew` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9rzhR7lLe4vetRsoRYsBYIA1?pwd=ts7a) | `ts7a` |
 
-便携包 SHA-256 为 `ed763f6a992ccf01802f384ba680108460f98496fd6d6762bfa3411ff5fc5bc7`。
+便携包 SHA-256 为 `6d99c956625e830e29d08ca68df2a4ec6b35204dce2e8edf831323362ee42f6d`。
 
 ### 启动便携版
 
