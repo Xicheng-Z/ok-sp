@@ -10,7 +10,7 @@ from src.daily_flow.modules import vine, vine_plan, vine_recog, vine_resume
 from src.daily_flow.modules.vine_wait import HandWait
 from src.daily_flow.vine_engine import advise, es_play, planner, rollout, strategy
 from tests import test_vine_redeal as redeal
-from tests.test_vine_discard import hit_on, table
+from tests.test_vine_discard import hit_on, scene, table
 from tests.test_vine_receipt import PLAY_KEY
 from tests.test_vine_ten_cards import SizedTable, pick
 
@@ -152,6 +152,75 @@ class ShortHandTests(unittest.TestCase):
         self.assertEqual(game.inputs[:5], [pick(5, 2), pick(5, 3), PLAY_KEY, pick(3, 0), PLAY_KEY])
         self.assertEqual(game.inputs[5][0], 'activity_round_win')
         self.assertEqual((game.receipts, game.task.vine_hand_count), (2, 9))
+
+    def hover(self, *frames, at=1):
+        """5/8 手牌点第 at 下之前，指针落位后的复核画面依次换成 frames，None 保持原样，用完后也保持原样。"""
+        original, seen = redeal.text_of, []
+
+        def labels(scene_of):
+            text = original(scene_of)
+
+            def read_text(frame, task, box):
+                if box == redeal.SIZE_BOX:
+                    return f'{len(scene_of(frame).cards)}/8'
+                return '0/40' if box == vine.PILE_BOX else text(frame, task, box)
+            return read_text
+
+        def fault(game):
+            if getattr(game.native, 'point', None) is None or len(game.inputs) != at-1:
+                return None
+            seen.append(game.clock.now)
+            build = frames[len(seen)-1] if len(seen) <= len(frames) else None
+            return build and build(game)
+
+        game = SizedTable([CARDS, ('aR', 'tG', '2G')], target=3000, max_inputs=3, fault=fault)
+        with patch.object(redeal, 'text_of', new=labels):
+            try:
+                return game, seen, game.run()
+            except RuntimeError as error:
+                return game, seen, str(error)
+
+    @staticmethod
+    def other(**change):
+        def build(game):
+            kind = dict(cards=game.cards, raised=game.raised, plays=game.plays, discards=game.discards) | change
+            frame = table(**kind)
+            frame[675:705, 1101:1141] = 200 if kind['raised'] else 27
+            return scene(frame, kind['cards'], score=f'我方{game.score}对方{game.target}')
+        return build
+
+    @staticmethod
+    def missed(game):
+        """第一张牌角看不清，别的都在。"""
+        shown = game.hand_scene()
+        x = vine_recog.card_center_x(5, 0)
+        shown.base[760:1000, x-60:x-20] = 0
+        return shown
+
+    def test_one_missed_look_while_hovering_is_confirmed_by_two_new_frames(self):
+        for at in (1, 2, 3):        # 选第一张、第二张、出牌
+            with self.subTest(at=at):
+                game, seen, result = self.hover(self.missed, at=at)
+                self.assertIn('确认提示', result)
+                self.assertEqual(game.inputs, [pick(5, 2), pick(5, 3), PLAY_KEY])
+                self.assertEqual(len(seen), 3)      # 漏读一张，再各看一张新的
+
+    def test_a_real_change_after_a_missed_look_is_not_clicked(self):
+        swapped, used = self.other(cards=CARDS[1:]+CARDS[:1]), self.other(plays=3)
+        lifted = self.other(raised=(0,))
+        for at in (1, 2, 3):
+            for frames, looks in (((self.missed, swapped), 2), ((self.missed, lifted), 2), ((self.missed, used), 2),
+                                  ((self.missed, None, swapped), 3)):
+                with self.subTest(at=at, looks=looks):
+                    game, seen, result = self.hover(*frames, at=at)
+                    self.assertIn('未提交', result)
+                    self.assertEqual((len(game.inputs), len(seen)), (at-1, looks))
+
+    def test_a_hand_that_keeps_flickering_stops_in_time(self):
+        game, seen, result = self.hover(*[self.missed, None]*40)
+        self.assertIn('等了 1.5 秒仍有牌没停稳', result)
+        self.assertFalse(game.inputs)
+        self.assertLess(seen[-1]-seen[0], 2)
 
     def test_last_cards_only_wait_for_result(self):
         for page in ('loss_summary', 'round_win'):

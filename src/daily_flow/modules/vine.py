@@ -459,6 +459,14 @@ class Player:
         return state.get('page') == 'unknown' and state.get('reason') in (
             '手牌数量未读出', '手牌未读全', '出牌按钮未确认', COUNTER_REASON, '我方或对方分数未确认')
 
+    def half_seen(self, state, before):
+        """漏读后又读全了 before 那一手，只差另一张新画面。牌、抬起的位置、次数或分数有变都不算。"""
+        if state.get('page') != 'transition' or self.wait_phase != 'second_frame' or not self._receipt:
+            return False
+        cards, discards, plays, scores, raised, short = self._receipt
+        return ((cards, discards, plays, scores, raised, short and short[0])
+                == tuple(before.get(key) for key in ('cards', 'discards', 'plays', 'scores', 'selected', 'limit')))
+
     @staticmethod
     def evidence_gap(state, before):
         """牌桌只缺 missing 所列证据，且已读出的手牌、抬起位置和次数与 before 一致（#187）。
