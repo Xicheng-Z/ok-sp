@@ -740,6 +740,7 @@ class DailyWordingTests(unittest.TestCase):
                     self.assertRaises(kind) as caught:
                 tr.execute(task, native, Mock(), journal, sample, lambda: None, direct_only=True)
             self.assertEqual(type(caught.exception), kind)
+            self.assertEqual(caught.exception.page_timeout, isinstance(after_click, Scene))
 
 
 @unittest.skipIf(tr is None, '需要 NumPy')

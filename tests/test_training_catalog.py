@@ -16,6 +16,33 @@ class _Frame:
 
 
 class CatalogTest(unittest.TestCase):
+    def test_high_stone_gate_needs_two_matching_aligned_lines(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from src.daily import Word
+        from src.daily_flow.modules import training_targets as targets
+
+        task = SimpleNamespace(ocr=lambda **kwargs: ())
+        gate = Word('滚石的炮火', 862/1920, 194/1080)
+        group = Word('行装整顿', 861/1920, 220/1080)
+
+        def read(rows, target='滚石的炮火', hud=True, first=(group,)):
+            def words(_, frame, region):
+                return first if region == (641, 214, 1056, 464) else rows
+            with patch.object(targets, '_read', words):
+                return targets.recognize(None, task, lambda key, *a: hud and key == 'hud_h', target).page
+
+        self.assertEqual(read([gate, group]), 'gate_walk')
+        self.assertEqual(read([], first=(gate, group)), 'gate_walk')
+        self.assertEqual(read([gate, group], hud=False), 'unknown')
+        self.assertEqual(read([gate, group], target='狼王的狩猎'), 'unknown')
+        for rows in ([group], [gate], [gate, group, group], [group, gate],
+                     [Word('狼王的狩猎', gate.x, gate.y), group],
+                     [gate, Word('日常筹备', group.x, group.y)],
+                     [Word(gate.text, .48, gate.y), group],
+                     [Word(gate.text, gate.x, .15), group]):
+            self.assertEqual(read(rows), 'unknown')
+
     def setUp(self):
         self.seen = {'heading': (664,239), 'catalog_active': (270,508), 'potential': (351,518)}
 

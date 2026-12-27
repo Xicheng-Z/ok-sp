@@ -326,6 +326,8 @@ class DailyPlanExecutorTests(TestCase):
                          'all_plan_targets': all_plan_targets, 'single_last': single_last,
                          'potions': potions})
             if target == skip_target:
+                if isinstance(skip_reason, tr.TrainingSkip):
+                    raise skip_reason
                 raise tr.TrainingSkip(skip_reason)
             if all_plan_targets is not None:
                 # 与真实 run_training 一样：真正进入历练后按当时精力分配分组。
@@ -514,6 +516,17 @@ class DailyPlanSkipReturnTests(TestCase):
             self.assertTrue(result.returned_home)
             self.assertEqual(result.note, TODO_LOCKED)
             self.assertEqual(game.fees, [])
+
+    def test_first_page_timeout_is_not_a_completed_run(self):
+        for plan in (dict(targets=('滚石的炮火',)), dict(entries=(('滚石的炮火', 30),))):
+            for page in ('world', 'menu'):
+                _, game, _, result = self.play(PlanGame(223), **plan, skip_target='滚石的炮火',
+                                               skip_reason=tr.TrainingSkip('未确认历练下一步，停止操作', page_timeout=True),
+                                               back_page=page)
+                self.assertEqual(result.status, ModuleStatus.UNCONFIRMED)
+                self.assertEqual((result.returned_home, result.returned_menu), (page == 'world', page == 'menu'))
+                self.assertIn('未确认历练下一步', result.note)
+                self.assertEqual((result.actions, result.verified_actions, game.fees), (0, 0, []))
 
     def test_all_first_group_skip_goes_through_verified_return(self):
         targets = ('资金筹集', '凶手的执意')

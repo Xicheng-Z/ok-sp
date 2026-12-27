@@ -710,7 +710,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
         if direct_only and not receipt.entered:
-            raise TrainingSkip(reason)
+            raise TrainingSkip(reason, page_timeout=True)
         raise RuntimeError(reason)
 
     def can_pay():

@@ -63,6 +63,17 @@ def recognize(frame, task, hit, target, *, bright_key=None):
                 hit('training_'+key,641,221,1055,473,.76)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
-        if words((641,214,1056,464)) == (target, category(target)):
+        labels = words((641,214,1056,464))
+        group = category(target)
+        if labels == (target, group):
             return Scene('gate_walk')
+        # 滚石传送落点的入口名在 y=194，原框有时只看得到下方的分类。
+        # 只在同一帧复读，要求上方唯一同名、下方同分类，两行紧邻且对齐。
+        if target == '滚石的炮火' and labels == (group,):
+            rows = _read(task, frame, (641,146,1056,464))
+            if tuple(w.text.strip().replace(' ', '') for w in rows) == (target, group):
+                name, kind = rows
+                if (146 < name.y*1080 < 214 <= kind.y*1080
+                        and 15 <= (kind.y-name.y)*1080 <= 42 and abs(kind.x-name.x)*1920 <= 24):
+                    return Scene('gate_walk')
     return Scene()
