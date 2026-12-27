@@ -285,7 +285,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'.{1,20}入口已变化，(?:取消补点|未点击)|活动导航补点位置异常', _U, None, ''),
     (r'WindowPos 前台窗口变化，停止移窗', _F, None, ''),
     (r'WindowPos (?:无法居中，请检查游戏是否为普通窗口模式|需要非最大化的窗口模式|需要鼠标和游戏位于同一显示器，停止移窗'
-     r'|窗口已被移动，停止移窗|窗口未对齐，请使用普通窗口模式|点击目标变化，取消点击)', _S, None, RECONNECT),
+     r'|鼠标与目标偏差过大，停止点击|窗口已被移动，停止移窗|窗口未对齐，请使用普通窗口模式|点击目标变化，取消点击)', _S, None, RECONNECT),
     (r'活动已暂停，停止按键', _T, '任务已暂停', ''),
     (r'窗口失焦或用户接管，未(?:补)?按 Esc 返回', _S, None, _ACTIONS[Kind.FOCUS]),
     (r'所选窗口已关闭、隐藏或最小化', _S, None, RECONNECT),

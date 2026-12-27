@@ -502,6 +502,75 @@ class BackgroundLiveInputTests(unittest.TestCase):
         native.click_client('activity_city', (450, 600), MagicMock())
         self.assertEqual([r[0]+460 for a, r in self.sent if a[1] == 513], [-1110])
 
+    def test_combat_uses_bound_mouse_for_both_background_modes(self):
+        from src.daily_flow.modules import combat
+        with patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999), \
+                patch('pynput.mouse.Controller', side_effect=AssertionError('不应操作桌面鼠标')):
+            for window_pos in (True, False):
+                native, post, *_ = self._make_bg_input(window_pos=window_pos, sync_cursor=not window_pos)
+                native._post = post
+                native.check = MagicMock()
+                attempt = MagicMock()
+                controller = combat._controller(native, MagicMock(), attempt)
+                self.assertFalse(hasattr(controller, 'cursor_covered'))
+                for key in ('left', 'right', 'middle'):
+                    device, code = controller(key)
+                    device.press(code)
+                    device.release(code)
+                    post.mouse_down.assert_called_with(960, 540, key=key)
+                    post.mouse_up.assert_called_with(key=key)
+                self.assertEqual(attempt.call_count, 3)
+
+    def test_roam_scan_filters_at_event_time_but_keeps_f10(self):
+        from src.daily_flow import player_input
+        from src.daily_flow.modules import roam_list
+        reader = MagicMock()
+        reader.driver.native = SimpleNamespace(is_background=True, target=100)
+        with patch.object(player_input.PlayerInput, '__enter__', lambda person: person), \
+                patch.object(player_input.PlayerInput, '__exit__', return_value=False), \
+                patch.object(player_input, 'PlayerInput', wraps=player_input.PlayerInput) as factory, \
+                patch.object(roam_list, 'collect', return_value=()):
+            roam_list.scan(reader, 0, MagicMock())
+            factory.assert_called_once_with(foreground_target=100)
+        person = player_input.PlayerInput(foreground_target=100)
+        event = MagicMock()
+        event.header.type = 0
+        event.data.mouse.buttons = 0
+        event.data.mouse.x, event.data.mouse.y = 50, 0
+        with patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999) as fg:
+            person.feed(event, 1)
+            event.header.type = 1
+            event.data.keyboard.key, event.data.keyboard.flags = 65, 0
+            person.feed(event, 2)
+            fg.return_value = 100
+            self.assertFalse(person.any_input)
+            person.feed(event, 3)
+            self.assertTrue(person.any_input)
+            fg.return_value = 999
+            person = player_input.PlayerInput(foreground_target=100)
+            event.data.keyboard.key = 0x79
+            person.feed(event, 4)
+            self.assertTrue(person.any_input)
+
+    def check_residual_drift(self, phase, expected):
+        native = self.window_fixture()
+        def move():
+            self.cursor = (self.cursor[0]+10, self.cursor[1])
+            return self.cursor
+        def start(seconds):
+            if seconds == phase:
+                estate_live.win32gui.GetCursorPos.side_effect = move
+        estate_live.time.sleep.side_effect = start
+        with self.assertRaisesRegex(Exception, '偏差过大'):
+            native.click_client('activity_city', (450, 600), MagicMock())
+        self.assertEqual([a[:2] for a, _ in self.sent if a[1] in (513, 514)], expected)
+
+    def test_window_pos_refuses_down_after_two_failed_alignments(self):
+        self.check_residual_drift(.010, [])
+
+    def test_window_pos_releases_original_target_before_reporting_drift(self):
+        self.check_residual_drift(.04, [(100, 513), (100, 514)])
+
     def test_window_pos_realigns_at_button_edges(self):
         native = self.window_fixture()
         def advance(seconds):

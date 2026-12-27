@@ -80,7 +80,8 @@ class PlayerInput:
     IGNORED = (0x77, 0x79)  # F8、F10 另有用途
     BUTTONS = (1, 4, 0x10, 0x40, 0x100)  # 各鼠标键按下的标志，松开为其两倍
 
-    def __init__(self):
+    def __init__(self, *, foreground_target=None):
+        self.foreground_target = foreground_target
         self._touched = False
         self.any_input = False  # 设置页连一次轻触也要让开，战斗仍按持续操作判断
         self.clicked = False
@@ -95,6 +96,11 @@ class PlayerInput:
         """处理一条原始输入。"""
         if not item.header.device:
             return
+        # 在收到事件时过滤，避免切回游戏后把其他窗口的操作当成接管。F10 始终放行。
+        if self.foreground_target is not None and not (item.header.type == 1 and item.data.keyboard.key == 0x79):
+            import win32gui
+            if win32gui.GetForegroundWindow() != self.foreground_target:
+                return
         if item.header.type == 1:
             self.any_input = True
             key = item.data.keyboard

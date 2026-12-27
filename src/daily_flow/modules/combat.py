@@ -765,15 +765,22 @@ def _controller(native, guard, on_attempt=None):
         native._wait_keys_clear(guard)
     else:
         native.clickable()
-    if getattr(native, 'is_child_session', False):
-        def child_controller(button):
+    child = getattr(native, 'is_child_session', False)
+    if child or getattr(native, 'is_background', False) is True:
+        # 后台和子会话都由绑定的驱动处理按下与松开，不访问桌面鼠标。
+        def bound_controller(button):
             pair = native._key_controller(button)
             guard()
             if on_attempt:
                 on_attempt()
             return pair
-        native.manual_keys_pressed()
-        return child_controller
+        if child:
+            native.manual_keys_pressed()
+        else:
+            import win32gui
+            if win32gui.GetForegroundWindow() == native.target:
+                _check_manual_skills(guard)
+        return bound_controller
     import win32gui
     _check_manual_skills(guard)
     def controller(button):

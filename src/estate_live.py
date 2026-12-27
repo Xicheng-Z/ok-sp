@@ -994,6 +994,8 @@ class LiveInput(PynputInteraction):
                                 break
                         samples.append(('按下' if message == win32con.WM_LBUTTONDOWN else '松开',
                                         round((time.perf_counter()-started)*1000, 1), drift))
+                        if drift > 3:
+                            raise hard_stop('WindowPos 鼠标与目标偏差过大，停止点击。')
                     except Exception as error:
                         if message == win32con.WM_LBUTTONDOWN:
                             raise
