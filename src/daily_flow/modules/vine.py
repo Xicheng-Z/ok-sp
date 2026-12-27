@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
 from src.daily_flow.ocr import blank_hint, read_region_words
-from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
@@ -27,7 +26,7 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
 # 8/8 模板在部分归一化画面边缘漏读（维护者离线测得约 .819，正常阈值 .83）。新设的下限只用于
 # size，数值与按钮数字重读下限相同但不是同一判断；仅在 OCR 不给出其他数字、牌桌标志齐全、
-# 八张布局读全且 9/11 张布局读不出时才按 8 张处理，不改全局阈值。
+# 八张布局读全且其他张数的布局都读不出时才按 8 张处理，不改全局阈值。
 SIZE_EDGE = .79
 # 已提交后等待新手牌时，外层只对按钮数字逐档复核（counter_pass），下限同原重读，且不高于原阈值；
 # 每帧先按原阈值读，读不出唯一数字才用复核档位。
@@ -875,11 +874,6 @@ class Player:
             if carousel_gap and not table:
                 return carousel_gap
             return gap(review['missing']) if review else unknown
-        if count not in vine_rules.LIVE_HAND_COUNTS:
-            # 牌位没有实机画面依据：数量已读准也不给出手牌状态，不会有点击（#193）。
-            # 弃牌按钮受亮底影响时，上面的局部复核已读过牌，结果在这里丢弃。
-            return {'page': 'unknown', 'reason': f'手牌 {count} 张的牌位还没有用实机画面核对，暂不操作',
-                    'unsupported': True}
         data = (review['data'] if review else read_hand(frame, match) if count == 8
                 else read_hand(frame, match, count))
         if edge and (not data or any(read_hand(frame, match, n) for n in HAND_COUNTS if n != 8)):
