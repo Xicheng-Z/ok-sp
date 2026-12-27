@@ -151,6 +151,43 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(clock.jobs)
         self.assertTrue(self.page.timer.isActive())
 
+    def test_every_manual_task_opens(self):
+        """左边能点的手动任务都点一遍，各自只显示自己的设置。"""
+        from importlib import import_module
+        from src import task_registry as registry
+        self.enterContext(patch.object(clock, 'timer', MagicMock()))        # 手拨时钟时没有真的计时器
+        for item in registry.TASKS.values():
+            if item.kind != registry.MANUAL:
+                continue
+            with self.subTest(item.name):
+                module, name = item.entry
+                task = getattr(import_module(module), name)(executor=self.daily.executor, app=None)
+                task.load_config()
+                task._enabled = False
+                self.pick(task)
+                while clock.jobs:
+                    clock.settle()
+                clock.settle()
+                self.assertEqual(self.desk.daily, name == 'DailyUnifiedTask')
+                if not self.desk.daily:
+                    keys = [f.key for f in self.desk.cards.body.fields]
+                    self.assertTrue(keys)
+                    self.assertLessEqual(set(keys), {*task.config, *task.config_type})
+
+    def test_weekly_review_page_shows_its_own_settings(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.daily_flow.modules import weekly_review_runner
+        from src.tasks.WeeklyReviewTask import WeeklyReviewTask
+        task = WeeklyReviewTask(executor=self.daily.executor, app=None)
+        task.load_config()
+        task._enabled = False
+        task.config[cp.WEEK_MODE_KEY] = cp.MODE_COUNT
+        self.pick(task)
+        clock.settle()
+        self.assertEqual(self.desk.words, ['设置', '本次进度'])
+        self.assertLessEqual({cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(), weekly_review_runner.STAGE_KEY},
+                             {f.key for f in self.desk.cards.body.fields})
+
     def test_recent_pages_refresh_settings_and_daily_choices(self):
         d, board = self.desk, self.desk.board
         self.pick(self.hotel)
