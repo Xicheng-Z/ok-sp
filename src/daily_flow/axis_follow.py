@@ -73,6 +73,8 @@ class Follow:
         # 上一步一直按着左键没松，这一步也是左键：从现在开始算
         going = step.kind == 'wait' or bool(step.seconds) and self.key(step) == 'lmb' and 'lmb' in self.held
         self.began = now if going else None
+        if step.kind == 'release' and 'lmb' not in self.held:
+            self._done(now)     # 松早了一点。已经松开，不再等他松第二次
 
     def _done(self, now):
         if self.step.switches:
@@ -96,6 +98,7 @@ class Follow:
     def press(self, key, now):
         if key == KINDS['finish'].key and not self.has_finish:
             return
+        self.tick(now)  # 前面按时间走的步骤可能已经到点，只是下一张画面还没来
         self.held.add(key)
         kind = {'e': 'skill', 'q': 'ultimate'}.get(key)
         # 玩家切上来的这个人技能还没亮，按了没用，不用记
@@ -158,6 +161,7 @@ class Follow:
 
     def release(self, key, now):
         self.held.discard(key)
+        self.tick(now)
         step = self.step
         if key == 'lmb' and step.kind == 'release':
             self._done(now)

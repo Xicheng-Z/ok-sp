@@ -141,6 +141,28 @@ class FollowTests(unittest.TestCase):
         follow.release('lmb', .7)
         self.assertEqual(follow.step.kind, 'wait')
 
+    def test_a_wait_that_is_over_ends_at_the_key_not_at_the_next_frame(self):
+        """等 0.07 秒，0.071 秒就松手，下一张画面还没来：这一下算松开那格。早一点松也不卡在那格。"""
+        text = '队伍: 灰姑娘\n1 按住普攻, 等待 0.07秒, 松开普攻, 等待 1秒, 按住普攻, 等待 0.07秒, 松开普攻'
+        for late, ticks in ((.071, 0), (.071, 1), (.05, 1), (.3, 0)):
+            with self.subTest(late=late, ticks=ticks):
+                follow = Follow(axis.parse(text))
+                follow.look(1, 0.)
+                follow.press('lmb', .1)
+                self.assertEqual(follow.step.kind, 'wait')
+                follow.release('lmb', .1+late)
+                if ticks:
+                    follow.tick(.2)
+                self.assertEqual((follow.track.n, follow.step.seconds), (4, 1.))
+                follow.press('lmb', 1.42)       # 一秒过了就按住，也不用等画面
+                self.assertEqual((follow.track.n, follow.step.kind), (6, 'wait'))
+                self.assertIsNone(follow.slip)
+        follow = Follow(axis.parse(text))
+        follow.look(1, 0.)
+        follow.press('lmb', .1)
+        follow.tick(.5)
+        self.assertEqual(follow.step.kind, 'release')       # 还按着，就等他松
+
     def setUp(self):
         self.follow = Follow(axis.parse(TEXT))
 
