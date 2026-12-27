@@ -5,7 +5,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
-from src.daily_flow.ocr import blank_hint
+from src.daily_flow.ocr import blank_hint, read_region_words
 from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, HAND_TEXTS, MASKED, RANKS, VALUES, choose, score, thrown_gone
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
@@ -95,6 +95,20 @@ def _text(frame, task, box):
     x, y, r, b = box
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2)
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+
+
+def _bright_prompt(frame, task):
+    """手套和牌背让整块提示只有 .11。先看字是否亮起且笔画齐全，再读整句。"""
+    from src.daily_flow.reconnect import is_reconnecting
+
+    x, y, r, b = BLANK.ocr
+    # 整屏亮度减半的合成图最高 128，反馈图的提示区在四种尺寸下都超过 170。
+    if frame[y:b, x:r, 1].max() < 145 or not lettering_confirmed(frame, BLANK):
+        return False
+    if is_reconnecting(frame, task):
+        return False
+    # 720p 下「白」会读成「自」。
+    return read_region_words(frame, task, *BLANK.ocr) in ((BLANK.text,), ('点击空自处继续',))
 
 
 def _button_count(frame, task, box, label, keys):
@@ -557,17 +571,23 @@ class Player:
     def _reads(self, frame, task, match, key, line):
         """整块模板接近但没到门槛时，用同一处的另一种证据确认 line 这行字（#241）。不降低原门槛。
 
-        整块得分须在 line.near 以上，且逐字笔画边缘成立，或区域文字整句相符。规则弹窗在场时不认。
+        整块达到 line.near 时，逐字笔画或整句文字相符即可。只有继续提示可在低于下限时用两者一起确认。
         文字位置只由第二份证据决定：低门槛下木托盘的格子会让整块模板出现多个匹配，不影响判断。"""
         try:
             floor = match(key, *line.region, threshold=line.near)
         except RuntimeError:
             floor = True
-        if not floor or match('rule', 831, 187, 1095, 326):
-            self.prompt_refused[line.text] = 'rule' if floor else 'floor'
+        if not floor and (line is not BLANK or not callable(getattr(task, 'ocr', None))):
+            self.prompt_refused[line.text] = 'floor'
             return False
-        basis = ('lettering' if lettering_confirmed(frame, line)
-                 else 'text' if _text(frame, task, line.ocr) == line.text else None)
+        if match('rule', 831, 187, 1095, 326):
+            self.prompt_refused[line.text] = 'rule'
+            return False
+        if floor:
+            basis = ('lettering' if lettering_confirmed(frame, line)
+                     else 'text' if _text(frame, task, line.ocr) == line.text else None)
+        else:
+            basis = 'text' if _bright_prompt(frame, task) else None
         if basis:
             self.prompt_basis[line.text] = basis
         else:
@@ -778,7 +798,7 @@ class Player:
             titled = self._reads(frame, task, match, 'start', START)
         if titled or goal:
             point = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
-            if not point and goal and self._reads(frame, task, match, WIN_PROMPT[0], BLANK):
+            if not point and goal and self._reads(frame, task if titled else None, match, WIN_PROMPT[0], BLANK):
                 point = PROMPT_POINT
             if titled and goal and point:
                 self._key = None

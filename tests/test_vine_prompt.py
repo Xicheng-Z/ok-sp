@@ -22,7 +22,7 @@ from src.daily_flow.modules import vine, vine_prompt
 from src.daily_flow.modules.vine_plan import ES_POLICY, LOCAL_POLICY, POLICY_OPTION
 from src.daily_flow.modules.vine_prompt import BLANK, GOAL, PROMPT_POINT, START
 from src.resolution import normalize_frame
-from tests.test_vine_discard import FEATURES, hit_on, paste, template
+from tests.test_vine_discard import FEATURES, cloth, hit_on, paste, template
 from tests.test_vine_long_animation import AFTER, play_choice
 from tests.test_vine_receipt import DISCARD3, H0 as FIRST, H1 as SECOND, H2 as THIRD, H3 as FOURTH, PLAY1, PLAY_KEY, Table, corner_tilt, select
 from tests.test_vine_redeal import H0, Features, Harness, Scene
@@ -567,6 +567,80 @@ class FlowTests(unittest.TestCase):
                     cause = failure.known_cause(result)
                     self.assertIn(f'没有确认{lack}', cause.reason)
                     self.assertNotIn('手牌', cause.reason)
+
+
+class BrightPromptTests(unittest.TestCase):
+    def tearDown(self):
+        page.cache_clear()
+
+    def patterned(self, kind='win', **kw):
+        # 让亮色褶皱透过提示，整块模板低于 .50，字仍清晰。
+        frame = page(kind, .70, 1., **kw).copy()
+        area = frame[940:1000, 820:1104]
+        area[:] = np.clip(area*.70 + cloth(1, 284, 60)[:, :, None]*123 + 38, 0, 255)
+        return frame
+
+    def read(self, frame, *words, reconnect=False):
+        reads = []
+
+        def ocr(frame, **kw):
+            if frame.shape[:2] == (96, 476) and reconnect:
+                return [NS(name='网络重新连接中…')]
+            if frame.shape[:2] != (120, 568):
+                return []
+            reads.append(1)
+            return [NS(name=word) for word in words]
+
+        state = vine.Player().step(frame, NS(ocr=ocr), hit_on(frame))
+        return state, len(reads)
+
+    def test_only_the_full_hint_on_both_round_pages(self):
+        for kind in RESULT:
+            frame = self.patterned(kind)
+            self.assertLess(score(frame, 'blank', BLANK), BLANK.near)
+            for text in (BLANK.text, '点击空自处继续'):
+                with self.subTest(kind=kind, text=text):
+                    state, reads = self.read(frame, text)
+                    self.assertEqual((state['page'], state.get('click'), reads), (RESULT[kind], CONTINUE, 1))
+            for words in ((), ('点击空白处关闭',), ('点击空白处继',), ('点击空白处继续吧',),
+                          ('点击空日处继续',), (BLANK.text, '确定')):
+                with self.subTest(kind=kind, words=words):
+                    state, reads = self.read(frame, *words)
+                    self.assertEqual((state['page'], reads), ('unknown', 1))
+
+    def test_skip_read_when_already_confirmed_or_not_ready(self):
+        for kind in RESULT:
+            for target in (.97, .70):
+                state, reads = self.read(page(kind, target, 1.))
+                self.assertEqual((state['page'], reads), (RESULT[kind], 0))
+        for frame in (self.patterned(order=None), self.patterned(strength=.2), self.patterned()//2,
+                      self.patterned(drop=('win_clue',)), self.patterned('round', drop=('start',)),
+                      self.patterned(extra=('rule',)), self.patterned(extra=('notice',))):
+            state, reads = self.read(frame, BLANK.text)
+            self.assertNotIn('click', state)
+            self.assertEqual(reads, 0)
+
+    def test_reconnect_covers_a_readable_hint(self):
+        frame = self.patterned()
+        frame[630:653, 865:1055:5] = 180
+        state, reads = self.read(frame, BLANK.text, reconnect=True)
+        self.assertEqual((state['page'], reads), ('unknown', 0))
+
+    def test_read_again_before_click(self):
+        flow = Flow(self, ('win', 'end'))
+        flow.scenes['win'] = PixelScene(self.patterned())
+        reads = []
+
+        def ocr(frame, **kw):
+            if frame.shape[:2] != (120, 568):
+                return []
+            reads.append(flow.native.point)
+            return [] if flow.native.point else [NS(name=BLANK.text)]
+
+        flow.task.ocr = ocr
+        self.assertIn('发送前复核 3 次未通过', flow.run())
+        self.assertEqual(flow.inputs, [])
+        self.assertEqual(reads[:3], [None, None, CONTINUE])
 
 
 class NarrowClueTests(unittest.TestCase):
