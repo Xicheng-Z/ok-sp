@@ -210,7 +210,7 @@ def daily_items(task):
     from src.daily_flow.modules import weekly_review_runner
     weekly_keys = (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(),
                    weekly_review_runner.STAGE_KEY, weekly_review_runner.ASSEMBLE_KEY)
-    training_keys = (cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
+    training_keys = (cp.GOAL, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
                      energy_refill.LIMIT, reward_budget.ENABLED, run.BUDGET, run.RESERVE, *fight)
     return [
         ('每日领取', [
@@ -225,7 +225,7 @@ def daily_items(task):
             (gift.ENABLED, '每日送礼', 'gift', giving, (gift.PEOPLE, gift.EACH, gift.BUY),
              (gift.PEOPLE, gift.EACH, gift.BUY, gift.ANY, gift.ONLY, gift.SKIP))]),
         ('消耗精力', [
-            (auto, '自动历练', 'sword', training, (cp.TRAIN_MODE_KEY,), training_keys),
+            (auto, '自动历练', 'sword', training, (cp.GOAL, cp.TRAIN_MODE_KEY), training_keys),
             ('自动重案回顾', '重案回顾', 'star', extended.weekly_summary,
              (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values()), weekly_keys)]),
         *([('日常做完接着跑', after)] if (after := after_items(task)) else []),

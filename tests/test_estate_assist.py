@@ -461,6 +461,19 @@ class ClaimTests(Fakes):
                 self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again', 'icon'])
                 self.assertEqual(([row.team for row in game.rows], game.sent), (teams, []))
 
+    def test_repeat_can_land_directly_on_a_full_overview(self):
+        game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview')
+        result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+        self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again'])
+
+    def test_full_overview_alone_does_not_confirm_repeat(self):
+        game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview', swap=[7, 8])
+        result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
+        self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again'])
+        self.assertEqual(self.kept()[0], 'assist_again')
+
     def test_after_claiming_the_estate_that_is_still_free_gets_people(self):
         game = Game('召回', '协助', done=(0,))
         self.check(self.play(game), ModuleStatus.COMPLETED,

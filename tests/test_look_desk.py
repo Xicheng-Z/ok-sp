@@ -188,6 +188,7 @@ class DeskTests(unittest.TestCase):
                     keys = [f.key for f in self.desk.cards.body.fields]
                     self.assertTrue(keys)
                     self.assertLessEqual(set(keys), {*task.config, *task.config_type})
+                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask'))
 
     def test_weekly_review_page_shows_its_own_settings(self):
         from src.daily_flow import consumption_plan as cp
@@ -224,6 +225,21 @@ class DeskTests(unittest.TestCase):
         mail = next(t for t in board.tiles if t.key == '邮件')
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
+
+    def test_daily_training_goal_in_quick_and_full_settings(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.look import desk
+        self.daily.config['自动历练'] = True
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        self.assertIn('按培养目标', tile.words())
+        self.assertIs(self.daily.config[cp.ONLY], True)
+        for keys in (tile.keys, tile.every):
+            self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
+            self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.daily.config[cp.GOAL] = False
+        for keys in (tile.keys, tile.every):
+            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.assertIs(self.daily.config[cp.ALLOW], False)
 
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):
         d = self.desk

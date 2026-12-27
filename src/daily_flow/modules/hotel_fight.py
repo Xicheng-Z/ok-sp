@@ -59,9 +59,14 @@ class RoomPlayer(combat.Player):
             return self.boss and self.boss(frame)
         if name == 'dodge':
             return read_dodge(frame, task)
-        if name == 'e_key' and source_size() == (1280, 720) and not fight_icon.cleared(frame):
+        if name == 'e_key' and source_size() == (1280, 720):
+            if fight_icon.cleared(frame):
+                return None
             # 720p 放大后，整块键帽连边框常只有 0.65。用同尺寸实录的字母内部再核对一次。
-            return find('e_small', 1740, 870, 1855, 928, .90)
+            small = find('e_small', 1740, 870, 1855, 928, .90)
+            if small:
+                return small
+        return super().extra(name, frame, task, find)
 
     def handoff(self, frame, task):
         """仅提示外层重新采样。战斗横幅、选卡标题都不能证明整趟旅馆已通关。"""

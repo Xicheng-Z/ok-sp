@@ -9,6 +9,7 @@ import numpy as np
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.idle_balance import parse_balance
 from src.daily_flow.modules import hotel_special as special
 from src.daily_flow.ocr import read_region_words as _read
 
@@ -23,6 +24,7 @@ BUTTONS = {special.REWARD_MULT_SINGLE: (60, (825, 730, 910, 790), (930, 730, 108
 @dataclass(frozen=True)
 class Offer:
     energy: int
+    cap: int
     cost: int
     point: tuple[int, int]
 
@@ -56,8 +58,7 @@ def energy(frame, task):
     if not answers or len(answers) != 1:
         return None
     text, score = answers[0]
-    match = re.fullmatch(r'([0-9]{1,4})/[0-9]{2,3}', text.strip())
-    return int(match[1]) if match and score >= .90 else None
+    return parse_balance(text, digits=4) if score >= .90 else None
 
 
 def read_offer(frame, task, multiple):
@@ -69,7 +70,7 @@ def read_offer(frame, task, multiple):
             or not re.fullmatch(f'[xX×]{cost}', _text(frame, task, price)) or _text(frame, task, button) != multiple):
         return None
     left = energy(frame, task)
-    return None if left is None else Offer(left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2))
+    return None if left is None else Offer(*left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2))
 
 
 def decline(task, native, read, guard):
@@ -146,7 +147,10 @@ def claim_once(task, native, journal, read, guard):
             odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
-                now = energy(frame, task)
+                reading = energy(frame, task)
+                if reading and reading.cap != offer.cap:
+                    raise RuntimeError('精力上限前后不一致')
+                now = reading.amount if reading else None
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
                 if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点
                     deducted, wrong = deducted or now in (left, left+1), 0

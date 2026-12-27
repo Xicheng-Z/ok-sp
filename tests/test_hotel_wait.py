@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.daily_flow import failure, key_runtime, ocr, stop_outcome, turn_rate, window_retry
-from src.daily_flow.modules import hotel, hotel_walk
+from src.daily_flow.modules import hotel, hotel_special as special, hotel_walk
+from src.daily_flow.modules.hotel_wait import PauseWait
 from tests import test_hotel_flow as flow, test_hotel_walk as walk
 from tests.test_hotel_flow import scene
 
@@ -17,13 +18,13 @@ START = scene('start', (3, 12), 'I')
 BLANK = scene('unknown')
 WRONG = scene('unknown', (6, 12), 'I')
 GAP = [DOOR]*4 + [scene('dim')]
-SAME = [scene('unknown', (2, 12), 'I')]*251
+SAME = [scene('unknown', (2, 12), 'I')]*252
 END = [scene('paid')]*3  # 让已接回的流程停在固定的替身页面
 STOP = '非免费，停止'
 CONFLICT = '房号或总数与已确认进度不符，未继续输入。'
 LOADING = '等待房间进度，第 2/12 间'
 STILL = '等待页面稳定，第 2/12 间，难度 I'
-REENTER = '走门后没有进入下一间，已按 Esc 准备保留进度并续订重进（第 1/1 次）'
+REENTER = '走门后没有进入下一间，准备保留进度并续订重进（第 1/1 次）'
 SAVED = '已点击「保留进度」，等待返回旅馆界面'
 
 
@@ -118,6 +119,123 @@ class CornerTests(unittest.TestCase):
                 self.assertEqual(cause.action, '请稍微转动视角或走一步，再启动任务')
 
 
+class PauseTests(unittest.TestCase):
+    menu = {(40, 40, 380, 160): '暂停中', (100, 770, 360, 845): '继续',
+            (100, 855, 360, 935): '保留进度', (100, 945, 360, 1020): '退出战斗'}
+    room = (5, 12)
+
+    def setUp(self):
+        self.frame = NS(shape=(1080, 1920, 3))
+        self.task = NS(ocr=self.fail)
+        self.enterContext(patch.object(special, '_read', new=lambda f, t, *box: (self.words[box],) if box in self.words else ()))
+
+    def look(self, now, words, room=None):
+        self.words = words
+        action = self.wait.step(lambda: now, self.frame, self.task, room).action
+        if action == 'esc':
+            self.wait.pressed(now)
+        elif action:
+            self.wait.last_action = now
+        return action
+
+    def test_missing_or_only_one_item_blocks_esc_until_all_four_are_read_together(self):
+        for gap in (.1, .2, .3, .4, .5, .6):
+            for box, label in self.menu.items():
+                with self.subTest(gap=gap, label=label):
+                    self.wait = PauseWait(0., special.pause_quit_action)
+                    self.assertEqual(self.look(0., {}, self.room), 'esc')
+                    self.assertIsNone(self.look(gap, {}))
+                    now = gap
+                    for _ in range(round(5/gap)):
+                        now += gap
+                        self.assertIsNone(self.look(now, {k: v for k, v in self.menu.items() if k != box}, self.room))
+                    self.assertEqual(self.look(now+gap, self.menu), ('退出战斗', (210, 987)))
+                    self.wait = PauseWait(0., special.pause_quit_action)
+                    self.assertIsNone(self.look(0., {box: label}, self.room))
+                    self.assertIsNone(self.look(gap, {}, self.room))
+                    self.assertIsNone(self.look(2*gap, {}, self.room))
+
+    def test_cover_over_room_or_menu(self):
+        bottom = (560, 840, 1360, 1060)
+        for text, seen in (('战斗教学', '教学提示'), ('解锁', '解锁提示'), ('已获得', '奖励展示')):
+            with self.subTest(text):
+                self.wait = PauseWait(0., special.pause_quit_action)
+                cover = {special.BATTLE_TITLE: text}
+                self.assertIsNone(self.look(1., cover, self.room))
+                self.assertEqual(self.wait.last, seen)
+                self.assertIsNone(self.look(2., {**self.menu, **cover}))
+                if text == '已获得':
+                    cover[bottom] = '点击空白处关闭'
+                    self.assertIsNone(self.look(3., cover))
+                    self.assertEqual(self.look(3.2, cover), special.BLANK_CONTINUE)
+                self.assertIsNone(self.look(4., {}, self.room))
+
+    def test_ignored_esc_is_repeated_only_after_a_quiet_while(self):
+        for gap in (.1, .2, .3, .4, .5, .6):
+            for menu_at in (None, 2.):
+                with self.subTest(gap=gap, menu_at=menu_at):
+                    self.wait, sent, seen = PauseWait(0., special.pause_quit_action), [], False
+                    for i in range(int(10/gap)):
+                        now = i*gap
+                        words, room = {}, self.room if i % 3 else None
+                        if menu_at and not seen and now >= menu_at:
+                            words, seen, menu_at_real = {(40, 40, 380, 160): '暂停中'}, True, now
+                        if self.look(now, words, room) == 'esc':
+                            self.assertIsNotNone(room)
+                            sent.append(now)
+                    self.assertGreaterEqual(len(sent), 2)
+                    for before, after in zip(sent, sent[1:]):
+                        self.assertGreaterEqual(round(after-before, 6), 3.5)
+                    if menu_at:
+                        self.assertGreaterEqual(round(sent[1]-menu_at_real, 6), 3.5)
+                    else:
+                        self.assertLess(sent[1]-sent[0], 3.5+2*gap+.01)
+
+    def test_slow_reading_does_not_shorten_the_gap_between_two_presses(self):
+        """第一张画面认了很久才按 Esc，接着来了快的新画面。间隔从按完算起，不能把刚打开的菜单又关掉。"""
+        for reading in (.1, 1., 3.2, 5.):
+            with self.subTest(reading=reading):
+                self.wait, self.words, clock = PauseWait(0., special.pause_quit_action), {}, [0.]
+
+                def step(read):
+                    ticks = iter((clock[0], clock[0]+read, clock[0]+read))
+                    action = self.wait.step(lambda: next(ticks), self.frame, self.task, self.room).action
+                    clock[0] += read
+                    if action == 'esc':
+                        clock[0] += .06
+                        self.wait.pressed(clock[0])
+                    return action
+                self.assertEqual(step(reading), 'esc')
+                sent = clock[0]
+                while clock[0] - sent < 3.5:
+                    self.assertIsNone(step(.1))
+                    clock[0] += .15
+                self.assertEqual(step(.1), 'esc')
+
+    def test_late_gift_and_fading_menu_at_different_frame_rates(self):
+        gift = {special.BATTLE_TITLE: '已获得', (560, 840, 1360, 1060): '点击空白处关闭'}
+        for gap in (.1, .2, .3, .4, .5, .6):
+            with self.subTest(gap=gap):
+                self.wait = PauseWait(0., special.pause_save_action)
+                pages = [{}, gift, gift, {}]
+                self.assertEqual([self.look(i*gap, words, self.room) for i, words in enumerate(pages)],
+                                 ['esc', None, special.BLANK_CONTINUE, 'esc'])
+                now = 4*gap
+                while now - 3*gap < .6:
+                    self.assertIsNone(self.look(now, self.menu))
+                    now += gap
+                self.assertEqual(self.look(now, self.menu), ('保留进度', (210, 898)))
+
+    def test_reading_the_menu_counts_towards_the_deadline(self):
+        wait = PauseWait(0., special.pause_quit_action)
+        self.words = self.menu
+        times = iter((14.9, 15.1))
+        decision = wait.step(lambda: next(times), self.frame, self.task, None)
+        self.assertTrue(decision.timeout)
+        self.assertIsNone(decision.action)
+        self.assertEqual(wait.last, '暂停菜单')
+
+
 class DoorWaitTests(unittest.TestCase):
     def test_deadlines(self):
         run = hotel.HotelProgress()
@@ -169,8 +287,8 @@ class DoorWaitTests(unittest.TestCase):
                                        ('续订客房', (1742, 988)) if f[0] == 'renew' else None))
         cases = (
             ('连续两次错房', GAP + [WRONG]*2, [], .12, CONFLICT, [], []),
-            ('一直读不到房号', GAP + [BLANK]*700, [('esc', 75.12), ('esc', 78.67)], 82.17,
-             '未检测到暂停菜单，无法保留进度重进，已停止输入。', [LOADING], [REENTER]),
+            ('一直读不到房号', GAP + [BLANK]*700, [], 90.12,
+             '未确认完整暂停菜单，无法保留进度重进，已停止输入。最后画面：画面读不清。', [LOADING], [REENTER]),
             ('原房停住后续订', GAP + SAME + back + [START]*6,
              [('esc', 30.), ('hotel_保留进度', 30.7), ('hotel_续订客房', 31.51), ('f', 33.35)], 33.79, STOP, [STILL],
              [REENTER, SAVED, '已点击「续订客房」，等待回到房间', '已重新进入 3/12，重新开始寻路']),
@@ -189,6 +307,25 @@ class DoorWaitTests(unittest.TestCase):
                 self.assertEqual(actions, ['w'] + [a for a, _ in sent])
                 self.assertEqual([round(t-game.walked[0], 2) for t in game.sent_at[1:]], [t for _, t in sent])
                 self.assertAlmostEqual(game.taken[-1]-game.walked[0], elapsed)
+
+    def test_renew_waits_through_gift_and_partial_menu(self):
+        game = flow.HotelFlowTests()
+        pages = [scene('gift')]*5 + [DOOR]*5 + [scene('partial')]*30 + [DOOR]*5
+        with (patch.object(hotel.hotel_special, 'blank_overlay_action', new=lambda f, *a:
+                           hotel.hotel_special.BLANK_CONTINUE if f[0] == 'gift' else None),
+              patch.object(hotel.hotel_special, 'pause_texts', new=lambda f, *a: (f[0] == 'partial',))):
+            _, actions = game.reenter(pages + [scene('pause')]*5 + [scene('renew')]*5)
+        self.assertEqual(actions, ['w', 'esc', 'hotel_点击空白处关闭', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'w'])
+
+    def test_menu_appears_while_moving_to_the_blank(self):
+        game = flow.HotelFlowTests()
+        pages = [scene('gift')]*2 + [scene('partial')] + [DOOR]*5 + [scene('pause')]*5 + [scene('renew')]*5
+        with (patch.object(special, 'blank_overlay_action', new=lambda f, *a:
+                           special.BLANK_CONTINUE if f[0] == 'gift' else None),
+              patch.object(special, 'pause_texts', new=lambda f, *a: (f[0] == 'partial',))):
+            _, actions = game.reenter(pages)
+        self.assertIn('页面或目标发生变化，未点击，重新识别', game.told('旅馆复核'))
+        self.assertEqual(actions, ['w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'w'])
 
     def test_by_hand(self):
         cases = (

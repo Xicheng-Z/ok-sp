@@ -39,8 +39,8 @@ class ClaimReasonTest(unittest.TestCase):
         self.task = SimpleNamespace(config={'领取次数': 1}, sleep=Mock())
         self.native, self.guard = Mock(), Mock()
         self.lease = SimpleNamespace(assert_valid=Mock())
-        self.before = Reward('ready', '竞秘失败', 240, (1306, 988))
-        self.after = Reward('paid', '竞秘失败', 235)
+        self.before = Reward('ready', '竞秘失败', 240, 300, (1306, 988))
+        self.after = Reward('paid', '竞秘失败', 235, 300)
 
     def attempt(self, *samples, budget=5):
         self.reads = Reads(*samples)
@@ -75,8 +75,8 @@ class ClaimReasonTest(unittest.TestCase):
             ((None,), 'unknown'),
             (('unknown',), 'unknown'),
             ((replace(self.before, point=(974, 988)),), 'unknown'),
-            ((replace(self.before, energy=301),), 'unknown'),
-            ((Reward('ready', '竞秘失败', 240, None),), 'unknown'),
+            ((replace(self.before, energy=1000),), 'unknown'),
+            ((Reward('ready', '竞秘失败', 240, 300, None),), 'unknown'),
         ]
         for samples, code in cases:
             with self.subTest(code=code, samples=samples):
@@ -118,8 +118,8 @@ class ClaimReasonTest(unittest.TestCase):
 
     def test_three_fresh_matching_views_after_fade_or_recovery(self):
         self.task.config['领取次数'] = 2
-        ready = Reward('ready', '竞秘成功', 48, (1330, 989), 2, 16)
-        paid = Reward('paid', '竞秘成功', 38, shares=2)
+        ready = Reward('ready', '竞秘成功', 48, 300, (1330, 989), 2, 16)
+        paid = Reward('paid', '竞秘成功', 38, 300, shares=2)
         fewer = replace(ready, shares=1)
         for prefix in ([fewer], [fewer, 'energy_missing'], [ready, ready, 'unstable'],
                        [replace(ready, energy=47)], ['page_missing']*5):
@@ -247,7 +247,7 @@ class ReadReasonTest(unittest.TestCase):
 
         def read(_frame, _task, *box):
             return texts.get(box, ())
-        with patch.object(vine_reward, '_energy', return_value=energy), \
+        with patch.object(vine_reward, '_energy', return_value=(energy, 300) if energy is not None else None), \
                 patch('src.daily_flow.ocr.read_region_words', side_effect=read):
             value = read_reward(self.frame, self.task, self.hit, why=why)
         return value, why
@@ -263,7 +263,7 @@ class ReadReasonTest(unittest.TestCase):
 
     def test_ready_view_has_no_reason(self):
         value, why = self.view(self.legacy())
-        self.assertEqual(value, Reward('ready', '竞秘失败', 240, (1306, 988)))
+        self.assertEqual(value, Reward('ready', '竞秘失败', 240, 300, (1306, 988)))
         self.assertEqual(why, [])
 
     def test_notice_over_the_preview_stops_the_read(self):
@@ -308,7 +308,7 @@ class ReadReasonTest(unittest.TestCase):
         words = {self.TITLE: ('竞秘失败',), (883, 371, 1040, 456): ('获得道具',),
                  (894, 578, 1032, 633): ('5000',)}
         value, why = self.view(words, 235)
-        self.assertEqual(value, Reward('paid', '竞秘失败', 235))
+        self.assertEqual(value, Reward('paid', '竞秘失败', 235, 300))
         self.assertEqual(why, [])
         self.anchors |= {'vine_reward_claim', 'vine_cost'}
         value, why = self.view(words, 235)
@@ -338,7 +338,7 @@ class ReadReasonTest(unittest.TestCase):
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
             value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',), fee: ('消耗:5',)})
-        self.assertEqual(value, Reward('ready', '竞秘成功', 240, (1330, 989), total=3))
+        self.assertEqual(value, Reward('ready', '竞秘成功', 240, 300, (1330, 989), total=3))
         self.assertEqual(why, [])
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
@@ -353,7 +353,7 @@ class ReadReasonTest(unittest.TestCase):
         def read(_frame, _task, *box):
             calls.append(box)
             return texts.get(box, ())
-        with patch.object(vine_reward, '_energy', return_value=240), \
+        with patch.object(vine_reward, '_energy', return_value=(240, 300)), \
                 patch('src.daily_flow.ocr.read_region_words', side_effect=read), \
                 patch('src.daily_flow.modules.vine_skip.result_action', return_value=None):
             self.assertIsNone(read_reward(self.frame, self.task, self.hit))
