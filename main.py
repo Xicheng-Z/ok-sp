@@ -32,12 +32,15 @@ def create_app(config, close=None):
     config['global_configs'] = [look.option(), ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
                        '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False, '失焦自动抢回焦点': False,
-                       '游戏关闭后关闭启动器': False},
+                       '游戏关闭后关闭启动器': False,
+                       '启动助手后自动运行一键日常': False, '一键日常完成后关闭游戏和助手': False},
         config_description={
             '分辨率不对时自动改': '点开始时不是 16:9 就改成标准尺寸。关掉后只说明，不动窗口。',
             'F10 快捷开关常驻战斗': '默认关闭。开启后无前台任务时按 F10 一键开关常驻自动战斗。',
             '失焦自动抢回焦点': '默认关闭。实验功能：弹窗短暂抢焦或遮挡时尝试拉回前台，并仍按现有恢复流程松键及重新识别画面；手动键鼠、光标偏移和 F10 仍立即停止。',
             '游戏关闭后关闭启动器': '默认关闭。开启后，检测到游戏关闭时直接强制结束白银之城官方启动器进程（含同目录辅助进程）。',
+            '启动助手后自动运行一键日常': '下次普通启动助手时自动启动游戏，按一键日常当前勾选执行一轮。指定其他任务时不生效。',
+            '一键日常完成后关闭游戏和助手': '包括手动开始的一键日常。完整完成后退出，停止、超时、其他任务排队或结果待核验时保留现场。开启“游戏关闭后关闭启动器”可一并关闭启动器。',
         },
         description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开启或结束任务。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
@@ -52,6 +55,7 @@ def create_app(config, close=None):
     else:
         from src.startup import create
         app = create(OK, config, close)
+    apply_daily_startup(app, config)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
@@ -70,6 +74,14 @@ def create_app(config, close=None):
         prepare_device_manager(app.device_manager)
         activate_initial_capture(app.device_manager)
     return app
+
+
+def apply_daily_startup(app, config):
+    if (config.get('oksp_start_from_ui') and not config.get('child_session')
+            and not app.args.get('task') and not app.args.get('headless')
+            and any(name == 'DailyUnifiedTask' for _, name in config.get('onetime_tasks', ()))
+            and app.global_config.get_config('高级').get('启动助手后自动运行一键日常') is True):
+        app.args['task'] = 'DailyUnifiedTask'
 
 
 def register_tasks(config, *, combat=False, activities=False):

@@ -441,6 +441,8 @@ class DailyUnifiedTask(BaseSPTask):
         try:
             self.shared_budget = reward_budget.SharedBudget.start(config)
             self.check_runtime()
+            from src.daily_shutdown import capture_daily_game, finish_daily
+            bound = None if weekly_only else capture_daily_game(og)
             self._daily_simple_confirmed = False
             journal = ActionJournal()
             if self.shared_budget is not None:
@@ -512,6 +514,9 @@ class DailyUnifiedTask(BaseSPTask):
         finally:
             self.info_set('任务结果', report.summary())
             og.my_app.ready.emit(None, report.to_observation())
+        if bound and through:
+            self.check_runtime()
+            finish_daily(og, bound, report)
 
     def topup_training(self, settings, report):
         daily = copy(self)
