@@ -59,6 +59,32 @@ class ReadTests(TestCase):
         self.assertEqual(wa.read(doc['data']), AXIS)
         self.assertEqual(wa.export(wa.read(doc['data'])), CONTENT)
 
+    def test_only_extended_axes_need_the_new_workshop_reader(self):
+        from src import workshop_page
+        folder = self.enterContext(TemporaryDirectory())
+        store = axis.Store(folder)
+        old = cloud.Client(folder=folder, previews=HANDLERS)
+        client = cloud.Client(folder=folder, previews=workshop_page.PREVIEWS)
+        for line in ('技能', '技能{<b>等一下</b>}', '处决', '奇袭, 技能'):
+            with self.subTest(line=line):
+                found = axis.parse('队伍: 灰姑娘\n1 ' + line)
+                content = wa.export(found)
+                version = 1 if line == '技能' else 2
+                self.assertEqual(json.loads(content)['schema'], version)
+                item = cloud.parse(work(content, schema=version))
+                self.assertEqual(old.supports_preview(item), version == 1)
+                with patch.object(client, 'request', return_value=content):
+                    preview = client.preview(item)
+                    if '{' in line:
+                        self.assertIn('备注：<b>等一下</b>', preview)
+                    else:
+                        self.assertNotIn('备注：', preview)
+                    save = workshop_page.SAVERS[item.kind, item.schema][1]
+                    name = save(client.data(item), store)
+                    self.assertEqual(store.load(name).steps, found.steps)
+        with self.assertRaisesRegex(ValueError, '备注'):
+            wa.read(payload('队伍: 灰姑娘\n1 技能{' + '字'*21 + '}'))
+
     def test_rejects_wrong_shapes(self):
         for value in (None, [], 'text', {}, {'TEXT': TEXT}, {'text': TEXT, 'spend': True}, {'text': 3},
                       {'text': ''}, {'text': ' \n '}):

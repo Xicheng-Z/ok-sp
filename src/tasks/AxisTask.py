@@ -15,7 +15,7 @@ from src.daily_flow import axis, axis_keys
 from src.daily_flow.axis_follow import Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, fight_icon, team_wheel
+from src.daily_flow.modules import combat, fight_icon, finisher, team_wheel
 from src.daily_flow.player_input import f10_down
 
 WHO = '谁来打'
@@ -46,11 +46,22 @@ def _lit(state, name):
     return True if state.get(name+'_ready') else False if state.get(name+'_dim') else None
 
 
-MOVES = {key: combat.Attack(key, '打轴 '+key.upper()) for key in ('1', '2', '3', '4', 'e', 'q', 'shift')}
+MOVES = {key: combat.Attack(key, '打轴 '+key.upper()) for key in axis_keys.KEYS if key != 'lmb'}
 MOVES.update(attack=combat.Attack('left', '左键普攻', hold=combat.KEYS['attack'][1]),
              tap=combat.Attack('left', '左键普攻', hold=.05),
              charge=combat.Attack('left', '长按左键', hold=.3),  # 4K 时两眼相隔约 0.16 秒，中间不能松开
              hold_skill=combat.Attack('e', '长按 E', hold=.3), idle=None)
+
+
+class AxisPlayer(combat.Player):
+    """轴里写了处决，只在轮到那一步时找红圈，避免常驻追击抢先按掉。"""
+    def options(self, task):
+        return {**super().options(task), combat.FINISH: False}
+
+
+def _finish(step, frame, state):
+    if step.kind == 'finish' and not state.get('bridged'):
+        return finisher.find(frame) is not None
 
 
 class AxisAssist:
@@ -63,7 +74,8 @@ class AxisAssist:
         self.instructions = ('先到左侧「打轴」页选一套轴，进入战斗后提示条自动出现，打完自动收起。'
                              '「只提醒」：游戏的操作模式用经典、简化都行。它不会替你按键；按错时当前那格变红，漏了一步会打叉，'
                              '箭头跟到你正在打的位置。'
-                             '「程序打」：操作模式用简化。用经典也会照着打，但化解、闪避和红圈 F 要你自己按。它只在有倒计时的战斗里接手，'
+                             '「程序打」：操作模式用简化。用经典也会照着打，但化解和闪避要你自己按。它只在有倒计时的战斗里接手，'
+                             '轴里有处决时，只按轴等红圈，不再额外追击。'
                              '你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
                              '用简化模式时关掉「进攻辅助」「自动释放大招」「自动释放切人」，免得游戏抢着放。长按 F10 停止。')
         self.trigger_interval = .08
@@ -72,6 +84,7 @@ class AxisAssist:
         self._player = self._keys = None
         self._fighting = self._driving = self._over = self._simple = self._charging = False
         self._seen_at = self._began = self._tapped = -1e9
+        self._red_at = self._finish_after = -1e9
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
         self.arrange_settings()
@@ -131,7 +144,7 @@ class AxisAssist:
                 self._listen(True)
                 with self._lock:
                     follow.look(slot, now, skill=_lit(state, 'skill'), ultimate=_lit(state, 'ultimate'),
-                                full=team_wheel.charged(frame))
+                                full=team_wheel.charged(frame), finish=_finish(follow.step, frame, state))
         elif self._fighting:
             self._over = self._over or state['page'] in ('settlement', 'cleared')
             with self._lock:
@@ -211,12 +224,14 @@ class AxisAssist:
             self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
             with self._lock:
                 self._play.fresh(self._follow.give(monotonic()))
+                player = AxisPlayer if self._follow.has_finish else None
+                self._red_at = -1e9
                 self._driving = True
                 if not self._simple:
                     self._note = monotonic(), CLASSIC
             try:
                 result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
-                                           person=hands, allow_manual_skills=False, choose_attack=self.act)
+                                           player=player, person=hands, allow_manual_skills=False, choose_attack=self.act)
             finally:
                 self._hand_over(hands)
         self.finish()
@@ -247,8 +262,15 @@ class AxisAssist:
             if play is None:  # 开关刚被关掉
                 return None
             noted, slot = len(play.notes), self._slot(frame, play.axis)
+            # 和红圈追击一样，单帧闪过不按，按过后留出间隔。
+            finish = _finish(play.track.step, frame, state)
+            previous, self._red_at = self._red_at, now if finish else -1e9
+            if finish and (now-previous > combat.PROMPT_STALE or now < self._finish_after):
+                finish = None
             move = play.next(Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
-                                  state['ultimate_dim'], team_wheel.charged(frame)), now)
+                                  state['ultimate_dim'], team_wheel.charged(frame), finish), now)
+            if move == axis.KINDS['finish'].key:
+                self._finish_after = now+combat.FINISH_GAP
             # 玩家抢着按技能时，要知道当时亮没亮
             self._follow.icons(slot, _lit(state, 'skill'), _lit(state, 'ultimate'), now)
             for note in play.notes[noted:]:
