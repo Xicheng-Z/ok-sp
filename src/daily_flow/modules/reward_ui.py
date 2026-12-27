@@ -140,11 +140,12 @@ class NativeReader:
         self.stamp = None
         self.read_page = page_reader(mode) if page_reader else None
 
-    def __call__(self):
+    def __call__(self, *, exit_page=None):
         self.driver.guard()
         native = self.driver.native
         native.check()
-        frame = self.task.next_frame()
+        # 待核验时直接向框架取帧，避免任务取帧时自动点击「模式切换」弹窗。
+        frame = self.task.executor.next_frame() if exit_page else self.task.next_frame()
         # A real path needs a reviewed source timestamp, not an object-only fallback.
         stamp = getattr(self.task.executor, '_last_frame_time', None)
         if (not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp <= 0
@@ -161,7 +162,11 @@ class NativeReader:
         features = self.task.executor.feature_set
         if self.profile.execution_scope == PC:
             from src.daily_flow.modules.pc_ui import read_pc
-            result = read_pc(frame, self.task, features, self.mode, read_page=self.read_page)
+            if exit_page:
+                from src.daily_flow.mode_prompt import dialog_buttons
+                if dialog_buttons(frame):
+                    return Snapshot()
+            result = read_pc(frame, self.task, features, self.mode, read_page=self.read_page, exit_page=exit_page)
             self.driver.guard()
             native.check()
             return result

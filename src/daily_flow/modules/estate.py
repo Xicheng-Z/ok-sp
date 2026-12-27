@@ -47,6 +47,18 @@ class EstateModule:
         self._resume = None
 
     @staticmethod
+    def pending_exit_page(frame, task):
+        # 协助总览也有城市地产标题。只认地产和城中动向，不从遮挡或冲突的画面返回。
+        from src.daily_flow.modules import estate_assist_ui
+        from src.estate_run import PAGE_CONFIRMED, rejection
+        if estate_assist_ui.page(frame, task):
+            return None
+        view, _, logs = _read_estate(task, frame, .75)
+        if rejection(logs) in PAGE_CONFIRMED:
+            return ESTATE
+        return view.page if view.page in (ESTATE, CITY) else None
+
+    @staticmethod
     def _next_image(task, driver):
         gate = FrameGate()
 

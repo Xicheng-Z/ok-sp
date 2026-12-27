@@ -436,7 +436,9 @@ class DailyOrchestrator:
                         and result.returned_home is not True and not result.returned_menu
                         and not self.actions.journal.has_pending() and not self.actions.expired()):
                     try:
-                        resume = recover(can_follow, lease, self.actions)
+                        exit_page = getattr(module, 'pending_exit_page', None) if own else None
+                        options = dict(exit_page=exit_page, pending=own) if exit_page else {}
+                        resume = recover(can_follow, lease, self.actions, **options)
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
