@@ -446,6 +446,28 @@ class ReconnectTests(unittest.TestCase):
                     self.assertGreater(times[1], .16+seconds)
 
     @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_a_skill_sent_before_an_outage_is_counted_and_not_sent_again(self):
+        """技能刚放出去就断线。恢复后记成回执不明，累计次数还在，也不重放。"""
+        combat = fights.combat
+        choose, sent = combat.Decision.next_action, []
+
+        def next_action(decision, state, options, now):
+            action = choose(decision, state, options, now)
+            if action == 'attack' and not sent:
+                sent.append(now)
+                return 'skill_ready'
+            return action
+
+        sim = self.game = fights.Sim()
+        sequence = fights.frames('5A') + [(.2, 'U')] + fights.frames('30A', start=10.2)
+        with (patch.object(fights, 'Sim', new=lambda: sim), patch.object(combat.Decision, 'next_action', next_action),
+              patch.object(reconnect, 'is_reconnecting', new=lambda *_: .2 <= sim.now < 10.2)):
+            _, result, info = fights.play('独立战斗', sequence)
+        self.assertIsInstance(result, str)
+        self.assertEqual([key for _, kind, key in sim.events if kind == 'down'].count('e'), 1)
+        self.assertIn('技能 E：尝试1，回执不明1，待核0', info['技能回执'])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
     def test_fight_releases_and_requires_new_pair(self):
         for entry in fights.ENTRIES:
             for duration, stop in CASES:

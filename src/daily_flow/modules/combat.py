@@ -1058,7 +1058,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     player.reset_recognition()
                 decision.interrupt(offline=offline()-lost_before)
                 recovered, lost_before = recoveries(), offline()
-                evidence = SkillEvidence()
+                evidence.finish()           # 断线前放出的技能没法再核对，记为不明，次数照旧累计
                 full = last_frame = None
                 cleared = 0
             guard()
