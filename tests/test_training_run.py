@@ -720,6 +720,73 @@ class TrainingRunTest(unittest.TestCase):
         self.play(self.first, 'switch_rate')
         self.assertNotIn('training_confirm', self.moves)
 
+    def settlement(self, *badges, marks=('done', 'got', 'exit')):
+        def hit(name, x, y, r, b, threshold):
+            if name == 'training_double':
+                self.assertEqual(threshold, .84)
+                return next(((u, v) for u, v in badges if x <= u < r and y <= v < b), None)
+            if name.removeprefix('training_') in marks:
+                return (708, 988) if name == 'training_exit' else (960, 242)
+
+        return tr.recognize(None, self.task, hit)
+
+    def test_settlement_badge_only_at_first_goods_in_either_layout(self):
+        single = tr.Scene('result', (708, 988))
+        double = tr.replace(single, double_badge=True)
+        self.assertEqual(self.settlement(), single)
+        for y in (452, 535):
+            with self.subTest(y=y):
+                self.assertEqual(self.settlement((628, y), (776, y)), double)
+                self.assertEqual(self.settlement((776, y)), single)
+        self.assertEqual(self.settlement((628, 493)), single)
+        self.assertEqual(self.settlement((628, 452), (628, 535)), tr.Scene())
+
+    def test_double_waits_for_late_one_row_badge(self):
+        receipt = tr.TrainingReceipt()
+        frames = iter([self.settlement(), self.settlement((776, 535)), self.settlement((776, 535)),
+                       self.settlement((628, 535)), self.settlement((628, 535))])
+
+        def sample(view):
+            if receipt.verified:
+                return view
+            self.assertTrue(self.journal.has_pending())
+            frame = next(frames, None)
+            self.assertIsNotNone(frame)
+            return frame
+
+        self.play(self.first, initial='double', receipt=receipt, result_sample=sample)
+        self.assertTrue(receipt.verified and receipt.exited)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(list(frames), [])
+
+    def test_single_refuses_one_row_double_badge(self):
+        self.task.config[tr.RATE] = tr.SINGLE
+        with self.assertRaisesRegex(RuntimeError, '双倍标记'):
+            self.play(self.first, result_sample=lambda view: self.settlement((628, 535)))
+        self.assertTrue(self.journal.has_pending())
+        self.assertNotIn('training_result', self.moves)
+
+    def test_settlement_720_needs_three_local_words_and_uses_exit_position(self):
+        from src import resolution
+        labels = {(960, 242): '历练成功', (959, 285): '获得', (706, 988): '退出历练'}
+
+        def read(task, frame, box):
+            x, y, r, b = box
+            return [SimpleNamespace(text=text, x=u/1920, y=v/1080)
+                    for (u, v), text in labels.items() if x <= u < r and y <= v < b]
+
+        with patch.object(resolution, '_LAST_SOURCE', [(1280, 720)]), patch.object(tr, '_read', read):
+            self.assertEqual(self.settlement((628, 535), marks=()),
+                             tr.Scene('result', (706, 988), double_badge=True))
+            self.assertEqual(self.settlement(marks=('done', 'exit')), tr.Scene('result', (708, 988)))
+            for point in list(labels):
+                with self.subTest(missing=labels[point]):
+                    word = labels.pop(point)
+                    self.assertEqual(self.settlement(marks=()), tr.Scene())
+                    labels[point] = word
+            labels[710, 988] = '退出历练'
+            self.assertEqual(self.settlement(marks=()), tr.Scene())
+
     def test_settlement_flicker_requires_two_new_result_frames_before_exit(self):
         receipt = tr.TrainingReceipt()
         frames = iter(('result', 'unknown', 'result', 'result'))
