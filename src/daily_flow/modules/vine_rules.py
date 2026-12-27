@@ -2,11 +2,11 @@ from collections import Counter
 from itertools import combinations
 
 RANKS = '23456789tjqka'
-# 支持的手牌数，读牌、数量读数、策略、点选和离线对照共用（#193）。新增张数时在 vine_recog._slot_x 补牌位。
+# 发齐时支持的张数。牌堆空了以后用实际张数定位，不能用短手牌反推上限。
 HAND_COUNTS = (8, 9, 10, 11)
-# 实机只点选已用游戏画面核对过牌位的张数。十张已在尔阁的 10/10 牌桌核对（#193）。
-LIVE_HAND_COUNTS = (8, 9, 10, 11)
+LIVE_HAND_COUNTS = tuple(range(1, 8)) + HAND_COUNTS
 HAND_TEXTS = {f'{n}/{n}': n for n in HAND_COUNTS}   # 手牌已发齐的数量读数，须整串相同
+SHORT_HANDS = {f'{n}/{limit}': (n, limit) for limit in (8, 9, 10) for n in range(1, limit)}
 MASKED = '??'  # 仅由画面层确认的灰纹遮蔽牌；普通识别失败不能使用。
 # 国服《红藤》录像 270 秒，1 级「传闻 × 可信度」，不含知情者等加成。
 VALUES = {

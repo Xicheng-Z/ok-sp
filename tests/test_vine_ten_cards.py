@@ -154,7 +154,7 @@ class CountTests(unittest.TestCase):
         self.assertEqual(HAND_TEXTS, {'8/8': 8, '9/9': 9, '10/10': 10, '11/11': 11})
         self.assertIs(recog.HAND_COUNTS, rules.HAND_COUNTS)
         self.assertIs(activities.vine_rules, rules)
-        self.assertEqual(rules.LIVE_HAND_COUNTS, (8, 9, 10, 11))
+        self.assertEqual(rules.LIVE_HAND_COUNTS, tuple(range(1, 12)))
 
     def test_only_the_whole_text_counts(self):
         state, _ = step(table(TEN), play(4), size='10/10')

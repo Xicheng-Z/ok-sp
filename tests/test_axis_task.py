@@ -279,6 +279,26 @@ class ProgramTests(Case):
             self.play(fight)
         self.assertEqual(self.task.view().n, 1)
 
+    def test_axis_finisher_has_priority_over_automatic_pursuit(self):
+        from tests.test_finisher import FinisherTest
+        self.found = axis.parse('队伍: 灰姑娘\n1 处决, 处决, 普攻 3秒'), ''
+        self.task.config[module.combat.FINISH] = True
+        self.frames(.1)
+        red, missing = FinisherTest().prompt(), FinisherTest().prompt(ring=0)
+
+        def run_combat(*_, player, choose_attack, **__):
+            self.assertFalse(player().options(self.task)[module.combat.FINISH])
+            moves = []
+            for n in range(16):
+                state = dict(self.state, bridged=n == 3)
+                frame = red if n in (3, 4) or n >= 6 else missing
+                moves.append(choose_attack(frame, state, self.now+n/10))
+            self.assertEqual([n for n, move in enumerate(moves) if move and move.key == 'f'], [7])
+            return '结束'
+
+        self.play(run_combat)
+        self.assertTrue(self.task.config[module.combat.FINISH])
+
     def test_waits_for_the_team_check(self):
         self.assertEqual(self.frames(.3), [False, True, True])
         self.task.finish()
@@ -429,6 +449,31 @@ class SwitchTests(unittest.TestCase):
 
 
 class OverlayTests(unittest.TestCase):
+    def test_only_the_current_note_is_drawn_below_the_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        found = axis.parse('队伍: 灰姑娘\n1 奇袭{满环}, 处决{<b>红圈</b>}, 普攻 2秒')
+
+        def draw(view):
+            image = QImage(563, 100, QImage.Format_ARGB32)
+            image.fill(0)
+            with QPainter(image) as painter, patch.object(axis_overlay, 'paint_words', wraps=axis_overlay.paint_words) as words:
+                axis_overlay.paint_strip(painter, 563, 80, view)
+            return image, [call.args[1] for call in words.call_args_list]
+
+        plain = axis.replace(found, loop=tuple(axis.replace(s, note='') for s in found.loop))
+        self.assertEqual(draw(axis_overlay.View(found, 2)), draw(axis_overlay.View(plain, 2)))
+        for n in (0, 1):
+            image, words = draw(axis_overlay.View(found, n))
+            self.assertEqual(words, [axis.how(found.at(n), found.team), found.at(n).note])
+            before, _ = draw(axis_overlay.View(plain, n))
+            self.assertEqual(image.copy(0, 0, 563, 80), before.copy(0, 0, 563, 80))
+            self.assertNotEqual(image, before)
+        app.processEvents()
+
     def test_strip_uses_supported_client_sizes(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
