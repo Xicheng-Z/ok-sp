@@ -1,5 +1,6 @@
 """高分稳过策略单测：纯策略边界、多手斩杀、废牌滤牌与商店联动。"""
 from copy import deepcopy
+import random
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +25,45 @@ class VineHighscoreTest(unittest.TestCase):
                 self.assertEqual(action, 'play')
                 vine_plan.check_action(action, slots, size, st['disc'])
                 self.assertEqual([cards[i-1] for i in slots], best['出牌'])
+
+    def play_empty_pile(self, cards, plays, gap, levels, policy):
+        s = vine_plan.Strategy()
+        s.policy, s.pile = policy, 0
+        moves = []
+        total = 0
+        for left in range(plays, 0, -1):
+            action, slots, _, points = s.decide(cards, 2, left, gap - total, levels)
+            self.assertEqual(action, 'play')
+            moves.append(' '.join(cards[i] for i in slots))
+            total += points
+            cards = [c for i, c in enumerate(cards) if i not in slots]
+            if total >= gap or not cards:
+                break
+        return moves, total
+
+    def test_empty_pile_keeps_both_pairs_after_three_aces(self):
+        cards = 'aY aR aB tR tG 9Y 9G 2B'.split()
+        levels = {'三方': (60, 5), '成对': (45, 4)}
+        moves, total = self.play_empty_pile(cards, 3, 960, levels, vine_plan.HIGHSCORE_POLICY)
+        self.assertEqual(moves, ['aY aR aB', 'tR tG', '9Y 9G'])
+        self.assertEqual(total, 977)
+
+    def test_empty_pile_keeps_wins_from_search_and_greedy_play(self):
+        levels = {'三方': (60, 5), '成对': (45, 4)}
+        rng = random.Random(577)
+        deck = [r + suit for r in '9tjqka' for suit in 'YRBG']
+        for plays in (3, 4):
+            st = dict(plays=plays, disc=2, pile=0, levels=levels, knowers=[], enhanced=True)
+            for _ in range(32):
+                cards, gap = rng.sample(deck, 8), rng.randrange(650, 1050)
+                with self.subTest(plays=plays, cards=cards, gap=gap):
+                    choices = vine_plan.advise.solve(list(map(vine_plan.convert, cards)), st, discards=2)
+                    finish = highscore._exact_finish(choices, st, gap + 1)
+                    # 牌堆空时，原版在剩三、四手时只选单手最高分。
+                    _, greedy = self.play_empty_pile(cards, plays, gap, levels, vine_plan.LOCAL_POLICY)
+                    _, actual = self.play_empty_pile(cards, plays, gap, levels, vine_plan.HIGHSCORE_POLICY)
+                    if finish or greedy > gap:
+                        self.assertGreater(actual, gap)
 
     def test_samples_stop_at_observed_pile_size(self):
         cards = list(map(vine_plan.convert, self.CARDS))
