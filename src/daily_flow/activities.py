@@ -1126,14 +1126,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 return '操作目标超出已确认区域'
             if (mode == 'vine' and page == 'shop' and not shop_checked
                     and task.config.get('使用秘密线索升级牌型') is True):
-                from src.daily_flow.modules.vine_shop import VineShopUncertain, handle_shop, shop_page
+                from src.daily_flow.modules.vine_shop import VineShopUncertain, handle_shop
 
                 def shop_frame():
-                    while True:
-                        sample = read_frame()
-                        find = matcher(sample)
-                        if shop_page(sample, find, task) or not wait_reconnect(sample):
-                            return sample, find
+                    sample = read_frame()
+                    if wait_reconnect(sample):
+                        # 重连打断了本笔核验，不能把前后两张相同画面当成没点上。
+                        return None, None
+                    return sample, matcher(sample)
 
                 def shop_verified():
                     player.shop_verified()

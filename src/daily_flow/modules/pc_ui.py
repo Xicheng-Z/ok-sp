@@ -109,7 +109,9 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
     label = first_page_mark(hit) if menu else hit('menu_label', 490, 568, 632, 644, threshold=.82)
     h = hit('hud_h', 310, 25, 365, 88, threshold=.80) or hud_key(frame, features)
     # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
-    tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
+    # 骑着马时最下面多一行「自由观察」，Tab 高一格。
+    tab = (hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
+           or hit('hud_tab', 1780, 966, 1895, 1027, threshold=.80))
     j = not tab and hit('hud_j', 38, 134, 108, 220, threshold=.81)
     # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
     esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
