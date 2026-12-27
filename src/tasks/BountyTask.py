@@ -1,6 +1,6 @@
 """自动悬赏独立入口。不耗精力和空闲行程，不买东西。"""
 from src import task_settings
-from src.daily_flow import battle_mode, stop_outcome
+from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import bounty, combat
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
@@ -34,7 +34,5 @@ class BountyTask(CombatTask):
 
     def run_flow(self, native, lease, journal):
         run = bounty.BountyRun(self, native, lease, journal, bounty.settings(self.config))
-        if battle_mode.available():
-            run.leave()
-            battle_mode.ensure_simple(self, native, lease, journal)
+        minimap_lock.prepare(run)
         return run.run()

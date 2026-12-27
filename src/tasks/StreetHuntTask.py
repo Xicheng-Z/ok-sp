@@ -1,6 +1,6 @@
 """自动刷狼人独立入口。只抓时什么都不花；设了领取次数才花空闲行程领古董币。"""
 from src import task_settings
-from src.daily_flow import battle_mode, stop_outcome
+from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import combat, street_hunt
 from src.daily_flow.modules.street_ui import SPOTS
 from src.daily_flow.player_input import PlayerInput
@@ -44,7 +44,5 @@ class StreetHuntTask(CombatTask):
             raise RuntimeError('自动刷狼人只能在前台运行，不支持子会话')
         with PlayerInput() as person:
             run = street_hunt.HuntRun(self, native, lease, journal, street_hunt.settings(self.config), person=person)
-            if battle_mode.available():
-                run.leave()
-                battle_mode.ensure_simple(self, native, lease, journal)
+            minimap_lock.prepare(run)
             return run.run()
