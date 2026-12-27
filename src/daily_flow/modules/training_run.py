@@ -4,7 +4,7 @@ from itertools import count
 from time import monotonic
 import re
 from types import SimpleNamespace
-from src.resolution import supported_size
+from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
@@ -530,14 +530,27 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
 
+    def result_text(text, box):
+        if source_size() != (1280, 720):
+            return None
+        words = _read(task, frame, box)
+        if len(words) == 1 and words[0].text == text:
+            return round(words[0].x*1920), round(words[0].y*1080)
+
     unknown = Scene()
     if target not in TARGETS:
         return unknown
-    if mark('done', 838,185,1090,296,.84):
-        leave = mark('exit', 601,936,809,1037,.83)
-        if leave and mark('got', 895,253,1033,333):
+    # 720p 放大后字形会变。标题只读到「获得」上方，退出位置取实读文字中心。
+    if mark('done', 838,185,1090,296,.84) or result_text('历练成功', (850,206,1070,268)):
+        leave = mark('exit', 601,936,809,1037,.83) or result_text('退出历练', (601,936,809,1037))
+        if leave and (mark('got', 895,253,1033,333) or result_text('获得', (895,253,1033,333))):
+            # 只找首件物品的角标。两种排布同时命中时不能确认倍率。
+            two_rows = mark('double', 575,410,687,492,.84)
+            one_row = mark('double', 575,494,687,576,.84)
+            if two_rows and one_row:
+                return unknown
             retry_point, label_cost = _retry_cta(frame, task) if in_run else (None, None)
-            return Scene('result', leave, double_badge=bool(mark('double', 575,410,687,492,.84)),
+            return Scene('result', leave, double_badge=bool(two_rows or one_row),
                          retry_point=retry_point, retry_label_cost=label_cost)
         return unknown
     if mark('payout', 438,246,701,351):
