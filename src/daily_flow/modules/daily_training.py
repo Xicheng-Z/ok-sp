@@ -6,6 +6,7 @@ from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_goal, training_nav, training_return, training_run
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
 
 
@@ -182,6 +183,8 @@ class DailyTraining(_Training):
                 prepare(lease, gateway.journal)
                 simple = getattr(task, '_daily_simple_confirmed', False)
             except RuntimeError as error:
+                if INTERRUPTIONS.hard_stop is not None:
+                    raise
                 preparation_error = str(error)
             finally:
                 task._training_gateway = None

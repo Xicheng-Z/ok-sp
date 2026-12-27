@@ -10,13 +10,13 @@ import numpy as np
 from src.daily_flow import reconnect
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.frame_gate import FrameGate, read_frame
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules import (
     bounty, estate, estate_assist, gift, hotel_walk, marker_walk, pc_ui, qte,
     reward_ui, street_hunt, training_run,
 )
 from src.daily_flow.walk_intent import ARRIVED, WALK, Intent
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from src.gacha import importer
 from tests import test_combat_entries as fights
 from tests.test_reconnect import STOP, WAIT, dim, words
@@ -545,8 +545,64 @@ class ReconnectTests(unittest.TestCase):
                     expected = [3., 2.9] if key == 'w' else [.3, .2, .3, .3, .3]
                     self.assertEqual([round(t, 2) for t in times], expected if page == '路上' else expected[:1])
 
+    def test_daily_training_stops_during_mode_check(self):
+        from src.daily_flow import battle_mode
+        from src.daily_flow.modules.daily_training import DailyTraining
+
+        g = self.game_at(180)
+        g.config.update({training_run.TARGET: '日常筹备', '日常筹备': training_run.EXERCISE,
+                         training_run.ALLOW: True, training_run.RATE: training_run.SINGLE})
+        g.gateway.journal = NoPendingJournal()
+        g.executor.interaction = NS(foreground_input=lambda: g.native)
+        g.prepare_daily = lambda lease, journal: battle_mode.ensure_simple(g, g.native, lease, journal)
+        g.next_frame()
+        with patch.object(battle_mode, 'available', return_value=True):
+            with self.assertRaisesRegex(reconnect.NetworkTimeout, STOP):
+                DailyTraining(training_run.EXERCISE).run(g, g.lease, g.gateway)
+        self.assertEqual(g.now - g.start, 60)
+        self.assertEqual(g.messages, [WAIT, STOP])
+        self.assertIsNone(g._training_gateway)
+        self.assertEqual(g.sent, [])
+
+    def stop_during_wait(self, reason):
+        g = self.game_at(180)
+
+        def check():
+            if g.start is not None and g.now >= g.start + .5:
+                g.native.check = g.check
+                raise hard_stop(reason)
+
+        g.native.check = check
+        return g
+
+    def test_mail_does_not_wait_again_after_f10(self):
+        from src.daily_flow.modules.mail import MailModule
+
+        g = self.stop_during_wait('按下 F10，停止本次前台操作')
+        g.config['自动执行授权'] = True
+        g.executor.interaction = NS(foreground_input=lambda: g.native)
+        g.gateway.journal = NoPendingJournal()
+        result = MailModule(reward_ui.Profile(execution_scope=reward_ui.PC)).run(g, g.lease, g.gateway)
+        self.assertFalse(result.returned_home)
+        self.assertEqual(g.messages, [WAIT])
+        self.assertEqual(g.now - g.start, .5)
+        self.assertEqual(g.sent, [])
+
+    @unittest.skipUnless(fights.HAS_OK, '需要 ok-script')
+    def test_story_qte_does_not_wait_again_after_takeover(self):
+        from src.tasks import StoryTask
+
+        g = self.stop_during_wait('窗口失焦时检测到手动按键或鼠标，停止输入。')
+        g.config[StoryTask.MODE] = StoryTask.AUTO
+        with (patch.object(qte, 'find', new=lambda frame: (960, 540)),
+              patch.object(qte, 'unfinished', return_value=False),
+              self.assertRaisesRegex(RuntimeError, '窗口失焦')):
+            StoryTask.StoryTask.run_loop(g, g.native, g.lease)
+        self.assertEqual(g.messages, [WAIT])
+        self.assertEqual(g.now - g.start, .5)
+        self.assertFalse(g.held)
+
     def test_daily_budget_and_next_item(self):
-        from src.daily_flow.journal import NoPendingJournal
         from tests.test_daily_flow import DailyOrchestrator, FakeModule
 
         class First(FakeModule):

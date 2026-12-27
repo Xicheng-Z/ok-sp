@@ -12,7 +12,7 @@ from src.daily_flow import activities, failure, reconnect
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee
 from src.daily_flow.reconnect import is_reconnecting
-from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, hard_stop
 from src.resolution import normalize_frame
 from tests.test_vine_receipt import H0, H1, NOTICE, PLAY1, PLAY_KEY, Table, select
 from tests.test_vine_redeal import TABLE, Scene
@@ -223,6 +223,25 @@ class NetworkTests(unittest.TestCase):
                         self.assertIn('已核验领取 1/1', g.result)
                         self.assertFalse(journal.for_module('vine').has_pending())
                     self.assertEqual([msg for _, msg in g.infos].count(WAIT), 1)
+
+    def test_shop_does_not_wait_again_after_f10(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            journal = ActionJournal(root/'pending.json', root/'estate.txt')
+            g = Game(journal, ['round', 'shop', 'round'], shops=['ok'])
+
+            def check():
+                if reconnect.waiting():
+                    g.native.check = lambda: None
+                    raise hard_stop('按下 F10，停止本次前台操作')
+
+            g.native.check = check
+            with self.interrupt_read(g, lambda: bool(g.sales), 180), self.assertRaises(RuntimeError) as stopped:
+                g.run()
+            self.assertIn('F10', str(stopped.exception.__cause__))
+            self.assertEqual([msg for key, msg in g.infos if key == '网络'], [WAIT])
+            self.assertTrue(journal.vine_shop().has_pending())
+            self.assertEqual(g.sales, ['ok'])
 
     def test_reconnect_during_unsteady_reward_restarts_the_comparison(self):
         from src.daily_flow.modules import vine_reward

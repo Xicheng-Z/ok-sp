@@ -104,8 +104,8 @@ def play(task, native, read, guard, center):
             mash = mash or yellow(frame, spot)
         return monotonic()-seen > GONE
 
-    try:
-        with release_on_reconnect():
+    with release_on_reconnect():
+        try:
             native.activity_keys(('f',), HOLD, guard, lambda: look() or mash)
             while monotonic()-seen <= GONE:
                 if monotonic()-began > LIMIT:
@@ -115,8 +115,7 @@ def play(task, native, read, guard, center):
                 native.activity_keys(('f',), .06, guard)
                 look()
             return f'QTE 结束，连按 {taps} 次' if mash else 'QTE 结束'
-        return None
-    except RuntimeError as error:
-        if '手动按键' not in str(error):
-            raise
-        return None
+        except RuntimeError as error:
+            if '手动按键' not in str(error):
+                raise
+    return None

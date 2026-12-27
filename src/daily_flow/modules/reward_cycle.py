@@ -353,7 +353,8 @@ class RewardModule:
             if isinstance(error, NetworkTimeout):
                 return self.result(status, counts, False, str(error) + ('，领取结果不明，未重试' if pending else ''))
             recovered = False
-            if pc and not pending and not at_home and not gateway.expired() and not interrupted:
+            if (pc and not pending and not at_home and not gateway.expired()
+                    and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)

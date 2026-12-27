@@ -11,7 +11,7 @@ from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_wait import HandWait, VINE_WAIT_SECONDS
 from src.daily_flow.reconnect import Reconnected, is_reconnecting
 from src.daily_flow.template_match import Feature, unique_hit
-from src.daily_flow.window_retry import RetryExhausted, WindowRetry, WindowTemporarilyBlocked
+from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowRetry, WindowTemporarilyBlocked
 from src.resolution import normalize_frame, supported_size
 
 # 输入区域须结合当前页的模板或文字核对。红藤桌边服务只允许下一回合。
@@ -1153,7 +1153,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     except VineShopUncertain as error:
                         if isinstance(error.__cause__, reconnect.NetworkTimeout):
                             raise error.__cause__
-                        if not vine_shop_journal.has_pending() or journal.has_pending():
+                        if (INTERRUPTIONS.hard_stop is not None
+                                or not vine_shop_journal.has_pending() or journal.has_pending()):
                             raise
                         task.info_set('红藤商店', '本笔购买结果未确认，跳过购物，不影响其他任务')
                         updated = {}
