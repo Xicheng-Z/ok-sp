@@ -71,7 +71,7 @@ def first_screen():
         'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
-        'VineTask': ['领取次数'],
+        'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '旅馆选牌策略'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
         'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE],
@@ -149,6 +149,7 @@ class LayoutTests(unittest.TestCase):
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
         self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取按关卡消耗 4～20 点行程。')
         self.assertEqual(vine.config_description['领取次数'], '按份数计，0 不领奖，每份消耗 5 点行程。')
+        self.assertIn('下一局也会保留', vine.config_description['两倍速出牌'])
         self.assertIn('不可撤销', vine.config_description['E_s 自动出售知情者换卡'])
         self.assertEqual(vine.config_description['自动更换商品'], '只花本局的秘密线索，每家店最多换两次。')
         self.assertIn('不消耗行程', vine.config_description['使用秘密线索升级牌型'])
@@ -182,6 +183,7 @@ class LayoutTests(unittest.TestCase):
             self.assertIs(config['通关后进入下一关'], True)
         self.assertEqual(make('StreetHuntTask').default_config['领取次数'], 0)
         config = make('VineTask').default_config
+        self.assertIs(config['两倍速出牌'], True)
         self.assertEqual(config['红藤出牌策略'], '上游新策略 E_s')
         for key in ('使用秘密线索升级牌型', 'E_s 自动出售知情者换卡', '通关后切换下一位已解锁角色', '胜利领奖后继续下一关'):
             self.assertIs(config[key], True)
@@ -438,6 +440,13 @@ class SavedConfigTests(unittest.TestCase):
                 start()
                 log.assert_called_once_with('没开用线索升级牌型，后面的关容易打不过')
                 run.assert_called_once()
+
+    def test_vine_speed_default_and_saved_off(self):
+        self.write('VineTask', {'领取次数': 0})
+        task = self.load('VineTask')
+        self.assertIs(task.config['两倍速出牌'], True)
+        task.config['两倍速出牌'] = False
+        self.assertIs(self.load('VineTask').config['两倍速出牌'], False)
 
     def test_vine_refresh_default_and_saved_off(self):
         key = '自动更换商品'

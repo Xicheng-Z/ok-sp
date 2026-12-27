@@ -16,11 +16,12 @@ import time
 from src import child_session_transport as transport
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
-from src.title_readonly import TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, task_start_page, title_screen
+from src.title_readonly import (
+    TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, YOUNG_PROCESS, task_start_page, title_screen,
+)
 
 LOAD_TIMEOUT = 300.0     # 开始等待、每次点击后，等到下一步的上限
 START_TIMEOUT = 600.0    # 从窗口出现、开始自动进入算起，这么久以内都按「刚启动」处理：首次启动可能要编译着色器
-YOUNG_PROCESS = 120      # 进程启动不到这么多秒时，认不出的画面按加载处理
 AWAY_TIMEOUT = 120.0     # 从未点击过的进程离开标题后，等大世界或主菜单的上限，与本机启动的载入时限相同
 GAME_TIMEOUT = 10.0      # 已认出是游戏内画面、但不是大世界或主菜单时的上限；加载画面不会认成这一类
 ENTERED_TIMEOUT = 60.0   # 同上，但这个进程已点击过：刚进入时可能有奖励或公告弹窗，留时间让玩家关闭

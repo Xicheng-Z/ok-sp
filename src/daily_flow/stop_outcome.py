@@ -410,7 +410,7 @@ def vine_result(task, outcome, info, run):
 
 
 def with_shared_end(found, why, claimed):
-    """共享额度或预留用完后继续免费打的那几局：在最后的原因后面写明为什么没再领。"""
+    """共享额度或预留用完后没到结算页就结束的那一局：在最后的原因后面写明为什么没再领。"""
     if not why or why in found.reason:
         return found
     return replace(found, reason=f'{found.reason}；已核验领取 {claimed}，{why}，之后跳过领奖')

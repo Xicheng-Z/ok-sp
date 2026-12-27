@@ -5,7 +5,7 @@ import re
 from src import task_registry as registry
 
 
-VERSION = 'v0.0.38'
+VERSION = 'v0.0.39'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
