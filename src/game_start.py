@@ -1,5 +1,6 @@
 """只从已核验的官方入口启动。不直接执行游戏客户端或读取进程命令行。"""
 from dataclasses import dataclass
+import json
 import logging
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ GLOBAL_ROOT = 'silverpalacelauncherglobal'
 GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
 CLOSE_LAUNCHER_SWITCH = '游戏关闭后关闭启动器'
+_NO_LAUNCHER = '未找到可核验的官方启动入口。请先从官方启动器进入游戏一次，助手会连接现有窗口。'
 _CN_ROOT = 'silverpalacelaunchercn'
 _CN_EXE = _CN_ROOT + '.exe'
 _CN_MONITOR_EXE = 'silverpalacemonitorcn.exe'
@@ -56,8 +58,7 @@ def validate_shortcut(path):
             and urls == ['URL=' + TAPTAP_URL])
 
 
-def native_launcher(game_path):
-    """只接受已保存的官方独立版客户端标准目录旁的 Launcher.exe。"""
+def _game_folder(game_path):
     if not game_path:
         return None
     try:
@@ -65,27 +66,80 @@ def native_launcher(game_path):
         suffix = ('silver palace', 'silverpalace', 'binaries', 'win64', GAME_EXE.casefold())
         if not game.is_file() or tuple(p.casefold() for p in game.parts[-len(suffix):]) != suffix:
             return None
-        root = game.parents[len(suffix) - 1]
-        if root.name.casefold() not in ('silverpalacelaunchercn', GLOBAL_ROOT):
-            return None
-        if _global_install(game_path) != (root.name.casefold() == GLOBAL_ROOT):
-            return None
+        return game.parents[len(suffix) - 2]
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _launcher_at(root):
+    try:
         launcher = root / 'Launcher.exe'
         if launcher.is_file() and launcher.resolve(strict=True) == launcher:
             return launcher
     except (OSError, RuntimeError, ValueError):
         return None
-    return None
+
+
+def native_launcher(game_path):
+    """只接受已保存的官方独立版客户端标准目录旁的 Launcher.exe。"""
+    folder = _game_folder(game_path)
+    if folder and folder.parent.name.casefold() == (GLOBAL_ROOT if _global_install(game_path) else _CN_ROOT):
+        return _launcher_at(folder.parent)
+
+
+def _monitors_game(launcher, folder):
+    """只用最近一次记录的扫描目录判断归属，不输出文件内容。"""
+    try:
+        files = launcher.parent.glob('[0-9]*/hesdk_monitor_meta.json')
+        latest = max(files, key=lambda p: p.stat().st_mtime_ns)
+        limit = 64 * 1024
+        with latest.open('rb') as stream:
+            data = stream.read(limit + 1)
+        scan = json.loads(data)['scan_dir'] if len(data) <= limit else None
+        return isinstance(scan, str) and _path_in_root(scan, folder)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+def _registered_launcher(game_path):
+    folder = _game_folder(game_path)
+    if not folder or '754910' in folder.parts or '754910' in Path(game_path).parts:
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    candidates = set()
+    parts = {p.casefold() for p in (*folder.parts, *Path(game_path).parts)}
+    for name, other in (('SilverPalaceLauncherCN', GLOBAL_ROOT), ('SilverPalaceLauncherGlobal', _CN_ROOT)):
+        if other in parts:
+            continue
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, uninstall + '\\' + name, 0, winreg.KEY_READ | view) as key:
+                        root = Path(winreg.QueryValueEx(key, 'InstallLocation')[0])
+                    if root.name.casefold() == name.casefold() and (launcher := _launcher_at(root)):
+                        candidates.add(launcher)
+                except (OSError, TypeError, ValueError):
+                    continue
+    if len(candidates) > 1:
+        candidates = {path for path in candidates if _monitors_game(path, folder)}
+        if len(candidates) != 1:
+            raise RuntimeError(_NO_LAUNCHER)
+    return next(iter(candidates), None)
 
 
 def _global_install(game_path):
     return bool(game_path) and GLOBAL_ROOT in str(game_path).replace('\\', '/').casefold().split('/')
 
 
-def check_launch_install(saved, actual):
+def check_launch_install(saved, actual, *, exact=False):
     """冷启动期间 OK 会刷新设备路径，用启动前的记录防止串服。"""
-    if saved and (_global_install(saved) or _global_install(actual)):
-        if not actual or os.path.normcase(os.path.normpath(saved)) != os.path.normcase(os.path.normpath(actual)):
+    if saved and (exact or _global_install(saved) or _global_install(actual)):
+        if not actual or os.path.normpath(saved).casefold() != os.path.normpath(actual).casefold():
             raise RuntimeError('游戏窗口与启动前的安装目录不符，已取消启动。请确认客户端后重新连接。')
 
 
@@ -129,7 +183,7 @@ def trusted_native_launcher(launcher):
         return None
 
 
-def request_start(desktop, processes, open_url, *, game_path=None, open_launcher=None):
+def request_start(desktop, processes, open_url, *, game_path=None, open_launcher=None, play=None):
     """仅请求一次正常启动。已有客户端或启动器时，不再启动第二个。"""
     for proc in processes:
         name = (proc.info.get('name') or '').casefold()
@@ -148,6 +202,10 @@ def request_start(desktop, processes, open_url, *, game_path=None, open_launcher
                                           f'/{GLOBAL_ROOT}/launcher.exe')):
                 return '启动器已在运行。请在启动器完成启动、登录或更新。'
     launcher = native_launcher(game_path) if open_launcher else None
+    if open_launcher and launcher is None:
+        launcher = _registered_launcher(game_path)
+        if play:
+            play.registered_launcher = launcher
     if launcher is not None:
         trusted = trusted_native_launcher(launcher)
         if trusted is None:
@@ -160,7 +218,7 @@ def request_start(desktop, processes, open_url, *, game_path=None, open_launcher
     if _global_install(game_path):
         raise RuntimeError('无法核对国际服安装目录，未启动。请从国际服官方启动器打开游戏后重试。')
     if not desktop or not validate_shortcut(Path(desktop) / '白银之城.url'):
-        raise RuntimeError('未找到可核验的官方启动入口。请先从官方启动器进入游戏一次，助手会连接现有窗口。')
+        raise RuntimeError(_NO_LAUNCHER)
     if not open_url(TAPTAP_URL):
         raise RuntimeError('TapTap 未接受启动请求，请从官方入口打开游戏后重试。')
     return '已向 TapTap 发送启动请求。登录或更新请在官方窗口完成。'
@@ -940,6 +998,7 @@ class LauncherPlay:
 
     def __init__(self, not_before=0.0, *, game_path=None):
         self.game_path = game_path
+        self.registered_launcher = None
         self.attempted = False
         self.state, self.label = 'missing', ''
         self._outcome = ''
@@ -979,6 +1038,11 @@ class LauncherPlay:
 
     def _region_matches(self, target):
         """保存过安装路径时，只接受与它同一区服、同一安装目录的启动器。"""
+        if self.registered_launcher:
+            root = self.registered_launcher.parent
+            return target.exe == self.registered_launcher or (
+                target.exe.parent.parent == root and target.exe.name.casefold() == root.name.casefold() + '.exe'
+                and re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', target.exe.parent.name) is not None)
         if not self.game_path or not (_global_install(self.game_path) or _global_launcher(target.exe)):
             return True
         expected = native_launcher(self.game_path)
