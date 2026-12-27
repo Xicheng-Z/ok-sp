@@ -239,7 +239,7 @@ class SharedTrainingTests(unittest.TestCase):
         for balance, reserve, expected in ((0, 60, 0), (60, 60, 0), (0, 0, 1)):
             task = SimpleNamespace(config={refill.LIMIT: 2}, sleep=Mock(), info_set=Mock())
             with self.subTest(balance=balance, reserve=reserve), patch.object(refill, 'refill') as use:
-                refill.before_training(task, Mock(), Mock(), lambda: tr.Scene('list', (872, 458), balance),
+                refill.before_training(task, Mock(), Mock(), lambda: tr.Scene('list', (872, 458), balance, energy_cap=240),
                                        Mock(), policy, shared_reserve=reserve)
                 self.assertEqual(use.call_count, expected)
                 if expected:

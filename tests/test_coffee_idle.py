@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from src.daily_flow.idle_balance import Balance
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward
 
 
@@ -172,12 +173,12 @@ class IdleTaskFlowTest(TestCase):
         task._energy = energy
 
         def claim(task_, *args):
-            task_._coffee_last_energy = task_._energy - coffee_reward.COST
+            task_._coffee_last_energy = Balance(task_._energy - coffee_reward.COST, 300)
             task_._energy -= coffee_reward.COST
             return coffee_reward.COST
 
         def reward_read(frame, task_, hit):
-            return coffee_reward.Reward('ready', task_._energy, coffee_reward.COST, (1298, 990), 0)
+            return coffee_reward.Reward('ready', task_._energy, 300, coffee_reward.COST, (1298, 990), 0)
 
         native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
                     check=Mock(), click_client=Mock(), send_reward_esc=Mock(), activity_keys=Mock())
@@ -206,7 +207,7 @@ class IdleTaskFlowTest(TestCase):
         with patch.object(coffee.Player, 'step', fake_step), \
              patch.object(coffee_business, 'end_step', side_effect=end_step), \
              patch('src.daily_flow.activities.unique_hit', return_value=None), \
-             patch.object(coffee_reward, 'balance', side_effect=lambda *a: task._energy), \
+             patch.object(coffee_reward, 'balance', side_effect=lambda *a: Balance(task._energy, 300)), \
              patch.object(coffee_idle, 'skip_point', return_value=(622, 990)), \
              patch.object(coffee_reward, 'read_reward', reward_read), \
              patch.object(coffee_reward, 'claim_once', side_effect=claim):
@@ -269,13 +270,16 @@ class IdleTaskFlowTest(TestCase):
     def test_skip_requires_balance_and_exact_button(self):
         hit = Mock(return_value=(622, 990))
         with patch.object(coffee_reward, 'result_view', return_value={'layout': 'three'}), \
-             patch.object(coffee_reward, 'balance', return_value=19), \
+             patch.object(coffee_reward, 'balance', return_value=Balance(19, 350)), \
              patch.object(coffee_idle, 'read_region_words', return_value=('跳过并退出',)) as words:
-            self.assertEqual(coffee_idle.skip_point(None, None, hit, 19), (622, 990))
-            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 18))
-            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 20))
+            self.assertEqual(coffee_idle.skip_point(None, None, hit, Balance(19, 350)), (622, 990))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, Balance(18, 350)))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, Balance(19, 300)))
+            self.assertTrue(coffee_idle._same_balance(Balance(406, 350), Balance(405, 350), True))
+            self.assertFalse(coffee_idle._same_balance(Balance(406, 300), Balance(405, 350), True))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, Balance(20, 350)))
             words.return_value = ('领取奖励',)
-            self.assertIsNone(coffee_idle.skip_point(None, None, hit, 19))
+            self.assertIsNone(coffee_idle.skip_point(None, None, hit, Balance(19, 350)))
 
     def test_workshop_exit_requires_its_own_prompt_and_buttons(self):
         dialog = [('装饰', '结束经营'), ('是否退出咖啡工坊?',), ('返回',), ('退出',)]
@@ -321,7 +325,7 @@ class ClaimBudgetTest(TestCase):
         native.click_client = lambda action, point, guard: guard()
         with patch.object(coffee_idle, 'skip_point', side_effect=[(618, 990), (618, 990), None]):
             with self.assertRaisesRegex(RuntimeError, '停止点击'):
-                coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(), Mock(), Mock(), skip_energy=19)
+                coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(), Mock(), Mock(), skip_energy=Balance(19, 350))
         native.send_reward_esc.assert_not_called()
 
     def test_idle_task_only_allows_fifteen_claims(self):

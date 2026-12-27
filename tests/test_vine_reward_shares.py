@@ -142,7 +142,8 @@ class Settlement(Game):
         return super().ocr(frame, **kwargs)
 
     def energy(self, frame, task):
-        return getattr(self.page_of(frame), 'energy', None)
+        value = getattr(self.page_of(frame), 'energy', None)
+        return (value, 300) if value is not None else None
 
     def claim(self, *args, **kwargs):
         self.claims.append('claim')
@@ -243,7 +244,7 @@ class ReplayWinTests(SharesCase):
             return (1306, 988) if name.removeprefix('vine_') in page.marks else None
         with patch.object(vine_skip, '_read', new=page.read), \
                 patch('src.daily_flow.ocr.read_region_words', new=page.read), \
-                patch.object(vine_reward, '_energy', return_value=page.energy):
+                patch.object(vine_reward, '_energy', return_value=(page.energy, 300) if page.energy is not None else None):
             value = vine_reward.read_reward(page.base, NS(ocr=page.ocr), hit, why=why, many=True)
         return value, why
 
@@ -715,7 +716,7 @@ class ClaimTests(SharesCase):
     def test_energy_rising_and_falling_back_before_the_click_is_not_clicked(self):
         # 驱动在按下前会多次复核：先看到恢复 1 点，再看到又变回去，读数不可信。
         task, native = NS(config={'领取次数': 10}, sleep=Mock()), NS(point=None)
-        before = vine_reward.Reward('ready', '竞秘成功', 240, CLAIM_POINT, 8, 15)
+        before = vine_reward.Reward('ready', '竞秘成功', 240, 300, CLAIM_POINT, 8, 15)
         up = vine_reward.replace(before, energy=241)
         for hovered, clicked in (([before, before], True), ([before, up], True), ([up, up], True), ([up, before], False)):
             with self.subTest(hovered=[v.energy for v in hovered]):
@@ -788,7 +789,7 @@ class ClaimTests(SharesCase):
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch('src.daily_flow.ocr.read_region_words', new=page.read), \
                 patch.object(vine_reward, '_page_doubt', return_value=None), \
-                patch.object(vine_reward, '_energy', return_value=240):
+                patch.object(vine_reward, '_energy', return_value=(240, 300)):
             hit = lambda name, *a, **k: (1, 1) if name == 'vine_items' else None
             self.assertIsNone(vine_reward.read_reward(page.base, None, hit))
 
@@ -1021,7 +1022,7 @@ class SafetyNetTests(unittest.TestCase):
         return CLAIM(self.task, self.native, NS(assert_valid=Mock()), self.journal, read, Mock(), budget)
 
     def ready(self, shares, energy=240):
-        return vine_reward.Reward('ready', '竞秘成功', energy, CLAIM_POINT, shares, 15)
+        return vine_reward.Reward('ready', '竞秘成功', energy, 300, CLAIM_POINT, shares, 15)
 
     def test_cost_limit_holds_even_if_the_goal_is_wrong(self):
         for shares, budget, energy in ((15, 50, 240), (11, 50, 240), (3, 10, 240)):
@@ -1033,14 +1034,14 @@ class SafetyNetTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_receipt_must_prove_energy_and_shares(self):
-        expected = vine_reward.Reward('paid', '竞秘成功', 200, shares=8)
+        expected = vine_reward.Reward('paid', '竞秘成功', 200, 300, shares=8)
         for energy, shares, risen, proof in (
                 (200, 8, 0, 'exact'), (201, 8, 0, 'exact'), (200, 0, 0, 'unread'), (201, 0, 0, 'wait'), (202, 8, 0, 'energy'),
                 (199, 8, 0, 'energy'), (165, 8, 0, 'energy'), (165, 0, 0, 'energy'), (200, 7, 0, 'amount'), (200, 9, 0, 'amount'),
                 (200, vine_reward.MISMATCH, 0, 'amount'), (201, vine_reward.MISMATCH, 0, 'amount'), (201, 8, 1, 'exact'),
                 (201, 0, 1, 'wait'), (200, 8, 1, 'energy'), (202, 8, 1, 'energy'), (200, 0, 1, 'energy')):
             with self.subTest(energy=energy, shares=shares, risen=risen):
-                after = vine_reward.Reward('paid', '竞秘成功', energy, shares=shares)
+                after = vine_reward.Reward('paid', '竞秘成功', energy, 300, shares=shares)
                 self.assertEqual(vine_reward._receipt(after, expected, risen), proof)
 
     def test_item_amount_is_exact_unread_or_a_contradiction(self):

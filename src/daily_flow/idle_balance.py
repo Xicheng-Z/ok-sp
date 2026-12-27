@@ -1,5 +1,21 @@
-"""结算页右上角的空闲行程读数。只读余额，不判定扣减或到账。"""
+"""读取空闲行程和精力的余额与上限，不判定扣减或到账。"""
 import re
+from typing import NamedTuple
+
+
+class Balance(NamedTuple):
+    amount: int
+    cap: int
+
+    def __str__(self):
+        return f'{self.amount}/{self.cap}'
+
+
+def parse_balance(text, digits=3):
+    """两边都要读全。上限是整十数，使用补给后余额可能超过上限。"""
+    match = re.fullmatch(rf'([0-9]{{1,{digits}}})/([1-9][0-9]0)', text.strip())
+    if match:
+        return Balance(int(match[1]), int(match[2]))
 
 
 def read_idle_balance(frame, task):
@@ -8,5 +24,4 @@ def read_idle_balance(frame, task):
     if not answers or len(answers) != 1:
         return None
     text, score = answers[0]
-    match = re.fullmatch(r'([0-9]{1,3})/300', text.strip())
-    return int(match[1]) if match and score >= .90 and int(match[1]) <= 300 else None
+    return parse_balance(text) if score >= .90 else None

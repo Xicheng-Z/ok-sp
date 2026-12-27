@@ -402,6 +402,29 @@ class QueueRunTests(unittest.TestCase):
             self.run_queue([item(A, 1), item(B, 1)], game=game, budget=30)
         self.assertEqual(game.claims, {A: 1})
 
+    def test_changed_cap_stops_both_reentry_and_travel(self):
+        for target in (A, B):
+            with self.subTest(target):
+                game = FakeGame(self)
+                original = game.open_session
+
+                def session(*args, **kwargs):
+                    current = original(*args, **kwargs)
+                    sample = current.sample
+
+                    def read(*args, **kwargs):
+                        view = sample(*args, **kwargs)
+                        if view.energy is not None:
+                            return tr.replace(view, energy_cap=350 if game.claims else 240)
+                        return view
+                    current.sample = read
+                    return current
+
+                game.open_session = session
+                self.run_queue([item(A, 1), item(target, 1)], game=game)
+                self.assertEqual(game.claims, {A: 1})
+                self.assertIn('精力上限前后不一致', self.report.stop)
+
     def test_carried_balance_conflict_is_caught_despite_button_jitter(self):
         # PR #77 维护者复现：列表按钮坐标轻微抖动、余额 180 与推算的 210 不符：在列表点击前停止。
         def drain(game):

@@ -21,6 +21,7 @@ class Scene:
     # 屏边提示只用于转向，不作为画内标记、距离或交互依据。
     reward_edge: tuple | None = field(default=None, compare=False)
     picture: object = field(default=None, compare=False, repr=False)  # 战后核对转角和走动
+    energy_cap: int | None = None
 
 
 def _read(task, frame, region):
@@ -35,5 +36,4 @@ def _read(task, frame, region):
 
 
 def _balance(task, frame, x):
-    value = _energy(_read(task, frame, (x,34,x+99,83)), ())
-    return value[0] if value else None
+    return _energy(_read(task, frame, (x,34,x+99,83)), ()) or (None, None)
