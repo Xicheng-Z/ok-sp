@@ -206,6 +206,33 @@ class LandmarkTests(WatchCase):
                 self.begin()
                 self.assertFalse(self.look(dx=size).still)
 
+    def test_copy_behind_many_rough_look_alikes_is_found_or_the_landmark_dropped(self):
+        # 缩小后一模一样、原图上并不像的几处排在前面，真正的副本在 192 像素外：核对不完也不能当作独一无二。
+        x, y = 800, 500
+
+        def rough(part, block):
+            return cv2.resize(cv2.resize(part, (48 // block,) * 2, interpolation=cv2.INTER_AREA), (48, 48), interpolation=cv2.INTER_NEAREST)
+
+        def picture(decoys, block, copy=True):
+            gray, own = noise(1080, 1920, 1)[:, :, 0].copy(), noise(48, 48, 21, 3)[:, :, 0].astype(float)
+            gray[y:y + 48, x:x + 48] = own
+            spots = [(dx, dy) for dy in (-192, -96, 96, 192) for dx in (-192, -96, 0, 96)]
+            for index, (dx, dy) in enumerate(spots[:decoys]):
+                detail = noise(48, 48, 60 + index, .6)[:, :, 0].astype(float)
+                gray[y + dy:y + dy + 48, x + dx:x + dx + 48] = np.clip(rough(own, block) + 1.2 * (detail - rough(detail, block)), 0, 255)
+            if copy:  # 副本略有噪声，缩小后排在这几处后面
+                gray[y:y + 48, x + 192:x + 240] = np.clip(own + np.random.default_rng(5).normal(0, 6, (48, 48)), 0, 255)
+            small = cv2.resize(gray, None, fx=1 / cw.COARSE, fy=1 / cw.COARSE, interpolation=cv2.INTER_AREA)
+            self.assertTrue(cw._landmark(gray, x, y))
+            return gray, small, x, y
+        for decoys, block in ((3, 4), (3, 2), (cw.PROBES, 2), (cw.PROBES + 3, 2)):
+            with self.subTest(decoys=decoys, block=block):
+                self.assertTrue(cw._repeats(*picture(decoys, block)))
+        self.assertTrue(cw._repeats(*picture(cw.PROBES + 3, 2, copy=False)))  # 没核对完：宁可不用
+        for decoys in (3, cw.PROBES):  # 对照：核对完了，确实没有
+            self.assertFalse(cw._repeats(*picture(decoys, 2, copy=False)))
+        self.assertFalse(cw._repeats(*picture(0, 2, copy=False)))
+
     def test_looking_far_for_repeats_is_bounded(self):
         # 只核对去找远处相像的次数，不计时，免得在慢机器上误报。
         self.ground = np.tile(noise(96, 96, 5, 2), (15, 23, 1))[:GROUND.shape[0], :GROUND.shape[1]]

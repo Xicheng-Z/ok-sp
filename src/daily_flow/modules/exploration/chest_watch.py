@@ -19,11 +19,12 @@ FIXED = ((0, 0, 370, 340), (0, 740, 340, 1080), (1740, 740, 1920, 1080), (1380, 
 PATCH, STEP = 48, 24  # 地标小块的边长和间隔
 REACH = 4  # 找地标时上下左右各看几个像素
 AWAY = 24  # 地标在这么远以内须独一无二，否则平移后仍可能对上
-COARSE, WIDE, LIKELY = 4, 240, .6  # 再在缩小几倍的画面上往更远处找，相关系数达到后者的回原图核对
+COARSE, WIDE, LIKELY = 2, 240, .8  # 再在缩小几倍的画面上往更远处找，相关系数达到后者的回原图核对
+PROBES = 12  # 最多核对几处；核对不完的当作有重复
 ALIKE = .9  # 相关系数达到它才算同一小块
 CONTRAST = 6.  # 灰度标准差低于它的小块没有内容
 MIN_PATCHES, MIN_QUARTERS, MIN_EACH = 24, 3, 3  # 地标太少，或不到三个四分之一画面各有几块，不下结论
-MAX_PATCHES, MAX_TRIED = 200, 600  # 够多时均匀取这么多；最多试这么多块，省时间
+MAX_PATCHES, MAX_TRIED = 200, 400  # 够多时均匀取这么多；最多试这么多块，省时间
 STILL_SHARE = .35  # 总数和三个四分之一画面里，都至少有这么多地标留在原位（误差 1 像素）
 MOVED_SHARE = .2  # 挪了位置的不能超过留在原位的这个比例
 # 位置底边附近和下方、左右这么远以内的地面：至少几块地标，多少须留在原位；最多看几块；自己周围几像素内相像不要紧
@@ -84,7 +85,7 @@ def _repeats(gray, small, x, y):
                               small[row:row + size, column:column + size], cv2.TM_CCOEFF_NORMED)
     own = max(0, row - top - 3), max(0, column - left - 3)
     found[own[0]:row - top + 4, own[1]:column - left + 4] = 0
-    for _ in range(3):
+    for _ in range(PROBES):
         _, score, _, (a, b) = cv2.minMaxLoc(found)
         if score < LIKELY:
             return False
@@ -93,7 +94,7 @@ def _repeats(gray, small, x, y):
         if min(area.shape) >= PATCH and cv2.matchTemplate(area, gray[y:y + PATCH, x:x + PATCH], cv2.TM_CCOEFF_NORMED).max() >= ALIKE:
             return True
         found[max(0, b - 1):b + 2, max(0, a - 1):a + 2] = 0
-    return False
+    return cv2.minMaxLoc(found)[1] >= LIKELY  # 还有像的没核对完，不能当作独一无二
 
 
 def _quarters(marks):
