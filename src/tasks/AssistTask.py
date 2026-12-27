@@ -373,7 +373,9 @@ class StoryAssist(Assist, StoryTask):
 
     def engage(self, native, lease):
         self._skips, self._control_since = self._skips or 0, None
-        with PlayerInput() as player:
+        with PlayerInput() as raw_player:
+            bg = getattr(native, 'is_background', False) is True
+            player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
 
 

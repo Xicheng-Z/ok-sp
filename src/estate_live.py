@@ -887,8 +887,19 @@ class LiveInput(PynputInteraction):
         """转视角前把光标放到窗口正中，确认停稳、没有按着键，正中和落点都没有被别的窗口盖住；不成立就不转。
 
         等 .07 秒：玩家动过鼠标以后，隔得太近的几次横移只有头一次被放大，前后转得不一样，见 view_turn。"""
-        _check_relative_input(self)
         x, y = self.size[0]//2, self.size[1]//2
+        if units == 0 and getattr(self, 'is_background', False) is True and self._post is not None:
+            # 红藤读牌、复核结算仅需移开悬停，不转向，不接管桌面光标。
+            guard()
+            try:
+                self.move(x, y)
+                time.sleep(.07)
+            finally:
+                self.point = None
+            guard()
+            self.check()
+            return
+        _check_relative_input(self)
         self._settle_cursor((x, y), .07, guard)
         self.point = None
         if win32gui.WindowFromPoint(win32gui.ClientToScreen(self.target, (x+units, y))) != self.target:

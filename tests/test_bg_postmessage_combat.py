@@ -284,6 +284,20 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 capture.hwnd_window.visible_monitors.append(post)
         return native, post, identity, capture
 
+    def test_background_hover_reset_only_posts_move_and_still_refuses_turn(self):
+        native, _, _, _ = self._make_bg_input(sync_cursor=True)
+        guard = MagicMock()
+        native.check = MagicMock()
+        with (patch.object(estate_live.time, 'sleep'),
+              patch.object(native, '_settle_cursor', side_effect=AssertionError),
+              patch.object(native._post, 'move') as move):
+            native.center_cursor(0, guard)
+            self.assertIsNone(native.point)
+            self.assertEqual(guard.call_count, 2)
+            with self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+                native.center_cursor(10, guard)
+            move.assert_called_once_with(960, 540)
+
     def test_foreground_post_click_only_after_hover_without_fallback(self):
         with patch.object(estate_live, '_advanced_enabled', return_value=True) as enabled:
             native, post, _, capture = self._make_bg_input(fg_hwnd=100, background=False)
@@ -471,6 +485,20 @@ class BackgroundLiveInputTests(unittest.TestCase):
 
 
 class CombatAssistBackgroundTests(unittest.TestCase):
+    def test_story_background_filters_off_game_input_and_yields_on_return(self):
+        task = SimpleNamespace(_skips=0, on_foreground=MagicMock(side_effect=[False, True]))
+        def story(native, lease, *, lost_after, player_acting):
+            self.assertFalse(player_acting())
+            self.assertTrue(player_acting())
+            return 1
+        task.run_loop = story
+        with patch.object(AssistTask, 'PlayerInput') as listener:
+            raw = listener.return_value.__enter__.return_value
+            raw.acting.return_value = True
+            AssistTask.StoryAssist.engage(task, SimpleNamespace(is_background=True), None)
+            raw.acting.assert_called_once()
+            self.assertEqual(task._skips, 1)
+
     def test_foreground_player_ignores_input_outside_game(self):
         inner = MagicMock()
         inner.acting.return_value = True
