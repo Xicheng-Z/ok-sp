@@ -193,7 +193,7 @@ class CombatTests(RunCase):
                     self.raised = error
                     raise
         self.raised = None
-        with patch.object(combat, 'run_combat', run):
+        with patch.object(combat, 'run_combat', autospec=True, side_effect=run):
             sim, result, _ = fights.play('独立战斗', fights.frames(sequence), config=task.config, **options)
         if not options.get('fail_release'):
             self.assertEqual(sim.down, set(), '停止后仍有键按住')
@@ -888,7 +888,7 @@ class TrainingSingleTests(Training):
                     self.native.click_client, self.native.activity_keys = self.game.click, self.game.keys
                     self.native.send_reward_esc, self.native.send_reward_point = self.game.esc, self.game.point
                     with patch.object(tr, 'monotonic', self.game.clock), patch.object(training_nav, 'monotonic', self.game.clock), \
-                            patch.object(tr.combat, 'run_combat', self.game.combat):
+                            patch.object(tr.combat, 'run_combat', autospec=True, side_effect=self.game.combat):
                         task.sleep = self.game.sleep
                         task.run()
         self.assertEqual(task.info[tr.STOP], '未确认历练下一步，停止操作')

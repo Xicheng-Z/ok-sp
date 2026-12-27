@@ -108,7 +108,7 @@ class AssistTests(unittest.TestCase):
         task.executor.interaction.foreground_input = driver
         with (patch.object(module, 'PlayerInput'), patch.object(module, 'ActionJournal', autospec=True),
               patch.object(module.mode_prompt, 'cancel_button', return_value=None),
-              patch.object(module.combat, 'run_combat', fight),
+              patch.object(module.combat, 'run_combat', autospec=True, side_effect=fight),
               patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k in down else 0)):
             for _ in range(3):
                 self.assertEqual(self.run_twice(task), (False, True))
@@ -255,7 +255,7 @@ class AssistTests(unittest.TestCase):
                 shown[0] = False
         with patch.object(module.mode_prompt, 'cancel_button', lambda frame, _: (788, 726) if frame == 'box' else None), \
                 patch.object(module.combat, 'frame_hit'), patch.object(module.combat, 'Player') as player, \
-                patch.object(module.combat, 'run_combat', lambda *_, **__: fights.append(1) or ''):
+                patch.object(module.combat, 'run_combat', autospec=True, side_effect=lambda *_, **__: fights.append(1) or ''):
             player.return_value.step.return_value = {'page': 'unknown'}
             task = Fight()
             task.executor.feature_set = None

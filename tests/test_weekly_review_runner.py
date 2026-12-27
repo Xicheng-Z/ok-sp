@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipIf
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -62,7 +62,8 @@ class _FakeGameCase(TestCase):
             weekly_look_up=self._weekly_look_up)
         self.task.executor.interaction = SimpleNamespace(foreground_input=Mock(return_value=self.native))
         self.task.executor.method = SimpleNamespace(hwnd_window=self.window)
-        self.task.executor.feature_set = Mock()
+        self.task.executor.feature_set = SimpleNamespace(
+            check_size=lambda frame: True, feature_exists=lambda key: not key.endswith('_prompt'))
         self.task.executor.next_frame = lambda: SimpleNamespace(shape=(1080, 1920, 3), state=self.game.state, mean=lambda: 37.0 if self.game.state in ('panel', 'exhausted', 'claimed') else 100.0)
         # main 的 BaseSPTask.next_frame 会先过「模式切换」弹窗识别（要可切片的真实画面）；
         # 本测试的假帧是 SimpleNamespace，直接从假执行器取帧，弹窗识别另有独立测试。
@@ -387,7 +388,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
 
     def test_stage_selection_clicks_row_then_rechecks_heading_before_enter(self):
         outcome = '战斗画面消失，已停止。共操作 3 次'
-        with patch.object(runner.combat, 'run_combat', Mock(return_value=outcome)):
+        with patch.object(runner.combat, 'run_combat', autospec=True, return_value=outcome):
             result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='一阶')
         self.assertEqual(self.game.stage, '一阶')
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
@@ -425,7 +426,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
 
     def test_positive_remaining_enters_formation_and_battle_then_unconfirmed(self):
         outcome = '战斗画面消失，已停止。共操作 3 次'
-        combat = Mock(return_value=outcome)
+        combat = create_autospec(runner.combat.run_combat, return_value=outcome)
         with patch.object(runner.combat, 'run_combat', combat):
             result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
@@ -445,11 +446,13 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(args[0], self.task)
         self.assertIs(args[1], self.native)
         self.assertIs(args[3], self.gateway.journal)
-        self.assertIs(kwargs['training'], True)
+        self.assertIsInstance(kwargs['player'], runner.combat.Player)
+        self.assertIs(kwargs['wait_reason'], tr.wait_for_clock)
+        self.assertEqual(kwargs['resume_wait'], 12)
         self.assertFalse(self.ledger.exhausted(wr.DUNGEONS[1], '最高已解锁'))
 
     def test_combat_exception_after_start_is_uncertain_not_retried(self):
-        combat = Mock(side_effect=RuntimeError('模擬异常'))
+        combat = create_autospec(runner.combat.run_combat, side_effect=RuntimeError('模擬异常'))
         with patch.object(runner.combat, 'run_combat', combat):
             result = self._run()
         self.assertIs(result.status, ModuleStatus.UNCERTAIN)
@@ -457,6 +460,132 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertEqual(result.actions, 1)
         self.assertIn('模擬异常', result.note)
         self.assertEqual(self.game.state, 'battle')
+
+    def _fight(self, sequence):
+        """沿用周本导航，开战后给真实战斗循环送新帧，记录模拟设备的按下和松开。"""
+        import numpy as np
+        from tests.test_combat_entries import Sim, combat_clock
+
+        combat = runner.combat
+        sim = Sim()
+        hold = combat.AttackHold(timer_factory=sim.timer)
+        steps = iter(sequence)
+        self.events = sim.events
+
+        def capture():
+            if self.game.state != 'battle':
+                return self.task.executor.next_frame()
+            moment, self.scene = next(steps)
+            sim.advance(moment)
+            if isinstance(self.scene, Exception):
+                self.native.check.side_effect = self.scene
+            return np.full((1080, 1920, 3), 220, np.uint8)
+
+        def hit(frame, features, feature, threshold, *, scale=1.0):
+            key = feature.name.removeprefix('sp_auto_combat_')
+            if self.scene == '结算' and key == 'settlement':
+                return 960, 360
+            if self.scene in ('首领', '计时') and key == 'clock':
+                return 930, 177
+            if self.scene == '首领':
+                return {'e_key': (1768, 897), 'shift': (1800, 634), 'e_lit': (1800, 870)}.get(key)
+
+        def read(task, frame, region):
+            if not isinstance(frame, np.ndarray):
+                return self._read(task, frame, region)
+            self.assertEqual(region, (45, 238, 390, 315))
+            return self._words('击败“首领”')
+
+        def controller(native, guard, on_attempt=None):
+            if on_attempt:
+                on_attempt()
+            return lambda key: (sim, key)
+
+        self.task.next_frame = capture
+        with (combat_clock(lambda: sim.now, lambda s: sim.advance(sim.now+s)),
+              patch.object(combat, 'AttackHold', new=lambda: hold),
+              patch.object(combat, '_controller', new=controller),
+              patch('src.daily_flow.template_match.unique_hit', new=hit),
+              patch.object(runner, '_read', new=read),
+              patch.object(self.module, '_claim', side_effect=lambda *a, **kw: kw['outcome'])):
+            result = self._run()
+        self.assertIsNone(next(steps, None), '战斗循环提前退出')
+        self.assertFalse(sim.down)
+        self.assertEqual(self._clicks().count('weekly_start_battle'), 1)
+        return result
+
+    def test_weekly_boss_text_unlocks_attack_until_settlement(self):
+        self.task.config.pop(runner.combat.ATTACK)
+        result = self._fight([(44, '未知'), (44.1, '首领'), (44.14, '首领'), (44.18, '结算')])
+        self.assertIn('已识别结算', result)
+        self.assertEqual(self.events, [(44.14, 'down', 'left'), (44.18, 'up', 'left')])
+        self.assertNotIn(runner.combat.ATTACK, self.task.config)
+
+    def test_unknown_before_battle_stops_after_45_seconds(self):
+        result = self._fight([(44.9, '未知'), (45.1, '未知')])
+        self.assertIn('未确认战斗', result)
+        self.assertEqual(self.events, [])
+
+    def test_weekly_respects_disabled_attack_and_enabled_skill(self):
+        self.task.config.update({runner.combat.ATTACK: False, '技能 E': True})
+        result = self._fight([(0, '首领'), (.04, '首领'), (.5, '首领'), (.55, '结算')])
+        self.assertIn('已识别结算', result)
+        self.assertEqual([event[1:] for event in self.events], [('down', 'e'), ('up', 'e')])
+
+    def test_clock_keeps_waiting_without_input_then_waits_twelve_seconds(self):
+        result = self._fight([(0, '首领'), (.04, '首领'), (.08, '计时'), (15, '计时'),
+                              (26.9, '未知'), (27.1, '未知')])
+        self.assertIn('战斗画面消失', result)
+        self.assertEqual(self.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+        self.task.info_set.assert_any_call('战斗识别', '计时仍在，已松键等候战斗提示恢复')
+
+    def _interrupted(self, error):
+        result = self._fight([(0, '首领'), (.04, '首领'), (.08, error)])
+        self.assertEqual(self.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual((result.actions, result.verified_actions), (1, 0))
+        self.assertIn(str(error), result.note)
+        return result
+
+    def test_f10_releases_attack(self):
+        from src.daily_flow.window_retry import hard_stop
+        self.addCleanup(INTERRUPTIONS.clear)
+        self._interrupted(hard_stop('按下 F10'))
+
+    def test_focus_loss_releases_attack(self):
+        from src.daily_flow.window_retry import blocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        self._interrupted(blocked('窗口失焦'))
+
+    def test_programming_error_keeps_traceback_and_releases_attack(self):
+        error = TypeError('参数错误')
+        with self.assertLogs(runner.__name__, level='ERROR') as logs:
+            result = self._interrupted(error)
+        self.assertIn('TypeError', result.note)
+        self.assertIs(logs.records[0].exc_info[1], error)
+
+    def test_framework_stop_reaches_orchestrator(self):
+        class TaskDisabledException(Exception):
+            pass
+
+        with self.assertRaises(TaskDisabledException):
+            self._fight([(0, '首领'), (.04, '首领'), (.08, TaskDisabledException())])
+        self.assertEqual(self.events[-1], (.08, 'up', 'left'))
+        self.assertIsNone(self.task._training_gateway)
+
+    def test_missing_template_stops_before_start(self):
+        self.task.executor.feature_set.feature_exists = lambda key: key != 'sp_auto_combat_clock'
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertIn('缺少本地限时战斗模板', result.note)
+        self.assertNotIn('weekly_start_battle', self._clicks())
+
+    def test_missing_single_target_template_stops_before_start(self):
+        missing = 'sp_auto_combat_' + runner.combat.SINGLE_MARKS[0]
+        self.task.executor.feature_set.feature_exists = lambda key: key != missing
+        result = self._run(**{runner.combat.SINGLE: True})
+        self.assertIn('单目标战斗模板不完整', result.note)
+        self.assertNotIn('weekly_start_battle', self._clicks())
 
     def test_wrong_detail_title_stops_before_enter(self):
         self.game.title = wr.DUNGEONS[0]
@@ -508,7 +637,7 @@ class WeeklyOrchestratorTests(_FakeGameCase):
 
     def test_unconfirmed_battle_hard_stops_followers_and_skips_recovery(self):
         follower = self._follower()
-        combat = Mock(return_value='战斗画面消失，已停止。共操作 2 次')
+        combat = create_autospec(runner.combat.run_combat, return_value='战斗画面消失，已停止。共操作 2 次')
         with patch.object(runner.combat, 'run_combat', combat):
             report = DailyOrchestrator(self.task, [self.module, follower], self.gateway).run()
         follower.run.assert_not_called()
@@ -567,7 +696,7 @@ class WeeklyClaimTests(_FakeGameCase):
         def run_battle(*args, **kwargs):
             self.game.state = 'victory' if victory else 'battle'
             return outcome
-        return Mock(side_effect=run_battle)
+        return create_autospec(runner.combat.run_combat, side_effect=run_battle)
 
     def _run_claim(self, **fields):
         win = fields.pop('victory', True)
@@ -1012,6 +1141,21 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self._confirm_clicks(), [])
         self.assertFalse(self.gateway.journal.has_pending())
 
+    def test_error_after_claim_click_keeps_record_and_start_count(self):
+        def click(action, point, guard):
+            self._click(action, point, guard)
+            if action == 'weekly_claim_confirm':
+                raise TypeError('确认后出错')
+
+        self.native.click_client = click
+        with self.assertLogs(runner.__name__, level='ERROR'):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual((result.actions, result.verified_actions), (1, 0))
+        self.assertIn('待核记录', result.note)
+        self.assertTrue(self.gateway.journal.has_pending())
+        self.assertEqual((self.game.claim_clicks, self.game.result_clicks), (1, 0))
+
     def test_confirm_without_panel_closing_stays_pending_and_is_not_retried(self):
         result = self._run_claim(claim_closes=False)
         self.assertIs(result.status, ModuleStatus.UNCERTAIN)
@@ -1100,7 +1244,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         def run_battle(*args, **kwargs):
             self.game.state = 'victory'
             return '战斗画面消失，已停止。共操作 3 次'
-        return Mock(side_effect=run_battle)
+        return create_autospec(runner.combat.run_combat, side_effect=run_battle)
 
     def _reset_encounter(self):
         self.game.glow = (960, 300)

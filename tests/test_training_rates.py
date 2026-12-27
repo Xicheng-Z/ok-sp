@@ -27,7 +27,7 @@ class TrainingRatesTests(unittest.TestCase):
                                       click_client=self.click, activity_keys=self.keys)
         self.task.executor = SimpleNamespace(interaction=SimpleNamespace(foreground_input=lambda: self.native))
         self.enterContext(patch.object(tr, 'open_session', self.session))
-        self.enterContext(patch.object(tr.combat, 'run_combat', self.combat))
+        self.enterContext(patch.object(tr.combat, 'run_combat', autospec=True, side_effect=self.combat))
         self.enterContext(patch.object(daily_training, '_back_in_world', return_value=True))
         self.enterContext(patch.object(daily_training.training_return, 'back', return_value='world'))
         self.enterContext(patch.object(tr, 'monotonic', side_effect=lambda: self.now))

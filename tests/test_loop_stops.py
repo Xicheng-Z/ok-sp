@@ -93,7 +93,7 @@ class LoopStops(unittest.TestCase):
         keyboard = NS(press=lambda key: sent.append('按下 '+key), release=lambda key: sent.append('松开 '+key))
         task = NS(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, sleep=sleep, info_set=lambda *a: None)
         native = NS(activity_keys=keys, click_client=click)
-        with (patch.object(tr.combat, 'run_combat', new=combat),
+        with (patch.object(tr.combat, 'run_combat', autospec=True, side_effect=combat),
               patch.object(tr, 'monotonic', new=lambda: now),
               patch.object(key_runtime, 'monotonic', new=lambda: now), patch.object(key_runtime, 'sleep', new=sleep)):
             try:

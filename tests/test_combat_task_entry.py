@@ -98,7 +98,7 @@ class CombatEntryTests(unittest.TestCase):
         lease.__exit__ = Mock(return_value=False)
         with (patch.object(module, 'acquire_window_lease', return_value=lease),
               patch.object(module.battle_mode, 'ensure_simple'),
-              patch.object(module, 'ActionJournal', return_value=SimpleNamespace(assert_clear=Mock())), patch.object(module, 'run_combat', side_effect=run),
+              patch.object(module, 'ActionJournal', return_value=SimpleNamespace(assert_clear=Mock())), patch.object(module, 'run_combat', autospec=True, side_effect=run),
               self.assertRaises(TaskDisabledException)):
             task.run()
         self.assertEqual([], native.hwnd_window.visible_monitors)

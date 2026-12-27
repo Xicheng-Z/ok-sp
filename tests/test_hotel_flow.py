@@ -199,7 +199,7 @@ class HotelFlowTests(unittest.TestCase):
                          {'souvenir':('选择纪念品',(516,580)), 'souvenir_ok':('确认纪念品',(1638,989))}.get(f[0])),
             patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda f,*a:
                          {'page':'combat' if f[0]=='battle' else 'unknown'})),
-            patch.object(hotel.combat, 'run_combat', battle),
+            patch.object(hotel.combat, 'run_combat', autospec=True, side_effect=battle),
             patch.object(hotel.fight_icon, 'visible', side_effect=lambda f: f[0] == 'soon'),
         ]
         for item in patches:

@@ -149,7 +149,7 @@ class ProgramTests(Case):
         with patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
                 patch.object(module.axis_keys.Hands, '__enter__', lambda hands: hands), \
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
-                patch.object(module.combat, 'run_combat', run_combat):
+                patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
 
     def test_waits_for_the_team_check(self):

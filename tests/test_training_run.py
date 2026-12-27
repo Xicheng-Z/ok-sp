@@ -218,7 +218,7 @@ class TrainingRunTest(unittest.TestCase):
         def reenter(task, native, lease, journal, sample, guard):
             state[0] = prepare()
 
-        with patch.object(tr.combat,'run_combat',side_effect=combat):
+        with patch.object(tr.combat,'run_combat',autospec=True,side_effect=combat):
             if policy is not None:
                 return tr.run_rounds(policy,self.task,driver,Mock(),self.journal,sample,guard,
                                      target=tr.EXERCISE,direct_only=direct_only,receipt=receipt,
@@ -308,7 +308,7 @@ class TrainingRunTest(unittest.TestCase):
                     scene[0]=tr.Scene('reward_walk')
                 native=SimpleNamespace(click_client=click,activity_keys=keys)
                 with patch.object(tr,'monotonic',side_effect=lambda:now[0]), \
-                        patch.object(tr.combat,'run_combat',side_effect=combat):
+                        patch.object(tr.combat,'run_combat',autospec=True,side_effect=combat):
                     if mode in ('prompt','recover'):
                         msg=tr.execute(self.task,native,Mock(),self.journal,sample,lambda:None)
                         self.assertIn('已显示双倍奖励',msg)
@@ -346,7 +346,7 @@ class TrainingRunTest(unittest.TestCase):
                 native = SimpleNamespace(activity_keys=keys, view_turn=lambda units, guard: inputs.append('转向'),
                                          click_client=lambda *_: state.__setitem__(0, tr.Scene('battle')))
                 with (patch.object(tr, 'monotonic', lambda: now[0]),
-                      patch.object(tr.combat, 'run_combat', new=lambda *a, **k: state.__setitem__(0, chest)),
+                      patch.object(tr.combat, 'run_combat', autospec=True, side_effect=lambda *a, **k: state.__setitem__(0, chest)),
                       self.assertRaisesRegex(RuntimeError, '已看到领取提示' if walls else '无进展')):
                     tr.execute(self.task, native, Mock(), self.journal, lambda _: state[0], lambda: None)
                 steps = ['w']*tr.NEAR_STALL_CAP
@@ -389,7 +389,7 @@ class TrainingRunTest(unittest.TestCase):
             state[0] = (marker(*route[len(result)]) if len(result) < len(route)
                         else tr.Scene('reward_prompt'))
         native = SimpleNamespace(click_client=click,activity_keys=keys)
-        with patch.object(tr,'monotonic',side_effect=lambda:now[0]), patch.object(tr.combat,'run_combat',side_effect=combat):
+        with patch.object(tr,'monotonic',side_effect=lambda:now[0]), patch.object(tr.combat,'run_combat',autospec=True,side_effect=combat):
             tr.execute(self.task,native,Mock(),self.journal,lambda _:state[0],lambda:None)
         self.assertEqual([key for key,_ in result], [key for key,*_ in route])
         self.assertTrue(all(y-x>=2 for (k,x),(_,y) in zip(result,result[1:]) if k in ('a','d')))

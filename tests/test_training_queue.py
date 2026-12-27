@@ -283,7 +283,7 @@ class QueueRunTests(unittest.TestCase):
             before_run(self.task)  # 展示计划之后、执行之前改设置
         with patch.object(tq.training_run, 'open_session', game.open_session), \
                 patch.object(tq.training_return, 'back', game.back), \
-                patch.object(tr.combat, 'run_combat', game.combat), \
+                patch.object(tr.combat, 'run_combat', autospec=True, side_effect=game.combat), \
                 patch.object(tr, 'monotonic', game.clock), patch.object(training_nav, 'monotonic', game.clock), \
                 patch('src.daily_flow.battle_mode.available', return_value=False), \
                 acquire_window_lease() as lease:

@@ -303,7 +303,7 @@ class ReserveRunTests(unittest.TestCase):
                     driver = SimpleNamespace(click_client=lambda *a: clicks.append(a),
                                              activity_keys=lambda *a: clicks.append(a), training_turn=Mock())
                     view = tr.Scene(page, (1675, 987) if page == 'enter' else (210, 388), seen, 4)
-                    with patch.object(tr.combat, 'run_combat') as fight:
+                    with patch.object(tr.combat, 'run_combat', autospec=True) as fight:
                         result = tr.execute(self.task, driver, Mock(), self.journal, lambda reward=False: view,
                                             lambda: None, receipt=tr.TrainingReceipt(), expected_energy=105,
                                             reserve=45)
@@ -398,7 +398,7 @@ class ReserveRunTests(unittest.TestCase):
         clicks = []
         driver = SimpleNamespace(click_client=lambda *a: clicks.append(a), activity_keys=lambda *a: clicks.append(a),
                                  training_turn=lambda *a, **k: clicks.append(a))
-        with patch.object(tr.combat, 'run_combat') as fight:
+        with patch.object(tr.combat, 'run_combat', autospec=True) as fight:
             result = tr.execute(self.task, driver, Mock(), self.journal, lambda reward=False: tr.Scene('battle'),
                                 lambda: None, receipt=tr.TrainingReceipt(), expected_energy=70,
                                 from_restart=True, reserve=45)

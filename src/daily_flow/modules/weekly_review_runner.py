@@ -26,6 +26,7 @@
 """
 from dataclasses import dataclass
 from datetime import datetime
+import logging
 import os
 import re
 from time import monotonic
@@ -36,9 +37,10 @@ from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.modules import combat, weekly_review
+from src.daily_flow.modules import combat, training_combat_nav, weekly_review
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
+from src.daily_flow.modules.training_run import wait_for_clock
 from src.daily_flow.modules.training_vision import _read
 from src.daily_flow.modules.weekly_review import DUNGEONS, WeeklyLedger, WeeklyView, read_weekly_view
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -213,6 +215,28 @@ class WeeklyBossObjective:
             self.last = line.copy()
             return True
         return False
+
+
+class WeeklyPlayer(combat.Player):
+    """沿用限时战斗的出招和结算判断，只补认周本的首领目标行。"""
+
+    def __init__(self, task, frame):
+        features = task.executor.feature_set
+        if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in combat.NEEDS):
+            raise RuntimeError('缺少本地限时战斗模板')
+        if task.config.get(combat.SINGLE) is True and not all(
+                features.feature_exists('sp_auto_combat_'+k) for k in combat.SINGLE_MARKS):
+            raise RuntimeError('单目标战斗模板不完整')
+        super().__init__(combat.prompt_regions(features, task.config))
+        self.objective = WeeklyBossObjective(task)
+
+    def extra(self, name, frame, task, find):
+        if name == 'objective':
+            return self.objective(frame)
+
+    def options(self, task):
+        # 独立入口没有普攻开关。一键日常里明确关掉的仍然不按。
+        return {combat.ATTACK: True, **task.config}
 
 
 def _cards_ready(task, frame):
@@ -1410,7 +1434,7 @@ class WeeklyReviewModule:
         gate = FrameGate()
         deadline = monotonic() + DEADLINE_SECONDS
         sent_input = [False]  # prepare_daily 也可能发输入：调用过就当作已发输入
-        progress = {'actions': 0}  # 已提交的开战次数（开战点击成功后改为 1）
+        actions = 0  # 点击「开始战斗」成功后改为 1
         task._training_gateway = gateway
         try:
             def guard(clear=True):
@@ -1623,21 +1647,13 @@ class WeeklyReviewModule:
                 return self._result(ModuleStatus.FAILED,
                                     '开始战斗前复核「搭档」编队页失败，未点击开始战斗，已停止。',
                                     home=False)
+            player = WeeklyPlayer(task, frame)
             guard()
             native.click_client('weekly_start_battle', START_POINT, guard)
-            progress['actions'] = 1
-            try:
-                outcome = combat.run_combat(task, native, lease, gateway.journal, training=True,
-                                            extra_objective=WeeklyBossObjective(task))
-            except RuntimeError as error:
-                if gateway.journal.has_pending():
-                    return self._result(ModuleStatus.UNCERTAIN,
-                                        f'已点击「开始战斗」后战斗控制器异常并留有待核记录：{error}；未再发送输入。',
-                                        home=False, actions=1)
-                return self._result(ModuleStatus.UNCERTAIN,
-                                    f'已点击「开始战斗」（actions=1、verified=0），战斗控制器异常：{error}；'
-                                    '结果不明，未再发送输入，需人工核对。',
-                                    home=False, actions=1)
+            actions = 1
+            outcome = combat.run_combat(task, native, lease, gateway.journal, player=player,
+                                        wait_reason=wait_for_clock, resume_wait=12,
+                                        watch=training_combat_nav.recorder(task))
             # ---- 8. 战后领奖状态机（见 _claim）----
             # 战斗控制器按「总超时（秒）」独立计时，可能已经用完导航阶段的 120 秒预算；
             # 回来之后给领奖阶段一段新的时间预算，超时仍然 fail-closed。
@@ -1645,20 +1661,30 @@ class WeeklyReviewModule:
             return self._claim(task, native, gateway, dungeon=dungeon,
                                guard=guard, guard_inflight=lambda: guard(False),
                                capture=capture, capture_inflight=lambda: capture(False),
-                               outcome=outcome, actions=progress['actions'],
+                               outcome=outcome, actions=actions,
                                claim_allowed=self.claim_allowed)
 
-        except RuntimeError as error:
+        except Exception as error:
+            if type(error).__name__ in ('TaskDisabledException', 'FinishedException'):
+                raise
+            reason = str(error)
+            if not isinstance(error, RuntimeError):
+                if not actions:
+                    raise
+                logging.getLogger(__name__).exception('重案回顾开战后出错')
+                reason = f'{type(error).__name__}: {error}'
             if gateway.journal.has_pending():
                 return self._result(ModuleStatus.UNCERTAIN,
-                                    f'周本操作留有待核记录：{error}', home=False,
-                                    actions=progress['actions'])
+                                    f'周本操作留有待核记录：{reason}', home=False, actions=actions)
+            if actions:
+                return self._result(ModuleStatus.UNCERTAIN,
+                                    f'已点击「开始战斗」：{reason}；结果不明，未再发送输入，需人工核对。',
+                                    home=False, actions=actions)
             if sent_input[0] and INTERRUPTIONS.resumable():
                 return self._result(ModuleStatus.UNCERTAIN,
                                     f'周本流程被弹窗或失焦打断，未确认执行到哪一步：{error}；'
                                     '不自动重试，需人工核对。', home=False)
-            return self._result(ModuleStatus.FAILED, str(error), home=False,
-                                actions=progress['actions'])
+            return self._result(ModuleStatus.FAILED, reason, home=False)
         finally:
             task._training_gateway = None
             monitors = native.hwnd_window.visible_monitors
