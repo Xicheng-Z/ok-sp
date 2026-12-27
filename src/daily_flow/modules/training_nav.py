@@ -29,7 +29,7 @@ def navigation_scene(frame, task, features, hit, bright_key=None):
     return Scene()
 
 
-def prepare(task, native, lease, journal, sample, guard):
+def prepare(task, native, lease, journal, sample, guard, *, after_combat=False):
     def check():
         guard()
         lease.assert_valid()
@@ -51,9 +51,11 @@ def prepare(task, native, lease, journal, sample, guard):
             task.sleep(.1)
         raise TrainingSkip('未确认历练入口或下一页')
 
-    view = wait({'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
+    # 战后已经在奖励画面按过一次 Esc，只接受主菜单，不重开菜单或更改操作模式。
+    view = wait({'menu'} if after_combat else {
+        'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
     from src.daily_flow import battle_mode
-    if (view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
+    if (not after_combat and view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
             and battle_mode.available()):
         check()
         battle_mode.ensure_simple(task, native, lease, journal)
