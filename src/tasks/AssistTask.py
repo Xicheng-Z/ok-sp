@@ -16,7 +16,7 @@ from src.daily_flow.player_input import PlayerInput, f10_down, last_input_tick, 
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.tasks.CombatTask import CombatTask
 from src.tasks.StoryTask import NUDGE, StoryTask
 
@@ -48,8 +48,7 @@ class Assist(TriggerTask):
         return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def wants_background(self):
-        interaction = getattr(getattr(self, 'executor', None), 'interaction', None)
-        return getattr(interaction, 'post_enabled', lambda: False)() is True
+        return background_clicks(self)
 
     def can_run_window(self):
         if not self.wants_background():

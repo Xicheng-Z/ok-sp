@@ -317,6 +317,41 @@ class DesktopInputTests(unittest.TestCase):
             driver.scroll.assert_called_once_with(900, 650, delta)
             driver.scroll.reset_mock()
 
+    def test_camera_tasks_warn_before_input_only_for_background_modes(self):
+        from ok.task.exceptions import TaskDisabledException
+        from src.tasks.BountyTask import BountyTask
+        from src.tasks.CombatTask import CombatTask
+        from src.tasks.DailyUnifiedTask import check_camera_input as daily
+        from src.tasks.HotelTask import HotelTask
+        from src.tasks.StreetHuntTask import StreetHuntTask
+        from src.tasks.TrainingTask import TrainingTask
+        from src.windows import 后台PostMessage, 后台WindowPos, 地产前台键鼠
+
+        tasks = [object.__new__(cls) for cls in (TrainingTask, BountyTask, StreetHuntTask, HotelTask)]
+        executor = SimpleNamespace(onetime_tasks=tasks, interaction=地产前台键鼠)
+        task = SimpleNamespace(executor=executor, name='历练', config={}, log_warning=Mock())
+        for single in tasks:
+            task.needs_camera = single.needs_camera
+            CombatTask.check_exit_policy(task)
+            for executor.interaction in (后台PostMessage, 后台WindowPos):
+                with self.assertRaises(TaskDisabledException):
+                    CombatTask.check_exit_policy(task)
+                self.assertIn('前台键鼠', task.log_warning.call_args.args[0])
+                self.assertTrue(task.log_warning.call_args.kwargs['notify'])
+            executor.interaction = 地产前台键鼠
+        executor.interaction = 后台WindowPos
+        task.needs_camera = CombatTask.needs_camera
+        CombatTask.check_exit_policy(task)
+        daily(task, [], ['咖啡工坊', '红藤秘弈'], {'城中漫游/足迹': True})
+        for key in ('自动悬赏', '自动刷狼人', '希尔伯特旅馆'):
+            with self.assertRaises(TaskDisabledException):
+                daily(task, [], [key], {})
+        for key in ('weekly_review', 'training'):
+            with self.assertRaises(TaskDisabledException):
+                daily(task, [SimpleNamespace(module_id=key, title=key)], [], {})
+        with self.assertRaises(TaskDisabledException):
+            daily(task, [], [], {'城中漫游/足迹': True, '足迹自动补满': True})
+
     def test_global_post_does_not_emulate_desktop_camera_motion(self):
         d = self.driver
         d.is_background = d.sync_cursor = True

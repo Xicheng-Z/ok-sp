@@ -6,6 +6,8 @@ from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
 class BountyTask(CombatTask):
+    needs_camera = True
+
     evidence = ((bounty.DONE, '已完成'), (bounty.PROGRESS, '最后进度'), *CombatTask.evidence)
 
     def __init__(self, *args, **kwargs):

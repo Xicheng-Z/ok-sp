@@ -8,6 +8,8 @@ from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
 class StreetHuntTask(CombatTask):
+    needs_camera = True
+
     evidence = ((street_hunt.WALKED, '走过'), (street_hunt.DONE, '抓到'), (street_hunt.CLAIMED, '领奖'),
                 (street_hunt.PROGRESS, '最后进度'), *CombatTask.evidence)
 

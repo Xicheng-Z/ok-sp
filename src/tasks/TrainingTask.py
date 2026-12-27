@@ -12,6 +12,8 @@ from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
 class TrainingTask(CombatTask):
+    needs_camera = True
+
     evidence = ((training_run.EFFECTIVE, '有效场数'), ('历练导航', '最后导航状态'), ('历练补找', '补找'), *CombatTask.evidence)
     _receipt = _queue = None  # 本轮回执和队列进度，只供停止说明读取
     _potions = None  # 本次运行已用的体力药，按培养目标换副本时合并计数

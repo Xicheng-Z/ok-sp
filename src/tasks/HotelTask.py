@@ -16,6 +16,8 @@ CFG_RUN_COUNT = '刷取次数'
 
 
 class HotelTask(CombatTask):
+    needs_camera = True
+
     evidence = (('旅馆停止前证据', '停止前证据'), ('旅馆重试', '旅馆重试'), *CombatTask.evidence)
 
     def __init__(self, *args, **kwargs):

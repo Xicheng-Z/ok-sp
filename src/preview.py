@@ -24,7 +24,7 @@ def describe_interactions(window):
     from PySide6.QtWidgets import QWidget
     from src.windows import 后台PostMessage, 后台WindowPos, 地产前台键鼠
 
-    group.post_description = '测试中 · 可遮挡，勿最小化。光标移到目标，点击后归位。'
+    group.post_description = '测试中 · 可遮挡，勿最小化。移光标点击后归位。转视角请用前台键鼠。'
     modes = {
         地产前台键鼠.__name__: (
             '前台键鼠', '游戏需在前台且无遮挡。点击时移动真实鼠标。',
@@ -35,7 +35,7 @@ def describe_interactions(window):
             '后台点击时短暂保护鼠标', '鼠标保护',
             '开启后每次拦截鼠标最多 0.2 秒，期间手动点击可能丢失。'),
         后台WindowPos.__name__: (
-            '后台移窗 · WindowPos  ⓘ', '测试中 · 请勿全屏！运行时游戏窗口会频繁移动，默认不移动鼠标。',
+            '后台移窗 · WindowPos  ⓘ', '测试中 · 请勿全屏！游戏窗口频繁移动，默认不移动鼠标。转视角请用前台键鼠。',
             'WindowPos 鼠标增量跟随', '增量跟随',
             '增量跟随开启时，鼠标移动暂存最多 0.2 秒，松开后重放。'),
     }

@@ -1,5 +1,5 @@
 """单场战斗的高级入口和命令行入口。"""
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks, stop_for_camera
 from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -15,6 +15,7 @@ TIMEOUT = '总超时（秒）'
 
 
 class CombatTask(stop_outcome.StopReport, BaseSPTask):
+    needs_camera = False
     evidence = (('取帧过慢', '取帧过慢'), ('普攻释放', '普攻释放'))
 
     def __init__(self, *args, **kwargs):
@@ -54,6 +55,8 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
         return task_settings.rename(raw, config, combat.RENAMED)
 
     def check_exit_policy(self):
+        if self.needs_camera and background_clicks(self):
+            stop_for_camera(self, self.name)
         if (getattr(self, 'exit_after_task', False)
                 or getattr(self.executor, 'exit_after_task', False)
                 or self.config.get('Exit After Task')):

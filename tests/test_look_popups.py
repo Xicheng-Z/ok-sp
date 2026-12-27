@@ -155,6 +155,8 @@ class PopupTests(unittest.TestCase):
         card.interaction_group.set_options(options, index)
         first, post, window_pos = card.interaction_group.cards
         self.assertIn('WindowPos', window_pos.title_label.text())
+        for row in (post, window_pos):
+            self.assertIn('转视角请用前台键鼠', row.description_label.text())
         self.assertIn('请勿全屏', window_pos.description_label.text())
         self.assertIn('频繁移动', window_pos.description_label.text())
         self.assertIn('Win + Tab', window_pos.toolTip())

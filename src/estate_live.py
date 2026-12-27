@@ -387,7 +387,7 @@ def _check_relative_input(driver):
     if (getattr(driver, 'window_pos', False) is True or getattr(driver, 'sync_cursor', False) is True
             or (getattr(driver, 'is_background', False) is True
                 and win32gui.GetForegroundWindow() != driver.target)):
-        raise hard_stop('转视角需要前台操作，请关闭后台 PostMessage 后重试。')
+        raise hard_stop('转视角需要前台操作，请在左上角窗口菜单选择「前台键鼠」后重试。')
 
 
 def _check_f10():

@@ -2,7 +2,7 @@
 from copy import copy
 
 from ok import og
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks, stop_for_camera
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -34,6 +34,21 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 RESUME_WAIT_SECONDS = 60
 TIMEOUT = '总超时（秒）'
 WEEKLY_TOGGLE = '自动重案回顾'
+
+
+def check_camera_input(daily, modules, more, config):
+    if not background_clicks(daily):
+        return
+    for module in modules:
+        if module.module_id in (DailyTraining.module_id, weekly_review_runner.WeeklyReviewModule.module_id):
+            stop_for_camera(daily, module.title)
+    for key in more:
+        if getattr(extras.task_of(daily, key), 'needs_camera', False) is True:
+            stop_for_camera(daily, key)
+    ways = roam_topup.allowed(config)
+    for way in (roam_topup.WOLF, roam_topup.HOTEL, roam_topup.ENERGY):
+        if way in ways and (way != roam_topup.ENERGY or config.get(training_run.ALLOW) is True):
+            stop_for_camera(daily, '足迹补满 · ' + roam_topup.LABELS[way])
 
 
 def _insert_build_skips(report, skippeds, config, orders):
@@ -464,6 +479,7 @@ class DailyUnifiedTask(BaseSPTask):
             self.clear_results()
             modules = self.build_modules()
             more = extras.chosen(config)
+            check_camera_input(self, modules, more, config)
             self._started_extras = set()
             topup = Topup(self, config, gateway) if roam_topup.enabled(config) else None
             if topup and not more:
