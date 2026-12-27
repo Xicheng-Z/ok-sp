@@ -547,17 +547,12 @@ def build_page(store=None, parent=None):
             name = ' '.join(self.title.text().split())
             if self._loading or self.axis is None or not name or name == self.axis.name:
                 return
-            old = self.axis.name
             try:
-                saved = axis_local.edit(self.store, replace(self.axis, name=self.store.free(name)), old)
-                if old == self.active:
-                    self.store.use(saved)
-                if old != saved:
-                    self.store.delete(old)
-                self.reload(saved)
+                saved = axis_local.rename(self.store, self.axis, name)
             except OSError:
-                self.reload(old)
+                saved = self.axis.name
                 show_toast(self, '没能改名，请检查磁盘空间和文件权限。', tone='danger')
+            self.reload(saved)
 
         def remove(self):
             name = self.names.currentText()

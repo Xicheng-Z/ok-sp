@@ -156,17 +156,8 @@ def install(payload, origin, item, store=None):
         # 先固定原来按排序默认选中的轴。首次安装时空记录表示还没选用。
         choice = store.folder / store.USING
         before = axis_local.selected(store)
-        old = choice.read_bytes() if choice.exists() else None
-        if old is None or old.decode('utf-8').strip() != before:
-            backup = stage.folder / 'old'
-            if old is not None:
-                backup.write_bytes(old)
-            stage.use(before)
-            (stage.folder / stage.USING).replace(choice)
-            if old is None:
-                undo.callback(choice.unlink)
-            else:
-                undo.callback(backup.replace, choice)
+        if not choice.exists() or choice.read_text('utf-8').strip() != before:
+            axis_local.choose(store, before, stage, undo)
 
         target = store.folder / source.name
         axis_local.publish(source, target)

@@ -172,6 +172,35 @@ class Installs(Local):
             self.assertRaises(PermissionError, axis_local.edit, self.store, replace(AXIS, opening=()), name)
         self.assertEqual(self.files(), before)
 
+    def test_failed_rename_keeps_one_original_and_its_choice(self):
+        """选择文件写不进、旧文件删不掉，都退回原样，同一版本仍找得到原来那份。"""
+        name, local_id = self.install()
+        self.store.save(replace(AXIS, name='甲队'))
+        failures = {'选择写不进': (Path, 'replace'), '旧文件删不掉': (axis.Store, 'delete'), '存不下': (axis.Store, 'save')}
+        for using in (name, '甲队', ''):
+            self.store.use(using)
+            before = self.files()
+            for reason, (target, method) in failures.items():
+                if method == 'replace' and using != name:
+                    continue        # 没在用的，改名不碰选择文件
+                with self.subTest(reason, using=using):
+                    with patch.object(target, method, side_effect=PermissionError):
+                        self.assertRaises(PermissionError, axis_local.rename, self.store, AXIS, '新名字')
+                    self.assertEqual(self.files(), before)
+                    self.assertEqual(self.install(), (name, local_id))
+                    self.assertEqual(axis_local.selected(self.store), using)
+        self.store.use(name)
+        self.assertEqual(axis_local.rename(self.store, AXIS, '甲队'), '甲队 2')
+        self.assertEqual(self.install(), ('甲队 2', local_id))
+        self.assertEqual((axis_local.selected(self.store), self.store.names()), ('甲队 2', ['甲队', '甲队 2']))
+
+    def test_failed_rename_without_a_recorded_choice_leaves_none(self):
+        self.store.save(AXIS)
+        before = self.files()
+        with patch.object(axis.Store, 'delete', side_effect=PermissionError):
+            self.assertRaises(PermissionError, axis_local.rename, self.store, AXIS, '新名字')
+        self.assertEqual(self.files(), before)
+
     def test_notes_and_private_information_in_public_preview(self):
         for note in ('账号小白', '12345678', r'C:\测试', 'name@example', '/用户/文档'):
             step = replace(AXIS.loop[0], note=note)
@@ -266,6 +295,11 @@ class Pages(Local):
         self.assertEqual(page.names.currentText(), '测试队')
         self.assertEqual(page.mode.text(), '查看中')
         self.assertEqual(self.store.using(), '常用队')
+        with patch.object(self.store, 'delete', side_effect=PermissionError):
+            page.title.setText('我的改名')
+            page.rename()
+        self.assertEqual((page.title.text(), page.mode.text()), ('测试队', '查看中'))
+        self.assertEqual(self.store.names(), ['常用队', '测试队'])
         page.title.setText('我的改名')
         page.rename()
         page.change(opening=())

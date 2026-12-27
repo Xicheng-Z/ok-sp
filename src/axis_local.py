@@ -1,4 +1,6 @@
 """打轴页和任务共用的本地选择。副本编号只留在本地，导出和复制时不会带走。"""
+from contextlib import ExitStack
+from dataclasses import replace
 import os
 import re
 from tempfile import TemporaryDirectory
@@ -33,16 +35,42 @@ def publish(source, target):
         os.link(source, target)
 
 
+def choose(store, name, stage, undo):
+    """换掉正在用的轴。先在 stage 写好再替换，后面哪步失败由 undo 换回来。"""
+    choice, backup = store.folder / store.USING, stage.folder / 'old'
+    exists = choice.exists()
+    if exists:
+        backup.write_bytes(choice.read_bytes())
+    stage.use(name)
+    (stage.folder / stage.USING).replace(choice)
+    if exists:
+        undo.callback(backup.replace, choice)
+    else:
+        undo.callback(choice.unlink)
+
+
+def rename(store, axis, name):
+    """改名，编号和选择跟着走。旧文件删掉以前哪步失败，都撤回新的那份和改过的选择，只留原来那一份。"""
+    old, using = axis.name, selected(store)
+    with TemporaryDirectory(dir=store.folder, ignore_cleanup_errors=True) as folder, ExitStack() as undo:
+        saved = edit(store, replace(axis, name=store.free(name)), old)
+        undo.callback((store.folder / (saved + '.axis')).unlink)
+        if old == using:
+            choose(store, saved, type(store)(folder), undo)
+        store.delete(old)
+        undo.pop_all()
+    return saved
+
+
 def edit(store, axis, old):
     """改名和修改步骤时保留原编号，新建、复制和剪贴板导入仍走 Store.save。"""
     local_id = identity(store.folder / (old + '.axis'))
-    if not local_id:
-        return store.save(axis)
     with TemporaryDirectory(dir=store.folder, ignore_cleanup_errors=True) as folder:
         stage = type(store)(folder)
         name = stage.save(axis)
         source = stage.folder / (name + '.axis')
-        mark(source, local_id)
+        if local_id:
+            mark(source, local_id)
         target = store.folder / source.name
         if old == name:
             source.replace(target)
