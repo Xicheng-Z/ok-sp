@@ -18,9 +18,12 @@ try:
     import numpy as np
 except ImportError:
     np = None
+from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import TIERS
 from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal
 from src.daily_flow.modules import pc_ui, roam
+from src.daily_flow.modules.detective import DetectiveModule
+from src.daily_flow.modules.reward_cycle import Counts
 from src.daily_flow.modules.reward_types import (
     CLOSE, ESC, HOME, MENU, OVERLAY, PC, ROAM, TODO_TRAINING,
 )
@@ -45,11 +48,12 @@ class Game:
         self.total, self.done, self.uid = total, set(done), uid
         self.page, self.landing, self.rows = HOME, ROAM, ()
         self.sent, self.shots, self.uids = [], 0, []
-        self.unreadable = self.covered = self.recovers = False
-        self.late, self.queue = {}, []     # 第几次按键晚多少张画面才生效
+        self.unreadable = self.covered = self.recovers = self.blank = False
+        self.entry = 'shown'               # 主菜单的漫游入口：shown、missing、locked
+        self.late, self.queue, self.gone = {}, [], []   # 第几次按键晚多少张画面才生效，None 是丢了
         self.native = None                 # 换成真的驱动时由用例给出
         self.refuse = self.fail = lambda number: None   # 第几次按键在按下前被拒、按下后出错
-        self.on_shot = self.on_click = lambda *_: None
+        self.on_shot = self.on_click = self.on_check = lambda *_: None
 
     def read_uid(self, frame):
         if not frame[0, 0, 0]:
@@ -65,6 +69,12 @@ class Game:
                  OVERLAY: {'obtained', 'close_text'}, ROAM: {'roam', 'foot'},
                  TODO_TRAINING: {'todo_training', 'training_on'} | (set() if self.unreadable else {'roam_off'}),
                  }.get(self.page, set())
+        if self.blank:
+            return None
+        if self.page == MENU and self.entry != 'shown':
+            shown = shown - {'roam_entry'}
+            if name == 'menu_label' and self.entry == 'locked' and x == 720:
+                return center
         if name in shown:
             return (559, 481) if name == 'roam_entry' else center
         if self.page != ROAM:
@@ -108,8 +118,10 @@ class Game:
         self.sent.append(key)
         self.on_click(key)
         wait = self.late.get(len(self.sent), 0)
-        if wait:
-            self.queue.append((self.shots + wait, key))
+        if wait is None:
+            self.gone.append(key)
+        elif wait or self.queue:  # 按键按先后生效，后一下不会超过还没生效的前一下
+            self.queue.append((max(self.shots + wait, self.queue[-1][0] + 3 if self.queue else 0), key))
         else:
             self.act(key)
 
@@ -120,7 +132,7 @@ class Game:
 
     def act(self, key):
         if key == ESC:
-            self.page = {HOME: MENU, MENU: HOME, ROAM: MENU, TODO_TRAINING: MENU}[self.page]
+            self.page = {HOME: MENU, MENU: HOME, ROAM: MENU, TODO_TRAINING: MENU}.get(self.page, self.page)
         elif key == 'roam_entry':
             self.page = self.landing
         elif key == 'roam_tab':
@@ -146,6 +158,7 @@ class Native:
         self.hwnd_window = SimpleNamespace(hwnd=7, visible_monitors=[])
 
     def check(self):
+        self.game.on_check()
         return True
 
     def send_reward_esc(self, guard):
@@ -621,6 +634,92 @@ class RoamPendingTests(Fixture):
         game.landing, game.late = TODO_TRAINING, {3: 9999}
         self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', 'roam_tab'])
 
+    def test_late_esc_sent_by_the_cleanup_before_the_check_began(self):
+        """停在漫游页，开头 36 次读数一直跳，收尾先退到主菜单，再退出的 Esc 迟到。"""
+        game, raw = self.leave()
+        game.page, game.late = ROAM, {2: 50}
+        game.on_shot = lambda shot: setattr(game, 'total', 60 + (shot % 2 if shot < 39 else 0))
+        report = self.play(game, 侦探行令=True)
+        self.assertEqual((self.path.read_bytes(), self.archived()), (raw, []))
+        self.assertEqual(game.sent, [ESC, ESC, ESC, 'pass_entry'])
+        self.assertIn('已退回大世界', '\n'.join(report.notes))
+
+    def test_menu_without_a_matched_entry_is_still_left(self):
+        for entry in ('missing', 'locked'):
+            with self.subTest(entry=entry):
+                game, raw = self.leave()
+                game.unreadable = True
+
+                def hide(key):
+                    if game.sent.count(ESC) == 2:
+                        game.entry = entry
+                game.on_click = hide
+                self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+                self.path.unlink()
+
+    def test_focus_lost_before_any_key_skips_only_this_item(self):
+        game, raw = self.leave()
+        game.page, game.recovers, lost = 'elsewhere', True, []
+
+        def lose():
+            if not lost:
+                lost.append(1)
+                raise lost_focus()
+        game.on_check = lose
+        report = self.play(game, 侦探行令=True)
+        self.assertEqual((game.sent, self.path.read_bytes()), ([], raw))
+        self.assertIn('没有按键', '\n'.join(report.notes))
+        self.assertNotIn('核对中途停止', '\n'.join(report.notes))
+
+    def test_world_that_only_flashes_is_not_confirmed(self):
+        for odd in (0, 1):
+            with self.subTest(odd=odd):
+                game, raw = self.leave()
+                game.on_shot = lambda shot: setattr(
+                    game, 'blank', len(game.sent) == 4 and game.page == HOME and shot % 2 == odd)
+                self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry', ESC, ESC])
+                self.path.unlink()
+
+    def test_world_that_only_flashes_after_a_read_error_is_not_confirmed(self):
+        for odd in (0, 1):
+            with self.subTest(odd=odd):
+                game, raw = self.leave()
+
+                def shake(shot):
+                    game.blank = shot % 2 == odd
+                    if shot == 3:
+                        raise OSError('松开按键失败')
+                game.on_shot = shake
+                self.stopped(self.play(game, 侦探行令=True), game, raw, [])
+                self.path.unlink()
+
+    def test_popup_error_while_reading_needs_the_world_confirmed(self):
+        """取帧时会自动点「模式切换」弹窗。点到一半出错，不能当作什么都没按。"""
+        for start, sent in ((HOME, [ESC, 'pass_entry']), ('elsewhere', [])):
+            with self.subTest(start=start):
+                game, raw = self.leave()
+                game.page = start
+
+                def fail(shot):
+                    if shot == 3:
+                        raise OSError('松开按键失败')
+                game.on_shot = fail
+                report = self.play(game, 侦探行令=True)
+                self.assertEqual((game.sent, self.path.read_bytes()), (sent, raw))
+                self.assertEqual('核对中途停止' in '\n'.join(report.notes), not sent)
+                self.path.unlink()
+
+    def test_without_a_record_the_same_keys_are_sent_as_before(self):
+        for start, keys in ((HOME, [ESC, 'roam_entry', 'footprint_claim', CLOSE, ESC]),
+                            (MENU, ['roam_entry', 'footprint_claim', CLOSE, ESC]),
+                            (ROAM, ['footprint_claim', CLOSE, ESC]),
+                            (TODO_TRAINING, ['roam_tab', 'footprint_claim', CLOSE, ESC])):
+            with self.subTest(start=start):
+                game = Game()
+                game.page = start
+                self.play(game)
+                self.assertEqual(game.sent, keys)
+
     def test_left_open_on_the_training_tab(self):
         game, raw = self.leave()
         game.page = TODO_TRAINING
@@ -721,7 +820,8 @@ class RoamPendingTests(Fixture):
     def went_on(self, report, game, raw):
         self.assertEqual((self.path.read_bytes(), self.archived(), game.claims), (raw, [], 0))
         self.assertEqual(game.sent[-2:], [ESC, 'pass_entry'])
-        self.assertIn('已退回大世界', '\n'.join(report.notes))
+        # 第一下就被拒时什么都没按过，不用退。
+        self.assertIn('已退回大世界' if len(game.sent) > 2 else '没有按键', '\n'.join(report.notes))
         self.assertNotIn('核对中途停止', '\n'.join(report.notes))
 
     def test_error_after_the_press_waits_and_never_presses_twice(self):
@@ -749,6 +849,99 @@ class RoamPendingTests(Fixture):
         game, raw = self.leave()
         game.refuse = Refused(3, lambda: RuntimeError('坐标不一致'))
         self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC, 'roam_entry'])
+
+
+@unittest.skipIf(np is None, '需要 NumPy')
+class NextModuleTests(Fixture):
+    """不管从哪一页开始、画面怎么跳、哪一次按键迟到或丢失，下一项开始时都不能有还没生效的键。"""
+    STARTS = {'大世界': {}, '主菜单': dict(page=MENU), '主菜单没认出入口': dict(page=MENU, entry='missing'),
+              '主菜单未解锁': dict(page=MENU, entry='locked'), '从大世界打开也没有入口': dict(entry='missing'),
+              '漫游': dict(page=ROAM), '漫游读不清': dict(page=ROAM, unreadable=True),
+              '打开后读不清': dict(unreadable=True), '历练页签': dict(page=TODO_TRAINING),
+              '历练页签读不清': dict(page=TODO_TRAINING, unreadable=True), '打开后是历练': dict(landing=TODO_TRAINING),
+              '奖励弹层': dict(page=OVERLAY), '认不出': dict(page='elsewhere')}
+
+    @staticmethod
+    def steady(game):
+        return lambda shot: None
+
+    @staticmethod
+    def early(game):
+        """开头一直跳，之后稳定。"""
+        entry = game.entry
+
+        def shake(shot):
+            odd = shot < 40 and shot % 2
+            game.total, game.entry = 60 + odd, 'missing' if odd else entry
+        return shake
+
+    @staticmethod
+    def always(game):
+        entry = game.entry
+
+        def shake(shot):
+            game.total, game.entry = 60 + shot % 2, 'missing' if shot % 2 else entry
+        return shake
+
+    @staticmethod
+    def gaps(game):
+        """每三张有一张认不出。"""
+        return lambda shot: setattr(game, 'blank', shot % 3 == 0)
+
+    def round(self, raw, salt, state, reads, late):
+        for item in sorted(self.dir.rglob('*'), reverse=True):
+            item.unlink() if item.is_file() else item.rmdir()
+        self.write(RECORD, raw)
+        self.write('gift.salt', salt)
+        game = Game(done=(20, 40, 60))
+        for name, value in state.items():
+            setattr(game, name, value)
+        shake, shown, starts = reads(game), [], []
+
+        def shot(number):
+            shake(number)
+            shown.append(None if game.blank else game.page)
+        game.on_shot, game.late = shot, late
+        real = roam.RoamModule.run
+
+        def begin(module, *args, **options):
+            if type(module) not in (roam.RoamModule, DetectiveModule):
+                return real(module, *args, **options)
+            starts.append((list(game.sent), game.queue + game.gone, shown[-2:]))
+            return module.result(ModuleStatus.COMPLETED, Counts(), True, '')
+        with patch.object(roam.RoamModule, 'run', begin), patch.object(DetectiveModule, 'run', begin):
+            report = play(game, self.dir, 侦探行令=True)
+        self.assertTrue(starts or report.round_stopped)
+        self.bad += [(sent, waiting, last) for sent, waiting, last in starts
+                     if sent and (waiting or last != [HOME, HOME])]
+        return game, starts
+
+    def test_nothing_is_on_its_way_and_the_world_is_confirmed(self):
+        game = Game()
+
+        def die(key):
+            if key == 'footprint_claim':
+                raise Kill()
+        game.on_click = die
+        with self.assertRaises(Kill):
+            play(game, self.dir)
+        raw, salt = (self.dir / RECORD).read_bytes(), (self.dir / 'gift.salt').read_bytes()
+        went_on = stopped = 0
+        self.bad = []
+        for name, state in self.STARTS.items():
+            for reads in (self.steady, self.early, self.always, self.gaps):
+                with self.subTest(start=name, reads=reads.__name__):
+                    game, starts = self.round(raw, salt, state, reads, {})
+                    self.assertTrue(starts)     # 没有按键迟到时，总能接着做
+                    keys = len(game.sent)
+                for number in range(1, keys + 1):
+                    for wait in (20, 80, None):
+                        with self.subTest(start=name, reads=reads.__name__, key=number, wait=wait):
+                            _, starts = self.round(raw, salt, state, reads, {number: wait})
+                            went_on, stopped = went_on + bool(starts), stopped + (not starts)
+        print(f'迟到或丢失一次按键：接着做 {went_on} 种，停下 {stopped} 种')
+        self.assertEqual(self.bad[:3], [], f'共 {len(self.bad)} 次开始下一项时，还有没生效的键或没确认大世界')
+        self.assertTrue(went_on and stopped)
 
 
 class Pad:
@@ -821,6 +1014,10 @@ class RealDriverTests(RoamPendingTests):
         cls.live = load_live()
 
         class Driver(cls.live.LiveInput):
+            def check(self):
+                self.game.on_check()
+                super().check()
+
             def click(self, *args, name=None, **kwargs):
                 self.action = name  # 假游戏按动作名响应，不按坐标
                 super().click(*args, name=name, **kwargs)
@@ -848,7 +1045,7 @@ class RealDriverTests(RoamPendingTests):
         native.is_background, native.acting, native.point, native._click_tol = False, False, None, 0
         native.hwnd_window = SimpleNamespace(hwnd=7, top_hwnd=7, top_offset_x=0, top_offset_y=0, visible_monitors=[])
         native.capture = SimpleNamespace(capture_hwnd=7, get_abs_cords=lambda x, y: (x, y))
-        self.game, game.native, self.pad = game, native, Pad(game)
+        self.game, game.native, self.pad, native.game = game, native, Pad(game), game
         with patch.dict(sys.modules, self.pad.modules()), \
                 patch.object(self.live.Window, 'identify', lambda _: 'game'):
             report = super().play(game, **config)
