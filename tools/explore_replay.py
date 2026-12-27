@@ -130,6 +130,7 @@ def _parser():
     run.add_argument('--rotation-means', choices=('unknown', 'camera', 'character'), default='unknown')
     run.add_argument('--truth')
     run.add_argument('--assume-ground', action='store_true', help='由使用者确认整段素材都在地面；不加则一律未确认')
+    measure.add_argument('--camera-turned', action='store_true', help='由录像的人确认：录像里镜头转过一整圈')
     for command in (run, measure):
         command.add_argument('source')
         command.add_argument('--pack', required=True)
@@ -164,7 +165,7 @@ def run(args):
         origin, samples = calibration_samples(select(frames, args.start, args.end, args.every), args.near, args.within)
         if not samples:
             raise ReplayError('所选时间段没有画面')
-        return calibrated(calibrate.calibrate(samples, packs.load_ground(pack)), origin)
+        return calibrated(calibrate.calibrate(samples, packs.load_ground(pack), camera_turned=args.camera_turned), origin)
     spec = locate.MinimapSpec(args.scale, args.outer, args.inner, args.rotates,
                               getattr(args, 'rotation_means', 'unknown'))
     ground = packs.load_ground(_open_pack(args.pack, args)) if args.pack else replay.synthetic_map(args.seed)
@@ -190,6 +191,9 @@ def main(argv=None):
         result = run(args)
     except (packs.PackError, ReplayError, ValueError) as error:
         print(error, file=sys.stderr)
+        return 2
+    except cv2.error:  # 文字可能含本机路径
+        print('素材中有无法处理的图片或画面，可能过大或已损坏', file=sys.stderr)
         return 2
     except Exception as error:  # 系统或 OpenCV 异常的文字可能含本机路径，只给出类型
         print(f'意外错误：{type(error).__name__}', file=sys.stderr)

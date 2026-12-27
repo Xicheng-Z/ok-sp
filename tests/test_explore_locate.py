@@ -741,7 +741,7 @@ class ToolTest(unittest.TestCase):
             with patch.object(explore_replay.packs, 'load_pack', side_effect=error):
                 code, out, err = self.call('check', self.tmp)
             self.assertEqual((code, out), (2, ''))
-            self.assertIn('意外错误', err)
+            self.assertIn('可能过大或已损坏' if isinstance(error, cv2.error) else '意外错误', err)
             self.assertNotIn(self.tmp.name, err)
         with patch.object(explore_replay.packs.os, 'scandir', side_effect=PermissionError(13, 'x', str(self.tmp))):
             code, _, err = self.call('check', write_pack(self.tmp))

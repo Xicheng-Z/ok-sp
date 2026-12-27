@@ -72,8 +72,8 @@ class CalibrateTest(unittest.TestCase):
             return found[key]
         cls.features.view = once
 
-    def measure(self, **kw):
-        return cal.calibrate(recording(self.ground, **kw), self.ground, self.features)
+    def measure(self, camera_turned=False, **kw):
+        return cal.calibrate(recording(self.ground, **kw), self.ground, self.features, camera_turned)
 
     def check(self, result, center, outer, scale, rotates):
         self.assertTrue(result.complete, result.notes)
@@ -87,7 +87,7 @@ class CalibrateTest(unittest.TestCase):
 
     def test_turning_and_fixed_maps(self):
         self.check(self.measure(), (131, 112), 80, 1.2, True)
-        self.check(self.measure(rotates=False, center=(110, 125), outer=95, scale=.8, seed=2), (110, 125), 95, .8, False)
+        self.check(self.measure(True, rotates=False, center=(110, 125), outer=95, scale=.8, seed=2), (110, 125), 95, .8, False)
 
     def test_half_transparent_map(self):
         self.check(self.measure(opacity=.65, seed=3), (131, 112), 80, 1.2, True)
@@ -117,7 +117,7 @@ class CalibrateTest(unittest.TestCase):
 
     def test_turning_is_unknown_without_the_right_movement(self):
         # 没转过方向：上方恒定可能只是没转，不能断定。
-        for name, kw in (('地图会转但没转', dict(turn=False)), ('不转且只走直线', dict(rotates=False, bend=0)),
+        for name, kw in (('地图会转但没转', dict(turn=False)), ('不转，走了弯路', dict(rotates=False)),
                          ('不转且没走动', dict(rotates=False, walk=False))):
             with self.subTest(name):
                 self.assertIsNone(self.measure(**kw).rotates)
@@ -127,6 +127,37 @@ class CalibrateTest(unittest.TestCase):
         self.assertIn('走动需要更多', '；'.join(still.missing))
         self.assertIn('镜头需要转更多', '；'.join(still.missing))
         self.assertLess(abs(still.scale / 1.2 - 1), .015)
+
+    def test_map_that_happens_to_point_north_is_not_called_fixed(self):
+        # 地图会转，但玩家一直面朝正北、只用走路拐弯：画面与「地图不转」完全一样，只有录像的人知道镜头转没转。
+        samples = list(recording(self.ground, facing=0.0, turn=False))
+        result = cal.calibrate(samples, self.ground, self.features)
+        self.assertEqual((result.rotates, result.complete), (None, False))
+        self.assertIsNotNone(result.center)
+        self.assertIn('--camera-turned', result.missing[0])
+        self.assertNotIn('next', explore_replay.calibrated(result, (0, 0)))
+        self.assertIs(cal.calibrate(samples, self.ground, self.features, camera_turned=True).rotates, False)
+        # 地图确实转过时，确认与否都不影响结论。
+        self.assertIs(self.measure(True).rotates, True)
+
+    def test_zoom_change_in_the_middle_is_reported(self):
+        def clip(second):  # 22 帧里有几帧是另一个缩放
+            other = list(recording(self.ground, scale=1.6))
+            return [other[i] if i in second else s for i, s in enumerate(recording(self.ground))]
+        for second, matched in ((range(18, 22), True), (range(11, 22), False)):
+            with self.subTest(len(second)):
+                result = cal.calibrate(clip(second), self.ground, self.features)
+                self.assertEqual((result.scale, result.complete, result.matched > 0), (None, False, matched))
+                self.assertIn('缩放变了', '；'.join(result.missing))
+        # 录像结尾打开大地图也是另一个比例，但占满整个画面，不算缩放变化。
+        big = self.ground[100:100 + 2 * BOX, 200:200 + 2 * BOX]
+        opened = cv2.resize(big, (BOX, BOX), interpolation=cv2.INTER_AREA)
+        samples = [(t, opened if i >= 18 else crop) for i, (t, crop) in enumerate(recording(self.ground))]
+        self.check(cal.calibrate(samples, self.ground, self.features), (131, 112), 80, 1.2, True)
+
+    def test_inner_radius_always_covers_the_arrow(self):
+        with patch.object(cal, '_shape', return_value=(131, 112, 78, 2, .9, 0, 10)):
+            self.assertEqual(self.measure().inner, 6)
 
     def test_a_few_mismatched_frames_do_not_make_the_map_turn(self):
         steady = self.features.view
@@ -138,11 +169,9 @@ class CalibrateTest(unittest.TestCase):
             turn = np.array([[0., -1.], [1., 0.]]) @ view.matrix[:, :2]
             return cal.View(stamp, crop, np.hstack([turn, view.matrix[:, 2:]]), view.inliers, view.points)
         with patch.object(self.features, 'view', noisy):
-            self.assertIs(self.measure(rotates=False).rotates, False)
-            # 误配帧的位置乱跳，不能算成走了弯路。
-            self.assertIsNone(self.measure(rotates=False, bend=0).rotates)
+            self.assertIs(self.measure(True, rotates=False).rotates, False)
         with patch.object(self.features, 'view', noisy), patch.object(cal, 'NORTH_SHARE', 1.0):
-            self.assertIsNone(self.measure(rotates=False).rotates)
+            self.assertIsNone(self.measure(True, rotates=False).rotates)
 
     def test_too_little_turning_says_what_to_record(self):
         # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。

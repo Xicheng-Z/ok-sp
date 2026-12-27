@@ -32,9 +32,11 @@ TURN_SEEN = 20.0        # 上方方向变化超过它才算地图在转
 STILL = 2.0             # 上方始终在正北的允许偏差
 NORTH_SHARE = 0.8       # 至少多大比例的画面上方为正北，才考虑地图不转
 WALKED = 0.5            # 地图不转时，至少要走出半径的几成，才采信圆心和半径
-WALK_TURN = 60.0        # 行走方向变化超过它、而地图仍朝北，才算地图不转
 WINDOW = 9
+ONE_ZOOM = '录像中小地图的缩放变了：请保持同一个缩放重录，或用 --start、--end 只选一段'
 SEE_WHOLE = '小地图看不完整：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围；小地图很透明时也会这样'
+ZOOM_FRAMES = 3         # 至少几帧给出同一个别的比例，才算缩放变过
+ARROW = 0.08            # 中心总有玩家箭头：内半径至少取可用半径的这个比例
 TRIED = 10              # 测出参数后试定位的画面数
 BLEND = 8               # 半透明时每组平均的画面数
 
@@ -251,22 +253,11 @@ def _pivots(views):
     return np.array(found).reshape(-1, 2)
 
 
-def _walk_turn(track):
-    """行走方向的最大变化（度）。只看走出一段距离的部分，避免把抖动当成转向。"""
-    headings, last = [], track[0]
-    for point in track[1:]:
-        step = point - last
-        if hypot(*step) >= 15:
-            headings.append(degrees(atan2(step[1], step[0])))
-            last = point
-    return max((angle_diff(a, b) for a in headings for b in headings), default=0.0)
-
-
 def _views(features, samples):
     if len(samples) > MAX_FRAMES:
         samples = [samples[round(i)] for i in np.linspace(0, len(samples) - 1, MAX_FRAMES)]
     views = [v for v in (features.view(*s) for s in samples) if v is not None]
-    return samples, _same_scale(views)
+    return samples, _same_scale(views), views
 
 
 def _same_scale(views):
@@ -281,30 +272,45 @@ def _same_scale(views):
     return best if max(others, default=0) <= len(best) / 2 else []
 
 
+def _other_zoom(views, scale, center, radius):
+    """几帧在同一个圆内给出另一个共同的比例，说明小地图缩放变过。打开大地图的画面，特征点会超出这个圆，不算。"""
+    inside = [v for v in views if abs(v.scale / scale - 1) > 0.03
+              and np.mean(np.hypot(*(v.points - center).T) <= radius + 5) >= 0.9]
+    groups = [[v for v in inside if abs(v.scale / one.scale - 1) <= 0.03] for one in inside]
+    best = max(groups, key=len, default=[])
+    return best if len(best) >= ZOOM_FRAMES else []
+
+
 def _blend(samples):
     return [(samples[i][0], np.mean([crop for _, crop in samples[i:i + BLEND]], axis=0).astype(np.uint8))
             for i in range(0, len(samples) - BLEND + 1, 2)]
 
 
-def calibrate(samples, ground, features=None):
-    """samples 为 [(时间, 灰度裁图)]，裁图大小相同、在画面中的位置相同。"""
+def calibrate(samples, ground, features=None, camera_turned=False):
+    """samples 为 [(时间, 灰度裁图)]，裁图大小相同、在画面中的位置相同。
+
+    camera_turned 由录像的人确认镜头转过一整圈。程序看不出镜头转没转，没有确认时不断定「地图不转」。"""
     everything = list(samples)
     result = Result(frames=len(everything))
     notes = result.notes
     features = features or FeatureMap(ground)
-    samples, views = _views(features, everything)
+    samples, views, found = _views(features, everything)
     if len(views) < max(MIN_FRAMES, len(samples) / 4):
         # 小地图透出场景时，转镜头让场景变化而地图不动，平均后场景变淡。地图会转或在走动时平均只会变糊，对不上。
         blended = _views(features, _blend(everything))
         if len(blended[1]) >= max(MIN_FRAMES, len(blended[0]) / 4):
-            samples, views = blended
+            samples, views, found = blended
             notes['平均'] = f'单帧对不上，改用每 {BLEND} 帧平均；小地图可能半透明'
     result.matched = len(views)
     notes['画面'] = f'抽取 {len(samples)} 帧，{len(views)} 帧与地图对上，每帧一致的特征点中位数 ' \
                   f'{int(np.median([v.inliers for v in views])) if views else 0}'
     if len(views) < max(MIN_FRAMES, len(samples) / 4):
         notes['结论'] = '与地图对上的画面太少：可能遮挡、过于透明、没有纹理，或大致位置不对'
-        result.missing.append('能与地图对上的画面太少：请到四周有房子的室外街道，关闭所有菜单再录；并核对小地图的大致位置')
+        if len(found) >= max(MIN_FRAMES, len(samples) / 4):
+            notes['结论'] = '各帧测出的比例不一致，没有哪一个占多数'
+            result.missing.append(ONE_ZOOM)
+        else:
+            result.missing.append('能与地图对上的画面太少：请到四周有房子的室外街道，关闭所有菜单再录；并核对小地图的大致位置')
         return result
 
     scales = np.array([v.scale for v in views])
@@ -331,13 +337,17 @@ def calibrate(samples, ground, features=None):
         notes['结论'] = '与地图吻合的区域不是一个完整的圆，各项都不采信'
         result.missing.append(SEE_WHOLE)
         return result
-    result.guess = float(x), float(y), float(radius - 2), float(inner)
+    result.guess = float(x), float(y), float(radius - 2), max(float(inner), float(round(ARROW * radius)))
 
     others = {k: float(_mean_inside(_agreement(views, ground, k, (x, y))[0], x, y, radius, inner)) for k in (.94, .97, 1., 1.03, 1.06)}
     best_other = max(v for k, v in others.items() if k != 1.)
     notes['比例'] = (f'各帧比例相差 {spread / scale:.1%}；吻合程度 {others[1.]:.2f}，'
                     f'比例改变 3%～6% 时最高 {best_other:.2f}')
-    if spread / scale <= SCALE_SPREAD and others[1.] - best_other >= 0.02:
+    zoomed = _other_zoom(found, scale, (x, y), radius)
+    if zoomed:
+        notes['比例'] += f'；另有 {len(zoomed)} 帧在同一个圆内是另一个比例（约 {np.median([v.scale for v in zoomed]):.3f}）'
+        result.missing.append(ONE_ZOOM)
+    elif spread / scale <= SCALE_SPREAD and others[1.] - best_other >= 0.02:
         result.scale = round(scale, 4)
     else:
         result.missing.append('比例测不准：请录原始画质，录像中不要改变地图缩放')
@@ -348,14 +358,13 @@ def calibrate(samples, ground, features=None):
     pivots = _pivots(views)
     near = [p for p in pivots if hypot(p[0] - x, p[1] - y) <= PIVOT_GAP]
     if len(north) >= NORTH_SHARE * len(views):
-        bend = _walk_turn([v.at((x, y)) for v in north])
-        notes['转动'] = f'{len(north)}/{len(views)} 帧上方为正北；期间行走方向最多改变 {bend:.0f} 度'
-        if bend >= WALK_TURN:
+        notes['转动'] = f'{len(north)}/{len(views)} 帧上方为正北'
+        if camera_turned:
             result.rotates = False
-            notes['转动'] += '，地图不转（前提：录像中转过镜头）；圆心即玩家位置是假设，请用大地图核对'
+            notes['转动'] += '，录像的人确认镜头转过一整圈，所以地图不转；圆心即玩家位置是假设，请用大地图核对'
         else:
-            result.missing.append('镜头需要转更多：请站着不动把镜头慢慢转一整圈。如果已经转过一圈、小地图上方仍是正北，'
-                                  '请再录一段走直角弯的画面')
+            notes['转动'] += '；程序看不出镜头转没转，不断定地图不转'
+            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈。如果录像里确实已经转过一整圈，请加 --camera-turned 再运行')
         located = walked >= radius * WALKED  # 画面内容没有变化时，边缘处的地图纹理会让圆偏移
         if not located:
             notes['形状'] += '；画面内容变化太少，圆心和半径不采信，请走动一段再录'
