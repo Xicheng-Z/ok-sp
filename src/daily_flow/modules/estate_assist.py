@@ -210,8 +210,10 @@ class EstateAssistRun:
             return view if view and all(ui.running(view, row) for row in done) else None
 
         def receipt():
-            self.wait(self.settled, 15, missing)
-            self.open_overview()
+            # 两种落点都核对原报告里的每支队伍；总览满额本身不是回执。
+            back = lambda frame: self.at(ui.OVERVIEW)(frame) or self.settled(frame) and ESTATE
+            if self.wait(back, 15, missing) == ESTATE:
+                self.open_overview()
             return self.wait(counting, 10, missing)
         view = self.submit('assist_again', ui.REPORT, '原来的人接着去协助', ui.AGAIN, ready, receipt)
         self.claimed += '，原来的人接着去了'
