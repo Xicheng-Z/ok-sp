@@ -3,6 +3,7 @@
 一键日常、extras、追加任务、run_activity、领奖、待核记录、共享预算和退回大世界都是真代码；页面、文字识别、
 时钟和输入是替身。不证明实机页面、扣费或到账。
 """
+from contextlib import nullcontext
 import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +21,7 @@ from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward, vine, vine_reward
 from src.daily_flow.report import DailyReport
 from src.daily_flow.stop_outcome import Run, vine_result
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 from tests import test_hotel_reward as hotel_sim, test_street_hunt as street, test_vine_campaign as campaign
 from tests.test_vine_reward_shares import SharesCase, preview, received
 from tests.test_vine_skip import Page, row
@@ -235,39 +236,57 @@ class DailyHandoffTests(unittest.TestCase):
                     '额度用完后按了 F10': (ModuleStatus.COMPLETED, False, False, 1)}[name])
 
     def play_vine(self, extra, cafe):
-        """真实 run_activity、vine.Player 和 claim_once 打 self.pages；停在能退出的结算页时交给真实的退回大世界。"""
+        """真实 VineTask.run、run_activity、vine.Player 和 claim_once 打 self.pages；停在能退出的结算页时交给真实的退回大世界。
+
+        任务对象就是一键日常里的 VineTask，少了哪个方法这里就会报错；只换掉取画面、识字、等待和输入。"""
         import tests.test_vine_reward_shares as sim
+        from ok import og
         from src.daily_flow import template_match
-        from src.daily_flow.modules import go_home
-        game = self.vine = sim.Settlement(self.journal(), [*sim.START, *self.pages], **{
+        from src.daily_flow.modules import go_home, pc_ui
+        from tests import test_vine_shop_newgame as games
+        game = self.vine = sim.Settlement(None, [*sim.START, *self.pages], **{
             vine.RETRY_OPTION: 0, vine.PAID_ADVANCE_OPTION: True, '通关后进入下一关': True, '领取次数': 3})
-        game.task.within = extra.within
-        game.task.main_page, game.task.check_exit_policy = lambda *_: None, lambda: None
-        game.executor.check_enabled = lambda **_: None
-        real, seen = game.capture, [0]
+        executor, real, seen, checks = cafe.executor, game.capture, [0], iter(())
+        kept = executor.method, executor.feature_set, executor.interaction
+        executor.method, executor.feature_set = game.executor.method, game.executor.feature_set
+        executor.feature_set.check_size = executor.feature_set.feature_exists = lambda *_: True
+        executor.interaction = NS(foreground_input=lambda: game.native)
+        game.executor, game.task, game.window.visible_monitors = executor, extra, []
+        game.native._check_binding = lambda: None
+
+        def check():
+            for error in checks:
+                raise error
+        game.native.check = check
 
         def capture():
+            nonlocal checks
             seen[0] = seen[0]+1 if self.late is not None and game.screen is self.late[0] else 0
             if self.late and seen[0] == self.late[1]:
                 game.now += 1e5         # 在这一页到了总时限
-                if self.stop_then:
-                    game.native.check = Mock(side_effect=RuntimeError('已按 F10 停止'))
+                checks = iter(self.then)
             return real()
-        game.task.next_frame = capture
+        extra.config = {**extra.config, **game.config}
+        extra.next_frame, extra.sleep, extra.ocr = capture, game.sleep, game.ocr
 
         def words(frame, *_):
             page = game.page_of(frame)
             return [(text, (round(x), round(y)), None) for text, x, y, _ in page.words] if page else []
-        with patch('src.daily_flow.activities.unique_hit', template_match.unique_hit), \
-                patch('src.daily_flow.modules.bounty.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
-            game.play()
-        extra.vine_free, extra.vine_claimed = game.task.vine_free, game.task.vine_claimed
-        extra.outcome = extra.describe(game.result, {}, Run())
-        words = [(text, (round(x), round(y)), None) for text, x, y, _ in getattr(game.screen, 'words', ())]
-        with patch.object(go_home, '_ocr_boxes', lambda *_: words):
-            cafe.page = 'paid' if go_home.leave_button(object(), None) else 'blank'
+        try:
+            with patch('src.daily_flow.activities.unique_hit', template_match.unique_hit), \
+                    patch.object(games, 'acquire_window_lease', nullcontext), \
+                    patch.object(games, 'run_activity', lambda *_: type(extra).run(extra)), \
+                    patch.object(og, 'global_config', NS(get_config=lambda *_: {}), create=True), \
+                    patch.object(pc_ui, 'read_pc', lambda *_: NS(page=None)), \
+                    patch('src.daily_flow.modules.bounty.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
+                game.play()
+        finally:
+            executor.method, executor.feature_set, executor.interaction = kept
+            words = [(text, (round(x), round(y)), None) for text, x, y, _ in getattr(game.screen, 'words', ())]
+            with patch.object(go_home, '_ocr_boxes', lambda *_: words):
+                cafe.page = 'paid' if go_home.leave_button(object(), None) else 'blank'
 
-    late = stop_then = None
+    late, then = None, ()
     FREE = Page(*row('30'))
 
     def test_vine_ends_at_the_next_settlement_and_hands_over(self):
@@ -285,16 +304,20 @@ class DailyHandoffTests(unittest.TestCase):
 
     def test_vine_at_its_time_limit_needs_a_confirmed_exit(self):
         ready = preview('1/15', '消耗:5')
-        for name, late, stop, fine in (('能退出的结算页', (self.FREE, 1), False, True), ('奖励预览', (ready, 2), False, False),
-                                       ('牌局里', ('round', 1), False, False), ('能退出但按了 F10', (self.FREE, 1), True, False)):
+        blocked, exits = WindowTemporarilyBlocked('窗口不在前台'), (self.FREE, 1)
+        for name, late, then, fine, said in (
+                ('能退出的结算页', exits, (), True, '已到总时限，停在可以退出的页面'),
+                ('奖励预览', (ready, 2), (), False, '总时限已到'), ('牌局里', ('round', 1), (), False, '总时限已到'),
+                ('能退出但按了 F10', exits, (RuntimeError('按下 F10，停止本次前台操作'),), False, 'F10'),
+                ('失焦后恢复', exits, (blocked,), True, '停在可以退出的页面'),
+                ('失焦没有恢复', exits, (blocked,)*50, False, '')):
             with self.subTest(name):
                 self.setUp()
-                self.pages, self.late, self.stop_then, cafe = (ready, self.FREE), late, stop, Cafe()
+                self.pages, self.late, self.then, cafe = (ready, self.FREE), late, then, Cafe()
                 _, ran, claimed = self.play(VINE, cafe, limit=4)
                 self.assertEqual((self.mine.status is ModuleStatus.COMPLETED, ran, claimed), (fine,)*3, self.mine.note)
                 self.assertNotIn('vine_claim', self.vine.keys)
-                if fine:
-                    self.assertIn('已到总时限，停在可以退出的页面', self.mine.note)
+                self.assertIn(said, self.mine.note)
 
     def test_a_stall_or_a_pending_record_is_never_a_normal_end(self):
         from src.daily_flow import activities

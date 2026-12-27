@@ -75,7 +75,8 @@ class BountyRun:
     def guard(self):
         self.lease.assert_valid()
         check_key_runtime(self.task)
-        self.task.check_exit_policy()
+        if hasattr(self.task, 'check_exit_policy'):      # 红藤到时后也用这里看画面，它没有这一项
+            self.task.check_exit_policy()
         self.native.check()
         window = self.task.executor.method.hwnd_window
         if (not supported_size(self.native.size) or window is not self.native.hwnd_window

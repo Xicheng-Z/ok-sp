@@ -831,5 +831,19 @@ class SettingsAndResultTests(unittest.TestCase):
         self.assertEqual(found.kind, Kind.FINISHED)
 
 
+class ExitPolicyTests(unittest.TestCase):
+    def test_the_exit_setting_is_checked_when_the_task_has_one(self):
+        window = NS(hwnd=5)
+        native = NS(check=Mock(), size=(1920, 1080), hwnd_window=window, target=5)
+        task = NS(executor=NS(method=NS(hwnd_window=window)), info_set=Mock())
+        with patch.object(bounty, 'check_key_runtime'):
+            run = bounty.BountyRun(task, native, NS(assert_valid=Mock()), NS(), None)
+            run.guard()         # 红藤没有这一项
+            native.check.assert_called_once_with()
+            task.check_exit_policy = Mock(side_effect=RuntimeError('改了完成后退出'))
+            with self.assertRaisesRegex(RuntimeError, '完成后退出'):
+                run.guard()
+
+
 if __name__ == '__main__':
     unittest.main()
