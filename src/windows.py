@@ -29,7 +29,8 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
-class 地产前台键鼠(只读):
+# OK 用 isinstance 判断是否复用旧交互实例。三个可选模式必须互不继承，否则切回父类时仍用旧模式。
+class _DesktopInput(只读):
     _fresh_task = False
     window_pos = False
 
@@ -76,12 +77,6 @@ class 地产前台键鼠(只读):
             return driver(capture, refresh=initial, background=True)
         return driver(capture, refresh=initial)
 
-    def foreground_input(self, *, no_steal_focus=False):
-        from src.estate_live import LiveInput
-        if no_steal_focus:
-            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
-        return self._new_input(LiveInput)
-
     def background_input(self):
         from src.estate_live import LiveInput
         return self._new_input(LiveInput, background=True)
@@ -91,7 +86,15 @@ class 地产前台键鼠(只读):
         return self._new_input(EstateInput)
 
 
-class 后台PostMessage(地产前台键鼠):
+class 地产前台键鼠(_DesktopInput):
+    def foreground_input(self, *, no_steal_focus=False):
+        from src.estate_live import LiveInput
+        if no_steal_focus:
+            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
+        return self._new_input(LiveInput)
+
+
+class _BackgroundInput(_DesktopInput):
     def foreground_input(self, *, no_steal_focus=False):
         from src.estate_live import LiveInput
         return self._new_input(LiveInput, no_steal_focus=no_steal_focus)
@@ -101,7 +104,11 @@ class 后台PostMessage(地产前台键鼠):
         return True
 
 
-class 后台WindowPos(后台PostMessage):
+class 后台PostMessage(_BackgroundInput):
+    pass
+
+
+class 后台WindowPos(_BackgroundInput):
     window_pos = True
 
 

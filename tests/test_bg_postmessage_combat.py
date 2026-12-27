@@ -218,6 +218,21 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 else:
                     restore.assert_not_called()
 
+    def test_device_manager_replaces_previous_mode_on_every_switch(self):
+        from src import windows
+        from src.tasks.BaseSPTask import background_clicks
+        modes = (windows.地产前台键鼠, windows.后台PostMessage, windows.后台WindowPos)
+        for previous in modes:
+            for selected in modes:
+                with self.subTest(previous=previous, selected=selected):
+                    old = previous(MagicMock())
+                    # ok-script DeviceManager 仅在 isinstance 不匹配时重新创建交互实例。
+                    active = old if isinstance(old, selected) else selected(old.capture)
+                    self.assertIs(type(active), selected)
+                    task = SimpleNamespace(executor=SimpleNamespace(interaction=active))
+                    self.assertEqual(background_clicks(task), selected is not windows.地产前台键鼠)
+                    self.assertEqual(active.window_pos, selected is windows.后台WindowPos)
+
     def test_window_switch_applies_to_all_desktop_input_factories(self):
         from src import windows
         from src.tasks.AssistTask import Assist
