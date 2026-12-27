@@ -789,7 +789,7 @@ class ChildInputBase:
         return "looked_up"
 
     @one_action
-    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
+    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None, upward=False):
         point = client_point(point, self.size)
         with self._guarded():
             def check():
@@ -812,7 +812,7 @@ class ChildInputBase:
                     check()
                     if training:
                         self._training_scrolled = True
-                    self._call("scroll", x=int(point[0]), y=int(point[1]), amount=-1)
+                    self._call("scroll", x=int(point[0]), y=int(point[1]), amount=1 if upward else -1)
                 return ticks
             finally:
                 self.point = None

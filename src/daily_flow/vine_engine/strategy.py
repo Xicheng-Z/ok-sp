@@ -1,4 +1,4 @@
-# silverpalace-auto/strategy.py @ cb9afc49b2a3a82a46810cbf821d21b014a68244
+# silverpalace-auto/strategy.py @ cb9afc49b2a3a82a46810cbf821d21b014a68244，低位 A 移植自 7cd3ef67f7c02a5281394c2884bd3b68eac5b937
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 """Route choice and draw evaluation. No GUI or persistent writes."""
 import random
@@ -101,8 +101,7 @@ def draw(cards,st,goal,score):
     keep(lambda i,c:False)
     for suit in (['MR','SF'] if '同盟' in owned else 'MRSF'):
         if sum(c[1] in suit for c in cards)>=3:keep(lambda i,c:c[1] in suit)
-    for r in range(9):
-        runs=advise.RANKS[r:r+5]
+    for runs in ('A2345', *(advise.RANKS[r:r+5] for r in range(9))):
         if len(set(c[0] for c in cards)&set(runs))>=4:
             keep(lambda i,c:c[0] in runs and c[0] not in [p[0] for p in cards[:i]])
     # Preserve a made scoring core while replacing only the kickers.

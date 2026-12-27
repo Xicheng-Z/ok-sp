@@ -6,6 +6,7 @@ import re
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import read_idle_balance as _energy
+from src.daily_flow.reconnect import Reconnected
 from src.daily_flow.reward_budget import claim_allowed
 from src.daily_flow.reward_result import NOT_SUBMITTED, PENDING, VERIFIED, Claim
 
@@ -524,7 +525,17 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if shared is not None and not shared.begin(token, before.cost, balance=before.energy, authorized=budget):
             detail = shared.blocked(before.cost, balance=before.energy, authorized=budget) or '红藤领奖记录未能绑定共享预算'
             raise RuntimeError(detail)
-        native.click_client('vine_claim', before.point, input_guard)
+        while True:
+            try:
+                native.click_client('vine_claim', before.point, input_guard)
+                break
+            except Reconnected:
+                # 悬停复核中断，尚未按下。保留本笔记录，重读两帧，再落位核对第三帧。
+                fresh = observe()
+                if fresh != before or observe() != fresh or _goal(fresh, available) != count:
+                    detail = '点击前复核画面变化'
+                    raise RuntimeError('领奖页、价格或行程在点击前变化，未提交')
+                before = fresh
         detail = REASONS['receipt']
         prior = None
         unread, conflict = 0, False

@@ -13,10 +13,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from src.daily_flow import failure
+from src.daily_flow import failure, reward_budget
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import vine, vine_reward, vine_skip
 from src.daily_flow.modules.vine_skip import Preview, parse_preview
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from tests.test_vine_redeal import Scene
 from tests.test_vine_shop_newgame import Game
 from tests.test_vine_skip import PAID, SENTENCE, Page, row
@@ -310,6 +311,116 @@ class NoClaimTests(SharesCase):
         page[0] = preview('15/15', '消耗:75')
         game = self.game(ONLY, page, after=['challenge'])
         self.assertEqual(game.result, '到达结算页，未领取。本轮核验消耗 0 点空闲行程')
+
+
+class RetryTests(SharesCase):
+    def finish(self, page, *, lost=False, reveal=None, blocked=False, hover=None, limit=50, count=10):
+        gc.collect()
+        summary, ready = 'win_summary', preview('1/10', '消耗:5')
+        if lost:
+            summary = Page(title='竞秘失败')
+            summary.marks = dict.fromkeys(('failed', 'summary_score', 'summary_type', 'summary_blank'), .95)
+            ready = Page(('5000', 960, 740), ('消耗:5', 1306, 930), ('领取奖励', 1306, 988),
+                         title='竞秘失败', right='', light=True)
+            ready.energy = 240
+            ready.marks = dict.fromkeys(('items', 'failed', 'exit', 'again', 'cost', 'reward_claim', 'reward_preview'), .95)
+        receipt = received(235, title='竞秘失败', marks={'failed': .95}) if lost else received(235)
+        game = Settlement(self.journal, [*START[:3], summary, ready, receipt], 领取次数=count)
+        game.config.update({reward_budget.ENABLED: True, reward_budget.TRIP_LIMIT: limit})
+        game.task.shared_budget = reward_budget.SharedBudget(game.config)
+        game.moves, game.saved, game.samples = [], [], []
+
+        def centre(units, guard):
+            guard()
+            game.moves.append((units, game.points[-1][0]))
+            if blocked:
+                raise WindowTemporarilyBlocked('点击位置被遮挡')
+
+        def capture():
+            # 真正核验两帧到账后才开始模拟按钮变化。每张画面耗时 0.4 秒。
+            if game.at == 5 and game.reads >= 2:
+                game.sleep(.4)
+                game.samples.append((game.now, game.native.point))
+                game.script[5] = reveal if reveal and game.moves and len(game.samples) >= 13 else page
+                game.hover = hover
+            return game.capture()
+
+        game.task.next_frame = capture
+        game.native.center_cursor = centre
+        game.task.screenshot = lambda name, frame: game.saved.append((name, id(frame)))
+        game.play()
+        self.assertEqual(game.claims, ['claim'], game.result)
+        self.assertEqual(game.keys[:5], [*START[:3], 'loss_summary' if lost else 'win_summary', 'vine_claim'])
+        self.assertFalse(self.journal.has_pending(), game.result)
+        budget = game.task.shared_budget.idle_trip
+        self.assertEqual((budget.spent, budget.balance, budget.pending), (5, 235, None))
+        return game
+
+    def test_loss_moves_once_then_waits_past_five_seconds_for_the_template(self):
+        for blocked in (False, True):
+            with self.subTest(blocked=blocked):
+                hidden = received(235, title='竞秘失败', marks={'failed': .95}, right='')
+                shown = received(235, title='竞秘失败', marks={'failed': .95, 'again2': .9})
+                game = self.finish(hidden, lost=True, reveal=shown, blocked=blocked)
+                self.assertEqual(game.moves, [(0, 'vine_claim')])
+                self.assertEqual(game.keys[5:], ['result'], game.result)
+                self.assertGreater(game.samples[-1][0] - game.samples[0][0], 5)
+                self.assertFalse(game.saved)
+
+    def test_text_after_win_and_loss_needs_two_frames_and_hover(self):
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                page = received(235, marks={'again2': .83, 'failed': .95 if lost else 0},
+                                title='竞秘失败' if lost else '竞秘成功', words=[('已领取', 960, 700)])
+                game = self.finish(page, lost=lost)
+                self.assertEqual(game.keys[5:], ['result'], game.result)
+                x, y = game.points[-1][1]
+                self.assertTrue(1150 <= x <= 1260 and 955 <= y <= 1020)
+                self.assertEqual([p for _, p in game.samples[-3:]], [None, None, (x, y)])
+
+    def test_template_alone_cannot_replace_the_last_text_check(self):
+        hidden = received(235, right='', marks={'again2': .9})
+        game = self.finish(hidden, reveal=received(235, marks={'again2': .9}))
+        self.assertEqual(game.moves, [(0, 'vine_claim')])
+        self.assertEqual(game.keys[5:], ['result'], game.result)
+        self.assertGreaterEqual(len(game.samples), 15)
+
+    def test_price_other_buttons_dialog_and_preview_never_retry(self):
+        for change in (dict(left='跳过'), dict(right='领取奖励'), dict(words=[('消耗:5', 1217, 932)]),
+                       dict(words=[('确认', 960, 550)]), dict(marks={'notice': .95}),
+                       dict(marks={'reward_preview': .95}), dict(marks={'reward_claim': .95}),
+                       dict(heading=''), dict(marks={'reward_coin': 0}), dict(marks={'cost': .95}),
+                       dict(marks={'items': 0}), dict(title='竞秘失败', marks={'failed': .95})):
+            with self.subTest(change=change):
+                game = self.finish(received(235, **change))
+                self.assertEqual(game.keys[5:], [])
+        game = self.finish(preview('1/10', '消耗:5'))
+        self.assertEqual(game.keys[5:], [])
+
+    def test_preview_returns_under_pointer(self):
+        game = self.finish(received(235), hover=preview('1/10', '消耗:5'))
+        self.assertEqual(game.keys[5:], [])
+        self.assertIn('红藤结算按钮变化', game.result)
+
+    def test_timeout_keeps_receipt_and_saves_last_frame_with_button_status(self):
+        for left, right, status in (('退出', '', '只认出「退出」'), ('', '重新挑战', '只认出「重新挑战」'),
+                                    ('', '', '两个按钮都没认出')):
+            with self.subTest(status=status):
+                game = self.finish(received(235, left=left, right=right, marks={'exit_free': .95 if left else 0}))
+                self.assertEqual(game.keys[5:], [])
+                self.assertEqual(game.moves, [(0, 'vine_claim')])
+                self.assertEqual(game.saved, [('红藤未识别', next(reversed(game.frames)))])
+                self.assertTrue(10 <= game.samples[-1][0] - game.samples[0][0] + .4 < 10.6)
+                self.assertIn('已核验领取 1/10', game.result)
+                cause = failure.known_cause(game.result)
+                self.assertEqual(cause.kind, failure.Kind.UNRECOGNIZED)
+                self.assertIn(status, cause.reason)
+
+    def test_last_claim_and_exhausted_budget_end_without_moving(self):
+        for count, limit in ((1, 50), (10, 5)):
+            game = self.finish(received(235), count=count, limit=limit)
+            self.assertEqual((game.keys[5:], game.moves, game.samples), ([], [], []))
+            self.assertIn(f'已核验领取 1/{count}，消耗 5 点', game.result)
 
 
 class ClaimTests(SharesCase):
@@ -757,8 +868,8 @@ class ClaimTests(SharesCase):
         self.assertTrue(self.journal.has_pending())
         # 领取后没有「重新挑战」。
         self.setUp()
-        game = self.game({**PAY, '领取次数': 10}, *first)
-        self.assertEqual(game.result, note+'，未确认重新挑战，停止')
+        game = self.game({**PAY, '领取次数': 10}, first[0], received(200, '', right=''))
+        self.assertEqual(game.result, note+'，只认出「退出」，未确认可以重新挑战，停止')
         self.assertIn(note, failure.known_cause(game.result).reason)
 
     def test_amount_appearing_late_or_changing(self):

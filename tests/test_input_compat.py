@@ -160,10 +160,126 @@ class DesktopInputTests(unittest.TestCase):
                 self.driver.capture.capture_hwnd = self.driver.target
                 self.assertEqual(self.key_targets(reason), [101, 101])
 
-    @unittest.expectedFailure
     def test_rebuilt_top_window_must_not_receive_key_up(self):
-        # #411：同一个发送器里的窗口被原地替换。修复后去掉预期失败标记。
         self.assertEqual(self.key_targets('发生变化'), [101, 101])
+
+    def background_messages(self):
+        driver = self.driver
+        driver.is_background = True
+        driver.hwnd_window.get_top_window_cords = lambda x, y: (x, y)
+        driver._post = post_message.PostMessageInteraction(driver.capture, driver.hwnd_window)
+        self.enterContext(patch.object(live.win32api, 'VkKeyScan', side_effect=lambda k: ord(k.upper())))
+        self.enterContext(patch.object(live.win32api, 'MapVirtualKey', return_value=17))
+        self.enterContext(patch.object(live.win32gui, 'ClientToScreen', side_effect=lambda h, p: p))
+        self.enterContext(patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda h, p: p))
+        self.enterContext(patch.object(live.win32gui, 'IsWindow', return_value=True))
+        return self.enterContext(patch.object(live.win32gui, 'PostMessage'))
+
+    def test_two_keys_release_in_reverse_order_even_if_old_window_is_gone(self):
+        send = self.background_messages()
+        wm = live.win32con
+
+        def replace():
+            self.driver.hwnd_window.top_hwnd = 202
+            send.side_effect = OSError('原窗口已关闭')
+            return True
+
+        with patch.object(post_message.logger, 'error'):
+            self.driver.activity_keys(('w', 'a'), .3, self.driver.check, replace)
+        self.assertEqual([c.args[:3] for c in send.call_args_list
+                          if c.args[1] in (wm.WM_KEYDOWN, wm.WM_KEYUP)],
+                         [(101, wm.WM_KEYDOWN, 87), (101, wm.WM_KEYDOWN, 65),
+                          (101, wm.WM_KEYUP, 65), (101, wm.WM_KEYUP, 87)])
+        self.assertFalse(self.driver.acting)
+
+    def test_mouse_up_keeps_child_window_and_its_coordinates(self):
+        send = self.background_messages()
+        driver = self.driver
+        driver.hwnd_window.hwnds = [(303, None, 100, 100, 300, 200)]
+        live.win32gui.ScreenToClient.side_effect = lambda h, p: (p[0]-300, p[1]-200) if h == 303 else p
+        wm = live.win32con
+        driver.mouse_down(320, 240)
+        driver.send_key_down('a')
+        driver.move(700, 500)
+        mouse, button = driver._key_controller('right')
+        mouse.press(button)
+        driver.send_key_down('w')
+        driver.hwnd_window.top_hwnd = 202
+        send.reset_mock()
+        driver.send_key_up('w')
+        mouse.release(button)
+        driver.send_key_up('a')
+        driver.mouse_up()
+        self.assertEqual([c.args[:3] for c in send.call_args_list if c.args[1] != wm.WM_ACTIVATE],
+                         [(101, wm.WM_KEYUP, 87), (101, wm.WM_RBUTTONUP, 0),
+                          (303, wm.WM_KEYUP, 65), (303, wm.WM_LBUTTONUP, 0)])
+        self.assertIn(call(303, wm.WM_LBUTTONUP, 0, live.win32api.MAKELONG(20, 40)), send.call_args_list)
+        self.assertIn(call(101, wm.WM_RBUTTONUP, 0, live.win32api.MAKELONG(700, 500)), send.call_args_list)
+        self.assertTrue(all(c.args[0] in (101, 303) for c in send.call_args_list))
+
+    def test_f10_and_manual_takeover_release_on_original_window(self):
+        from src.daily_flow.player_input import PlayerInput
+        send = self.background_messages()
+        driver = self.driver
+
+        def guard():
+            if player.acting():
+                raise RuntimeError('检测到手动操作键盘或鼠标')
+            driver.check()
+
+        def interrupt():
+            driver.hwnd_window.top_hwnd = 202
+            if reason == 'F10':
+                self.state.return_value = 0x8000
+            else:
+                player._press(('key', 69), True, 0)
+            guard()
+
+        for reason in ('F10', '手动操作'):
+            with self.subTest(reason=reason):
+                player = PlayerInput()
+                self.state.return_value = 0
+                driver.hwnd_window.top_hwnd = 101
+                send.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    driver.activity_keys(('w',), .3, guard, interrupt)
+                self.assertEqual([c.args[0] for c in send.call_args_list if c.args[1] == live.win32con.WM_KEYUP],
+                                 [101])
+                self.assertTrue(all(c.args[0] == 101 for c in send.call_args_list))
+
+    def test_direct_key_up_and_refused_repeat_after_change(self):
+        send = self.background_messages()
+        driver = self.driver
+        wm = live.win32con
+        driver.send_key_down('e')
+        driver.send_key_up('e')
+        driver.send_key_down('e')
+        driver.hwnd_window.top_hwnd = 202
+        with self.assertRaisesRegex(RuntimeError, '发生变化'):
+            driver.send_key_down('e')
+        driver.send_key_up('e')
+        self.assertEqual([c.args[:2] for c in send.call_args_list if c.args[1] != wm.WM_ACTIVATE],
+                         [(101, wm.WM_KEYDOWN), (101, wm.WM_KEYUP)] * 2)
+        self.assertTrue(all(c.args[0] == 101 for c in send.call_args_list))
+
+    def test_short_press_and_click_keep_actual_down_target(self):
+        send = self.background_messages()
+        driver = self.driver
+        wm = live.win32con
+
+        def replace(hwnd, message, *args):
+            if message in (wm.WM_KEYDOWN, wm.WM_LBUTTONDOWN):
+                driver.hwnd_window.top_hwnd = 202
+                live.win32gui.IsWindow.return_value = False
+
+        send.side_effect = replace
+        driver.send_key('e', down_time=0)
+        driver.hwnd_window.top_hwnd = 101
+        driver.click(300, 400, down_time=0)
+        self.assertEqual([c.args[:2] for c in send.call_args_list
+                          if c.args[1] not in (wm.WM_ACTIVATE, wm.WM_MOUSEMOVE)],
+                         [(101, wm.WM_KEYDOWN), (101, wm.WM_KEYUP),
+                          (101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
 
     def test_view_turn_never_clicks_even_with_background_selected(self):
         import win32con

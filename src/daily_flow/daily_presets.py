@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from src.daily_flow import daily_order
+from src.daily_flow import daily_order, roam_topup as top
 from src.daily_flow.modules import training_options, training_run as training
 from src.task_registry import ADVANCED
 
@@ -14,6 +14,7 @@ TIMEOUT, REPORT = '总超时（秒）', '保存执行报告'
 RATES = {1: training.SINGLE, 2: training.DOUBLE}
 IDS = {label: key for key, label in daily_order.KEYS.items()}
 OPTIONS = {'budget', 'reserve', 'rate', 'timeout', 'report', 'group', 'target'}
+TOPUP = {'topup': top.ENABLED_KEY, 'wolf': top.WOLF, 'hotel': top.HOTEL, 'idle': top.IDLE, 'energy': top.ENERGY}
 MAX_SIZE = 512 * 1024
 
 
@@ -31,7 +32,8 @@ def validate(data):
     if not data['order'] or not set(data['enabled']).issubset(data['order']):
         raise ValueError('方案的执行顺序不完整')
     opts = data['options']
-    if not isinstance(opts, dict) or set(opts) != OPTIONS or type(opts['report']) is not bool:
+    if (not isinstance(opts, dict) or set(opts) not in (OPTIONS, OPTIONS | TOPUP.keys())
+            or type(opts['report']) is not bool or any(type(opts[k]) is not bool for k in TOPUP if k in opts)):
         raise ValueError('方案设置不完整或含有不支持的字段')
     for name, low, high in (('budget', 0, 480), ('reserve', 0, training.RESERVE_MAX),
                             ('rate', 1, 2), ('timeout', 60, 3600)):
@@ -53,7 +55,9 @@ def capture(config):
     return validate({
         'schema': SCHEMA, 'order': order,
         'enabled': [i for i in order if config.get(daily_order.KEYS[i]) is True],
-        'options': {'budget': config.get(training.BUDGET, 180), 'reserve': config.get(training.RESERVE, 0),
+        'options': {**({k: config.get(key, top.DEFAULTS[key]) for k, key in TOPUP.items()}
+                       if top.ENABLED_KEY in config else {}),
+                    'budget': config.get(training.BUDGET, 180), 'reserve': config.get(training.RESERVE, 0),
                     'rate': next((n for n, v in RATES.items() if v == config.get(training.RATE, training.SINGLE)), None),
                     'timeout': config.get(TIMEOUT, 600), 'report': config.get(REPORT, True),
                     'group': group, 'target': config.get(group, training_options.CHOOSE)},
@@ -83,6 +87,11 @@ def changes(config, data, available):
     opts = data['options']
     order = _order(data)
     expected = {label: i in data['enabled'] for i, label in daily_order.KEYS.items() if label in config}
+    for k, key in TOPUP.items():
+        if key in config:
+            value = opts.get(k, top.DEFAULTS[key])
+            # 方案可收紧本机授权，不能替玩家开通消费。
+            expected[key] = value and (key not in (top.IDLE, top.ENERGY) or config[key] is True)
     expected.update({
         daily_order.KEY: [] if tuple(order) == daily_order.DEFAULT else order,
         training.RATE: RATES[opts['rate']], training.BUDGET: opts['budget'], training.RESERVE: opts['reserve'],
@@ -104,6 +113,15 @@ def preview(data):
     validate(data)
     absent = missing(data, daily_order.KEYS)
     rows = [' → '.join(selected(data)) or '未勾选任务', *parameters(data)]
+    opts = data['options']
+    if opts.get('topup') and 'roam' in data['enabled']:
+        ways = [key for k, key in TOPUP.items() if k != 'topup' and opts[k]]
+        rows.append('足迹自动补满：' + ('、'.join(ways) or '没有允许的补法'))
+        if opts['idle'] or opts['energy']:
+            config = {**{key: opts[k] for k, key in TOPUP.items()}, '城中漫游/足迹': True,
+                      '速清空闲行程': 'extra_idle' in data['enabled'], training.ALLOW: True,
+                      training.RATE: RATES[opts['rate']], training.BUDGET: opts['budget']}
+            rows.append(top.preview_text(config) + '，需本机允许。')
     if absent:
         rows.append('无法识别：' + '、'.join(absent))
     rows.append('不含消费授权。追加任务使用本机设置，速清可能用完空闲行程。')

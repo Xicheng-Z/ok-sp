@@ -15,7 +15,7 @@ from ok import og
 from ok.ui.qt.kit import theme
 from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
-from src.daily_flow import daily_order, extras
+from src.daily_flow import daily_order, extras, roam_topup
 from src.look import glass
 from src.look.controls import Field, Menu, Pill, Segments, Toggle
 from src.look.icons import icon
@@ -219,7 +219,8 @@ def daily_items(task):
             ('邮件', '邮件', 'mail', '领取全部附件', (), ()),
             ('声望奖励', '声望奖励', 'star', '领取已达到的等级奖励', (), ()),
             ('成就奖励', '成就奖励', 'trophy', '一键领取成就奖励', (), ()),
-            ('城中漫游/足迹', '足迹', 'foot', '领取足迹奖励', (), ()),
+            ('城中漫游/足迹', '足迹', 'foot', '领取足迹奖励',
+             (roam_topup.ENABLED_KEY,), (roam_topup.ENABLED_KEY,)),
             ('侦探行令', '侦探行令', 'star', '领取行令奖励', (), ()),
             (gift.ENABLED, '每日送礼', 'gift', giving, (gift.PEOPLE, gift.EACH, gift.BUY),
              (gift.PEOPLE, gift.EACH, gift.BUY, gift.ANY, gift.ONLY, gift.SKIP))]),
@@ -1037,7 +1038,7 @@ class Sheet(QWidget):
             self.plan.show()
             self.WIDE = max(316, min(500, self.plan.preferred_width() + 16))
         self.plain_keys = list(keys)
-        deal(self, self.rows, keys, 'line')
+        deal(self, self.rows, keys, 'card' if roam_topup.ENABLED_KEY in keys else 'line')
 
     def toggle_settings(self):
         # 同名设置也不能复用常驻的控件，它们写入不同的配置文件。

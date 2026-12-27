@@ -199,6 +199,7 @@ class DoorWalker:
         self.looks, self.saw = 0, ()             # 这个方向认过几张；各样最像的有多像
         self.legs, self.vain = 0, []             # 朝门洞走过几段；走不进去的门洞在哪
         self.sight, self.lit = None, None        # 刚才看到的门洞在哪个方向；房号变的时候人在哪
+        self.hole = None                         # 这一圈里最值得试的门洞：(优先顺序, 位置)
         self.report = ''                         # 要写进日志的一句话
         self.leave = None                        # 正在换地方：(从哪里, 朝哪个方向)
         self.last = self.start = self.done = None
@@ -485,14 +486,19 @@ class DoorWalker:
             if self.saw:
                 self.report = '第 {} 处第 {} 个方向：图标最像 {:.2f}，名字最像 {:.2f}，门洞最像 {:.2f}'.format(
                     self.moves+1, seen+1, *self.saw)
-            spot, seen_at = self.legs < LEGS and self._nearest(look.gates or ()), look.t
-            if not spot and self.sight is not None:      # 刚才还看得到，现在被挡住或太近了：朝那边再走一段
-                spot, seen_at = self._along(self.sight, LEG+1), 0.
-            self.sight = None
-            if spot:
-                self.goal, self.scan, self.blind = Place(GATE, spot, seen_at, self.turned), None, 0.
+            if not seen:
+                self.hole = None
+            if self.legs < LEGS:
+                self._remember_gates(look)
+            # 灯饰也像门洞，先看完一圈找门标。走到半路或碰过门口的光，就接着走。
+            if self.hole and (seen == len(SCAN) or self.sight is not None or self.lit is not None):
+                self.goal = self.hole[1]
+            elif self.sight is not None:         # 刚才还看得到，现在被挡住或太近了：朝那边再走一段
+                self.goal = Place(GATE, self._along(self.sight, LEG+1), 0., self.turned)
+            if self.goal:
+                self.sight, self.scan, self.blind = None, None, 0.
                 self.looks, self.saw, self.legs, self.way = 0, (), self.legs+1, None
-                self.report += f'，朝门洞走，大约 {hypot(*self._ahead(spot, 0)):.0f} 米'
+                self.report += f'，朝门洞走，大约 {hypot(*self._ahead(self.goal.spot, 0)):.0f} 米'
                 return self._toward(look)
         self.looks, self.saw = 0, ()
         if seen < len(SCAN):
@@ -509,16 +515,21 @@ class DoorWalker:
         self.leave, self.moves, self.held = (self.ran, MOVES[self.moves]), self.moves+1, 0.
         return self._search(look)
 
-    def _nearest(self, gates):
-        """最近的门洞在平面上哪里。走不进去过两次的不算；房号已经变了时，只算碰到光的那一扇。"""
-        for gate in gates:
+    def _remember_gates(self, look):
+        """先试没撞过的门洞，再比远近。房号已经变了时，只算碰到光的那一扇。"""
+        for gate in look.gates or ():
             fall = max(.1, atan((gate.y-540)/FOCAL)+radians(LEAN))
             # 房号已经变了，再走一次时往里多算一米半：远近只估得出大概，算近了会以为已经进去了
             depth = (FLOOR+BOOM*sin(radians(LEAN)))/tan(fall)+1.5*(self.lit is not None)
             x, z = self._spot((gate.x-960)/FOCAL*depth+SHOULDER, depth-BOOM)
-            if (sum(hypot(x-a, z-b) < 3 for a, b in self.vain) < 2
-                    and (self.lit is None or hypot(x-self.lit[0], z-self.lit[1]) < 5)):
-                return x, z
+            misses = sum(hypot(x-a, z-b) < 3 for a, b in self.vain)
+            if misses >= 2 or self.lit is not None and hypot(x-self.lit[0], z-self.lit[1]) >= 5:
+                continue
+            rank = misses, hypot(*self._ahead((x, z), 0))
+            if self.hole is None or rank < self.hole[0]:
+                self.hole = rank, Place(GATE, (x, z), look.t, self.turned)
+            if not misses:                       # 这一张里的门洞已经按从近到远排好了
+                break
 
     def _along(self, way, far):
         dx, dz = rotate(0, far, way)

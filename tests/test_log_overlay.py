@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import os
 import sys
 import unittest
@@ -25,6 +26,17 @@ class LogOverlayTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(lo.translate('DailyUnifiedTask', text), expected)
 
+    def test_hotel_progress_keeps_the_search_but_hides_the_readings(self):
+        for status in ('等待房间进度', '等待页面稳定，第 9/12 间', '等待页面稳定，第 9/12 间，难度 II'):
+            self.assertEqual(lo.translate('HotelTask', 'info_set 旅馆复核 ' + status), (lo.INFO, '旅馆复核：' + status))
+        for detail in ('本帧房号未读到；确认房号=(9, 12)，本帧=None，本帧难度=未读到；',
+                       "动作尚未连续两帧一致；确认房号=(9, 12)，本帧=(9, 12)，本帧难度=II；上一帧=None，本帧=('走向下一扇门', 'door')"):
+            self.assertIsNone(lo.translate('HotelTask', 'info_set 旅馆定位 ' + detail))
+            self.assertIsNone(lo.translate('HotelTask', 'info_set 旅馆停止前证据 ' + detail))
+        scores = '第 1 处第 3 个方向：图标最像 0.69，名字最像 0.49，门洞最像 0.94，朝门洞走，大约 13 米'
+        self.assertIsNone(lo.translate('HotelTask', 'info_set 旅馆寻路 ' + scores))
+        self.assertEqual(lo.translate('HotelTask', 'info_set 旅馆寻路 环视找门'), (lo.INFO, '旅馆寻路：环视找门'))
+
     def test_fight_counts_share_one_line(self):
         lo.reset()
         for text in ('状态 看到战斗，接手', '右键派发次数 1', 'Shift 派发次数 1', '右键派发次数 2', 'F 追击次数 1'):
@@ -32,6 +44,23 @@ class LogOverlayTests(unittest.TestCase):
             lo.push(line, grade)
         self.assertEqual([line for _, _, line in lo._lines], ['状态：看到战斗，接手', '战斗中：化解 2 次，闪避 1 次，追击 1 次'])
         lo.reset()
+
+    def test_title_names_the_running_task_until_it_ends(self):
+        """单独跑的任务不会写「当前模块」，标题一直停在「准备中」，跑完了计时也不停。"""
+        feed, seen = lo._Feed(), []
+        self.addCleanup(lo.reset)
+        names = {'HotelTask': '希尔伯特旅馆（实验）', 'DailyUnifiedTask': '一键日常'}
+        with patch.object(lo, '_task_name', lambda key: names.get(key, key)):
+            for text in ('TaskExecutor:get queued onetime_task 希尔伯特旅馆（实验）', 'HotelTask:info_set 旅馆房间 2/12',
+                         'HotelTask:info_set 结果 希尔伯特旅馆（实验） · 本轮结束｜已结束：旅馆已完成',
+                         'TaskExecutor:get one enabled onetime_task DailyUnifiedTask', 'DailyUnifiedTask:info_set 当前模块 邮件',
+                         'DailyUnifiedTask:info_set 结果 · 邮件 已完成：已领取', 'DailyUnifiedTask:info_set 当前模块 希尔伯特旅馆',
+                         'HotelTask:info_set 结果 希尔伯特旅馆（实验） · 本轮结束｜已结束：旅馆已完成',  # 日常里接着跑的，还没完
+                         'DailyUnifiedTask:info_set 任务结果 一键日常完成'):
+                feed.handle(logging.makeLogRecord({'msg': text, 'levelno': logging.INFO}))
+                seen.append((lo._state['module'], bool(lo._state['ended'])))
+        self.assertEqual(seen, [('希尔伯特旅馆（实验）', False)]*2 + [('本轮结束', True), ('一键日常', False)]
+                         + [('邮件', False)]*2 + [('希尔伯特旅馆', False)]*2 + [('本轮结束', True)])
 
     def test_f10_starts_only_while_the_window_is_on(self):
         for on in (True, False):
