@@ -17,6 +17,7 @@ PAGE_CONFIRMED = frozenset({INCOME_STATE, MILESTONE, PLAN, RATE})
 # 已确认地产页、读数不全时的占位。inspect 的地产读数总带可领取或冷却，不会等于它。
 PARTIAL = View(ESTATE)
 PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只读复核上限
+INCOME_COOLDOWN = 300  # 只用新开始的五分钟冷却做漏读时的余额核验
 # 入页计时从地产点击成功派发起算（#90）：10 秒后最多追加 3 轮、每轮 5 秒只读复核，合计 25 秒。
 # 时长为任务卡建议值，尚无实机结论；另受一键日常总时限约束。
 ENTRY_SECONDS, EXTRA_ROUNDS, ROUND_SECONDS = 10, 3, 5.0
@@ -60,7 +61,7 @@ def _grown(old, view, elapsed: float) -> bool:
 
 
 def _post_clear_regrowth_ok(old, previous, view, col_cleared_at, previous_time: float, now: float) -> bool:
-    """清零后连续两帧核验：每栏均已观测到清零，冷却按实耗递减，且复核帧仅按速率自然增长并严格低于领取前。"""
+    """从每栏的计时起点限制两帧收益及增量，并检查冷却按实耗递减。"""
     if (None in col_cleared_at or None in old.amount or None in old.rate
             or None in previous.amount or None in view.amount):
         return False
@@ -124,6 +125,7 @@ class EstateRun:
         self.pending_since = None
         self.settled_at = None
         self.col_cleared_at = [None, None]
+        self._income_baseline = self._credit_at = None
         self.before = None
         self.notes = []
         self.reason = None  # 读取方写入的本帧拒绝分类
@@ -162,8 +164,49 @@ class EstateRun:
             self.rejected = self.same = 0
 
     def checked(self, view, now):
-        """执行循环在发送前复读后调用：复读帧被拒时 tick 不会再运行，这里记下诊断（Codex #84）。"""
+        """记录发送前的复读诊断，普通收益另保留本次点击的余额基线。"""
         self._count(view, now, '发送前复核')
+        if self.income_status_only and self.pending == INCOME and self.pending_since is None:
+            old = self.before
+            # 点击前允许收益自然增长，但备用核账必须有复读一致的余额基线。
+            if (view.page == ESTATE and view.ready and min(view.amount) > 0
+                    and None not in view.balance and view.balance == old.balance
+                    and view.stage == old.stage and view.rate == old.rate
+                    and view.milestone == old.milestone and view.milestone_ready == old.milestone_ready
+                    and _grown(old, view, now - self.stage_start)):
+                self._income_baseline = view
+            else:
+                self._income_baseline = None
+
+    def _track_credit(self, view, now, previous, previous_time):
+        """只补一栏漏读，另一栏须实读为零。冲突后本次不再使用余额判定。"""
+        old = self._income_baseline
+        if old is None or self.pending_since is None:
+            return
+        elapsed = now - self.pending_since
+        if (view.page != ESTATE or view.stage != old.stage or view.rate != old.rate
+                or view.milestone != old.milestone or view.milestone_ready != old.milestone_ready
+                or view.available or view.cooldown is None or elapsed <= 0
+                or not 0 <= INCOME_COOLDOWN - view.cooldown <= elapsed + 1.5):
+            self._income_baseline = None
+            return
+        if self._credit_at is not None:
+            if (view.balance != previous.balance or now <= previous_time
+                    or not 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5
+                    or any(v is not None and v > rate * (now - self._credit_at) / 60 + 2
+                           for v, rate in zip(view.amount, old.rate))):
+                self._income_baseline = None
+            return
+        if view.amount not in ((None, 0), (0, None)):
+            return
+        # 只用首次漏读且另一栏清零的帧计算容差，不能等到差额落入放宽后的范围。
+        change = delta(old, view)
+        if None not in change:
+            extra = tuple(d - a for d, a in zip(change, old.amount))
+            if change == old.amount or _accrual_ok(extra, old.rate, elapsed):
+                self._credit_at = now
+                return
+        self._income_baseline = None
 
     def resume_return(self, page, now):
         """窗口恢复后只继续上一次已开始的返回（#104）：从已确认的 page 逐级 Esc，不再进入地产。
@@ -284,6 +327,7 @@ class EstateRun:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
+            self._track_credit(view, now, previous, previous_time)
             if (old is not None and old.ready and old.stage is not None and previous is not None
                     and previous_time is not None and self.expected == ESTATE
                     and all(v.page == ESTATE and v.stage == old.stage and not v.available
@@ -292,16 +336,21 @@ class EstateRun:
                     and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
                 if previous.amount == (0, 0) and view.amount == (0, 0):
                     self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
-                    self.pending = self.pending_since = self.settled_at = None
-                    self.col_cleared_at = [None, None]
-                    return self._leave(now)
-                if _post_clear_regrowth_ok(old, previous, view, self.col_cleared_at, previous_time, now):
+                elif _post_clear_regrowth_ok(old, previous, view, self.col_cleared_at, previous_time, now):
                     self.notes.append(
                         f'普通收益已清零并进入冷却 {clock(view.cooldown)}（复核帧自然增长至 {pair(view.amount)}）；未逐笔核对金额。'
                     )
-                    self.pending = self.pending_since = self.settled_at = None
-                    self.col_cleared_at = [None, None]
-                    return self._leave(now)
+                elif (self._income_baseline is not None and self._credit_at is not None
+                      and self.col_cleared_at.count(None) == 1
+                      and _post_clear_regrowth_ok(self._income_baseline, previous, view,
+                                                  (self._credit_at, self._credit_at), previous_time, now)):
+                    self.notes.append(f'普通收益一栏未读到清零，已核对两栏余额增量、收益增长和冷却 {clock(view.cooldown)}。')
+                else:
+                    return
+                self.pending = self.pending_since = self.settled_at = None
+                self.col_cleared_at = [None, None]
+                self._income_baseline = self._credit_at = None
+                return self._leave(now)
             return
         if stable == UNKNOWN or stable != self.expected:
             return
@@ -385,6 +434,7 @@ class EstateRun:
             self.notes.append('收益或基线不完整' + (f'（未读到{"、".join(missing)}）' if missing else '') + '，未提交。')
             return self._leave(now)
         self.before = view
+        self._income_baseline = self._credit_at = None
         self.pending = BONUS if view.milestone_ready else INCOME
         self.pending_since = None
         self.settled_at = None

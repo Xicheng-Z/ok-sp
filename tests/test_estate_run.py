@@ -408,6 +408,78 @@ class EstateRunTests(unittest.TestCase):
                 self.assertEqual(self.keys.count(INCOME), 1)
                 self.assertIn('结果不明', self.runflow.report())
 
+    def _income_with_missed_zero(self, *, fresh=None, checked=True, dispatched=True):
+        self.runflow = EstateRun(0, stop_uncertain=True, income_status_only=True)
+        self.runflow.expected = ESTATE
+        base = replace(self.mid, amount=(1200, 400), balance=(10000, 20000), rate=(355, 12))
+        self.runflow.tick(base, .2)
+        self.assertEqual(self.runflow.tick(base, .4), INCOME)
+        if checked:
+            self.runflow.checked(replace(base, **(fresh or {})), 1.1)
+        if dispatched:
+            self.runflow.dispatched(INCOME, 1.3)
+        self.time = 1.3
+        return replace(base, amount=(None, 0), balance=(11203, 20400), available=False, cooldown=299)
+
+    def test_missing_zero_credit_then_two_complete_frames(self):
+        # 先后到账，左栏从漏读变为 2、3，余额在右栏到账后不变。
+        for increase in (0, 3):
+            with self.subTest(increase=increase):
+                paid = self._income_with_missed_zero(fresh={'amount': (1200 + increase, 400)})
+                first = replace(paid, amount=(None, 400), balance=(11203, 20000), cooldown=300)
+                for delay, frame in ((.81, first), (1.63, paid), (2.45, paid),
+                                     (3.28, replace(paid, amount=(2, 0), cooldown=298))):
+                    self.assertIsNone(self.runflow.tick(frame, self.time + delay))
+                    self.assertEqual(self.runflow.pending, INCOME)
+                last = replace(paid, amount=(3, 0), cooldown=297)
+                self.assertEqual(self.runflow.tick(last, self.time + 4.06), ESC)
+                self.assertIsNone(self.runflow.pending)
+                self.assertIn('两栏余额增量', self.runflow.report())
+
+    def test_missing_right_zero_also_needs_both_balance_increases(self):
+        paid = replace(self._income_with_missed_zero(), amount=(0, None), balance=(11200, 20400))
+        self.assertIsNone(self.runflow.tick(paid, self.time + 1.6))
+        self.assertIsNone(self.runflow.tick(replace(paid, amount=(4, 1), cooldown=298), self.time + 2.6))
+        self.assertEqual(self.runflow.tick(replace(paid, amount=(8, 1), cooldown=297), self.time + 3.6), ESC)
+        self.assertIsNone(self.runflow.pending)
+
+    def test_bad_intermediate_reading_cannot_be_replaced_by_later_growth(self):
+        for conflict in ({'amount': (1200, 0)}, {'balance': (11204, 20400)}, {'available': True}):
+            with self.subTest(conflict=conflict):
+                paid = self._income_with_missed_zero()
+                for delay, frame in ((1.63, paid), (2.45, replace(paid, **conflict)),
+                                     (3.28, replace(paid, amount=(2, 0), cooldown=298)),
+                                     (4.06, replace(paid, amount=(3, 0), cooldown=297))):
+                    self.assertIsNone(self.runflow.tick(frame, self.time + delay))
+                self.assertEqual(self.runflow.pending, INCOME)
+
+    def test_missing_zero_must_not_clear_a_conflicting_payment(self):
+        for label, setup, initial, final in (
+                ('未复读', {'checked': False}, {}, {}),
+                ('未发送', {'dispatched': False}, {}, {}),
+                ('基线变动', {'fresh': {'balance': (10001, 20000)}}, {}, {}),
+                ('两栏都没读到', {}, {'amount': EMPTY}, {}),
+                ('仅一栏到账', {}, {'balance': (11203, 20000)}, {}),
+                ('漏读余额', {}, {'balance': (None, 20400)}, {}),
+                ('差额超出首次容差', {}, {'balance': (11214, 20400)}, {}),
+                ('余额变化', {}, {}, {'balance': (11204, 20400)}),
+                ('冷却停滞', {}, {}, {'cooldown': 298}),
+                ('不是新冷却', {}, {'cooldown': 80}, {}),
+                ('收益跳涨', {}, {}, {'amount': (100, 0)}),
+                ('阶段变化', {}, {}, {'stage': 2}),
+                ('速率变化', {}, {}, {'rate': (355, 15)}),
+                ('里程碑变动', {}, {}, {'milestone_ready': True}),
+                ('再度可领', {}, {}, {'available': True}),
+                ('读数不全', {}, {}, {'amount': (None, 0)})):
+            with self.subTest(label=label):
+                paid = replace(self._income_with_missed_zero(**setup), **initial)
+                a = replace(paid, amount=(2, 0), cooldown=298)
+                b = replace(replace(paid, amount=(3, 0), cooldown=297), **final)
+                for delay, frame in ((1.63, paid), (3.28, a), (4.06, b), (10.1, b)):
+                    self.assertIsNone(self.runflow.tick(frame, self.time + delay))
+                self.assertTrue(self.runflow.finished)
+                self.assertEqual(self.runflow.pending, INCOME)
+
     def test_no_blind_input(self):
         self.show(*[replace(self.start, balance=EMPTY)]*4)  # 先有限复读，仍读不到才放弃
         self.back()

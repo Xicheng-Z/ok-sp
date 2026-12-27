@@ -17,7 +17,7 @@ from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
 
 # 起始页首次 2 帧不满足时的只读复核轮数（#92），每轮 2 帧。
 START_ROUNDS = 3
-# 保留普通收益限定集合供回归测试。一键日常只用清零及冷却核验普通收益。
+# 保留普通收益限定集合供回归测试。由 EstateRun 核对清零、冷却及漏读时的余额增量。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
 
 
