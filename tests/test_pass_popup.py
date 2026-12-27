@@ -9,8 +9,9 @@ from unittest.mock import Mock, patch
 
 from src import child_session_runtime as child
 from src.daily_flow import click_policy, daily_order
+from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.journal import PendingOperationError
+from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import pc_ui
 from src.daily_flow.modules.reward_types import (
     CLOSE, ESC, HOME, MENU, OVERLAY, PASS_CONFIRM, ROAM, TASKS, TRACK, Target,
@@ -439,27 +440,79 @@ class RangeTests(Fixture):
             clicks = [args for cmd, args in client.calls if cmd == 'click']
             self.assertEqual([(c['x'], c['y']) for c in clicks], [(round(1127*size[0]/1920), round(977*size[1]/1080))])
 
-    def test_gateway_lets_only_the_pass_claim_use_it_once(self):
-        from src.daily_flow.actions import ActionGateway
-        gateway = ActionGateway(SimpleNamespace(check_runtime=lambda: None), self.journal)
-        driver = Mock(pending=None)
+    def gateway(self):
+        return ActionGateway(SimpleNamespace(check_runtime=lambda: None), ActionJournal(
+            self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt'))
 
-        def close(module, token):
-            with self.leases.acquire() as lease:
-                gateway.dispatch(ActionPlan(module, 'close', OVERLAY, PASS_CONFIRM, '关闭', timeout=5.), lease,
-                                 driver=driver, observe_fresh=lambda: (SimpleNamespace(page=OVERLAY), ()),
-                                 target_ok=lambda *_: True, continuation_token=token)
-        token = self.journal.begin(ActionPlan('signin', 'claim', 'reward_sign', 'signin_claim', '', mutating=True))
+    def dispatch(self, gateway, plan, token=None):
+        driver = Mock(pending=None)
+        with self.leases.acquire() as lease:
+            receipt = gateway.dispatch(plan, lease, driver=driver, target_ok=lambda *_: True, continuation_token=token,
+                                       observe_fresh=lambda: (SimpleNamespace(page=plan.expected_page), ()))
+        driver.send.assert_called_once()
+        return receipt.token
+
+    def claim(self, gateway, module='detective', page=TRACK, key=TRACK_CLAIM, **options):
+        return self.dispatch(gateway, ActionPlan(module, 'claim', page, key, '', mutating=True, **options))
+
+    def close(self, gateway, token, module='detective', key=PASS_CONFIRM, page=OVERLAY, **options):
+        self.dispatch(gateway, ActionPlan(module, 'close', page, key, '关闭', **options), token)
+
+    def test_declared_close_is_accepted_once(self):
+        for key in (CLOSE, PASS_CONFIRM):
+            with self.subTest(key=key):
+                gateway = self.gateway()
+                token = self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
+                path = self.dir / 'daily-pending.json'
+                self.assertEqual(list(json.loads(path.read_bytes())), [
+                    'token', 'module_id', 'action_id', 'target_key', 'expected_page', 'expected_effect',
+                    'created_at', 'uncertain'])       # 声明不写进记录
+                self.close(gateway, token, key=key)
+                raw = path.read_bytes()
+                for again in (CLOSE, PASS_CONFIRM):
+                    with self.assertRaises(PendingOperationError):
+                        self.close(gateway, token, key=again)
+                self.assertEqual(path.read_bytes(), raw)
+                path.unlink()
+
+    def test_undeclared_or_foreign_close_is_refused(self):
+        plain = self.gateway()
+        token = self.claim(plain)
+        raw = (self.dir / 'daily-pending.json').read_bytes()
         with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
-            close('signin', token)
-        self.journal.confirm(token, '测试')
-        token = self.journal.begin(ActionPlan('detective', 'claim', TRACK, TRACK_CLAIM, '', mutating=True))
+            self.close(plain, token)                  # 没有声明
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), raw)
+        self.close(plain, token, key=CLOSE)
+        (self.dir / 'daily-pending.json').unlink()
+        gateway = self.gateway()
+        token = self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
+        raw = (self.dir / 'daily-pending.json').read_bytes()
+        for options in (dict(token='other'), dict(token=''), dict(key='pass_track_tab'), dict(page=TRACK),
+                        dict(mutating=True)):
+            with self.subTest(options), self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+                self.close(gateway, **{'token': token, **options})
         with self.assertRaises(PendingOperationError):
-            close('detective', 'other')
-        close('detective', token)
-        with self.assertRaises(PendingOperationError):
-            close('detective', token)
-        self.assertEqual(driver.send.call_count, 1)
+            self.close(gateway, token, module='signin')
+        # 重启后不记得声明，只剩原来的「点击空白区域关闭」
+        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+            self.close(self.gateway(), token)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), raw)
+        self.close(self.gateway(), token, key=CLOSE)
+
+    def test_later_claim_replaces_the_declaration(self):
+        gateway = self.gateway()
+        self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
+        (self.dir / 'daily-pending.json').unlink()
+        gateway.journal = self.gateway().journal
+        token = self.claim(gateway, 'signin', 'reward_sign', 'signin_claim')
+        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+            self.close(gateway, token, module='signin')
+
+    def test_declared_close_needs_a_fixed_area(self):
+        for key in ('mail_all', 'roam_entry', 'unknown'):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, '没有固定的点击范围'):
+                self.claim(self.gateway(), closes=(CLOSE, key))
+        self.assertFalse((self.dir / 'daily-pending.json').exists())
 
 
 if __name__ == '__main__':

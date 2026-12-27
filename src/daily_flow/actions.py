@@ -7,6 +7,7 @@ from src.daily_flow.contracts import ActionPlan, ActionReceipt
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_lease import (LeaseBusy, WindowLease, WindowLeaseManager,
                                          acquire_window_lease, default_lease_manager)
+from src.daily_flow import click_policy
 
 
 def refused(message: str, error: type = RuntimeError) -> Exception:
@@ -65,6 +66,7 @@ class ActionGateway:
         self.journal = journal
         self.deadline: float | None = None
         self.clock = monotonic
+        self._closes: tuple[str | None, tuple[str, ...]] = None, ()  # 本次写下的记录和它声明的关闭动作
 
     def expired(self) -> bool:
         return self.deadline is not None and self.clock() >= self.deadline
@@ -106,11 +108,13 @@ class ActionGateway:
             else:
                 if (not continuation_token or plan.mutating or driver_managed_pending
                         or plan.expected_page != 'reward_overlay'
-                        or (plan.target_key != 'reward_close_overlay'
-                            and (plan.module_id, plan.target_key) != ('detective', 'pass_reward_confirm'))):
+                        or plan.target_key not in (self._closes[1] if continuation_token == self._closes[0]
+                                                   else ActionPlan.closes)):
                     raise RuntimeError('非法待核验续步')
                 self.journal.check_overlay_close(continuation_token, plan.module_id)
 
+        if not all(key in ActionPlan.closes or click_policy.fixed_area(key) for key in plan.closes):
+            raise RuntimeError('关闭动作没有固定的点击范围，未发送。')
         lease.assert_valid()
         check_task_runtime(self.task)
         check_pending()
@@ -135,6 +139,7 @@ class ActionGateway:
             self.journal.reserve_overlay_close(continuation_token, plan.module_id)
         elif plan.mutating and not driver_managed_pending:
             token = self.journal.begin(plan)
+            self._closes = token, plan.closes
         try:
             lease.assert_valid()
             check_task_runtime(self.task)

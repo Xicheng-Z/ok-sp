@@ -194,7 +194,7 @@ class RewardModule:
                             '预期页面状态变化，与提交前确认不一致' if other and on_same == other else
                             '页面已识别但不是预期页面' if other else '持续未识别页面')
 
-        def send(before, key, *, claim=False, continuation=None):
+        def send(before, key, *, claim=False, continuation=None, closes=(CLOSE,)):
             nonlocal at_home
             check()
             target = before.target(key)
@@ -216,7 +216,7 @@ class RewardModule:
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, effect, timeout=5.0, mutating=claim)
+                                  before.page, key, effect, timeout=5.0, mutating=claim, closes=closes)
                 seen = []
                 def fresh():
                     current = sample()

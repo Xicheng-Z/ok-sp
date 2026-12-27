@@ -47,6 +47,11 @@ def check_point(point):
     return x, y
 
 
+def fixed_area(action):
+    """动作是否只能落在一块固定的小范围里。"""
+    return action in _REWARD_AREAS
+
+
 def check_reward(action, point, *, full_frame_as_area=False):
     """拒绝未知动作。全画面动作越界时保留两个入口各自的停止提示。"""
     if action in _REWARD_AREAS:

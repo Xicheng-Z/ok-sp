@@ -230,11 +230,10 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         gateway.journal.confirm(receipt.token, '连续新画面确认已切页')
         return after
 
-    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False):
-        receipt = send(view, key, claim=True)
+    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False, closes=(CLOSE,)):
+        receipt = send(view, key, claim=True, closes=closes)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
-        closes = CLOSE, PASS_CONFIRM  # 「确认」只会由行令页的识别给出
         def is_result(v):
             return ((overlay and v.page == OVERLAY and any(v.target(k) for k in closes))
                     or (key == 'pass_tasks_claim' and weekly_refused(view, v))
@@ -395,7 +394,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 notes.append(label+'当前无待领')
             elif state == 'ready' and current.target(kind+'_claim'):
                 before = current
-                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
+                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v),
+                                closes=(CLOSE, PASS_CONFIRM))
                 if weekly_refused(before, current):
                     notes.append('纪事'+WEEKLY_FULL)
                 elif kind == TASKS:

@@ -50,6 +50,7 @@ class ActionPlan:
     expected_effect: str
     timeout: float = 5.0
     mutating: bool = False
+    closes: tuple[str, ...] = ('reward_close_overlay',)  # 这笔提交后可以用哪些动作关掉奖励弹层，不写进记录文件
 
 
 @dataclass(frozen=True)
