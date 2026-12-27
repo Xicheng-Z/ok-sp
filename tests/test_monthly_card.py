@@ -127,7 +127,7 @@ class Start:
         """返回启动失败的说明；正常进入时为 None。"""
         live = ModuleType('src.estate_live')
         live.window_ready = lambda: None
-        clock = NS(monotonic=lambda: self.now)
+        clock = NS(monotonic=lambda: self.now, time=lambda: self.now+5000)  # 游戏早就启动了
         INTERRUPTIONS.clear()
         with patch.dict(sys.modules, {'src.estate_live': live}), \
                 patch.object(launcher, 'time', clock), patch.object(monthly_card, 'time', clock), \

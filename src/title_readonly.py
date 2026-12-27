@@ -3,6 +3,7 @@
 TITLE_OCR_THRESHOLD = 0.8
 TITLE_ENTRY_CENTER = (960, 660)
 TITLE_LOAD_TIMEOUT = 120.0
+YOUNG_PROCESS = 120  # 进程启动不到这么多秒时，认不出的画面按加载处理
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
 
 
