@@ -1198,7 +1198,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                      or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or (card_action and (label.startswith('选择') or label == confirming))
-                     or label.startswith(('选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
+                     or label.startswith(('电话对白·', '选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
         retry_limit = REGISTER_MAX_RETRIES if register_retry else 3
         retry_cooldown = (
             REGISTER_RETRY_WAIT if register_retry else

@@ -1096,6 +1096,20 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(actions,[('to',hotel.EVENT)]*len(far)+['f']+
                              ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
 
+    def test_phone_retries_the_same_question_or_choice_at_most_three_times(self):
+        points = {'显示套餐选项': (960,1004), '食肉者狂欢': (1430,521)}
+        def dialogue(frame, *args, **kwargs):
+            if frame[0] in points:
+                return '电话对白·' + frame[0], points[frame[0]]
+        with self.at_event(), patch.object(hotel.hotel_special, 'phone_dialogue', new=dialogue):
+            for name in points:
+                for pages, clicks in ((6, 2), (30, 4)):
+                    with self.subTest(name=name, pages=pages):
+                        _, actions = self.simulate([scene('phone',(7,8),'I')] + [scene(name)]*pages + [scene('paid')])
+                        self.assertEqual(actions, ['f'] + ['hotel_电话对白·' + name]*clicks)
+                        for prev, now in zip(self.sent_at[1:], self.sent_at[2:]):
+                            self.assertGreaterEqual(now - prev, 2.)
+
     def test_a_lost_key_at_the_phone_is_pressed_again_until_the_talk_starts(self):
         special = hotel.hotel_special
         to = 'to', hotel.EVENT
