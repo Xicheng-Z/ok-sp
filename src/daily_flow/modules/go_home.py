@@ -82,6 +82,10 @@ def obstructed(frame, task):
     return any(key in text for text, _ in read(frame, task, (350, 155, 1570, 915)) for key in blocked)
 
 
+PASS = '侦探行令'
+PASS_TABS = PASS + '行录', PASS + '纪事', PASS + '动机预览'  # 左上角两行字连着读出来
+
+
 def full_page(frame, task):
     from src.daily_flow.template_match import Feature, unique_hit
 
@@ -94,7 +98,9 @@ def full_page(frame, task):
     if len(matched) > 1:
         return None
     title = matched[0] if matched else _text(frame, task, HEADER)
-    if title not in ('履迹', '成就', '邮件', '同谋'):
+    if title in PASS_TABS:
+        title = PASS
+    if title not in ('履迹', '成就', '邮件', '同谋', PASS):
         if '商' in title or '交换' in title or _text(frame, task, (770, 215, 900, 275)) != '赠礼':
             return None
         title = '同谋'
@@ -103,7 +109,7 @@ def full_page(frame, task):
 
 
 class DailyHome(HomeRun):
-    """一键日常只退已确认的整页。沿用当前租约，不点弹窗或结算按钮。"""
+    """一键日常只退已确认的整页或点击已核对的返回目标。沿用当前租约，不点结算按钮。"""
 
     def __init__(self, task, native, lease, journal, check):
         super().__init__(task, native, lease, journal, leave=False)
@@ -136,12 +142,18 @@ class DailyHome(HomeRun):
             fresh = self.place(self.frame())
             if fresh != here or self.gate.resumed:
                 raise RuntimeError('返回前页面变化，本次未发送。')
-            if isinstance(fresh, Target):
+            if isinstance(fresh, Target) and fresh.point != CORNER:
                 self.native.send_reward_point(fresh.key, fresh.point, self.guard)
                 here = self.wait(lambda frame: self.task.main_page(frame, 'detective'), LOADING, '没有退回大世界')
                 break
             if presses == 4:
                 raise RuntimeError('退了几页还没有回到大世界')
+            if isinstance(fresh, Target):
+                self.click('back', CORNER)
+                here = self.wait(lambda frame: at if (at := self.place(frame)) != fresh else None, LOADING)
+                if not here:  # 没看清点击结果，不能交给首项再点一次。
+                    raise hard_stop('没有退回大世界')
+                continue
             if here == previous:
                 self.retried = True
             previous = here
