@@ -4,7 +4,7 @@ import re
 import cv2
 import numpy as np
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
 from src.daily_flow.modules import gift_ui, hotel_entry
@@ -170,9 +170,9 @@ def collect(task, native, journal, read, guard):
             dots = lobby(frame, task)
             if dots is not None:
                 seen = True
-                if dots == previous:
+                if (dots, recoveries()) == previous:
                     return True
-            previous = dots
+            previous = dots, recoveries()
             return False
 
         frame = wait(stable)
@@ -205,8 +205,8 @@ def collect(task, native, journal, read, guard):
 
         def settled(frame):
             nonlocal last
-            before, last = last, target(frame)
-            return last is not None and last == before
+            before, last = last, (target(frame), recoveries())
+            return last[0] is not None and last == before
 
         # 金框一闪一闪，灭的时候有两秒多认不出来。
         frame = wait(settled, 6)

@@ -404,6 +404,25 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(result.returned_home, True)
         self.assertEqual(self.native.calls, [])
 
+    def test_old_picture_while_leaving_cards_restarts_confirmation(self):
+        self.game.remaining = 0
+        capture = self.task.executor.next_frame
+        reads = []
+
+        def next_frame(time_out=6):
+            frame = capture()
+            if self.game.state == 'cards' and ('esc',) in self.native.calls:
+                reads.append(frame)
+            if len(reads) != 2:
+                self.task.executor._last_frame_time += 1
+            return frame
+
+        self.task.executor._last_frame_time = 0
+        self.task.executor.next_frame = next_frame
+        result = self._run(重案回顾阶段='最高已解锁')
+        self.assertTrue(result.returned_home)
+        self.assertEqual(len(reads), 4)
+
     def test_zero_remaining_records_and_returns_world(self):
         self.game.remaining = 0
         result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')

@@ -41,7 +41,7 @@ class HotelFlowTests(unittest.TestCase):
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
-                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None):
+                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
@@ -52,10 +52,17 @@ class HotelFlowTests(unittest.TestCase):
         executor = executor or SimpleNamespace(feature_set=object())
         executor.method = SimpleNamespace(hwnd_window=window)
 
+        class Picture(tuple):
+            shape = (1080, 1920, 3)
+
         def next_frame():
             self.taken.append(now[0])
             self.assertLess(len(self.taken), 9000, '一直没有结束')
-            return next(frames, scene('unknown'))
+            frame = next(frames, scene('unknown'))
+            if stamp:
+                executor._last_frame_time = stamp(frame[0], len(self.taken))
+                return Picture(frame)
+            return frame
         self.logs = []
         task = SimpleNamespace(
             config=config or {}, executor=executor,
@@ -187,7 +194,8 @@ class HotelFlowTests(unittest.TestCase):
             return spec.name == 'sp_auto_settings_simple_hud' and f[0] == 'template'
 
         patches = [
-            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
+            patch.object(hotel, 'FrameGate', return_value=hotel.FrameGate() if stamp else
+                         SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
             patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
@@ -1295,6 +1303,36 @@ class HotelFlowTests(unittest.TestCase):
                                         scene('door',inside,'I'), scene('paid')])
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
+
+    def test_stale_picture_after_checkout_still_completes_the_round(self):
+        special = hotel.hotel_special
+        receipt = hotel.HotelRound()
+        outside = []
+
+        def stamp(page, n):
+            if page == 'register':
+                outside.append(n)
+                if len(outside) == 2:
+                    return n-1
+            return n
+
+        with (patch('src.resolution.normalize_frame', new=tuple),
+              patch.object(special, 'checkout_action', new=lambda f, t: ('退房离店', 'f') if f[0]=='check' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('unknown', (8,8), 'I'), scene('battle'), scene('check', (8,8), 'I'),
+                                        scene('end'), scene('register')], receipt=receipt, stamp=stamp)
+        self.assertEqual(actions, ['combat', 'f', 'hotel_退出退房结算'])
+        self.assertTrue(receipt.complete)
+        self.assertEqual(len(outside), 4)  # 回来一帧、停顿、重新确认两帧
+
+    def test_stale_picture_at_last_check_cancels_checkout(self):
+        special = hotel.hotel_special
+        for stale in (3, 4):
+            with self.subTest(stale=stale), patch('src.resolution.normalize_frame', new=tuple), patch.object(
+                    special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None):
+                _, actions = self.simulate([scene('end')]*(stale+1) + [scene('paid')]*4, count=1,
+                                           stamp=lambda _, n: n-1 if n == stale else n)
+                self.assertEqual(actions, [])
 
     def test_slow_load_on_entry_and_checkout(self):
         special = hotel.hotel_special

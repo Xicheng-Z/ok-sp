@@ -549,6 +549,10 @@ class Player:
                 self.record.receipt(self.strategy, hand['plays']-1, hand['discards'], None)
         self._submitted = self._receipt = self._receipt_frame = None
 
+    def resume_after_pause(self, seconds):
+        # 已提交的牌不重打，回执重新等两帧。
+        self._receipt = self._receipt_frame = None
+
     def new_round(self):
         """换到新回合：清空上一手的点选、决策和回合读数。本程序点了「回合开始」或商店的下一回合，
         以及玩家自己点掉提示后读到新回合，都走这里。已提交的出牌或弃牌不在此清除，由回执处理。"""

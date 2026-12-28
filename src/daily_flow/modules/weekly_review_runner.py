@@ -1502,7 +1502,7 @@ class WeeklyReviewModule:
                     state, _view = classify(capture())
                     if state == WORLD:
                         return True
-                    if (state == previous and state in ESC_NEXT
+                    if (not gate.resumed and state == previous and state in ESC_NEXT
                             and (allowed is None or state in allowed)):
                         guard()
                         native.send_reward_esc(guard)

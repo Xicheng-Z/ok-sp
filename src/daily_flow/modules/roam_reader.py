@@ -1,5 +1,6 @@
 """只处理漫游页可见的满进度任务和亮起的足迹礼盒。"""
 from src.daily import DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_boxes
+from src.daily_flow.reconnect import recoveries
 from src.daily_flow.modules.reward_types import OVERLAY, ROAM, UNKNOWN, Snapshot, Target
 from src.daily_flow.modules.pc_page import _red, page
 from src.daily_flow.modules import roam_paging
@@ -250,8 +251,9 @@ class Arrival:
         if code != SWEPT:
             self.total = None
             return code == ARRIVED
-        if view.payload[0] != self.total:
-            self.total, self.since = view.payload[0], self.clock()
+        total = view.payload[0], recoveries()
+        if total != self.total:
+            self.total, self.since = total, self.clock()
         return self.clock() - self.since >= SETTLED_SECONDS
 
 

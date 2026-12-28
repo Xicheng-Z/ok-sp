@@ -603,20 +603,48 @@ class Estate(Pending, entry.ModuleHarness):
         self.assertNotIn(entry.INCOME, sent)
         self.assertFalse(self.archived())
 
-    def test_reconnect_between_estate_frames_keeps_the_record(self):
+    def reconnect_after_first_frame(self, later):
+        """第二次读地产页时断线。返回日常报告，和核对用的两张画面是断线后的第几张。"""
         from contextvars import copy_context
         from src.daily_flow import reconnect
-        task, driver, _ = self.make([(entry.PAID, None)])
+        task, driver, _ = self.make([(entry.PAID, None)] * 2 + [(later, None)])
         effect = estate.income_effect(task, self.journal, object(), entry.READY)
         self.journal.for_module('estate').begin(ActionPlan('estate', 'income', entry.ESTATE, entry.INCOME, effect))
-        reconnecting = iter((True, False))
+        taken, broken, pairs = [], [], []
+        take, verify = task.executor.next_frame, free_claim.ReviewTask.verify
+
+        def next_frame():
+            taken.append(take())
+            return taken[-1]
 
         def disconnected(frame, task):
-            return driver.screen.index == 1 and next(reconnecting, False)
+            if driver.screen.index != 1 or broken:
+                return False
+            broken.append(len(taken))
+            return True
 
+        def verified(review, reason):
+            if reason:
+                pairs.append([n - broken[0] for n, frame in enumerate(taken, 1) if any(frame is f for f in review.frames)])
+            return verify(review, reason)
+
+        task.next_frame = task.executor.next_frame = next_frame
         with patch.object(free_claim, 'dialog_buttons', new=lambda _: False), \
+                patch.object(free_claim.ReviewTask, 'verify', new=verified), \
                 patch.object(reconnect, 'is_reconnecting', new=disconnected):
             report = copy_context().run(self.daily, estate.EstateModule(), task)
+        self.assertTrue(broken)
+        self.assertNotIn(entry.INCOME, driver.sent)
+        return report, pairs
+
+    def test_reconnect_between_estate_frames_takes_two_new_ones(self):
+        report, pairs = self.reconnect_after_first_frame(entry.PAID)
+        self.assertFalse(report.pending)
+        self.assertTrue(self.archived())
+        self.assertEqual([(len(pair), min(pair) > 0) for pair in pairs], [(2, True)])
+
+    def test_reconnect_then_another_view_keeps_the_record(self):
+        report, pairs = self.reconnect_after_first_frame(entry.READY)
         self.assertTrue(report.pending)
         self.assertFalse(self.archived())
-        self.assertNotIn(entry.INCOME, driver.sent)
+        self.assertEqual(pairs, [])

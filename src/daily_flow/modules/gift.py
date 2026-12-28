@@ -94,6 +94,12 @@ class GiftRun:
         first = read()
         self.task.sleep(.15)
         second = read()
+        if self.gate.resumed:
+            first = second
+            self.task.sleep(.15)
+            second = read()
+            if self.gate.resumed:
+                return None
         self.guard()
         return first if first == second == (page.today, page.left) else None
 

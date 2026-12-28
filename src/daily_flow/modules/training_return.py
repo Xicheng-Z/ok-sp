@@ -120,11 +120,15 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
     previous = None
     for _ in range(48):
         current = sample()
-        if current and current == previous and current[0] in allowed:
+        if not gate.resumed and current and current == previous and current[0] in allowed:
             page, point = current
             if page == 'world' or (page == 'menu' and keep_menu):
                 return page
-            if sample() != current:
+            fresh = sample()
+            if gate.resumed:
+                previous = fresh
+                continue
+            if fresh != current:
                 return None
             if page == 'pin':
                 native.click_client('training_cancel', point, guard)

@@ -44,7 +44,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
 
     def next_image():
         # 一键日常与独立入口共用：记下本帧拒绝分类，标题已确认但读数不全时换成 PARTIAL（#90）。
+        before = reconnect.recoveries()
         view, boxes, logs = read_page()
+        if before != reconnect.recoveries():
+            flow.session.last = None
         return (observe(view, logs) if callable(observe) else view), boxes, logs
 
     action_count = verified_actions = mutating_dispatched = action_seq = 0
