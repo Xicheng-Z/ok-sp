@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime
+from math import radians, tan
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import Mock, create_autospec, patch
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow import reward_budget
+from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.journal_parse import record_kind
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -48,7 +49,7 @@ class _FakeGameCase(TestCase):
                                     result_visible=True, result_confirms=True, result_clicks=0,
                                     result_returns_detail=True, claim_return_esc_works=True,
                                     result_loads=0., loaded_at=0., lost_escapes=0, prompt_shown=False,
-                                    exit_works=False,
+                                    exit_works=False, entry_notice=None,
                                     diag_text='', glow=(960, 300), roof=None, turn_reveals=False,
                                     look_reveals=False, raised_scan_reveals=False,
                                     walking=False, during_walk_f=0, f_exhausts=False)
@@ -88,7 +89,8 @@ class _FakeGameCase(TestCase):
         self.roof = patch.object(runner, '_roof_point', side_effect=lambda frame: self.game.roof)
         self.now = patch.object(runner, 'monotonic', side_effect=lambda: self.clock[0])
         self.load = patch.object(runner, 'loading_percent', side_effect=lambda frame, task: frame.percent)
-        for item in (self.ocr, self.ocr2, self.pc, self.glow, self.roof, self.now, self.load):
+        self.rate = patch.object(runner.turn_rate, 'ready', return_value=False)     # 默认量不出转角，按旧的鼠标单位转
+        for item in (self.ocr, self.ocr2, self.pc, self.glow, self.roof, self.now, self.load, self.rate):
             item.start()
             self.addCleanup(item.stop)
 
@@ -117,7 +119,9 @@ class _FakeGameCase(TestCase):
             self.game.stage = next((name for name, point in runner.STAGE_POINTS.items()
                                     if tuple(point) == tuple(self.native.calls[-1][2])), None)
         elif action == 'weekly_enter' and state == 'detail':
-            self.game.state = 'formation'
+            self.game.state = self.game.entry_notice or 'formation'
+        elif action == 'weekly_entry_cancel' and state in ('poor', 'spent'):
+            self.game.state = 'detail'
         elif action == 'weekly_start_battle' and state == 'formation':
             self.game.state = 'battle'
         elif action == 'weekly_claim_confirm' and state == 'panel':
@@ -292,6 +296,10 @@ class _FakeGameCase(TestCase):
                                  runner.NOTICE_TEXT_REGION: ('可获取奖励次数已达上限，暂无法获取奖励',),
                                  runner.NOTICE_LEFT_REGION: ('退出历练',),
                                  runner.NOTICE_RIGHT_REGION: ('再来一次',)}.get(tuple(region), ()))
+        if state in ('poor', 'spent'):
+            return self._words(*{runner.NOTICE_TEXT_REGION: ('当前精力不足，结束后无法获得奖励，是否开启历练' if state == 'poor' else
+                                                             '可获得奖励次数已满，通过无法获得奖励，是否确认进入？',),
+                                 runner.NOTICE_LEFT_REGION: ('取消',), runner.NOTICE_RIGHT_REGION: ('确认',)}.get(tuple(region), ()))
         if state == 'paused':
             return self._words(*{runner.PAUSE_TITLE_REGION: ('暂停中',),
                                  runner.PAUSE_QUIT_REGION: ('退出战斗',)}.get(tuple(region), ()))
@@ -504,6 +512,31 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(kwargs['wait_reason'], tr.wait_for_clock)
         self.assertEqual(kwargs['resume_wait'], 12)
         self.assertFalse(self.ledger.exhausted(wr.DUNGEONS[1], '最高已解锁'))
+
+    def test_unrewarded_fight_is_not_entered_and_the_daily_goes_on(self):
+        """精力不够或次数已满时游戏会先问一句：点取消，退回大世界，后面的项目照常做。"""
+        for notice, words in (('poor', '精力不够'), ('spent', '次数已满')):
+            with self.subTest(notice=notice):
+                self.setUp()
+                self.game.entry_notice = notice
+                follower = SimpleNamespace(
+                    module_id='training', title='历练', order=35, supports_menu=True, evidence_level=EvidenceLevel.PC_TEST,
+                    run=Mock(return_value=ModuleResult('training', ModuleStatus.COMPLETED, returned_home=True)))
+                with patch.object(runner.combat, 'run_combat') as fight:
+                    report = DailyOrchestrator(self.task, [self.module, follower], self.gateway).run()
+                fight.assert_not_called()
+                follower.run.assert_called_once()
+                weekly = report.modules[0]
+                self.assertIs(weekly.status, ModuleStatus.SKIPPED_NO_WORK)
+                self.assertIn(words, weekly.note)
+                self.assertEqual((weekly.actions, weekly.returned_home, self.game.state), (0, True, 'world'))
+                self.assertEqual(self._clicks()[-2:], ['weekly_enter', 'weekly_entry_cancel'])
+
+    def test_other_window_after_entering_is_not_cancelled(self):
+        self.game.entry_notice = 'leaving'
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_entry_cancel', self._clicks())
 
     def test_combat_exception_after_start_is_uncertain_not_retried(self):
         combat = create_autospec(runner.combat.run_combat, side_effect=RuntimeError('模擬异常'))
@@ -1295,6 +1328,84 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertGreater(self.game.walked, runner.CLAIM_WALK_SECONDS-1)
         self.assertFalse(self.gateway.journal.has_pending())
 
+    def world(self, bearing, rate, **fields):
+        """光点在 bearing 度方向，每个鼠标单位实际转 rate 度。返回结果和转过几次。"""
+        turns, yaw = [], [0.]
+
+        def view(units, guard):
+            guard()
+            self.assertLessEqual(abs(units), 20000)
+            turns.append(units)
+            yaw[0] += units*rate
+
+        def seen(_frame):
+            if self.game.state != 'victory':
+                return None
+            off = (bearing-yaw[0]+180) % 360-180
+            return (round(960+960*tan(radians(off))), 440) if abs(off) < 44 else None
+        self.native.view_turn = view
+        turn = runner.turn_rate.TurnRate()
+        with patch.object(runner.turn_rate, 'TURN', turn), patch.object(runner, '_current_glow', side_effect=seen), \
+                patch.object(runner.turn_rate, 'ready', side_effect=lambda *_: turn.learn(1, rate)):
+            return self._run_claim(prompt_at=2., **fields), len(turns)
+
+    def test_light_is_found_and_faced_at_any_sensitivity(self):
+        """光点在哪个方向、灵敏度多高都一样：最多转一圈就找到，再转一两次就对准。"""
+        for rate in (.0008, .0062, .0261, .08):
+            for bearing in (0, 30, -30, 100, 180, -100, -50):
+                with self.subTest(rate=rate, bearing=bearing):
+                    self.setUp()
+                    result, turns = self.world(bearing, rate)
+                    self.assertIs(result.status, ModuleStatus.COMPLETED)
+                    self.assertLessEqual(turns, (runner.CLAIM_SCAN_STEPS+2)*(3 if rate < .001 else 1))
+                    self.assertFalse([c for c in self.native.calls if c[0] in ('smooth_turn', 'continuous_scan', 'look_up')])
+
+    def test_turning_stops_once_the_arena_is_gone(self):
+        """转到一半换成别的页面，或断线恢复后已经不在场地里：马上停，不再转视角、不抬头、不走也不按键。"""
+        for offline in (False, True):
+            for last, glow in ((1, None), (4, None), (runner.CLAIM_SCAN_STEPS, None), (1, (1500, 440)), (2, (1500, 440))):
+                with self.subTest(offline=offline, last=last, glow=glow):
+                    self.setUp()
+                    turned = []
+
+                    def view(units, guard):
+                        turned.append(units)
+                        if len(turned) == last:
+                            self.game.state = 'offline' if offline else 'elsewhere'
+
+                    def cut(frame, task):
+                        if frame.state != 'offline':
+                            return False
+                        self.game.state = 'elsewhere'       # 恢复以后是一张认不出的页面
+                        return True
+                    self.native.view_turn = view
+                    with (patch.object(runner.turn_rate, 'ready', return_value=True), patch.object(runner, '_current_glow', return_value=glow),
+                          patch.object(reconnect, 'is_reconnecting', side_effect=cut)):
+                        result = self._run_claim(roof=None)
+                    self.assertEqual(len(turned), last)
+                    self.assertIs(result.status, ModuleStatus.UNCONFIRMED if glow else ModuleStatus.UNCERTAIN)
+                    self.assertIn('未能把它稳定对准' if glow else '接近目标时页面变化，停止移动', result.note)
+                    self.assertFalse(self.gateway.journal.has_pending())
+                    self.assertEqual(self.native.calls[-1][:2], ('click', 'weekly_start_battle'))       # 开战以后没有别的输入
+
+    def test_one_unreadable_picture_does_not_end_the_scan(self):
+        real, reads = runner._victory_visible, []
+
+        def seen(task, frame):
+            reads.append(1)
+            return False if len(reads) % 5 == 0 else real(task, frame)
+        with patch.object(runner, '_victory_visible', side_effect=seen):
+            result, _ = self.world(100, .0062)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+
+    def test_light_nowhere_in_a_full_circle(self):
+        self.native.view_turn = lambda units, guard: self.native.calls.append(('view', units))
+        with patch.object(runner.turn_rate, 'ready', return_value=True), patch.object(runner, '_current_glow', return_value=None):
+            result = self._run_claim(roof=None, exit_works=True)
+        self.assertIs(result.returned_home, True)
+        self.assertEqual(len([c for c in self.native.calls if c[0] == 'view']), 2*runner.CLAIM_SCAN_STEPS)   # 平视一圈，抬头再一圈
+        self.assertEqual(self.game.walked, 0)
+
     def test_panel_that_shows_up_late_is_not_taken_for_a_lost_glow(self):
         result, pressed = self.drift(late=3, prompt_at=2.)
         self.assertIs(result.status, ModuleStatus.COMPLETED)
@@ -1741,6 +1852,63 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                     self.assertEqual(self.shared.spent, 0)
                     self.assertEqual(self.shared.remaining, 120)
                     self.assertIsNone(self.shared.balance)
+
+
+@skipIf(tr is None, '需要 NumPy')
+class FarGlowTests(TestCase):
+    """站在场地边上时的小光点。照实机的大小和颜色画：蓝白的「∞」、过曝的白芯、竖光，背后是橙色的墙。"""
+
+    def arena(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), (48, 62, 118), np.uint8)
+        frame[560:] = (52, 50, 62)
+        frame[:, 700:704] = (120, 150, 240)     # 橙色灯柱
+        return frame
+
+    def light(self, frame, x, y, *, half=23, shaft=True, loops=True, core=True):
+        import cv2
+        import numpy as np
+        glow = np.zeros(frame.shape[:2], np.float32)
+        t = np.linspace(0, 2*np.pi, 200)
+        if shaft:
+            cv2.line(glow, (x, y-42), (x, y+34), .5, 3)
+        if loops:
+            pts = np.c_[np.cos(t), .95*np.sin(t)*np.cos(t)]*(half/(1+np.sin(t)**2))[:, None]+(x, y)
+            cv2.polylines(glow, [pts.round().astype(np.int32)], True, .85, 3)
+        if core:
+            cv2.circle(glow, (x, y), max(5, half//3), 1., -1)
+        near, wide = (cv2.GaussianBlur(glow, (0, 0), size)[..., None] for size in (1.2, 7))
+        frame[:] = (frame+np.array((235, 205, 180))*near+np.array((230, 160, 120))*wide).clip(0, 255).astype(np.uint8)  # 游戏里的光是往上叠的
+        return frame
+
+    def test_small_light_is_found_at_every_window_size(self):
+        import cv2
+        for x in (90, 480, 1002, 1840):
+            for half in (20, 23, 30):
+                for width in (1920, 1280, 960):
+                    with self.subTest(x=x, half=half, width=width):
+                        frame = self.light(self.arena(), x, 531, half=half)
+                        small = cv2.resize(frame, (width, width*9//16), interpolation=cv2.INTER_AREA)
+                        point = runner._current_glow(cv2.resize(small, (1920, 1080), interpolation=cv2.INTER_LINEAR))
+                        self.assertIsNotNone(point)
+                        self.assertLessEqual(max(abs(point[0]-x), abs(point[1]-531)), 6)
+
+    def test_other_bright_things_are_not_the_light(self):
+        import cv2
+        empty = self.arena()
+        fire = self.arena()
+        cv2.ellipse(fire, (900, 520), (30, 40), 0, 0, 360, (90, 170, 255), -1)
+        gleam = self.arena()
+        cv2.line(gleam, (860, 600), (960, 600), (250, 240, 235), 3)
+        lamp = self.arena()
+        cv2.circle(lamp, (900, 420), 18, (255, 250, 245), -1)
+        smoke = self.arena()
+        cv2.circle(smoke, (900, 420), 45, (120, 110, 112), -1)
+        for name, frame in (('空场地', empty), ('火', fire), ('地上的反光', gleam), ('圆灯', lamp), ('烟', smoke),
+                            ('只有环没有竖光', self.light(self.arena(), 900, 531, shaft=False)),
+                            ('只有竖光', self.light(self.arena(), 900, 531, loops=False, core=False))):
+            with self.subTest(name):
+                self.assertIsNone(runner._far_glow(frame))
 
 
 class _RoofFragmentedSkyCase(TestCase):

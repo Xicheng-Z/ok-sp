@@ -26,13 +26,15 @@
 """
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 import logging
+from math import atan2, degrees
 import os
 import re
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src.daily_flow import battle_mode
-from src.daily_flow import reward_budget
+from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -83,7 +85,7 @@ STAGE_TITLE_REGION = (1400, 60, 1900, 160)  # 详情页右上「告别与焚毁�
 VICTORY_REGION = (45, 238, 390, 315)   # 击杀 Boss 后左上角「历练完成」
 PROMPT_REGION = (985, 535, 1300, 590)  # 走到光点旁边时 F 键右边的字
 # 打完没领到、要退出副本时看的几处：窗口正文和左右两个按钮、暂停页的标题和「退出战斗」。
-NOTICE_TEXT_REGION = (680, 490, 1240, 565)
+NOTICE_TEXT_REGION = (640, 490, 1280, 565)
 NOTICE_LEFT_REGION, NOTICE_RIGHT_REGION = (680, 610, 900, 672), (1020, 610, 1240, 672)
 PAUSE_TITLE_REGION, PAUSE_QUIT_REGION = (60, 45, 330, 145), (120, 950, 360, 1020)
 PANEL_TITLE_REGION = (450, 250, 760, 335)
@@ -108,6 +110,9 @@ CLAIM_STEER_OFF_AXIS_PX = 55  # 前进中白光仍可见但偏出中轴超过此
 # 扫描必须是小步闭环：实拍 500 单位约 1/24 圈，24 步才覆盖整圈；
 # right_far=1500 的跨步会直接跳漏光球可见区，不能拿它充当“原地一圈”。
 CLAIM_SCAN_TURNS = 28
+# 上面几个按鼠标单位写的数，只对当时的镜头灵敏度成立。量出每单位转多少度以后，改按角度转。
+CLAIM_SCAN_STEP, CLAIM_SCAN_STEPS = 40, 9   # 每次 40 度，9 次一圈；画面横着能看 90 度，每个方向至少看到两次
+CLAIM_OCCLUSION_ANGLE = 12  # 光点被角色挡住时，每次向左让开多少度
 # 光点从边缘进入后需多次收口；实机 21:56 已对到 x=927（距中线仅 33px），
 # 但 12 次预算耗尽被判失败。24 次只增加几秒，覆盖大角度进入后的收口。
 CLAIM_ALIGN_TURNS = 24
@@ -146,6 +151,13 @@ GLOW_EDGE_S_MAX = 90
 GLOW_EDGE_H_MIN = 90
 GLOW_EDGE_H_MAX = 170
 GLOW_LINE_MIN_RUN = 18  # 远处实拍中央竖线约 34px、近处更长；横线/文字达不到
+# 站在场地边上时，光点只有约 46×30，上面的尺寸下限会漏掉它。远处的另外认：先按颜色找出大小合适的亮块，
+# 再要求里面有过曝的白芯、正上方有竖光，并且形状像一个「∞」。
+FAR_GLOW_WIDTH, FAR_GLOW_HEIGHT, FAR_GLOW_AREA = (30, 140), (12, 90), 250
+FAR_GLOW_CORE = 5       # 亮度到 250 的像素至少这么多
+FAR_GLOW_SHAFT = 8      # 正上方 4～22 像素那一小段，比左右两边至少亮这么多
+FAR_GLOW_SHAPE = .55    # 和画出来的「∞」的相似度；实机远处的光点是 .65 以上
+FAR_GLOW_SIZES = 18, 23, 29, 36     # 「∞」半宽多少像素
 ROOF_REGION = (200, 0, 1700, 610)
 ROOF_MIN_AREA = 20000
 # 抬头靠近圆形缺口后，冷色天空会被高亮灯带切成数块。5px 闭运算只能补小裂缝，
@@ -191,6 +203,7 @@ ESC_NEXT = {
 }
 ARENA, PAUSED, LEAVING, FULL = 'arena', 'paused', 'leaving', 'full'  # 打完还在副本里：场地、暂停页、问要不要退出、次数已满
 EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # 场地里没有可点的，按 Esc
+CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
 START_FRAMES = 30
 DEADLINE_SECONDS = 120
@@ -575,8 +588,66 @@ def _roof_point(frame):
     return int(round(centroids[best[1]][0])), int(round(centroids[best[1]][1]))
 
 
+@cache
+def _glow_shape(half):
+    """画一个半宽 half 像素的「∞」：两个环、中间的亮团和一根竖线。"""
+    import cv2
+    import numpy as np
+    k = 8       # 先画大再缩小，边缘才平滑
+    width, height = int(half*1.5)*k, half*k
+    image = np.zeros((2*height+1, 2*width+1), np.float32)
+    t = np.linspace(0, 2*np.pi, 400)
+    loop = np.c_[np.cos(t), .95*np.sin(t)*np.cos(t)]*(half*k/(1+np.sin(t)**2))[:, None]+(width, height)
+    cv2.polylines(image, [loop.round().astype(np.int32)], True, 1., int(half*k*.13))
+    cv2.circle(image, (width, height), int(half*k*.26), 1., -1)
+    cv2.line(image, (width, 0), (width, 2*height), .45, max(1, int(half*k*.05)))
+    image = cv2.GaussianBlur(image, (0, 0), half*k*.07)
+    return cv2.resize(image, (image.shape[1]//k, image.shape[0]//k), interpolation=cv2.INTER_AREA)
+
+
+def _far_glow(frame):
+    """站在场地边上时远处的小光点；近处的由 _glow_point 和 _glow_line 认。"""
+    if getattr(frame, 'dtype', None) is None or tuple(getattr(frame, 'shape', ())[:2]) != (1080, 1920):
+        return None
+    import cv2
+    import numpy as np
+    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    mask = ((value > GLOW_EDGE_V_MIN-5) & (saturation < GLOW_EDGE_S_MAX+5)
+            & (hue >= GLOW_EDGE_H_MIN) & (hue <= GLOW_EDGE_H_MAX)).astype(np.uint8)
+    x0, y0, x1, y1 = GLOW_REGION
+    mask[:y0] = mask[y1:] = 0
+    mask[:, :x0] = 0
+    left, top, right, bottom = GLOW_HUD_EXCLUSION
+    mask[top:bottom, left:right] = 0
+    best = None
+    for x, y, width, height, area in cv2.connectedComponentsWithStats(mask, 8)[2][1:]:
+        if not (FAR_GLOW_WIDTH[0] <= width <= FAR_GLOW_WIDTH[1] and FAR_GLOW_HEIGHT[0] <= height <= FAR_GLOW_HEIGHT[1]
+                and area >= FAR_GLOW_AREA and (value[y:y+height, x:x+width] >= 250).sum() >= FAR_GLOW_CORE):
+            continue
+        shape, cx, cy = max(_shape_at(frame, x+width//2, y+height//2, half) for half in FAR_GLOW_SIZES)
+        above = value[max(0, cy-34):cy-16].astype(int)
+        beside = np.concatenate((above[:, max(0, cx-26):cx-14], above[:, cx+15:cx+27]), axis=1)
+        if shape < FAR_GLOW_SHAPE or not beside.size or above[:, cx-3:cx+4].mean()-beside.mean() < FAR_GLOW_SHAFT:
+            continue
+        best = max(best or (0,), (shape, cx, cy))
+    return best and best[1:]
+
+
+def _shape_at(frame, x, y, half):
+    """(x, y) 附近几个像素内最像「∞」的地方：(相似度, x, y)。只看蓝色通道，橙色的火和墙在里面是暗的。"""
+    import cv2
+    shape = _glow_shape(half)
+    height, width = shape.shape
+    x0, y0 = x-width//2-12, y-height//2-12
+    area = frame[max(0, y0):y0+height+24, max(0, x0):x0+width+24, 0].astype('float32')
+    if x0 < 0 or y0 < 0 or area.shape[0] < height or area.shape[1] < width:
+        return 0., x, y
+    _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(area, shape, cv2.TM_CCOEFF_NORMED))
+    return score, x0+dx+width//2, y0+dy+height//2
+
+
 def _current_glow(frame):
-    """前进中找回白光的当前方位：完整亮核优先，远/半挡时取已验证的中央亮线。"""
+    """前进中找回白光的当前方位：完整亮核优先，远/半挡时取已验证的中央亮线，再远的按小光点认。"""
     point = _glow_point(frame)
     if point is not None:
         return point
@@ -587,7 +658,7 @@ def _current_glow(frame):
         # 对中的真实白光丢掉并开始反向扫视。_glow_line 自身已限定中央带、
         # 低饱和高亮与最小竖向长度；它是见光后的收口依据。
         return line
-    return None
+    return _far_glow(frame)
 
 
 def _recovery_target(frame):
@@ -744,6 +815,20 @@ def _claim_exhausted_notice(task, frame):
 def _reward_prompt(task, frame):
     """F 键旁边写着「领取奖励」：已经站在光点旁边，可以按了。"""
     return _joined(task, frame, PROMPT_REGION).strip('|丨｜') == '领取奖励'
+
+
+READY, POOR, SPENT = 'ready', 'poor', 'spent'      # 点「进入历练」以后：编队页、精力不足的提示、次数已满的提示
+UNREWARDED = {POOR: f'当前精力不够 {CLAIM_COST}，打了也领不到奖励', SPENT: '游戏提示本周可获得奖励次数已满'}
+
+
+def _entry_page(task, frame):
+    """点「进入历练」以后出来的是哪一页。领不到奖励时，游戏会先问一句要不要打。"""
+    if _formation_ready(task, frame):
+        return READY
+    if _joined(task, frame, NOTICE_LEFT_REGION) != '取消':
+        return UNKNOWN
+    said = _compact_text(_joined(task, frame, NOTICE_TEXT_REGION))
+    return POOR if '精力不足' in said and '无法获得奖励' in said else SPENT if '奖励次数已满' in said else UNKNOWN
 
 
 def _exit_page(task, frame):
@@ -927,7 +1012,52 @@ class WeeklyReviewModule:
                 return _eternal_glow_point(image)
             return _current_glow(image)
 
+        def scene():
+            """量转角用的新画面；不在打完的场地里时为 None。"""
+            frame = capture()
+            return frame if _victory_visible(task, frame) else None
+
+        def on_field():
+            """转视角前后都要看清还在打完的场地里。偶尔一张读不清就再看两张，这期间什么也不按；还是认不出返回 None。"""
+            for look in range(CLAIM_LOOKS):
+                if look:
+                    task.sleep(.12)
+                if (frame := scene()) is not None:
+                    return frame
+
+        def still_there():
+            """断线恢复或弹出别的页面后，不再找光点，也不抬头。"""
+            if (frame := on_field()) is None:
+                raise RuntimeError('接近目标时页面变化，停止移动')
+            return frame
+
+        measured = turn_rate.ready(native, scene, guard, task.sleep)
+
+        def swing(angle):
+            """站着把视角横着转 angle 度，右正左负，等它转完。"""
+            units = turn_rate.TURN.units(angle)
+            while units:
+                part = max(-20000, min(20000, units))
+                native.view_turn(part, guard)
+                units -= part
+                task.sleep(.07 if units else turn_rate.SETTLE)
+
+        def shift(units, angle):
+            """量过就按角度转准，没量出来才按旧的鼠标单位转。不在场地里就不转，返回 False。"""
+            if on_field() is None:
+                return False
+            swing(angle) if measured else native.weekly_scan_turn(guard, units)
+            return True
+
         def scan(locate, remaining):
+            if measured:
+                still_there()
+                for _ in range(CLAIM_SCAN_STEPS):
+                    swing(CLAIM_SCAN_STEP)
+                    for _ in range(2):
+                        if (found := locate(still_there())) is not None:
+                            return found
+                return None
             while remaining > 0:
                 progress = {}
                 with release_on_reconnect():
@@ -993,16 +1123,18 @@ class WeeklyReviewModule:
                     # 视界外。用户提示并实测：向左两段即可从角色旁滑开看见球。
                     for _ in range(CLAIM_OCCLUSION_STEPS):
                         guard()
-                        native.weekly_scan_turn(guard, -CLAIM_OCCLUSION_STEP_UNITS)
+                        if not shift(-CLAIM_OCCLUSION_STEP_UNITS, -CLAIM_OCCLUSION_ANGLE):
+                            return False
                         task.sleep(.12)
                         glow_now = wait_glow(1.0)
                         if glow_now is not None:
                             break
                     if glow_now is None:
                         # 不是角色遮挡：保留原地朝右找一圈的兜底；找到后继续收口。
-                        for _ in range(CLAIM_SCAN_TURNS):
+                        for _ in range(CLAIM_SCAN_STEPS if measured else CLAIM_SCAN_TURNS):
                             guard()
-                            native.weekly_scan_turn(guard)
+                            if not shift(600, CLAIM_SCAN_STEP):
+                                return False
                             task.sleep(.18)
                             glow_now = wait_glow(1.0)
                             if glow_now is not None:
@@ -1018,7 +1150,8 @@ class WeeklyReviewModule:
                     units = 20 if dx > 0 else -20
                 units = max(-CLAIM_AIM_MAX_UNITS, min(CLAIM_AIM_MAX_UNITS, units))
                 guard()
-                native.weekly_scan_turn(guard, units)
+                if not shift(units, degrees(atan2(dx, turn_rate.FOCAL))):
+                    return False
                 task.sleep(.12)
             # 最后一步转到中线时循环恰好用完，不能把这一帧已对中的结果丢掉；
             # 实机 19:21 就是最后一步已经居中却按超时失败退出。
@@ -1081,7 +1214,7 @@ class WeeklyReviewModule:
         if glow is None:
             # 整圈都没看到白光（距离太远）：抬头找屋顶圆形缺口。
             # 屋顶候选不能短路白光扫描；先看白光，抬头后再复核一次白光。
-            guard()
+            still_there()
             native.weekly_look_up(guard)
             task.sleep(.25)
             target = _recovery_target(capture())
@@ -1796,8 +1929,15 @@ class WeeklyReviewModule:
                                     home=False)
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)
-            if _wait_for(task, lambda: _formation_ready(task, capture()),
-                         lambda value: value is True, limit=WAIT_FRAMES) is not True:
+            entered = _wait_for(task, lambda: _entry_page(task, capture()), lambda value: value != UNKNOWN, limit=WAIT_FRAMES)
+            if entered in UNREWARDED:
+                guard()
+                native.click_client('weekly_entry_cancel', CANCEL_POINT, guard)
+                home = escape_to_world()
+                return self._result(ModuleStatus.SKIPPED_NO_WORK if home else ModuleStatus.NOT_RETURNED,
+                                    f'{UNREWARDED[entered]}，没有进去打，' + ('已回到大世界。' if home else '未确认回到大世界。'),
+                                    home=home)
+            if entered != READY:
                 return self._result(ModuleStatus.FAILED,
                                     '点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。',
                                     home=False)
