@@ -81,6 +81,63 @@ class FreeSouvenirTests(TestCase):
             self.frame[270:403, x:x+9] = 235
         self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
 
+    def test_dimming_blue_keeps_the_green_limit_on_souvenir_paper(self):
+        self.frame[55:75, 130:143] = (231, 250, 255)
+        self.frame[530:630, 865:1065] = (200, 150, 200)
+        self.frame[:, :, 0] = self.frame[:, :, 0] * .85
+        self.assertIsNone(self.read())
+        self.frame[530:630, 865:1065] = (150, 200, 200)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+
+    def test_dimming_red_cannot_make_a_faint_souvenir_edge_pass(self):
+        self.select()
+        self.frame[55:75, 130:143] = (231, 250, 216)
+        self.frame[270:403, 338:347] = (170, 200, 190)
+        self.assertIsNone(self.read())
+
+    def test_dim_souvenir_needs_all_three_sheets(self):
+        self.frame[55:75, 130:143] = 245
+        self.frame = (self.frame * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+        self.frame[530:630, 865:1065] = 75
+        self.assertIsNone(self.read())
+
+    def test_dim_souvenir_still_needs_one_selected_slot(self):
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[:910] = (self.frame[:910] * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('确认纪念品', special.CHOICE_CONFIRM))
+        self.frame[270:403, 784:793] = 164
+        self.assertIsNone(self.read())
+
+    def test_dim_or_cool_gold_needs_the_key_picture_and_clear_cost(self):
+        import cv2
+        from src.daily_flow.key_vision import _f_key
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[960:1016,1580:1848] = (201, 228, 240)
+        cap = cv2.resize(_f_key(), None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+        h, w = cap.shape[:2]
+        self.frame[973:973+h,1675:1675+w] = cap
+        for scale in (.7, (1.08, 1., .92)):
+            with self.subTest(scale=scale):
+                frame = np.clip(self.frame * scale, 0, 255).astype(np.uint8)
+                self.assertTrue(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 100
+                if scale == .7:
+                    self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 155
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 0
+                frame[1008, 1610] = 35
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[1008, 1610] = frame[1008, 1611]
+                frame[972:1005, 1580:1670] = 224
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[972:1005, 1580:1670] = frame[972:1005, 1764:1765]
+                frame[976:1000,1679:1699] = 28
+                self.assertFalse(special.gold_confirm(frame, self.task))
+
     def select(self):
         for x in (338,654):
             self.frame[270:403, x:x+9] = 235
@@ -154,9 +211,19 @@ class FreeSouvenirTests(TestCase):
             (570,864,1390,990):('食肉者狂欢和减脂沙拉,您的选择是?',),
             (1280,488,1710,554):('食肉者狂欢',),(1280,555,1710,630):('减脂沙拉',)})
         read = lambda room: special.phone_dialogue(self.frame,self.task,room)
-        self.assertEqual(read((7,8))[1],(960,1004))
-        self.labels[1000,400,1820,878] = ('食肉者狂欢','减脂沙拉')
-        self.assertEqual(read((7,8))[1],(1430,521))
+        area = 1000,400,1820,878
+        for mark in ((), ('C',), ('米',), ('一',), ('(',)):
+            with self.subTest(mark=mark):
+                self.labels[area] = mark
+                self.assertEqual(read((7,8)), ('电话对白·显示套餐选项', (960,1004)))
+                self.labels[area] = ('食肉者狂欢','减脂沙拉') + mark
+                self.assertEqual(read((7,8)), ('电话对白·食肉者狂欢', (1430,521)))
+        for rows in (('其他',), ('甲','乙'), ('食肉者狂欢',), ('食肉者狂欢','减脂沙拉','60'),
+                     ('食肉者狂欢','减脂沙拉','甲','乙')):
+            self.labels[area] = rows
+            self.assertIsNone(read((7,8)), rows)
+        self.labels[area] = ('C','食','肉者狂欢','減脂沙拉')
+        self.assertEqual(read((7,8)), ('电话对白·食肉者狂欢', (1430,521)))
         self.assertIsNone(read((6,8)))
         self.labels[1280,488,1710,554] = ('食肉者狂欢','60')
         self.assertIsNone(read((7,8)))

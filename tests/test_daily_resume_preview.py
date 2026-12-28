@@ -356,6 +356,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
 
     def test_desk_keeps_375_presets_button_adds_resume_preview_and_blocks_while_busy(self):
         from ok import og
+        from ok.core.events import communicate
         from ok.ui.qt.kit import Dialog
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -379,6 +380,8 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
 
         page = TasksPage()
         self.addCleanup(page.deleteLater)
+        self.addCleanup(self.assertNotIn, page._on_task_event, communicate.task._subscribers)
+        self.addCleanup(page.dispose)
         desk = page.desk
         self.assertIsNotNone(desk)
         # 保留 #375 日常方案按钮，同时新增恢复预览按钮；启动/打开不自动开跑

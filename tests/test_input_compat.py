@@ -31,7 +31,7 @@ class ChildInputTests(unittest.TestCase):
 
     def test_unsupported_actions_refused_before_guard_or_command(self):
         guard = Mock()
-        for keys, seconds, callback in ((('1',), .06, None), (('f',), 2.2, guard)):
+        for keys, seconds, callback in ((('1',), .06, None), (('f',), 2.2, None), (('f',), 2.1, guard)):
             with self.subTest(keys=keys), self.assertRaisesRegex(RuntimeError, '不支持的操作'):
                 self.driver.activity_keys(keys, seconds, guard, callback)
             guard.assert_not_called()

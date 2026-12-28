@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 from src.daily import Word, words_from_boxes
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.template_match import Feature, unique_hit, valid_point
 from src.daily_flow.modules.reward_types import (
@@ -134,7 +135,6 @@ class NativeRewardDriver:
 
 class NativeReader:
     def __init__(self, task, driver, profile, mode, *, page_reader=None):
-        from src.daily_flow.frame_gate import FrameGate
         self.task, self.driver, self.profile, self.mode = task, driver, profile, mode
         self.gate = FrameGate()
         self.stamp = self.frame = None
@@ -145,14 +145,16 @@ class NativeReader:
         native = self.driver.native
         native.check()
         # 待核验时直接向框架取帧，避免任务取帧时自动点击「模式切换」弹窗。
-        frame = self.task.executor.next_frame() if exit_page else self.task.next_frame()
-        # A real path needs a reviewed source timestamp, not an object-only fallback.
-        stamp = getattr(self.task.executor, '_last_frame_time', None)
-        if (not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp <= 0
-                or (self.stamp is not None and stamp <= self.stamp)):
-            raise RuntimeError('无独立新帧证据')
-        frame = self.gate.accept(frame, self.task.executor, client_size=native.size)
-        self.stamp, self.frame = stamp, frame
+        def capture():
+            raw = self.task.executor.next_frame() if exit_page else self.task.next_frame()
+            stamp = getattr(self.task.executor, '_last_frame_time', None)
+            if (not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp <= 0
+                    or (self.stamp is not None and stamp <= self.stamp)):
+                raise RuntimeError('无独立新帧证据')
+            self.stamp = stamp
+            return raw
+
+        self.frame = frame = read_frame(self.gate, self.task, native, self.driver.guard, capture=capture)
         from src.resolution import supported_size
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size) or
                 abs(frame.shape[1]/frame.shape[0] - 16/9) >= .045 or

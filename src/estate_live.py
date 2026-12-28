@@ -1,5 +1,6 @@
 """向已确认的 Windows 游戏客户区派发前台输入。"""
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow import click_policy
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
-from src.daily_flow.player_input import take_f10
+from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -277,8 +278,8 @@ def refresh_binding(capture):
 
 def _check_f10():
     from ok import og
-    tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
-    if tapped or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    if stopped_by_f10(task) or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
         raise hard_stop('按下 F10，停止本次前台操作')
 
 
@@ -565,7 +566,7 @@ class LiveInput(PynputInteraction):
         """正在做一次输入，或有键、鼠标键按着（自己按的、玩家按的都算）。这时不插进别的输入，画面先交还正在做的事。"""
         return self.acting or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE)
 
-    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
+    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08, ours=None):
         if self.is_background and win32gui.GetForegroundWindow() != self.target:
             self.check()
             return False
@@ -574,7 +575,7 @@ class LiveInput(PynputInteraction):
             self.check()
             if waited and guard is not None:
                 guard()
-            held = self._any_input_held()
+            held = self._any_input_held() if ours is None else self._any_input_held(ours)
             if not held:
                 return waited
             if attempt < retries:
@@ -717,7 +718,7 @@ class LiveInput(PynputInteraction):
         return 'turned'
 
     @one_action
-    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS):
+    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS, progress=None):
         """原地连续转一整圈找白光；取帧/识别在调用线程，鼠标在独立线程同步连续走。
 
         旧实机 helper 的做法：一次 RIGHTDOWN 后按时钟配速连续发相对位移，直到
@@ -748,7 +749,9 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('周本连续扫描鼠标未到起点，未调整视角')
         guard()
         stop_event = threading.Event()
-        state = {'moved': 0}
+        # 重连中断取帧时，调用方也能在松开右键后读到实际转过的距离。
+        state = {} if progress is None else progress
+        state['moved'] = 0
         worker_error = [None]
 
         def rotate():
@@ -762,7 +765,7 @@ class LiveInput(PynputInteraction):
                 worker_error[0] = exc
                 stop_event.set()
 
-        rotator = threading.Thread(target=rotate, name='ok-sp-weekly-smooth-scan', daemon=True)
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), name='ok-sp-weekly-smooth-scan', daemon=True)
         rotator.start()
         point = None
         observer_error = None

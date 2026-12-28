@@ -3,9 +3,9 @@
 只认当前这一页：标题「商店」、右上角余额、各行的牌名和价格。名字不在旅馆资料里、已售罄或买不起的都不碰。
 任何一步认不准就离开，由旅馆流程直接去下一扇门。右上角余额旁的「+」不在任何点击位置里。"""
 from dataclasses import dataclass
-from time import monotonic
 from unicodedata import normalize
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.modules import hotel_policy, hotel_strategy
 from src.daily_flow.modules.hotel_catalog import exact_item
 
@@ -111,7 +111,7 @@ def ranked(items, task):
         getattr(task, '_hotel_team', None), preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
         picked_tags=getattr(task, '_hotel_picked_tags', ()))
     wish = [name for kind in KINDS for name in hotel_policy.priorities(task, kind)]
-    groups = [wish, *hotel_policy.groups(mode, track)]
+    groups = [wish, *hotel_policy.groups(mode, track, profile.active)]
     keyed = []
     for item in items:
         score = _score(item, profile)

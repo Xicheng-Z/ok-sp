@@ -535,6 +535,33 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
     def _journal(self):
         return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
 
+    def test_goal_checkpoint_names_the_choice_before_entry_and_afterwards(self):
+        from src.daily_flow.modules import daily_training as daily, training_goal as goal, training_run as tr
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '自动历练': True, goal.GOAL: True, tr.ALLOW: True})
+        store = CheckpointStore(self.tmp / 'daily-resume.json')
+        titles = []
+
+        def train(*args, target, receipt, **kwargs):
+            titles.append(store.load().items[0].title)
+            receipt.verified = receipt.submitted = receipt.exited = True
+            return '已核验'
+
+        def prepare(*args):
+            task._daily_simple_confirmed = True
+
+        with patch.object(task, 'prepare_daily', prepare), patch.object(daily.battle_mode, 'available', return_value=True), \
+                patch.object(goal, 'choose', return_value='纯化实验'), patch.object(tr, 'run_training', train), \
+                patch.object(daily, '_back_in_world', return_value=True):
+            task.run()
+        saved = store.load()
+        preview = preview_resume(saved, current_cycle_key=saved.cycle_key, current_account_digest=saved.account_digest,
+                                 current_config_digest=saved.config_digest, journal=self._journal())
+        self.assertEqual(titles, ['历练 · 按培养目标 · 纯化实验'])
+        self.assertEqual(preview.done[0].title, titles[0])
+        self.assertEqual(task.daily_report.modules[0].title, titles[0])
+        self.assertIn('纯化实验', daily_order.progress(task)['自动历练'][1])
+
     def test_daily_gifts_use_only_their_own_purchase_limit_and_reserve(self):
         from src.daily_flow.modules import gift, gift_plan as rules, gift_ui as ui
 
@@ -597,7 +624,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(CombatTask, 'ActionJournal', self._journal))
         self.enterContext(patch.object(reward, 'popup', lambda frame, task: 'energy' in frame))
         self.enterContext(patch.object(reward, '_text', lambda frame, task, box: frame.get(box, '')))
-        self.enterContext(patch.object(reward, 'energy', lambda frame, task: 180 if 'energy' in frame else None))
+        self.enterContext(patch.object(reward, 'energy', lambda frame, task: reward.parse_balance(frame.get('energy', ''))))
         hotel.sleep = MagicMock()
         clicks, costs = [], []
 
@@ -663,8 +690,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         def first(extra):
             extras.notify_started(extra)
-            ready = coffee.Reward('ready', 100, 20, (1298, 990), 0)
-            paid = coffee.Reward('paid', 80, 0, None, 20000)
+            ready = coffee.Reward('ready', 100, 300, 20, (1298, 990), 0)
+            paid = coffee.Reward('paid', 80, 300, 0, None, 20000)
             read = MagicMock(side_effect=[ready]*3 + [paid]*2)
             coffee.claim_once(extra, native, lease, self._journal(), read, task.check_runtime, 20)
             extra.outcome = ending(Kind.FINISHED)
@@ -673,7 +700,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             raise FinishedException()
 
         def second(extra):
-            paid = vine.Reward('paid', '竞秘胜利', 70, shares=2)
+            paid = vine.Reward('paid', '竞秘胜利', 70, 300, shares=2)
             read = MagicMock(side_effect=[preview(3)]*3 + [preview(2)]*2 + [paid]*2)
             vine.claim_once(extra, native, lease, self._journal().for_module('vine'),
                             read, task.check_runtime, 15)
@@ -790,6 +817,35 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 self.assertEqual(saved.order, ('extra_coffee',))
                 self.assertNotEqual(saved.items[0].state, 'done')
 
+    def test_old_estate_record_remains_in_window_and_summary_after_all_selected_items_finish(self):
+        from src.overview import Overview
+        from src.tasks import DailyUnifiedTask as mod
+        from tests.test_daily_extras import Extra, IDLE, HOTEL, ending
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '邮件': True, IDLE: True, HOTEL: True})
+        estate = self._journal().for_module('estate')
+        estate.begin_estate('当前可领取')
+        raw = estate.path.read_bytes()
+        calls = []
+        task.executor.onetime_tasks = [Extra(key, calls, ending(Kind.FINISHED)) for key in (IDLE, HOTEL)]
+        mail = _ScriptModule('mail', '邮件', '邮件', 30, lambda *_: _ok_result('mail', '邮件'))
+        with patch.object(task, 'build_modules', return_value=[mail]):
+            task.run()
+        self.assertEqual(calls, [IDLE, HOTEL])
+        self.assertIn('结果待核验', task.info['任务结果'])
+        self.assertIn('城市地产', task.info['结论'])
+        result = mod.og.my_app.ready.emit.call_args.args[1]
+        view = Overview()
+        self.addCleanup(view.deleteLater)
+        view.pending_journal = self._journal()
+        view.resume_store = CheckpointStore(self.tmp / 'daily-resume.json')
+        view.show_observation(result)
+        text = view.toPlainText()
+        for part in ('分项待核记录 1 笔', 'estate:income', '只锁定城市地产', IDLE, HOTEL):
+            self.assertIn(part, text)
+        self.assertNotIn('前面停下了', text)
+        self.assertEqual(estate.path.read_bytes(), raw)
+
     def test_first_extra_covers_task_disabled_f10_pending_and_preexisting_pending_protection(self):
         """仅勾选追加任务全场景补齐：开跑前待核保旧断点、TaskDisabledException、F10、待核落盘与待核+中断及 #484 重启防清零。"""
         from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -813,7 +869,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         vine_ran = [0]
 
         class VineTask:
-            config = {'领取次数': 0}
+            config = {'领取次数': 1}
+            will_claim = ActivityTask.VineTask.will_claim
 
             def run(self):
                 vine_ran[0] += 1
@@ -823,7 +880,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(task, 'build_modules', return_value=[]))
         self.enterContext(patch.object(ActivityTask, 'ActionJournal', self._journal))
 
-        # 1. 开跑前已有咖啡待核记录 -> assert_clear 在 notify_started 前拦下，不激活、不覆盖旧断点、不删原待核记录
+        # 1. 咖啡和红藤都要花行程。开跑前已有咖啡待核记录，两项都不激活，不覆盖旧断点。
         coffee_plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '咖啡领奖待核', mutating=True)
         pre_journal = self._journal().for_module('coffee')
         pre_journal.begin(coffee_plan)
@@ -836,6 +893,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual(vine_ran[0], 0)
         self.assertEqual(path.read_bytes(), seed_bytes)
         self.assertEqual(pre_journal.path.read_bytes(), pre_pending_bytes)
+        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 咖啡工坊'])
+        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 红藤秘弈'])
         pre_journal.path.unlink()
 
         # 2. 取得租约并核验消费 10/40 后抛 TaskDisabledException -> 落盘已用 10/剩 30、stop_reason=task_disabled、不为 done
@@ -1034,7 +1093,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 self.assertIsNotNone(t.shared_budget)
                 self.assertTrue(t.shared_budget.energy.begin('e-1', 30, balance=120, authorized=30))
                 self.assertTrue(t.shared_budget.energy.confirm('e-1', balance=90, verified=True))
-                return _ok_result('estate', '城市地产', note=r'OCR原文=账号A UID 9988 C:\secret\frame.png')
+                return _ok_result('estate', '城市地产', note=r'OCR原文=账号A UID 9988776655 C:\secret\frame.png')
 
             mods_pos = [
                 _ScriptModule('estate', '城市地产', '城市地产', 10, estate_with_budget),
@@ -1046,7 +1105,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 task.run()
             self.assertTrue(cp_path.is_file())
             raw_text = cp_path.read_text(encoding='utf-8')
-            for leaked in ('账号A', '9988', 'frame.png', self.tmp.name):
+            # 用十位数。短的数字会偶尔撞上随机的运行编号。
+            for leaked in ('账号A', '9988776655', 'frame.png', self.tmp.name):
                 self.assertNotIn(leaked, raw_text)
             cp1 = CheckpointStore(cp_path).load()
             self.assertEqual({i.module_id: i.state for i in cp1.items}, {'estate': 'done', 'mail': 'failed'})
@@ -1447,7 +1507,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             try:
                 rep = DailyReport.create()
                 rep.modules.append(
-                    _ok_result('estate', '城市地产', note=r'OCR原文=测试账号 UID 776655 C:\Users\demo\secret.png')
+                    _ok_result('estate', '城市地产', note=r'OCR原文=测试账号 UID 7766554433 C:\Users\demo\secret.png')
                 )
                 rep.finish('partial')
                 self.assertTrue(rec.on_progress(rep, activated=True))
@@ -1458,7 +1518,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             cp_file = rdialog.checkpoint_path_for(daily)
             self.assertTrue(cp_file.is_file())
             raw_saved = cp_file.read_text(encoding='utf-8')
-            for leaked in ('测试账号', '776655', 'secret.png', self.tmp.name, '礼物不够就去买'):
+            for leaked in ('测试账号', '7766554433', 'secret.png', self.tmp.name, '礼物不够就去买'):
                 self.assertNotIn(leaked, raw_saved)
 
             # 2. 模拟重启：重新构建真实任务并重新 load_config()，配置未变 -> 两端摘要一致、预览可识别可继续项

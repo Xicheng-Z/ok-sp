@@ -281,7 +281,6 @@ EVENT_DIALOGUE_ADVANCE = (960, 1004)
 _EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
 _EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
-_EVENT_OPTION_NOISE = frozenset({'', '米', 'F', 'ESC', 'esc'})
 _EVENT_PRICE_ONLY_RE = None
 
 
@@ -291,7 +290,8 @@ def _is_price_or_noise_option(text: str) -> bool:
     if _EVENT_PRICE_ONLY_RE is None:
         _EVENT_PRICE_ONLY_RE = re.compile(r'^[0-9０-９xX×/+\-.,，。·:\s]+$')
     clean = text.strip()
-    if clean in _EVENT_OPTION_NOISE:
+    # 碎字拼成行后再判断，单个字可能是对白上方的花纹。
+    if len(clean) <= 1 or clean in ('ESC', 'esc'):
         return True
     if _EVENT_PRICE_ONLY_RE.fullmatch(clean):
         return True
@@ -419,10 +419,14 @@ def phone_dialogue(frame, task, room, *, begun=False):
 
     # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。
     if speaker == '地狱厨神' and '食肉者狂欢' in line and '减脂沙拉' in line and '您的选择是' in line:
-        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878)).replace('減', '减')
-        if rows in ('', '米'):
+        words = [w.replace('減', '减') for w in _read(frame, task, 1000, 400, 1820, 878)]
+        rows = ''.join(words)
+        if len(rows) <= 1:
             return '电话对白·显示套餐选项', advance
-        if rows == '食肉者狂欢减脂沙拉':
+        # 金线花纹会读成不同的字。两份套餐之外只容许多出一个独立的字。
+        menu = '食肉者狂欢减脂沙拉'
+        if rows == menu or any(len(word) == 1 and ''.join(words[:i] + words[i+1:]) == menu
+                               for i, word in enumerate(words)):
             first = ''.join(_read(frame, task, 1280, 488, 1710, 554))
             second = ''.join(_read(frame, task, 1280, 555, 1710, 630)).replace('減', '减')
             if (first, second) == ('食肉者狂欢', '减脂沙拉'):
@@ -484,25 +488,64 @@ def phone_dialogue(frame, task, room, *, begun=False):
     return None
 
 
+def choice_scale(frame):
+    """用左上标题的亮字估计三通道的白点。字和底分不开时沿用原亮度。"""
+    import numpy as np
+    x, y, r, b = ROOM_TITLE
+    title = frame[y:b, x:r, :3]
+    dark, white = np.percentile(title, (50, 99), axis=(0, 1))
+    # 同一处字迹的三个通道都要亮，不能把几块不同的颜色拼成白字。
+    if np.percentile(title.min(axis=2), 99) < 160 or (white-dark).min() < 120:
+        return np.ones(3)
+    # 界面白字偏暖。缩到 1280 再放大，红通道可能只剩 246，只补明显偏暗的通道。
+    scale = white / (231, 250, 255)
+    scale[scale >= .96] = 1
+    return scale
+
+
+def choice_light(pixels, scale):
+    """先按标题白字分别还原各通道，再取每个像素最暗的通道。"""
+    return (pixels / scale).min(axis=2)
+
+
+def choice_key(frame, x, scale):
+    # 数字本就看得清时不再提亮，否则选中后的流光会被算进数字。
+    pixels = frame[774:804, x-24:x+24, :3]
+    key = pixels.min(axis=2)
+    return choice_light(pixels, scale) if (key > 120).sum() < 55 else key
+
+
 def gold_confirm(frame, task) -> bool:
     """右下角亮着的金色「F 确认」，费用栏是空的。单独一个 F 读字常漏掉，画面不动就一直漏，这时认键帽图案。"""
     label = ''.join(_read(frame, task, *CHOICE_LABEL))
     # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
     if label != 'F确认' and not (label == '确认' and button_key(frame)):
         return False
-    for x, r in ((1580, 1670), (1764, 1848)):
-        part = frame[972:1005, x:r, :3]
-        b, g, r_ = part.mean(axis=(0, 1))
-        if g <= 170 or r_ <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-            return False
-    # 悬停时局部金色会变白，落点周围应仍为连续亮底。
-    x, y = CHOICE_CONFIRM
-    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
-        return False
     key = frame[976:1000, 1677:1703, :3].min(axis=2)
     # 费用栏实录为空暗底，额外图标或 OCR 漏掉的价格也阻止确认。
     x, y, r, b = CHOICE_COST
-    return .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120
+    cost = frame[y:b, x:r, :3]
+    if not .50 < (key < 98).mean() < .90 or cost.max() >= 120:
+        return False
+
+    def lit(scale):
+        for x, r in ((1580, 1670), (1764, 1848)):
+            wing = frame[972:1005, x:r, :3]
+            if wing[:, :, 2].mean() <= wing[:, :, 0].mean():
+                return False
+            part = (wing / scale).clip(max=255)
+            blue, green, red = part.mean(axis=(0, 1))
+            if green <= 170 or red <= blue + 8 or (part.max(axis=2) < 150).sum() >= 20:
+                return False
+        # 悬停时局部金色会变白，落点周围应仍为连续亮底。
+        x, y = CHOICE_CONFIRM
+        return (frame[y-5:y+6, x-6:x+7, :3] / scale).min() >= 150
+
+    if lit(1):
+        return True
+    # 只有键帽图案也吻合时才按标题校色，费用栏在校色前后都必须是暗底。
+    scale = choice_scale(frame)
+    return (label == '确认' or button_key(frame)) and (cost / scale).max() < 120 and lit(scale)
 
 
 def choice_button(frame, task, kind: str) -> str | None:
@@ -540,14 +583,12 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
             or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
         return None
 
-    def light(x, y, r, b):
-        return frame[y:b, x:r, :3].min(axis=2)
-
     # 三列说明纸面和键帽都已就位，排除进场和单卡飞出动画。
+    scale = choice_scale(frame)
     for x, _ in SOUVENIR_CENTERS:
-        key = light(x-24, 774, x+24, 804)
+        key = choice_key(frame, x, scale)
         if (not 55 <= (key > 120).sum() <= 340 or (key < 75).mean() < .20
-                or (light(x-100, 530, x+100, 630) > 165).mean() < .60):
+                or (choice_light(frame[530:630, x-100:x+100, :3], scale) > 165).mean() < .60):
             return None
     if ''.join(_read(frame, task, 1345, 29, 1479, 87)) != '查看纪念品':
         return None
@@ -585,7 +626,7 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
 
     # 金色稀有度本身也会亮边，不能单看卡面颜色；同时核对按钮能否确认。
     def lit_edge(x, r):
-        edge = light(x, 270, r, 403)
+        edge = choice_light(frame[270:403, x:r, :3], scale)
         # 细白光在缩放后只剩几列。核对沿纵向延伸的高光，排除局部金纹。
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))
@@ -599,21 +640,37 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
     return None
 
 
-def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「保留进度」。"""
+def pause_texts(frame, task):
+    """各项分开看。只读出一项也要停按 Esc，点击仍须同帧读全四项。"""
     shape = getattr(frame, 'shape', ())
     if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
             or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+        yield False
+        return
+    yield '暂停中' in ''.join(_read(frame, task, 40, 40, 380, 160))
+    yield ''.join(_read(frame, task, 100, 770, 360, 845)) == '继续'
+    yield ''.join(_read(frame, task, 100, 855, 360, 935)) == '保留进度'
+    yield ''.join(_read(frame, task, 100, 945, 360, 1020)) == '退出战斗'
+
+
+def pause_cover(frame, task):
+    """只用已有的标题和底部提示区域判断遮挡，不据此点按钮。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return ''
+    areas = ROOM_TITLE, BATTLE_TITLE, MODAL_TITLE, SUMMARY_TITLE, (560, 840, 1360, 1060)
+    text = ' '.join(''.join(_read(frame, task, *area)) for area in areas)
+    if any(word in text for word in ('教程', '教学', '战斗方式')):
+        return '教学提示'
+    if '解锁' in text:
+        return '解锁提示'
+    if '已获得' in text or _dismiss_hint(text):
+        return '奖励展示'
+    return ''
+
+
+def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    if all(pause_texts(frame, task)):
         return '保留进度', (210, 898)
-    return None
 
 
 def pause_elsewhere(frame, task):
@@ -641,20 +698,8 @@ def abort_summary_exit(frame, task):
 
 
 def pause_quit_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「退出战斗」。"""
-    shape = getattr(frame, 'shape', ())
-    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
-            or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+    if all(pause_texts(frame, task)):
         return '退出战斗', (210, 987)
-    return None
 
 
 def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:

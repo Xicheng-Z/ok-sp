@@ -569,6 +569,7 @@ class RealShopTests(shops.NewGameCase):
             with patch.object(vine_shop, '_offer', lambda *a: pending[0] if pending and not a[3] else None), \
                     patch.object(vine_shop, '_refusal_texts', lambda *a: set()), \
                     patch.object(vine_shop, '_full_notice', lambda *a: False), \
+                    patch.object(vine_shop, '_lit', lambda *a: True), \
                     patch.object(vine_shop, '_all_offers', lambda *a, **k: [replace(offer, clues=11, owned=1)]), \
                     patch.object(vine_sale, 'execute_sale', lambda *a, **k: 11), \
                     patch.object(vine_shop, '_buy_one', lambda *a, **k: (bought, {})):
@@ -604,7 +605,7 @@ class RealShopTests(shops.NewGameCase):
         probe.run()
         self.path.unlink()
 
-        limit = int(sent[0]) + 1                    # 点击之后、等待回执（约 3.6 秒）期间到时
+        limit = int(sent[0]) + 1                    # 点击之后、等待回执期间到时
         game = self.game(['round', 'hand', 'round_win', 'shop'], shops=['unknown'], **{TIMEOUT: limit})
         result = game.run()
         self.assertIn('本次任务总时限已到', result)
@@ -671,7 +672,7 @@ class LimitReportTests(StateCase):
         self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
 
     def test_limit_after_a_claim_click_stays_uncertain(self):
-        before = vine_reward.Reward('ready', '竞秘失败', 50, (1306, 989))
+        before = vine_reward.Reward('ready', '竞秘失败', 50, 300, (1306, 989))
         game = Script([(ROUND, 0.), (LOST, 1.)])
         real = game.native.click_client
 

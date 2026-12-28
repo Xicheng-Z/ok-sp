@@ -29,13 +29,13 @@ from datetime import datetime
 import logging
 import os
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src.daily_flow import battle_mode
 from src.daily_flow import reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import combat, training_combat_nav, weekly_review
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, read_pc
@@ -196,12 +196,15 @@ class WeeklyBossObjective:
         self.task = task
         self.last = None
         self.checked = -1.0
+        self.recoveries = recoveries()
 
     def __call__(self, frame):
         import cv2
 
         now = monotonic()
         line = frame[238:315, 45:390, :3]
+        if self.recoveries != recoveries():
+            self.last, self.checked, self.recoveries = None, -1., recoveries()
         if self.last is not None and now - self.checked < 2:
             if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0, 0] > .78:
                 return True
@@ -233,6 +236,7 @@ class WeeklyPlayer(combat.Player):
     def extra(self, name, frame, task, find):
         if name == 'objective':
             return self.objective(frame)
+        return super().extra(name, frame, task, find)
 
     def options(self, task):
         # 独立入口没有普攻开关。一键日常里明确关掉的仍然不按。
@@ -279,9 +283,10 @@ def _wait_for(task, sample, accept, *, limit=WAIT_FRAMES, sleep=.1):
     previous = _MISSING
     for index in range(limit):
         state = sample()
-        if state == previous and accept(state):
+        current = state, recoveries()
+        if current == previous and accept(state):
             return state
-        previous = state
+        previous = current
         if index + 1 < limit:
             task.sleep(sleep)
     return None
@@ -587,14 +592,10 @@ def _recovery_target(frame):
 
 @dataclass(frozen=True)
 class ClaimPanel:
-    """领奖面板的识别结果。
-
-    旧实现用 OCR 读精力/消耗数字，字一淡或正在淡入就会把真实面板判成“没认到”。
-    现在领奖链只看画面几何与颜色比例，不再读取文字，也不再声称读到了精力数字。
-    energy/cost 保留为 None 只为兼容旧调用方的字段形态。
-    """
-    energy: object
-    cost: object
+    """领奖面板已认出，文字未读清时保留空值。"""
+    energy: int | None
+    cap: int | None
+    cost: int | None
     visually_confirmed: bool = False
 
 
@@ -688,18 +689,16 @@ def _claim_panel_readings(task, frame):
     row = _compact_text(_joined(task, frame, PANEL_ROW_REGION))
     match = re.search(r'消耗[^0-9]{0,4}(\d+)[^0-9]{0,4}获取奖励', row)
     cost = int(match.group(1)) if match else None
-    read = _energy(_read(task, frame, PANEL_ENERGY_REGION), ())
-    energy = read[0] if read else None
-    return energy, cost
+    energy, cap = _energy(_read(task, frame, PANEL_ENERGY_REGION), ()) or (None, None)
+    return energy, cap, cost
 
 
 def _claim_world_energy(task, frame):
     """领奖回到大世界后重读右上角当前精力；OCR 未读出返回 None。"""
     try:
-        read = _energy(_read(task, frame, WORLD_ENERGY_REGION), ())
+        return _energy(_read(task, frame, WORLD_ENERGY_REGION), ())
     except RuntimeError:
         return None
-    return read[0] if read else None
 
 
 def _claim_panel(task, frame):
@@ -715,17 +714,15 @@ def _claim_panel(task, frame):
         buttons = _compact_text(_joined(task, frame, PANEL_BUTTONS_REGION))
         if '放弃奖励' not in buttons or '领取奖励' not in buttons:
             return None
-        energy, cost = _claim_panel_readings(task, frame)
-        return ClaimPanel(energy=energy, cost=cost)
+        return ClaimPanel(*_claim_panel_readings(task, frame))
     if _claim_visual_state(frame) != 'reward_panel':
         return None
     try:
-        energy, cost = _claim_panel_readings(task, frame)
+        return ClaimPanel(*_claim_panel_readings(task, frame), visually_confirmed=True)
     except RuntimeError:
         # 点击后等面板消失时 OCR 可能正遇到转场；保持“仍是面板、读数未知”，
         # 由点击前的数值核对停手，而不会因文字暂淡把面板误判成已消失。
-        energy, cost = None, None
-    return ClaimPanel(energy=energy, cost=cost, visually_confirmed=True)
+        return ClaimPanel(None, None, None, visually_confirmed=True)
 
 
 def _claim_exhausted_notice(task, frame):
@@ -858,6 +855,21 @@ class WeeklyReviewModule:
                 return _eternal_glow_point(image)
             return _current_glow(image)
 
+        def scan(locate, remaining):
+            while remaining > 0:
+                progress = {}
+                with release_on_reconnect():
+                    return native.weekly_scan_for_glow(
+                        guard, lambda: locate(capture()), max_units=remaining, progress=progress)
+                # 右键已松开。先确认仍在战后画面，目标入镜就不再转。
+                frame = capture()
+                if not _victory_visible(task, frame):
+                    raise RuntimeError('接近目标时页面变化，停止移动')
+                found = locate(frame)
+                if found is not None:
+                    return found
+                remaining -= progress['moved']
+
         def wait_glow(seconds=1.2):
             """光球进入屏幕后还要一小段加载时间；不要拿第一帧就判没有。"""
             end = monotonic() + seconds
@@ -982,8 +994,7 @@ class WeeklyReviewModule:
         glow = locate_glow(capture())
         roof = None
         if glow is None:
-            glow = native.weekly_scan_for_glow(
-                guard, lambda: locate_glow(capture()), max_units=CLAIM_SCAN_UNITS)
+            glow = scan(locate_glow, CLAIM_SCAN_UNITS)
         if glow is None:
             # 扫描停在终点时主线程可能刚错过末帧；停下后只复核这一帧。
             glow = locate_glow(capture())
@@ -1008,9 +1019,7 @@ class WeeklyReviewModule:
                 # 抬头不会让镜头自动朝向屋顶缺口。实拍旧 helper 曾在抬头后
                 # 再转 7311 单位才看见屋顶；只检查一帧就是漏光/漏屋顶的真因。
                 # 抬着视角继续连续环视；期间先看见白光就停止找屋顶并按光走。
-                found = native.weekly_scan_for_glow(
-                    guard, lambda: _recovery_target(capture()),
-                    max_units=CLAIM_ROOF_SCAN_UNITS)
+                found = scan(_recovery_target, CLAIM_ROOF_SCAN_UNITS)
                 if found is not None:
                     kind, point = found
                     if kind == 'glow':
@@ -1103,13 +1112,29 @@ class WeeklyReviewModule:
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
-        while walked < walk_limit - .05 and steer_count < CLAIM_APPROACH_BURSTS:
+        while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
-            remaining = max(.05, walk_limit - walked)
+            remaining = walk_limit - walked
             burst_started = monotonic()
-            native.activity_keys(('w', 'shift'), remaining, guard,
-                                 release_when=watch_while_walking)
+            interrupted = True
+            with release_on_reconnect():
+                native.activity_keys(('w', 'shift'), remaining, guard,
+                                     release_when=watch_while_walking)
+                interrupted = False
             elapsed = max(0.0, min(remaining, monotonic() - burst_started))
+            if interrupted:
+                # 重连只结束这次持键。先看弹窗是否已经打开，再按新画面选方向。
+                walked += elapsed
+                frame = capture()
+                if walked >= walk_limit or not _victory_visible(task, frame):
+                    break
+                glow = locate_glow(frame)
+                if glow is None:
+                    if roof is None or _roof_point(frame) is None or not aim_roof():
+                        break
+                elif not aim_glow():
+                    break
+                continue
             if notice_darkened:
                 walked += elapsed
                 break
@@ -1217,7 +1242,7 @@ class WeeklyReviewModule:
                             '已停止本次周本。')
             return stop(ModuleStatus.UNCONFIRMED,
                         f'领奖面板已确认，但{denied}；未写待核记录、未点击确认，需人工核对。')
-        plan_text = (f'重案回顾「{dungeon}」领奖确认：面板当前精力 {panel.energy}/240、'
+        plan_text = (f'重案回顾「{dungeon}」领奖确认：面板当前精力 {panel.energy}/{panel.cap}、'
                      f'消耗 {panel.cost} 精力领取 x1 奖励；点击后须确认面板消失、出现'
                      f'「历练成功／获得」结算页并回到大世界，重新读到精力减少 {CLAIM_COST} '
                      f'后才核验扣费')
@@ -1321,7 +1346,7 @@ class WeeklyReviewModule:
         def read_world_energy():
             value = _claim_world_energy(task, capture_inflight())
             last_energy[0] = value
-            return value
+            return value.amount if value and value.cap == panel.cap else None
 
         def energy_verified(value):
             return (isinstance(value, int)
@@ -1331,7 +1356,7 @@ class WeeklyReviewModule:
                                 limit=CLAIM_RETURN_WORLD_FRAMES)
         if post_energy is None:
             last = last_energy[0]
-            observed = f'最后读到精力 {last}' if isinstance(last, int) else '未能从右上角读到精力数字'
+            observed = f'最后读到精力 {last}' if last else '未能从右上角读到精力数字'
             gateway.journal.mark_uncertain(
                 token, f'已点击领奖并确认回到大世界，但未核验精力扣减（领奖前 {panel.energy}、'
                        f'消耗 {panel.cost}，{observed}）；不重试，请人工核对精力是否已扣减')
@@ -1453,7 +1478,7 @@ class WeeklyReviewModule:
 
             def capture(clear=True):
                 guard(clear)
-                frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+                frame = read_frame(gate, task, native, lambda: guard(clear))
                 if frame.shape[:2] != (1080, 1920):
                     raise RuntimeError('周本流程只验证了 1920x1080 客户区')
                 guard(clear)

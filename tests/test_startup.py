@@ -69,6 +69,39 @@ class PictureTests(unittest.TestCase):
         self.gui.DestroyWindow.assert_called_once()
 
 
+@unittest.skipUnless(sys.platform == 'win32', '需要 Windows 的窗口接口')
+class RealPictureTests(unittest.TestCase):
+    def test_dark_background_in_the_lower_right_corner(self):
+        """画刷要活到窗口关掉，不然背景变白，浅色的字看不见。"""
+        import ctypes
+        import win32api
+        import win32con
+        import win32gui
+
+        done = threading.Event()
+        icon = Path(__file__).parents[1] / 'assets/ok-sp.ico'
+        picture = threading.Thread(target=startup._picture, args=(icon, done), daemon=True)
+        picture.start()
+        try:
+            for _ in range(100):
+                hwnd = win32gui.FindWindow('OkSpStarting', None)
+                if hwnd or not picture.is_alive():
+                    break
+                done.wait(.05)
+            self.assertTrue(hwnd)
+            handle = ctypes.windll.user32.GetClassLongPtrW
+            handle.argtypes, handle.restype = (ctypes.c_void_p, ctypes.c_int), ctypes.c_void_p
+            kind = ctypes.windll.gdi32.GetObjectType
+            kind.argtypes = (ctypes.c_void_p,)
+            self.assertEqual(kind(handle(hwnd, win32con.GCL_HBRBACKGROUND)), 2, '背景画刷已经失效')
+            primary = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
+            right, bottom = win32api.GetMonitorInfo(primary)['Work'][2:]
+            self.assertEqual(win32gui.GetWindowRect(hwnd), (right-336, bottom-112, right-16, bottom-16))
+        finally:
+            done.set()
+            picture.join(5)
+
+
 @unittest.skipUnless(sys.platform == 'win32', '需要 OK 和 Qt')
 class FirstPaintTests(unittest.TestCase):
     @classmethod

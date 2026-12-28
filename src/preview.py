@@ -1,15 +1,27 @@
 """通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
 from dataclasses import replace
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Signal, Slot, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.daily_flow.failure import ResultView
 from src.daily_flow.journal import is_pending_block
 from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
                           confirming, show_blocked_prompt)
-from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
+
+
+def explain_boxes(window):
+    """连接面板里的「启用标记框」看不出是什么。误开后满屏方框，又找不到在哪关。"""
+    popover = window.run_bar.popover
+    old = QCoreApplication.translate('StartTab', 'Enable Boxes')
+    for label in popover.findChildren(QLabel):
+        if label.text() == old:
+            label.setText('在游戏画面上画出识别框')
+            for widget in (label, popover.boxes_switch):
+                widget.setToolTip('排查问题时用，把程序正在看的地方框出来，不影响识别。平时关着。')
+            popover.boxes_switch.setAccessibleName(label.text())
 
 
 class Preview(QObject):
@@ -57,6 +69,10 @@ class Preview(QObject):
             axis_overlay.install()
         except Exception:
             pass  # 打轴提示条同上
+        try:
+            explain_boxes(window)
+        except Exception:
+            pass  # 框架换了面板结构时保留原来的叫法
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
         # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
         if callable(getattr(window, 'add_page', None)):
@@ -84,6 +100,7 @@ class Preview(QObject):
             page = LazyPage(build_page)
             page.setObjectName('ok_sp_axis')
             window.add_page(page, 'timer', TITLE, 'run')
+            window.axis_tab = page
         except Exception:  # 编辑页打不开不影响其他任务
             from ok.util.logger import Logger
             Logger.get_logger(__name__).exception('打轴页没有加载')

@@ -2,7 +2,7 @@
 import logging
 import time
 
-from src.daily_flow.player_input import f10_down, take_f10
+from src.daily_flow.player_input import f10_down, stopped_by_f10
 from src.game_start import close_launcher_enabled, kill_official_launchers
 
 SWITCH = '一键日常完成后关闭游戏和助手'
@@ -24,7 +24,7 @@ def finish_daily(og, bound, report):
     # 关闭进程前也独立核对，不能只信任编排器先前给出的 overall_status。
     report.reconcile_completion()
     if (not bound or report.overall_status != 'completed' or report.pending
-            or getattr(report, 'round_stopped', False)):
+            or report.waiting_review or getattr(report, 'round_stopped', False)):
         logger.info('一键日常未完整完成，保留游戏和助手')
         return
     shutdown_bound_game(og, bound)
@@ -43,7 +43,7 @@ def _run_guard(og):
                 and not getattr(current, 'paused', False) and not getattr(executor, 'paused', False)
                 and not executor.exit_event.is_set()
                 and not any(task is not current for task in onetime_tasks(executor))
-                and not (take_f10(current) or f10_down()))
+                and not (stopped_by_f10(current) or f10_down()))
 
     return active
 
@@ -70,7 +70,7 @@ def shutdown_bound_game(og, bound):
 
         def cancelled(*, check_launcher=False):
             nonlocal stopped
-            # take_f10 会取走短按记录，一旦读到取消，本轮余下所有关闭操作都不得继续。
+            # F10 由主线持续锁存到本轮结束；其他取消一旦发生也不再继续关闭。
             stopped = (stopped or not active()
                        or not _bound_matches(og, bound, check_launcher=check_launcher)
                        or not active())

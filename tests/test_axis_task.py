@@ -87,6 +87,26 @@ class ReminderTests(Case):
         self.frames(FIGHT_LOST+1, 'unknown')
         self.assertIsNone(self.task.view())
 
+    def test_reconnect_keeps_the_current_step(self):
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.assertEqual(self.task.view().n, 2)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False, True])):
+            self.task.run()
+            self.assertIsNone(self.task.view())
+            self.now += 10
+            self.task.run()
+            self.assertEqual(self.task.view().n, 2)
+            self.assertFalse(self.task._follow.held)
+            self.task.run()
+            self.now += 70
+            from src.daily_flow.window_retry import INTERRUPTIONS
+            self.addCleanup(INTERRUPTIONS.clear)
+            with self.assertRaises(module.reconnect.NetworkTimeout):
+                self.task.run()
+
     def test_reminder_never_sends_input(self):
         self.task.on_foreground, self.task.picture = lambda: True, lambda: 'frame'
         self.task.engage = MagicMock()
@@ -96,6 +116,19 @@ class ReminderTests(Case):
                 self.task.run()
         self.task.engage.assert_not_called()
         self.task.executor.pause.assert_not_called()
+        self.assertEqual(self.task.view().n, 1)
+
+    def test_reconnect_does_not_finish_a_hold_without_the_key(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+        self.task.pressed('e', self.now)
+        self.task.on_foreground, self.task.picture = lambda: True, lambda: '画面'
+        with (patch.object(module, 'f10_down', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', side_effect=[True, False])):
+            self.task.run()
+            self.now += 10
+            self.task.run()
+        self.frames(2.1)
         self.assertEqual(self.task.view().n, 1)
 
     def test_reminder_stops_listening_before_pause_without_reloading_assists(self):
@@ -144,13 +177,110 @@ class ReminderTests(Case):
 
 
 class ProgramTests(Case):
-    def play(self, run_combat):
+    def play(self, run_combat, clock=None):
         self.task.config[module.WHO] = module.PROGRAM
-        with patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
+        with patch('src.daily_flow.axis_sender.perf_counter', clock or (lambda: self.now)), \
+                patch.object(module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)), \
                 patch.object(module.axis_keys.Hands, '__enter__', lambda hands: hands), \
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
+
+    def test_strip_uses_wall_time_after_network_wait(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, self.state, before)
+            self.assertIsNotNone(self.task.view())
+            return '战斗画面消失'
+
+        self.play(fight)
+
+    def test_only_a_key_sent_for_this_step_counts_after_reconnect(self):
+        spent = module.reconnect._spent
+        self.addCleanup(spent.reset, spent.set(0.))
+        for step, key in ((1, 'e'), (3, '2')):
+            for sent in (False, True):
+                with self.subTest(key=key, sent=sent):
+                    self.task.finish()
+                    self.frames(.3)
+
+                    def fight(*_, choose_attack, **kwargs):
+                        self.task._play.track.n = step
+                        now = module.reconnect.task_clock(module.monotonic)
+                        self.task.sleep = lambda seconds: setattr(self, 'now', self.now + seconds)
+                        end = self.now + 10
+                        module.reconnect.wait(self.task, lambda: True if self.now >= end else None,
+                                              lambda: None, clock=module.monotonic)
+                        self.now += .1
+                        events = choose_attack(None, self.state, now())
+                        if key == 'e':
+                            self.now += .2  # 等角色站稳
+                            events = choose_attack(None, self.state, now())
+                        self.assertEqual((events[0].key, events[0].down), (key, True))
+                        if sent:
+                            self.task._play.reached(events[0])
+                        raise RuntimeError('检测到手动操作键盘或鼠标')
+
+                    with self.assertRaisesRegex(RuntimeError, '手动'):
+                        self.play(fight)
+                    self.assertEqual(self.task.view().n, step + sent)
+
+    def test_dark_skill_at_takeover_is_still_dark_after_reconnect(self):
+        self.frames(.3)
+
+        def fight(*_, choose_attack, person, **kwargs):
+            before = self.now
+            self.now += 10
+            choose_attack(None, dict(self.state, skill_ready=False, skill_dim=True), before)
+            person.keys.append(('e', True, self.now))
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
+        self.assertIn('还没好', self.task.view().words)
+
+    def test_interrupted_hold_is_not_a_completed_skill_at_takeover(self):
+        self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 长按技能 2秒, 普攻 3秒'), ''
+        self.frames(.3)
+
+        def fight(*_, choose_attack, sender, **kwargs):
+            choose_attack(None, self.state, self.now)
+            self.now += .2
+            pressed = choose_attack(None, self.state, self.now)[0]
+            self.assertEqual((pressed.key, pressed.down), ('e', True))
+            self.task._play.reached(pressed)
+            sender.pause()
+            self.now += 10  # 重连时已松键，玩家在等待中接管
+            raise RuntimeError('检测到手动操作键盘或鼠标')
+
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            self.play(fight)
+        self.assertEqual(self.task.view().n, 1)
+
+    def test_axis_finisher_has_priority_over_automatic_pursuit(self):
+        from tests.test_finisher import FinisherTest
+        self.found = axis.parse('队伍: 灰姑娘\n1 处决, 处决, 普攻 3秒'), ''
+        self.task.config[module.combat.FINISH] = True
+        self.frames(.1)
+        red, missing = FinisherTest().prompt(), FinisherTest().prompt(ring=0)
+
+        def run_combat(*_, player, choose_attack, **__):
+            self.assertFalse(player().options(self.task)[module.combat.FINISH])
+            moves = []
+            for n in range(16):
+                state = dict(self.state, bridged=n == 3)
+                frame = red if n in (3, 4) or n >= 6 else missing
+                self.now += .1
+                moves.append(choose_attack(frame, state, self.now))
+            self.assertEqual([n for n, move in enumerate(moves) if any(e.down and e.key == 'f' for e in move)], [7])
+            return '结束'
+
+        self.play(run_combat)
+        self.assertTrue(self.task.config[module.combat.FINISH])
 
     def test_waits_for_the_team_check(self):
         self.assertEqual(self.frames(.3), [False, True, True])
@@ -164,29 +294,35 @@ class ProgramTests(Case):
     def test_player_takes_over_and_the_program_goes_on_from_the_arrow(self):
         self.frames(.3)
         moves = []
+        reports = []
+        self.task.log_info = reports.append
 
         def fight(seconds, error=None):
             def run_combat(*_, choose_attack, allow_manual_skills, **__):
                 self.assertFalse(allow_manual_skills)
                 for _ in range(round(seconds*10)):
                     self.now += .1
-                    moves.append(choose_attack(None, self.state, self.now))
+                    events = choose_attack(None, self.state, self.now)
+                    moves.append(next((e.key for e in events if e.down and e.at == self.now), None))
                 if error:
                     raise RuntimeError(error)
                 return '战斗画面消失，已停止。共操作 9 次'
             return run_combat
         with self.assertRaisesRegex(RuntimeError, '手动'):
             self.play(fight(1.5, '检测到手动操作键盘或鼠标'))
-        self.assertEqual(moves[:4], [None, None, module.combat.Attack('e', '打轴 E'), None])  # 等人站稳，按一下，再停一下
-        self.assertIn(module.MOVES['attack'], moves)
+        self.assertEqual(reports, [])
+        self.assertEqual(moves[:4], [None, None, 'e', None])  # 等人站稳，按一下，再停一下
+        self.assertIn('left', moves)
         self.assertEqual(self.task.view().n, 2)
         self.task.pressed('2', self.now)  # 玩家接着打，箭头跟着走
         self.assertEqual(self.task.view().n, 4)
         moves.clear()
         self.slot = 2
         self.assertEqual(self.play(fight(.3)), '战斗结束，继续等下一场')
-        self.assertEqual(moves, [None, None, module.combat.Attack('e', '打轴 E')])
+        self.assertEqual(moves, [None, None, 'e'])
         self.assertIsNone(self.task.view())
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0].startswith('打轴计时：'))
 
     def test_skipped_person_is_explained_on_the_strip(self):
         self.frames(.3)
@@ -204,33 +340,39 @@ class ProgramTests(Case):
     def test_attack_follows_the_control_mode_of_the_game(self):
         """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，长按普攻才一直按住。"""
         self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1秒'), ''
-        moves = []
+        from tests.test_axis_sender import Scheduled, Sim
+        self.enterContext(patch.object(module, 'Sender', Scheduled))
+        self.enterContext(patch.object(module.combat, '_cursor_covered', lambda _: False))
 
-        def run_combat(*_, choose_attack, **__):
-            words.append(self.task.view().words)
-            for _ in range(60):
-                self.now += .04
-                move = choose_attack(None, self.state, self.now)
-                moves.append((self.now, self.task._play.track.step.kind, move))
-                self.simple = False  # 看到过一次就算，后面几帧看不清不影响
+        def run_combat(*_, choose_attack, sender, **__):
+            self.assertEqual(self.task.view().words, '' if simple else module.CLASSIC)
+            sender.start(lambda: None)
+            try:
+                for _ in range(60):
+                    sim.advance(sim.now+.04)
+                    self.now = sim.now
+                    choose_attack(None, self.state, self.now)
+                    self.simple = False  # 看到过一次就算，后面几帧看不清不影响
+            finally:
+                sender.close()
             return '已识别目标完成，已停止单场任务'
+
         for simple in (True, False):
-            self.simple, words = simple, []
-            moves.clear()
+            self.simple = simple
             self.frames(.3)
-            self.play(run_combat)
-            used = {kind: {move for _, was, move in moves if was == kind} for kind in ('attack', 'charge')}
+            sim = Sim()
+            sim.now = self.now
+            with patch.object(module.combat, '_controller', lambda *a, **k: lambda key: (sim, key)), \
+                    patch('src.daily_flow.axis_sender.Timer', sim.timer):
+                self.play(run_combat, clock=lambda: sim.now)
+            self.assertFalse(sim.down)
+            spans = [round(b[0]-a[0], 3) for a, b in zip(sim.events[::2], sim.events[1::2])]
             if simple:
-                self.assertEqual((words, used), ([''], dict.fromkeys(used, {module.MOVES['attack']})))
-                continue
-            self.assertEqual(words, [module.CLASSIC])
-            self.assertEqual(used['attack'], {module.MOVES['tap'], None})
-            self.assertEqual(used['charge'], {module.MOVES['charge']})
-            taps = [t for t, _, move in moves if move == module.MOVES['tap']]
-            self.assertGreater(len(taps), 7)
-            self.assertGreaterEqual(min(b-a for a, b in zip(taps, taps[1:])), module.TAP)
-            after = [move for (_, was, _), (_, kind, move) in zip(moves, moves[1:]) if (was, kind) == ('charge', 'attack')]
-            self.assertEqual(after, [None])  # 蓄力打完先松开
+                self.assertEqual(spans[:2], [1., 1.])
+            else:
+                self.assertEqual(spans[:11], [.05]*10+[1.])
+                self.assertEqual([round(t-sim.events[0][0], 2) for t, _, _ in sim.events[:20:2]],
+                                 [i/10 for i in range(10)])
 
 
 class CombatTests(unittest.TestCase):
@@ -242,7 +384,10 @@ class CombatTests(unittest.TestCase):
 
         def choose(frame, state, now):
             self.asked.append(now)
-            return module.MOVES[next(moves, 'hold_skill')]
+            attack = module.combat.Attack
+            return {'attack': attack('left', '左键普攻', .1), 'tap': attack('left', '左键普攻', .05),
+                    'charge': attack('left', '长按左键', .3), 'hold_skill': attack('e', '长按 E', .3),
+                    'idle': None, '1': attack('1', '打轴 1'), 'e': attack('e', '打轴 E')}[next(moves, 'hold_skill')]
 
         config = make(AxisTask).config
         options = dict(choose_attack=choose, allow_manual_skills=False)
@@ -290,6 +435,38 @@ class CombatTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_first_workshop_copy_waits_for_a_choice(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            found = axis.parse(TEXT)
+            store.save(found)
+            store.use('')
+            with patch.object(axis, 'Store', return_value=store):
+                self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+                store.use(found.name)
+                self.assertEqual(module.chosen(), (found, ''))
+
+    def test_unfinished_restore_does_not_start_an_axis(self):
+        with patch.object(module.axis_local, 'recover', side_effect=PermissionError):
+            self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+
+    def test_running_copy_is_held_until_finish_even_if_choice_changes(self):
+        from tempfile import TemporaryDirectory
+        from src import axis_local
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            name = store.save(axis.parse(TEXT))
+            axis_local.mark(store.folder / (name+'.axis'), '1'*32)
+            store.use(name)
+            task = make(AxisTask)
+            with patch.object(axis, 'Store', return_value=store):
+                task._start(1)
+                store.use('')
+                self.assertEqual(axis_local.playing, '1'*32)
+                task.finish()
+                self.assertEqual(axis_local.playing, '')
+
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)
         for task in (ours, fight):
@@ -302,6 +479,54 @@ class SwitchTests(unittest.TestCase):
 
 
 class OverlayTests(unittest.TestCase):
+    def test_huginn_uses_his_own_picture_or_text(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(axis_overlay, 'AVATARS', folder))
+        axis_overlay.avatar.cache_clear()
+        self.addCleanup(axis_overlay.avatar.cache_clear)
+        image = QImage(8, 8, QImage.Format_RGB32)
+        image.fill(0xff0000)
+        image.save(str(folder / 'detective-muninn.png'))
+        self.assertIsNone(axis_overlay.avatar('海基'))
+        image.fill(0x0000ff)
+        image.save(str(folder / 'detective-huginn.png'))
+        axis_overlay.avatar.cache_clear()
+        found = axis.parse('队伍: 海基\n侦探 普攻 1秒')
+        self.assertEqual(axis.parse(axis.dump(found)), found)
+        self.assertEqual(axis_overlay.avatar(found.team[0]).toImage().pixelColor(0, 0).blue(), 255)
+        self.assertEqual(axis_overlay.avatar('雾宁').toImage().pixelColor(0, 0).red(), 255)
+        with self.assertRaisesRegex(axis.AxisError, '重复'):
+            axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
+
+    def test_only_the_current_note_is_drawn_below_the_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        found = axis.parse('队伍: 灰姑娘\n1 奇袭{满环}, 处决{<b>红圈</b>}, 普攻 2秒')
+
+        def draw(view):
+            image = QImage(563, 100, QImage.Format_ARGB32)
+            image.fill(0)
+            with QPainter(image) as painter, patch.object(axis_overlay, 'paint_words', wraps=axis_overlay.paint_words) as words:
+                axis_overlay.paint_strip(painter, 563, 80, view)
+            return image, [call.args[1] for call in words.call_args_list]
+
+        plain = axis.replace(found, loop=tuple(axis.replace(s, note='') for s in found.loop))
+        self.assertEqual(draw(axis_overlay.View(found, 2)), draw(axis_overlay.View(plain, 2)))
+        for n in (0, 1):
+            image, words = draw(axis_overlay.View(found, n))
+            self.assertEqual(words, [axis.how(found.at(n), found.team), found.at(n).note])
+            before, _ = draw(axis_overlay.View(plain, n))
+            self.assertEqual(image.copy(0, 0, 563, 80), before.copy(0, 0, 563, 80))
+            self.assertNotEqual(image, before)
+        app.processEvents()
+
     def test_strip_uses_supported_client_sizes(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

@@ -402,6 +402,29 @@ class QueueRunTests(unittest.TestCase):
             self.run_queue([item(A, 1), item(B, 1)], game=game, budget=30)
         self.assertEqual(game.claims, {A: 1})
 
+    def test_changed_cap_stops_both_reentry_and_travel(self):
+        for target in (A, B):
+            with self.subTest(target):
+                game = FakeGame(self)
+                original = game.open_session
+
+                def session(*args, **kwargs):
+                    current = original(*args, **kwargs)
+                    sample = current.sample
+
+                    def read(*args, **kwargs):
+                        view = sample(*args, **kwargs)
+                        if view.energy is not None:
+                            return tr.replace(view, energy_cap=350 if game.claims else 240)
+                        return view
+                    current.sample = read
+                    return current
+
+                game.open_session = session
+                self.run_queue([item(A, 1), item(target, 1)], game=game)
+                self.assertEqual(game.claims, {A: 1})
+                self.assertIn('精力上限前后不一致', self.report.stop)
+
     def test_carried_balance_conflict_is_caught_despite_button_jitter(self):
         # PR #77 维护者复现：列表按钮坐标轻微抖动、余额 180 与推算的 210 不符：在列表点击前停止。
         def drain(game):
@@ -465,7 +488,7 @@ class QueueRunTests(unittest.TestCase):
             ('入场前未确认精力与授权', dict(hook=at(B, 'enter', lambda g: Scene('enter', (1675, 987), g.energy-7, 4)))),
             ('切换难度前精力或授权不足', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy-7, 5)))),
             ('选中难度与最高已解锁档不符', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy, 5)))),
-            ('未确认历练下一步', dict(hook=at(B, 'gate_walk', lambda g: Scene('unknown')))),
+            ('传送后未找到「资金筹集」的入口或开启提示', dict(hook=at(B, 'gate_walk', lambda g: Scene('unknown')))),
             ('本地历练或战斗模板不完整', dict(missing_templates={B})),
             # 上一项核验后另有花费：换副本时列表实读与推算余额不符，先于预留检查停止（PR #77）。
             ('与上次核验后推算的 90 不符', dict(energy=120, reserve=60, budget=240, hook=drain, queue=(A, B, C))),
@@ -484,6 +507,96 @@ class QueueRunTests(unittest.TestCase):
                 self.assertEqual(self.report.items[-2].status, 'stopped')
                 self.assertTrue(result.endswith('潜质探索·燃烧实验：未开始'))
                 self.assertFalse(self.journal.has_pending())
+
+    def test_retry_only_the_unchanged_start_prompt_after_travel(self):
+        presses = []
+
+        def miss_first(game, action):
+            if action == 'f' and game.state.page == 'enter':
+                presses.append(game.clock())
+                if len(presses) == 1:
+                    game.state = Scene('open_prompt')
+
+        self.run_queue([item('凶手的执意', 1)], hook=miss_first)
+        self.assertEqual(len(presses), 2)
+        self.assertGreaterEqual(presses[1]-presses[0], 5)
+        for action in ('training_travel', 'training_enter', 'combat', 'training_confirm'):
+            self.assertEqual(self.count(action), 1)
+        self.assertEqual(self.report.verified, 1)
+
+    def test_start_prompt_retry_is_bounded_and_needs_continuous_evidence(self):
+        for interruption in ('无', '漏认一张', '丢失提示', '重连'):
+            with self.subTest(interruption=interruption):
+                presses, blinks = [], []
+
+                def missed(game, action):
+                    if action == 'f':
+                        presses.append(game.clock())
+                        game.state = Scene('unknown' if interruption == '丢失提示' else 'open_prompt')
+
+                game = FakeGame(self, hook=missed)
+
+                def sleep(seconds):
+                    game.now[0] += seconds
+                    if game.state.page in ('unknown', 'gate_walk') and presses and game.clock()-presses[0] >= 1:
+                        game.state = Scene('open_prompt')
+                    elif interruption == '漏认一张' and len(presses) == 1 and not blinks and game.clock()-presses[0] >= 2:
+                        blinks.append(1)      # 入口的字还在，只是这一张没认出 F 提示
+                        game.state = Scene('gate_walk')
+
+                def recoveries():
+                    return int(interruption == '重连' and bool(presses) and game.clock()-presses[0] >= 1)
+
+                game.sleep = sleep
+                with patch.object(tr, 'recoveries', recoveries):
+                    self.run_queue([item('凶手的执意', 1)], game=game)
+                self.assertEqual(self.count('f'), 2 if interruption in ('无', '漏认一张') else 1)
+                self.assertIn('未确认最高已解锁难度或标价', self.report.stop)
+                self.assertEqual(self.count('training_enter'), 0)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_reconnect_during_last_frame_before_retry_cancels_f(self):
+        game = FakeGame(self)
+        original = game.open_session
+        outages = []
+
+        def missed(game, action):
+            if action == 'f':
+                game.state = Scene('open_prompt')
+                game.retry_at = game.clock()+5+.06
+
+        def session(*args, **kwargs):
+            current = original(*args, **kwargs)
+            read = current.sample
+
+            def sample(*args, **kwargs):
+                if self.count('f') and game.clock() >= game.retry_at:
+                    outages.append(game.clock())
+                return read(*args, **kwargs)
+
+            current.sample = sample
+            return current
+
+        game.hook, game.open_session = missed, session
+        with patch.object(tr, 'recoveries', lambda: len(outages)), self.assertRaisesRegex(RuntimeError, '历练目标已变化'):
+            self.run_queue([item('凶手的执意', 1)], game=game)
+        self.assertEqual(self.count('f'), 1)
+
+    def test_unexpected_battle_or_missing_battle_never_repeats_entry(self):
+        for step, page, reason in (('training_travel', 'battle', '传送后已在战斗中，未确认副本，未接管'),
+                                   ('training_enter', 'enter', '点击「进入历练」后未确认限时战斗，未重复点击')):
+            with self.subTest(step=step):
+                def change(game, action):
+                    if action == step:
+                        game.state = Scene(page)
+
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.run_queue([item('凶手的执意', 1), item(A, 1)], hook=change)
+                self.assertEqual(self.count('training_travel'), 1)
+                self.assertEqual(self.count('training_enter'), int(step == 'training_enter'))
+                self.assertEqual(self.count('combat'), 0)
+                self.assertEqual(self.game.claims, {})
+                self.assertEqual(self.game.sessions, ['凶手的执意'])
 
     def test_switching_target_checks_carried_balance_against_actual_reading(self):
         # PR #77 维护者复现：换副本时用上次核验推算的余额对照新列表的实际读数；不符或读不到时停止整个队列。

@@ -28,7 +28,7 @@ def choose(cards, st, need):
     if '辐射' in owned:
         return ref                                   # outside the rollout model (released code excludes it too)
     pool = mc.unseen(cards, s)
-    if len(pool) < 5 * (plays + disc - 1):
+    if strat.available(pool, s) < 5 * (plays + disc - 1):
         return ref
     choices = adv.solve(cards, s, discards=disc)
     actions, keys = [], set()

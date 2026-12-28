@@ -277,6 +277,77 @@ class CombatReadTests(unittest.TestCase):
         region[radius < 14**2] = 240
         self.image[856:892, 1790+self.dx:1824+self.dx] = 240
 
+    def draw_e(self, ground, dx=0, dy=0, *, cap=True, bottom=True):
+        import cv2
+        x, y = 1758+dx, 887+dy
+        area = self.image[y-5:y+26, x-8:x+28]
+        area[:] = ground
+        key = area[5:26, 8:28]
+        if cap:
+            key[1:21, 1:20] = 135
+            key[3:19, 2:18] = 40
+        key[5:17, 7:9] = 205
+        key[5:7, 7:15] = 205
+        key[10:12, 7:13] = 205
+        if bottom:
+            key[15:17, 7:14] = 205
+        area[:] = cv2.GaussianBlur(area, (3, 3), .65)
+
+    def test_e_on_different_grounds_keeps_the_offset_in_both_layouts(self):
+        self.markers.remove('e_key')
+        for ground in (20, 110, 230):
+            for layout, dx, dy in ((0, -4, 2), (60, 65, -3)):
+                with self.subTest(ground=ground, layout=layout):
+                    self.image.fill(ground)
+                    self.draw_e(ground, dx, dy)
+                    self.assertEqual(combat.fight_icon.e_key(self.image), (1768+dx, round(897.5+dy)))
+                    self.assertEqual(self.detect()['layout'], layout)
+        self.markers.remove('shift')
+        self.assertEqual(self.detect()['page'], 'unknown')
+
+    def test_e_needs_the_cap_bottom_stroke_and_one_position(self):
+        self.markers.remove('e_key')
+        self.draw_e(20, cap=False)
+        self.assertIsNone(combat.fight_icon.e_key(self.image))
+        self.draw_e(20, bottom=False)  # F
+        self.assertIsNone(combat.fight_icon.e_key(self.image))
+        self.draw_e(230, 30)
+        self.assertIsNone(combat.fight_icon.e_key(self.image))
+        self.draw_e(230)
+        self.draw_e(230, 60)
+        self.assertEqual(self.detect()['page'], 'unknown')
+
+    def test_training_and_player_try_the_whole_key_first(self):
+        from unittest.mock import patch
+
+        def hit(name, *box, threshold):
+            return (1, 1) if name.removeprefix('combat_') in self.markers else None
+
+        with patch.object(combat.fight_icon, 'e_key', new=lambda frame: self.fail('整键已认出')):
+            self.assertTrue(combat.training_visible(self.image, hit))
+            self.assertEqual(self.detect()['page'], 'combat')
+        self.markers.remove('e_key')
+        self.draw_e(230, 60)
+        self.assertTrue(combat.training_visible(self.image, hit))
+        self.markers.remove('clock')
+        self.assertFalse(combat.training_visible(self.image, hit))
+
+    def test_weekly_and_hotel_share_the_reading_until_the_room_is_clear(self):
+        from unittest.mock import patch
+        from src.daily_flow.modules import hotel_fight, weekly_review_runner
+
+        self.markers.remove('e_key')
+        self.draw_e(230)
+        features = SimpleNamespace(check_size=lambda frame: True, feature_exists=lambda name: True)
+        task = SimpleNamespace(config={}, executor=SimpleNamespace(feature_set=features))
+        self.player = weekly_review_runner.WeeklyPlayer(task, self.image)
+        self.assertEqual(self.detect()['page'], 'combat')
+        self.player = hotel_fight.RoomPlayer()
+        with patch.object(hotel_fight, 'source_size', new=lambda: (1280, 720)):
+            self.assertEqual(self.detect()['page'], 'combat')
+            with patch.object(combat.fight_icon, 'cleared', new=lambda frame: True):
+                self.assertEqual(self.detect()['page'], 'unknown')
+
     def test_partial_and_noncombat_frames_cannot_request_actions(self):
         self.draw_lights()
         for absent in ('clock', 'objective', 'e_key', 'shift'):

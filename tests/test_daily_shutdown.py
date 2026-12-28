@@ -238,6 +238,11 @@ class DailyStartupTests(TestCase):
             # 补领已完成的同一项目以最后一次结果为准，保留正常冷却中/无可领的退出。
             report.modules.append(ModuleResult('training', ModuleStatus.SKIPPED_NO_WORK))
             report.finish('completed')
+            report.waiting_review = True
+            finish_daily(NS(), {'pid': 7}, report)
+            shutdown.assert_not_called()
+            report.waiting_review = False
+            report.rechecked = True
             finish_daily(NS(), {'pid': 7}, report)
             shutdown.assert_called_once()
             self.assertEqual(report.overall_status, 'completed')
@@ -322,7 +327,8 @@ class DailyStartupTests(TestCase):
 
         def launcher(**kwargs):
             current._f10_run = current.start_time
-            # 本轮 F10 锁存被取消回调读走之后，后续关闭也必须保持取消。
+            # 取消回调不能消费主线的本轮 F10 锁存；后续关闭仍保持取消。
+            checked.append(kwargs['cancelled']())
             checked.append(kwargs['cancelled']())
             return []
 
@@ -335,7 +341,10 @@ class DailyStartupTests(TestCase):
         ) as quit:
             proc.return_value.create_time.return_value = 100.0
             finish_daily(og, bound, report)
-            self.assertEqual(checked, [True])
+            self.assertEqual(checked, [True, True])
+            from src.daily_flow.player_input import stopped_by_f10
+            self.assertTrue(stopped_by_f10(current))
+            self.assertTrue(stopped_by_f10(current))
             proc.return_value.kill.assert_not_called()
             quit.assert_not_called()
 

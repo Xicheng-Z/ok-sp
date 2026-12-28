@@ -16,6 +16,7 @@ import time
 from src import child_session_transport as transport
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow import reconnect
 from src.title_readonly import (
     TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, YOUNG_PROCESS, task_start_page, title_screen,
 )
@@ -158,7 +159,7 @@ def same_view(before, after):
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
                      'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.StreetHuntTask',
-                     'src.tasks.AutoEstateTask')
+                     'src.tasks.AutoEstateTask', 'src.tasks.WeeklyReviewTask')
 
 
 def _task_needs_title_entry(task):
@@ -296,6 +297,20 @@ class TitleEntry:
             raise
         except Exception:
             return 'unreadable', None
+        if reconnect.is_reconnecting(frame, self.task):
+            self.open()
+            self.restart()
+
+            def check():
+                self.check_f10()
+                self.driver._require_front(self.driver._probe(), check_blocked=False)
+
+            def capture():
+                return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.driver.size)
+
+            since = time.monotonic()
+            frame = reconnect.wait_for_frame(self.task, capture, check, clock=time.monotonic)
+            self.deadline += time.monotonic() - since
         self.frame_at = time.monotonic()
         state, boxes = title_screen(frame, self.task)
         if state == 'title':
