@@ -58,7 +58,8 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
                     method = '鼠标增量跟随（松开后重放）' if getattr(native, 'track_motion', False) is True else '仅移窗'
                     self.info_set('输入方式', f'后台 PostMessage · WindowPos，{method}，任务结束居中')
                 elif getattr(native, 'is_background', False) is True:
-                    self.info_set('输入方式', '后台 PostMessage，同步光标并归位' + ('，短时鼠标保护' if native.protect_mouse else ''))
+                    protected = getattr(native, 'protect_mouse', False) is True
+                    self.info_set('输入方式', '后台 PostMessage，同步光标并归位' + ('，短时鼠标保护' if protected else ''))
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
                 self.show_outcome(status)

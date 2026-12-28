@@ -1041,6 +1041,20 @@ class BackgroundLiveInputTests(unittest.TestCase):
 
 
 class CombatAssistBackgroundTests(unittest.TestCase):
+    def test_activity_reports_optional_mouse_protection(self):
+        from src.tasks import ActivityTask
+        for protected in (None, False, True):
+            with self.subTest(protected=protected), patch.object(ActivityTask, 'ActionJournal', autospec=True), \
+                    patch.object(ActivityTask, 'run_activity'), patch.object(ActivityTask.extras, 'notify_started'):
+                task = MagicMock(will_claim=False)
+                native = SimpleNamespace(is_background=True, hwnd_window=SimpleNamespace(visible_monitors=[]))
+                if protected is not None:
+                    native.protect_mouse = protected
+                task.executor.interaction.foreground_input.return_value = native
+                ActivityTask._ActivityTask.run(task)
+                suffix = '，短时鼠标保护' if protected else ''
+                task.info_set.assert_any_call('输入方式', '后台 PostMessage，同步光标并归位' + suffix)
+
     def test_activity_unregisters_child_even_if_destroy_raises(self):
         from src.tasks import ActivityTask
         task = MagicMock(will_claim=False)
