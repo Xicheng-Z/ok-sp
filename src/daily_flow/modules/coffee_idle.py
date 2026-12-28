@@ -81,7 +81,8 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
                 and Player().step(frame, task, hit).get('page') in ('list', 'select'))
 
     def gift(frame, task, hit):
-        return (hit('coffee_complete', 839, 151, 1080, 244, .90)
+        return (not coffee_reward.error_dialog(frame)
+                and hit('coffee_complete', 839, 151, 1080, 244, .90)
                 and first_gift(frame, task, lambda key, *box: hit('coffee_' + key, *box)))
 
     # 首通的关点过「跳过」还有一页奖励，点「退出」才回列表。领完奖的页面也是这两个按钮，不重复点。
@@ -212,6 +213,8 @@ class IdlePlayer(Player):
         if self.ending == 'escape':
             return {'page': 'transition'}
         if self.ending in ('pause', 'confirm'):
+            if coffee_reward.error_dialog(frame):
+                return {'page': 'transition'}
             # 先认确认框：它出现后暂停菜单仍在下面，不能把菜单的「退出经营」再点一遍。
             if self.leave_clicks:
                 action = coffee_business.end_step(frame, task, 'leave')
@@ -233,6 +236,8 @@ class IdlePlayer(Player):
         seen = monotonic()
         state = super().step(frame, task, hit)
         page = state.get('page')
+        if page == 'unknown' and coffee_reward.error_dialog(frame):
+            return state
         if self.ending == 'failed' and page not in ('list', 'select'):
             return {'page': 'transition'}  # 已点退出，等列表，不能把同一张结算页算成第二次失败
         if page == 'unknown' and callable(getattr(task, 'ocr', None)):

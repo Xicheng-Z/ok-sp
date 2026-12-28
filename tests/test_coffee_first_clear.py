@@ -24,6 +24,7 @@ class Shop:
 
     def __init__(self, stage=0, cleared=False, page='list'):
         self.page, self.stage, self.cleared = page, stage, cleared
+        self.covered_page = None
         self.unlocked = len(STAGES)-1 if cleared else stage
         self.cap = 300
         self.now, self.energy, self.amount = 0., 265, None
@@ -60,6 +61,8 @@ class Shop:
 
     def frame(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
+        if self.page == self.covered_page:
+            frame[390:724, 540:1290] = 245
         if self.page == 'list':
             frame[101:142, 113:234] = 220
             frame[912:952, 1613:1725] = 220
@@ -176,6 +179,29 @@ class FailedShop(Shop):
 
 
 class IdleFailureTest(unittest.TestCase):
+    def test_error_box_over_failure_waits_without_exit_or_restart(self):
+        shop = FailedShop({1})
+        shop.covered_page = 'failed'
+        status = shop.run(idle=True)
+        self.assertEqual((shop.clicks, shop.started), ([('list', (1667, 932))], [6]))
+        self.assertEqual(status, '未确认活动画面，停止操作')
+        self.assertGreaterEqual(shop.now, 18)
+
+    def test_failure_after_error_box_clears(self):
+        shop = FailedShop(set())
+        shop.page = shop.covered_page = 'failed'
+        player = coffee_idle.IdlePlayer()
+        player.ending = 'reward'
+        task = NS(ocr=shop.ocr)
+        with patch.object(coffee_idle, 'read_region_words', shop.read):
+            for _ in range(3):
+                self.assertEqual(player.step(shop.frame(), task, shop.hit), {'page': 'unknown'})
+            shop.covered_page = None
+            state = player.step(shop.frame(), task, shop.hit)
+            self.assertEqual(state['click'], (708, 991))
+            player.after_click(state, task)
+            self.assertNotIn('click', player.step(shop.frame(), task, shop.hit))
+
     def test_exit_once_and_restart_from_list(self):
         shop = FailedShop({1})
         self.assertIn('已核验领取 1/15', shop.run(idle=True))
@@ -348,6 +374,15 @@ class CoffeePriceTest(unittest.TestCase):
                                                   f'剩余 {energy-20*claims}/300，已点击「退出」')
             self.assertEqual(shop.clicks, [*clicks, ('leaving', (1131, 640))])
             self.assertEqual((shop.claimed, shop.pending), ([20]*claims, False))
+
+    def test_error_box_blocks_first_gift_exit_after_skip(self):
+        shop = Shop(6, page='making')
+        shop.energy = 19
+        shop.go('first')
+        shop.covered_page = 'gift'
+        status = shop.run(idle=True)
+        self.assertEqual(shop.clicks, [('first', (705, 989))])
+        self.assertIn('未确认营业列表', status)
 
     def test_idle_clear_shows_the_same_cap_after_payment_or_skip(self):
         for balance in (19, 20):

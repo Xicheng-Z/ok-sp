@@ -113,6 +113,16 @@ class IdlePlayerTest(TestCase):
             p.after_click(state, task)
             self.assertEqual(p.ending, 'reward')
 
+    def test_error_box_leaves_pause_button_visible_but_blocks_exit(self):
+        player = coffee_idle.IdlePlayer()
+        player.ending = 'pause'
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task = NS(ocr=lambda **kwargs: [NS(name='退出经营')])
+        frame[390:724, 540:1290] = 245
+        self.assertNotIn('click', player.step(frame, task, None))
+        frame[390:724, 540:1290] = 0
+        self.assertEqual(player.step(frame, task, None)['page'], 'idle_leave')
+
     def test_exit_click_retry_has_a_limit_and_keeps_waiting_for_dialog(self):
         p = coffee_idle.IdlePlayer()
         p.ending = 'escape'
@@ -249,6 +259,28 @@ class IncomeTest(TestCase):
         self.step('unknown')
         self.step('beans', 60, ('fruit', 'medium'))
         self.assertEqual(self.player.cups_completed, 1)
+
+    def test_error_box_on_beans_is_not_a_cup_transition(self):
+        self.step('beans', 0, ('fruit', '?'))
+        self.frame[390:724, 540:1290] = 245
+        self.frame[337:352, 1446:1471] = 220
+        self.frame[211:239, 1535:1563] = 245
+        self.frame[974:1003, 1644:1721] = 220
+        marks = {'coffee_beans': (1485, 162), 'coffee_cups': (1484, 380),
+                 'coffee_fruit': (204, 273), 'coffee_next': (1668, 988)}
+
+        def hit(name, *args, **kwargs):
+            return marks.get(name)
+
+        for _ in range(3):
+            state = self.player.step(self.frame, self.task, hit)
+            self.assertEqual(state, {'page': 'unknown'})
+            self.assertEqual(self.player.cups_completed, 0)
+        self.frame[390:724, 540:1290] = 0
+        self.amount = 60
+        self.assertEqual(self.player.step(self.frame, self.task, hit)['keys'], ('space',))
+        self.assertEqual(self.player.cups_completed, 0)
+        self.assertEqual(self.reads, [])
 
     def test_finish_rereading_even_if_the_card_was_unclear(self):
         self.step('beans', 0, ('wine', 'nut'))
