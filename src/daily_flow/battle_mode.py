@@ -1,5 +1,9 @@
 """只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
 from pathlib import Path
+
+import cv2
+import numpy as np
+
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
@@ -8,7 +12,7 @@ from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.modules import fight_icon
-from src.daily_flow.key_vision import hud_key
+from src.daily_flow.key_vision import hud_key, key_inside
 
 MOVED = 6       # 光标停上去以后，要点的地方差不到这么多像素就算没动
 
@@ -37,7 +41,7 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_
         if not close:
             return None
         if not s('battle_title', 90, 52, 209, 118):
-            tab = s('battle_tab', 1194, 31, 1256, 96, threshold=.71)
+            tab = s('battle_tab', 524, 31, 1256, 96, threshold=.71)
             return ('settings', tab) if tab else None
         # 滚动后不再以原行的坐标操作。
         if not s('mode_row', 37, 510, 222, 587):
@@ -76,19 +80,68 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_
     return None
 
 
-def wait_page(read, sleep, *pages):
-    end = monotonic() + 6
+def _tab_key(frame):
+    """找不到双剑时核对两侧键帽和唯一的选中圈。末页往左，前面的页往右。"""
+    q = np.zeros((31, 31), np.uint8)
+    cv2.rectangle(q, (3, 3), (27, 27), 140, 1, cv2.LINE_AA)
+    e = q.copy()
+    cv2.ellipse(q, (15, 14), (6, 7), 0, 0, 360, 180, 2, cv2.LINE_AA)
+    cv2.line(q, (14, 18), (21, 24), 180, 2, cv2.LINE_AA)
+    cv2.line(e, (12, 8), (12, 22), 180, 2, cv2.LINE_AA)
+    for y in (8, 15, 22):
+        cv2.line(e, (11, y), (17 if y == 15 else 19, y), 180, 1, cv2.LINE_AA)
+    for x, key in ((501, q), (1275, e)):
+        if cv2.matchTemplate(frame[43:86, x-20:x+20, 1], key, cv2.TM_CCOEFF_NORMED).max() < .74:
+            return None
+    top = frame[26:36, 524:1256, 1].max(0)
+    bottom = frame[91:101, 524:1256, 1].max(0)
+    arc = np.flatnonzero((top > 150) & (bottom > 150))
+    if len(arc) >= 18 and arc[-1]-arc[0] < 52:
+        x = 524 + round((arc[0]+arc[-1])/2)
+        return ('q' if x > 1140 else 'e'), x
+
+
+def _missing(frame, seen, hit):
+    if 'settings_title' not in seen:
+        return '未认出设置页标题'
+    if 'settings_close' not in seen:
+        return '未认出设置页关闭按钮'
+    if 'settings_battle_title' not in seen:
+        return _tab_key(frame) or '未认出战斗页签'
+    if 'settings_mode_row' not in seen:
+        # 行可能已滚出画面。右边的滚动条亮段约 420 像素，上方留空才往回滚。
+        bar = np.flatnonzero(frame[120:990, 1883:1888, 1].max(1) > 80)
+        if hit('settings_mode_row', 37, 120, 222, 551, .82) or (
+                len(bar) >= 350 and bar[0] > 10 and bar[-1]-bar[0] < 460):
+            return 'scroll', None
+        return '未认出操作模式行'
+    return '未认出操作模式选项'
+
+
+def wait_page(read, sleep, *pages, after=None):
+    start = monotonic()
+    end = start + (10 if after and after[0] in ('world', 'menu') else 6)
     previous = None
     while monotonic() < end:
         before = recoveries()
         current = read()
         if before != recoveries():
             previous = None
-        if current and current[0] in pages and previous == current:
+        if current and current != after and current[0] in pages and previous == current:
             return current
+        if current != previous:
+            end = min(start+16, max(end, monotonic()+3))
         previous = current
         sleep(.10)
-    raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界、主菜单或已开启简化模式的战斗中启动')
+    if previous and previous[0].startswith('未认出'):
+        raise RuntimeError(previous[0])
+    if previous and previous[0] in ('q', 'e', 'settings'):
+        raise RuntimeError('未认出战斗页签')
+    if previous and previous[0] == 'scroll':
+        raise RuntimeError('未认出操作模式行')
+    if 'settings' in pages:
+        raise RuntimeError('未认出设置页标题')
+    raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界或主菜单启动')
 
 
 def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, finish=None):
@@ -96,9 +149,11 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, fi
         if read() != view:
             raise RuntimeError('设置页面或按钮已变化，未继续点击')
         send(*view)
-        return wait_page(read, sleep, *destinations)
+        return wait_page(read, sleep, *destinations, after=view)
 
-    current = wait_page(read, sleep, 'world', 'menu', 'settings', 'classic', 'pick_simple', 'simple', 'fold', 'in_combat')
+    modes = ('classic', 'pick_simple', 'simple', 'fold')
+    tabs = ('settings', 'q', 'e', 'scroll', *modes)
+    current = wait_page(read, sleep, 'world', 'menu', 'in_combat', *tabs)
     if current[0] == 'in_combat':
         if not allow_combat:
             raise RuntimeError('正在战斗中，请回到大世界或主菜单后执行日常')
@@ -106,9 +161,17 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, fi
     if current[0] == 'world':
         current = go(current,'menu')
     if current[0] == 'menu':
-        current = go(current,'settings','classic','simple')
+        current = go(current, *tabs)
+    visited = set()
+    while current[0] in ('q', 'e'):
+        if len(visited) >= 8 or any(abs(current[1]-x) < 45 for x in visited):
+            raise RuntimeError('未认出战斗页签')
+        visited.add(current[1])
+        current = go(current, *tabs)
     if current[0] == 'settings':
-        current = go(current,'classic','simple')
+        current = go(current, 'scroll', *modes)
+    if current[0] == 'scroll':
+        current = go(current, *modes)
     if current[0] == 'classic':
         current = go(current,'pick_simple')
     changed = current[0] == 'pick_simple'
@@ -156,8 +219,32 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('战斗设置检查中窗口绑定发生变化')
+        seen = set()
+        screen = frame
+
         def hit(key,x,y,r,b,threshold):
-            return unique_hit(frame,features,Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080)),threshold)
+            nonlocal screen
+            spec = Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080))
+            point = unique_hit(screen, features, spec, threshold)
+            if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
+                # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
+                ring = features.feature_dict.get(spec.name)
+                return ring and key_inside(screen, ring.mat, (x+10, y+7, r-10, b-7))
+            if point:
+                seen.add(key)
+                if key == 'settings_title' and not recognize:
+                    # 四张设置页上，页名白字的蓝绿红峰值约为 231、250、255。
+                    white = frame[65:94, 108:158, :3].max((0, 1))
+                    if white.min() >= 140:
+                        screen = cv2.transform(frame[:, :, :3], np.diag([231, 250, 255]/white))
+            if key == 'settings_battle_tab':
+                # 红点和鼠标挡住右半，左半仍能看到剑和圆弧。残缺的图标不点。
+                point = point or unique_hit(screen, features, spec, .82, trim_right=20)
+                if point:
+                    cx, cy = point
+                    if np.count_nonzero(screen[cy-20:cy+20, cx:cx+20, 2] > 120) < 40:
+                        return None
+            return point
         view = recognize(frame, hit) if recognize else classify(
             hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
             tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover)
@@ -165,6 +252,14 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         guard(frame if previous else None)
         if changed:
             raise WorldChanged
+        if not recognize and isinstance(frame, np.ndarray):
+            # 淡入时轮廓很早就能匹配，等「设置」亮起来再操作。
+            light = int(frame[37:62, 108:151, 1].max())
+            if 'settings_title' in seen and light < 100:
+                return '未认出设置页标题', light
+            if not view:
+                missing = _missing(screen, seen, hit)
+                return (missing, light//4) if isinstance(missing, str) else missing
         return view
 
     def send(key, point):
@@ -177,13 +272,18 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             if page != key or point is not None and (at is None or max(abs(a-b) for a, b in zip(at, point)) > MOVED):
                 raise RuntimeError('设置页面或按钮已变化，未继续点击')
 
-        before_input = recheck if from_world else guard
-        if key == 'world' or (from_world and previous == 'simple' and key == 'menu'):
-            native.send_reward_esc(before_input)
+        if key in ('q', 'e'):
+            native.clickable()
+            native.send_key(key, down_time=.06)
+        elif key == 'scroll':
+            native._scroll_once((960, 540), guard, ticks=16, upward=True,
+                                still_list=lambda: read() == ('scroll', None))
+        elif key == 'world' or (from_world and previous == 'simple' and key == 'menu'):
+            native.send_reward_esc(recheck)
         else:
-            native.send_reward_point('settings_'+key, point, before_input)
+            native.send_reward_point('settings_'+key, point, recheck)
         previous = key
-        task.info_set('操作模式检查', key)
+        task.info_set('操作模式检查', {'q': '按 Q 换页', 'e': '按 E 换页', 'scroll': '向上滚动'}.get(key, key))
 
     result = switch_mode(read, send, task.sleep, return_world=combat or from_world is not None,
                          allow_combat=combat, finish=before_close)
