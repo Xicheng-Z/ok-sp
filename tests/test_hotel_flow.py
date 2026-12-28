@@ -41,7 +41,7 @@ class HotelFlowTests(unittest.TestCase):
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
-                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1):
+                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
@@ -204,7 +204,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.battle_mode, 'available', return_value=True),
             patch.object(hotel.battle_mode, 'switch_mode', new=lambda *a, **kw: self.mode_steps.append(('设置', list(actions))) or '已是简化模式'),
             patch.object(go_home.HomeRun, 'run', new=home),
-            patch.object(hotel, 'unique_hit', new=hit),
+            patch.object(hotel, 'unique_hit', new=match or hit),
             patch.object(hotel.fight_icon, 'simple_mode', new=lambda f: simple and f[0] in ('battle', 'clock')),
             patch.object(hotel.fight_icon, '_count', new=lambda f: True if f[0] in ('counter', 'done') else None),
             patch.object(hotel.fight_icon, 'cleared', new=lambda f: f[0] == 'done'),
@@ -590,6 +590,36 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertLess(self.taken[-1], 7)
                 self.simulate([scene('lobby'), scene('paid')], executor=executor)
                 self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+
+    def test_first_fight_accepts_the_small_e_only_at_720p(self):
+        scores = {'combat_e_key': .65, 'combat_e_small': .91, 'combat_shift': .80}
+        checked = {}
+
+        def match(frame, features, spec, threshold):
+            name = spec.name.removeprefix('sp_auto_')
+            checked[name] = threshold
+            return scores.get(name, 0) >= threshold
+
+        pages = [scene('wagon'), scene('lobby'), scene('register'), scene('battle'), scene('paid')]
+        for size in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            with self.subTest(size=size), patch.object(hotel.hotel_fight, 'source_size', return_value=size):
+                checked.clear()
+                _, actions = self.simulate(pages, match=match)
+                self.assertEqual(actions.count('combat'), int(size == (1280, 720)))
+                self.assertEqual(checked['combat_e_key'], .71)
+                self.assertEqual(checked.get('combat_e_small'), .90 if size == (1280, 720) else None)
+                with patch.dict(scores, combat_e_key=.71):
+                    _, actions = self.simulate(pages, match=match)
+                    self.assertEqual(actions.count('combat'), 1)
+
+        with patch.object(hotel.hotel_fight, 'source_size', return_value=(1280, 720)):
+            message, actions = self.simulate([scene('battle')]*10, match=match, simple=False)
+            self.assertIn('请先开启简化模式', message)
+            self.assertEqual(actions, [])
+            for missing, score in (('combat_shift', .66), ('combat_e_small', .89)):
+                with self.subTest(missing=missing), patch.dict(scores, {missing: score}):
+                    _, actions = self.simulate(pages, match=match)
+                    self.assertNotIn('combat', actions)
 
     def test_classic_stops_after_five_seconds_even_after_settings(self):
         for start in ([], [scene('home'), scene('register')], [scene('start', (1, 10), 'I')], [scene('dim', (1, 10))]):

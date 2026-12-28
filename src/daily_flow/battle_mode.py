@@ -25,8 +25,8 @@ def available():
     return any(Path('assets/templates').glob('sp_auto_settings_gear_1920x1080_*.png'))
 
 
-def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
-    """bright_key、tab_key、simple：左上角 H 键、右下角 Tab 键和「简化模式」的模板没过线时，各自的补充核对。
+def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_key=None):
+    """bright_key、tab_key、simple、e_key：H 键、Tab 键、「简化模式」和 E 键的模板没过线时，各自的补充核对。
 
     hover：光标正停在「简化模式」那一行上。整行会变亮，右边的空圈认不出，只看其余几处。"""
     def s(name, *box, threshold=.82):
@@ -64,7 +64,7 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
     if ((s('simple_hud', 1730,483,1906,536,threshold=.70) or simple and simple())
-            and hit('combat_e_key',1740,870,1855,928,.71)
+            and (hit('combat_e_key',1740,870,1855,928,.71) or e_key and e_key())
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None
     if ((hit('hud_h',310,25,365,88,.80) or bright_key and bright_key())

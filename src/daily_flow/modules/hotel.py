@@ -1343,7 +1343,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
         if target == 'combat':
             if not prepared:
-                mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current))
+                def find(name, *args):
+                    return matcher('combat_'+name, *args)
+                mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current),
+                                            e_key=lambda: hotel_fight.extra_e_key(current, find))
                 if not mode or mode[0] != 'in_combat':
                     task.sleep(.12)
                     continue
