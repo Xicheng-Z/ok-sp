@@ -68,10 +68,22 @@ def room_level(frame, task):
     return level_in(''.join(_read(frame, task, 30, 108, 395, 281)))
 
 
+def _tier_band(frame, width, dx):
+    """难度数字和前面「辉煌岁月层级 难度」同色。画面被 HDR 或滤镜压暗时，按那行字换算回来，正常画面不动。"""
+    import numpy as np
+    line = frame[246:268, 56:232+dx, :3].reshape(-1, 3)
+    scale = line[np.argsort(line[:, 1])[-60:]].mean(axis=0) / (167, 229, 241)
+    band = frame[248:265, 236+dx:236+width+dx, :3]
+    if scale.min() < .6 or scale.min() >= .96:
+        return band
+    scale[scale >= .96] = 1
+    return np.minimum(band/scale, 255)
+
+
 def single_tier_bar(frame, dx=0):
     """dx 是难度比「辉煌岁月层级」那一行靠右多少：层级名多一个字，后面的都往右挪一个字。"""
     import numpy as np
-    band = frame[248:265, 236+dx:288+dx, :3]
+    band = _tier_band(frame, 52, dx)
     low, green = band.min(axis=2), band[:,:,1]
     # 半透明 HUD 后的亮柱会产生竖线。保留浅金色字形及白色高光。
     bright = (low > 145) & (green >= 205)
@@ -86,7 +98,7 @@ def single_tier_bar(frame, dx=0):
 
 
 def double_tier_bar(frame, dx=0):
-    band = frame[248:265, 236+dx:290+dx, :3]
+    band = _tier_band(frame, 54, dx)
     # 缩放会压暗细线。较暗的笔画还要有浅金色，避免把灰墙算进去。
     low, green = band.min(axis=2), band[:,:,1]
     bright = (low > 145) & (green >= 205)

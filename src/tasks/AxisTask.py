@@ -335,9 +335,19 @@ class AxisAssist:
     # 玩家的按键 --------------------------------------------------------
     def _listen(self, on, held=None):
         if on and self._keys is None:
-            self._keys = axis_keys.Watch(self.pressed, self.released, held=held, right=bool(self.recording))
-            if self.recording:
-                self.recording.ignored['开始时已按住'] += len(self._keys.held)
+            record = self.recording
+
+            def bind(callback):
+                def handle(key, now):
+                    with self._lock:
+                        # 旧监听停下时，等锁的按键可能到下一场才传进来。
+                        if self.recording is record:
+                            callback(key, now)
+                return handle
+
+            self._keys = axis_keys.Watch(bind(self.pressed), bind(self.released), held=held, right=bool(record))
+            if record:
+                record.ignored['开始时已按住'] += len(self._keys.held)
         elif not on and self._keys is not None:
             self._keys.stop()
             self._keys = None
