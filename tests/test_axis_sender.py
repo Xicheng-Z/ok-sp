@@ -175,6 +175,22 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.61, 'up', 'left')])
         self.assertFalse(self.sender.live())
 
+    def test_defence_while_checking_the_next_key_cancels_the_wait(self):
+        self.begin('1 普攻 1秒')
+
+        def controller(native, guard, **options):
+            self.sender.reaction(True)
+            guard()
+            self.fail('玩家在格挡，不能接着等按键超时')
+
+        with patch.object(combat, '_controller', controller):
+            self.frame(0.)
+            self.sender.check()
+        self.assertFalse(self.sim.down)
+        self.sender.reaction(False)
+        self.frame(.4)
+        self.assertEqual(self.sim.events, [(.4, 'down', 'left')])
+
     def test_a_slowly_read_picture_does_not_press_the_switch_twice(self):
         """按下后 0.14 秒拍的画面还没换人，认完已过 0.31 秒，不能当成没换过去。"""
         for taken, again in ((.14, False), (.26, True)):

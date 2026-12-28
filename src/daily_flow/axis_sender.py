@@ -10,6 +10,11 @@ from src.daily_flow.reconnect import offline
 TICK = .016     # Windows 上带时限的等锁要到下一个时钟刻度才醒，最多晚这么久
 FRESH = .5      # 按键前核对领取记录没有待核验的，这么久以内查过就不再查
 HELD = .45      # 按住的键隔这么久没有新画面就松开。4K 认一张约 0.16 秒，漏认一张也不能让长按断掉
+RESUME = .1     # 防御松键后留给游戏的时间
+
+
+class Cancelled(Exception):
+    """等待玩家松手时，原计划已取消。"""
 
 
 class Timing:
@@ -55,6 +60,8 @@ class Sender:
         self.cleared = self.late_release = -1e9
         self.before, self.lost = offline(), 0.
         self.closed = False
+        self.defending = False
+        self.released = None
         self.attacks = self.presses = 0
 
     def start(self, guard):
@@ -74,6 +81,20 @@ class Sender:
         """不含断线的时间。断线秒数只有主线程读得到，恢复时由它记下。"""
         return perf_counter()-self.lost
 
+    def reaction(self, down):
+        """玩家按住右键或 Shift 时，立即松键，不等下一帧。"""
+        if down:
+            self.defending = True
+            self.pause()
+        else:
+            self.defended()
+            self.defending = False
+
+    def defended(self):
+        with self.wake:
+            self.released = self.now()
+            self.play.defended()
+
     def reconnected(self):
         """断线时键已松开、计划已清空。从断线前那一刻接着走，领取记录重新核对。"""
         with self.wake:
@@ -85,7 +106,17 @@ class Sender:
             with self.lock:
                 self.check()
                 now = self.now()
+                if self.defending:
+                    return []
                 keys = tuple(self.keys)
+            if self.released is not None:
+                if now-lag < self.released or now-self.released+1e-7 < RESUME:
+                    return []
+                track = self.play.track
+                if len(track.axis.team) > 1 and (seen.slot is None or
+                        not track.step.switches and seen.slot != track.axis.slot(track.n)):
+                    return []
+                self.released = None
             if self.play.tapping and 'left' not in keys:
                 # 保护计时器已松键，新帧比发送线程先到，按暂停的规则记完这一下。
                 self.play.pause(now)
@@ -105,7 +136,7 @@ class Sender:
                     events.insert(0, Event(now, key, False, self.play.track.n))
             queue = deque(sorted(events, key=lambda e: e.at))
             with self.lock:
-                if keys and not self.until:  # 排键期间已经松手，不能给这份计划续期
+                if self.defending or keys and not self.until:  # 排键期间已经松手，不能给这份计划续期
                     self.play.pause(self.now())
                     return []
                 self.queue = queue
@@ -158,7 +189,13 @@ class Sender:
         self.cleared = self.now()
 
     def _device(self, key):
-        controller = combat._controller(self.native, self.guard, own_left='left' in self.keys)
+        def guard():
+            self.guard()
+            if not self.until:
+                raise Cancelled
+
+        guard.tap_grace = getattr(self.guard, 'tap_grace', 0.)
+        controller = combat._controller(self.native, guard, own_left='left' in self.keys)
         return controller(key)
 
     def _covered(self):
@@ -169,7 +206,10 @@ class Sender:
             return False
         if self.now()-self.cleared > FRESH:
             self._clear()
-        device, code = self._device(key)
+        try:
+            device, code = self._device(key)
+        except Cancelled:
+            return False
         self.guard()
         now = self.now()
         with self.lock:

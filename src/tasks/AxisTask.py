@@ -28,7 +28,7 @@ NO_AXIS = '还没有可用的轴，请先到左侧「打轴」页选一套或新
 SHOWN = 1.8     # 按错、漏步的说明显示这么久
 CHECKS = 3      # 开打后最多核对几次队伍；连续两次对不上才算数
 UNCHECKED = 2.  # 一直看不清队伍、没法核对时，程序最多等这么久就开始打
-CLASSIC = '经典模式：化解和闪避要你自己按'
+CLASSIC = '经典模式：化解和轴外的闪避要你自己按'
 
 
 def chosen():
@@ -70,9 +70,9 @@ class AxisAssist:
         self.instructions = ('先到左侧「打轴」页选一套轴，进入战斗后提示条自动出现，打完自动收起。'
                              '「只提醒」：游戏的操作模式用经典、简化都行。它不会替你按键；按错时当前那格变红，漏了一步会打叉，'
                              '箭头跟到你正在打的位置。'
-                             '「程序打」：操作模式用简化。用经典也会照着打，但化解和闪避要你自己按。它只在有倒计时的战斗里接手，'
+                             '「程序打」：操作模式用简化。用经典也会照着打，但化解和轴外的闪避要你自己按。它只在有倒计时的战斗里接手，'
                              '轴里有处决时，只按轴等红圈，不再额外追击。'
-                             '你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
+                             '临时格挡或闪避后，松手不到半秒就接着打。你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
                              '用简化模式时关掉「进攻辅助」「自动释放大招」「自动释放切人」，免得游戏抢着放。长按 F10 停止。')
         self.trigger_interval = .08
         self._lock = RLock()
@@ -244,7 +244,8 @@ class AxisAssist:
         state = self.watch(frame, now)
         if state['page'] == 'combat':
             self._look_mode(frame)
-        return (self._play is not None and not self._reason and state['page'] == 'combat' and state['timed']
+        return (self._play is not None and self._follow.paused is None and not self._reason
+                and state['page'] == 'combat' and state['timed']
                 and (self._checks > 1 or now-self._began >= UNCHECKED))
 
     def watch(self, frame, now):
@@ -336,6 +337,8 @@ class AxisAssist:
     def _listen(self, on, held=None):
         if on and self._keys is None:
             record = self.recording
+            if self._follow and self._follow.paused is not None:
+                held = set(self._follow.held)  # 切出窗口期间可能已经松开防御键
 
             def bind(callback):
                 def handle(key, now):
@@ -345,7 +348,7 @@ class AxisAssist:
                             callback(key, now)
                 return handle
 
-            self._keys = axis_keys.Watch(bind(self.pressed), bind(self.released), held=held, right=bool(record))
+            self._keys = axis_keys.Watch(bind(self.pressed), bind(self.released), held=held, right=True)
             if record:
                 record.ignored['开始时已按住'] += len(self._keys.held)
         elif not on and self._keys is not None:
@@ -363,7 +366,7 @@ class AxisAssist:
                     self.recording.ignored['已暂停'] += 1
                 else:
                     self.recording.press(key, now)
-            elif self._follow is not None and not self._reason:
+            elif not self._driving and self._follow is not None and not self._reason:
                 self._follow.press(key, now)
 
     def released(self, key, now):
@@ -371,7 +374,7 @@ class AxisAssist:
             if self.recording:
                 if self._keys:
                     self.recording.release(key, now)
-            elif self._follow is not None:
+            elif not self._driving and self._follow is not None:
                 self._follow.release(key, now)
 
     # 程序打 ------------------------------------------------------------
@@ -381,15 +384,16 @@ class AxisAssist:
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
-        with axis_keys.Hands() as hands:
+        timing = self._timing or Timing()
+        sender = Sender(self._play, native, journal, timing)
+        with axis_keys.Hands(self._play.track, sender.reaction) as hands:
             self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
             with self._lock:
                 self._play.fresh(self._follow.give(monotonic()))
+                self._play.hits = self._follow.hits
                 player = AxisPlayer if self._follow.has_finish else None
                 self._red_at = -1e9
-                self._timing = self._timing or Timing()
-                self._sender = Sender(self._play, native, journal, self._timing)
-                self._hands = hands
+                self._timing, self._sender, self._hands = timing, sender, hands
                 self._driving, self._recovered = True, reconnect.recoveries()
                 if not self._simple:
                     self._note = monotonic(), CLASSIC
@@ -398,6 +402,7 @@ class AxisAssist:
                                            player=player, person=hands, allow_manual_skills=False, choose_attack=self.act,
                                            sender=self._sender)
             finally:
+                hands.reaction = None
                 self._sender = self._hands = None
                 self._hand_over(hands)
         self.finish()
@@ -411,11 +416,12 @@ class AxisAssist:
             follow, play = self._follow, self._play
             if follow is None:
                 return
-            # 长按只按下去了，不能证明已经按够了。
-            follow.take(play, play.sent and not follow.step.seconds, now)
-            for key, down, time in list(hands.keys):
-                if now-time <= hands.SPAN:
-                    (follow.press if down else follow.release)(key, time)
+            keys = [(key, down, time) for key, down, time in list(hands.keys) if now-time <= hands.SPAN]
+            # 双方同时按 Shift 只过一格。长按只按下去了，不能证明已经按够。
+            dodge = follow.step.kind == 'dodge' and any(key == 'shift' and down for key, down, _ in keys)
+            follow.take(play, play.sent and not dodge and not follow.step.seconds, now)
+            for key, down, time in keys:
+                (follow.press if down else follow.release)(key, time)
             if hands.touched:
                 self._listen(True, set(follow.held))
 

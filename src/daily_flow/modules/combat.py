@@ -976,7 +976,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     untimed 也接无倒计时战斗。开战前等 45 秒，开战后等 resume_wait 秒；lost_after 同时指定两段时长。
     开战后画面不明时，wait_reason(hit) 返回等候理由就从当前帧重新计时，仍不出招。
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
-    提供 sender 时，由 choose_attack 给它安排按键。其他动作前先清空计划并松键。
+    提供 sender 时，由 choose_attack 给它安排按键。其他动作前先松键，防御键松开后通知它续打。
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic as clock
@@ -1286,6 +1286,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)
+                        if sender is not None and action in OPTIONAL:
+                            sender.defended()
                 except CursorCovered as error:
                     decision.not_sent(action)
                     wait_cover(error)

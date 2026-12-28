@@ -55,6 +55,7 @@ class Play:
         self.dark = {'skill': 0., 'ultimate': 0., 'finish': 0.}  # 各自连续暗了多久
         self.calm = 0.        # 上一次被打断后打了多久
         self.timing = None
+        self.simple = False
         self.counted = any(s.taps for s in axis.steps)
         self.fresh()
 
@@ -87,7 +88,7 @@ class Play:
         del self.notes[:-20]
 
     def _go(self, to):
-        self.track.n = to
+        self.track.go(to, self.hits)
         self.fresh()
 
     def _look(self, seen, gap):
@@ -160,6 +161,15 @@ class Play:
         self.started = self.due = None
         self.calm = 0.
 
+    def defended(self):
+        to = self.track.restart(self.hits)
+        if to is not None:
+            self._go(to)
+        elif self.track.step.taps:
+            # 防御已隔开两次按键，恢复时直接点下一下。
+            step = self.track.step
+            self.spent = step.seconds*(self.hits/step.taps)
+
     def reached(self, event):
         """只按已经发出的动作推进进度。空键表示这一格到点了。"""
         if not event.key:
@@ -172,6 +182,8 @@ class Play:
             elif self.tapping:
                 self.hits += 1
                 self.tapping = False
+            elif self.track.step.kind == 'attack' and not self.track.step.taps and not self.simple:
+                self.hits += 1  # 经典模式自动连点。简化模式按住时看不出打了几下。
         elif event.down:
             self.sent = True
             if self.pressed is None:
@@ -179,6 +191,7 @@ class Play:
 
     def plan(self, seen, now, simple, lag=0.):
         """每帧重排接下来半秒。换人后等新图，没亮的技能、圆盘和红圈都不预判。"""
+        self.simple = simple
         move = self.next(seen, now, lag)
         n = self.track.n
         at, limit = now, now+.5

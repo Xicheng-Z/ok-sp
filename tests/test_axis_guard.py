@@ -1,0 +1,125 @@
+"""打轴被打断。画面和发键共用模拟时钟，不连接游戏。"""
+import json
+import unittest
+
+from src import workshop_axis
+from src.daily_flow import axis
+from src.daily_flow.axis_follow import Follow
+from src.daily_flow.axis_play import Play, Seen
+from src.daily_flow.axis_sender import Replay
+
+TEAM = '队伍: 灰姑娘, 汀思黎, 库拉蒂\n'
+STRING = '1 普攻 2下 0.4秒, 普攻 2下 0.4秒{}, 等待 3秒'
+
+
+class GuardTests(unittest.TestCase):
+    def begin(self, text):
+        self.sender = Replay(Play(axis.parse(TEAM+text)))
+        self.addCleanup(self.sender.close)
+        self.clock = self.sender.clock
+        self.track = self.sender.play.track
+
+    def frame(self, t, slot=1, simple=False, **icons):
+        self.clock.advance(t)
+        self.sender.fill(Seen(slot, **icons), simple, False)
+        self.sender.check()
+
+    def downs(self):
+        return [round(e.at, 3) for e in self.sender.events if e.down and e.key == 'left']
+
+    def test_workshop_and_text(self):
+        for text in (STRING.format(' 第3下起算数'), '1 普攻 1秒 第4下起算数{等一等}'):
+            found = axis.parse(TEAM+text)
+            doc = json.loads(workshop_axis.export(found))
+            self.assertEqual(doc['schema'], 2)
+            self.assertEqual(workshop_axis.read(doc['data']), found)
+            self.assertIn('下起算数', workshop_axis.preview(doc['data']))
+        for text in ('技能 第3下起算数', '普攻 3下 1秒 第4下起算数', '普攻 第0下起算数',
+                     '普攻 第3下起算数, 普攻 第2下起算数'):
+            with self.subTest(text), self.assertRaises(ValueError):
+                workshop_axis.read({'text': TEAM+'1 '+text})
+
+    def test_defence_before_and_after_the_third_tap_across_cells(self):
+        for simple in (True, False):
+            for at, counts, left in ((.08, '', 4), (.68, '', 0), (.28, ' 第3下起算数', 4),
+                                     (.48, ' 第3下起算数', 1), (.68, ' 第3下起算数', 0)):
+                with self.subTest(simple=simple, at=at, counts=counts):
+                    self.begin(STRING.format(counts))
+                    for i in range(int(at*10)+1):
+                        self.frame(i/10, simple=simple)
+                    self.clock.advance(at)
+                    self.sender.reaction(True)
+                    self.assertFalse(self.sender.keys)
+                    self.assertFalse(self.sender.queue)
+                    before = len(self.downs())
+                    self.frame(at+.2, simple=simple)
+                    self.sender.reaction(False)
+                    self.frame(at+.29, simple=simple, skill=True)
+                    self.assertEqual(len(self.downs()), before)
+                    for i in range(11):
+                        self.frame(at+.3+i/10, simple=simple)
+                    self.assertEqual(len(self.downs())-before, left)
+                    self.assertEqual(self.track.step.kind, 'wait')
+                    self.assertFalse(self.sender.keys)
+
+    def test_no_plan_from_a_picture_taken_while_defending(self):
+        self.begin('1 普攻 4下 0.8秒 第1下起算数, 等待 1秒')
+        self.frame(0.)
+        self.clock.advance(.03)
+        self.sender.reaction(True)
+        self.assertFalse(self.sender.keys)
+        self.clock.advance(.2)
+        self.sender.reaction(False)
+        self.clock.advance(.4)
+        self.assertEqual(self.sender.fill(Seen(1), False, False, .25), [])
+        self.frame(.43, slot=None)
+        self.frame(.47, slot=2)
+        self.assertEqual(self.downs(), [0.])
+        self.frame(.5)
+        self.frame(.9)
+        self.frame(1.3)
+        self.assertEqual(len(self.downs()), 4)  # 主线的暂停松键也计一次
+
+    def test_auto_taps_are_counted_only_in_classic_mode(self):
+        for simple in (False, True):
+            self.begin('1 普攻 0.4秒 第2下起算数, 等待 2秒')
+            self.frame(0., simple=simple)
+            self.frame(.1, simple=simple)
+            self.clock.advance(.18)
+            self.sender.reaction(True)
+            self.sender.reaction(False)
+            self.frame(.3, simple=simple)
+            self.frame(.6, simple=simple)
+            self.assertEqual(self.track.step.kind, 'attack' if simple else 'wait')
+
+    def test_charge_restarts_without_losing_the_completed_prefix(self):
+        self.begin('1 普攻 2下 0.4秒 第2下起算数, 长按普攻 0.6秒, 等待 2秒')
+        for t in (0., .2, .4):
+            self.frame(t)
+        for t in (.5, .9):
+            self.clock.advance(t)
+            self.sender.reaction(True)
+            self.sender.reaction(False)
+            self.frame(t+.2)
+        self.frame(1.4)
+        self.frame(1.71)
+        self.assertEqual(self.downs(), [0., .2, .4, .7, 1.1])
+        self.assertFalse(self.sender.keys)
+
+    def test_reminder_counts_released_taps_and_ignores_a_planned_shift(self):
+        for counts, n in (('', 1), (' 第3下起算数', 2)):
+            follow = Follow(axis.parse(TEAM+STRING.format(counts)))
+            follow.look(1, 0.)
+            for i in range(3):
+                follow.press('lmb', i*.2)
+                follow.release('lmb', i*.2+.05)
+            follow.press('rmb', .46)
+            follow.tick(1.)
+            follow.release('rmb', 1.1)
+            follow.look(1, 1.2)
+            self.assertEqual(follow.track.n, n)
+        follow = Follow(axis.parse(TEAM+'1 闪避, 等待 1秒'))
+        follow.look(1, 0.)
+        follow.press('shift', .1)
+        follow.release('shift', .3)
+        self.assertAlmostEqual(follow.tick(.6), .5)

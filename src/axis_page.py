@@ -234,8 +234,9 @@ def build_page(store=None, parent=None):
             top.addWidget(Label('录一遍或点格子编轴。到「实时辅助」打开打轴，选自己打或程序打。', 'secondary', word_wrap=True))
             self.help_text = Label('拖动格子换位置，点两格之间连起来，紧跟上一步按。问号表示没亮就跳过，黄点是备注。\n'
                                    '普攻次数选「自动」沿用游戏模式，填数字就按次数连点。时间可写两位小数，加减每次 0.05 秒。\n'
+                                   '防御后默认从头打这一串普攻。填「第几下起算数」，点够了就接着打。\n'
                                    '处决等红圈，奇袭等满环，程序打按普通切人处理。按住普攻后只能切人、奇袭或等待，段末前要松开。\n'
-                                   '经典模式松手出重击，化解和闪避要自己按。简化模式按住会连招。', 'secondary', word_wrap=True)
+                                   '经典模式松手出重击，化解和轴外的闪避要自己按。简化模式按住会连招。', 'secondary', word_wrap=True)
             self.help_text.hide()
             self.help_button.clicked.connect(lambda: self.help_text.setVisible(self.help_text.isHidden()))
             top.addWidget(self.help_text)
@@ -425,6 +426,14 @@ def build_page(store=None, parent=None):
             row = QHBoxLayout()
             row.setSpacing(8)
             detail.addLayout(row)
+            self.counts_label = Label('第几下起算数', 'secondary')
+            self.counts_label.setToolTip('从这串普攻的第一下算。简化模式请同时填次数。')
+            self.counts = NumberBox(0, 0, 9000)
+            self.counts.spin_box.setSpecialValueText('打完')
+            self.counts.setFixedWidth(126)
+            self.counts.valueChanged.connect(lambda value: self._set(counts=value))
+            row.addWidget(self.counts_label)
+            row.addWidget(self.counts)
             row.addWidget(Label('备注', 'secondary'))
             self.note = QLineEdit()
             self.note.setPlaceholderText('最多 20 个字，例如「等黄圈再按」')
@@ -640,9 +649,10 @@ def build_page(store=None, parent=None):
                 self.detail_name.setText('选中：' + (data.describe(step, found.team) if step.switches else info.name))
                 for widget in (self.seconds_label, self.seconds):
                     widget.setVisible(bool(info.longest))
-                for widget in (self.taps_label, self.taps):
+                for widget in (self.taps_label, self.taps, self.counts_label, self.counts):
                     widget.setVisible(step.kind == 'attack')
                 self.taps.setValue(step.taps)
+                self.counts.setValue(step.counts)
                 for widget in (self.optional_label, self.optional):
                     widget.setVisible(info.lit)
                 if info.longest:

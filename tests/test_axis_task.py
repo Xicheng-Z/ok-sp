@@ -186,6 +186,41 @@ class ProgramTests(Case):
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
 
+    def test_program_waits_for_defence_then_takes_the_remaining_taps(self):
+        self.found = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.8秒 第2下起算数, 等待 1秒'), ''
+        self.frames(.2)
+        for _ in range(2):
+            self.task.pressed('lmb', self.now)
+            self.task.released('lmb', self.now+.05)
+            self.now += .1
+        self.task.pressed('rmb', self.now)
+        self.assertFalse(any(self.frames(1.2)))
+        self.task._listen(False)
+        with patch.object(module.axis_keys, 'Watch') as watch:
+            self.task._listen(True)
+            self.assertEqual(watch.call_args.kwargs, dict(held={'rmb'}, right=True))
+        self.task.released('rmb', self.now)
+        self.assertTrue(all(self.frames(.2)))
+
+        def fight(*_, choose_attack, **__):
+            events = choose_attack(None, self.state, self.now)
+            self.assertEqual([e.key for e in events if e.down], ['left', 'left'])
+            return '结束'
+
+        self.play(fight)
+
+    def test_last_poll_from_the_reminder_cannot_take_the_program_shift(self):
+        self.found = axis.parse('队伍: 灰姑娘\n1 闪避, 普攻 1秒'), ''
+        self.frames(.2)
+
+        def fight(*_, **__):
+            self.task.pressed('shift', self.now)
+            self.task.released('shift', self.now+.05)
+            self.assertEqual(self.task.view().n, 1)
+            return '结束'
+
+        self.play(fight)
+
     def test_strip_uses_wall_time_after_network_wait(self):
         self.frames(.3)
 
