@@ -102,6 +102,72 @@ class RewardWalkTest(unittest.TestCase):
         self.assertTrue(world.reason)
         self.assertEqual([k for k, _ in world.calls], ['转向']*3)
 
+    def test_near_reward_behind_moves_out_along_upper_arc_before_returning(self):
+        from tests.test_turn_rate import view
+
+        class Near(RewardWorld):
+            def marker(self):
+                return tr.replace(super().marker(), picture=view(self.yaw-self.c.yaw/2))
+
+        for angle, distance in ((149, 2.1), (-179, 3.)):
+            with self.subTest(angle=angle):
+                world = Near(angle, 2560)
+                world.target = (0, distance)
+                keys = self.reached(world.run())
+                self.assertIn('沿上弧外移', str(world.notes))
+                self.assertEqual(keys[:3], ['转向']*3)
+                self.assertAlmostEqual(world.calls[2][1]*world.rate, 30 if angle > 0 else -30, delta=1.)
+                self.assertLessEqual(keys.count('转向'), 12)
+
+    def test_upper_arc_return_smaller_than_two_degrees_is_progress(self):
+        from math import sqrt
+        from src.daily_flow.modules.marker_vision import RING
+
+        # 前三点只有日志偏角，按上弧投影模拟。后四点是停机位置及三次实机转向的读数。
+        cx, cy, rx, ry = RING
+        points = [(x, round(cy-ry*sqrt(.99**2-((x-cx)/rx)**2))) for x in (1282, 1415, 1457)]
+        points += [(1420, 256), (1376, 239), (1313, 221), (1228, 201)]
+        world = RewardWorld(150, 1920)
+
+        def marker():
+            i = len(world.calls)
+            if i >= len(points):
+                return tr.Scene()
+            return tr.Scene('reward_right_far' if i < 6 else 'reward_right_small',
+                            reward_marker=points[i], picture=world.yaw)
+
+        with patch.object(world, 'marker', marker), \
+                patch.object(turn_rate, 'turned', lambda a, b: b-a), \
+                patch('src.daily_flow.modules.training_reward_walk.Stillness', return_value=lambda f: False):
+            world.run()
+        self.assertIn('未重获', world.reason)
+        self.assertEqual([k for k, _ in world.calls], ['转向']*len(points))
+
+    def test_upper_arc_needs_measured_turn_and_fresh_markers(self):
+        # 本轮起点和偏角换算的横坐标。转向后丢标时，只能原地等到超时。
+        for case in ('上弧', '未量到转角', '抖动', '画内', '双环', '弱匹配', '带距离'):
+            with self.subTest(case=case):
+                world = RewardWorld(149, 1920)
+
+                def marker():
+                    i = len(world.calls)
+                    if i >= 3:
+                        return tr.Scene()
+                    x, y = [(1060, 180), (1087, 181), (1114, 184)][i]
+                    if case == '抖动':
+                        x, y = 1060+i, 180
+                    return tr.Scene('reward_walk', reward_marker=(x, 320 if case == '画内' else y),
+                                    reward_loops=case == '双环', reward_recovered=case == '弱匹配',
+                                    reward_distance=10 if case == '带距离' else None, picture=world.yaw)
+
+                with patch.object(world, 'marker', marker), \
+                        patch.object(turn_rate, 'turned', lambda a, b: None if case == '未量到转角' else b-a), \
+                        patch('src.daily_flow.modules.training_reward_walk.Stillness', return_value=lambda f: False):
+                    world.run()
+                self.assertIn('未重获', world.reason)
+                self.assertEqual([k for k, _ in world.calls], ['转向']*3)
+                self.assertEqual('沿上弧外移' in str(world.notes), case == '上弧')
+
     def test_release_on_first_prompt_or_lost_marker_and_reject_replacement(self):
         for first in ('reward_prompt', 'unknown', 'reward_world'):
             for replacement in (tr.Scene('reward_walk', reward_marker=(960, 320), reward_distance=321),
