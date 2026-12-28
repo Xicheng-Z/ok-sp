@@ -1103,6 +1103,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit, recognition_start)
+            state['taken'] = recognition_start      # 认画面要花零点一秒上下，要对时的玩法从这一刻算
             guard()
             now = monotonic()
             spacing = now - last_frame if last_frame is not None else 0
@@ -1159,8 +1160,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 elif now - last_pair > HUD_SECONDS:
                     return rules.gave_up
             action = decision.next_action(state, options, now)
+            bridged = False
             if sender is not None and action != 'attack':
-                sender.pause()
+                # 单独一两张没认出战斗时，照排好的接着按。计划只排到上一张认得的画面后半秒，更久会自己停。
+                bridged = (action is None and sender.live() and state['page'] in ('combat', 'unknown')
+                           and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
+                if bridged and state['page'] == 'combat':
+                    action = 'attack'
+                elif not bridged:
+                    sender.pause()
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]

@@ -9,11 +9,21 @@ from src.daily_flow.reconnect import offline
 
 TICK = .016     # Windows 上带时限的等锁要到下一个时钟刻度才醒，最多晚这么久
 FRESH = .5      # 按键前核对领取记录没有待核验的，这么久以内查过就不再查
+HELD = .45      # 按住的键隔这么久没有新画面就松开。4K 认一张约 0.16 秒，漏认一张也不能让长按断掉
 
 
 class Timing:
     def __init__(self):
         self.count = self.total = self.largest = 0
+        self.worst = {}
+
+    def late(self, axis, n, delay, reason):
+        if delay <= 1e-7:
+            return
+        opening = len(axis.opening)
+        cell = f'启动{n+1}' if n < opening else f'循环{(n-opening)%len(axis.loop)+1}'
+        if cell not in self.worst or delay > self.worst[cell][0]:
+            self.worst[cell] = delay, reason
 
     def record(self, difference):
         self.count += 1
@@ -22,12 +32,20 @@ class Timing:
 
     def report(self):
         mean = self.total/max(1, self.count)
-        return f'打轴计时：按下和松开共 {self.count} 次，最大偏差 {self.largest*1000:.2f} 毫秒，平均偏差 {mean*1000:.2f} 毫秒'
+        text = f'打轴计时：按下和松开共 {self.count} 次，最大偏差 {self.largest*1000:.2f} 毫秒，平均偏差 {mean*1000:.2f} 毫秒'
+        top = sorted(self.worst, key=lambda k: self.worst[k][0], reverse=True)[:3]
+        for cell in top:
+            delay, reason = self.worst[cell]
+            time = f'{delay:.2f} 秒' if delay >= .01 else f'{delay*1000:.2f} 毫秒'
+            text += f'，{cell} {reason} {time}'
+        return text
 
 
 class Sender:
     def __init__(self, play, native, journal, timing):
         self.play, self.native, self.journal, self.timing = play, native, journal, timing
+        self.play.timing = timing
+        self.timer_factory = Timer
         self.wake = Condition()
         self.queue = deque()
         self.keys = {}
@@ -48,6 +66,10 @@ class Sender:
         if self.error:
             raise self.error
 
+    def live(self):
+        """上一次排的计划还没到头。"""
+        return self.now() < self.until
+
     def now(self):
         """不含断线的时间。断线秒数只有主线程读得到，恢复时由它记下。"""
         return perf_counter()-self.lost
@@ -58,11 +80,11 @@ class Sender:
             self.lost, self.cleared = offline()-self.before, -1e9
             self.play.reconnected()
 
-    def fill(self, seen, simple, clicked):
+    def fill(self, seen, simple, clicked, lag=0.):
         with self.wake:
             self.check()
             now = self.now()
-            events = self.play.plan(seen, now, simple)
+            events = self.play.plan(seen, now, simple, lag)
             # 点按还没结束时保留原定松键时刻。持续按住的键每帧都要重新确认。
             keep = {e.key for e in events if e.at == now}
             for key in tuple(self.keys):
@@ -79,7 +101,7 @@ class Sender:
             self.queue = deque(sorted(events, key=lambda e: e.at))
             with self.lock:
                 self.until = now+.5
-                self.renew = now+.3
+                self.renew = now+HELD
             self.wake.notify()
             return events
 
@@ -115,7 +137,7 @@ class Sender:
             self._release()
 
     def _arm(self, seconds):
-        self.timer = Timer(seconds, self._expire)
+        self.timer = self.timer_factory(seconds, self._expire)
         self.timer.daemon = True
         self.timer.start()
 
@@ -123,20 +145,26 @@ class Sender:
         self.journal.assert_clear()
         self.cleared = self.now()
 
+    def _device(self, key):
+        controller = combat._controller(self.native, self.guard, own_left='left' in self.keys)
+        return controller(key)
+
+    def _covered(self):
+        return combat._cursor_covered(self.native)
+
     def _down(self, key):
         if key in self.keys:
             return False
         if self.now()-self.cleared > FRESH:
             self._clear()
-        controller = combat._controller(self.native, self.guard, own_left='left' in self.keys)
-        device, code = controller(key)
+        device, code = self._device(key)
         self.guard()
         now = self.now()
         with self.lock:
             if now >= self.until:
                 return False
             if not self.keys:
-                self.renew = min(self.until, now+.3)
+                self.renew = min(self.until, now+HELD)
             if self.timer is None:
                 self._arm(self.renew-now)
             self.keys[key] = device, code
@@ -157,7 +185,7 @@ class Sender:
             self.pause()
             return None
         self.guard()
-        if self.keys and combat._cursor_covered(self.native):
+        if self.keys and self._covered():
             raise combat.CursorCovered('普攻时鼠标所在位置被其他窗口遮挡')
         now = self.now()
         if not self.queue or self.queue[0].at > now:
@@ -175,17 +203,19 @@ class Sender:
                 with self.lock:
                     sent = self._up(event.key)
             if sent:
-                self.timing.record(abs(self.now()-event.at))
+                delay = self.now()-event.at
+                self.timing.record(abs(delay))
+                self.timing.late(self.play.axis, event.n, delay, '发键晚')
         if self.until and sent:
             self.play.reached(event)
         return 0.
 
     def _doze(self, seconds):
         """快到点时放开锁，用高精度的 sleep 等。主线程换了新计划就马上回去看。"""
-        end, queue = perf_counter()+seconds, self.queue
+        end, queue = self.now()+seconds, self.queue
         self.wake.release()
         try:
-            while self.queue is queue and (left := end-perf_counter()) > 0:
+            while self.queue is queue and (left := end-self.now()) > 0:
                 sleep(min(left, .002))
         finally:
             self.wake.acquire()
@@ -225,3 +255,101 @@ class Sender:
                 self.thread.join()
             if self.timer:
                 self.timer.cancel()
+
+
+class Scheduled(Sender):
+    """把发送线程的等待交给模拟时钟。"""
+    def start(self, guard):
+        self.guard = guard
+        self.alarm = None
+
+    def fill(self, *args):
+        events = super().fill(*args)
+        self.run_due()
+        return events
+
+    def run_due(self):
+        if self.alarm:
+            self.alarm.cancel()
+        with self.wake:
+            try:
+                delay = self._step()
+                while delay == 0:
+                    delay = self._step()
+                if delay is not None:
+                    self.alarm = self.timer_factory(delay, self.run_due)
+                    self.alarm.start()
+            except BaseException as error:
+                self.error = error
+                self._release()
+
+    def pause(self):
+        if self.alarm:
+            self.alarm.cancel()
+        super().pause()
+
+
+class Clock:
+    """单线程离散时钟。计时器到点后按时间顺序回调，代替 threading.Timer。"""
+
+    def __init__(self):
+        self.now = 0.
+        self.timers = []
+
+    def advance(self, until):
+        while True:
+            self.timers = [t for t in self.timers if t.live]
+            due = [t for t in self.timers if t.at <= until]
+            if not due:
+                break
+            timer = min(due, key=lambda t: t.at)
+            timer.live = False
+            self.now = max(self.now, timer.at)
+            timer.fn(*timer.args)
+        self.now = max(self.now, until)
+
+    def timer(self, seconds, fn, args=()):
+        sim = self
+
+        class FakeTimer:
+            daemon = False
+
+            def __init__(self):
+                self.at, self.fn, self.args, self.live = sim.now + seconds, fn, args, False
+
+            def start(self):
+                self.live = True
+                sim.timers.append(self)
+
+            def cancel(self):
+                self.live = False
+        return FakeTimer()
+
+
+class Replay(Scheduled):
+    """只走原来的发键队列。按下和松开都记到内存，不连接窗口或输入设备。"""
+
+    def __init__(self, play):
+        super().__init__(play, None, None, Timing())
+        self.clock = Clock()
+        self.timer_factory = self.clock.timer
+        self.events = []
+        self.start(lambda: None)
+
+    def now(self):
+        return self.clock.now
+
+    def _device(self, key):
+        return self, key
+
+    def _covered(self):
+        return False
+
+    def _clear(self):
+        self.cleared = self.now()
+
+    def press(self, key):
+        self.events.append(Event(self.now(), key, True, self.play.track.n))
+
+    def release(self, key):
+        self.events.append(Event(self.now(), key, False, self.play.track.n))

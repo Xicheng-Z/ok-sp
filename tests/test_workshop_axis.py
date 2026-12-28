@@ -64,7 +64,8 @@ class ReadTests(TestCase):
         folder = self.enterContext(TemporaryDirectory())
         old = cloud.Client(folder=folder, previews=HANDLERS)
         client = cloud.Client(folder=folder, previews=workshop_page.PREVIEWS)
-        lines = '技能', '技能{<b>等一下</b>}', '处决', '奇袭, 技能', '按住普攻, 等待 1秒, 松开普攻', '普攻 0.17秒'
+        lines = ('技能', '技能{<b>等一下</b>}', '处决', '奇袭, 技能', '按住普攻, 等待 1秒, 松开普攻', '普攻 0.17秒',
+                 '普攻 4下 1秒')
         for n, line in enumerate(lines):
             with self.subTest(line=line):
                 store = axis.Store(Path(folder)/str(n)/'axes')
@@ -76,6 +77,9 @@ class ReadTests(TestCase):
                 self.assertEqual(old.supports_preview(item), version == 1)
                 with patch.object(client, 'request', return_value=content):
                     preview = client.preview(item)
+                    if '4下' in line:
+                        self.assertIn('点左键 4 下', preview)
+                        self.assertIn('普攻 4下 1秒', json.loads(content)['data']['text'])
                     if '按住普攻' in line:
                         self.assertIn('继续按住左键 1 秒', preview)
                         self.assertIn('松开左键', preview)
@@ -88,6 +92,14 @@ class ReadTests(TestCase):
                     self.assertEqual(store.load(name).steps, found.steps)
         with self.assertRaisesRegex(ValueError, '备注'):
             wa.read(payload('队伍: 灰姑娘\n1 技能{' + '字'*21 + '}'))
+
+    def test_counts_need_a_normal_attack_and_enough_time(self):
+        for text in ('普攻 0下 1秒', '等待 3下 2秒', '普攻 2下', '普攻 2下 0.01秒', '普攻 1.2下 1秒'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                wa.read(payload('队伍: 灰姑娘\n1 '+text))
+        found = axis.parse('队伍: 灰姑娘\n1 普攻 4下 1.05秒{起手}, 普攻 0.13秒')
+        self.assertEqual([s.taps for s in found.loop], [0, 4, 0])
+        self.assertEqual(wa.read(json.loads(wa.export(found))['data']), found)
 
     def test_rejects_wrong_shapes(self):
         for value in (None, [], 'text', {}, {'TEXT': TEXT}, {'text': TEXT, 'spend': True}, {'text': 3},

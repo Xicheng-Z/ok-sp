@@ -306,6 +306,13 @@ class TakeOverTests(unittest.TestCase):
                 fight, _ = self.outage(TWO, at+.01, 10, 20)
                 self.assertEqual(fight.log[:4], [('程序', 'e', 1), ('程序', '2', 1), ('程序', 'e', 2), ('程序', '1', 2)])
 
+    def test_outage_does_not_change_how_long_later_steps_last(self):
+        text = '队伍: 灰姑娘, 汀思黎\n1 普攻 1秒\n2 普攻 2秒'
+        whole, (fight, _) = Fight(text, seconds=8), self.outage(text, .85, 10, 18)
+        self.assertEqual(fight.log[:4], whole.log[:4])
+        for a, b, c, d in zip(whole.times[:3], whole.times[1:], fight.times[:3], fight.times[1:]):
+            self.assertAlmostEqual(d-c, b-a, delta=FRAME)
+
     def test_switch_while_holding_excludes_only_our_left_button(self):
         from src import estate_live as live
         native = live.LiveInput.__new__(live.LiveInput)

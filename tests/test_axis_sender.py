@@ -6,41 +6,9 @@ from unittest.mock import patch
 
 from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_play import Play, Seen
-from src.daily_flow.axis_sender import Sender, Timing
+from src.daily_flow.axis_sender import Scheduled, Sender, Timing
 from src.daily_flow.modules import combat
 from tests.test_combat_parry_timing import Sim
-
-
-class Scheduled(Sender):
-    """把发送线程的等待交给测试里的时钟。"""
-    def start(self, guard):
-        self.guard = guard
-        self.alarm = None
-
-    def fill(self, *args):
-        events = super().fill(*args)
-        self.run_due()
-        return events
-
-    def run_due(self):
-        if self.alarm:
-            self.alarm.cancel()
-        with self.wake:
-            try:
-                delay = self._step()
-                while delay == 0:
-                    delay = self._step()
-                if delay is not None:
-                    self.alarm = axis_sender.Timer(delay, self.run_due)
-                    self.alarm.start()
-            except BaseException as error:
-                self.error = error
-                self._release()
-
-    def pause(self):
-        if self.alarm:
-            self.alarm.cancel()
-        super().pause()
 
 
 class ClockTests(unittest.TestCase):
@@ -139,8 +107,70 @@ class ClockTests(unittest.TestCase):
         self.begin('1 长按普攻 1秒')
         self.frame(0)
         self.frame(.16)
-        self.sim.advance(.47)
-        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.46, 'up', 'left')])
+        self.assertTrue(self.sender.live())
+        self.sim.advance(.62)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.61, 'up', 'left')])
+        self.assertFalse(self.sender.live())
+
+    def test_a_slowly_read_picture_does_not_press_the_switch_twice(self):
+        """按下后 0.14 秒拍的画面还没换人，认完已过 0.31 秒，不能当成没换过去。"""
+        for taken, again in ((.14, False), (.26, True)):
+            with self.subTest(taken=taken):
+                self.sim.events.clear()
+                self.sim.now = 0.
+                self.begin('1 等待 0.1秒\n2 普攻 1秒')
+                self.frame(0)
+                self.sim.advance(.41)
+                self.sender.fill(Seen(1), False, False, .41-.1-taken)
+                self.sim.advance(.45)
+                self.assertEqual([e for e in self.sim.events if e[1] == 'down'],
+                                 [(.1, 'down', '2')]+[(.41, 'down', '2')]*again)
+
+    def test_late_switch_skill_and_picture_are_measured_from_the_plan(self):
+        self.begin('2 等待 0.2秒, 技能, 等待 1秒')
+        self.frame(0)
+        self.frame(.32, 2)
+        self.frame(.5, 2)
+        self.frame(.6, 2)
+        self.frame(.93, 2, skill=True)
+        text = self.sender.timing.report()
+        self.assertIn('循环1 切人确认晚 0.17 秒', text)
+        self.assertIn('循环3 技能没亮 0.41 秒', text)
+        self.assertLess(text.index('技能没亮'), text.index('切人确认晚'))
+        self.begin('1 等待 0.12秒, 技能, 等待 1秒')
+        self.frame(1.)
+        self.frame(1.4, skill=True)
+        self.assertIn('循环3 画面晚 0.28 秒', self.sender.timing.report())
+
+    def test_only_the_three_latest_distinct_cells_including_slow_keys(self):
+        self.begin('1 普攻 4下 1秒, 等待 0.2秒, 技能, 等待 1秒')
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.now += .06
+
+        self.sim.press = slow
+        self.frame(0)
+        timing = self.sender.timing
+        for n, delay in ((2, .02), (3, .15), (4, .08), (8, .2)):
+            timing.late(self.play.axis, n, delay, '画面晚')
+        report = timing.report()
+        self.assertEqual(report.count('循环'), 3)
+        self.assertIn('循环2 发键晚 0.06 秒', report)
+        self.assertNotIn('循环3', report)
+        self.assertIn('循环4 画面晚 0.20 秒', report)
+        self.assertLess(report.index('循环4'), report.index('循环5'))
+
+    def test_counted_taps_resume_after_defence_without_repeating_the_first(self):
+        self.begin('1 普攻 4下 1.04秒, 等待 1秒')
+        self.frame(0)
+        self.sim.advance(.1)
+        self.sender.pause()
+        self.frame(1.)
+        self.frame(1.4)
+        self.frame(1.8)
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, 1.16, 1.42, 1.68])
 
     def test_report_is_for_dispatched_keys_only(self):
         timing = Timing()

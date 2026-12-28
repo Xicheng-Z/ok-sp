@@ -54,6 +54,8 @@ class Play:
         self.tapped = self.switched = -1e9  # 上一次点左键、成功切人时按键的时刻
         self.dark = {'skill': 0., 'ultimate': 0., 'finish': 0.}  # 各自连续暗了多久
         self.calm = 0.        # 上一次被打断后打了多久
+        self.timing = None
+        self.counted = any(s.taps for s in axis.steps)
         self.fresh()
 
     def fresh(self, spent=0.):
@@ -63,6 +65,10 @@ class Play:
         self.pressed = None   # 最近一次为这一步按键的时刻
         self.sent = False
         self.tries = 0
+        step = self.track.step
+        self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps))
+        self.due = None
+        self.unlit = False
         self.stray = 0.
         self.away = False     # 按完后画面消失过一阵
         self.cut = False      # 长按技能按到一半断线了
@@ -105,7 +111,8 @@ class Play:
             if self.stray >= STRAY:
                 self._go(self.axis.entry(self.track.n))
 
-    def next(self, seen, now):
+    def next(self, seen, now, lag=0.):
+        """lag 是这张画面拍下来以后过了多久。"""
         gap = now - self.last if self.last is not None else 0.
         self.last = now
         if len(self.axis.team) == 1:
@@ -113,10 +120,27 @@ class Play:
         self._look(seen, gap)
         for _ in range(len(self.axis.steps)+1):
             step = self.track.step
-            move = self._switch(step, seen, now) if step.switches else self._act(step, seen, now)
+            if self.due is None:
+                self.due = self.started if self.started is not None else now-self.spent
+            if step.switches and seen.slot == step.slot and self.sent and self.timing:
+                self.timing.late(self.axis, self.track.n, now-self.due-LANDED, '切人确认晚')
+            move = self._switch(step, seen, now, now-lag) if step.switches else self._act(step, seen, now)
             if move is not None:
+                if self.timing and not self.sent and move not in ('idle', 'attack'):
+                    self.timing.late(self.axis, self.track.n, now-self.due, '技能没亮' if self.unlit else '画面晚')
                 return move
+            # 点按后的停手时间从发键算。下一帧来晚了，多停的部分也算进紧接着的等待。
+            elapsed = 0.
+            if step.switches and self.here == 0.:
+                elapsed = lag       # 人在画面拍下时就上场了，下一格从那时算起
+                if self.counted and self.sent and self.axis.at(self.track.n+1).kind == 'wait':
+                    # 必须先认到新人。等确认多花的时间，从紧接的等待里扣掉。
+                    elapsed = now-self.due-LANDED
+            if (self.sent and not self.away and step.kind in ('skill', 'ultimate', 'finish', 'dodge')
+                    and self.axis.at(self.track.n+1).kind == 'wait'):
+                elapsed = max(0., now-self.pressed-(JOINED if self._hurry() else SETTLE))
             self._go(self.track.n+1)
+            self.spent = elapsed
         return 'attack'
 
     def pause(self, now):
@@ -127,7 +151,7 @@ class Play:
             self.last = None
         if not self.sent:
             self.pressed, self.tries = None, 0
-        self.started = None
+        self.started = self.due = None
         self.calm = 0.
 
     def reached(self, event):
@@ -138,14 +162,16 @@ class Play:
         elif event.down:
             if event.key == 'left':
                 self.tapped = event.at
+                if self.axis.at(event.n).taps:
+                    self.hits += 1
             else:
                 self.sent = True
                 if self.pressed is None:
                     self.pressed, self.tries = event.at, 1
 
-    def plan(self, seen, now, simple):
+    def plan(self, seen, now, simple, lag=0.):
         """每帧重排接下来半秒。换人后等新图，没亮的技能、圆盘和红圈都不预判。"""
-        move = self.next(seen, now)
+        move = self.next(seen, now, lag)
         n = self.track.n
         at, limit = now, now+.5
         events = []
@@ -187,7 +213,15 @@ class Play:
                 if current:
                     self.started = start
                 end = start+step.seconds
-                if kind == 'attack' and not simple:
+                if step.taps:
+                    # 新帧会替换旧计划，只从上次真正按出的下一下开始排。
+                    interval = step.seconds/step.taps
+                    for i in range(self.hits if current else 0, step.taps):
+                        t = max(at, start+i*interval)
+                        if t >= limit-1e-7:
+                            break
+                        tap(t, 'left', min(end, t+interval/2))
+                elif kind == 'attack' and not simple:
                     t = max(at, self.tapped+TAP)
                     while t < min(end, limit)-1e-7:
                         tap(t, 'left', end)
@@ -226,8 +260,8 @@ class Play:
             events.append(Event(now, 'left', True, self.track.n))
             events.append(Event(now+(TAP if simple else .05), 'left', False, self.track.n))
 
-    def _switch(self, step, seen, now):
-        """返回 None 表示这一步做完了，下同。"""
+    def _switch(self, step, seen, now, taken):
+        """返回 None 表示这一步做完了，下同。有没有切成按画面拍下的那一刻算，认画面慢了不能当成没切过去。"""
         if seen.slot == step.slot:
             self.absent.pop(step.slot, None)
             self.switched = self.switched if self.pressed is None else self.pressed
@@ -242,7 +276,7 @@ class Play:
             self._go(next(i for i in self.track.ahead() if self.axis.at(i).switches)-1)
             return None
         if self.pressed is not None:
-            waited = now-self.pressed
+            waited = taken-self.pressed
             if waited < SWITCH_GAP or seen.slot is None:
                 return 'idle'
         elif now-self.switched < SWITCH_APART+.02:
@@ -259,7 +293,7 @@ class Play:
                 if self.pressed is None:
                     self.pressed = now
                     return 'shift'
-                return 'idle' if now-self.pressed < (JOINED if self._hurry() else SETTLE) else None
+                return 'idle' if now-self.pressed+1e-7 < (JOINED if self._hurry() else SETTLE) else None
             if self.spent >= step.seconds or step.kind == 'gauge' and seen.full:
                 return None
             return {'wait': 'idle', 'charge': 'charge'}.get(step.kind, 'attack')
@@ -279,11 +313,14 @@ class Play:
         elif self.here < LANDED:
             return 'idle'
         elif not lit:
+            self.unlit = True
             if (step.optional or self.cut) and self.dark[kind] >= SKIP_DARK and self.calm >= RECOVER:
                 if self.cut:
                     self._note(f'{describe(step)}断线时没按满，已经用掉了，先往下打')
                 return None
             if self.spent >= LIT_WAIT:
+                if self.timing:
+                    self.timing.late(self.axis, self.track.n, now-self.due, '技能没亮')
                 self._note(f'{describe(step)}一直没亮，跳过')
                 return None
             return 'attack'

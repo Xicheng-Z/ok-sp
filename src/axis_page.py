@@ -1,12 +1,12 @@
 """「打轴」页：编辑每套轴，选一套给「实时辅助」里的「打轴」用。只读写 configs/axes 下的文字文件，不发送输入。
 
-每次改动立即保存；还没编完的也能存，缺什么写在下面，编完整了才能开打。"""
+手写的轴每次改动立即保存。录制草稿先留在本页，补全后另存。"""
 from dataclasses import replace
 from html import escape
 
 from src import axis_cells, axis_local, axis_share
 from src.axis_cells import GAP, TILE
-from src.daily_flow import axis as data, axis_advice
+from src.daily_flow import axis as data, axis_advice, axis_record
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
@@ -20,7 +20,7 @@ HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按
 
 
 def build_page(store=None, parent=None):
-    from PySide6.QtCore import QRectF, QSize, Qt, Signal
+    from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
     from PySide6.QtGui import QPainter, QPen
     from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
                                    QWidget)
@@ -120,6 +120,7 @@ def build_page(store=None, parent=None):
             self.joint = -1     # 鼠标停在第几格和它前一格之间
             self.selected, self._from = -1, None
             self.active = False
+            self.problem = None
             self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
         def between(self, point):
@@ -188,7 +189,7 @@ def build_page(store=None, parent=None):
             axis_cells.link(painter, self.cell((i or len(self.steps))-1), self.cell(i), i, faint)
 
         def draw(self, painter, i, step):
-            axis_cells.draw(painter, self.cell(i), step, self.slot(i), self.team,
+            axis_cells.draw(painter, self.cell(i), step, self.slot(i), self.team, wrong=i == self.problem,
                             selected=i == self.selected and self.active, hover=i == self.hover and i != self.selected)
 
 
@@ -198,6 +199,11 @@ def build_page(store=None, parent=None):
             self.setObjectName('ok_sp_axis')
             self.store = store or data.Store()
             self.axis = None
+            self.recorder = self.raw = self.draft = None
+            self.checked = self.problem = None
+            self.whole = ''         # 刚录的这条没认出重复的一轮，可以自己指定从哪格起重复
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.record_status)
             self.section = 'loop'
             self._loading = False
             outer = QVBoxLayout(self)
@@ -216,26 +222,30 @@ def build_page(store=None, parent=None):
             page.setAlignment(Qt.AlignmentFlag.AlignTop)
             top = QVBoxLayout()
             top.setSpacing(8)
-            heading = QHBoxLayout()
-            heading.addWidget(Label('打轴', 'display'))
-            heading.addStretch()
-            self.share_button = Button('分享到工坊', 'export', 'primary', 'small')
+            title = QHBoxLayout()
+            title.addWidget(Label('打轴', 'display'))
+            title.addStretch(1)
+            self.help_button = Button('怎么用', size='small')
+            title.addWidget(self.help_button)
+            self.share_button = Button('分享到工坊', 'export', size='small')
             self.share_button.clicked.connect(lambda: axis_share.share(self, self.axis))
-            heading.addWidget(self.share_button)
-            top.addLayout(heading)
-            top.addWidget(Label('编好每个人上场后依次做什么，再到「实时辅助」打开「打轴」，在那里选自己打还是程序打。'
-                                '点一下格子可以改，按住能拖动换位置，右上角的「?」表示没亮就跳过。'
-                                '点两格中间可以连起来（合轴）：紧跟上一步按，不等它放完。',
-                                'secondary', word_wrap=True))
-            top.addWidget(Label('格子上的黄点表示有备注，鼠标移上去就能看。处决等红圈出现再按，奇袭等满环再切人。'
-                                '程序打能认红圈，奇袭按普通切人处理，不等满环。', 'secondary', word_wrap=True))
-            top.addWidget(Label('「按住普攻」和「松开普攻」之间只能切人、奇袭或等待，启动和循环结束前都要松开。'
-                                '时间可写两位小数，点加减每次改 0.05 秒。', 'secondary', word_wrap=True))
-            top.addWidget(Label('想松手打出重击，请用经典模式，化解和闪避要自己按。简化模式下按住左键会按游戏预设连招，'
-                                '程序打会把「长按普攻」当普攻，切人时按住左键也不保证松手出重击。',
-                                'secondary', word_wrap=True))
+            title.addWidget(self.share_button)
+            top.addLayout(title)
+            top.addWidget(Label('录一遍或点格子编轴。到「实时辅助」打开打轴，选自己打或程序打。', 'secondary', word_wrap=True))
+            self.help_text = Label('拖动格子换位置，点两格之间连起来，紧跟上一步按。问号表示没亮就跳过，黄点是备注。\n'
+                                   '普攻次数选「自动」沿用游戏模式，填数字就按次数连点。时间可写两位小数，加减每次 0.05 秒。\n'
+                                   '处决等红圈，奇袭等满环，程序打按普通切人处理。按住普攻后只能切人、奇袭或等待，段末前要松开。\n'
+                                   '经典模式松手出重击，化解和闪避要自己按。简化模式按住会连招。', 'secondary', word_wrap=True)
+            self.help_text.hide()
+            self.help_button.clicked.connect(lambda: self.help_text.setVisible(self.help_text.isHidden()))
+            top.addWidget(self.help_text)
             page.addLayout(top)
             page.addWidget(self._head())
+            self.timing = Label('', 'secondary', word_wrap=True)
+            self.timing.hide()
+            page.addWidget(self.timing)
+            self.clock = QTimer(self)
+            self.clock.timeout.connect(self.show_timing)
             self.empty = self._empty()
             page.addWidget(self.empty)
             self.editor = QWidget()
@@ -264,6 +274,16 @@ def build_page(store=None, parent=None):
             card, layout = self._card()
             row = QHBoxLayout()
             row.setSpacing(8)
+            self.record_button = Button('录一遍', 'timer', 'primary', 'small')
+            self.record_button.clicked.connect(self.record)
+            row.addWidget(self.record_button)
+            self.record_note = Label('打开游戏，任选一场战斗，自己打完再回来改轴。', 'secondary', word_wrap=True)
+            row.addWidget(self.record_note, 1)
+            self.retry = Button('重新整理', size='small')
+            self.retry.clicked.connect(self.result)
+            row.addWidget(self.retry)
+            layout.addLayout(row)
+            row = QHBoxLayout()
             self.mode = Label('正在用', 'strong')
             row.addWidget(self.mode)
             self.names = ComboBox()
@@ -353,6 +373,10 @@ def build_page(store=None, parent=None):
             row.addWidget(Label(title, 'strong'))
             row.addWidget(Label(note, 'secondary'))
             row.addStretch(1)
+            if key == 'loop':
+                self.mark = Button('从这里循环', size='small')
+                self.mark.clicked.connect(self.mark_loop)
+                row.addWidget(self.mark)
             layout.addLayout(row)
             board = Board(0 if key == 'loop' else 1)
             board.chosen.connect(lambda: self.pick(key))
@@ -382,6 +406,11 @@ def build_page(store=None, parent=None):
             self.seconds = NumberBox(1, .01, 90, .05, decimals=2)
             self.seconds.setFixedWidth(150)
             self.seconds.valueChanged.connect(self.set_seconds)
+            self.taps_label = Label('次数', 'secondary')
+            self.taps = NumberBox(0, 0, 9000)
+            self.taps.spin_box.setSpecialValueText('自动')
+            self.taps.setFixedWidth(146)
+            self.taps.valueChanged.connect(lambda value: self._set(taps=value))
             self.optional_label = Label('没亮就跳过', 'secondary')
             self.optional = Switch()
             self.optional.toggled.connect(self.set_optional)
@@ -389,7 +418,8 @@ def build_page(store=None, parent=None):
             self.joined_label.setToolTip('紧跟上一步按，不等它放完')
             self.joined = Switch()
             self.joined.toggled.connect(lambda on: self._set(joined=bool(on)))
-            for widget in (self.seconds_label, self.seconds, self.optional_label, self.optional, self.joined_label, self.joined):
+            for widget in (self.seconds_label, self.seconds, self.taps_label, self.taps, self.optional_label,
+                           self.optional, self.joined_label, self.joined):
                 row.addWidget(widget)
             row.addStretch(1)
             row = QHBoxLayout()
@@ -411,12 +441,103 @@ def build_page(store=None, parent=None):
             layout.addWidget(self.detail)
             return card
 
+        # 录一场 ------------------------------------------------------------
+        @staticmethod
+        def task():
+            from ok import og
+            tasks = getattr(og.executor, 'trigger_tasks', ())
+            return next((t for t in tasks if hasattr(t, 'start_recording')), None)
+
+        def show_timing(self):
+            report = getattr(self.task(), 'last_timing', '')
+            if report and report != self.timing.text():
+                self.timing.setText(report)
+                self.timing.show()
+
+        def record(self):
+            if self.recorder:
+                self.recorder.stop_recording()
+                self.record_status()
+                return
+            from ok import og
+            task = self.task()
+            if not task:
+                self.record_note.setText('请先启动助手，再点「录一遍」。')
+                return
+            self.current, reason = task.start_recording(self.axis.team if self.axis else (), og.app.start_controller)
+            if reason:
+                self.record_note.setText(reason)
+                return
+            self.recorder = task
+            self.waiting = task.executor.paused
+            self.record_button.setText('停止录制')
+            self.retry.hide()
+            self.timer.start(100)
+            self.record_status()
+
+        def record_status(self):
+            task = self.recorder
+            if not task:
+                return
+            if self.current.end is None:
+                if task.executor.paused and self.waiting:
+                    from ok import og
+                    from src.start_queue import start_watching
+                    start_watching(task.executor, og.app.start_controller)
+                    if task.executor.paused:
+                        self.record_note.setText('等游戏连接，连不上时请点右上角启动助手。')
+                        return
+                if not task.executor.paused:
+                    self.waiting = False
+                    view = task.view()
+                    if view:
+                        self.record_note.setText(view.words+'。只看不按，打完自动停止，也可以按 F10。')
+                    return
+                task.stop_recording()  # 小窗的 F10 可能先暂停了执行器
+            self.timer.stop()
+            self.recorder = None
+            self.record_button.setText('录一遍')
+            self.result(self.current)
+            self.current = None
+
+        def result(self, raw=None):
+            raw = raw or self.raw
+            found = raw.order()
+            note = raw.summary()+'\n'+raw.report
+            self.checked = self.problem = None
+            if found is None:
+                self.record_note.setText(note+'没录到可用的按键，请确认队伍顺序后再录。')
+                self.refresh()
+                return
+            self.raw = raw
+            self.draft = replace(found, name=self.store.free(found.name))
+            self.checked, self.problem = self.draft, raw.problem
+            self.whole = '' if raw.repeats else self.draft.name
+            self.record_note.setText(note+('已找到循环。' if raw.repeats else axis_record.NO_LOOP))
+            self.reload(self.draft.name)
+            self.change()
+
+        def mark_loop(self):
+            order = axis_record.mark_loop(self.axis, self.boards['loop'].selected)
+            self.record_note.setText(self.record_note.text().replace(axis_record.NO_LOOP, '已标好循环。'))
+            self.section = 'loop'
+            self.change(opening=order.opening, loop=order.loop)
+
         # 数据 --------------------------------------------------------------
+        def options(self):
+            return self.store.names()+([self.draft.name] if self.draft else [])
+
         def showEvent(self, event):
             super().showEvent(event)
+            self.show_timing()
+            self.clock.start(1000)
             # 工坊另存的轴直接写进同一个目录。回到这页时补进列表，正在用的那条不变（#378）。
-            if [self.names.itemText(i) for i in range(self.names.count())] != self.store.names():
+            if [self.names.itemText(i) for i in range(self.names.count())] != self.options():
                 self.reload()
+
+        def hideEvent(self, event):
+            self.clock.stop()
+            super().hideEvent(event)
 
         def view(self, name):
             self.reload(name)
@@ -424,7 +545,7 @@ def build_page(store=None, parent=None):
             self.scroll.verticalScrollBar().setValue(0)
 
         def reload(self, name=''):
-            names = self.store.names()
+            names = self.options()
             self._loading = True
             self.names.clear()
             self.names.addItems(names)
@@ -436,14 +557,15 @@ def build_page(store=None, parent=None):
                 self.show_axis(None)
 
         def open(self, name, *, use=True):
+            draft = self.draft and self.draft.name == name
             try:
-                found, problem = self.store.load(name, draft=True), ''
+                found, problem = self.draft if draft else self.store.load(name, draft=True), ''
             except AxisError as error:
                 found, problem = None, f'「{name}」读不出来：{error.problems[0]}'
             except (OSError, UnicodeError) as error:
                 found, problem = None, f'「{name}」读不出来：{error}'
             self.names.setCurrentText(name)
-            if use:
+            if use and not draft:
                 self.store.use(name)
                 self.active = name
             self.section = 'loop'
@@ -453,10 +575,10 @@ def build_page(store=None, parent=None):
 
         def show_axis(self, found, problem=''):
             self.axis = found
-            self.empty.setVisible(not self.store.names())
+            self.empty.setVisible(not self.options())
             self.editor.setVisible(found is not None)
             for widget in (self.names, self.delete_button):
-                widget.setEnabled(bool(self.store.names()))
+                widget.setEnabled(bool(self.options()))
             for widget in (self.copy_button, self.out_button, self.title, self.title_label):
                 widget.setEnabled(found is not None)
             self.refresh(problem)
@@ -465,8 +587,14 @@ def build_page(store=None, parent=None):
             found = self.axis
             viewing = bool(found and found.name != self.active)
             self.mode.setText('查看中' if viewing else '正在用')
+            problems = data.check(found) if found else []
+            ready = bool(found and not problems and found is not self.draft)
             self.use_button.setVisible(viewing)
-            self.share_button.setEnabled(False)
+            for button in (self.use_button, self.share_button):
+                button.setEnabled(ready)
+            self.retry.setVisible(bool(found and found is self.draft and not self.recorder))
+            self.mark.setVisible(bool(found and found.name == self.whole and not found.opening))
+            self.mark.setEnabled(self.section == 'loop' and self.boards['loop'].selected > 0)
             advice = axis_advice.tips(found) if found else []
             self.advice.setText('建议：' + '；'.join(advice))
             self.advice.setVisible(bool(advice))
@@ -482,6 +610,11 @@ def build_page(store=None, parent=None):
             self._loading = False
             for key, board in self.boards.items():
                 board.steps, board.team = getattr(found, key), found.team
+                board.problem = None
+                if self.problem is not None and found == self.checked:
+                    index = self.problem-(len(found.opening) if key == 'loop' else 0)
+                    if 0 <= index < len(board.steps):
+                        board.problem = index
                 board.active = key == self.section
                 board.selected = min(board.selected, len(board.steps)-1) if board.active else -1
                 board.updateGeometry()
@@ -498,6 +631,9 @@ def build_page(store=None, parent=None):
                 self.detail_name.setText('选中：' + (data.describe(step, found.team) if step.switches else info.name))
                 for widget in (self.seconds_label, self.seconds):
                     widget.setVisible(bool(info.longest))
+                for widget in (self.taps_label, self.taps):
+                    widget.setVisible(step.kind == 'attack')
+                self.taps.setValue(step.taps)
                 for widget in (self.optional_label, self.optional):
                     widget.setVisible(info.lit)
                 if info.longest:
@@ -510,10 +646,9 @@ def build_page(store=None, parent=None):
                     widget.setVisible(self.boards[self.section].selected >= self.boards[self.section].first)
                 self.joined.setChecked(step.joined)
                 self._loading = False
-            problems = data.check(found)
-            self.share_button.setEnabled(not problems)
-            self.use_button.setEnabled(not problems)
-            if problems:
+            if found is self.draft:
+                self._say('录制草稿未保存，原始按键还在本页。'+'；'.join(problems), 'warning')
+            elif problems:
                 self._say('还不能用：' + '；'.join(problems), 'warning')
             elif viewing:
                 state = f'正在用「{self.active}」' if self.active else '还没有选用轴'
@@ -534,11 +669,26 @@ def build_page(store=None, parent=None):
             """改一处，立即保存。"""
             changed = replace(self.axis, **fields)
             try:
-                axis_local.edit(self.store, changed, self.axis.name)
-                self.axis = changed
+                if self.axis is self.draft:
+                    self.axis = self.draft = changed
+                    if not data.check(changed):
+                        self.keep()
+                        return
+                else:
+                    axis_local.edit(self.store, changed, self.axis.name)
+                    self.axis = changed
             except OSError:
                 show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
             self.refresh()
+
+        def keep(self):
+            """录好的草稿能打了，存成正式的一条。正在用的不变，原来没选用的也不替他选。"""
+            self.store.use(self.active)     # 没有记录时按名字取第一条，新的可能排到前面
+            saved = self.store.save(replace(self.draft, name=self.store.free(self.draft.name)))
+            if self.whole == self.draft.name:
+                self.whole = saved
+            self.draft = self.raw = None
+            self.reload(saved)
 
         # 操作 --------------------------------------------------------------
         def create(self, source):
@@ -551,8 +701,16 @@ def build_page(store=None, parent=None):
             name = ' '.join(self.title.text().split())
             if self._loading or self.axis is None or not name or name == self.axis.name:
                 return
+            if self.axis is self.draft:
+                self.draft = replace(self.axis, name=self.store.free(name))
+                if self.axis.name == self.whole:
+                    self.whole = self.draft.name
+                self.reload(self.draft.name)
+                return
             try:
                 saved = axis_local.rename(self.store, self.axis, name)
+                if self.axis.name == self.whole:
+                    self.whole = saved
             except OSError:
                 saved = self.axis.name
                 show_toast(self, '没能改名，请检查磁盘空间和文件权限。', tone='danger')
@@ -561,7 +719,10 @@ def build_page(store=None, parent=None):
         def remove(self):
             name = self.names.currentText()
             if name and confirm(self, f'删除「{name}」？', '删掉后找不回来，需要的话先导出。', '删除', danger=True):
-                self.store.delete(name)
+                if self.draft and name == self.draft.name:
+                    self.draft = self.raw = None
+                else:
+                    self.store.delete(name)
                 self.reload()
 
         def bring_in(self):
