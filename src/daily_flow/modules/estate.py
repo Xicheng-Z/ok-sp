@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from src.daily_flow import free_claim
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -12,8 +13,8 @@ from src.daily_flow.estate_runner import (
 )
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
-from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, View, delta
+from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, _grown, button
 
 # 起始页首次 2 帧不满足时的只读复核轮数（#92），每轮 2 帧。
 START_ROUNDS = 3
@@ -36,6 +37,51 @@ def _read_estate(task, frame, threshold):
     return read_estate(task, frame, threshold)
 
 
+def income_effect(task, journal, frame, view):
+    def pair(numbers):
+        return '/'.join(map(str, numbers))
+    return free_claim.describe(task, journal, frame,
+                               f'地产阶段 {view.stage}，收益 {pair(view.amount)}，每分钟 {pair(view.rate)}，余额 {pair(view.balance)}')
+
+
+class IncomeReview(EstateRun):
+    """沿用进出地产的路线。到达时只读两帧，普通收益和里程碑都不点。"""
+
+    def __init__(self, now, review, before, start):
+        super().__init__(now)
+        self.review, self.before, self.expected = review, before, start
+
+    def outcome(self, view):
+        old = self.before
+        if (view.page != ESTATE or view.stage != old.stage or view.rate != old.rate
+                or None in view.amount):
+            return
+        if (view.ready and view.balance == old.balance
+                and all(a >= b for a, b in zip(view.amount, old.amount))):
+            return '地产余额未变，普通收益仍可领取，按上次没有领到处理'
+        if (not view.available and view.cooldown and view.cooldown > 0
+                and delta(old, view) == old.amount
+                and all(a < b if b else a == 0 for a, b in zip(view.amount, old.amount))):
+            return '地产普通收益已领取，余额增加与原收益相符，正在冷却'
+
+    def checked(self, view, now):
+        super().checked(view, now)
+        if self.expected == CITY and self.returning and self.outcome(view) != self.review.reason:
+            self.review.reason = None
+
+    def tick(self, view, now, *, real_now=None):
+        if self.expected == ESTATE and not self.returning:
+            last = self.session.last
+            if view.page == ESTATE and last and last.page == ESTATE:
+                elapsed = (now if real_now is None else real_now) - self.session.last_time
+                reason = self.outcome(view)
+                if (reason and reason == self.outcome(last) and _grown(last, view, elapsed)
+                        and (view.ready or 0 <= last.cooldown - view.cooldown <= elapsed + 1.5)):
+                    self.review.verify(reason)
+                return self._leave(now)
+        return super().tick(view, now, real_now=real_now)
+
+
 class EstateModule:
     module_id = 'estate'
     title = '城市地产'
@@ -45,6 +91,51 @@ class EstateModule:
 
     def __init__(self):
         self._resume = None
+
+    def can_review(self, journal, record):
+        match = free_claim.previous(journal, record, INCOME)
+        if not match:
+            return False
+        stage, a, b, x, y, left, right = map(int, match.groups()[:7])
+        before = View(ESTATE, (a, b), (x, y), (left, right), available=True, stage=stage)
+        if before.ready and stage:
+            return match, before
+
+    def check_pending(self, task, lease, gateway, record, add_note):
+        previous = self.can_review(gateway.journal, record)
+        if not previous:
+            return False
+        match, before = previous
+        review = free_claim.ReviewTask(task, gateway.journal, match)
+        driver = task.executor.interaction.estate_input()
+        try:
+            read = self._next_image(review, driver)
+            # 上次停在地产或城中动向时先退回，再打开，避免把旧画面当回执。
+            back = EstateRun(monotonic())
+            start, _ = self._return_page(review, read, lease, back, gateway)
+            if start not in (HOME, MENU):
+                if start not in (ESTATE, CITY) or self.pending_exit_page(read.frame, task) != start:
+                    return False
+                back.resume_return(start, monotonic())
+                cycle = run_estate_cycle(
+                    review, back, driver, read, gateway=gateway, lease=lease, live=True,
+                    scope='退出上次的地产页面', allowed_actions={ESC}, error_types=estate_error_types())
+                if not back.home or cycle.error:
+                    raise RuntimeError('未确认返回主界面')
+                start = HOME
+            flow = IncomeReview(monotonic(), review, before, start)
+            cycle = run_estate_cycle(
+                review, flow, driver, read, gateway=gateway, lease=lease, live=True,
+                scope='核对上次的地产收益', allowed_actions=ESTATE_ALLOWED_ACTIONS - {INCOME},
+                error_types=estate_error_types())
+            if not flow.home or cycle.error or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
+                add_note('核对地产收益时未确认回到大世界，保留记录。')
+                raise RuntimeError('未确认返回主界面')
+            return review.settle(lease, gateway, record, add_note)
+        finally:
+            monitors = driver.hwnd_window.visible_monitors
+            if driver in monitors:
+                monitors.remove(driver)
 
     @staticmethod
     def pending_exit_page(frame, task):
@@ -71,7 +162,8 @@ class EstateModule:
                     or driver.hwnd_window.hwnd != driver.target):
                 raise RuntimeError('截图或绑定发生变化。')
             # 拒绝分类由共享执行循环 run_estate_cycle 记录（#90）。
-            return _read_estate(task, frame, .75)
+            next_image.frame, next_image.result = frame, _read_estate(task, frame, .75)
+            return next_image.result
         return next_image
 
     @staticmethod
@@ -194,6 +286,7 @@ class EstateModule:
             actions=cycle.actions,
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
+            navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
             note=note,
         )
 
@@ -205,8 +298,8 @@ class EstateModule:
         flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
         driver = None
         errors = estate_error_types()
+        journal = getattr(gateway, 'journal', None)
         try:
-            journal = getattr(gateway, 'journal', None)
             if journal is not None:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
@@ -221,11 +314,18 @@ class EstateModule:
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
+                    navigation_only=True,
                     note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
                 )
             # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。
             flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
             flow.expected = start
+            if journal is not None:
+                def describe(plan):
+                    if plan.target_key == INCOME:
+                        return income_effect(task, journal, next_image.frame, next_image.result[0])
+                    return plan.expected_effect
+                journal.describe = describe
             cycle = run_estate_cycle(
                 task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
                 scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},
@@ -249,6 +349,8 @@ class EstateModule:
                 note=note,
             )
         finally:
+            if journal is not None:
+                journal.describe = None
             if driver is not None and hasattr(driver, 'hwnd_window'):
                 monitors = getattr(driver.hwnd_window, 'visible_monitors', ())
                 if driver in monitors:

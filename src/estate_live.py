@@ -23,7 +23,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow import click_policy
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
-from src.daily_flow.player_input import take_f10
+from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -402,8 +402,8 @@ def _check_relative_input(driver):
 
 def _check_f10():
     from ok import og
-    tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
-    if tapped or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    if stopped_by_f10(task) or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
         raise hard_stop('按下 F10，停止本次前台操作')
 
 
@@ -426,6 +426,10 @@ def window_ready():
         if win32gui.WindowFromPoint(pos) != _selected.hwnd:
             return '目标位置仍被其他窗口遮挡'
     return None
+
+
+# 异步请求比任务租约和 WGC 包装对象活得更久，按窗口和进程实例追踪。
+_pending_positions = {}
 
 
 def _position_lock(window):
@@ -480,6 +484,7 @@ class LiveInput(PynputInteraction):
         if refresh:
             refresh_binding(capture)
         self.identity = _selected
+        self._position_key = (_selected.hwnd, _selected.pid, _selected.started)
         self.target = _selected.hwnd
         self.size = _selected.size
         self.is_background = bool(background)
@@ -537,18 +542,22 @@ class LiveInput(PynputInteraction):
             self.on_destroy()
             raise
 
+    def _wait_pending_position(self):
+        dest = _pending_positions.get(self._position_key)
+        if dest is None:
+            return
+        deadline = time.perf_counter() + .15
+        while win32gui.GetWindowRect(self.target) != dest:
+            if time.perf_counter() >= deadline:
+                raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。')
+            time.sleep(.005)
+        self.check_window(self.hwnd_window)
+        _pending_positions.pop(self._position_key, None)
+
     def _center_window(self):
         with self._position_lock:
             self.hwnd_window._oksp_placed = None
-            # 取消点击不能撤回异步移窗。等已入队的请求落位后才检查是否需要居中。
-            pending = vars(self.hwnd_window).get('_oksp_pending')
-            if pending and pending[0] == self.target:
-                deadline = time.perf_counter() + .15
-                while win32gui.GetWindowRect(self.target) != pending[1]:
-                    if time.perf_counter() >= deadline:
-                        raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。')
-                    time.sleep(.005)
-                self.hwnd_window._oksp_pending = None
+            self._wait_pending_position()
             from ok import og
             if (not host_input_ready(getattr(og, 'device_manager', None))
                     or self.capture.hwnd_window is not self.hwnd_window
@@ -574,7 +583,7 @@ class LiveInput(PynputInteraction):
         try:
             self._center_window()
         except Exception as error:
-            if vars(self.hwnd_window).get('_oksp_pending'):
+            if self._position_key in _pending_positions:
                 raise
             logging.getLogger('ok').warning('WindowPos 结束时未能居中：%s', error)
         finally:
@@ -732,6 +741,8 @@ class LiveInput(PynputInteraction):
     def _check_binding(self):
         _check_f10()
         self.check_window(self.hwnd_window)
+        if _pending_positions:
+            self._wait_pending_position()
         from ok import og
         if not host_input_ready(getattr(og, 'device_manager', None)):
             from src.daily_flow.actions import refused
@@ -973,7 +984,7 @@ class LiveInput(PynputInteraction):
                 if dest != placed:
                     win32gui.SetWindowPos(hwnd, 0, dest[0], dest[1], 0, 0,
                                           self._position_flags | win32con.SWP_ASYNCWINDOWPOS)
-                    window._oksp_pending = (hwnd, dest)
+                    _pending_positions[self._position_key] = dest
                 if hover:
                     # 异步请求与框架悬停重叠，按下前仍须确认实际落位。
                     self._post.activate(hwnd)
@@ -989,7 +1000,7 @@ class LiveInput(PynputInteraction):
                     placed = actual
                     if placed != dest or win32gui.ClientToScreen(hwnd, client) != (px, py):
                         raise hard_stop('WindowPos 窗口未对齐，请使用普通窗口模式。')
-                    window._oksp_pending = None
+                    _pending_positions.pop(self._position_key, None)
                     window._oksp_placed = (hwnd, placed)
                     # 失焦且负坐标时框架不会更新原点，下一次点击仍须核对客户区。
                     window.x, window.y = win32gui.ClientToScreen(hwnd, (0, 0))

@@ -1,5 +1,6 @@
 """从大世界、主菜单或活动现场开始。每次只接受当前帧确认的下一步。"""
 from collections.abc import Mapping
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.activity_catalog import ACTIVITIES
@@ -105,6 +106,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
     sample = None
     changed = False
     frames = 0
+    loader = Loading(task, monotonic)
     start = monotonic()
     while True:
         # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。
@@ -118,16 +120,19 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         elif previous and previous[0] == mode:
             task.sleep(.70)
             guard()
-        else:
+        elif loader.since is None:
             task.sleep(.07)
         frame = read_frame()
+        if loader.wait(loading_percent(frame, task)):
+            previous = pending = None
+            continue
         if sample is not None:
             frames += 1
             changed = changed or (frame[::32, ::32] != sample).any()
         # 补点资格取消后仍识别原卡片供诊断。following 只允许前往快速移动。
         local_only = (last == mode and not sync_coffee) or last in ('travel', 'approach', 'align', 'interact')
         current = observe(mode, frame, task, matcher(frame), local_only=local_only and pending is None)
-        if monotonic()-start >= (35 if last == 'travel' else 14):
+        if loader.now()-start >= (35 if last == 'travel' else 14):
             name = LABELS[last] if last else '活动入口'
             if sample is not None:
                 page = LABELS.get(current[0], current[0]) if current else '未识别'
@@ -219,3 +224,4 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         if last != key:
             task.info_set('活动导航', LABELS[key])
         last, previous, start = key, None, monotonic()
+        loader.reset()

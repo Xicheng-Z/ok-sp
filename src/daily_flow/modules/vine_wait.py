@@ -16,10 +16,11 @@ SHOW_LIMIT = 90
 SETTLE_SECONDS = 12.0
 
 
-def shop_frames(task, sample, seconds=12, interval=.2):
+def shop_frames(task, sample, seconds=12, interval=.2, *, since=None):
     """入口检查新帧。重连或取帧中断后，这一笔只等回执，不再判定没点上。"""
-    previous = monotonic()
-    deadline = previous + seconds
+    now = monotonic()
+    previous = now if since is None else since
+    deadline = now + seconds
     first = None
     continuous = True
     for _ in range(round(seconds / interval)):
@@ -35,10 +36,10 @@ def shop_frames(task, sample, seconds=12, interval=.2):
         # OK 取帧失败后会等一秒再取。两张画面隔了这么久就不能证明期间没变化。
         if frame is None or now - previous >= 1:
             continuous = False
-        previous = now
         if first is None:
             first = now
         yield frame, hit, continuous and now - first >= 2.5
+        previous = monotonic()  # 认这张画面花的时间不算间隔：货架上有四件货时，认一张要 1.6 秒
 
 
 class Decision(NamedTuple):

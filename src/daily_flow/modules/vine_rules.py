@@ -65,17 +65,18 @@ def score(cards, levels=None):
 def thrown_gone(before, chosen, after):
     """提交后画面上的手牌里，所选的牌是否都已离手（#196）。按张数比较：同牌面没有选的那几张应当还在。
 
-    所选牌面多一张都不算。可能是旧牌还没换完，也可能真的补来同牌面的牌，单看画面无法区分，
-    仍按原来的等待和停止处理。没有重复牌时与「所选牌面都不再出现」完全相同。"""
+    所选牌面多一张都不算。单看手牌分不清是旧牌还是刚补的同牌，由牌桌另核对牌堆和留牌。"""
     kept = Counter(card for i, card in enumerate(before) if i not in chosen)
     now = Counter(after)
     return all(now[before[i]] == kept[before[i]] for i in chosen)
 
 
-def _draw_keep(cards, ranks, counted, *, seen=None):
+def _draw_keep(cards, ranks, counted, *, seen=None, remaining=None):
     """弃牌时优先留四张同族、三张同点，再考虑三张同族、双发、近顺。"""
     suits = [tuple(i for i, card in enumerate(cards) if card[1] == suit) for suit in 'RYGB']
     def left(group):
+        if remaining is not None and group:
+            return remaining[cards[group[0]][1]]
         # 按牌面算剩余：手里有两张相同的牌时只占一种。
         return 13 - len({cards[i] for i in group}) - (seen.get(cards[group[0]][1], 0) if group and seen else 0)
     suit = max(suits, key=lambda group: (len(group), left(group), sum(ranks[i] for i in group)))
@@ -92,7 +93,7 @@ def _draw_keep(cards, ranks, counted, *, seen=None):
     if len(pairs) >= 2:
         return [i for i, n in enumerate(ranks) if n in pairs[:2]]
     low = [n for n in (2, 3, 4, 5, 14) if n in freq]
-    if len(low) != 4 and seen is not None and len(suit) == 2 and left(suit) > 7:
+    if len(low) != 4 and (seen is not None or remaining is not None) and len(suit) == 2 and left(suit) > 7:
         return suit
     # 2、3、4、5 可以补 A 或 6，优先于只差一张且只有一种补法的牌。
     runs = [(False, low)] if len(low) == 4 else []
@@ -114,7 +115,7 @@ def _remainder(cards, ranks, play):
             sum(ranks[i] for i in rest))
 
 
-def choose(cards, discards, plays, needed=None, levels=None):
+def choose(cards, discards, plays, needed=None, levels=None, *, remaining=None):
     """支持的手牌数内，原牌位中只使用可见牌，不选择或猜测灰纹遮蔽牌。"""
     if len(cards) not in HAND_COUNTS or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
@@ -124,11 +125,11 @@ def choose(cards, discards, plays, needed=None, levels=None):
     if (len(known) < 5 or any(not isinstance(c, str) or len(c) != 2
                             or c[0] not in RANKS or c[1] not in 'RYGB' for c in known)):
         raise ValueError('可见手牌不足或未识别')
-    action, selected, kind, value = _choose_visible(known, discards, plays, needed, levels)
+    action, selected, kind, value = _choose_visible(known, discards, plays, needed, levels, remaining)
     return action, tuple(visible[i] for i in selected), kind, value
 
 
-def _choose_visible(cards, discards, plays, needed, levels):
+def _choose_visible(cards, discards, plays, needed, levels, remaining):
     options = []
     for ix in combinations(range(len(cards)), 5):
         if _five_alike([cards[i] for i in ix]):
@@ -149,7 +150,7 @@ def _choose_visible(cards, discards, plays, needed, levels):
             choices = (ix for v, k, _, ix in options if v == value and k == kind)
             keep = max(choices, key=lambda ix: _remainder(cards, ranks, ix))
         return 'play', keep, kind, value
-    keep = _draw_keep(cards, ranks, keep)
+    keep = _draw_keep(cards, ranks, keep, remaining=remaining)
     toss = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
     if not toss:
         # 恰好五张可见牌且策略全保留时，正常出牌，不返回空弃牌动作。

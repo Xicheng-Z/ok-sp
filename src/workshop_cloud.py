@@ -135,6 +135,10 @@ def parse(row):
                 status=status, reason=row.get('reason') or '', size=integer('bytes', 1, MAX_ZIP))
 
 
+class NotFound(ValueError):
+    """服务明确表示该作品已不可见。"""
+
+
 class Client:
     def __init__(self, origin=None, folder=None, *, previews=None):
         # 仅由桌面端代码注册，不解析投稿提供的模块名或入口。
@@ -161,6 +165,8 @@ class Client:
             headers['Authorization'] = 'Bearer '+self.token
         with requests.request('GET' if data is None else 'POST', self.origin+'/api/v1/'+endpoint,
                               headers=headers, json=data, stream=True, timeout=(5, 18), allow_redirects=False) as res:
+            if res.status_code in (404, 410) and endpoint.startswith('works/'):
+                raise NotFound('未找到作品')
             if res.status_code != 200:
                 raise ValueError('请求未完成，请检查登录状态或刷新目录')
             buf = bytearray()
@@ -189,6 +195,19 @@ class Client:
 
     def vote(self, item, key, value):
         self.request(f'vote/{item.number}', {'key': key, 'value': value})
+
+    def versions(self, number):
+        """详情中的完整公开版本列表。缺失的版本不能用来回退。"""
+        try:
+            rows = self.request(f'works/{number}')['versions']
+        except NotFound:
+            return ()
+        if not isinstance(rows, list):
+            raise ValueError('版本列表无效')
+        items = tuple(parse(row) for row in rows if row['status'] == 'published')
+        if any(str(item.number) != str(number) for item in items):
+            raise ValueError('分享码与作品不一致')
+        return items
 
     def by_code(self, number):
         versions = self.request(f'works/{number}')['versions']

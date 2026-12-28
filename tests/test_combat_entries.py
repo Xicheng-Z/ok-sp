@@ -51,7 +51,7 @@ CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {}),
          'src/daily_flow/modules/training_run.py': (['task', *COMMON], {
              'wait_reason': 'wait_for_clock', 'resume_wait': '12', 'watch': 'training_combat_nav.recorder(task)'}),
          'src/daily_flow/modules/hotel.py': (['task', *COMMON], {
-             'allow_manual_skills': 'False', 'player': 'hotel_fight.RoomPlayer(boss, task)'}),
+             'player': 'hotel_fight.RoomPlayer(boss, task, support)'}),
          'src/tasks/AssistTask.py': (['self', *COMMON], {**STREET, 'person': 'player', 'on_mode': 'self.on_combat_mode'}),
          'src/daily_flow/modules/bounty.py': (MEMBERS, STREET),
          'src/daily_flow/modules/street_hunt.py': (MEMBERS, {**STREET, 'person': 'self.person'})}
@@ -467,6 +467,22 @@ class BaselineTests(unittest.TestCase):
                         if expected[key] != value:
                             self.fail(f'{entry} / {name} / {key} 预期 {expected[key]}，实际 {value}')
 
+    def test_only_room_fights_can_add_a_support_tap(self):
+        from src.daily_flow.modules import hotel_support
+        from tests import test_combat_parry_timing as timing
+        with (patch.object(hotel_support, 'read', new=lambda frame: (2, .95)),
+              patch.object(timing, 'BUTTONS', timing.BUTTONS | {'4'})):
+            for entry in (*ENTRIES, '打轴'):
+                axis = entry == '打轴'
+                name = '独立战斗' if axis else entry
+                config = dict(settings(name), 自动放支援技=True, 支援技顺序='4 号优先')
+                options = dict(choose_attack=lambda *_: None, allow_manual_skills=False) if axis else {}
+                sim, result, shown = play(name, frames('6A C W'), config=config, **options)
+                self.assertNotIsInstance(result, Exception)
+                digits = [key for _, op, key in sim.events if op == 'down' and key.isdigit()]
+                self.assertEqual(digits, ['4'] if entry == '旅馆' else [], entry)
+                self.assertEqual(shown.get('支援技次数', 0), len(digits))
+
     def test_no_countdown_fights_only_with_street_entries(self):
         for entry in ENTRIES:
             with self.subTest(entry=entry):
@@ -497,7 +513,7 @@ class BaselineTests(unittest.TestCase):
                         config[key] = True
                 sim, result, shown = play(entry, frames('4A 5I 4R 14A 5P 6A 5D 6A C W'), config=config)
                 self.assertNotIsInstance(result, Exception)
-                manual = entry not in ('一键日常历练', '旅馆')
+                manual = entry != '一键日常历练'
                 first = [(.04, 'q'), (.56, 'e'), (.76, 'left')] if manual else [(.04, 'left'), (.56, 'left')]
                 self.assertEqual([(t, key) for t, kind, key in sim.events if kind == 'down'],
                                  first + [(1.12, 'right'), (1.36, 'left'), (1.56, 'shift'), (1.8, 'left')])

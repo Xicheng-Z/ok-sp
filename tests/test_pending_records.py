@@ -121,6 +121,22 @@ class Fixture(unittest.TestCase):
         self.journal = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
         self.leases = WindowLeaseManager()
 
+    def isolate_preview(self):
+        from src import log_overlay
+        # 只测待核验入口。日志小窗会启动常驻快捷键线程，自动连接会订阅窗口变化。
+        widget = log_overlay._widget
+        self.addCleanup(lambda: self.assertIs(log_overlay._widget, widget))
+        self.enterContext(patch.object(log_overlay, 'install'))
+        self.enterContext(patch('src.axis_overlay.install'))
+        try:
+            import src.windows as windows
+        except ImportError:
+            from types import ModuleType
+            windows = sys.modules['src.windows'] = ModuleType('src.windows')
+            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.enterContext(patch.object(windows, 'install_game_start', create=True))
+        self.enterContext(patch.object(windows, 'install_auto_connect', create=True))
+
     def write(self, name, payload):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False,
                                                                     indent=2).encode('utf8')
@@ -1754,16 +1770,7 @@ class PendingRecordsOffscreenTests(Fixture):
         # 其他测试可能重新导入过 src.overview：始终使用 preview 实际引用的那份模块。
         used = preview.attach_pending_entry.__globals__
         real = used['list_pending_records']
-        # on_show_main_window 还会按需导入 src.windows（#87 启动游戏与 WGC 自动连接），它在模块顶层导入
-        # win32process 等 Windows 专用库。只有在本机导入不了时才换成空壳，Windows 上照常走真实模块。
-        try:
-            import src.windows  # noqa: F401
-        except ImportError:
-            stub = ModuleType('src.windows')
-            stub.install_game_start = lambda app: None
-            stub.install_auto_connect = lambda: None
-            sys.modules['src.windows'] = stub  # 只放这一项，结束时只移走它，不动测试期间导入的其他模块
-            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.isolate_preview()
         with patch.dict(used, {'list_pending_records': lambda journal=None: real(journal or self.journal)}):
             window = QWidget()
             self.addCleanup(window.deleteLater)
@@ -2940,6 +2947,43 @@ class RecoveryOffscreenTests(Fixture):
     def new_estate_record(self):
         self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode('utf8'))
 
+    def test_auto_review_waits_without_a_notice_but_stays_on_the_page(self):
+        from datetime import datetime, timezone
+        from src.daily_flow import free_claim
+        watch = self.watch()
+        page = watch.page = self.overview().PendingPage(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        with patch.object(free_claim, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 19, 13, tzinfo=timezone.utc)
+            effect = '邮件领取全部，游戏日 cn:2026-12-19，账号 ' + 'a'*24
+            self.write('daily-pending-mail.json', daily_record(expected_page='reward_mail', expected_effect=effect))
+            self.assertIsNone(watch.check())
+            self.assertIn('邮件', page.records_text())
+            self.write('daily-pending-coffee.json', coffee_record())
+            text = shown_text(watch.check())
+            self.assertIn('咖啡', text)
+            self.assertNotIn('邮件', text)
+            clock.now.return_value = datetime(2026, 12, 20, 13, tzinfo=timezone.utc)
+            self.assertIn('邮件', shown_text(watch.check()))
+
+    def test_notice_gets_out_of_the_way_when_a_run_starts(self):
+        watch = self.watch()
+        self.new_estate_record()
+        notice = watch.check()
+        with self.leases.acquire():
+            watch.check()
+            self.assertFalse(notice.isVisible())
+
+    def test_notice_explains_the_check_and_closes_after_archiving(self):
+        watch = self.watch()
+        self.journal.for_module('estate').begin_estate('当前可领取')
+        notice = watch.check()
+        for text in ('城中动向', '冷却', '不会丢'):
+            self.assertIn(text, shown_text(notice))
+        self.archive(self.record('estate'))
+        watch.check()
+        self.assertFalse(notice.isVisible())
+
     def test_no_reminder_over_the_open_detail_window(self):
         watch = self.watch()
         self.write_scoped()
@@ -3106,14 +3150,7 @@ class RecoveryOffscreenTests(Fixture):
                 sys.modules.pop('src.preview', None)
                 from src import preview
             sys.modules.pop('src.preview', None)
-        try:
-            import src.windows  # noqa: F401
-        except ImportError:
-            stub = ModuleType('src.windows')
-            stub.install_game_start = lambda app: None
-            stub.install_auto_connect = lambda: None
-            sys.modules['src.windows'] = stub
-            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.isolate_preview()
         from ok.core.events import communicate
         used = preview.attach_pending_entry.__globals__
         real = _journal_module.list_pending_records

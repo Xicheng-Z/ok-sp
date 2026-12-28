@@ -165,6 +165,7 @@ class SimpleModeTests(unittest.TestCase):
         self.rounds('world')
         self.assertEqual(self.actions, ['Esc', 'menu', 'settings', 'classic', 'pick_simple', 'simple', 'Esc'])
         self.assertTrue(self.simple)
+        self.assertTrue(battle_mode.simple_seen(self.task, self.native))
         self.assertEqual(self.page, 'world')
         self.assertGreater(self.journal.assert_clear.call_count, len(self.actions))
         self.fight(simple=True)
@@ -172,6 +173,14 @@ class SimpleModeTests(unittest.TestCase):
         self.assertEqual(self.modes, [(False, False), (True, False)])
         self.assertEqual(self.actions.count('menu'), 1)
         self.assertEqual(self.notes.count(OPENED), 1)
+
+    def test_late_simple_mark_is_remembered_for_the_same_window(self):
+        self.fight(late=True)
+        self.assertTrue(battle_mode.simple_seen(self.task, self.native))
+        self.native.identity = 2
+        self.assertFalse(battle_mode.simple_seen(self.task, self.native))
+        self.native.identity = 1
+        self.assertFalse(battle_mode.simple_seen(self.task, self.native))
 
     def test_already_simple_only_rechecks_after_ten_minutes_in_a_normal_fight(self):
         self.simple = True
@@ -363,6 +372,7 @@ class SimpleModeTests(unittest.TestCase):
                 self.page = 'unknown'
         self.on_read = lose_page
         self.rounds('world')
+        self.assertFalse(battle_mode.simple_seen(self.task, self.native))
         self.on_read = lambda: None
         self.advance(900)
         self.fight()

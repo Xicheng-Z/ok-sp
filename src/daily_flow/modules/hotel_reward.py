@@ -181,5 +181,7 @@ def claim_once(task, native, journal, read, guard):
             token = None
         except Exception as error:
             journal.mark_uncertain(token, '住宿激励领奖未核验：'+type(error).__name__)
+            if str(error) == special.MODALS['客房寻珍']:
+                raise
             raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
     return 0, '点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理'

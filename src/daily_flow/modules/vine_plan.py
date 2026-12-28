@@ -19,6 +19,9 @@ ES_POLICY = '上游新策略 E_s'
 HIGHSCORE_POLICY = '高分稳过'
 POLICIES = (CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY, LOCAL_POLICY)
 
+KULATI_FLUSH = {'同心拉格', '金月之冠', '长风之冠', '亲与爱', '血亲之冠', '饱和集'}
+KULATI_EARLY = KULATI_FLUSH | {'加冕', '双射之冠', '特权', '最后一战', '苦修', '节俭', '穷途之冠', '同谋', '储君之冠'}
+KULATI_UPGRADES = {effect for name, effect in market.LAGER.items() if name in KULATI_EARLY}
 
 
 def convert(card):
@@ -44,6 +47,11 @@ def check_action(action, idx, size, discards):
         raise ValueError('红藤策略返回了无效动作，未选牌')
 
 
+def _remaining_suits(cards, st):
+    counts = Counter(c[1] for c in strategy.unseen(cards, st))
+    return {suit: counts[code] for suit, code in SUIT.items()}
+
+
 def _high_target(known, st, need):
     """无已核实知情者且目标较高时，优先兑现强牌，保留有成型机会的余牌。"""
     plays, disc = st['plays'], st['disc']
@@ -61,9 +69,13 @@ def _high_target(known, st, need):
     if best['牌型'] in st['levels']:
         threshold = max(threshold, min(420, .70*need/plays))
     if disc and (plays == 1 or best['分数'] < threshold):
-        spent = Counter(c[1] for c in set(st['seen']) - set(cards))
-        seen = {suit: spent[code] for suit, code in SUIT.items()}
-        keep = _draw_keep(known, ranks, [i-1 for i in advise.scoring_slots(best)], seen=seen)
+        counted = [i-1 for i in advise.scoring_slots(best)]
+        if st['no_face'] or st.get('copies'):
+            keep = _draw_keep(known, ranks, counted, remaining=_remaining_suits(cards, st))
+        else:
+            spent = Counter(c[1] for c in set(st['seen']) - set(cards))
+            seen = {suit: spent[code] for suit, code in SUIT.items()}
+            keep = _draw_keep(known, ranks, counted, seen=seen)
         drop = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
         if drop:
             return 'discard', [i+1 for i in drop], best
@@ -88,12 +100,15 @@ class Strategy:
         self.policy = LOCAL_POLICY
         self.role = None
         self.round_shape = None
+        self.base_hand_obs = None  # 扣除特权后的基础手牌上限（避免同店续局重复扣减特权）
+        self.base_hand_uncertain = False  # 旧续局记录缺失 base_hand 且含特权时，实见新手牌前禁止自动出售
         self.hand_limit = None  # 牌堆空了、手牌不满时，游戏标着的手牌上限
         self.latest_levels = {}
         self.stock = None
         self.refreshes = 0
         self.sold = False
         self.hold = False  # 接手时没认准是不是原来那局，这家店不买卖
+        self.last_sale_policy = None
 
     def decide(self, cards, discards, plays, needed, levels):
         return self._decide(cards, discards, plays, needed, levels, protect_flush=True)
@@ -104,9 +119,6 @@ class Strategy:
         pile = self.pile
         if pile is None:
             pile = max(0, (40 if self.role == 3 else 52) - len(self.seen) - len(cards))
-        if needed is None and pile:
-            self.decision_trace = {'path': 'legacy_no_score'}
-            return choose(cards, discards, plays, needed, levels)
         # 灰纹牌始终留在原位，不参与计分或补牌。
         # 牌面可以重复（#196），每个位置是一张实体牌；同一张牌被读两次由画面层按牌位拦截。
         visible = [i for i,c in enumerate(cards) if c != MASKED]
@@ -122,16 +134,24 @@ class Strategy:
         if self.role == 6:
             st['suits'] = 'MF'
             st['copies'] = 2
+        if needed is None and pile:
+            self.decision_trace = {'path': 'legacy_no_score'}
+            remaining = _remaining_suits(list(map(convert, known)), st) if self.role in (3, 6) else None
+            return choose(cards, discards, plays, needed, levels, remaining=remaining)
         if plays + discards > 0:
             sizes = max(len(cards), self.hand_limit or 0), plays, discards
             if self.round_shape is not None:
                 sizes = tuple(max(a,b) for a,b in zip(self.round_shape,sizes))
             self.round_shape = sizes
+            if pile > 0 or self.hand_limit:
+                priv_cnt = sum(1 for k in self.knowers if k.get('name') == '特权')
+                self.base_hand_obs = max(self.base_hand_obs or 1, max(len(cards), self.hand_limit or 0) - priv_cnt)
+                self.base_hand_uncertain = False
         self.latest_levels = dict(levels)
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
         # 更高分牌型。只用完整识别的可见牌，灰纹牌不参与。
-        # 有遮蔽牌时，以及对 3 号、6 号对手，E_s 照旧交给原版策略。
+        # 有遮蔽牌时，以及对劳伦、库拉蒂时，E_s 交给上游经典策略。
         es = self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6)
         classic = not es and self.policy in (CLASSIC_POLICY, ES_POLICY)
         if not pile:
@@ -281,15 +301,19 @@ class Strategy:
         hand, plays, disc = self.round_shape
         items = [dict(name=o.name, desc=o.description, price=o.price) for o in candidates]
         state = dict(knowers=self.knowers, levels=self.latest_levels, slots=capacities.pop(), no_face=self.role == 3,
-                     base_hand=max(1, hand-sum(k['name']=='特权' for k in self.knowers)),
+                     base_hand=(self.base_hand_obs if self.base_hand_obs is not None
+                                else max(1, hand-sum(k['name']=='特权' for k in self.knowers))),
                      max_plays=plays, max_disc=disc)
         shop = es_value.ValueShop(state, candidates[0].clues, rnd, es_value.TARGETS)
         kind, slot, _ = shop.choose(items, rerolls=2)
         return (candidates[slot] if kind == 'buy' else None), True
 
     def sell_pair(self, offers):
+        self.last_sale_policy = None
         rnd = self.shop_round()
-        if self.policy not in (ES_POLICY, HIGHSCORE_POLICY) or self.role != 1 or not rnd or not self.round_shape:
+        if (self.policy not in (ES_POLICY, HIGHSCORE_POLICY)
+                or self.role != 1 or not rnd or not self.round_shape
+                or self.base_hand_uncertain):
             return None
         held = self.knowers
         white = [o for o in offers if o.category == 'white' and o.owned == o.capacity == len(held)
@@ -309,12 +333,15 @@ class Strategy:
                 return None
             refund=shop.refund(held[index])
             if refund and refund+white[slot].clues>=white[slot].price:
+                self.last_sale_policy = self.policy
                 return white[slot],index,refund
         return None
 
     def prefer(self, offers):
         rnd, total = self._shop_rounds()
         last = rnd is not None and rnd == total - 1
+        kulati = (self.role == 6 and self.policy in (ES_POLICY, HIGHSCORE_POLICY)
+                  and self.refresh_rounds()[1] == 14)
         # 红蔷薇沿用原来的牌型优先级，其他对手末店直接比较核实过的商品分值。
         by_value = last and self.role != 1
         if rnd and not last:
@@ -333,10 +360,15 @@ class Strategy:
                 continue
             rated = self.rate(offer)
             if not rated:
-                if offer.category == 'upgrade' and not by_value:
+                if (offer.category == 'upgrade' and not by_value
+                        and (not kulati or (offer.kind, *offer.delta) in KULATI_UPGRADES)):
                     fallback.append(offer)
                 continue
             weight, rec = rated
+            # 库拉蒂只有两种花色。前十二店给同族、成长和强化知情者留位置和线索。
+            if kulati and not last and offer.name not in KULATI_EARLY:
+                if not rec or not {'blue', 'red', 'joy'} & rec.keys():
+                    continue
             if bool(rec) != (offer.category == 'white'):
                 continue
             if not rec and market.LAGER[offer.name] != (offer.kind, *offer.delta):
@@ -344,6 +376,8 @@ class Strategy:
             if market.affordable(weight, offer.price, offer.clues, rec, offer.owned is not None, last=last):
                 rows.append((weight, offer.name, offer))
         if rows:
+            if kulati:
+                rows = [row for row in rows if row[1] in KULATI_FLUSH] or rows
             main = [] if by_value else market.select_lagers({'played': self.played}, rows)
             return max(main or rows, key=lambda row: row[0])[2]
         return fallback[0] if fallback else None
@@ -355,5 +389,8 @@ class Strategy:
                 self.stock = offer.owned+1, offer.capacity
             rated = self.rate(offer)
             if rated and rated[1]:
+                if rated[1].get('name') == '特权' and self.base_hand_obs is None and self.round_shape:
+                    priv_before = sum(1 for k in self.knowers if k.get('name') == '特权')
+                    self.base_hand_obs = max(1, self.round_shape[0] - priv_before)
                 self.knowers.append(dict(rated[1], paid=offer.price, description=offer.description,
                                          fated=market.sale_status({'desc':offer.description}) is False))

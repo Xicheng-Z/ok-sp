@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from src.daily_flow.modules import vine
 from src.daily_flow.modules.vine_plan import (
-    CLASSIC_POLICY, ES_POLICY, LOCAL_POLICY, Strategy, check_action, convert, read_scores, read_round,
+    CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY, LOCAL_POLICY, Strategy, check_action, convert, read_scores, read_round,
 )
 from src.daily_flow.modules.vine_shop import Offer
 from src.daily_flow.vine_engine import advise, planner, rollout, score
@@ -65,6 +65,81 @@ class LowAceTests(unittest.TestCase):
 
 
 class VinePlanTest(unittest.TestCase):
+    def test_kulati_saves_slots_and_clues_for_flushes(self):
+        s = Strategy()
+        s.role, s.round = 6, '4/14'
+        ally = Offer('同盟', (0, 0), 20, (0, 0), (894, 475), 5, 'white', '同盟', 0, capacity=5)
+        crown = replace(ally, name='加冕', kind='加冕')
+        pair = Offer('成对', (15, 2), 20, (540, 0), (1434, 475),
+                     name='琥珀拉格', description='提升成对等级,+15传闻+2可信度')
+        flush = replace(pair, kind='同族', name='同心拉格', delta=(15, 3),
+                        description='提升同族等级,+15传闻+3可信度')
+        for policy in (ES_POLICY, HIGHSCORE_POLICY):
+            s.policy = policy
+            with self.subTest(policy=policy):
+                self.assertIsNone(s.prefer([ally, pair]))
+                self.assertEqual(s.prefer([crown, flush]), flush)
+                for name in ('金月之冠', '长风之冠', '亲与爱', '血亲之冠', '饱和集'):
+                    card = replace(ally, kind=name, name=name)
+                    self.assertEqual(s.prefer([crown, card]), card)
+                boosted = replace(ally, description='宿命 狡猾：可信度+10')
+                self.assertEqual(s.prefer([boosted]), boosted)
+                self.assertEqual(s.prefer([crown, replace(flush, delta=(15, 2))]), crown)
+                self.assertIsNone(s.prefer([replace(ally, name='金月之冠', owned=5)]))
+                s.round = '13/14'
+                self.assertEqual(s.prefer([pair]), pair)
+                self.assertEqual(s.prefer([crown, flush]), flush)
+                s.round = '4/14'
+        for role, policy, number in ((2, ES_POLICY, '4/14'), (6, CLASSIC_POLICY, '4/14'),
+                                     (6, ES_POLICY, None), (6, HIGHSCORE_POLICY, '4/12')):
+            s.role, s.policy, s.round = role, policy, number
+            self.assertEqual(s.prefer([ally, pair]), ally)
+
+    def test_kulati_checks_upgrade_effect_when_name_is_misread(self):
+        s = Strategy()
+        pair = Offer('成对', (15, 2), 20, (0, 0), (894, 475),
+                     name='琥伯拉格', description='提升成对等级,+15传闻+2可信度')
+        flush = Offer('同族', (15, 3), 20, (540, 0), (1434, 475),
+                      name='同芯拉格', description='提升同族等级,+15传闻+3可信度')
+        wrong = replace(flush, delta=(15, 2), description='提升同族等级,+15传闻+2可信度')
+        verified = replace(pair, name='琥珀拉格')
+        for policy in (ES_POLICY, HIGHSCORE_POLICY):
+            with self.subTest(policy=policy):
+                s.role, s.policy, s.round = 6, policy, '12/14'
+                self.assertEqual(s.prefer([pair, flush]), flush)
+                self.assertIsNone(s.prefer([pair]))
+                self.assertIsNone(s.prefer([wrong]))
+                s.round = '13/14'
+                self.assertIsNone(s.prefer([pair, flush]))
+                self.assertEqual(s.prefer([flush, verified]), verified)
+                s.role, s.round = 2, '4/14'
+                self.assertEqual(s.prefer([pair, flush]), pair)
+        for policy in (CLASSIC_POLICY, LOCAL_POLICY):
+            s.role, s.policy, s.round = 6, policy, '4/14'
+            self.assertEqual(s.prefer([pair, flush]), pair)
+
+    def test_kulati_counts_both_copies_when_choosing_a_suit(self):
+        s = Strategy()
+        s.role = 6
+        for hand, seen in (('aY kY qY 9Y 8G 6G 4G 2G', ['AM']),
+                           ('aY aY qY 9Y 8G 6G 4G 2G', ['2M', '2M', '3F'])):
+            s.seen = seen
+            # 两边各有四张，月亮已多用一张。即使手里还有同牌，也应留羽毛。
+            for need in (8000, None):
+                with self.subTest(hand=hand, need=need):
+                    self.assertEqual(s.decide(hand.split(), 2, 1, need, {})[:2],
+                                     ('discard', (0, 1, 2, 3)))
+
+    def test_lauren_does_not_wait_for_a_missing_face_card(self):
+        s = Strategy()
+        s.role = 3
+        s.seen = '2M 3M 4M 5M 6M 8M'.split()
+        # 十张月亮全见过了，改留 7、8、9、10 等顺子。
+        for need in (8000, None):
+            with self.subTest(need=need):
+                self.assertEqual(s.decide('aY tY 9Y 8G 7Y 5B 4R 2R'.split(), 2, 1, need, {})[:2],
+                                 ('discard', (0, 5, 6, 7)))
+
     def test_shop_excludes_only_effects_missing_from_the_recognised_deck(self):
         s = Strategy()
         s.policy, s.round = CLASSIC_POLICY, '4/14'

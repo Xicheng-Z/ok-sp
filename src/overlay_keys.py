@@ -232,11 +232,18 @@ def running_task():
     return task if task is not None and task in executor.onetime_tasks and task.enabled else None
 
 
-def assists():
-    """已开启的实时辅助。常驻任务里还有隐藏的取帧任务，不算。"""
+def cancel_queue():
+    """按 F10 是要全停：排在后面的任务一起取消，不能刚停下又接着跑下一项。"""
     from ok import og
-    return [t for t in getattr(getattr(og, 'executor', None), 'trigger_tasks', None) or ()
-            if t.enabled and getattr(t, 'live_assist', False)]
+    for task in list(og.executor.onetime_task_queue):
+        task.disable()
+
+
+def assists():
+    """已开启的实时辅助。"""
+    from ok import og
+    from src.start_queue import live_on
+    return live_on(getattr(og, 'executor', None))
 
 
 def assisting():
@@ -258,11 +265,14 @@ class Hotkeys:
         self.logic = KeyLogic()
 
     def next_task(self):
-        """长按 F10 会开启的任务；None 表示开启实时辅助。"""
+        """长按 F10 会开启的任务；None 表示开启实时辅助。
+
+        开着实时辅助时，继续的是它们，或刚停下的单项任务，不会去开一键日常。"""
         from ok import og
-        if self.last is not None and getattr(self.last, 'visible', True):
-            return self.last
-        if assists():
+        last, live = self.last, assists()
+        if last is not None and getattr(last, 'visible', True) and not (live and type(last).__name__ == DEFAULT_TASK):
+            return last
+        if live:
             return None
         tasks = getattr(getattr(og, 'executor', None), 'onetime_tasks', None) or ()
         return next((t for t in tasks if type(t).__name__ == DEFAULT_TASK), None)
@@ -299,8 +309,8 @@ class Hotkeys:
         down = [bool(win32api.GetAsyncKeyState(k) & 0x8000) for k in (F10, F8)]
         pressed = down[0] and not self.f10_held
         self.f10_held = down[0]
-        if pressed and task is not None:
-            remember_f10(task, started)
+        if pressed and task is not None and remember_f10(task, started):
+            cancel_queue()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
                (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
             down = [False, False]

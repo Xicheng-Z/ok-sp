@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from src.daily_flow.char_catalog import BY_SLUG
+from src.daily_flow.char_catalog import BY_SLUG, CharacterInfo, resolve_character
 from src.daily_flow.char_recog import (
     HOTEL_CLEAR_BUTTON,
     HOTEL_REGISTER_BUTTON,
@@ -15,6 +15,7 @@ from src.daily_flow.char_recog import (
     ROSTER_ROWS,
     CharacterRecognizer,
     TeamState,
+    select_lineup,
 )
 from src.daily_flow.modules import hotel, hotel_cards, hotel_roster, hotel_special, hotel_strategy
 from src.daily_flow.modules.hotel_catalog import (
@@ -69,6 +70,67 @@ def _make_roster_frame(recog: CharacterRecognizer, roster_slugs, filled_slots=()
 
 
 class HotelCatalogAndStrategyTests(unittest.TestCase):
+    def test_hotel_tags_shown_for_lead_and_assist(self):
+        for name, lead, assist in (
+            ('侦探', ('低频', '直伤'), ('低频', '直伤')),
+            ('法索', ('低频', '直伤'), ('低频', '治疗')),
+            ('阿芙', ('破韧', '异常'), ('低频', '增益')),
+            ('劳伦', ('破韧', '异常'), ('破韧', '增益')),
+            ('尔阁', ('高频', '直伤'), ('高频', '增益')),
+            ('灰姑娘', ('高频', '直伤'), ('高频', '直伤')),
+            ('库拉蒂', ('低频', '直伤'), ('低频', '生存')),
+            ('馨西亚二世', ('低频', '异常'), ('低频', '增益')),
+            ('古科', ('低频', '异常'), ('低频', '增益')),
+            ('格林', ('低频', '异常'), ('低频', '增益')),
+            ('红蔷薇', ('低频', '直伤'), ('低频', '增益')),
+            ('雷可司', ('高频', '异常'), ('高频', '异常')),
+            ('边沁', ('高频', '异常'), ('高频', '异常')),
+            ('咯噔队长', ('破韧', '直伤'), ('破韧', '增益')),
+            ('考狄莱', ('破韧', '直伤'), ('破韧', '增益')),
+            ('梭闪', ('高频', '直伤'), ('高频', '增益')),
+            ('菲斯', ('低频', '异常'), ('低频', '生存')),
+            ('摩戈', ('高频', '异常'), ('高频', '治疗')),
+            ('汀思黎', ('低频', '异常'), ('破韧', '增益')),
+            ('蓝舌', ('高频', '异常'), ('高频', '增益')),
+        ):
+            with self.subTest(name=name):
+                info = resolve_character(name)
+                self.assertEqual(info.hotel_tags, lead)
+                self.assertEqual(info.hotel_assist_tags, assist)
+
+    def test_character_without_assist_tags_keeps_original_tags(self):
+        fields = vars(BY_SLUG['tinsley']).copy()
+        del fields['hotel_assist_tags']
+        info = CharacterInfo(**fields)
+        self.assertEqual(info.hotel_card_tags(False), info.hotel_tags)
+
+    def test_profile_counts_lead_once_and_healing_as_survival(self):
+        team = TeamState('tinsley', ('tinsley', 'alf', 'firtho', 'morgane'), 'hotel_slots', 1.)
+        self.assertEqual(hotel_strategy.build_profile(team).tag_weights,
+                         {'低频': 5., '异常': 3., '增益': 1., '生存': 2., '高频': 1.})
+
+    def test_catalyst_follows_lead_frequency(self):
+        names = ('发烟硫', '沸腾矾', '淡红银')
+        for lead, expected in (('detective-muninn', '沸腾矾'), ('argos', '发烟硫')):
+            with self.subTest(lead=lead):
+                team = TeamState(lead, (lead,), 'hotel_slots', 1.)
+                choice = hotel_strategy.choose_card_index('催化剂', names, team)
+                self.assertEqual(choice.matched_name, expected)
+                self.assertNotEqual(choice.scores[0], choice.scores[1])
+
+    def test_morgane_assist_favors_survival_catalyst(self):
+        team = TeamState('cinderella', ('cinderella', 'morgane'), 'hotel_slots', 1.)
+        choice = hotel_strategy.choose_card_index('催化剂', ('焰中影', '车渠贝', '火欧珀'), team)
+        self.assertEqual(choice.matched_name, '焰中影')
+
+    def test_lineup_matches_preference_for_the_slot_being_filled(self):
+        cards = [SimpleNamespace(slug=slug, row=0, col=i, level=40, score=1.)
+                 for i, slug in enumerate(('tinsley', 'lorin', 'cynthia-ii', 'morgane'))]
+        lead = select_lineup(cards, preferred_tags=('破韧',), size=1)
+        self.assertEqual(lead[0].slug, 'lorin')
+        pair = select_lineup(cards, desired=('劳伦',), preferred_tags=('生存',), size=2)
+        self.assertEqual(pair[1].slug, 'morgane')
+
     def test_catalog_completeness_and_fuzzy_lookup(self):
         self.assertEqual(len(CATALYSTS), 78)
         self.assertEqual(len(PRIVILEGE_CARDS), 140)
@@ -91,6 +153,9 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
                 ('【手 抄本･直击】', '手抄本·直击')):
             self.assertEqual(exact_item('礼宾卡', shown).name, canonical)
         self.assertIsNone(exact_item('礼宾卡', '手抄本·直记'))
+        for kind, read, name in (('催化剂', '雾淞晶', '雾凇晶'), ('礼宾卡', '甲冑洞穿', '甲胄洞穿'), ('礼宾卡', '荣誉的決斗', '荣誉的决斗'),
+                                 ('纪念品', '奧古利亚纪念币', '奥古利亚纪念币'), ('纪念品', '黃金壶', '黄金壶')):
+            self.assertEqual(exact_item(kind, read).name, name)    # 真的文字识别会读成左边这样
         self.assertIsNone(exact_item('礼宾卡', '详情刻录唱片'))
 
     def test_current_card_name_is_ranked_not_treated_as_an_unknown(self):
@@ -308,7 +373,7 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
-            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(clock=False, step=lambda *a: {'page': 'unknown'})),
             patch.object(hotel.fight_icon, 'visible', return_value=False),
             patch.object(hotel.hotel_roster, 'roster_action', side_effect=lambda f, *a, **kw: decisions.get(f[0])),
             patch.object(hotel.hotel_entry, 'entry_action', return_value=None),

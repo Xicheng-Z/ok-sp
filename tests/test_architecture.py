@@ -15,10 +15,12 @@ MODULES = FLOW + '.modules'
 SHARED = {'combat', 'fight_icon', 'finisher', 'qte', 'marker_walk', 'marker_vision'}
 CORE = {FLOW + '.' + name for name in (
     'actions', 'contracts', 'frame_gate', 'journal', 'journal_parse', 'ocr', 'template_match',
-    'turn_rate', 'orchestrator',
+    'turn_rate', 'orchestrator', 'page_run',
 )} | {MODULES + '.' + name for name in SHARED}
-PAGES = ('src.look', 'src.preview', 'src.workshop_page', 'src.axis_page', 'src.gacha.page', 'src.route_editor_page')
-DATA = ('src.workshop', 'src.workshop_cloud', 'src.workshop_axis', 'src.task_registry')
+PAGES = ('src.look', 'src.preview', 'src.workshop_page', 'src.axis_page', 'src.axis_cells', 'src.axis_share',
+         'src.gacha.page', 'src.route_editor_page')
+DATA = ('src.workshop', 'src.workshop_cloud', 'src.workshop_axis', 'src.workshop_installed', 'src.workshop_library',
+        'src.axis_local', 'src.task_registry')
 FLOW_AND_READERS = (FLOW, 'src.estate_reader')
 
 
@@ -180,6 +182,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertTrue(check_edge('src.workshop_cloud', 'src.workshop_page'))
         self.assertTrue(check_edge('src.task_registry', 'src.tasks.HotelTask'))
         self.assertTrue(check_edge(FLOW + '.actions', 'PySide6.QtWidgets'))
+        self.assertTrue(check_edge(FLOW + '.page_run', MODULES + '.bounty.BountyRun'))
         self.assertIsNone(check_edge(MODULES + '.hotel_fight', MODULES + '.combat.Player'))
         self.assertIsNone(check_edge(MODULES + '.marker_walk', MODULES + '.marker_vision.QUEST'))
         self.assertIsNone(check_edge(MODULES + '.hotel_walk', FLOW + '.turn_rate'))

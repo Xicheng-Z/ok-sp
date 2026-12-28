@@ -282,6 +282,29 @@ class BackgroundLiveInputTests(unittest.TestCase):
             post.click.assert_not_called()
             self.assertFalse(native.acting)
 
+    def test_combat_mouse_buttons_use_only_the_background_window(self):
+        from src.daily_flow.modules import combat
+        native = object.__new__(estate_live.LiveInput)
+        native.is_background = True
+        native.target, native.size = 100, (1920, 1080)
+        native._post = post = MagicMock()
+        native._wait_keys_clear = MagicMock()
+        native.get_mouse_button = lambda button: button
+        mouse = MagicMock()
+        with (patch.dict('sys.modules', {'pynput': SimpleNamespace(mouse=mouse)}),
+              patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0),
+              patch.object(estate_live.win32gui, 'GetCursorPos', return_value=(600, 400)) as cursor,
+              patch.object(estate_live.win32gui, 'ScreenToClient', side_effect=lambda hwnd, pos: pos),
+              patch.object(estate_live.win32gui, 'WindowFromPoint', return_value=100)):
+            for button in ('left', 'right', 'middle'):
+                device, code = combat._controller(native, lambda: None)(button)
+                device.press(code)
+                device.release(code)
+                post.mouse_down.assert_called_with(960, 540, key=button)
+                post.mouse_up.assert_called_with(key=button)
+        mouse.Controller.assert_not_called()
+        cursor.assert_not_called()
+
     def _make_bg_input(self, *, fg_hwnd=999, target_hwnd=100, background=True, sync_cursor=False, window_pos=False):
         identity = estate_live.Window(target_hwnd, 1234, 1.0, 'C:/SilverPalaceClient-Win64-Shipping.exe',
                                       'SilverPalace', 'UnrealWindow', (1920, 1080))
@@ -322,6 +345,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
             move.assert_called_once_with(960, 540)
 
     def window_fixture(self, *, follow=False):
+        self.enterContext(patch.object(estate_live, "_pending_positions", {}))
         from ok.device.interaction_methods.post_message import PostMessageInteraction
         native, _, identity, capture = self._make_bg_input(window_pos=True)
         self.assertIsInstance(native._post, PostMessageInteraction)
@@ -583,8 +607,9 @@ class BackgroundLiveInputTests(unittest.TestCase):
                     device, code = controller(key)
                     device.press(code)
                     device.release(code)
-                    post.mouse_down.assert_called_with(960, 540, key=key)
-                    post.mouse_up.assert_called_with(key=key)
+                    post.mouse_down.assert_called_once_with(960, 540, key=key)
+                    post.mouse_up.assert_called_once_with(key=key)
+                    post.reset_mock()
                 self.assertEqual(attempt.call_count, 3)
 
     def test_roam_scan_filters_at_event_time_but_keeps_f10(self):
@@ -690,7 +715,37 @@ class BackgroundLiveInputTests(unittest.TestCase):
             native.click_client('activity_city', (450, 600), MagicMock())
         with self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
             native.on_destroy()
-        self.assertTrue(native.hwnd_window._oksp_pending)
+        self.assertIn(native._position_key, estate_live._pending_positions)
+
+    def test_late_move_blocks_new_task_across_modes_and_capture_replacement(self):
+        native = self.window_fixture()
+        drivers = [self._make_bg_input(fg_hwnd=100, background=bg, sync_cursor=bg)[0]
+                   for bg in (False, True)]
+        native.begin_window_pos()
+        move = estate_live.win32gui.SetWindowPos
+        place, move.side_effect = move.side_effect, None
+        with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(Exception, '窗口未对齐'):
+            native.click_client('activity_city', (450, 600), MagicMock())
+        queued = move.call_args.args
+        with self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
+            native.on_destroy()
+
+        with patch.object(estate_live.PynputInteraction, 'click') as click, \
+                patch.object(estate_live.win32gui, 'PostMessage') as post, \
+                patch.object(estate_live, '_check_f10'):
+            for driver in drivers:
+                with self.subTest(background=driver.is_background), self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
+                    driver.click_client('activity_city', (450, 600), MagicMock())
+            click.assert_not_called()
+            post.assert_not_called()
+            place(*queued)
+            with patch.object(estate_live.Window, 'identify', return_value=None), self.assertRaisesRegex(
+                    RuntimeError, '窗口、进程或客户区发生变化'):
+                drivers[0].check()
+            self.assertIn(native._position_key, estate_live._pending_positions)
+            driver, *_ = self._make_bg_input(fg_hwnd=100, background=False)
+            self.assertNotIn(driver._position_key, estate_live._pending_positions)
+            driver.on_destroy()
 
     def test_window_pos_reports_drift_to_ok(self):
         native = self.window_fixture()
@@ -988,7 +1043,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
 class CombatAssistBackgroundTests(unittest.TestCase):
     def test_activity_unregisters_child_even_if_destroy_raises(self):
         from src.tasks import ActivityTask
-        task = MagicMock()
+        task = MagicMock(will_claim=False)
         native = task.executor.interaction.foreground_input.return_value
         native.hwnd_window.visible_monitors = [native]
         native.on_destroy.side_effect = RuntimeError('释放失败')

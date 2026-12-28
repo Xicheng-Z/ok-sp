@@ -128,12 +128,13 @@ class Preview(QObject):
     def eventFilter(self, window, event):
         if event.type() == QEvent.Type.Paint:
             window.removeEventFilter(self)
-            QTimer.singleShot(0, self.first_paint)
-            self.first_paint = None
+            painted, self.first_paint = self.first_paint, None
+            QTimer.singleShot(0, lambda: painted(window))
         return False
 
     def on_show_main_window(self, window):
         if self.first_paint:
+            window.setWindowOpacity(0)  # 先画好再淡入，不让空窗口先冒出来
             window.installEventFilter(self)
         QApplication.setWindowIcon(window.windowIcon())
         self.window = window
@@ -189,6 +190,7 @@ class Preview(QObject):
             page = LazyPage(build_page)
             page.setObjectName('ok_sp_axis')
             window.add_page(page, 'timer', TITLE, 'run')
+            window.axis_tab = page
         except Exception:  # 编辑页打不开不影响其他任务
             from ok.util.logger import Logger
             Logger.get_logger(__name__).exception('打轴页没有加载')

@@ -77,6 +77,14 @@ def buy_button(frame, hit, x, y):
     return hit('vine_shop_buy', *box) or _small_mark(frame, 'shop_buy', (865, 460), (30, 57, 3), box)
 
 
+def buy_price(frame, task, x, y):
+    # 带强化的知情者标价会到两位数，按钮位置不变（实机 10、11）。上限同 market.affordable。
+    words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
+    price = re.fullmatch(r'([1-9]|1[0-8])\|?购买', ''.join(words))
+    if price:
+        return int(price[1])
+
+
 def shop_ready(frame, hit, task=None):
     """看得到线索账本且没有确认弹窗时才读商品，是否买卖仍由交易流程核验。"""
     box = 279, 15, 355, 104
@@ -135,13 +143,8 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         buy = buy_button(frame, hit, x, y)
         if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
             continue
-        words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
-        # 带强化的知情者标价会到两位数，按钮位置不变（实机 10、11）。上限同 market.affordable。
-        price_text = re.fullmatch(r'([1-9]|1[0-8])\|?购买', ''.join(words))
-        if not price_text:
-            continue
-        price = int(price_text[1])
-        if price > clues:
+        price = buy_price(frame, task, x, y)
+        if price is None or price > clues:
             continue
         category = _category(frame, x, y)
         if not category:
@@ -175,7 +178,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
             if not matches_effect(name, effect):
                 continue
             if '手牌上限+1' in effect:
-                if not include_full and getattr(task, 'vine_hand_count', None) != 8:
+                if getattr(task, 'vine_hand_count', None) != 8:
                     continue
                 special = 'hand_limit'
             elif (name in ('节俭', '苦修', '穷途之冠', '最后一战')

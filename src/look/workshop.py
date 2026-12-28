@@ -10,14 +10,15 @@ from PySide6.QtGui import QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Label, icon, theme
-from src.look import glass, style
+from src import workshop_axis
+from src.look import axis_preview, glass, style
 from src.look.controls import (CENTER, LEFT, SWITCH, Drawn, Menu, Pill, Segments, Select, blend, font, gradient, press,
                                short, solid, squeeze, symbol, tone, wide)
 from src.look.motion import LIGHT, PAGE, POP, Spring, clock, cut
 from src.look.patching import restore
 from src.look.shell import SMOOTH
 from src.workshop_cloud import Work
-from src.workshop_page import SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
+from src.workshop_page import AXES, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
 
 EDGE, GAP = 30, 16
 RADIUS = glass.KIND['card'][0]
@@ -536,8 +537,28 @@ class Message(QWidget):
             glass.plate(p, box, 'panel', self.devicePixelRatioF())
 
 
+class LocalCard(QWidget):
+    def __init__(self, row):
+        super().__init__()
+        self.row = row
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            p.setClipPath(glass.shape(QRectF(self.rect()), RADIUS))
+            glass.plate(p, QRectF(self.rect()), 'card', self.devicePixelRatioF())
+            box = QRectF(16, 16, 128, self.height()-32)
+            p.setClipPath(glass.shape(box, 18))
+            hills(p, box, self.row.work, '战斗轴', self.row.kind)
+
+
 class Gallery:
     size = 12
+    local_card = LocalCard
+
+    @staticmethod
+    def local_button(label, primary):
+        return Pill('go' if primary else 'glass', label)
 
     def __init__(self, page, manage, website):
         self.page, self.sheet, self.installing, self.tag = page, None, None, ''
@@ -570,7 +591,7 @@ class Gallery:
         head.addWidget(self.more)
         page.share = button('go', '分享作品', lambda: website('?share=1'), 'plus')
         head.addWidget(page.share)
-        tools = row(12)
+        self.tools = tools = row(12)
         page.view = Views([text for text, _ in VIEWS], height=42)
         page.view.set_current(0, False)
         page.view.picked.connect(page.fetch)
@@ -579,7 +600,7 @@ class Gallery:
         page.search.textChanged.connect(page.filter)
         page.search.returnPressed.connect(page.find)
         tools.addWidget(page.search, 1)
-        filters = row()
+        self.filters = filters = row()
         self.clear = Chip('', lambda: self.filter_tag(''))
         self.clear.hide()
         filters.addWidget(self.clear)
@@ -614,6 +635,7 @@ class Gallery:
         page.content = Grid()
         page.scroll = scroll(page.content)
         outer.addWidget(page.scroll, 1)
+        page.library_area(outer)
         self.footer = QWidget()
         footer = QHBoxLayout(self.footer)
         footer.setContentsMargins(EDGE, 10, EDGE, 0)
@@ -631,6 +653,14 @@ class Gallery:
         self.timer = QTimer(self.body, interval=1000)
         self.timer.timeout.connect(self.tick)
         restore(page, self.undo)
+
+    def library_mode(self, visible):
+        self.loaded()
+        self.message.hide()
+        self.footer.setVisible(not visible)
+        self.clear.setVisible(not visible and bool(self.tag))
+        self.tools.setAlignment(self.page.view, Qt.AlignLeft if visible else Qt.Alignment())
+        (self.tools if visible else self.filters).addWidget(self.page.refresh, 0, Qt.AlignRight)
 
     def add_card(self):
         cards = self.page.content.cards
@@ -658,6 +688,7 @@ class Gallery:
         page.content.warm = None
         clock.drop(self.warm)
         if self.sheet:
+            self.sheet.detach()
             self.sheet.hide()
             self.sheet.deleteLater()
         self.timer.stop()
@@ -666,6 +697,7 @@ class Gallery:
         page.gallery = None
         page.original()
         page.reset_tab()
+        page.count_updates(page.entries)
         page.categories()
         page.info.setText(WARNING)
         page.rebuild()
@@ -780,7 +812,9 @@ class Gallery:
             self.tick()
         else:
             self.timer.stop()
-            if self.page.view.current:
+            if self.page.tab == 'installed':
+                self.page.library_mode(True)
+            elif self.page.view.current:
                 self.request_login()
             else:
                 if self.page.rows:
@@ -1005,6 +1039,9 @@ class Details(QWidget):
         if cloud and item.status == 'published':
             self.votes(info, body)
         body.addWidget(description(item.description))
+        self.preview_content = None
+        self.preview_box = QVBoxLayout()
+        body.addLayout(self.preview_box)
         if cloud and item.tags:
             line, used = None, 0
             for tag in dict.fromkeys(item.tags):
@@ -1022,11 +1059,9 @@ class Details(QWidget):
         if cloud and item.reason:
             body.addWidget(Label('审核说明', 'strong'))
             body.addWidget(words(item.reason))
-        self.preview_text = words('', 'body')
-        self.preview_text.hide()
-        body.addWidget(self.preview_text)
-        if not item.compatible:
-            body.addWidget(words('请升级助手，最低版本为 '+item.minimum, 'strong'))
+        unsupported = cloud and not item.is_plugin and item.status == 'published' and not page.preview_action(item)[1]
+        if not item.compatible or unsupported:
+            body.addWidget(words('请升级助手，作者要求的最低版本为 '+item.minimum, 'strong'))
         self.more = button('soft', '更多信息', self.expand, 'next')
         self.more.setCheckable(True)
         body.addWidget(self.more, 0, Qt.AlignLeft)
@@ -1049,17 +1084,29 @@ class Details(QWidget):
         line = QHBoxLayout()
         self.code = pairing_code()
         line.addWidget(self.code)
-        self.note = Notice('', 'secondary', word_wrap=True)
+        axis = cloud and (item.kind, item.schema) in AXES
+        self.note = Notice('', 'caption' if axis else 'secondary', word_wrap=True)
         self.note.setTextFormat(Qt.PlainText)
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         page.info.changed.connect(self.note.setText)
-        line.addWidget(self.note, 1)
+        if not axis:
+            line.addWidget(self.note, 1)
         outer.addLayout(line)
         line = QHBoxLayout()
         self.link = None
         if cloud or item.repo:
             self.link = button('soft', '版本与评论' if cloud else '查看来源', lambda: self.choose('web'))
             line.addWidget(self.link)
+        if axis:
+            self.install_notice = words(workshop_axis.INSTALL_NOTICE, 'caption')
+            self.install_notice.hide()
+            messages = QVBoxLayout()
+            for label in (self.note, self.install_notice):
+                label.setMaximumWidth(234)
+                label.setAlignment(Qt.AlignCenter)
+                messages.addWidget(label)
+            line.addStretch()
+            line.addLayout(messages, 4)
         line.addStretch()
         if not cloud or item.is_plugin:
             line.addWidget(Label(WARNING, 'secondary'))
@@ -1123,7 +1170,7 @@ class Details(QWidget):
     def refresh(self):
         page = self.gallery.page
         if self.buttons:
-            # 分享码作品可能不在目录中。只更新互动信息，安装和另存仍用打开时的版本。
+            # 分享码作品可能不在目录中。只更新互动信息，安装仍用打开时的版本。
             if self.gallery.sheet is self:
                 self.stats = next((p for p in page.items if isinstance(p, Work) and p.revision == self.item.revision
                                    and p.number == self.item.number), self.stats)
@@ -1131,7 +1178,7 @@ class Details(QWidget):
             if page.user and not self.login.isHidden():
                 self.login.hide()
                 self.login_target.setFocus(Qt.TabFocusReason)
-        if self.preview_text.isHidden():
+        if self.preview_content is None:
             self.label, self.run, tip = page.action(self.item)
             if isinstance(self.item, Work) and self.item.status != 'published' and not self.run:
                 self.label, tip = '暂不可用', ''
@@ -1185,9 +1232,9 @@ class Details(QWidget):
                 self.stars.show_value(self.stars.pending or self.stars.current)
         label = self.label
         if self.running:
-            label = '另存中' if not self.preview_text.isHidden() else label+'中'
+            label = '安装中' if self.preview_content else label+'中'
             mark = 'clock'
-        elif label in ('已安装', '待重启', '已另存', '已预览'):
+        elif label in ('已安装', '待重启', '已预览'):
             mark = 'tick'
         else:
             mark = 'next' if self.run else 'bang'
@@ -1199,17 +1246,29 @@ class Details(QWidget):
         self.run()
         self.running = self.gallery.page.running
 
-    def preview(self, text, saver):
-        self.preview_text.setText(text)
-        self.reveal(self.preview_text)
+    def preview(self, value, saver):
+        if (self.item.kind, self.item.schema) in AXES:
+            self.preview_content = axis_preview.build(value, self.scroll, self.item.name)
+            self.preview_box.addWidget(self.preview_content)
+            axis_preview.tab_after(self.buttons['follow'], self.preview_content.cells)
+            self.install_notice.show()
+            self.preview_content.show()
+            self.place()
+        else:
+            self.preview_content = words(value, 'body')
+            self.preview_box.addWidget(self.preview_content)
+            self.reveal(self.preview_content)
         if saver:
+            self.action.setToolTip('只添加副本，稍后可在打轴里选用')
             self.label, self.run = saver[0], lambda: self.gallery.page.save_data(self.item, saver)
         else:
             self.label, self.run = '已预览', None
         self.busy(False)
 
-    def saved(self):
-        self.label, self.run = '已另存', None
+    def saved(self, go, visit):
+        self.install_notice.hide()
+        self.action.setToolTip('查看刚安装的副本')
+        self.label, self.run = go, visit
         self.busy(False)
 
     def expand(self):
@@ -1224,8 +1283,11 @@ class Details(QWidget):
     def reveal(self, widget):
         widget.show()
         self.place()
-        # 等滚动区按新内容重算范围，长预览从第一行看起。
-        QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(widget.y()))
+        # 短文字和作者一起显示，长文字从预览第一行看起。
+        def scroll_to_start():
+            fits = widget is self.preview_content and widget.geometry().bottom() < self.scroll.viewport().height()
+            self.scroll.verticalScrollBar().setValue(0 if fits else widget.y())
+        QTimer.singleShot(0, self, scroll_to_start)
 
     def filter_tag(self, tag):
         self.dismiss()
@@ -1258,7 +1320,13 @@ class Details(QWidget):
         self.background = glass.frost(paint, QRectF(self.rect()), self.devicePixelRatioF(), 20)
         self.update()
 
+    def detach(self):
+        """关掉以后，页面上的新提示不再写到这里。"""
+        self.gallery.page.info.changed.disconnect(self.note.setText)
+
     def dismiss(self):
+        if self.gallery.sheet is self:
+            self.detach()
         self.setEnabled(False)
         self.gallery.body.setEnabled(True)
         self.source.setFocus(Qt.TabFocusReason)

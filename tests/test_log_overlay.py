@@ -37,6 +37,17 @@ class LogOverlayTests(unittest.TestCase):
         self.assertIsNone(lo.translate('HotelTask', 'info_set 旅馆寻路 ' + scores))
         self.assertEqual(lo.translate('HotelTask', 'info_set 旅馆寻路 环视找门'), (lo.INFO, '旅馆寻路：环视找门'))
 
+    def test_support_count_stays_in_its_fight(self):
+        lo.translate('HotelTask', 'info_set 状态 看到战斗，接手')
+        lo.translate('HotelTask', 'info_set 右键派发次数 1')
+        self.assertEqual(lo.translate('HotelTask', 'info_set 支援技次数 2'), (lo.INFO, '战斗中：化解 1 次，支援技 2 次'))
+        lo.translate('HotelTask', 'info_set 战斗结果 看到战斗胜利横幅，支援技 2 次')
+        self.assertEqual(lo.translate('HotelTask', 'info_set Shift 派发次数 1'), (lo.INFO, '战斗中：闪避 1 次'))
+        lo.translate('HotelTask', 'info_set 支援技次数 1')
+        lo.reset()
+        self.assertEqual(lo.translate('CombatTask', 'info_set 右键派发次数 1'), (lo.INFO, '战斗中：化解 1 次'))
+        lo.reset()
+
     def test_fight_counts_share_one_line(self):
         lo.reset()
         for text in ('状态 看到战斗，接手', '右键派发次数 1', 'Shift 派发次数 1', '右键派发次数 2', 'F 追击次数 1'):
@@ -95,6 +106,12 @@ class LogOverlayTests(unittest.TestCase):
             executor.trigger_tasks = [pump, assist]
             self.assertTrue(assisting())
             self.assertIsNone(keys.next_task())
+            # 开着实时辅助时，刚停下的单项任务能接着做，一键日常不会被长按带起来
+            for task, expected in ((SimpleNamespace(name='旅馆'), True), (daily, False)):
+                keys.last = task
+                self.assertEqual(keys.next_task() is task, expected)
+            assist.enabled = False
+            self.assertIs(keys.next_task(), daily)
 
     def test_alert_box_fits_any_window_shape(self):
         for w, h in ((1920, 1080), (1920, 1200), (2880, 1800), (3440, 1440), (3840, 2160), (1280, 800), (1024, 768),

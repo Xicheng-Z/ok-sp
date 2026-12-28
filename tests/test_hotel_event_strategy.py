@@ -159,6 +159,16 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
         action = special.phone_dialogue(self.frame, self.task, (3, 12))
         self.assertEqual(action, ('事件对白·推进(旅馆的女仆)', special.EVENT_DIALOGUE_ADVANCE))
 
+    def test_ornament_does_not_make_a_second_option(self):
+        self.task.ocr = lambda **kwargs: [
+            self._word('为', 1300, 480, 32),
+            self._word('什么', 1340, 480, 60),
+            self._word('C', 1345, 852, 24, 20),
+        ]
+        self.assertEqual(special._read_event_options(self.frame, self.task), [('为什么', (1343, 500))])
+        self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                         ('事件对白·推进(旅馆的女仆)', special.EVENT_DIALOGUE_ADVANCE))
+
     def test_player_line_advances_only_after_the_event_has_begun(self):
         """选完以后玩家自己会说一句，说话人是玩家的名字。"""
         self.labels[special.EVENT_DIALOGUE_SPEAKER] = ('某位侦探',)

@@ -105,6 +105,8 @@ def _clean_text(text: str, limit: int | None) -> str:
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
+    if result.status is ModuleStatus.PENDING and result.note.endswith('有一笔没核清'):
+        return NOT_STARTED, '没开始'
     if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
         return SKIPPED, '已跳过（未解锁）'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
@@ -172,6 +174,8 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
             locked.append(module.display_name())
             continue
         value = f'{label}：{reason}' if reason and show_reason(module) else label
+        if report.waiting_review and module.status in (ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN):
+            value = f'{label}，{REVIEW_LATER}'
         rows.append((RESULT_PREFIX + module.display_name(), value))
     if locked:
         rows.append((RESULT_PREFIX + '、'.join(locked), '已跳过：' + TODO_LOCKED))
@@ -190,6 +194,7 @@ def format_results(report: 'DailyReport') -> str:
 
 # ---- 统一失败提示（#149）：首行、逐项提示和可复制的脱敏详情 ----
 HEADLINE = '结论'
+REVIEW_LATER = '记录保留，下次运行时自动核对'
 TASK = '一键日常'
 _RESUMED = re.compile(r'「(?P<title>[^」]*)」被打断（(?P<reason>.*)），窗口恢复后从该项继续（第 (?P<n>\d+) 次）。', re.S)
 _BARE_ERROR = re.compile(r'(?:初始化停止：)?[A-Za-z_][A-Za-z0-9_.]*')
@@ -235,6 +240,8 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
     first = f'{Kind.FOCUS.value}：{_reasons(resumed)}' if resumed else ''
 
     def made(kind, reason, action='', step=title, **fields):
+        if report.waiting_review and status is ModuleStatus.UNCERTAIN:
+            action = REVIEW_LATER
         return Failure(TASK, step, kind, reason, action, **{'retries': retries, 'first': first, **fields})
 
     if status is ModuleStatus.COMPLETED:
@@ -348,7 +355,7 @@ def report_failure(report: 'DailyReport') -> Failure:
         reason = report.lock_note
         if halted:
             reason += f'。后续已停止（{halted.step}，{halted.first or halted.reason}）'
-        return Failure(TASK, '待核验', Kind.UNCLEAR, reason, PENDING_ACTION,
+        return Failure(TASK, '待核验', Kind.UNCLEAR, reason, '这次不用手动归档' if report.waiting_review else PENDING_ACTION,
                        record=next(iter(report.locks)) if len(report.locks) == 1 else None, pending=True)
     chosen = (halted or next((item for item in started if item.pending), None)
               or next((item for item in started if item.kind is not Kind.PARTIAL), None) or next(iter(started), None))
@@ -360,7 +367,8 @@ def report_failure(report: 'DailyReport') -> Failure:
         return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
                        PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
     if chosen is not None:
-        return _with_claims(report, chosen, started)
+        top = _with_claims(report, chosen, started)
+        return replace(top, action=top.suggestion()+report.color_hint) if report.color_hint else top
     if report.overall_status == 'busy':
         return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动')
     if report.overall_status == 'no_work':
@@ -433,6 +441,7 @@ def _now() -> str:
 
 @dataclass
 class DailyReport:
+    color_hint = ''  # 只用于本轮显示，不写进报告文件
     run_id: str
     started_at: str
     finished_at: str | None = None
@@ -447,8 +456,11 @@ class DailyReport:
     round_stopped: bool = field(default=False, kw_only=True)
     notes: list[str] = field(default_factory=list)
     locks: dict[str, str] = field(default_factory=dict)
+    initial_locks: dict | None = field(default=None, kw_only=True, repr=False)
     lock_note: str = ''
     pending_hint: str = ''
+    rechecked: bool = False
+    waiting_review: bool = False
 
     def locked(self, records, continued=False):
         self.pending = True
@@ -459,6 +471,12 @@ class DailyReport:
         self.lock_note += '，其他项目已继续执行' if continued else ''
         self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
 
+    def review_later(self):
+        """所有记录都能自动核对时，替换刚才 locked 写的人工归档提示。"""
+        self.waiting_review = True
+        self.lock_note += '。' + REVIEW_LATER
+        self.notes[-1] = self.lock_note + '。'
+
     @classmethod
     def create(cls) -> 'DailyReport':
         return cls(run_id=secrets.token_hex(4), started_at=_now())
@@ -468,6 +486,20 @@ class DailyReport:
         self.finished_at = _now()
         return self
 
+    def reconcile_completion(self) -> bool:
+        """只收紧整轮完成状态：构建期跳过与追加项目可能在编排器汇总之后写入。"""
+        if self.overall_status != 'completed':
+            return False
+        modules = final_modules(self.modules)
+        if not modules:
+            self.finish('no_work')
+        elif any(module.status not in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
+                                       ModuleStatus.SKIPPED_COOLDOWN) for module in modules):
+            self.finish('partial')
+        else:
+            return False
+        return True
+
     def summary(self) -> str:
         home = ('是' if self.returned_home else '否（停在主菜单）' if self.returned_menu else
                 '否' if self.returned_home is False else '未确认')
@@ -475,6 +507,8 @@ class DailyReport:
                   'no_work': '无启用项目', 'busy': '已有任务在运行', 'uncertain': '结果待核验',
                   'not_returned': '未确认返回', 'failed': '有模块失败', 'unconfirmed': '结果未确认',
                   'timed_out': '总超时'}.get(self.overall_status, self.overall_status)
+        if self.rechecked:
+            status += ' · 已核对上次记录'
         return (f'一键日常 · {status} · 动作 {self.action_count} / '
                 f'已核验 {self.verified_count} · 返回主界面 {home}')
 
@@ -511,6 +545,7 @@ class DailyReport:
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        data.pop('initial_locks')
         data['modules'] = [module.as_dict() for module in self.modules]
         return data
 

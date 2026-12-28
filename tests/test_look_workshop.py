@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from src import look, workshop, workshop_page
 from src.workshop_cloud import parse
 from tests.test_look import QT
+from tests.test_workshop_axis import payload
 from tests.test_workshop_cloud import record
 
 
@@ -341,9 +342,12 @@ class GalleryTests(unittest.TestCase):
         p.search.setText('工具1')
         first.action.click()
         self.manager._confirm_import.assert_not_called()
+        self.client.data.return_value = payload()
         operation = self.manager._start_job.call_args.args[0]
         operation()
-        self.client.preview.assert_called_once_with(axis)
+        self.client.data.assert_called_once_with(axis)
+        self.client.preview.assert_not_called()
+        self.gallery.sheet.dismiss()
         p.working(False, '')
         p.search.clear()
         self.manager._confirm_import.return_value = False
@@ -544,6 +548,24 @@ class GalleryTests(unittest.TestCase):
         check()
         self.settle()
         self.assertTrue(sheet.isHidden())
+
+    def test_a_closed_sheet_is_not_written_to(self):
+        import sys
+        from PySide6.QtCore import QEvent
+        for fast in (False, True):
+            with self.subTest(fast=fast), patch.object(sys, 'excepthook') as failed:
+                self.page.details(works(1)[0])
+                self.settle()
+                sheet, note = self.gallery.sheet, self.gallery.sheet.note
+                self.page.info.setText('正在校验')
+                self.assertEqual(note.text(), '正在校验')
+                sheet.dismiss()
+                if fast:
+                    sheet.dismiss()     # 连按两次返回
+                self.settle()
+                self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+                self.page.info.setText('目录已更新')
+                failed.assert_not_called()
 
     def test_sheet_fades_until_end_and_keeps_rating_visible_during_login(self):
         from PySide6.QtGui import QDesktopServices
@@ -857,7 +879,7 @@ class GalleryTests(unittest.TestCase):
             p.show()
             p.details(replace(works(1)[0], kind='axis'))
             self.settle()
-            p.gallery.sheet.action.click()
+            self.assertTrue(p.running)
             p.gallery.sheet.dismiss()
             self.settle()
             self.manager._start_job.call_args.args[1]('预览')
@@ -870,35 +892,40 @@ class GalleryTests(unittest.TestCase):
         from PySide6.QtWidgets import QLabel
         p = self.page
         item = replace(works(1)[0], kind='axis')
-        save = Mock(return_value='练习')
-        saver = ('另存到打轴', save, '已另存为「{}」')
+        self.client.by_code.return_value = item
+        save = Mock(return_value=('练习', '编号'))
+        saver = ('安装到打轴', save, '前往打轴')
         self.enterContext(patch.dict(workshop_page.SAVERS, {(item.kind, item.schema): saver}))
-        self.client.preview.return_value = '顺序一\n顺序二\n'*35
+        self.client.data.return_value = payload()
         p.details(item)
         self.settle()
         sheet = self.gallery.sheet
         self.assertNotIn(workshop_page.WARNING, [w.text() for w in sheet.findChildren(QLabel)])
-        self.assertEqual(sheet.action.accessibleName(), '预览')
-        sheet.action.click()
-        self.assertEqual(sheet.action.accessibleName(), '预览中')
+        self.assertFalse(sheet.action.isEnabled())
+        self.assertTrue(p.running)
         operation, done = self.manager._start_job.call_args.args
         done(operation())
         self.settle()
         save.assert_not_called()
-        self.client.data.assert_not_called()
-        self.assertEqual(sheet.preview_text.text(), self.client.preview.return_value)
-        self.assertTrue(sheet.preview_text.isVisible())
-        self.assertEqual(sheet.scroll.verticalScrollBar().value(), sheet.preview_text.y())
-        self.assertEqual(sheet.action.accessibleName(), '另存到打轴')
+        self.client.data.assert_called_once_with(item)
+        self.client.data.reset_mock()
+        self.assertEqual(len(sheet.preview_content.cells), 9)
+        self.assertTrue(sheet.preview_content.isVisible())
+        self.assertEqual(sheet.scroll.verticalScrollBar().value(), 0)
+        self.assertTrue(sheet.install_notice.isVisible())
+        self.assertEqual(sheet.action.accessibleName(), '安装到打轴')
         sheet.action.click()
-        self.assertEqual(sheet.action.accessibleName(), '另存中')
+        self.assertEqual(sheet.action.accessibleName(), '安装中')
         operation, done = self.manager._start_job.call_args.args
         done(operation())
         self.settle()
         self.client.data.assert_called_once_with(item)
-        save.assert_called_once_with(self.client.data.return_value)
-        self.assertEqual(sheet.action.accessibleName(), '已另存')
-        self.assertFalse(sheet.action.isEnabled())
+        save.assert_called_once_with(self.client.data.return_value, self.client.origin, item)
+        self.assertEqual(sheet.action.accessibleName(), '前往打轴')
+        self.assertTrue(sheet.install_notice.isHidden())
+        self.assertAlmostEqual(sheet.note.geometry().center().y(), sheet.action.geometry().center().y(), delta=1)
+        self.assertTrue(sheet.action.isEnabled())
+        self.assertIn('已安装', sheet.note.text())
         self.assertIn('练习', sheet.note.text())
         self.manager._confirm_import.assert_not_called()
 

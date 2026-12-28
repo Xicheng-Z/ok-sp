@@ -57,6 +57,23 @@ class Case(unittest.TestCase):
 
 
 class ReminderTests(Case):
+    def test_opening_ends_without_marks_until_the_next_fight(self):
+        self.found = axis.parse('队伍: 灰姑娘\n[启动]\n1 技能, 绝技, 等待 0.2秒'), ''
+        for _ in range(2):
+            self.frames(.3)
+            self.assertEqual(self.task.view().n, 1)
+            self.task.pressed('q', self.now)
+            self.assertEqual(self.task.view().missed, 1)
+            self.now += .3
+            for key in ('e', 'shift', '1', 'lmb'):
+                self.task.pressed(key, self.now)
+                self.task.released(key, self.now+.05)
+            self.frames(.2, 'unknown')
+            self.frames(.3)
+            self.assertEqual(self.task.view(), axis_overlay.View(None, words='启动打完了，后面自己打'))
+            self.frames(.2, 'settlement')
+            self.assertIsNone(self.task.view())
+
     def test_only_the_choice_and_program_switches_are_shown_first(self):
         self.assertFalse(self.task.default_config['_enabled'])
         self.assertEqual(self.task.config[module.WHO], module.SELF)  # 默认不发送任何输入
@@ -185,6 +202,41 @@ class ProgramTests(Case):
                 patch.object(module.axis_keys.Hands, '__exit__', lambda *_: None), \
                 patch.object(module.combat, 'run_combat', autospec=True, side_effect=run_combat):
             return self.task.engage(None, None)
+
+    def test_program_waits_for_defence_then_takes_the_remaining_taps(self):
+        self.found = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.8秒 第2下起算数, 等待 1秒'), ''
+        self.frames(.2)
+        for _ in range(2):
+            self.task.pressed('lmb', self.now)
+            self.task.released('lmb', self.now+.05)
+            self.now += .1
+        self.task.pressed('rmb', self.now)
+        self.assertFalse(any(self.frames(1.2)))
+        self.task._listen(False)
+        with patch.object(module.axis_keys, 'Watch') as watch:
+            self.task._listen(True)
+            self.assertEqual(watch.call_args.kwargs, dict(held={'rmb'}, right=True))
+        self.task.released('rmb', self.now)
+        self.assertTrue(all(self.frames(.2)))
+
+        def fight(*_, choose_attack, **__):
+            events = choose_attack(None, self.state, self.now)
+            self.assertEqual([e.key for e in events if e.down], ['left', 'left'])
+            return '结束'
+
+        self.play(fight)
+
+    def test_last_poll_from_the_reminder_cannot_take_the_program_shift(self):
+        self.found = axis.parse('队伍: 灰姑娘\n1 闪避, 普攻 1秒'), ''
+        self.frames(.2)
+
+        def fight(*_, **__):
+            self.task.pressed('shift', self.now)
+            self.task.released('shift', self.now+.05)
+            self.assertEqual(self.task.view().n, 1)
+            return '结束'
+
+        self.play(fight)
 
     def test_strip_uses_wall_time_after_network_wait(self):
         self.frames(.3)
@@ -338,7 +390,7 @@ class ProgramTests(Case):
 
 
     def test_attack_follows_the_control_mode_of_the_game(self):
-        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，长按普攻才一直按住。"""
+        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，蓄力才一直按住。"""
         self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1秒'), ''
         from tests.test_axis_sender import Scheduled, Sim
         self.enterContext(patch.object(module, 'Sender', Scheduled))
@@ -419,7 +471,7 @@ class CombatTests(unittest.TestCase):
         self.assertEqual([v for k, v in info.history if k == '上次操作意图'], ['左键普攻'])  # 按住的键只记第一次
 
     def test_held_keys_stay_down_between_slow_frames(self):
-        """4K 时两眼相隔约 0.16 秒。蓄力和长按技能中途松开就白按了。"""
+        """4K 时两眼相隔约 0.16 秒。蓄力和技能长按中途松开就白按了。"""
         for move, key in (('charge', 'left'), ('hold_skill', 'e')):
             sim, result, _ = self.play('12A', [move]*8+['idle']*3, apart=4)
             self.assertIsInstance(result, str)
@@ -435,6 +487,38 @@ class CombatTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_first_workshop_copy_waits_for_a_choice(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            found = axis.parse(TEXT)
+            store.save(found)
+            store.use('')
+            with patch.object(axis, 'Store', return_value=store):
+                self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+                store.use(found.name)
+                self.assertEqual(module.chosen(), (found, ''))
+
+    def test_unfinished_restore_does_not_start_an_axis(self):
+        with patch.object(module.axis_local, 'recover', side_effect=PermissionError):
+            self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+
+    def test_running_copy_is_held_until_finish_even_if_choice_changes(self):
+        from tempfile import TemporaryDirectory
+        from src import axis_local
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            name = store.save(axis.parse(TEXT))
+            axis_local.mark(store.folder / (name+'.axis'), '1'*32)
+            store.use(name)
+            task = make(AxisTask)
+            with patch.object(axis, 'Store', return_value=store):
+                task._start(1)
+                store.use('')
+                self.assertEqual(axis_local.playing, '1'*32)
+                task.finish()
+                self.assertEqual(axis_local.playing, '')
+
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)
         for task in (ours, fight):
@@ -447,6 +531,57 @@ class SwitchTests(unittest.TestCase):
 
 
 class OverlayTests(unittest.TestCase):
+    def test_huginn_uses_his_own_picture_or_text(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(axis_overlay, 'AVATARS', folder))
+        axis_overlay.avatar.cache_clear()
+        self.addCleanup(axis_overlay.avatar.cache_clear)
+        image = QImage(8, 8, QImage.Format_RGB32)
+        image.fill(0xff0000)
+        image.save(str(folder / 'detective-muninn.png'))
+        self.assertIsNone(axis_overlay.avatar('海基'))
+        image.fill(0x0000ff)
+        image.save(str(folder / 'detective-huginn.png'))
+        axis_overlay.avatar.cache_clear()
+        found = axis.parse('队伍: 海基\n侦探 普攻 1秒')
+        self.assertEqual(axis.parse(axis.dump(found)), found)
+        self.assertEqual(axis_overlay.avatar(found.team[0]).toImage().pixelColor(0, 0).blue(), 255)
+        self.assertEqual(axis_overlay.avatar('雾宁').toImage().pixelColor(0, 0).red(), 255)
+        with self.assertRaisesRegex(axis.AxisError, '重复'):
+            axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
+
+    def test_tile_names_fit_the_editor_and_the_small_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        found = axis.parse('队伍: 灰姑娘\n1 奇袭, 长按技能 9.99秒, 长按普攻 1秒, 普攻到充满')
+
+        class Painter(QPainter):
+            def drawText(painter, box, flags, words):
+                shown = painter.transform().mapRect(QRectF(box))
+                if shown.top() > size/2:
+                    labels.append(words)
+                    self.assertLessEqual(painter.fontMetrics().horizontalAdvance(words), box.width()+1, words)
+                    self.assertGreaterEqual(shown.left(), 0, words)
+                    self.assertLessEqual(shown.right(), size, words)
+                return super().drawText(box, flags, words)
+
+        for size in (68, 80*axis_overlay.SMALL):
+            labels = []
+            image = QImage(74, 74, QImage.Format_ARGB32)
+            with Painter(image) as painter:
+                for step in found.loop:
+                    axis_overlay.paint_tile(painter, QRectF(0, 0, size, size), step, 1, found.team)
+            self.assertEqual(labels, ['奇袭技', '技能长按9.99秒', '蓄力1秒', '普攻到充满'])
+        app.processEvents()
+
     def test_only_the_current_note_is_drawn_below_the_strip(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

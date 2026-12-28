@@ -42,8 +42,12 @@ def read_frame(gate, task, native, guard, *, capture=None, release=None):
     capture = capture or task.next_frame
     frame = gate.accept(capture(), task.executor, client_size=native.size)
     gate.resumed = reconnect.recoveries() != before
+    if (recent := getattr(task, '_result_frames', None)) is not None:
+        recent.append((gate, frame))
     if not reconnect.is_reconnecting(frame, task):
         return frame
+    if recent:
+        recent.clear()
     if release:
         release()
 

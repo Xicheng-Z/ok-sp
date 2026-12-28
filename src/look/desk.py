@@ -23,7 +23,7 @@ from src.look.melt import FOLD, seen
 from src.look.motion import (CLOSE, DROP, FLOW, LIGHT, OUT, PAGE, POP, SLIDE, WINDOW, Spring, clock, cut, mix)
 from src.look.popups import Help, Twin
 from src.look.tasklist import TaskList, symbol_of
-from src.task_settings import ADVANCED, assist_hint
+from src.task_settings import ADVANCED, assist_hint, resume_label
 
 LIST, GAP = 270, 26
 TILE, TALL, SPACE_X, SPACE_Y = 242, 64, 12, 10
@@ -107,7 +107,7 @@ def summary(task):
 
 SYMBOL = {
     '按培养目标选副本': 'star', '历练目标': 'sword', '允许消耗精力领奖': 'bolt', '领取倍率': 'coins', '领奖倍率': 'coins',
-    '体力药上限': 'plus', '旅馆层级': 'key', '旅馆难度': 'bars', '旅馆自动选人': 'star', '旅馆选牌策略': 'cards',
+    '体力药上限': 'plus', '旅馆层级': 'key', '旅馆难度': 'bars', '旅馆自动选人': 'star', '主 C': 'sword', '旅馆选牌策略': 'cards',
     '领取次数': 'coins', '通关后进入下一关': 'fast', '失败重挑战次数': 'cards', '消耗模式': 'fast', '部分领取次数': 'coins',
     '抓几个就停': 'wolf', '去哪些巡逻点': 'pin', '最多做几个悬赏': 'poster', '等告示板补新悬赏': 'clock',
     '跳过这些悬赏': 'cards', '左键长按普攻': 'sword', '右键格挡': 'shield', 'Shift 闪避': 'fast', '红圈 F 追击': 'star',
@@ -168,7 +168,7 @@ def times(task, keys, unit='领'):
 AFTER = {
     '希尔伯特旅馆': (lambda t, k: ' · '.join(str(t.config[x]).split('（')[0] if short(x) != '刷取次数' else f'刷 {t.config[x]} 次'
                                               for x in k if short(x) in ('旅馆层级', '旅馆难度', '刷取次数')),
-                   ('旅馆层级', '旅馆难度', '刷取次数', '旅馆自动选人')),
+                   ('旅馆层级', '旅馆难度', '刷取次数', '旅馆自动选人', '主 C')),
     '咖啡工坊': (times, ('领取次数', '通关后进入下一关')),
     '速清空闲行程': (lambda t, k: '用完全部行程' if t.config[k[0]] == '全部' else times(t, k[1:]), ('消耗模式', '部分领取次数')),
     '红藤秘弈': (times, ('领取次数', '红藤出牌策略', '使用秘密线索升级牌型', '自动更换商品')),
@@ -1557,6 +1557,7 @@ class Desk(QWidget):
         self.list.picked.connect(page.select_task)
         self.list.play.connect(self.play)
         self.list.switched.connect(self.switch)
+        self.list.resumed.connect(self.resume)
         self.right = QWidget(self)
         self.right.installEventFilter(self)
 
@@ -1609,14 +1610,14 @@ class Desk(QWidget):
     def arrange(self):
         w = self.right.width()
         x = w - 14
+        if not self.power.isHidden():
+            self.power.move(w - 14 - self.power.width(), 24)
+            x = w - 24 - self.power.width()
         for widget in (self.go, self.hold, self.help, self.presets, self.resume_preview, self.back):
             if not widget.isHidden():
                 x -= widget.width()
                 widget.move(int(x), 14 + (44 - widget.height()) // 2)
                 x -= 10
-        if not self.power.isHidden():
-            self.power.move(w - 14 - self.power.width(), 24)
-            x = w - 24 - self.power.width()
         self.room = x - GAP
         top = 90
         self.tabs.move(GAP, top)
@@ -2137,9 +2138,16 @@ class Desk(QWidget):
         show.aim(1)
 
     # ---- 启动、停止、刷新 ----
+    def resume(self):
+        """接着看画面。和右上角的按钮是同一件事。"""
+        if base.og.executor.exclusive_owner is None:
+            base.og.app.start_controller.start()
+
     def play(self, task):
         if task is None:
             return
+        if task in self.page.trigger_tasks:
+            return self.resume()
         base.stop_task(task) if base.task_active(task) else base.start_task(task, self)
         self.refresh()
 
@@ -2157,8 +2165,10 @@ class Desk(QWidget):
             return
         active = base.task_active(task)
         if self.trigger:
-            self.sub.say(assist_hint(task) or summary(task), still=True)
-            self.go.hide()
+            hint = assist_hint(task)
+            self.sub.say(hint or summary(task), still=True)
+            self.go.setVisible(bool(hint) and task.executor.connected())
+            self.go.set(resume_label(), 'play', 'go')
             self.hold.hide()
             self.power.show()
             if self.power.isChecked() != bool(task.enabled):
