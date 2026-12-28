@@ -70,10 +70,11 @@ def build_profile(
             has_healer = True
         if info.role in ('support', 'breaker'):
             has_support = True
-        w = 3.0 if slug == active else 1.0
-        for tag in info.hotel_tags:
+        is_lead = slug == active
+        w = 3.0 if is_lead else 1.0
+        for tag in info.hotel_card_tags(is_lead):
             tag_weights[tag] = tag_weights.get(tag, 0.0) + w
-        if slug == active:
+        if is_lead:
             active_element = info.element
             active_style = info.combat_style
 

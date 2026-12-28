@@ -247,10 +247,16 @@ class HotelCardsTests(unittest.TestCase):
             active='cinderella', members=('cinderella', 'tinsley', 'cynthia-ii', 'firtho'), complete=True)
         names = ('云母铀', '南红石', '发烟硫')
         self.assertEqual(policy.candidates('催化剂', names, '输出优先'), (0, 2))
-        # 南红石全局评分更高，但不在输出策略候选内。组内应该选右侧发烟硫。
+        team = self.task._hotel_team
+        self.assertEqual(hotel_cards.choose_card_index('催化剂', names, team).matched_name, '发烟硫')
         with patch.object(hotel_cards, 'card_names', return_value=names):
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (1416, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 1416, '发烟硫'))
+            # 手动偏好协战后，南红石分更高，但不在输出策略候选内，仍选发烟硫。
+            self.task._hotel_preferred_tags = ('协战',)
+            choice = hotel_cards.choose_card_index('催化剂', names, team, preferred_tags=self.task._hotel_preferred_tags)
+            self.assertEqual(choice.matched_name, '南红石')
+            self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (1416, 512)))
             self.task.config[policy.WISHLIST] = '云母铀'
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (506, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 506, '云母铀'))
