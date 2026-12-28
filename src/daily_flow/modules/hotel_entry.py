@@ -381,14 +381,31 @@ def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | No
         return None
     if expected and not _tier_title(frame, task, expected):
         return None
-    if _text(frame, task, (1635, 953, 1850, 1026)) != '续订客房':
+    label = _text(frame, task, (1635, 953, 1850, 1026))
+    # 偏冷时右边框会被读成 H。只在这种情况下避开边框，分别核对两个按钮。
+    if label == '续订客房H' and _text(frame, task, (1439, 960, 1592, 1016)) == '终止并结算':
+        label = _text(frame, task, (1648, 960, 1832, 1016))
+    if label != '续订客房':
         return None
     # 左侧「终止并结算」是深底；只允许点击右侧两翼均亮金的「续订客房」。
-    if frame[972:1004, 1520:1580, :3].min(axis=2).mean() > 110:
+    left = frame[972:1004, 1520:1580, :3].min(axis=2).mean()
+    if left > 110:
         return None
-    for x0, x1 in ((1648, 1688), (1792, 1832)):
-        wing = frame[972:1004, x0:x1, :3]
-        if wing.min(axis=2).mean() < 115 or wing[:, :, 1].mean() < 155:
+    wings = [frame[972:1004, x:x+40, :3] for x in (1648, 1792)]
+
+    def lit(scale):
+        return all(wing.min(axis=2).mean() >= 115*scale and wing[:, :, 1].mean() >= 155*scale
+                   for wing in wings)
+
+    if not lit(1):
+        # 画面整体偏暗时，用同排难度栏的白字校准。灰色按钮和过亮的退出区不能放行。
+        dark, span = difficulty.levels(frame)
+        white = dark + span
+        # levels 取三通道最小值，界面白字 (231, 250, 255) 在这里是 231。
+        scale = white / 231
+        if span < 90 or white < 160 or scale >= .96 or left > 110*scale:
+            return None
+        if any(wing[:, :, 2].mean() <= wing[:, :, 0].mean() + 8 for wing in wings) or not lit(scale):
             return None
     return '续订客房', (1742, 988)
 

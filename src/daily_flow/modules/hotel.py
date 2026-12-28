@@ -212,6 +212,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     missing_mode = False
     support = None  # 支援技的顺序整局接着轮
     changed = monotonic()
+    reported_wait = None
     diagnostic_key = None
     last_diagnostic = ''
     char_recog = None
@@ -529,6 +530,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if not use('补给商店', '购买', is_open, 2.5):
             return say('没打开商店，不买东西')
         task.sleep(.4)
+        task.info_set('旅馆复核', '核对商店货架和购买结果')
         bought, why = hotel_shop.visit(task, lambda: sample()[0], click, say, clock=monotonic)
         owned.update(bought)
         say(f'买了 {len(bought)} 件（{"、".join(bought) or "无"}），离开商店：{why}')
@@ -567,6 +569,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         nonlocal leaving, leave_deadline, leave_clicked, leave_clicks, outside_frames
         leaving, leave_clicked, leave_clicks, outside_frames = message, monotonic(), 1, 0
         leave_deadline = leave_clicked + LOAD_SECONDS
+        task.info_set('旅馆复核', '等待返回旅馆或大世界')
 
     def event_overlay(frame, raw):
         if run.pending_card or raw not in (None, run.room):
@@ -1002,7 +1005,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         native.click_client('hotel_确认退出战斗', conf[1], guard)
                         speedrun_confirmed = True
                         speedrun_last_action = now
-                        task.info_set('旅馆速刷', '已确认退出战斗')
+                        task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
                         task.sleep(.45)
                         continue
                 elif raw is None and hotel_entry.outside_run(frame, task, hit):
@@ -1146,6 +1149,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             misses += 1
             if misses == 3:
                 stage = last_entry_reject or (
+                    f'等待{run.pending_card[0]}的确认按钮亮起' if run.pending_card else
+                    f'等待{cards}选牌页稳定' if cards else
                     '等待旅馆加载与入场动画' if wagon_entering else
                     '等待旅馆传送完成' if card_teleporting else
                     '等待房间进度' if loading else '等待页面稳定'
@@ -1173,6 +1178,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if next_group and not run.new_buff_group(buff_kind, signature[3], confirmed_buff != buff_kind):
             if skipped_buff != buff_kind:
                 task.log_info(f'旅馆选牌：未确认是新一组{buff_kind}，暂不重复选择。')
+                task.info_set('旅馆复核', f'等待确认是新一组{buff_kind}，暂不重复选牌')
                 skipped_buff = buff_kind
             previous = None
             task.sleep(.12)
@@ -1226,6 +1232,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if (label in hotel_entry.OPEN_LEVEL and repeated and retries.get(label, 0) >= retry_limit
                 and monotonic() - last_sent[label] >= 10.):  # 慢的电脑打开登记页要好几秒
             return stop(f'点了几次「{label[2:]}」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
+        stable = _same_step(previous, signature)
+        if not stable and taken-changed >= 5 and reported_wait != changed and not missing_mode:
+            reported_wait = changed
+            task.info_set('旅馆复核', f'等待「{label}」后的画面变化' if repeated else f'等待再次确认「{label}」')
         if repeated and not next_group and (
                 (not retryable and not register_retry)
                 or retries.get(label, 0) >= retry_limit
@@ -1233,7 +1243,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             previous = None
             task.sleep(.12)
             continue
-        if not _same_step(previous, signature):
+        if not stable:
             saw_shop = action == NEXT_DOOR and shop_visible(frame)
             if saw_shop is None:
                 previous = None
@@ -1303,6 +1313,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if not prepared:
                 mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current))
                 if not mode or mode[0] != 'in_combat':
+                    if not missing_mode:
+                        task.info_set('旅馆复核', '等待确认简化模式，暂不出招')
                     missing_mode = True
                     task.sleep(.12)
                     continue

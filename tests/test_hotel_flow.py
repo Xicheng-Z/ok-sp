@@ -494,6 +494,7 @@ class HotelFlowTests(unittest.TestCase):
             message, actions = self.simulate([pause]+[fight]*180, simple=False)
             self.assertEqual(actions, ['esc'])
             self.assertIn('请先开启简化模式', message)
+            self.assertEqual(self.told('旅馆复核').count('等待确认简化模式，暂不出招'), 1)
         with self.subTest('战斗画面丢了，只再接一次'):
             _, actions = self.simulate([pause]+[fight, scene('unknown')]*4, battle_result=hotel.hotel_fight.HUD_TIMEOUT)
             self.assertEqual(actions, ['esc']+['combat']*2)
@@ -586,8 +587,25 @@ class HotelFlowTests(unittest.TestCase):
         message, actions = self.first_room_cards(['unknown'] + ['c2']*55, ('绿铜矿','猫眼晶','发烟硫'))
         self.assertEqual(actions, ['2','f'])
         self.assertEqual(len(self.logs), 1)
+        self.assertEqual(self.told('旅馆复核').count('等待确认是新一组催化剂，暂不重复选牌'), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
+
+    def test_wait_for_the_chosen_card(self):
+        _, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('unknown'), scene('paid')])
+        self.assertEqual(actions, ['2'])
+        self.info.assert_any_call('旅馆复核', '等待礼宾卡的确认按钮亮起，第 1/12 间')
+
+    def test_wait_for_cards_to_settle(self):
+        with patch.object(hotel.hotel_cards, 'picking', new=lambda f, t: '催化剂' if f[0] == 'title' else None):
+            _, actions = self.simulate([scene('title'), scene('paid')])
+        self.assertEqual(actions, [])
+        self.info.assert_any_call('旅馆复核', '等待催化剂选牌页稳定')
+
+    def test_alternating_pages_have_no_stable_action(self):
+        _, actions = self.simulate([scene('menu'), scene('todo_tab')]*60, count=1)
+        self.assertEqual(actions, [])
+        self.assertEqual(sum('等待再次确认' in text for text in self.told('旅馆复核')), 1)
 
     def test_choice_timeout_when_only_the_card_action_is_readable(self):
         message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*55)
@@ -798,6 +816,7 @@ class HotelFlowTests(unittest.TestCase):
         # 马车持续未响应发生重试后超时 -> 最多 1+3=4 次，文案如实体现重试且不得显示“未重复按键”。
         msg_wagon_retry, actions_wagon_retry = self.simulate([scene('wagon')] * 650, count=1)
         self.assertEqual(actions_wagon_retry, ['f'] * 4)
+        self.assertEqual(self.told('旅馆复核').count('等待「进入希尔伯特旅馆」后的画面变化'), 1)
         self.assertIn('重试 3/3', msg_wagon_retry)
         self.assertNotIn('未重复按键', msg_wagon_retry)
 
@@ -952,6 +971,7 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate(before + inside + [scene('paid')]*5, count=1)
         self.assertEqual(actions, ['w']*bool(before) + [('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w'])
         self.info.assert_any_call('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
+        self.info.assert_any_call('旅馆复核', '核对商店货架和购买结果')
         self.info.assert_any_call('旅馆补给', '看过货架')
         *_, first, second = [n for n, room in self.room_views if room == (4,8)]
         self.assertEqual(second, first+1)
@@ -1354,7 +1374,8 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(actions.count(button), 4)
                 label = button.removeprefix('hotel_')
                 logs = [args for args, _ in self.info.call_args_list if args[0] == '旅馆重进']
-                self.assertEqual(logs.count(('旅馆重进', f'「{label}」没点上，再点一次')), 3)
+                target = '返回旅馆界面' if page == 'pause' else '回到房间'
+                self.assertEqual(logs.count(('旅馆重进', f'已再次点击「{label}」，等待{target}')), 3)
                 self.assertIn('保留进度重进超时', msg)
                 elapsed = self.taken[-1]-self.sent_at[actions.index(button)]
                 self.assertAlmostEqual(elapsed, hotel.LOAD_SECONDS, delta=.2)

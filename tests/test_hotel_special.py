@@ -81,6 +81,49 @@ class FreeSouvenirTests(TestCase):
             self.frame[270:403, x:x+9] = 235
         self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
 
+    def test_dim_souvenir_needs_all_three_sheets(self):
+        self.frame[55:75, 130:143] = 245
+        self.frame = (self.frame * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+        self.frame[530:630, 865:1065] = 75
+        self.assertIsNone(self.read())
+
+    def test_dim_souvenir_still_needs_one_selected_slot(self):
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[:910] = (self.frame[:910] * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('确认纪念品', special.CHOICE_CONFIRM))
+        self.frame[270:403, 784:793] = 164
+        self.assertIsNone(self.read())
+
+    def test_dim_or_cool_gold_needs_the_key_picture_and_clear_cost(self):
+        import cv2
+        from src.daily_flow.key_vision import _f_key
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[960:1016,1580:1848] = (201, 228, 240)
+        cap = cv2.resize(_f_key(), None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+        h, w = cap.shape[:2]
+        self.frame[973:973+h,1675:1675+w] = cap
+        for scale in (.7, (1.08, 1., .92)):
+            with self.subTest(scale=scale):
+                frame = np.clip(self.frame * scale, 0, 255).astype(np.uint8)
+                self.assertTrue(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 100
+                if scale == .7:
+                    self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 155
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 0
+                frame[1008, 1610] = 35
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[1008, 1610] = frame[1008, 1611]
+                frame[972:1005, 1580:1670] = 224
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[972:1005, 1580:1670] = frame[972:1005, 1764:1765]
+                frame[976:1000,1679:1699] = 28
+                self.assertFalse(special.gold_confirm(frame, self.task))
+
     def select(self):
         for x in (338,654):
             self.frame[270:403, x:x+9] = 235
