@@ -346,7 +346,7 @@ class MenuVision(unittest.TestCase):
             self.assertEqual(self.rep('一键领取', selected=80), level(ready=True))
             for numbers in ((80, 79, 0), (80, 78, 77), (79, 78, 77)):
                 rows(*numbers)
-                self.assertEqual(self.rep('已领取', selected=80, bright=40), Snapshot())
+                self.assertEqual(self.rep('已领取', selected=80, bright=40), Snapshot(UNREAD, payload=('履迹',)))
 
     def test_no_dim_paid_or_ambiguous_reputation_target(self):
         for labels in (('已领取',), ('未达到该等级',), ('领取', '50'), ('领取', '商城'), ('破幕领取',), ('领取', '领取')):
