@@ -487,8 +487,16 @@ def fix_live_size(frame, task):
     _live.check(frame, task)
 
 
+HANDOVER_SECONDS = 10.0  # 启动初期的临时窗口关掉后，最多等这么久看正式的游戏窗口出不出来
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
 HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
+
+
+def _page_reader(og):
+    """从开始按钮直接启动时没有任务：借一个已登记任务的文字识别来认标题页，不启动它。"""
+    executor = getattr(og, 'executor', None)
+    tasks = (*(getattr(executor, 'onetime_tasks', None) or ()), *(getattr(executor, 'trigger_tasks', None) or ()))
+    return next((task for task in tasks if callable(getattr(task, 'ocr', None))), None)
 
 
 def _start_game_device(controller, *, task=None, initial_refresh_done=False):
@@ -521,6 +529,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     blocked = ()  # 调不了、正在等玩家改时，等到最后仍要显示的提醒
     confirmed = None
     seen = None
+    gone_at = None  # 还没绑定的游戏进程从什么时候起不见了
     next_picture = 0.
     resized_at = None
     controller._oksp_recent_resize = None
@@ -557,10 +566,20 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             return True
         return False
 
+    def quit_for_good():
+        """找到过的游戏进程没了。还没绑定时可能只是临时窗口换成正式的游戏，先等几秒看有没有新窗口。"""
+        nonlocal gone_at
+        if not seen or not _game_exited(seen):
+            gone_at = None
+            return False
+        if gone_at is None:
+            gone_at = time.monotonic()
+        return confirmed is not None or bool(sizing.resizes) or time.monotonic() - gone_at >= HANDOVER_SECONDS
+
     def verify_client(match):
-        nonlocal confirmed, reason, room, seen
+        nonlocal confirmed, reason, room, seen, gone_at
         if not match:
-            if seen and _game_exited(seen):
+            if quit_for_good():
                 raise RuntimeError(GAME_EXITED)
             return None
         if game_path:
@@ -572,7 +591,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             target = _identify(match)
             room = None if sizing.requested or supported_size(target.size) else _window_room(match[0])
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
-            if seen and _game_exited(seen):
+            if quit_for_good():
                 raise RuntimeError(GAME_EXITED) from exc
             reason = f'{exc}\n请还原游戏窗口后重试。{CHECK_WINDOW}'
             return None
@@ -585,7 +604,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         # 临时窗口，调窗前不绑定；被正式窗口替换后重新核实。
         if confirmed is None and supported_size(target.size):
             confirmed = target
-        seen = target
+        seen, gone_at = target, None
         return target
 
     def loading_page(target, capture, window):
@@ -599,7 +618,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             except Exception:  # 和调窗后的取帧一样，截图失败不算新画面
                 pass
         now = time.monotonic()
-        if not sizing.wait_for_load(target, frame, task, now):
+        if not sizing.wait_for_load(target, frame, task or _page_reader(og), now):
             return False
         if not next_picture:
             _log(LOADING)

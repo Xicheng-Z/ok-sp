@@ -425,7 +425,42 @@ class LoadTest(StartHarness):
                 self.assertEqual(self.error(), '游戏自己退出了。先不开助手单独进一次游戏，进去后把分辨率改成 16:9，再开助手')
                 self.assertIsNotNone(known_cause(self.error()))
                 self.assertEqual(len(desktop.resizes), 0 if waiting else 1)
-                self.assertLess(desktop.now, 10)
+                self.assertLess(desktop.now, 20 if waiting else 10)    # 还没绑定时多等几秒，看是不是换成正式的窗口
+
+    def test_temporary_window_may_hand_over_to_the_real_game(self):
+        """还没绑定的小窗口关了、进程也没了，过一会儿正式的窗口才出来：接着等。一直不出来才当成退出。"""
+        for gap in (1, 8, 30):
+            with self.subTest(gap=gap):
+                desktop = self.build(SMALL)
+                desktop.preview = desktop.frame
+                visible = self.windows._visible_game
+
+                def gone():
+                    self.windows._visible_game = lambda: None
+                    desktop.started = 2.
+
+                def real():
+                    desktop.size, self.windows._visible_game = FULL_HD, visible
+                self.at(7, gone)
+                self.at(7+gap, real)
+                self.assertEqual(self.start(), gap < 10, self.error())
+                if gap < 10:
+                    self.assertEqual([target.started for target in self.approved], [2.])
+                else:
+                    self.assertEqual(self.error(), game_start.GAME_EXITED)
+                    self.assertLess(desktop.now, 18)
+
+    def test_bound_game_that_exits_stops_at_once(self):
+        desktop = self.build(FULL_HD)
+        self.og.device_manager.capture_method = None        # 已经绑定，还在等截图
+
+        def exit_game():
+            self.windows._visible_game = lambda: None
+            desktop.started = 2.
+        self.at(7, exit_game)
+        self.assertFalse(self.start())
+        self.assertEqual(self.error(), game_start.GAME_EXITED)
+        self.assertLess(desktop.now, 8)
 
     def test_exit_notification_just_after_handover(self):
         desktop = self.build(SMALL)

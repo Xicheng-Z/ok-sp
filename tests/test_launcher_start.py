@@ -491,6 +491,31 @@ class HandoverTest(LauncherCase):
                 self.assertEqual(desktop.events[-3:], [('frame',), ('frame',), ('approve', GAME, desktop.size)])
                 log.assert_called_once_with('游戏还在加载，等加载完再改分辨率')
 
+    def test_title_is_read_when_the_start_button_brings_no_task(self):
+        """子会话改用普通桌面启动时没有任务：借已登记任务的文字识别，标题页看满 3 秒就调窗，不用等满 5 分钟。"""
+        self.show(own_label())
+        self.desktop.size = self.desktop.screen = (2560, 1600)
+        self.desktop.titled = False
+        reads, changes = [], []
+        picture = np.full((1600, 2560, 3), 60, np.uint8)
+        picture[:800] = 100
+        self.desktop.preview = picture.copy
+
+        def ocr(**kwargs):
+            reads.append(self.desktop.now)
+            return [SimpleNamespace(name='点击进入', x=920, y=655)] if self.desktop.now >= 40 else []
+        self.og.executor = SimpleNamespace(current_task=None, current_job=None, trigger_tasks=[],
+                                           onetime_tasks=[SimpleNamespace(ocr=ocr)])
+        self.desktop.after_resize = lambda: changes.append(self.desktop.now)
+        self.ctrl.start_device = self.ctrl._do_start = Mock()      # 原来的启动步骤，子会话才用
+        with patch.object(self.windows, '_use_child_backend', return_value=False):
+            self.windows.install_game_start(SimpleNamespace(
+                config={'oksp_start_from_ui': True, 'child_session': {'enabled': True}}, start_controller=self.ctrl))
+            self.assertTrue(self.ctrl.start_device(), self.error())
+        self.assertEqual(changes, [43])
+        self.assertEqual(reads[-4:], [40, 41, 42, 43])
+        self.assertEqual(self.desktop.size, (2560, 1440))
+
     def test_unknown_screen_falls_back_after_five_minutes(self):
         self.show(own_label())
         self.desktop.size = (960, 540)
