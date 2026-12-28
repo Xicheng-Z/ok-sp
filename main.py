@@ -220,7 +220,7 @@ def main(close=None):
             config['oksp_timer_trigger'] = trigger
         app = create_app(config, close)
         if timed:
-            problem = daily_timer_start.reason(app)
+            problem = daily_timer_start.closed_reason(app)
             daily_timer_start.record(problem)
             if problem:
                 app.quit()
