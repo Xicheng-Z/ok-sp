@@ -1107,9 +1107,10 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.claim_clicks, 1)
         self.assertEqual(self.game.result_clicks, 1)
         self.assertFalse(self.gateway.journal.has_pending())
-    def drift(self, *, late=0, opens_at=None, **fields):
+    def drift(self, *, late=0, opens_at=None, page_at=None, **fields):
         """走到 2 秒时光点偏出中线，之后再也看不到。late：弹窗打开后有几帧画面还没显示出来；
-        opens_at：原地按到第几次 F 才打开弹窗，None 是一直不开。返回结果和原地按了几次。"""
+        opens_at：原地按到第几次 F 才打开弹窗，None 是一直不开；page_at：原地按过几次后换成别的页面。
+        返回结果和原地按了几次。"""
         shown, pressed, keys, take = [0], [], self.native.activity_keys, self.task.executor.next_frame
 
         def frame():
@@ -1118,6 +1119,8 @@ class WeeklyClaimTests(_FakeGameCase):
                 shown[0] += 1
                 if shown[0] <= late:
                     found.state, found.mean = 'victory', lambda: 100.
+            elif page_at is not None and self.game.walked >= 2 and not self.game.walking and len(pressed) >= page_at:
+                found.state = 'other'
             return found
 
         def glow(_frame):
@@ -1155,11 +1158,23 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual((pressed, self.game.claim_clicks), (3, 1))
         self.assertEqual(len(self._activities('w')), 1, '看不到光点时不再往前走')
 
+    def test_no_more_f_once_another_page_is_in_front(self):
+        """光点丢了以后画面换成别的页面或被挡住：马上不按，也不点领取。"""
+        for page_at in (0, 2):
+            with self.subTest(page_at=page_at):
+                self.setUp()
+                result, pressed = self.drift(page_at=page_at, prompt_at=99.)
+                self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+                self.assertEqual((pressed, self.game.claim_clicks), (page_at, 0))
+                self.assertIn('没有再按', result.note)
+                self.assertFalse(self.gateway.journal.has_pending())
+
     def test_lost_glow_without_a_panel_says_how_often_f_was_pressed(self):
         result, pressed = self.drift(prompt_at=99.)
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
         self.assertEqual((pressed, self.game.claim_clicks), (runner.CLAIM_F_IN_PLACE, 0))
         self.assertIn(f'一共按了 {len(self._activities("f"))} 次 F', result.note)
+        self.assertNotIn('没有再按', result.note)
         self.assertFalse(self.gateway.journal.has_pending())
 
     def test_transient_frame_error_during_hold_is_surfaced_after_the_short_hold(self):

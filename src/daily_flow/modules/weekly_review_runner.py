@@ -1122,9 +1122,14 @@ class WeeklyReviewModule:
                 task.sleep(.1)
 
         def press_in_place():
-            """光点在脚边时会被角色挡住，转镜头也几乎不动它。原地再按几次 F，每次看弹窗开没开。"""
-            nonlocal f_taps
+            """光点在脚边时会被角色挡住，转镜头也几乎不动它。原地再按几次 F，每次看弹窗开没开。
+
+            每次按之前都用新画面确认还是打完后的场景。换成别的页面或被挡住就不按，只等一下弹窗。"""
+            nonlocal f_taps, elsewhere
             for _ in range(CLAIM_F_IN_PLACE):
+                if not _victory_visible(task, capture()):
+                    elsewhere = not panel_open(CLAIM_PANEL_FADE_SECONDS)
+                    return not elsewhere
                 native.activity_keys(('f',), .06, guard)
                 f_taps += 1
                 if panel_open(.35):
@@ -1134,7 +1139,7 @@ class WeeklyReviewModule:
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
-        lost = False
+        lost = elsewhere = False
         while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
             remaining = walk_limit - walked
@@ -1183,7 +1188,8 @@ class WeeklyReviewModule:
                 return stop(ModuleStatus.UNCONFIRMED,
                             f'前进约 {walked:.1f} 秒后看见白色领奖光点偏出屏幕中线，'
                             f'但未能重新对准（已校正 {steer_count} 次）。边走边按、原地再按，一共按了 {f_taps} 次 F，'
-                            '都没有出现领奖面板；未点击领取，没有消耗精力，需人工核对。')
+                            '都没有出现领奖面板；' + ('画面换成了别的页面或被挡住，没有再按；' if elsewhere else '')
+                            + '未点击领取，没有消耗精力，需人工核对。')
 
         # 所有按键已由 activity_keys 释放；之后只做画面分型，不读文字、不再连点。
         if notice_darkened:
