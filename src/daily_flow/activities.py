@@ -759,7 +759,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             window_retry.clear()
             previous = None
             changed = last_seen = monotonic()
-            task.info_set('当前操作', '五杯完成，退出经营')
+            task.info_set('当前操作', state['label'])
             # 暂停菜单有淡入动画；先等界面稳定再点击「退出经营」，避免动画早期的点击被吞。
             task.sleep(.35)
             continue

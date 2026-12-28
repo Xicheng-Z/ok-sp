@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.daily_flow.activities import run_activity
+from src.daily_flow.failure import Kind, coffee_result
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward
 from src.daily_flow.modules.coffee_business import STAGES
@@ -123,7 +124,7 @@ class Shop:
         win = NS(hwnd=1)
         native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=(1, 1), check=Mock(), click_client=self.click,
                     activity_keys=Mock(), send_reward_esc=self.escape)
-        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0, check_enabled=Mock())
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(feature_dict={}), _last_frame_time=0, check_enabled=Mock())
 
         def sleep(seconds):
             self.now += seconds
@@ -150,6 +151,70 @@ class Shop:
                                   coffee_idle.IdlePlayer if idle else coffee.Player, ())
             self.pending = journal.coffee_reward().has_pending()
         return status
+
+
+class FailedShop(Shop):
+    def __init__(self, failures):
+        super().__init__(6, cleared=True)
+        self.failures = failures
+        self.energy = 20
+
+    def arrive(self):
+        super().arrive()
+        if self.page == 'full' and len(self.started) in self.failures:
+            self.page = 'failed'
+
+    def pictures(self):
+        if self.page == 'failed':
+            return {'exit': (708, 991)}
+        return super().pictures()
+
+    def words(self):
+        if self.page == 'failed':
+            return [(960, 202, '营业失败'), (705, 989, '退出'), (1214, 989, '重新挑战')]
+        return super().words()
+
+
+class IdleFailureTest(unittest.TestCase):
+    def test_exit_once_and_restart_from_list(self):
+        shop = FailedShop({1})
+        self.assertIn('已核验领取 1/15', shop.run(idle=True))
+        self.assertEqual(shop.started, [6, 6])
+        self.assertEqual([p for page, p in shop.clicks if page == 'failed'], [(708, 991)])
+        self.assertEqual(shop.claimed, [20])
+
+    def test_two_failed_rounds_stop_without_claim(self):
+        shop = FailedShop({1, 2})
+        result = coffee_result(shop.run(idle=True))
+        self.assertEqual(result.kind, Kind.STOPPED)
+        self.assertIn('连续两次营业失败', result.reason)
+        self.assertIn('「退出」', result.suggestion())
+        self.assertEqual((shop.started, shop.claimed, shop.energy), ([6, 6], [], 20))
+        self.assertEqual([p for page, p in shop.clicks if page == 'failed'], [(708, 991)])
+
+    def test_success_breaks_the_streak(self):
+        shop = FailedShop({1, 3})
+        shop.energy = 40
+        self.assertIn('已核验领取 2/15', shop.run(idle=True))
+        self.assertEqual(shop.started, [6] * 4)
+        self.assertEqual(shop.claimed, [20, 20])
+
+    def test_after_confirm_needs_title_and_both_buttons(self):
+        shop = FailedShop(set())
+        shop.page = 'failed'
+        player = coffee_idle.IdlePlayer()
+        player.ending = 'reward'
+        task = NS(ocr=shop.ocr)
+        words = shop.words()
+        with patch.object(coffee_idle, 'read_region_words', shop.read):
+            for i in range(len(words)):
+                with patch.object(shop, 'words', lambda: words[:i] + words[i+1:]):
+                    self.assertNotIn('click', player.step(shop.frame(), task, shop.hit))
+            self.assertNotIn('click', coffee.Player().step(shop.frame(), task, shop.hit))
+            state = player.step(shop.frame(), task, shop.hit)
+            self.assertEqual(state['click'], (708, 991))
+            player.after_click(state, task)
+            self.assertEqual(player.step(shop.frame(), task, shop.hit)['page'], 'transition')
 
 
 class CoffeeFirstClearTest(unittest.TestCase):

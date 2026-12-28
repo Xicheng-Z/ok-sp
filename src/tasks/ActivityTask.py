@@ -89,7 +89,7 @@ class CoffeeTask(_ActivityTask):
 
 
 class CoffeeIdleTask(_ActivityTask):
-    """五杯一轮提前结算，按余额或指定次数消耗空闲行程。"""
+    """满五杯后核对营收，按余额或指定次数消耗空闲行程。"""
     title, mode = '速清空闲行程', 'coffee'
     player = coffee_idle.IdlePlayer
     start_page = '大世界、主菜单或咖啡工坊'
@@ -109,10 +109,10 @@ class CoffeeIdleTask(_ActivityTask):
         self.config_description['部分领取次数'] = '每次消耗 20 点，余额不足时提前退出。'
         self.default_config[TIMEOUT] = 3600
         self.config_type[TIMEOUT] = {'min': 30, 'max': 7200}
-        self.description = '每轮做满 5 杯后提前结算，每次消耗 20 点空闲行程。默认消耗全部，也可按次数领取。'
+        self.description = '每轮做满 5 杯且营收达到 1000 后结算，最多做 8 杯。每次领奖消耗 20 点空闲行程。默认消耗全部，也可按次数领取。'
         self.instructions = ('从大世界、主菜单或咖啡工坊启动。每轮核验到账后再继续，达到指定次数或不足 20 点时退出。'
                              '按住 F10 停止。')
-        self.config_description[TIMEOUT] = '整轮上限，含导航和多轮五杯；默认 3600 秒。'
+        self.config_description[TIMEOUT] = '整轮上限，含导航和多轮营业，默认 3600 秒。'
 
     def describe(self, outcome, info, run):
         start = {record.file_name for record in run.start}
