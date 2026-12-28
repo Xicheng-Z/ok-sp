@@ -269,6 +269,14 @@ class ActionJournal:
         return {kind: record for kind in _SCOPES if (path := self._path(kind)).exists()
                 and (record := _snapshot(kind, path)) is not None}
 
+    def orchestration_locks(self):
+        """整轮编排持续核对的分项锁；有效局内记录由玩法自身持有，不阻止整轮或跨局进入。
+
+        损坏或未知记录仍保留；全局保护仍由 has_pending 检查。完整记录列表和局内交易检查不受影响。
+        """
+        return {kind: record for kind, record in self.scoped_records().items()
+                if kind not in _IN_GAME_SCOPES or blocks_all_inputs(record)}
+
     def pending_effect(self, record):
         """只读同一笔完整记录的预期变化，不把原文带入界面或报告。"""
         current, data = _snapshot_with_data(self.kind, self.path)
@@ -414,6 +422,8 @@ _UNREADABLE_STATUS = '记录无法读取'
 _ENERGY = {'training', 'hotel', 'weekly_review'}
 # 旧版骑术的未决记录仍占用行程，须允许核对和归档。
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
+# 有效的单局记录只约束玩法内部动作，不参加整轮编排的锁快照。
+_IN_GAME_SCOPES = frozenset({VINE_SHOP})
 _SCOPES = {
     COFFEE: '咖啡工坊领奖', VINE_SHOP: '红藤秘弈局内商店',
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',

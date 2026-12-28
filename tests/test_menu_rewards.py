@@ -329,6 +329,25 @@ class MenuVision(unittest.TestCase):
         del self.marks['rep_current']
         self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
 
+    def test_list_standing_at_the_top_still_shows_the_current_level(self):
+        """声望过了 40 级：打开履迹时列表停在 80，大号位置读到 80，按钮仍是当前等级的。"""
+        from src.daily_flow.modules import menu_rewards
+        real = menu_rewards._level
+
+        def number(crop, task):
+            return int(crop[0, 0, 0]) or None if crop.shape[:2] == (56, 71) else real(crop, task)
+
+        def rows(*numbers):
+            for y, n in zip((636, 696, 756, 816, 876), numbers):
+                self.frame[y-28, 1765] = n
+        with patch.object(menu_rewards, '_level', number):
+            rows(80, 79, 78, 77, 76)
+            self.assertEqual(self.rep('已领取', selected=80, bright=40), level())
+            self.assertEqual(self.rep('一键领取', selected=80), level(ready=True))
+            for numbers in ((80, 79, 0), (80, 78, 77), (79, 78, 77)):
+                rows(*numbers)
+                self.assertEqual(self.rep('已领取', selected=80, bright=40), Snapshot())
+
     def test_no_dim_paid_or_ambiguous_reputation_target(self):
         for labels in (('已领取',), ('未达到该等级',), ('领取', '50'), ('领取', '商城'), ('破幕领取',), ('领取', '领取')):
             self.assertEqual(self.rep(*labels), Snapshot(UNREAD, payload=('履迹',)))

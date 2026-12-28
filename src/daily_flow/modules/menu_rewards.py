@@ -133,7 +133,11 @@ def read_reputation(frame, task, hit):
     if label == '未达到该等级' and selected > level:
         return page(REPUTATION, payload=('locked', level, selected))
     if selected > level:
-        return Snapshot()
+        # 声望过了 40 级，打开履迹时右侧列表停在最上面，大号数字的位置读到的是 80。右下角仍是当前等级的奖励。
+        # 要看到列表从这一级往下连着三级，才按当前等级算。
+        if tuple(_level(frame[y-28:y+28, 1765:1836], task) for y in (636, 696, 756)) != (selected, selected-1, selected-2):
+            return Snapshot()
+        selected = level
     if label == '已领取' and button_state(frame, 1540, 990) == 'grey':
         state = 'done'
     elif label in ('领取', '一键领取') and button_state(frame, 1540, 990) == 'ready':
