@@ -103,21 +103,43 @@ def _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, or
     raise RuntimeError('未确认回到商店，未出售')
 
 
-def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_offers,shop,clues,refund):
+def _replacement_eligible(task, offer):
+    """出售前复核替换商品的实际购买准入条件，避免卖掉旧牌后买不进新牌。"""
+    if (getattr(offer, 'effect', '') == 'hand_limit'
+            or getattr(offer, 'name', '') == '特权'
+            or '手牌上限+1' in (getattr(offer, 'description', '') or '')):
+        return getattr(task, 'vine_hand_count', None) == 8
+    return True
+
+
+def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_offers,shop,clues,refund,
+                 strategy=None,plan_policy=None):
     """只开一个已核验格。每次点出售前重新核对售价与文字。"""
     capacity, before = offer.capacity, offer.clues
     if (type(index) is not int or not 0 <= index < len(held)
-            or not 1 <= refund <= 9 or capacity != len(held) or capacity > 6):
+            or type(refund) is not int or not 1 <= refund <= 9
+            or type(capacity) is not int or capacity != len(held) or capacity > 6
+            or not _replacement_eligible(task, offer)):
         return None
     card = held[index]
     stock_before = capacity,capacity
     from src.daily_flow.modules.vine_plan import ES_POLICY, HIGHSCORE_POLICY, POLICY_OPTION
-    policy = task.config.get(POLICY_OPTION)
+    bound_policy = plan_policy
+    if bound_policy is None and strategy is not None:
+        bound_policy = getattr(strategy, 'last_sale_policy', None) or getattr(strategy, 'policy', None)
+    policy = bound_policy if bound_policy is not None else task.config.get(POLICY_OPTION)
     def enabled():
-        return (task.config.get(SALE_OPTION) is True
-                and task.config.get('使用秘密线索升级牌型') is True
-                and policy in (ES_POLICY, HIGHSCORE_POLICY)
-                and task.config.get(POLICY_OPTION) == policy)
+        if (task.config.get(SALE_OPTION) is not True
+                or task.config.get('使用秘密线索升级牌型') is not True
+                or policy not in (ES_POLICY, HIGHSCORE_POLICY)
+                or task.config.get(POLICY_OPTION) != policy
+                or not _replacement_eligible(task, offer)):
+            return False
+        if strategy is not None and getattr(strategy, 'policy', None) != policy:
+            return False
+        if plan_policy is not None and plan_policy != policy:
+            return False
+        return True
     def check():
         lease.assert_valid()
         guard()
@@ -172,10 +194,25 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
                 raise RuntimeError('出售目标最后复核不符，未出售')
             raise _SaleChanged
         check_input()
+        just_begun = False
         if not token:
             token=journal.begin(plan)
+            just_begun = bool(token)
         if not token:
             raise RuntimeError('无法记录出售，未提交')
+        # 日志同步和跨模块检查期间配置或状态可能变化；尚未进入点击驱动，最后复核并安全撤回未发出记录。
+        try:
+            check_input()
+        except BaseException:
+            if just_begun:
+                withdraw = getattr(journal, 'withdraw_unsent', None)
+                if callable(withdraw):
+                    try:
+                        if withdraw(token):
+                            token = None
+                    except Exception:
+                        pass
+            raise
     for attempt in range(2):
         proposed = None
         for frame, hit, _ in shop_frames(task, sample, 3):

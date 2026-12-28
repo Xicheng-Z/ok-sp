@@ -63,6 +63,9 @@ class TrailWay(Way):
         super().__init__()
         self.route = route
 
+    def _slow_side(self, t, at):
+        return 0        # 录的路要贴着走，撞上先试跳，不往旁边斜着绕
+
     def blocked(self, t, at):
         if super().blocked(t, at):
             self.route.blocked.append(self.route.offset+self.route.index)

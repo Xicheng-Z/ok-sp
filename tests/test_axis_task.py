@@ -343,6 +343,182 @@ class ProgramTests(Case):
         self.state = dict(FIGHT, timed=False)
         self.assertFalse(self.task.seen(None))  # 没有倒计时的战斗不接手
 
+    def test_who_description_mentions_timed_combat_only(self):
+        self.assertIn('有倒计时', self.task.config_description[module.WHO])
+
+    def test_untimed_combat_explains_reminder_only_in_program_mode(self):
+        self.task.config[module.WHO] = module.PROGRAM
+        statuses = []
+        original = self.task.info_set
+        self.task.info_set = lambda key, value: (original(key, value), key == '状态' and statuses.append(value))
+
+        # 第 1 帧先不提示，避免开场倒计时晚一帧出现时误闪；连续 2 帧无倒计时再提示，且不重复刷日志。
+        self.state = dict(FIGHT, timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertEqual((self.task.view().words, self.task.view().off), ('', False))
+        self.assertEqual(statuses, [f'看到战斗，按「{self.found[0].name}」打轴'])
+
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertEqual((self.task.view().words, self.task.view().off), (module.UNTIMED, False))
+        self.assertEqual(len(statuses), 2)
+        self.assertIn('无倒计时', statuses[-1])
+        self.assertIn('有倒计时', statuses[-1])
+
+        for _ in range(4):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual(len(statuses), 2)
+        self.assertEqual(self.task.view().words, module.UNTIMED)
+
+        # 按错键仍先提示按错，过期后恢复无倒计时提示。
+        self.task.pressed('q', self.now)
+        self.assertEqual((self.task.view().wrong, self.task.view().words), (self.now, '按错了，该按技能'))
+        self.now += module.SHOWN+.01
+        self.assertEqual((self.task.view().wrong, self.task.view().words), (None, module.UNTIMED))
+
+        # 战斗中途切回只提醒，提示条和状态立即取消无倒计时说明；切回程序打时再恢复。
+        self.task.config[module.WHO] = module.SELF
+        self.assertEqual(self.task.view().words, '')
+        self.now += .1
+        self.task.watch(None, self.now)
+        self.assertEqual(statuses[-1], f'看到战斗，按「{self.found[0].name}」打轴')
+
+        self.task.config[module.WHO] = module.PROGRAM
+        self.assertEqual(self.task.view().words, module.UNTIMED)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertIn('无倒计时', statuses[-1])
+
+        # 后续识别到倒计时后，恢复正常接手；同一场里倒计时再被短暂遮挡或收尾消失，不再误报无倒计时。
+        self.state = dict(FIGHT, timed=True)
+        self.now += .1
+        self.assertTrue(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+        self.assertEqual(statuses[-1], f'看到战斗，按「{self.found[0].name}」打轴')
+
+        count = len(statuses)
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(3):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+        self.assertEqual(len(statuses), count)
+
+        # 结算后新开一场无倒计时战斗，重置计时状态并重新提示（结算帧不保留倒计时证据）。
+        self.state = dict(FIGHT, page='settlement', timed=False)
+        for _ in range(2):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertIsNone(self.task.view())
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(2):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual((self.task.view().words, self.task.view().off), (module.UNTIMED, False))
+
+    def test_untimed_notice_keeps_self_mode_clean_and_never_overrides_team_mismatch(self):
+        # 「只提醒，我自己打」遇到无倒计时战斗不显示多余提示。
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(4):
+            self.now += .1
+            self.task.watch(None, self.now)
+        self.assertEqual((self.task.view().words, self.task.view().off), ('', False))
+        self.assertEqual(self.task.info['状态'], f'看到战斗，按「{self.found[0].name}」打轴')
+
+        # 队伍不匹配优先于无倒计时提示，状态和灰条都不被覆盖。
+        self.task.finish()
+        self.task.config[module.WHO] = module.PROGRAM
+        self.reason = '2 号位是库拉蒂，轴里写的是汀思黎'
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(4):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual((self.task.view().words, self.task.view().off), (self.reason, True))
+        self.assertEqual(self.task.info['状态'], self.reason)
+
+    def test_non_consecutive_untimed_frames_and_clock_sighting_do_not_false_trigger(self):
+        self.task.config[module.WHO] = module.PROGRAM
+
+        # 无倒计时 -> unknown -> 无倒计时：不连续的两帧不算连续两帧，不误报「程序不接手」。
+        self.state = dict(FIGHT, timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.state = dict(FIGHT, page='unknown', timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.state = dict(FIGHT, timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+
+        # 再来一帧连续无倒计时才触发提示。
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, module.UNTIMED)
+
+        # 失焦时重置尚未满两帧的计数。
+        self.task.finish()
+        self.state = dict(FIGHT, timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.task.on_foreground = lambda: False
+        self.assertFalse(self.task.run())
+        self.task.on_foreground = lambda: True
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+
+        # unknown 帧里 player.clock=True（已看到倒计时图标）后，不再误报无倒计时。
+        self.task._player.clock = True
+        self.state = dict(FIGHT, page='unknown', timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.task._player.clock = False
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(3):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+
+        # 开场前紧邻一帧先看到倒计时（unknown + clock=True），随后两帧战斗倒计时被遮挡，不误报无倒计时。
+        self.task.finish()
+        self.state = dict(FIGHT, page='unknown', timed=False)
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.task._player.clock = True
+        self.now += .1
+        self.assertFalse(self.task.seen(None))
+        self.task._player.clock = False
+        self.state = dict(FIGHT, timed=False)
+        for _ in range(2):
+            self.now += .1
+            self.assertFalse(self.task.seen(None))
+        self.assertEqual(self.task.view().words, '')
+
+        # 程序打模式下 Assist.run() 因空帧、重连或未完成 QTE 跳过 seen() 时，也清零未满两帧计数。
+        from src.tasks import AssistTask as assist
+        self.task.on_foreground = lambda: True
+        for name, frame_val, reconnecting, qte_busy in (
+                ('empty_frame', None, False, False),
+                ('reconnecting', 'frame', True, False),
+                ('qte_unfinished', 'frame', False, True),
+        ):
+            with self.subTest(skip=name):
+                self.task.finish()
+                self.state = dict(FIGHT, timed=False)
+                self.now += .1
+                self.assertFalse(self.task.seen(None))
+                self.task.picture = lambda val=frame_val: val
+                with (patch.object(assist, 'f10_down', return_value=False),
+                      patch.object(assist.reconnect, 'is_reconnecting', return_value=reconnecting),
+                      patch.object(assist.qte, 'unfinished', return_value=qte_busy)):
+                    self.assertFalse(self.task.run())
+                self.now += .1
+                self.assertFalse(self.task.seen(None))
+                self.assertEqual(self.task.view().words, '')
+
     def test_player_takes_over_and_the_program_goes_on_from_the_arrow(self):
         self.frames(.3)
         moves = []
@@ -390,7 +566,7 @@ class ProgramTests(Case):
 
 
     def test_attack_follows_the_control_mode_of_the_game(self):
-        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，长按普攻才一直按住。"""
+        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，蓄力才一直按住。"""
         self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1秒'), ''
         from tests.test_axis_sender import Scheduled, Sim
         self.enterContext(patch.object(module, 'Sender', Scheduled))
@@ -471,7 +647,7 @@ class CombatTests(unittest.TestCase):
         self.assertEqual([v for k, v in info.history if k == '上次操作意图'], ['左键普攻'])  # 按住的键只记第一次
 
     def test_held_keys_stay_down_between_slow_frames(self):
-        """4K 时两眼相隔约 0.16 秒。蓄力和长按技能中途松开就白按了。"""
+        """4K 时两眼相隔约 0.16 秒。蓄力和技能长按中途松开就白按了。"""
         for move, key in (('charge', 'left'), ('hold_skill', 'e')):
             sim, result, _ = self.play('12A', [move]*8+['idle']*3, apart=4)
             self.assertIsInstance(result, str)
@@ -554,6 +730,34 @@ class OverlayTests(unittest.TestCase):
         with self.assertRaisesRegex(axis.AxisError, '重复'):
             axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
 
+    def test_tile_names_fit_the_editor_and_the_small_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        found = axis.parse('队伍: 灰姑娘\n1 奇袭, 长按技能 9.99秒, 长按普攻 1秒, 普攻到充满')
+
+        class Painter(QPainter):
+            def drawText(painter, box, flags, words):
+                shown = painter.transform().mapRect(QRectF(box))
+                if shown.top() > size/2:
+                    labels.append(words)
+                    self.assertLessEqual(painter.fontMetrics().horizontalAdvance(words), box.width()+1, words)
+                    self.assertGreaterEqual(shown.left(), 0, words)
+                    self.assertLessEqual(shown.right(), size, words)
+                return super().drawText(box, flags, words)
+
+        for size in (68, 80*axis_overlay.SMALL):
+            labels = []
+            image = QImage(74, 74, QImage.Format_ARGB32)
+            with Painter(image) as painter:
+                for step in found.loop:
+                    axis_overlay.paint_tile(painter, QRectF(0, 0, size, size), step, 1, found.team)
+            self.assertEqual(labels, ['奇袭技', '技能长按9.99秒', '蓄力1秒', '普攻到充满'])
+        app.processEvents()
+
     def test_only_the_current_note_is_drawn_below_the_strip(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -595,6 +799,46 @@ class OverlayTests(unittest.TestCase):
                     self.assertEqual(strip._place() is not None, size not in ((1920, 1200), (960, 540)))
             strip.deleteLater()
             app.processEvents()
+
+    def test_untimed_words_fit_inside_small_high_dpi_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        # 1280x720 客户区在 200% Windows 缩放下的逻辑尺寸约为 282x40。
+        long_note = '一二三四五六七八九十一二三四五六七八九十'
+        found = axis.parse(
+            f'队伍: 灰姑娘, 汀思黎, 馨西亚二世\n'
+            f'3 普攻 4下 0.8秒 第2下起算数, 绝技, 普攻 4下 0.8秒 第2下起算数{{{long_note}}}'
+        )
+        for step, words, width in (
+                (0, module.UNTIMED, 282),
+                (1, module.UNTIMED, 282),
+                (3, module.UNTIMED, 282),
+                (3, module.CLASSIC, 282),
+                (3, module.CLASSIC, 180),  # 任何字体下第一行都放不下，强制走提示与备注合并省略分支
+        ):
+            with self.subTest(step=step, words=words, width=width):
+                edges = []
+                real = axis_overlay.paint_words
+
+                def capture(*args, **kwargs):
+                    right = real(*args, **kwargs)
+                    edges.append((args[1], right))
+                    return right
+
+                image = QImage(width, 50, QImage.Format_ARGB32)
+                image.fill(0)
+                with QPainter(image) as painter, patch.object(axis_overlay, 'paint_words', side_effect=capture):
+                    axis_overlay.paint_strip(painter, width, 40, axis_overlay.View(found, step, words=words))
+                self.assertTrue(any(words in text for text, _ in edges))
+                for text, right in edges[1:]:
+                    self.assertLessEqual(right, width, msg=text)
+                if width == 180:
+                    self.assertEqual(len(edges), 2)
+                    self.assertIn(long_note, edges[-1][0])
+        app.processEvents()
 
 
 class ClassicScreenTests(unittest.TestCase):

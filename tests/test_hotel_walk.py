@@ -524,6 +524,99 @@ class TurnTest(unittest.TestCase):
             steps, _ = self.walk(10, 1)
         self.assertEqual(steps, [])
 
+    def test_page_during_split_turn_stops_the_next_part(self):
+        self.rate.learn(1, .001)
+        walker, steps = hw.DoorWalker(), []
+        turns = iter((150, 0))
+
+        def decide(look):
+            walker.last = look
+            return walker._send(hw.TURN, '转向门', 150) if next(turns) else walker.left
+
+        walker.decide = decide
+
+        def fresh():
+            return None if len(steps) >= 2 else 0
+
+        native = NS(view_turn=lambda units, guard: steps.append(units))
+        with patch.object(hw.turn_rate, 'turned', return_value=20):
+            walk_through(native, lambda door: Look(0, 1, picture=0, fresh=fresh), lambda: None,
+                         walker, wait=lambda t: None)
+        self.assertEqual(steps, [20000, 20000])
+
+    def test_room_number_back_after_a_split_turn_keeps_the_heading(self):
+        """转到一半房号没了，过一会儿还是这一间：转过的那部分要算进朝向，不然会照着错的方向找门。"""
+        self.rate.learn(1, .001)
+        # 先转 20 度比出了转角，接着转到一半停下；比不出转角，只转了那 20 度就停下
+        for compare, sent, heading in ((20, [20000]*2, 40), (None, [20000], 20)):
+            with self.subTest(compare=compare):
+                self.rate.known = True
+                walker, steps, headings = hw.DoorWalker(), [], []
+                think = walker.decide
+
+                def decide(look, walking=False):
+                    think(look, walking)
+                    headings.append(round(walker.final))
+                    if look.frame == 1:
+                        return walker._send(hw.TURN, '转向门', 150)
+                    return walker.left if look.frame == 4 else walker._send(hw.LOOK, '停下重新认')
+
+                walker.decide = decide
+                frames = iter((1, 2, 3, 4))
+
+                def see(door):
+                    n = next(frames)
+                    return Look(n, n, here=n != 2, picture=0, fresh=lambda: 0 if len(steps) < 2 else None)
+                with (patch.object(hw.turn_rate, 'turned', return_value=compare),
+                      patch.object(hw.turn_rate, 'measure', return_value=True)):
+                    walk_through(NS(view_turn=lambda units, guard: steps.append(units)), see, lambda: None,
+                                 walker, wait=lambda t: None)
+                self.assertEqual((steps, headings), (sent, [0]+[heading]*3))
+
+    def test_room_number_gone_for_a_moment_ends_this_turn(self):
+        """先转的 20 度分两段发，第一段后房号闪了一下：剩下的不接着转，重新认过画面再决定。"""
+        self.rate.learn(1, .0008)
+        walker, log = hw.DoorWalker(), []
+        turns, looks = iter((150, 134, 0)), iter((None,))
+
+        def decide(look):
+            walker.last = look
+            log.append('认画面')
+            left = next(turns)
+            return walker._send(hw.TURN, '转向门', left) if left else walker.left
+
+        walker.decide = decide
+        native = NS(view_turn=lambda units, guard: log.append(units))
+        sent = []
+        keep = walker._send
+
+        def send(action, reason, turn=0.):
+            sent.append(round(turn))
+            return keep(action, reason, turn)
+
+        walker._send = send
+        with patch.object(hw.turn_rate, 'turned', side_effect=lambda *_: 20):
+            walk_through(native, lambda door: Look(0, 1, picture=0, fresh=lambda: next(looks, 0)), lambda: None,
+                         walker, wait=lambda t: None)
+        # 第一次只发出一段（16 度），记下后重新认；第二次照新画面先转 20 度核对，再转完
+        self.assertEqual(log[:3], ['认画面', 20000, '认画面'])
+        self.assertEqual(sent[:3], [150, 16, 134])
+        self.assertEqual(sum(units for units in log[3:] if units != '认画面'), 25000+round((134-20)/.0008))
+
+    def test_no_search_turn_when_the_room_number_is_already_gone(self):
+        walker, steps = hw.DoorWalker(), []
+
+        def decide(look):
+            walker.last = look
+            return walker.left if look.frame > 1 else walker._send(hw.TURN, '找门', 20)
+
+        walker.decide = decide
+        frames = iter((1, 2))
+        walk_through(NS(view_turn=lambda units, guard: steps.append(units)),
+                     lambda door: Look(0, next(frames), here=False, fresh=lambda: None),
+                     lambda: None, walker, wait=lambda t: None)
+        self.assertEqual(steps, [])
+
     def test_number_gone_after_letting_go_sends_no_turn(self):
         """跑着时要站住转视角，松键后房号却没了（切了页面，或已经进了门）：不转，先重新认；房号回来再转。"""
         for back in (False, True):
@@ -609,10 +702,26 @@ class InputTest(unittest.TestCase):
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (1, set()))
 
     def test_time_limit_is_named_in_the_reason_and_the_key_is_up(self):
-        for more, reason in (({}, '走了 25 秒还没有出现 F 提示，已停下'), (dict(seconds=12.), '走了 12 秒还没有出现 F 提示，已停下')):
+        for more, reason in (({}, '走了 25 秒还没有出现 F 提示，已停下'), (dict(seconds=12.), '走了 12 秒还没有出现 F 提示，已停下'),
+                             (dict(seconds=60.), '走了 60 秒还没有出现 F 提示，已停下')):
             with self.subTest(reason):
                 end = self.to_thing(self.ahead('补给商店', .5), **more)
                 self.assertEqual((end.action, end.reason, self.held[-1], self.keyboard.down), (STOP, reason, True, set()))
+
+    def test_long_walk_says_whether_the_mark_was_ever_seen(self):
+        """去沙漏和宝箱给 60 秒，和走门一样长：停下时仍要写自己的原因，不能写成走门超时。"""
+        kind = '走向开战点'
+        def looks(seen):
+            for n in range(1, 400):
+                still = not self.keyboard.down
+                yield Look(n*.5, n, doors=(Door(kind, 900, 440, 16),) if n in seen else (), full=still, still=still)
+        for seen, reason in (((), '走了 60 秒一直没看到标记，已停下'), (range(1, 4), '走了 60 秒还没有出现 F 提示，已停下')):
+            for walker in (lambda: hw.ThingWalker(kind, 60.), hw.ChestSearch):
+                with self.subTest(reason, walker=walker().name):
+                    self.setUp()
+                    hw.turn_rate.TURN.known = False   # 接手的房间看满一圈也不提前停
+                    end = walk_to(self.native, self.feed(looks(seen)), lambda: None, kind, walker=walker(), wait=self.waits.append)
+                    self.assertEqual((end.action, end.reason, self.keyboard.down), (STOP, reason, set()))
 
     def test_missing_number_needs_three_new_pictures_over_350_ms(self):
         for walker, kind in ((hw.DoorWalker(), '战斗门'), (hw.ThingWalker('补给商店'), '补给商店')):

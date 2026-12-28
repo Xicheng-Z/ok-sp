@@ -343,7 +343,7 @@ class ReserveRunTests(unittest.TestCase):
         result = tr.execute(self.task, driver, Mock(), self.journal, lambda reward=False: state['view'],
                             lambda: None, receipt=tr.TrainingReceipt(), reserve=45)
         self.assertEqual(clicks, ['training_difficulty'])
-        self.assertEqual(result, '入场前未确认精力与授权，未进入')
+        self.assertEqual(result, '精力读数对不上，上一页 135，现在 60，未进入')
         # 直接从入场页起步只有单次读数：写「读到」，不写「核实」。
         result = tr.execute(self.task, driver, Mock(), self.journal,
                             lambda reward=False: tr.Scene('enter', (1675, 987), 74, 4),

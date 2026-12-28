@@ -408,7 +408,7 @@ def mark_loop(order, index):
 
 
 def _same(a, b):
-    """圆盘满没满每圈不一定一样，奇袭和切人按的是同一个键，算同一步。"""
+    """圆盘满没满每圈不一定一样，奇袭技和切人按的是同一个键，算同一步。"""
     return (a.slot == b.slot and a.step.taps == b.step.taps and
             (a.step.kind == b.step.kind or a.step.switches and b.step.switches))
 

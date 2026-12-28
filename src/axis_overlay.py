@@ -106,11 +106,11 @@ def paint_link(painter, left, right, faint=1., color='#F2F5FA'):
 
 def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0., waiting=False, wrong=False,
                missed=False, done=False, dull=False, solid=False):
-    """画一格：上面是按键或头像，下面是一两个字说明。rect 为 QRectF。
+    """画一格：上面是按键或头像，下面是动作和时长。rect 为 QRectF。
 
     wrong 刚按错；missed 漏掉了，打叉；done 合轴里已经按过的，打勾；dull 整条不准时的灰色。"""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
     u = rect.width()/100
     accent = QColor(DULL if dull else COLORS.get(slot, '#C9D2E0'))
     painter.save()
@@ -139,7 +139,15 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         font.setBold(bold)
         painter.setFont(font)
         painter.setPen(QColor(color))
-        painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), words)
+        width = QFontMetricsF(font, painter.device()).horizontalAdvance(words)
+        if width <= box.width():
+            painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), words)
+            return
+        painter.save()  # 放不下就横着压窄。字体自带的拉伸有时不起作用
+        painter.translate(box.center())
+        painter.scale(box.width()/width, 1)
+        painter.drawText(QRectF(-width/2, -box.height()/2, width, box.height()), int(Qt.AlignmentFlag.AlignCenter), words)
+        painter.restore()
 
     top = QRectF(rect.left(), rect.top()+8*u, rect.width(), 54*u)
     foot = QRectF(rect.left()+2*u, rect.top()+63*u, rect.width()-4*u, 25*u)
@@ -167,7 +175,7 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         painter.drawRoundedRect(cap, 6*u, 6*u)
         text(cap, str(step.slot), 21, '#10141F', True)
         if step.kind == 'ambush':
-            text(foot, '奇袭', 19, accent.name(), True)
+            text(foot, KINDS[step.kind].name, 19, accent.name(), True)
         else:
             text(foot, short(name) or '切人', 19)
     else:
@@ -199,7 +207,7 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
             painter.setBrush(QColor(242, 245, 250, 235))
             painter.drawRoundedRect(cap, 9*u, 9*u)
             text(cap, info.label, 24 if len(info.label) > 1 else 32, '#10141F', True)
-        words = {'hold_skill': '长按', 'charge': '长按', 'gauge': '打到充满'}.get(step.kind, info.name)
+        words = info.name
         if step.taps:
             words = f'{step.taps}下 '
         if step.seconds and step.kind != 'gauge':
@@ -226,15 +234,34 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
     painter.restore()
 
 
-def paint_words(painter, words, x, height, color, *, centred=True):
-    """格子下面写一句话，x 是正中或左端；返回这句话占到哪里。"""
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetricsF
+def _words_font(height):
+    from PySide6.QtGui import QFont
     font = QFont('Microsoft YaHei UI')
     font.setPixelSize(max(9, round(height*.155)))
     font.setBold(True)
-    room = QFontMetricsF(font).horizontalAdvance(words)+height*.18
-    box = QRectF(max(0., x-room/2) if centred else x, height*LINE, room, height*(1-LINE))
+    return font
+
+
+def _words_room(words, height, font=None):
+    from PySide6.QtGui import QFontMetricsF
+    return QFontMetricsF(font or _words_font(height)).horizontalAdvance(words)+height*.18
+
+
+def paint_words(painter, words, x, height, color, *, centred=True, limit=None):
+    """格子下面写一句话，x 是正中或左端；返回这句话占到哪里。"""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFontMetricsF
+    font = _words_font(height)
+    pad = height*.18
+    metrics = QFontMetricsF(font)
+    room = metrics.horizontalAdvance(words)+pad
+    if limit is not None and room > limit:
+        words = metrics.elidedText(words, Qt.TextElideMode.ElideRight, max(0., limit-pad))
+        room = min(limit, metrics.horizontalAdvance(words)+pad)
+    left = max(0., x-room/2) if centred else x
+    if limit is not None and left+room > limit:
+        left = max(0., limit-room)
+    box = QRectF(left, height*LINE, room, height*(1-LINE))
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(16, 20, 32, 170))
@@ -297,12 +324,19 @@ def paint_strip(painter, width, height, view, now=0., old=None, slid=1.):
         return
     action = how(axis.at(n), axis.team, holding=axis.holding(n))
     right = paint_words(painter, action+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
+    note, note_color = axis.at(n).note, '#FFD479'
     if view.words:
-        paint_words(painter, view.words, right+height*.06, height, tone, centred=False)
-    if axis.at(n).note:
+        gap = height*.06
+        if right+gap+_words_room(view.words, height) <= width:
+            paint_words(painter, view.words, right+gap, height, tone, centred=False)
+        elif not note:
+            note, note_color = view.words, tone
+        else:
+            note, note_color = f'{view.words} · {note}', tone
+    if note:
         painter.save()
         painter.translate(0, NOTE_LINE*height)
-        paint_words(painter, axis.at(n).note, middle, height, '#FFD479')
+        paint_words(painter, note, middle, height, note_color, limit=width)
         painter.restore()
 
 

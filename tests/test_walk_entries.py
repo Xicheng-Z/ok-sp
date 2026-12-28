@@ -71,7 +71,8 @@ class Road:
             raise RuntimeError(self.event)
 
     def press(self, key):
-        assert self.held == ({'w'} if key == 'space' else set())
+        together = key == 'space' or key in ('a', 'd') and 'w' in self.held
+        assert self.held == ({'w'} if together else set())
         self.held.add(key)
         self.walked += key == 'w'
         self.calls.append(key)
@@ -117,7 +118,7 @@ class Road:
         self.calls.append(('贴墙', side))
         raise Handoff
 
-    def run(self, entry):
+    def execute(self, entry):
         self.entry = entry
         lease = NS(assert_valid=lambda: None)
         journal = NS(assert_clear=lambda: None)
@@ -152,9 +153,10 @@ class Playback:
                 patch.object(mw.Eyes, '__call__', lambda eyes: road.see()), \
                 patch.object(bounty.street_vision, 'watching', lambda frame: None), \
                 patch.object(bounty.ui, 'prompt', lambda picture, *a: picture == PROMPT), \
+                patch.object(bounty.ui, 'talk_rows', lambda picture, *a: (picture == PROMPT and (1088, 563), None)), \
                 patch.object(tr.combat, 'run_combat', autospec=True, return_value=None):
             try:
-                road.end = road.run(entry)
+                road.end = road.execute(entry)
             except Handoff:
                 road.end = '交接'
             except RuntimeError as error:
@@ -318,14 +320,22 @@ class Course(Road):
 
     def sleep(self, seconds):
         self.world.down = 'w' in self.held
-        if not self.held.intersection(('a', 'd')):    # 横移由 shuffle 一次走完
+        if not self.held.intersection(('a', 'd')):
             self.world.advance(seconds)
+        elif self.world.down:
+            # 只在算位移时加上斜走的角度。下次读图时镜头没动。
+            facing = self.world.yaw
+            self.world.yaw += 45 if 'd' in self.held else -45
+            self.world.advance(seconds)
+            self.world.yaw = facing
         self.t += seconds
 
     def check(self):
         if self.event and self.held and self.stop is None:
             self.stop = len(self.trace)
         super().check()
+
+    run = Road.activity_keys
 
     def press(self, key):
         super().press(key)
@@ -334,7 +344,7 @@ class Course(Road):
             self.start = self.t
         if key == 'space':
             self.world.airborne = self.world.t+.5
-        if key in ('a', 'd'):
+        if key in ('a', 'd') and 'w' not in self.held:
             self.world.shuffle(1 if key == 'd' else -1)
 
     def release(self, key):
@@ -401,7 +411,7 @@ class Course(Road):
                 patch.object(hunt, 'read_ring', ring), patch.object(hunt, 'Ground', lambda: lambda f, t: self.at), \
                 patch.object(hunt, 'find_marker', lambda *a, **kw: self.mark), \
                 patch.object(hunt.street_map, 'read', lambda f: None), \
-                patch.object(hunt.street_ui, 'can_climb', lambda *a: False):
+                patch.object(hunt.street_ui, 'can_climb', lambda *a: self.prompt and bool(self.world.c.low)):
             return run.approach(10)
 
 
@@ -488,13 +498,20 @@ class CourseTests(Playback, unittest.TestCase):
         for entry in self.entries:
             with self.subTest(entry=entry.__name__):
                 road = self.reached(entry, low=True)
-                # 量过转角的历练要把宝箱留在画面里，只小角度绕行。街上先试跳。
+                # 量过转角的历练要把宝箱留在画面里，只小角度绕行。街上有翻越提示，先试跳。
                 if entry == tr:
                     self.assertNotIn('space', road.calls)
                     self.assertTrue(any(isinstance(c, tuple) and c[0] == '转向' for c in road.calls))
                 else:
                     self.assertEqual(road.calls.count('space'), 1)
                     self.assertEqual(road.calls[road.calls.index('space')+1], '-space')
+
+    def test_low_rail_without_a_climb_prompt(self):
+        road = self.reached(hunt, low=True, prompt=False)
+        self.assertNotIn('space', road.calls)
+        side = next(key for key in road.calls if key in ('a', 'd'))
+        i = road.calls.index(side)
+        self.assertEqual(road.calls[i-1:i+3], ['w', side, '-'+side, '-w'])
 
     def test_interruptions(self):
         for event in ('接管', 'F10', '失焦'):

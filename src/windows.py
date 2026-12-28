@@ -1,5 +1,6 @@
 """将窗口元数据查询限制在程序路径，不查询命令行。"""
 import os
+import sys
 import threading
 import time
 import psutil
@@ -226,30 +227,56 @@ def _maybe_auto_connect():
     if dm is None or _use_child_backend(dm):
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
-    if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
-            or not getattr(hwnd_window, 'hwnd', 0)):
-        return
-    if _capture_ready(getattr(dm, 'capture_method', None), hwnd_window):
+    hwnd = getattr(hwnd_window, 'hwnd', 0)
+    if (not hwnd or not hwnd_window.exists or not getattr(hwnd_window, 'pos_valid', True)
+            or _capture_ready(getattr(dm, 'capture_method', None), hwnd_window)):
+        dm._ok_auto_connect = (0, 0)
         return
     if _task_running():
         return
     global _auto_last_request
     with _auto_lock:
+        # OK 刷新时会重新绑定同一个窗口，再发一次窗口变化。失败后不能一直自己触发自己。
+        previous, attempts = getattr(dm, '_ok_auto_connect', (0, 0))
+        if previous != hwnd:
+            attempts = 0
         now = time.monotonic()
-        if now - _auto_last_request < 2.0:
+        if attempts >= 2 or now - _auto_last_request < 2.0:
             return
         _auto_last_request = now
     _clear_stale_selected(dm)
     try:
-        dm.refresh()
+        if dm.refresh():
+            dm._ok_auto_connect = (hwnd, attempts + 1)
     except Exception:
         pass
+
+
+def _watch_when_ready(seconds=10.):
+    """上次开着的实时辅助，连上游戏就接着看，不用再点启动。
+
+    带参数打开（例如定时日常）或设了启动后自动跑一键日常时，先做指定的任务。"""
+    from ok import og
+    from src.start_queue import due, live_on, start_watching
+    dm, executor = og.device_manager, og.executor
+    window, until = getattr(dm, 'hwnd_window', None), time.monotonic() + seconds
+    if len(sys.argv) > 1 or og.ok.args.get('task') or not getattr(window, 'exists', False) or _use_child_backend(dm):
+        return
+    while due(executor) and time.monotonic() < until and not og.exit_event.is_set():
+        if _capture_ready(dm.capture_method, dm.hwnd_window):
+            start_watching(executor, og.app.start_controller)
+            if not executor.paused:
+                from src.overlay_keys import _emit_notice
+                _emit_notice(f'{"、".join(task.name for task in live_on(executor))}已经在看画面，按 F10 停止。', '实时辅助')
+                return
+        time.sleep(.2)
 
 
 def _auto_worker():
     global _auto_timer
     try:
         _maybe_auto_connect()
+        _watch_when_ready()
     except Exception:
         pass
     finally:
@@ -422,8 +449,23 @@ _live = None  # 最近一次允许开始的窗口
 
 
 def fix_live_size():
-    if _live is not None:
-        _live.check()
+    """实时辅助看到尺寸不受支持的画面时调用。
+
+    滑开开关，或重开助手后自己接上，都没有走点「开始」的流程，第一次用到时在这里补上同样的检查。"""
+    global _live
+    if _live is None:
+        from ok import og
+        from src.startup_resize import StartupResize, requested_size, switched_on
+        try:
+            match = None if requested_size(og) else _visible_game()  # --resize 由 OK 保持尺寸
+            target = _identify(match) if match else None
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error):
+            return  # 窗口正在切换或刚关闭，下次再看
+        if target is None:
+            return
+        _live = LiveSize(target, StartupResize(allowed=lambda: switched_on(og)),
+                         og.app.start_controller.window_stable_seconds)
+    _live.check()
 
 
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
@@ -543,7 +585,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         alert(lines, seconds)
 
     def notify(message):
-        communicate.notification.emit(message, '白银之城启动', False, True, 'start', None, None)
+        # 只提示，不跳到「启动」：跳过去会弹出连接面板，连上以后还一直挡着页面
+        communicate.notification.emit(message, '白银之城启动', False, True, None, None, None)
 
     def follow_launcher(now):
         """游戏窗口出现前检查启动器，最多调用一次「开始游戏」；同一原因持续几秒时提示一次。"""

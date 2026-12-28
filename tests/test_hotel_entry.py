@@ -221,21 +221,23 @@ class HotelEntryTests(unittest.TestCase):
         self.assertFalse(info)
 
     def test_tier_without_a_team_is_never_taken_for_a_registration(self):
-        """退出一局后停在最高档；那一档没配队时按钮是「配置阵容」：不是目标档就换档，是目标档就报没配队。"""
-        self.registration(2)
-        self.words[(1539,953,1742,1026)] = '配置阵容'
-        self.assertEqual(self.read(),('选择难度I',(116,959)))
-        self.registration(0)
-        self.words[(1539,953,1742,1026)] = '配置阵容'
-        self.assertEqual(self.read(),(entry.NO_TEAM + 'I',(1518,988)))
-        self.words[(1430,132,1565,174)] = ''
-        self.assertIsNone(self.read())
+        """退出一局后停在最高档；那一档没配队、没挑过奖励时按钮不一样：不是目标档就换档，是目标档就报缺什么。"""
+        for button, label in (('配置阵容', entry.NO_TEAM), ('自选奖励', entry.NO_REWARD)):
+            with self.subTest(button):
+                self.registration(2)
+                self.words[(1539,953,1742,1026)] = button
+                self.assertEqual(self.read(),('选择难度I',(116,959)))
+                self.registration(0)
+                self.words[(1539,953,1742,1026)] = button
+                self.assertEqual(self.read(),(label + 'I',(1518,988)))
+                self.words[(1430,132,1565,174)] = ''
+                self.assertIsNone(self.read())
 
     def test_outside_run_needs_a_finished_register_page_or_the_world(self):
         def outside():
             return entry.outside_run(self.frame,self.task,lambda *a,**k:None)
         self.assertFalse(outside())
-        for button, expected in (('登记入住',True),('配置阵容',True),('',False)):
+        for button, expected in (('登记入住',True),('配置阵容',True),('自选奖励',True),('',False)):
             self.registration(2)
             self.words[(1539,953,1742,1026)] = button
             with self.subTest(button):

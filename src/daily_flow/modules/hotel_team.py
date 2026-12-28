@@ -67,6 +67,12 @@ class Team:
             names = ' / '.join(zh_name(m) for m in team.members if m) + ('' if team.complete else '，其余没认出')
             self.task.info_set('旅馆队伍', f'主控={zh_name(team.active)}（{names}）')
 
+    def verified_lead(self):
+        # 付费前须有核实的主控槽；指定/灰姑娘兜底和会随切人转动的轮盘都不是凭据。
+        team = self.task._hotel_team
+        return bool(team.source not in ('default', 'wheel') and team.confidence > 0
+                    and team.active and team.members and team.members[0] == team.active)
+
     def read_tier(self, frame):
         self._read(frame, HOTEL_TIER_CENTERS, 'hotel_tier')
         lead = self.task._hotel_team.active

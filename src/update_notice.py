@@ -152,9 +152,12 @@ def install(window):
     def update():
         from src.overlay_keys import assisting
         from src.windows import _task_running
-        if _task_running() or assisting():
+        if _task_running():
             show_toast(window, '任务正在运行，请等任务结束后再更新。', tone='warning')
             return
+        if assisting():  # 只是在看画面，停下来就能更新
+            from ok import og
+            og.executor.pause()
         card.update_to_selected_version()
         card._set_check_loading(card._busy)
 

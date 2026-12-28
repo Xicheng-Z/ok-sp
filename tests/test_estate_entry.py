@@ -783,6 +783,60 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('重复画面对象', result.note)
 
+    def test_high_rate_real_20261228_log_completes_and_continues_daily(self):
+        """2026-12-28 实机日志端到端：9 帧加载后 ~2s/帧高倍率收益递增，应顺利领取并返回，继续后续日常。"""
+        base = View(ESTATE, (10339, 394), (211, 8), (44160, 801894), True, None, (50000, 30000), 6, False, False)
+        amounts = (10339, 10344, 10357, 10358, 10365, 10373, 10380, 10385, 10393)
+        script = [(UNKNOWN_VIEW, TITLE)] * 9 + [(replace(base, amount=(amt, 394)), None) for amt in amounts]
+        task, driver, clock = self.make(script, step=.93)
+        self.enterContext(patch('src.daily_flow.reconnect.wall_time', clock))
+        original_read = driver.screen.read
+        steps = iter((2.16, 2.13, 1.87, 1.96, 2.02, 2.20, 1.82, 1.81, 1.38))
+
+        def read(*args):
+            frame = original_read(*args)
+            if driver.screen.index is not None and driver.screen.index >= 9:
+                task.executor.step = next(steps, 1.8)
+            return frame
+        self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=read))
+        original_advance = driver.screen.advance
+
+        def advance(action):
+            original_advance(action)
+            if action == INCOME:
+                driver.screen.view = replace(base, amount=(0, 0), balance=(54504, 802288),
+                                             available=False, cooldown=299)
+                driver.screen.reason = None
+        driver.screen.advance = advance
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertTrue(report.modules[0].returned_home)
+        self.assertEqual(after.runs, 1)
+
+    def test_continuous_unstable_full_estate_returns_safely_without_stale_title_error(self):
+        """入页后连续读到完整地产页但面板读数反复变化至 25s：安全退回主界面并如实诊断，不误报标题证据缺失。"""
+        from src.daily_flow.failure import Kind
+        from src.daily_flow.report import module_failure
+        a = replace(READY, balance=(90, 40))
+        b = replace(READY, balance=(91, 40))
+        script = [(UNKNOWN_VIEW, TITLE)] * 4 + [(a, None), (b, None)] * 40
+        task, driver, clock = self.make(script, step=0.6)
+        self.enterContext(patch('src.daily_flow.reconnect.wall_time', clock))
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
+        self.assertNotIn(INCOME, driver.sent)
+        estate = report.modules[0]
+        self.assertEqual(estate.status, ModuleStatus.UNCONFIRMED)
+        self.assertTrue(estate.returned_home)
+        self.assertIn('已到城市地产但读数持续变化未稳定', estate.note)
+        self.assertNotIn(TITLE, estate.note)
+        self.assertIn('读数持续变化未稳定', self.diagnosis_logged(task))
+        self.assertNotIn(TITLE, self.diagnosis_logged(task))
+        self.assertEqual(module_failure(report, estate).kind, Kind.NOT_SUBMITTED)
+        self.assertEqual(after.runs, 1)
+
 
 class RunnerEntryTests(unittest.TestCase):
     """共享执行循环 run_estate_cycle：独立入口与一键日常都经过这里（#90 审查后续）。"""
