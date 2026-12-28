@@ -74,7 +74,7 @@ class ChooseTests(unittest.TestCase):
         def read(*_):
             last[0] = next(views, last[0])
             return last[0]
-        native = Mock(goal_scroll=Mock(return_value=scroll))
+        native = Mock(goal_scroll=Mock(side_effect=scroll) if callable(scroll) else Mock(return_value=scroll))
         task = SimpleNamespace(config={tg.GOAL: True, **config}, sleep=lambda s: None, info_set=Mock(), next_frame=Mock(),
                                executor=SimpleNamespace(feature_set=None))
         session = SimpleNamespace(guard=Mock(), sample=Mock(return_value=SimpleNamespace(page=start)))
@@ -117,6 +117,30 @@ class ChooseTests(unittest.TestCase):
         top, low = tg.Goal('goal', texts=(('于采集区获取', 60),), only=False), tg.Goal('goal', None, (('凶手的执意', 700),), only=False)
         name, native = self.choose([top, top, low, low])
         self.assertEqual((name, native.goal_scroll.call_count), ('凶手的执意', 1))
+
+    def test_long_list_is_read_to_the_end_at_every_resolution(self):
+        """滚轮一格在 4K 下只挪二十像素，别的分辨率可能挪得多。都要翻得到底，中间一行也不漏。"""
+        names = [f'第{c}种材料' for c in '一二三四五六七八九十甲乙']
+        for last, notch in ((last, notch) for last in ('凶手的执意', '大世界击败敌人') for notch in (19.5, 39, 78, 120)):
+            rows, at, read = [*names, last], [0.], set()
+
+            def pages():
+                while True:
+                    shown = tuple((name, y) for i, name in enumerate(rows) if 402 <= (y := round(448+144*i-at[0])) <= 780)
+                    read.update(name for name, _ in shown)
+                    yield tg.Goal('goal', None, tuple(r for r in shown if r[0] in tg.TARGETS), shown, False)
+
+            def scroll(guard, n, still):
+                self.assertTrue(1 <= n <= 16)
+                at[0] = min(144*len(rows)-400, at[0]+n*notch)
+                return n
+            got, native = self.choose(pages(), scroll)
+            self.assertEqual(read, set(rows), notch)
+            if last in tg.TARGETS:
+                self.assertEqual(got, last)
+            else:
+                self.assertIsInstance(got, tg.NoGoal)
+            self.assertLessEqual(native.goal_scroll.call_count, tg.SCROLL_CAP)
 
     def test_skipped_dungeon_is_not_chosen_again(self):
         goal = tg.Goal('goal', None, (('资金筹集', 448), ('纯化实验', 646)), (('资金筹集', 448),), False)

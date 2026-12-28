@@ -25,7 +25,8 @@ PRICES = (1370, 385, 1420, 866)  # 从花形图标右边读，避免把图标当
 ONLY_LABEL = (1240, 298, 1572, 336)
 ONLY_POINT = (1619, 316)
 KNOB_OFF, KNOB_ON = 1600, 1638   # 圆点关在左、开在右
-SCROLL_CAP = 8   # 每次两格，约一行多
+SCROLL_CAP = 8   # 最多往下翻几次
+STEP, MAX_TICKS = 250, 16   # 一次往下挪多少像素（列表露出四百，一行一百四，前后总有一整行是重的），最多滚几格
 
 
 class NoGoal(TrainingSkip):
@@ -113,6 +114,18 @@ def _same(a, b):
     return key(a) == key(b) and all(abs(p[1]-q[1]) <= 6 for p, q in zip(a.texts, b.texts))
 
 
+def ticks(sent, before, after):
+    """滚轮一格挪多少随分辨率变，4K 下只有二十像素。照上次滚的格数和几行字实际挪的距离，算下次滚几格。"""
+    def rows(texts):
+        names = [text for text, _ in texts]
+        return {text: y for text, y in texts if names.count(text) == 1}
+    before, after = rows(before), rows(after)
+    moves = sorted(before[text]-after[text] for text in before.keys() & after.keys())
+    if not moves or (move := moves[len(moves)//2]) <= 0:
+        return sent
+    return max(1, min(MAX_TICKS, round(STEP*sent/move)))
+
+
 def _check(task):
     if task.config.get(GOAL) is not True:
         raise RuntimeError('「按培养目标选副本」已关闭，本轮停止')
@@ -190,7 +203,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         current = stable({'goal'})
     if current.only is not want:
         raise TrainingSkip(f'没能把游戏里的「{ONLY}」{"打开" if want else "关闭"}')
-    seen = []
+    seen, step = [], 2      # 先滚两格，看挪了多少
     for index in range(SCROLL_CAP+1):
         names = [text for text, _ in current.rows if text not in skipped]
         if names:
@@ -198,13 +211,13 @@ def choose(task, native, lease, journal, prepare, skipped=()):
             task.info_set(RESULT, f'{category(name)} · {name}')
             return name
         seen += [text for text, _ in current.texts if text not in seen]
-        if index == SCROLL_CAP or native.goal_scroll(session.guard, 2, on_page) != 2:
+        if index == SCROLL_CAP or native.goal_scroll(session.guard, step, on_page) != step:
             break
         task.sleep(.6)
         after = stable({'goal'})
         if _same(after, current):
             break  # 已到底
-        current = after
+        current, step = after, ticks(step, current.texts, after.texts)
     raise NoGoal('培养目标列表里没有能自动打的副本' + (
         f'（{"、".join(skipped)} 还不能快速移动，需先在游戏里走到一次）' if skipped
         else f'（读到：{"、".join(seen)[:80]}）' if seen else ''))
