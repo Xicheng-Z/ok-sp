@@ -609,10 +609,26 @@ class InputTest(unittest.TestCase):
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (1, set()))
 
     def test_time_limit_is_named_in_the_reason_and_the_key_is_up(self):
-        for more, reason in (({}, '走了 25 秒还没有出现 F 提示，已停下'), (dict(seconds=12.), '走了 12 秒还没有出现 F 提示，已停下')):
+        for more, reason in (({}, '走了 25 秒还没有出现 F 提示，已停下'), (dict(seconds=12.), '走了 12 秒还没有出现 F 提示，已停下'),
+                             (dict(seconds=60.), '走了 60 秒还没有出现 F 提示，已停下')):
             with self.subTest(reason):
                 end = self.to_thing(self.ahead('补给商店', .5), **more)
                 self.assertEqual((end.action, end.reason, self.held[-1], self.keyboard.down), (STOP, reason, True, set()))
+
+    def test_long_walk_says_whether_the_mark_was_ever_seen(self):
+        """去沙漏和宝箱给 60 秒，和走门一样长：停下时仍要写自己的原因，不能写成走门超时。"""
+        kind = '走向开战点'
+        def looks(seen):
+            for n in range(1, 400):
+                still = not self.keyboard.down
+                yield Look(n*.5, n, doors=(Door(kind, 900, 440, 16),) if n in seen else (), full=still, still=still)
+        for seen, reason in (((), '走了 60 秒一直没看到标记，已停下'), (range(1, 4), '走了 60 秒还没有出现 F 提示，已停下')):
+            for walker in (lambda: hw.ThingWalker(kind, 60.), hw.ChestSearch):
+                with self.subTest(reason, walker=walker().name):
+                    self.setUp()
+                    hw.turn_rate.TURN.known = False   # 接手的房间看满一圈也不提前停
+                    end = walk_to(self.native, self.feed(looks(seen)), lambda: None, kind, walker=walker(), wait=self.waits.append)
+                    self.assertEqual((end.action, end.reason, self.keyboard.down), (STOP, reason, set()))
 
     def test_missing_number_needs_three_new_pictures_over_350_ms(self):
         for walker, kind in ((hw.DoorWalker(), '战斗门'), (hw.ThingWalker('补给商店'), '补给商店')):

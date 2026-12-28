@@ -440,3 +440,25 @@ class DeskTests(unittest.TestCase):
                 self.assertTrue(d.stage.isHidden())
                 self.assertFalse(clock.jobs or clock.moving)
                 self.assertEqual(d.info.isVisible(), n == len(d.words) - 1)
+
+    def test_trigger_task_help_button_is_not_covered_by_power_toggle(self):
+        from src.tasks.AssistTask import AxisTask
+        d = self.desk
+        axis_task = AxisTask(executor=self.daily.executor, app=None)
+        axis_task.load_config()
+        axis_task._enabled = False
+        d.show_task(axis_task, True)
+        clock.settle()
+        self.app.processEvents()
+        self.assertTrue(d.power.isVisible() and d.help.isVisible())
+        self.assertFalse(d.power.geometry().intersects(d.help.geometry()))
+        self.assertLess(d.help.geometry().right(), d.power.geometry().left())
+        self.assertLessEqual(d.room, d.help.x())
+        self.assertIs(d.right.childAt(d.help.geometry().center()), d.help)
+        d.help.click()
+        clock.settle()
+        self.assertIsNotNone(d.note)
+        self.assertTrue(d.note.isVisible())
+        self.assertIn('有倒计时的战斗', d.note.text.text())
+        d.note.close_popover()
+        clock.settle()

@@ -15,6 +15,7 @@ from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
 from src.daily_flow.window_retry import UNCLEAR_INPUT
+from src.estate_run import ENTRY_UNSTABLE_NOTE
 from src.gacha import PROBLEMS as GACHA_PROBLEMS
 
 # ---- 脱敏。显示、复制和保存共用。 ----
@@ -334,7 +335,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '停在大世界或主菜单后再启动'),
     # 每日送礼
     (r'没有回到大世界或主菜单，没去送礼', _U, None, RETURN_HOME),
-    (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
+    (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务|，旁边的选项是「[^；]*」)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
     (r'没能选中「对话」|没有打开同谋页|主菜单里没找到「同谋」', _U, None, ''),
     (r'上次送礼没核实，点左边「待核验」处理后再跑', _N, None, PENDING_ACTION),
     (r'点了「赠送」后回到大世界，没看到剩余次数|没看到剩余次数减少|剩余次数变化不符|「已获得」没有关闭', _S, None, ''),
@@ -550,6 +551,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      r'|已 \d+ 次走过目标，最近仍有 \d+ 米，目标可能在楼上或楼下，已停下', _S, None, '手动走到目标附近后再启动'),
     (r'走向目标超过 \d+ 秒.{0,20}，已停下', _O, None, '手动走到目标附近后再启动'),
     (r'画面一直没有更新，已松键停下', _S, None, RECONNECT),
+    (re.escape(ENTRY_UNSTABLE_NOTE), _N, None, ''),
     # 地产协助
     (r'没有认出大世界或主菜单，没去派协助|主菜单里没找到「城中动向」|城中动向里没找到「地产」', _U, None, '回到大世界后再启动'),
     (r'没有认出现在的画面，没有继续返回', _U, None, RETURN_HOME),

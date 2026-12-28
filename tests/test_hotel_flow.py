@@ -154,7 +154,7 @@ class HotelFlowTests(unittest.TestCase):
                 if not look.here:
                     break
                 task.sleep(.5)
-            return stop('走了 25 秒还没有出现 F 提示，已停下')
+            return stop(f'走了 {seconds:.0f} 秒还没有出现 F 提示，已停下')
 
         native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=hwnd, identity=window, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
@@ -1158,7 +1158,7 @@ class HotelFlowTests(unittest.TestCase):
              patch.object(hotel.hotel_special, 'pause_save_action', return_value=None), \
              patch.object(hotel, 'FIGHT_WAIT', 0.), patch.object(hotel.DoorWait, 'begin_reentry', return_value=None):   # 已经重进过一次
             message, _ = self.simulate([far]*60)
-            self.assertIn('没有走到开启战斗的沙漏旁（走了 25 秒还没有出现 F 提示，最后在做：走向开战点），已停在本局', message)
+            self.assertIn('没有走到开启战斗的沙漏旁（走了 60 秒还没有出现 F 提示，最后在做：走向开战点），已停在本局', message)
             with patch.object(self, 'near', {hotel.START: ('start',)}):
                 message, actions = self.simulate([far, near]*8)
             self.assertIn(f'没有走到开启战斗的沙漏旁（走过 {hotel.MAX_APPROACHES} 趟都没成功），已停在本局', message)
@@ -1425,7 +1425,7 @@ class HotelFlowTests(unittest.TestCase):
             _,actions=self.simulate([scene('check',(7,8),'I'),scene('paid')])
             self.assertEqual(actions,[])
             result,actions=self.simulate([scene('unknown',(8,8),'I'),scene('battle')]+[scene('far',(8,8),'I')]*4)
-            self.assertIn('没有走到退房离店旁（走了 25 秒还没有出现 F 提示，最后在做：走向退房离店），已停在末房',result)
+            self.assertIn('没有走到退房离店旁（走了 60 秒还没有出现 F 提示，最后在做：走向退房离店），已停在末房',result)
             self.assertEqual(actions,['combat',('to','退房离店')])
 
     @staticmethod

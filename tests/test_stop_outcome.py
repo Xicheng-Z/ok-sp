@@ -539,6 +539,7 @@ class HotelTests(RunCase):
             ('精力 19 不够单倍领取的 60，未领取住宿激励', '未提交'),
             ('没有走到开启战斗的沙漏旁（换了几个地方环视，都没看到要找的标记），已停在本局。', '运行停止'),
             ('没有走到随机事件旁（走过 3 趟都没成功），已停在本局。', '运行停止'),
+            ('没有走到开启战斗的沙漏旁（走了 60 秒一直没看到标记，最后在做：环视找走向开战点），已停在本局。', '运行停止'),
             ('没有走到住宿激励宝箱旁（走了 60 秒还没有出现 F 提示，最后在做：前面挡住了，往左绕），未领奖，已停在本局。', '运行停止'),
             ('没有走到退房离店旁（画面换了，没有走到要去的东西旁边），已停在末房。', '运行停止'),
             ('换了几个地方环视，都没看到门标，已停下', '页面未识别'), ('走向门超过 60 秒，已停下', '等待超时'),
@@ -1373,6 +1374,11 @@ class KnownTextTests(unittest.TestCase):
         from src.daily_flow.menu import TODO_LOCKED
         self.assertEqual(known_cause(TODO_LOCKED).kind, Kind.NOT_RUN)
 
+    def test_estate_unstable_entry_stop_uses_shared_constant(self):
+        from src.daily_flow.failure import Kind, known_cause
+        from src.estate_run import ENTRY_UNSTABLE_NOTE
+        self.assertEqual(known_cause(f'{ENTRY_UNSTABLE_NOTE}。').kind, Kind.NOT_SUBMITTED)
+
     def test_every_known_message_still_exists_in_the_source(self):
         """原文改了就在这里失败，而不是悄悄变成「原因未确定」。"""
         import re
@@ -1449,7 +1455,7 @@ class KnownTextTests(unittest.TestCase):
             '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认退出提示'],
         '换了几个地方环视，都没看到要找的标记，已停下': '旅馆流程换成「没有走到…旁」再显示',
         '画面换了，没有走到要去的东西旁边，已停下': '同上',
-        '走了 … 秒还没有出现 F 提示，已停下': '同上',
+        '走了 … 秒…，已停下': '同上',
         '…：「…」后未确认活动画面，已停止…': ['新回合未就绪：「回合开始」后未确认活动画面，已停止',
                                 '当前选牌失败：「选择第1张」后未确认活动画面，已停止（缺少：弃牌按钮字样）'],
         '「…」后未确认活动画面…，已停止': [
