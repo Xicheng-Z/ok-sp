@@ -230,9 +230,13 @@ def hunt_result(task, outcome, info, run):
     return found
 
 
+def progress_result(task, outcome, info, run, key):
+    return _settle(task, outcome, run, str(info.get(key) or '启动阶段'))
+
+
 def gacha_result(task, outcome, info, run):
     from src.gacha import PROGRESS
-    return _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))
+    return progress_result(task, outcome, info, run, PROGRESS)
 
 
 # ---- 历练 ----

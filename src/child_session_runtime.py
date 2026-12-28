@@ -10,6 +10,7 @@ with a not-sent error rather than reactivating a window.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass
 import os
 import threading
@@ -201,6 +202,8 @@ class ChildInputBase:
         else:
             if self._unclear:
                 raise InputNotSent("上一次子会话输入结果不明，本驱动不再发送输入。")
+            kwargs["expected_window"] = dict(hwnd=self.identity.hwnd, game_pid=self.identity.pid,
+                                             width=self.size[0], height=self.size[1])
             try:
                 reply = _send_once(self.adapter.client, self.identity, cmd, kwargs)
                 if not isinstance(reply, dict):
@@ -210,6 +213,8 @@ class ChildInputBase:
                     raise InputNotSent(f"子会话命令 {cmd} 被拒绝: {error}")
                 if error:
                     raise InputUnclear(f"子会话命令 {cmd} 执行出错，结果不明: {error}")
+                if reply.get("ok") is not True or reply.get("window_checked") is not True:
+                    raise InputUnclear(f"子会话命令 {cmd} 结果不明，未确认窗口核对结果。")
             except InputUnclear:
                 self._unclear = cmd
                 hard_stop(UNCLEAR_INPUT)  # 迟到的操作可能落在后面的画面上，整轮不再继续
@@ -262,6 +267,8 @@ class ChildInputBase:
 
     def _validate_probe(self, probe):
         self._validate_basic(probe)
+        if probe.get("window_binding") is not True:
+            raise InputNotSent("窗口身份不匹配，未绑定游戏，未发送输入")
         if int(probe.get("session") or -1) != self.identity.session or int(probe.get("agent_pid") or 0) != self.identity.agent_pid:
             raise RuntimeError("子会话或 agent 已切换，请重启任务。")
         if (int(probe.get("hwnd") or 0) != self.identity.hwnd
@@ -654,7 +661,7 @@ class ChildInputBase:
         return "turned"
 
     @one_action
-    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS):
+    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS, progress=None):
         """原地连续转一整圈找白光；约定见 LiveInput.weekly_scan_for_glow。
 
         子会话的输入线程按同一时钟配速连续发相对位移，每小步前后都核对前台与
@@ -671,7 +678,8 @@ class ChildInputBase:
         start = (round(WEEKLY_SCAN_START_X * w / 1920), row)
         recenter_x = round(WEEKLY_SCAN_RECENTER_X * w / 1920)
         stop_event = threading.Event()
-        state = {"moved": 0}
+        state = {} if progress is None else progress
+        state["moved"] = 0
         worker_error = [None]
 
         def near(pos, target):
@@ -732,7 +740,7 @@ class ChildInputBase:
                 worker_error[0] = exc
                 stop_event.set()
 
-        rotator = threading.Thread(target=rotate, name="ok-sp-weekly-child-scan", daemon=True)
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), name="ok-sp-weekly-child-scan", daemon=True)
         rotator.start()
         point = None
         observer_error = None
@@ -789,7 +797,7 @@ class ChildInputBase:
         return "looked_up"
 
     @one_action
-    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
+    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None, upward=False):
         point = client_point(point, self.size)
         with self._guarded():
             def check():
@@ -812,7 +820,7 @@ class ChildInputBase:
                     check()
                     if training:
                         self._training_scrolled = True
-                    self._call("scroll", x=int(point[0]), y=int(point[1]), amount=-1)
+                    self._call("scroll", x=int(point[0]), y=int(point[1]), amount=1 if upward else -1)
                 return ticks
             finally:
                 self.point = None

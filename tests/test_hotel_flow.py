@@ -23,6 +23,7 @@ class HotelFlowTests(unittest.TestCase):
     near = {}      # 走向哪样东西时，哪些画面算到了旁边
     offers = {}    # 哪些画面中间有交互提示，写着什么
     holding = staticmethod(lambda now: False)    # 玩家这时有没有按着键盘或鼠标
+    last_input = staticmethod(lambda now: 0)    # 最近一次键鼠操作的时间
     away = staticmethod(lambda now: None)    # 玩家切到别的窗口时返回原因
     child = False  # 游戏在子会话里
     event_mark = staticmethod(lambda frame: None)   # 画面里看得到哪样东西的标记
@@ -107,6 +108,7 @@ class HotelFlowTests(unittest.TestCase):
                 return Look(now[0], len(self.taken), here=frame[0] in PROMPTED+('supply', 'blind') and frame[1] == room,
                             doors=(Door(found[0][2:], 950, 230),) if found else (), full=door is None, picture=frame)
             see.shop = False
+            see._still = lambda frame, now: frame[0] != 'moving'
             return see
 
         def walk(native, see, guard, walker, note):
@@ -143,6 +145,7 @@ class HotelFlowTests(unittest.TestCase):
         native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
+                                 center_cursor=lambda units, check: check(),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
                                  run=lambda keys, seconds, check, release_when: record(keys, check))
         if journal is None:
@@ -166,6 +169,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
             patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
+            patch.object(hotel.player_input, 'last_input_tick', new=lambda: self.last_input(now[0])),
             patch.object(hotel, 'window_away', side_effect=lambda: self.away(now[0])),
             patch.object(hotel, 'sleep', side_effect=task.sleep),
             patch.object(hotel, 'DoorEyes', autospec=True, side_effect=eyes),
@@ -319,11 +323,11 @@ class HotelFlowTests(unittest.TestCase):
         def again(room):
             return [scene('door',room,'I')]*4+[scene('unknown')]
         msg, actions = self.simulate(again((1,10))*6, count=1)
-        self.assertEqual(actions, ['w']*hotel.MAX_PASSES+['esc','esc'])
-        self.assertIn('未检测到暂停菜单', msg)
-        self.info.assert_any_call('旅馆重进', '几次走过门口仍在原来的房间，已按 Esc 准备保留进度并续订重进（第 1/1 次）')
+        self.assertEqual(actions, ['w']*hotel.MAX_PASSES+['esc'])
+        self.assertIn('最后画面：画面读不清', msg)
+        self.info.assert_any_call('旅馆重进', '几次走过门口仍在原来的房间，准备保留进度并续订重进（第 1/1 次）')
         _, actions = self.simulate(again((1,10))*2+again((2,10))*3, count=1)
-        self.assertEqual(actions, ['w']*5+['esc','esc'])     # 换了房重新计数；最后一直等不到下一间才重进
+        self.assertEqual(actions, ['w']*5)     # 换了房重新计数；最后一直读不到房号，不按 Esc
 
     def test_long_walk_is_not_cut_by_the_room_limit(self):
         _, actions = self.simulate([scene('door',(1,10),'I')]*20+[scene('unknown')]*4+[scene('start',(2,10),'I')])
@@ -334,8 +338,8 @@ class HotelFlowTests(unittest.TestCase):
         for seen, when in ((3,'刚要走画面就换了'), (6,'走到一半画面换了')):
             with self.subTest(when):
                 msg, actions = self.simulate([scene('door',(1,10),'I')]*seen, count=1)
-                self.assertEqual(actions, ['w','esc','esc'])
-                self.assertIn('未检测到暂停菜单', msg)
+                self.assertEqual(actions, ['w'])
+                self.assertIn('最后画面：画面读不清', msg)
 
     def test_page_before_any_door_is_followed_can_still_be_handled(self):
         """刚要走就弹出选牌页：还没往门走，选完牌再走。"""
@@ -1120,7 +1124,7 @@ class HotelFlowTests(unittest.TestCase):
         with self.at_event(), patch.object(hotel.hotel_special,'pause_save_action',return_value=None):
             _, actions = self.simulate([scene('far',(7,8),'I')]*9)
         self.assertEqual(actions[:2], [('to',hotel.EVENT),'esc'])
-        self.info.assert_any_call('旅馆重进', '没有走到随机事件旁，已按 Esc 准备保留进度并续订重进（第 1/1 次）')
+        self.info.assert_any_call('旅馆重进', '没有走到随机事件旁，准备保留进度并续订重进（第 1/1 次）')
 
     def test_event_option_is_picked_although_its_text_box_wobbles(self):
         """选项按认出的文字定位，每次差一两个像素也算同一项；选完玩家自己说的那句照常推进。"""
@@ -1276,7 +1280,7 @@ class HotelFlowTests(unittest.TestCase):
                 before = [scene('door',(3,12),'IV')]*3+[scene(door,(3,12),'IV')]*2+[scene('dim')]*630
                 after = [scene(room,(4,12),'IV')]*25+[scene('start',(5,12),'IV')]*6+[scene('paid')]*3
                 _, actions = self.renew(before+saved+after, config={'旅馆难度': '难度 IV'})
-                self.assertEqual(actions, ['w','esc','hotel_保留进度','hotel_续订客房',
+                self.assertEqual(actions, ['w','hotel_保留进度','hotel_续订客房',
                                            ('to','恢复生命值'), ('to','补给商店'), 'w','f'])
                 self.assertEqual(self.rooms(), ['3/12','4/12','5/12'])
 
@@ -1360,11 +1364,11 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate([door]*4+[dim]*5+[start]+[door]*8+[scene('unknown')]*3+[start]*5+[scene('paid')]*3, count=1)
         self.assertEqual((actions, self.rooms()), (['w','w','f'], ['2/12','3/12']))
 
-    def test_number_that_never_comes_back_reenters_once(self):
+    def test_number_that_never_comes_back_does_not_send_esc(self):
         with (patch.object(hotel.hotel_special, 'pause_save_action', return_value=None)):
             msg, actions = self.simulate([scene('door',(2,12),'I')]*4+[scene('dim')]*900, count=1)
-        self.assertEqual(actions[:2], ['w','esc'])
-        self.info.assert_any_call('旅馆重进', '走门后没有进入下一间，已按 Esc 准备保留进度并续订重进（第 1/1 次）')
+        self.assertEqual(actions, ['w'])
+        self.info.assert_any_call('旅馆重进', '走门后没有进入下一间，准备保留进度并续订重进（第 1/1 次）')
 
     def test_failed_walk_reenters_once_then_stops_with_its_reason(self):
         door, lost = scene('door',(2,12),'I'), scene('lost',(2,12),'I')

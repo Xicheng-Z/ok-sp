@@ -3,7 +3,7 @@ from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_types import (
-    HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC, ENTRY, TODO_TRAINING,
+    HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, PASS_CONFIRM, ESC, ENTRY, TODO_TRAINING,
     TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -211,7 +211,7 @@ def _turn_roam_page(module, current, paging, claims, task, stable, send):
     return after, paging.landed(current, after) or not after.payload[1]
 
 
-def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
+def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False, reader=None):
     notes = []
     partial = False
     if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
@@ -230,12 +230,12 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         gateway.journal.confirm(receipt.token, '连续新画面确认已切页')
         return after
 
-    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False):
-        receipt = send(view, key, claim=True)
+    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False, closes=(CLOSE,)):
+        receipt = send(view, key, claim=True, closes=closes)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
-            return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
+            return ((overlay and v.page == OVERLAY and any(v.target(k) for k in closes))
                     or (key == 'pass_tasks_claim' and weekly_refused(view, v))
                     or (not require_overlay and confirmed(v)))
         wait_result, wait_confirmed = is_result, confirmed
@@ -258,7 +258,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             result = (stable(wait_result, budget=230 if key == 'calendar_claim' else 44) if equal is None
                       else stable(wait_result, budget=44, equal=equal))
             if result.page == OVERLAY:
-                send(result, CLOSE, continuation=receipt.token)
+                send(result, next(k for k in closes if result.target(k)), continuation=receipt.token)
                 if watch is not None:
                     watch.closed()
                 result = (stable(wait_confirmed, budget=44) if equal is None
@@ -394,7 +394,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 notes.append(label+'当前无待领')
             elif state == 'ready' and current.target(kind+'_claim'):
                 before = current
-                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
+                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v),
+                                closes=(CLOSE, PASS_CONFIRM))
                 if weekly_refused(before, current):
                     notes.append('纪事'+WEEKLY_FULL)
                 elif kind == TASKS:
@@ -494,6 +495,13 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         elif not identity and (rows or gifts):
             notes.append(f'{paging.reason}，新出现的可领取项目未领')
         notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5{tail}')
+
+        inspect = getattr(module, 'inspect_list', None)
+        if inspect and not identity and not order_conflict and not rows and not gifts:
+            module._roam_paged = True
+            if inspect(total, reader) is False:
+                # 列表可能没回到原位，退出前重新确认漫游页。
+                current = stable(lambda view: view.page == ROAM)
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),

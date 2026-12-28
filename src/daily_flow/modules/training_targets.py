@@ -44,7 +44,8 @@ def recognize(frame, task, hit, target, *, bright_key=None):
             (w.text.strip().replace(' ', ''), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, box)]
             if callable(getattr(task, 'ocr', None)) else [])
         if step:
-            return Scene(*step, _balance(task,frame,1571))
+            energy, cap = _balance(task,frame,1571)
+            return Scene(*step, energy, energy_cap=cap)
         return Scene()
 
     if hit('training_travel_cost', 1482,851,1779,962,.86):

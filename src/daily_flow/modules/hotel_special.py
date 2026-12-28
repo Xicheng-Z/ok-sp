@@ -599,21 +599,37 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
     return None
 
 
-def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「保留进度」。"""
+def pause_texts(frame, task):
+    """各项分开看。只读出一项也要停按 Esc，点击仍须同帧读全四项。"""
     shape = getattr(frame, 'shape', ())
     if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
             or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+        yield False
+        return
+    yield '暂停中' in ''.join(_read(frame, task, 40, 40, 380, 160))
+    yield ''.join(_read(frame, task, 100, 770, 360, 845)) == '继续'
+    yield ''.join(_read(frame, task, 100, 855, 360, 935)) == '保留进度'
+    yield ''.join(_read(frame, task, 100, 945, 360, 1020)) == '退出战斗'
+
+
+def pause_cover(frame, task):
+    """只用已有的标题和底部提示区域判断遮挡，不据此点按钮。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return ''
+    areas = ROOM_TITLE, BATTLE_TITLE, MODAL_TITLE, SUMMARY_TITLE, (560, 840, 1360, 1060)
+    text = ' '.join(''.join(_read(frame, task, *area)) for area in areas)
+    if any(word in text for word in ('教程', '教学', '战斗方式')):
+        return '教学提示'
+    if '解锁' in text:
+        return '解锁提示'
+    if '已获得' in text or _dismiss_hint(text):
+        return '奖励展示'
+    return ''
+
+
+def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    if all(pause_texts(frame, task)):
         return '保留进度', (210, 898)
-    return None
 
 
 def pause_elsewhere(frame, task):
@@ -641,20 +657,8 @@ def abort_summary_exit(frame, task):
 
 
 def pause_quit_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「退出战斗」。"""
-    shape = getattr(frame, 'shape', ())
-    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
-            or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+    if all(pause_texts(frame, task)):
         return '退出战斗', (210, 987)
-    return None
 
 
 def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:

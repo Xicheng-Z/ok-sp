@@ -9,6 +9,7 @@ from src.daily_flow.key_vision import hud_key
 from src.daily_flow.modules import detective_reader as detective
 from src.daily_flow.modules.pc_page import _red, page
 
+PENDING_EXIT = 'pending_exit'
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
 NEEDS = {
@@ -87,7 +88,7 @@ def activity_hud(frame, task, hit, threshold):
     return hud_key(frame, getattr(getattr(task, 'executor', None), 'feature_set', None))
 
 
-def read_pc(frame, task, features, mode, *, read_page=None):
+def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
     if frame.shape[:2] != (1080, 1920):
         raise ValueError('请使用 1920×1080 客户区')
     def hit(name, x, y, r, b, threshold=.84, *, mirror=False, **part):
@@ -108,7 +109,9 @@ def read_pc(frame, task, features, mode, *, read_page=None):
     label = first_page_mark(hit) if menu else hit('menu_label', 490, 568, 632, 644, threshold=.82)
     h = hit('hud_h', 310, 25, 365, 88, threshold=.80) or hud_key(frame, features)
     # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
-    tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
+    # 骑着马时最下面多一行「自由观察」，Tab 高一格。
+    tab = (hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
+           or hit('hud_tab', 1780, 966, 1895, 1027, threshold=.80))
     j = not tab and hit('hud_j', 38, 134, 108, 220, threshold=.81)
     # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
     esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
@@ -116,6 +119,9 @@ def read_pc(frame, task, features, mode, *, read_page=None):
     if h and not (tab or j) and (esc or alt):
         tab = hud_key(frame, features, 'hud_tab')
     home = h and (tab or j) and (esc or alt)
+    if exit_page and not (home or menu or label):
+        if name := exit_page(frame, task):
+            return Snapshot(PENDING_EXIT, payload=(name,))
     if read_page:
         result = read_page(frame, task, hit, home, menu, label)
         if result is not None:
@@ -205,6 +211,9 @@ def read_pc(frame, task, features, mode, *, read_page=None):
         return read_roam(frame, task, hit)
     if mode == 'mail' and not (h or tab or j or esc or alt):
         return Snapshot()
+    if mode == 'detective' and not (exit_page or h or tab or j or esc or alt):
+        if popup := detective.reward_popup(frame, task):
+            return popup
     if task is not None:
         confirmed = _estate_home(frame, task, features)
         matched = [name for name, pos in (('H', h), ('Tab', tab), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]

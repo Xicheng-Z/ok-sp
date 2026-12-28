@@ -38,6 +38,10 @@ class AdviceTests(unittest.TestCase):
         found = axis.parse(axis_advice.SAMPLE)
         self.assertEqual((axis.check(found), axis_advice.tips(found)), ([], []))
 
+    def test_ambush_starts_the_next_characters_turn(self):
+        found = axis.parse('队伍: 灰姑娘, 蓝舌\n1 普攻 1秒\n2 奇袭, 技能')
+        self.assertIn('蓝舌', axis_advice.tips(found)[0])
+
     def test_mistakes_are_named(self):
         team = '队伍: 灰姑娘, 汀思黎, 库拉蒂, 蓝舌\n'
         for line, word in (('库拉蒂 技能, 绝技?', '先绝技后技能'), ('蓝舌 技能', '长按技能'),

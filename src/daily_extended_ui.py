@@ -26,6 +26,9 @@ def training_summary(task, *_args) -> str:
     mode = config.get(cp.TRAIN_MODE_KEY, cp.MODE_NONE)
     if mode == cp.MODE_NONE:
         return '已开启 · 还没选消耗方式'
+    if config.get(cp.GOAL) is True:
+        plan = cp.training_plan(config)
+        return plan.title if plan.ok else f'按培养目标 · {plan.error}'
     if mode == cp.MODE_COUNT:
         entries = cp.training_count_entries_from_config(config)
         if entries and all(energy > 0 for _, energy in entries):

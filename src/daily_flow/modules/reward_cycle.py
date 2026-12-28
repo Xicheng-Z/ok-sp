@@ -1,6 +1,7 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
 from src.daily_flow.menu import TODO_LOCKED
+from src.daily_flow.reconnect import NetworkTimeout
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
@@ -121,6 +122,10 @@ class RewardModule:
             return self.profile.permits(self.required_steps)
         return False
 
+    def claim_effect(self, before, key, task, journal, frame):
+        """写进待核记录的预期变化。能在重启后核对同一笔的模块另写明是哪一项、哪一天和哪个账号。"""
+        return '等待界面回执'
+
     def result(self, status, counts, home, note):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
                             counts.actions, counts.verified, home, note)
@@ -162,6 +167,8 @@ class RewardModule:
             matched = other = on_same = 0
             for attempt in range(budget):
                 view = sample()
+                if isinstance(read, NativeReader) and read.gate.resumed:
+                    previous = None
                 progress.rechecks += 1
                 if pc:
                     task.info_set('当前页面', view.page)
@@ -190,7 +197,7 @@ class RewardModule:
                             '预期页面状态变化，与提交前确认不一致' if other and on_same == other else
                             '页面已识别但不是预期页面' if other else '持续未识别页面')
 
-        def send(before, key, *, claim=False, continuation=None):
+        def send(before, key, *, claim=False, continuation=None, closes=(CLOSE,)):
             nonlocal at_home
             check()
             target = before.target(key)
@@ -207,10 +214,12 @@ class RewardModule:
             # Compare whole structural snapshot, including page, state and same-frame target.
             kwargs = {'continuation_token': continuation} if continuation else {}
             retries = self.jitter_retries if staged else 0
+            effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
+                      if claim else '等待界面回执')
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
+                                  before.page, key, effect, timeout=5.0, mutating=claim, closes=closes)
                 seen = []
                 def fresh():
                     current = sample()
@@ -273,7 +282,7 @@ class RewardModule:
                 current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
                     v.page == MENU and (v.target(ENTRY[self.mode]) is not None
                                         or v.payload == (TODO_LOCKED,))), budget=36)
-                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
+                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu, reader=read)
                 if staged and progress.carried:
                     # 同一轮窗口恢复后接着做：保留被打断前已核验的领取，不当作无待领。
                     result.note = f'{result.note}，被打断前已核验领取 {progress.carried} 次'.lstrip('，')
@@ -341,8 +350,11 @@ class RewardModule:
             if staged:
                 # 先固定停止时的阶段，返回过程不覆盖。
                 reason = self.stage_note(progress, error, pending, counts.verified)
+            if isinstance(error, NetworkTimeout):
+                return self.result(status, counts, False, str(error) + ('，领取结果不明，未重试' if pending else ''))
             recovered = False
-            if pc and not pending and not at_home and not gateway.expired() and not interrupted:
+            if (pc and not pending and not at_home and not gateway.expired()
+                    and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)

@@ -1,9 +1,9 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
 from dataclasses import replace
 from math import isfinite
-from time import monotonic
 from typing import Any, Iterable
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import (
     ActionGateway,
     LeaseBusy,
@@ -20,7 +20,7 @@ from src.daily_flow.contracts import (
 )
 from src.daily_flow import daily_order
 from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, classify_block, list_pending_records
-from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
+from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, MAX_RESUMES, UNCLEAR_INPUT
 
@@ -294,7 +294,12 @@ class DailyOrchestrator:
             report.notes.append(message)
             return report.finish('uncertain')
 
-        records = root.scoped_records if isinstance(root, ActionJournal) else dict
+        def records():
+            # 红藤局内商店那笔只管那一局还买不买，要等红藤开了新局才会留档。算进来就挡住红藤，永远消不掉。
+            found = root.scoped_records() if isinstance(root, ActionJournal) else {}
+            found.pop(VINE_SHOP, None)
+            return found
+
         locks = records()
 
         def locked(module):
@@ -436,7 +441,9 @@ class DailyOrchestrator:
                         and result.returned_home is not True and not result.returned_menu
                         and not self.actions.journal.has_pending() and not self.actions.expired()):
                     try:
-                        resume = recover(can_follow, lease, self.actions)
+                        exit_page = getattr(module, 'pending_exit_page', None) if own else None
+                        options = dict(exit_page=exit_page, pending=own) if exit_page else {}
+                        resume = recover(can_follow, lease, self.actions, **options)
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise

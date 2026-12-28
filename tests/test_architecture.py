@@ -17,8 +17,10 @@ CORE = {FLOW + '.' + name for name in (
     'actions', 'contracts', 'frame_gate', 'journal', 'journal_parse', 'ocr', 'template_match',
     'turn_rate', 'orchestrator',
 )} | {MODULES + '.' + name for name in SHARED}
-PAGES = ('src.look', 'src.preview', 'src.workshop_page', 'src.axis_page', 'src.gacha.page', 'src.route_editor_page')
-DATA = ('src.workshop', 'src.workshop_cloud', 'src.workshop_axis', 'src.task_registry')
+PAGES = ('src.look', 'src.preview', 'src.workshop_page', 'src.axis_page', 'src.axis_cells', 'src.axis_share',
+         'src.gacha.page', 'src.route_editor_page')
+DATA = ('src.workshop', 'src.workshop_cloud', 'src.workshop_axis', 'src.workshop_installed',
+        'src.axis_local', 'src.task_registry')
 FLOW_AND_READERS = (FLOW, 'src.estate_reader')
 
 

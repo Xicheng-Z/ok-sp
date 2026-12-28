@@ -1,5 +1,5 @@
 """咖啡工坊·速清空闲行程：每轮做满五杯就提前退出、领奖并重开，达到指定次数或不足 20 时退出。"""
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.modules import coffee_business, coffee_reward
 from src.daily_flow.modules.coffee import Player, first_gift, first_skip
@@ -16,12 +16,13 @@ REGEN = 2       # 从领奖前读数到点「跳过」只有几秒，与历练�
 
 def _same_balance(now, energy, spare):
     """没有花过行程。spare 时余额够付，核实之后可能又恢复一两点；变少或多出更多都不算。"""
-    return now is not None and energy <= now <= energy + (REGEN if spare else 0)
+    return (now is not None and now.cap == energy.cap
+            and 0 <= now.amount - energy.amount <= (REGEN if spare else 0))
 
 
 def skip_point(frame, task, hit, energy, *, spare=False):
     """spare：余额够付，但共享额度或预留不够，已决定不领。"""
-    if type(energy) is not int or not 0 <= energy < (301 if spare else coffee_reward.COST):
+    if energy is None or energy.amount < 0 or (not spare and energy.amount >= coffee_reward.COST):
         return None
     view = coffee_reward.result_view(frame, task, hit)
     if not view or view['layout'] not in ('two', 'three') or not _same_balance(coffee_reward.balance(frame, task), energy, spare):

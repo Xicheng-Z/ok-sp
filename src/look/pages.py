@@ -1,5 +1,6 @@
 """各页里点一下就换掉、冒出来的地方，配上过渡。这里只管什么时候动，怎么动在 melt 里。"""
 from difflib import SequenceMatcher
+from functools import partial
 
 from PySide6.QtCore import QEvent, QPoint, QRectF
 from PySide6.QtGui import QPainter
@@ -289,16 +290,16 @@ def wrap(page, name, change, *signals):
 
 def workshop(page):
     def results(change):
-        return melt([page.scroll, page.count], change)
+        # 卡片自己滑入，输入时只给页码和总数留过渡，避免每个字都截整页。
+        return melt([page.gallery.position, page.count], change)
 
-    wrap(page, 'filter', results, page.category.currentIndexChanged, page.search.textChanged, page.tag.textChanged)
-    wrap(page, 'rebuild', results, page.sort.currentIndexChanged)
-    wrap(page, 'working', lambda change: melt([page.info], change))
+    wrap(page, 'filter', results, page.search.textChanged)
+    wrap(page, 'rebuild', results, page.sort.picked)
 
 
 def built(lazy):
     page = lazy._page
-    if type(page).__name__ == 'Workshop' and 'rebuild' not in vars(page):
+    if type(page).__name__ == 'Workshop' and page.gallery and 'rebuild' not in vars(page):
         workshop(page)
     elif lazy.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
         axis(page)
@@ -318,9 +319,14 @@ def patches():
     from ok.ui.qt.shell.lazy_page import LazyPage
     from ok.ui.qt.shell.log_page import LogPage
     from ok.ui.qt.tasks.config_form import ConfigContentMixin
+    from src import axis_share, workshop_page
+    from src.look import axis_preview
+    from src.look.workshop import Gallery
     from src.overview import PendingPage
     view, viewer = lambda page: [page.view], lambda page: [page.view.parentWidget()]
     change = [
+        (axis_share, 'preview', lambda original: axis_preview.share),
+        (workshop_page, 'build_page', lambda original: partial(original, gallery=Gallery)),
         (ConfigContentMixin, '_ConfigContentMixin__apply_sub_config_visibility', unfolding(rows)),
         (LogPage, '_apply_filter', melting(view)), (LogPage, 'clear', melting(view)),
         (LogPage, 'toggle_pause', melting(lambda page: [page.view, page.pause_button])),

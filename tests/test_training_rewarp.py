@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from src.daily_flow.failure import Kind, known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_nav, training_run as tr
 from src.daily_flow.modules.training_vision import Scene
@@ -26,6 +27,7 @@ class ReturnToRewardTests(unittest.TestCase):
         self.map_after = self.travel
         self.state = self.listing
         self.time = 0
+        self.return_energy = 120
 
     def clock(self):
         self.time += .05
@@ -46,7 +48,7 @@ class ReturnToRewardTests(unittest.TestCase):
             'training_enter': Scene('battle'),
             'esc': Scene('menu', (440, 300)),
             'roam_entry': Scene('roam', (640, 220)),
-            'training_tab': Scene('prep', (440, 488), 120),
+            'training_tab': Scene('prep', (440, 488), self.return_energy),
             'training_prep': self.listing,
             'f': Scene('single', (1132, 762), 120, alternate=(1314, 611)),
             'training_confirm': Scene('result', (708, 988)),
@@ -91,10 +93,20 @@ class ReturnToRewardTests(unittest.TestCase):
         self.assertEqual(self.actions.count('training_travel'), 1)
         self.assertFalse(self.receipt.submitted)
 
+    def test_changed_return_energy_stops_before_second_travel_or_claim(self):
+        self.return_energy = 90
+        with self.assertRaisesRegex(RuntimeError, '战后回传时精力与入场基线不符') as stopped:
+            self.play()
+        self.assertEqual(known_cause(stopped.exception).kind, Kind.CONFLICT)
+        self.assertEqual(self.actions.count('training_travel'), 1)
+        self.assertNotIn('f', self.actions)
+        self.assertFalse(self.receipt.submitted)
+
     def test_landing_at_challenge_prompt_never_starts_again(self):
         self.landing = Scene('open_prompt')
-        with self.assertRaisesRegex(RuntimeError, '回传后'):
+        with self.assertRaisesRegex(RuntimeError, '回传后') as stopped:
             self.play()
+        self.assertEqual(known_cause(stopped.exception).kind, Kind.UNRECOGNIZED)
         self.assertEqual(self.actions.count('training_enter'), 1)
         self.assertNotIn('f', self.actions)
         self.assertFalse(self.receipt.submitted)

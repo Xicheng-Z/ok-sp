@@ -278,6 +278,16 @@ class Player:
         self.campaign_played = self.campaign_won = self.next_was_locked = False
         self.or_next = False    # 只知道是同价的两关之一：campaign_level 或它的后一关
 
+    def resume_after_pause(self, seconds):
+        if self.order:
+            self.order_until += seconds
+        if self.opening is not None:
+            self.opening += seconds
+        if self.unread:
+            self.unread = self.unread[0] + seconds, self.unread[1]
+        why, since = self.blocked
+        self.blocked = why, since + seconds
+
     def after_click(self, state, task):
         if state['page'] == 'list' and 'level' in state:
             level = self.level = state['level']

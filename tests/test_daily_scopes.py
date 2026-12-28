@@ -11,7 +11,7 @@ from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import format_results
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from tests.test_daily_flow import FakeModule
-from tests.test_pending_records import Fixture, daily_record
+from tests.test_pending_records import Fixture, daily_record, vine_record
 
 
 def plan(module, action, page, key):
@@ -367,6 +367,17 @@ class Daily(Fixture):
         self.assertIn('每日送礼', report.to_observation().headline)
         self.assertNotIn('其他项目已继续', report.to_observation().headline)
 
+    def test_shop_record_of_a_past_vine_game_does_not_mark_the_round(self):
+        raw = self.write('daily-pending-vine-shop.json', vine_record())
+        for items, status in ((), 'no_work'), ((self.free,), 'completed'):
+            report = DailyOrchestrator(self.task, items, self.gateway, lease_manager=self.leases).run()
+            self.assertEqual((report.overall_status, report.pending, report.locks), (status, False, {}))
+        self.assertEqual(self.free.calls, 1)
+        self.journal.for_module('gift').begin(GIFT)     # 别的记录照旧提醒
+        report = self.daily(self.free)
+        self.assertEqual(report.lock_note, '已锁定每日送礼，其他项目已继续执行')
+        self.assertEqual((self.dir / 'daily-pending-vine-shop.json').read_bytes(), raw)
+
     def test_overlay_can_only_close_once_and_cannot_cross_a_guard(self):
         journal = self.journal.for_module('mail')
         token = journal.begin(MAIL)
@@ -379,6 +390,169 @@ class Daily(Fixture):
             journal.reserve_overlay_close(token, 'mail')
         journal.confirm(token, '回执已核对')
         self.assertFalse(list_pending_records(self.journal))
+
+
+class EstateExit(Fixture):
+    def setUp(self):
+        super().setUp()
+        import numpy  # 在 load_task 临时替换模块前加载，避免重复初始化
+        from src.daily_flow.modules import estate, pc_ui
+        from src.estate import ESTATE, View
+        from tests.test_daily_flow_estate import FakeDriver, FakeExecutor, load_task
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.task, _ = load_task()
+        self.driver = FakeDriver()
+        self.task.executor = FakeExecutor(self.driver)
+        self.task.executor.feature_set = None
+        self.task.config = {'自动执行授权': True}
+        self.task.ocr = lambda **kw: []
+        self.gateway = ActionGateway(self.task, self.journal)
+        self.claim = Doubt(plan('estate', 'income', ESTATE, '当前可领取'), ESTATE, self.save)
+        self.claim.pending_exit_page = estate.EstateModule.pending_exit_page
+        self.later = FakeModule('mail', '邮件')
+        self.later.mode = 'mail'
+        self.pages = [ESTATE]
+        self.driver.clickable = self.driver.check
+        self.driver.send_reward_esc = self.back
+        self.enterContext(patch.object(estate, '_read_estate', new=lambda *_: (View(self.page), [], [])))
+        self.enterContext(patch.object(pc_ui, 'unique_hit', new=self.hit))
+
+    @property
+    def page(self):
+        return self.pages[min(len(self.driver.sent), len(self.pages)-1)]
+
+    def hit(self, frame, features, spec, *args, **kwargs):
+        marks = {'主界面': ('hud_h', 'hud_tab', 'hud_esc'), '主菜单': ('menu_anchor', 'pass_entry', 'mail_entry'),
+                 '弹窗': ('obtained', 'close_text')}
+        if spec.name.removeprefix('sp_auto_') in marks.get(self.page, ()):
+            return (100, 100)
+
+    def save(self, journal):
+        self.original = journal.path.read_bytes()
+
+    def back(self, guard):
+        guard()
+        self.driver.sent.append('Esc')
+
+    def run_daily(self, presses, continued=False):
+        report = DailyOrchestrator(self.task, [self.claim, self.later], self.gateway, lease_manager=self.leases,
+                                   propagate_exceptions=(AssertionError, AttributeError, TypeError, ImportError)).run()
+        self.assertEqual(self.driver.sent, ['Esc'] * presses)
+        self.assertEqual((self.claim.calls, self.later.calls), (1, int(continued)))
+        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(report.overall_status, 'uncertain')
+        self.assertEqual(report.round_stopped, not continued)
+        self.assertEqual(report.modules[1].status, ModuleStatus.COMPLETED if continued else ModuleStatus.PENDING)
+        return report
+
+    def test_home_keeps_claim_locked_and_reports_later_work(self):
+        self.pages += ['城中动向', '主菜单', '主界面']
+        report = self.run_daily(3, True)
+        self.assertTrue(report.returned_home)
+        self.assertEqual(self.tree(), {'daily-pending-estate.json': self.original})
+        for text in ('城市地产', '核对', '其他项目已继续'):
+            self.assertIn(text, report.to_observation().headline)
+
+    def test_title_confirmed_but_amount_unreadable(self):
+        from src.estate import View
+        from src.estate_run import RATE, REJECT
+        self.pages.append('主界面')
+        with patch('src.daily_flow.modules.estate._read_estate', new=lambda *_: (View(), [], [REJECT + RATE])):
+            self.run_daily(1, True)
+
+    def test_menu_with_entry_is_enough(self):
+        self.later.supports_menu = True
+        self.pages.append('主菜单')
+        self.assertTrue(self.run_daily(1, True).modules[0].returned_menu)
+
+    def test_three_escapes_without_change_stop(self):
+        self.assertFalse(self.run_daily(3).returned_home)
+        self.assertEqual(self.tree(), {'daily-pending-estate.json': self.original})
+
+    def test_unknown_stops_without_input(self):
+        self.pages = ['未知']
+        self.run_daily(0)
+
+    def test_loading_screen_after_a_press_is_waited_out(self):
+        self.pages += ['未知', '主菜单', '主界面']
+        left = [12]
+
+        def pause(_):
+            if len(self.driver.sent) == 1:
+                left[0] -= 1
+                if not left[0]:
+                    self.pages[1] = '城中动向'
+        self.task.sleep.side_effect = pause
+        self.assertTrue(self.run_daily(3, True).returned_home)
+        self.assertEqual(self.tree(), {'daily-pending-estate.json': self.original})
+
+    def test_unknown_page_after_a_press_never_gets_another_key(self):
+        self.pages.append('未知')
+        self.run_daily(1)
+
+    def test_reward_popup_after_a_press_stops(self):
+        self.pages.append('弹窗')
+        self.run_daily(1)
+
+    def test_reward_popup_over_estate_stops_without_input(self):
+        self.pages = ['弹窗']
+        with patch('src.daily_flow.modules.estate._read_estate', new=lambda *_: self.fail('弹窗挡住了地产')):
+            self.run_daily(0)
+
+    def test_mode_popup_is_never_auto_closed(self):
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', new=lambda _: True), \
+                patch.object(self.task, 'next_frame') as automatic:
+            self.run_daily(0)
+            automatic.assert_not_called()
+
+    def test_assist_report_over_estate_stops_without_input(self):
+        with patch('src.daily_flow.modules.estate_assist_ui.page', new=lambda *_: '协助报告'):
+            self.run_daily(0)
+
+    def test_manual_takeover_between_presses(self):
+        self.task.sleep.side_effect = lambda _: self.driver.sent and hard_stop('检测到手动操作键盘或鼠标')
+        self.run_daily(1)
+
+    def test_focus_lost_before_press(self):
+        from src.daily_flow.window_retry import blocked
+
+        def lose_focus(guard):
+            blocked('所选窗口不在前台，已停止输入。')
+            self.back(guard)
+        self.driver.send_reward_esc = lose_focus
+        self.run_daily(0)
+
+    def test_timeout_before_press(self):
+        def expire(guard):
+            self.gateway.deadline = 0
+            self.back(guard)
+        self.driver.send_reward_esc = expire
+        self.run_daily(0)
+
+    def test_record_changed_before_press(self):
+        def swap(guard):
+            self.write('daily-pending-estate.json', self.original + b' ')
+            self.back(guard)
+        self.driver.send_reward_esc = swap
+        self.run_daily(0)
+
+    def test_second_pending_stops_before_press(self):
+        def another(guard):
+            self.journal.for_module('gift').begin(GIFT)
+            self.back(guard)
+        self.driver.send_reward_esc = another
+        self.run_daily(0)
+        self.assertEqual(set(self.tree()), {'daily-pending-estate.json', 'daily-pending-gift.json'})
+
+    def test_halt_even_on_known_page(self):
+        self.claim.halt_on_failure = True
+        self.run_daily(0)
+        self.task.executor.next_frame.assert_not_called()
+
+    def test_child_session_stays_read_only(self):
+        self.driver.is_child_session = True
+        self.run_daily(0)
 
 
 class Estate(Fixture):

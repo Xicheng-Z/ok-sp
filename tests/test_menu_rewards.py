@@ -108,6 +108,30 @@ class MenuRun(unittest.TestCase):
         self.assertEqual(self.sent, ['rep_entry', 'rep_level', 'rep_claim', CLOSE, ESC])
         self.assertEqual(result.verified_actions, 1)
 
+    def test_locked_level_on_open_is_no_work(self):
+        locked = page(REPUTATION, payload=('locked', 38, 39))
+        result = self.play(ReputationModule, FIRST, locked, FIRST, keep=True)
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+        self.assertIn('没有可领的声望奖励', result.note)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(result.verified_actions, 0)
+        self.assertEqual(self.sent, ['rep_entry', ESC])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_locked_level_must_match_menu_level(self):
+        result = self.play(ReputationModule, FIRST, page(REPUTATION, payload=('locked', 37, 39)))
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.sent, ['rep_entry'])
+        self.assertTrue(self.journal.has_pending())
+
+    def test_locked_level_cannot_confirm_a_claim(self):
+        locked = page(REPUTATION, payload=('locked', 38, 39))
+        result = self.play(ReputationModule, FIRST, level(ready=True), GOT, locked)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.sent, ['rep_entry', 'rep_claim', CLOSE])
+        self.assertEqual(result.verified_actions, 0)
+        self.assertTrue(self.journal.has_pending())
+
     def test_wrong_selection_or_higher_level_stops(self):
         result = self.play(ReputationModule, FIRST, level(lower=39))
         self.assertEqual(self.sent, ['rep_entry'])
@@ -211,6 +235,20 @@ class MenuVision(unittest.TestCase):
         readers = {'reputation': ReputationModule, 'achievement': AchievementModule}
         read_page = readers[mode].page_reader(mode) if mode in readers else None
         return pc_ui.read_pc(self.frame, self.task, None, mode, read_page=read_page)
+
+    def test_menu_level_filters_moving_pattern_before_ocr(self):
+        self.marks.update(menu_anchor=True, events_entry=True, rep_entry=True)
+        crop = self.frame[168:257, 880:1040]
+        for brightness in (60, 100):
+            crop[:] = brightness
+            crop[10:75, 35:125] = 240
+            with patch.object(self.task, 'ocr', return_value=[box('43', 80, 44)]) as ocr:
+                self.assertEqual(self.read().payload, (43,))
+                digits = ocr.call_args.kwargs['frame']
+                self.assertEqual(digits.shape, crop.shape)
+                self.assertFalse(digits[:, :30].any())
+                self.assertGreater(digits[30, 80].min(), 200)
+                self.assertEqual(crop[0, 0, 0], brightness)
 
     def test_menu_requires_page_and_target(self):
         self.marks.update(menu_anchor=True, events_entry=True, rep_entry=True, right=(239, 518))
