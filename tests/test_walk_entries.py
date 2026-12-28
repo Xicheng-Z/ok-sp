@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
-from src.daily_flow import key_runtime, modules, turn_rate
+from src.daily_flow import key_runtime, modules, page_run, turn_rate
 from src.daily_flow.modules import bounty, marker_walk as mw, street_hunt as hunt, training_run as tr
 from src.daily_flow.modules.marker_vision import screen_bearing
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -284,9 +284,9 @@ class HotelTests(unittest.TestCase):
                 direct = target.removeprefix(prefix).split('.')[0]
                 self.assertNotIn(direct, blocked, f'{name}:{line} 引用了 {target}')
 
-        # 同一进程里可能已加载过旅馆和探索。清掉父包上的旧引用，再从头导入旅馆。
+        # 同一进程里可能已加载过旅馆、退页或探索。清掉旧引用，确保退页也重新导入。
         with patch.dict(sys.modules), patch.dict(vars(modules)):
-            for name in hotels | blocked:
+            for name in hotels | blocked | {'go_home'}:
                 vars(modules).pop(name, None)
                 sys.modules.pop(prefix+name, None)
             for name in blocked:
@@ -396,7 +396,8 @@ class Course(Road):
         run.journal.path = Path(__file__)
         run.frame = self.frame
         ring = lambda f: None if self.no_map else hunt.Ring(hunt.PLAIN)
-        with patch.object(bounty, 'monotonic', self.clock), patch.object(hunt, 'watching', lambda f: False), \
+        with patch.object(bounty, 'monotonic', self.clock), patch.object(page_run, 'monotonic', self.clock), \
+                patch.object(hunt, 'watching', lambda f: False), \
                 patch.object(hunt, 'read_ring', ring), patch.object(hunt, 'Ground', lambda: lambda f, t: self.at), \
                 patch.object(hunt, 'find_marker', lambda *a, **kw: self.mark), \
                 patch.object(hunt.street_map, 'read', lambda f: None), \
