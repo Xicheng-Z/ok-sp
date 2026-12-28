@@ -1,4 +1,4 @@
-"""旅馆按主控选牌，核对侦探的分数和其他队伍的原有选择。"""
+"""旅馆按主控选牌，核对各张分数表和其他队伍的原有选择。"""
 import random
 from types import SimpleNamespace
 import unittest
@@ -23,6 +23,24 @@ class HotelLeadTests(unittest.TestCase):
         names = catalog.CATALYSTS_BY_NAME.keys() | catalog.PRIVILEGE_BY_NAME.keys() | catalog.CURIOS_BY_NAME.keys()
         for lead, table in hotel_lead.SCORES.items():
             self.assertEqual(table.keys() - names, set(), lead)
+
+    def test_every_table_is_complete(self):
+        """每张表都要列全会改伤害的牌，漏掉的会被当成 0 分。"""
+        first = hotel_lead.SCORES[DETECTIVE].keys()
+        own = {card.name: card.exclusive_char for card in catalog.PRIVILEGE_CARDS if card.exclusive_char}
+        for lead, table in hotel_lead.SCORES.items():
+            with self.subTest(lead=lead):
+                missing = {name for name in first if own.get(name, lead) == lead} - table.keys()
+                self.assertLessEqual(missing, {'千层山', '射气泉', '浸水蓝'}, '只有这几种会落到 0 分')
+                self.assertEqual({name for name in table if own.get(name, lead) != lead}, set(), '不能给别人的专属牌打分')
+                self.assertTrue({name for name, char in own.items() if char == lead} <= table.keys(), '自己的专属牌要有分')
+
+    def test_each_lead_picks_what_its_combo_triggers(self):
+        """同一组催化剂，各人自动连招里打得最多的不一样，选的也不一样。"""
+        names = '寒水方', '斜长晶', '沸腾矾'
+        for lead, best in ((DETECTIVE, '寒水方'), ('alf', '斜长晶'), ('rex', '沸腾矾'), ('bentham', '沸腾矾')):
+            with self.subTest(lead=lead):
+                self.assertEqual(pick('催化剂', names, TeamState(lead, (lead,), 'hotel_slots', 1.)).matched_name, best)
 
     def test_other_characters_and_survival_only_score_zero(self):
         profile = strategy.build_profile(TEAM)
