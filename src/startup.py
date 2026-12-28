@@ -53,14 +53,17 @@ def _picture(path, done):
     face = gui.LOGFONT()
     face.lfFaceName, face.lfHeight = 'Microsoft YaHei UI', -18
     font = gui.CreateFontIndirect(face)
+    brush = gui.CreateSolidBrush(win32api.RGB(18, 41, 78))
     window = gui.WNDCLASS()
     window.hInstance = win32api.GetModuleHandle(None)
     window.lpszClassName = 'OkSpStarting'
-    window.hbrBackground = gui.CreateSolidBrush(win32api.RGB(18, 41, 78))
+    window.hbrBackground = brush  # 这里只记句柄，画刷要另外留着，不然窗口还没画它就没了
     window.lpfnWndProc = {c.WM_PAINT: paint}
     gui.RegisterClass(window)
     try:
-        x, y = (win32api.GetSystemMetrics(0) - 320) // 2, (win32api.GetSystemMetrics(1) - 96) // 2
+        # 放在右下角、任务栏上方，不挡屏幕中间
+        right, bottom = win32api.GetMonitorInfo(win32api.MonitorFromPoint((0, 0), c.MONITOR_DEFAULTTOPRIMARY))['Work'][2:]
+        x, y = right - 336, bottom - 112
         hwnd = gui.CreateWindowEx(c.WS_EX_NOACTIVATE | c.WS_EX_TOOLWINDOW | c.WS_EX_TOPMOST,
                                   window.lpszClassName, '', c.WS_POPUP | c.WS_DISABLED,
                                   x, y, 320, 96, 0, 0, window.hInstance, None)
