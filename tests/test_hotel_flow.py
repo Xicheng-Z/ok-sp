@@ -12,6 +12,7 @@ import numpy as np
 from src.daily_flow import stop_outcome
 from src.daily_flow.failure import known_cause
 from src.daily_flow.journal import ActionJournal
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules import go_home, hotel
 from src.daily_flow.modules.hotel_door import parse_progress
 from src.daily_flow.modules.hotel_progress import HotelProgress
@@ -71,6 +72,8 @@ class HotelFlowTests(unittest.TestCase):
             check_exit_policy=lambda: None, info_set=Mock(), log_info=self.logs.append,
         )
         self.info = task.info_set
+        if hasattr(self, 'ocr'):
+            task.ocr = self.ocr
         task.executor.trigger_tasks = [SimpleNamespace(config={'没开简化模式时自动打开': auto_simple})]
         if screenshot is not None:
             task.screenshot = screenshot
@@ -333,6 +336,24 @@ class HotelFlowTests(unittest.TestCase):
                                                  count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
                 self.assertEqual(actions, expected)
                 self.assertEqual(message, said or message)
+
+    def test_settlement_stops_on_first_picture_even_while_walking_or_reentering(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        class Box(np.ndarray):
+            def __getitem__(self, key):
+                return scene('box')[key] if key in (0, 1) or key == slice(1, None) else np.asarray(self)[key]
+        self.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        box = np.zeros((1080, 1920, 3), np.uint8).view(Box)
+        box[731:796, 970:1300] = 230
+        door = scene('door', (2, 12), 'I')
+        stuck = [door]*5 + [scene('lost', (2, 12), 'I')]*5
+        for before in ([], [door]*4, stuck, stuck+[scene('pause')]*4):
+            with self.subTest(frames=len(before)):
+                INTERRUPTIONS.clear()
+                with self.assertRaisesRegex(RuntimeError, '这是终止结算确认，未提交，请手动处理'):
+                    self.renew(before + [box] + [scene('paid')]*3)
+                self.assertEqual(len(self.taken), len(before)+1)
+                self.assertEqual(INTERRUPTIONS.hard_stop, hotel.hotel_special.MODALS['客房寻珍'])
 
     def test_a_level_that_does_not_open_is_said_at_once(self):
         message, actions = self.simulate([scene('lobby')]*900, count=1)
@@ -2099,16 +2120,39 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['w','combat','f'])
         self.assertIn('非免费', msg)
 
-    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None, team_scoring=False):
+    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None, team_scoring=False,
+                          settlement_at=None):
         now = [0.]
         clicks = []
         calls = [0]
         window = SimpleNamespace(hwnd=19)
         blank_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        checking = [False]
+
+        def settlement_visible():
+            return (settlement_at == 'before_click' and checking[0]
+                    or settlement_at == 'after_click' and 'hotel_刷新催化剂' in clicks)
+
+        def next_frame():
+            calls[0] += 1
+            if settlement_visible():
+                frame = blank_frame.copy()
+                frame[731:796, 970:1300] = 230  # 同一 #658 弹窗按钮几何，走真实识别。
+                return frame
+            return blank_frame
+
+        def click_client(label, pt, check):
+            checking[0] = True
+            try:
+                check()
+                clicks.append(label)
+            finally:
+                checking[0] = False
+
         task = SimpleNamespace(
             config={'旅馆智能选卡': True, '自动刷新三选一': True, '旅馆选牌策略': '伤害', '伤害类型偏向': '普攻'},
             executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
-            next_frame=lambda: (calls.__setitem__(0, calls[0] + 1), blank_frame)[1],
+            next_frame=next_frame,
             ocr=lambda **kw: (),
             sleep=lambda n: now.__setitem__(0, now[0] + n),
             check_exit_policy=lambda: None,
@@ -2136,7 +2180,7 @@ class HotelFlowTests(unittest.TestCase):
             size=(1920, 1080), hwnd_window=window, target=19, point=(0, 0),
             check=lambda: None,
             send_reward_esc=lambda check: None,
-            click_client=lambda label, pt, check: (check(), clicks.append(label)),
+            click_client=click_client,
             activity_keys=lambda ks, sec, check, release_when=None: clicks.append(f'key:{ks[0]}'),
         )
         def fake_cards_action(frame, t, **kw):
@@ -2167,8 +2211,12 @@ class HotelFlowTests(unittest.TestCase):
         verify_team = nullcontext() if team_scoring else patch.object(
             hotel.hotel_team.Team, 'read_bar', autospec=True,
             side_effect=lambda team, frame: team.update(recognized))
+        modal_reader = nullcontext() if settlement_at is None else patch.object(
+            hotel.hotel_special, '_read',
+            side_effect=lambda f, t, *box: ('客房寻珍',) if settlement_visible()
+            and box == hotel.hotel_special.MODAL_TITLE else ())
         with (
-            verify_team,
+            verify_team, modal_reader,
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
@@ -2183,7 +2231,13 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.hotel_refresh, 'ticket_balance', side_effect=lambda f, t: cur()[2]),
             patch.object(hotel.hotel_cards, 'cards_action', side_effect=fake_cards_action),
         ):
-            message = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
+            if settlement_at is None:
+                message = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
+            else:
+                message = hotel.hotel_special.MODALS['客房寻珍']
+                with self.assertRaisesRegex(RuntimeError, message):
+                    hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
+                self.assertEqual(INTERRUPTIONS.hard_stop, message)
         pending = json.loads(refresh_journal.path.read_text(encoding='utf-8')) if refresh_journal.path.exists() else None
         info = {call.args[0]: call.args[1] for call in task.info_set.call_args_list}
         report = stop_outcome.hotel_result('旅馆', message, info, run)
@@ -2235,6 +2289,21 @@ class HotelFlowTests(unittest.TestCase):
                 else:
                     self.assertEqual(clicks, ['hotel_刷新催化剂'])
                 self.assertIsNone(pending)
+
+    def test_settlement_hard_stops_paid_refresh_and_preserves_receipt(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        names = ('斜长晶', '寒水方', '振钴华')
+        for when in ('before_click', 'after_click'):
+            with self.subTest(when=when):
+                INTERRUPTIONS.clear()
+                def state(*_):
+                    return names, (20, 3, 3), 200, 'refresh'
+                _, clicks, pending, report, _ = self._run_refresh_case(state, settlement_at=when)
+                self.assertEqual(clicks, [] if when == 'before_click' else ['hotel_刷新催化剂'])
+                self.assertEqual(pending['module_id'], 'hotel_refresh')
+                self.assertIn('200 → 180', pending['expected_effect'])
+                self.assertIn('3 → 2', pending['expected_effect'])
+                self.assertTrue(report.pending)
 
     def test_refresh_before_click_rejects_count_or_balance_drift(self):
         old_names = ('斜长晶', '寒水方', '振钴华')

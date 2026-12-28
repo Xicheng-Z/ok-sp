@@ -55,6 +55,8 @@ class Play:
         self.dark = {'skill': 0., 'ultimate': 0., 'finish': 0.}  # 各自连续暗了多久
         self.calm = 0.        # 上一次被打断后打了多久
         self.timing = None
+        self.simple = False
+        self.unsettled = None  # 防御松手后，从什么时候起人不对或看不清
         self.counted = any(s.taps for s in axis.steps)
         self.fresh()
 
@@ -67,12 +69,17 @@ class Play:
         self.tries = 0
         step = self.track.step
         self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps))
-        self.tapping = False  # 这一下已经按下，松开才计数
+        self.down = False     # 普攻已经按下，松开才计数
         self.due = None
         self.unlit = False
         self.stray = 0.
         self.away = False     # 按完后画面消失过一阵
         self.cut = False      # 长按技能按到一半断线了
+
+    @property
+    def tapping(self):
+        """计次普攻的这一下已经按下，还没松开。"""
+        return self.down and self.track.step.taps > 0
 
     def reconnected(self):
         """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
@@ -87,7 +94,7 @@ class Play:
         del self.notes[:-20]
 
     def _go(self, to):
-        self.track.n = to
+        self.track.go(to, self.hits+self.down)  # 到点时还没松开的那一下，算在按下的那一格
         self.fresh()
 
     def _look(self, seen, gap):
@@ -147,10 +154,10 @@ class Play:
 
     def pause(self, now):
         """防御或断帧时停表，下一帧只补剩下的时间。"""
-        if self.tapping:
+        if self.down:
             # 发送器已经松键，恢复后不重按这一下。
             self.hits += 1
-            self.tapping = False
+            self.down = False
         if self.started is not None:
             self.spent = now-self.started
         if self.track.step.seconds:
@@ -160,6 +167,26 @@ class Play:
         self.started = self.due = None
         self.calm = 0.
 
+    def settled(self, seen, now):
+        """防御后场上的人不对或看不清：先不出手，这段不算进这一步。满 STRAY 秒才往下走，人不对就从切人那一步重来。"""
+        if self.unsettled is None:
+            self.unsettled = now
+        if now-self.unsettled+1e-7 < STRAY:
+            return False
+        if seen.slot is not None:
+            self._go(self.axis.entry(self.track.n))
+        return True
+
+    def defended(self):
+        self.unsettled = None
+        to = self.track.restart(self.hits)
+        if to is not None:
+            self._go(to)
+        elif self.track.step.taps:
+            # 防御已隔开两次按键，恢复时直接点下一下。
+            step = self.track.step
+            self.spent = step.seconds*(self.hits/step.taps)
+
     def reached(self, event):
         """只按已经发出的动作推进进度。空键表示这一格到点了。"""
         if not event.key:
@@ -168,10 +195,12 @@ class Play:
         elif event.key == 'left':
             if event.down:
                 self.tapped = event.at
-                self.tapping = bool(self.track.step.taps)
-            elif self.tapping:
+                step = self.track.step
+                # 经典模式的自动连点也逐下计数。简化模式按住时看不出打了几下。
+                self.down = step.taps > 0 or step.kind == 'attack' and not self.simple
+            elif self.down:
                 self.hits += 1
-                self.tapping = False
+                self.down = False
         elif event.down:
             self.sent = True
             if self.pressed is None:
@@ -179,6 +208,7 @@ class Play:
 
     def plan(self, seen, now, simple, lag=0.):
         """每帧重排接下来半秒。换人后等新图，没亮的技能、圆盘和红圈都不预判。"""
+        self.simple = simple
         move = self.next(seen, now, lag)
         n = self.track.n
         at, limit = now, now+.5

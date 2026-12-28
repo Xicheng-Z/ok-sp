@@ -3,10 +3,13 @@ import re
 
 from src.daily_flow.modules.hotel_door import objective, whole
 from src.daily_flow.key_vision import button_key, f_prompt
+from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.ocr import blank_hint
+from src.daily_flow.window_retry import hard_stop
 
 MODAL_TITLE = (466, 262, 626, 326)
+SETTLE_ROW = 762  # 「客房寻珍」里「取消」「确认」那一行
 _MODAL_WORDS = re.compile('[\u4e00-\u9fff]{2}')  # 选牌时这里是第一张牌的图案，「火欧珀」的三角形会被认成 A
 BATTLE_TITLE = (815, 207, 1104, 279)
 SUMMARY_TITLE = (835, 29, 1078, 86)
@@ -26,6 +29,14 @@ MODALS = {
 }
 ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
 HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
+
+
+def check_settlement(frame, task):
+    """走门和战斗也逐帧检查。先看两个按钮的底色，避免每帧都读字。"""
+    if (getattr(frame, 'shape', ())[:2] == (1080, 1920) and callable(getattr(task, 'ocr', None))
+            and dialog_buttons(frame, SETTLE_ROW) and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍'):
+        # 一键日常也在这里停，不再尝试退回大世界。
+        raise hard_stop(MODALS['客房寻珍'])
 
 
 def stop_reason(frame, task) -> str | None:
