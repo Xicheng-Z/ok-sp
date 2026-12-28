@@ -38,6 +38,7 @@ AREAS = {
     'pass_track_tab': (760, 25, 836, 102),
     'pass_track_claim': (1314, 950, 1498, 1025),
     'pass_tasks_claim': (1314, 950, 1498, 1025),
+    'pass_reward_confirm': (1040, 960, 1215, 995),
 }
 FULL = ('events_entry', 'sign_entry', 'calendar_entry', 'mail_entry', 'signin_claim',
         'mail_claim', 'reward_close_overlay', 'calendar_claim', 'mail_all')

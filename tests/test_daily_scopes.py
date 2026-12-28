@@ -11,7 +11,7 @@ from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import format_results
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from tests.test_daily_flow import FakeModule
-from tests.test_pending_records import Fixture, daily_record
+from tests.test_pending_records import Fixture, daily_record, vine_record
 
 
 def plan(module, action, page, key):
@@ -366,6 +366,17 @@ class Daily(Fixture):
         report = self.daily()
         self.assertIn('每日送礼', report.to_observation().headline)
         self.assertNotIn('其他项目已继续', report.to_observation().headline)
+
+    def test_shop_record_of_a_past_vine_game_does_not_mark_the_round(self):
+        raw = self.write('daily-pending-vine-shop.json', vine_record())
+        for items, status in ((), 'no_work'), ((self.free,), 'completed'):
+            report = DailyOrchestrator(self.task, items, self.gateway, lease_manager=self.leases).run()
+            self.assertEqual((report.overall_status, report.pending, report.locks), (status, False, {}))
+        self.assertEqual(self.free.calls, 1)
+        self.journal.for_module('gift').begin(GIFT)     # 别的记录照旧提醒
+        report = self.daily(self.free)
+        self.assertEqual(report.lock_note, '已锁定每日送礼，其他项目已继续执行')
+        self.assertEqual((self.dir / 'daily-pending-vine-shop.json').read_bytes(), raw)
 
     def test_overlay_can_only_close_once_and_cannot_cross_a_guard(self):
         journal = self.journal.for_module('mail')

@@ -7,13 +7,24 @@ from tempfile import TemporaryDirectory
 
 
 def selected(store):
-    # Store.using 在没有选择时默认取第一条。空记录表示首次安装后还没选用。
+    """工坊副本只能明确选用；旧的本地轴仍可按名字顺序默认选中。"""
     try:
-        if (store.folder / store.USING).stat().st_size == 0:
-            return ''
+        choice = (store.folder / store.USING).read_text('utf-8').strip()
     except FileNotFoundError:
-        pass
-    return store.using()
+        choice = None
+    if choice == '':  # 首次安装留下的空记录表示还没选用
+        return ''
+    names = store.names()
+    if choice in names:
+        return choice
+    # 选用的文件可能已经删除。不能把排序靠前但没选过的工坊副本交给任务。
+    for name in names:
+        try:
+            if not identity(store.folder / (name + '.axis')):
+                return name
+        except OSError:
+            continue  # 文件消失或不可读时，不猜测它是不是工坊副本
+    return ''
 
 
 def identity(path):

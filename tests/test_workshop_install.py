@@ -64,6 +64,44 @@ class Installs(Local):
         self.store.use(name)
         self.assertEqual(axis_local.selected(self.store), name)
 
+    def test_deleting_selected_axis_does_not_activate_a_workshop_copy(self):
+        for schema, seconds in ((1, 1.5), (2, .17)):
+            with self.subTest(schema=schema):
+                self.store = axis.Store(self.root / str(schema) / 'axes')
+                self.store.save(replace(AXIS, name='Local'))
+                self.store.use('Local')
+                found = replace(AXIS, name='A-workshop', opening=(),
+                                loop=(axis.Step('switch', 1), axis.Step('attack', seconds=seconds)))
+                content = wa.export(found)
+                self.assertEqual(json.loads(content)['schema'], schema)
+                self.publish(content, schema=schema)
+                self.item = cloud.parse(self.row)
+                name, local_id = self.install()
+                self.assertEqual(axis_local.selected(self.store), 'Local')
+
+                self.store.delete('Local')
+                reopened = axis.Store(self.store.folder)
+                self.assertEqual(axis_local.selected(reopened), '')
+                self.assertEqual(self.install(), (name, local_id))
+                self.assertEqual(axis_local.selected(reopened), '')
+                self.assertEqual(reopened.load(name), found)
+                reopened.use(name)
+                self.assertEqual(axis_local.selected(reopened), name)
+
+    def test_implicit_choice_still_finds_a_regular_local_axis(self):
+        self.publish(wa.export(replace(AXIS, name='A-workshop')))
+        self.item = cloud.parse(self.row)
+        self.store.save(replace(AXIS, name='Local'))
+        self.store.use('Local')
+        self.install()
+        self.store.save(replace(AXIS, name='Z-local'))
+        self.store.delete('Local')
+        self.assertEqual(axis_local.selected(self.store), 'Z-local')
+        (self.store.folder / self.store.USING).unlink()
+        self.assertEqual(axis_local.selected(self.store), 'Z-local')
+        self.store.use('')
+        self.assertEqual(axis_local.selected(self.store), '')
+
     def test_same_title_other_service_and_new_version_are_separate(self):
         mine = replace(AXIS, opening=())
         self.store.save(mine)
