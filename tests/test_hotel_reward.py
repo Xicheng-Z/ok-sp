@@ -87,6 +87,13 @@ class ClaimOnceTests(TestCase):
         self.assertEqual(len(self.pressed), 1)
         self.assertTrue(self.journal.has_pending())
 
+    def test_settlement_during_claim_keeps_the_reason_and_record(self):
+        reason = special.MODALS['客房寻珍']
+        self.native.click_client.side_effect = RuntimeError(reason)
+        with self.assertRaisesRegex(RuntimeError, reason):
+            self.claim(*[offer()]*4)
+        self.assertTrue(self.journal.has_pending())
+
     def test_receipt_confirms_even_if_the_deduction_was_missed(self):
         """奖励页盖住了余额，读不到；或者只读错过一次、几次读到的都不一样，后来又读对了。"""
         for after in ([GOT, GOT], [energy(59), GOT, GOT], [energy(59), energy(58), energy(59), GOT, GOT],
@@ -345,7 +352,7 @@ class RoundTests(TestCase):
              patch.object(special, 'reward_interact_action', side_effect=chest), \
              patch.object(special, 'reward_hud_visible', side_effect=lambda f, *a: f[0] in ('chest', 'seen')), \
              patch.object(special, 'pause_quit_action', side_effect=lambda f, *a: f[0] == 'pause' and ('退出战斗', (210, 987))), \
-             patch.object(special, 'quit_confirm_action', side_effect=lambda f, *a: f[0] == 'confirm' and ('确认', (1130, 760))), \
+             patch.object(special, 'quit_confirm_action', new=self.confirm), \
              patch.object(special, 'abort_summary_exit', side_effect=lambda f, *a: f[0] == 'ended' and special.ABORT_EXIT), \
              patch.object(hotel.hotel_reward, 'popup', side_effect=lambda f, *a: f[0] == 'popup'), \
              patch.object(hotel.hotel_reward, 'claim_once', self.claims), \
@@ -353,6 +360,18 @@ class RoundTests(TestCase):
             result = case.simulate(scenes, config=config, battle_result=battle)
             self.info = case.info
             return result
+
+    def confirm(self, frame, task):
+        if frame[0] == 'confirm':
+            return '确认', (1130, 760)
+
+    def test_quit_confirmation_disappears_during_hover(self):
+        shown = iter((True,))
+        self.confirm = lambda f, t: ('确认', (1130, 760)) if f[0] == 'confirm' and next(shown, False) else None
+        message, actions = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1),
+                                      *self.QUIT])
+        self.assertIn('四层速刷完成', message)
+        self.assertNotIn('hotel_确认退出战斗', actions)
 
     def test_elite_claim_and_confirmed_exit_is_one_round(self):
         message, actions = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1), *self.QUIT])

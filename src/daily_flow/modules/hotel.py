@@ -178,6 +178,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if (task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('旅馆任务窗口发生变化')
+        if speedrun_state != 'quit_sent' or speedrun_confirmed:  # 只有四层速刷刚点了「退出战斗」，才等着确认它
+            hotel_special.check_settlement(frame, task)
         def hit(key,x,y,r,b,threshold=.90):
             spec = Feature('sp_auto_'+key, (x/1920,y/1080,r/1920,b/1080))
             return unique_hit(frame,features,spec,threshold)
@@ -1041,7 +1043,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if not speedrun_confirmed:
                     conf = hotel_special.quit_confirm_action(frame, task)
                     if conf and now - speedrun_last_action >= .6:
-                        native.click_client('hotel_确认退出战斗', conf[1], guard)
+                        def before_confirm():
+                            guard()
+                            if getattr(native, 'point', None) is not None:
+                                fresh, _ = sample()
+                                if hotel_special.quit_confirm_action(fresh, task) != conf:
+                                    raise _ChangedBeforeClick
+                                guard()
+                        try:
+                            native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
+                        except _ChangedBeforeClick:
+                            continue
                         speedrun_confirmed = True
                         speedrun_last_action = now
                         task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
