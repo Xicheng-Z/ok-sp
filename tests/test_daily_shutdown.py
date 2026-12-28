@@ -52,11 +52,95 @@ class DailyStartupTests(TestCase):
         )
         self.assertEqual([pid for pid, _ in killed], [10])
 
+    def _standalone_shutdown(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from ok import og
+        from src import windows
+        from src.config import GAME_CLASS, GAME_EXE
+        from src.daily_shutdown import SWITCH, capture_daily_game
+
+        folder = Path(self.enterContext(TemporaryDirectory())) / 'TapTap' / 'Silver Palace'
+        game = folder / 'SilverPalace' / 'Binaries' / 'Win64' / GAME_EXE
+        game.parent.mkdir(parents=True)
+        game.touch()
+        self.assertFalse(game_start._launcher_root_from_game(str(game)))
+        window = NS(hwnd=42)
+        self.enterContext(patch.object(og, 'device_manager', NS(hwnd_window=window)))
+        self.enterContext(patch.object(windows.win32gui, 'IsWindow', return_value=True))
+        self.enterContext(patch.object(windows.win32gui, 'GetWindowText', return_value='SilverPalace '))
+        self.enterContext(patch.object(windows.win32gui, 'GetClassName', return_value=GAME_CLASS))
+        self.enterContext(patch.object(windows.win32process, 'GetWindowThreadProcessId', return_value=(1, 123)))
+        self.enterContext(patch.object(game_start, '_default_session_of', return_value=1))
+        process = self.enterContext(patch('psutil.Process')).return_value
+        process.exe.return_value = str(game)
+        process.create_time.return_value = 100.0
+        current = NS(enabled=True, start_time=object())
+        app = NS(global_config=NS(get_config=lambda key: {SWITCH: True}),
+                 executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
+        return app, window, process, capture_daily_game(app)
+
+    def test_bound_game_without_native_launcher_only_closes_game(self):
+        from src import windows
+        from src.daily_shutdown import shutdown_bound_game
+
+        app, _, process, bound = self._standalone_shutdown()
+        self.assertIsNotNone(bound)
+        # 原来的启动器收尾与日常检查点仍要求核实安装归属。
+        self.assertIsNone(windows._capture_bound_game_info())
+        with patch('src.daily_shutdown.kill_official_launchers') as launcher, patch(
+            'ok.core.events.communicate.quit.emit'
+        ) as quit:
+            for enabled in (False, True):
+                with self.subTest(close_launcher=enabled), patch(
+                    'src.daily_shutdown.close_launcher_enabled', return_value=enabled
+                ):
+                    shutdown_bound_game(app, bound)
+                    process.kill.assert_called_once_with()
+                    process.wait.assert_called_once_with(timeout=5)
+                    quit.assert_called_once_with()
+                    launcher.assert_not_called()
+                    process.reset_mock()
+                    quit.reset_mock()
+
+    def test_standalone_game_rejects_replaced_hwnd_or_foreign_session_or_exe(self):
+        from src.daily_shutdown import capture_daily_game, shutdown_bound_game
+
+        app, window, process, bound = self._standalone_shutdown()
+        self.assertIsNotNone(bound)
+        with patch('src.daily_shutdown.kill_official_launchers') as launcher, patch(
+            'ok.core.events.communicate.quit.emit'
+        ) as quit:
+            window.hwnd += 1  # 即便 PID、创建时间没变，另一扇窗口也不属于本轮。
+            shutdown_bound_game(app, bound)
+            process.kill.assert_not_called()
+            launcher.assert_not_called()
+            quit.assert_not_called()
+        window.hwnd -= 1
+        with patch.object(game_start, '_default_session_of', side_effect=[2, 1]):
+            self.assertIsNone(capture_daily_game(app))
+        with patch('win32gui.GetClassName', return_value='OtherWindow'):
+            self.assertIsNone(capture_daily_game(app))
+        with patch('win32gui.GetWindowText', return_value='Other Title'):
+            self.assertIsNone(capture_daily_game(app))
+        process.exe.return_value = r'D:\Unrelated\App.exe'
+        self.assertIsNone(capture_daily_game(app))
+
+    def test_only_launcher_cleanup_requires_matching_root(self):
+        from src.daily_shutdown import _still_current
+
+        current = NS(enabled=True, start_time=object())
+        app = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
+        bound = dict(_bound(), hwnd=42)
+        with patch('src.daily_shutdown.capture_daily_game', return_value=dict(bound, launcher_root='')):
+            self.assertTrue(_still_current(app, bound))
+            self.assertFalse(_still_current(app, bound, check_launcher=True))
+
     def test_order_and_incomplete_or_changed_game(self):
         current = NS(enabled=True, start_time=object())
         og = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
         events = []
-        bound = dict(pid=123, create_time=100.0)
+        bound = dict(_bound(pid=123, ctime=100.0), hwnd=42)
         report = DailyReport.create().finish('completed')
         report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED))
         with patch('src.daily_shutdown.capture_daily_game', return_value=bound) as capture, patch(
@@ -94,22 +178,23 @@ class DailyStartupTests(TestCase):
         current = NS(enabled=True, start_time=object())
         executor = NS(current_task=current, onetime_tasks=[current], exit_event=Event())
         og = NS(executor=executor)
-        with patch('src.daily_shutdown.capture_daily_game', return_value={'pid': 7}):
-            self.assertTrue(_still_current(og, {'pid': 7}))
+        bound = dict(_bound(), hwnd=42)
+        with patch('src.daily_shutdown.capture_daily_game', return_value=bound):
+            self.assertTrue(_still_current(og, bound))
             executor.onetime_tasks.append(NS(enabled=True))
-            self.assertFalse(_still_current(og, {'pid': 7}))
+            self.assertFalse(_still_current(og, bound))
             executor.onetime_tasks.pop()
             current.enabled = False
-            self.assertFalse(_still_current(og, {'pid': 7}))
+            self.assertFalse(_still_current(og, bound))
             current.enabled = True
             current.paused = True
-            self.assertFalse(_still_current(og, {'pid': 7}))
+            self.assertFalse(_still_current(og, bound))
             current.paused = False
             executor.paused = True
-            self.assertFalse(_still_current(og, {'pid': 7}))
+            self.assertFalse(_still_current(og, bound))
             executor.paused = False
             executor.exit_event.set()
-            self.assertFalse(_still_current(og, {'pid': 7}))
+            self.assertFalse(_still_current(og, bound))
 
     def test_final_incomplete_modules_keep_game_and_launcher(self):
         report = DailyReport.create().finish('completed')
@@ -141,7 +226,7 @@ class DailyStartupTests(TestCase):
     def test_f10_short_press_during_launcher_cleanup_never_closes_game(self):
         current = NS(enabled=True, start_time=object())
         og = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
-        bound = dict(pid=123, create_time=100.0)
+        bound = dict(_bound(pid=123, ctime=100.0), hwnd=42)
         report = DailyReport.create().finish('completed')
         report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED))
         with patch('src.daily_shutdown.capture_daily_game', return_value=bound), patch(
@@ -162,7 +247,7 @@ class DailyStartupTests(TestCase):
     def test_f10_seen_inside_launcher_callback_remains_cancelled(self):
         current = NS(enabled=True, start_time=object())
         og = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
-        bound = dict(pid=123, create_time=100.0)
+        bound = dict(_bound(pid=123, ctime=100.0), hwnd=42)
         report = DailyReport.create().finish('completed')
         report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED))
         checked = []
@@ -189,7 +274,7 @@ class DailyStartupTests(TestCase):
     def test_f10_already_held_never_closes_game(self):
         current = NS(enabled=True, start_time=object())
         og = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
-        bound = dict(pid=123, create_time=100.0)
+        bound = dict(_bound(pid=123, ctime=100.0), hwnd=42)
         report = DailyReport.create().finish('completed')
         report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED))
         self.key_state.return_value = 0x8000

@@ -14,7 +14,7 @@ def capture_daily_game(og):
         config = getattr(og, 'global_config', None)
         if config is not None and config.get_config('高级').get(SWITCH) is True:
             from src.windows import _capture_bound_game_info
-            return _capture_bound_game_info()
+            return _capture_bound_game_info(require_launcher_root=False)
     except Exception:
         logger.exception('一键日常无法绑定游戏，跳过自动退出')
     return None
@@ -30,7 +30,7 @@ def finish_daily(og, bound, report):
     shutdown_bound_game(og, bound)
 
 
-def _still_current(og, bound):
+def _still_current(og, bound, *, check_launcher=False):
     from src.start_queue import onetime_tasks
     executor = getattr(og, 'executor', None)
     if executor is None or executor.exit_event.is_set():
@@ -46,7 +46,12 @@ def _still_current(og, bound):
         return False
     if take_f10(current) or f10_down():
         return False
-    if capture_daily_game(og) != bound:
+    current_game = capture_daily_game(og)
+    if not current_game or any(key not in bound or bound[key] != current_game.get(key)
+                               for key in ('hwnd', 'pid', 'create_time', 'session_id', 'game_path')):
+        return False
+    if check_launcher and (not bound.get('launcher_root')
+                           or current_game.get('launcher_root') != bound['launcher_root']):
         return False
     # 窗口身份核验期间也可能按下 F10；复用常驻任务记录的本轮短按。
     return active() and not (take_f10(current) or f10_down())
@@ -63,13 +68,13 @@ def shutdown_bound_game(og, bound):
         started = getattr(current, 'start_time', None)
         stopped = False
 
-        def cancelled():
+        def cancelled(*, check_launcher=False):
             nonlocal stopped
             # take_f10 会取走短按记录，一旦读到取消，本轮余下所有关闭操作都不得继续。
             stopped = (stopped or getattr(og, 'executor', None) is not executor
                        or getattr(executor, 'current_task', None) is not current
                        or getattr(current, 'start_time', None) is not started
-                       or not _still_current(og, bound))
+                       or not _still_current(og, bound, check_launcher=check_launcher))
             return stopped
 
         if cancelled():
@@ -78,16 +83,16 @@ def shutdown_bound_game(og, bound):
         game = psutil.Process(bound['pid'])
         if game.create_time() != bound['create_time']:
             return
-        if close_launcher_enabled(og):
+        if bound.get('launcher_root') and close_launcher_enabled(og):
             # 助手通过 startfile 拉起的官方启动器也属于本轮。仍需路径、会话、创建时间核验。
             for attempt in range(2):
-                if cancelled():
+                if cancelled(check_launcher=True):
                     return
                 if not close_launcher_enabled(og):
                     break
                 killed = kill_official_launchers(
                     bound_game=bound, include_started=True,
-                    cancelled=lambda: cancelled() or not close_launcher_enabled(og))
+                    cancelled=lambda: cancelled(check_launcher=True) or not close_launcher_enabled(og))
                 logger.info('一键日常退出前清理启动器，第 %s 次结束 %s', attempt + 1, killed)
                 if cancelled():
                     return

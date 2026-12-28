@@ -737,11 +737,11 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             lock.unlock()
 
 
-def _capture_bound_game_info():
-    """读取当前绑定游戏窗口的进程、创建时间、会话和安装根目录；子会话或归属不明返回 None。"""
+def _capture_bound_game_info(*, require_launcher_root=True):
+    """核验宿主绑定的游戏窗口与进程；仅启动器清理和检查点必须有独立启动器目录。"""
     from ok import og
-    from src.config import child_selected
-    from src.game_start import _default_session_of, _launcher_root_from_game, _valid_session_id
+    from src.config import child_selected, game_window
+    from src.game_start import _default_session_of, _launcher_root_from_game, _valid_create_time, _valid_session_id
 
     dm = getattr(og, 'device_manager', None)
     if dm is None:
@@ -757,14 +757,20 @@ def _capture_bound_game_info():
         proc = psutil.Process(pid)
         exe_path = proc.exe() or ''
         create_time = proc.create_time()
+        target = (hwnd, win32gui.GetWindowText(hwnd), os.path.basename(exe_path), exe_path)
+        if (pid == os.getpid() or not os.path.isabs(exe_path) or not _valid_create_time(create_time)
+                or not game_window([target], win32gui.GetClassName, allow_missing=True)):
+            return None
     except (psutil.Error, OSError, ValueError, pywintypes.error):
         return None
     launcher_root = _launcher_root_from_game(exe_path)
     session_id = _default_session_of(pid)
     host_session = _default_session_of(os.getpid())
-    if not launcher_root or not _valid_session_id(session_id) or session_id != host_session:
+    if (not _valid_session_id(session_id) or session_id != host_session
+            or (require_launcher_root and not launcher_root)):
         return None
     return {
+        'hwnd': hwnd,
         'pid': pid,
         'create_time': create_time,
         'session_id': session_id,
