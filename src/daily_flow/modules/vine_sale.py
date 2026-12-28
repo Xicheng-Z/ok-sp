@@ -19,10 +19,16 @@ class Sale:
     point: tuple[int,int]
     refund: int
 
+    def matches(self, other):
+        # 悬停或缩放会让「出售」按钮的 OCR 框中心略移；同弹层复核允许小幅抖动，且退款必须一致。
+        return (isinstance(other, Sale) and self.refund == other.refund
+                and abs(self.point[0] - other.point[0]) <= 8
+                and abs(self.point[1] - other.point[1]) <= 6)
+
 
 def _core(text):
-    # 货架上的「普通」不是效果，成长卡的实时数字也会变。
-    text = text.removeprefix('普通').replace('×', 'x')
+    # 货架上的稀有度前缀不是效果，成长卡的实时数字也会变。
+    text = re.sub(r'^(?:普通|罕见|稀有|至高)', '', text).replace('×', 'x')
     return re.sub(r'\d|[^\w\u4e00-\u9fff]', '', re.split(r'(?:宿命|恐惧|狡猾|愉悦|怵悦)[:：]', text)[0])
 
 
@@ -59,7 +65,7 @@ def read_sale(frame, task, row, card, held, expected):
     if market.sale_status({'desc':desc}) is False or not same_description(desc,card,held):
         return None
     digits = ''.join(_read(frame,task,cx-84,cy-14,cx-52,cy+14))
-    if digits not in (str(expected),'+'+str(expected)):
+    if not re.fullmatch(rf'\+?{re.escape(str(expected))}[|｜]?', digits):
         return None
     return Sale((cx,cy),expected)
 
@@ -161,7 +167,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
         check_input()
         if getattr(native,'point',None) is None:
             return
-        if proposal(*sample()) != proposed:
+        if not proposed.matches(proposal(*sample())):
             if token:
                 raise RuntimeError('出售目标最后复核不符，未出售')
             raise _SaleChanged
@@ -174,7 +180,8 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
         proposed = None
         for frame, hit, _ in shop_frames(task, sample, 3):
             current = proposal(frame, hit)
-            if current is not None and current == proposed:
+            if current is not None and current.matches(proposed):
+                proposed = current
                 break
             proposed = current
         else:
@@ -198,7 +205,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
                     journal.confirm(token, plan.expected_effect)
                     return before+refund
                 same = (same and inventory == stock_before and balance == before
-                        and read_sale(frame, task, row, card, held, refund) == proposed)
+                        and proposed.matches(read_sale(frame, task, row, card, held, refund)))
                 if same and long_enough:
                     check()
                     journal.confirm(token, '出售未生效，出售弹层、库存和秘密线索未变')

@@ -30,6 +30,8 @@ def load_entry():
         'ok.ui.qt.kit': SimpleNamespace(icon=lambda name: name),
         'ok.task.exceptions': SimpleNamespace(TaskDisabledException=TaskDisabledException),
     }
+    # patch.dict 结束时会移走这期间新导入的模块，而 numpy 不能在同一进程里再加载一次，所以先导入好。
+    import src.daily_flow.modules.combat  # noqa: F401
     with patch.dict('sys.modules', doubles) as modules:
         modules.pop('src.tasks.BaseSPTask', None)
         spec.loader.exec_module(module)
