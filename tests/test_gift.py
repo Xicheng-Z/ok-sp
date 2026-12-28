@@ -393,10 +393,11 @@ class GiftRunTests(unittest.TestCase):
                         self.assertEqual(run.native.activity_keys.call_count, 2)
                 self.assertEqual(run.native.option_scroll.call_count, min(needed or 0, 8))
 
-    def teleport(self, world_at, talk_at=None, resumed_at=None, selectable=True, across=False, options=()):
+    def teleport(self, world_at, talk_at=None, resumed_at=None, selectable=True, across=False, options=(), away=()):
         """先闪过大世界，再加载到 world_at 秒。每张新画面用时四分之一秒。
 
-        across：人在沙盘对面，往左前走半秒后才读到「对话」；options 是传送后读到的别的选项。"""
+        across：人在沙盘对面，往左前走半秒后才读到「对话」；options 是传送后读到的别的选项；
+        away 是又离开大世界的几段时间，也可以写成走到哪一段时离开。"""
         run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings({}))
         seconds, sway = 0, cycle((0, 11))
 
@@ -414,16 +415,21 @@ class GiftRunTests(unittest.TestCase):
             nonlocal seconds, talk_at
             if keys == ('w', 'a') and across:
                 talk_at = seconds+.5
+            if keys in away:
+                gone.append((seconds+.4, seconds+90))
             end = seconds+duration
             while release_when and seconds < end and not release_when():
                 seconds += .05
 
-        run.native.activity_keys.side_effect = press
+        run.looked = []  # 等满以后看旁边选项的那几张画面
+        gone = [part for part in away if type(part[0]) is not str]
+        run.native.activity_keys.side_effect = run.native.run.side_effect = press
         run.frame, run.click, run.open_companions = frame, Mock(), Mock()
-        run.task.in_world = lambda frame, mode: frame < 2 or frame >= world_at
+        run.task.in_world = lambda frame, mode: (frame < 2 or frame >= world_at) and not any(a <= frame < b for a, b in gone)
         with patch.object(gift, 'monotonic', lambda: seconds), \
                 patch.multiple(ui, prompt=lambda *_: (1130, 644), find=find, row_selected=lambda *_: selectable,
-                               read=lambda *_: [(text, (1070, 524)) for text in options], gift_page=lambda *_: '送礼页'):
+                               read=lambda frame, *_: run.looked.append(frame) or [(text, (1070, 524)) for text in options],
+                               gift_page=lambda *_: '送礼页'):
             try:
                 result = run.visit('甲')
             except RuntimeError as error:
@@ -448,7 +454,29 @@ class GiftRunTests(unittest.TestCase):
             run.native.option_scroll.assert_not_called()
 
     def moves(self, run):
-        return [call.args[:2] for call in run.native.activity_keys.call_args_list]
+        return [call.args[:2] for name, *_, call in ((call[0], call) for call in run.native.mock_calls)
+                if name in ('run', 'activity_keys')]
+
+    def test_does_not_walk_off_the_world_page(self):
+        """等满 10 秒后刚好又读盘：没有选项不算人不在，回到大世界再等一次。"""
+        _, run, _ = self.teleport(5)
+        away = [(run.looked[0], run.looked[0]+5)]
+        result, run, seconds = self.teleport(5, away=away)
+        self.assertIsNone(result)
+        self.assertEqual(self.moves(run), [(('w', 'd'), 1.2), (('w', 'a'), 2.)])
+        self.assertGreater(seconds, 30)
+        result, run, _ = self.teleport(5, talk_at=away[0][1]+2, away=away)
+        self.assertEqual((result, self.moves(run)), ('送礼页', [(('f',), .06), (('f',), .06)]))
+
+    def test_leaving_the_world_ends_the_walk(self):
+        """走到一半离开大世界：马上松键，第一段就离开的不再走第二段。"""
+        for leg, moves in ((('w', 'd'), 1), (('w', 'a'), 2)):
+            with self.subTest(leg=leg):
+                result, run, seconds = self.teleport(5, away=[leg])
+                self.assertIsNone(result)
+                self.assertEqual([keys for keys, _ in self.moves(run)], [('w', 'd'), ('w', 'a')][:moves])
+                self.assertLess(seconds, 21)
+                self.assertEqual(run.refused, {'甲': '传送后没看到甲，可能在做任务'})
 
     def test_walks_round_the_sand_table_to_the_other_side(self):
         """二楼沙盘旁：传送后一个选项也没有，绕到对面才读到「对话」。别处已经有选项时不走。"""
@@ -460,7 +488,7 @@ class GiftRunTests(unittest.TestCase):
         self.assertFalse(run.refused)
         result, run, _ = self.teleport(5, across=True, options=('互动', '十万个为什么'))
         self.assertIsNone(result)
-        run.native.activity_keys.assert_not_called()
+        self.assertFalse(self.moves(run))
         self.assertEqual(run.refused, {'甲': '传送后没看到甲，旁边的选项是「互动、十万个为什么」'})
 
     def test_loading_and_selection_share_the_same_minute(self):

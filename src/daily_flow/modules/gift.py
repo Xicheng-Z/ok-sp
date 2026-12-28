@@ -311,10 +311,12 @@ class GiftRun:
     def around(self, talk):
         """沙盘旁传送落在沙盘这边，人站在对面：斜着绕过右边的桌角，读到「对话」就停。
 
-        别的位置传送后就在人旁边。人不在时走这几步，碰到墙和家具就站住。"""
+        别的位置传送后就在人旁边。人不在时走这几步，碰到墙和家具就站住。两个键一直按着；断线或读盘就松开，不再接着走。"""
+        away = lambda frame: not self.task.in_world(frame, 'detective')
         with release_on_reconnect():
-            self.native.activity_keys(('w', 'd'), 1.2, self.guard, lambda: False)
-            self.native.activity_keys(('w', 'a'), 2., self.guard, lambda: talk(self.frame()) is not None)
+            self.native.run(('w', 'd'), 1.2, self.guard, lambda: away(self.frame()))
+            if not away(self.frame()):
+                self.native.run(('w', 'a'), 2., self.guard, lambda: talk(frame := self.frame()) is not None or away(frame))
         return self.wait(talk, 2)
 
     def visit(self, name):
@@ -355,12 +357,17 @@ class GiftRun:
             if now - world_since >= 10:
                 return HOME
 
-        if self.wait(arrived, 60, f'传送后没看到{name}的互动选项') == HOME:
-            near = [text for text, _ in ui.read(self.frame(), task, ui.OPTIONS_AREA)]
+        while self.wait(arrived, end - monotonic(), f'传送后没看到{name}的互动选项') == HOME:
+            frame = self.frame()
+            if self.gate.resumed or not task.in_world(frame, 'detective'):
+                world_since = None  # 刚好断线或又在读盘：没有选项不算人不在，回到大世界重新等
+                continue
+            near = [text for text, _ in ui.read(frame, task, ui.OPTIONS_AREA)]
             if near:
                 return self.miss_talk(name, f'传送后没看到{name}，旁边的选项是「{"、".join(near)}」')
             if not self.around(talk):
                 return self.miss_talk(name, f'传送后没看到{name}，可能在做任务')
+            break
 
         def selected(frame):
             point = talk(frame)
