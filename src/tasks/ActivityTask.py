@@ -38,13 +38,17 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
     def load_config(self):
         task_settings.load(self, super().load_config, self.migrate_config)
 
+    @property
+    def will_claim(self):
+        count = self.config.get(CLAIMS)
+        return getattr(self, 'idle_clear', False) is True or (type(count) is int and 0 < count <= 10)
+
     @stop_outcome.reported
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal)
-            count = self.config.get(CLAIMS)
-            if getattr(self, 'idle_clear', False) is True or (type(count) is int and 0 < count <= 10):
+            if self.will_claim:
                 journal = journal.for_module(self.mode)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
@@ -89,7 +93,7 @@ class CoffeeTask(_ActivityTask):
 
 
 class CoffeeIdleTask(_ActivityTask):
-    """五杯一轮提前结算，按余额或指定次数消耗空闲行程。"""
+    """满五杯后核对营收，按余额或指定次数消耗空闲行程。"""
     title, mode = '速清空闲行程', 'coffee'
     player = coffee_idle.IdlePlayer
     start_page = '大世界、主菜单或咖啡工坊'
@@ -109,10 +113,10 @@ class CoffeeIdleTask(_ActivityTask):
         self.config_description['部分领取次数'] = '每次消耗 20 点，余额不足时提前退出。'
         self.default_config[TIMEOUT] = 3600
         self.config_type[TIMEOUT] = {'min': 30, 'max': 7200}
-        self.description = '每轮做满 5 杯后提前结算，每次消耗 20 点空闲行程。默认消耗全部，也可按次数领取。'
+        self.description = '每轮做满 5 杯且营收达到 1000 后结算，最多做 8 杯。每次领奖消耗 20 点空闲行程。默认消耗全部，也可按次数领取。'
         self.instructions = ('从大世界、主菜单或咖啡工坊启动。每轮核验到账后再继续，达到指定次数或不足 20 点时退出。'
                              '按住 F10 停止。')
-        self.config_description[TIMEOUT] = '整轮上限，含导航和多轮五杯；默认 3600 秒。'
+        self.config_description[TIMEOUT] = '整轮上限，含导航和多轮营业，默认 3600 秒。'
 
     def describe(self, outcome, info, run):
         start = {record.file_name for record in run.start}
@@ -171,7 +175,7 @@ class VineTask(_ActivityTask):
             tips={
                 CLAIMS: '失败结算也会领取。大于 0 时按已核验份数重开当前关，达到即停。一次可领多份，不超过剩余次数和空闲行程。',
                 REFRESH_OPTION: '仅在线索商店开启时生效。上游经典和 E_s 在符合条件的 14 回合局每店最多花 9 枚线索更换商品。',
-                SALE_OPTION: '仅 E_s 和线索商店同时开启时生效。',
+                SALE_OPTION: '仅 E_s 和「高分稳过」支持换卡，须开启线索商店。出售不可撤销。',
                 vine.RETRY_OPTION: '失败后最多免费重开几次；通关后重新计数。',
                 NEXT: '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。',
                 TIMEOUT: '到时即停，不因重挑战、购物或换回合延长。已保存的值不会自动改动，旧版默认是 900 秒，'

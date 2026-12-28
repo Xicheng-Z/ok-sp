@@ -86,6 +86,105 @@ def make_adapter(client=None):
 APPLIED = dict(child_session_config={'resolution': (1920, 1080)}, _active_capture=lambda: 'ChildSession')
 
 
+@unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
+class WindowBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(rt, "_f10_pressed", return_value=False))
+        self.addCleanup(rt.INTERRUPTIONS.clear)
+
+    def test_digit_keys_are_owned_only_between_press_and_release(self):
+        from src import child_session_agent as agent
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        for key in '234':
+            self.assertEqual(agent._vks_for(None, key), {ord(key)})
+            self.assertIn(ord(key), agent._VK_LIST)
+            device, code = driver._key_controller(key)
+            device.press(code)
+            driver.check()
+            self.assertEqual(client.state['down'], [ord(key)])
+            device.release(code)
+            self.assertEqual(client.state['down'], [])
+        client.state['down'] = [ord('4')]
+        with self.assertRaisesRegex(RuntimeError, '手动'):
+            device.press(code)
+
+    def test_window_changes_after_last_probe(self):
+        for field, value in (("hwnd", 202), ("game_pid", 89), ("width", 1280), ("height", 720)):
+            with self.subTest(field=field):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                driver.send_key_down("w")
+                original = client.call
+
+                def call(cmd, **kwargs):
+                    if cmd == "click":
+                        client.state[field] = value
+                    return original(cmd, **kwargs)
+
+                client.call = call
+                with self.assertRaisesRegex(rt.InputNotSent, "not sent:"):
+                    driver.click_client("activity_hand", (600, 460), lambda: None)
+                self.assertEqual(client.landed, ["key_down"])
+                self.assertEqual(client.names().count("click"), 1)
+                self.assertEqual(client.calls[-1], ("key_up", {"key": "w"}))
+                self.assertNotIn("mouse_up", client.names())
+                self.assertEqual(client.state["down"], [])
+                self.assertFalse(driver.held_names())
+                client.state.update(hwnd=101, game_pid=88, width=1920, height=1080)
+                with self.assertRaises(RuntimeError):
+                    driver.send_key_down("w")
+                self.assertEqual(client.landed, ["key_down"])
+
+    def test_bound_commands_land_once_and_release_after_window_change(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        driver.click_client("activity_hand", (600, 460), lambda: None)
+        driver.send_key("esc")
+        driver.mouse_down()
+        client.state["hwnd"] = 202
+        driver.mouse_up()
+        self.assertEqual(client.landed, ["click", "key_down", "mouse_down"])
+        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "left"}))
+        self.assertEqual(client.state["down"], [])
+        self.assertEqual([kw.get("expected_window") for cmd, kw in client.calls
+                          if cmd in ("move", "click", "key_down", "mouse_down")],
+                         [dict(hwnd=101, game_pid=88, width=1920, height=1080)] * 4)
+
+    def test_old_agent_or_missing_probe_confirmation_gets_no_input(self):
+        for supported in (None, False, 1):
+            with self.subTest(supported=supported):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                if supported is None:
+                    client.state.pop("window_binding", None)
+                else:
+                    client.state["window_binding"] = supported
+                with self.assertRaises(rt.InputNotSent):
+                    driver.send_key_down("w")
+                self.assertNotIn("key_down", client.names())
+
+    def test_uncertain_reply_stops_without_repeating_the_press(self):
+        for reply in ({}, {"ok": True}, {"ok": False, "window_checked": True},
+                      {"ok": True, "window_checked": 1}):
+            with self.subTest(reply=reply):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                original = client.call
+
+                def call(cmd, **kwargs):
+                    result = original(cmd, **kwargs)
+                    return reply if cmd == "key_down" else result
+
+                client.call = call
+                with self.assertRaises(rt.InputUnclear):
+                    driver.send_key_down("w")
+                with self.assertRaises(rt.InputNotSent):
+                    driver.send_key_down("w")
+                self.assertEqual(client.landed, ["key_down"])
+                self.assertEqual(client.state["down"], [])
+
+
 class LauncherClient:
     """只有启动器命令的 agent 客户端；子类实现 call。"""
     def agent_info(self):
@@ -113,12 +212,46 @@ def fake_manager(config):
     return dm
 
 
+def local_clock():
+    clock = SimpleNamespace(**vars(rt.time))
+    clock.sleep = Mock(return_value=None)
+    return patch.object(rt, "time", clock)
+
+
 @unittest.skipIf(sys.platform != "win32", "Windows child-session runtime")
 class ChildSessionRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
-        self.addCleanup(patch.stopall)
+        self.enterContext(local_clock())
         self.addCleanup(rt.INTERRUPTIONS.clear)
+
+    def save_hooks(self, owner, *names):
+        for name in names:
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+
+    def save_host_hooks(self):
+        from ok.child_session import host, protocol
+        from ok.device import DeviceManager
+        from ok.ui.qt.child_session import child_session_tab
+        self.save_hooks(rt, "_INSTALLED")
+        self.save_hooks(host, "agent_script")
+        self.save_hooks(protocol, "state_dir")
+        self.save_hooks(DeviceManager, "ChildSessionInteraction")
+        self.save_hooks(child_session_tab, "ChildSessionTab")
+
+    def save_agent_hooks(self):
+        from ok.child_session import agent_input, agent_server, host, protocol
+        from src import child_session_agent
+        # 启动保护测试需要框架原来的构造函数，清理完成后再核对。
+        original = agent_server.Agent.__init__
+        self.addCleanup(lambda: self.assertIs(agent_server.Agent.__init__, original))
+        self.save_hooks(child_session_agent, "_PATCHED")
+        self.save_hooks(host, "agent_script")
+        self.save_hooks(protocol, "state_dir")
+        self.save_hooks(agent_server, "_relaunch_elevated")
+        self.save_hooks(agent_server.GameWindow, "_matches")
+        self.save_hooks(agent_server.Agent, "__init__", "frame", "serve", "handle", "restart")
+        self.save_hooks(agent_input.Input, "_front", "click", "send_key", "key_down", "key_up",
+                        "mouse_down", "mouse_up", "move_relative")
 
     def test_opt_in_config_and_default_unchanged(self):
         self.assertNotIn("child_session", build_config("test.exe"))
@@ -152,7 +285,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(seen[-1], (461, 643))
         moves = [kw for cmd, kw in client.calls if cmd == "move"]
         clicks = [kw for cmd, kw in client.calls if cmd == "click"]
-        self.assertEqual(moves[-1], {"x": 461, "y": 643})
+        self.assertEqual(moves[-1], {"x": 461, "y": 643, "expected_window": client.window()})
         self.assertEqual(len(clicks), 1)
         self.assertEqual((clicks[0]["x"], clicks[0]["y"], clicks[0]["key"], clicks[0]["down_time"]), (461, 643, "left", .06))
         self.assertEqual(client.state["down"], [])
@@ -308,7 +441,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(driver.training_turn("right", guard), "turned")
         self.assertEqual(turned(), [959, 41])
         driver.view_turn(-2400, guard)
-        self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0}), ("move", {"x": 960, "y": 540})])
+        center = {"x": 960, "y": 540, "expected_window": client.window()}
+        self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0, "expected_window": client.window()}),
+                                             ("move", center)])
         looks = iter((False, True))
         driver.run(("w", "d"), 6, guard, lambda: next(looks))
         self.assertEqual([kw["key"] for cmd, kw in client.calls if cmd == "key_down"], ["w", "d"])
@@ -318,7 +453,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(driver.training_turn("left_far", guard), "turned")
         self.assertEqual(turned(), [-959, -959, -959, -123])
         self.assertEqual([cmd for cmd in client.names() if cmd.startswith("move")], ["move", "move_relative", "move"]*4)
-        self.assertTrue(all(kw == {"x": 960, "y": 540} for cmd, kw in client.calls if cmd == "move"))
+        self.assertTrue(all(kw == center for cmd, kw in client.calls if cmd == "move"))
         client.calls.clear()
         for field, why in (("point_clear", "covered"), ("cursor_at_point", "光标偏移"), ("cursor_on_game", "不在游戏客户区")):
             client.state[field] = False
@@ -877,6 +1012,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_auto_start_game_once_after_ready_child_session_and_skip_other_states(self):
         import threading as _threading
+        self.save_host_hooks()
         rt.install()
         spawned = []
         class FakeThread:
@@ -988,6 +1124,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(emitted, [])
 
     def test_child_session_startup_is_manual_not_automatic(self):
+        self.save_host_hooks()
         rt.install()
         from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
         # app launch / periodic refresh: never auto sign in a child session.
@@ -1211,6 +1348,13 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_create_app_does_not_require_host_game_window_in_child_mode(self):
         import importlib
+        from ok.util import win32_window
+        self.save_host_hooks()
+        self.save_hooks(win32_window, "get_exe_by_hwnd")
+        # 保留子会话安装流程，不让其他页面和识别设置改动框架。
+        for name in ("task_settings.install", "task_settings.install_advanced", "template_scale.install",
+                     "ocr_button.install", "log_export.install"):
+            self.enterContext(patch("src." + name))
         main = importlib.import_module("main")
         seen = {}
         class App:
@@ -1273,6 +1417,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         from ok.child_session import host
         from ok.device.capture_methods.child_session import ChildSessionCaptureMethod, ChildSessionWindow
         from ok.device import DeviceManager as dm_module
+        self.save_host_hooks()
         rt.install()
         self.assertTrue(host.agent_script().endswith("child_session_agent.py"))
         self.assertIs(dm_module.ChildSessionInteraction, rt.ChildSessionAdapter)
@@ -1297,6 +1442,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertIsNone(capture.get_frame_for_probe(.04))
         from src import child_session_agent as agent_wrapper
         from ok.child_session import agent_input, agent_server
+        self.save_agent_hooks()
         agent_wrapper._install()
         self.assertEqual(agent_input.Input.click.__name__, "safe_click")
         self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
@@ -1319,6 +1465,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
     def test_agent_wrapper_routes_launcher_commands_without_moving_cursor_for_info(self):
         from src import child_session_agent as aw
         from ok.child_session import agent_server
+        self.save_agent_hooks()
         aw._install()
         calls = []
         def fake_control(invoke=False):
@@ -1375,8 +1522,7 @@ class ChildInputPointerTests(unittest.TestCase):
     """输入驱动只经过替身 agent，不依赖 Windows，在 Linux 上同样运行。"""
 
     def setUp(self):
-        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
-        self.addCleanup(patch.stopall)
+        self.enterContext(local_clock())
         self.addCleanup(rt.INTERRUPTIONS.clear)
 
     def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
@@ -1496,8 +1642,8 @@ class ChildInputPointerTests(unittest.TestCase):
                 driver.point = (730, 530)  # 已完成的旧目标，光标已不在那里
                 getattr(driver, cmd)(100, 200, *args)
                 i = client.names().index(cmd)
-                self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
-                                                       for name in ("move", "ok_probe")])
+                self.assertEqual(client.calls[i-2:i], [("move", {"x": 100, "y": 200, "expected_window": client.window()}),
+                                                       ("ok_probe", {"x": 100, "y": 200})])
 
     def test_t66_scroll_swipe_strict_target_and_cleanup(self):
         adapter, client, window = make_adapter()

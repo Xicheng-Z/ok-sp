@@ -240,6 +240,8 @@ def _install_assists():
                 row._elide_description()
 
     def detail_status(detail):
+        if detail.task and detail.form and detail.form.config_type is not detail.task.config_type:
+            return detail.show_task(detail.task, detail.is_trigger)
         refresh_detail(detail)
         if detail.is_trigger and (hint := assist_hint(detail.task)):
             detail.status_label.setText(hint)

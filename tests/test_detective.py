@@ -418,30 +418,26 @@ class DetectiveStageTests(StageHarness):
         self.assertEqual(self.driver.sent, [])
         self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
 
-    def test_still_ready_after_overlay_stops_at_two_and_returns(self):
-        result = self.run_flow([MENU_VIEW], [TASKS_READY], [OVERLAY_VIEW], [TASKS_READY],
-                               [TASKS_READY], [TRACK_DONE], [HOME_VIEW])
-        self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim', CLOSE, 'pass_tasks_claim',
-                                            'pass_track_tab', ESC])
-        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+    def test_still_ready_after_overlay_keeps_pending_and_never_resends(self):
+        result = self.run_flow([MENU_VIEW], [TASKS_READY], [OVERLAY_VIEW], [TASKS_READY])
+        self.assertEqual(self.driver.calls, ['pass_entry', 'pass_tasks_claim', CLOSE])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertEqual(result.verified_actions, 0)
-        self.assertIn('按钮仍亮', result.note)
-        self.assertFalse(self.journal.has_pending())
+        self.assertTrue(self.journal.has_pending())
+        self.assertIn('领取结果不明，未重试', result.note)
 
-    def test_two_clicks_per_tab_and_no_third_click(self):
-        result = self.run_flow([TASKS_READY], [TASKS_READY], [TASKS_READY],
-                               [TRACK_READY], [TRACK_READY], [TRACK_READY], [HOME_VIEW])
-        self.assertEqual(self.driver.sent, ['pass_tasks_claim']*2 + ['pass_track_tab'] + ['pass_track_claim']*2 + [ESC])
-        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+    def test_still_ready_on_track_retains_its_own_receipt(self):
+        result = self.run_flow([TASKS_DONE], [TRACK_READY], [TRACK_READY])
+        self.assertEqual(self.driver.calls, ['pass_track_tab', 'pass_track_claim'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertEqual(result.verified_actions, 0)
-        self.assertTrue(result.returned_home)
-        self.assertFalse(self.journal.has_pending())
+        self.assertTrue(self.journal.has_pending())
 
-    def test_delayed_receipt_and_second_click_receipt_count_once_each(self):
-        result = self.run_flow([TASKS_READY], [TASKS_READY]*5 + [TASKS_DONE],
-                               [TRACK_READY], [TRACK_READY], [TRACK_DONE], [HOME_VIEW])
-        self.assertEqual(self.driver.sent, ['pass_tasks_claim', 'pass_track_tab', 'pass_track_claim',
-                                            'pass_track_claim', ESC])
+    def test_delayed_payout_on_both_tabs_is_verified_without_resubmission(self):
+        result = self.run_flow([TASKS_READY], [TASKS_READY]*12 + [TASKS_DONE],
+                               [TRACK_READY], [TRACK_READY]*12 + [TRACK_DONE], [HOME_VIEW])
+        self.assertEqual(self.driver.calls, ['pass_tasks_claim', 'pass_track_tab', 'pass_track_claim', ESC])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
         self.assertEqual(result.verified_actions, 2)
         self.assertFalse(self.journal.has_pending())
 
@@ -761,16 +757,23 @@ class DetectiveOrchestratorTests(StageHarness):
                 self.assertIn('从已确认的当前页面接手', result.note)
                 self.assertEqual(later.ran, 1)
 
-    def test_resume_does_not_send_a_third_bulk_claim(self):
-        report, later = self.run_daily(runs=[
-            ([TASKS_READY], [TASKS_READY], [TASKS_READY], [TRACK_DONE, TRACK_DONE, FOCUS]),
-            ([TASKS_READY], [TRACK_DONE], [HOME_VIEW])])
-        self.assertEqual(self.sent_runs, [['pass_tasks_claim', 'pass_tasks_claim', 'pass_track_tab'],
-                                          ['pass_track_tab', ESC]])
-        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
-        self.assertEqual(report.verified_count, 0)
-        self.assertFalse(report.pending)
-        self.assertEqual(later.ran, 1)
+    def test_restart_after_payout_never_repeats_an_unconfirmed_claim(self):
+        report, _ = self.run_daily([TASKS_READY], [TASKS_READY], recover=lambda *_: None)
+        self.assertEqual(self.sent_runs, [['pass_tasks_claim']])
+        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(report.pending)
+        scope = self.journal.for_module('detective')
+        pending = scope.path.read_bytes()
+
+        # 奖励在两次运行之间已经派发；新网关只有磁盘记录，不能拿新页面替旧领取核销。
+        reopened = ActionJournal(self.journal.path, self.journal.legacy_path).for_module('detective')
+        self.gateway = ActionGateway(self.task, reopened)
+        self.gateway.clock = self.clock
+        again = self.run_flow([TASKS_DONE], [TRACK_DONE], [HOME_VIEW])
+        self.assertEqual(self.driver.calls, [])
+        self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(again.verified_actions, 0)
+        self.assertEqual(reopened.path.read_bytes(), pending)
 
     def test_resume_keeps_claims_verified_before_interruption(self):
         report, later = self.run_daily(runs=[

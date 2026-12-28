@@ -1,5 +1,6 @@
 """向已确认的 Windows 游戏客户区派发前台输入。"""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -91,6 +92,43 @@ def _reclaim_enabled():
         return False
 
 
+@contextmanager
+def _post_button(post, button=None, *, release=False):
+    """在后台输入锁内，按下时记住框架实际选中的窗口和鼠标客户区坐标。"""
+    held = vars(post).setdefault('_held_buttons', {})
+    target = held.pop(button, None) if release else None
+    send = post.post
+
+    def route(message, wParam=0, lParam=0, hwnd=None):
+        nonlocal target
+        if message in (win32con.WM_ACTIVATE, win32con.WM_MOUSEMOVE):
+            return send(message, wParam, lParam, hwnd)
+        if target is None:
+            hwnd = post.hwnd if hwnd is None else hwnd
+            target = hwnd, lParam
+            if button is not None and not release:
+                held[button] = target
+        else:
+            hwnd, position = target
+            if message != win32con.WM_KEYUP:
+                lParam = position
+        return send(message, wParam, lParam, hwnd)
+
+    # 短按和点击在一次调用里发完，分开按下和松开时才需要跨调用保存。
+    try:
+        if target is None:
+            post.try_activate(force=True)
+        else:
+            post.activate(target[0])
+    except Exception:
+        pass
+    post.post = route
+    try:
+        yield
+    finally:
+        post.post = send
+
+
 class _PostDevice:
     """将 ok-script PostMessageInteraction 包装成 pynput 风格的 press/release 设备（后台战斗不移动物理光标）。"""
 
@@ -100,16 +138,9 @@ class _PostDevice:
         self._get_pos = get_pos
         self._lock = lock
 
-    def _activate(self):
-        # SilverPalace (UnrealWindow) 在失焦后台需先收到 WM_ACTIVATE(WA_ACTIVE) 才会处理后续输入。
-        try:
-            self._post.try_activate(force=True)
-        except Exception:
-            pass
-
     def press(self, code):
-        with (self._lock if self._lock is not None else nullcontext()):
-            self._activate()
+        with (self._lock if self._lock is not None else nullcontext(),
+              _post_button(self._post, (self._is_mouse, code))):
             if self._is_mouse:
                 x, y = self._get_pos() if self._get_pos is not None else (-1, -1)
                 self._post.mouse_down(x, y, key=code)
@@ -117,8 +148,8 @@ class _PostDevice:
                 self._post.send_key_down(code, activate=False)
 
     def release(self, code):
-        with (self._lock if self._lock is not None else nullcontext()):
-            self._activate()
+        with (self._lock if self._lock is not None else nullcontext(),
+              _post_button(self._post, (self._is_mouse, code), release=True)):
             if self._is_mouse:
                 self._post.mouse_up(key=code)
             else:
@@ -361,11 +392,7 @@ class LiveInput(PynputInteraction):
     def send_key(self, key, down_time=0.01):
         if self.is_background and self._post is not None:
             self.check()
-            with self._bg_lock():
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
+            with self._bg_lock(), _post_button(self._post):
                 self._post.send_key(key, down_time=down_time)
             return
         super().send_key(key, down_time=down_time)
@@ -373,22 +400,14 @@ class LiveInput(PynputInteraction):
     def send_key_down(self, key):
         if self.is_background and self._post is not None:
             self.check()
-            with self._bg_lock():
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
+            with self._bg_lock(), _post_button(self._post, (False, key)):
                 self._post.send_key_down(key, activate=False)
             return
         super().send_key_down(key)
 
     def send_key_up(self, key):
         if self.is_background and self._post is not None:
-            with self._bg_lock():
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
+            with self._bg_lock(), _post_button(self._post, (False, key), release=True):
                 self._post.send_key_up(key)
             return
         super().send_key_up(key)
@@ -405,13 +424,9 @@ class LiveInput(PynputInteraction):
     def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=False, key="left"):
         if self.is_background and self._post is not None:
             self.check()
-            with self._bg_lock():
+            with self._bg_lock(), _post_button(self._post):
                 if x == -1 or y == -1:
                     x, y = self._bg_pos()
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
                 # 后台模式绝不移动真实光标（SetCursorPos），避免干扰用户在其他窗口的操作。
                 self._post.click(int(x), int(y), move_back=False, name=name, down_time=down_time, move=True, key=key)
             return
@@ -420,24 +435,16 @@ class LiveInput(PynputInteraction):
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         if self.is_background and self._post is not None:
             self.check()
-            with self._bg_lock():
+            with self._bg_lock(), _post_button(self._post, (True, key)):
                 if x == -1 or y == -1:
                     x, y = self._bg_pos()
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
                 self._post.mouse_down(int(x), int(y), name=name, key=key)
             return
         super().mouse_down(x=x, y=y, name=name, key=key)
 
     def mouse_up(self, key="left"):
         if self.is_background and self._post is not None:
-            with self._bg_lock():
-                try:
-                    self._post.try_activate(force=True)
-                except Exception:
-                    pass
+            with self._bg_lock(), _post_button(self._post, (True, key), release=True):
                 self._post.mouse_up(key=key)
             return
         super().mouse_up(key=key)
@@ -559,7 +566,7 @@ class LiveInput(PynputInteraction):
         """正在做一次输入，或有键、鼠标键按着（自己按的、玩家按的都算）。这时不插进别的输入，画面先交还正在做的事。"""
         return self.acting or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE)
 
-    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
+    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08, ours=None):
         if self.is_background and win32gui.GetForegroundWindow() != self.target:
             self.check()
             return False
@@ -568,7 +575,7 @@ class LiveInput(PynputInteraction):
             self.check()
             if waited and guard is not None:
                 guard()
-            held = self._any_input_held()
+            held = self._any_input_held() if ours is None else self._any_input_held(ours)
             if not held:
                 return waited
             if attempt < retries:
@@ -711,7 +718,7 @@ class LiveInput(PynputInteraction):
         return 'turned'
 
     @one_action
-    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS):
+    def weekly_scan_for_glow(self, guard, observe, *, max_units=WEEKLY_SCAN_MAX_UNITS, progress=None):
         """原地连续转一整圈找白光；取帧/识别在调用线程，鼠标在独立线程同步连续走。
 
         旧实机 helper 的做法：一次 RIGHTDOWN 后按时钟配速连续发相对位移，直到
@@ -742,7 +749,9 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('周本连续扫描鼠标未到起点，未调整视角')
         guard()
         stop_event = threading.Event()
-        state = {'moved': 0}
+        # 重连中断取帧时，调用方也能在松开右键后读到实际转过的距离。
+        state = {} if progress is None else progress
+        state['moved'] = 0
         worker_error = [None]
 
         def rotate():
@@ -756,7 +765,7 @@ class LiveInput(PynputInteraction):
                 worker_error[0] = exc
                 stop_event.set()
 
-        rotator = threading.Thread(target=rotate, name='ok-sp-weekly-smooth-scan', daemon=True)
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), name='ok-sp-weekly-smooth-scan', daemon=True)
         rotator.start()
         point = None
         observer_error = None
@@ -925,7 +934,7 @@ class LiveInput(PynputInteraction):
         return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
 
     @one_action
-    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
+    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None, upward=False):
         point = client_point(point, self.size)
         tol = self._cursor_tol()
 
@@ -966,7 +975,7 @@ class LiveInput(PynputInteraction):
                 self.point = point
                 self._click_tol = tol
                 try:
-                    self.scroll(*point, -1)
+                    self.scroll(*point, 1 if upward else -1)
                 finally:
                     self._click_tol = 0
             return ticks

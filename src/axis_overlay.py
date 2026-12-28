@@ -18,6 +18,7 @@ HERE = 1.6                # 现在这步的左边在提示条里的位置；这�
 BIG, SMALL = .68, .53     # 现在这步和其余各步的边长
 MIDDLE, LINE = .435, .79  # 格子排在哪条中线上；说明文字从哪里开始
 GAP, LINK, PAD = .09, .025, .03  # 两步之间、合轴的两步之间、合轴的框比格子大出多少
+NOTE_LINE = .24           # 说明下方给当前格备注留的一行
 SLIDE = .12               # 往左移一格用的秒数
 SHAKE, RED = .35, .7      # 按错键：抖多久、红多久
 AVATARS = Path(__file__).resolve().parents[1]/'assets'/'chars'/'avatars'
@@ -139,7 +140,7 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
     foot = QRectF(rect.left()+2*u, rect.top()+63*u, rect.width()-4*u, 25*u)
     if waiting:
         painter.setOpacity(faint*.5)
-    if step.kind == 'switch':
+    if step.switches:
         name = team[step.slot-1] if 0 < step.slot <= len(team) else ''
         spot = QRectF(rect.center().x()-27*u, rect.top()+8*u, 54*u, 54*u)
         picture = avatar(name) if name else None
@@ -160,7 +161,10 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         painter.setBrush(accent)
         painter.drawRoundedRect(cap, 6*u, 6*u)
         text(cap, str(step.slot), 21, '#10141F', True)
-        text(foot, short(name) or '切人', 19)
+        if step.kind == 'ambush':
+            text(foot, '奇袭', 19, accent.name(), True)
+        else:
+            text(foot, short(name) or '切人', 19)
     else:
         info = KINDS[step.kind]
         if info.key == 'lmb':
@@ -196,6 +200,11 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         text(foot, words, 19 if len(words) < 6 else 17)
         if step.optional and not done:  # 没亮就跳过
             text(QRectF(rect.right()-27*u, rect.top()+4*u, 24*u, 26*u), '?', 22, '#FFD479', True)
+    if solid and step.note:
+        x = rect.right()-12*u if step.switches else rect.left()+12*u
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor('#FFD479'))
+        painter.drawEllipse(QPointF(x, rect.top()+12*u), 6*u, 6*u)
     marks = {'done': ('#7BE495', ((72, 18), (81, 27), (95, 8))), 'missed': ('#FF4D52', ((18, 18), (82, 82), None, (82, 18), (18, 82)))}
     for name, on in (('done', done), ('missed', missed)):
         if on:
@@ -279,9 +288,15 @@ def paint_strip(painter, width, height, view, now=0., old=None, slid=1.):
     if view.off:
         paint_words(painter, view.words, middle, height, tone)
         return
-    right = paint_words(painter, how(axis.at(n), axis.team)+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
+    action = how(axis.at(n), axis.team, holding=axis.holding(n))
+    right = paint_words(painter, action+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
     if view.words:
         paint_words(painter, view.words, right+height*.06, height, tone, centred=False)
+    if axis.at(n).note:
+        painter.save()
+        painter.translate(0, NOTE_LINE*height)
+        paint_words(painter, axis.at(n).note, middle, height, '#FFD479')
+        painter.restore()
 
 
 def paint_words_small(painter, words, rect, height):
@@ -344,7 +359,7 @@ def _build_widget(hwnd_of_game):
                     self.moved = 0.
                 elif before.n != seen.n:
                     self.moved = now
-                    self.old = places(before.axis, before.n, self.height(), before.missed)
+                    self.old = places(before.axis, before.n, self.strip_height(), before.missed)
                 if seen != before or now-self.moved <= SLIDE+.05 or seen.wrong is not None and now-seen.wrong <= RED+.05:
                     self.update()
             except Exception:
@@ -387,14 +402,17 @@ def _build_widget(hwnd_of_game):
             wide, high = round(w*.44), round(w*.0625)
             left, top = x+w//2-round((HERE+BIG/2)*high), y+round(h*.199)
             spot = win32gui.GetAncestor(win32gui.WindowFromPoint((left+wide//2, top+high//2)), win32con.GA_ROOT)
-            return (left, top, left+wide, top+high) if spot == game else None
+            return (left, top, left+wide, top+high+round(high*NOTE_LINE)) if spot == game else None
+
+        def strip_height(self):
+            return round(self.height()/(1+NOTE_LINE))
 
         def paintEvent(self, _event):
             if self.seen is not None:
                 painter = QPainter(self)
                 painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
                 now = time.monotonic()
-                paint_strip(painter, self.width(), self.height(), self.seen, now, self.old, (now-self.moved)/SLIDE)
+                paint_strip(painter, self.width(), self.strip_height(), self.seen, now, self.old, (now-self.moved)/SLIDE)
                 painter.end()
 
     return AxisOverlay()

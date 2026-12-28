@@ -26,6 +26,7 @@ class DeskTests(unittest.TestCase):
         from PySide6.QtGui import QPainter
         from PySide6.QtWidgets import QWidget
         from ok import og
+        from ok.core.events import communicate
         from ok.ui.qt.kit import theme
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -72,6 +73,8 @@ class DeskTests(unittest.TestCase):
         self.addCleanup(self.win.hide)
         self.win.resize(1060, 720)
         self.page = TasksPage(self.win)
+        self.addCleanup(self.assertNotIn, self.page._on_task_event, communicate.task._subscribers)
+        self.addCleanup(self.page.dispose)
         self.page.setGeometry(self.win.rect())
         self.desk = self.page.desk
         self.win.show()
@@ -151,6 +154,21 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(clock.jobs)
         self.assertTrue(self.page.timer.isActive())
 
+    def test_roam_sheet_shows_only_topup_and_its_enabled_options(self):
+        from src.daily_flow import roam_topup as top
+        self.pick(self.daily)
+        clock.settle()
+        board = self.desk.board
+        board.open(next(t for t in board.tiles if t.key == '城中漫游/足迹'))
+        sheet = self.desk.sheet
+        for enabled in (False, True, False):
+            sheet.fields[0].control.setChecked(enabled)
+            clock.settle()
+            self.assertEqual([f.key for f in sheet.fields], list(top.DEFAULTS) if enabled else [top.ENABLED_KEY])
+            for field in sheet.fields:
+                self.assertEqual((field.name, field.text), (field.key, top.DESCRIPTIONS[field.key]))
+                self.assertTrue(field.parts().get('text'))
+
     def test_every_manual_task_opens(self):
         """左边能点的手动任务都点一遍，各自只显示自己的设置。"""
         from importlib import import_module
@@ -173,6 +191,7 @@ class DeskTests(unittest.TestCase):
                     keys = [f.key for f in self.desk.cards.body.fields]
                     self.assertTrue(keys)
                     self.assertLessEqual(set(keys), {*task.config, *task.config_type})
+                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask', 'GatherTask'))
 
     def test_weekly_review_page_shows_its_own_settings(self):
         from src.daily_flow import consumption_plan as cp
@@ -209,6 +228,21 @@ class DeskTests(unittest.TestCase):
         mail = next(t for t in board.tiles if t.key == '邮件')
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
+
+    def test_daily_training_goal_in_quick_and_full_settings(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.look import desk
+        self.daily.config['自动历练'] = True
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        self.assertIn('按培养目标', tile.words())
+        self.assertIs(self.daily.config[cp.ONLY], True)
+        for keys in (tile.keys, tile.every):
+            self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
+            self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.daily.config[cp.GOAL] = False
+        for keys in (tile.keys, tile.every):
+            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.assertIs(self.daily.config[cp.ALLOW], False)
 
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):
         d = self.desk

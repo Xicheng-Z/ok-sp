@@ -6,9 +6,12 @@ from src import task_settings, weekly_ledger_ui
 from src import consumption_ui
 from src.daily_flow import consumption_plan as consumption
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.modules import training_run, weekly_plan_runner, weekly_review, weekly_review_runner
+from src.daily_flow.modules import combat, training_run, weekly_plan_runner, weekly_review, weekly_review_runner
 from src.daily_flow.modules.weekly_review_runner import WeeklyReviewModule
 from src.tasks.DailyUnifiedTask import TIMEOUT, WEEKLY_TOGGLE, DailyUnifiedTask
+
+
+FIGHT = [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.FINISH]
 
 
 class WeeklyReviewTask(DailyUnifiedTask):
@@ -26,6 +29,7 @@ class WeeklyReviewTask(DailyUnifiedTask):
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
         self.default_config.update({
             weekly_review_runner.STAGE_KEY: weekly_review_runner.STAGE,
+            **{key: key != combat.FINISH for key in FIGHT},  # 和一键日常里打重案回顾时一样
             '保存执行报告': True,
             TIMEOUT: 600,
         })
@@ -42,12 +46,14 @@ class WeeklyReviewTask(DailyUnifiedTask):
         task_settings.arrange(
             self,
             [consumption.WEEK_MODE_KEY, weekly_review_runner.STAGE_KEY],
-            ['保存执行报告', TIMEOUT, weekly_review.LEDGER_UI_KEY],
+            [*FIGHT, '保存执行报告', TIMEOUT, weekly_review.LEDGER_UI_KEY],
             descriptions={
+                **{key: combat.DESCRIPTIONS[key] for key in FIGHT},
                 weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',
                 weekly_review.LEDGER_UI_KEY: '查看或清除本机本周的重案回顾耗尽缓存；清除后会重新向游戏确认次数。',
             },
-            tips={consumption.WEEK_MODE_KEY: '每次领奖固定消耗 60 精力；结果不明时保留待核验记录。'},
+            tips={**{key: combat.TIPS[key] for key in FIGHT if key in combat.TIPS},
+                  consumption.WEEK_MODE_KEY: '每次领奖固定消耗 60 精力；结果不明时保留待核验记录。'},
         )
 
     def build_modules(self):

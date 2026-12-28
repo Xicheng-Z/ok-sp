@@ -105,6 +105,8 @@ def _clean_text(text: str, limit: int | None) -> str:
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
+    if result.status is ModuleStatus.PENDING and result.note.endswith('有一笔没核清'):
+        return NOT_STARTED, '没开始'
     if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
         return SKIPPED, '已跳过（未解锁）'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
@@ -360,7 +362,8 @@ def report_failure(report: 'DailyReport') -> Failure:
         return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
                        PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
     if chosen is not None:
-        return _with_claims(report, chosen, started)
+        top = _with_claims(report, chosen, started)
+        return replace(top, action=top.suggestion()+report.color_hint) if report.color_hint else top
     if report.overall_status == 'busy':
         return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, '已有任务正在操作游戏窗口', '等正在运行的任务结束后再启动')
     if report.overall_status == 'no_work':
@@ -433,6 +436,7 @@ def _now() -> str:
 
 @dataclass
 class DailyReport:
+    color_hint = ''  # 只用于本轮显示，不写进报告文件
     run_id: str
     started_at: str
     finished_at: str | None = None
@@ -447,6 +451,7 @@ class DailyReport:
     round_stopped: bool = field(default=False, kw_only=True)
     notes: list[str] = field(default_factory=list)
     locks: dict[str, str] = field(default_factory=dict)
+    initial_locks: dict | None = field(default=None, kw_only=True, repr=False)
     lock_note: str = ''
     pending_hint: str = ''
 
@@ -511,6 +516,7 @@ class DailyReport:
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        data.pop('initial_locks')
         data['modules'] = [module.as_dict() for module in self.modules]
         return data
 

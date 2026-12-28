@@ -1,17 +1,16 @@
 """每日送礼：选人 → 走到他面前，看今天还收得下几件 → 送背包里有的 → 还差几件才去内幕交换买，回来送完。
 
 默认按角色列表从前往后；设置里点了名字就只送给他们。人和礼物都按画面上的名字认，不认图。
-点「赠礼」没弹出提示的人跳过（多半是被任务占用），默认由列表里后面的人补上；任务追踪从不改动。
+没弹出赠礼提示或传送后没能对话时，默认由后面的人补上。连续两人没能对话就停下，不改任务追踪。
 买之前核对名字、件数、总价和余额，余额正好少了这么多才算买到；送出后剩余次数正好少了这么多才算送出。
 没看到就留待核记录，不重做。"""
 from datetime import datetime, timedelta, timezone
-from hashlib import blake2b
 import re
-from secrets import token_bytes
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
+from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
@@ -29,24 +28,6 @@ def game_day(when):
     """足迹按 4 点，旧送礼逻辑按 5 点。两种算法有分歧时不自动核对。"""
     local = when.astimezone(BEIJING)
     return None if local.hour == 4 else (local - timedelta(hours=5)).date().isoformat()
-
-
-def account_mark(journal, number, *, create=False):
-    """盐随本机配置保留。核对旧记录时只读，缺失或损坏都不能认作同一账号。"""
-    if not number:
-        return None
-    path = journal.path.with_name('gift.salt')
-    try:
-        if create and not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('xb') as file:
-                file.write(token_bytes(16))
-        salt = path.read_bytes()
-    except OSError:
-        return None
-    if len(salt) != 16:
-        return None
-    return blake2b(number.encode(), salt=salt, digest_size=12).hexdigest()
 
 
 def release(native):
@@ -70,6 +51,7 @@ class GiftRun:
         self.gate = FrameGate()
         self.given, self.bought, self.spent, self.short = {}, {}, 0, False
         self.refused = {}  # 名字 → 为什么没能去送
+        self.missed_talk = False  # 上一个人传送后也没能对话
         self.full = False  # 人数送够了，或今天的次数用完了
         self.actions = 0  # 买和送各算一次
         self.cells = {}  # 名字 → 在角色列表的第几格
@@ -90,7 +72,7 @@ class GiftRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def previous_counts(self, name, account):
         """仅凭送礼页的次数认不出是谁，重新选人并核对「向某某赠送礼物」的提示。"""
@@ -104,7 +86,7 @@ class GiftRun:
 
         def read():
             self.guard()
-            frame = self.gate.accept(executor.next_frame(time_out=3), executor, client_size=self.native.size)
+            frame = read_frame(self.gate, self.task, self.native, self.guard, capture=lambda: executor.next_frame(time_out=3))
             now = ui.gift_page(frame, self.task)
             if now and account_mark(self.gateway.journal, uid(frame, self.task)) == account:
                 return now.today, now.left
@@ -120,6 +102,8 @@ class GiftRun:
         end, previous = monotonic() + seconds, None
         while monotonic() < end:
             value = check(self.frame())
+            if self.gate.resumed:
+                previous = None
             if value and previous and same(value, previous):
                 return value
             previous = value
@@ -138,11 +122,14 @@ class GiftRun:
         """做一次动作并等结果。刚切页时游戏会吞掉点击，没反应再做。只用于不花东西的导航。
 
         一直没等到时返回 None；给了 missing 就抛出。"""
+        before = recoveries()
         for _ in range(tries):
             action()
             value = self.wait(check, seconds)
             if value:
                 return value
+            if recoveries() != before:  # 断线后没认出目的页，不能再按原位置点
+                break
         if missing:
             raise RuntimeError(missing)
         return None
@@ -162,7 +149,13 @@ class GiftRun:
         task = self.task
         entry = lambda frame: task.in_menu(frame, 'detective') and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
         start = lambda frame: self.place(frame) or ('gift' if ui.gift_page(frame, task) else None)
-        place, missing = self.wait(start, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
+        place, missing = self.wait(start, 10), '主菜单里没找到「同谋」'
+        if place is None:
+            if self.actions:
+                raise RuntimeError('没有回到大世界或主菜单，没去送礼')
+            from src.daily_flow.modules.go_home import DailyHome
+            journal = self.gateway.journal.for_module(GiftModule.module_id)
+            place = DailyHome(task, self.native, self.lease, journal, self.guard).run()
         if place == 'gift':
             self.leave()
             place = HOME
@@ -307,8 +300,16 @@ class GiftRun:
         self.say(f'买了{good.name} {count} 件，古董币剩 {coins-cost}')
         return coins - cost
 
+    def miss_talk(self, name, reason):
+        self.refused[name] = reason
+        self.say(reason)
+        if self.missed_talk:
+            raise RuntimeError('连续两人没能对话，停止送礼')
+        self.missed_talk = True
+        self.open_companions()
+
     def visit(self, name):
-        """从同谋页走到这个人的送礼页。没弹出送礼提示就什么都没送出：记下原因，留在同谋页，返回 None。"""
+        """从同谋页去送礼。没弹出送礼提示或没能对话时记下原因，回到同谋页，返回 None。"""
         task, said = self.task, ['']
 
         def answer(frame):
@@ -324,18 +325,44 @@ class GiftRun:
             if text := max(said, key=len):
                 found += f'，画面显示「{text}」'
         if isinstance(found, str):
+            self.missed_talk = False
             self.refused[name] = found
             self.say(found)
             return None
         self.click('confirm', found)
         talk = lambda frame: ui.find(frame, task, ui.OPTIONS_AREA, '对话')
-        row = self.wait(talk, 60, f'传送后没看到{name}的互动选项')
-        for _ in range(4):
-            if self.wait(lambda frame: talk(frame) and ui.row_selected(frame, row[1]), .8):
+        end, world_since = monotonic() + 60, None
+
+        def arrived(frame):
+            nonlocal world_since
+            point = talk(frame)
+            if point or not task.in_world(frame, 'detective'):
+                world_since = None
+                return point
+            now = monotonic()
+            if world_since is None or self.gate.resumed:
+                world_since = now
+            if now - world_since >= 10:
+                return HOME
+
+        if self.wait(arrived, 60, f'传送后没看到{name}的互动选项') == HOME:
+            return self.miss_talk(name, f'传送后没看到{name}，可能在做任务')
+
+        def selected(frame):
+            point = talk(frame)
+            if point:
+                return '已选' if ui.row_selected(frame, point[1]) else '未选'
+
+        # 人多时多看几行。滚动后重读，最后一次也检查，不假定列表会绕回去。
+        for step in range(9):
+            state = self.wait(selected, min(2, end - monotonic()))
+            if state == '已选':
+                self.missed_talk = False
                 break
-            self.native.option_scroll(self.guard)
-        else:
-            raise RuntimeError('没能选中「对话」')
+            if step == 8 or monotonic() >= end:
+                return self.miss_talk(name, f'给{name}送礼时没能选中「对话」')
+            if state == '未选':
+                self.native.option_scroll(self.guard)
         press = lambda: self.native.activity_keys(('f',), .06, self.guard)
 
         def offer(frame):
@@ -349,11 +376,14 @@ class GiftRun:
         """点一下格子，返回上面新的「已选」。看清还是原来的件数才再点一次；看不清就停下，再点可能选多。"""
         seen = lambda frame: ui.picked(frame, card)
         more = lambda frame: now if (now := seen(frame)) and now.chosen > before else None
+        start = recoveries()
         for _ in range(2):
             self.click('card', card.point)
             now = self.wait(more, 2) or self.wait(seen, 1, '看不清选了几件礼物，没有送出')
             if now.chosen > before:
                 return now
+            if recoveries() != start:
+                break
         raise RuntimeError('没能选中礼物')
 
     def select(self, cards, want):
@@ -445,7 +475,7 @@ class GiftRun:
         return any(item.owned for item in liked)
 
     def refill(self, name, need, notes):
-        """离开送礼页去买 need 件，再回到他的送礼页。没有东西可送或没弹出送礼提示时停在同谋页，返回 None。"""
+        """离开送礼页去买 need 件，再回到他的送礼页。没有东西可送或没能再见到他时停在同谋页，返回 None。"""
         def find():
             if self.pick(lambda other: other == name, name) is None:
                 raise RuntimeError(f'在角色列表里没再找到{name}')
@@ -467,7 +497,7 @@ class GiftRun:
     def serve(self, name, page, want, notes):
         """送 want 件：先送背包里有的，还差的买来再送。返回最后看到的送礼页。
 
-        want 是在他的送礼页上看着剩余次数算出来的，所以买来的当天都送得出去。"""
+        want 按送礼页上的剩余次数算。买完没能再见到他时，礼物留在背包里。"""
         any_gift, buying = self.plan.any_gift, self.plan.buy and not self.short
         cards = ui.choices(page, any_gift and not buying)  # 要买时，不喜欢的留到最后凑数
         if cards:
@@ -515,7 +545,7 @@ class GiftRun:
                 notes.append('今天总共能送的次数已用完')
             else:
                 page = self.serve(name, page, min(want, page.today), notes)
-                if name not in self.refused:  # 买完再去时没弹出提示的不算送完，由后面的人补上
+                if name not in self.refused:  # 买完再去时没能送出的不算送完，由后面的人补上
                     if name in self.given:
                         served += 1
                     else:
@@ -571,7 +601,10 @@ class GiftModule:
             return False
         native = task.executor.interaction.foreground_input()
         try:
-            counts = GiftRun(task, native, lease, gateway, plan).previous_counts(name, account)
+            run = GiftRun(task, native, lease, gateway, plan)
+            counts = run.previous_counts(name, account)
+            if run.missed_talk:
+                add_note(run.refused[name])
         finally:
             release(native)
         end = datetime.now(BEIJING)

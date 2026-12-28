@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from dataclasses import replace
 import importlib.util
 from pathlib import Path
@@ -28,8 +29,9 @@ class Exiting(Exception):
     pass
 
 
-def load_task():
+def _load_task_module():
     import src
+    from src import tasks
 
     class Base:
         def __init__(self):
@@ -47,15 +49,29 @@ def load_task():
     ok.og = SimpleNamespace(my_app=SimpleNamespace(ready=SimpleNamespace(emit=Mock())))
     errors.FinishedException, errors.TaskDisabledException = Exiting, Stopped
     kit.icon = lambda name: name
-    with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}):
+    stubs = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}
+    with ExitStack() as cleanup:
+        # 只还原替身涉及的键。整表回滚会留下陈旧的父包属性，产生两份 SharedBudget 类。
+        for key in (*stubs, 'src.tasks.BaseSPTask'):
+            if key in sys.modules:
+                cleanup.callback(sys.modules.__setitem__, key, sys.modules[key])
+            else:
+                cleanup.callback(sys.modules.pop, key, None)
+        cleanup.enter_context(patch.object(tasks, 'BaseSPTask', None, create=True))
+        sys.modules.update(stubs)
         sys.modules.pop('src.tasks.BaseSPTask', None)
         file = Path(src.__file__).parent / 'tasks' / 'DailyUnifiedTask.py'
         spec = importlib.util.spec_from_file_location('test_daily_unified_entry', file)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+    return module, ok.og.my_app.ready.emit
+
+
+def load_task():
+    module, emit = _load_task_module()
     obj = module.DailyUnifiedTask()
     obj.config = dict(obj.default_config)
-    return obj, ok.og.my_app.ready.emit
+    return obj, emit
 
 
 class FakeWindow:
@@ -115,7 +131,7 @@ class FakeEstateRun:
         self.skipped_cooldown = False
         self.step = 0
 
-    def tick(self, view, now):
+    def tick(self, view, now, *, real_now=None):
         if self.step == 0:
             self.step = 1
             self.pending = INCOME

@@ -281,7 +281,6 @@ EVENT_DIALOGUE_ADVANCE = (960, 1004)
 _EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
 _EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
-_EVENT_OPTION_NOISE = frozenset({'', '米', 'F', 'ESC', 'esc'})
 _EVENT_PRICE_ONLY_RE = None
 
 
@@ -291,7 +290,8 @@ def _is_price_or_noise_option(text: str) -> bool:
     if _EVENT_PRICE_ONLY_RE is None:
         _EVENT_PRICE_ONLY_RE = re.compile(r'^[0-9０-９xX×/+\-.,，。·:\s]+$')
     clean = text.strip()
-    if clean in _EVENT_OPTION_NOISE:
+    # 碎字拼成行后再判断，单个字可能是对白上方的花纹。
+    if len(clean) <= 1 or clean in ('ESC', 'esc'):
         return True
     if _EVENT_PRICE_ONLY_RE.fullmatch(clean):
         return True
@@ -419,10 +419,14 @@ def phone_dialogue(frame, task, room, *, begun=False):
 
     # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。
     if speaker == '地狱厨神' and '食肉者狂欢' in line and '减脂沙拉' in line and '您的选择是' in line:
-        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878)).replace('減', '减')
-        if rows in ('', '米'):
+        words = [w.replace('減', '减') for w in _read(frame, task, 1000, 400, 1820, 878)]
+        rows = ''.join(words)
+        if len(rows) <= 1:
             return '电话对白·显示套餐选项', advance
-        if rows == '食肉者狂欢减脂沙拉':
+        # 金线花纹会读成不同的字。两份套餐之外只容许多出一个独立的字。
+        menu = '食肉者狂欢减脂沙拉'
+        if rows == menu or any(len(word) == 1 and ''.join(words[:i] + words[i+1:]) == menu
+                               for i, word in enumerate(words)):
             first = ''.join(_read(frame, task, 1280, 488, 1710, 554))
             second = ''.join(_read(frame, task, 1280, 555, 1710, 630)).replace('減', '减')
             if (first, second) == ('食肉者狂欢', '减脂沙拉'):
@@ -599,21 +603,37 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
     return None
 
 
-def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「保留进度」。"""
+def pause_texts(frame, task):
+    """各项分开看。只读出一项也要停按 Esc，点击仍须同帧读全四项。"""
     shape = getattr(frame, 'shape', ())
     if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
             or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+        yield False
+        return
+    yield '暂停中' in ''.join(_read(frame, task, 40, 40, 380, 160))
+    yield ''.join(_read(frame, task, 100, 770, 360, 845)) == '继续'
+    yield ''.join(_read(frame, task, 100, 855, 360, 935)) == '保留进度'
+    yield ''.join(_read(frame, task, 100, 945, 360, 1020)) == '退出战斗'
+
+
+def pause_cover(frame, task):
+    """只用已有的标题和底部提示区域判断遮挡，不据此点按钮。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return ''
+    areas = ROOM_TITLE, BATTLE_TITLE, MODAL_TITLE, SUMMARY_TITLE, (560, 840, 1360, 1060)
+    text = ' '.join(''.join(_read(frame, task, *area)) for area in areas)
+    if any(word in text for word in ('教程', '教学', '战斗方式')):
+        return '教学提示'
+    if '解锁' in text:
+        return '解锁提示'
+    if '已获得' in text or _dismiss_hint(text):
+        return '奖励展示'
+    return ''
+
+
+def pause_save_action(frame, task) -> tuple[str, tuple[int, int]] | None:
+    if all(pause_texts(frame, task)):
         return '保留进度', (210, 898)
-    return None
 
 
 def pause_elsewhere(frame, task):
@@ -641,20 +661,8 @@ def abort_summary_exit(frame, task):
 
 
 def pause_quit_action(frame, task) -> tuple[str, tuple[int, int]] | None:
-    """暂停页同时核实「暂停中/继续/保留进度/退出战斗」后，仅返回点击「退出战斗」。"""
-    shape = getattr(frame, 'shape', ())
-    if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
-            or not callable(getattr(task, 'ocr', None))):
-        return None
-    title = ''.join(_read(frame, task, 40, 40, 380, 160))
-    if '暂停中' not in title:
-        return None
-    row1 = ''.join(_read(frame, task, 100, 770, 360, 845))
-    row2 = ''.join(_read(frame, task, 100, 855, 360, 935))
-    row3 = ''.join(_read(frame, task, 100, 945, 360, 1020))
-    if row1 == '继续' and row2 == '保留进度' and row3 == '退出战斗':
+    if all(pause_texts(frame, task)):
         return '退出战斗', (210, 987)
-    return None
 
 
 def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:

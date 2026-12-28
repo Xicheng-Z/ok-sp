@@ -207,6 +207,21 @@ class RunGoalTests(unittest.TestCase):
             notes = task.migrate_config(raw, config)
             self.assertEqual((config[tg.GOAL], bool(notes)), (goal, not goal))
 
+    def test_unavailable_after_entry_or_submission_does_not_switch(self):
+        from src.tasks import TrainingTask as module
+        for flag in ('entered', 'submitted'):
+            def run(*args, receipt, **kwargs):
+                setattr(receipt, flag, True)
+                raise module.training_run.TargetUnavailable('没有副本直达按钮')
+
+            task = SimpleNamespace(_potions=[], config={}, check_exit_policy=Mock(), show_outcome=Mock(),
+                                   _show_rounds=Mock())
+            with patch.object(module.training_run, 'run_training', run):
+                result = module.TrainingTask._run_target(task, None, None, Mock(has_pending=lambda: False),
+                                                         '资金筹集', goal=True)
+            self.assertIsNone(result)
+            task.show_outcome.assert_called_once()
+
     def test_finished_run_does_not_pick_again(self):
         self.assertEqual(len(self.run_goal([None])[0]), 1)
 

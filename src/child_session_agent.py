@@ -56,8 +56,9 @@ def _boot_log(message):
 _VK_LIST = (
     0x01, 0x02, 0x04, 0x05, 0x06,
     0x10, 0x11, 0x12, 0x1B, 0x20,
+    0x32, 0x33, 0x34,
     0x41, 0x44, 0x45, 0x46, 0x51, 0x53, 0x57,
-    0x5B, 0x5C, 0x79, 0xA0, 0xA1,
+    0x5B, 0x5C, 0x71, 0x79, 0xA0, 0xA1,
 )
 
 
@@ -229,10 +230,10 @@ def _vks_for(agent, key):
     aliases = {"shift": {16, 160}, "lshift": {16, 160}, "ctrl": {17, 162},
                "alt": {18, 164}, "space": {32}, "esc": {27}, "f": {70},
                "q": {81}, "e": {69}, "w": {87}, "a": {65}, "d": {68}, "s": {83},
-               "left": {37}, "right": {39}, "up": {38}, "down": {40}}
+               "f2": {113}, "left": {37}, "right": {39}, "up": {38}, "down": {40}}
     if name in aliases:
         return set(aliases[name])
-    if len(name) == 1 and name.isalpha():
+    if len(name) == 1 and (name.isalpha() or name in "234"):
         return {ord(name.upper())}
     try:
         ref = agent.input._key(key)
@@ -260,7 +261,7 @@ def _agent_probe(agent, req):
     import win32gui
     import win32process
     hwnd = int(agent.window.hwnd or 0)
-    result = {"agent_pid": os.getpid(), "session": int(agent.session),
+    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True,
               "elevated": bool(agent.elevated), "exists": False, "hwnd": hwnd,
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
@@ -268,6 +269,7 @@ def _agent_probe(agent, req):
               "game_class": "", "game_pid": 0, "game_exe": "", "game_age": None, "cursor": None,
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
               "point_clear": False, "cursor_at_point": False, "down": [],
+              "watched": list(_VK_LIST),  # 会查哪些键有没有被玩家按着
               "stopped_before": bool(getattr(agent, "_ok_stop_latch", False))}  # 不含这次核验自己触发的
     for vk in _VK_LIST:
         try:
@@ -602,10 +604,26 @@ def _install():
     NotInFront = agent_input.NotInFront
     original = {"key_down": Input.key_down, "key_up": Input.key_up,
                 "mouse_down": Input.mouse_down, "mouse_up": Input.mouse_up}
+    # 每条连接由单独的线程处理，不能让另一条命令替换本次要核对的窗口。
+    command = threading.local()
+
+    def check_window(agent, hwnd):
+        import win32gui
+        import win32process
+        try:
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception as exc:
+            agent._ok_stop_latch = True
+            raise NotInFront("not sent: 窗口身份不匹配，未绑定游戏，未发送输入") from exc
+        current = dict(hwnd=hwnd, game_pid=pid, width=right - left, height=bottom - top)
+        if not hwnd or command.window != current:
+            agent._ok_stop_latch = True
+            raise NotInFront("not sent: 窗口、进程或客户区发生变化，已停止输入")
 
     def strict_front(self, hwnd, x=-1, y=-1):
-        if not hwnd:
-            raise NotInFront("not sent: game window not found")
+        # 框架派发会重新取句柄，点击落点后也要再核对一次。
+        check_window(self._probe_agent, hwnd)
         try:
             import win32gui
             if win32gui.IsIconic(hwnd):
@@ -650,6 +668,8 @@ def _install():
                 raise NotInFront("not sent: manual key/button pressed")
         try:
             result = original["key_down"](self, hwnd, key)
+        except NotInFront:
+            raise
         except Exception:
             if agent is not None:
                 try:
@@ -714,11 +734,11 @@ def _install():
                 agent._ok_owned_vk.discard(vk)
 
     def safe_send_key(self, hwnd, key, down_time=0.02):
+        self.key_down(hwnd, key)
         try:
-            self.key_down(hwnd, key)
             time.sleep(max(down_time, 0.02))
         finally:
-            # Releasing never requires foreground; also undo a partially raised press.
+            # 按下被拒绝时不补松，已经按下的键即使失焦也要松开。
             try:
                 self.key_up(hwnd, key)
             except Exception:
@@ -806,6 +826,21 @@ def _install():
             except Exception as exc:
                 self._ok_stop_latch = True
                 return {"error": f"not sent: cannot read key state: {exc}"}, None
+            command.window = req.get("expected_window")
+            try:
+                check_window(self, self.window.hwnd)
+                reply, payload = original_handle(self, cmd, req)
+            except NotInFront as exc:
+                return {"error": str(exc)}, None
+            finally:
+                del command.window
+            # 框架重新取句柄时窗口消失，会在调用输入方法之前直接返回。
+            if reply.get("error") == "game window not found in the child session":
+                self._ok_stop_latch = True
+                return {"error": "not sent: 窗口身份已变化，未发送输入"}, None
+            if reply.get("ok") is True:
+                reply["window_checked"] = True
+            return reply, payload
         return original_handle(self, cmd, req)
     agent_server.Agent.handle = handle
 

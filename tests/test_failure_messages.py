@@ -173,8 +173,8 @@ class CoffeeRunTests(unittest.TestCase):
 
     BEANS = {'page': 'beans', 'click': (1506, 277), 'label': '冰块', 'cards': ('ice',)}
     RESULT = {'page': 'result', 'won': True, 'again': None, 'next': None, 'last': None, 'exit': None, 'layout': 'two'}
-    READY = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)
-    PAID = coffee_reward.Reward('paid', 240, 0, None, 20000)
+    READY = coffee_reward.Reward('ready', 260, 300, 20, (1298, 988), 0)
+    PAID = coffee_reward.Reward('paid', 240, 300, 0, None, 20000)
 
     def paid_states(self):
         return [{'page': 'beans'}, self.RESULT]
@@ -680,6 +680,7 @@ class DailyTests(unittest.TestCase):
             for note in (f'未完成 {secret}', f'ValueError: {secret}', f'未完成；{secret}'):
                 with self.subTest(name, note=note[:12]), tempfile.TemporaryDirectory() as folder:
                     report = self.run_daily(outcome(ModuleStatus.FAILED, note, title='邮件'))
+                    report.run_id = 'feedface'      # 随机编号里偶尔会有 6789，不是泄露
                     report.notes.append(note)
                     view = report.to_observation()
                     path = report.save(folder)

@@ -1,5 +1,5 @@
 """只从已确认的大世界、主菜单或漫游页前往历练。"""
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.modules.pc_ui import read_pc
@@ -49,7 +49,11 @@ def prepare(task, native, lease, journal, sample, guard):
                 return view
             prior = view
             task.sleep(.1)
-        raise TrainingSkip('未确认历练入口或下一页')
+        reason = '未确认历练入口或下一页'
+        if prior and prior.detail:
+            reason += f'（{prior.detail}）'
+            task.info_set('历练导航', reason)
+        raise TrainingSkip(reason)
 
     view = wait({'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
     from src.daily_flow import battle_mode
