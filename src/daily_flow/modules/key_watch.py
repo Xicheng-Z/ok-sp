@@ -1,5 +1,6 @@
 """核对旧记录时的按键跟踪。只看事实：有没有按过键、有没有还没生效的键、连续两张新画面在哪一页。"""
 from src.daily_flow.modules.reward_types import FlowError
+from src.daily_flow.reconnect import recoveries
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 
 
@@ -62,7 +63,10 @@ class KeyWatch:
     def execute(self, task, lease, gateway, driver, read, **options):
         def look():
             self.arrived = False  # 读到一半出错时不沿用
+            before = recoveries()
             view = self.simplify(read())
+            if before != recoveries():
+                self.last = None
             self.arrived = view.page == self.last == self.goal
             if self.waiting and view.page == self.last and view.page in self.effect(*self.waiting):
                 self.waiting = None

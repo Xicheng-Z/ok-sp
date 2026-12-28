@@ -42,6 +42,11 @@ def recoveries():
     return _recoveries.get()
 
 
+def recovered():
+    """网络或截图恢复后，各入口都要重新积累连续画面。"""
+    _recoveries.set(recoveries() + 1)
+
+
 def offline():
     """到现在一共断线多少秒。任务时钟不含这段时间，画面上的东西却照常在变。"""
     return _spent.get()
@@ -65,9 +70,17 @@ def release_on_reconnect():
     try:
         yield
     except _Release as stop:
+        _holding.set(False)  # 已经松键，等网络时再遇到旧帧可直接重取。
         stop.resume()
     finally:
         _holding.reset(token)
+
+
+def after_release(resume):
+    """持键中的取帧要先退出驱动，让它在 finally 里松键。"""
+    if _holding.get():
+        raise _Release(resume)
+    return resume()
 
 
 def wait_for_frame(task, capture, guard, *, clock=None):
@@ -81,9 +94,7 @@ def wait_for_frame(task, capture, guard, *, clock=None):
 def wait(task, probe, guard, *, clock=None):
     """probe 只读新画面，仍在重连时返回 None。每次等待最多 60 秒。"""
     clock = clock or wall_time
-    if _holding.get():
-        raise _Release(lambda: _wait(task, probe, guard, clock))
-    return _wait(task, probe, guard, clock)
+    return after_release(lambda: _wait(task, probe, guard, clock))
 
 
 def remaining(task, elapsed):
@@ -112,7 +123,7 @@ def _wait(task, probe, guard, clock):
             frame = probe()
             check()
             if frame is not None:
-                _recoveries.set(recoveries() + 1)
+                recovered()
                 task.info_set('网络', RESUMED)
                 return frame
     finally:

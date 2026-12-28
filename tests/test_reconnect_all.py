@@ -28,7 +28,7 @@ CASES = ((1, None), (10, None), (70, None), (10, 'F10'))
 
 
 class Game:
-    """第一帧是原页，第二帧开始断线，恢复后换页。同一对缓存交替使用。"""
+    """第一帧是原页，第二帧开始断线，恢复后换页。每次独立取图。"""
     def __init__(self, seconds, stop=None):
         self.now, self.seconds, self.stop = 100., seconds, stop
         self.reads = 0
@@ -68,8 +68,8 @@ class Game:
         if self.start is None:
             self.start = self.now
         if self.now < self.start + self.seconds:
-            return self.dark[self.reads % 2]
-        return self.after[self.reads % 2]
+            return self.dark[self.reads % 2].copy()
+        return self.after[self.reads % 2].copy()
 
     ocr = staticmethod(words)
 
@@ -376,7 +376,9 @@ class ReconnectTests(unittest.TestCase):
                 driver = FakeDriver()
                 flow = EstateRun(reconnect.monotonic(), stop_uncertain=True, income_status_only=True)
                 flow.expected = ESTATE
-                views = iter([start, start, *([first] if first else []), None, after, after,
+                # 清零时间保留，恢复后另看两张冷却递减的新图才核对自然增长。
+                second = replace(after, cooldown=after.cooldown - 1) if first else after
+                views = iter([start, start, *([first] if first else []), None, after, second,
                               *([View(CITY)]*2 + [View(MENU)]*2 + [View(HOME)]*2 if action else [])])
 
                 def read():
@@ -597,6 +599,7 @@ class ReconnectTests(unittest.TestCase):
         with patch.object(pc_ui, 'read_pc', return_value='邮件'):
             self.assertEqual(reader(), '邮件')
             g.next_frame = lambda: g.dark[0]
+            g.executor.next_frame = lambda time_out: g.dark[0]
             g.executor._last_frame_time += 1
             with self.assertRaisesRegex(RuntimeError, '无独立新帧证据'):
                 reader()

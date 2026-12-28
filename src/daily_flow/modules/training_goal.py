@@ -179,7 +179,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         until, last = monotonic()+8, None
         while monotonic() < until:
             now = view()
-            if now.page in pages and last is not None and _same(now, last):
+            if not gate.resumed and now.page in pages and last is not None and _same(now, last):
                 return now
             last = now
             task.sleep(.1)

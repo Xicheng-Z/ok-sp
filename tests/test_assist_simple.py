@@ -50,7 +50,7 @@ class SimpleModeTests(unittest.TestCase):
         executor = task.executor
         executor.current_task, executor.onetime_tasks = task, []
         executor.paused = executor.exit_after_task = False
-        executor.exit_event = executor._last_frame_time = None
+        executor.exit_event, executor._last_frame_time = None, 0
         executor.method.hwnd_window = window
         executor.next_frame = self.read
         executor.interaction.foreground_input.return_value = self.native
@@ -89,6 +89,7 @@ class SimpleModeTests(unittest.TestCase):
         return frame.state
 
     def frame(self, page, simple=False):
+        self.task.executor._last_frame_time += 1
         state = dict(page=page if page in ('combat', 'settlement', 'cinematic') else 'unknown', label=page,
                      timed=self.timed, parry=False, dodge=False, skill_ready=False, ultimate_ready=False)
         return NS(shape=(1080, 1920, 3), page=page, state=state, simple=simple)

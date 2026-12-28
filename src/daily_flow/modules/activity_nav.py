@@ -1,7 +1,7 @@
 """从大世界、主菜单或活动现场开始。每次只接受当前帧确认的下一步。"""
 from collections.abc import Mapping
 from src.daily_flow.loading import Loading, loading_percent
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud
@@ -95,7 +95,10 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             guard()
         elif loader.since is None:
             task.sleep(.07)
+        before = recoveries()
         frame = read_frame()
+        if before != recoveries():
+            previous = None
         if loader.wait(loading_percent(frame, task)):
             previous = None
             continue
