@@ -4,10 +4,11 @@
 咖啡和红藤的结算页（点左边的「退出」，不碰「重新挑战」和要花行程的「领取奖励」）。
 每一步都要连着两张新画面认出来才动，画面换了才算这一步做成。认不出就停下，不连着盲按 Esc，也不点别的按钮。"""
 from src.daily_flow.modules.bounty import BountyRun
+from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
 from src.daily_flow.modules.hotel_free import CORNER, HEADER, _button
 from src.daily_flow.modules.reward_types import HOME, MENU, Target
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 
 PAGES = 6       # 旅馆的层级页 → 大厅 → 大世界，两三页就到；再多就是在原地打转
 LOADING = 25    # 走出旅馆、咖啡店要读盘，最多等这么多秒
@@ -126,8 +127,9 @@ class DailyHome(HomeRun):
             return None
         return page or full_page(frame, self.task)
 
-    def run(self, *, world_only=False):
+    def _leave_pages(self):
         here = self.wait(self.place, 2, '没有认出能退回大世界的画面')
+        previous = None
         for presses in range(5):
             if here in (HOME, MENU):
                 break
@@ -140,15 +142,44 @@ class DailyHome(HomeRun):
                 break
             if presses == 4:
                 raise RuntimeError('退了几页还没有回到大世界')
+            if here == previous:
+                self.retried = True
+            previous = here
             self.native.send_reward_esc(self.guard)
             # 等过场，只有原页仍能连续确认才允许再按。
             self.task.sleep(1.5)
             here = self.wait(self.place, LOADING, '没有退回大世界')
-        if world_only and here == MENU:
+        return here
+
+    def _settled_page(self):
+        def read():
+            self.task.sleep(.15)
+            frame = self.frame()
+            return None if self.gate.resumed else self.place(frame)
+
+        here = settled_after_retry(read)
+        if here not in (HOME, MENU):
+            raise RuntimeError('补按 Esc 后页面未稳定')
+        return here
+
+    def run(self, *, world_only=False):
+        self.retried = False
+        try:
+            here = self._leave_pages()
+            if self.retried:
+                here = self._settled_page()
+            if not world_only or here == HOME:
+                return here
             frame = self.frame()
             if self.gate.resumed or self.place(frame) != MENU or obstructed(frame, self.task):
                 raise RuntimeError('返回前页面变化，本次未发送。')
             self.native.send_reward_esc(self.guard)
             self.wait(self.world, LOADING, '没有退回大世界')
+            if self.retried and self._settled_page() != HOME:
+                raise RuntimeError('没有退回大世界')
             return HOME
-        return here
+        except Exception:
+            # 启动时普通退页失败会交给首项自行识别。补按后连发送或取帧出错也不能这样交接。
+            if self.retried and not INTERRUPTIONS.hard_stop:
+                hard_stop('补按 Esc 后页面未稳定')
+            raise

@@ -2,6 +2,9 @@
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
+from src.daily_flow.modules.esc_retry import (
+    HOLD as _ESC_HOLD, QUIET as _ESC_QUIET, TOTAL as _ESC_TOTAL, settled_after_retry,
+)
 from src.daily_flow.modules.reward_types import (
     HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, PASS_CONFIRM, ESC, ENTRY, TODO_TRAINING,
     TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
@@ -24,9 +27,7 @@ _RETREAT = {
 
 # #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
 _ESC_RETRY = {'mail': MAIL}
-# 切页留出的读取数、补按上限；补按后须守住的读取数（迟到的按键在此期间落地）与末尾连续不变的帧数；
-# 全部等待共用的读取数，足够 3 次补按各自守满。
-_ESC_SETTLE, _ESC_RETRIES, _ESC_HOLD, _ESC_QUIET, _ESC_TOTAL = 16, 3, 32, 4, 96
+_ESC_SETTLE, _ESC_RETRIES = 16, 3
 
 
 def leave_with_retry(before, destinations, stable, send, gateway, module=None):
@@ -129,24 +130,16 @@ def _recover_after_retry(stable):
 
     守候按成功读取计：每次成功读取后 stable 才等待一次读取间隔，快速失败的截图不耗时，
     不计入守候（#122），只打断连续计数。成功读取与失败各有上限，用完即不确认。"""
-    view, streak, count = None, 0, 0
-    for _ in range(2 * (_ESC_HOLD + 4 * _ESC_QUIET)):
-        if count >= _ESC_HOLD + 4 * _ESC_QUIET:
-            break
+    def read():
         try:
-            frame = _read_one(stable)
+            return _read_one(stable)
         except RuntimeError as error:
             if type(error) is not RuntimeError or str(error) not in _CAPTURE_RETRYABLE:
                 raise
-            frame = None
-        if frame is None:
-            view, streak = None, 0
-            continue
-        count += 1
-        view, streak = (view, streak + 1) if frame == view else (frame, 1)
-        if count >= _ESC_HOLD and streak >= _ESC_QUIET:
-            return view.page == HOME
-    return False
+            return None
+
+    view = settled_after_retry(read)
+    return view is not None and view.page == HOME
 
 
 def recover_pc(module, stable, send, already_exited):

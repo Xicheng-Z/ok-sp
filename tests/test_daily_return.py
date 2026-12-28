@@ -129,6 +129,102 @@ class DailyReturnTests(Fixture):
         method.capture_hwnd, method.get_frame = 7, self.task.executor.next_frame
         self.here = screen
 
+    def pages_after_esc(self, *sequences):
+        """每次按键后逐帧换页，序列用完就停在最后一页。"""
+        sequences, pages = iter(sequences), iter(())
+        executor = self.task.executor
+        self.esc_at = []
+
+        def press(guard):
+            nonlocal pages
+            guard()
+            self.sent.append('Esc')
+            self.esc_at.append(executor.next_frame.call_count)
+            pages = iter(next(sequences, ()))
+
+        def capture():
+            self.here = next(pages, self.here)
+            return executor._frame()
+
+        self.native.send_reward_esc = press
+        executor.next_frame.side_effect = capture
+
+    def test_late_escape_opens_menu_before_handoff(self):
+        self.later.supports_menu = True
+        self.pages_after_esc([], ['世界']*31 + ['菜单'])
+        report = self.daily()
+        self.assertEqual((self.sent, self.later.calls), (['mail_entry', 'Esc', 'Esc'], 1))
+        self.assertTrue(report.modules[0].returned_menu)
+        self.assertFalse(report.modules[0].returned_home)
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 35)
+
+    def test_two_late_escapes_open_then_close_menu(self):
+        self.pages_after_esc([], [], ['世界']*12 + ['菜单']*19 + ['世界'])
+        report = self.daily()
+        self.assertEqual((self.sent, self.later.calls), (['mail_entry'] + ['Esc']*3, 1))
+        self.assertTrue(report.modules[0].returned_home)
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 35)
+
+    def test_unsettled_return_keeps_results_and_stops_next_item(self):
+        self.pages_after_esc([], ['世界']*2 + ['菜单', '世界']*60)
+        report = self.daily(FakeModule(), self.mail, self.later)
+        self.assertTrue(report.round_stopped)
+        self.assertEqual([m.status for m in report.modules],
+                         [ModuleStatus.COMPLETED, ModuleStatus.FAILED, ModuleStatus.PENDING])
+        self.assertEqual((self.sent, self.later.calls), (['mail_entry', 'Esc', 'Esc'], 0))
+
+    def test_unsettled_start_does_not_defer_to_first_item(self):
+        self.start_on('履迹')
+        self.pages_after_esc([], ['世界']*2 + ['菜单', '世界']*60)
+        report = self.daily(self.later)
+        self.assertTrue(report.round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 0))
+
+    def test_retry_driver_error_does_not_start_first_item(self):
+        self.start_on('履迹')
+
+        def press(guard):
+            guard()
+            self.sent.append('Esc')
+            if len(self.sent) == 2:
+                raise OSError('松开按键失败')
+
+        self.native.send_reward_esc = press
+        self.assertTrue(self.daily(self.later).round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 0))
+
+    def test_reconnect_breaks_the_final_streak(self):
+        self.pages_after_esc([], ['世界'])
+        capture = self.task.executor.next_frame
+
+        def recoveries():
+            return int(len(self.esc_at) == 2 and capture.call_count - self.esc_at[1] >= 32)
+
+        with patch('src.daily_flow.reconnect.recoveries', recoveries):
+            report = self.daily()
+        self.assertTrue(report.modules[0].returned_home)
+        self.assertGreaterEqual(capture.call_count - self.esc_at[-1], 36)
+
+    def test_world_only_rechecks_after_leaving_menu_on_retry(self):
+        for final in ('世界', '菜单'):
+            with self.subTest(final=final):
+                self.here, self.sent, self.later.calls = '菜单', [], 0
+                self.pages_after_esc([], ['世界']*10 + ['菜单'], ['世界']*10 + [final])
+                report = self.daily()
+                self.assertEqual(self.sent, ['mail_entry'] + ['Esc']*3)
+                self.assertEqual(self.later.calls, int(final == '世界'))
+                self.assertEqual(report.round_stopped, final == '菜单')
+                self.assertGreaterEqual(self.esc_at[2] - self.esc_at[1], 32)
+                self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[2], 32)
+
+    def test_one_escape_per_page_keeps_original_frame_count(self):
+        self.start_on('履迹')
+        self.leads['履迹', 'Esc'] = '邮件'
+        self.daily(self.later)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 1))
+        # 启动检查一张，每页两张确认，按键前各复读一张。
+        self.assertEqual(self.task.executor.next_frame.call_count, 9)
+
     def test_first_item_keeps_its_own_page(self):
         for title in ('红藤', '每日送礼', '自动历练'):
             with self.subTest(title=title), patch('src.daily_flow.modules.go_home.page_icons', return_value=True), \

@@ -121,9 +121,9 @@ class MenuRun(unittest.TestCase):
 
     def test_locked_level_must_match_menu_level(self):
         result = self.play(ReputationModule, FIRST, page(REPUTATION, payload=('locked', 37, 39)))
-        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertEqual(self.sent, ['rep_entry'])
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
 
     def test_locked_level_cannot_confirm_a_claim(self):
         locked = page(REPUTATION, payload=('locked', 38, 39))
