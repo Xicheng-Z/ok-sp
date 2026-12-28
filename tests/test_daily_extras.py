@@ -151,6 +151,18 @@ class ExtraTests(unittest.TestCase):
         self.assertTrue(extras.run(self.daily(), self.report, [STREET]))
         self.assertEqual((self.report.overall_status, self.report.notes), ('completed', []))
 
+    def test_stop_of_the_last_round_does_not_reach_a_round_with_only_these(self):
+        """日常项目一个没勾时不进逐项循环，上一轮留下的停止曾把追加任务全挡住，重启助手才好。"""
+        for reason in ('手动接管：按下 F10', '检测到手动操作键盘或鼠标'):
+            with self.subTest(reason):
+                self.setUp()
+                self.journal = self.journal_in_folder()
+                INTERRUPTIONS.hard_stop = reason
+                daily = self.daily()
+                self.start(daily)
+                self.assertTrue(extras.run(daily, self.report, [HOTEL, STREET]))
+                self.assertEqual(self.log, ['回大世界', HOTEL, '回大世界', STREET, '回大世界'])
+
     def test_only_the_vine_task_with_a_shop_record_of_a_past_game(self):
         """只勾红藤，上一局商店留了一笔：红藤照跑，开了新局那笔自己留档。用真的记录文件和整轮编排。"""
         from tests.test_pending_records import vine_record
