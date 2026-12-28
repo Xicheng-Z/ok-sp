@@ -427,11 +427,17 @@ class PageTests(unittest.TestCase):
                 self.enterContext(patch.object(og, 'device_manager', SimpleNamespace(
                     hwnd_window=SimpleNamespace(exists=True), capture_method=None), create=True))
                 self.enterContext(patch.object(og, 'exit_event', threading.Event(), create=True))
+                self.enterContext(patch.object(og, 'ok', SimpleNamespace(args={'task': 0}), create=True))
                 notice = self.enterContext(patch('src.overlay_keys._emit_notice'))
                 self.enterContext(patch.object(windows, '_use_child_backend', return_value=False))
                 with patch.object(windows, '_capture_ready', return_value=True):
                     with patch.object(sys, 'argv', ['main.py', '-t', 'DailyUnifiedTask']):
                         windows._watch_when_ready()
+                    # 设了启动后自动跑一键日常：先让它跑，不抢着开始
+                    ex.connected.return_value = True
+                    with patch.object(sys, 'argv', ['main.py']), patch.dict(og.ok.args, task='DailyUnifiedTask'):
+                        windows._watch_when_ready()
+                    ex.connected.return_value = False
                     ex.start.assert_not_called()
                     ex.connected.return_value = True
                     with patch.object(sys, 'argv', ['main.py']):
@@ -468,6 +474,7 @@ class PageTests(unittest.TestCase):
         page, live, _ = self.assist_page(False)
         with patch.object(og, 'device_manager', SimpleNamespace(hwnd_window=SimpleNamespace(exists=True)), create=True), \
                 patch.object(og, 'exit_event', threading.Event(), create=True), \
+                patch.object(og, 'ok', SimpleNamespace(args={'task': 0}), create=True), \
                 patch.object(windows, '_use_child_backend', return_value=False), patch.object(sys, 'argv', ['main.py']):
             windows._watch_when_ready()
         live.executor.start.assert_not_called()

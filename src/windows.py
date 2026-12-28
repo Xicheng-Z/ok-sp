@@ -248,12 +248,14 @@ def _maybe_auto_connect():
 
 
 def _watch_when_ready(seconds=10.):
-    """上次开着的实时辅助，连上游戏就接着看，不用再点启动。带参数打开（例如定时日常）时只做指定的任务。"""
+    """上次开着的实时辅助，连上游戏就接着看，不用再点启动。
+
+    带参数打开（例如定时日常）或设了启动后自动跑一键日常时，先做指定的任务。"""
     from ok import og
     from src.start_queue import due, live_on, start_watching
     dm, executor = og.device_manager, og.executor
     window, until = getattr(dm, 'hwnd_window', None), time.monotonic() + seconds
-    if len(sys.argv) > 1 or not getattr(window, 'exists', False) or _use_child_backend(dm):
+    if len(sys.argv) > 1 or og.ok.args.get('task') or not getattr(window, 'exists', False) or _use_child_backend(dm):
         return
     while due(executor) and time.monotonic() < until and not og.exit_event.is_set():
         if _capture_ready(dm.capture_method, dm.hwnd_window):
