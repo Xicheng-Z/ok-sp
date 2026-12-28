@@ -35,10 +35,11 @@ class SaleReaderTests(unittest.TestCase):
         self.addCleanup(normalize_frame, np.zeros((1080, 1920, 3), np.uint8))
         for w, h in ((2560, 1440), (1280, 720)):
             frame = normalize_frame(np.zeros((h, w, 3), np.uint8))
-            for price in ('3', '+3', '＋ ３', '-3', '+ 30', '+2'):
+            accepted = ('3', '+3', '＋ ３', '3|', '+3|', '+3｜')
+            for price in (*accepted, '-3', '+ 30', '+30', '+2', '31', '3|1'):
                 with self.subTest(size=(w, h), price=price):
                     actual = vine_sale.read_sale(frame, task, 552, card, held, 3)
-                    expected = vine_sale.Sale((511, 552), 3) if price in ('3', '+3', '＋ ３') else None
+                    expected = vine_sale.Sale((511, 552), 3) if price in accepted else None
                     self.assertEqual(actual, expected)
 
 
@@ -1042,6 +1043,7 @@ class EsShopTests(ShopCase):
             self.strategy.knowers.append(self.strategy.knowers.pop(0))
         stock = NS(name=f'知情者{self.capacity}/{self.capacity}', center=lambda: (320, 229))
         self.row = 552 if sixth else 277
+        self.sell_point = (511, self.row)
         self.popup = {491: '长风之冠', 428: desc, 427: refund}
         self.background = ('桌边服务',)
         original = self.frame
@@ -1055,12 +1057,14 @@ class EsShopTests(ShopCase):
             if kw['x'] == 246/1920:
                 return [stock]
             self.assertAlmostEqual(kw['y']*1080, self.row-27)
-            return [NS(name='出售', center=lambda: (511, self.row))] if self.open else []
+            point = self.sell_point
+            return [NS(name='出售', center=lambda p=point: p)] if self.open else []
 
         def words(frame, task, x, y, r, b):
             if frame is original or not self.open:
                 return self.background
-            return (self.popup[x],) if self.popup[x] else ()
+            key = {110: 491, 209: 428, 32: 427}.get(r - x, x)
+            return (self.popup[key],) if self.popup[key] else ()
 
         self.task.ocr = ocr
         self.enterContext(patch.object(vine_sale, '_read', new=words))
@@ -1272,6 +1276,94 @@ class EsShopTests(ShopCase):
         self.before = cover
         self.shop()
         self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_close_sale'])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_hover_shift_within_tolerance_and_divider_still_sells(self):
+        for (dx, dy), hovered_refund in (((4, -3), '+3|'), ((-8, 6), '+3｜')):
+            with self.subTest(shift=(dx, dy), refund=hovered_refund):
+                self.sent.clear()
+                self.verified.clear()
+                self.strategy = vine_plan.Strategy()
+                self.strategy.policy = self.policy
+                self.strategy.role = 1
+                self.strategy.round = '13/14'
+                self.strategy.round_shape = (8, 4, 3)
+                self.full_shop()
+
+                def hover(dx=dx, dy=dy, hovered_refund=hovered_refund):
+                    if self.native.point == (511, self.row):
+                        self.sell_point = (511 + dx, self.row + dy)
+                        self.popup[427] = hovered_refund
+
+                self.before = hover
+                self.shop()
+                self.assertEqual([key for key, _ in self.sent],
+                                 ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+                self.assertEqual(self.verified, [13, 3])
+                self.assertEqual([k['name'] for k in self.strategy.knowers],
+                                 ['节俭', '同谋', '首秀', '饱和集', '双射之冠'])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_hover_shift_outside_tolerance_skips_sale(self):
+        for dx, dy in ((9, 0), (-9, 0), (0, 7), (0, -7)):
+            with self.subTest(shift=(dx, dy)):
+                self.sent.clear()
+                self.verified.clear()
+                self.strategy = vine_plan.Strategy()
+                self.strategy.policy = self.policy
+                self.strategy.role = 1
+                self.strategy.round = '13/14'
+                self.strategy.round_shape = (8, 4, 3)
+                self.full_shop()
+
+                def hover(dx=dx, dy=dy):
+                    if self.native.point == (511, self.row):
+                        self.sell_point = (511 + dx, self.row + dy)
+
+                self.before = hover
+                self.shop()
+                self.assertEqual([key for key, _ in self.sent],
+                                 ['vine_inspect_knower', 'vine_close_sale'])
+                self.assertIn('没看清出售弹层，这次不卖', self.notes)
+                self.assertFalse(self.verified)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_popup_stabilization_with_small_jitter_uses_newer_center(self):
+        self.full_shop()
+        reads = 0
+
+        def wait(seconds):
+            nonlocal reads
+            if self.open:
+                reads += 1
+                self.sell_point = (510, 277) if reads == 1 else (513, 278)
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(reads, 2)
+        self.assertEqual(self.sent[:2], [('vine_inspect_knower', (340, 277)), ('vine_sell', (513, 278))])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_missed_sale_with_hovered_center_offset_retries_once(self):
+        self.full_shop()
+        self.clock()
+        act = self.after
+
+        def after():
+            if len(self.sent) == 2:
+                self.sell_point = (515, 279)
+            else:
+                act()
+
+        self.after = after
+        self.shop()
+        self.assertEqual([k for k, _ in self.sent],
+                         ['vine_inspect_knower', 'vine_sell', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.sent[1], ('vine_sell', (511, 277)))
+        self.assertEqual(self.sent[2], ('vine_sell', (515, 279)))
+        self.assertGreaterEqual(self.click_times[2] - self.click_times[1], 2.5 + .4)
+        self.assertEqual(self.verified, [13, 3])
         self.assertFalse(self.journal.has_pending())
 
     def test_slow_sixth_slot_needs_two_consecutive_reads_then_hover(self):
