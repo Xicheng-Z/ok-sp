@@ -25,9 +25,10 @@ from src.daily_flow.checkpoint_fields import (
     FORBIDDEN_CHECKPOINT_KEYS, CheckpointError, check_forbidden, clean_text, non_neg_int, optional_non_neg_int,
 )
 from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.daily_catalog import EXTRA_SCOPES
 from src.daily_flow.failure import safe_note
 from src.daily_flow.journal import (ActionJournal, added_since_start, affects, blocks_all_inputs,
-                                    list_pending_records, module_scope)
+                                    list_pending_records)
 from src.daily_flow.journal_parse import LEGACY_ESTATE
 from src.daily_flow.report import DailyReport, final_modules
 from src.daily_flow.resume_budget import BudgetSnapshot, snapshot_shared_budget
@@ -420,7 +421,7 @@ _GLOBAL_PENDING = '存在阻止全部自动输入的待核验记录。请先在�
 
 def _module_locked_by_pending(module_id: str, records) -> bool:
     """区分记录归属和整轮阻断。不要把其他所有项目都显示成已发生待核操作。"""
-    scope = module_scope(module_id)
+    scope = EXTRA_SCOPES.get(module_id, module_id)
     for rec in records:
         kind = getattr(rec, 'kind', rec)
         if blocks_all_inputs(rec):

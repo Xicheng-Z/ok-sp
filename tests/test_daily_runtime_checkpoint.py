@@ -870,6 +870,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         class VineTask:
             config = {'领取次数': 1}
+            will_claim = ActivityTask.VineTask.will_claim
 
             def run(self):
                 vine_ran[0] += 1

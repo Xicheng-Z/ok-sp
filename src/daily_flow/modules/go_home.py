@@ -3,6 +3,7 @@
 只认四种画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
 咖啡和红藤的结算页（点左边的「退出」，不碰「重新挑战」和要花行程的「领取奖励」）。
 每一步都要连着两张新画面认出来才动，画面换了才算这一步做成。认不出就停下，不连着盲按 Esc，也不点别的按钮。"""
+from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.modules.bounty import BountyRun
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
 from src.daily_flow.modules.hotel_free import CORNER, HEADER, _button
@@ -38,17 +39,20 @@ class HomeRun(BountyRun):
             return page
         # 大世界里右上角的图标偶尔也像叉号，那里左上角是小地图，读不出标题。
         kind = _button(frame)
+        self.exit = leave_button(frame, self.task) if not kind or not self.leave else None
+        if self.exit:
+            return RESULT
         title = _text(frame, self.task, HEADER) if kind else ''
         if len(title) >= 2:
             return kind, title
-        self.exit = leave_button(frame, self.task) if self.leave and not kind else None
-        return RESULT if self.exit else None
 
     def run(self):
         here = self.wait(self.place, LOADING, '没有认出能退回大世界的画面')
         for _ in range(PAGES):
             if here == HOME:
                 return
+            if here == RESULT and not self.leave:
+                raise RuntimeError(UNCLAIMED)
             step = ((lambda: self.native.send_reward_esc(self.guard)) if here == MENU
                     else lambda: self.click('back', self.exit if here == RESULT else CORNER))
             here = self.act(step, lambda frame: self.place(frame) == here,

@@ -6,6 +6,7 @@
 from src.daily_flow import daily_order
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.daily_catalog import CLAIM_LOCKS, EXTRA_SCOPES, UNCLAIMED
 from src.daily_flow.failure import Kind, redact
 from src.daily_flow.journal import ActionJournal, lock_for
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -104,13 +105,26 @@ def run(daily, report, keys, *, on_progress=None):
     def changed():
         return journal is not None and (journal.has_pending() or journal.orchestration_locks() != locks)
 
+    def back(when):
+        try:
+            go_home(daily, quiet and not locks)
+            return ''
+        except RuntimeError as error:
+            report.returned_home = report.returned_menu = False
+            if locks and str(error) == UNCLAIMED:
+                report.lock_note += '。' + UNCLAIMED
+            return f'{when}没有回到大世界：{error}'
+
     found = None
     for key in keys:
         daily.check_runtime()
         if not halt and changed():
             report.pending, first, halt = True, 'uncertain', STOPPED
         if not halt and locks:
-            record = lock_for(locks, IDS[key], getattr(task_of(daily, key), 'config', None))
+            scope = EXTRA_SCOPES[IDS[key]]
+            record = locks.get(scope)
+            if not record and getattr(task_of(daily, key), 'will_claim', False):
+                record = lock_for(locks, scope) or locks.get(CLAIM_LOCKS.get(IDS[key]))
             if record:
                 note = f'{record.title.removesuffix("记录")}有一笔没核清'
                 report.modules.append(result(key, ModuleStatus.PENDING, note))
@@ -118,11 +132,7 @@ def run(daily, report, keys, *, on_progress=None):
         if not halt:
             daily_order.begin(daily, IDS[key])
             daily.info_set('当前模块', key)
-            try:
-                go_home(daily, quiet)
-            except RuntimeError as error:
-                halt = f'开始前没有回到大世界：{error}'
-                report.returned_home = report.returned_menu = False
+            halt = back('开始前')
         if halt:
             report.modules.append(result(key, ModuleStatus.PENDING, halt))
             halt = STOPPED
@@ -140,12 +150,10 @@ def run(daily, report, keys, *, on_progress=None):
     if not halt and changed():
         report.pending, first, halt = True, 'uncertain', STOPPED
     if not halt and found:
-        try:
-            go_home(daily, quiet)
+        halt = back('做完后')
+        if not halt:
             report.returned_home, report.returned_menu = True, False
-        except RuntimeError as error:
-            halt = f'做完后没有回到大世界：{error}'
-            report.returned_home = report.returned_menu = False
+        else:
             found.note += f'；{halt}'       # 它自己的结果留着
             if found.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK):
                 found.status = ModuleStatus.PARTIAL

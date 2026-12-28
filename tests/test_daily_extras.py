@@ -191,6 +191,7 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual((locked.calls, mail.calls), (0, 1))
         self.assertTrue(extras.run(daily, self.report, [IDLE, HOTEL]))
         self.assertEqual(self.log, ['回大世界', IDLE, '回大世界', HOTEL, '回大世界'])
+        self.assertEqual(self.leaves, [False, False, False])
         self.assertEqual(self.report.modules[0].status, ModuleStatus.SKIPPED_PENDING)
         self.assertEqual((self.report.pending, self.report.overall_status), (True, 'uncertain'))
         view = self.report.to_observation()
@@ -201,6 +202,39 @@ class ExtraTests(unittest.TestCase):
         self.assertIn('结果待核验', self.report.summary())
         self.assertEqual(estate.path.read_bytes(), raw)
 
+    @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
+    def test_real_tasks_decide_whether_to_claim_beside_a_coffee_record(self):
+        from src.tasks.ActivityTask import CoffeeIdleTask, VineTask
+        from src.tasks.HotelTask import HotelTask
+        from src.tasks.StreetHuntTask import StreetHuntTask
+        from tests.test_pending_records import coffee_record
+
+        coffee = self.journal_in_folder().coffee_reward()
+        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        keys = [STREET, HOTEL, VINE, IDLE]
+        for count, chests, expected in ((0, False, keys[:3]), (1, True, []), (0, True, [STREET, VINE]),
+                                        (1, False, [HOTEL]), (-1, '否', keys[:3])):
+            with self.subTest(count=count, chests=chests):
+                self.log.clear()
+                daily = self.daily()
+                tasks = []
+                for cls, key in zip((StreetHuntTask, HotelTask, VineTask, CoffeeIdleTask), keys):
+                    task = cls.__new__(cls)
+                    task.config = {'领取次数': count, '自动领取宝箱奖励': chests}
+
+                    def run(t=task, k=key):
+                        self.log.append(k)
+                        t.outcome = ending(Kind.FINISHED)
+
+                    task.run = run
+                    tasks.append(task)
+                daily.executor.onetime_tasks = tasks
+                self.start(daily)
+                self.assertEqual(extras.run(daily, self.report, keys), bool(expected))
+                self.assertEqual([k for k in self.log if k in extras.TASKS], expected)
+                for key in set(keys) - set(expected):
+                    self.assertIn('咖啡工坊领奖有一笔没核清', self.rows()[key])
+
     def test_coffee_blocks_idle_and_paid_hunt_but_not_free_hunt(self):
         from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
@@ -209,7 +243,7 @@ class ExtraTests(unittest.TestCase):
             with self.subTest(claims=claims):
                 self.log.clear()
                 daily = self.daily()
-                self.tasks[STREET].config = {'领取次数': claims}
+                self.tasks[STREET].will_claim = bool(claims)
                 self.start(daily)
                 self.assertEqual(extras.run(daily, self.report, [IDLE, STREET]), claims == 0)
                 self.assertEqual(self.log, [] if claims else ['回大世界', STREET, '回大世界'])
@@ -225,8 +259,8 @@ class ExtraTests(unittest.TestCase):
         coffee = self.journal_in_folder().coffee_reward()
         coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
         daily = self.daily()
-        self.tasks[COFFEE].config = {'领取次数': 1}
-        self.tasks[VINE].config = {'领取次数': 0}
+        self.tasks[COFFEE].will_claim = True
+        self.tasks[VINE].will_claim = False
         self.start(daily)
         self.assertTrue(extras.run(daily, self.report, [COFFEE, VINE]))
         self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
@@ -242,8 +276,8 @@ class ExtraTests(unittest.TestCase):
         journal.coffee_reward().path.write_text(json.dumps(coffee_record()), encoding='utf8')
         before = journal.orchestration_locks()
         daily = self.daily()
-        self.tasks[COFFEE].config = {'领取次数': 1}
-        self.tasks[HOTEL].config = {'自动领取宝箱奖励': True}
+        self.tasks[COFFEE].will_claim = True
+        self.tasks[HOTEL].will_claim = True
         self.start(daily)
         self.assertTrue(extras.run(daily, self.report, [COFFEE, BOUNTY, HOTEL]))
         self.assertEqual(self.log, ['回大世界', BOUNTY, '回大世界'])
@@ -251,8 +285,8 @@ class ExtraTests(unittest.TestCase):
         self.assertIn('自动历练', self.rows()[HOTEL])
         self.assertEqual(len(self.report.to_observation().locked_files), 2)
         self.log.clear()
-        self.tasks[COFFEE].config = {'领取次数': 0}
-        self.tasks[HOTEL].config = {'自动领取宝箱奖励': False}
+        self.tasks[COFFEE].will_claim = False
+        self.tasks[HOTEL].will_claim = False
         self.start(daily)
         self.assertTrue(extras.run(daily, self.report, [COFFEE, HOTEL]))
         self.assertEqual(self.log, ['回大世界', HOTEL, '回大世界'])
@@ -358,6 +392,7 @@ class HomeTests(unittest.TestCase):
         class Home(go_home.HomeRun):
             def __init__(self):
                 self.native = NS(send_reward_esc=lambda guard: press('Esc'))
+                self.leave = True
                 self.task, self.exit = None, (626, 988)
 
             def guard(self):
@@ -403,6 +438,39 @@ class HomeTests(unittest.TestCase):
         roles = 'close', '红藤秘弈'
         self.assertEqual(self.run_home(RESULT, {RESULT: roles, roles: HOME}), ([(RESULT, (626, 988)), (roles, CORNER)], HOME))
 
+    def test_settlement_before_between_and_after_extras(self):
+        from src.daily_flow.modules import go_home
+        from tests.test_daily_scopes import plan
+
+        for old, after in (('coffee', 0), ('vine', 1), ('coffee', 2), (None, 0)):
+            with self.subTest(old=old, after=after), TemporaryDirectory() as folder:
+                journal = ActionJournal(Path(folder)/'daily-pending.json', Path(folder)/'estate-pending.txt')
+                if old:
+                    journal.for_module(old).begin(plan(old, old+'_reward', 'result', old+'_claim'))
+                before = journal.orchestration_locks()
+                ran, clicked = [], []
+                tasks = [Extra(key, ran, ending(Kind.FINISHED)) for key in (BOUNTY, HOTEL)]
+                native = NS(hwnd_window=NS(visible_monitors=[]),
+                            click_client=lambda name, point, guard: clicked.append(point))
+                daily = NS(checkpoint_journal=journal, check_runtime=lambda: None, info_set=lambda *_: None,
+                           sleep=lambda _: None, executor=NS(onetime_tasks=tasks, interaction=NS(foreground_input=lambda: native)),
+                           main_page=lambda *_: None if len(ran) == after and not clicked else go_home.HOME)
+                report = DailyOrchestrator(daily, [], ActionGateway(daily, journal), config={'自动执行授权': True}).run()
+                words = [('退出', (626, 988), None), ('重新挑战', (975, 988), None)]
+                with patch.object(go_home.HomeRun, 'frame', object), patch.object(go_home, '_button', return_value=None), \
+                     patch.object(go_home, '_ocr_boxes', return_value=words):
+                    done = extras.run(daily, report, [BOUNTY, HOTEL])
+                self.assertEqual(clicked, [] if old else [(626, 988)])
+                self.assertEqual(ran, [BOUNTY, HOTEL][:after] if old else [BOUNTY, HOTEL])
+                self.assertEqual((done, report.returned_home), (not old, not old))
+                self.assertEqual(journal.orchestration_locks(), before)
+                if old:
+                    message = '停在还没领的结算页，先处理这一笔'
+                    self.assertIn(message, report.to_observation().headline)
+                    note = report.modules[min(after, 1)].note
+                    self.assertIn(message, note)
+                    self.assertIs(known_cause(note).kind, Kind.STOPPED)
+
     def test_only_the_exit_next_to_try_again_is_pressed(self):
         from src.daily_flow.modules import go_home
         exit_, skip, again, claim = ('退出', (626, 988)), ('跳过并退出', (619, 988)), ('重新挑战', (975, 988)), ('领取奖励', (1307, 988))
@@ -431,7 +499,8 @@ class HomeTests(unittest.TestCase):
         for page, corner, title, button, leave, want in (
                 ('home', 'close', '标题', exit_, True, 'home'), (None, 'close', '咖啡工坊', None, True, ('close', '咖啡工坊')),
                 (None, 'close', '', exit_, True, None), (None, None, '咖啡工坊', None, True, None),
-                (None, None, '', exit_, True, done), (None, None, '', exit_, False, None)):
+                (None, None, '', exit_, True, done), (None, None, '', exit_, False, done),
+                (None, 'close', '标题', exit_, False, done)):
             run.task.main_page.return_value, run.leave = page, leave
             with self.subTest(page=page, corner=corner, title=title, leave=leave), \
                  patch.object(go_home, '_button', return_value=corner), patch.object(go_home, '_text', return_value=title), \
