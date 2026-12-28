@@ -212,6 +212,30 @@ class StartTests(unittest.TestCase):
         self.assertIn('鼠标', start.reason(self.runtime))
         self.game.assert_called_once()
 
+    def test_a_touch_at_the_set_time_only_delays_the_start(self):
+        for busy, seconds in ((3, 6), (99, 60)):       # 碰了一下，几秒后就没人动了；一直有人在用，一分钟后跳过
+            with self.subTest(busy=busy):
+                self.controller.start.reset_mock()
+                self.runtime.config.clear()
+                now, idle = [100.], iter([1]*busy + [30]*9)
+                self.idle.side_effect = lambda: next(idle)
+
+                def later(window, action):
+                    now[0] += 2
+                    action()
+                with patch.object(start, 'monotonic', lambda: now[0]), patch.object(start, 'look_again', later):
+                    start.start_open(self.runtime, None, self.state)
+                self.assertEqual(now[0]-100, seconds)
+                self.assertEqual(self.controller.start.called, busy == 3)
+                self.assertIn('已请求开始' if busy == 3 else start.TOUCHED, timer.last_message())
+
+    def test_other_reasons_are_not_waited_for(self):
+        self.unlock.return_value = False
+        with patch.object(start, 'look_again') as later:
+            start.start_open(self.runtime, None, self.state)
+        later.assert_not_called()
+        self.assertIn(start.LOCKED, timer.last_message())
+
     def test_open_idle_uses_original_task_once_without_changing_permissions(self):
         start.start_open(self.runtime, None, timer.State('已关闭'))
         self.controller.start.assert_not_called()

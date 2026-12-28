@@ -4,12 +4,16 @@ from datetime import datetime
 import hashlib
 import os
 import tempfile
+from time import monotonic
 
 from src import daily_timer as timer
 
 BUSY = '已有任务在运行、排队或占用游戏。'
 UNCLEAR = '没有确认游戏在空闲的大世界或主菜单。'
 LOCKED = '屏幕已锁定或无法确认桌面。'
+TOUCHED = '最近有人操作键盘或鼠标。'
+QUIET = 10         # 这么多秒没有键鼠操作才接手
+PATIENCE = 60      # 有人在操作时最多等这么多秒，等不到就跳过这一天
 
 
 def record(reason='', window=None):
@@ -127,8 +131,8 @@ def reason(runtime):
             return BUSY
         if not unlocked():
             return LOCKED
-        if player_idle() < 10:
-            return '最近有人操作键盘或鼠标。'
+        if player_idle() < QUIET:
+            return TOUCHED
         return ''
 
     try:
@@ -148,7 +152,20 @@ def start_open(runtime, window, state):
     if runtime.config.get('oksp_timer_trigger') == state.due:
         return record('已经收到过本次定时请求。', window)
     runtime.config['oksp_timer_trigger'] = state.due
-    if problem := reason(runtime):
+    begin(runtime, window, monotonic() + PATIENCE)
+
+
+def look_again(window, action):
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(2000, window, action)      # 窗口关了就不再看
+
+
+def begin(runtime, window, until):
+    """能开就开。刚好有人碰了一下键鼠时先等等，不因此错过一整天；游戏开着时系统每 50 秒也会记一次输入。"""
+    problem = reason(runtime)
+    if problem == TOUCHED and monotonic() < until:
+        return look_again(window, lambda: begin(runtime, window, until))
+    if problem:
         return record(problem, window)
     try:
         runtime.app.start_controller.start(runtime.get_onetime_task(timer.TASK))
