@@ -610,6 +610,7 @@ class ReconnectTests(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         self.enterContext(patch.object(reconnect, 'wall_time', new=lambda: g.now + case.clock[0]))
+        self.enterContext(patch.object(weekly.runner, 'monotonic', new=reconnect.monotonic))    # 等待和断线都走这一个时钟
 
         def sleep(seconds):
             self.assertFalse(case.game.walking)

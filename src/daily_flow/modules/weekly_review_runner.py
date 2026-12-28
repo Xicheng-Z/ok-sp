@@ -37,6 +37,7 @@ from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import combat, training_combat_nav, weekly_review
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
@@ -80,6 +81,11 @@ STAGE_TITLE_REGION = (1400, 60, 1900, 160)  # 详情页右上「告别与焚毁�
 
 # 战后领奖（离线用实机截图 08/09/10 核对过 OCR 区域；自动流程尚未实机闭环）。
 VICTORY_REGION = (45, 238, 390, 315)   # 击杀 Boss 后左上角「历练完成」
+PROMPT_REGION = (985, 535, 1300, 590)  # 走到光点旁边时 F 键右边的字
+# 打完没领到、要退出副本时看的几处：窗口正文和左右两个按钮、暂停页的标题和「退出战斗」。
+NOTICE_TEXT_REGION = (680, 490, 1240, 565)
+NOTICE_LEFT_REGION, NOTICE_RIGHT_REGION = (680, 610, 900, 672), (1020, 610, 1240, 672)
+PAUSE_TITLE_REGION, PAUSE_QUIT_REGION = (60, 45, 330, 145), (120, 950, 360, 1020)
 PANEL_TITLE_REGION = (450, 250, 760, 335)
 PANEL_DESC_REGION = (530, 340, 1080, 405)
 PANEL_ROW_REGION = (560, 440, 960, 535)
@@ -157,8 +163,9 @@ CLAIM_F_TRIES = 20
 CLAIM_F_TAP_PERIOD_SECONDS = .10
 CLAIM_PANEL_FADE_SECONDS = .6  # F 打开的弹窗淡入要多久，松键后先等这么久再当作没开
 CLAIM_F_IN_PLACE = 6  # 走到光点旁边却对不准时，原地最多再按几次 F
+CLAIM_PROMPT_STOPS = 3  # 看到「领取奖励」提示后松键去按，最多停几次；都没打开就照旧对准光点走
 CLAIM_NOTICE_DARK_MEAN = 50.0  # 非OCR停手：只有整屏压暗（实测约37–38；正常画面≥62）才松开
-CLAIM_DEADLINE_SECONDS = 90  # 战斗控制器有自己的超时；战后领奖阶段单独计时，不挤占导航的 120 秒
+CLAIM_DEADLINE_SECONDS = 150  # 战斗控制器有自己的超时；战后领奖和回大世界单独计时，不挤占导航的 120 秒
 CLAIM_CLOSE_FRAMES = 12
 # 实机 23:24 已确认：点击「领取奖励」后面板消失，出现「历练成功 / 获得」结算页；
 # 点它的「确认」后约数秒回到大世界。结算页读取不到或回世界超时都必须保留 pending。
@@ -166,6 +173,10 @@ CLAIM_RESULT_TITLE_REGION = (600, 150, 1320, 360)
 CLAIM_RESULT_BUTTON_REGION = (760, 920, 1160, 1060)
 CLAIM_RESULT_FRAMES = 30
 CLAIM_RETURN_WORLD_FRAMES = 60
+CLAIM_RETURN_SECONDS = 30.  # 结算页点「确认」后等下一页出来，读盘的时间另算
+CLAIM_ESC_WAIT = 2.5        # 按 Esc 后这么久还停在同一页，才当作没按上
+CLAIM_ESC_TRIES = 6         # 一路退回大世界最多按几次 Esc
+CLAIM_EXIT_STEPS = 8        # 没领到时退出副本，最多按几下（含没按上重按的）
 CLAIM_RESULT_CONFIRM_POINT = (960, 990)
 _PUNCTUATION = re.compile(r'[\s，,。.：:；;、！!？?「」『』\[\]【】()（）"“”\'’]+')
 
@@ -177,6 +188,8 @@ ESC_NEXT = {
     TODO: (WORLD, MENU_PAGE),
     MENU_PAGE: (WORLD,),
 }
+ARENA, PAUSED, LEAVING, FULL = 'arena', 'paused', 'leaving', 'full'  # 打完还在副本里：场地、暂停页、问要不要退出、次数已满
+EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # 场地里没有可点的，按 Esc
 WAIT_FRAMES = 40
 START_FRAMES = 30
 DEADLINE_SECONDS = 120
@@ -674,18 +687,6 @@ def _claim_visual_state(frame):
     return 'other'
 
 
-def _claim_landing_visual(frame):
-    """领奖结算页确认后的落点：只按亮度/暗部占比区分大世界与其他周本页面。"""
-    m = _claim_visual_metrics(frame)
-    if m is None:
-        return None
-    if _claim_visual_state(frame) in ('victory', 'reward_panel', 'claim_success', 'exhausted_notice'):
-        return None
-    if m['mean'] >= 62.0 and m['dark'] <= 0.22:
-        return WORLD
-    return DETAIL
-
-
 def _claim_panel_readings(task, frame):
     """读领奖面板上的消耗与右上角当前精力；任一读不到就是 None，不猜。"""
     row = _compact_text(_joined(task, frame, PANEL_ROW_REGION))
@@ -739,6 +740,24 @@ def _claim_exhausted_notice(task, frame):
     return _claim_visual_state(frame) == 'exhausted_notice'
 
 
+def _reward_prompt(task, frame):
+    """F 键旁边写着「领取奖励」：已经站在光点旁边，可以按了。"""
+    return _joined(task, frame, PROMPT_REGION).strip('|丨｜') == '领取奖励'
+
+
+def _exit_page(task, frame):
+    """退出副本时停在哪一步。窗口要连正文带按钮都对上，领奖面板不在其中；其余照普通页面认。"""
+    said = _compact_text(_joined(task, frame, NOTICE_TEXT_REGION))
+    if '奖励次数已达上限' in said and _joined(task, frame, NOTICE_LEFT_REGION) == '退出历练':
+        return FULL
+    if '将退出当前历练' in said and _joined(task, frame, NOTICE_RIGHT_REGION) == '退出战斗':
+        return LEAVING
+    if '暂停中' in _joined(task, frame, PAUSE_TITLE_REGION) and _joined(task, frame, PAUSE_QUIT_REGION) == '退出战斗':
+        return PAUSED
+    page = _classify(task, frame)[0]
+    return ARENA if page == UNKNOWN and _victory_visible(task, frame) else page
+
+
 def _claim_result_visible(task, frame):
     """领奖确认后的结算页：顶部中央冷亮徽记 + 底部中央确认按钮同时发亮（不读文字）。"""
     if not hasattr(frame, 'astype'):
@@ -746,13 +765,6 @@ def _claim_result_visible(task, frame):
         button = _compact_text(_joined(task, frame, CLAIM_RESULT_BUTTON_REGION))
         return '历练成功' in title and '获得' in title and '确认' in button
     return _claim_visual_state(frame) == 'claim_success'
-
-
-def _claim_landing_state(task, frame):
-    """真实截屏用纯像素落点；旧单测文字假帧保留原分类桩。"""
-    if not hasattr(frame, 'astype'):
-        return _classify(task, frame)[0]
-    return _claim_landing_visual(frame)
 
 
 class WeeklyReviewModule:
@@ -767,7 +779,7 @@ class WeeklyReviewModule:
     order = 34
     evidence_level = EvidenceLevel.PC_TEST
     supports_menu = True  # 接受上一项停在主菜单，自己先 Esc 回大世界。
-    halt_on_failure = True  # 失败/未确认时编排器必须停止后续模块，且不再走通用恢复。
+    halt_on_failure = True  # 失败/未确认时编排器必须停止后续模块，且不再走通用恢复。没领到但已经退出副本时改为 False。
 
     def __init__(self, ledger=None, *, dungeon=None, claim_allowed=None):
         self.ledger = ledger or WeeklyLedger()
@@ -811,7 +823,7 @@ class WeeklyReviewModule:
                             returned_home=home, returned_menu=False, note=note)
 
     def _claim(self, task, native, gateway, *, dungeon, guard, guard_inflight, capture,
-               capture_inflight, outcome, actions, claim_allowed=None):
+               capture_inflight, outcome, actions, claim_allowed=None, loader=None):
         """战后领奖状态机：只在 OCR 证据齐全时前进，任何缺口都停在原地。
 
         actions 沿用开战时的 1。旧现场 v0.0.33-custom 实机 23:24 只走到：点击
@@ -823,8 +835,63 @@ class WeeklyReviewModule:
         重读右上角精力并核验本笔 60 精力扣减（共享预算开启时同步入账）；仍不写周本
         账本，因为还没有重新读到「本周可收取奖励次数」。
         """
+        loader = loader or Loading(task, monotonic)
+        won = False
+
         def stop(status, note):
-            return self._result(status, note, home=False, actions=actions)
+            """停下并写明原因。打赢了又没点过领取时，次数和精力都还在：退出副本，让后面的项目接着做。"""
+            home = False
+            if won and not gateway.journal.has_pending():
+                try:
+                    home = leave_arena()
+                except RuntimeError as error:
+                    note += f'退出副本时停下：{str(error).rstrip("。")}。'
+            if home:
+                self.halt_on_failure = False
+                status = ModuleStatus.FAILED
+                note = note.replace('，需人工核对。', '。') + '已退出副本回到大世界，次数和精力都没有用掉，可以再打一次。'
+            return self._result(status, note, home=home, actions=actions)
+
+        def page_after(accept, seconds, read=lambda task, frame: _classify(task, frame)[0]):
+            """等到要的页面连着两帧都在，返回它；等不到返回 None。读盘的时间不算，合计最多 120 秒。"""
+            end, previous = loader.now() + seconds, _MISSING
+            while loader.now() < end:
+                before, frame = recoveries(), capture_inflight()
+                if loader.wait(loading_percent(frame, task)):
+                    previous = _MISSING
+                    continue
+                page = read(task, frame) if before == recoveries() else _MISSING
+                if page is not _MISSING and page == previous and accept(page):
+                    return page
+                previous = page
+                task.sleep(.1)
+            return None
+
+        def back_to_world(page):
+            """从已经认出的页面按 Esc 退回大世界。刚切过来时游戏会吞按键，还停在这一页就再按。"""
+            for _ in range(CLAIM_ESC_TRIES):
+                guard_inflight()
+                native.send_reward_esc(guard_inflight)
+                page_after(lambda now: now != page and now != UNKNOWN, CLAIM_ESC_WAIT)
+                page = page_after(lambda now: now == WORLD or now in ESC_NEXT, CLAIM_RETURN_SECONDS)
+                if page is None or page == WORLD:
+                    return page == WORLD
+            return False
+
+        def leave_arena():
+            """从场地、暂停页或次数已满的提示一步步退出副本。每一步都照新画面，认不出就停在原处。"""
+            for _ in range(CLAIM_EXIT_STEPS):
+                page = page_after(lambda now: now in EXIT_POINTS or now in (ARENA, WORLD, DETAIL),
+                                  CLAIM_RETURN_SECONDS, _exit_page)
+                if page is None or page in (WORLD, DETAIL):
+                    return page == WORLD or page == DETAIL and back_to_world(page)
+                guard()
+                if page == ARENA:
+                    native.send_reward_esc(guard)
+                else:
+                    native.click_client('weekly_leave_'+page, EXIT_POINTS[page], guard)
+                page_after(lambda now: now != page and now != UNKNOWN, CLAIM_ESC_WAIT, _exit_page)
+            return False
 
         # ---- 8.1 胜利确认：只有新帧 OCR 到「历练完成」才继续 ----
         if _wait_for(task, lambda: _victory_visible(task, capture()),
@@ -844,6 +911,8 @@ class WeeklyReviewModule:
             return stop(ModuleStatus.UNCONFIRMED,
                         f'已确认战后「历练完成」，但{denied}；'
                         '未走向光球、未按 F、未领奖，需人工核对。')
+
+        won = True                      # 从这里起，没领到就退出副本。不许领奖时留在原地，玩家可以自己领
 
         # ---- 8.3 白光优先：当前视野 → 原地转一圈 → 对准中线 → 再按 W 靠近 ----
         # 战斗结束位置不固定，不能假定角色面向光球；先看当前视野里有没有光点，
@@ -908,7 +977,10 @@ class WeeklyReviewModule:
             """
             missed = 0
             for _ in range(limit):
-                glow_now = locate_glow(capture())
+                frame = capture()
+                if _reward_prompt(task, frame):
+                    return True         # 已经站在光点旁边，不用再对准
+                glow_now = locate_glow(frame)
                 if glow_now is None:
                     # 实测有单帧漏检：x=1006 时画面里白光很清晰，但某一帧 _glow_point
                     # 返回 None；不能因此放弃已经到手的对中结果，睡一帧重读。
@@ -1064,7 +1136,7 @@ class WeeklyReviewModule:
                 return 255.0
 
         def watch_while_walking():
-            nonlocal f_taps, f_error, next_f_at, notice_darkened, steer_to
+            nonlocal f_taps, f_error, next_f_at, notice_darkened, steer_to, beside
             now = monotonic()
             did_tap = False
             if now >= next_f_at:
@@ -1097,6 +1169,10 @@ class WeeklyReviewModule:
                             and baseline_brightness - after_mean >= 10.0):
                         notice_darkened = True
                         return True
+                # 跑着时按的 F 常常不管用，近处的光点又大又偏，转镜头要对十几秒。提示出来就停下来按。
+                if prompt_stops < CLAIM_PROMPT_STOPS and _reward_prompt(task, after_f):
+                    beside = True
+                    return True
             # 按屋顶方向走近只是因为起步时白光还没进入视野。一旦白光出现
             # 且偏出中轴，先松开 W+Shift，用白光的实际位置平滑重对中再继续。
             # 白光已在 ±CLAIM_STEER_OFF_AXIS_PX 内不打断连续冲刺。
@@ -1139,7 +1215,8 @@ class WeeklyReviewModule:
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
-        lost = elsewhere = False
+        lost = elsewhere = beside = False
+        prompt_stops = 0
         while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
             remaining = walk_limit - walked
@@ -1166,9 +1243,21 @@ class WeeklyReviewModule:
             if notice_darkened:
                 walked += elapsed
                 break
-            if steer_to is None:
+            if steer_to is None and not beside:
                 walked = min(walk_limit, walked + (elapsed if elapsed > .05 else remaining))
                 break
+            if beside:
+                beside = False
+                prompt_stops += 1
+                walked += elapsed
+                if press_in_place():
+                    notice_darkened = True
+                    break
+                if elsewhere:
+                    return stop(ModuleStatus.UNCONFIRMED,
+                                f'走到光点旁边、看到「领取奖励」提示后按了 {f_taps} 次 F，画面换成了别的页面或被挡住，'
+                                '没有出现领奖面板；未点击领取，没有消耗精力，需人工核对。')
+                continue
             # 实机按墙钟累计；纯 Fake 没有耗时，用名义小段推进预算。
             walked += elapsed if elapsed > .05 else min(remaining, .2)
             if f_taps == 0 and f_error is not None:
@@ -1219,6 +1308,7 @@ class WeeklyReviewModule:
                         f'已确认「历练完成」，连续按住 Shift+W {walked:.1f} 秒并连点 F {f_taps} 次，'
                         '未确认领奖面板：未出现纯画面特征（蓝色奖励选择行＋米色领取奖励按钮；未 OCR）；'
                         '未点击确认，未发送其他输入，需人工核对。')
+        won = False                     # 领奖面板开着，后面停下时留给玩家自己选
         if os.environ.get('OK_SP_WEEKLY_DRY_RUN') == '1':
             return stop(ModuleStatus.UNCONFIRMED,
                         '已按画面特征确认领奖面板（蓝色奖励行＋米色领取按钮，未 OCR）；'
@@ -1342,11 +1432,9 @@ class WeeklyReviewModule:
             gateway.journal.mark_uncertain(
                 token, '周本领奖成功页「确认」点击结果未明；不重试，请人工核对是否回到大世界')
             raise
-        # 实机 23:24：结算页「确认」后先回到周本难度选择界面（详情页），还要按一次
-        # Esc 才回大世界。只对已经识别到的这几个周本页面按 Esc，绝不对领奖面板按。
-        landing = _wait_for(task, lambda: _claim_landing_state(task, capture_inflight()),
-                            lambda value: value in (WORLD, DETAIL),
-                            limit=CLAIM_RETURN_WORLD_FRAMES)
+        # 实机：点「确认」后先读盘十几秒，再回到周本难度选择界面（详情页），还要按 Esc 才回大世界。
+        # 读盘画面和详情页一样暗，不能只看明暗。读到页面上的字才按 Esc，绝不对领奖面板按。
+        landing = page_after(lambda page: page in (WORLD, DETAIL), CLAIM_RETURN_SECONDS)
         if landing is None:
             gateway.journal.mark_uncertain(
                 token, '周本领奖成功页已点击「确认」，但未确认进入周本难度选择界面或大世界；'
@@ -1357,22 +1445,18 @@ class WeeklyReviewModule:
                         '已保留待核验记录，需人工核对。')
         if landing != WORLD:
             try:
-                guard_inflight()
-                native.send_reward_esc(guard_inflight)
+                returned = back_to_world(landing)
             except Exception:
                 gateway.journal.mark_uncertain(
                     token, '已回到周本难度选择界面，但按 Esc 返回大世界的结果未明；不重试，请人工核对')
                 raise
-            returned = _wait_for(task, lambda: _claim_landing_state(task, capture_inflight()),
-                                 lambda value: value == WORLD,
-                                 limit=CLAIM_RETURN_WORLD_FRAMES)
-            if returned != WORLD:
+            if not returned:
                 gateway.journal.mark_uncertain(
                     token, '已点击领奖成功页「确认」并在周本难度选择界面按 Esc，但未确认回到大世界；'
                            '不重试，请人工核对')
                 return stop(ModuleStatus.UNCERTAIN,
                             '已点击领奖成功页「确认」并在周本难度选择界面按 Esc，但未确认回到大世界；'
-                            '不重试、未发送其他输入，已保留待核验记录，需人工核对。')
+                            '已保留待核验记录，需人工核对。')
         # ---- 8.10 回到大世界后重读右上角精力，核验本笔实际扣费 ----
         # 只有「领奖前读数 - 标价 60」与回到大世界后的读数吻合才算出账成功；
         # 两次读数间允许自然恢复 0–2 点（与历练一致），恢复大于 0 或读数缺失时
@@ -1447,6 +1531,7 @@ class WeeklyReviewModule:
             home=True, actions=actions, verified=actions)
 
     def run(self, task, lease, gateway, *, keep_menu=False):
+        self.halt_on_failure = True
         config = getattr(task, 'config', None) or {}
         dungeon = self.dungeon if self.dungeon is not None else config.get(DUNGEON_KEY, DUNGEONS[0])
         stage = config.get(STAGE_KEY, STAGE)
@@ -1494,7 +1579,8 @@ class WeeklyReviewModule:
 
         native = task.executor.interaction.foreground_input()
         gate = FrameGate()
-        deadline = monotonic() + DEADLINE_SECONDS
+        loader = Loading(task, monotonic)       # 领完奖读盘时，下面的时限跟着停
+        deadline = loader.now() + DEADLINE_SECONDS
         sent_input = [False]  # prepare_daily 也可能发输入：调用过就当作已发输入
         actions = 0  # 点击「开始战斗」成功后改为 1
         task._training_gateway = gateway
@@ -1506,7 +1592,7 @@ class WeeklyReviewModule:
                 if clear:
                     gateway.journal.assert_clear()
                 native.check()
-                if monotonic() >= deadline or gateway.expired():
+                if loader.now() >= deadline or gateway.expired():
                     raise RuntimeError('周本流程超时')
                 if (not supported_size(native.size)
                         or task.executor.method.hwnd_window is not native.hwnd_window
@@ -1719,12 +1805,12 @@ class WeeklyReviewModule:
             # ---- 8. 战后领奖状态机（见 _claim）----
             # 战斗控制器按「总超时（秒）」独立计时，可能已经用完导航阶段的 120 秒预算；
             # 回来之后给领奖阶段一段新的时间预算，超时仍然 fail-closed。
-            deadline = max(deadline, monotonic() + CLAIM_DEADLINE_SECONDS)
+            deadline = max(deadline, loader.now() + CLAIM_DEADLINE_SECONDS)
             return self._claim(task, native, gateway, dungeon=dungeon,
                                guard=guard, guard_inflight=lambda: guard(False),
                                capture=capture, capture_inflight=lambda: capture(False),
                                outcome=outcome, actions=actions,
-                               claim_allowed=self.claim_allowed)
+                               claim_allowed=self.claim_allowed, loader=loader)
 
         except Exception as error:
             if type(error).__name__ in ('TaskDisabledException', 'FinishedException'):
