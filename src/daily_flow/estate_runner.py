@@ -91,7 +91,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
             if pending and pending != flow.pending:
                 driver.confirmed(pending)
                 verified_actions += 1
-                task.info_set('到账核验', pending)
+                if pending == INCOME and getattr(flow, 'income_status_only', False):
+                    task.info_set('普通收益', '已进入冷却')
+                else:
+                    task.info_set('到账核验', pending)
             if action:
                 if allowed is not None and action not in allowed:
                     raise RuntimeError(f'操作 {action} 未纳入统一入口证据范围，未发送。')

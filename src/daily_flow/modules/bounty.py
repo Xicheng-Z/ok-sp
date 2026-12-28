@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import atan2, degrees
 
 from src.daily_flow.reconnect import monotonic
-from src.daily_flow.page_run import PageRun
+from src.daily_flow.page_run import PageRun, RETRY
 from src.daily_flow import turn_rate
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
@@ -31,7 +31,7 @@ APPROACHES = 2      # 没走到跟前时，最多重新传送几次
 NEAR = 6            # 离目标这么多米以内才去看「宣战」「对话」，省下读字的时间
 FIGHT_LOST = 8.     # 战斗画面消失多少秒算打完，和常驻自动战斗相同（大招演出约 6 秒）
 FIGHT = 900         # 同一个目标最多打多少秒
-TALK, TALK_LOST = 120, 2.   # 一段对话最多跳多少秒；剧情按钮消失多少秒算说完，和自动剧情相同
+TALK = 120          # 一段对话最多等多少秒
 VIEWS = 's'*6 + 'w'*9       # 观察人物时镜头怎么找：从脸往下到脚，再往上回到脸
 CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
@@ -259,7 +259,7 @@ class BountyRun(PageRun):
                 return False
             if panel.fight:
                 return ui.challenge(sight.picture, self.task) or self.fighting(sight.picture)
-            return ui.prompt(sight.picture, self.task, ui.TALK)
+            return ui.talk_rows(sight.picture, self.task)[0]
 
         def walk():
             turn_rate.ready(self.native, self.picture, self.guard, self.task.sleep)
@@ -326,32 +326,80 @@ class BountyRun(PageRun):
     # ---- 问话 ----
     def ask(self, panel):
         """对话并跳过剧情；接着要观察这个人时，把线索找齐。"""
-        task, name = self.task, panel.name
+        name = panel.name
         self.say(f'问「{name}」')
-        self.act(lambda: self.native.activity_keys(('f',), .06, self.guard), lambda frame: ui.prompt(frame, task, ui.TALK),
-                 lambda frame: story.skip_button(frame)[0] >= story.SKIP_SCORE, f'没和「{name}」说上话')
-        self.skip_talk()
-        after = self.wait(lambda frame: ui.outcome(frame, task) or ui.clues(frame, task), 15,
-                          f'和「{name}」说完话后没看到结果，请手动做完这一步再启动')
+        after = self.skip_talk(name)
         return self.settle(self.observe(name) if type(after) is str else after)
 
-    def skip_talk(self):
-        """把这段剧情跳过去：有选项就按 F 选当前项，其余点右上角的「跳过」。"""
+    def skip_talk(self, name):
+        """每次照新画面决定是否开口、选项或推进，直到看到线索或结算。"""
+        task, last = self.task, ''
+        loader = self._loading()        # 整段问话共用一个，加载时每个时限都跟着停
+        now = loader.now
+        end, until = now() + TALK, now() + 12
+        presses, scrolls, retry, moved = 0, 0, 0., False
+
         def state(frame):
-            point = story.summary_skip(frame, self.task)
-            if point:
+            nonlocal last
+            last = '没认出当前画面'
+            if after := ui.outcome(frame, task) or ui.clues(frame, task):
+                return 'after', after
+            if point := story.summary_skip(frame, task):
+                last = '还在剧情梗概页'
                 return 'confirm', point
-            score, point = story.skip_button(frame)
-            if score < story.SKIP_SCORE:
+            if self.world(frame):
+                talk, selected = ui.talk_rows(frame, task)
+                if not talk:
+                    last = '在大世界，没看到「对话」'
+                    return None
+                last = '「对话」提示还在' if selected == talk else '没能选中「对话」'
+                if presses < 4 and now() >= retry:
+                    if selected == talk:
+                        return 'talk', talk
+                    if selected and scrolls < 4:
+                        return 'scroll', (talk, selected)
                 return None
-            return ('option', None) if story.option_key(frame)[0] >= story.OPTION_SCORE else ('skip', point)
-        end = monotonic() + TALK
-        while found := self.wait(state, TALK_LOST):
-            if monotonic() > end:
-                raise RuntimeError('对话一直没有结束，请手动看完再启动')
+            score, point = story.skip_button(frame)
+            if score >= story.SKIP_SCORE:
+                last = '对话里还有「跳过」'
+                return ('option', None) if story.option_key(frame)[0] >= story.OPTION_SCORE else ('skip', point)
+            if story.in_control(frame) or not ui.speaking(frame, task, name):
+                return None
+            score, key = story.option_key(frame)
+            if ui.talk_blocked(frame, task, key if score >= story.OPTION_SCORE else None):
+                return None
+            last = '对话里没看到「跳过」'
+            if score >= story.OPTION_SCORE:
+                return 'option', key
+            return ('advance', ui.ADVANCE) if moved else ('move', None)
+
+        while found := self.wait(state, until - now(), loader=loader):
             action, point = found
-            self.send(lambda: self.native.activity_keys(('f',), .06, self.guard) if action == 'option' else self.click(action, point))
-            self.task.sleep(.5)
+            if action == 'after':
+                return point
+            if now() >= until:
+                break
+            if action == 'scroll':
+                scrolls += 1
+                self.send(lambda: self.native.option_scroll(self.guard))
+                task.sleep(.8)
+                continue
+            if action == 'talk':
+                presses += 1
+                retry = now() + RETRY
+            else:
+                until = min(end, now() + 15)
+            if action == 'move':
+                moved = self.send(lambda: self.native.view_turn(2, self.guard))
+            elif action in ('talk', 'option'):
+                self.send(lambda: self.native.activity_keys(('f',), .06, self.guard))
+            else:
+                self.send(lambda: self.click(action, point))
+            task.sleep(.5)
+        self.say(f'问话时停下了，{last}')
+        if now() >= end:
+            raise RuntimeError(f'对话一直没有结束，{last}')
+        raise RuntimeError(f'问话没有进展，{last}')
 
     def observe(self, name):
         """在人身上找齐线索并结束观察，返回结算。每条线索处有个白色眼睛图标，画面里没有就上下移镜头；

@@ -6,37 +6,8 @@ from src.daily_flow.reconnect import task_clock
 
 
 def _global_title_point(boxes):
-    """按简中标题和侧栏识别。区服栏只核对布局，不匹配区服名称。"""
-    from src.title_readonly import TITLE_ENTRY_CENTER
-    labels = set()
-    server_labels = 0
-    prompts = []
-    for b in boxes:
-        name = ''.join(b.name.split())
-        x, y = b.x + b.width / 2, b.y + b.height / 2
-        if 1800 < x < 1910 and 210 < y < 620 and name in ('公告', '设置', '登出', '修复'):
-            labels.add(name)
-        elif (860 < x < 1060 and 850 < y < 920 and 0 < b.width <= 360 and 0 < b.height <= 50):
-            server_labels += 1
-        elif 820 < x < 1100 and 400 < y < 560 and name == '白银之城':
-            labels.add(name)
-        elif name.upper() == 'CLICKTOSTART':
-            prompts.append(b)
-        elif b.x < 1650 and b.x + b.width > 270 and b.y < 975 and b.y + b.height > 140:
-            return None
-    if server_labels > 1 or len(labels) != 5:
-        return None
-    if prompts:
-        # 区服条在提示下方；国内标题判定会把它当弹窗，独立检查提示范围。
-        if len(prompts) != 1:
-            return None
-        b = prompts[0]
-        if (b.confidence >= .9 and b.x >= 640 and b.x + b.width <= 1280
-                and 580 < b.y and b.y + b.height < 840 and b.width >= 100 and b.height >= 12):
-            return (round(b.x + b.width / 2), round(b.y + b.height / 2))
-        return None
-    # 提示未出现时，仍需看到唯一的区服栏，避免把加载过程当作可唤醒的标题。
-    return TITLE_ENTRY_CENTER if server_labels else None
+    from src.title_readonly import global_title_target
+    return global_title_target(boxes)[1]
 
 
 def enter_game(interaction, task, *, already_running):

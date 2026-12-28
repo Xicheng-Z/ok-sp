@@ -17,8 +17,9 @@ from src import child_session_transport as transport
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow import reconnect
+from src.launcher_readonly import global_install
 from src.title_readonly import (
-    TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, YOUNG_PROCESS, task_start_page, title_screen,
+    TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, YOUNG_PROCESS, global_title_target, task_start_page, title_screen,
 )
 
 LOAD_TIMEOUT = 300.0     # 开始等待、每次点击后，等到下一步的上限
@@ -190,6 +191,7 @@ class TitleEntry:
         self.gate = FrameGate()
         self.card = MonthlyCard(task)
         self.driver = None
+        self.global_title = False   # 国际服须连续认出相同目标，不能用区服栏画面代替确认提示
         self.prompt = None          # 上一次看到的提示位置；标题上没有其他变化时，提示闪烁不清空
         self.last = None            # 上一张可用画面 (类别, 数据)；中间有读不出的画面时清空
         self.streak = None, 0., 0   # 连续处于同一种情形：(情形, 开始时间, 张数)
@@ -285,9 +287,29 @@ class TitleEntry:
                                                        or self.record('_ok_title_prompt_pid'))
 
     # ---- 画面 ----
+    def is_global(self):
+        """优先核对实际进程。仅旧 agent 没有路径时回退到宿主的游戏配置。"""
+        from ok import og
+        if self.driver is not None:
+            probe = self.driver._probe()
+            self.driver._require_front(probe, check_blocked=False)
+        else:
+            probe = self.adapter.client.try_call('ok_probe')
+        if not probe or probe.get('error'):
+            return False
+        path = probe.get('game_path')
+        if not path:
+            dm = getattr(og, 'device_manager', None)
+            try:
+                path = getattr(dm, 'config', {}).get('pc_full_path') or dm.get_exe_path(dm.get_preferred_device())
+            except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+                return False
+        return global_install(path)
+
     def look(self):
         """读一张新画面，返回 (类别, 数据)。重复、过期、黑屏或识别出错的画面不计入任何连续判断。"""
         from ok.task.exceptions import FinishedException, TaskDisabledException
+        self.global_title = False
         started = time.monotonic()
         try:
             frame = self.task.next_frame()
@@ -318,12 +340,21 @@ class TitleEntry:
             return kind or 'title', point
         if state in ('game', 'other') and (target := self.card.target(frame, boxes)):
             return 'card', target
-        if state in ('game', 'other') and self.must_confirm():
+        # 先用纯内存规则筛出疑似国际服标题，命中时再探测进程路径，避免非标题帧额外发 RPC。
+        candidate = None
+        if state == 'other' and len(boxes) >= 6:
+            kind, point = global_title_target(boxes)
+            if kind and self.is_global():
+                candidate = kind, point
+        if state in ('game', 'other') and (self.must_confirm() or candidate):
             page = task_start_page(frame, self.task)
             if page:
                 return 'page', page
             if state == 'other' and self.in_battle(frame):
                 state = 'game'
+            elif candidate:
+                self.global_title = True
+                return candidate
         return state, None
 
     def in_battle(self, frame):
@@ -343,6 +374,7 @@ class TitleEntry:
         self.page_seen = self.page_seen or kind == 'page'
 
     def step(self):
+        previous_global = self.global_title
         view = kind, value = self.look()
         on_title = kind in ON_TITLE
         if self.driver is None and kind not in ('game', 'other'):
@@ -354,8 +386,8 @@ class TitleEntry:
         before, self.last = self.last, None if kind in ('unreadable', 'failed') else view
         if self.driver is not None:
             self.observe(kind)
-        same = before is not None and same_view(before, view)
-        if kind == 'confirm':
+        same = before is not None and previous_global == self.global_title and same_view(before, view)
+        if kind == 'confirm' and not self.global_title:
             same = self.prompt is not None and same_view(('confirm', self.prompt), view)
             self.prompt = value
         elif kind != 'wake':
@@ -413,11 +445,12 @@ class TitleEntry:
     # ---- 输入 ----
     def click(self, view, name):
         # 点击前再读一张新画面：弹窗可能刚刚出现。在移动鼠标之前读，免得指针或悬停效果盖住提示。
+        international = self.global_title
         latest = self.look()
         self.observe(latest[0])  # 这张不再经过 step()
-        # 提示正好闪灭时画面是没有其他文字的静止标题，仍可点原来的位置。读图期间暂停过时 last 已清空。
-        dimmed = view[0] == 'confirm' and latest[0] == 'wake'
-        if self.last is None or not (dimmed or same_view(view, latest)):
+        # 国服提示正好闪灭时画面是没有其他文字的静止标题，仍可点原来的位置。国际服必须再次读到提示。
+        dimmed = not international and view[0] == 'confirm' and latest[0] == 'wake'
+        if self.last is None or international != self.global_title or not (dimmed or same_view(view, latest)):
             self.last = self.prompt = None
             return
         kind, point = view if dimmed else latest

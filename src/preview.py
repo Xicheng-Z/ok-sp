@@ -54,6 +54,10 @@ class Preview(QObject):
         from ok import og
         from src import update_notice
         update_notice.install(window)
+        if getattr(window, 'config', {}).get('oksp_timer_trigger'):
+            # OK 3.0.26 首次显示时会询问更新源、显示新版说明。手动检查仍可用。
+            window._start_background_checks = lambda: None
+            window.show_startup_version_change_notice = lambda: None
         from src.windows import install_auto_connect, install_game_start
         install_game_start(og.app)
         try:

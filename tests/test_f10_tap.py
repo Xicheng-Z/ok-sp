@@ -51,6 +51,14 @@ class TapTests(unittest.TestCase):
         self.poll(overlay_keys.F10)
         self.poll()
 
+    def test_released_f10_stops_the_next_key_check(self):
+        from src.daily_flow.key_runtime import check_key_runtime
+        self.tap()
+        self.keys.clear()
+        with self.assertRaisesRegex(RuntimeError, f'^{STOP}$'):
+            check_key_runtime(self.task)
+        self.assertEqual(INTERRUPTIONS.hard_stop, STOP)
+
     def test_vine_tap_between_checks_stops_before_next_card(self):
         game = self.game
         self.enterContext(patch('src.daily_flow.activities.unique_hit', new=lambda *a: None))

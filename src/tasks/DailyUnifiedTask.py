@@ -551,6 +551,7 @@ class DailyUnifiedTask(BaseSPTask):
             bound = None if weekly_only else capture_daily_game(og)
             self._daily_simple_confirmed = False
             journal = ActionJournal()
+            journal.auto_file = not weekly_only
             if self.shared_budget is not None:
                 self.shared_budget.check_records(journal)
             gateway = ActionGateway(self, journal)
@@ -637,6 +638,8 @@ class DailyUnifiedTask(BaseSPTask):
             finish_daily(og, bound, report)
 
     def topup_training(self, settings, report):
+        if 'training' in report.unconfirmed_modules:
+            return '历练本轮结果未确认，不再补做'
         daily = copy(self)
         daily.config = settings
         daily.within = self
@@ -656,6 +659,8 @@ class DailyUnifiedTask(BaseSPTask):
             run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
                                     config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         report.notes += run.notes
+        for module_id in run.unconfirmed_modules:
+            report.mark_unconfirmed(module_id)
         report.action_count += run.action_count
         report.verified_count += run.verified_count
         report.returned_home, report.returned_menu = run.returned_home, run.returned_menu
@@ -674,15 +679,18 @@ class DailyUnifiedTask(BaseSPTask):
         if INTERRUPTIONS.hard_stop or extras.stopped(report):
             return
         modules = [module for module in self.build_modules() if module.module_id in ('roam', 'detective')
+                   and module.module_id not in report.unconfirmed_modules
                    and config.get(daily_order.MODULES[module.module_id]) is True]
         if roam_only:
             modules = [module for module in modules if module.module_id == 'roam']
         if not modules:
             return
-        if topup:
+        if topup and any(module.module_id == 'roam' for module in modules):
             topup.attach(modules)
+        # 补领沿用这轮的日常记录与留档模式，不能另开一套规则。
+        journal = getattr(self, 'checkpoint_journal', None) or ActionJournal()
         with daily_order.aside(self):
-            again = DailyOrchestrator(self, modules, ActionGateway(self, ActionJournal()), config=config,
+            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
         earlier = {module.module_id for module in report.modules if module.status in fine}
@@ -691,6 +699,8 @@ class DailyUnifiedTask(BaseSPTask):
                 module.status, module.note = ModuleStatus.PARTIAL, f'前面已经领过，最后再领一次没有做成：{display_reason(module)}'
         report.modules += [module for module in again.modules if module.status is not ModuleStatus.SKIPPED_NO_WORK]
         report.notes += again.notes
+        for module_id in again.unconfirmed_modules:
+            report.mark_unconfirmed(module_id)
         report.rechecked |= again.rechecked
         if again.waiting_review and not report.pending:
             report.waiting_review = True
@@ -704,7 +714,8 @@ class DailyUnifiedTask(BaseSPTask):
         if again.pending:
             status = again.overall_status
         elif (topup and status == 'partial' and again.overall_status == 'completed'
-              and not report.round_stopped and all(m.status in fine for m in final_modules(report.modules))):
+              and not report.round_stopped and not report.unconfirmed_modules
+              and all(m.status in fine for m in final_modules(report.modules))):
             status = 'completed'
         elif status == 'completed' and again.overall_status != 'completed':
             status = 'not_returned' if again.overall_status == 'not_returned' else 'partial'

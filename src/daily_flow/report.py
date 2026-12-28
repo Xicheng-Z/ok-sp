@@ -461,6 +461,12 @@ class DailyReport:
     pending_hint: str = ''
     rechecked: bool = False
     waiting_review: bool = False
+    unconfirmed_modules: list[str] = field(default_factory=list, kw_only=True)
+
+    def mark_unconfirmed(self, module_id):
+        """本轮有未确认提交已留档：保留结果，不再补领同一模块。"""
+        if module_id not in self.unconfirmed_modules:
+            self.unconfirmed_modules.append(module_id)
 
     def locked(self, records, continued=False):
         self.pending = True
@@ -493,8 +499,9 @@ class DailyReport:
         modules = final_modules(self.modules)
         if not modules:
             self.finish('no_work')
-        elif any(module.status not in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
-                                       ModuleStatus.SKIPPED_COOLDOWN) for module in modules):
+        elif self.unconfirmed_modules or any(
+                module.status not in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
+                                      ModuleStatus.SKIPPED_COOLDOWN) for module in modules):
             self.finish('partial')
         else:
             return False

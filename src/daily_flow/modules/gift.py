@@ -9,6 +9,8 @@ import re
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src.daily_flow.checkpoint_identity import account_mark
+
+from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import archive_checked_record
@@ -178,6 +180,32 @@ class GiftRun:
             if self.wait(lambda frame: self.task.main_page(frame, 'detective'), 8) == HOME:
                 return
         raise RuntimeError('送礼后没有回到大世界')
+
+    def retreat_unverified(self):
+        # 只从连续识别出的已知页面退出，绝不再次确认购买或赠送。
+        def page(frame):
+            return (self.place(frame) or ('gift' if ui.find(frame, self.task, ui.TITLE_AREA, '赠送礼物') else None)
+                    or ('received' if ui.received(frame, self.task) else None)
+                    or ('order' if ui.order(frame, self.task) else None)
+                    or ('shop' if ui.coins(frame, self.task) is not None else None))
+        try:
+            for _ in range(6):
+                here = self.wait(page, 4)
+                if not here or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
+                    return False
+                # 先确认已知页面，然后才能解除这笔赠送锁；未知页原件仍在原位。
+                if self.gateway.journal.has_pending() and not file_for_return(self.gateway, self.lease):
+                    return False
+                if here == HOME:
+                    return True
+                if here == 'received':
+                    self.click('blank', ui.BLANK)
+                else:
+                    self.back()
+                self.task.sleep(.4)
+        except RuntimeError:
+            pass
+        return False
 
     def retreat(self):
         """中途停下后一页页退回大世界，后面的领足迹才能照常进行。退不回去时返回 False。
@@ -674,6 +702,10 @@ class GiftModule:
         except RuntimeError as error:
             done = '；' + run.summary() if run and (run.given or run.bought or run.refused) else ''  # 停下前买了、送了什么，谁没送成
             if gateway.journal.has_pending():
+                if run and getattr(gateway.journal, 'auto_file', False) is True:
+                    home = run.retreat_unverified()
+                    if getattr(gateway.journal, 'filed', False) is True:
+                        return result(ModuleStatus.UNCERTAIN, str(error) + done, home)
                 return result(ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{error}' + done)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:

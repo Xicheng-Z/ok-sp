@@ -1,4 +1,5 @@
 """只用合成的截图对象和捕获时间。"""
+from contextlib import nullcontext
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
@@ -116,6 +117,34 @@ class RecoveryTests(unittest.TestCase):
                     frame_gate.read_frame(self.gate, self.task, self.native, stop if reason == 'F10' else lambda: None)
                 self.assertIsNone(self.taken[-1])
                 self.assertEqual(self.checks[-1], '松键')
+
+    def test_released_f10_during_the_gap_ends_the_run(self):
+        """停顿里按了一下 F10 又松开：画面随后恢复也不往下走，这一轮之后的每次检查都停。"""
+        from src.daily_flow.key_runtime import check_key_runtime
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        stop = '^按下 F10，停止本次前台操作$'
+        self.task.start_time = 100.
+        self.executor.check_enabled = lambda **kw: None
+        self.addCleanup(INTERRUPTIONS.clear)
+
+        def capture():
+            if self.taken:                      # 重取画面的途中按了一下
+                self.task._f10_run = self.task.start_time
+            return self.capture()
+        self.task.next_frame = capture
+        for walking in (False, True):
+            with self.subTest(walking=walking):
+                self.task._f10_run = None
+                self.taken.clear()
+                self.checks.clear()
+                self.feed((None, 0, 0), (None, 0, .1), (Picture(), 1, .1))
+                guard = lambda: check_key_runtime(self.task)
+                with self.assertRaisesRegex(RuntimeError, stop), reconnect.release_on_reconnect() if walking else nullcontext():
+                    frame_gate.read_frame(self.gate, self.task, self.native, guard)
+                self.assertEqual(self.taken, [None, None])
+                self.assertIn('松键', self.checks)
+                with self.assertRaisesRegex(RuntimeError, stop):
+                    guard()
 
     def test_cursor_may_move_during_gap(self):
         """只重取画面，不点东西。进房间后游戏会把鼠标收走，不能当成手动接管。"""

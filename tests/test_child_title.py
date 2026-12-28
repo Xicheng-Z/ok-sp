@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from src import child_session_runtime as rt, child_session_transport as transport
 from src import child_start, child_title, task_registry
-from tests.child_title_fakes import HAS_OK, POPUPS, PROMPT, PROMPT_POINT, TITLE, WAKE_POINT, Task, TitleCase, boxes
+from tests.child_title_fakes import HAS_OK, POPUPS, PROMPT, PROMPT_POINT, SCENES, TITLE, WAKE_POINT, Task, TitleCase, boxes
 
 if HAS_OK:
     from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -125,6 +125,112 @@ class EnterTests(TitleCase):
                 self.play(*frames)
                 self.refuse('没有发送点击')
                 self.assertEqual(self.game.clicks, [])
+
+
+class GlobalEntryTests(TitleCase):
+    path = r'D:\Games\SILVERpalaceLauncherGlobal\Silver Palace\client.exe'
+
+    def setUp(self):
+        super().setUp()
+        title = (*TITLE[:5], ('Asia', 906, 874, 108, 24))
+        self.start(patch.dict(SCENES, {
+            'global': title, 'start': (*title, PROMPT),
+            'announcement': (*title, PROMPT, *POPUPS['announcement']),
+        }))
+
+    def global_game(self, *frames):
+        game = self.play(*frames)
+        game.state['game_path'] = self.path
+        return game
+
+    def test_wake_confirm_and_two_pages_once_per_process(self):
+        game = self.global_game('global')
+        game.after = [['start'], ['home', 'loading', 'menu', 'menu']]
+        self.assertEqual(self.launch().scene, 'menu')
+        self.assertEqual(self.adapter._ok_title_entered_pid, 88)
+        self.launch()
+        self.assertEqual(game.clicks, [WAKE_POINT, PROMPT_POINT])
+        self.assert_clean()
+
+    def test_no_repeat_after_lost_confirm_or_stuck_wake(self):
+        game = self.global_game('global')
+        self.refuse('已唤醒')
+        self.refuse('已唤醒')
+        self.assertEqual(game.clicks, [WAKE_POINT])
+        game.show('start')
+        game.replies['click'] = 'lose'
+        self.refuse('结果不明')
+        game.replies.clear()
+        self.refuse('已发送过')
+        self.assertEqual(game.clicks, [WAKE_POINT, PROMPT_POINT])
+
+    def test_process_path_wins_over_saved_path_and_requires_exact_directory(self):
+        self.og.device_manager = SimpleNamespace(config={'pc_full_path': self.path})
+        for path in ('D:/SilverPalaceLauncherCN/client.exe', 'D:/SilverPalaceLauncherGlobal-old/client.exe'):
+            with self.subTest(path=path):
+                game = self.play('start')
+                game.state['game_path'] = path
+                self.launch()
+                self.assertNotIn('move', game.names())
+        self.og.device_manager.config.clear()
+        self.play('start')
+        self.launch()
+        self.assertNotIn('move', self.game.names())
+
+    def test_old_agent_can_use_saved_path_or_preferred_device(self):
+        for dm in (SimpleNamespace(config={'pc_full_path': self.path}),
+                   SimpleNamespace(get_preferred_device=lambda: 'pc', get_exe_path=lambda device: self.path)):
+            self.og.device_manager = dm
+            game = self.play('start')
+            dm.interaction, dm.capture_method = self.adapter, self.adapter.capture
+            dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
+            dm.child_session_config, dm._active_capture = {'enabled': True}, lambda: 'ChildSession'
+            game.after = [['menu']]
+            self.launch()
+            self.assertEqual(game.clicks, [PROMPT_POINT])
+
+    def test_announcement_or_blink_breaks_confirmation_including_last_read(self):
+        for frames in (('start', 'start', 'global', 'start', 'home'),
+                       ('start', 'start', 'start', 'global', 'home'),
+                       ('start', 'start', 'start', 'announcement', 'home'),
+                       ('start', 'announcement', 'announcement', 'home')):
+            with self.subTest(frames=frames):
+                game = self.global_game(*frames)
+                self.launch()
+                self.assertNotIn('move', game.names())
+                self.assertEqual(game.clicks, [])
+
+    def test_start_page_and_monthly_card_take_priority_even_before_binding(self):
+        game = self.global_game('start')
+        with patch.object(child_title, 'task_start_page', return_value='home'):
+            self.launch()
+        self.assertNotIn('move', game.names())
+        self.global_game('global')
+        entry = child_title.TitleEntry(self.adapter, Task(self), SimpleNamespace(pressed=False))
+        target = ('领取月卡', (960, 850))
+        with patch.object(entry.card, 'target', return_value=target):
+            self.assertEqual(entry.look(), ('card', target))
+        with patch.object(entry, 'in_battle', return_value=True):
+            self.assertEqual(entry.look(), ('game', None))
+        self.assertNotIn('move', self.game.names())
+
+    def test_f10_manual_key_or_focus_loss_on_final_read_blocks_click(self):
+        for change in ('f10', 'manual', 'focus'):
+            with self.subTest(change=change):
+                def interrupt(task):
+                    if change == 'f10':
+                        self.keys.tap()
+                    elif change == 'manual':
+                        self.game.state['down'] = [69]
+                    else:
+                        self.game.state['foreground'] = False
+                    return task.frame('start')
+                game = self.global_game('start', 'start', 'start', interrupt)
+                with self.assertRaises(RuntimeError):
+                    self.launch()
+                self.assertNotIn('move', game.names())
+                self.assertEqual(game.clicks, [])
+                self.assertIsNone(self.adapter._ok_title_clicked_pid)
 
 
 class FrameTests(TitleCase):

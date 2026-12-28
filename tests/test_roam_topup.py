@@ -94,6 +94,11 @@ class TopupTests(unittest.TestCase):
         self.assertEqual((self.settings['抓几个就停'], self.settings['领取次数']), (1, 0))
         self.assertIn('80 → 120，抓了一个狼人', line)
 
+    def test_unconfirmed_roam_does_not_start_same_round_topup(self):
+        self.report.mark_unconfirmed('roam')
+        self.assertIn('足迹本轮结果未确认', self.play(80, [W]))
+        self.assertEqual(self.calls, [])
+
     def test_one_hotel(self):
         self.play(50, [W, H], (130, [W]))
         self.assertEqual(self.calls, [HOTEL, '领'])

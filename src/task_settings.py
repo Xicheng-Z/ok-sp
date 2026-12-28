@@ -194,6 +194,18 @@ def install():
 
     setattr(create, _MARK, True)
     ConfigForm._create_config_widget = create
+    buttons = ConfigForm.add_buttons
+
+    def add_buttons(form):
+        buttons(form)
+        if getattr(form.task, 'manual_daily', False) and not getattr(form.task, 'weekly_only', False):
+            from ok.ui.qt.kit import Button
+            from src.daily_timer_ui import show_settings
+            button = Button('定时开始', icon='calendar', size='small')
+            button.clicked.connect(lambda: show_settings(form))
+            form.layout().insertWidget(0, button)
+
+    ConfigForm.add_buttons = add_buttons
     _install_assists()
     try:
         name_categories()
