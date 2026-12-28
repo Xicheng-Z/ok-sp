@@ -1066,7 +1066,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
     attack_hold = AttackHold()
-    previous_frame = recognition_start = None
+    gate.repeat_error = '重复的画面对象，停止输入'
+    recognition_start = None
 
     def let_go():
         if sender is not None:
@@ -1074,12 +1075,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         attack_hold.stop()
 
     def capture():
-        nonlocal previous_frame, recognition_start
+        nonlocal recognition_start
         raw = task.next_frame()
         recognition_start = monotonic()
-        if raw is not None and raw is previous_frame:
-            raise RuntimeError('重复的画面对象，停止输入')
-        previous_frame = raw
         return raw
 
     last_report = None
@@ -1096,6 +1094,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             attack_hold.check()
             frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
+                recognition_start = monotonic()
                 if player is not None:
                     player.reset_recognition()
                 decision.interrupt(offline=offline()-lost_before)

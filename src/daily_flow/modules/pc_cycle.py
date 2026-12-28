@@ -1,5 +1,6 @@
 """国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
 from src.daily_flow.menu import TODO_LOCKED
+from src.daily_flow.reconnect import recoveries
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.esc_retry import (
@@ -117,11 +118,12 @@ _CAPTURE_RETRYABLE = frozenset({
 def _read_one(stable, wrap=lambda predicate: predicate):
     """只读一张独立新帧，不作判定；没有取得画面时返回 None。"""
     frames = []
+    before = recoveries()
     try:
         stable(wrap(lambda v: frames.append(v)), budget=1)
     except UnstableEvidence:
         pass
-    return frames[0] if frames else None
+    return frames[0] if frames and before == recoveries() else None
 
 
 def _recover_after_retry(stable):
@@ -170,10 +172,12 @@ def recover_pc(module, stable, send, already_exited):
 def _turn_roam_page(module, current, paging, claims, task, stable, send):
     """翻一次漫游列表并等新页停稳。返回 (最新页, 能否重新规划)；不能翻页时原样返回。翻页不作到账证据。"""
     def settle():
-        last, streak = None, 0
+        last, streak, online = None, 0, recoveries()
 
         def settled(view):
-            nonlocal last, streak
+            nonlocal last, streak, online
+            if online != recoveries():
+                last, streak, online = None, 0, recoveries()
             last, streak = view, streak + 1 if roam_paging.same_list(view, last) else 1
             return view.page == ROAM and streak >= roam_paging.SETTLE_FRAMES - 1  # stable 再要求一帧相同
         return stable(settled, budget=roam_paging.SETTLE_BUDGET, equal=roam_paging.same_list)

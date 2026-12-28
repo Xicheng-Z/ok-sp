@@ -163,6 +163,7 @@ CLAIM_F_TRIES = 20
 CLAIM_F_TAP_PERIOD_SECONDS = .10
 CLAIM_PANEL_FADE_SECONDS = .6  # F 打开的弹窗淡入要多久，松键后先等这么久再当作没开
 CLAIM_F_IN_PLACE = 6  # 走到光点旁边却对不准时，原地最多再按几次 F
+CLAIM_LOOKS = 3  # 每次按之前画面停顿过就重看，最多看几张
 CLAIM_PROMPT_STOPS = 3  # 看到「领取奖励」提示后松键去按，最多停几次；都没打开就照旧对准光点走
 CLAIM_NOTICE_DARK_MEAN = 50.0  # 非OCR停手：只有整屏压暗（实测约37–38；正常画面≥62）才松开
 CLAIM_DEADLINE_SECONDS = 150  # 战斗控制器有自己的超时；战后领奖和回大世界单独计时，不挤占导航的 120 秒
@@ -1198,15 +1199,27 @@ class WeeklyReviewModule:
                     return False
                 task.sleep(.1)
 
+        def settled():
+            """画面停顿后恢复的第一张不算，再看一张。连着几张都停顿过，返回 None。"""
+            for _ in range(CLAIM_LOOKS):
+                before = recoveries()
+                frame = capture()
+                if before == recoveries():
+                    return frame
+            return None
+
         def press_in_place():
             """光点在脚边时会被角色挡住，转镜头也几乎不动它。原地再按几次 F，每次看弹窗开没开。
 
-            每次按之前都用新画面确认还是打完后的场景。换成别的页面或被挡住就不按，只等一下弹窗。"""
+            每次按之前都用新画面确认还是打完后的场景。画面不稳、换成别的页面或被挡住就不按，只等一下弹窗。"""
             nonlocal f_taps, elsewhere
             for _ in range(CLAIM_F_IN_PLACE):
-                if not _victory_visible(task, capture()):
-                    elsewhere = not panel_open(CLAIM_PANEL_FADE_SECONDS)
-                    return not elsewhere
+                frame = settled()
+                if frame is None or not _victory_visible(task, frame):
+                    if panel_open(CLAIM_PANEL_FADE_SECONDS):
+                        return True
+                    elsewhere = '画面连着停顿' if frame is None else '画面换成了别的页面或被挡住'
+                    return False
                 native.activity_keys(('f',), .06, guard)
                 f_taps += 1
                 if panel_open(.35):
@@ -1216,7 +1229,7 @@ class WeeklyReviewModule:
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
-        lost = elsewhere = beside = False
+        lost, elsewhere, beside = False, '', False
         while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
             remaining = walk_limit - walked
@@ -1255,7 +1268,7 @@ class WeeklyReviewModule:
                     break
                 if elsewhere:
                     return stop(ModuleStatus.UNCONFIRMED,
-                                f'走到光点旁边、看到「领取奖励」提示后按了 {f_taps} 次 F，画面换成了别的页面或被挡住，'
+                                f'走到光点旁边、看到「领取奖励」提示后按了 {f_taps} 次 F，{elsewhere}，'
                                 '没有出现领奖面板；未点击领取，没有消耗精力，需人工核对。')
                 continue
             # 实机按墙钟累计；纯 Fake 没有耗时，用名义小段推进预算。
@@ -1277,7 +1290,7 @@ class WeeklyReviewModule:
                 return stop(ModuleStatus.UNCONFIRMED,
                             f'前进约 {walked:.1f} 秒后看见白色领奖光点偏出屏幕中线，'
                             f'但未能重新对准（已校正 {steer_count} 次）。边走边按、原地再按，一共按了 {f_taps} 次 F，'
-                            '都没有出现领奖面板；' + ('画面换成了别的页面或被挡住，没有再按；' if elsewhere else '')
+                            '都没有出现领奖面板；' + (f'{elsewhere}，没有再按；' if elsewhere else '')
                             + '未点击领取，没有消耗精力，需人工核对。')
 
         # 所有按键已由 activity_keys 释放；之后只做画面分型，不读文字、不再连点。
@@ -1625,7 +1638,7 @@ class WeeklyReviewModule:
                     state, _view = classify(capture())
                     if state == WORLD:
                         return True
-                    if (state == previous and state in ESC_NEXT
+                    if (not gate.resumed and state == previous and state in ESC_NEXT
                             and (allowed is None or state in allowed)):
                         guard()
                         native.send_reward_esc(guard)

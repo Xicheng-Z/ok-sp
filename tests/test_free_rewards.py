@@ -49,6 +49,29 @@ class Pending(Fixture):
                                  lease_manager=self.leases, propagate_exceptions=(AssertionError, TypeError,
                                                                                 AttributeError, IndexError)).run()
 
+    def pause_once(self, task, when, kind):
+        """核对途中取帧停顿一次：missing 没取到，stale 又拿到上一张。返回两个列表，跑完再看：
+        停顿时已取到几张；每次核对用的两张画面各是停顿后的第几张，不是新收下的记为 None。"""
+        take, verify = task.executor.next_frame, free_claim.ReviewTask.verify
+        taken, broken, pairs = [], [], []
+
+        def next_frame(time_out=None):
+            if taken and not broken and when():
+                broken.append(len(taken))
+                return taken[-1] if kind == 'stale' else None
+            taken.append(take())
+            return taken[-1]
+
+        def verified(review, reason):
+            if reason and broken:
+                pairs.append([next((n for n, frame in enumerate(taken[broken[0]:], 1) if frame is kept), None)
+                              for kept in review.frames])
+            return verify(review, reason)
+
+        task.next_frame = task.executor.next_frame = next_frame
+        self.enterContext(patch.object(free_claim.ReviewTask, 'verify', new=verified))
+        return broken, pairs
+
 
 class Menu(Pending):
     def setUp(self):
@@ -104,6 +127,22 @@ class Menu(Pending):
         self.assertFalse(report.pending)
         self.assertEqual(report.verified_count, 0)
         self.assertNotIn('mail_all', self.driver.sent)
+
+    def test_a_pause_while_checking_takes_two_new_pictures(self):
+        """核对空邮箱时取帧停顿一次。拒收的旧画面和没取到的都不能拿来核对账号。"""
+        for kind in ('missing', 'stale'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                module = MailModule(PROFILE)
+                self.save(module, FULL)
+                looked = []
+                broken, pairs = self.pause_once(self.task, lambda: self.view is EMPTY and (looked.append(1) or len(looked) > 1), kind)
+                report = self.play(module, MAIL_MENU, EMPTY, WORLD, MAIL_MENU, EMPTY, WORLD)
+                self.assertTrue(broken)
+                self.assertFalse(report.pending)
+                self.assertTrue(self.archived())
+                self.assertEqual(pairs, [[1, 2]])
+                self.assertNotIn('mail_all', self.driver.sent)
 
     def test_unclear_new_mail_claim_waits_for_the_next_run(self):
         from src.daily_flow.report import result_rows
@@ -603,20 +642,66 @@ class Estate(Pending, entry.ModuleHarness):
         self.assertNotIn(entry.INCOME, sent)
         self.assertFalse(self.archived())
 
-    def test_reconnect_between_estate_frames_keeps_the_record(self):
+    def reconnect_after_first_frame(self, later):
+        """第二次读地产页时断线。返回日常报告，和核对用的两张画面是断线后的第几张。"""
         from contextvars import copy_context
         from src.daily_flow import reconnect
-        task, driver, _ = self.make([(entry.PAID, None)])
+        task, driver, _ = self.make([(entry.PAID, None)] * 2 + [(later, None)])
         effect = estate.income_effect(task, self.journal, object(), entry.READY)
         self.journal.for_module('estate').begin(ActionPlan('estate', 'income', entry.ESTATE, entry.INCOME, effect))
-        reconnecting = iter((True, False))
+        taken, broken, pairs = [], [], []
+        take, verify = task.executor.next_frame, free_claim.ReviewTask.verify
+
+        def next_frame():
+            taken.append(take())
+            return taken[-1]
 
         def disconnected(frame, task):
-            return driver.screen.index == 1 and next(reconnecting, False)
+            if driver.screen.index != 1 or broken:
+                return False
+            broken.append(len(taken))
+            return True
 
+        def verified(review, reason):
+            if reason:
+                pairs.append([n - broken[0] for n, frame in enumerate(taken, 1) if any(frame is f for f in review.frames)])
+            return verify(review, reason)
+
+        task.next_frame = task.executor.next_frame = next_frame
         with patch.object(free_claim, 'dialog_buttons', new=lambda _: False), \
+                patch.object(free_claim.ReviewTask, 'verify', new=verified), \
                 patch.object(reconnect, 'is_reconnecting', new=disconnected):
             report = copy_context().run(self.daily, estate.EstateModule(), task)
+        self.assertTrue(broken)
+        self.assertNotIn(entry.INCOME, driver.sent)
+        return report, pairs
+
+    def test_a_pause_between_estate_frames_takes_two_new_ones(self):
+        for kind in ('missing', 'stale'):
+            for later in (entry.PAID, entry.READY):
+                with self.subTest(kind=kind, later=later):
+                    self.setUp()
+                    task, driver, _ = self.make([(entry.PAID, None)] * 2 + [(later, None)])
+                    effect = estate.income_effect(task, self.journal, object(), entry.READY)
+                    self.journal.for_module('estate').begin(
+                        ActionPlan('estate', 'income', entry.ESTATE, entry.INCOME, effect))
+                    broken, pairs = self.pause_once(task, lambda: driver.screen.index == 1, kind)
+                    with patch.object(free_claim, 'dialog_buttons', new=lambda _: False):
+                        report = self.daily(estate.EstateModule(), task)
+                    self.assertTrue(broken)
+                    same = later is entry.PAID
+                    self.assertEqual((report.pending, bool(self.archived())), (not same, same))
+                    self.assertEqual(pairs, [[1, 2]] if same else [])
+                    self.assertNotIn(entry.INCOME, driver.sent)
+
+    def test_reconnect_between_estate_frames_takes_two_new_ones(self):
+        report, pairs = self.reconnect_after_first_frame(entry.PAID)
+        self.assertFalse(report.pending)
+        self.assertTrue(self.archived())
+        self.assertEqual([(len(pair), min(pair) > 0) for pair in pairs], [(2, True)])
+
+    def test_reconnect_then_another_view_keeps_the_record(self):
+        report, pairs = self.reconnect_after_first_frame(entry.READY)
         self.assertTrue(report.pending)
         self.assertFalse(self.archived())
-        self.assertNotIn(entry.INCOME, driver.sent)
+        self.assertEqual(pairs, [])

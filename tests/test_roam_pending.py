@@ -166,22 +166,18 @@ PICTURES = OrderedDict()
 
 
 def picture(game):
-    """同样的画面只画一次。三份轮流给，相邻两张不是同一块内存，能过真的重复帧检查。只读，画好后不会变。"""
+    """同样的画面只画一次。每次取图给独立的只读副本。"""
     key = game.look()
     if key not in PICTURES:
-        frames = []
-        for _ in range(3):
-            frame = np.zeros((1080, 1920, 3), np.uint8)
-            game.paint(frame)
-            frame.flags.writeable = False
-            frames.append(frame)
-        PICTURES[key] = frames
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        game.paint(frame)
+        PICTURES[key] = frame
         if len(PICTURES) > 12:
             PICTURES.popitem(last=False)
     PICTURES.move_to_end(key)
-    frames = PICTURES[key]
-    frames.append(frames.pop(0))
-    return frames[-1]
+    frame = PICTURES[key].copy()
+    frame.flags.writeable = False
+    return frame
 
 
 @cache

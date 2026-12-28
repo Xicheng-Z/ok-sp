@@ -1,5 +1,5 @@
 """只从已确认的大世界、主菜单或漫游页前往历练。"""
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.modules.pc_ui import read_pc
@@ -42,8 +42,9 @@ def prepare(task, native, lease, journal, sample, guard):
         prior = None
         while monotonic() < deadline:
             guard()
+            before = recoveries()
             view = sample()
-            if view == prior and view.page in allowed:
+            if before == recoveries() and view == prior and view.page in allowed:
                 if view.page == 'menu' and view.point is None:
                     raise TrainingSkip(TODO_LOCKED)
                 return view

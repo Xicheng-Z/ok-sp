@@ -1,6 +1,5 @@
 """共享视觉快照和受窗口约束的日常键鼠适配器。"""
 from dataclasses import dataclass
-from math import isfinite
 
 from src.daily import Word, words_from_boxes
 from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -137,7 +136,8 @@ class NativeReader:
     def __init__(self, task, driver, profile, mode, *, page_reader=None):
         self.task, self.driver, self.profile, self.mode = task, driver, profile, mode
         self.gate = FrameGate()
-        self.stamp = self.frame = None
+        self.gate.stamp_error = '无独立新帧证据'
+        self.frame = None
         self.read_page = page_reader(mode) if page_reader else None
 
     def __call__(self, *, exit_page=None):
@@ -145,15 +145,7 @@ class NativeReader:
         native = self.driver.native
         native.check()
         # 待核验时直接向框架取帧，避免任务取帧时自动点击「模式切换」弹窗。
-        def capture():
-            raw = self.task.executor.next_frame() if exit_page else self.task.next_frame()
-            stamp = getattr(self.task.executor, '_last_frame_time', None)
-            if (not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp <= 0
-                    or (self.stamp is not None and stamp <= self.stamp)):
-                raise RuntimeError('无独立新帧证据')
-            self.stamp = stamp
-            return raw
-
+        capture = self.task.executor.next_frame if exit_page else self.task.next_frame
         self.frame = frame = read_frame(self.gate, self.task, native, self.driver.guard, capture=capture)
         from src.resolution import supported_size
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size) or

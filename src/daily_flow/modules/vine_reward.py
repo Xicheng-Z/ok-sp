@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
@@ -436,8 +436,9 @@ def leave_unpaid(task, native, journal, read_frame, matcher, guard):
     def stable(*wanted):
         previous = None
         for _ in range(24):
+            before = recoveries()
             now = look()
-            if now in wanted and now == previous:
+            if before == recoveries() and now in wanted and now == previous:
                 return now
             previous = now
             task.sleep(.2)

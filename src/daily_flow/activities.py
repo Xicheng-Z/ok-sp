@@ -4,7 +4,7 @@ from time import monotonic
 from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.activity_catalog import ACTIVITIES
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, fresh_frame
 from src.daily_flow.idle_balance import Balance
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.key_vision import hud_key
@@ -370,8 +370,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     def read_frame():
         nonlocal latest
         guard()
-        raw = task.next_frame()
-        frame = gate.accept(raw, task.executor, client_size=native.size)
+        since, before = monotonic(), reconnect.recoveries()
+        raw, frame = fresh_frame(gate, task, native, guard)
+        gate.resumed = before != reconnect.recoveries()
+        if gate.resumed and not reconnect.waiting():
+            resume(monotonic() - since)
         if mode == 'vine':
             # 第二帧确认按原始截图对象判断同帧（非 1080p 时归一化帧每次都是新数组）。
             player.raw_capture = (raw, frame)
@@ -393,8 +396,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             return changed + (resumed - blocked_at), resumed
         return resumed, resumed
 
+    def recheck():
+        frame = read_frame()
+        if gate.resumed:
+            raise Reconnected
+        return frame
+
     def wait_reconnect(sample):
-        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed, started, deadline, list_candidate
         since = monotonic()
         if not is_reconnecting(sample, task):
             return False
@@ -412,22 +420,27 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 return fresh
 
         reconnect.wait(task, clear, lambda: window_retry.read(guard), clock=monotonic)
-        pause = monotonic() - since
+        resume(monotonic() - since)
+        return True
+
+    def resume(pause):
+        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed, started, deadline
+        nonlocal vine_new_hand_reads, list_candidate
         started += pause
         deadline += pause
         changed += pause
         last_seen += pause
         idle_tick += pause
-        if pending_hand and pending_hand.since is not None:
-            pending_hand.since += pause
+        if pending_hand:
+            pending_hand.resume()
+        vine_new_hand_reads = 0
         if role_flow and role_flow.since is not None:
             role_flow.since += pause
             role_flow.arm = role_flow.after = None
         if hasattr(player, 'resume_after_pause'):
             player.resume_after_pause(pause)
         previous = result_before = stage_proposed = None
-        list_candidate = None  # 断线期间无法确认原列表一直可见，不能补点开始制作。
-        return True
+        list_candidate = None  # 恢复后不能沿用旧画面的补点资格。
 
     def route_frame():
         # 导航和离开结算页时不会调用 read_state，也要等重连。
@@ -624,7 +637,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             raise RuntimeError('红藤自动切角色已关闭')
                         if getattr(native,'point',None) is None:
                             return
-                        recent=read_frame()
+                        recent=recheck()
                         now_state = read_state(recent, matcher(recent))
                         if (now_state.get('page')!='challenge' or now_state.get('chapter')!=chapter
                                 or now_state.get('chapter_progress')!=progress
@@ -671,7 +684,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         guard()
                         if getattr(native, 'point', None) is None:
                             return
-                        probe = read_frame()
+                        probe = recheck()
                         new_state = read_state(probe, matcher(probe))
                         if (new_state.get('label') != '开始竞秘'
                                 or new_state.get('chapter', (1, 8)) != chapter
@@ -1217,7 +1230,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 guard()
                 if card and pending_hand is None and hasattr(player, 'before_card'):
                     def read_hand():
-                        fresh = read_frame()
+                        fresh = recheck()
                         current = read_state(fresh, matcher(fresh))
                         if current == state and player.skipped_rounds == rounds_seen:
                             return fresh
@@ -1242,7 +1255,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         guard()
                         if getattr(native, 'point', None) is None:
                             return
-                        fresh = read_frame()
+                        fresh = recheck()
                         current = read_state(fresh, matcher(fresh))
                         guard()
                         if page == 'campaign_exit':
@@ -1282,7 +1295,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         if getattr(native, 'point', None) is None:
                             return
                         # 指针落位后重读，以免切页时点到奖励或重试。
-                        fresh = read_frame()
+                        fresh = recheck()
                         current = read_state(fresh, matcher(fresh))
                         guard()
                         if pending_hand and page in ('round_win', 'win_settle'):
@@ -1313,7 +1326,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                         if current.get('missing') and fresh_hand and monotonic()-changed > VINE_WAIT_SECONDS:
                                             break       # 新手牌到首次点击的期限已到，不再补读
                                         task.sleep(.06 if card else .1 if moving else .2)
-                                        fresh = read_frame()
+                                        fresh = recheck()
                                         looked += 1
                                         # 只在原有点选补读次数内多放宽两档，额外等待和提交不比认出这手牌时更宽。
                                         player.read_pass = max(read_pass, min(looked, 2)) if card and looked <= limit else read_pass
@@ -1376,7 +1389,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     def shop_online():
                         guard()
                         # 离开商店原来不复核，这里也只看是不是断线，别的不管。
-                        if getattr(native, 'point', None) is not None and wait_reconnect(read_frame()):
+                        if getattr(native, 'point', None) is not None and wait_reconnect(recheck()):
                             raise Reconnected
                     native.click_client('activity_'+page, point, shop_online)
                 else:

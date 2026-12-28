@@ -71,6 +71,26 @@ class NavigationTests(unittest.TestCase):
             if count == 2:
                 self.assertEqual(native.click_client.call_args.args[1], (393, 574))
 
+    def test_recovery_after_first_click_cancels_retry_even_on_same_screen(self):
+        city = ('city', (450, 600))
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for window_pos in (False, True):
+            native = Mock(is_background=True, sync_cursor=not window_pos, window_pos=window_pos)
+            task = Mock()
+            reads = 0
+
+            def read():
+                nonlocal reads
+                reads += 1
+                return frame.copy()
+
+            with self.subTest(window_pos=window_pos), patch.object(nav, 'observe', return_value=city), \
+                    patch.object(nav, 'monotonic', side_effect=lambda: reads if reads < 7 else 20), \
+                    patch.object(nav, 'recoveries', side_effect=lambda: int(reads >= 2)):
+                status = nav.navigate('coffee', city, task, native, Mock(assert_clear=Mock()), Mock(), read, lambda _: None)
+            self.assertIn('未确认下一步', status)
+            native.click_client.assert_called_once()
+
     def test_background_timeout_reports_unchanged_menu_without_retry(self):
         native, task = Mock(is_background=True), Mock()
         city = ('city', (450, 600))

@@ -27,6 +27,8 @@ def _back_in_world(task, native, lease, gateway):
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             return False
+        if gate.resumed:
+            stable = 0
         if loader.wait(loading_percent(frame, task)):
             stable = 0
             continue
