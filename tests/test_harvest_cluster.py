@@ -252,6 +252,9 @@ class MinimapCheckTests(TestCase):
     def test_minimap_adapter_reads_fresh_frames_and_keeps_change_mode_off(self):
         from src.daily_flow import battle_mode, minimap_lock
         from src.daily_flow.frame_gate import FrameGate
+        from src.daily_flow.journal import ActionJournal
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
 
         class Task:
             executor = SimpleNamespace(feature_set=None)
@@ -263,7 +266,10 @@ class MinimapCheckTests(TestCase):
         session = SimpleNamespace(task=Task(), native=SimpleNamespace(size=(1920, 1080)),
                                   lease=Mock(), gate=FrameGate(), check=Mock(),
                                   world=Mock(return_value=True))
-        with patch.object(minimap_lock, 'rotating', return_value=True) as rotating, \
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        journal = ActionJournal(folder/'daily-pending.json',folder/'estate-pending.txt')
+        with patch.object(hr, 'ActionJournal', return_value=journal), \
+                patch.object(minimap_lock, 'rotating', return_value=True) as rotating, \
                 patch.object(battle_mode, 'available', return_value=True), \
                 patch.object(battle_mode, 'ensure_simple') as ensure:
             hr.Run.prepare_minimap(session)

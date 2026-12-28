@@ -139,6 +139,22 @@ class EntryTests(TestCase):
             '金枝槲寄生', t.config[ui.LIMIT], t.config[ui.RADIUS], t.config[ui.REACH], avoid=0,
             display_factory=harvest_overlay.displaying)
 
+    def test_auto_cluster_refuses_to_walk_when_minimap_guard_rejects(self):
+        from src import workshop_routes
+        from src.daily_flow.modules import harvest_run
+        t = self.task
+        t.config.update({ui.MODE: ui.AUTO, ui.MATERIAL: '金枝槲寄生'})
+        with patch.object(harvest_run, 'Run') as factory, patch.object(workshop_routes, 'selected') as selected:
+            session = factory.return_value
+            session.prepare_minimap.side_effect = RuntimeError('未确认小地图锁定')
+            with self.assertRaisesRegex(RuntimeError,'未确认小地图锁定'):
+                t.run()
+        session.prepare_minimap.assert_called_once_with()
+        selected.assert_not_called()
+        session.collect_cluster.assert_not_called()
+        self.assertFalse(self.world.keys)
+        self.assertFalse(self.world.held)
+
     def test_compact_modes(self):
         from src.look.desk import shown, common
         task = self.task

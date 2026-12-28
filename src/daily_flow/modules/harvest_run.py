@@ -7,6 +7,7 @@ from statistics import median
 from time import monotonic, sleep
 
 from src.daily_flow.frame_gate import FrameGate, read_frame
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import (atlas_points, atlas_travel, fight_icon, gather_route,
                                     harvest_cluster, harvest_locate, harvest_materials, harvest_nav,
@@ -66,18 +67,22 @@ class _MinimapRun:
         self.task, self.native, self.lease = session.task, session.native, session.lease
         self.gate = FrameGate()
 
-        class Clear:
-            def assert_clear(self):
-                return None
-
-        self.journal = Clear()
+        # 设置页可发送输入，与巡逻点入口使用同一真实待核验保护。
+        self.journal = ActionJournal()
 
     def leave(self):
         if not self.world(self.frame()):
             raise RuntimeError('请先回到大世界再启动自动采集')
 
+    def guard(self):
+        self.journal.assert_clear()
+        self.session.check()
+
     def frame(self):
-        return read_frame(self.gate, self.task, self.native, self.session.check)
+        self.guard()
+        frame = read_frame(self.gate, self.task, self.native, self.guard)
+        self.guard()
+        return frame
 
     def world(self, frame):
         return self.session.world(frame)
