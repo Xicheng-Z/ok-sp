@@ -300,7 +300,7 @@ class EstateRun:
                             and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
                     and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
-                self.notes.append('普通收益已进入冷却 ' + clock(view.cooldown) + '。')
+                self.notes.append('普通收益已进入冷却 ' + clock(view.cooldown) + '（仅确认冷却，未核对实际到账金额）。')
                 self.pending = self.pending_since = self.settled_at = None
                 return self._leave(now)
             return

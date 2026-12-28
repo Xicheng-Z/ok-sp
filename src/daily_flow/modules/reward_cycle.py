@@ -370,7 +370,19 @@ class RewardModule:
                                and (isinstance(error, FlowError) or
                                     type(error) is RuntimeError and str(error) == PRESEND_REJECTED))
             recovered = False
-            filed = pending and pc and file_for_return(gateway, lease)
+            # 尚未辨明的奖励弹层、领取页和翻页状态仍须保留原记录。
+            # 只有独立新帧已确认回到安全主界面，才允许自动留档；不能先解锁再猜返回路线。
+            filed = False
+            if (pending and pc and not interrupted and not gateway.expired()
+                    and INTERRUPTIONS.hard_stop is None
+                    and getattr(gateway.journal, 'auto_file', False) is True):
+                try:
+                    at_home = stable(lambda v: v.page == HOME, budget=2).page == HOME
+                except stop_types:
+                    raise
+                except Exception:
+                    at_home = False
+                filed = at_home and file_for_return(gateway, lease)
             if (pc and (not pending or filed) and not at_home and not gateway.expired()
                     and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc

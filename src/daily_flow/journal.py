@@ -91,42 +91,53 @@ class ActionJournal:
 
     auto_file = False
     filed = False
+    filed_result = None
 
     def file_unverified(self, lease, previous=None):
-        """持有本轮租约时移走本模块原件。单独保存，既不确认到账也不标记为人工核对。"""
-        if self.auto_file is not True or self.kind not in _SCOPES or self._writing:
+        """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        if (self.auto_file is not True or self.kind not in _SCOPES or self._writing
+                or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None):
             return False
         lease.assert_valid()
         try:
             record = _snapshot(self.kind, self.path)
-            if not record or not record.archivable or self.blocker_paths():
+            if (not record or not record.archivable or self.blocker_paths()
+                    or _exists(self._root) is not False or _exists(self.legacy_path) is not False
+                    or any(blocks_all_inputs(r) for r in self.scoped_records().values())):
+                return False
+            # 这些记录占有原资源/扣费锁。不能把未核对留档当成扣费已经结算。
+            if (record.kind in _ENERGY | _TRIPS | {VINE_SHOP, 'hotel_perks'}
+                    or record.operation == 'gift:gift_buy'):
+                return False
+            written = self._read()
+            # 翻页/选级不是领取；仍交给原专用核对流程，避免迟到的按键造成误操作。
+            if record.kind in {'reputation', 'achievement'} and written.get('target_key') in {
+                    'rep_entry', 'rep_level', 'menu_back', 'menu_arrow', 'achievement_entry'}:
                 return False
             if previous is not None:
                 if previous != record or self._written is not None:
                     return False
             elif not self._written or self._read() != self._written:
                 return False
-            folder = self.path.parent / 'daily-unverified'
-            folder.mkdir(exist_ok=True)
-            target = folder / f'{self.path.stem}-{_new_stamp()}.json'
-            if target.exists() or _snapshot(self.kind, self.path) != record:
-                return False
-            self.path.rename(target)
-            try:
-                matched = _digest(target.read_bytes()) == record.digest
-            except OSError:
-                matched = False
-            if not matched:
-                _put_back(self.path, target)
-                raise PendingOperationError('留档内容发生变化，停止本轮。')
-        except OSError:
-            return False
-        except PendingOperationError:
-            if not self.path.exists():
-                raise
-            return False
+            root = ActionJournal(self._root, self.legacy_path)
+
+            def can_release():
+                return (INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                        and _exists(self._root) is False and _exists(self.legacy_path) is False
+                        and not root.blocker_paths() and _snapshot(self.kind, self.path) == record
+                        and not any(blocks_all_inputs(r) for r in root.scoped_records().values()))
+
+            filed = archive_checked_record(
+                record, journal=root, lease=lease,
+                basis='一键日常自动留档：确认同一份有效分项记录，未确认游戏到账',
+                note='结果未确认，本轮不重发，不计入到账或已核验次数。',
+                status='已归档，结果未核对', can_release=can_release)
+        except (OSError, PendingOperationError, PendingArchiveError):
+            return False  # 原事务的记录、归档标记或异常保护仍有效。
         self._written = None
         self.filed = True
+        self.filed_result = filed
         return True
 
     def _path(self, kind):
@@ -792,7 +803,7 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
 
 
 def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lease, basis: str, note: str,
-                           status='已归档') -> ArchiveResult:
+                           status='已归档', can_release=None) -> ArchiveResult:
     """持有窗口租约的调用方提供归档依据。副本和结果写好后才移出原件。"""
     lease.assert_valid()
     if not basis.strip():
@@ -869,6 +880,10 @@ def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lea
             raise
         _IN_FLIGHT.add(guard.name)
         _crash_point('guard_written')
+        if can_release is not None and not can_release():
+            _release_guard(guard)
+            _mark_result(result_path, result, '未归档：本轮停止或待核记录状态变化，原记录保留在原位')
+            raise PendingArchiveError('本轮停止或记录状态变化，未归档。' + keep)
         if released.exists():  # 选名之后被占用：POSIX 的 rename 会覆盖，所以不移动
             _release_guard(guard)  # 原记录未移动，标记无意义
             _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
@@ -1240,6 +1255,8 @@ def file_for_return(gateway, lease):
     from src.daily_flow.window_retry import INTERRUPTIONS
     journal = gateway.journal
     return (isinstance(journal, ActionJournal) and journal.auto_file is True
+            and not gateway.expired() and INTERRUPTIONS.hard_stop is None
+            and INTERRUPTIONS.blocked is None
             and journal.file_unverified(lease) and not journal.has_pending()
             and not gateway.expired() and INTERRUPTIONS.hard_stop is None
             and INTERRUPTIONS.blocked is None)

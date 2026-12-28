@@ -187,6 +187,9 @@ class GiftRun:
                 here = self.wait(page, 4)
                 if not here or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
                     return False
+                # 先确认已知页面，然后才能解除这笔赠送锁；未知页原件仍在原位。
+                if self.gateway.journal.has_pending() and not file_for_return(self.gateway, self.lease):
+                    return False
                 if here == HOME:
                     return True
                 if here == 'received':
@@ -672,8 +675,10 @@ class GiftModule:
         except RuntimeError as error:
             done = '；' + run.summary() if run and (run.given or run.bought or run.refused) else ''  # 停下前买了、送了什么，谁没送成
             if gateway.journal.has_pending():
-                if run and file_for_return(gateway, lease):
-                    return result(ModuleStatus.UNCERTAIN, str(error) + done, run.retreat_unverified())
+                if run and getattr(gateway.journal, 'auto_file', False) is True:
+                    home = run.retreat_unverified()
+                    if getattr(gateway.journal, 'filed', False) is True:
+                        return result(ModuleStatus.UNCERTAIN, str(error) + done, home)
                 return result(ModuleStatus.UNCERTAIN, f'购买或送礼结果不明，已保留待核记录；{error}' + done)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:

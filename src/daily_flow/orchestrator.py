@@ -334,12 +334,6 @@ class DailyOrchestrator:
             self.actions.deadline = deadline
             self.actions.clock = self.clock
             auto_file = isinstance(root, ActionJournal) and root.auto_file is True
-            if auto_file:
-                for module in enabled:
-                    old = locks.get(module.module_id)
-                    if old and root.for_module(old.kind).file_unverified(lease, old):
-                        report.notes.append(f'{module.title} 上轮未确认记录已留档，按当前画面执行。')
-                        del locks[old.kind]
             stopped = timed_out = False
             continued = False
             for index, module in enumerate(enabled):
@@ -379,6 +373,17 @@ class DailyOrchestrator:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
                         stopped = True
+                # 专门核对路径优先：无法确认账号、游戏日、画面等时保留原锁。
+                # 仅无需专门核对的有效旧分项允许自动留档，并继续由模块判断新画面。
+                if (auto_file and record and record == locks.get(module.module_id) and not callable(check)
+                        and not stopped and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
+                        and INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                        and not root.has_pending() and records() == locks):
+                    old_scope = root.for_module(record.kind)
+                    if old_scope.file_unverified(lease, record):
+                        del locks[record.kind]
+                        report.notes.append(f'{module.title} 上轮未确认记录已留档（{old_scope.filed_result.result_name}），'
+                                            '不计到账，按当前画面执行。')
                 if root.has_pending() or records() != locks:
                     message = root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。'
                     report.pending = True
@@ -431,15 +436,20 @@ class DailyOrchestrator:
                 if locks and (result.status in _DONE or result.actions > 0 or result.verified_actions > 0):
                     continued = True
                 # 只接受本项刚写的那一笔。文件被换、消失或另有新记录时，不推断归属。
-                if auto_file and scope is not root and scope._written:
+                if (auto_file and scope is not root and scope._written and not stop_round
+                        and (result.returned_home is True or result.returned_menu is True)
+                        and INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                        and not self.actions.expired()):
                     scope.file_unverified(lease)
                 current = records()
                 if (auto_file and current == locks and not root.has_pending()
-                        and not scope._written and (scope.filed or result.status is ModuleStatus.UNCERTAIN)):
+                        and not scope._written and scope.filed):
                     result.status = ModuleStatus.PARTIAL
                     result.note = result.note.replace('已保留待核记录', '本轮不重试').replace('已保留待核验记录', '本轮不重试')
-                    result.note += '；结果未确认，已自动留档' if scope.filed else '；结果未确认，本轮跳过'
-                    report.notes.append(f'{module.title} 结果未确认，跳过本项，不计为成功。')
+                    result.note += '；结果未确认，已自动留档'
+                    report.mark_unconfirmed(module.module_id)
+                    report.notes.append(f'{module.title} 结果未确认，跳过本项，不计为成功。'
+                                        f'留档结果：{scope.filed_result.result_name}。')
                 own = current.get(module.module_id)
                 if current != locks or (scope is not root and scope._written):
                     result.status = ModuleStatus.UNCERTAIN

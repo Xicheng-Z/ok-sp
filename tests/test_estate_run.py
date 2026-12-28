@@ -270,6 +270,7 @@ class EstateRunTests(unittest.TestCase):
         self.back()
         self.assertEqual(self.keys.count(INCOME),1)
         self.assertIn('已进入冷却',self.runflow.report())
+        self.assertIn('未核对实际到账金额', self.runflow.report())
 
     def test_income_cooldown_ignores_growing_or_missing_amount(self):
         for first, second in [((0, 0), (2, 0)), ((2, 0), (7, 0)), (EMPTY, (None, 5))]:
