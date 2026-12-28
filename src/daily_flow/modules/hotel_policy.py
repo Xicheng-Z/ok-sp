@@ -1,6 +1,7 @@
 """免费选卡偏好。牌名和流派核对旅馆资料中的现行表。"""
 import re
 
+from src.daily_flow.modules import hotel_lead
 from src.daily_flow.modules.hotel_catalog import CATALYSTS_BY_NAME, PRIVILEGE_BY_NAME, exact_item
 
 MODE = '旅馆选牌策略'
@@ -45,14 +46,16 @@ def priorities(task, kind):
                               if (item := exact_item(kind, name)) is not None))
 
 
-def groups(mode, track='通用'):
-    """这种策略先后看哪几组牌名。固定中间时没有偏好。"""
+def groups(mode, track='通用', lead=None):
+    """这种策略先后看哪几组牌名。固定中间时没有偏好。主控有自己的分数表时不用通用的输出名单。"""
     matched = TRACKS.get(track, ())
     preferred = [name for name in _DAMAGE if name in matched] + list(matched)
+    if hotel_lead.known(lead):
+        return {OPTIONS[0]: (_SURVIVAL, preferred), OPTIONS[1]: (preferred,)}.get(mode, ())
     return {OPTIONS[0]: (_SURVIVAL, preferred, _DAMAGE), OPTIONS[1]: (preferred, _DAMAGE, _SURVIVAL)}.get(mode, ())
 
 
-def candidates(kind, names, mode, *, priority=(), track='通用'):
+def candidates(kind, names, mode, *, priority=(), track='通用', lead=None):
     """返回同一优先级内可供配队策略比较的槽位，首项即未启用配队评分时的选择。"""
     if mode not in OPTIONS[:2] or kind not in KNOWN or not names or len(names) != 3:
         return (1,)
@@ -63,10 +66,12 @@ def candidates(kind, names, mode, *, priority=(), track='通用'):
         item = exact_item(kind, name)
         if item is not None and item.name in names:
             return (names.index(item.name),)
-    for group in groups(mode, track if kind == '催化剂' else ''):
+    for group in groups(mode, track if kind == '催化剂' else '', lead):
         slots = tuple(dict.fromkeys(names.index(name) for name in group if name in names))
         if slots:
             return slots
+    if hotel_lead.known(lead):
+        return tuple(sorted((1, 0, 2), key=lambda i: -hotel_lead.score(lead, names[i])))
     return (1, 0, 2)
 
 
