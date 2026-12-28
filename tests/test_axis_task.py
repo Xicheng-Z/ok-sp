@@ -447,6 +447,26 @@ class SwitchTests(unittest.TestCase):
                 store.use(found.name)
                 self.assertEqual(module.chosen(), (found, ''))
 
+    def test_unfinished_restore_does_not_start_an_axis(self):
+        with patch.object(module.axis_local, 'recover', side_effect=PermissionError):
+            self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+
+    def test_running_copy_is_held_until_finish_even_if_choice_changes(self):
+        from tempfile import TemporaryDirectory
+        from src import axis_local
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            name = store.save(axis.parse(TEXT))
+            axis_local.mark(store.folder / (name+'.axis'), '1'*32)
+            store.use(name)
+            task = make(AxisTask)
+            with patch.object(axis, 'Store', return_value=store):
+                task._start(1)
+                store.use('')
+                self.assertEqual(axis_local.playing, '1'*32)
+                task.finish()
+                self.assertEqual(axis_local.playing, '')
+
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)
         for task in (ours, fight):

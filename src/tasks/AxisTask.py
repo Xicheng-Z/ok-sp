@@ -34,11 +34,17 @@ CLASSIC = '经典模式：化解和闪避要你自己按'
 def chosen():
     """正在用的轴；没有或写坏了时返回 (None, 原因)。"""
     store = axis.Store()
-    name = axis_local.selected(store)
+    axis_local.playing = ''
+    try:
+        name = axis_local.selected(store)
+    except (OSError, ValueError):
+        return None, NO_AXIS
     if not name:
         return None, NO_AXIS
     try:
-        return store.load(name), ''
+        found = store.load(name)
+        axis_local.playing = axis_local.identity(store.folder / (name+'.axis'))
+        return found, ''
     except axis.AxisError as error:
         return None, f'「{name}」这套轴有问题：{error.problems[0]}'
     except (OSError, UnicodeError):
@@ -279,7 +285,8 @@ class AxisAssist:
     def _start(self, now):
         """新的一场：重新读轴，这样在「打轴」页改完马上生效。"""
         self._report()
-        found, self._reason = chosen()
+        with axis_local.lock:
+            found, self._reason = chosen()
         track = axis.Track(found) if found else None
         with self._lock:
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
@@ -315,6 +322,8 @@ class AxisAssist:
 
     def finish(self):
         self._listen(False)
+        with axis_local.lock:
+            axis_local.playing = ''
         with self._lock:
             if self._driving and self._sender is not None:
                 self._sender.pause()
