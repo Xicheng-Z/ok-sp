@@ -118,7 +118,8 @@ class WorldChanged(Exception):
     """还没按 Esc，大世界画面已经变了。"""
 
 
-def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None):
+def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None,
+                  change_mode=True):
     """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。
     before_close 在确认简化模式后接手设置页，负责核对其他设置并返回大世界。"""
     gate = FrameGate()
@@ -157,6 +158,8 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
     def send(key, point):
         nonlocal previous
+        if not change_mode and key in ('classic', 'pick_simple'):
+            raise RuntimeError('未确认简化战斗界面，未发送战斗按键。请先开启简化模式')
 
         def recheck():
             page, at = read(hover=point is not None) or (None, None)

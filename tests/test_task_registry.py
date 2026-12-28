@@ -16,11 +16,11 @@ from src.config import build_config
 
 # OK 登记顺序，含高级设置里的单场战斗。
 MANUAL = ['DailyUnifiedTask', 'CombatTask', 'WeeklyReviewTask', 'TrainingTask', 'CoffeeTask', 'CoffeeIdleTask',
-          'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask']
+          'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GatherTask']
 ASSIST = ['CombatAssist', 'AxisTask', 'StoryAssist', 'TravelAssist']
 TOOLS = ['ConnectionCheckTask', 'PreviewTask', 'ScreenReadTask', 'DailyReadTask', 'DailyRoundTask',
          'SignInTask', 'MailReadTask', 'TrainingReadTask', 'DailyInspectionTask', 'EstateTask']
-GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['WeeklyReviewTask', 'TrainingTask', 'HotelTask']),
+GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['WeeklyReviewTask', 'TrainingTask', 'HotelTask', 'GatherTask']),
           ('古董币获取', ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'StreetHuntTask', 'BountyTask']),
           ('其他任务', ['CombatTask']), ('实时辅助', ASSIST)]
 # 参数、框架单次任务、常驻开关、旧编号从 1 起。空位必须拒绝，不能交给框架按位置启动。
@@ -294,6 +294,44 @@ class PageTests(unittest.TestCase):
             if shown:
                 self.assertEqual(page.detail.status_label.text(), hint)
             self.assertEqual(page.rows[live].description_label.toolTip() == hint, shown)
+
+    def test_gather_route_choices_refresh_on_both_pages(self):
+        from src import task_settings
+        from src.daily_flow.modules import gather, gather_routes
+        from src.look.motion import clock
+        from src.tasks.GatherTask import GatherTask
+        from tests.test_gather import road, STAMP
+        task_settings.install()
+        for original in (True, False):
+            with self.subTest(original=original), patch.dict(gather_routes.BUILTIN, {'桥边': road()}):
+                page, _, once, path = self.combat_page(original)
+                task = GatherTask(executor=once.executor, app=None)
+                task.load_config()
+                task._enabled = False
+                self.assertEqual(len(task.config_type[gather.START]['options']), 16)
+                self.assertEqual((task.config[gather.RECORD], task.config[gather.ROUNDS]), (False, 1))
+                page.detail.show_task(task, False)
+                clock.settle()
+                routes = gather_routes.Routes(path.with_name(gather_routes.FILE))
+                routes.saved['街口'] = road()
+                routes.last['桥边'] = STAMP
+                routes.save()
+                task.show_routes()
+                page.detail.refresh()
+                clock.settle()
+                self.assertIn(STAMP, task.instructions)
+                if original:
+                    row = page.detail.form.config_widget_by_key[gather.ROADS]
+                    for box in row.check_boxes:
+                        box.click()
+                else:
+                    row = next(f for f in page.desk.cards.body.fields if f.key == gather.ROADS)
+                    for i in range(len(row.choices)):
+                        row.control._flip(i)
+                self.assertEqual(task.config[gather.ROADS], ['桥边', '街口'])
+                task.load_config()
+                self.assertEqual(task.config[gather.ROADS], ['桥边', '街口'])
+                self.assertIn(STAMP, task.instructions)
 
     def test_assist_switch_and_f10(self):
         from ok import og

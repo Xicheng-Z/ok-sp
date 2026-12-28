@@ -11,10 +11,11 @@ from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
 SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动打完后一直重复'))
-PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'gauge', 'dodge', 'wait')
+PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'hold', 'release', 'gauge', 'dodge', 'wait')
 HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按住 E', 'ultimate': '按一下 Q',
          'ambush': '等满环再切人，程序打按普通切人处理', 'finish': f'看到红圈按一下 {KINDS["finish"].label}',
          'attack': '普攻一段时间', 'charge': '按住左键', 'gauge': '一直普攻，直到左下角圆盘变成金色',
+         'hold': '按住左键，切人时别松手', 'release': '松开左键，打出重击',
          'dodge': '按一下 Shift', 'wait': '什么都不按'}
 
 
@@ -228,7 +229,10 @@ def build_page(store=None, parent=None):
                                 'secondary', word_wrap=True))
             top.addWidget(Label('格子上的黄点表示有备注，鼠标移上去就能看。处决等红圈出现再按，奇袭等满环再切人。'
                                 '程序打能认红圈，奇袭按普通切人处理，不等满环。', 'secondary', word_wrap=True))
-            top.addWidget(Label('游戏的操作模式：自己打用经典、简化都行；程序打用简化，用经典时化解和闪避要你自己按。',
+            top.addWidget(Label('「按住普攻」和「松开普攻」之间只能切人、奇袭或等待，启动和循环结束前都要松开。'
+                                '时间可写两位小数，点加减每次改 0.05 秒。', 'secondary', word_wrap=True))
+            top.addWidget(Label('想松手打出重击，请用经典模式，化解和闪避要自己按。简化模式下按住左键会按游戏预设连招，'
+                                '程序打会把「长按普攻」当普攻，切人时按住左键也不保证松手出重击。',
                                 'secondary', word_wrap=True))
             page.addLayout(top)
             page.addWidget(self._head())
@@ -375,7 +379,7 @@ def build_page(store=None, parent=None):
             self.detail_name = Label('', 'strong')
             row.addWidget(self.detail_name)
             self.seconds_label = Label('时间（秒）', 'secondary')
-            self.seconds = NumberBox(1, .1, 90, .5, decimals=1)
+            self.seconds = NumberBox(1, .01, 90, .05, decimals=2)
             self.seconds.setFixedWidth(150)
             self.seconds.valueChanged.connect(self.set_seconds)
             self.optional_label = Label('没亮就跳过', 'secondary')
@@ -497,7 +501,7 @@ def build_page(store=None, parent=None):
                 for widget in (self.optional_label, self.optional):
                     widget.setVisible(info.lit)
                 if info.longest:
-                    self.seconds.setRange(.1, info.longest)
+                    self.seconds.setRange(.01, info.longest)
                     self.seconds.setValue(step.seconds)
                 if self.note.text() != step.note:
                     self.note.setText(step.note)

@@ -221,6 +221,22 @@ class PageTests(SettingsCase):
         self.assertFalse(lazy.is_built())
         self.assertIn('refresh', vars(lazy.page()))
 
+    def test_axis_hold_pair_and_hundredths(self):
+        from src import axis_page
+        store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')
+        store.save(axis_page.data.parse('队伍: 灰姑娘\n1 普攻 0.12秒'))
+        page = self.show(axis_page.build_page(store))
+        for kind in ('hold', 'wait', 'release'):
+            page.palette_tiles.picked.emit(page.palette_tiles.steps.index(axis_page.make(kind)))
+            if kind == 'hold':
+                self.assertIn('结束前', page.status.text())
+            if kind == 'wait':
+                page.seconds.setValue(.07)
+                page.seconds.plus_button.click()
+                self.assertEqual(page.seconds.value(), .12)
+        self.assertEqual(store.load(page.axis.name).loop[-2].seconds, .12)
+        self.assertIn('可以用了', page.status.text())
+
     def test_axis_note_moves_with_its_tile_and_is_plain_text(self):
         from PySide6.QtWidgets import QScrollArea
         from src import axis_page

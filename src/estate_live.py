@@ -566,7 +566,7 @@ class LiveInput(PynputInteraction):
         """正在做一次输入，或有键、鼠标键按着（自己按的、玩家按的都算）。这时不插进别的输入，画面先交还正在做的事。"""
         return self.acting or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE)
 
-    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
+    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08, ours=None):
         if self.is_background and win32gui.GetForegroundWindow() != self.target:
             self.check()
             return False
@@ -575,7 +575,7 @@ class LiveInput(PynputInteraction):
             self.check()
             if waited and guard is not None:
                 guard()
-            held = self._any_input_held()
+            held = self._any_input_held() if ours is None else self._any_input_held(ours)
             if not held:
                 return waited
             if attempt < retries:

@@ -288,7 +288,8 @@ def paint_strip(painter, width, height, view, now=0., old=None, slid=1.):
     if view.off:
         paint_words(painter, view.words, middle, height, tone)
         return
-    right = paint_words(painter, how(axis.at(n), axis.team)+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
+    action = how(axis.at(n), axis.team, holding=axis.holding(n))
+    right = paint_words(painter, action+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
     if view.words:
         paint_words(painter, view.words, right+height*.06, height, tone, centred=False)
     if axis.at(n).note:

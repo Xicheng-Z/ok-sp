@@ -53,7 +53,7 @@ def read(payload):
 def line(axis, index):
     step = axis.steps[index]
     marks = '（没亮就跳过）' * step.optional + '（紧跟上一步）' * step.joined
-    return data.how(step, axis.team) + marks + ('  备注：' + step.note if step.note else '')
+    return data.how(step, axis.team, holding=axis.holding(index)) + marks + ('  备注：' + step.note if step.note else '')
 
 
 def describe(axis):
@@ -108,7 +108,8 @@ def export(axis):
     payload = {'text': data.dump(axis)}
     if read(payload) != axis:
         raise ValueError('导出的内容和原轴不一致，请检查名称和动作。')
-    extended = any(step.note or step.kind in ('finish', 'ambush') for step in axis.steps)
+    extended = any(step.note or step.kind in ('finish', 'ambush', 'hold', 'release')
+                   or step.seconds != round(step.seconds, 1) for step in axis.steps)
     doc = {'kind': KIND, 'schema': EXTENDED if extended else SCHEMA, 'data': payload}
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf8')
 
