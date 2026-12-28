@@ -153,6 +153,24 @@ class PendingStartTests(RunCase):
                 self.journal.path.unlink()
                 journal.path.unlink()
 
+    def test_hotel_refresh_pending_blocks_restart_even_after_player_disables_refresh(self):
+        refresh = self.journal.for_module('hotel_refresh')
+        token = refresh.begin(ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
+                                         '核对入住招待券 200 → 180', mutating=True))
+        refresh.mark_uncertain(token, '付费刷新次数或扣费未核验')
+        before = refresh.path.read_bytes()
+        for enabled in (True, False):
+            with self.subTest(enabled):
+                task = self.make('HotelTask', **{'自动刷新三选一': enabled})
+                self.bind(task, NS(hwnd_window=self.window), NS())
+                task.executor.interaction.foreground_input = lambda: self.fail('旧刷新待核时不得取得输入驱动')
+                line = self.finish(task, PendingOperationError)
+                self.assertIn('未提交', line)
+                self.assertEqual(self.shown[-1].record, refresh.path.name)
+                self.assertEqual(refresh.path.read_bytes(), before)
+        self.journal.for_module('training').assert_clear()
+        self.journal.for_module('mail').assert_clear()
+
     def test_two_other_records_do_not_pick_one_for_the_player(self):
         run = stop_outcome.Run.begin(self.journal)
         self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))
@@ -512,6 +530,7 @@ class HotelTests(RunCase):
             ('点了几次「摩登时代层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。', '运行停止'),
             ('保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', '识别冲突'),
             ('难度 III 还没有配队，「旅馆自动选人」又是关着的。', '未提交'),
+            ('难度 IV 的「自选奖励」还没挑。请先在游戏里挑好，再启动。', '未提交'),
             ('未找到旅馆的新提示。', '原因未确定'), (RuntimeError('旅馆任务达到总超时'), '等待超时'),
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
             ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。精力 11 不够单倍领取的 60，未领取住宿激励。', '已结束'),
@@ -520,6 +539,7 @@ class HotelTests(RunCase):
             ('精力 19 不够单倍领取的 60，未领取住宿激励', '未提交'),
             ('没有走到开启战斗的沙漏旁（换了几个地方环视，都没看到要找的标记），已停在本局。', '运行停止'),
             ('没有走到随机事件旁（走过 3 趟都没成功），已停在本局。', '运行停止'),
+            ('没有走到开启战斗的沙漏旁（走了 60 秒一直没看到标记，最后在做：环视找走向开战点），已停在本局。', '运行停止'),
             ('没有走到住宿激励宝箱旁（走了 60 秒还没有出现 F 提示，最后在做：前面挡住了，往左绕），未领奖，已停在本局。', '运行停止'),
             ('没有走到退房离店旁（画面换了，没有走到要去的东西旁边），已停在末房。', '运行停止'),
             ('换了几个地方环视，都没看到门标，已停下', '页面未识别'), ('走向门超过 60 秒，已停下', '等待超时'),
@@ -1354,6 +1374,11 @@ class KnownTextTests(unittest.TestCase):
         from src.daily_flow.menu import TODO_LOCKED
         self.assertEqual(known_cause(TODO_LOCKED).kind, Kind.NOT_RUN)
 
+    def test_estate_unstable_entry_stop_uses_shared_constant(self):
+        from src.daily_flow.failure import Kind, known_cause
+        from src.estate_run import ENTRY_UNSTABLE_NOTE
+        self.assertEqual(known_cause(f'{ENTRY_UNSTABLE_NOTE}。').kind, Kind.NOT_SUBMITTED)
+
     def test_every_known_message_still_exists_in_the_source(self):
         """原文改了就在这里失败，而不是悄悄变成「原因未确定」。"""
         import re
@@ -1430,7 +1455,7 @@ class KnownTextTests(unittest.TestCase):
             '已核验领取 1/15，消耗 20 点空闲行程；剩余 8/300，未确认退出提示'],
         '换了几个地方环视，都没看到要找的标记，已停下': '旅馆流程换成「没有走到…旁」再显示',
         '画面换了，没有走到要去的东西旁边，已停下': '同上',
-        '走了 … 秒还没有出现 F 提示，已停下': '同上',
+        '走了 … 秒…，已停下': '同上',
         '…：「…」后未确认活动画面，已停止…': ['新回合未就绪：「回合开始」后未确认活动画面，已停止',
                                 '当前选牌失败：「选择第1张」后未确认活动画面，已停止（缺少：弃牌按钮字样）'],
         '「…」后未确认活动画面…，已停止': [

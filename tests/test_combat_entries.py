@@ -183,7 +183,7 @@ def picture_buffers():
 
 
 def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at=None, event=None,
-         covers=(), fail_release=0, **combat_options):
+         covers=(), fail_release=0, driver_factory=None, **combat_options):
     """返回 (sim, 结束信息或异常, 信息栏)。
 
     event 自 at 秒起发生：focus/f10/takeover/manual/identity/pause/window/error。covers：[(起, 止)] 光标处被其他窗口遮挡。
@@ -305,6 +305,10 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
               'pynput': SimpleNamespace(mouse=SimpleNamespace(Controller=lambda: device))}
     task = SimpleNamespace(executor=executor, config=config, sleep=sleep, next_frame=next_frame,
                            ocr=ocr, info_set=shown.show)
+    if driver_factory is not None:
+        native = driver_factory(task, sim, device)
+        executor.method.hwnd_window = native.hwnd_window
+        system['win32gui'].GetForegroundWindow = lambda: 99 if native.is_background else 7
     person = SimpleNamespace(acting=lambda: happened('manual'), take_click=lambda: False)
     options = combat_options or call_options(ENTRIES[entry][1], task, person)
     hold = combat.AttackHold(timer_factory=sim.timer)
@@ -1127,6 +1131,36 @@ class SlowCaptureTests(unittest.TestCase):
                         continue
                     with self.subTest(entry=entry, period=period, seed=seed):
                         self.assertGreaterEqual(len(lefts(play(entry, sequence)[0])), 18)
+
+    def test_uneven_slow_capture_keeps_attacking_until_a_real_stall(self):
+        # 每隔一帧慢三倍。真正卡住时计时器仍然松键，恢复后第二帧才继续。
+        times = (0, .22, .88, 1.10, 1.76, 1.98, 2.64, 3.64, 3.67, 3.70)
+        for entry, scene in (('独立战斗', 'A'), ('自动悬赏', 'X')):
+            with self.subTest(entry=entry):
+                sim, _, _ = play(entry, [(t, scene) for t in times])
+                self.assertEqual(lefts(sim), [.22, 1.10, 1.76, 1.98, 2.64, 3.67])
+                self.assertEqual(lefts(sim, 'up'), [.32, 1.20, 1.86, 2.08, 2.74, 3.70])
+                self.assertFalse(sim.down)
+
+    def test_uneven_capture_does_not_pair_old_prompts(self):
+        for kind, key in (('P', 'right'), ('D', 'shift')):
+            with self.subTest(kind=kind):
+                sequence = [(t, 'A') for t in (0, .22, .88, 1.10, 1.76)]
+                sequence += [(t, kind) for t in (1.98, 2.64, 2.67)]
+                sim, _, _ = play('独立战斗', sequence)
+                self.assertEqual(lefts(sim), [.22, 1.10, 1.76])
+                self.assertEqual(answers(sim), [(2.67, key)])
+
+    def test_slow_recognition_cannot_supply_either_attack_frame(self):
+        class SlowPlayer(combat.Player):
+            def step(self, frame, task, hit, now=None):
+                if now == .4:
+                    task.sleep(.6)
+                return super().step(frame, task, hit, now)
+
+        sequence = [(t, 'A') for t in (0, .2, .4, 1.03, 1.06, 1.09)]
+        sim, _, _ = play('独立战斗', sequence, player=SlowPlayer())
+        self.assertEqual(lefts(sim), [.2, 1.06])
 
     def test_slow_capture_is_reported_once_with_the_gap_count(self):
         for entry in ENTRIES:

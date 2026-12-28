@@ -592,6 +592,69 @@ class BackgroundLiveInputTests(unittest.TestCase):
         native.click_client('activity_city', (450, 600), MagicMock())
         self.assertEqual([r[0]+460 for a, r in self.sent if a[1] == 513], [-1110])
 
+    def test_slow_attacks_and_interruptions_in_each_input_mode(self):
+        from src.daily_flow import player_input
+        from src.daily_flow.key_runtime import check_key_runtime
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        from tests.test_combat_entries import lefts, play
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        for mode in ('foreground', 'sync_cursor', 'window_pos'):
+            for stop in (None, 'F10', '窗口、进程或客户区发生变化'):
+                with self.subTest(mode=mode, stop=stop):
+                    INTERRUPTIONS.clear()
+                    bg = mode != 'foreground'
+                    fg = 99 if bg else 7
+                    driver, post, identity, _ = self._make_bg_input(
+                        fg_hwnd=fg, target_hwnd=7, background=bg,
+                        sync_cursor=mode == 'sync_cursor', window_pos=mode == 'window_pos')
+                    task = None
+
+                    def bind(current, sim, device):
+                        nonlocal task
+                        task = current
+                        task.start_time = 1.
+                        driver.get_mouse_button = lambda key: key
+                        original = task.next_frame
+
+                        def next_frame():
+                            frame = original()
+                            if stop and sim.down:
+                                if stop == 'F10':
+                                    player_input.remember_f10(task, task.start_time)
+                                else:
+                                    identify.return_value = None
+                            return frame
+
+                        task.next_frame = next_frame
+                        if bg:
+                            driver._post = post
+                            post.mouse_down.side_effect = lambda x, y, key: sim.press(key)
+                            post.mouse_up.side_effect = lambda key: sim.release(key)
+                            device.press = device.release = MagicMock(side_effect=AssertionError('后台调用桌面鼠标'))
+                        return driver
+
+                    times = (0, .22, .26, .30) if stop else (0, .22, .88, 1.10, 1.76, 1.98, 2.64, 3.64, 3.67, 3.70)
+                    with (patch.object(estate_live.Window, 'identify', return_value=identity) as identify,
+                          patch.object(estate_live, 'host_input_ready', return_value=True),
+                          patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=fg),
+                          patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0)):
+                        sim, result, _ = play('独立战斗', [(t, 'A') for t in times], driver_factory=bind)
+                        if stop:
+                            self.assertIsInstance(result, RuntimeError)
+                            self.assertIn(stop, str(result))
+                            self.assertEqual(lefts(sim), [.22])
+                            self.assertEqual(lefts(sim, 'up'), [.26])
+                            if stop == 'F10':
+                                with self.assertRaisesRegex(RuntimeError, 'F10'):
+                                    check_key_runtime(task)
+                        else:
+                            self.assertEqual(lefts(sim), [.22, 1.10, 1.76, 1.98, 2.64, 3.67])
+                            self.assertEqual(lefts(sim, 'up'), [.32, 1.20, 1.86, 2.08, 2.74, 3.70])
+                        self.assertFalse(sim.down)
+                        self.assertEqual(post.mouse_down.call_count, len(lefts(sim)) if bg else 0)
+                        self.assertEqual(post.mouse_up.call_count, post.mouse_down.call_count)
+
     def test_combat_uses_bound_mouse_for_both_background_modes(self):
         from src.daily_flow.modules import combat
         with patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999), \

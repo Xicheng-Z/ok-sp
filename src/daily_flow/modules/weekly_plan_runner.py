@@ -55,6 +55,7 @@ class WeeklyPlanModule:
         return True, ''
 
     def run(self, task, lease, gateway, *, keep_menu=False):
+        self.halt_on_failure = True
         plan, problem = self._current_plan(task)
         if plan is None:
             return self._result(ModuleStatus.NOT_AUTHORIZED, problem)
@@ -92,6 +93,7 @@ class WeeklyPlanModule:
                     notes.append(result.note)
                     break
                 if result.status is not ModuleStatus.COMPLETED:
+                    self.halt_on_failure = getattr(single, 'halt_on_failure', True)  # 没领到但已安全退出来时，不挡后面的项目
                     status = ModuleStatus.PARTIAL if (completed and result.status is ModuleStatus.NOT_AUTHORIZED) else result.status
                     return self._result(status, '\n'.join([*notes, result.note]),
                                         home=bool(result.returned_home),

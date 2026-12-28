@@ -113,7 +113,7 @@ class LayoutTests(unittest.TestCase):
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
                          '总超时（秒）'],
-            'HotelTask': ['旅馆目标阵容', '旅馆偏好属性', '旅馆流派偏好', '选人后自动登记', '旅馆智能选卡',
+            'HotelTask': ['旅馆目标阵容', '选人后自动登记', '旅馆智能选卡', '自动刷新三选一', '伤害类型偏向',
                           '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], hotel_fight.DODGE,
                           '大招 Q', '技能 E', '自动放支援技', '支援技顺序', '总超时（秒）'],
         }
@@ -435,6 +435,16 @@ class SavedConfigTests(unittest.TestCase):
             self.write('HotelTask', {'旅馆层级': level})
             self.assertEqual(self.load('HotelTask').config['旅馆层级'], level)
 
+    def test_hotel_strategy_migration_preserves_support_and_paid_refresh_choices(self):
+        for old, mode in [('输出优先', '伤害'), ('固定中间', '平衡'), ('生存优先', '保守')]:
+            with self.subTest(old=old):
+                self.write('HotelTask', {'旅馆选牌策略': old, '催化剂流派': '技能', '自动刷新三选一': False,
+                                         '自动放支援技': False, '支援技顺序': '4 号优先'})
+                expected = {'旅馆选牌策略': mode, '伤害类型偏向': '技能', '自动刷新三选一': False,
+                            '自动放支援技': False, '支援技顺序': '4 号优先', '大招 Q': False, '技能 E': False}
+                for config in (self.load('HotelTask').config, self.load('HotelTask').config):
+                    self.assertEqual({k: config[k] for k in expected}, expected)
+
     def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
         key = '领取旅馆免费奖励'
         self.write('HotelTask', {'刷取次数': 2})
@@ -443,6 +453,34 @@ class SavedConfigTests(unittest.TestCase):
         self.assertIn(key, task.advanced_keys)
         task.config[key] = False
         self.assertIs(self.load('HotelTask').config[key], False)
+
+    def test_hotel_refresh_default_on_keeps_saved_off_and_legacy_free_migrates_off(self):
+        key = '自动刷新三选一'
+        self.write('HotelTask', {'刷取次数': 1})
+        task = self.load('HotelTask')
+        self.assertIs(task.config[key], True)
+        self.assertIn(key, task.advanced_keys)
+        self.write('HotelTask', {key: False})
+        self.assertIs(self.load('HotelTask').config[key], False)
+        self.write('HotelTask', {'自动使用免费刷新': True})
+        migrated = self.load('HotelTask')
+        self.assertIs(migrated.config[key], False)
+        self.assertNotIn('自动使用免费刷新', migrated.config)
+
+    def test_hotel_refresh_migration_error_never_authorizes_paid_refresh(self):
+        name, paid = 'HotelTask', '自动刷新三选一'
+        # 老版仅免费授权 + 非法（不可哈希）策略，迁移会在旧免费键处理前抛出 TypeError。
+        for old_free in (True, False):
+            with self.subTest(old_free=old_free):
+                self.write(name, {'自动使用免费刷新': old_free, '旅馆选牌策略': []})
+                task = self.load(name)
+                self.assertIs(task.config[paid], False)
+                disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+                self.assertIs(disk[paid], False)
+                self.assertIs(self.load(name).config[paid], False)
+        # 正常新配置仍保留维护者明确默认开启。
+        self.write(name, {})
+        self.assertIs(self.load(name).config[paid], True)
 
     def test_vine_old_defaults_migrate_once(self):
         policy, shop, sale = '红藤出牌策略', '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡'
@@ -686,6 +724,64 @@ class OffscreenFormTests(unittest.TestCase):
     def test_installed_once(self):
         self.assertTrue(self.installed)
         self.assertTrue(settings().install())
+
+    def test_daily_timer_does_not_write_task_config(self):
+        from PySide6.QtCore import QTime, QTimer
+        from PySide6.QtWidgets import QTimeEdit
+        from ok.ui.qt.kit import Button, Dialog, Label, Switch
+        from src import daily_timer as timer
+
+        task, form = self.form('DailyUnifiedTask')
+        before = dict(task.config)
+        buttons = [b for b in form.findChildren(Button) if b.text() == '定时开始']
+        self.assertEqual(len(buttons), 1)
+        calls = []
+
+        def send(dialog, action, at, done):
+            calls.append((action, at))
+            if action in ('read', 'remove'):
+                done(timer.State('未开启'))
+            else:
+                done(timer.State('从 Windows 读回', at))
+
+        self.enterContext(patch.object(timer, 'run_request', send))
+        self.enterContext(patch.object(timer, 'last_message', return_value=''))
+        buttons[0].click()
+        dialog = form.findChild(Dialog)
+        switch, clock = dialog.findChild(Switch), dialog.findChild(QTimeEdit)
+        self.assertFalse(switch.isChecked())
+        clock.setTime(QTime(7, 20))
+        self.assertEqual(calls, [('read', '05:30')])
+        switch.click()
+        self.assertTrue(any(label.text() == '从 Windows 读回' for label in dialog.findChildren(Label)))
+        clock.setTime(QTime(8, 30))
+        delay = next(t for t in dialog.findChildren(QTimer) if t.isActive() and t.isSingleShot())
+        delay.timeout.emit()
+        switch.click()
+        self.assertEqual(calls[1:], [('create', '07:20'), ('change', '08:30'), ('remove', '08:30')])
+        self.assertEqual(dict(task.config), before)
+        dialog.accept()
+        _, other = self.form('TrainingTask')
+        self.assertFalse(any(b.text() == '定时开始' for b in other.findChildren(Button)))
+
+    def test_daily_timer_repair_and_refresh_require_a_click(self):
+        from ok.ui.qt.kit import Button, Switch
+        from src import daily_timer as timer
+        from src.daily_timer_ui import show_settings
+        _, form = self.form('DailyUnifiedTask')
+        replies = iter((timer.State(timer.TIMEOUT, error=True), timer.State('目录已移动', '06:00', repair=True),
+                        timer.State('已登记', '06:00')))
+        with patch.object(timer, 'run_request', side_effect=lambda d, a, t, done: done(next(replies))) as send, \
+                patch.object(timer, 'last_message', return_value=''):
+            dialog = show_settings(form)
+            self.assertFalse(dialog.findChild(Switch).isEnabled())
+            fix = next(b for b in dialog.findChildren(Button) if b.text() == '刷新')
+            fix.click()
+            self.assertEqual(fix.text(), '重新设置')
+            fix.click()
+            self.assertTrue(fix.isHidden())
+            self.assertEqual([call.args[1] for call in send.call_args_list], ['read', 'read', 'repair'])
+            dialog.accept()
 
     def test_collapsed_by_default_and_toggle_does_not_touch_saved_config(self):
         expected = first_screen()

@@ -6,7 +6,7 @@ from src.daily_flow import reconnect
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.estate import ESTATE, pair
+from src.estate import ESTATE, amount_stable, pair
 from src.estate_run import BONUS, ESC, INCOME, PARTIAL, button
 
 
@@ -76,7 +76,8 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 tick_view = replace(view, milestone_ready=False)
             pending = flow.pending
             notes_before = len(flow.notes)
-            action = flow.tick(tick_view, monotonic(), real_now=reconnect.wall_time())
+            view_now, view_wall = monotonic(), reconnect.wall_time()
+            action = flow.tick(tick_view, view_now, real_now=view_wall)
             if locked_milestone:
                 if BONUS not in locked_actions:
                     locked_actions.append(BONUS)
@@ -87,7 +88,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
             if pending and pending != flow.pending:
                 driver.confirmed(pending)
                 verified_actions += 1
-                task.info_set('到账核验', pending)
+                if pending == INCOME and getattr(flow, 'income_status_only', False):
+                    task.info_set('普通收益', '已进入冷却')
+                else:
+                    task.info_set('到账核验', pending)
             if action:
                 if allowed is not None and action not in allowed:
                     raise RuntimeError(f'操作 {action} 未纳入统一入口证据范围，未发送。')
@@ -113,11 +117,16 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                                     and view.stage is not None and current.stage == view.stage
                                     and current.milestone_ready == view.milestone_ready):
                                 raise RuntimeError('点击前地产状态已变化，本次未点击。')
-                        elif (current != view and not (
-                                action == BONUS and current.cooldown is not None
-                                and view.cooldown is not None and 0 < current.cooldown <= view.cooldown
-                                and view.cooldown-current.cooldown <= 3
-                                and replace(current, cooldown=view.cooldown) == view)):
+                        elif action == BONUS:
+                            fresh_elapsed = max(0.0, monotonic() - view_now, reconnect.wall_time() - view_wall)
+                            cd_ok = ((view.cooldown is None and current.cooldown is None)
+                                     or (view.cooldown is not None and current.cooldown is not None
+                                         and 0 < current.cooldown <= view.cooldown
+                                         and view.cooldown - current.cooldown <= max(3.0, fresh_elapsed + 1.5)))
+                            if not (replace(current, amount=view.amount, cooldown=view.cooldown) == view
+                                    and cd_ok and amount_stable(view, current, fresh_elapsed)):
+                                raise RuntimeError('点击前页面或目标变化，本次未点击。')
+                        elif current != view:
                             raise RuntimeError('点击前页面或目标变化，本次未点击。')
                         return current, fresh
                     return view, boxes

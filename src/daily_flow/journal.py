@@ -89,12 +89,66 @@ class ActionJournal:
         self.describe = None
         self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
 
+    auto_file = False
+    filed = False
+    filed_result = None
+
+    def file_unverified(self, lease, previous=None):
+        """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        if (self.auto_file is not True or self.kind not in _SCOPES or self._writing
+                or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None):
+            return False
+        lease.assert_valid()
+        try:
+            record = _snapshot(self.kind, self.path)
+            if (not record or not record.archivable or self.blocker_paths()
+                    or _exists(self._root) is not False or _exists(self.legacy_path) is not False
+                    or any(blocks_all_inputs(r) for r in self.scoped_records().values())):
+                return False
+            # 这些记录占有原资源/扣费锁。不能把未核对留档当成扣费已经结算。
+            if (record.kind in _ENERGY | _TRIPS | _IN_GAME_SCOPES | {'hotel_perks'}
+                    or record.operation == 'gift:gift_buy'):
+                return False
+            written = self._read()
+            # 翻页/选级不是领取；仍交给原专用核对流程，避免迟到的按键造成误操作。
+            if record.kind in {'reputation', 'achievement'} and written.get('target_key') in {
+                    'rep_entry', 'rep_level', 'menu_back', 'menu_arrow', 'achievement_entry'}:
+                return False
+            if previous is not None:
+                if previous != record or self._written is not None:
+                    return False
+            elif not self._written or self._read() != self._written:
+                return False
+            root = ActionJournal(self._root, self.legacy_path)
+
+            def can_release():
+                return (INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                        and _exists(self._root) is False and _exists(self.legacy_path) is False
+                        and not root.blocker_paths() and _snapshot(self.kind, self.path) == record
+                        and not any(blocks_all_inputs(r) for r in root.scoped_records().values()))
+
+            filed = archive_checked_record(
+                record, journal=root, lease=lease,
+                basis='一键日常自动留档：确认同一份有效分项记录，未确认游戏到账',
+                note='结果未确认，本轮不重发，不计入到账或已核验次数。',
+                status='已归档，结果未核对', can_release=can_release)
+        except (OSError, PendingOperationError, PendingArchiveError):
+            return False  # 原事务的记录、归档标记或异常保护仍有效。
+        self._written = None
+        self.filed = True
+        self.filed_result = filed
+        return True
+
     def _path(self, kind):
         return self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
 
     def for_module(self, module_id):
-        return (ActionJournal(self._root, self.legacy_path, kind=module_id)
-                if module_id in _SCOPES and module_id != self.kind else self)
+        if module_id not in _SCOPES or module_id == self.kind:
+            return self
+        scope = ActionJournal(self._root, self.legacy_path, kind=module_id)
+        scope.auto_file = self.auto_file
+        return scope
 
     def blocker_paths(self) -> list[Path]:
         """仍在阻止的保护记录：归档复核失败时写下的保护记录，以及未解决的归档进行中标记。
@@ -428,7 +482,7 @@ _ENERGY = {'training', 'hotel', 'weekly_review'}
 # 旧版骑术的未决记录仍占用行程，须允许核对和归档。
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
 # 有效的单局记录只约束玩法内部动作，不参加整轮编排的锁快照。
-_IN_GAME_SCOPES = frozenset({VINE_SHOP})
+_IN_GAME_SCOPES = frozenset({VINE_SHOP, 'hotel_refresh'})
 _SCOPES = {
     COFFEE: '咖啡工坊领奖', VINE_SHOP: '红藤秘弈局内商店',
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
@@ -436,7 +490,7 @@ _SCOPES = {
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
     'weekly_review': '重案回顾',
-    'hotel_perks': '旅馆会员特权',
+    'hotel_perks': '旅馆会员特权', 'hotel_refresh': '旅馆三选一刷新',
     **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
 }
 
@@ -479,6 +533,7 @@ _ACTION_CHECK = {
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
     'hotel_perks:activate': '在旅馆大厅打开「会员特权」，核对特权是否已激活、会员印章是否按标价扣减。',
+    'hotel_refresh:refresh': '在游戏内核对本次三选一刷新前后的牌组、刷新次数和入住招待券余额，再人工处理记录。',
     'vine:vine_reward': '红藤秘弈整局结算领奖：查看结算页领奖按钮是否已变为已领取、空闲行程是否已扣减、奖励道具是否已到账。',
     'vine:shop_upgrade': '红藤秘弈局内商店升级：在本局商店查看该牌型等级是否已提升、秘密线索是否已扣减。',
     'vine:shop_sell': '红藤秘弈局内商店出售：在本局查看该牌是否已从库存移除、秘密线索是否已返还。',
@@ -749,7 +804,7 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
 
 
 def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lease, basis: str, note: str,
-                           status='已归档') -> ArchiveResult:
+                           status='已归档', can_release=None) -> ArchiveResult:
     """持有窗口租约的调用方提供归档依据。副本和结果写好后才移出原件。"""
     lease.assert_valid()
     if not basis.strip():
@@ -826,6 +881,10 @@ def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lea
             raise
         _IN_FLIGHT.add(guard.name)
         _crash_point('guard_written')
+        if can_release is not None and not can_release():
+            _release_guard(guard)
+            _mark_result(result_path, result, '未归档：本轮停止或待核记录状态变化，原记录保留在原位')
+            raise PendingArchiveError('本轮停止或记录状态变化，未归档。' + keep)
         if released.exists():  # 选名之后被占用：POSIX 的 rename 会覆盖，所以不移动
             _release_guard(guard)  # 原记录未移动，标记无意义
             _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
@@ -1190,6 +1249,18 @@ def _mark_result(path: Path, result: dict, status: str) -> None:
         _replace_json(path, {**result, 'status': status})
     except OSError:
         pass  # 只在失败路径上调用；保护由原位置是否有记录决定，结果文件的 status_note 已说明这一点。
+
+
+def file_for_return(gateway, lease):
+    """只在一键日常当前提交已留档、允许导航时恢复返回。"""
+    from src.daily_flow.window_retry import INTERRUPTIONS
+    journal = gateway.journal
+    return (isinstance(journal, ActionJournal) and journal.auto_file is True
+            and not gateway.expired() and INTERRUPTIONS.hard_stop is None
+            and INTERRUPTIONS.blocked is None
+            and journal.file_unverified(lease) and not journal.has_pending()
+            and not gateway.expired() and INTERRUPTIONS.hard_stop is None
+            and INTERRUPTIONS.blocked is None)
 
 
 class NoPendingJournal:

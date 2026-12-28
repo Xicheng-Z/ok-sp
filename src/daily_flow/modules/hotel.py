@@ -8,6 +8,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
+from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -22,6 +23,7 @@ from src.daily_flow.modules import (
     hotel_fight,
     hotel_free,
     hotel_perks,
+    hotel_refresh,
     hotel_reward,
     hotel_roster,
     hotel_team,
@@ -33,7 +35,8 @@ from src.daily_flow.modules import (
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
 from src.daily_flow.modules.hotel_wait import (
-    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PauseWait, TAKEN_OVER,
+    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PAUSE_SECONDS, PauseWait,
+    TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
@@ -90,7 +93,7 @@ _ENTRY_STAGE = {
 def _entry_stage_for(label):
     if label in _ENTRY_STAGE:
         return _ENTRY_STAGE[label]
-    if label.startswith(('选择难度', '登记入住难度', hotel_entry.NO_TEAM)):
+    if label.startswith(('选择难度', '登记入住难度', hotel_entry.NO_TEAM, hotel_entry.NO_REWARD)):
         return 7
     return None
 
@@ -257,9 +260,28 @@ def run_hotel(task, native, lease, journal, receipt=None):
     in_shop_room = False
     check_shop = False  # 没跟着门标进来，选门前才需要认补给房
     picked_tags = []
-    task._hotel_preferred_tags = hotel_roster.parse_style_pref(task.config.get(hotel_roster.CFG_STYLE, '自动'))
+    task._hotel_preferred_tags = ()
     task._hotel_picked_tags = picked_tags
+    task._hotel_owned = owned
     task._hotel_last_choice = None
+    task._hotel_refresh_used = 0
+    task._hotel_refresh_blocked = set()
+    task._hotel_refresh_page_blocked = False
+    refresh_waiting = None  # (kind, before_names, before_left, before_cost, before_tickets, sent_at)
+    refresh_token = None
+    refresh_journal = None
+
+    def _exact_card_names(frame, kind):
+        from src.daily_flow.modules.hotel_catalog import exact_item
+        titles = (hotel_special.souvenir_names(frame, task) if kind == '纪念品'
+                  else hotel_cards.card_names(frame, task, kind))
+        if not titles or len(titles) != 3:
+            return None
+        resolved = tuple(exact_item(kind, n) for n in titles)
+        if any(item is None for item in resolved):
+            return None
+        canonical = tuple(item.name for item in resolved)
+        return canonical if len(set(canonical)) == 3 else None
 
     def get_char_recog():
         nonlocal char_recog
@@ -325,11 +347,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return False
         previous = last_problem = None
         task.info_set('旅馆重进', status)
-        pause = PauseWait(monotonic(), hotel_special.pause_save_action)
+        pause = PauseWait(monotonic(), hotel_special.pause_save_action, LOAD_SECONDS-PAUSE_SECONDS)
         return True
 
-    def wait_pause(frame, raw, tier, cards):
-        nonlocal pause, speedrun_state, speedrun_deadline, speedrun_last_action
+    def wait_pause(frame, raw, tier, cards, battle=None):
+        nonlocal pause, changed, previous, speedrun_state, speedrun_deadline, speedrun_last_action
         saving = door_wait.phase == 'pause'
         if saving:
             diagnose('保留进度重进', raw, tier=tier)
@@ -340,7 +362,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if reason:
                 return stop(reason)
         room = raw if raw == run.room and authorized else None
-        decision = pause.step(monotonic, frame, task, room)
+        arrived = saving and run.room != door_wait.reenter_room  # 等菜单时人已经进了下一间，不用再重进
+        skip = arrived and (battle == 'on' or pause.untouched)
+        decision = None if skip else pause.step(monotonic, frame, task, room)
+        if skip or arrived and decision.timeout:
+            pause = previous = door_wait.phase = door_wait.reenter_room = None
+            changed = monotonic()
+            task.info_set('旅馆重进', f'已经进了 {run.room[0]}/{run.room[1]}，不用重进，接着打')
+            return None
         if decision.timeout:
             if saving:
                 return stop(f'未确认完整暂停菜单，无法保留进度重进，已停止输入。最后画面：{pause.last}。')
@@ -399,10 +428,62 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if show_handoff is not None:
             show_handoff(waiting=False)
 
+    def paid_refresh_receipt(frame):
+        """已提交的付费刷新只读核验。不是原三选一页或读不清，不接受其他页的观测作为回执。"""
+        nonlocal refresh_waiting, refresh_token
+        kind, names, left, cost, tickets, sent_at = refresh_waiting
+        title = ''.join(_read(frame, task, *hotel_special.ROOM_TITLE))
+        same_page = title == kind + '选择'
+        seen_names = _exact_card_names(frame, kind) if same_page else None
+        info = hotel_refresh.parse_refresh_info(
+            ''.join(_read(frame, task, *hotel_refresh.REFRESH_INFO_BOX))) if same_page else None
+        now_tickets = hotel_refresh.ticket_balance(frame, task) if same_page else None
+        now_left = info[1] if info is not None else None
+        if (seen_names and seen_names != names and now_left == left - 1
+                and now_tickets == tickets - cost):
+            refresh_journal.confirm(refresh_token, f'{kind}新牌组，剩余次数 {left} → {now_left}，'
+                                                    f'入住招待券 {tickets} → {now_tickets}')
+            refresh_waiting = refresh_token = None
+            task.info_set('旅馆刷新待核', '已核验本次付费刷新')
+            return None
+        anomaly = ((now_left is not None and now_left < left - 1)
+                   or (now_tickets is not None and now_tickets < tickets - cost))
+        changed_page = title in ('催化剂选择', '礼宾卡选择', '纪念品选择') and not same_page
+        if not (anomaly or changed_page or monotonic() - sent_at >= 2.5):
+            return None
+        why = ('费用或次数变化异常' if anomaly else '已切换选牌页面' if changed_page else '核验超时')
+        detail = (f'{kind}付费刷新{why}：预计剩余 {left - 1} 次、招待券 {tickets - cost} 张；'
+                  f'实读剩余 {now_left if now_left is not None else "未确认"}、'
+                  f'招待券 {now_tickets if now_tickets is not None else "未确认"}。')
+        refresh_journal.mark_uncertain(refresh_token, detail)
+        task._hotel_refresh_page_blocked = True
+        task.info_set('旅馆刷新待核', detail)
+        return detail + '已保留待核验记录，停止本轮自动输入，不再刷新或继续选牌，请人工核对。'
+
     def free_choice(frame, reason):
+        nonlocal refresh_waiting
         souvenir = reason == hotel_special.SOUVENIR_STOP
         if reason and not souvenir:
             return None
+        if refresh_waiting is not None:
+            w_kind, w_names, w_left, w_cost, _w_tickets, w_at = refresh_waiting
+            if w_cost > 0:
+                return None  # 付费刷新由主循环在任何输入之前统一核验
+            cur_exact = _exact_card_names(frame, w_kind)
+            new_info = hotel_refresh.parse_refresh_info(
+                ''.join(_read(frame, task, *hotel_refresh.REFRESH_INFO_BOX))
+            )
+            if cur_exact and cur_exact != w_names and new_info is not None and new_info[1] == w_left - 1:
+                refresh_waiting = None
+            elif ((new_info is not None and new_info[1] < w_left - 1)
+                  or monotonic() - w_at >= 2.5):
+                # 免费刷新保持原有回退行为；没有付费记录。
+                task._hotel_refresh_blocked.add((w_kind, w_names))
+                task._hotel_refresh_page_blocked = True
+                refresh_waiting = None
+                task.info_set('旅馆选卡策略', '免费刷新次数变化异常或结果未确认，本页不再刷新，改为直接选最优牌')
+            else:
+                return None
         reader = hotel_special.free_souvenir if souvenir else hotel_cards.cards_action
 
         def confirmable(kind):
@@ -432,9 +513,19 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return cards
             return None
         cards = reader(frame, task)
-        if cards and cards[0] == '选择催化剂':
-            team.read_bar(frame)  # 多认出了人，下一眼会重新打分
-        if cards and (cards[0].startswith('选择') or cards[0] in run.sent):  # 确认过还停在选中的样子，是 F 没被收到
+        if cards and cards[0] in ('选择催化剂', '刷新催化剂'):
+            team.read_bar(frame)  # 未知队伍也要在首次刷新前补认，避免按灰姑娘误花券。
+            if cards[0] == '刷新催化剂':
+                cards = reader(frame, task)  # 同一画面用补认后的队伍重算，仍走原刷新核验。
+                if cards and cards[0] == '刷新催化剂' and not team.verified_lead():
+                    ref = hotel_refresh.refresh_button(frame, task, '催化剂')
+                    if ref is not None and ref[2] > 0:
+                        task._hotel_refresh_page_blocked = True
+                        task.info_set('旅馆选卡策略', '主控未核实，本页不主动付费刷新，直接选牌')
+                        cards = reader(frame, task)
+                        if cards and cards[0] == '刷新催化剂':
+                            return None
+        if cards and (cards[0].startswith(('选择', '刷新')) or cards[0] in run.sent):  # 确认过还停在选中的样子，是 F 没被收到
             return cards
         # 若连弹/重进后直接落在已选中但未确认的免费卡页，核实免费无弹窗 F 确认后直接推进。
         for kind in ('纪念品',) if souvenir else ('催化剂', '礼宾卡'):
@@ -581,6 +672,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
         task.info_set('旅馆复核', '核对商店货架和购买结果')
         bought, why = hotel_shop.visit(task, lambda: sample()[0], click, say, clock=monotonic)
         owned.update(bought)
+        for name in bought:
+            for kind in hotel_shop.KINDS:
+                if (tags := hotel_strategy.extract_item_tags(kind, name)):
+                    picked_tags.extend(tags)
+                    break
+        if bought:
+            task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
         say(f'买了 {len(bought)} 件（{"、".join(bought) or "无"}），离开商店：{why}')
         if is_open(sample()[0]):
             native.send_reward_esc(guard)
@@ -747,6 +845,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if (action and action[0].startswith(hotel_entry.NO_TEAM)
                     and not task.config.get(hotel_roster.CFG_AUTO_ROSTER, False)):
                 return action[0], 'no_team'
+            if action and action[0].startswith(hotel_entry.NO_REWARD):
+                return action[0], 'no_reward'
             if action and action[1] == 'esc' and last_entry and last_entry[1] != 'esc':
                 return None
             act_stage = _entry_stage_for(action[0]) if action else None
@@ -932,7 +1032,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         nonlocal icon_since
         # 打到一半启动时左上角没有房号，知道是在旅馆里就先接着打，打完再核对房号和难度。
         if (shop_wait or '退房离店' in run.sent
-                or leaving or door_wait.phase or speedrun_state
+                or leaving or door_wait.phase and not (pause and run.next_room) or speedrun_state
                 or run.door_walked and run.room[0] >= run.room[1]):
             return None
         on = detector.step(frame, task, hit)['page'] == 'combat'
@@ -976,7 +1076,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif door_wait.phase in ('saved', 'renew_sent'):
                 door_wait.deadline += loader.delay
                 door_wait.button = None  # 见过加载就不再补点保留进度或续订
+            if pause:
+                pause.loaded(loader.delay)
         taken = monotonic()
+        if refresh_waiting is not None and refresh_waiting[3] > 0:
+            # 必须在任何页面、战斗、寻路或选牌动作之前处理悬而未决的付费刷新。
+            if problem := paid_refresh_receipt(frame):
+                return stop(problem)
+            if refresh_waiting is not None:
+                task.sleep(.12)
+                continue
         battle = battle_view(frame, hit)
         if battle == 'missing':
             if missing_since is None:
@@ -1066,7 +1175,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
 
         if pause:
-            problem = wait_pause(frame, raw, tier, cards)
+            problem = wait_pause(frame, raw, tier, cards, battle)
             if problem:
                 return problem
             continue
@@ -1268,7 +1377,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         signature = signature_for(frame, raw, tier, action)
         buff_kind = (label[2:] if label.startswith(('选择', '确认'))
                      and label[2:] in hotel_cards.BUFF_KINDS else None)
-        card_action = bool(buff_kind) or label[2:] == '纪念品'
+        card_action = bool(buff_kind) or label in ('选择纪念品', '确认纪念品')
+        refresh_action = label.startswith('刷新') and label[2:] in ('催化剂', '礼宾卡', '纪念品')
         track_once = (run.room is not None or buff_kind is not None or target == 'combat') and not move
         next_group = (buff_kind and label.startswith('选择')
                       and '确认' + label[2:] in run.sent)
@@ -1317,7 +1427,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             4.0 if label == '进入希尔伯特旅馆' else
             2.0
         )
-        if label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
+        if refresh_action:
+            # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
+            track_once = False
+            repeated = False
+        elif label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
             # 同一 NPC 往往连续讲多句台词，只要未进选项/结算，每次按正常点击推进，不按去重吞掉。
             # 页面也会一层套一层，退几层另有上限。
             track_once = False
@@ -1521,6 +1635,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         elif target == 'no_team':
             return stop(f'难度 {label.removeprefix(hotel_entry.NO_TEAM)} 还没有配队，「旅馆自动选人」又是关着的。')
+        elif target == 'no_reward':
+            return stop(f'难度 {label.removeprefix(hotel_entry.NO_REWARD)} 的「自选奖励」还没挑。请先在游戏里挑好，再启动。')
         elif target == 'supply':
             supplied = True
             task.info_set('旅馆操作', label)
@@ -1567,6 +1683,25 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 previous = None  # 类型相同但牌面已变，不在新一组上补按旧的确认。
                 task.sleep(.12)
                 continue
+            refresh_snapshot = None
+            if refresh_action:
+                r_kind = label[2:]
+                r_exact = _exact_card_names(current, r_kind)
+                r_ref = hotel_refresh.refresh_button(current, task, r_kind)
+                if not r_exact or r_ref is None:
+                    task._hotel_refresh_page_blocked = True
+                    previous = None
+                    task.sleep(.12)
+                    continue
+                r_pt, r_left, r_cost = r_ref
+                r_coins = hotel_refresh.ticket_balance(current, task) if r_cost > 0 else None
+                if r_cost > 0 and (r_coins is None or r_coins < r_cost):
+                    task._hotel_refresh_page_blocked = True
+                    previous = None
+                    task.sleep(.12)
+                    continue
+                refresh_snapshot = [(r_kind, r_exact, r_pt, r_left, r_cost, r_coins)]
+
             def before_click():
                 guard()
                 if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
@@ -1586,7 +1721,26 @@ def run_hotel(task, native, lease, journal, receipt=None):
                             hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
                         raise _ChangedBeforeClick
                     guard()
-                if card_action and getattr(native, 'point', None) is not None:
+                if refresh_action and getattr(native, 'point', None) is not None:
+                    fresh, _ = sample()
+                    r_kind, r_exact, r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                    f_exact = _exact_card_names(fresh, r_kind)
+                    f_ref = hotel_refresh.refresh_button(fresh, task, r_kind)
+                    if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
+                            or f_exact != r_exact
+                            or f_ref is None
+                            or f_ref[0] != r_pt
+                            or f_ref[1] != r_left
+                            or f_ref[2] != r_cost):
+                        raise _ChangedBeforeClick
+                    f_coins = None
+                    if f_ref[2] > 0:
+                        f_coins = hotel_refresh.ticket_balance(fresh, task)
+                        if f_coins is None or f_coins != r_coins or f_coins < f_ref[2]:
+                            raise _ChangedBeforeClick
+                    refresh_snapshot[0] = (r_kind, f_exact, f_ref[0], f_ref[1], f_ref[2], f_coins)
+                    guard()
+                elif card_action and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
                             or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
@@ -1613,6 +1767,15 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if not fresh_dec or fresh_dec.action != action:
                         raise _ChangedBeforeClick
                     guard()
+            if refresh_action and refresh_snapshot[0][4] > 0:
+                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                refresh_journal = journal.for_module('hotel_refresh')
+                expected_effect = (f'{r_kind}换牌（原牌组：{"、".join(r_exact)}）；刷新剩余 {r_left} → {r_left - 1} 次，'
+                                   f'入住招待券 {r_coins} → {r_coins - r_cost} 张（单价 {r_cost}）')
+                refresh_token = refresh_journal.begin(ActionPlan(
+                    'hotel_refresh', 'refresh', r_kind + '选择', '刷新', expected_effect, mutating=True))
+                if not refresh_token:
+                    raise RuntimeError('付费刷新待核验记录缺失，未提交')
             try:
                 if card_action and label.startswith('选择'):
                     # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
@@ -1625,12 +1788,24 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 else:
                     native.click_client('hotel_'+label, click_point, before_click)
             except _ChangedBeforeClick:
+                if refresh_token is not None:
+                    # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
+                    if not refresh_journal.withdraw_unsent(refresh_token):
+                        raise RuntimeError('付费刷新未点击，但待核验记录无法撤回，请人工核对') from None
+                    refresh_token = None
                 if register_retry and click_point == REGISTER_FALLBACK_POINT:
                     register_fallback_blocked = True
                 register_stuck_frames = 0
                 task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
                 task.sleep(.12)
                 continue
+            except Exception as error:
+                if refresh_token is not None:
+                    refresh_journal.mark_uncertain(refresh_token, '付费刷新提交结果不明：' + type(error).__name__)
+                    if str(error) == hotel_special.MODALS['客房寻珍']:
+                        raise  # 同宝箱领奖：保留待核记录，但不能掩盖结算弹窗的硬停原因。
+                    raise RuntimeError('付费刷新提交结果不明，已保留待核验记录，不重试') from error
+                raise
             if action == hotel_special.SUMMARY_EXIT:
                 task.info_set('旅馆操作',label)
                 if run.room not in receipt.won and '旅馆战斗' not in run.sent:
@@ -1648,6 +1823,15 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return tuple(s.strip() for s in titles)
                 return None
 
+            if refresh_action:
+                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
+                task._hotel_refresh_blocked.add((r_kind, r_exact))
+                refresh_waiting = (r_kind, r_exact, r_left, r_cost, r_coins, monotonic())
+                if refresh_token is not None:
+                    task.info_set('旅馆刷新待核', '已点击付费刷新，等待扣费、次数和新牌组核验')
+                task.info_set('旅馆选牌', f'{label}（第 {task._hotel_refresh_used} 次）')
+                continue
             if card_action:
                 if not repeated:
                     retries.pop(label, None)
@@ -1670,6 +1854,13 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task._hotel_last_choice = run.pending_choice
                     owned.update(run.pending_choice[2:] if run.pending_choice else ())
                     picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
+                    if run.pending_choice:
+                        task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
+                    task._hotel_refresh_used = 0
+                    task._hotel_refresh_blocked.clear()
+                    task._hotel_refresh_page_blocked = False
+                    if refresh_token is None:
+                        refresh_waiting = None
                     run.pending_card = run.pending_names = run.pending_choice = None
             if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
                 event_room = run.room

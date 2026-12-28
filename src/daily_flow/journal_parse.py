@@ -44,6 +44,7 @@ _OPERATIONS = {
                       ('weekly_reward', '告别与焚毁', 'weekly_claim_confirm')},
     'hotel': {('hotel_reward', 'result', '单倍领取'), ('hotel_reward', 'result', '双倍领取')},
     'hotel_perks': {('activate', '会员特权', '激活')},
+    'hotel_refresh': {('refresh', kind + '选择', '刷新') for kind in ('催化剂', '礼宾卡', '纪念品')},
     'riding': {('riding_reward', 'result', 'riding_claim')},
     'street': {('street_reward', 'result', 'street_claim')},
     'vine': {('vine_reward', 'result', 'vine_claim')},

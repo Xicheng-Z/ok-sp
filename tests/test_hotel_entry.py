@@ -221,21 +221,23 @@ class HotelEntryTests(unittest.TestCase):
         self.assertFalse(info)
 
     def test_tier_without_a_team_is_never_taken_for_a_registration(self):
-        """退出一局后停在最高档；那一档没配队时按钮是「配置阵容」：不是目标档就换档，是目标档就报没配队。"""
-        self.registration(2)
-        self.words[(1539,953,1742,1026)] = '配置阵容'
-        self.assertEqual(self.read(),('选择难度I',(116,959)))
-        self.registration(0)
-        self.words[(1539,953,1742,1026)] = '配置阵容'
-        self.assertEqual(self.read(),(entry.NO_TEAM + 'I',(1518,988)))
-        self.words[(1430,132,1565,174)] = ''
-        self.assertIsNone(self.read())
+        """退出一局后停在最高档；那一档没配队、没挑过奖励时按钮不一样：不是目标档就换档，是目标档就报缺什么。"""
+        for button, label in (('配置阵容', entry.NO_TEAM), ('自选奖励', entry.NO_REWARD)):
+            with self.subTest(button):
+                self.registration(2)
+                self.words[(1539,953,1742,1026)] = button
+                self.assertEqual(self.read(),('选择难度I',(116,959)))
+                self.registration(0)
+                self.words[(1539,953,1742,1026)] = button
+                self.assertEqual(self.read(),(label + 'I',(1518,988)))
+                self.words[(1430,132,1565,174)] = ''
+                self.assertIsNone(self.read())
 
     def test_outside_run_needs_a_finished_register_page_or_the_world(self):
         def outside():
             return entry.outside_run(self.frame,self.task,lambda *a,**k:None)
         self.assertFalse(outside())
-        for button, expected in (('登记入住',True),('配置阵容',True),('',False)):
+        for button, expected in (('登记入住',True),('配置阵容',True),('自选奖励',True),('',False)):
             self.registration(2)
             self.words[(1539,953,1742,1026)] = button
             with self.subTest(button):
@@ -443,6 +445,25 @@ class HotelEntryTests(unittest.TestCase):
         self.assertEqual(cx, 573)
         self.assertLessEqual(cy, 754 - 80)
         self.assertTrue(440 <= cy <= 600)
+
+        # 未显示「每周积分」仅显示倒计时与底部「积分兑换」时，仍可凭标题+积分兑换+画作纹理点击主画作。
+        card_boxes[:] = [
+            SimpleNamespace(name='493天3小时', x=678, y=303, width=144, height=30),
+            SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30),
+            SimpleNamespace(name='积分兑换', x=385, y=753, width=70, height=25),
+        ]
+        act = self.read()
+        self.assertEqual(act, ('点击希尔伯特旅馆卡片', (574, 527)))
+
+        # 仅有卡片标题但缺少「每周积分」和「积分兑换」锚点时，或「积分兑换」不在标题下方时，拒绝盲点。
+        card_boxes[:] = [SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30)]
+        self.assertIsNone(self.read())
+        self.assertIn('加载中', entry.todo_entry_reject_reason(self.frame, self.task))
+        card_boxes[:] = [
+            SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30),
+            SimpleNamespace(name='积分兑换', x=385, y=690, width=70, height=25),
+        ]
+        self.assertIsNone(self.read())
 
     def test_world_with_only_the_inside_of_tab_visible(self):
         from tests.test_training_reward_glow import template

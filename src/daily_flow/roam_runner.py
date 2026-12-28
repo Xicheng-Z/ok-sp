@@ -109,6 +109,8 @@ class Topup:
                 self.steps[step.key] = step
 
     def blocked(self, report):
+        if 'roam' in report.unconfirmed_modules:
+            return '足迹本轮结果未确认，没有补'
         if extras.stopped(report) or INTERRUPTIONS.blocked:
             return '有结果待核验，没有补' if report.pending and not report.round_stopped else '本轮已停止'
         if self.list_failed:
@@ -199,6 +201,11 @@ class Topup:
         if not any(m.module_id == 'roam' for m in report.modules):
             return
         start = self.total
+        if 'roam' in report.unconfirmed_modules:
+            text = self.blocked(report)
+            report.notes.append('足迹补满：' + text)
+            daily.info_set('结果 · 足迹补满', text)
+            return
         if start is not None and start >= TARGET_POINTS:
             return
         done, reason = [], ''

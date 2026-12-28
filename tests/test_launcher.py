@@ -1,8 +1,7 @@
 import sys
-import time
 import unittest
 from itertools import chain, repeat
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -125,7 +124,7 @@ class TitleHarness:
         driver.size = size
         driver.hwnd_window.visible_monitors = [driver]
         # 游戏进程已启动多少秒，随模拟时钟增长
-        type(driver.identity).started = property(lambda _: time.time() - age - self.now())
+        driver.identity.started = -age
         self.task.executor._last_frame_time = 0
         self.task.next_frame.side_effect = self.capture
         self.task.sleep.side_effect = lambda s: self.events.append(("sleep", s))
@@ -232,7 +231,7 @@ class TitleHarness:
         INTERRUPTIONS.clear()
         with (
             patch.dict(sys.modules, {"src.estate_live": live}),
-            patch.object(launcher.time, "monotonic", side_effect=self.now),
+            patch.object(launcher, "time", SimpleNamespace(monotonic=self.now, time=self.now)),
             patch(
                 "src.title_readonly.title_entry_snapshot", side_effect=self.title
             ) as title,

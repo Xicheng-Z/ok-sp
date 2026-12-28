@@ -201,7 +201,12 @@ def hotel_result(task, outcome, info, run):
                   if local.get('token')), None)
     lap = str(info.get('旅馆轮次') or '')  # 「第几轮/共几轮」
     cut = bool(lap) and not lap.endswith('/1') and not str(outcome).startswith('已完成')  # 要刷多轮，停在半路
-    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim,
+    refresh = next((record for record in run.fresh() if record.kind == 'hotel_refresh'), None)
+    if refresh:
+        sent = str(info.get('旅馆刷新待核') or '').startswith('已点击') or (
+            isinstance(outcome, str) and '已保留待核验记录，停止本轮自动输入' in outcome)
+        claim = Claim('旅馆三选一刷新', sent=sent, what='付费刷新')
+    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel_refresh' if refresh else 'hotel', claim=claim,
                      retries=f'停在第 {lap} 轮' if cut else '')
     if result.pending and isinstance(outcome, str) and '旅馆已完成，' in outcome:
         return replace(result, step='退房后领取免费奖励', reason=outcome)
