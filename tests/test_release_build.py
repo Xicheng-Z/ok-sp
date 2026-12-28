@@ -1,4 +1,4 @@
-"""发布时只打一次包，四组包内测试都通过后才发布。"""
+"""发布时只打一次包，五组包内测试都通过后才发布。"""
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 import os
@@ -118,6 +118,9 @@ class WorkflowTests(unittest.TestCase):
     def test_all_files_run_once_with_packaged_python(self):
         patterns = re.findall(r"^ +pattern: '([^']+)'$", self.parts, re.M)
         self.assertEqual(len(patterns), 5)
+        pr_tests = (TESTS.parent / '.github/workflows/pr-tests.yml').read_text(encoding='utf-8')
+        self.assertEqual(patterns, re.findall(r"^ +pattern: '([^']+)'$", pr_tests, re.M),
+                         'PR 和发布包应使用相同的 Windows 测试分组')
         self.assertIn('PATTERN: ${{ matrix.pattern }}', self.parts)
         self.assertIn('Set-Location "$app/working"', self.parts)
         self.assertIn('& "$app/python/python.exe" -B -X utf8 -X faulthandler -c', self.parts)

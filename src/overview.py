@@ -14,6 +14,7 @@ from src.daily import DONE, READY, STATES, TODO, UNKNOWN
 from src.daily_flow.journal import (ARCHIVE_DIR_NAME, PendingArchiveError, archive_pending_record,
                                     KEPT, blocking_records, classify_block, list_pending_records, read_error_text)
 from src.daily_flow.failure import ResultView
+from src.daily_flow import free_claim
 from src.daily_flow.report import record_summary
 from src.daily_flow.roam_topup import advise_from_observation
 
@@ -162,13 +163,15 @@ class PendingWatch(QObject):
 
     def check(self):
         if self.lease_busy():
+            self.close_notice()
             return None
         records, error = _status(self.journal)  # 只读
         if self.page is not None and isValid(self.page):
             self.page.refresh(records, error)
         if not error:  # 恢复读取后，下次再读不出要重新提示
             _seen.difference_update([key for key in _seen if key[0] == 'error'])
-        if _on_screen(self.page) or _on_screen(_manager):
+        records = [r for r in records if not free_claim.previous(self.journal, r)]
+        if not (records or error) or _on_screen(self.page) or _on_screen(_manager):
             self.close_notice()
             return None
         if _keys(records, error) <= _seen:
@@ -190,7 +193,8 @@ class PendingWatch(QObject):
         else:
             notice.add_state('warning', f'有 {len(records)} 笔待核验记录，会阻止对应的自动领取。',
                              '\n'.join(dict.fromkeys(record.title for record in records)))
-            notice.add_note('请先在游戏内核对结果，再决定是否归档。\n关闭本提示后，可在主界面左侧「待核验记录」找到。')
+            notice.add_note('\n'.join(dict.fromkeys(record.check_hint() for record in records if record.archivable))
+                            + '\n关闭本提示不会丢记录，可在主界面左侧「待核验记录」找到。')
         button = Button(PENDING_ENTRY, variant='primary')
         button.clicked.connect(lambda: (open_pending_manager(self.journal, self.lease_manager), notice.close()))
         notice.add_buttons(button)
