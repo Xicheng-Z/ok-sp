@@ -301,7 +301,7 @@ class Player:
             self.single = self.single or bool(_readable(lambda: any(
                 hit('combat_'+key, 200, 243, 291, 298, threshold=.89) for key in SINGLE_MARKS[:2])))
         if state['page'] == 'unknown':
-            state['sighted'] = self._sighted(task, hit)
+            state['sighted'], state['clock'] = self._sighted(task, hit), self.clock
         elif state['page'] == 'combat' and state['parry'] != state['dodge'] and not state.get('bridged'):
             self.prompted = now, state
         return state
@@ -1162,8 +1162,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             action = decision.next_action(state, options, now)
             bridged = False
             if sender is not None and action != 'attack':
-                # 单独一两张没认出战斗时，照排好的接着按。计划只排到上一张认得的画面后半秒，更久会自己停。
-                bridged = (action is None and sender.live() and state['page'] in ('combat', 'unknown')
+                # 倒计时还在、只是这一张没认全时，照排好的接着按，最多到上一张认全的画面后半秒。
+                # 倒计时也看不到，就是演出、菜单或打完了，马上停手松键。
+                fighting = state['page'] == 'combat' or state['page'] == 'unknown' and state.get('clock') is True
+                bridged = (action is None and sender.live() and fighting
                            and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
                 if bridged and state['page'] == 'combat':
                     action = 'attack'

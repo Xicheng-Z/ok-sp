@@ -42,6 +42,7 @@ class Recording:
         self.total = self.omitted = 0
         self.simple = False
         self.problem = None
+        self.prompted = False   # 录的时候出过化解或闪避提示。核对只看按键，不重放这些
         self.report = self.cut = ''
         self.checked = False
         self.repeats = False    # 有没有找到重复的一轮
@@ -233,6 +234,8 @@ class Recording:
         result = '，'.join(warnings) or '按键一下不差'
         times = f'时间最多差 {self.largest:.2f} 秒，中位差 {self.middle:.2f} 秒' if differences else '没有对应按键'
         self.report = f'核对过：{result}，{times}，回放 {self.played} 下。'
+        if self.prompted:
+            self.report += '录的时候出过化解或闪避提示，核对没有算进去，程序打到那里会先应对。'
 
     def _replay(self, order, first, start, end):
         play = Play(order)

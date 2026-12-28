@@ -104,6 +104,7 @@ class EntryTests(Setup):
         self.assertEqual(raw.team, TEAM)
         self.assertEqual(steps(raw.order()), [('switch', 2), ('finish', 0), ('wait', .1), ('dodge', 0)])
         self.assertEqual(raw.omitted, 1)
+        self.assertIn('核对没有算进去', raw.report)       # 录的时候出过提示，不能说时间完全一致
 
     def test_settlement_and_f10_cut_off_held_button_without_engaging(self):
         for who, stop in ((module.SELF, False), (module.PROGRAM, True)):

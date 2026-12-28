@@ -184,6 +184,7 @@ class AxisAssist:
         # 第一次认头像比较慢，不能挡住监听线程记按键。
         team, seen = record.read(frame, state)
         record.simple = record.simple or fight_icon.simple_mode(frame)
+        record.prompted |= any(state.get(key) for key in ('parry', 'dodge'))
         with self._lock:
             if self.recording is record:
                 record.team = team

@@ -61,7 +61,8 @@ def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple
                 skill_ready=False, skill_dim=False, ultimate_dim=False, lock_hint=False,
                 parry=False, dodge=False)
     states = {'A': base, 'P': dict(base, parry=True), 'D': dict(base, dodge=True),
-              'U': {'page': 'unknown', 'label': '未确认'}, 'C': {'page': 'cleared', 'label': '敌人已全部击败'}}
+              'U': {'page': 'unknown', 'label': '未确认'}, 'V': {'page': 'unknown', 'label': '未确认', 'clock': True},
+              'C': {'page': 'cleared', 'label': '敌人已全部击败'}}
     pending = iter(sequence)
     current = [None]
     window = SimpleNamespace(hwnd=7)
@@ -359,7 +360,9 @@ class DodgeTimingTests(unittest.TestCase):
         self.assertEqual(sim.down, set())
 
     def test_axis_keeps_its_plan_over_a_few_unread_pictures(self):
-        """打轴：漏认一两张不停手也不停表，认回来马上接着排。提示、打完和长时间认不出照旧停。"""
+        """打轴：倒计时还在、只是漏认几张，不停手也不停表，认回来马上接着排。
+
+        倒计时也不见了（演出、菜单、打完）、出了提示或太久认不全，第一张就停。"""
         def log(spec, **k):
             holder, seen = [], []
 
@@ -381,12 +384,12 @@ class DodgeTimingTests(unittest.TestCase):
                     return [1]
             run(frames(spec), simple=False, holder=holder, sender=Plan(), **k)
             return seen
-        for spec, back in (('4A U 4A', .2), ('4A 3U 4A', .28), ('4A 10U 4A', .56)):
+        for spec, back in (('4A V 4A', .2), ('4A 3V 4A', .28), ('4A 10V 4A', .56)):
             with self.subTest(spec):
                 got = log(spec)
                 self.assertNotIn('停', [what for t, what in got if t <= back+.12])
                 self.assertIn((back, '排'), got)            # 认回来的第一张就接着排，不用再等一张确认
-        stops = {'4A 16U 4A': .64, '4A P 4A': .16, '4A D 4A': .16, '4A C': .16}
+        stops = {'4A 16V 4A': .64, '4A U 4A': .16, '4A 2V U 4A': .24, '4A P 4A': .16, '4A D 4A': .16, '4A C': .16}
         for spec, at in stops.items():
             with self.subTest(spec):
                 self.assertEqual(next(t for t, what in log(spec, dodge=True) if what == '停'), at)
