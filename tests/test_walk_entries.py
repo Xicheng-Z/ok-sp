@@ -152,6 +152,7 @@ class Playback:
                 patch.object(mw.Eyes, '__call__', lambda eyes: road.see()), \
                 patch.object(bounty.street_vision, 'watching', lambda frame: None), \
                 patch.object(bounty.ui, 'prompt', lambda picture, *a: picture == PROMPT), \
+                patch.object(bounty.ui, 'talk_rows', lambda picture, *a: (picture == PROMPT and (1088, 563), None)), \
                 patch.object(tr.combat, 'run_combat', autospec=True, return_value=None):
             try:
                 road.end = road.run(entry)
