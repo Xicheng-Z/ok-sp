@@ -725,8 +725,7 @@ def _make_process_provider(process_iter):
 
 
 def kill_official_launchers(*, game_path=None, launcher_root=None, target_session=None, bound_game=None,
-                            process_iter=None, session_of=None, self_pid=None, cancelled=None,
-                            include_started=False):
+                            process_iter=None, session_of=None, self_pid=None, cancelled=None):
     """仅强制结束与已绑定安装路径及会话归属一致的官方启动器进程；归属不明则跳过。"""
     is_cancelled = (lambda: False) if cancelled is None else cancelled
     if is_cancelled():
@@ -774,7 +773,7 @@ def kill_official_launchers(*, game_path=None, launcher_root=None, target_sessio
             low_name = name.strip().casefold()
             if low_name not in _LAUNCHER_MAIN_EXES and low_name not in _LAUNCHER_HELPER_EXES:
                 continue
-            if not include_started and _in_own_process_tree(proc, self_pid, error_types):
+            if _in_own_process_tree(proc, self_pid, error_types):
                 continue
             proc_session = session_of(pid)
             if not _valid_session_id(proc_session) or proc_session != target_session:

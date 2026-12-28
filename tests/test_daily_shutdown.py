@@ -7,7 +7,7 @@ from src.daily_shutdown import finish_daily
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.report import DailyReport, insert_skipped
 from src import game_start
-from tests.test_close_launcher import FakeProc, CN_MAIN, CN2_MAIN, _bound, _session_map
+from tests.test_close_launcher import FakeProc, CN_MAIN, CN2_MAIN, CN_WEB, _bound, _session_map
 
 
 class DailyStartupTests(TestCase):
@@ -38,19 +38,44 @@ class DailyStartupTests(TestCase):
         apply_daily_startup(app, cfg)
         self.assertFalse(app.args)
 
-    def test_started_by_us_but_only_same_install(self):
-        procs = [
-            FakeProc(i, 'SilverPalaceLauncherCN.exe', path, session=1, parents=(999,))
-            for i, path in enumerate([CN_MAIN, CN2_MAIN], 10)
-        ]
-        killed = game_start.kill_official_launchers(
-            bound_game=_bound(pid=100, ctime=900.0, session=1),
-            process_iter=lambda: procs,
-            session_of=_session_map(procs),
-            self_pid=999,
-            include_started=True,
-        )
-        self.assertEqual([pid for pid, _ in killed], [10])
+    def test_shutdown_keeps_own_and_unreadable_launcher_provenance(self):
+        from src.daily_shutdown import shutdown_bound_game
+
+        bound = dict(_bound(pid=123, ctime=900.0), hwnd=42)
+        history = FakeProc(10, 'EpicWebHelper.exe', CN_WEB, create_time=700.0, parents=(999,))
+        unproven = FakeProc(11, 'SilverPalaceLauncherCN.exe', CN_MAIN, create_time=901.0, parents=(999,))
+        unreadable = FakeProc(12, 'SilverPalaceLauncherCN.exe', CN_MAIN, create_time=850.0)
+        eligible = FakeProc(13, 'SilverPalaceLauncherCN.exe', CN_MAIN, create_time=850.0)
+        other = FakeProc(14, 'SilverPalaceLauncherCN.exe', CN2_MAIN, create_time=850.0)
+        game = FakeProc(123, game_start.GAME_EXE, bound['game_path'], create_time=900.0)
+        processes = [history, unproven, unreadable, eligible, other, game]
+        current = NS(enabled=True, start_time=object())
+        app = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
+
+        def cleanup(**kwargs):
+            return game_start.kill_official_launchers(
+                process_iter=lambda: processes, session_of=_session_map(processes), self_pid=999, **kwargs)
+
+        with patch.object(unreadable, 'parents', side_effect=OSError('access denied')), patch(
+            'src.daily_shutdown.capture_daily_game', return_value=bound
+        ), patch('src.daily_shutdown.close_launcher_enabled', return_value=True), patch(
+            'src.daily_shutdown.kill_official_launchers', side_effect=cleanup
+        ), patch('psutil.Process') as proc, patch('src.daily_shutdown.time.sleep'), patch(
+            'ok.core.events.communicate.quit.emit'
+        ) as quit:
+            proc.return_value.create_time.return_value = bound['create_time']
+            shutdown_bound_game(app, bound)
+            for name, protected in [('historical own process', history),
+                                    ('unproven new own process', unproven),
+                                    ('unreadable ancestors', unreadable),
+                                    ('other installation', other)]:
+                with self.subTest(protected=name):
+                    self.assertFalse(protected.killed)
+            self.assertTrue(eligible.killed)
+            self.assertFalse(game.killed)
+            proc.return_value.kill.assert_called_once_with()
+            proc.return_value.wait.assert_called_once_with(timeout=5)
+            quit.assert_called_once_with()
 
     def _standalone_shutdown(self):
         from pathlib import Path

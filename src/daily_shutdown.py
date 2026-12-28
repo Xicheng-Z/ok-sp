@@ -83,14 +83,15 @@ def shutdown_bound_game(og, bound):
         if game.create_time() != bound['create_time']:
             return
         if bound.get('launcher_root') and close_launcher_enabled(og):
-            # 助手通过 startfile 拉起的官方启动器也属于本轮。仍需路径、会话、创建时间核验。
+            # startfile 仅能确认发出启动请求，不能证明助手子进程属于这次绑定的游戏。
+            # 归属不明时保留启动器，仍可按原规则清理已核实的非助手进程树。
             for attempt in range(2):
                 if cancelled(check_launcher=True):
                     return
                 if not close_launcher_enabled(og):
                     break
                 killed = kill_official_launchers(
-                    bound_game=bound, include_started=True,
+                    bound_game=bound,
                     cancelled=lambda: cancelled(check_launcher=True) or not close_launcher_enabled(og))
                 logger.info('一键日常退出前清理启动器，第 %s 次结束 %s', attempt + 1, killed)
                 if cancelled():
