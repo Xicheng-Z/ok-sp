@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime
+from math import radians, tan
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -88,7 +89,8 @@ class _FakeGameCase(TestCase):
         self.roof = patch.object(runner, '_roof_point', side_effect=lambda frame: self.game.roof)
         self.now = patch.object(runner, 'monotonic', side_effect=lambda: self.clock[0])
         self.load = patch.object(runner, 'loading_percent', side_effect=lambda frame, task: frame.percent)
-        for item in (self.ocr, self.ocr2, self.pc, self.glow, self.roof, self.now, self.load):
+        self.rate = patch.object(runner.turn_rate, 'ready', return_value=False)     # 默认量不出转角，按旧的鼠标单位转
+        for item in (self.ocr, self.ocr2, self.pc, self.glow, self.roof, self.now, self.load, self.rate):
             item.start()
             self.addCleanup(item.stop)
 
@@ -1276,6 +1278,46 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertGreater(self.game.walked, runner.CLAIM_WALK_SECONDS-1)
         self.assertFalse(self.gateway.journal.has_pending())
 
+    def world(self, bearing, rate, **fields):
+        """光点在 bearing 度方向，每个鼠标单位实际转 rate 度。返回结果和转过几次。"""
+        turns, yaw = [], [0.]
+
+        def view(units, guard):
+            guard()
+            self.assertLessEqual(abs(units), 20000)
+            turns.append(units)
+            yaw[0] += units*rate
+
+        def seen(_frame):
+            if self.game.state != 'victory':
+                return None
+            off = (bearing-yaw[0]+180) % 360-180
+            return (round(960+960*tan(radians(off))), 440) if abs(off) < 44 else None
+        self.native.view_turn = view
+        turn = runner.turn_rate.TurnRate()
+        with patch.object(runner.turn_rate, 'TURN', turn), patch.object(runner, '_current_glow', side_effect=seen), \
+                patch.object(runner.turn_rate, 'ready', side_effect=lambda *_: turn.learn(1, rate)):
+            return self._run_claim(prompt_at=2., **fields), len(turns)
+
+    def test_light_is_found_and_faced_at_any_sensitivity(self):
+        """光点在哪个方向、灵敏度多高都一样：最多转一圈就找到，再转一两次就对准。"""
+        for rate in (.0008, .0062, .0261, .08):
+            for bearing in (0, 30, -30, 100, 180, -100, -50):
+                with self.subTest(rate=rate, bearing=bearing):
+                    self.setUp()
+                    result, turns = self.world(bearing, rate)
+                    self.assertIs(result.status, ModuleStatus.COMPLETED)
+                    self.assertLessEqual(turns, (runner.CLAIM_SCAN_STEPS+2)*(3 if rate < .001 else 1))
+                    self.assertFalse([c for c in self.native.calls if c[0] in ('smooth_turn', 'continuous_scan', 'look_up')])
+
+    def test_light_nowhere_in_a_full_circle(self):
+        self.native.view_turn = lambda units, guard: self.native.calls.append(('view', units))
+        with patch.object(runner.turn_rate, 'ready', return_value=True), patch.object(runner, '_current_glow', return_value=None):
+            result = self._run_claim(roof=None, exit_works=True)
+        self.assertIs(result.returned_home, True)
+        self.assertEqual(len([c for c in self.native.calls if c[0] == 'view']), 2*runner.CLAIM_SCAN_STEPS)   # 平视一圈，抬头再一圈
+        self.assertEqual(self.game.walked, 0)
+
     def test_panel_that_shows_up_late_is_not_taken_for_a_lost_glow(self):
         result, pressed = self.drift(late=3, prompt_at=2.)
         self.assertIs(result.status, ModuleStatus.COMPLETED)
@@ -1687,6 +1729,63 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                     self.assertEqual(self.shared.spent, 0)
                     self.assertEqual(self.shared.remaining, 120)
                     self.assertIsNone(self.shared.balance)
+
+
+@skipIf(tr is None, '需要 NumPy')
+class FarGlowTests(TestCase):
+    """站在场地边上时的小光点。照实机的大小和颜色画：蓝白的「∞」、过曝的白芯、竖光，背后是橙色的墙。"""
+
+    def arena(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), (48, 62, 118), np.uint8)
+        frame[560:] = (52, 50, 62)
+        frame[:, 700:704] = (120, 150, 240)     # 橙色灯柱
+        return frame
+
+    def light(self, frame, x, y, *, half=23, shaft=True, loops=True, core=True):
+        import cv2
+        import numpy as np
+        glow = np.zeros(frame.shape[:2], np.float32)
+        t = np.linspace(0, 2*np.pi, 200)
+        if shaft:
+            cv2.line(glow, (x, y-42), (x, y+34), .5, 3)
+        if loops:
+            pts = np.c_[np.cos(t), .95*np.sin(t)*np.cos(t)]*(half/(1+np.sin(t)**2))[:, None]+(x, y)
+            cv2.polylines(glow, [pts.round().astype(np.int32)], True, .85, 3)
+        if core:
+            cv2.circle(glow, (x, y), max(5, half//3), 1., -1)
+        near, wide = (cv2.GaussianBlur(glow, (0, 0), size)[..., None] for size in (1.2, 7))
+        frame[:] = (frame+np.array((235, 205, 180))*near+np.array((230, 160, 120))*wide).clip(0, 255).astype(np.uint8)  # 游戏里的光是往上叠的
+        return frame
+
+    def test_small_light_is_found_at_every_window_size(self):
+        import cv2
+        for x in (90, 480, 1002, 1840):
+            for half in (20, 23, 30):
+                for width in (1920, 1280, 960):
+                    with self.subTest(x=x, half=half, width=width):
+                        frame = self.light(self.arena(), x, 531, half=half)
+                        small = cv2.resize(frame, (width, width*9//16), interpolation=cv2.INTER_AREA)
+                        point = runner._current_glow(cv2.resize(small, (1920, 1080), interpolation=cv2.INTER_LINEAR))
+                        self.assertIsNotNone(point)
+                        self.assertLessEqual(max(abs(point[0]-x), abs(point[1]-531)), 6)
+
+    def test_other_bright_things_are_not_the_light(self):
+        import cv2
+        empty = self.arena()
+        fire = self.arena()
+        cv2.ellipse(fire, (900, 520), (30, 40), 0, 0, 360, (90, 170, 255), -1)
+        gleam = self.arena()
+        cv2.line(gleam, (860, 600), (960, 600), (250, 240, 235), 3)
+        lamp = self.arena()
+        cv2.circle(lamp, (900, 420), 18, (255, 250, 245), -1)
+        smoke = self.arena()
+        cv2.circle(smoke, (900, 420), 45, (120, 110, 112), -1)
+        for name, frame in (('空场地', empty), ('火', fire), ('地上的反光', gleam), ('圆灯', lamp), ('烟', smoke),
+                            ('只有环没有竖光', self.light(self.arena(), 900, 531, shaft=False)),
+                            ('只有竖光', self.light(self.arena(), 900, 531, loops=False, core=False))):
+            with self.subTest(name):
+                self.assertIsNone(runner._far_glow(frame))
 
 
 class _RoofFragmentedSkyCase(TestCase):
