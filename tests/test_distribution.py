@@ -16,7 +16,7 @@ class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
         from main import register_tasks
         activities = ['CoffeeTask', 'CoffeeIdleTask', 'VineTask']
-        manual = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', *activities, 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GachaTask']
+        manual = ['DailyUnifiedTask', 'CombatTask', 'WeeklyReviewTask', 'TrainingTask', *activities, 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GatherTask', 'GachaTask']
         for flags, names in [({}, manual), ({'activities':True}, [*activities, 'GachaTask']), ({'combat':True}, ['CombatTask', 'GachaTask'])]:
             config = build_config('test.exe')
             with patch.object(Path, 'glob', return_value=iter(())):
@@ -38,8 +38,8 @@ class DistributionTests(TestCase):
     def test_task_names_on_the_page(self):
         import src.config
         MANUAL_TASKS = getattr(src.config, 'MANUAL_TASKS', ())
-        self.assertEqual(len(MANUAL_TASKS), 9)
-        self.assertEqual(len(set(MANUAL_TASKS)), 9)
+        self.assertEqual(len(MANUAL_TASKS), 11)
+        self.assertEqual(len(set(MANUAL_TASKS)), 11)
 
     def test_retired_riding_shortcuts_do_not_start_other_tasks(self):
         from main import resolve_task_args
@@ -56,10 +56,10 @@ class DistributionTests(TestCase):
                      ['-t', '自动地产收益领取（独立窗口）']):
             with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, '独立地产入口已移除'):
                 resolve_task_args(['main.py', *args])
-        for flags in ({'combat': True}, {'activities': True}):  # 这两种模式的 2 号仍是原任务
+        for flags, expected in [({'combat': True}, ['-t', '2']), ({'activities': True}, ['--task', 'VineTask'])]:
             argv = ['main.py', '-t', '2']
             self.assertTrue(resolve_task_args(argv, **flags))
-            self.assertEqual(argv, ['main.py', '-t', '2'])
+            self.assertEqual(argv[1:], expected)
 
     def test_legacy_task_numbers_keep_their_meaning(self):
         from main import resolve_task_args
@@ -76,15 +76,16 @@ class DistributionTests(TestCase):
             argv = ['main.py', '-t', value]
             self.assertTrue(resolve_task_args(argv))
             self.assertEqual(argv, ['main.py', '-t', value])
-        for flags in ({}, {'combat': True}, {'activities': True}):
+        for flags in ({}, {'combat': True}):
             argv = ['main.py', '-t', '1']
             self.assertTrue(resolve_task_args(argv, **flags))
             self.assertEqual(argv, ['main.py', '-t', '1'])
             self.assertFalse(resolve_task_args(['main.py'], **flags))
-        for n in (1, 2):  # --activities 的编号不变
+        self.assertFalse(resolve_task_args(['main.py'], activities=True))
+        for n, task in [(1, 'CoffeeTask'), (2, 'VineTask')]:
             argv = ['main.py', '-t', str(n)]
             self.assertTrue(resolve_task_args(argv, activities=True))
-            self.assertEqual(argv, ['main.py', '-t', str(n)])
+            self.assertEqual(argv, ['main.py', '--task', task])
 
     def test_legacy_names_resolve_to_one_registered_task(self):
         # 用 OK 自己的匹配规则核对：旧编号和旧名换成的类名在新列表中唯一命中原任务。
@@ -105,8 +106,12 @@ class DistributionTests(TestCase):
         for filename, digest in approved.items():
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
         keys = {name.rsplit('_1920x1080_', 1)[0] for name in approved}
-        for prefix in ('coffee','vine','ride','combat','training'):
+        for prefix in ('coffee','vine','combat','training'):
             self.assertTrue(any(k.startswith('sp_auto_'+prefix+'_') for k in keys))
+        # 相邻活动标签和剧情、战斗共用的按键图保留，不再打包赛道和骑术专用按钮。
+        shared = {name for name in approved if name.startswith(('sp_auto_ride_', 'sp_auto_activity_riding_'))}
+        self.assertEqual(shared, {'sp_auto_activity_riding_1920x1080_414_759.png',
+                                  'sp_auto_ride_nav_key_1920x1080_927_546.png'})
 
     def test_bundle_follows_manifest_and_rejects_missing_extra_or_changed_files(self):
         import json
@@ -150,7 +155,7 @@ class DistributionTests(TestCase):
             config = Path(tmp)/'missing.json'
             with patch('src.daily_flow.local_profile.DEFAULT_PROFILE_PATH', config):
                 profiles = load_local_profiles()
-                self.assertEqual(set(profiles), {'roam','mail','signin','detective'})
+                self.assertEqual(set(profiles), {'roam','mail','reputation','achievement','signin','detective'})
                 self.assertTrue(all(p.execution_scope == PC for p in profiles.values()))
                 self.assertEqual(load_local_profiles(config),{})
                 config.write_text('{}',encoding='utf8')

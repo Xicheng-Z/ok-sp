@@ -8,21 +8,20 @@ from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
-import time
 
 import cv2
 import numpy as np
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_gate import Gates
 from src.daily_flow.modules.hotel_walk import GATE, Door, Look
-from src.daily_flow.modules.training_reward_vision import f_prompt
+from src.daily_flow.key_vision import F_TEMPLATE as KEY, f_prompt
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
 MARKS = 'sp_auto_hotel_marks_1920x1080_0_0.png'        # 每行一种标记，字高 48，名字中心在 (132, 140)
 PROMPT = 'sp_auto_hotel_prompt_1920x1080_78_294.png'   # 「选择一扇门进入下一房间」，字和描边以外为 0
 WORDS = (0, 45), (61, 104), (103, 147), (181, 228)     # 其中「选择」「扇门」「进入」「房间」各占哪几列
-KEY = 'sp_auto_training_reward_f_1920x1080_928_548.png'   # 交互提示的 F 键
 ROW, FULL = 164, 48
 KIND = ('战斗门', '精英门', '首领门', '精英门', '补给门', '事件门',     # 各行是什么，第四行是「战斗·困难」
         '住宿激励', '退房离店', '恢复生命值', '战斗门')
@@ -225,7 +224,7 @@ class DoorEyes:
     shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
 
-    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None, shop=None):
+    def __init__(self, capture, task, kind=None, clock=monotonic, ahead=None, shop=None):
         self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
         self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0
@@ -273,10 +272,22 @@ class DoorEyes:
 
     # ---- 标记 ----
     def _wide(self, frame, words, ink=False):
-        """整幅上半部里认出的标记。"""
+        """环视或跟丢时，沿画面全宽找标记。"""
         white = _white(frame[:self.bottom])
         white[100:345, :330] = 0                          # 左上角的字另看
-        marks, saw = _search(_ink(white) if ink else white, words, SIZES if self.kind else SIZES[1:10])
+        sizes = SIZES if self.kind else SIZES[1:10]
+        if self.kind == '住宿激励':                        # 画面边上宝箱名字压着壁灯，粗找时容易跳过 35 像素这一档
+            sizes = [*sizes, 35.]
+        marks, saw = _search(_ink(white) if ink else white, words, sizes)
+        if not marks and self.kind in ('住宿激励', '退房离店'):
+            # 大厅里仰着看，远处的名字会落在画面中线以下。和上半部重叠一行字，免得从中间切断。
+            start = TOP-60
+            lower = _white(frame[start:640])
+            if _key(frame):                               # F 旁边也写着同样的名字
+                lower[520-start:600-start, 1020:1340] = 0
+            marks, scores = _search(lower, words, sizes)
+            saw = map(max, saw, scores)
+            marks = [m._replace(y=m.y+start) for m in marks]
         self.saw = tuple(map(max, saw, self.saw))
         merchant = [m for m in marks if m.row == SHOP and _person(m)]
         self.merchant += merchant

@@ -1,74 +1,13 @@
-"""唯一输入入口与单飞窗口租约。"""
+"""输入与动作核验入口。窗口租约仍可从本模块导入。"""
 import logging
-from threading import Lock
-from time import monotonic
 from typing import Any, Callable, Protocol, Sequence
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan, ActionReceipt
 from src.daily_flow.journal import ActionJournal
-
-
-class LeaseBusy(RuntimeError):
-    pass
-
-
-class WindowLeaseManager:
-    """进程内非阻塞单飞租约；多个任务同时运行也只有一个能操作窗口。"""
-
-    def __init__(self):
-        self._lock = Lock()
-        self._owner = None
-
-    def acquire(self) -> 'WindowLease':
-        if not self._lock.acquire(blocking=False):
-            raise LeaseBusy('已有任务正在操作游戏窗口，本次未执行。')
-        owner = object()
-        self._owner = owner
-        return WindowLease(self, owner)
-
-    @property
-    def held(self) -> bool:
-        """是否有任务正在操作游戏窗口。只读，供界面和切换保护判断。"""
-        return self._lock.locked()
-
-    def _release(self, owner) -> None:
-        if self._owner is owner:
-            self._owner = None
-            self._lock.release()
-
-
-class WindowLease:
-    def __init__(self, manager: WindowLeaseManager, owner):
-        self._manager = manager
-        self._owner = owner
-        self._active = True
-
-    def assert_valid(self) -> None:
-        if not self._active:
-            raise RuntimeError('窗口操作租约已失效，禁止输入。')
-
-    def release(self) -> None:
-        if self._active:
-            self._active = False
-            self._manager._release(self._owner)
-
-    def __enter__(self) -> 'WindowLease':
-        self.assert_valid()
-        return self
-
-    def __exit__(self, exc_type, exc, traceback) -> None:
-        self.release()
-
-
-_DEFAULT_LEASE_MANAGER = WindowLeaseManager()
-
-
-def default_lease_manager() -> WindowLeaseManager:
-    return _DEFAULT_LEASE_MANAGER
-
-
-def acquire_window_lease(manager: WindowLeaseManager | None = None) -> WindowLease:
-    return (manager or default_lease_manager()).acquire()
+from src.daily_flow.window_lease import (LeaseBusy, WindowLease, WindowLeaseManager,
+                                         acquire_window_lease, default_lease_manager)
+from src.daily_flow import click_policy
 
 
 def refused(message: str, error: type = RuntimeError) -> Exception:
@@ -127,6 +66,7 @@ class ActionGateway:
         self.journal = journal
         self.deadline: float | None = None
         self.clock = monotonic
+        self._closes: tuple[str | None, tuple[str, ...]] = None, ()  # 本次写下的记录和它声明的关闭动作
 
     def expired(self) -> bool:
         return self.deadline is not None and self.clock() >= self.deadline
@@ -168,10 +108,13 @@ class ActionGateway:
             else:
                 if (not continuation_token or plan.mutating or driver_managed_pending
                         or plan.expected_page != 'reward_overlay'
-                        or plan.target_key != 'reward_close_overlay'):
+                        or plan.target_key not in (self._closes[1] if continuation_token == self._closes[0]
+                                                   else ActionPlan.closes)):
                     raise RuntimeError('非法待核验续步')
                 self.journal.check_overlay_close(continuation_token, plan.module_id)
 
+        if not all(key in ActionPlan.closes or click_policy.fixed_area(key) for key in plan.closes):
+            raise RuntimeError('关闭动作没有固定的点击范围，未发送。')
         lease.assert_valid()
         check_task_runtime(self.task)
         check_pending()
@@ -196,6 +139,7 @@ class ActionGateway:
             self.journal.reserve_overlay_close(continuation_token, plan.module_id)
         elif plan.mutating and not driver_managed_pending:
             token = self.journal.begin(plan)
+            self._closes = token, plan.closes
         try:
             lease.assert_valid()
             check_task_runtime(self.task)

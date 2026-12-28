@@ -1,6 +1,8 @@
 """#42 一键日常逐项结果展示：合成测试，不连接游戏。"""
 import importlib.util
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 from threading import Event
 from types import ModuleType, SimpleNamespace
@@ -177,6 +179,7 @@ class PreviousPendingTests(unittest.TestCase):
 def load_task():
     """用替身 OK 导入 DailyUnifiedTask。executor 与真实 BaseTask 一样是只读属性，info_set 写 info 字典。"""
     import src
+    from src import tasks
 
     class Base:
         def __init__(self):
@@ -197,7 +200,16 @@ def load_task():
     errors.FinishedException = type('FinishedException', (Exception,), {})
     errors.TaskDisabledException = type('TaskDisabledException', (Exception,), {})
     kit.icon = lambda name: name
-    with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}):
+    stubs = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}
+    with ExitStack() as cleanup:
+        # 只还原被替换的模块，保留导入期间首次加载的真实依赖。导入基类还会写父包属性。
+        for key in (*stubs, 'src.tasks.BaseSPTask'):
+            if key in sys.modules:
+                cleanup.callback(sys.modules.__setitem__, key, sys.modules[key])
+            else:
+                cleanup.callback(sys.modules.pop, key, None)
+        cleanup.enter_context(patch.object(tasks, 'BaseSPTask', None, create=True))
+        sys.modules.update(stubs)
         sys.modules.pop('src.tasks.BaseSPTask', None)
         file = Path(src.__file__).parent / 'tasks' / 'DailyUnifiedTask.py'
         spec = importlib.util.spec_from_file_location('test_daily_result_view_entry', file)
@@ -212,7 +224,8 @@ class DailyTaskDisplayTests(unittest.TestCase):
         self.enterContext(patch.object(self.module, 'load_local_profiles', return_value={}))
         self.task = self.module.DailyUnifiedTask()
         self.task.config = dict(self.task.default_config)
-        self.task.config.update({'自动历练': True, TARGET: '日常筹备', '日常筹备': '实战锻炼', ALLOW: False})
+        self.task.config.update({'自动历练': True, '按培养目标选副本': False,
+                                 TARGET: '日常筹备', '日常筹备': '实战锻炼', ALLOW: False})
         self.seen = []
         outer = self
 
@@ -275,6 +288,12 @@ class DailyTaskDisplayTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
 class OverviewOffscreenTests(unittest.TestCase):
+    def setUp(self):
+        # 断点默认与用户配置同目录。模拟任务和结果窗口不能读写真实断点或相互带入旧结果。
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch('src.daily_flow.daily_resume.DEFAULT_CHECKPOINT_PATH',
+                                folder / 'daily-resume.json'))
+
     def test_one_previous_claim_blocks_six_modules_without_repeating_it(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

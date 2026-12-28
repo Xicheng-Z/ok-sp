@@ -4,17 +4,17 @@
 游戏一次只能接一个悬赏，所以做不了时停在那里，说清卡在哪一步；不放弃悬赏，也不花任何东西。"""
 from dataclasses import dataclass
 from math import atan2, degrees
-from time import monotonic
 from types import SimpleNamespace
 
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import turn_rate
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.modules import bounty_ui as ui, story
+from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
-from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, start_gain, walk_to
-from src.daily_flow.modules.reward_ui import HOME, MENU
+from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, jump_forward, start_gain, walk_to
+from src.daily_flow.modules.reward_types import HOME, MENU
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
@@ -75,7 +75,8 @@ class BountyRun:
     def guard(self):
         self.lease.assert_valid()
         check_key_runtime(self.task)
-        self.task.check_exit_policy()
+        if hasattr(self.task, 'check_exit_policy'):      # 红藤到时后也用这里看画面，它没有这一项
+            self.task.check_exit_policy()
         self.native.check()
         window = self.task.executor.method.hwnd_window
         if (not supported_size(self.native.size) or window is not self.native.hwnd_window
@@ -91,7 +92,7 @@ class BountyRun:
     def frame(self):
         """取一张新画面，窗口失焦时马上抛出。按着键时只能用它，先松开键才能等。"""
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def fresh(self):
         """没按着键时取一张新画面：窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
@@ -119,6 +120,8 @@ class BountyRun:
             frame = self.reading.read(self.frame)
             if self.reading.count > waits:      # 刚等过窗口恢复：之前看到的不算，重新计时
                 end, previous, seen = monotonic() + seconds, None, 0
+            if self.gate.resumed:
+                previous, seen = None, 0
             value, seen = check(frame), seen + 1
             if value and value == previous:
                 return value
@@ -131,13 +134,17 @@ class BountyRun:
     def act(self, action, still, check, missing, *, seconds=12.):
         """做一次动作并等结果 check。刚切页时游戏会吞掉点击：过一会儿原来的画面 still 还在就再做一次，
         已经不在就只等，免得点到下一页上。"""
+        before = recoveries()
         self.send(action)
         end, again = monotonic() + seconds, 3
         while monotonic() < end:
             value = self.wait(check, RETRY)
             if value:
                 return value
-            if self.wait(still, .5) and not self.send(action) and again:
+            # 等回执或复查原页时断过线，只继续等结果。
+            if recoveries() != before or not self.wait(still, .5):
+                continue
+            if recoveries() == before and not self.send(action) and again:
                 end, again = monotonic() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
         raise RuntimeError(missing)
 
@@ -177,10 +184,14 @@ class BountyRun:
         return self.close_poster() if here == POSTER else here
 
     def close_poster(self):
-        """启动或前往告示板时已打开悬赏令，先退回板上再挑。"""
-        self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
-                 lambda frame: self.bounty_page(frame) == ui.BOARD, '没有读出万事公契栏上的悬赏')
-        return ui.BOARD
+        """启动或前往告示板时已打开悬赏令，先关掉再挑。下面可能是告示板，也可能是前往时打开的地图，是地图就传送过去。"""
+        below = self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
+                         lambda frame: ui.BOARD if self.bounty_page(frame) == ui.BOARD else self.offered(frame),
+                         '没有读出万事公契栏上的悬赏')
+        if below == ui.BOARD:
+            return below
+        self.depart(*below)
+        return HOME
 
     def leave(self):
         """从缉录、告示板或主菜单第二页退回大世界。检查战斗设置、接着跑别的任务都要从那里开始。"""
@@ -293,6 +304,11 @@ class BountyRun:
         self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
         self.wait(self.world, 60, '传送后没有回到大世界')
 
+    def jump(self, frame, angle):
+        if not self.world(frame) or street_vision.watching(frame):
+            raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+        jump_forward(self.native, self.guard, self.task.log_info, angle)
+
     def approach(self, panel):
         """照星标走到能宣战或对话的地方，返回走路的结果。有的目标会自己扑上来，开打了也算走到。"""
         def near(sight):
@@ -304,7 +320,7 @@ class BountyRun:
 
         def walk():
             turn_rate.ready(self.native, self.picture, self.guard, self.task.sleep)
-            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near)
+            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near, jump=self.jump)
         # 窗口失焦时键已经松开：等它恢复，再照新画面重新走。一段路最多等 3 次。
         self.reading.clear()
         return self.reading.read(walk)
@@ -472,6 +488,8 @@ class BountyRun:
         end = monotonic() + min(seconds, 360)
         while (left := end - monotonic()) > 0:
             self.fresh()
+            if self.gate.resumed:
+                return  # 告示板的倒计时没有暂停，回去重读
             self.say(f'等告示板补新悬赏，约 {left:.0f} 秒')
             self.task.sleep(.5)
 

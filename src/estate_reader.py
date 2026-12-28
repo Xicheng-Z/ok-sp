@@ -59,6 +59,13 @@ def numbers(words, left, top, right, bottom):
                    and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', b.name)])
 
 
+def read_estate(task, frame, threshold):
+    """用调用方的 OK 模板和 OCR 读取一帧，不加载任务类或发出输入。"""
+    return inspect(frame, task.executor.feature_set,
+                   lambda img: task.ocr(frame=img, threshold=threshold),
+                   lambda line: task.executor.ocr_lib('default').ocr(line, det=False)[0])
+
+
 def inspect(frame, features, read, recognize=None, *, hud_only=False):
     image = client(frame)
     boxes, logs, hits = [], [], set()
@@ -120,7 +127,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                 if '地产' in buttons or 'estate_city' in hits:
                     return View(CITY)
                 return reject(ENTRY_MISSING)
-            if (CITY in buttons or 'estate_menu' in hits) and {'待办事项', '背包'} <= buttons:
+            if ((CITY in buttons or 'estate_menu' in hits) and '背包' in buttons
+                    and buttons & {'待办事项', '城中大事'}):
                 return View(MENU)
             found = home()
             return found if found.page != UNKNOWN else reject(TITLE_MISSING)

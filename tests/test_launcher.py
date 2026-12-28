@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 from itertools import chain, repeat
 from types import ModuleType
@@ -38,13 +39,14 @@ class LauncherTests(unittest.TestCase):
         driver = interaction.foreground_input.return_value
         driver.size = (2560, 1440)
         driver.hwnd_window.visible_monitors = [driver]
+        driver.identity.started = 0
         task.executor._last_frame_time = 1
         task.next_frame.return_value = np.zeros((1440, 2560, 3), np.uint8)
         with (
             patch(
-                "src.child_session_runtime._title_entry_snapshot", return_value=False
+                "src.title_readonly.title_entry_snapshot", return_value=False
             ) as title,
-            patch("src.child_session_runtime._task_start_page") as home,
+            patch("src.title_readonly.task_start_page") as home,
         ):
             launcher.enter_game(interaction, task, already_running=True)
         self.assertEqual(title.call_args.args[0].shape[:2], (1080, 1920))
@@ -78,10 +80,10 @@ class LauncherTests(unittest.TestCase):
             patch.dict(sys.modules, {"src.estate_live": live}),
             patch.object(launcher.time, "monotonic", side_effect=elapsed),
             patch(
-                "src.child_session_runtime._title_entry_snapshot", return_value=True
+                "src.title_readonly.title_entry_snapshot", return_value=True
             ) as title,
             patch(
-                "src.child_session_runtime._task_start_page",
+                "src.title_readonly.task_start_page",
                 side_effect=lambda *_: "reward_home" if elapsed() >= 35 else None,
             ) as home,
         ):
@@ -101,11 +103,14 @@ class TitleHarness:
     """
 
     def __init__(self, size=(1280, 720), *, title_until=None, home_at=None,
-                 home_after_click=5.0, already_running=False):
+                 home_after_click=5.0, already_running=False, age=5000):
         self.task, self.interaction = Mock(), Mock()
+        self.task.ocr = lambda **_: []  # 没有月卡弹窗
         self.driver = driver = self.interaction.foreground_input.return_value
         driver.size = size
         driver.hwnd_window.visible_monitors = [driver]
+        # 游戏进程已启动多少秒，随模拟时钟增长
+        type(driver.identity).started = property(lambda _: time.time() - age - self.now())
         self.task.executor._last_frame_time = 0
         self.task.next_frame.side_effect = self.capture
         self.task.sleep.side_effect = lambda s: self.events.append(("sleep", s))
@@ -214,10 +219,10 @@ class TitleHarness:
             patch.dict(sys.modules, {"src.estate_live": live}),
             patch.object(launcher.time, "monotonic", side_effect=self.now),
             patch(
-                "src.child_session_runtime._title_entry_snapshot", side_effect=self.title
+                "src.title_readonly.title_entry_snapshot", side_effect=self.title
             ) as title,
             patch(
-                "src.child_session_runtime._task_start_page", side_effect=self.home
+                "src.title_readonly.task_start_page", side_effect=self.home
             ) as home,
         ):
             try:
@@ -324,7 +329,7 @@ class EnterGameFocusTests(unittest.TestCase):
         self.assertGreaterEqual(len(frames), 3)
 
     def test_persistent_block_respects_original_deadline(self):
-        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+        from src.title_readonly import TITLE_LOAD_TIMEOUT
 
         for start in (0, 3):
             with self.subTest(start=start):
@@ -341,7 +346,7 @@ class EnterGameFocusTests(unittest.TestCase):
                 self.assert_clean(h)
 
     def test_repeated_blocks_do_not_reset_click_budget_or_deadline(self):
-        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+        from src.title_readonly import TITLE_LOAD_TIMEOUT
 
         h = TitleHarness(title_until=10**6, home_at=10**6)
         h.faults["after_delay"] = [WindowTemporarilyBlocked("focus")] * 3
@@ -391,7 +396,7 @@ class EnterGameFocusTests(unittest.TestCase):
         self.assertEqual(len(h.clicks), 1)
 
     def test_flapping_window_never_resumes_before_deadline(self):
-        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+        from src.title_readonly import TITLE_LOAD_TIMEOUT
 
         h = TitleHarness(title_until=10**6)
         h.faults["start"] = [WindowTemporarilyBlocked("focus")]
@@ -436,7 +441,7 @@ class EnterGameFocusTests(unittest.TestCase):
         self.assertEqual(h.driver.click_client.call_count, 2)
 
     def test_late_block_wait_ends_at_original_deadline(self):
-        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+        from src.title_readonly import TITLE_LOAD_TIMEOUT
 
         h = TitleHarness(title_until=10**6, home_at=10**6)
         h.blocked_between = (50, 10**6)
@@ -517,6 +522,36 @@ class EnterGameFocusTests(unittest.TestCase):
                 self.assertEqual(len(h.clicks), 1)
                 self.assert_clean(h)
 
+    def test_game_the_player_just_started_is_given_time_to_load(self):
+        """12-27 实机：玩家点了启动器就点「运行」，游戏还在加载，任务直接开始，认不出画面就停了。"""
+        def run(age, screen, title_from=20):
+            h = TitleHarness(already_running=True, age=age)
+            h.title = lambda frame, task: not h.clicks and h.now() >= title_from
+            with patch("src.title_readonly.title_screen", side_effect=lambda f, t: (screen(h.now()), ())):
+                self.assertIsNone(h.run())
+            return h
+        for state in ("other", "unreadable"):
+            with self.subTest(state=state):
+                h = run(10, lambda now: state)
+                self.assertEqual(len(h.clicks), 1)
+                self.assertGreaterEqual(h.clicks[0], 20)
+                self.assertEqual([e[1] for e in h.events if e[0] == "log"].count("游戏刚启动，还在加载，等待进入游戏"), 1)
+                self.assert_clean(h)
+        for name, age, screen, leaves in (
+                ("已经在游戏里", 10, lambda now: "game", 0),
+                ("加载完直接进了游戏", 60, lambda now: "other" if now < 8 else "game", 8),
+                ("启动很久了，认不出也照常开始", 121, lambda now: "other", 0),
+                ("等到两分钟还认不出，照常开始", 110, lambda now: "other", 10)):
+            with self.subTest(name):
+                h = run(age, screen, title_from=9999)
+                self.assertEqual((h.clicks, round(h.now())), ([], leaves))
+        h = TitleHarness(already_running=True, age=10)
+        h.title = lambda frame, task: False
+        h.driver.check.side_effect = lambda: (_ for _ in ()).throw(RuntimeError("按下 F10")) if h.now() >= 3 else None
+        with patch("src.title_readonly.title_screen", return_value=("other", ())):
+            self.assertIn("F10", str(h.run()))
+        self.assertEqual((h.clicks, h.now()), ([], 3))
+
     def test_running_game_off_title_returns_without_input(self):
         for size in self.SIZES:
             with self.subTest(size=size):
@@ -543,7 +578,7 @@ class GlobalLauncherTests(unittest.TestCase):
         prompt = self.box("CLICK TO START", 744, 742, 432, 40)
         state = ("other", self.title + [prompt])
         frames = chain([state, state, ("other", [])], repeat(state))
-        with patch("src.child_session_runtime._title_screen", side_effect=frames):
+        with patch("src.title_readonly.title_screen", side_effect=frames):
             self.assertIsNone(harness.run())
         # 第一次按下前漏识别，须重新等待 3 秒复核才允许实际点击。
         self.assertEqual(len(harness.clicks), 1)

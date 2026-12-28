@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from src import tasks
 from src.daily_flow import activities
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
@@ -44,7 +45,7 @@ def failure():
     return module
 
 
-def load_activity():
+def load_activity(case):
     """用替身 OK 导入真实 ActivityTask；info_set 与 OK 一样写入 info。"""
     class Base:
         def __init__(self):
@@ -65,12 +66,20 @@ def load_activity():
     ok.og = NS(my_app=NS(ready=NS(emit=lambda frame, view: shown.append(view))))
     kit.icon = lambda name: name
     modules = {'ok': ok, 'ok.ui.qt.kit': kit}
-    with patch.dict(sys.modules, modules):
-        sys.modules.pop('src.tasks.BaseSPTask', None)
-        spec = importlib.util.spec_from_file_location('test_failure_activity', ROOT / 'src/tasks/ActivityTask.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module, modules, shown
+    # 只还原替身涉及的键。整表回滚会删掉执行期间首次导入的模块，
+    # 但父包和其他模块仍引用原对象，下次导入就会产生两份单例。
+    for name in (*modules, 'src.tasks.BaseSPTask'):
+        if name in sys.modules:
+            case.addCleanup(sys.modules.__setitem__, name, sys.modules[name])
+        else:
+            case.addCleanup(sys.modules.pop, name, None)
+    case.enterContext(patch.object(tasks, 'BaseSPTask', None, create=True))
+    sys.modules.update(modules)
+    sys.modules.pop('src.tasks.BaseSPTask', None)
+    spec = importlib.util.spec_from_file_location('test_failure_activity', ROOT / 'src/tasks/ActivityTask.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, shown
 
 
 class TaskDisabledException(Exception):
@@ -87,8 +96,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
         self.journal = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
-        self.module, modules, self.shown = load_activity()
-        self.enterContext(patch.dict(sys.modules, modules))
+        self.module, self.shown = load_activity(self)
         self.enterContext(patch.object(self.module, 'ActionJournal', lambda: self.journal))
         self.enterContext(patch.object(self.module, 'acquire_window_lease', WindowLeaseManager().acquire))
         self.now = 0.
@@ -165,8 +173,8 @@ class CoffeeRunTests(unittest.TestCase):
 
     BEANS = {'page': 'beans', 'click': (1506, 277), 'label': '冰块', 'cards': ('ice',)}
     RESULT = {'page': 'result', 'won': True, 'again': None, 'next': None, 'last': None, 'exit': None, 'layout': 'two'}
-    READY = coffee_reward.Reward('ready', 260, 20, (1298, 988), 0)
-    PAID = coffee_reward.Reward('paid', 240, 0, None, 20000)
+    READY = coffee_reward.Reward('ready', 260, 300, 20, (1298, 988), 0)
+    PAID = coffee_reward.Reward('paid', 240, 300, 0, None, 20000)
 
     def paid_states(self):
         return [{'page': 'beans'}, self.RESULT]
@@ -551,6 +559,13 @@ class DailyTests(unittest.TestCase):
         view = self.view(self.run_daily(lambda g: hard_stop('按下 F10，停止本次前台操作')))
         self.assertIn('一键日常 · 邮件｜手动接管：按下 F10', view.headline)
 
+    def test_held_input_keeps_names_and_advice_in_daily_result(self):
+        text = '检测到按键或鼠标按下（鼠标左键、Shift），停止输入。'
+        view = self.view(self.run_daily(lambda g: hard_stop(text)))
+        self.assertIn('手动接管：' + text.rstrip('。'), view.headline)
+        self.assertIn('松开', view.headline)
+        self.assertIn('按一下再松开', view.detail)
+
     def test_recognition_states(self):
         cases = [('未取得连续一致的页面证据，本项已停止', '页面未识别'), ('提交前复读与已确认页面不一致 3 次，未发送，本项已停止', '识别冲突'),
                  ('总超时，本项已停止', '等待超时'),
@@ -665,6 +680,7 @@ class DailyTests(unittest.TestCase):
             for note in (f'未完成 {secret}', f'ValueError: {secret}', f'未完成；{secret}'):
                 with self.subTest(name, note=note[:12]), tempfile.TemporaryDirectory() as folder:
                     report = self.run_daily(outcome(ModuleStatus.FAILED, note, title='邮件'))
+                    report.run_id = 'feedface'      # 随机编号里偶尔会有 6789，不是泄露
                     report.notes.append(note)
                     view = report.to_observation()
                     path = report.save(folder)
@@ -900,7 +916,7 @@ SITES = [
     ('modules/hotel.py', '现在这场战斗不在旅馆里', '现在这场战斗不在旅馆里，已停止。请回到大世界再启动。', 'STOPPED'),
     ('modules/hotel.py', '都没有打开。请先在游戏里点一下，看看是不是还没解锁。',
      '点了几次「摩登时代层级」都没有打开。请先在游戏里点一下，看看是不是还没解锁。', 'STOPPED'),
-    ('modules/hotel.py', '」的进度，打开的却是「', '保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', 'CONFLICT'),
+    ('modules/hotel_wait.py', '」的进度，打开的却是「', '保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。', 'CONFLICT'),
     ('modules/coffee_nav.py', '，已停止以免来回横移', '纠偏后咖啡柜台越过正前方（1→2），已停止以免来回横移', 'STOPPED'),
     ('modules/coffee_nav.py', '纠偏后咖啡柜台偏差增大', '纠偏后咖啡柜台偏差增大（1→2），已停止', 'STOPPED'),
     ('modules/coffee_nav.py', '次无进展', '纠偏连续 3 次无进展（1→2），已停止', 'STOPPED'),
@@ -928,6 +944,8 @@ SITES = [
     ('estate_runner.py', '点击前复读超时（超过本步时限），本次未发送。', None, 'TIMEOUT'),
     ('estate_runner.py', '点击前地产状态已变化，本次未点击。', None, 'CONFLICT'),
     ('../estate_live.py', '检测到手动按键，停止活动输入', None, 'TAKEOVER'),
+    ('../estate_live.py', '检测到按键或鼠标按下（', '检测到按键或鼠标按下（鼠标左键、Shift），停止输入。', 'TAKEOVER'),
+    ('../estate_live.py', '检测到按键或鼠标持续按下（', '检测到按键或鼠标持续按下（Ctrl），停止输入。', 'TAKEOVER'),
     ('../estate_live.py', '等待游戏窗口切换到前台超时，未发送输入。', None, 'FOCUS'),
     ('../estate_live.py', '窗口、进程或客户区发生变化，已停止输入。', None, 'STOPPED'),
 ]
@@ -999,6 +1017,17 @@ class ClassificationTests(unittest.TestCase):
                 self.assertIsNotNone(found)
                 self.assertIs(found.kind, module.Kind[kind])
                 self.assertNotIn('{', found.reason + found.retries)
+
+    def test_held_input_only_accepts_known_names_and_keeps_old_messages(self):
+        module = failure()
+        for duration in ('', '持续'):
+            for names in ('', '（鼠标左键、鼠标右键、鼠标中键、Shift、Ctrl、Alt、Esc、左 Win 键、右 Win 键）'):
+                text = f'检测到按键或鼠标{duration}按下{names}，停止输入'
+                cause = module.known_cause(text + '。')
+                self.assertEqual((cause.kind, cause.reason), (module.Kind.TAKEOVER, text))
+                self.assertIn('按一下再松开', cause.action)
+                self.assertIn('常驻', cause.action)
+        self.assertIsNone(module.known_cause('检测到按键或鼠标按下（其他文字），停止输入。'))
 
     def test_cause_of_an_aborted_round_is_the_cause_inside(self):
         inner = '保留进度重进超时，已停止输入。'

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from src.daily_flow.modules import vine, vine_shop
+from src.daily_flow.modules import vine, vine_shop, vine_shop_goods
 from src.resolution import normalize_frame
 from tests.test_vine_discard import PixelFeatures, hit_on, paste, template
 
@@ -70,6 +70,37 @@ def both(raw):
 
 
 class ShopTitleTests(unittest.TestCase):
+    def test_only_refresh_can_be_replaced_by_its_price_and_text(self):
+        def ocr(frame, **kwargs):
+            return [NS(name=w) for w in words] if frame.shape[:2] == (92, 374) else []
+
+        task = NS(ocr=ocr)
+        # 灰色按钮、红色价格和停在按钮上的指针。
+        raw = page(0.)
+        raw[944:990, 615:802] //= 3
+        cv2.putText(raw, '5', (619, 978), cv2.FONT_HERSHEY_SIMPLEX, .8, (10, 10, 220), 2)
+        cv2.fillConvexPoly(raw, np.int32([(746, 958), (746, 983), (763, 975)]), (240,)*3)
+        for size in SIZES:
+            frame = normalize_frame(cv2.resize(raw, size, interpolation=cv2.INTER_AREA))
+            hit = hit_on(frame, FEATURES)
+            self.assertFalse(hit('vine_refresh', 612, 902, 866, 1020, threshold=.80))
+            for words in (('5', '更换'), ('更换', '12|')):
+                with self.subTest(size=size, words=words):
+                    state = vine.Player().step(frame, task, hit)
+                    self.assertEqual((state['page'], state.get('click')), ('shop', (1209, 968)))
+                    self.assertTrue(vine_shop._shop(frame, hit, task))
+        for words in (('更换',), ('5',), ('5', '购买'), ('123', '更换'), ('5', '更换', '4')):
+            with self.subTest(words=words):
+                self.assertFalse(vine_shop.shop_page(frame, hit, task))
+        words = ('5', '更换')
+        for missing in ('shop', 'next', 'shop_ledger'):
+            frame = page(drop=('refresh', missing))
+            hit = hit_on(frame, FEATURES)
+            self.assertEqual(bool(vine_shop.shop_page(frame, hit, task)), missing == 'shop_ledger')
+            self.assertFalse(vine_shop._shop(frame, hit, task))
+        frame = page(drop=('refresh',), extra=('notice',))
+        self.assertFalse(vine_shop._shop(frame, hit_on(frame, FEATURES), task))
+
     def test_bright_wall_behind_the_title_at_every_window_size(self):
         for size in SIZES:
             for zoom in (.98, 1., 1.02):
@@ -84,7 +115,7 @@ class ShopTitleTests(unittest.TestCase):
     def test_dark_room_keeps_the_original_path(self):
         frame = page(0.)
         self.assertGreater(whole(frame), .90)
-        with patch.object(vine_shop, 'lettering_confirmed', new=lambda *a: self.fail('达到原门槛时不应再核对')):
+        with patch.object(vine_shop_goods, 'lettering_confirmed', new=lambda *a: self.fail('达到原门槛时不应再核对')):
             self.assertEqual(both(frame), ('shop', True))
 
     def test_other_words_are_refused_in_both_places(self):

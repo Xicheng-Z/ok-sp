@@ -125,6 +125,11 @@ class FreeSouvenirTests(TestCase):
         self.labels[72,287,365,328] = ('交互后结算本局',)
         walk = ('走向退房离店','checkout_walk')
         self.assertEqual(read(),walk)
+        self.labels[72,287,365,328] = ('交互后结算本局','F')     # 「F 钩索」浮在右边
+        self.assertIsNone(read())
+        self.labels[72,287,231,328] = ('交互后结算本局',)
+        self.assertEqual(read(),walk)
+        self.labels[72,287,365,328] = ('交互后结算本局',)
         self.labels[920,540,970,585] = ('F',)
         self.labels[1050,537,1300,590] = ('领取',)              # 手边是别的东西：接着走，不按 F
         self.assertEqual(read(),walk)
@@ -149,9 +154,19 @@ class FreeSouvenirTests(TestCase):
             (570,864,1390,990):('食肉者狂欢和减脂沙拉,您的选择是?',),
             (1280,488,1710,554):('食肉者狂欢',),(1280,555,1710,630):('减脂沙拉',)})
         read = lambda room: special.phone_dialogue(self.frame,self.task,room)
-        self.assertEqual(read((7,8))[1],(960,1004))
-        self.labels[1000,400,1820,878] = ('食肉者狂欢','减脂沙拉')
-        self.assertEqual(read((7,8))[1],(1430,521))
+        area = 1000,400,1820,878
+        for mark in ((), ('C',), ('米',), ('一',), ('(',)):
+            with self.subTest(mark=mark):
+                self.labels[area] = mark
+                self.assertEqual(read((7,8)), ('电话对白·显示套餐选项', (960,1004)))
+                self.labels[area] = ('食肉者狂欢','减脂沙拉') + mark
+                self.assertEqual(read((7,8)), ('电话对白·食肉者狂欢', (1430,521)))
+        for rows in (('其他',), ('甲','乙'), ('食肉者狂欢',), ('食肉者狂欢','减脂沙拉','60'),
+                     ('食肉者狂欢','减脂沙拉','甲','乙')):
+            self.labels[area] = rows
+            self.assertIsNone(read((7,8)), rows)
+        self.labels[area] = ('C','食','肉者狂欢','減脂沙拉')
+        self.assertEqual(read((7,8)), ('电话对白·食肉者狂欢', (1430,521)))
         self.assertIsNone(read((6,8)))
         self.labels[1280,488,1710,554] = ('食肉者狂欢','60')
         self.assertIsNone(read((7,8)))

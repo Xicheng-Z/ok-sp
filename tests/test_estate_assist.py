@@ -265,7 +265,7 @@ class Fakes(unittest.TestCase):
                              (assist.EstateAssistRun, dict(frame=frame)), (ui, dict(read=game.read)), (gift_ui, dict(read=game.read))):
             for name, stub in names.items():
                 patches.enter_context(patch.object(owner, name, stub))
-        patches.enter_context(patch.dict(sys.modules, {'src.tasks.EstateTask': NS(read_estate=game.read_estate)}))
+        patches.enter_context(patch.dict(sys.modules, {'src.estate_reader': NS(read_estate=game.read_estate)}))
         return patches
 
     def play(self, game):
@@ -461,6 +461,19 @@ class ClaimTests(Fakes):
                 self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again', 'icon'])
                 self.assertEqual(([row.team for row in game.rows], game.sent), (teams, []))
 
+    def test_repeat_can_land_directly_on_a_full_overview(self):
+        game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview')
+        result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+        self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again'])
+
+    def test_full_overview_alone_does_not_confirm_repeat(self):
+        game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview', swap=[7, 8])
+        result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
+        self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again'])
+        self.assertEqual(self.kept()[0], 'assist_again')
+
     def test_after_claiming_the_estate_that_is_still_free_gets_people(self):
         game = Game('召回', '协助', done=(0,))
         self.check(self.play(game), ModuleStatus.COMPLETED,
@@ -558,7 +571,8 @@ class DailyTests(Fakes):
         task.executor.method = NS(hwnd_window=native.hwnd_window)
         task.info_set, task.check_exit_policy = self.info.__setitem__, lambda: None
         task.wait_window_ready, task.sleep = lambda *_: True, lambda seconds: setattr(game, 'now', game.now + seconds)
-        task.config.update({'自动执行授权': True, '侦探行令': False, '城中漫游/足迹': False, **config})
+        task.config.update({'自动执行授权': True, '声望奖励': False, '成就奖励': False,
+                            '侦探行令': False, '城中漫游/足迹': False, **config})
         order = []
 
         def fake(module):

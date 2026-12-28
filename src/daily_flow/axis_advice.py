@@ -86,7 +86,7 @@ def tips(axis):
     for steps in (axis.opening, axis.loop):
         stays, name = [], None  # 按每次上场分段：(谁, 这次上场的步骤)
         for step in steps:
-            if step.kind == 'switch':
+            if step.switches:
                 name = axis.team[step.slot-1] if 0 < step.slot <= len(axis.team) else None
                 stays.append((name, []))
             elif stays:

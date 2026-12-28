@@ -195,6 +195,29 @@ class SimulatedWalkTest(unittest.TestCase):
                 self.assertEqual((end.action, world.keys, world.violations), (STOP, (), 0))
 
     # ---- 门标认不出来，只看得到门洞 ----
+    def test_hall_sign_beats_nearby_false_doorways(self):
+        """大厅里背对或侧对首领门，正前方的灯饰像门洞。先转到能读出门标，一步也不朝灯饰走。"""
+        doors = (sim.exit_far(0, 22, '首领门'),)
+        walls = sim.closed(-16, -16, 16, 22, doors)
+        for yaw in (180, 85, -85):
+            fakes = tuple(hw.rotate(x, 10, yaw) for x in (-5, 3))
+            room = sim.Room('大厅', doors, walls, yaw=yaw, down=7, dim=60., miss=0., fakes=fakes)
+            with self.subTest(yaw=yaw):
+                result = self.walk(room, 20)
+                self.assertEqual(result.walker.legs, 0)
+
+    def test_scan_again_after_missing_a_doorway(self):
+        """退开后，撞过的近门洞和没试过的远门洞同时出现。看完一圈再试远的。"""
+        walker = hw.DoorWalker()
+        near, far = Gate(960., 700., 200., .9), Gate(1400., 540., 120., .9)
+        walker.vain.append((.73, 2.5))
+        for n in range(len(hw.SCAN)+1):
+            walker.decide(Look(1.+n, n, full=True, gates=(near, far) if n == 0 else ()))
+            if n < len(hw.SCAN):
+                self.assertIsNone(walker.goal)
+        self.assertEqual(walker.goal.kind, hw.GATE)
+        self.assertGreater(walker.goal.spot[0], 4.)
+
     def test_unreadable_marks_lead_through_the_open_doorway(self):
         """门标走到 6 米以内才认得出，或一直认不出；镜头往下看 7 度，和实机一样。"""
         for dim, rooms in ((6., sim.cases()[::2]), (.01, [room for room in sim.cases()[1::2] if '门扇' not in room.name])):
@@ -280,6 +303,31 @@ class SimulatedWalkTest(unittest.TestCase):
         """名字过很久才显出来：时限没到就一直换地方找。"""
         self.walk(sim.with_thing('退房离店', 4, 30, 42, 35, down=5), 55, 60.)
 
+    def test_resumed_chest_search_checks_all_directions_and_moves_before_giving_up(self):
+        for gain in (.4, 1., 2., 4.2):
+            for late in (18, 99):
+                with self.subTest(gain=gain, late=late):
+                    room = sim.with_thing('住宿激励', 0, 6, 12, late, down=5, yaw=180, gain=gain)
+                    walker = hw.ChestSearch()
+                    result = sim.run(room, walker, 60., rate=hw.turn_rate.TurnRate())
+                    self.assertEqual(result.violations, 0)
+                    self.assertEqual(result.passed, late == 18)
+                    self.assertGreater(walker.scans, 0)
+                    if late == 99:
+                        self.assertIs(walker.done, walker.unseen)
+                        self.assertEqual(walker.scans, 5)
+                        self.assertLess(result.seconds, 35)
+
+    def test_unconfirmed_turns_cannot_rule_out_a_chest(self):
+        for known, still in ((True, True), (False, False)):
+            hw.turn_rate.TURN.known = known
+            walker = hw.ChestSearch()
+            for i in range(180):
+                look = Look(i*.35, i, full=walker.door is None, still=still)
+                walker.decide(look, walking=walker.sent.action in hw.RUNS)
+            self.assertEqual(walker.scans, 0)
+            self.assertIsNot(walker.done, walker.unseen)
+
     def test_overshot_thing_is_looked_for_again(self):
         """跑过了头、身边看不到它：停几下就重新环视，不能一直当作就在眼前。"""
         room = sim.with_thing('退房离店', 0, 9, 20)
@@ -355,6 +403,28 @@ class TurnTest(unittest.TestCase):
                 result = sim.run(replace(room, down=down, high=high), rate=self.rate)
                 self.assertTrue(result.passed, result.reason)
                 self.assertLess(result.seconds, 20)
+
+    def test_after_chest_near_wall_turning_to_the_door_hides_its_mark(self):
+        """领完箱靠墙，镜头被顶近。侧看能认门，转正就被人挡住，不能反复转回同一个角度。"""
+        for room in (sim.hall('箱子靠墙，前面有桌', sim.table(0, 5, 1.1), at=(0, -.6), down=7),
+                     sim.hall('更靠墙，背对门', sim.table(0, 5, 1.1), at=(0, -.82), yaw=180, down=7),
+                     sim.hall('背对事件门', door=sim.exit_far(0, 10, '事件门'), yaw=160, down=7)):
+            with self.subTest(room.name):
+                self.rate.learn(1, sim.RATE)
+                result = sim.run(room, rate=self.rate)
+                self.assertTrue(result.passed, result.reason)
+                self.assertEqual(result.violations, 0)
+                self.assertLess(result.seconds, 20)
+
+    def test_only_two_extra_looks_before_the_first_step(self):
+        walker = hw.DoorWalker()
+        for n in range(3):
+            walker.goal = hw.Place('战斗门', (0., 8.), 0., 0.)
+            walker.doors = [walker.goal]
+            walker.turned = 45.
+            intent = walker._go(Look(1.+n, n, full=True, gates=None))
+            self.assertIsNone(walker.goal)
+            self.assertEqual(intent.action, hw.TURN if n < 2 else hw.LOOK)
 
     def test_mouse_touched_right_before_the_door(self):
         """快到门口时玩家碰了鼠标，一下转过了头，门标也出了画面：仍要走得进去。"""

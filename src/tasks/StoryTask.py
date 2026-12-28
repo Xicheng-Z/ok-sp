@@ -2,13 +2,13 @@
 
 只在识别到右上角剧情按钮、或「剧情梗概」确认框时点击；同一目标须连续两帧一致才点。
 游戏窗口不在前台时只等待，不点击。剧情里出现带 F 徽标的选项时按 F 选当前项。"""
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import acquire_window_lease, check_task_runtime
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import qte, story
 from src.daily_flow.player_input import last_input_tick
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -70,7 +70,9 @@ class StoryTask(BaseSPTask):
         while True:
             try:
                 guard()
-                frame = gate.accept(self.next_frame(), self.executor, client_size=native.size)
+                frame = read_frame(gate, self, native, guard)
+                if gate.resumed:
+                    pending = None
                 if frame.shape[:2] != (1080, 1920):
                     raise RuntimeError('画面不是受支持的 16:9 尺寸，已停止')
                 if qte.unfinished(frame):  # 留给玩家按，圆盘消失前什么都不做
@@ -81,8 +83,7 @@ class StoryTask(BaseSPTask):
                     continue
                 spot = qte.find(frame)
                 if spot:
-                    note = qte.play(self, native, lambda: gate.accept(self.next_frame(), self.executor,
-                                                                      client_size=native.size), guard, spot)
+                    note = qte.play(self, native, lambda: read_frame(gate, self, native, guard), guard, spot)
                     if note:
                         self.info_set('状态', note)
                     pending, story_seen = None, monotonic()

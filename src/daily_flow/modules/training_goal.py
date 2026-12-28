@@ -1,23 +1,22 @@
 """读历练页「培养目标」列表，选出第一个能自动打的副本。只读列表、下翻和拨列表右上角的显示开关，不点「前往」，不改培养目标。
 
 选出后仍由原流程从对应分类进入：核对名称、标价、直达按钮、战斗和领奖都不另写。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
-from time import monotonic
 from types import SimpleNamespace
 
 import numpy as np
 
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_return
 from src.daily_flow.modules.training_catalog import category
-from src.daily_flow.modules.training_run import TrainingSkip, open_session, unique_hit
+from src.daily_flow.modules.training_options import GOAL, ONLY
+from src.daily_flow.modules.training_run import TargetUnavailable, TrainingSkip, open_session, unique_hit
 from src.daily_flow.modules.training_targets import EXERCISE, TARGETS
 from src.daily_flow.modules.training_vision import _read
 from src.daily_flow.template_match import Feature
 
-GOAL = '按培养目标选副本'
-ONLY = '仅显示当前危情等级所需材料'  # 与游戏里的开关同名
 RESULT = '培养目标'
 TITLE = '培养还需获取资源'
 TAB = '培养目标'
@@ -31,6 +30,39 @@ SCROLL_CAP = 8   # 每次两格，约一行多
 
 class NoGoal(TrainingSkip):
     """已确认没有能按培养目标打的副本，或已在战斗、副本入口页：改用下拉框里的副本。没看清页面不算。"""
+
+
+class ReturnFailed(TrainingSkip):
+    """未确认退回，不能换目标或再按返回。"""
+
+
+def can_retry(error, journal, receipt):
+    return (isinstance(error, TargetUnavailable) and not journal.has_pending()
+            and not any(r.entered or r.submitted for r in receipt.rounds))
+
+
+@dataclass
+class Selection:
+    """一轮只选一次。只有确认不能直达且已退回，才从列表里另选。"""
+    target: str | None = None
+    skipped: list = field(default_factory=list)
+    fallback: str | None = None
+
+    def run(self, task, native, lease, journal, prepare, play):
+        while self.fallback is None:
+            if self.target is None:
+                try:
+                    self.target = choose(task, native, lease, journal, prepare, self.skipped)
+                except NoGoal as error:
+                    self.fallback = str(error)
+                    return
+            unavailable = play(self.target)
+            if not unavailable:
+                return
+            if not leave(task, native, lease, journal, self.target):
+                raise ReturnFailed(f'{self.target}：{unavailable}，且未确认回到大世界或主菜单，已停止')
+            self.skipped.append(self.target)
+            self.target = None
 
 
 @dataclass(frozen=True)
@@ -116,7 +148,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
 
     def grab():
         session.guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, session.guard)
 
         def hit(name, x, y, r, b, threshold=.90):
             return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)

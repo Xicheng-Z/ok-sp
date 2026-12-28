@@ -12,9 +12,10 @@ from src.look import glass, popups, style
 from src.look.controls import (CENTER, VEIL, Ink, Menu, behind, blend, draw_switch, font, frosted, gradient,
                                soft_shadow, solid, symbol, tile, tone)
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
+from src.look.patching import restore
 
-NAV = (('任务', 'grid'), ('日志', 'log'), ('待核验', 'shield'), ('打轴', 'bars'), ('抽卡', 'star'), ('工坊', 'box'),
-       ('设置', 'gear'), ('更多', 'dots'))
+NAV = (('任务', 'grid'), ('日志', 'log'), ('待核验', 'shield'), ('打轴', 'bars'), ('抽卡', 'star'), ('路线', 'pin'),
+       ('工坊', 'box'), ('设置', 'gear'), ('更多', 'dots'))
 FOOT = '设置', '更多'
 LIST = 270
 SMOOTH = QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
@@ -40,7 +41,7 @@ class Ground:
     def __init__(self, win):
         self.win = win
         self.sky = self.made = self.picture = self.key = None
-        self.wide = Spring(1, PAGE, heard=[win.update])
+        self.wide = Spring(1, PAGE, heard=[self.follow])
         self.wait = QTimer(win, singleShot=True, interval=120)
         self.wait.timeout.connect(win.update)
 
@@ -48,6 +49,14 @@ class Ground:
         """任务页只有左边清单是玻璃，其他页是一整块。"""
         wide = not hasattr(self.win.stack.currentWidget(), 'desk')
         self.wide.aim(wide) if self.win.isVisible() else self.wide.jump(wide)
+
+    def follow(self):
+        """玻璃伸缩时只重画它和它的影子，停稳了再整窗画一次。"""
+        win = self.win
+        if self.wide.x != self.wide.to:
+            win.update(QRect(win.stack.mapTo(win, QPoint()), win.stack.size()).adjusted(0, -18, 20, 20))
+        else:
+            win.update()
 
     def plates(self):
         win = self.win
@@ -62,7 +71,7 @@ class Ground:
         look, busy = (glass.state['set'], glass.dark(), dpr), self.wait.isActive()
         if not self.made or self.made[0] != look or self.made[1] != size and not busy:
             self.sky, self.made = glass.sky(*size, dpr, *look[:2]), (look, size)
-        if busy or self.wide.x != self.wide.to:
+        if busy:
             return self.compose(p, plates, dpr)
         key = look, size, tuple(r.getRect() for r in plates)
         if key != self.key:
@@ -75,7 +84,13 @@ class Ground:
         p.drawPixmap(0, 0, self.picture)
 
     def compose(self, p, plates, dpr):
-        p.drawPixmap(QRectF(self.win.rect()), self.sky, QRectF(self.sky.rect()))
+        rect = self.win.rect()
+        if glass.state['set'] == glass.PLAIN:
+            p.fillRect(rect, QColor(glass.FLAT[glass.dark()]))
+        elif self.made[1] == (rect.width(), rect.height()):
+            p.drawPixmap(0, 0, self.sky)
+        else:
+            p.drawPixmap(QRectF(rect), self.sky, QRectF(self.sky.rect()))
         for rect in plates:
             glass.plate(p, rect, 'panel', dpr)
 
@@ -93,7 +108,7 @@ class Dock(QWidget):
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName('导航')
         self.names, self.keys, self.rest, self.marked = [], {}, {}, set()
-        self.now = self.under = self.held = self.menu = None
+        self.now = self.under = self.held = self.menu = self.going = None
         here = [self.update]
         self.top, self.bottom = Spring(0, LEAD, .05, here), Spring(0, LEAD, .05, here)
         self.hover = {name: Spring(0, LIGHT, .004, here) for name, _ in NAV}
@@ -194,16 +209,54 @@ class Dock(QWidget):
         if opened:
             self.menu.close()
         if name != '更多':
-            return self.win.switch_to(self.win._pages[self.keys[name]])
+            return self.go(name, self.keys[name])
         if opened:
             return
         keys = list(self.rest)
         now = self.win.navigation.current_key()
         self.menu = Menu(self, [(self.rest[key] + (' ·有更新' if key in self.marked else ''), None) for key in keys],
                          keys.index(now) if now in keys else -1,
-                         lambda i: self.win.switch_to(self.win._pages[keys[i]]), side=True)
+                         lambda i: self.go('更多', keys[i]), side=True)
         self.menu.destroyed.connect(self.forget)
         self.menu.popup()
+
+    def go(self, name, key):
+        """亮块马上走；换页要给两页拍照，跟在后面一小段一小段做。路上再点就改去新点的那一页。"""
+        clock.drop(self.going)
+        page = self.win._pages.get(key)
+        if page is None:
+            return self.sync()
+        if not animations() or clock.still:
+            if hasattr(page, 'is_built') and not page.is_built():
+                page.page()  # 框架对首次显示的空页会等导航动画结束才搭
+            return self.win.switch_to(page)
+        self.now = name
+        self.follow()
+        self.going = self.leave(key, page)
+        clock.work(self.going)
+
+    def leave(self, key, page):
+        stack = self.win.stack
+        if self.win._pages.get(key) is not page:
+            return self.sync()
+        if hasattr(page, 'is_built') and not page.is_built():  # 还没备好：旧的一页留着，搭好了再换，不露空底
+            page.page()
+            yield
+        before = stack.currentWidget()
+        old = (yield from last(stack)) if page is not before else None
+        if self.win._pages.get(key) is not page or stack.currentWidget() is not before:
+            return self.sync()
+        stack.leaving = old
+        try:
+            self.win.switch_to(page)
+        finally:
+            stack.leaving = None
+
+    def way(self, before, after):
+        """从一页到另一页是往下走（1）还是往上走（-1）。"""
+        a, b = (next((n for n, key in self.keys.items() if page and key == page.objectName()), '更多')
+                for page in (before, after))
+        return 1 if a not in self.names or b not in self.names or self.names.index(b) >= self.names.index(a) else -1
 
     def forget(self, *_):
         self.menu = None
@@ -399,9 +452,10 @@ class Looks(Menu):
 class Cover(QWidget):
     """换颜色时盖在最上面：旧画面上开一个圆，新画面从里面铺开。"""
 
-    def __init__(self, win, before, after, at):
+    def __init__(self, win, before, after, at, previous):
         super().__init__(win)
         self.win, self.before, self.after, self.at = win, before, after, at
+        self.previous = previous
         self.reach = hypot(max(at.x(), win.width() - at.x()), max(at.y(), win.height() - at.y())) + 4
         self.s = Spring(0, (.45, 1.), .002, [self.step])
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -412,7 +466,7 @@ class Cover(QWidget):
         self.s.aim(1)
 
     def step(self):
-        self.stop() if self.s.x > .996 else self.update()
+        self.update() if self.s in clock.moving else self.stop()
 
     def stop(self):
         if self.win.cover is self:
@@ -432,17 +486,37 @@ class Cover(QWidget):
             p.drawPixmap(0, 0, self.after)
 
 
-def repaint(win, name, night, at, menu=None):
-    """换成四套里的一套，从点的地方铺开。途中再点，就从当时的画面接着来。"""
-    show = animations() and win.isVisible()
+def spread(win, change, at):
+    """换颜色，从点的地方铺开。途中再点，就从当时的画面接着来。"""
+    from ok.ui.qt.kit.tabs import TabStrip
+    show = animations() and win.isVisible() and not clock.still
+    previous, cover = style.current(), getattr(win, 'cover', None)
     before = win.grab() if show else None
-    if win.cover is not None:
-        win.cover.stop()
-    style.choose(name, night)
-    if menu is not None:
-        menu.again()
+    change()
     if show:
-        win.cover = Cover(win, before, win.grab(), QPointF(at))
+        for strip in win.findChildren(TabStrip):
+            slide = strip._indicator
+            if isinstance(slide, Slide) and slide.is_animating():
+                slide.a.jump(slide.a.to)
+                slide.b.jump(slide.b.to)
+        if cover and cover.previous == style.current():
+            cover.previous = previous
+            cover.s.aim(1 - cover.s.to)
+            return
+    if cover:
+        cover.stop()
+    if show:
+        win.cover = Cover(win, before, win.grab(), QPointF(at), previous)
+
+
+def repaint(win, name, night, at, menu=None):
+    """换成四套里的一套。"""
+    def change():
+        style.choose(name, night)
+        if menu is not None:
+            menu.again()
+
+    spread(win, change, at)
 
 
 class LookButton(QAbstractButton):
@@ -707,6 +781,7 @@ def window_button(button, _event):
 def dress(win):
     """题头、导航和底都换成新的。中途出错由调用者 undress。"""
     win.cover = None
+    win.stack.old_policy = win.stack.sizePolicy()
     win.stack.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
     nav, body = win.navigation, win.body.layout()
     pages = body.itemAt(body.count() - 1).layout()
@@ -738,15 +813,13 @@ def dress(win):
         elif kind == QEvent.Paint:
             with QPainter(win) as p:
                 p.setRenderHints(SMOOTH)
-                p.setCompositionMode(QPainter.CompositionMode_Source)
-                p.fillRect(win.rect(), tone('window'))
-                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                ground.draw(p)
+                ground.draw(p)  # 整张不透明，不用先铺底色
                 win.capsules.draw(p)
             return True
 
     win.look_eye = watch(win, paint)
-    win.stack.currentChanged.connect(lambda _: ground.turn())
+    ground.connection = win.stack.currentChanged.connect(ground.turn)
+    restore(win, lambda: win.stack.currentChanged.disconnect(ground.connection))
     turned(win)
     ground.turn()
     trial = QPixmap(8, 8)  # 先画一遍，画不出来就当作没接上
@@ -755,14 +828,46 @@ def dress(win):
     dock.grab()
 
 
+def started(win):
+    """等框架做完启动准备，再开始数空闲时间。"""
+    from src.look.ahead import Ahead
+    win.ahead = Ahead(win, shots)
+
+
+def stop_turns(win):
+    stack = win.stack
+    if hasattr(win, 'ahead'):
+        win.__dict__.pop('ahead').stop()
+    if hasattr(win, 'dock'):
+        clock.drop(win.dock.going)
+    if getattr(stack, 'flow', None) is not None:
+        stack.flow.stop()
+    for name in ('flow', 'leaving', 'way'):
+        stack.__dict__.pop(name, None)
+    if hasattr(stack, 'old_policy'):
+        stack.setSizePolicy(stack.__dict__.pop('old_policy'))
+    if getattr(win, 'cover', None) is not None:
+        win.cover.stop()
+    if hasattr(win, 'ground'):
+        ground = win.ground
+        ground.wait.stop()
+        clock.moving.pop(ground.wide, None)
+        if hasattr(ground, 'connection'):
+            stack.currentChanged.disconnect(ground.connection)
+
+
 def undress(win):
     """换回框架原来的题头、运行条和导航。"""
     from ok.ui.qt.kit.theme import set_style_property
     from ok.ui.qt.kit.window import TitleBar
     from ok.ui.qt.shell.run_bar import RunBar
     from ok.ui.qt.kit.feedback import set_toast_anchor
+    for layer in (getattr(win, 'cover', None), getattr(win.stack, 'flow', None)):
+        if layer:
+            layer.stop()
     if hasattr(win, 'look_eye'):
         win.removeEventFilter(win.look_eye)
+    stop_turns(win)
     for name in ('look_paint', 'ground', 'cover', 'capsules'):
         win.__dict__.pop(name, None)
     for twin in win.findChildren(popups.Twin):
@@ -804,11 +909,15 @@ def turned(win):
     if not hasattr(win, 'dock'):
         return
     win.dock.sync()
+    flow = getattr(win.stack, 'flow', None)
+    if flow is not None and flow.page is not win.stack.currentWidget():
+        flow.stop()
+    if hasattr(win, 'ahead'):
+        win.ahead.sync()
     page = win.stack.currentWidget()
     if page is not None and not hasattr(page, 'desk'):
         for area in page.findChildren(QAbstractScrollArea):
             if not area.property('scrollHint'):
-                area.setProperty('scrollHint', True)
                 scroll_hint(area)
 
 
@@ -817,6 +926,8 @@ def scroll_hint(area):
     from ok.ui.qt.kit.theme import set_style_property
     timer = QTimer(area, singleShot=True, interval=650)
     bars = area.verticalScrollBar(), area.horizontalScrollBar()
+    before = [bar.property('active') for bar in bars]
+    area.setProperty('scrollHint', True)
 
     def update():
         on = area.underMouse() or timer.isActive()
@@ -832,18 +943,50 @@ def scroll_hint(area):
     timer.timeout.connect(update)
     for bar in bars:
         bar.valueChanged.connect(scroll)
-    watch(area, lambda _, e: update() if e.type() in (QEvent.Enter, QEvent.Leave) else None)
+    eye = watch(area, lambda _, e: update() if e.type() in (QEvent.Enter, QEvent.Leave) else None)
+
+    def undo():
+        timer.stop()
+        timer.deleteLater()
+        area.removeEventFilter(eye)
+        area.setProperty('scrollHint', None)
+        for bar, value in zip(bars, before):
+            bar.valueChanged.disconnect(scroll)
+            set_style_property(bar, 'active', value)
+
+    restore(area, undo)
 
 
 # ---- 换页 ----
 
-def shot(widget):
-    ratio = widget.devicePixelRatioF()
+def shots(widget):
+    """给一页拍照，透明底。大的分几条拍，每条之前停一下。高度取 4 的倍数，放大 125%～200% 都落在整像素上。"""
+    ratio, w, h = widget.devicePixelRatioF(), widget.width(), widget.height()
     image = QPixmap(widget.size() * ratio)
     image.setDevicePixelRatio(ratio)
     image.fill(Qt.transparent)
-    widget.render(image, QPoint(), QRegion(), QWidget.DrawChildren)
+    tall = max(4, int(600_000 / ratio ** 2 / max(w, 1)) // 4 * 4)
+    for top in range(0, h, tall):
+        yield
+        widget.render(image, QPoint(0, top), QRegion(0, top, w, tall), QWidget.DrawChildren)
     return image
+
+
+def last(stack):
+    """换页之前最后的样子。还在换就用换到一半的画面。"""
+    flow, page = getattr(stack, 'flow', None), stack.currentWidget()
+    if flow is not None:
+        return flow.grab()
+    return (yield from shots(page)) if page else None
+
+
+def at_once(job):
+    """不分段，一次做完。"""
+    while True:
+        try:
+            next(job)
+        except StopIteration as done:
+            return done.value
 
 
 class Flow(QWidget):
@@ -851,7 +994,8 @@ class Flow(QWidget):
 
     def __init__(self, stack, old, way):
         super().__init__(stack)
-        self.stack, self.old, self.way, self.new = stack, old, way, shot(stack.currentWidget())
+        self.page = stack.currentWidget()
+        self.stack, self.old, self.way, self.new = stack, old, way, None
         self.s, self.gone = Spring(0, PAGE, .002, [self.step]), Spring(1, OUT, .01, [self.update])
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -859,12 +1003,18 @@ class Flow(QWidget):
         self.show()
         self.raise_()
         self.gone.aim(0)
+        self.job = self.fill()
+        clock.work(self.job)
+
+    def fill(self):
+        self.new = yield from shots(self.stack.currentWidget())
         self.s.aim(1)
 
     def step(self):
         self.stop() if self.s.x == 1 and not self.s.v else self.update()
 
     def stop(self):
+        clock.drop(self.job)
         for spring in (self.s, self.gone):
             clock.moving.pop(spring, None)
             spring.heard = []
@@ -885,8 +1035,9 @@ class Flow(QWidget):
             if self.old is not None and self.gone.x > .01:
                 p.setOpacity(cut(self.gone.x))
                 p.drawPixmap(QPointF(0, -10 * self.way * (1 - self.gone.x)), self.old)
-            p.setOpacity(cut(x * 1.25))
-            p.drawPixmap(QPointF(0, 18 * self.way * (1 - x)), self.new)
+            if self.new is not None:
+                p.setOpacity(cut(x * 1.25))
+                p.drawPixmap(QPointF(0, 18 * self.way * (1 - x)), self.new)
 
 
 def main_stack(stack):
@@ -896,9 +1047,10 @@ def main_stack(stack):
 
 def set_index(original):
     def run(stack, index):
-        if main_stack(stack) and stack.isVisible() and index != stack.currentIndex() and animations():
-            flow, page = getattr(stack, 'flow', None), stack.currentWidget()
-            stack.leaving = flow.grab() if flow else shot(page) if page else None
+        if main_stack(stack) and stack.isVisible() and index != stack.currentIndex() and not clock.still and animations():
+            stack.way = stack.window().dock.way(stack.currentWidget(), stack.widget(index))
+            if getattr(stack, 'leaving', None) is None:
+                stack.leaving = at_once(last(stack))
         original(stack, index)
     return run
 
@@ -908,13 +1060,9 @@ def enter(original):
         if not main_stack(stack):
             return original(stack, sign)
         page, old, stack.leaving = stack.currentWidget(), getattr(stack, 'leaving', None), None
-        if page is None or not stack.isVisible() or page.property('skip_transition') or not animations():
+        if page is None or not stack.isVisible() or page.property('skip_transition') or not animations() or clock.still:
             return
-        names, keys = stack.window().dock.names, stack.window().dock.keys
-        now = next((n for n, key in keys.items() if key == page.objectName()), '更多')
-        before = stack.window().dock.now
-        way = 1 if before not in names or now not in names or names.index(now) >= names.index(before) else -1
-        stack.flow = Flow(stack, old, way)
+        stack.flow = Flow(stack, old, getattr(stack, 'way', 1))
     return run
 
 
@@ -962,10 +1110,11 @@ class Slide:
     def rect(self):
         return None
 
-    def draw(self):
+    def mark(self):
+        """亮块现在在哪。"""
         item = self.target
         if item is None or not item.isVisibleTo(self.host):
-            return
+            return None
         box = item.geometry()
         if not self.is_animating():
             for spring, x in ((self.a, box.left()), (self.b, box.right() + 1)):
@@ -973,7 +1122,12 @@ class Slide:
         elif self.b.to != box.right() + 1 or self.a.to != box.left():
             self.a.aim(box.left())
             self.b.aim(box.right() + 1)
-        mark = QRectF(self.a.x, box.top(), max(4., self.b.x - self.a.x), box.height())
+        return QRectF(self.a.x, box.top(), max(4., self.b.x - self.a.x), box.height())
+
+    def draw(self):
+        mark = self.mark()
+        if mark is None:
+            return
         with QPainter(self.host) as p:
             p.setRenderHints(SMOOTH)
             r = min(mark.width(), mark.height()) / 2
@@ -983,7 +1137,17 @@ class Slide:
 
 def segments(strip):
     if strip._look == 'pill':
+        original = strip._indicator
         strip._indicator = Slide(strip)
+
+        def undo():
+            slide = strip._indicator
+            clock.moving.pop(slide.a, None)
+            clock.moving.pop(slide.b, None)
+            strip._indicator = original
+            original.set_item(slide.item(), animate=False)
+
+        restore(strip, undo)
 
 
 def strip_paint(original):
@@ -994,12 +1158,33 @@ def strip_paint(original):
     return paint
 
 
+def tab_text(original):
+    """分段里的字：亮块盖到哪，哪里才换颜色，不会字先变了亮块还没到。"""
+    def paint(label, event):
+        strip = label.parentWidget().parentWidget()
+        slide = getattr(strip, '_indicator', None)
+        mark = slide.mark() if isinstance(slide, Slide) else None
+        if mark is None:
+            return original(label, event)
+        rect = QRectF(label.rect())
+        lit, dim = glass.shape(mark.translated(-label.mapTo(strip, QPoint())), min(mark.width(), mark.height()) / 2), QPainterPath()
+        dim.addRect(rect)
+        with QPainter(label) as p:
+            p.setRenderHints(SMOOTH)
+            for path, color, weight in ((dim.subtracted(lit), 'text_secondary', 400), (lit, 'ink', 600)):
+                p.setClipPath(path)
+                p.setFont(font(13, weight))
+                p.setPen(tone(color))
+                p.drawText(rect, CENTER, label.text())
+    return paint
+
+
 def switch_paint(button, _event):
     s = button.__dict__.get('slide')
     if s is None:
         s = button.slide = Spring(button.isChecked(), (.32, .74), heard=[button.update])
-    if s.to != button.isChecked() and s not in clock.moving:
-        s.x = s.to = float(button.isChecked())
+    if s.to != button.isChecked():
+        s.aim(button.isChecked())  # 不发信号改的（例如重置），也滑过去
     with QPainter(button) as p:
         p.setRenderHints(SMOOTH)
         p.setOpacity(1 if button.isEnabled() else .45)
@@ -1071,6 +1256,7 @@ def placeholder(parent, name, text):
 
 
 def logs(page):
+    margins, width = page.layout().contentsMargins(), page.level_combo.width()
     page.layout().setContentsMargins(28, 22, 28, 22)
     page.level_combo.setFixedWidth(124)
     empty = placeholder(page.view.viewport(), 'log', '运行助手后，日志会显示在这里。')
@@ -1079,12 +1265,32 @@ def logs(page):
         for widget in empty:
             widget.setVisible(page.view.document().isEmpty() and not page.is_filtered())
 
+    def undo():
+        page.view.textChanged.disconnect(refresh)
+        page.layout().setContentsMargins(margins)
+        page.level_combo.setFixedWidth(width)
+        for widget in empty:
+            widget.hide()
+            widget.deleteLater()
+
+    restore(page, undo)
     page.view.textChanged.connect(refresh)
     refresh()
 
 
 def diagnosis(page):
     view = page.view
+    width, text = view.minimumWidth(), view.placeholder
+
+    def undo():
+        view.setMinimumWidth(width)
+        view.placeholder = text
+        for widget in page.empty:
+            widget.hide()
+            widget.deleteLater()
+        del page.empty
+
+    restore(page, undo)
     view.setMinimumWidth(200)
     page.empty = placeholder(view, 'poster', view.placeholder)
     view.placeholder = ''
@@ -1104,6 +1310,7 @@ def screenshot(original):
 
 def notification(page):
     if page.section.title_label.text() == 'Notification':
+        restore(page, lambda: page.section.title_label.setText('Notification'))
         page.section.title_label.setText('通知')
 
 
@@ -1118,11 +1325,13 @@ def appearance(page):
         tabs.add_tab(name, text)
     tabs.set_current(glass.state['set'])
     if isinstance(row, SettingRow):
+        title, description = row.title_label.text(), row.description_label.text()
         row.title_label.setText('背景')
         row.description_label.setText('纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。')
         row.set_control(tabs)
     else:
-        page.theme_tabs.parentWidget().parentWidget().parentWidget().add_row(
+        group = page.theme_tabs.parentWidget().parentWidget().parentWidget()
+        added = group.add_row(
             SettingRow('背景', '纯色是纯黑或纯白，渐变是夜空和晴空。右上角的「外观」也能换。', tabs, control_width=360))
     page.base_tabs = tabs
 
@@ -1136,6 +1345,22 @@ def appearance(page):
         tabs.set_current(glass.state['set'])
         page.theme_tabs.set_current(cfg.theme_mode)
 
+    def undo():
+        theme.changed.disconnect(follow)
+        tabs.current_changed.disconnect(pick)
+        if isinstance(row, SettingRow):
+            row.title_label.setText(title)
+            row.description_label.setText(description)
+            row.set_control(old)
+            old.show()
+            tabs.deleteLater()
+        else:
+            group.rows.remove(added)
+            added.hide()
+            added.deleteLater()
+        del page.base_tabs
+
+    restore(page, undo)
     tabs.current_changed.connect(pick)
     theme.changed.connect(follow)
 
@@ -1164,6 +1389,15 @@ def file_updates(page):
         if args and page.isVisible():
             page.poll() if log else page.refresh()
 
+    def undo():
+        files = page.files
+        del page.files
+        files.blockSignals(True)
+        files.deleteLater()
+        if page.isVisible():
+            page.timer.start()
+
+    restore(page, undo)
     page.files.fileChanged.connect(changed)
     page.files.directoryChanged.connect(changed)
     changed()
@@ -1174,9 +1408,11 @@ def patches():
     from ok.ui.qt.debug.diagnosis_page import DiagnosisPage, ScreenshotView
     from ok.ui.qt.kit.buttons import Button
     from ok.ui.qt.kit.inputs import ComboBox
+    from ok.ui.qt.MainWindow import MainWindow
+    from ok.ui.qt.kit.labels import Label
     from ok.ui.qt.kit.motion import AnimatedStackedWidget
     from ok.ui.qt.kit.switch import Switch
-    from ok.ui.qt.kit.tabs import TabStrip
+    from ok.ui.qt.kit.tabs import TabStrip, _TabText
     from ok.ui.qt.kit.window import ContentLayer, WindowButton
     from ok.ui.qt.settings.GlobalConfigTab import GlobalConfigTab
     from ok.ui.qt.settings.settings_page import SettingsPage
@@ -1192,6 +1428,7 @@ def patches():
         (Switch, 'paintEvent', lambda _: switch_paint),
         (Switch, '_animate', lambda _: switch_slide),
         (TabStrip, 'paintEvent', strip_paint),
+        (_TabText, 'paintEvent', tab_text),
         (Button, 'paintEvent', button_paint),
         (ComboBox, 'showPopup', popup),
         (ScreenshotView, 'paintEvent', screenshot)]
@@ -1199,8 +1436,7 @@ def patches():
         (RunBar, 'refresh', status), (TabStrip, '__init__', segments), (Button, '__init__', button_ink),
         (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
         (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),
+        (MainWindow, '_start_background_checks', started),
+        (Label, '__init__', lambda _: clock.breathe()),
         (LogPage, 'showEvent', file_updates), (DiagnosisPage, 'showEvent', file_updates)]
-    from src.look import settings
-    more, later = settings.patches()
-    more_change, more_after = popups.patches()
-    return change + more + more_change, after + later + more_after
+    return change, after

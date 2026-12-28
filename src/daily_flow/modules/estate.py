@@ -1,8 +1,8 @@
 """城市地产自动适配器：复用 EstateRun、EstateSession 和现有 LiveInput。"""
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import (
@@ -10,7 +10,7 @@ from src.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
@@ -32,7 +32,7 @@ class _ReturnResume:
 
 
 def _read_estate(task, frame, threshold):
-    from src.tasks.EstateTask import read_estate
+    from src.estate_reader import read_estate  # OK 模板依赖仅在实读画面时加载
     return read_estate(task, frame, threshold)
 
 
@@ -47,13 +47,24 @@ class EstateModule:
         self._resume = None
 
     @staticmethod
+    def pending_exit_page(frame, task):
+        # 协助总览也有城市地产标题。只认地产和城中动向，不从遮挡或冲突的画面返回。
+        from src.daily_flow.modules import estate_assist_ui
+        from src.estate_run import PAGE_CONFIRMED, rejection
+        if estate_assist_ui.page(frame, task):
+            return None
+        view, _, logs = _read_estate(task, frame, .75)
+        if rejection(logs) in PAGE_CONFIRMED:
+            return ESTATE
+        return view.page if view.page in (ESTATE, CITY) else None
+
+    @staticmethod
     def _next_image(task, driver):
         gate = FrameGate()
 
         def next_image():
             driver.check()
-            frame = task.next_frame()
-            frame = gate.accept(frame, task.executor, client_size=driver.size)
+            frame = read_frame(gate, task, driver, lambda: check_task_runtime(task))
             from src.resolution import supported_size
             if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
                     or task.executor.method.hwnd_window is not driver.hwnd_window
@@ -130,7 +141,14 @@ class EstateModule:
     @staticmethod
     def _record(task, flow):
         # 脱敏诊断：阶段、拒绝分类和帧数，不含整帧、OCR 原文或个人信息。
-        text = getattr(flow, 'diagnosis', lambda: '')()
+        # 仅在进入后续核验失败时屏蔽入页阶段遗留拒绝，避免误导排查（#400）。
+        diag = getattr(flow, 'diagnosis', None)
+        if diag is None:
+            return
+        try:
+            text = diag(current_only=bool(getattr(flow, 'pending', None)))
+        except TypeError:
+            text = diag()
         if text:
             task.info_set('地产识别诊断', text)
             task.log_info('城市地产识别诊断：' + text)
@@ -141,7 +159,14 @@ class EstateModule:
             note = cycle.error or '存在未核验提交，停止领取，不重试。'
         elif cycle.error:
             status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.FAILED
-            diagnosis = getattr(flow, 'diagnosis', lambda: '')()
+            diag = getattr(flow, 'diagnosis', None)
+            if diag is None:
+                diagnosis = ''
+            else:
+                try:
+                    diagnosis = diag(current_only=True)
+                except TypeError:
+                    diagnosis = diag()
             note = cycle.error + ('；' + diagnosis if diagnosis else '')
         elif not flow.home:
             status = ModuleStatus.NOT_RETURNED
@@ -169,6 +194,7 @@ class EstateModule:
             actions=cycle.actions,
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
+            navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
             note=note,
         )
 
@@ -196,6 +222,7 @@ class EstateModule:
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
+                    navigation_only=True,
                     note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
                 )
             # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。

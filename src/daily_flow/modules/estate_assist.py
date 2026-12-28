@@ -5,14 +5,15 @@
 领取、「一键协助」和「开始协助」点之前先留待核验记录，都只点一次。看到报告、在总览看到这两个人在那里计时才销掉；
 没看到就留着，不再点。从不点「召回」。状态认不出、画面对不上、按钮上多出别的字（可能要花东西）时都不点，写进结果。
 其他点击不留记录，光标落稳以后都再看一张新画面，变了就不按：没有完成的时才能点图标打开总览，正好完成了就回到领取。"""
-from time import monotonic
 from types import SimpleNamespace
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import estate_assist_ui as ui
 from src.daily_flow.modules.gift import same
+from src.daily_flow.modules.reward_types import UnstableEvidence
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import PAGE_CONFIRMED, button, rejection
@@ -57,19 +58,21 @@ class EstateAssistRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def wait(self, check, seconds, missing=None):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。"""
         end, previous, seen = monotonic() + seconds, None, 0
         while seen < 2 or monotonic() < end:
             value, seen = check(self.frame()), seen + 1
+            if self.gate.resumed:
+                previous, seen = None, 1
             if value and previous and same(value, previous):
                 return value
             previous = value
             self.task.sleep(.15)
         if missing:
-            raise RuntimeError(missing)
+            raise UnstableEvidence(missing)
         return None
 
     def act(self, action, still, check, missing, *, seconds=12.):
@@ -83,7 +86,7 @@ class EstateAssistRun:
                 return value
             if self.wait(still, .5):
                 action(still)
-        raise RuntimeError(missing)
+        raise UnstableEvidence(missing)
 
     def click(self, name, point, still):
         """不留记录的点击。光标落稳以后、按下之前再看一张新画面，still 不成立就不按。"""
@@ -123,10 +126,10 @@ class EstateAssistRun:
     # ---- 走到地产页，和退回大世界 ----
     def look(self, frame):
         """(现在在哪一页, 读到的文字)，认不出时页面为 None。大世界到地产页沿用城市地产的识别。"""
-        from src.tasks.EstateTask import read_estate  # 依赖 OK，运行时才导入
         page = ui.page(frame, self.task)  # 协助总览上方也写着「城市地产」，先认它
         if page:
             return page, ()
+        from src.estate_reader import read_estate  # 依赖 OK，运行时才导入
         view, boxes, logs = read_estate(self.task, frame, .75)
         if rejection(logs) in PAGE_CONFIRMED:
             return ESTATE, boxes
@@ -210,8 +213,10 @@ class EstateAssistRun:
             return view if view and all(ui.running(view, row) for row in done) else None
 
         def receipt():
-            self.wait(self.settled, 15, missing)
-            self.open_overview()
+            # 两种落点都核对原报告里的每支队伍；总览满额本身不是回执。
+            back = lambda frame: self.at(ui.OVERVIEW)(frame) or self.settled(frame) and ESTATE
+            if self.wait(back, 15, missing) == ESTATE:
+                self.open_overview()
             return self.wait(counting, 10, missing)
         view = self.submit('assist_again', ui.REPORT, '原来的人接着去协助', ui.AGAIN, ready, receipt)
         self.claimed += '，原来的人接着去了'
@@ -342,7 +347,9 @@ class EstateAssistModule:
             why = str(error).rstrip('。')
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，已保留待核验记录')
-            return result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
+            failed = result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
+            failed.navigation_only = not run.actions and isinstance(error, UnstableEvidence)
+            return failed
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:

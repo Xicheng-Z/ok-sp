@@ -76,6 +76,7 @@ class GameStartTests(unittest.TestCase):
         self.assertIn('启动器', self.start(proc))
         self.assertFalse(self.sent)
 
+    @patch.dict(sys.modules, {'winreg': None})
     def test_missing_global_launcher_does_not_fall_back_to_taptap(self):
         self.install()
         root = self.desktop / 'SilverPalaceLauncherGlobal'

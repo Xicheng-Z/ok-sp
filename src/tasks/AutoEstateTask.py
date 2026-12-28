@@ -1,6 +1,5 @@
-from time import monotonic
-
 from ok import og
+from src.daily_flow.reconnect import monotonic
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 import psutil
@@ -8,12 +7,12 @@ import pywintypes
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.estate_runner import run_estate_cycle
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.estate_local import LocalInput, guard
 from src.estate_live import integrity
+from src.estate_reader import read_estate
 from src.estate_run import EstateRun
-from src.tasks.EstateTask import read_estate
 
 
 class AutoEstateTask(BaseSPTask):
@@ -54,11 +53,10 @@ class AutoEstateTask(BaseSPTask):
                     def next_image():
                         if self.live:
                             driver.check()
+                            frame = read_frame(gate, self, driver, lease.assert_valid)
                         else:
                             guard(driver.target)
-                        frame = self.next_frame()
-                        frame = gate.accept(frame, self.executor,
-                                            client_size=driver.size if self.live else (1920, 1080))
+                            frame = gate.accept(self.next_frame(), self.executor, client_size=(1920, 1080))
                         from src.resolution import supported_size
                         if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size if self.live else (1920,1080))
                                 or self.executor.method.hwnd_window is not driver.hwnd_window

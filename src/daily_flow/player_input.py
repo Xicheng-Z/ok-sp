@@ -5,6 +5,28 @@ import time
 from collections import deque
 
 
+def f10_down():
+    """读取实时辅助的急停键，只认当前按住的状态。"""
+    import win32api
+    return bool(win32api.GetAsyncKeyState(0x79) & 0x8000)
+
+
+def remember_f10(task, started):
+    """任务运行中按下过 F10：记下是哪一轮，短按也不漏。Ctrl、Alt、Win 组合键是别的软件的，不记。
+    Shift 不排除：助手冲刺、闪避时自己就按着它。"""
+    import win32api
+    import win32con
+    if not any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
+               (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_LWIN, win32con.VK_RWIN)):
+        task._f10_run = started
+
+
+def take_f10(task):
+    """这一轮有没有按过 F10。OK 每轮重新赋值 start_time，用它分清是不是同一轮；记录只取一次。"""
+    pressed = vars(task).pop('_f10_run', None) if task is not None else None
+    return pressed is not None and pressed is task.start_time
+
+
 class _LastInput(ctypes.Structure):
     _fields_ = [('cbSize', ctypes.c_uint), ('dwTime', ctypes.c_uint)]
 
@@ -60,6 +82,7 @@ class PlayerInput:
 
     def __init__(self):
         self._touched = False
+        self.any_input = False  # 设置页连一次轻触也要让开，战斗仍按持续操作判断
         self.clicked = False
         self.held = {}
         self.taps = deque(maxlen=self.TAPS)
@@ -73,11 +96,13 @@ class PlayerInput:
         if not item.header.device:
             return
         if item.header.type == 1:
+            self.any_input = True
             key = item.data.keyboard
             if key.key not in self.IGNORED:
                 self._press(('key', key.key), not key.flags & 1, now)
         elif item.header.type == 0:
             mouse = item.data.mouse
+            self.any_input |= bool(mouse.buttons or mouse.x or mouse.y)
             for button in self.BUTTONS:
                 if mouse.buttons & button:
                     self._press(('mouse', button), True, now)

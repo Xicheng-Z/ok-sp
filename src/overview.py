@@ -15,6 +15,7 @@ from src.daily_flow.journal import (ARCHIVE_DIR_NAME, PendingArchiveError, archi
                                     KEPT, blocking_records, classify_block, list_pending_records, read_error_text)
 from src.daily_flow.failure import ResultView
 from src.daily_flow.report import record_summary
+from src.daily_flow.roam_topup import advise_from_observation
 
 PENDING_LINK = 'ok-sp:pending-records'
 DETAIL_LINK, COPY_LINK = 'ok-sp:toggle-detail', 'ok-sp:copy-detail'  # #149：展开、复制脱敏详情
@@ -94,6 +95,14 @@ def open_pending_manager(journal=None, lease_manager=None, select=None, clear_se
     return dialog
 
 
+def _open_record(record, journal, lease_manager):
+    manager = open_pending_manager(journal, lease_manager, record.file_name)
+    if manager.confirm_box is None and manager.selected() not in (None, record):
+        manager.clear_selection()
+        manager.detail.setText('记录已变化，请在游戏内重新核对，再选择要处理的记录。')
+    return manager
+
+
 def _forget_manager(_result=None):
     global _manager
     _manager = None
@@ -146,10 +155,10 @@ class PendingWatch(QObject):
         QTimer.singleShot(0, self.check)
 
     def lease_busy(self) -> bool:
-        from src.daily_flow.actions import default_lease_manager
+        from src.daily_flow.window_lease import default_lease_manager
         manager = self.lease_manager or default_lease_manager()
         # 只读查看，不去取租约，避免恰好与任务启动争抢。
-        return getattr(manager, '_owner', None) is not None
+        return manager.held
 
     def check(self):
         if self.lease_busy():
@@ -193,6 +202,17 @@ class PendingWatch(QObject):
 
 def _tone(record):
     return 'warning' if record.archivable else 'danger'
+
+
+def _instructions(record):
+    if record.archivable:
+        return '核对方法', record.check_hint()
+    reason = record.refusal
+    if record.unreadable:
+        reason += '请检查 configs 的读取权限，解除文件占用后刷新。'
+    elif record.status == '记录格式异常' and '维护者' not in reason:
+        reason += '请保留原记录并联系维护者。'
+    return '不能归档', reason
 
 
 def _source(record):
@@ -336,7 +356,7 @@ class PendingRecordsDialog(QDialog):
         self.refresh()
 
     def refresh(self):
-        """重读记录。按文件名保留原来选中的那一笔；它已不在（例如刚归档）或首次打开时不选任何一笔，
+        """重读记录。只保留内容未变的原选择；它已不在（例如刚归档）或首次打开时不选任何一笔，
         不自动落到下一笔上（PR #153 复核）。读取失败时不显示任何可归档项，也不说成「没有记录」。"""
         previous = self.selected()
         self.records, self.read_error = _status(self.journal)
@@ -353,7 +373,7 @@ class PendingRecordsDialog(QDialog):
                 item.setSizeHint(QSize(0, 44))
                 self.list.addItem(item)
             rows = [row for row, record in enumerate(self.records)
-                    if previous is not None and record.file_name == previous.file_name]
+                    if record == previous]
             self.pick(rows[0] if rows else -1)
         finally:
             self.list.blockSignals(False)
@@ -405,9 +425,7 @@ class PendingRecordsDialog(QDialog):
                                                     if self.records else '当前没有待核验记录。'))
             return
         lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
-                 '核对方法：' + record.check_hint()]
-        if not record.archivable:
-            lines.append('不能归档：' + record.refusal)
+                 '：'.join(_instructions(record))]
         self.detail.setText('\n'.join(lines))
 
     def ask_confirm(self, record) -> bool:
@@ -495,9 +513,7 @@ class BlockedPrompt(PopupWindow):
         self.add_state('danger' if error or unreadable else 'warning', f'{task or "任务"}已停止。', reason)
         rows = []
         if self.target is not None:
-            rows = [_row('影响', self.target.scope), _row('核对方法', self.target.check_hint())]
-            if not self.target.archivable:
-                rows.append(_row('不能归档', self.target.refusal))
+            rows = [_row('影响', self.target.scope), _row(*_instructions(self.target))]
         if result is not None:
             rows.append(self._result_row(result))
         if rows:
@@ -560,13 +576,13 @@ class BlockedPrompt(PopupWindow):
     def view_details(self):
         if self.target is None:
             return open_pending_manager(self.journal, self.lease_manager, clear_selection=True)
-        return open_pending_manager(self.journal, self.lease_manager, self.target.file_name)
+        return _open_record(self.target, self.journal, self.lease_manager)
 
     def archive_target(self):
         target = self.target
         if target is None or not target.archivable:
             return False
-        manager = open_pending_manager(self.journal, self.lease_manager, target.file_name)
+        manager = self.view_details()
         if manager.confirm_box is not None:
             self.warn('详情窗口正在确认另一笔，请先完成或取消。记录保持原样。')
             return False
@@ -752,7 +768,9 @@ class Overview(QTextEdit):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                      | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
+        self._linked_records = {}
         self.pending_journal = None  # 测试用；默认读取 configs 下的记录
+        self.resume_store = None     # 测试用；默认只读检查 configs/daily-resume.json（无文件时不展示）
         self._result, self._expanded, self._copied = None, False, False
 
     def mouseReleaseEvent(self, event):
@@ -798,6 +816,19 @@ class Overview(QTextEdit):
             lines.append('<p>' + escape(result.detail).replace('\n', '<br>') + '</p>')
         return lines
 
+    def _resume_preview_html(self) -> str:
+        """结果页只读断点恢复预览（#376）：无断点文件时不显示，存在时只读展示且绝不自动开跑。"""
+        from src.daily_flow.daily_resume import CheckpointStore, DEFAULT_CHECKPOINT_PATH
+        from src.daily_resume_dialog import format_resume_html, inspect_resume, journal_for
+
+        store = self.resume_store or CheckpointStore(DEFAULT_CHECKPOINT_PATH)
+        if not store.exists():
+            return ''
+        journal = self.pending_journal if self.pending_journal is not None else journal_for(store.path)
+        model = inspect_resume(store, journal=journal)
+        html = format_resume_html(model)
+        return '<hr>' + html if html else ''
+
     def _pending_entry(self):
         return (f'<p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
                 '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
@@ -805,17 +836,36 @@ class Overview(QTextEdit):
     def _record_link(self, name):
         """首行所指那一笔记录的直达链接；已不在列表里时不给。"""
         records, _ = _status(self.pending_journal)
-        return [f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">{escape(record.short_reason)}</a></p>'
-                for record in records if name and record.file_name == name]
+        for record in records:
+            if record.file_name == name:
+                self._linked_records[name] = record
+                return [f'<p><a href="{PENDING_LINK}#{escape(name)}">{escape(record.short_reason)}</a></p>']
+        return []
 
     def open_pending_manager(self, journal=None, lease_manager=None, select=None):
+        if select in self._linked_records:
+            return _open_record(self._linked_records[select], journal or self.pending_journal, lease_manager)
         return open_pending_manager(journal or self.pending_journal, lease_manager, select)
 
     def show_observation(self, result):
         self._result, self._expanded, self._copied = result, False, False
         self._show(result)
 
+    def _footprint_advice_html(self, result, *, pending: bool = False) -> str:
+        """在结果展示中附加只读足迹缺口建议（#377）：只复用已有只读数据，不推测未知进度，不启用消费补做。"""
+        advice = advise_from_observation(result, pending=pending)
+        if advice is None:
+            return ''
+        parts = [f'<p><b>足迹缺口建议（只读）</b><br>{escape(advice.summary)}']
+        for line in advice.suggestions:
+            parts.append(f'<br>· {escape(line)}')
+        if advice.note:
+            parts.append(f'<br><small>{escape(advice.note)}</small>')
+        parts.append('</p>')
+        return '<hr>' + ''.join(parts)
+
     def _show(self, result):
+        self._linked_records.clear()
         if isinstance(result, ResultView) and result.page != '一键日常':  # 独立活动（#149）
             lines = [f'<h3>{escape(result.page)}</h3>', *self._head(result), *self._record_link(result.record)]
             if pending_count(self.pending_journal) != 0:
@@ -858,6 +908,9 @@ class Overview(QTextEdit):
                              + (f'<br>{escape(hints[row.name])}' if row.name in hints else '') + '</p>')
             if not_started:
                 lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
+            resume_html = self._resume_preview_html()
+            if resume_html:
+                lines.append(resume_html)
             if isinstance(result, ResultView):
                 names = result.locked_files or (result.record,)
             else:
@@ -869,10 +922,15 @@ class Overview(QTextEdit):
                 for record in records:
                     if record.file_name not in names:
                         continue
+                    self._linked_records[record.file_name] = record
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
                                  f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
-            if (any(row.value == 'uncertain' for row in result.items)
-                    or pending_count(self.pending_journal) != 0):
+            has_pending = (any(row.value == 'uncertain' for row in result.items)
+                           or pending_count(self.pending_journal) != 0)
+            advice_html = self._footprint_advice_html(result, pending=blocked or has_pending)
+            if advice_html:
+                lines.append(advice_html)
+            if has_pending:
                 lines.append('<hr>' + self._pending_entry())
             self.setHtml(''.join(lines))
             return
@@ -898,4 +956,7 @@ class Overview(QTextEdit):
         if result.source == '地产专查':
             footer = '左右两栏用 / 分隔，? 表示缺少读数。已领取仅表示画面核验通过。'
         lines.append('</table><small>' + footer + '</small>')
+        advice_html = self._footprint_advice_html(result, pending=pending_count(self.pending_journal) != 0)
+        if advice_html:
+            lines.append(advice_html)
         self.setHtml(''.join(lines))

@@ -1,14 +1,17 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
+from src.daily_flow.menu import TODO_LOCKED
+from src.daily_flow.reconnect import NetworkTimeout
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
-from src.daily_flow.modules.reward_ui import (
-    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, Profile,
-    NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
-    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, required_features,
+from src.daily_flow.modules.reward_types import (
+    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, LOCKED, OBSERVE_SIGNIN,
+    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, ENTRY, ROAM, UNREAD, FlowError, UnstableEvidence, PRESEND_REJECTED,
+    same_snapshot,
 )
+from src.daily_flow.modules.reward_ui import Profile, NativeReader, NativeRewardDriver, required_features
 
 ROUTES = {
     'signin': ((HOME, ESC, MENU), (MENU, 'events_entry', EVENTS),
@@ -27,15 +30,6 @@ class Counts:
     actions: int = 0
     verified: int = 0
     sequence: int = 0
-
-
-class FlowError(RuntimeError):
-    pass
-
-
-class UnstableEvidence(FlowError):
-    """stable() 用完复核次数仍未取得连续两帧一致的预期页面。文字与 FlowError 相同，
-    只供调用方按类型识别（#89），不改变任何模块的说明。"""
 
 
 class DriverProbe:
@@ -70,14 +64,11 @@ class Progress:
     carried: int = 0            # 同一轮被打断前已核验的领取次数
 
 
-# ActionGateway 在记账和发送前、因复读页面或目标不符而拒绝时的原文。只按原文精确识别，
-# 原文变化时不再重试（偏向停止）。
-PRESEND_REJECTED = '动作前页面或目标变化，本次未发送。'
-
-
 class RewardModule:
     supports_menu = False
+    turns = ()
     resume_pages = frozenset()
+    page_reader = collect = None
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
@@ -133,6 +124,10 @@ class RewardModule:
             return self.profile.permits(self.required_steps)
         return False
 
+    def claim_effect(self, before, key, task, journal, frame):
+        """写进待核记录的预期变化。能在重启后核对同一笔的模块另写明是哪一项、哪一天和哪个账号。"""
+        return '等待界面回执'
+
     def result(self, status, counts, home, note):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
                             counts.actions, counts.verified, home, note)
@@ -167,13 +162,20 @@ class RewardModule:
             check()
             return value
 
-        def stable(predicate, budget=12, same=None, equal=None):
-            # equal 只供漫游回执传入（#106），其余调用仍按快照完全相等。
+        def matches(a, b):
+            # 漫游下一行仍要重新取得完全一致的点位，弹窗只认固定按钮。
+            if not pc or a.page in (ROAM, OVERLAY):
+                return a == b
+            return same_snapshot(a, b)
+
+        def stable(predicate, budget=12, same=None, equal=matches):
             previous = None
             progress.rechecks, progress.budget = 0, budget
             matched = other = on_same = 0
             for attempt in range(budget):
                 view = sample()
+                if isinstance(read, NativeReader) and read.gate.resumed:
+                    previous = None
                 progress.rechecks += 1
                 if pc:
                     task.info_set('当前页面', view.page)
@@ -184,8 +186,7 @@ class RewardModule:
                     previous = None
                 elif predicate(view):
                     matched += 1
-                    if (previous == view if equal is None
-                            else previous is not None and equal(previous, view)):
+                    if previous is not None and equal(previous, view):
                         progress.page = view.page
                         progress.entered |= view.page not in (HOME, MENU, OVERLAY)
                         return view
@@ -195,6 +196,8 @@ class RewardModule:
                     on_same += same is not None and view.page == same
                     previous = None
                 task.sleep(.15)
+            if view.page == UNREAD and not (progress.claims or counts.verified):
+                raise UnstableEvidence(f'{view.payload[0]}页没看清，没有领取')
             if not staged:
                 raise UnstableEvidence('未取得连续一致的页面证据')
             raise UnstableEvidence('预期页面持续出现但读数不稳定' if matched == budget else
@@ -202,11 +205,10 @@ class RewardModule:
                             '预期页面状态变化，与提交前确认不一致' if other and on_same == other else
                             '页面已识别但不是预期页面' if other else '持续未识别页面')
 
-        def send(before, key, *, claim=False, continuation=None):
+        def send(before, key, *, claim=False, continuation=None, closes=(CLOSE,)):
             nonlocal at_home
             check()
-            target = before.target(key)
-            if target is None:
+            if before.target(key) is None:
                 raise FlowError('缺少唯一目标')
             def mark(sent=False):
                 progress.stage, progress.step = self.stage_of(
@@ -216,13 +218,18 @@ class RewardModule:
             if staged:
                 mark()
                 progress.rejected = 0
-            # Compare whole structural snapshot, including page, state and same-frame target.
+            # 发送时只用复读帧里的唯一目标，不沿用上次的坐标。
+            def unchanged(view):
+                return matches(before, view) and view.target(key) is not None
+
             kwargs = {'continuation_token': continuation} if continuation else {}
             retries = self.jitter_retries if staged else 0
+            effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
+                      if claim else '等待界面回执')
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
+                                  before.page, key, effect, timeout=5.0, mutating=claim, closes=closes)
                 seen = []
                 def fresh():
                     current = sample()
@@ -233,7 +240,7 @@ class RewardModule:
                 probe = DriverProbe(driver) if staged else driver
                 try:
                     receipt = gateway.dispatch(plan, lease, driver=probe, observe_fresh=fresh,
-                                               target_ok=lambda view, _: view == before and view.target(key) == target,
+                                               target_ok=lambda view, _: unchanged(view),
                                                driver_managed_pending=False, **kwargs)
                     break
                 except Exception as error:
@@ -250,7 +257,7 @@ class RewardModule:
                     # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
                     unsent = (staged and rejected
                               and len(seen) == 1
-                              and not (seen[0] == before and seen[0].target(key) == target)
+                              and not unchanged(seen[0])
                               and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None
                               and not gateway.journal.has_pending())
                     if not unsent:
@@ -258,11 +265,12 @@ class RewardModule:
                     progress.rejected += 1
                     if attempt == retries:
                         raise FlowError(f'提交前复读与已确认页面不一致 {progress.rejected} 次，未发送') from error
-                # 未发送：重新取得两帧与提交前完全一致的新画面后再提交，不换目标。
-                stable(lambda view: view == before and view.target(key) == target, same=before.page)
-            if claim and staged:
+                # 未发送时重新取两帧，不换目标。
+                stable(unchanged, same=before.page)
+            if claim and (before.page, key) not in self.turns:
                 progress.claims += 1
-                mark(sent=True)
+                if staged:
+                    mark(sent=True)
             counts.actions += 1
             if key == ESC:
                 exited.add(before.page)
@@ -282,10 +290,10 @@ class RewardModule:
             gateway.journal.assert_clear()
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
-                from src.daily_flow.modules.pc_ui import ENTRY
                 current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
-                    v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
-                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
+                    v.page == MENU and (v.target(ENTRY[self.mode]) is not None
+                                        or v.payload == (TODO_LOCKED,))), budget=36)
+                result = run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu, reader=read)
                 if staged and progress.carried:
                     # 同一轮窗口恢复后接着做：保留被打断前已核验的领取，不当作无待领。
                     result.note = f'{result.note}，被打断前已核验领取 {progress.carried} 次'.lstrip('，')
@@ -353,8 +361,16 @@ class RewardModule:
             if staged:
                 # 先固定停止时的阶段，返回过程不覆盖。
                 reason = self.stage_note(progress, error, pending, counts.verified)
+            if isinstance(error, NetworkTimeout):
+                return self.result(status, counts, False, str(error) + ('，领取结果不明，未重试' if pending else ''))
+            navigation_only = (pc and not pending and not getattr(self, '_esc_unsettled', None)
+                               and not (INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop)
+                               and not (progress.claims or progress.carried or counts.verified)
+                               and (isinstance(error, FlowError) or
+                                    type(error) is RuntimeError and str(error) == PRESEND_REJECTED))
             recovered = False
-            if pc and not pending and not at_home and not gateway.expired() and not interrupted:
+            if (pc and not pending and not at_home and not gateway.expired()
+                    and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)
@@ -363,14 +379,15 @@ class RewardModule:
                 except Exception:
                     pass  # 只让有新帧证据的返回放行，不吞掉原来的失败原因。
             pending = pending or gateway.journal.has_pending()
-            return self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
-                               (at_home or recovered) and not pending,
-                               reason
-                               + ('，领取结果不明，未重试' if pending else
-                                  '，已回主界面，可继续下一项' if recovered else
-                                  '，窗口失焦或用户接管，未按 Esc 返回，本项已停止'
-                                  if interrupted and INTERRUPTIONS.hard_stop != UNCLEAR_INPUT else
-                                  '，本项已停止'))
+            reason += ('，领取结果不明，未重试' if pending else
+                       '，已回主界面，可继续下一项' if recovered else
+                       '，窗口失焦或用户接管，未按 Esc 返回，本项已停止'
+                       if interrupted and INTERRUPTIONS.hard_stop != UNCLEAR_INPUT else
+                       '，本项已停止')
+            result = self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
+                                 (at_home or recovered) and not pending, reason)
+            result.navigation_only = navigation_only and not pending
+            return result
         finally:
             if staged:
                 self._carried_verified = progress.carried + counts.verified
@@ -451,7 +468,7 @@ class RewardModule:
             allowed = (set() if scope == OBSERVE_SIGNIN else
                        {'signin_claim'} if scope == SINGLE_CLAIM_MANUAL_DISMISS else None)
             driver = NativeRewardDriver(native, task, lease, gateway, allowed_actions=allowed)
-            reader = NativeReader(task, driver, self.profile, self.mode)
+            reader = NativeReader(task, driver, self.profile, self.mode, page_reader=self.page_reader)
             if scope == OBSERVE_SIGNIN:
                 return self.observe(task, reader)
             return self.execute(task, lease, gateway, driver, reader,

@@ -43,7 +43,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         for role_id, rules in ROLE_RULES.items():
             total = vine_roles.ROLES[role_id][1]
             texts = {
-                (240, 427, 611, 514): rules,
+                vine.CAROUSEL_RULE_BOX: rules,
                 (1500, 972, 1840, 1016): f'已通关 0/{total}',
             }
             player = vine.Player()
@@ -72,7 +72,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
                     'vine_stage_begin': (1668, 988),
                 }
             stage_texts = {
-                (455, 900, 817, 978): rules,
+                vine.STAGE_RULE_BOX: rules,
                 (1464, 255, 1565, 285): '房间效果',
             }
             stage_state = self._read(player, stage_marks, stage_texts)
@@ -85,7 +85,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         for role_id in (2, 3, 4, 5, 6):
             # 1) 按钮亮但文字为解锁条件
             texts = {
-                (240, 427, 611, 514): ROLE_RULES[role_id],
+                vine.CAROUSEL_RULE_BOX: ROLE_RULES[role_id],
                 (1500, 972, 1840, 1016): '知名度8级且通关红蔷薇难度Ⅴ',
             }
             state = self._read(vine.Player(), marks, texts)
@@ -97,7 +97,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         # 2) 按钮灰暗但进度正常：不点；没有解锁条件文字，只报按钮未确认，不报未解锁（#61）
         self.frame[916:965, 1521:1828] = 45
         texts = {
-            (240, 427, 611, 514): ROLE_RULES[2],
+            vine.CAROUSEL_RULE_BOX: ROLE_RULES[2],
             (1500, 972, 1840, 1016): '已通关 0/3',
         }
         state = self._read(vine.Player(), marks, texts)
@@ -109,7 +109,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         """左侧角色规则和挑战按钮归属的进度行来自同一帧；不依赖进程记忆。"""
         marks = {'vine_title': (158, 63), 'vine_challenge': (1680, 940)}
         texts = {
-            (240, 427, 611, 514): ROLE_RULES[2],
+            vine.CAROUSEL_RULE_BOX: ROLE_RULES[2],
             (1500, 972, 1840, 1016): '进行中：难度|12/12',
         }
         state = self._read(vine.Player(), marks, texts)
@@ -136,7 +136,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         player = vine.Player()
         player.after_click(dict(page='challenge', chapter=(2, 3), resuming=True))
         marks = {'vine_stage_title': (154, 64), 'vine_stage_begin': (1668, 988)}
-        texts = {(455, 900, 817, 978): ROLE_RULES[2], (1464, 255, 1565, 285): '房间效果'}
+        texts = {vine.STAGE_RULE_BOX: ROLE_RULES[2], (1464, 255, 1565, 285): '房间效果'}
         state = self._read(player, marks, texts)
         self.assertEqual(state, {'page': 'unknown'})
 
@@ -145,7 +145,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         player = vine.Player()
         player.ongoing_owner = 1  # 已确认进行中牌局属于红蔷薇
         texts = {
-            (240, 427, 611, 514): ROLE_RULES[2],  # 当前却选中了阿芙
+            vine.CAROUSEL_RULE_BOX: ROLE_RULES[2],  # 当前却选中了阿芙
             (1500, 972, 1840, 1016): '进行中：难度 I 12/12',
         }
         state = self._read(player, marks, texts)
@@ -163,7 +163,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
         player = vine.Player()
         player.ongoing_owner = 2  # 已确认旧局属于当前选中的阿芙
         texts = {
-            (240, 427, 611, 514): ROLE_RULES[2],
+            vine.CAROUSEL_RULE_BOX: ROLE_RULES[2],
             (1500, 972, 1840, 1016): '进行中：难度 I 12/12',
         }
         state = self._read(player, marks, texts)
@@ -184,7 +184,7 @@ class VineRolesEntryFixTests(unittest.TestCase):
             'vine_stage_resume': (1777, 988),
         }
         stage_texts = {
-            (455, 900, 817, 978): ROLE_RULES[2],
+            vine.STAGE_RULE_BOX: ROLE_RULES[2],
             (1464, 255, 1565, 285): '房间效果',
         }
         stage_state = self._read(player, stage_marks, stage_texts)

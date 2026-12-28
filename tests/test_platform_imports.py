@@ -33,10 +33,12 @@ NEEDS_PLATFORM = {
     'src.look.controls': 'Qt',
     'src.look.desk': 'Qt',
     'src.look.melt': 'Qt',
+    'src.look.pages': 'Qt',
     'src.look.popups': 'Qt',
     'src.look.settings': 'Qt',
     'src.look.shell': 'Qt',
     'src.look.tasklist': 'Qt',
+    'src.look.workshop': 'Qt 工坊卡片和详情',
     'src.offline': 'OK 与 Qt 本地工具界面',
     'src.overview': 'OK 界面组件与 Qt',
     'src.preview': 'OK 调试界面与 Qt',
@@ -45,6 +47,7 @@ NEEDS_PLATFORM = {
     'src.tasks.BaseSPTask': 'OK BaseTask',
     'src.tasks.BountyTask': 'OK BaseTask',
     'src.tasks.GachaTask': 'OK BaseTask',
+    'src.tasks.GatherTask': 'OK BaseTask',
     'src.tasks.StreetHuntTask': 'OK BaseTask',
     'src.tasks.CombatTask': 'OK BaseTask',
     'src.tasks.ConnectionCheckTask': 'OK BaseTask',
@@ -64,6 +67,7 @@ NEEDS_PLATFORM = {
     'src.tasks.SignInTask': 'OK BaseTask',
     'src.tasks.TrainingReadTask': 'OK BaseTask',
     'src.tasks.TrainingTask': 'OK BaseTask',
+    'src.tasks.WeeklyReviewTask': 'OK BaseTask、Qt 图标',
 }
 
 PROBE = r'''

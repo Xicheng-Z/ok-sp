@@ -5,16 +5,32 @@
 """
 
 
+def onetime_tasks(executor):
+    """正在运行或排队的普通任务。排队中、已取出但还没设为 current_task 的都是 enabled。
+
+    常驻任务（TriggerTask）不算：模糊保持、实时辅助会一直轮转，current_task 几乎总是它们。
+    """
+    current = getattr(executor, 'current_task', None)
+    return [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled or task is current]
+
+
 def onetime_active(executor):
-    from src.child_session_runtime import _onetime_tasks
-    return bool(_onetime_tasks(executor))
+    return bool(onetime_tasks(executor))
 
 
 def busy(executor):
     """有普通任务在运行或排队、执行器正在执行 job，或常驻任务正在操作游戏。只在后台看画面的不算。"""
-    from src.daily_flow.actions import default_lease_manager
+    from src.daily_flow.window_lease import default_lease_manager
     return (onetime_active(executor) or getattr(executor, 'current_job', None) is not None
             or default_lease_manager().held)
+
+
+def start_watching(executor, controller):
+    """手动打开实时辅助时只唤醒执行器，不走会启动游戏的流程。"""
+    if (executor.paused and not controller.starting and executor.exclusive_owner is None
+            and executor.current_task is None and not executor.onetime_task_queue
+            and not busy(executor) and executor.connected()):
+        executor.start()
 
 
 def paused_holder(executor):

@@ -7,8 +7,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from src.daily_flow import failure
 from src.daily_flow.journal import ActionJournal, PendingOperationError
-from src.daily_flow.modules import hotel, hotel_fight, hotel_reward as reward, hotel_special as special
+from src.daily_flow.modules import hotel, hotel_fight, hotel_reward as reward, hotel_special as special, hotel_walk
 from src.daily_flow.modules.hotel_progress import HotelRound
 from tests import test_hotel_flow as flows
 
@@ -79,6 +80,12 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.claim({}, *[offer()]*4, energy(179), {}, energy(180-cost), GOT, GOT), (cost, ''))
                 self.assertEqual(self.pressed, [('hotel_'+name, (x, 760))])
                 self.assertFalse(self.journal.has_pending())
+
+    def test_changed_cap_is_not_a_deduction(self):
+        with self.assertRaisesRegex(RuntimeError, '结果不明'):
+            self.claim(*[offer()]*4, {'energy': '119/350'}, GOT, GOT)
+        self.assertEqual(len(self.pressed), 1)
+        self.assertTrue(self.journal.has_pending())
 
     def test_receipt_confirms_even_if_the_deduction_was_missed(self):
         """奖励页盖住了余额，读不到；或者只读错过一次、几次读到的都不一样，后来又读对了。"""
@@ -151,7 +158,7 @@ class ClaimOnceTests(TestCase):
                     frame = np.zeros((1080, 1920, 3), np.uint8)
                     frame[46:72, icon:icon+31] = frame[46:72, 1844:1862] = light
                     frame[46:72, text:1830:8] = frame[46:72, text+1:1830:8] = light
-                    self.assertEqual(reward.energy(frame, task), 150)
+                    self.assertEqual(reward.energy(frame, task), (150, 240))
                     strip = seen.pop()
                     self.assertEqual(strip.shape[1], 1841-text+6)
                     self.assertFalse(strip[:, :6].any())
@@ -217,6 +224,99 @@ def after_popup(result):
     return Mock(side_effect=claim_once)
 
 
+class ResumeChestTests(TestCase):
+    def setUp(self):
+        self.case = flows.HotelFlowTests()
+        self.case.direction = lambda f: ('靠近战斗门', 'w') if f[0] == 'seen' and f[1] == (5, 12) else None
+        self.case.near = {'住宿激励': ('chest',)}
+        self.case.event_mark = lambda f: '住宿激励' if f[0] == 'mark' else None
+        self.claim = after_popup((120, ''))
+        rate = hotel_walk.turn_rate.TurnRate()
+        rate.learn(1, hotel_walk.turn_rate.START)
+        self.enterContext(patch.object(hotel_walk.turn_rate, 'TURN', rate))
+        self.enterContext(patch.object(reward, 'claim_once', self.claim))
+        self.enterContext(patch.object(reward, 'popup', lambda f, t: f[0] == 'popup'))
+        self.enterContext(patch.object(special, 'reward_interact_action', lambda f, t:
+                                     ('领取宝箱奖励', 'f') if f[0] == 'chest' else None))
+        self.enterContext(patch.object(special, 'reward_hud_visible', lambda f, t: f[0] in ('seen', 'chest', 'mark')))
+        self.enterContext(patch.object(special, 'checkout_prompt', lambda f, t:
+                                     f[1] == (12, 12) and f[0] in ('seen', 'chest', 'mark')))
+        self.enterContext(patch.object(special, 'checkout_action', lambda f, t:
+                                     ('退房离店', 'f') if f[0] == 'seen' else None))
+        self.enterContext(patch.object(special, 'summary_exit', lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT))
+
+    def play(self, room, pages, receipt):
+        scenes = [flows.scene(page, room, 'IV') if page in ('seen', 'mark', 'chest', 'blind')
+                  else flows.scene(page) for page in pages]
+        return self.case.simulate(scenes, receipt=receipt, config={
+            special.CFG_CLAIM_REWARD: True, hotel.hotel_difficulty.MODE: '难度 IV'})
+
+    def test_restart_after_claim_uses_the_exit_even_when_the_optional_line_remains(self):
+        for room in ((5, 12), (12, 12)):
+            with self.subTest(room=room):
+                first, resumed = HotelRound(), HotelRound()
+                self.claim.reset_mock()
+                self.play(room, ['chest', 'popup', 'paid'], first)
+                self.assertEqual(first.claimed, {room: 120})
+                after = ['paid'] if room == (5, 12) else ['end', 'unknown', 'register']
+                _, actions = self.play(room, ['seen']*18 + after, resumed)
+                self.assertEqual(actions, [('to', '住宿激励')] + (
+                    ['w'] if room == (5, 12) else ['f', 'hotel_退出退房结算']))
+                self.assertEqual((resumed.claimed, resumed.skipped), ({}, {room}))
+                note = '未找到宝箱，继续走门' if room == (5, 12) else '未找到宝箱，继续退房'
+                self.case.info.assert_any_call('旅馆奖励', note)
+                self.assertIn(note, self.case.logs)
+                self.assertNotIn('没有住宿激励宝箱', str(self.case.info.call_args_list))
+                self.assertNotIn('已领取', str(self.case.info.call_args_list))
+                self.claim.assert_called_once()
+                if room == (12, 12):
+                    self.assertTrue(resumed.complete)
+
+    def test_search_then_renew_enters_next_room_without_claiming(self):
+        room, receipt = (5, 12), HotelRound()
+        scene = flows.scene
+        frames = [scene('seen', room, 'IV')]*90 + [scene('lost', room, 'IV')]*5
+        frames += [scene('pause')]*5 + [scene('renew')]*5 + [scene('start', (6, 12), 'IV')]*6 + [scene('paid')]*3
+        _, actions = self.case.renew(frames, receipt=receipt, config={
+            special.CFG_CLAIM_REWARD: True, hotel.hotel_difficulty.MODE: '难度 IV'})
+        self.assertEqual(actions, [('to', '住宿激励'), 'w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'f'])
+        self.assertEqual(self.case.rooms(), ['5/12', '6/12'])
+        self.case.info.assert_any_call('旅馆奖励', '未找到宝箱，继续走门')
+        self.assertEqual((receipt.claimed, receipt.skipped), ({}, {room}))
+        self.claim.assert_not_called()
+
+    def test_only_the_same_round_remembers_the_claim(self):
+        room, receipt = (5, 12), HotelRound()
+        self.play(room, ['chest', 'popup', 'paid'], receipt)
+        _, actions = self.play(room, ['seen']*2 + ['paid'], receipt)
+        self.assertEqual(actions, ['w'])
+        self.claim.assert_called_once()
+        other = HotelRound()
+        _, actions = self.play(room, ['seen']*5 + ['mark', 'chest', 'popup', 'paid'], other)
+        self.assertEqual(actions, [('to', '住宿激励'), 'f'])
+        self.assertEqual((self.claim.call_count, other.claimed), (2, {room: 120}))
+
+    def test_mark_seen_once_then_lost_is_not_an_empty_room(self):
+        for before in (0, 4):
+            with self.subTest(before=before):
+                receipt = HotelRound()
+                message, actions = self.play((12, 12), ['seen']*before + ['mark'] + ['seen']*40, receipt)
+                self.assertIn('没有走到住宿激励宝箱旁', message)
+                self.assertEqual(actions, [('to', '住宿激励')])
+                self.assertFalse(receipt.skipped)
+                self.claim.assert_not_called()
+                if before:
+                    self.assertGreaterEqual(self.case.taken[-1], 60.)
+
+    def test_lost_checkout_prompt_does_not_confirm_an_empty_room(self):
+        receipt = HotelRound()
+        message, actions = self.play((12, 12), ['seen']*2 + ['blind']*40, receipt)
+        self.assertIn('已读到末房，未核实成功结算或领奖', message)
+        self.assertFalse(receipt.skipped)
+        self.assertEqual(actions, [('to', '住宿激励')])
+        self.claim.assert_not_called()
+
+
 class RoundTests(TestCase):
     """第四层精英房（5/12）从进门到退出。画面、战斗和领奖结果都是替身。"""
     QUIT = [('pause', None), ('confirm', None), ('ended', None), ('unknown', None), ('register', None)]
@@ -263,6 +363,52 @@ class RoundTests(TestCase):
         self.claims.assert_called_once()
         self.info.assert_any_call('旅馆奖励', '5/12 住宿激励已领取，费用为 60 精力')
 
+    def after_claim(self, pages):
+        with (patch.object(special, 'blank_overlay_action', new=lambda f, *a:
+                           special.BLANK_CONTINUE if f[0] == 'gift' else None),
+              patch.object(special, 'pause_texts', new=lambda f, *a: (f[0] == 'partial',)),
+              patch.object(special, 'pause_cover', new=lambda f, *a:
+                           {'tutorial': '教学提示', 'unlock': '解锁提示', 'got': '奖励展示'}.get(f[0], ''))):
+            message, actions = self.play([('battle', None), ('chest', 1), ('popup', None)] + pages)
+        self.claims.assert_called_once()
+        self.assertEqual(self.receipt.claimed, {(5, 12): 60})
+        self.assertEqual(actions[:4], ['w', 'f', 'combat', 'f'])
+        return message, actions[4:]
+
+    def test_wait_for_room_or_pause_after_claim(self):
+        room, gift, dim = ('seen', 1), ('gift', None), ('dim', None)
+        close = 'hotel_点击空白处关闭'
+        for name, pages, sent in (
+                ('奖励窗先出现', [gift, room], [close, 'esc']),
+                ('先读到已获得，稍后才有关闭提示', [('got', 1), gift, room], [close, 'esc']),
+                ('按键后才弹出奖励', [room, gift, room], ['esc', close, 'esc']),
+                ('弹窗接连出现', [room, gift, room, gift, room], ['esc', close, 'esc', close, 'esc']),
+                ('Esc 只关掉奖励', [room, ('got', 1), room], ['esc', 'esc']),
+                ('教学和解锁盖住房号', [('tutorial', 1), ('unlock', 1), room], ['esc']),
+                ('按键后弹出教学', [room, ('tutorial', 1), room], ['esc', 'esc']),
+                ('过场和漏读', [dim]*6 + [room] + [dim]*5, ['esc']),
+                ('暂停菜单已打开', [('partial', 1), dim, room], []),
+                ('菜单淡入时透出房号', [room, ('partial', None), dim, room]*3, ['esc']),
+                ('完整菜单已打开', [('pause', None)], [])):
+            with self.subTest(name):
+                message, actions = self.after_claim(pages + self.QUIT)
+                self.assertIn('四层速刷完成', message)
+                self.assertEqual(actions, sent + ['hotel_退出战斗', 'hotel_确认退出战斗', 'hotel_四层速刷退出'])
+                self.assertTrue(self.receipt.complete)
+
+    def test_pause_timeout_keeps_claim_and_describes_last_page(self):
+        for kind, room, last in (('partial', 1, '暂停菜单文字不全'), ('unknown', None, '画面读不清'),
+                                 ('tutorial', 1, '教学提示'), ('unlock', 1, '解锁提示'),
+                                 ('got', 1, '奖励展示'), ('seen', 1, '房间 5/12'), ('popup', 1, '其他弹窗')):
+            with self.subTest(kind):
+                message, actions = self.after_claim([('seen', 1)] + [(kind, room)]*24)
+                # 房号一直清楚、暂停页始终没露面，说明按键没被收下，隔 3.5 秒再按。
+                self.assertEqual(actions, ['esc']*(5 if kind == 'seen' else 1))
+                self.assertFalse(self.receipt.complete)
+                cause = failure.known_cause(message)
+                self.assertEqual(cause.kind, failure.Kind.UNRECOGNIZED)
+                self.assertIn('最后画面：'+last, cause.reason)
+
     def test_walks_to_the_chest_before_claiming(self):
         message, actions = self.play([('battle', None), ('seen', 1), ('chest', 1), ('popup', None), ('seen', 1), *self.QUIT])
         self.assertIn('四层速刷完成', message)
@@ -281,6 +427,13 @@ class RoundTests(TestCase):
         self.assertIn('四层速刷完成', message)
         self.assertEqual((self.receipt.claimed, self.receipt.skipped), ({}, {(5, 12)}))
         self.assertTrue(self.receipt.complete)
+        self.claims.assert_not_called()
+
+    def test_just_won_room_without_a_chest_keeps_its_message(self):
+        _, actions = self.play([('battle', None)] + [('door', 1)]*4 + self.QUIT)
+        self.assertIn('combat', actions)
+        self.info.assert_any_call('旅馆奖励', '这间没有住宿激励宝箱，继续流程')
+        self.assertEqual((self.receipt.claimed, self.receipt.skipped), ({}, {(5, 12)}))
         self.claims.assert_not_called()
 
     def test_full_run_counts_after_leaving_the_checkout_page(self):

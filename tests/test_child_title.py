@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from src import child_session_runtime as rt
-from src import child_start, child_title
+from src import child_session_runtime as rt, child_session_transport as transport
+from src import child_start, child_title, task_registry
 from tests.child_title_fakes import HAS_OK, POPUPS, PROMPT, PROMPT_POINT, TITLE, WAKE_POINT, Task, TitleCase, boxes
 
 if HAS_OK:
@@ -65,6 +65,12 @@ class EnterTests(TitleCase):
                 self.assertLessEqual(len(self.game.names()), 2)
                 self.assertEqual(set(self.game.names()) - {'ok_clear_stop', 'ok_probe'}, set())  # 最多一次只读核验
                 self.assertLess(self.now - before, 2)
+
+    def test_weekly_review_enters_from_the_title(self):
+        module, name = task_registry.TASKS['WeeklyReviewTask'].entry
+        self.play('prompt').after = [['home']]
+        self.assertEqual(self.launch(type(name, (Task,), {'__module__': module})(self)).runs, 1)
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
 
     def test_tasks_outside_the_list_and_the_host_never_enter(self):
         class Preview(Task):
@@ -802,13 +808,13 @@ class CancelTests(TitleCase):
     def test_short_f10_while_waiting_for_the_connection(self):
         """登记和点击前要等其他命令结束：等待期间按下 F10，不登记也不点击。"""
         game = self.play('static')
-        real, taps = rt._ready_connection, []
+        real, taps = transport._ready_connection, []
 
         def busy(client, identity, cmd):
             taps.append(cmd)
             self.keys.tap()
             return real(client, identity, cmd)
-        with patch.object(rt, '_ready_connection', busy):
+        with patch.object(transport, '_ready_connection', busy):
             self.refuse('F10')
         self.assertEqual((taps, game.clicks, self.adapter._ok_title_wake_pid), (['click'], [], None))
 

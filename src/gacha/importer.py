@@ -1,29 +1,30 @@
 """一键导入：打开游戏里的「破幕记录」，逐个卡池、逐页认字，读完一个存一个，最后回到大世界。
+没能读到头的卡池，读到的也留下，写明停在哪一页、还差几条；下次再从头读。
 
 破幕页上有花货币的按钮。那里只点「破幕记录」图标，页名、按钮和图标连着两张画面都认出来才点；
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
 from dataclasses import dataclass, field
 from threading import Event
-from time import monotonic
 from types import SimpleNamespace
 
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import menu_entry
-from src.daily_flow.modules.reward_ui import HOME, MENU
+from src.daily_flow.modules.reward_types import HOME, MENU
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
-from src.gacha import PROBLEMS, GachaError, record_ui as ui
+from src.gacha import PROBLEMS, PROGRESS, GachaError, record_ui as ui
+from src.gacha.records import fragments
 from src.gacha.sheets import Reading, Unclear as _Unclear
-from src.gacha.stats import POOLS
+from src.gacha.stats import POOLS, missing
 from src.resolution import supported_size
 
-PROGRESS = '抽卡导入'
 SECOND, STAGE, BOX = '主菜单第二页', '破幕', '破幕记录'
 BEAT = .7       # 两次翻页至少隔几秒。实测 10 秒里翻 16 次没事，第 18 次就提示「网络繁忙」
 COOL = 10       # 提示「网络繁忙」后歇几秒再翻
 TRIES = 3       # 一个卡池最多读几遍
 STUCK, LOAD, OPEN = 3, 8, 15    # 点了几秒还没动静算没点上；动了以后最多等几秒显示完；换页面最多等几秒
-BLANK, REFUSED = '没有显示出来', '游戏一直提示「网络繁忙」'
+BLANK, UNREAD, REFUSED = '没有显示出来', '没有认清', '游戏一直提示「网络繁忙」'
 
 
 @dataclass
@@ -72,32 +73,50 @@ class GachaRun:
         self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
     def run(self):
-        """逐个卡池读完并存好，返回一句话。有卡池没读出来就先读其余的，最后说明是哪一个；读完的都已经留下。"""
-        task, store, result, missed = self.task, self.order.store, self.order.result, []
+        """逐个卡池读完并存好，返回一句话。有卡池没读全就先读其余的，最后说明是哪一个、停在哪；读到的都已经留下。"""
+        task, store, result, missed, part = self.task, self.order.store, self.order.result, [], False
         read_uid = lambda frame: ui.uid(frame, task)
         try:
             self.say('打开破幕记录')
             self.open_box()
             no_uid = '破幕记录里没有读出 UID'
             uid = result.uid = self.wait(read_uid, 10, no_uid)
-            pulls = store.load(uid)[0]  # 存着的文件坏了就在这里停，不覆盖它
+            pulls, before = store.load(uid)[0], store.partial(uid)  # 存着的文件坏了就在这里停，不覆盖它
             for pool in POOLS:
-                try:
-                    reading = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id])
-                except _Unclear as error:
-                    missed.append(str(error))
-                    continue
+                old = before.get(pool.id)
+                reading, refused = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id], old)
+                fresh, gap = reading.pulls(), reading.gap
                 if self.wait(read_uid, 10, no_uid) != uid:
                     raise RuntimeError('破幕记录里的 UID 前后不一致')
+                if gap:
+                    kept = store.keep(uid, pool.id, fresh, gap)
+                    if kept and old:
+                        saved = store.partial(uid)[pool.id]
+                        fresh, gap = saved['pulls'], saved['gap']
+                    missed.append(stopped(pool, gap, len(fresh), None if kept else old))
+                    if refused:   # 最后一次仍被拒绝，即使前一遍读得更多也停下
+                        if gap['why'] != REFUSED:
+                            missed.append(f'停在「{pool.name}」第 {refused} 页')
+                        raise RuntimeError('游戏一直提示「网络繁忙」：'+'；'.join(missed))
+                    part = part or bool(fresh or not kept)
+                    continue
+                result.added[pool.id] = store.add(uid, fresh, pool.id) if fresh or old else 0
+                left = store.partial(uid).get(pool.id) if old else None
+                if left:
+                    page = max(1, -(-len(reading.rows)//ui.LINES))
+                    missed.append(stopped(pool, dict(page=page, why='少了上次暂存的记录'), 0, left))
+                    part = True
+                    continue
                 result.read[pool.id] = len(reading.rows)
-                fresh = reading.pulls()
-                result.added[pool.id] = store.add(uid, fresh) if fresh else 0
             if any(result.read.values()):
                 store.add(uid, ())  # 每个卡池都看过了，才更新上次导入的时间
         except (RuntimeError, GachaError):
-            self.retreat()
+            if INTERRUPTIONS.hard_stop is None:
+                self.retreat()
             raise
         self.leave()
+        if part:
+            raise RuntimeError('有卡池没有读全：'+'；'.join(missed))
         if missed:
             raise RuntimeError('有卡池没有读出来：'+'；'.join(missed))
         if not any(result.read.values()):
@@ -106,28 +125,37 @@ class GachaRun:
         return f'抽卡记录导入完成，新增 {added} 条'
 
     # ---- 读一个卡池 ----
-    def read_pool(self, pool, saved):
-        """读到最后一页，或者翻到存过的。有一处对不上就从头再读，最多 TRIES 遍；还不行就说明卡在第几页。"""
-        name = ui.POOLS[pool.id]
+    def read_pool(self, pool, saved, old):
+        """读到最后一页，或者翻到存过的。有一处对不上就从头再读，最多 TRIES 遍；同一页两遍都没认清，再读也一样，就不读了。
+        返回读得最多的那一遍和最后一次被拒绝的页码（没被拒绝是 0）。"""
+        name, best, before = ui.POOLS[pool.id], None, None
+        # 上次只补全了较新的几页，翻到它们时还得往下找暂存的旧组。
+        pieces = fragments(old) if old else ()
+        earliest = min((piece['pulls'][0]['time'] for piece in pieces if piece['pulls']), default=None)
         for again in range(TRIES):
-            reading, number = Reading(pool.id, saved), 1
+            reading, number, total = Reading(pool.id, saved), 1, 0
             try:
                 if again:
                     self.reset(name, why != BLANK)
                 page = self.first(name)
                 while True:
-                    done = reading.add(page.rows, page.number == page.total)
+                    total = page.total
+                    done = reading.add(page.rows, page.number == total, page.number)
                     self.say(f'{pool.name} 第 {page.number} 页 · {len(reading.rows)} 条')
                     self.order.progress(pool, page.number, len(reading.rows))
-                    if done:
-                        return reading
+                    if done and (page.number == total or not earliest or page.rows[-1].time <= earliest):
+                        return reading, 0
                     number = page.number+1
                     page = self.turn(page)
             except _Unclear as error:
                 why = str(error)
-        if why == REFUSED:  # 换哪个卡池都会被拒绝，整个停下
-            raise RuntimeError(f'游戏一直提示「网络繁忙」：停在「{pool.name}」第 {number} 页')
-        raise _Unclear(f'「{pool.name}」第 {number} 页{why}')
+            reading.stop(number, total, why)
+            if best is None or len(reading.rows) >= len(best.rows):
+                best = reading
+            if why.endswith(UNREAD) and before == (number, why):
+                break
+            before = number, why
+        return best, number if why == REFUSED else 0
 
     def reset(self, name, tired):
         """被拒绝过一次后，页码会和内容错开，换到别的卡池再回来才复位。tired：先歇一会儿，之后翻慢一点。"""
@@ -146,7 +174,7 @@ class GachaRun:
             self.task.sleep(1)
             page = page if self.settle(None) == page else None
         if page is None:
-            raise _Unclear(BLANK)
+            raise _Unclear(self.trouble())
         if (page.number != 1 or page.pool != name) if page.rows else page.total > 1:
             raise _Unclear('不是要读的那一页')
         return page
@@ -175,6 +203,10 @@ class GachaRun:
                 raise _Unclear('还没翻就变了')
             self.asked = monotonic()
             after = self.send(lambda: self.click('next', ui.NEXT)) and self.settle(old)
+            if not after and not same(ui.table(self.fresh()), old):     # 这才动，或者新的一页还没认出来：再等一会儿
+                after = self.settle(None)
+                if not after:
+                    raise _Unclear(self.trouble())
             if after:
                 if same(self.table, old):   # 淡出后又原样回来
                     break
@@ -185,11 +217,18 @@ class GachaRun:
                 break
         raise _Unclear('没有翻过去')
 
+    def trouble(self):
+        """眼前这一页为什么一直不算数：没显示出来，还是有一处没认清。"""
+        doubt = ui.doubt(self.fresh(), self.task)
+        return f'的{doubt}{UNREAD}' if doubt else BLANK
+
     def settle(self, old):
         """等表格从 old 变成别的、连着两张画面一样，再认这一页。一直没动静或认不清时返回 None。"""
         start, moved, last = monotonic(), old is None, None
         while monotonic() < start+(LOAD if moved else STUCK):
             frame = self.fresh()
+            if self.gate.resumed:
+                last = None
             table = ui.table(frame)
             moved = moved or not same(table, old)
             if moved and last is not None and same(table, last) and (page := ui.page(frame, self.task)):
@@ -284,7 +323,7 @@ class GachaRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def fresh(self):
         """取一张新画面。窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
@@ -306,6 +345,8 @@ class GachaRun:
         end, previous, seen = monotonic()+seconds, None, 0
         while seen < 2 or monotonic() < end:
             value, seen = check(self.fresh()), seen+1
+            if self.gate.resumed:
+                previous, seen = None, 1
             if value and value == previous:
                 return value
             previous = value
@@ -334,6 +375,21 @@ class GachaRun:
 
     def say(self, text):
         self.task.info_set(PROGRESS, text)
+
+
+def stopped(pool, gap, count, old):
+    """一个没读全的卡池：游戏里叫什么，停在第几页、为什么，这次读到的 count 条留下了没有，还差几条。"""
+    if gap['why'] == REFUSED and not (old or count):
+        return f'停在「{pool.name}」第 {gap["page"]} 页'
+    why = '' if gap['why'] == REFUSED else gap['why']
+    said = f'「{pool.name}」（{ui.POOLS[pool.id]}）第 {gap["page"]} 页{why}'
+    if old:
+        count = sum(len(piece['pulls']) for piece in fragments(old))
+        kept = f'{said}，上次读到的 {count} 条还留着'
+        return kept if why == '少了上次暂存的记录' else f'{kept}，{missing(old["gap"])}'
+    if count:
+        return f'{said}，读到的 {count} 条先留着，{missing(gap)}'
+    return said
 
 
 def same(one, other):

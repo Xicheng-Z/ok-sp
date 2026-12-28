@@ -8,7 +8,7 @@
     库拉蒂 技能, 绝技?
     [循环]
     考狄莱 绝技?, 技能
-    +灰姑娘 绝技, 普攻 12秒
+    +灰姑娘 奇袭, 绝技{等黄圈再按}, 普攻 12秒, 处决?
 """
 import re
 from dataclasses import dataclass, replace
@@ -24,7 +24,7 @@ SWITCH_APART = .4  # 游戏里两次切人至少隔这么久，按早了没反�
 @dataclass(frozen=True)
 class Kind:
     name: str
-    key: str            # 对应的按键：1～4 用具体位置，空表示不用按
+    key: str            # slot 用队伍位置 1～4，空表示不用按
     label: str          # 显示用的键名
     seconds: float = 0  # 默认时长；0 表示按一下
     longest: float = 0
@@ -33,18 +33,23 @@ class Kind:
 
 
 KINDS = {
-    'switch': Kind('切人', '', ''),
+    'switch': Kind('切人', 'slot', ''),
+    'ambush': Kind('奇袭', 'slot', ''),
+    'finish': Kind('处决', 'f', 'F', aliases=('f',), lit=True),
     'skill': Kind('技能', 'e', 'E', aliases=('e', '战技', '点按技能'), lit=True),
     'hold_skill': Kind('长按技能', 'e', 'E', 1., 10., ('长按e',), True),
     'ultimate': Kind('绝技', 'q', 'Q', aliases=('q', '大招', '终结技'), lit=True),
     'attack': Kind('普攻', 'lmb', '左键', 1.5, 90., ('a', '平a', '点按普攻')),
     'charge': Kind('长按普攻', 'lmb', '左键', 1., 10., ('重击', '蓄力', '长按a')),
+    'hold': Kind('按住普攻', 'lmb', '左键'),
+    'release': Kind('松开普攻', 'lmb', '左键'),
     'gauge': Kind('普攻到充满', 'lmb', '左键', 15., 90., ('充满', '攒满')),
     'dodge': Kind('闪避', 'shift', 'Shift', aliases=('shift',)),
     'wait': Kind('等待', '', '', .5, 30., ('等',)),
 }
-_NAMES = {alias: kind for kind, info in KINDS.items() if kind != 'switch' for alias in (info.name.casefold(), *info.aliases)}
+_NAMES = {alias: kind for kind, info in KINDS.items() if info.key != 'slot' for alias in (info.name.casefold(), *info.aliases)}
 _SECTIONS = {'启动': 'opening', '开场': 'opening', '起手': 'opening', '循环': 'loop'}
+_CELL = re.compile(r'([+＋,，、;；])([^+＋,，、;；{}]*)(?:\{([^{}]*)\})?\s*')
 _ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*(?P<late>[?？])?',
                    re.I)
 
@@ -52,10 +57,19 @@ _ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*(?:
 @dataclass(frozen=True)
 class Step:
     kind: str
-    slot: int = 0        # 只有切人用：队伍里第几个
+    slot: int = 0        # 切人和奇袭：队伍里第几个
     seconds: float = 0.
     optional: bool = False
     joined: bool = False  # 合轴：紧跟上一步按，不等它放完
+    note: str = ''
+
+    @property
+    def switches(self):
+        return KINDS[self.kind].key == 'slot'
+
+    @property
+    def key(self):
+        return str(self.slot) if self.switches else KINDS[self.kind].key
 
 
 @dataclass(frozen=True)
@@ -75,12 +89,20 @@ class Axis:
 
     def entry(self, n):
         """第 n 步的人是在第几步上场的；没写谁上场时为 None。"""
-        return next((i for i in range(n, -1, -1) if self.at(i).kind == 'switch'), None)
+        return next((i for i in range(n, -1, -1) if self.at(i).switches), None)
 
     def slot(self, n):
         """第 n 步该由谁在场。"""
         entry = self.entry(n)
         return 0 if entry is None else self.at(entry).slot
+
+    def holding(self, n):
+        """走到第 n 步之前，左键是不是还该按着。每段结束前必须松开。"""
+        for i in range(n-1, max(-1, n-len(self.steps)-1), -1):
+            step = self.at(i)
+            if not step.switches and step.kind != 'wait':
+                return step.kind == 'hold'
+        return False
 
     def group(self, n):
         """和第 n 步连着按的是第几步到第几步；没有合轴时就是它自己。"""
@@ -105,22 +127,28 @@ def make(kind, slot=0):
 
 
 def number(value):
-    return f'{value:.1f}'.rstrip('0').rstrip('.')
+    return f'{value:.2f}'.rstrip('0').rstrip('.')
 
 
 def describe(step, team=()):
     """一步的短说明，如「切到汀思黎」「普攻 1.5秒」。"""
-    if step.kind == 'switch':
-        return f'切到{team[step.slot-1] if 0 < step.slot <= len(team) else f" {step.slot} 号位"}'
+    if step.switches:
+        action = '奇袭换上' if step.kind == 'ambush' else '切到'
+        return f'{action}{team[step.slot-1] if 0 < step.slot <= len(team) else f" {step.slot} 号位"}'
     return KINDS[step.kind].name + (f' {number(step.seconds)}秒' if step.seconds else '')
 
 
-def how(step, team=()):
+def how(step, team=(), *, holding=False):
     """照着做的一句话，先说按什么：「按 3 · 换库拉蒂」「按住 E 1.8 秒 · 技能」。"""
     info, time = KINDS[step.kind], f' {number(step.seconds)} 秒' if step.seconds else ''
+    if step.kind == 'wait' and holding:
+        return f'继续按住左键{time}'
+    if step.kind == 'ambush':
+        return f'等满环按 {step.key} · {describe(step, team)}'
     if step.kind == 'switch':
         return f'按 {step.slot} · 换{team[step.slot-1] if 0 < step.slot <= len(team) else "人"}'
     return {'hold_skill': f'按住 E{time} · 技能', 'attack': f'连点左键{time} · 普攻', 'charge': f'按住左键{time} · 蓄力',
+            'hold': '按住左键，切人时别松手', 'release': '松开左键 · 重击',
             'gauge': '连点左键 · 打到圆盘变金色', 'wait': f'先停手{time}'}.get(step.kind) or f'按 {info.label} · {info.name}'
 
 
@@ -141,15 +169,27 @@ def check(axis):
     if not axis.loop:
         found.append('循环里还没有步骤')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
-        if steps and steps[0].kind != 'switch':
+        holding = False
+        if steps and not steps[0].switches:
             found.append(f'「{title}」的第一步要先选谁上场')
         for i, step in enumerate(steps, 1):
             info = KINDS[step.kind]
-            if step.kind == 'switch' and not (0 < step.slot <= len(axis.team) and axis.team[step.slot-1] != EMPTY):
+            if step.kind == 'release':
+                if not holding:
+                    found.append(f'「{title}」第 {i} 步：松开普攻前要先按住普攻')
+                holding = False
+            elif holding and not step.switches and step.kind != 'wait':
+                found.append(f'「{title}」第 {i} 步：按住普攻和松开普攻之间只能切人、奇袭或等待')
+            elif step.kind == 'hold':
+                holding = True
+            if step.switches and not (0 < step.slot <= len(axis.team) and axis.team[step.slot-1] != EMPTY):
                 found.append(f'「{title}」第 {i} 步：队伍里没有 {step.slot} 号位')
             elif info.longest and not 0 < step.seconds <= info.longest:
                 found.append(f'「{title}」第 {i} 步：{info.name}的时间要在 0 到 {info.longest:g} 秒之间')
-    if axis.loop and not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in axis.loop):
+        if holding:
+            found.append(f'「{title}」结束前要加上「松开普攻」')
+    changes = len({s.slot for s in axis.loop if s.switches}) > 1 and any(s.kind == 'hold' for s in axis.loop)
+    if axis.loop and not changes and not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in axis.loop):
         found.append('循环里至少要有一步普攻、等待，或必须放出来的技能')
     return found
 
@@ -159,6 +199,11 @@ def _slot(word, team):
         return int(word)
     name = official(word)
     return team.index(name)+1 if name in team else 0
+
+
+def check_note(note):
+    if len(note) > 20 or not note.isprintable() or any(c in note for c in '{}#'):
+        raise AxisError(['备注只能写一行，最多 20 个字，不能含有 {、}、# 或控制字符'])
 
 
 def parse(text, *, draft=False):
@@ -195,10 +240,25 @@ def parse(text, *, draft=False):
                 problems.append(f'第 {n} 行：队伍里没有「{who}」' if team else f'第 {n} 行：要先写「队伍: …」')
                 continue
             steps.append(Step('switch', slot, joined=bool(person[1])))
-        pieces = re.split(r'([+＋,，、;；])', ','+person[3])
-        for mark, item in zip(pieces[1::2], pieces[2::2]):
+        # 先读完整的一格，备注里的加号和逗号不分步。人名后紧接的切人或奇袭就是上场那格。
+        actions, pos = ','+person[3], 0
+        while pos < len(actions):
+            cell = _CELL.match(actions, pos)
+            if not cell:
+                problems.append(f'第 {n} 行：备注要用一对 {{ }} 括起来，不能含有 {{、}} 或 #')
+                break
+            mark, item, note = cell.groups('')
+            first, pos = pos == 0, cell.end()
+            try:
+                check_note(note)
+            except AxisError as error:
+                problems.append(f'第 {n} 行：{error}')
+                continue
             item = item.strip()
-            if not item:
+            if first and who != EMPTY and item in ('切人', '奇袭'):
+                steps[-1] = replace(steps[-1], kind='ambush' if item == '奇袭' else 'switch', note=note)
+                continue
+            if not item and cell[3] is None:
                 continue
             found = _ITEM.fullmatch(item)
             kind = found and _NAMES.get(found['name'].casefold())
@@ -207,7 +267,9 @@ def parse(text, *, draft=False):
                 continue
             info = KINDS[kind]
             seconds = float(found['sec']) if found['sec'] and info.seconds else info.seconds
-            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋'))
+            if seconds != round(seconds, 2):
+                problems.append(f'第 {n} 行：秒数最多写两位小数')
+            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋', note))
     axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']))
     problems = problems or ([] if draft else check(axis))
     if problems:
@@ -224,17 +286,21 @@ def dump(axis):
         lines.append(f'[{title}]')
         first = None
         for step in steps:
-            if step.kind == 'switch':
+            check_note(step.note)
+            note = '{'+step.note+'}' if step.note else ''
+            if step.switches:
                 name = axis.team[step.slot-1] if 0 < step.slot <= len(axis.team) else EMPTY
                 lines.append('+'*step.joined
                              + (str(step.slot) if name == EMPTY or re.search(r'[\s:：+＋]', name) else name))
-                first = True
+                first = step.kind == 'switch' and not note
+                if not first:
+                    lines[-1] += ' ' + KINDS[step.kind].name + note
                 continue
             if first is None:
                 lines.append(EMPTY)
                 first = True
             mark = (' ' if first else '')+'+' if step.joined else ' ' if first else ', '
-            lines[-1] += mark + describe(step) + '?'*step.optional
+            lines[-1] += mark + describe(step) + '?'*step.optional + note
             first = False
     return '\n'.join(lines) + '\n'
 
@@ -255,12 +321,13 @@ class Track:
 class Store:
     """configs/axes 里的轴，一条一个文本文件；另记正在用哪一条。"""
     USING = '正在使用.txt'
+    LONGEST = 40  # 文件名只取名字的前这么多字
 
     def __init__(self, folder=FOLDER):
         self.folder = Path(folder)
 
     def _file(self, name):
-        return self.folder/(re.sub(r'[\\/:*?"<>|\r\n\t]', '_', name).strip(' .')[:40] + '.axis')
+        return self.folder/(re.sub(r'[\\/:*?"<>|\r\n\t]', '_', name).strip(' .')[:self.LONGEST] + '.axis')
 
     def names(self):
         return sorted(p.stem for p in self.folder.glob('*.axis')) if self.folder.is_dir() else []
@@ -270,10 +337,14 @@ class Store:
         return replace(parse(self._file(name).read_text('utf-8'), draft=draft), name=name)
 
     def free(self, name):
-        """不和已有的重名。"""
+        """不和已有的重名，按实际存成的文件名比较。
+
+        文件名只取前 LONGEST 个字：名字太长时先截短，给序号留出位置，序号才不会被截掉。
+        否则一直撞上同一个文件，永远找不到空名字（#431）。"""
         names, n, found = {v.casefold() for v in self.names()}, 2, name
         while self._file(found).stem.casefold() in names:
-            found, n = f'{name} {n}', n+1
+            mark = f' {n}'
+            found, n = name[:self.LONGEST-len(mark)] + mark, n+1
         return found
 
     def save(self, axis):

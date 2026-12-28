@@ -57,8 +57,10 @@ class 地产前台键鼠(只读):
             self.hwnd_window = getattr(capture, 'hwnd_window', self.hwnd_window)
         return driver(capture, refresh=initial)
 
-    def foreground_input(self):
+    def foreground_input(self, *, no_steal_focus=False):
         from src.estate_live import LiveInput
+        if no_steal_focus:
+            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
         return self._new_input(LiveInput)
 
     def background_input(self):
@@ -435,9 +437,10 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     from ok.core.events import communicate
     from src.daily_flow.actions import LeaseBusy, acquire_window_lease
     from src.estate_live import approve_start
+    from src.daily_flow.failure import redact
     from src.start_queue import paused_holder
     from pynput import keyboard
-    from src.game_start import LauncherPlay, check_launch_install, request_start
+    from src.game_start import CHECK_WINDOW, LauncherPlay, check_launch_install, request_start
     from src.log_overlay import alert
     from src.resolution import supported_size, unsupported_reason
     from src.startup_resize import (AGAIN, BLOCKED, READY, RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing,
@@ -449,6 +452,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     lock = None
     play = None
     game_path = None
+    dispatch_error = ''
     sizing = None
     room = None  # 尺寸不受支持时窗口能放多大
     told = False  # 已在画面上方提醒过尺寸不对
@@ -491,7 +495,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         nonlocal confirmed, reason, room
         if not match:
             return None
-        check_launch_install(game_path, match[3])
+        if game_path:
+            check_launch_install(game_path, match[3], exact=play.registered_launcher is not None)
         changed = '游戏客户端已变化，已取消本次启动。请确认窗口后重新点击开始。'
         if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
             raise RuntimeError(changed)
@@ -499,7 +504,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             target = _identify(match)
             room = None if sizing.requested or supported_size(target.size) else _window_room(match[0])
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
-            reason = str(exc)
+            reason = f'{exc}\n请还原游戏窗口后重试。{CHECK_WINDOW}'
             return None
         if confirmed and (target.pid, target.started, target.path) != (
                 confirmed.pid, confirmed.started, confirmed.path):
@@ -557,9 +562,14 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             notify(reason)
 
     def dispatch(path, **options):
+        nonlocal dispatch_error
         if cancelled():
             return False
-        os.startfile(str(path), **options)
+        try:
+            os.startfile(str(path), **options)
+        except OSError as exc:
+            dispatch_error = str(exc)
+            return False  # 由 request_start 按启动入口提示，系统错误只记入脱敏日志
         controller._oksp_last_launch = time.monotonic()
         return True
 
@@ -578,7 +588,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
                 if not loading():
                     break
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('等待文字识别超时，未运行任务。')
+                    raise RuntimeError('等待文字识别超时，未运行任务。请重启助手后再试。')
                 controller.exit_event.wait(.1)
             deadline = time.monotonic() + controller.start_timeout
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
@@ -605,7 +615,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
                     desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
                     message = request_start(
                         desktop, psutil.process_iter(['name']), dispatch,
-                        game_path=game_path,
+                        game_path=game_path, play=play,
                         open_launcher=lambda path: dispatch(path, cwd=str(path.parent)),
                     )
                 notify(message + '会尝试唤起官方启动器并点击「开始游戏」，不处理登录或更新。')
@@ -717,6 +727,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     except (RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error) as exc:
         if not cancelled():
             controller.cancel_start()
+            _log(redact(dispatch_error or str(exc)))
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
     finally:
@@ -726,10 +737,238 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             lock.unlock()
 
 
+def _capture_bound_game_info():
+    """读取当前绑定游戏窗口的进程、创建时间、会话和安装根目录；子会话或归属不明返回 None。"""
+    from ok import og
+    from src.config import child_selected
+    from src.game_start import _default_session_of, _launcher_root_from_game, _valid_session_id
+
+    dm = getattr(og, 'device_manager', None)
+    if dm is None:
+        return None
+    if child_selected(dm):
+        return None
+    hwnd_window = getattr(dm, 'hwnd_window', None)
+    hwnd = getattr(hwnd_window, 'hwnd', 0) if hwnd_window is not None else 0
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return None
+    try:
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        proc = psutil.Process(pid)
+        exe_path = proc.exe() or ''
+        create_time = proc.create_time()
+    except (psutil.Error, OSError, ValueError, pywintypes.error):
+        return None
+    launcher_root = _launcher_root_from_game(exe_path)
+    session_id = _default_session_of(pid)
+    host_session = _default_session_of(os.getpid())
+    if not launcher_root or not _valid_session_id(session_id) or session_id != host_session:
+        return None
+    return {
+        'pid': pid,
+        'create_time': create_time,
+        'session_id': session_id,
+        'game_path': exe_path,
+        'launcher_root': launcher_root,
+    }
+
+
+def install_launcher_closer(app):
+    """在检测到游戏关闭后，按「高级 → 游戏关闭后关闭启动器」强制关闭对应官方启动器。"""
+    if not app or getattr(app, '_oksp_launcher_closer', False):
+        return
+    from ok import og
+    from ok.core.events import communicate
+    from src.game_start import close_launcher_enabled, kill_official_launchers, wait_and_kill_launchers
+
+    state = {
+        'generation': 0,
+        'game_exit_pending': False,
+        'pending_gen': None,
+        'pending_bound': None,
+        'bound': None,
+        'cancel_event': threading.Event(),
+        'worker': None,
+    }
+    lock = threading.Lock()
+
+    def enabled():
+        return close_launcher_enabled(og)
+
+    def in_child_session():
+        try:
+            from src.config import child_selected
+            return child_selected(getattr(og, 'device_manager', None))
+        except Exception:
+            return True
+
+    def cancel_pending(reason=''):
+        with lock:
+            had_pending = state['game_exit_pending'] or (
+                state['worker'] is not None and state['worker'].is_alive()
+            )
+            state['generation'] += 1
+            state['game_exit_pending'] = False
+            state['pending_gen'] = None
+            state['pending_bound'] = None
+            old_event = state['cancel_event']
+            state['cancel_event'] = threading.Event()
+            old_event.set()
+        if had_pending and reason and enabled():
+            _log(f'关闭官方启动器：已取消待执行的关闭动作（{reason}）')
+
+    def refresh_bound():
+        if in_child_session():
+            state['bound'] = None
+            cancel_pending('已切换到子会话')
+            return None
+        info = _capture_bound_game_info()
+        if info is None:
+            return state['bound']
+        with lock:
+            prev = state['bound']
+            state['bound'] = info
+            if prev is None or (prev['pid'], prev['create_time']) != (info['pid'], info['create_time']):
+                is_new_game = state['game_exit_pending'] or (
+                    state['worker'] is not None and state['worker'].is_alive()
+                )
+            else:
+                is_new_game = False
+        if is_new_game:
+            cancel_pending('检测到新游戏窗口')
+        return info
+
+    def kill_now(source, bound, gen):
+        if not bound:
+            _log(f'关闭官方启动器({source})：跳过（未绑定当前游戏安装路径或会话归属）')
+            return
+        try:
+            killed = kill_official_launchers(
+                game_path=bound['game_path'],
+                launcher_root=bound['launcher_root'],
+                target_session=bound['session_id'],
+                bound_game=bound,
+                cancelled=lambda: gen != state['generation'] or in_child_session(),
+            )
+            _log(f'关闭官方启动器({source})：' + (f'已结束 {killed}' if killed else '未结束（无匹配进程、归属不明或存在新局）'))
+        except Exception as exc:
+            _log(f'关闭官方启动器失败({source})：{exc}')
+
+    def run_wait_kill(source, bound, gen, cancel_event, timeout=30.0):
+        try:
+            def is_cancelled():
+                return cancel_event.is_set() or gen != state['generation'] or in_child_session()
+
+            def do_kill():
+                killed = kill_official_launchers(
+                    game_path=bound['game_path'],
+                    launcher_root=bound['launcher_root'],
+                    target_session=bound['session_id'],
+                    bound_game=bound,
+                    cancelled=is_cancelled,
+                )
+                _log(f'关闭官方启动器({source})：' + (f'已结束 {killed}' if killed else '未结束（无匹配进程、归属不明或存在新局）'))
+
+            ok = wait_and_kill_launchers(
+                timeout=timeout,
+                game_path=bound['game_path'],
+                launcher_root=bound['launcher_root'],
+                target_session=bound['session_id'],
+                bound_game=bound,
+                should_run=enabled,
+                cancelled=is_cancelled,
+                sleep=lambda s: cancel_event.wait(s),
+                killer=do_kill,
+            )
+            if not ok and not is_cancelled():
+                _log(f'关闭官方启动器({source})：跳过（开关已关闭、检测到新局或等待 {timeout:.0f}s 游戏进程仍未退出）')
+        except Exception as exc:
+            _log(f'关闭官方启动器失败({source})：{exc}')
+
+    def spawn_kill(source, bound, timeout=30.0):
+        if not bound:
+            _log(f'关闭官方启动器({source})：跳过（未绑定当前游戏安装路径或会话归属）')
+            return
+        with lock:
+            state['generation'] += 1
+            state['game_exit_pending'] = False
+            state['pending_gen'] = None
+            state['pending_bound'] = None
+            old_event = state['cancel_event']
+            cancel_event = threading.Event()
+            state['cancel_event'] = cancel_event
+            old_event.set()
+            gen = state['generation']
+            worker = threading.Thread(
+                target=run_wait_kill,
+                args=(source, bound, gen, cancel_event, timeout),
+                name='oksp-close-launcher',
+                daemon=True,
+            )
+            state['worker'] = worker
+            worker.start()
+
+    def on_window(*_args, **_kwargs):
+        refresh_bound()
+
+    def on_start_success(*_args, **_kwargs):
+        cancel_pending('启动新游戏')
+        refresh_bound()
+
+    def on_starting_emulator(done=True, *_args, **_kwargs):
+        if done is False:
+            cancel_pending('开始新一轮启动')
+
+    def on_notification(message, *_args, **_kwargs):
+        if message in ('Auto exit because game exited', 'Successfully Executed Task, Exiting Game and App!'):
+            if not enabled() or in_child_session():
+                return
+            bound = state['bound'] or refresh_bound()
+            if not bound:
+                _log(f'关闭官方启动器：跳过退出事件 {message}（未绑定游戏安装路径或会话归属）')
+                return
+            with lock:
+                state['generation'] += 1
+                old_event = state['cancel_event']
+                state['cancel_event'] = threading.Event()
+                old_event.set()
+                state['game_exit_pending'] = True
+                state['pending_gen'] = state['generation']
+                state['pending_bound'] = dict(bound)
+            _log(f'关闭官方启动器：收到退出事件 {message}')
+        elif message == 'Game Exited':
+            if not enabled() or in_child_session():
+                return
+            bound = state['bound'] or refresh_bound()
+            spawn_kill('Game Exited', bound, timeout=30.0)
+
+    def on_quit(*_args, **_kwargs):
+        with lock:
+            pending = state['game_exit_pending']
+            gen = state['pending_gen']
+            bound = state['pending_bound']
+            state['game_exit_pending'] = False
+            state['pending_gen'] = None
+            state['pending_bound'] = None
+        if pending and gen == state['generation'] and enabled() and not in_child_session():
+            # 游戏窗口已经关闭（或 stop_hwnd 已结束进程），退出时只排除当前正在退出的 game 实例，
+            # 立即强杀对应安装路径和会话的启动器，避免同步等待后台收尾超时跳过。
+            kill_now('on_quit', bound, gen)
+
+    communicate.window.connect(on_window)
+    communicate.start_success.connect(on_start_success)
+    communicate.starting_emulator.connect(on_starting_emulator)
+    communicate.notification.connect(on_notification)
+    communicate.quit.connect(on_quit)
+    refresh_bound()
+    app._oksp_launcher_closer = True
+
+
 def install_game_start(app):
     """为普通桌面任务替换此实例的启动步骤，不改 OK 包或诊断入口。"""
     if not app or not app.config.get('oksp_start_from_ui'):
         return
+    install_launcher_closer(app)
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return

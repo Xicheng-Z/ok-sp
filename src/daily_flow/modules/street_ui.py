@@ -7,10 +7,11 @@ import re
 
 import numpy as np
 
-from src.daily_flow.modules.bounty_ui import find, read
+from src.daily_flow.idle_balance import parse_balance
 from src.daily_flow.modules.map_travel import panel_open
-from src.daily_flow.modules.reward_ui import MENU
-from src.daily_flow.modules.training_reward_vision import f_prompt
+from src.daily_flow.modules.reward_types import MENU
+from src.daily_flow.key_vision import f_prompt
+from src.daily_flow.ocr import find, read, region_is
 
 CITY, AFFAIRS, MAP = '城中动向', '万能事务', '高危人员地图'
 TITLE_AREA = (20, 10, 520, 110)         # 页名；地图上是区名和「探索度」
@@ -58,6 +59,11 @@ SPOTS = (Spot('狼人', '福荣区', 1229.5, 450.3, 12), Spot('蜡尸', '丰草�
          Spot('蜡尸', '福荣区', 1338.8, 660.6, 22), Spot('女妖', '福荣区', 1331.6, 526.7, 15))
 
 
+def can_climb(frame, task):
+    """右下角空格键左边的两个字，平时写「跳跃」。"""
+    return region_is(frame, task, (1768, 895, 1819, 925), '翻越')
+
+
 def page(frame, task):
     """城中动向、万能事务或高危人员地图；其他画面为 None。"""
     words = ''.join(text for text, _ in read(frame, task, TITLE_AREA))
@@ -88,8 +94,9 @@ def onward(frame, task, here):
 
 def balance(frame, task, area=BALANCE_AREA):
     """城中动向页（或领奖窗口）上的空闲行程；读不到为 None。"""
-    found = [int(m[1]) for text, _ in read(frame, task, area) if (m := re.fullmatch(r'(\d{1,3})/300\D?', text))]
-    return found[0] if len(found) == 1 else None
+    # 旁边的「+」有时连着读进来，有时读成别的字。多出一个带数字的词就不算读准。
+    words = [text for text, _ in read(frame, task, area) if re.search(r'\d', text)]
+    return parse_balance(re.sub(r'\D$', '', words[0])) if len(words) == 1 else None
 
 
 def spot(frame, task):
@@ -136,6 +143,12 @@ def offer(frame, task):
     if '空闲行程' not in everything or '放弃' not in everything or len(claims) != 1 or prices not in ([10], [20]):
         return None
     return prices[0], claims[0]
+
+
+def give_up(frame, task):
+    """认得的领奖窗口里唯一的「放弃」在哪；窗口不对或不止一个时为 None。"""
+    points = [point for text, point in read(frame, task, OFFER_AREA) if text in ('放弃', '放弃领取') and point[1] > 640]
+    return points[0] if len(points) == 1 and offer(frame, task) else None
 
 
 def receipt(frame, task, coins):

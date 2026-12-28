@@ -2,11 +2,12 @@
 import time
 
 from src import game_start
+from src.daily_flow.reconnect import task_clock
 
 
 def _global_title_point(boxes):
     """按简中标题和侧栏识别。区服栏只核对布局，不匹配区服名称。"""
-    from src.child_session_runtime import TITLE_ENTRY_CENTER
+    from src.title_readonly import TITLE_ENTRY_CENTER
     labels = set()
     server_labels = 0
     prompts = []
@@ -39,26 +40,30 @@ def _global_title_point(boxes):
 
 
 def enter_game(interaction, task, *, already_running):
-    from src.child_session_runtime import (
+    from src.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
-        _task_start_page,
-        _title_entry_snapshot,
+        YOUNG_PROCESS,
+        task_start_page as _task_start_page,
+        title_entry_snapshot as _title_entry_snapshot,
+        title_screen,
     )
 
-    from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.frame_gate import FrameGate, read_frame
     from src.daily_flow.window_retry import (
         INTERRUPTIONS,
         WindowTemporarilyBlocked,
         wait_until_ready,
     )
+    from src.monthly_card import MonthlyCard
 
     driver = interaction.foreground_input()
-    international = game_start._global_install(getattr(getattr(driver, 'identity', None), 'path', None))
+    identity = getattr(driver, 'identity', None)
+    international = game_start._global_install(getattr(identity, 'path', None))
 
     def title_target(frame):
         if international:
-            from src.child_session_runtime import _title_screen
+            from src.title_readonly import title_screen as _title_screen
             state, boxes = _title_screen(frame, task)
             return _global_title_point(boxes) if state == 'other' else None
         return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
@@ -66,22 +71,33 @@ def enter_game(interaction, task, *, already_running):
     class TitleChanged(Exception):
         """国际服标题特效造成短暂漏识别，按下前重新等待。"""
 
+    def still_loading(frame):
+        """玩家自己开了游戏就点「运行」：进程刚启动，画面又认不出来，按加载处理。"""
+        age = time.time() - getattr(identity, 'started', 0)
+        return 0 <= age < YOUNG_PROCESS and title_screen(frame, task)[0] in ('other', 'unreadable')
+
     def matches(frame):
         current = title_target(frame)
         return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
 
+    now = task_clock(time.monotonic)
+
     try:
-        deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
+        deadline = now() + TITLE_LOAD_TIMEOUT
         previous = None
         attempts = 0
+        waiting = False
         retry_at = 0
+        card = MonthlyCard(task)
 
         gate = FrameGate()
 
         def next_frame():
-            return gate.accept(
-                task.next_frame(), task.executor, client_size=driver.size
-            )
+            nonlocal previous
+            frame = read_frame(gate, task, driver, driver.check)
+            if gate.resumed:
+                previous = card.previous = None
+            return frame
 
         def guard():
             driver.check()
@@ -105,31 +121,43 @@ def enter_game(interaction, task, *, already_running):
                 window_ready,
                 check=still_bound,
                 sleep=task.sleep,
-                clock=time.monotonic,
-                timeout=max(deadline - time.monotonic(), 0),
+                clock=now,
+                timeout=max(deadline - now(), 0),
             )
 
         # 只有 WindowTemporarilyBlocked 可在原窗口恢复后继续；F10、用户接管、窗口身份
         # 变化等其他异常直接向外抛出。暂停与恢复沿用同一截止时间和点击次数。
-        while time.monotonic() < deadline:
+        while now() < deadline:
             try:
                 driver.check()
                 frame = next_frame()
-                # 游戏已运行时，仅在标题页进入登录流程。
+                # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
                 if already_running:
-                    if not title_target(frame):
+                    if title_target(frame) or card.target(frame):
+                        already_running = False
+                    elif not still_loading(frame):
                         return
-                    already_running = False
+                    else:
+                        if not waiting:
+                            waiting = True
+                            task.log_info("游戏刚启动，还在加载，等待进入游戏")
+                        task.sleep(1)
+                        continue
                 page = _task_start_page(frame, task)
                 if page and page == previous:
                     driver.check()
                     task.log_info(f"已确认游戏页面 {page}")
                     return
                 previous = page
+                if card.after_esc() or (not page and card.handle(frame, driver, next_frame)):
+                    deadline = max(deadline, card.until)
+                    task.sleep(1)
+                    continue
                 if (
                     not page
+                    and not card.sent
                     and attempts < 2
-                    and time.monotonic() >= retry_at
+                    and now() >= retry_at
                     and (point := title_target(frame))
                 ):
                     task.log_info("识别到标题页，等待 3 秒复核")
@@ -148,7 +176,7 @@ def enter_game(interaction, task, *, already_running):
                         task.log_info("进入点击前失焦或被遮挡，未发出点击")
                         raise
                     attempts += 1
-                    retry_at = time.monotonic() + 10
+                    retry_at = now() + 10
                     task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")
             except WindowTemporarilyBlocked:
                 task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")

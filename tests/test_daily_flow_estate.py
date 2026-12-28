@@ -1,6 +1,8 @@
+from contextlib import ExitStack
 from dataclasses import replace
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import shutil
 import sys
 from threading import Event
@@ -27,8 +29,9 @@ class Exiting(Exception):
     pass
 
 
-def load_task():
+def _load_task_module():
     import src
+    from src import tasks
 
     class Base:
         def __init__(self):
@@ -46,15 +49,29 @@ def load_task():
     ok.og = SimpleNamespace(my_app=SimpleNamespace(ready=SimpleNamespace(emit=Mock())))
     errors.FinishedException, errors.TaskDisabledException = Exiting, Stopped
     kit.icon = lambda name: name
-    with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}):
+    stubs = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}
+    with ExitStack() as cleanup:
+        # 只还原替身涉及的键。整表回滚会留下陈旧的父包属性，产生两份 SharedBudget 类。
+        for key in (*stubs, 'src.tasks.BaseSPTask'):
+            if key in sys.modules:
+                cleanup.callback(sys.modules.__setitem__, key, sys.modules[key])
+            else:
+                cleanup.callback(sys.modules.pop, key, None)
+        cleanup.enter_context(patch.object(tasks, 'BaseSPTask', None, create=True))
+        sys.modules.update(stubs)
         sys.modules.pop('src.tasks.BaseSPTask', None)
         file = Path(src.__file__).parent / 'tasks' / 'DailyUnifiedTask.py'
         spec = importlib.util.spec_from_file_location('test_daily_unified_entry', file)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+    return module, ok.og.my_app.ready.emit
+
+
+def load_task():
+    module, emit = _load_task_module()
     obj = module.DailyUnifiedTask()
     obj.config = dict(obj.default_config)
-    return obj, ok.og.my_app.ready.emit
+    return obj, emit
 
 
 class FakeWindow:
@@ -114,7 +131,7 @@ class FakeEstateRun:
         self.skipped_cooldown = False
         self.step = 0
 
-    def tick(self, view, now):
+    def tick(self, view, now, *, real_now=None):
         if self.step == 0:
             self.step = 1
             self.pending = INCOME
@@ -141,7 +158,7 @@ def income_boxes():
 
 def configure_estate_only(task):
     task.config.update({
-        '自动执行授权': True, '城市地产': True, '活动签到': False,
+        '自动执行授权': True, '城市地产': True, '活动签到': False, '声望奖励': False, '成就奖励': False,
         '城中漫游/足迹': False, '邮件': False, '历练': False, '保存执行报告': False, '侦探行令': False,
     })
 
@@ -241,6 +258,10 @@ def standard_views():
 
 class DailyUnifiedEstateTests(unittest.TestCase):
     def setUp(self):
+        # 断点默认与用户配置同目录。模拟任务和结果窗口不能读写真实断点或相互带入旧结果。
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch('src.daily_flow.daily_checkpoint_runtime.DEFAULT_CHECKPOINT_PATH',
+                                folder / 'daily-resume.json'))
         # 此处的模拟窗口只包含地产画面。战斗设置路径由独立用例覆盖。
         self.enterContext(patch('src.daily_flow.battle_mode.ensure_simple'))
 
@@ -470,6 +491,35 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         finally:
             lease.release()
         self.assertEqual(driver.sent, [ESC])
+
+    def test_uncertain_claim_keeps_real_pending_and_hides_stale_entry_diagnosis(self):
+        """#400 保护：未到账/证据不足时保留真实待核验记录、不重试领取，且不把入页旧拒绝带入结果诊断。"""
+        before = View('城市地产', (192558, 8462), (144, 24), (720, 399950), True, None, (50000, 30000), 6, False, False)
+        only_cd = replace(before, amount=(192558, 8462), available=False, cooldown=299)
+        flow = EstateRun(0.0, stop_uncertain=True, income_status_only=True)
+        flow.last_reject = ('入页确认', '标题证据缺失', 3, 3, 18.7)
+        flow.expected = '城市地产'
+        flow.tick(before, 0.2)
+        self.assertEqual(flow.tick(before, 0.4), INCOME)
+        flow.dispatched(INCOME, 0.4)
+        flow.tick(only_cd, 1.4)
+        flow.tick(replace(only_cd, cooldown=298), 2.2)
+        flow.tick(replace(only_cd, cooldown=290), 11.0)
+        self.assertEqual(flow.pending, INCOME)
+        self.assertEqual(flow.diagnosis(current_only=True), '')
+        self.assertIn('入页确认最后拒绝', flow.diagnosis(current_only=False))
+
+        task = SimpleNamespace(info_set=Mock(), log_info=Mock())
+        EstateModule._record(task, flow)
+        task.log_info.assert_not_called()
+
+        res = EstateModule()._result(
+            EstateCycleResult(report=flow.report(), home=False, pending=INCOME, actions=1,
+                              mutating_actions=1, verified_actions=0, error='当前可领取结果不明，停止领取，不再提交。'),
+            flow,
+        )
+        self.assertEqual(res.status, ModuleStatus.UNCERTAIN)
+        self.assertNotIn('入页确认最后拒绝', res.note)
 
 
 if __name__ == '__main__':

@@ -13,13 +13,16 @@ from contextlib import contextmanager
 import re
 import time
 
-from src import child_session_runtime as rt, child_start
+from src import child_session_transport as transport
 from src.daily_flow.failure import Failure, Kind, error_cause
 from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow import reconnect
+from src.title_readonly import (
+    TITLE_BUTTON_TEXT, TITLE_ENTRY_CENTER, YOUNG_PROCESS, task_start_page, title_screen,
+)
 
 LOAD_TIMEOUT = 300.0     # 开始等待、每次点击后，等到下一步的上限
 START_TIMEOUT = 600.0    # 从窗口出现、开始自动进入算起，这么久以内都按「刚启动」处理：首次启动可能要编译着色器
-YOUNG_PROCESS = 120      # 进程启动不到这么多秒时，认不出的画面按加载处理
 AWAY_TIMEOUT = 120.0     # 从未点击过的进程离开标题后，等大世界或主菜单的上限，与本机启动的载入时限相同
 GAME_TIMEOUT = 10.0      # 已认出是游戏内画面、但不是大世界或主菜单时的上限；加载画面不会认成这一类
 ENTERED_TIMEOUT = 60.0   # 同上，但这个进程已点击过：刚进入时可能有奖励或公告弹窗，留时间让玩家关闭
@@ -39,7 +42,7 @@ PROMPT = 'CLICKTOSTART'
 PROMPT_CONFIDENCE = .9
 PROMPT_REGION = (320, 580, 1600, 940)
 DIALOG_REGION = (360, 280, 1440, 940)  # 弹窗出现的位置：这里有不认识的文字时不点击
-MENU_TEXT = frozenset(rt.TITLE_BUTTON_TEXT)
+MENU_TEXT = frozenset(TITLE_BUTTON_TEXT)
 TITLE_TEXT = frozenset(('白银之城', '白钱之城', '银之城', '白银城', '钱之城', '银城', 'I之城'))  # 含已见过的识别误差
 # (类别, 所在区域, 最小宽高, 最大宽高, 完整文字)
 KNOWN_TEXT = (
@@ -141,7 +144,7 @@ def title_target(boxes):
         return 'confirm', (round((rect[0] + rect[2]) / 2), round((rect[1] + rect[3]) / 2))
     if unknown or kinds['menu'] < 2 or not kinds['legal']:
         return None, None
-    return 'wake', rt.TITLE_ENTRY_CENTER
+    return 'wake', TITLE_ENTRY_CENTER
 
 
 ON_TITLE = ('confirm', 'wake', 'title')
@@ -153,13 +156,39 @@ def same_view(before, after):
         abs(a - b) for a, b in zip(before[1], after[1])) <= PROMPT_DRIFT)
 
 
+TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
+                     'src.tasks.CombatTask', 'src.tasks.TrainingTask',
+                     'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.StreetHuntTask',
+                     'src.tasks.AutoEstateTask', 'src.tasks.WeeklyReviewTask')
+
+
+def _task_needs_title_entry(task):
+    """Only foreground game tasks; read-only preview/diagnostic tasks never click."""
+    cls = type(task)
+    if cls.__name__ == 'AutoEstateTask':
+        return False
+    return getattr(cls, '__module__', '') in TITLE_ENTRY_TASKS
+
+
+def launch(seconds):
+    """(启动记录, launched)：刚由本程序启动、还没有认领给游戏进程的那次启动。"""
+    from ok import og
+    record = getattr(getattr(og, 'device_manager', None), '_ok_game_start', None)
+    launched = record and record.launched
+    if launched and time.monotonic() - launched[1] >= seconds:
+        launched = record.launched = None
+    return record, launched
+
+
 class TitleEntry:
     """一次任务启动前的标题进入。先读画面，看到标题或读不出画面时才创建输入驱动。"""
 
     def __init__(self, adapter, task, f10):
         """f10 是这次开始的 F10 记录（child_start.F10Watch），由调用方占用和归还。"""
+        from src.monthly_card import MonthlyCard
         self.adapter, self.task, self.f10 = adapter, task, f10
         self.gate = FrameGate()
+        self.card = MonthlyCard(task)
         self.driver = None
         self.prompt = None          # 上一次看到的提示位置；标题上没有其他变化时，提示闪烁不清空
         self.last = None            # 上一张可用画面 (类别, 数据)；中间有读不出的画面时清空
@@ -173,7 +202,8 @@ class TitleEntry:
     def run(self):
         """返回 True 表示已确认进入游戏；False 表示没有遇到标题，任务照常开始。"""
         try:
-            if self.known_process():
+            # 已确认进入的进程也先看一眼：过了每日刷新，月卡弹窗可能挡着大世界。
+            if self.known_process() and not self.card.waiting():
                 return False
             while True:
                 result = self.step()
@@ -188,7 +218,7 @@ class TitleEntry:
         started_at = self.adapter._ok_title_started_at
         if started_at is not None and time.monotonic() - started_at >= START_TIMEOUT:
             self.adapter._ok_title_started_pid = self.adapter._ok_title_started_at = None  # 早已加载完
-        record, launched = child_start.launch(START_TIMEOUT)
+        record, launched = launch(START_TIMEOUT)
         if not (launched or self.adapter._ok_title_started_pid or self.adapter._ok_title_seen_pid):
             return False
         pid, owner = self.current_process()
@@ -234,15 +264,15 @@ class TitleEntry:
         """最后一次核验之后、发送之前登记。只有确定没有发出时才撤销。"""
         # 发送期间适配器可能被替换；各适配器共用这份记录，撤销仍写在同一处。
         record, pid = self.adapter._title_record, self.driver.identity.pid
-        with rt._ready_connection(self.adapter.client, self.driver.identity, 'click'):
+        with transport._ready_connection(self.adapter.client, self.driver.identity, 'click'):
             self.fresh()  # 等连接时也可能按下 F10、停止或过期，连上后再核对
             with self.adapter._lock:
                 if not self.may_click(name):
-                    raise rt.InputNotSent('同一个游戏进程的标题点击已发送过，没有重复点击。')
+                    raise transport.InputNotSent('同一个游戏进程的标题点击已发送过，没有重复点击。')
                 previous, record[name] = record.get(name), pid
             try:
                 yield
-            except rt.InputNotSent:
+            except transport.InputNotSent:
                 if record[name] == pid:  # 不清除之后新进程的登记
                     record[name] = previous
                 raise
@@ -267,13 +297,29 @@ class TitleEntry:
             raise
         except Exception:
             return 'unreadable', None
+        if reconnect.is_reconnecting(frame, self.task):
+            self.open()
+            self.restart()
+
+            def check():
+                self.check_f10()
+                self.driver._require_front(self.driver._probe(), check_blocked=False)
+
+            def capture():
+                return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.driver.size)
+
+            since = time.monotonic()
+            frame = reconnect.wait_for_frame(self.task, capture, check, clock=time.monotonic)
+            self.deadline += time.monotonic() - since
         self.frame_at = time.monotonic()
-        state, boxes = rt._title_screen(frame, self.task)
+        state, boxes = title_screen(frame, self.task)
         if state == 'title':
             kind, point = title_target(boxes)
             return kind or 'title', point
+        if state in ('game', 'other') and (target := self.card.target(frame, boxes)):
+            return 'card', target
         if state in ('game', 'other') and self.must_confirm():
-            page = rt._task_start_page(frame, self.task)
+            page = task_start_page(frame, self.task)
             if page:
                 return 'page', page
             if state == 'other' and self.in_battle(frame):
@@ -314,6 +360,12 @@ class TitleEntry:
             self.prompt = value
         elif kind != 'wake':
             self.prompt = None
+        if not (kind == 'page' and same) and self.card.after_esc():
+            return None
+        if kind == 'card':
+            if same and self.card.ready(value):
+                self.claim_card(view)
+            return None
         if kind == 'page':
             if same:
                 self.confirm_entered()
@@ -332,7 +384,7 @@ class TitleEntry:
                 self.give_up(Kind.STOPPED, RETURNED if self.sent() else PAGE_ON_TITLE)
             return None
         name = {'confirm': '_ok_title_clicked_pid', 'wake': '_ok_title_wake_pid'}.get(kind)
-        if name and same and self.may_click(name):
+        if name and same and not self.card.sent and self.may_click(name):
             self.click(view, name)
         else:
             self.limit('title' if on_title else kind)
@@ -377,6 +429,23 @@ class TitleEntry:
         self.restart()
         self.deadline = time.monotonic() + LOAD_TIMEOUT
         self.note('已点击「CLICK TO START」，等待大世界或主菜单' if kind == 'confirm' else '已唤醒标题画面，等待提示')
+
+    def claim_card(self, view):
+        """月卡弹窗：点击前同样再读一张新画面，还在才点。之后要确认回到大世界或主菜单，任务才开始。"""
+        latest = self.look()
+        self.observe(latest[0])
+        if self.last is None or latest != view:
+            self.last = None
+            return
+        try:
+            note = self.card.press(self.driver, view[1], self.fresh)
+        except _Again:
+            self.last = None
+            return
+        self.adapter._ok_title_seen_pid = self.driver.identity.pid
+        self.restart()
+        self.deadline = max(self.deadline, time.monotonic() + AWAY_TIMEOUT)
+        self.note(note)
 
     def fresh(self):
         """点击前后各步之间：任务已停止时抛出，暂停或画面过期时放弃这次点击。"""
@@ -460,7 +529,8 @@ class TitleEntry:
         reason, action = message or {
             'title': CLICKED if self.record('_ok_title_clicked_pid') else WOKEN if self.sent() else NOT_CLICKED,
             'game': OTHER_PAGE if self.sent() else AWAY, 'failed': FAILED, 'unreadable': NO_PICTURE}.get(situation, AWAY)
-        raise TitleStop((reason + ('，没有重复点击' if self.sent() else '，没有发送点击'), action), kind)
+        sent = '，月卡弹窗已经点过' if self.card.sent else '，没有重复点击' if self.sent() else '，没有发送点击'
+        raise TitleStop((reason + sent, action), kind)
 
     def note(self, text):
         self.task.info_set('进入游戏', text)
@@ -483,7 +553,7 @@ class TitleEntry:
 
 def ensure_title_entered(adapter, task, f10):
     """标题画面处理完并确认进入后返回；不能确认时抛出异常，任务不会开始。"""
-    if not rt._task_needs_title_entry(task):
+    if not _task_needs_title_entry(task):
         return False
     try:
         return TitleEntry(adapter, task, f10).run()

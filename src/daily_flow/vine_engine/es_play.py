@@ -13,8 +13,11 @@ N, K, FLOOR, MARGIN, Z = 256, 10, .5, .02, 2.0
 
 
 def choose(cards, st, need):
-    ref = planner.choose(cards, st, need)
     s = dict(st, enhanced=True)
+    saved = mc.last_stand(cards, s, need)
+    if saved:
+        return saved
+    ref = planner.choose(cards, st, need)
     plays, disc = s['plays'], s['disc']
     base = strat.plan(cards, s, need)
     if base[0] == 'play' and base[2]['分数'] >= need:
@@ -25,7 +28,7 @@ def choose(cards, st, need):
     if '辐射' in owned:
         return ref                                   # outside the rollout model (released code excludes it too)
     pool = mc.unseen(cards, s)
-    if len(pool) < 5 * (plays + disc - 1):
+    if strat.available(pool, s) < 5 * (plays + disc - 1):
         return ref
     choices = adv.solve(cards, s, discards=disc)
     actions, keys = [], set()

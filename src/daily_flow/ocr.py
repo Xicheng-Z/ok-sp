@@ -1,10 +1,21 @@
 """通过 ok-script 读取局部文字；保留既有裁图及规范化规则。"""
+import re
 from unicodedata import normalize
-
-import numpy as np
 
 
 _kept = None, {}, {}   # 画面、这张上认过的、上一张上认过的：位置 → (那一块画面, 文字)
+UID_AREA = (25, 1045, 215, 1075)
+
+
+def uid(frame, task):
+    """左下角的 UID。直接用识别引擎：task.ocr 读到的字会留在识别框里，画进诊断截图和悬浮层，遮挡就白做了。"""
+    import cv2
+    x0, y0, x1, y1 = UID_AREA
+    crop = cv2.resize(frame[y0:y1, x0:x1, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    lines = sorted(task.executor.ocr_lib('default').ocr(crop)[0] or (), key=lambda line: line[0][0][0])
+    text = ''.join(text for _, (text, sure) in lines if sure >= .8)
+    found = re.fullmatch(r'UID\D?(\d{6,24})', re.sub(r'\s', '', text))
+    return found[1] if found else None
 
 
 def keep(frame):
@@ -20,7 +31,31 @@ def blank_hint(text, expected):
             and sum(a != b for a, b in zip(text[3:-2], expected[3:-2])) <= 1)
 
 
+def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
+    """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
+    import cv2
+    x0, y0, x1, y1 = area
+    crop = frame[y0:y1, x0:x1, :3]
+    if scale != 1:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    if tilt:
+        rim = 40  # 多取一圈再转，四角不会缺
+        crop = frame[y0-rim:y1+rim, x0-rim:x1+rim, :3]
+        size = crop.shape[1::-1]
+        crop = cv2.warpAffine(crop, cv2.getRotationMatrix2D((size[0]/2, size[1]/2), -tilt, 1), size)[rim:-rim, rim:-rim]
+    boxes = task.ocr(frame=crop, threshold=threshold, log=False, screenshot=False)
+    return [(re.sub(r'\s', '', b.name), (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
+            for b in boxes or ()]
+
+
+def find(frame, task, area, name, **options):
+    """唯一含有这几个字的位置。图标有时被读成一个字粘在前后，所以不要求整句相同。"""
+    points = [point for text, point in read(frame, task, area, **options) if name in text]
+    return points[0] if len(points) == 1 else None
+
+
 def read_region_words(frame, task, x, y, r, b):
+    import numpy as np
     kept, known, before = _kept
     area, part = (x, y, r, b), frame[y:b, x:r, :3]
     if frame is not kept:
