@@ -612,15 +612,17 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         if view.reward_distance is not None and view.reward_distance > 5 and watching(frame):
             return unknown
         return view
-    if key and mark('start', 1021,505,1223,630,.86):
-        return Scene('open_prompt')
+    if mark('start', 1021,505,1223,630,.86):
+        return Scene('open_prompt') if key else Scene(detail='看到了开启历练，没认出交互键')
     fee = mark('fee',1553,877,1808,964)
     enter = mark('enter',1525,950,1817,1035,.83)
     if fee or (enter and _entry_fee_ocr(frame, task)):
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
     if locked_detail(frame, hit):
         return _difficulty(frame,task,hit,target,None)
-    return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
+    if key:
+        return Scene(detail='看到了交互键，没认出开启历练')
+    return training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
 
 
 def wait_for_clock(hit):
@@ -726,6 +728,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                                          or last.page in accepted):
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
+        if not receipt.entered and last and accepted.intersection({'travel', 'list', 'gate_walk', 'open_prompt'}):
+            detail = last.detail
+            if last.page in accepted:
+                detail = '画面没能连续确认'
+            elif not detail and picked[0]:
+                detail = '没认出标价和快速移动按钮'
+            elif not detail and 'open_prompt' in accepted and 'travel' not in accepted:
+                detail = '没认出左上角按键和开启提示'
+            if detail:
+                reason += f'（{detail}）'
+                task.info_set('历练导航', reason)
         if direct_only and not receipt.entered:
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
@@ -1336,6 +1349,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 view = search_reward(view, routes, direction, turn_cap=turn_cap)
                 last_motion = None
                 last_edge, edge_streak = None, 0
+        if not reward:
+            reason = '看到了入口，没看到开启历练，停止移动'
+            task.info_set('历练导航', reason)
+            raise RuntimeError(reason)
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
@@ -1644,7 +1661,11 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
             checked = True
 
         def hit(name,x,y,r,b,threshold=.90):
-            point = unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),threshold)
+            spec = Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080))
+            point = unique_hit(frame, features, spec, threshold)
+            if not point and name == 'training_prep_entry':
+                # 选中时蓝色底板会变亮，用同一门槛复核灰度字形。
+                return unique_hit(frame, features, spec, threshold, gray=True)
             if not point and reward and name == 'training_take' and plain_key():
                 return take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
             return point
@@ -1684,7 +1705,8 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
         if navigable and not reward and (view.page == 'unknown'
                                          or leaving and view.page in ('open_prompt', 'gate_walk')):
             from src.daily_flow.modules.training_nav import navigation_scene
-            view = navigation_scene(frame, task, features, hit, bright_key)
+            nav = navigation_scene(frame, task, features, hit, bright_key)
+            view = replace(nav, detail=view.detail) if nav.page in ('unknown', 'world') else nav
         guard()
         if reward:
             try:
