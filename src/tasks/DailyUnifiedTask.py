@@ -7,7 +7,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode, daily_order, extras, reward_budget, roam_topup
+from src.daily_flow import battle_mode, daily_order, extras, free_claim, reward_budget, roam_topup
 from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
@@ -336,6 +336,8 @@ class DailyUnifiedTask(BaseSPTask):
         from src.resolution import normalize_frame
 
         for kind, record in locks.items():
+            if free_claim.previous(gateway.journal, record):
+                continue
             if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
                 return
         frame = normalize_frame(capture.get_frame())
@@ -573,6 +575,7 @@ class DailyUnifiedTask(BaseSPTask):
             self._checkpoint_progress = None
             self.checkpoint_journal = None
             recorder.close()
+        quiet = False
         try:
             if config.get('保存执行报告', True):
                 try:
@@ -581,9 +584,16 @@ class DailyUnifiedTask(BaseSPTask):
                 except OSError as error:
                     report.notes.append(f'报告保存失败：{type(error).__name__}')
                     self.log_warning(f'执行报告写入失败：{type(error).__name__}', screenshot=False)
+                    return
+            quiet = not report.round_stopped and (
+                report.rechecked and report.overall_status == 'completed' and not report.pending
+                or report.waiting_review and report.overall_status == 'uncertain' and all(
+                    m.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_COOLDOWN, ModuleStatus.SKIPPED_NO_WORK,
+                                 ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN) for m in report.modules))
         finally:
             self.info_set('任务结果', report.summary())
-            og.my_app.ready.emit(None, report.to_observation())
+            if not quiet:
+                og.my_app.ready.emit(None, report.to_observation())
 
     def topup_training(self, settings, report):
         daily = copy(self)
@@ -640,6 +650,10 @@ class DailyUnifiedTask(BaseSPTask):
                 module.status, module.note = ModuleStatus.PARTIAL, f'前面已经领过，最后再领一次没有做成：{display_reason(module)}'
         report.modules += [module for module in again.modules if module.status is not ModuleStatus.SKIPPED_NO_WORK]
         report.notes += again.notes
+        report.rechecked |= again.rechecked
+        if again.waiting_review and not report.pending:
+            report.waiting_review = True
+            report.locks, report.lock_note = again.locks, again.lock_note
         report.action_count += again.action_count
         report.verified_count += again.verified_count
         report.returned_home, report.returned_menu = again.returned_home, again.returned_menu

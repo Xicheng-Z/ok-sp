@@ -2947,6 +2947,43 @@ class RecoveryOffscreenTests(Fixture):
     def new_estate_record(self):
         self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode('utf8'))
 
+    def test_auto_review_waits_without_a_notice_but_stays_on_the_page(self):
+        from datetime import datetime, timezone
+        from src.daily_flow import free_claim
+        watch = self.watch()
+        page = watch.page = self.overview().PendingPage(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        with patch.object(free_claim, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 19, 13, tzinfo=timezone.utc)
+            effect = '邮件领取全部，游戏日 cn:2026-12-19，账号 ' + 'a'*24
+            self.write('daily-pending-mail.json', daily_record(expected_page='reward_mail', expected_effect=effect))
+            self.assertIsNone(watch.check())
+            self.assertIn('邮件', page.records_text())
+            self.write('daily-pending-coffee.json', coffee_record())
+            text = shown_text(watch.check())
+            self.assertIn('咖啡', text)
+            self.assertNotIn('邮件', text)
+            clock.now.return_value = datetime(2026, 12, 20, 13, tzinfo=timezone.utc)
+            self.assertIn('邮件', shown_text(watch.check()))
+
+    def test_notice_gets_out_of_the_way_when_a_run_starts(self):
+        watch = self.watch()
+        self.new_estate_record()
+        notice = watch.check()
+        with self.leases.acquire():
+            watch.check()
+            self.assertFalse(notice.isVisible())
+
+    def test_notice_explains_the_check_and_closes_after_archiving(self):
+        watch = self.watch()
+        self.journal.for_module('estate').begin_estate('当前可领取')
+        notice = watch.check()
+        for text in ('城中动向', '冷却', '不会丢'):
+            self.assertIn(text, shown_text(notice))
+        self.archive(self.record('estate'))
+        watch.check()
+        self.assertFalse(notice.isVisible())
+
     def test_no_reminder_over_the_open_detail_window(self):
         watch = self.watch()
         self.write_scoped()

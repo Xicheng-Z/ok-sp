@@ -86,6 +86,7 @@ class ActionJournal:
         self.legacy_path = Path(legacy_path)
         self._written = None
         self._writing = False
+        self.describe = None
         self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
 
     def _path(self, kind):
@@ -225,7 +226,7 @@ class ActionJournal:
             parts.append(f'操作={module_id}:{action_id}')
         effect = record.get('expected_effect')
         if effect:
-            parts.append(f'预期={effect}')
+            parts.append(f'预期={str(effect).partition("，账号 ")[0]}')
         uncertain = record.get('uncertain')
         parts.append(f'状态={uncertain or "已提交待核验"}')
         created = record.get('created_at')
@@ -277,12 +278,16 @@ class ActionJournal:
         return {kind: record for kind, record in self.scoped_records().items()
                 if kind not in _IN_GAME_SCOPES or blocks_all_inputs(record)}
 
-    def pending_effect(self, record):
-        """只读同一笔完整记录的预期变化，不把原文带入界面或报告。"""
+    def pending_claim(self, record):
+        """只读同一笔完整记录的目标、预期变化和弹窗标记。"""
         current, data = _snapshot_with_data(self.kind, self.path)
         if current == record and record.archivable:
-            return json.loads(data)['expected_effect']
-        return ''
+            saved = json.loads(data)
+            return saved['target_key'], saved['expected_effect'], saved.get('overlay_close_attempted', False)
+        return '', '', False
+
+    def pending_effect(self, record):
+        return self.pending_claim(record)[1]
 
     def assert_clear(self) -> None:
         message = self.pending_message()
@@ -304,7 +309,7 @@ class ActionJournal:
             'action_id': plan.action_id,
             'target_key': plan.target_key,
             'expected_page': plan.expected_page,
-            'expected_effect': plan.expected_effect,
+            'expected_effect': self.describe(plan) if self.describe else plan.expected_effect,
             'created_at': _now(),
             'uncertain': '',
         }
@@ -458,6 +463,7 @@ _KIND_TEXT = {
 }
 # 按动作给核对提示；动作名取自各模块实际写入的 ActionPlan。
 _ACTION_CHECK = {
+    'estate:income': '城市地产：打开「城中动向」里的地产页，看普通收益是否进入冷却、余额是否增加。',
     **{kind + ':claim': f'在旅馆大厅打开「{name}」，查看奖励是否已打勾。' for kind, name in HOTEL_FREE.items()},
     'coffee:coffee_reward': '咖啡工坊领奖：查看空闲行程是否已扣减 4～20（按关卡）、奖励道具是否已到账。',
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
@@ -482,7 +488,7 @@ _MODULE_CHECK = {
     'signin': '活动签到：打开对应签到页，查看该日格子是否已领取。',
     'mail': '邮件：打开邮箱，查看邮件附件是否已领取。',
     'reputation': '声望奖励：打开履迹，查看对应等级是否显示已领取。',
-    'achievement': '成就奖励：打开成就总览，查看一键领取是否消失或变灰。',
+    'achievement': '成就奖励：打开成就总览，看「全部领取」或「一键领取」是否消失或变灰。',
     'roam': '城中漫游/足迹：打开待办事项，查看该项礼盒和勾选是否已领取。',
     'detective': '侦探行令：核对纪事经验和行录奖励。纪事显示本周经验上限 12000/12000 时，按钮亮着也领不了。'
                  '确认当时只提示「已达本周经验上限」、经验没变，就归档这笔纪事记录，下周刷新后再领。行录奖励可照常领。',
@@ -495,12 +501,12 @@ def _check_text(kind: str, operation: str) -> str:
     if kind == BLOCKER:
         return (f'归档时原位置的记录被替换或无法复核。打开 configs/{ARCHIVE_DIR_NAME} 中「不能归档」一行写明的文件，'
                 '按其中的操作在游戏内核对是否已生效。')
+    if kind != LEGACY_ESTATE and operation in _ACTION_CHECK:
+        return _ACTION_CHECK[operation]
     if kind in (LEGACY_ESTATE, 'estate') or operation in ('estate:income', 'estate:bonus'):
         return _ESTATE_CHECK
     if kind == 'exploration' or operation.startswith('exploration:open-'):
         return '查看原处的宝箱是否已打开、奖励是否到账。'
-    if operation in _ACTION_CHECK:
-        return _ACTION_CHECK[operation]
     module, _, action = operation.partition(':')
     # 菜单领奖的动作名是「模块-序号」（reward_cycle）。
     if module in _MODULE_CHECK and re.fullmatch(re.escape(module) + r'-\d{1,5}', action):

@@ -8,7 +8,8 @@ from src.daily import Word, words_from_boxes
 from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.modules.key_watch import KeyWatch, window_back
 from src.daily_flow.modules.pc_ui import page
-from src.daily_flow.modules.reward_cycle import RewardModule, FlowError
+from src.daily_flow.modules.free_rewards import FreeReward
+from src.daily_flow.modules.reward_cycle import FlowError
 from src.daily_flow.modules.reward_types import UNKNOWN, UNREAD
 from src.daily_flow.modules.reward_ui import ESC, HOME, MENU, Snapshot, Target
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -25,8 +26,8 @@ CLAIM_ALL = '全部领取', '一键领取'  # 成就总览右下角，12 月 26 
 
 
 class MenuReader:
-    def __init__(self, mode):
-        self.mode = mode
+    def __init__(self, mode, review=None):
+        self.mode, self.review = mode, review
         self.achievement_point = None
 
     @staticmethod
@@ -41,11 +42,17 @@ class MenuReader:
             if home or menu or label or frame[51:81, 108:162, :3].max() < 200:
                 return Snapshot()
             if self.mode == 'reputation':
-                result = read_reputation(frame, task, hit)
+                wanted = int(self.review['selected']) if self.review else None
+                result = read_reputation(frame, task, hit, wanted)
                 return Snapshot(UNREAD, payload=('履迹',)) if result.page == UNKNOWN else result
             result = read_achievement(frame, task, hit)
             if result.page == UNKNOWN:
                 return Snapshot(UNREAD, payload=('成就',))
+            if self.review and result.payload in (('grey',), ('gone',)):
+                # 旧按钮位置的底色也要看清，不能只凭这次没读到字。
+                state = button_state(frame, int(self.review['x']), int(self.review['y']))
+                if state != 'grey':
+                    return Snapshot() if state == 'ready' else Snapshot(UNREAD, payload=('成就',))
             if target := result.target('achievement_claim'):
                 self.achievement_point = target.point
             elif result.page == ACHIEVEMENT and self.achievement_point:
@@ -117,7 +124,7 @@ def button_state(frame, x, y):
     return 'unknown'
 
 
-def read_reputation(frame, task, hit):
+def read_reputation(frame, task, hit, wanted=None):
     if not hit('rep_current', 89, 133, 260, 183):
         return Snapshot()
     level = _level(frame[177:249, 103:206], task)
@@ -146,9 +153,20 @@ def read_reputation(frame, task, hit):
     else:
         return Snapshot()
 
+    # 普通流程会跳过已打勾的行。核对低等级时只认同一行的数字和勾。
+    rows = (698, 758, 818, 878)
+    if wanted and wanted < selected:
+        hits = [y for y in rows if _level(frame[y-28:y+28, 1765:1836], task) == wanted]
+        if len(hits) != 1:
+            return Snapshot()
+        y = hits[0]
+        if hit('rep_tick', 1734, y-17, 1770, y+17):
+            return page(REPUTATION, payload=('tick', level, selected, wanted))
+        return page(REPUTATION, (Target('rep_level', (1798, y)),), (state, level, selected, wanted))
+
     # 较低的等级从选中行下方开始。只选最近的一行，切换后按新画面重新读。
     next_level = None
-    for y in (698, 758, 818, 878):
+    for y in rows:
         if hit('rep_tick', 1734, y-17, 1770, y+17):
             continue
         number = _level(frame[y-28:y+28, 1765:1836], task)
@@ -197,23 +215,26 @@ def read_achievement(frame, task, hit):
     return Snapshot()
 
 
-class MenuReward(RewardModule):
-    resume_pages = {SECOND}
+class MenuReward(FreeReward):
+    menu_pages = resume_pages = {SECOND}
     page_reader = MenuReader
 
     @property
     def turns(self):
         return TURNS[self.mode]
 
+    def review_reader(self, match):
+        return lambda mode: MenuReader(mode, match)
+
     def check_pending(self, task, lease, gateway, record, add_note):
-        """上次停在翻页或选级时留下的记录：确认回到主菜单后归档。领取记录和说不清的都不动。"""
+        """上次停在翻页或选级时留下的记录：确认回到主菜单后归档。领取记录另看奖励页。"""
         def keep(reason):
             add_note(f'{self.title}的旧记录没有自动归档：{reason}。记录保留，请人工核对。')
             return False
 
         target = page_turn(gateway.journal.for_module(self.module_id), record, self.mode)
         if not target:
-            return keep('不能确定只是翻页或选级')
+            return super().check_pending(task, lease, gateway, record, add_note)
         menu = MenuReturn(self)
         note = menu.run(task, lease, gateway, keep_menu=True).note
         if not menu.confirmed:
@@ -345,9 +366,63 @@ class ReputationModule(MenuReward):
     module_id = mode = 'reputation'
     title = config_key = '声望奖励'
     order = 31
+    review_key = 'rep_claim'
+    review_moves = {'rep_level', 'menu_back'}
+
+    def before_claim(self, before):
+        state, level, selected, _ = before.payload
+        if state == 'ready' and selected <= level:
+            return f'履迹 {level} 级，领取 {selected} 级'
+
+    def valid_before(self, match):
+        return int(match['selected']) <= int(match['level'])
+
+    def open_review(self, current, goto, match):
+        if current.page == SECOND:
+            current = goto(current, 'menu_back', {MENU})
+        if not current.target('rep_entry') or current.payload != (int(match['level']),):
+            return current
+        current = goto(current, 'rep_entry', {REPUTATION})
+        wanted = int(match['selected'])
+        if (current.payload[1:3] == (int(match['level']),) * 2
+                and current.payload[3:] == (wanted,) and current.target('rep_level')):
+            current = goto(current, 'rep_level', lambda v: v.page == REPUTATION
+                           and v.payload[1:3] == (int(match['level']), wanted))
+        return current
+
+    def review_reason(self, view, match):
+        level, selected = int(match['level']), int(match['selected'])
+        if view.payload == ('tick', level, level, selected):
+            return f'履迹 {selected} 级已打勾，按已领取处理'
+        if view.payload[1:3] == (level, selected):
+            if view.payload[0] == 'done' and not view.target('rep_claim'):
+                return f'履迹 {selected} 级已领取'
+            if view.payload[0] == 'ready' and view.target('rep_claim'):
+                return f'履迹 {selected} 级仍可领取，按上次没有领到处理'
 
 
 class AchievementModule(MenuReward):
     module_id = mode = 'achievement'
     title = config_key = '成就奖励'
     order = 32
+    review_key = 'achievement_claim'
+    review_moves = {'achievement_entry', 'menu_back'}
+
+    def before_claim(self, before):
+        if before.payload == ('ready',):
+            x, y = before.target(self.review_key).point
+            return f'成就总览全部领取，按钮 {x}/{y}'
+
+    def valid_before(self, match):
+        return 80 <= int(match['x']) < 1840 and 14 <= int(match['y']) < 1066
+
+    def open_review(self, current, goto, match):
+        if current.page == MENU and current.target('menu_arrow'):
+            current = goto(current, 'menu_arrow', {SECOND})
+        if current.page == SECOND:
+            return goto(current, 'achievement_entry', {ACHIEVEMENT})
+        return current
+
+    def review_reason(self, view, match):
+        if view.payload in (('grey',), ('gone',)) and not view.target('achievement_claim'):
+            return '上次已看到奖励弹窗，成就总览没有待领奖励，按已领取处理'

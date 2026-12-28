@@ -348,6 +348,28 @@ class MenuVision(unittest.TestCase):
                 rows(*numbers)
                 self.assertEqual(self.rep('已领取', selected=80, bright=40), Snapshot(UNREAD, payload=('履迹',)))
 
+    def test_only_a_unique_ticked_level_resolves_a_lower_claim(self):
+        module = ReputationModule(Profile(execution_scope=PC))
+        match = {'level': '38', 'selected': '36'}
+        reader = module.review_reader(match)('reputation')
+        self.rep('已领取', bright=40)
+        self.marks[698] = True
+        self.words[56, 71] = [box('36', 35, 28)]
+
+        def check():
+            view = pc_ui.read_pc(self.frame, self.task, None, module.mode, read_page=reader)
+            return module.review_reason(view, match)
+
+        ambiguous = pc_ui.read_pc(self.frame, self.task, None, module.mode, read_page=reader)
+        self.assertEqual(ambiguous, Snapshot(UNREAD, payload=('履迹',)))  # 四行都读成了同一等级
+        self.frame[670:726, 1765:1836] = 230
+        original = self.task.ocr
+        self.task.ocr = lambda frame, **opts: ([] if frame.shape[:2] == (56, 71) and not frame.any()
+                                                else original(frame, **opts))
+        self.assertIn('36 级已打勾', check())
+        self.marks.clear()
+        self.assertFalse(check())
+
     def test_no_dim_paid_or_ambiguous_reputation_target(self):
         for labels in (('已领取',), ('未达到该等级',), ('领取', '50'), ('领取', '商城'), ('破幕领取',), ('领取', '领取')):
             self.assertEqual(self.rep(*labels), Snapshot(UNREAD, payload=('履迹',)))
@@ -363,6 +385,22 @@ class MenuVision(unittest.TestCase):
             x, y = button.x+10, button.y+10
             self.frame[y-15:y+15, x-80:x+80] = bright
         return self.read('achievement')
+
+    def test_restart_does_not_mistake_unreadable_bright_button_for_gone(self):
+        module = AchievementModule(Profile(execution_scope=PC))
+        reader = module.review_reader({'x': '1520', 'y': '990'})('achievement')
+        self.assertEqual(self.ach(), GONE)
+        self.frame[970:1010, 1420:1620] = 230
+        self.assertEqual(pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader), Snapshot())
+
+    def test_restart_needs_clear_evidence_at_the_old_button(self):
+        module = AchievementModule(Profile(execution_scope=PC))
+        reader = module.review_reader({'x': '1520', 'y': '990'})('achievement')
+        self.ach()
+        for bright, expected in ((120, UNREAD), (40, ACHIEVEMENT)):
+            self.frame[970:1010, 1420:1620] = bright
+            view = pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
+            self.assertEqual(view.page, expected)
 
     def test_achievement_only_on_overview(self):
         self.assertEqual(self.ach(), GONE)

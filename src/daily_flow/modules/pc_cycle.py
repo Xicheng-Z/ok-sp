@@ -213,7 +213,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
 
     def goto(view, key, pages):
         send(view, key)
-        return stable(lambda v: v.page in pages, budget=52)
+        return stable(pages if callable(pages) else lambda v: v.page in pages, budget=52)
 
     def move(view, key, arrived):
         # 发送途中退出或驱动报错仍留记录。正常发出的纯翻页不算领取。
