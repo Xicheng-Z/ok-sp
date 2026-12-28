@@ -203,6 +203,7 @@ CHARACTERS: tuple[CharacterInfo, ...] = (
 )
 
 BY_SLUG: dict[str, CharacterInfo] = {c.slug: c for c in CHARACTERS}
+EXTRA_LOOKS = {'detective-muninn': ('detective-huginn',)}
 BY_ELEMENT: dict[str, tuple[str, ...]] = {
     elem: tuple(c.slug for c in CHARACTERS if c.element == elem) for elem in ELEMENTS
 }
@@ -233,3 +234,8 @@ def zh_name(slug: str | None) -> str:
         return '未知'
     info = BY_SLUG.get(slug)
     return info.zh_name if info else slug
+
+
+def is_huginn(name: str) -> bool:
+    """只在明确写了海基时区分外观，角色档案仍共用侦探。"""
+    return '海基' in name or 'huginn' in name.casefold()

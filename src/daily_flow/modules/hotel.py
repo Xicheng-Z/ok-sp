@@ -258,6 +258,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     team = hotel_team.Team(task, get_char_recog)
 
+    def entry_action(frame, hit):
+        action = hotel_entry.entry_action(frame, task, hit, level)
+        if not registered and action and action[0].startswith('登记入住难度') and team.needs_change(frame):
+            point = hotel_entry.lineup_point(frame, task)
+            if point:
+                return hotel_entry.NO_TEAM + action[0].removeprefix('登记入住难度'), point
+        return action
+
     def diagnose(stage, raw, *, detail='', tier=None):
         nonlocal diagnostic_key, last_diagnostic
         text = f'{stage}；确认房号={run.room}，本帧={raw}，本帧难度={tier or "未读到"}；{detail}'
@@ -682,7 +690,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             register_stuck_frames = 0
             if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
                 return hotel_free.CLOSE_WEEKLY
-            action = hotel_entry.entry_action(frame, task, hit, level)
+            action = entry_action(frame, hit)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
                 return RESUME
@@ -1533,7 +1541,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if ((registering or arranging or renewing or label in _ENTRY_JITTER_LABELS)
                         and getattr(native, 'point', None) is not None):
                     fresh, matches = sample()
-                    latest_entry = hotel_entry.entry_action(fresh, task, matches)
+                    latest_entry = entry_action(fresh, matches)
                     if not latest_entry or latest_entry[0] != label:
                         raise _ChangedBeforeClick
                     if registration and kept is not None and hotel_entry.page_level(fresh, task) != level:
@@ -1545,7 +1553,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                                  or any(abs(x - y) > 8 for x, y in zip(latest_entry[1], target)))):
                         raise _ChangedBeforeClick
                     guard()
-                if roster_submitting and getattr(native, 'point', None) is not None:
+                if (roster_submitting or label == '清空编队' and team.chosen) and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     fresh_dec = hotel_roster.roster_action(fresh, task, recognizer=get_char_recog())
                     if not fresh_dec or fresh_dec.action != action:

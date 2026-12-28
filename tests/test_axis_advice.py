@@ -13,6 +13,9 @@ def full(team, opening=()):
 
 
 class AdviceTests(unittest.TestCase):
+    def test_huginn_uses_the_same_skills(self):
+        self.assertEqual(full(('海基',)).loop, full(('侦探',)).loop)
+
     def test_every_character_gets_a_usable_axis(self):
         self.assertEqual(set(axis_advice.USES), set(NAMES))
         teams = [(name,) for name in NAMES] + [tuple(NAMES[i-j] for j in range(4)) for i in range(len(NAMES))]
@@ -65,7 +68,7 @@ class PressOnceTests(unittest.TestCase):
     def test_lit_icon_is_not_pressed_again(self):
         for name, line, key, times in (('考狄莱', '技能', 'e', 1), ('库拉蒂', '技能', 'e', 2),
                                        ('灰姑娘', '绝技', 'q', 1), ('摩戈', '绝技?', 'q', 1), ('库拉蒂', '绝技', 'q', 2),
-                                       ('新来的人', '技能', 'e', 2)):
+                                       ('海基', '技能', 'e', 1), ('新来的人', '技能', 'e', 2)):
             with self.subTest(name=name, line=line):
                 found = self.presses(name, line, key)
                 self.assertEqual(len(found), times)

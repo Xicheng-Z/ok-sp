@@ -4,6 +4,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow import battle_mode
+from src.daily_flow.char_recog import HOTEL_TIER_CENTERS
 from src.daily_flow.menu import todo_point
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules import hotel_difficulty as difficulty
@@ -16,7 +17,8 @@ PLATES = dict(zip(difficulty.LEVELS, ((1080, 981), (1381, 907), (1593, 806))))
 OPEN_LEVEL = tuple(f'选择{name}层级' for name in PLATES)
 TODO_TITLE = '待办事项'
 START_LINES = '与目标交互后开启战斗', '开启战斗'  # 开打前左上角写的是哪句；打到一半保留进度，续订回来是后一句
-NO_TEAM = '配置阵容·难度'  # 目标档位还没配队
+NO_TEAM = '配置阵容·难度'  # 目标档位还没配队，或要换主控
+LINEUP_TITLE = 1415, 785, 1560, 835  # 登记页右下、四个头像左上方的「配置阵容」
 LEAVE_PAGE = '关掉当前页面', 'esc'
 _TODO_SIBLINGS = ('城中漫游', '历练', '假想实验', '作战范式')
 TAB_TEXT_WIDTH = 138  # 页签上「希尔伯特旅馆」六个字的宽度
@@ -273,6 +275,11 @@ def _registration(frame, task):
         if (wing.min(axis=2) > dark + .40*span).mean() < .70 or wing[:,:,1].mean() < dark + .68*span:
             return None
     return ('登记入住难度' if button == '登记入住' else NO_TEAM) + wanted, (1518, 988)
+
+
+def lineup_point(frame, task):
+    """登记页已有队伍时，点主控的头像打开选人页。「配置阵容」在这里只是标题，点它没反应。"""
+    return HOTEL_TIER_CENTERS[0] if _text(frame, task, LINEUP_TITLE) == '配置阵容' else None
 
 
 def _features(task):

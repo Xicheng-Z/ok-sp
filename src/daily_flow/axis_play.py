@@ -1,7 +1,7 @@
 """程序打：一帧一帧决定现在该做轴里的哪一下。只作判断，化解和闪避永远排在前面。"""
 from dataclasses import dataclass
 
-from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe
+from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe, official
 from src.daily_flow.axis_advice import OTHER, USES
 
 TAP = .1            # 经典模式连点左键的间隔
@@ -316,7 +316,7 @@ class Play:
             return {'wait': 'idle', 'charge': 'charge'}.get(step.kind, 'attack')
         kind = 'skill' if step.kind == 'hold_skill' else step.kind
         lit = getattr(seen, kind)
-        once = kind == 'finish' or kind in USES.get(self.axis.team[self.axis.slot(self.track.n)-1], OTHER).once
+        once = kind == 'finish' or kind in USES.get(official(self.axis.team[self.axis.slot(self.track.n)-1]), OTHER).once
         if self.pressed is not None:
             waited = now-self.pressed
             if step.kind == 'hold_skill':

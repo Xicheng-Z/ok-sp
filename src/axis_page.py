@@ -762,7 +762,7 @@ def build_page(store=None, parent=None):
         def set_team(self):
             if self._loading or self.axis is None:
                 return
-            team = [data.official(box.currentText()) or EMPTY for box in self.people]
+            team = [data.team_name(box.currentText()) or EMPTY for box in self.people]
             while team and team[-1] == EMPTY:
                 team.pop()
             if tuple(team) != self.axis.team:

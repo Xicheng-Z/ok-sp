@@ -81,6 +81,15 @@ class Setup(Case):
 
 
 class EntryTests(Setup):
+    def test_wheel_keeps_the_named_detective(self):
+        wheel = SimpleNamespace(members=('detective-muninn',))
+        reader = SimpleNamespace(recognize_wheel=lambda *a, **k: wheel)
+        self.enterContext(patch.object(module.team_wheel, '_people', lambda: reader))
+        raw, _ = self.task.start_recording(('海基',), self.controller)
+        self.task.run()
+        self.task.stop_recording()
+        self.assertEqual(raw.team[0], '海基')
+
     def test_recorded_dark_skill_skips_without_extra_attacks_in_round_two(self):
         raw = self.start()
         start = self.now
@@ -289,6 +298,11 @@ class PageTests(Setup):
         self.page.show()
         self.addCleanup(self.page.deleteLater)
         self.addCleanup(self.page.hide)
+
+    def test_editing_the_team_keeps_huginn_for_the_overlay(self):
+        self.page.people[0].setCurrentText('海基')
+        self.page.set_team()
+        self.assertEqual(self.page.axis.team[0], '海基')
 
     def test_hidden_timer_preserves_draft_and_selection_after_three_conflicts(self):
         page = self.page
