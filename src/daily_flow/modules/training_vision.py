@@ -18,6 +18,7 @@ class Scene:
     reward_distance: int | None = field(default=None, compare=False)
     retry_point: tuple | None = None
     retry_label_cost: int | None = None
+    detail: str = field(default='', compare=False, kw_only=True)  # 只在等不到下一页时说明缺了什么
     # 屏边提示只用于转向，不作为画内标记、距离或交互依据。
     reward_edge: tuple | None = field(default=None, compare=False)
     picture: object = field(default=None, compare=False, repr=False)  # 战后核对转角和走动

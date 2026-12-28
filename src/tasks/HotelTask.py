@@ -5,6 +5,7 @@ from src.daily_flow.reconnect import monotonic
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 from src.daily_flow.modules import combat, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special
+from src.daily_flow.modules import hotel_support
 from src.daily_flow.modules.hotel import GO_ON_NOTE, HAND_NOTE, run_hotel
 from src.daily_flow.modules.hotel_free import CFG_FREE
 from src.daily_flow.modules.hotel_perks import CFG_PERKS
@@ -29,8 +30,11 @@ class HotelTask(CombatTask):
                              '识别到退房结算页后退出，不重新挑战。'
                              '走不进下一扇门时停手等 3 分钟，手动走进去再松开键盘鼠标，就自动接着打。'
                              '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
-        for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
+        for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge']):
             self.default_config.pop(option, None)
+        self.default_config[hotel_support.AUTO] = True
+        self.default_config[hotel_support.ORDER] = hotel_support.ORDERS[0]
+        self.config_type[hotel_support.ORDER] = {'type': 'drop_down', 'options': list(hotel_support.ORDERS)}
         hotel_difficulty.configure(self)
         hotel_roster.configure(self)
         hotel_policy.configure(self)
@@ -66,7 +70,7 @@ class HotelTask(CombatTask):
              hotel_roster.CFG_LINEUP, hotel_roster.CFG_ELEMENT, hotel_roster.CFG_STYLE,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             hotel_fight.DODGE, TIMEOUT],
+             hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
@@ -82,6 +86,8 @@ class HotelTask(CombatTask):
                 hotel_policy.TRACK: '输出优先时按此流派匹配。',
                 hotel_policy.WISHLIST: '逗号分隔，优先于流派和通用策略。',
                 hotel_fight.DODGE: '核对战斗中的中央 Shift 和闪避提示。',
+                hotel_support.AUTO: '战斗中轮盘显示数字时放支援技，优先格挡和闪避。',
+                hotel_support.ORDER: '轮流按 2、3、4 号出招，选优先则只用该队友。',
             },
             tips={
                 **combat.TIPS, **moved,
