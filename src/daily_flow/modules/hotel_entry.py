@@ -302,7 +302,7 @@ def _prompt_key_f(frame, task, expected_label):
     return _text(frame, task, (870, 505, 1310, 610)) == 'F' + expected_label
 
 
-def entry_action(frame, task, hit):
+def entry_action(frame, task, hit, level=None):
     """返回 (动作名称, 客户区坐标或 esc/f)，经由「待办事项」进入旅馆，所有消费与未知页均不给动作。"""
     if frame is None or frame.shape[:2] != (1080,1920) or task is None:
         return None
@@ -313,7 +313,9 @@ def entry_action(frame, task, hit):
             if reg is not None:
                 return reg
             return renew_action(frame, task)
-        return lobby_level(frame, task, getattr(task, 'config', {}).get(difficulty.LEVEL, difficulty.LEVELS[0]))
+        if level is None:
+            level = getattr(task, 'config', {}).get(difficulty.LEVEL, difficulty.LEVELS[0])
+        return lobby_level(frame, task, level)
 
     interaction = _text(frame,task,(1050,537,1300,590))
     if interaction in (HOTEL,'开启战斗') and _prompt_key_f(frame, task, interaction):
@@ -371,6 +373,18 @@ def start_waiting(frame, task, renewed):
             and not _text(frame, task, (913,533,983,599)) and not _text(frame, task, (1050,537,1300,590)))
 
 
+def _renew_scale(frame):
+    """按同排难度栏的白字分别还原偏暗的通道。白字和底色分不开时沿用原色。"""
+    import numpy as np
+    dark, span = difficulty.levels(frame)
+    if span < 90 or dark + span < 160:
+        return np.ones(3)
+    white = np.percentile(frame[940:996, 73:1350, :3], 99.25, axis=(0, 1))
+    scale = white / (231, 250, 255)
+    scale[scale >= .96] = 1
+    return scale
+
+
 def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | None:
     """保留进度后的旅馆登记页，严格核对「续订客房」亮金按钮后再点击重进。"""
     shape = getattr(frame, 'shape', ())
@@ -381,14 +395,25 @@ def renew_action(frame, task, expected=None) -> tuple[str, tuple[int, int]] | No
         return None
     if expected and not _tier_title(frame, task, expected):
         return None
-    if _text(frame, task, (1635, 953, 1850, 1026)) != '续订客房':
+    label = _text(frame, task, (1635, 953, 1850, 1026))
+    # 偏冷时右边框会被读成 H。只在这种情况下避开边框，分别核对两个按钮。
+    if label == '续订客房H' and _text(frame, task, (1439, 960, 1592, 1016)) == '终止并结算':
+        label = _text(frame, task, (1648, 960, 1832, 1016))
+    if label != '续订客房':
         return None
     # 左侧「终止并结算」是深底；只允许点击右侧两翼均亮金的「续订客房」。
-    if frame[972:1004, 1520:1580, :3].min(axis=2).mean() > 110:
+    scale = _renew_scale(frame)
+    left = (frame[972:1004, 1520:1580, :3] / scale).clip(max=255)
+    if left.min(axis=2).mean() > 110:
         return None
-    for x0, x1 in ((1648, 1688), (1792, 1832)):
-        wing = frame[972:1004, x0:x1, :3]
-        if wing.min(axis=2).mean() < 115 or wing[:, :, 1].mean() < 155:
+    for x in (1648, 1792):
+        wing = frame[972:1004, x:x+40, :3]
+        part = (wing / scale).clip(max=255)
+        blue, green, red = part.mean(axis=(0, 1))
+        if part.min(axis=2).mean() < 115 or green < 155 or red <= blue + 8:
+            return None
+        # 和选牌确认一样，不能把原本灰色的按钮补成金色。
+        if wing[:, :, 2].mean() <= wing[:, :, 0].mean():
             return None
     return '续订客房', (1742, 988)
 

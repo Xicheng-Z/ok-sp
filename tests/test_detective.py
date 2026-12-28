@@ -300,18 +300,45 @@ class DetectiveStageTests(StageHarness):
                 self.assertIn('已达本周经验上限，下周刷新后再领', result.note)
                 self.assertFalse(self.journal.has_pending())
 
-    def test_weekly_tip_or_full_line_alone_ends_tasks_without_credit(self):
+    def test_explicit_cap_before_click_skips_tasks_even_with_missing_xp(self):
+        for cap in (weekly_page('12?00', tip='已达本周经验上限'),
+                    weekly_page('12?00', tip='周经验到达上限'),
+                    weekly_page(12000, level='?', xp='?')):
+            with self.subTest(cap=cap):
+                track = weekly_page(12000, kind=TRACK)
+                result = self.run_flow([cap], [track], [weekly_page(12000, kind=TRACK, button=False)],
+                                       [HOME_VIEW])
+                self.assertEqual(self.driver.calls, ['pass_track_tab', 'pass_track_claim', ESC])
+                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+                self.assertEqual(result.verified_actions, 1)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_cap_after_click_without_consistent_receipt_keeps_pending(self):
         for after in (weekly_page('12?00', tip='已达本周经验上限'),
                       weekly_page('12?00', tip='周经验到达上限'),
                       weekly_page(11800, xp=400, tip='已达本周经验上限'),
-                      weekly_page(12000, level='?', xp='?'), weekly_page(12000, xp=500)):
+                      weekly_page(12000, level='?', xp='?'),
+                      weekly_page(12000, xp=500),  # 经验 +300、本周 +200，不能确认拒绝或到账
+                      weekly_page(12000, xp=500, tip='已达本周经验上限')):
             with self.subTest(after=after):
-                track = weekly_page(12000, level='?', xp='?', kind=TRACK, button=False)
-                result = self.run_flow([weekly_page(11800)], [after], [track], [HOME_VIEW])
-                self.assertEqual(self.driver.sent, ['pass_tasks_claim', 'pass_track_tab', ESC])
-                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+                self.setUp()
+                result = self.run_flow([weekly_page(11800)], [after])
+                self.assertEqual(self.driver.calls, ['pass_tasks_claim'])
+                self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
                 self.assertEqual(result.verified_actions, 0)
-                self.assertFalse(self.journal.has_pending())
+                self.assertTrue(self.journal.for_module('detective').has_pending())
+
+    def test_cap_after_popup_waits_for_consistent_delayed_receipt(self):
+        before = weekly_page(11800, xp=200)
+        inconsistent = weekly_page(12000, xp=500)
+        after = weekly_page(12000, xp=400)
+        track = weekly_page(12000, xp=400, kind=TRACK, button=False)
+        result = self.run_flow([before], [OVERLAY_VIEW], [inconsistent]*5 + [after], [track], [HOME_VIEW])
+        self.assertEqual(self.driver.calls, ['pass_tasks_claim', CLOSE, 'pass_track_tab', ESC])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertIn('纪事经验 +200', result.note)
+        self.assertFalse(self.journal.has_pending())
 
     def test_unrelated_tip_without_clear_button_keeps_pending(self):
         unclear = [weekly_page(11800, tip='已达本日经验上限'), weekly_page(11800, tip='网络异常')]

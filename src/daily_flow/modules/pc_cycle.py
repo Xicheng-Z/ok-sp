@@ -273,7 +273,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError(reason) from error
         check()
         if key == 'pass_tasks_claim' and weekly_refused(view, result):
-            gateway.journal.confirm(receipt.token, '纪事周经验已确认封顶，未计为奖励到账')
+            gateway.journal.confirm(receipt.token, '游戏明确提示周经验封顶，连续新帧完整经验数字未变')
             return result
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1

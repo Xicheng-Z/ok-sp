@@ -88,8 +88,14 @@ def reward_popup(frame, task):
 
 
 def weekly_refused(before, after):
-    """已满但没有可核实的经验增量时，只结束纪事，不记到账。"""
-    return before.page == TASKS and weekly_full(after) and not verified(before, after)
+    """提交后只认明确封顶提示与完整、未变化的经验；封顶读数本身不能否定到账。"""
+    return (before.page == after.page == TASKS
+            and len(before.payload) == len(after.payload) == 7
+            and before.payload[0] == 'ready' and before.payload[6] == 'active_bulk'
+            and before.target(TASKS + '_claim') is not None
+            and after.payload[0] == 'blocked' and after.payload[6] == 'weekly_tip'
+            and None not in before.payload[1:4]
+            and before.payload[1:4] == after.payload[1:4])
 
 
 def _xp_increased(before, after):

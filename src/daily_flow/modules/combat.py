@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
+from src.daily_flow import battle_mode
 from src.daily_flow.modules import fight_icon, finisher, qte
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
@@ -304,7 +305,9 @@ class Player:
             self.single = self.single or bool(_readable(lambda: any(
                 hit('combat_'+key, 200, 243, 291, 298, threshold=.89) for key in SINGLE_MARKS[:2])))
         if state['page'] == 'unknown':
-            state['sighted'] = self._sighted(task, hit)
+            seen, local = self._sighted(task, hit)
+            state.update(clock=self.clock, sighted=seen or (), local_prompt=local,
+                         prompts_valid=seen is not None and local is not None)
         elif state['page'] == 'combat' and state['parry'] != state['dodge'] and not state.get('bridged'):
             self.prompted = now, state
         return state
@@ -325,11 +328,19 @@ class Player:
         active, done = max(marks[:2]), max(marks[2:])
         return active >= DIM_ACTIVE and active - done >= DIM_MARGIN
 
+    def _local_prompt(self, name, hit):
+        return name in self.prompts and bool(hit('combat_'+name+'_prompt', *self.prompts[name], threshold=.94))
+
     def _sighted(self, task, hit):
-        """页面未确认时仍看得到的中央提示。只用来认出已响应的同一提示还在，不能作为响应依据。"""
+        """页面未确认时，中央提示只给已响应的段落续时，本地预警只让队列停手。哪项读不清就记为 None。"""
         parry, dodge = self._switches(task)
-        return _readable(lambda: tuple(flag for flag, on, read in (
-            ('parry', parry, center_parry), ('dodge', dodge, center_dodge)) if on and read(hit))) or ()
+        seen = _readable(lambda: tuple(flag for flag, on, read in (
+            ('parry', parry, center_parry), ('dodge', dodge, center_dodge)) if on and read(hit)))
+        local = False
+        if self.clock and self.prompts:
+            local = _readable(lambda: parry and self._local_prompt('parry', hit)
+                              or dodge and self._local_prompt('dodge', hit))
+        return seen, local
 
     def _read(self, frame, task, hit, bridge):
         """bridge：允许衔接时为已确认的布局，否则为 None。"""
@@ -421,8 +432,7 @@ class Player:
             return unknown('右侧说明')
         if bridged and not prompted:
             return unknown('目标行')
-        parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
-                         for name in ('parry', 'dodge'))
+        parry, dodge = (self._local_prompt(name, hit) for name in ('parry', 'dodge'))
         # 简化模式时缓：必须是居中鼠标右键图案和「化解」，或居中 Shift 键帽和「闪避」。背景闪光不参与判断。
         parry |= center
         dodge |= center_shift
@@ -987,6 +997,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     last_frame, last_spacing = None, 0
     next_handoff_check = 0
     entered = False
+    queued_layout = None
     first_mode = None
     total = 0
     parries = dodges = finishes = 0
@@ -996,6 +1007,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     cleared = 0
     full = None  # 倒计时消失后，上一帧读到的「10/10」
     fight_began = mode_note = None
+    check_simple = getattr(native, 'identity', None) and not battle_mode.simple_seen(task, native)
     slow_shown = qte_turn = False
 
     def guard():
@@ -1112,6 +1124,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit, recognition_start)
+            state['taken'] = recognition_start      # 认画面要花零点一秒上下，要对时的玩法从这一刻算
             guard()
             now = monotonic()
             spacing = now - last_frame if last_frame is not None else 0
@@ -1169,7 +1182,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     return rules.gave_up
             action = decision.next_action(state, options, now)
             if sender is not None and action != 'attack':
-                sender.pause()
+                # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。
+                same = state['page'] == 'combat' and queued_layout == (state['layout'], state['timed'])
+                fighting = same or (
+                    state['page'] == 'unknown' and state.get('clock') is True
+                    and state.get('prompts_valid') and not state.get('local_prompt'))
+                bridged = (action is None and sender.live() and fighting
+                           and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
+                if not bridged:
+                    sender.pause()
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
@@ -1177,6 +1198,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if action == 'attack' and choose_attack is not None:
                 action = choose_attack(frame, state, now)
                 if sender is not None:
+                    queued_layout = state['layout'], state['timed']
                     action = None
             custom = isinstance(action, Attack)
             button = action.key if custom and action.hold else 'left' if action == 'attack' else None
@@ -1192,11 +1214,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 cleared = 0
+                if not untimed and check_simple and fight_icon.simple_mode(frame):
+                    battle_mode.simple_seen(task, native, seen=True)
+                    check_simple = False
                 if untimed and mode_note != 'on':
                     # 边打边看，不等待：看到就记下；战斗中改不了这项设置，没看到也只提醒。
                     fight_began = fight_began or now
                     previous_mode = mode_note
                     if fight_icon.simple_mode(frame):
+                        battle_mode.simple_seen(task, native, seen=True)
                         mode_note = 'on'
                         task.info_set('操作模式', '简化模式已开启')
                     elif mode_note is None and now-fight_began > MODE_WAIT:

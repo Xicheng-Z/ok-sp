@@ -305,6 +305,7 @@ class DailyOrchestrator:
             return lock_for(locks, module.module_id)
 
         if not enabled:
+            INTERRUPTIONS.clear()  # 接着跑追加任务，上一轮按 F10 或动了键鼠的停止到此为止
             report.notes.append('没有启用任何模块，未执行。')
             if locks:
                 report.locked(locks.values())
