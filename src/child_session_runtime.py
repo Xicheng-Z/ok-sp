@@ -48,7 +48,8 @@ CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名�
 
 _KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70,
            "2": 50, "3": 51, "4": 52,
-           "shift": 16, "lshift": 160, "rshift": 161, "ctrl": 17, "alt": 18, "esc": 27}
+           "shift": 16, "lshift": 160, "rshift": 161, "ctrl": 17, "alt": 18, "esc": 27, "f2": 113}
+_WATCH_FIRST = ("f2",)  # 旧 agent 不查这些键有没有被玩家按着；它没有报告会查时不发送
 _BUTTON_VK = {"left": 1, "right": 2, "middle": 4, "mouse4": 5, "mouse5": 6, "xbutton1": 5, "xbutton2": 6}
 _MOUSE_NAMES = ("left", "right", "middle", "mouse4", "mouse5", "xbutton1", "xbutton2")
 
@@ -149,6 +150,7 @@ class ChildInputBase:
                 or self.identity.title != "SilverPalace" or self.identity.pid <= 0):
             raise RuntimeError("子会话窗口身份与白银之城不匹配，未发送输入。")
         self._validate_probe(probe)
+        self._watched = frozenset(probe.get("watched") or ())  # 换了 agent 会停止，记一次即可
         self.target = self.hwnd_window.hwnd
         self.hwnd_window.visible_monitors.append(self)
         try:
@@ -225,6 +227,8 @@ class ChildInputBase:
 
     def _own_call(self, held, name, cmd, **kwargs):
         """按下前先登记。确定未按下时撤销登记，不去松开用户正按着的同一个键。"""
+        if name in _WATCH_FIRST and _KEY_VK[name] not in self._watched:
+            raise RuntimeError("子会话 agent 还是旧版本，未按键")  # 处理办法在 failure.KNOWN
         held.add(name)
         try:
             self._call(cmd, **kwargs)
@@ -908,6 +912,29 @@ class ChildInputBase:
             self._call("move", x=x, y=y)
 
     @one_action
+    def hotel_turn_step(self, step, guard):
+        """步长上限、单位和分片与 LiveInput.hotel_turn_step 相同；每片都经 view_turn 核对，按着 W 时也能用。
+
+        view_turn 每次都把光标放回中央，所以不会到边，也没有 edge_retry。"""
+        if type(step) is not int or step == 0 or abs(step) > 1600 or not supported_size(self.size):
+            raise RuntimeError("旅馆视角步长或尺寸不明")
+        units = step * 2
+        while units:
+            part = max(-120, min(120, units))
+            self.view_turn(part, guard)
+            units -= part
+            if units:
+                time.sleep(.016)
+        guard()
+        return "turned"
+
+    def hotel_steer(self, step, guard):
+        """按住 W 时的小幅纠偏，约定见 LiveInput.hotel_steer。"""
+        if type(step) is not int or step == 0 or abs(step) > 60 or not supported_size(self.size):
+            raise RuntimeError("旅馆行进微调步长或尺寸不明")
+        return self.hotel_turn_step(step, guard)
+
+    @one_action
     def run(self, keys, seconds, guard, release_when):
         """按住方向键跑，约定见 LiveInput.run。"""
         check_run(keys, seconds, release_when)
@@ -920,7 +947,8 @@ class ChildInputBase:
         if keys == ("space",):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         elif keys in (("f",), ("esc",)):
-            allowed = seconds == .06 and release_when is None
+            allowed = (seconds == .06 and release_when is None
+                       or keys == ("f",) and seconds == 2.2 and callable(release_when))  # QTE 按住
         elif keys in (("a",), ("d",)):
             allowed = seconds == .12 and release_when is None
         elif keys == ("s",):

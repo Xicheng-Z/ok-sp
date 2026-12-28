@@ -9,6 +9,7 @@ import re
 from unicodedata import normalize
 from urllib.parse import unquote
 
+from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
@@ -265,6 +266,8 @@ HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再�
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
 KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kind, reason, action in (
+    (r'[\u4e00-\u9fff]{1,20}有一笔没核清', Kind.NOT_RUN, None, PENDING_ACTION),
+    (r'(?:(?:开始前|做完后)没有回到大世界：)?' + UNCLAIMED, Kind.STOPPED, None, PENDING_ACTION),
     # 窗口与接管
     (r'窗口遮挡或失焦仍未恢复，已复核 (?P<n>\d+) 次：.*', _F, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     (r'所选窗口不在前台，已停止输入', _F, None, ''),
@@ -329,6 +332,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '停在大世界或主菜单后再启动'),
     # 每日送礼
     (r'没有回到大世界或主菜单，没去送礼', _U, None, RETURN_HOME),
+    (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
     (r'没能选中「对话」|没有打开同谋页|主菜单里没找到「同谋」', _U, None, ''),
     (r'上次送礼没核实，点左边「待核验」处理后再跑', _N, None, PENDING_ACTION),
     (r'点了「赠送」后回到大世界，没看到剩余次数|没看到剩余次数减少|剩余次数变化不符|「已获得」没有关闭', _S, None, ''),
@@ -432,6 +436,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'窗口操作租约已失效，禁止输入', _S, None, ''),
     (UNCLEAR_INPUT + r'|子会话命令 \w+ (?:执行出错，)?结果不明.*|上一次子会话输入结果不明，本驱动不再发送输入',
      Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
+    (r'子会话 agent 还是旧版本，未按键', _N, None,
+     '在「Child Session」页先停止再启动子会话（其中的游戏会关闭），然后重新启动任务'),
     (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),

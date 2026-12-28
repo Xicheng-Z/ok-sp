@@ -159,7 +159,7 @@ def same_view(before, after):
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
                      'src.tasks.HotelTask', 'src.tasks.BountyTask', 'src.tasks.StreetHuntTask',
-                     'src.tasks.AutoEstateTask')
+                     'src.tasks.AutoEstateTask', 'src.tasks.WeeklyReviewTask')
 
 
 def _task_needs_title_entry(task):

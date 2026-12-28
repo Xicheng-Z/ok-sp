@@ -105,6 +105,8 @@ def _clean_text(text: str, limit: int | None) -> str:
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
+    if result.status is ModuleStatus.PENDING and result.note.endswith('有一笔没核清'):
+        return NOT_STARTED, '没开始'
     if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
         return SKIPPED, '已跳过（未解锁）'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
@@ -452,6 +454,7 @@ class DailyReport:
     round_stopped: bool = field(default=False, kw_only=True)
     notes: list[str] = field(default_factory=list)
     locks: dict[str, str] = field(default_factory=dict)
+    initial_locks: dict | None = field(default=None, kw_only=True, repr=False)
     lock_note: str = ''
     pending_hint: str = ''
     rechecked: bool = False
@@ -526,6 +529,7 @@ class DailyReport:
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        data.pop('initial_locks')
         data['modules'] = [module.as_dict() for module in self.modules]
         return data
 
