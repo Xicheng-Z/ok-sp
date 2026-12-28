@@ -689,15 +689,20 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
-             reason='未确认历练下一步，停止操作'):
+             retry_prompt=False, reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
         last, seen = None, recoveries()
-        stable_world = False
+        stable_world = stable_prompt = False
         while monotonic() < until:
             guard()
             view = sample(reward)
             if seen != recoveries():     # 断线前后的画面不算连续两帧
                 last, seen = None, recoveries()
+                retry_prompt = False
+            if retry_prompt and view.page != 'open_prompt':
+                # 单独一张没认出提示不算。看到详情，或连着两张没有提示，说明 F 有了反应，不补按。
+                retry_prompt = view.page not in accepted and (last is None or last.page == 'open_prompt')
+            stable_prompt = retry_prompt and view.page == 'open_prompt' and view == last
             if view.page == 'result' and 'result' in accepted:
                 # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
                 if limit == 30 and view.double_badge:
@@ -715,7 +720,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                             and _same_view(last, view))
             last = view
             task.sleep(.08)
-        if (allow_final_step or search_fallback) and stable_world:
+        if stable_prompt or ((allow_final_step or search_fallback) and stable_world):
             return last
         if allow_unread_search and last is not None and (last.page in search_pages | {'unknown', search_edge}
                                                          or last.page in accepted):
@@ -761,10 +766,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         check = check_budget if paid else guard
         check()
         journal.assert_clear()
+        seen = recoveries()
         fresh = sample(reward)
         if view.page == fresh.page == 'result':
             fresh = replace(fresh, retry_point=None, retry_label_cost=None)
-        if not _same_view(view, fresh):
+        if not _same_view(view, fresh) or (view.page == 'open_prompt' and seen != recoveries()):
             raise RuntimeError('历练目标已变化，未发送')
         view = fresh
         if view.page == 'scroll':
@@ -1390,15 +1396,26 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         else:
             view = wait({'travel','open_prompt','difficulty','enter'})
         picked[0] = False
-    if view.page == 'travel':
+    travelled = view.page == 'travel'
+    if travelled:
         if not can_pay():
             return '未授权精力，未确认快速移动'
         send(view, True)
-        view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
+        task.info_set('历练导航', f'等待传送，查找「{target}」入口')
+        view = wait({'gate_walk','open_prompt','difficulty','enter','battle'}, 32,
+                    reason=f'传送后未找到「{target}」的入口或开启提示')
+        if view.page == 'battle':
+            raise RuntimeError('传送后已在战斗中，未确认副本，未接管')
     view = approach(view, 'gate_walk', 'open_prompt')
     if view.page == 'open_prompt':
+        before = recoveries()
         send(view)
-        view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')
+        view = wait({'difficulty','enter'}, 5, retry_prompt=travelled and before == recoveries(),
+                    reason='未确认最高已解锁难度或标价')
+        if view.page == 'open_prompt':
+            task.info_set('历练导航', '开启提示仍在，补按一次 F')
+            send(view, True)
+            view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')
     if expected_energy is not None and view.page in ('difficulty', 'enter'):
         if auto_rate or charge_limit is not None:
             # 自动倍率/固定倍率的次数消耗都按领奖页实读余额记基线；局间自然恢复只允许少量增加（保守上界
@@ -1438,7 +1455,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             on_entry(baseline, confirmed)
         receipt.entered = True
         send(view, True)
-        view = wait({'battle'}, 32)
+        view = wait({'battle'}, 32, reason='点击「进入历练」后未确认限时战斗，未重复点击')
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True

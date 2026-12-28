@@ -108,6 +108,30 @@ class MenuRun(unittest.TestCase):
         self.assertEqual(self.sent, ['rep_entry', 'rep_level', 'rep_claim', CLOSE, ESC])
         self.assertEqual(result.verified_actions, 1)
 
+    def test_locked_level_on_open_is_no_work(self):
+        locked = page(REPUTATION, payload=('locked', 38, 39))
+        result = self.play(ReputationModule, FIRST, locked, FIRST, keep=True)
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+        self.assertIn('没有可领的声望奖励', result.note)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(result.verified_actions, 0)
+        self.assertEqual(self.sent, ['rep_entry', ESC])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_locked_level_must_match_menu_level(self):
+        result = self.play(ReputationModule, FIRST, page(REPUTATION, payload=('locked', 37, 39)))
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.sent, ['rep_entry'])
+        self.assertTrue(self.journal.has_pending())
+
+    def test_locked_level_cannot_confirm_a_claim(self):
+        locked = page(REPUTATION, payload=('locked', 38, 39))
+        result = self.play(ReputationModule, FIRST, level(ready=True), GOT, locked)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.sent, ['rep_entry', 'rep_claim', CLOSE])
+        self.assertEqual(result.verified_actions, 0)
+        self.assertTrue(self.journal.has_pending())
+
     def test_wrong_selection_or_higher_level_stops(self):
         result = self.play(ReputationModule, FIRST, level(lower=39))
         self.assertEqual(self.sent, ['rep_entry'])
