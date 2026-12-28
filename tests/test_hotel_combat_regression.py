@@ -84,6 +84,12 @@ class HotelCombatTests(unittest.TestCase):
                       SimpleNamespace(name='闪避', y=124, center=lambda: (160, 144))]
         self.task.ocr.side_effect = lambda **kw: self.words if self.scene == 'dodge' else ()
 
+    def test_timed_combat_remembers_a_late_simple_mark(self):
+        self.native.identity = 7
+        with patch.object(combat.fight_icon, 'simple_mode', new=lambda frame: self.now == .04):
+            self.play([(0, 'combat'), (.04, 'combat'), (.08, 'win')])
+        self.assertTrue(hotel.battle_mode.simple_seen(self.task, self.native))
+
     def test_hotel_auto_defense_releases_attack_and_sends_once_per_prompt(self):
         self.prepare_defense()
         self.play([(0,'combat'), (.04,'combat'), (.08,'dodge'), (.14,'dodge'), (.20,'dodge'),

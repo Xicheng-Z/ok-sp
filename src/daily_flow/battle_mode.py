@@ -13,6 +13,14 @@ from src.daily_flow.key_vision import hud_key
 MOVED = 6       # 光标停上去以后，要点的地方差不到这么多像素就算没动
 
 
+def simple_seen(task, native, *, seen=None):
+    window = getattr(native, 'identity', None)  # 同时核对游戏进程和窗口，只记在本次运行的执行器上
+    if seen is None:
+        seen = window is not None and window == getattr(task.executor, '_simple_window', None)
+    task.executor._simple_window = window if seen else None
+    return seen
+
+
 def available():
     return any(Path('assets/templates').glob('sp_auto_settings_gear_1920x1080_*.png'))
 
@@ -176,6 +184,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
     result = switch_mode(read, send, task.sleep, return_world=combat or from_world is not None,
                          allow_combat=combat, finish=before_close)
+    simple_seen(task, native, seen=True)
     if not from_world:
         task.info_set('操作模式', result)
     return result

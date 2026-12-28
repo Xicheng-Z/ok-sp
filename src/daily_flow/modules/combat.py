@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
+from src.daily_flow import battle_mode
 from src.daily_flow.modules import fight_icon, finisher, qte
 from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
@@ -996,6 +997,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     cleared = 0
     full = None  # 倒计时消失后，上一帧读到的「10/10」
     fight_began = mode_note = None
+    check_simple = getattr(native, 'identity', None) and not battle_mode.simple_seen(task, native)
     slow_shown = qte_turn = False
 
     def guard():
@@ -1192,11 +1194,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 cleared = 0
+                if not untimed and check_simple and fight_icon.simple_mode(frame):
+                    battle_mode.simple_seen(task, native, seen=True)
+                    check_simple = False
                 if untimed and mode_note != 'on':
                     # 边打边看，不等待：看到就记下；战斗中改不了这项设置，没看到也只提醒。
                     fight_began = fight_began or now
                     previous_mode = mode_note
                     if fight_icon.simple_mode(frame):
+                        battle_mode.simple_seen(task, native, seen=True)
                         mode_note = 'on'
                         task.info_set('操作模式', '简化模式已开启')
                     elif mode_note is None and now-fight_began > MODE_WAIT:
