@@ -23,6 +23,21 @@ def kinds(steps):
 
 
 class TextTests(unittest.TestCase):
+    def test_new_names_display_but_old_names_are_saved(self):
+        old = '名称: 练习\n队伍: 灰姑娘\n[循环]\n+灰姑娘 奇袭{满环}, 长按技能 1.5秒?+长按普攻 2秒{蓄力}\n'
+        new = '+灰姑娘 奇袭技{满环}, 技能长按 1.5秒?+蓄力 2秒{蓄力}'
+        found = axis.parse(old)
+        self.assertEqual(axis.parse('名称: 练习\n队伍: 灰姑娘\n'+new), found)
+        self.assertEqual(axis.dump(found), old)
+        self.assertEqual([axis.describe(step, found.team) for step in found.loop],
+                         ['用奇袭技换上灰姑娘', '技能长按 1.5秒', '蓄力 2秒'])
+        for name in ('重击', '长按A', '长按普攻'):
+            self.assertEqual(axis.parse('队伍: 灰姑娘\n1 长按E, '+name).steps,
+                             axis.parse('队伍: 灰姑娘\n1 技能长按, 蓄力').steps)
+        for name in ('奇袭', '奇袭技', '化解'):
+            with self.assertRaisesRegex(axis.AxisError, '不认识的动作'):
+                axis.parse('队伍: 灰姑娘\n1 普攻, '+name)
+
     def test_opening_can_end_after_a_joined_step(self):
         text = '名称: 起手\n队伍: 灰姑娘\n[启动]\n灰姑娘 技能+长按普攻 1秒\n'
         found = axis.parse(text+'[循环]\n')
@@ -532,9 +547,9 @@ class StripTests(unittest.TestCase):
         self.assertLess(gaps[2], min(gaps[0], gaps[1], gaps[3]))
 
     def test_one_sentence_says_which_key_and_how(self):
-        found = axis.parse('队伍: 灰姑娘, 库拉蒂\n库拉蒂 技能, 长按技能 1.8秒, 绝技, 普攻 4秒, 长按普攻 1秒, 普攻到充满, 闪避, 等待 0.5秒')
+        found = axis.parse('队伍: 灰姑娘, 库拉蒂\n库拉蒂 技能, 技能长按 1.8秒, 绝技, 普攻 4秒, 蓄力 1秒, 普攻到充满, 闪避, 等待 0.5秒')
         self.assertEqual([axis.how(step, found.team) for step in found.loop], [
-            '按 2 · 换库拉蒂', '按 E · 技能', '按住 E 1.8 秒 · 技能', '按 Q · 绝技', '连点左键 4 秒 · 普攻', '按住左键 1 秒 · 蓄力',
+            '按 2 · 换库拉蒂', '按 E · 技能', '按住 E 1.8 秒 · 技能长按', '按 Q · 绝技', '连点左键 4 秒 · 普攻', '按住左键 1 秒 · 蓄力',
             '连点左键 · 打到圆盘变金色', '按 Shift · 闪避', '先停手 0.5 秒'])
 
 

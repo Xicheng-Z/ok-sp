@@ -56,8 +56,22 @@ class TrainingRunTest(unittest.TestCase):
             with self.subTest(seen=seen):
                 self.moves.clear()
                 self.first = tr.replace(self.first, energy=seen)
-                self.assertEqual(self.play(start, energy=seen), '入场前未确认精力与授权，未进入')
+                self.assertEqual(self.play(start, energy=seen), f'精力读数对不上，上一页 169，现在 {seen}，未进入')
                 self.assertNotIn('training_enter', self.moves)
+
+    def test_refusal_names_what_is_missing(self):
+        """群友看不懂「未确认精力与授权」：写明是开关、倍率、读数，还是精力不够。"""
+        from src.daily_flow.failure import known_cause
+        cases = (({tr.ALLOW: False}, 240, '没有打开「允许消耗精力领奖」'), ({tr.RATE: '未选择'}, 240, '还没选领取倍率'),
+                 ({}, None, '没读到当前精力'), ({}, 59, '当前精力 59，不够这一场的 60'))
+        for config, energy, reason in cases:
+            for start, action in ((self.first, '未进入'), (tr.Scene('difficulty', (210, 388), 240, 4), '未切换难度')):
+                with self.subTest(reason=reason, action=action):
+                    self.moves.clear()
+                    self.task.config = {tr.ALLOW: True, tr.RATE: tr.DOUBLE, **config}
+                    result = self.play(tr.replace(start, energy=energy), direct_only=False)
+                    self.assertEqual((result, self.moves), (f'{reason}，{action}', []))
+                    self.assertTrue(known_cause(result).action)
 
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None, measure_turn=None, result_sample=None,

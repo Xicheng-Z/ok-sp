@@ -72,7 +72,8 @@ class Record:
                     target=strategy.target, score=self.score, plays=self.plays, discards=self.discards,
                     money=strategy.money, stock=strategy.stock, knowers=strategy.knowers,
                     levels=strategy.latest_levels, played=strategy.played, seen=strategy.seen,
-                    shape=strategy.round_shape, refreshes=strategy.refreshes, sold=strategy.sold, **more)
+                    shape=strategy.round_shape, base_hand=strategy.base_hand_obs,
+                    refreshes=strategy.refreshes, sold=strategy.sold, **more)
         data['digest'] = _digest(data)
         tmp = self.path.with_suffix('.tmp')
         try:
@@ -134,6 +135,13 @@ class Record:
             if old['page'] == 'pending' and (self.page == 'shop' or self.round != old['round']):
                 strategy.won_round(old['discards'])
             strategy.round_shape = tuple(old['shape']) if old['shape'] else None
+            raw_base = old.get('base_hand')
+            if type(raw_base) is int and 1 <= raw_base <= 12:
+                strategy.base_hand_obs = raw_base
+                strategy.base_hand_uncertain = False
+            else:
+                strategy.base_hand_obs = None
+                strategy.base_hand_uncertain = any(k.get('name') == '特权' for k in strategy.knowers)
             if self.page == 'shop':
                 strategy.refreshes = old['refreshes']
                 strategy.sold = old['sold']
