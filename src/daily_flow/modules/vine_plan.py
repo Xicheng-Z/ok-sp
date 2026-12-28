@@ -6,7 +6,9 @@ Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 from collections import Counter
 import re
 
-from src.daily_flow.modules.vine_rules import HAND_COUNTS, MASKED, RANKS, _draw_keep, _remainder, choose
+from src.daily_flow.modules.vine_rules import (
+    HAND_COUNTS, LIVE_HAND_COUNTS, MASKED, RANKS, _draw_keep, _remainder, choose,
+)
 from src.daily_flow.vine_engine import advise, es_play, es_value, highscore, market, planner, rollout, strategy
 
 SUIT = {'Y': 'M', 'R': 'R', 'B': 'S', 'G': 'F'}
@@ -77,6 +79,7 @@ class Strategy:
     def __init__(self):
         self.knowers = []
         self.seen = []
+        self.pile = None
         self.played = Counter()
         self.round = None
         self.money = None
@@ -85,6 +88,7 @@ class Strategy:
         self.policy = LOCAL_POLICY
         self.role = None
         self.round_shape = None
+        self.hand_limit = None  # 牌堆空了、手牌不满时，游戏标着的手牌上限
         self.latest_levels = {}
         self.stock = None
         self.refreshes = 0
@@ -96,25 +100,30 @@ class Strategy:
 
     def _decide(self, cards, discards, plays, needed, levels, *, protect_flush):
         self.decision_trace = None
-        if needed is None:
+        # seen 只记已出、已弃的牌，重复牌也按实际张数扣。中途接手时以牌堆读数为准。
+        pile = self.pile
+        if pile is None:
+            pile = max(0, (40 if self.role == 3 else 52) - len(self.seen) - len(cards))
+        if needed is None and pile:
             self.decision_trace = {'path': 'legacy_no_score'}
             return choose(cards, discards, plays, needed, levels)
-        # 灰纹牌始终留在原位，不参与计分或补牌。只规划可见的 5～9 张牌。
+        # 灰纹牌始终留在原位，不参与计分或补牌。
         # 牌面可以重复（#196），每个位置是一张实体牌；同一张牌被读两次由画面层按牌位拦截。
         visible = [i for i,c in enumerate(cards) if c != MASKED]
         known = [cards[i] for i in visible]
-        if (not 1 <= plays <= 4 or not 0 <= discards <= 4 or needed <= 0
-                or len(cards) not in HAND_COUNTS or len(known) < 5
+        counts = LIVE_HAND_COUNTS if self.pile == 0 else HAND_COUNTS
+        if (not 1 <= plays <= 4 or not 0 <= discards <= 4 or (needed is not None and needed <= 0)
+                or len(cards) not in counts or len(known) < min(5, len(cards))
                 or any(not isinstance(c, str) or len(c) != 2 or c[0] not in RANKS or c[1] not in SUIT for c in known)):
             raise ValueError('手牌、比分或次数异常')
-        st = dict(plays=plays, disc=discards, last_play=plays == 1, levels=levels,
+        st = dict(plays=plays, disc=discards, pile=pile, last_play=plays == 1, levels=levels,
                   knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round,
                   no_face=self.role == 3)
         if self.role == 6:
             st['suits'] = 'MF'
             st['copies'] = 2
         if plays + discards > 0:
-            sizes = len(cards), plays, discards
+            sizes = max(len(cards), self.hand_limit or 0), plays, discards
             if self.round_shape is not None:
                 sizes = tuple(max(a,b) for a,b in zip(self.round_shape,sizes))
             self.round_shape = sizes
@@ -122,13 +131,26 @@ class Strategy:
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
         # 更高分牌型。只用完整识别的可见牌，灰纹牌不参与。
-        if self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6):
+        # 有遮蔽牌时，以及对 3 号、6 号对手，E_s 照旧交给原版策略。
+        es = self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6)
+        classic = not es and self.policy in (CLASSIC_POLICY, ES_POLICY)
+        if not pile:
+            # 没牌可补，保留弃牌次数参与计分，同分时少带走余牌。算分的口径跟着选中的策略。
+            path = 'empty_pile'
+            st['enhanced'] = not classic
+            choices = advise.solve(list(map(convert, known)), st, discards=discards)
+            best = choices[0]
+            if plays > 1 and needed and best['分数'] <= needed:
+                # 剩下的牌都看得见，几手怎么分直接算到底，四种策略都一样。
+                best = strategy.finish(choices, st, needed + 1) or best
+            action, indices = 'play', best['位置']
+        elif es:
             path = 'upstream_es'
             action, indices, best = es_play.choose(list(map(convert, known)), st, needed + 1)
         elif self.policy == HIGHSCORE_POLICY:
             path = 'highscore'
             action, indices, best = highscore.choose(list(map(convert, known)), st, needed + 1)
-        elif self.policy in (CLASSIC_POLICY, ES_POLICY):
+        elif classic:
             path = 'upstream_classic'
             hand = list(map(convert, known))
             action, indices, best = (rollout.last_stand(hand, st, needed + 1)
@@ -146,7 +168,8 @@ class Strategy:
         self.decision_trace = dict(path=path, chips=best['传闻'], multiplier=best['可信度'],
                                    scoring_cards=best['计分牌'], estimate=best['分数'],
                                    estimate_kind='played_combo' if action == 'play' else 'current_hand_preview',
-                                   scoring_mode='enhanced' if path in ('planner', 'upstream_es', 'highscore') else 'standard')
+                                   scoring_mode='enhanced' if path in ('planner', 'upstream_es', 'highscore')
+                                   or path == 'empty_pile' and not classic else 'standard')
         check_action(action, indices, len(known), discards)
         selected = tuple(sorted(visible[i - 1] for i in indices))
         return action, selected, best['牌型'], best['分数']
@@ -158,8 +181,10 @@ class Strategy:
         cards = list(map(convert, picked))
         self.seen.extend(cards)
         if hand['action'] == 'play':
-            result = advise.evaluate(cards, dict(knowers=self.knowers, levels=levels,
-                                     enhanced=not (self.decision_trace or {}).get('path') == 'upstream_classic',
+            trace = self.decision_trace or {}
+            classic = trace.get('path') == 'upstream_classic' or (
+                trace.get('path') == 'empty_pile' and trace['scoring_mode'] == 'standard')
+            result = advise.evaluate(cards, dict(knowers=self.knowers, levels=levels, enhanced=not classic,
                                      last_play=hand['plays'] == 1),
                                      discards=hand['discards'])
             self.played[result['牌型']] += 1

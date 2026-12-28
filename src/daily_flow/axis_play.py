@@ -30,11 +30,12 @@ class Seen:
     ultimate: bool = False
     ultimate_dark: bool = False
     full: bool = False
+    finish: bool | None = None
 
 
 class Play:
     """next() 返回 'attack' 普攻、'charge' 按住左键、'hold_skill' 按住技能、'idle' 松手，
-    或要按一下的键：'1'～'4'、'e'、'q'、'shift'。"""
+    或要按一下的键：'1'～'4'、'e'、'q'、'f'、'shift'。"""
 
     def __init__(self, axis, track=None):
         self.axis, self.track = axis, track or Track(axis)
@@ -43,7 +44,7 @@ class Play:
         self.last = self.slot = None
         self.here = 0.        # 现在在场的人已经上场多久
         self.switched = -1e9  # 上一次切成是什么时候按的
-        self.dark = {'skill': 0., 'ultimate': 0.}  # 两个图标各自连续暗了多久
+        self.dark = {'skill': 0., 'ultimate': 0., 'finish': 0.}  # 各自连续暗了多久
         self.calm = 0.        # 上一次被打断后打了多久
         self.fresh()
 
@@ -54,6 +55,15 @@ class Play:
         self.tries = 0
         self.stray = 0.
         self.away = False     # 按完后画面消失过一阵
+        self.cut = False      # 长按技能按到一半断线了
+
+    def reconnected(self):
+        """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
+        self.calm, self.dark = 0., dict.fromkeys(self.dark, 0.)
+        step = self.track.step
+        if self.spent < step.seconds and (step.kind == 'charge' or step.kind == 'hold_skill' and self.pressed is not None):
+            self.fresh()
+            self.cut = step.kind == 'hold_skill'
 
     def _note(self, text):
         self.notes.append(text)
@@ -70,11 +80,12 @@ class Play:
         self.spent += min(gap, PAUSE)
         self.calm = 0. if away or gap > PAUSE else self.calm+gap
         changed = seen.slot is not None and seen.slot != self.slot
-        for kind, dark in (('skill', seen.skill_dark), ('ultimate', seen.ultimate_dark)):
+        for kind, dark in (('skill', seen.skill_dark), ('ultimate', seen.ultimate_dark),
+                           ('finish', seen.finish is False)):
             self.dark[kind] = self.dark[kind]+gap if dark and not away and not changed else 0.
         self.here = 0. if changed else self.here+gap
         self.slot = seen.slot if changed else self.slot
-        if self.track.step.kind == 'switch' or seen.slot in (None, self.axis.slot(self.track.n)):
+        if self.track.step.switches or seen.slot in (None, self.axis.slot(self.track.n)):
             self.stray = 0.
         else:
             self.stray += gap
@@ -89,7 +100,7 @@ class Play:
         self._look(seen, gap)
         for _ in range(len(self.axis.steps)+1):
             step = self.track.step
-            move = self._switch(step, seen, now) if step.kind == 'switch' else self._act(step, seen, now)
+            move = self._switch(step, seen, now) if step.switches else self._act(step, seen, now)
             if move is not None:
                 return move
             self._go(self.track.n+1)
@@ -108,7 +119,7 @@ class Play:
                 self.absent[step.slot] = now+ABSENT
                 self._note(f'没能{describe(step, self.axis.team)}，先跳过')
             # 停在下一次切人的前一步，由 next 接着往后走
-            self._go(next(i for i in self.track.ahead() if self.axis.at(i).kind == 'switch')-1)
+            self._go(next(i for i in self.track.ahead() if self.axis.at(i).switches)-1)
             return None
         if self.pressed is not None:
             waited = now-self.pressed
@@ -121,7 +132,7 @@ class Play:
         elif now-self.switched < SWITCH_APART+.02:
             return 'idle'
         self.pressed = now
-        return str(step.slot)
+        return step.key
 
     def _act(self, step, seen, now):
         info = KINDS[step.kind]
@@ -134,9 +145,9 @@ class Play:
             if self.spent >= step.seconds or step.kind == 'gauge' and seen.full:
                 return None
             return {'wait': 'idle', 'charge': 'charge'}.get(step.kind, 'attack')
-        kind = 'ultimate' if step.kind == 'ultimate' else 'skill'
+        kind = 'skill' if step.kind == 'hold_skill' else step.kind
         lit = getattr(seen, kind)
-        once = kind in USES.get(self.axis.team[self.axis.slot(self.track.n)-1], OTHER).once
+        once = kind == 'finish' or kind in USES.get(self.axis.team[self.axis.slot(self.track.n)-1], OTHER).once
         if self.pressed is not None:
             waited = now-self.pressed
             if step.kind == 'hold_skill':
@@ -150,7 +161,9 @@ class Play:
         elif self.here < LANDED:
             return 'idle'
         elif not lit:
-            if step.optional and self.dark[kind] >= SKIP_DARK and self.calm >= RECOVER:
+            if (step.optional or self.cut) and self.dark[kind] >= SKIP_DARK and self.calm >= RECOVER:
+                if self.cut:
+                    self._note(f'{describe(step)}断线时没按满，已经用掉了，先往下打')
                 return None
             if self.spent >= LIT_WAIT:
                 self._note(f'{describe(step)}一直没亮，跳过')

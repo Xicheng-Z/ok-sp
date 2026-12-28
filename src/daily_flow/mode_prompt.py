@@ -4,6 +4,7 @@
 「客房寻珍」和几种「提示」对齐：左右居中，上下在正中偏上 1 像素。"""
 from time import monotonic
 
+from src.daily_flow import reconnect
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.ocr import find, read
 from src.resolution import BASE, normalize_frame, supported_size
@@ -63,6 +64,8 @@ def next_frame(task, capture):
     连续两张都认出来、光标停到「取消」上以后再看一张还是它，才按下。任务正按着键或点到一半时，弹窗的画面原样交给它，
     由它照自己的规则松开或作罢，之后取的下一张再点。"""
     frame = capture()
+    if reconnect.waiting():
+        return frame
     point = cancel_button(frame, task)
     driver = point and _driver(task)
     if not driver:

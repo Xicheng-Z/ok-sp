@@ -3,12 +3,12 @@
 选出后仍由原流程从对应分类进入：核对名称、标价、直达按钮、战斗和领奖都不另写。"""
 from dataclasses import dataclass, field
 import re
-from time import monotonic
 from types import SimpleNamespace
 
 import numpy as np
 
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_return
 from src.daily_flow.modules.training_catalog import category
 from src.daily_flow.modules.training_options import GOAL, ONLY
@@ -148,7 +148,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
 
     def grab():
         session.guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, session.guard)
 
         def hit(name, x, y, r, b, threshold=.90):
             return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)

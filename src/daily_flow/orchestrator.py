@@ -1,9 +1,9 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
 from dataclasses import replace
 from math import isfinite
-from time import monotonic
 from typing import Any, Iterable
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import (
     ActionGateway,
     LeaseBusy,

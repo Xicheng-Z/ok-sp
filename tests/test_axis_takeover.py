@@ -231,6 +231,14 @@ class TakeOverTests(unittest.TestCase):
         self.assertEqual([f'{who}{key}@{slot}' for who, key, slot in fight.log][:len(wants)], wants)
         return fight
 
+    def test_finish_and_ambush_use_the_combat_loop_and_allow_takeover(self):
+        text = '队伍: 灰姑娘, 汀思黎\n1 处决\n2 奇袭, 普攻 5秒'
+        self.assertEqual(axis_keys.KEYS['f'], 0x46)
+        with patch.object(module.finisher, 'find', lambda _: (10, 20)):
+            self.check(text, wants=['程序f@1', '程序2@1'], seconds=3)
+        with patch.object(module.finisher, 'find', lambda _: None):
+            self.check(text, ('f', 1., .08), wants=['玩家f@1', '程序2@1'], seconds=4)
+
     def test_first_switch_counts_and_the_program_does_not_switch_back(self):
         self.check(TWO, ('2', 3., .08), wants=['程序e@1', '玩家2@1', '程序e@2', '程序1@2'])
 

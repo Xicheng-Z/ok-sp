@@ -1,13 +1,13 @@
 """实时辅助：开着就一直看画面，出现战斗、剧情或地图上点开的地点才动手，结束后继续等。
 
 玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；F10 停止全部实时辅助。"""
-from time import monotonic
 
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
-from src.daily_flow import battle_mode, mode_prompt
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow import battle_mode, mode_prompt, reconnect
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
 from src.daily_flow.failure import HELD_ADVICE, HELD_INPUT
 from src.daily_flow.journal import ActionJournal, PendingOperationError
@@ -87,7 +87,7 @@ class Assist(TriggerTask):
             self.info_set('状态', '已按 F10 停止实时辅助')
             return False
         frame = self.picture()
-        if frame is not None and qte.unfinished(frame):  # 没按完的 QTE 留给玩家，消失前不接手
+        if frame is not None and (reconnect.is_reconnecting(frame, self) or qte.unfinished(frame)):  # 没按完的 QTE 留给玩家，消失前不接手
             self._hits = 0
             return False
         self._hits = self._hits + 1 if frame is not None and self.seen(frame) else 0
@@ -132,7 +132,7 @@ class Assist(TriggerTask):
                         return True
                     self._reported_keys = held['keys']
                 self.info_set('状态', notice)
-            elif not self.wait_for_player(error):
+            elif isinstance(error, reconnect.NetworkTimeout) or not self.wait_for_player(error):
                 raise  # 框架会关掉这一项的开关并报告
         return True
 
@@ -297,7 +297,7 @@ class CombatAssist(FightAssist, CombatTask):
             except _Changed:
                 return
             except RuntimeError as error:
-                if (isinstance(error, (PendingOperationError, WindowTemporarilyBlocked))
+                if (isinstance(error, (PendingOperationError, WindowTemporarilyBlocked, reconnect.NetworkTimeout))
                         or '释放' in str(error) or 'F10' in str(error) or any(w in str(error) for w in YIELD)):
                     raise
                 self._mode_failed = True
@@ -420,10 +420,19 @@ class TravelAssist(Assist, BaseSPTask):
                     self._travel.clicked(monotonic())
                     until, result = monotonic() + FOLLOW, f'已点「{name}」'
             guard()
-            self.next_frame()
-            frame = self.picture()
+            frame = self._next_picture(guard)
             self._target = None if frame is None else self._travel.look(frame, monotonic())
         return result
+
+    def _next_picture(self, guard):
+        def read():
+            self.next_frame()
+            return self.picture()
+
+        frame = read()
+        if reconnect.is_reconnecting(frame, self):
+            return reconnect.wait_for_frame(self, read, guard)
+        return frame
 
     def _recheck(self, name, guard):
         """点击途中（等玩家松手时、按下前）每次都换新画面核对。第一次调用紧跟着识别，不重复看。"""
@@ -435,8 +444,7 @@ class TravelAssist(Assist, BaseSPTask):
             if first:
                 first = False
                 return
-            self.next_frame()
-            frame = self.picture()
+            frame = self._next_picture(guard)
             if frame is None or not self._travel.still(frame, name):
                 raise _Changed('画面已变化，未点击')
         return check

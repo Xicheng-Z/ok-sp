@@ -221,6 +221,44 @@ class PageTests(SettingsCase):
         self.assertFalse(lazy.is_built())
         self.assertIn('refresh', vars(lazy.page()))
 
+    def test_axis_note_moves_with_its_tile_and_is_plain_text(self):
+        from PySide6.QtWidgets import QScrollArea
+        from src import axis_page
+        from src.look import pages
+        store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')
+        store.save(axis_page.data.parse('队伍: 灰姑娘, 汀思黎\n1 技能'))
+        toast = self.enterContext(patch('ok.ui.qt.kit.show_toast'))
+        page = self.show(axis_page.build_page(store))
+        pages.added(SimpleNamespace(_pages={'打轴': page}))
+        for kind, slot in (('ambush', 2), ('finish', 0)):
+            page.palette_tiles.picked.emit(page.palette_tiles.steps.index(axis_page.make(kind, slot)))
+            self.step(1)
+            self.assertEqual(page.step().kind, kind)
+            self.assertEqual(page.note.text(), '')
+            page.note.insert('<b>等一下</b>' if slot else '红圈')
+            self.assertEqual(store.load(page.axis.name).loop[-1].note, page.note.text())
+        page.left_button.click()
+        self.step(1)
+        self.assertEqual(page.step().note, '红圈')
+        board = page.boards['loop']
+        board.selected = 3
+        page.pick('loop')
+        self.step(1)
+        self.assertEqual(page.note.text(), '<b>等一下</b>')
+        board.mouseMoveEvent(SimpleNamespace(position=lambda: board.cell(3).center()))
+        self.assertIn('&lt;b&gt;等一下&lt;/b&gt;', board.toolTip())
+        page.note.insert('字'*21)
+        toast.assert_called_once()
+        self.assertEqual(page.note.text(), '<b>等一下</b>')
+        page.note.selectAll()
+        page.note.backspace()
+        self.assertEqual(store.load(page.axis.name).loop[-1].note, '')
+        page.setFixedWidth(680)
+        page.add(axis_page.make('hold_skill'))
+        self.step(1)
+        area = page.findChild(QScrollArea)
+        self.assertLessEqual(area.widget().width(), area.viewport().width())
+
     def test_axis_moves_the_drawn_cells_and_restores_the_delete_button(self):
         from src import axis_page
         from src.look import pages

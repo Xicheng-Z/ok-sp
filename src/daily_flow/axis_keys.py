@@ -3,9 +3,12 @@ import threading
 import time
 from collections import deque
 
+from src.daily_flow.axis import KINDS
 from src.daily_flow.player_input import PlayerInput
 
-KEYS = {'1': 0x31, '2': 0x32, '3': 0x33, '4': 0x34, 'e': 0x45, 'q': 0x51, 'shift': 0x10, 'lmb': 0x01}
+KEYS = {key: ord(key) for key in '1234'}
+KEYS.update({info.key: ord(info.key.upper()) for info in KINDS.values() if len(info.key) == 1})
+KEYS.update(shift=0x10, lmb=0x01)
 STEP = .008
 
 

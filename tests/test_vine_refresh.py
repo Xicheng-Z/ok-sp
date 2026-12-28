@@ -150,12 +150,17 @@ class ShopCase(unittest.TestCase):
                                 lambda: (self.frame, self.hit), lambda: None, strategy=self.strategy,
                                 on_verified=lambda: self.verified.append(self.balance))
 
-    def reconnect_after_click(self, key, error=None):
+    def reconnect_after_click(self, key, error=None, *, nested=False):
         """走活动入口。提交后先看到原画面，再重连，恢复后仍然只有原画面。"""
-        from src.daily_flow import activities
+        from src.daily_flow import activities, reconnect
+        from src.daily_flow.frame_gate import FrameGate, read_frame
         from tests.test_reconnect import dim, words
+        from src.daily_flow.window_retry import INTERRUPTIONS
         from tests.test_vine_shop_newgame import Game
 
+        INTERRUPTIONS.clear()       # 前面的测试可能留下急停
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.addCleanup(reconnect._spent.reset, reconnect._spent.set(0.))
         self.clock()
         game = Game(self.root, ['shop'], **self.task.config)
         overlay = dim().base
@@ -171,9 +176,13 @@ class ShopCase(unittest.TestCase):
         act = self.after
         self.after = lambda: act() if self.sent[-1][0] != key else None
 
+        interrupted = False
+
         def capture():
+            nonlocal interrupted
             game.executor._last_frame_time += 1
-            if [k for k, _ in self.sent].count(key) == 1 and .6 < self.now-self.click_times[-1] < 1:
+            if not interrupted and self.sent and self.sent[-1][0] == key and self.now-self.click_times[-1] > (.3 if nested else .6):
+                interrupted = True
                 return overlay
             return self.frame.copy()
 
@@ -186,6 +195,10 @@ class ShopCase(unittest.TestCase):
             return activities.run_activity(game.task, game.native, self.lease, self.root, 'vine', lambda: player, ())
 
         game.task.next_frame = capture
+        if nested:
+            gate = FrameGate()
+            game.task.next_frame = lambda: read_frame(gate, game.task, game.native, game.native.check, capture=capture)
+            self.enterContext(patch.object(reconnect, 'wall_time', new=lambda: self.now))
         with patch.object(activities, 'monotonic', new=lambda: self.now), \
                 patch.object(activities, 'unique_hit', new=hit):
             if error:
@@ -240,6 +253,9 @@ class PurchaseTests(ShopCase):
 
     def test_reconnect_keeps_purchase_pending(self):
         self.reconnect_after_click('vine_upgrade')
+
+    def test_purchase_pending_when_capture_waits_for_reconnect(self):
+        self.reconnect_after_click('vine_upgrade', nested=True)
 
     def test_blocked_move_keeps_purchase_pending(self):
         self.blocked_after_click('vine_upgrade', '升级结果不明')
@@ -360,6 +376,9 @@ class RefreshTests(ShopCase):
 
     def test_reconnect_keeps_refresh_pending(self):
         self.reconnect_after_click('vine_refresh', '未确认新商品')
+
+    def test_refresh_pending_when_capture_waits_for_reconnect(self):
+        self.reconnect_after_click('vine_refresh', '未确认新商品', nested=True)
 
     def test_blocked_move_keeps_refresh_pending(self):
         self.clock()
@@ -1061,6 +1080,10 @@ class EsShopTests(ShopCase):
     def test_reconnect_keeps_sale_pending(self):
         self.full_shop()
         self.reconnect_after_click('vine_sell', '未确认库存和退款')
+
+    def test_sale_pending_when_capture_waits_for_reconnect(self):
+        self.full_shop()
+        self.reconnect_after_click('vine_sell', '未确认库存和退款', nested=True)
 
     def test_empty_background_and_unreadable_popup_do_not_prove_closure(self):
         self.full_shop('+2')
