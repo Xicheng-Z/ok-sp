@@ -9,6 +9,7 @@ import re
 from unicodedata import normalize
 from urllib.parse import unquote
 
+from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
@@ -265,6 +266,8 @@ HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再�
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
 KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kind, reason, action in (
+    (r'[\u4e00-\u9fff]{1,20}有一笔没核清', Kind.NOT_RUN, None, PENDING_ACTION),
+    (r'(?:(?:开始前|做完后)没有回到大世界：)?' + UNCLAIMED, Kind.STOPPED, None, PENDING_ACTION),
     # 窗口与接管
     (r'窗口遮挡或失焦仍未恢复，已复核 (?P<n>\d+) 次：.*', _F, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     (r'所选窗口不在前台，已停止输入', _F, None, ''),
@@ -299,6 +302,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '动作准备超时，本次未发送', ''),
     # 待核验记录写不进、删不掉
     (r'待核验记录一直被其他程序占用，没能更新，[^；]*', _S, None, ''),
+    (r'待核验记录与本次回执不匹配，保留原记录', Kind.UNCLEAR, None, PENDING_ACTION),
     # 提交前复核
     (r'动作前页面或目标变化，本次未发送|返回前页面变化，本次未发送|点击前地产状态已变化，本次未点击'
      r'|点击前页面或目标变化，本次未点击|咖啡结算或结束提示已变化，停止点击|咖啡订单或选中状态变化，未点击'
@@ -321,10 +325,15 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '再运行一次一键日常，继续领取剩余项目'),
     (r'翻页后页面未稳定，(?:未确认剩余列表)', _U, None, ''),
     (r'未确认返回主界面', _U, None, RETURN_HOME),
+    (r'(履迹|成就|邮件)页没看清，没有领取', _U, None, ''),
+    (r'没有认出能退回大世界的画面|没有退回大世界|退了几页还没有回到大世界', _U, None, RETURN_HOME),
     (r'Esc 后未确认离开原页（已补按 (?P<n>\d+) 次）', _U, '按 Esc 后未确认离开原页', RETURN_HOME),
     (r'未确认稳定主界面或主菜单的城中动向入口（.*），未发送输入', _U, '未确认主界面或主菜单的城中动向入口，未发送输入',
      '停在大世界或主菜单后再启动'),
     # 每日送礼
+    (r'没有回到大世界或主菜单，没去送礼', _U, None, RETURN_HOME),
+    (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
+    (r'没能选中「对话」|没有打开同谋页|主菜单里没找到「同谋」', _U, None, ''),
     (r'上次送礼没核实，点左边「待核验」处理后再跑', _N, None, PENDING_ACTION),
     (r'点了「赠送」后回到大世界，没看到剩余次数|没看到剩余次数减少|剩余次数变化不符|「已获得」没有关闭', _S, None, ''),
     # 咖啡工坊与活动导航
@@ -427,6 +436,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'窗口操作租约已失效，禁止输入', _S, None, ''),
     (UNCLEAR_INPUT + r'|子会话命令 \w+ (?:执行出错，)?结果不明.*|上一次子会话输入结果不明，本驱动不再发送输入',
      Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
+    (r'子会话 agent 还是旧版本，未按键', _N, None,
+     '在「Child Session」页先停止再启动子会话（其中的游戏会关闭），然后重新启动任务'),
     (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),
@@ -605,6 +616,12 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None,
      '奖励自己在游戏里领；想自动领奖和连打，打开「允许消耗精力领奖」，从大世界启动'),
     (TODO_LOCKED, Kind.NOT_RUN, None, '解锁后再运行'),
+    (r'看到了入口，没看到开启历练，停止移动', _U, None, ''),
+    (r'传送后[^（）]{1,24}开启提示（[\u4e00-\u9fff，「」\d%]{1,32}）', _O, None, ''),
+    (r'未确认所选历练支持直接快速移动，未执行跑图或追踪（[\u4e00-\u9fff，「」\d%]{1,32}）', _U, None, '在游戏内确认该副本能否直接前往'),
+    (r'(?:未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮'
+     r'|未确认目标指引或交互提示，停止移动)'
+     r'（[\u4e00-\u9fff，「」\d%]{1,32}）', _U, None, ''),
     (r'未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮|未确认最高已解锁难度或标价'
      r'|最高档选择后未确认难度|未确认战后大世界或奖励指引，未转动或领奖|领奖前未确认精力、.{1,8}选项和领取按钮'
      r'|回传后未确认奖励画面，未进入新挑战|未确认目标指引或交互提示，停止移动|未确认目标倍率的未选中圆点|点再来一次后未确认进入战斗，未重复点击', _U, None, ''),

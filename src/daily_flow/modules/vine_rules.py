@@ -65,8 +65,7 @@ def score(cards, levels=None):
 def thrown_gone(before, chosen, after):
     """提交后画面上的手牌里，所选的牌是否都已离手（#196）。按张数比较：同牌面没有选的那几张应当还在。
 
-    所选牌面多一张都不算。可能是旧牌还没换完，也可能真的补来同牌面的牌，单看画面无法区分，
-    仍按原来的等待和停止处理。没有重复牌时与「所选牌面都不再出现」完全相同。"""
+    所选牌面多一张都不算。单看手牌分不清是旧牌还是刚补的同牌，由牌桌另核对牌堆和留牌。"""
     kept = Counter(card for i, card in enumerate(before) if i not in chosen)
     now = Counter(after)
     return all(now[before[i]] == kept[before[i]] for i in chosen)

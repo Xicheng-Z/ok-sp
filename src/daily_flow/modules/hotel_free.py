@@ -14,6 +14,7 @@ from src.daily_flow.ocr import blank_hint
 CFG_FREE = '领取旅馆免费奖励'
 WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
 CORNER = (1845, 61)
+CLOSE_WEEKLY = '关闭每周报酬', CORNER  # 每周第一次进大厅会自己弹出来
 ENTRIES = {WEEKLY: (130, 315), POINTS: (110, 420)}
 HEADER = (100, 29, 297, 98)
 
@@ -62,6 +63,8 @@ def lobby(frame, task):
 
 
 def can_close(frame, task, kind):
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
     if kind == WEEKLY:
         return _button(frame) == 'close' and _text(frame, task, (568, 311, 793, 377)) == '每周报酬'
     return _button(frame) == 'back' and _text(frame, task, HEADER) == '积分兑换'

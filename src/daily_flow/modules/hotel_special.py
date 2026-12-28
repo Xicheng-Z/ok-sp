@@ -281,7 +281,6 @@ EVENT_DIALOGUE_ADVANCE = (960, 1004)
 _EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
 _EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
-_EVENT_OPTION_NOISE = frozenset({'', '米', 'F', 'ESC', 'esc'})
 _EVENT_PRICE_ONLY_RE = None
 
 
@@ -291,7 +290,8 @@ def _is_price_or_noise_option(text: str) -> bool:
     if _EVENT_PRICE_ONLY_RE is None:
         _EVENT_PRICE_ONLY_RE = re.compile(r'^[0-9０-９xX×/+\-.,，。·:\s]+$')
     clean = text.strip()
-    if clean in _EVENT_OPTION_NOISE:
+    # 碎字拼成行后再判断，单个字可能是对白上方的花纹。
+    if len(clean) <= 1 or clean in ('ESC', 'esc'):
         return True
     if _EVENT_PRICE_ONLY_RE.fullmatch(clean):
         return True
@@ -419,10 +419,14 @@ def phone_dialogue(frame, task, room, *, begun=False):
 
     # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。
     if speaker == '地狱厨神' and '食肉者狂欢' in line and '减脂沙拉' in line and '您的选择是' in line:
-        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878)).replace('減', '减')
-        if rows in ('', '米'):
+        words = [w.replace('減', '减') for w in _read(frame, task, 1000, 400, 1820, 878)]
+        rows = ''.join(words)
+        if len(rows) <= 1:
             return '电话对白·显示套餐选项', advance
-        if rows == '食肉者狂欢减脂沙拉':
+        # 金线花纹会读成不同的字。两份套餐之外只容许多出一个独立的字。
+        menu = '食肉者狂欢减脂沙拉'
+        if rows == menu or any(len(word) == 1 and ''.join(words[:i] + words[i+1:]) == menu
+                               for i, word in enumerate(words)):
             first = ''.join(_read(frame, task, 1280, 488, 1710, 554))
             second = ''.join(_read(frame, task, 1280, 555, 1710, 630)).replace('減', '减')
             if (first, second) == ('食肉者狂欢', '减脂沙拉'):

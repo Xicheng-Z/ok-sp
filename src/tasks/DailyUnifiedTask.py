@@ -325,9 +325,60 @@ class DailyUnifiedTask(BaseSPTask):
             if native in native.hwnd_window.visible_monitors:
                 native.hwnd_window.visible_monitors.remove(native)
 
-    def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None):
-        # 下一项确认入口。只有刚留下唯一待核记录的玩法可以指出能按 Esc 的页面。
+    def start_daily(self, lease, gateway, locks, can_return):
+        """上次停在整页时，先退回菜单或大世界。旧记录仍交给原玩法核验。"""
+        capture = getattr(self.executor, 'method', None)
+        if type(getattr(capture, 'capture_hwnd', None)) is not int or not capture.capture_hwnd:
+            return
+        from src.daily_flow.modules.go_home import full_page
+        from src.daily_flow.modules.menu_rewards import TURNS, page_turn
+        from src.daily_flow.modules.reward_ui import NativeRewardDriver, Target
+        from src.resolution import normalize_frame
+
+        for kind, record in locks.items():
+            if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
+                return
+        frame = normalize_frame(capture.get_frame())
+        if frame is None or not (full_page(frame, self) or isinstance(self.daily_start_page(frame), Target)):
+            return
+        native = self.executor.interaction.foreground_input()
+        try:
+            driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
+            self._return_daily(driver, can_return)
+        finally:
+            gift.release(native)
+
+    def _return_daily(self, driver, can_return, *, world_only=False):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        def check():
+            driver.guard(input_required=True)
+            if not can_return():
+                raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+
+        home = DailyHome(self, driver.native, driver.lease, driver.gateway.journal, check)
+        return home.run(world_only=world_only)
+
+    def daily_start_page(self, frame):
+        """成就退出后常停在菜单第二页，复用原来的翻页箭头识别。"""
+        from src.daily_flow.mode_prompt import dialog_buttons
+        from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
+        from src.daily_flow.modules.pc_ui import read_pc
+        from src.daily_flow.modules.reward_types import HOME, MENU
+
+        if dialog_buttons(frame):
+            return None
+        mode = AchievementModule.mode
+        view = read_pc(frame, self, self.executor.feature_set, mode, read_page=MenuReader(mode))
+        if view.page in (HOME, MENU):
+            return view.page
+        if view.page == SECOND:
+            return view.target('menu_back')
+
+    def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
+        # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
         from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
+        from src.daily_flow.modules.reward_types import same_snapshot
         from src.daily_flow.modules.reward_ui import HOME, MENU, PC, UNKNOWN, NativeReader, NativeRewardDriver, Profile
         self.check_runtime()
         gateway.journal.assert_clear()
@@ -361,12 +412,14 @@ class DailyUnifiedTask(BaseSPTask):
                 if gateway.expired():
                     return None
                 view = read(exit_page=exit_page)
+                if read.gate.resumed:
+                    previous = None
                 confirmed = ('home' if view.page == HOME else 'menu' if
                              view.page == MENU and getattr(next_module, 'supports_menu', False)
                              and view.target(ENTRY[mode]) is not None else None)
                 if exit_page:
                     guard()
-                if confirmed and previous == view:
+                if confirmed and previous and (same_snapshot(previous, view) if can_return else previous == view):
                     return confirmed
                 if exit_page and not confirmed:
                     if loading and view.page == UNKNOWN:    # 按了 Esc 会先过一张过场画面，只等不按，至少等 10 秒
@@ -384,6 +437,10 @@ class DailyUnifiedTask(BaseSPTask):
                 previous = view if confirmed or exit_page else None
                 looks += 1
                 self.sleep(.15)
+            if can_return and not pending:
+                world_only = next_module is not None and not getattr(next_module, 'supports_menu', False)
+                here = self._return_daily(driver, can_return, world_only=world_only)
+                return 'home' if here == HOME else 'menu'
             return None
         finally:
             monitors = native.hwnd_window.visible_monitors

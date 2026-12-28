@@ -114,7 +114,8 @@ class LayoutTests(unittest.TestCase):
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
                          '总超时（秒）'],
             'HotelTask': ['旅馆目标阵容', '旅馆偏好属性', '旅馆流派偏好', '选人后自动登记', '旅馆智能选卡',
-                          '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], hotel_fight.DODGE, '总超时（秒）'],
+                          '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], hotel_fight.DODGE,
+                          '大招 Q', '技能 E', '自动放支援技', '支援技顺序', '总超时（秒）'],
         }
         for name, keys in must.items():
             with self.subTest(task=name):
@@ -292,6 +293,21 @@ class SavedConfigTests(unittest.TestCase):
     def daily_cap(self, config):
         plan = tr.estimate(dict(config, **{AUTO: True}), daily=True)
         return plan.max_runs, plan.max_energy
+
+    def test_hotel_support_defaults_and_saved_choices(self):
+        self.write('HotelTask', {combat.ATTACK: False, hotel_fight.DODGE: False})
+        task = self.load('HotelTask')
+        self.assertEqual(task.config_type['支援技顺序'], {
+            'type': 'drop_down', 'options': ['轮流', '2 号优先', '3 号优先', '4 号优先']})
+        for key in ('大招 Q', '技能 E'):
+            self.assertEqual(task.config_description[key], '默认交给游戏处理。')
+        for key, value in {combat.ATTACK: False, hotel_fight.DODGE: False, '大招 Q': False, '技能 E': False,
+                           '自动放支援技': True, '支援技顺序': '轮流'}.items():
+            self.assertEqual(task.config[key], value)
+        saved = {'大招 Q': True, '技能 E': True, '自动放支援技': False, '支援技顺序': '4 号优先'}
+        self.write('HotelTask', saved)
+        config = self.load('HotelTask').config
+        self.assertEqual({k: config[k] for k in saved}, saved)
 
     def test_daily_goal_defaults_only_fill_missing_settings(self):
         name = 'DailyUnifiedTask'

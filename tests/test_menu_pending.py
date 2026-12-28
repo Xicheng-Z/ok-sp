@@ -171,7 +171,12 @@ class Cases:
             def stop(_):
                 raise hard_stop('按下 F10，停止本次前台操作')
             game.on_click = press
-            self.play(game, mode)
+            report = self.play(game, mode)
+            if how == 'timeout':
+                self.assertFalse(self.path(mode).exists())
+                self.assertFalse(report.pending)
+                self.assertEqual(report.verified_count, 0)
+                return
         raw = self.path(mode).read_bytes()
         self.assertEqual(json.loads(raw)['target_key'], target)
         return raw
@@ -207,14 +212,15 @@ class Cases:
                 self.assertIn(f'{SWITCH[mode]}的旧记录已归档：只是翻页/选级，未领取。', report.notes)
                 self.clean()
 
-    def test_timeout_and_f10_leave_the_same_record_and_it_is_archived(self):
+    def test_turn_timeout_is_not_a_claim_but_f10_keeps_the_record(self):
         for how in ('timeout', 'f10'):
             for mode, target in ALL:
                 with self.subTest(how=how, mode=mode, target=target):
                     raw = self.leave(mode, target, how)
-                    self.assertEqual(json.loads(raw)['uncertain'], '')
-                    self.play(Game(), mode)
-                    self.settled(mode, raw)
+                    if how == 'f10':
+                        self.assertEqual(json.loads(raw)['uncertain'], '')
+                        self.play(Game(), mode)
+                        self.settled(mode, raw)
                     self.clean()
 
     def test_send_error_is_marked_unclear_and_kept(self):
@@ -457,9 +463,11 @@ class MenuPendingTests(Cases, Fixture):
             self.settled(REP, raw)
             self.assertEqual(ran, ['咖啡工坊'])
             ran.clear()
-            self.leave(REP, 'rep_entry', 'error')
-            self.play(Game(), REP, 咖啡工坊=True)
-            self.assertEqual(ran, [])       # 说不清的记录照旧挡住
+            self.clean()
+            raw = self.leave(REP, 'rep_entry', 'error')
+            report = self.play(Game(), REP, 咖啡工坊=True)
+            self.kept(REP, raw, report)
+            self.assertEqual(ran, ['咖啡工坊'])    # 声望那笔仍需核对，不挡住咖啡
 
     def test_killed_process_then_new_process(self):
         done = subprocess.run([sys.executable, '-c', 'import sys; from tests.test_menu_pending import crash; '

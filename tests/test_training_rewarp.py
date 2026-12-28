@@ -28,6 +28,8 @@ class ReturnToRewardTests(unittest.TestCase):
         self.state = self.listing
         self.time = 0
         self.return_energy = 120
+        self.payout_energy = 120
+        self.reset_list = False
 
     def clock(self):
         self.time += .05
@@ -49,20 +51,35 @@ class ReturnToRewardTests(unittest.TestCase):
             'esc': Scene('menu', (440, 300)),
             'roam_entry': Scene('roam', (640, 220)),
             'training_tab': Scene('prep', (440, 488), self.return_energy),
-            'training_prep': self.listing,
-            'f': Scene('single', (1132, 762), 120, alternate=(1314, 611)),
+            'training_prep': Scene('scroll' if self.reset_list else 'list', self.listing.point, self.return_energy),
+            'f': Scene('single', (1132, 762), self.payout_energy, alternate=(1314, 611)),
             'training_confirm': Scene('result', (708, 988)),
             'training_result': Scene('open_prompt'),
         }[name]
 
-    def play(self):
+    def scroll(self, point, check):
+        check()
+        self.assertNotIn('scroll', self.actions, '同一轮驱动不允许二次下翻')
+        self.actions.append('scroll')
+        self.state = self.listing
+
+    def turn(self, direction, check):
+        check()
+        self.assertEqual(self.state.page, 'reward_world')
+        self.actions.append('原地寻奖')
+        self.state = Scene('reward_prompt')
+        return 'turned'
+
+    def play(self, *, target='凶手的执意', all_energy=False, reserve=0):
         native = SimpleNamespace(click_client=self.click, send_reward_point=self.click,
+                                 training_scroll=self.scroll, training_turn=self.turn,
                                  send_reward_esc=lambda check: self.click('esc', None, check),
                                  activity_keys=lambda keys, seconds, check: self.click(keys[0], None, check))
         with patch.object(tr, 'monotonic', self.clock), patch.object(training_nav, 'monotonic', self.clock), \
                 patch.object(tr.combat, 'run_combat', self.combat):
-            tr.run_rounds(tr.RunPolicy(30, 1, 30), self.task, native, Mock(spec=["assert_valid"]), self.journal,
-                          lambda reward=False: self.state, lambda: None, target='凶手的执意',
+            tr.run_rounds(tr.RunPolicy(30, 1, 60 if all_energy else 30, reserve), self.task, native,
+                          Mock(spec=["assert_valid"]), self.journal,
+                          lambda reward=False: self.state, lambda: None, target=target, auto_rate=all_energy,
                           direct_only=True, receipt=self.receipt, prepare=training_nav.prepare)
 
     def test_return_once_then_claim_original_round(self):
@@ -85,6 +102,43 @@ class ReturnToRewardTests(unittest.TestCase):
         self.play()
         self.assertNotIn('esc', self.actions)
         self.assertTrue(self.receipt.verified)
+
+    def test_reset_decay_list_searches_in_place_before_leaving_reward(self):
+        self.state = Scene('scroll', (1160, 672), 120)
+        self.reset_list = True
+        self.after = Scene('reward_world')
+        self.play(target='腐化实验')
+        self.assertEqual(self.actions, ['scroll', 'training_list', 'training_travel', 'training_enter',
+                                       'battle', '原地寻奖', 'f', 'training_confirm', 'training_result'])
+        self.assertTrue(self.receipt.verified)
+        self.assertFalse(self.journal.has_pending())
+
+    def check_all_energy_single(self, *, returning):
+        self.after = Scene('reward_world' if returning else 'reward_prompt')
+        self.return_energy = self.payout_energy = 90
+        self.play(all_energy=True, reserve=60)
+        self.assertEqual(self.actions.count('esc'), int(returning))
+        self.assertEqual(self.actions.count('training_travel'), 1 + int(returning))
+        self.assertEqual(self.actions.count('training_enter'), 1)
+        self.assertEqual(self.actions.count('training_confirm'), 1)
+        self.assertEqual((self.receipt.energy_before, self.receipt.charged), (90, 30))
+        self.assertTrue(self.receipt.verified)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_all_energy_returns_with_single_fee_above_reserve(self):
+        self.check_all_energy_single(returning=True)
+
+    def test_all_energy_chest_already_in_range_allows_same_single_fee(self):
+        self.check_all_energy_single(returning=False)
+
+    def test_all_energy_final_balance_cannot_spend_reserve_after_return(self):
+        self.after = Scene('reward_world')
+        self.return_energy, self.payout_energy = 90, 89
+        with self.assertRaisesRegex(RuntimeError, '低于预留'):
+            self.play(all_energy=True, reserve=60)
+        self.assertNotIn('training_confirm', self.actions)
+        self.assertFalse(self.receipt.submitted)
+        self.assertFalse(self.journal.has_pending())
 
     def test_unrecognized_destination(self):
         self.map_after = Scene()

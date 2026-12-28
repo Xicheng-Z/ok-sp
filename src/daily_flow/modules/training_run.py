@@ -436,7 +436,14 @@ def locked_detail(frame, hit):
 
 def _difficulty(frame, task, hit, target, enter):
     from src.daily_flow.modules.training_level import read_levels, level_point
-    levels = read_levels(frame, hit)
+    def text(box):
+        return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
+    def title(level):
+        return target+'·'+'一二三四五六'[level-1]+'阶'
+    def named(level):
+        y = level_point(level)[1]
+        return text((97, y-24, 292, y+24)) == title(level)
+    levels = read_levels(frame, hit, named)
     if not levels:
         return Scene()
     selected, highest = levels
@@ -444,12 +451,7 @@ def _difficulty(frame, task, hit, target, enter):
         return Scene()
     if (selected > highest) != (enter is None):
         return Scene()
-    def text(box):
-        return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
-    if text((97,37,292,98)) != target:
-        return Scene()
-    expected = target+'·'+'一二三四五六'[selected-1]+'阶'
-    if text((1432,88,1720,157)) != expected:
+    if text((97,37,292,98)) != target or text((1432,88,1720,157)) != title(selected):
         return Scene()
     energy, cap = _balance(task,frame,1623)
     if selected != highest:
@@ -612,15 +614,17 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         if view.reward_distance is not None and view.reward_distance > 5 and watching(frame):
             return unknown
         return view
-    if key and mark('start', 1021,505,1223,630,.86):
-        return Scene('open_prompt')
+    if mark('start', 1021,505,1223,630,.86):
+        return Scene('open_prompt') if key else Scene(detail='看到了开启历练，没认出交互键')
     fee = mark('fee',1553,877,1808,964)
     enter = mark('enter',1525,950,1817,1035,.83)
     if fee or (enter and _entry_fee_ocr(frame, task)):
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
     if locked_detail(frame, hit):
         return _difficulty(frame,task,hit,target,None)
-    return unknown if key else training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
+    if key:
+        return Scene(detail='看到了交互键，没认出开启历练')
+    return training_targets.recognize(frame, task, hit, target, bright_key=bright_key)
 
 
 def wait_for_clock(hit):
@@ -726,6 +730,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                                          or last.page in accepted):
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
+        if not receipt.entered and last and accepted.intersection({'travel', 'list', 'gate_walk', 'open_prompt'}):
+            detail = last.detail
+            if last.page in accepted:
+                detail = '画面没能连续确认'
+            elif not detail and picked[0]:
+                detail = '没认出标价和快速移动按钮'
+            elif not detail and 'open_prompt' in accepted and 'travel' not in accepted:
+                detail = '没认出左上角按键和开启提示'
+            if detail:
+                reason += f'（{detail}）'
+                task.info_set('历练导航', reason)
         if direct_only and not receipt.entered:
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
@@ -1336,6 +1351,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 view = search_reward(view, routes, direction, turn_cap=turn_cap)
                 last_motion = None
                 last_edge, edge_streak = None, 0
+        if not reward:
+            reason = '看到了入口，没看到开启历练，停止移动'
+            task.info_set('历练导航', reason)
+            raise RuntimeError(reason)
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
@@ -1368,32 +1387,36 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def travel_to_target(*, returning=False):
         """进场和战后共用同一副本的分类、翻页、卡片和快速移动。落地后由调用处决定下一步。"""
         nonlocal view, baseline
+        # 全部消耗用战后列表实读余额检查这段路，不改入场基线；费用仍由领奖页重新核验。
+        route_energy = view.energy if returning and all_energy else baseline
+        if returning and all_energy:
+            check_shared(route_energy)
         if view.page == 'prep':
-            if below_reserve(baseline):
-                return skip(reserve_reason(baseline, '未切换历练分类'), LimitReached)
-            if not can_pay() or baseline is None or baseline < limit:
+            if below_reserve(route_energy):
+                return skip(reserve_reason(route_energy, '未切换历练分类'), LimitReached)
+            if not can_pay() or route_energy is None or route_energy < limit:
                 return skip('精力或授权不足，未切换历练分类')
             send(view, True)
             view = wait({'list','scroll'})
-            if view.energy is None or (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)):
+            if view.energy is None or (view.energy < route_energy if all_energy else not regenerated(route_energy, view.energy)):
                 return skip('切换历练分类时精力读数变化，未前往')
             if not returning:
-                baseline = view.energy
+                baseline = route_energy = view.energy
         if view.page == 'scroll':
-            if below_reserve(baseline):
-                return skip(reserve_reason(baseline, '未翻动列表'), LimitReached)
-            if not can_pay() or baseline is None or baseline < limit:
+            if below_reserve(route_energy):
+                return skip(reserve_reason(route_energy, '未翻动列表'), LimitReached)
+            if not can_pay() or route_energy is None or route_energy < limit:
                 return skip('精力或授权不足，未翻动列表')
             send(view, True)
             view = wait({'list'}, 4, reason='下翻一次后未确认副本按钮')
-            if view.energy is None or (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)):
+            if view.energy is None or (view.energy < route_energy if all_energy else not regenerated(route_energy, view.energy)):
                 return skip('翻页时精力读数变化，未前往')
             if not returning:
-                baseline = view.energy
+                baseline = route_energy = view.energy
         if view.page == 'list':
-            if below_reserve(baseline):
-                return skip(reserve_reason(baseline, '未从历练列表出发'), LimitReached)
-            if not can_pay() or baseline is None or baseline < limit:
+            if below_reserve(route_energy):
+                return skip(reserve_reason(route_energy, '未从历练列表出发'), LimitReached)
+            if not can_pay() or route_energy is None or route_energy < limit:
                 return skip('精力或授权不足，未从历练列表出发')
             send(view, True)
             picked[0] = not returning  # 战后无法直达也不能当成未入场的副本跳过
@@ -1479,7 +1502,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 reason='未确认战后大世界或奖励指引，未转动或领奖')
     # 有领取提示就直接领。只对已核对过目标的场次回传一次，不再走入场流程。
     known_target = start_page in ('prep', 'scroll', 'list', 'travel') or expected_energy is not None
-    if prepare and known_target and (view.page in search_pages or view.reward_marker or view.reward_edge):
+    # 腐化实验可能需要再下翻才能找回卡片，离开前无法确认列表位置；保留现场，按原路线找奖。
+    if (prepare and known_target and target != '腐化实验'
+            and (view.page in search_pages or view.reward_marker or view.reward_edge)):
         check_budget()
         journal.assert_clear()
         task.info_set('历练导航', f'战后返回「{target}」领取奖励')
@@ -1487,7 +1512,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         reward = False
         prepare(task, native, lease, journal, sample, check_budget, after_combat=True)
         view = wait({'prep', 'scroll', 'list'})
-        if not regenerated(baseline, view.energy):
+        if view.energy is None or (not all_energy and not regenerated(baseline, view.energy)):
             raise RuntimeError('战后回传时精力与入场基线不符，未继续')
         if reason := travel_to_target(returning=True):
             return reason
@@ -1670,7 +1695,11 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
             checked = True
 
         def hit(name,x,y,r,b,threshold=.90):
-            point = unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),threshold)
+            spec = Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080))
+            point = unique_hit(frame, features, spec, threshold)
+            if not point and name == 'training_prep_entry':
+                # 选中时蓝色底板会变亮，用同一门槛复核灰度字形。
+                return unique_hit(frame, features, spec, threshold, gray=True)
             if not point and reward and name == 'training_take' and plain_key():
                 return take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
             return point
@@ -1710,7 +1739,8 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
         if navigable and not reward and (view.page == 'unknown'
                                          or leaving and view.page in ('open_prompt', 'gate_walk')):
             from src.daily_flow.modules.training_nav import navigation_scene
-            view = navigation_scene(frame, task, features, hit, bright_key)
+            nav = navigation_scene(frame, task, features, hit, bright_key)
+            view = replace(nav, detail=view.detail) if nav.page in ('unknown', 'world') else nav
         guard()
         if reward:
             try:

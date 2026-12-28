@@ -26,6 +26,7 @@ from src.daily_flow.modules import (
     hotel_shop,
     hotel_special,
     hotel_strategy,
+    hotel_support,
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
@@ -150,6 +151,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     features = task.executor.feature_set
     boss = BossObjective(task)
     detector = hotel_fight.RoomPlayer(boss)
+    support = None
     show_handoff = getattr(task, 'show_hotel_handoff', None)
 
     def alive():
@@ -208,6 +210,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     register_stuck_frames = 0
     register_fallback_blocked = False
     missing_mode = False
+    support = None  # 支援技的顺序整局接着轮
     changed = monotonic()
     diagnostic_key = None
     last_diagnostic = ''
@@ -656,6 +659,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 action = hotel_entry.entry_action(frame, task, hit) if no_answer(raw, reason) else None
                 return again(action) or event_overlay(frame, raw)
             register_stuck_frames = 0
+            if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
+                return hotel_free.CLOSE_WEEKLY
             action = hotel_entry.entry_action(frame, task, hit)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
@@ -1191,11 +1196,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
         # 传送与入场加载期间严禁重复点击或连按 F；
         # 登记和续订仅在长时间仍确认停留在原来那一页时受限重试。
         retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
-                               *hotel_entry.OPEN_LEVEL, '开启旅馆战斗', '电话开启随机事件', '清空编队', '领取宝箱奖励')
+                               *hotel_entry.OPEN_LEVEL, hotel_free.CLOSE_WEEKLY[0], '开启旅馆战斗', '电话开启随机事件',
+                               '清空编队', '领取宝箱奖励')
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                      or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or (card_action and (label.startswith('选择') or label == confirming))
-                     or label.startswith(('选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
+                     or label.startswith(('电话对白·', '选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
         retry_limit = REGISTER_MAX_RETRIES if register_retry else 3
         retry_cooldown = (
             REGISTER_RETRY_WAIT if register_retry else
@@ -1307,9 +1313,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 retries.clear()
                 last_sent.clear()
             # 子循环还会自行重新核对战斗 HUD，再开始按键。
-            result = combat.run_combat(task, native, lease, journal, allow_manual_skills=False,
-                                       player=hotel_fight.RoomPlayer(boss, task))
-            task.info_set('战斗结果', result)
+            if not retries.get('恢复旅馆战斗'):
+                support = hotel_support.Support(task.config, support)
+            result = combat.run_combat(task, native, lease, journal, player=hotel_fight.RoomPlayer(boss, task, support))
+            task.info_set('战斗结果', f'{result}，支援技 {support.count} 次')
             # 子循环超时不等于战斗已结束。仅允许本房重新核实两帧 HUD 后接回一次。
             if result == hotel_fight.HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
                 retries['恢复旅馆战斗'] = 1

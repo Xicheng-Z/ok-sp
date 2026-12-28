@@ -49,7 +49,11 @@ def prepare(task, native, lease, journal, sample, guard, *, after_combat=False):
                 return view
             prior = view
             task.sleep(.1)
-        raise TrainingSkip('未确认历练入口或下一页')
+        reason = '未确认历练入口或下一页'
+        if prior and prior.detail:
+            reason += f'（{prior.detail}）'
+            task.info_set('历练导航', reason)
+        raise TrainingSkip(reason)
 
     # 战后已经在奖励画面按过一次 Esc，只接受主菜单，不重开菜单或更改操作模式。
     view = wait({'menu'} if after_combat else {

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from src import child_session_runtime as rt, child_session_transport as transport
-from src import child_start, child_title
+from src import child_start, child_title, task_registry
 from tests.child_title_fakes import HAS_OK, POPUPS, PROMPT, PROMPT_POINT, TITLE, WAKE_POINT, Task, TitleCase, boxes
 
 if HAS_OK:
@@ -65,6 +65,12 @@ class EnterTests(TitleCase):
                 self.assertLessEqual(len(self.game.names()), 2)
                 self.assertEqual(set(self.game.names()) - {'ok_clear_stop', 'ok_probe'}, set())  # 最多一次只读核验
                 self.assertLess(self.now - before, 2)
+
+    def test_weekly_review_enters_from_the_title(self):
+        module, name = task_registry.TASKS['WeeklyReviewTask'].entry
+        self.play('prompt').after = [['home']]
+        self.assertEqual(self.launch(type(name, (Task,), {'__module__': module})(self)).runs, 1)
+        self.assertEqual(self.game.clicks, [PROMPT_POINT])
 
     def test_tasks_outside_the_list_and_the_host_never_enter(self):
         class Preview(Task):
