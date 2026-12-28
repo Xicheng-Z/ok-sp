@@ -120,7 +120,8 @@ class FakeExecutor:
 class FakeEstateRun:
     last_income_status_only = None
 
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False, cooldown_only=False):
+        FakeEstateRun.last_cooldown_only = cooldown_only
         FakeEstateRun.last_income_status_only = income_status_only
         self.finished = False
         self.home = False
@@ -288,6 +289,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(driver.sent, [INCOME])
         self.assertEqual(driver.confirmations, [INCOME])
         self.assertIs(FakeEstateRun.last_income_status_only, True)
+        self.assertIs(FakeEstateRun.last_cooldown_only, True)
         observation = emit.call_args.args[1]
         self.assertEqual(len(observation.items), 1)
         self.assertEqual(observation.items[0].name, '城市地产')

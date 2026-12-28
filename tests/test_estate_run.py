@@ -258,9 +258,10 @@ class EstateRunTests(unittest.TestCase):
 
     def test_status_only_income_accepts_real_nine_difference_and_balance_ocr_drop(self):
         self.runflow.income_status_only = True
+        self.runflow.cooldown_only = True
         before = replace(self.mid, amount=(6293,548), balance=(90850,112146), rate=(540,10))
         after = replace(before, amount=(0,0), available=False, balance=(97152,112694), cooldown=297)
-        self.show(before, replace(after, amount=(0,None)))
+        self.show(before, View())
         self.assertEqual(self.runflow.pending,INCOME)
         self.assertIsNone(self.runflow.tick(after,self.time+.2))
         self.assertEqual(self.runflow.pending,INCOME)
@@ -268,10 +269,22 @@ class EstateRunTests(unittest.TestCase):
         self.keys.append(ESC)
         self.back()
         self.assertEqual(self.keys.count(INCOME),1)
-        self.assertIn('未逐笔核对金额',self.runflow.report())
+        self.assertIn('已进入冷却',self.runflow.report())
 
-    def test_status_only_still_needs_clear_in_same_estate_and_new_cooldown(self):
-        for wrong in (replace(self.paid, cooldown=None), replace(self.paid, amount=(0,None)),
+    def test_income_cooldown_ignores_growing_or_missing_amount(self):
+        for first, second in [((0, 0), (2, 0)), ((2, 0), (7, 0)), (EMPTY, (None, 5))]:
+            self.setUp()
+            self.runflow.income_status_only = True
+            self.runflow.cooldown_only = True
+            self.show(replace(self.mid, amount=(416284, 3054)))
+            self.assertIsNone(self.runflow.tick(replace(self.paid, amount=first, cooldown=299), self.time+.8))
+            self.assertEqual(self.runflow.pending, INCOME)
+            self.assertEqual(self.runflow.tick(replace(self.paid, amount=second, cooldown=298), self.time+1.6), ESC)
+            self.assertIsNone(self.runflow.pending)
+            self.assertEqual(self.keys.count(INCOME), 1)
+
+    def test_status_only_still_needs_same_estate_and_new_cooldown(self):
+        for wrong in (replace(self.paid, cooldown=None), replace(self.paid, cooldown=0),
                       replace(self.paid, stage=2), replace(self.paid, available=True)):
             self.setUp()
             self.runflow.income_status_only = True

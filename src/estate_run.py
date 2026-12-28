@@ -110,11 +110,12 @@ def rejection(logs):
 
 
 class EstateRun:
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False, cooldown_only=False):
         self.session = EstateSession()
         self.stop_uncertain = stop_uncertain
         self.allow_single_column_extra = allow_single_column_extra
         self.income_status_only = income_status_only
+        self.cooldown_only = cooldown_only
         self.skipped_cooldown = False
         self.incomplete_evidence = False
         self.expected = HOME
@@ -234,7 +235,13 @@ class EstateRun:
         real_now = now if real_now is None else real_now
         previous = self.session.last
         previous_time = self.session.last_time
-        stable = self.session.feed(view, now, real_now=real_now).page
+        checking_cooldown = self.cooldown_only and self.income_status_only and self.pending == INCOME
+        if checking_cooldown:
+            # 收益随时会重新累积。领取后只保存相邻帧，跳过金额稳定性与到账比对。
+            self.session.last, self.session.last_time = view, now
+            stable = UNKNOWN
+        else:
+            stable = self.session.feed(view, now, real_now=real_now).page
         self._count(view, now, self._stage())
         while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)
@@ -266,7 +273,7 @@ class EstateRun:
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
-        if self.pending == INCOME and self.before is not None and self.before.ready and self.before.stage is not None:
+        if not checking_cooldown and self.pending == INCOME and self.before is not None and self.before.ready and self.before.stage is not None:
             if view.page == ESTATE:
                 if (view.stage != self.before.stage or view.available
                         or view.cooldown is None or view.cooldown <= 0):
@@ -284,6 +291,19 @@ class EstateRun:
             return self._entry_stop(stable, now)
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
+        if checking_cooldown:
+            old = self.before
+            if (old is not None and old.available and old.cooldown is None
+                    and old.stage is not None and previous is not None
+                    and previous_time is not None and self.expected == ESTATE
+                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
+                            and v.cooldown is not None and v.cooldown > 0
+                            for v in (previous, view))
+                    and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
+                self.notes.append('普通收益已进入冷却 ' + clock(view.cooldown) + '。')
+                self.pending = self.pending_since = self.settled_at = None
+                return self._leave(now)
+            return
         if self.income_status_only and self.pending == INCOME:
             old = self.before
             if (old is not None and old.ready and old.stage is not None and previous is not None

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.reconnect import NetworkTimeout
 from src.daily_flow.actions import check_task_runtime, input_enabled
+from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
@@ -369,7 +370,8 @@ class RewardModule:
                                and (isinstance(error, FlowError) or
                                     type(error) is RuntimeError and str(error) == PRESEND_REJECTED))
             recovered = False
-            if (pc and not pending and not at_home and not gateway.expired()
+            filed = pending and pc and file_for_return(gateway, lease)
+            if (pc and (not pending or filed) and not at_home and not gateway.expired()
                     and not interrupted and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
@@ -385,7 +387,7 @@ class RewardModule:
                        if interrupted and INTERRUPTIONS.hard_stop != UNCLEAR_INPUT else
                        '，本项已停止')
             result = self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
-                                 (at_home or recovered) and not pending, reason)
+                                 (at_home or recovered) and (not pending or filed), reason)
             result.navigation_only = navigation_only and not pending
             return result
         finally:

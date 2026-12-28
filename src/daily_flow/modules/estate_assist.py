@@ -8,6 +8,8 @@
 from types import SimpleNamespace
 
 from src.daily_flow.reconnect import monotonic
+
+from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
@@ -346,6 +348,8 @@ class EstateAssistModule:
         except RuntimeError as error:
             why = str(error).rstrip('。')
             if gateway.journal.has_pending():
+                if file_for_return(gateway, lease):
+                    return result(ModuleStatus.UNCERTAIN, run.retreat(), why)
                 return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，已保留待核验记录')
             failed = result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
             failed.navigation_only = not run.actions and isinstance(error, UnstableEvidence)

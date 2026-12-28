@@ -551,6 +551,7 @@ class DailyUnifiedTask(BaseSPTask):
             bound = None if weekly_only else capture_daily_game(og)
             self._daily_simple_confirmed = False
             journal = ActionJournal()
+            journal.auto_file = not weekly_only
             if self.shared_budget is not None:
                 self.shared_budget.check_records(journal)
             gateway = ActionGateway(self, journal)

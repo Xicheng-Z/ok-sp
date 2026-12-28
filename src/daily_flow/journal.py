@@ -89,12 +89,55 @@ class ActionJournal:
         self.describe = None
         self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
 
+    auto_file = False
+    filed = False
+
+    def file_unverified(self, lease, previous=None):
+        """持有本轮租约时移走本模块原件。单独保存，既不确认到账也不标记为人工核对。"""
+        if self.auto_file is not True or self.kind not in _SCOPES or self._writing:
+            return False
+        lease.assert_valid()
+        try:
+            record = _snapshot(self.kind, self.path)
+            if not record or not record.archivable or self.blocker_paths():
+                return False
+            if previous is not None:
+                if previous != record or self._written is not None:
+                    return False
+            elif not self._written or self._read() != self._written:
+                return False
+            folder = self.path.parent / 'daily-unverified'
+            folder.mkdir(exist_ok=True)
+            target = folder / f'{self.path.stem}-{_new_stamp()}.json'
+            if target.exists() or _snapshot(self.kind, self.path) != record:
+                return False
+            self.path.rename(target)
+            try:
+                matched = _digest(target.read_bytes()) == record.digest
+            except OSError:
+                matched = False
+            if not matched:
+                _put_back(self.path, target)
+                raise PendingOperationError('留档内容发生变化，停止本轮。')
+        except OSError:
+            return False
+        except PendingOperationError:
+            if not self.path.exists():
+                raise
+            return False
+        self._written = None
+        self.filed = True
+        return True
+
     def _path(self, kind):
         return self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
 
     def for_module(self, module_id):
-        return (ActionJournal(self._root, self.legacy_path, kind=module_id)
-                if module_id in _SCOPES and module_id != self.kind else self)
+        if module_id not in _SCOPES or module_id == self.kind:
+            return self
+        scope = ActionJournal(self._root, self.legacy_path, kind=module_id)
+        scope.auto_file = self.auto_file
+        return scope
 
     def blocker_paths(self) -> list[Path]:
         """仍在阻止的保护记录：归档复核失败时写下的保护记录，以及未解决的归档进行中标记。
@@ -1190,6 +1233,16 @@ def _mark_result(path: Path, result: dict, status: str) -> None:
         _replace_json(path, {**result, 'status': status})
     except OSError:
         pass  # 只在失败路径上调用；保护由原位置是否有记录决定，结果文件的 status_note 已说明这一点。
+
+
+def file_for_return(gateway, lease):
+    """只在一键日常当前提交已留档、允许导航时恢复返回。"""
+    from src.daily_flow.window_retry import INTERRUPTIONS
+    journal = gateway.journal
+    return (isinstance(journal, ActionJournal) and journal.auto_file is True
+            and journal.file_unverified(lease) and not journal.has_pending()
+            and not gateway.expired() and INTERRUPTIONS.hard_stop is None
+            and INTERRUPTIONS.blocked is None)
 
 
 class NoPendingJournal:

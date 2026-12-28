@@ -207,6 +207,7 @@ class DailyOrchestrator:
                 return result, True
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
+                    or getattr(self.actions.journal, "filed", False) is True
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False
             if resumes >= MAX_RESUMES:
@@ -332,6 +333,13 @@ class DailyOrchestrator:
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock
+            auto_file = isinstance(root, ActionJournal) and root.auto_file is True
+            if auto_file:
+                for module in enabled:
+                    old = locks.get(module.module_id)
+                    if old and root.for_module(old.kind).file_unverified(lease, old):
+                        report.notes.append(f'{module.title} 上轮未确认记录已留档，按当前画面执行。')
+                        del locks[old.kind]
             stopped = timed_out = False
             continued = False
             for index, module in enumerate(enabled):
@@ -423,7 +431,15 @@ class DailyOrchestrator:
                 if locks and (result.status in _DONE or result.actions > 0 or result.verified_actions > 0):
                     continued = True
                 # 只接受本项刚写的那一笔。文件被换、消失或另有新记录时，不推断归属。
+                if auto_file and scope is not root and scope._written:
+                    scope.file_unverified(lease)
                 current = records()
+                if (auto_file and current == locks and not root.has_pending()
+                        and not scope._written and (scope.filed or result.status is ModuleStatus.UNCERTAIN)):
+                    result.status = ModuleStatus.PARTIAL
+                    result.note = result.note.replace('已保留待核记录', '本轮不重试').replace('已保留待核验记录', '本轮不重试')
+                    result.note += '；结果未确认，已自动留档' if scope.filed else '；结果未确认，本轮跳过'
+                    report.notes.append(f'{module.title} 结果未确认，跳过本项，不计为成功。')
                 own = current.get(module.module_id)
                 if current != locks or (scope is not root and scope._written):
                     result.status = ModuleStatus.UNCERTAIN
