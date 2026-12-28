@@ -95,6 +95,7 @@ class Preview(QObject):
             if getattr(window, 'plugin_tab', None) is not None:
                 from src.workshop_page import add_workshop
                 add_workshop(window)
+            self._add_phone_page(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
 
@@ -138,6 +139,19 @@ class Preview(QObject):
         except Exception:  # 编辑页加不上不影响其他任务
             from ok.util.logger import Logger
             Logger.get_logger(__name__).exception('路线编辑页没有加载')
+
+    def _add_phone_page(self, window):
+        """手机远程：默认关闭。没打开时不监听端口，也不开线程。"""
+        try:
+            from ok.ui.qt.shell.lazy_page import LazyPage
+            from src import phone_page
+            phone_page.start(window)
+            page = LazyPage(phone_page.build_page)
+            page.setObjectName('ok_sp_phone_page')
+            window.add_page(page, 'link', phone_page.TITLE, 'run')
+        except Exception:  # 这一页加不上不影响其他任务
+            from ok.util.logger import Logger
+            Logger.get_logger(__name__).exception('手机远程没有加载')
 
     @staticmethod
     def _route_editor_page():

@@ -38,6 +38,15 @@
 - 插件保留来源、摘要、清单、安装确认和更新检查。框架私有方法限制在适配处。
 - 战斗轴、日常方案和路线只允许校验、预览和用户确认后另存。不得落入插件安装流程、执行脚本、继承授权或自动开跑。旧客户端按列表和分享码查询都应只收到可处理的类型。
 
+### 手机远程
+
+[src/phone](../src/phone) 是另一个操作入口，和电脑按钮同一层：启动、停止、改设置都走已有的入口，不直接发游戏输入，也不另写玩法规则。使用说明见 [手机远程](webui.md)。
+
+- 设置写入前在 [settings.py](../src/phone/settings.py) 核对类型、范围和选项，会多消耗的先问。新增会消耗的设置时，要在 `SPENDS` 里登记。
+- 一键日常多一项时，同步 [words.py](../src/phone/words.py) 的 `ITEMS`；[对照测试](../tests/test_phone_daily.py) 会和任务页比较。
+- 改设置和刷新页面经 `Hooks.ui` 排进界面线程。画面发出前必须遮住 UID。
+- 网页在 `src/phone/web`，不联外网，不加载外来内容。
+
 ## 自动检查与人工复核
 
 运行 `python -S -m unittest tests.test_architecture tests.test_import_cycles tests.test_architecture_entries -v`，核对分层、循环导入和入口冷启动。Windows 第一组在安装依赖前运行这三项检查。
@@ -49,7 +58,7 @@
 - `daily_flow` 不引入任务入口、指定桌面页面或 Qt。测试中列出的公共核心只能引用 `modules` 中登记的公共组件。旅馆模块不得引入探索包。
 - 受检页面不得引入列出的游戏输入驱动。总览、断点恢复和日常方案对话框属于界面层；日志叠层与设置表单也按展示侧处理。工坊数据与传输模块、独立任务登记表不得引用页面、Qt、输入驱动或任务类。公共战斗入口不得恢复 `hotel` 模式开关。
 - 城市地产、地产协助和只读任务共用 [地产识别](../src/estate_reader.py) 的 `read_estate`。流程只在需要读画面时加载 OK 模板。流程和识别模块都不得反向导入任务入口。历练观察器由历练入口传入，公共战斗不再直接导入它。
-- 抽卡的 `page/board/paint/poster` 负责显示；`names/sheets/records/stats` 是数据层；`record_ui` 只读画面；`importer` 对接任务队列和输入，页面只经 `run`/返回类型 `Result` 交接。不要把整个 `src.gacha` 归入界面，也不要把读取画面当成可以发输入。
+- 抽卡的 `page/board/paint/poster` 负责显示；`names/sheets/records/stats` 是数据层；`record_ui` 只读画面；`importer` 对接任务队列和输入，页面只经 `run`/返回类型 `Result` 交接，「手机远程」页只取 `run`。不要把整个 `src.gacha` 归入界面，也不要把读取画面当成可以发输入。
 - 日常方案和设置表单从 [任务登记表](../src/task_registry.py) 共用 `ADVANCED` 设置键。抽卡导入和停止说明从 [抽卡包](../src/gacha/__init__.py) 共用 `PROGRESS` 进度键。原有 `task_settings.ADVANCED`、`gacha.importer.PROGRESS` 仍可用，流程层直接读取数据定义。
 - 旅馆流程判断何时等待玩家过门、何时恢复自动操作。任务入口通过 `HotelTask.show_hotel_handoff` 把状态显示在游戏画面上。没有显示回调时仍保留任务进度和停止保护。
 - 检查显示文件、行号和静态导入链。遇到未分层的辅助模块会沿依赖继续找，已分层模块按各自规则单独检查。任务登记和平台组装入口不会被当成页面的直接输入。当前没有历史导入豁免。间接导入不等于实际运行时调用，回调、字符串分派仍需要行为测试。

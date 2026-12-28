@@ -42,16 +42,17 @@ def under(name, *roots):
 
 # 按职责而非包名分组：record_ui 是识别器，importer 是运行时适配器，不是 Qt 页面。
 PAGES += ('src.overview', 'src.daily_resume_dialog', 'src.daily_preset_dialog',
-          'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster', 'src.log_overlay', 'src.task_settings')
+          'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster', 'src.log_overlay', 'src.task_settings', 'src.phone_page')
 DATA += ('src.gacha.names', 'src.gacha.sheets', 'src.gacha.records', 'src.gacha.stats')
 GACHA_READER = 'src.gacha.record_ui'
 GACHA_RUNTIME = 'src.gacha.importer'
 FLOW_AND_READERS += (GACHA_READER,)
 DRIVERS = ('src.estate_input', 'src.estate_live', FLOW + '.key_runtime', 'pyautogui', 'pynput')
-GATEWAYS = ('src.start_queue', 'src.windows', 'src.child_session_runtime')
+GATEWAYS = ('src.start_queue', 'src.windows', 'src.child_session_runtime', 'src.phone')
 
 # 页面只持有任务入口和返回值类型，不在 UI 内执行识图、翻页或键鼠逻辑。
-PAGE_HANDOFF = {('src.gacha.page', GACHA_RUNTIME + '.run'), ('src.gacha.page', GACHA_RUNTIME + '.Result')}
+PAGE_HANDOFF = {('src.gacha.page', GACHA_RUNTIME + '.run'), ('src.gacha.page', GACHA_RUNTIME + '.Result'),
+                ('src.phone_page', GACHA_RUNTIME + '.run')}
 # 每个既有导入只放行一次。新调用方、其他符号及间接路径均不继承；旧引用消失要去掉记录。
 LEGACY = set()
 
