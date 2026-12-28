@@ -725,6 +725,64 @@ class OffscreenFormTests(unittest.TestCase):
         self.assertTrue(self.installed)
         self.assertTrue(settings().install())
 
+    def test_daily_timer_does_not_write_task_config(self):
+        from PySide6.QtCore import QTime, QTimer
+        from PySide6.QtWidgets import QTimeEdit
+        from ok.ui.qt.kit import Button, Dialog, Label, Switch
+        from src import daily_timer as timer
+
+        task, form = self.form('DailyUnifiedTask')
+        before = dict(task.config)
+        buttons = [b for b in form.findChildren(Button) if b.text() == '定时开始']
+        self.assertEqual(len(buttons), 1)
+        calls = []
+
+        def send(dialog, action, at, done):
+            calls.append((action, at))
+            if action in ('read', 'remove'):
+                done(timer.State('未开启'))
+            else:
+                done(timer.State('从 Windows 读回', at))
+
+        self.enterContext(patch.object(timer, 'run_request', send))
+        self.enterContext(patch.object(timer, 'last_message', return_value=''))
+        buttons[0].click()
+        dialog = form.findChild(Dialog)
+        switch, clock = dialog.findChild(Switch), dialog.findChild(QTimeEdit)
+        self.assertFalse(switch.isChecked())
+        clock.setTime(QTime(7, 20))
+        self.assertEqual(calls, [('read', '05:30')])
+        switch.click()
+        self.assertTrue(any(label.text() == '从 Windows 读回' for label in dialog.findChildren(Label)))
+        clock.setTime(QTime(8, 30))
+        delay = next(t for t in dialog.findChildren(QTimer) if t.isActive() and t.isSingleShot())
+        delay.timeout.emit()
+        switch.click()
+        self.assertEqual(calls[1:], [('create', '07:20'), ('change', '08:30'), ('remove', '08:30')])
+        self.assertEqual(dict(task.config), before)
+        dialog.accept()
+        _, other = self.form('TrainingTask')
+        self.assertFalse(any(b.text() == '定时开始' for b in other.findChildren(Button)))
+
+    def test_daily_timer_repair_and_refresh_require_a_click(self):
+        from ok.ui.qt.kit import Button, Switch
+        from src import daily_timer as timer
+        from src.daily_timer_ui import show_settings
+        _, form = self.form('DailyUnifiedTask')
+        replies = iter((timer.State(timer.TIMEOUT, error=True), timer.State('目录已移动', '06:00', repair=True),
+                        timer.State('已登记', '06:00')))
+        with patch.object(timer, 'run_request', side_effect=lambda d, a, t, done: done(next(replies))) as send, \
+                patch.object(timer, 'last_message', return_value=''):
+            dialog = show_settings(form)
+            self.assertFalse(dialog.findChild(Switch).isEnabled())
+            fix = next(b for b in dialog.findChildren(Button) if b.text() == '刷新')
+            fix.click()
+            self.assertEqual(fix.text(), '重新设置')
+            fix.click()
+            self.assertTrue(fix.isHidden())
+            self.assertEqual([call.args[1] for call in send.call_args_list], ['read', 'read', 'repair'])
+            dialog.accept()
+
     def test_collapsed_by_default_and_toggle_does_not_touch_saved_config(self):
         expected = first_screen()
         for name in ORDER:

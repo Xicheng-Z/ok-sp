@@ -60,6 +60,9 @@ def create_app(config, close=None):
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
         install_game_start(app.headless_app)
+    elif config.get('oksp_start_from_ui') and not config.get('child_session'):
+        from src.daily_timer_start import listen
+        listen(app)
     # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
     app.global_config.config_options[basic_options.name].config_type['Auto Resize Game Window'] = {'hidden': True}
     if first:
@@ -165,6 +168,14 @@ def _consume_flag(argv, flag):
 
 def main(close=None):
     os.chdir(Path(__file__).resolve().parent)
+    from src.daily_timer import FLAG
+    timed = FLAG in sys.argv
+    if timed:
+        from src import daily_timer_start
+        trigger = daily_timer_start.prepare(sys.argv[1:])
+        if not trigger:
+            return
+        sys.argv.remove(FLAG)
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
@@ -190,7 +201,7 @@ def main(close=None):
         config = config_from_env()
     else:
         task = resolve_task_args(argv, combat=combat, activities=activities)
-        if task and not child_session and sys.platform == 'win32':
+        if task and not timed and not child_session and sys.platform == 'win32':
             ensure_task_admin(task_args)
         if child_session:
             from src.windows import connect_child_session
@@ -205,7 +216,16 @@ def main(close=None):
                 launcher, = registry.entries(registry.LAUNCH)
                 tasks.insert(len(tasks) if combat or activities else 0, list(launcher))
     if config:
-        create_app(config, close).start()
+        if timed:
+            config['oksp_timer_trigger'] = trigger
+        app = create_app(config, close)
+        if timed:
+            problem = daily_timer_start.reason(app)
+            daily_timer_start.record(problem)
+            if problem:
+                app.quit()
+                return
+        app.start()
 
 
 def launch():
@@ -220,6 +240,7 @@ def launch():
 
 
 if __name__ == '__main__':
+    timed_start = '--daily-timer' in sys.argv
     try:
         launch()
     except Exception as exc:
@@ -227,6 +248,9 @@ if __name__ == '__main__':
         import traceback
         Path('logs').mkdir(exist_ok=True)
         Path('logs/startup.log').write_text(traceback.format_exc(), encoding='utf-8')
-        if '-h' not in sys.argv and '--headless' not in sys.argv:
+        if timed_start:
+            from src.daily_timer_start import record
+            record('助手启动失败，请查看 logs/startup.log。')
+        elif '-h' not in sys.argv and '--headless' not in sys.argv:
             ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
         raise
