@@ -23,6 +23,17 @@ def kinds(steps):
 
 
 class TextTests(unittest.TestCase):
+    def test_opening_can_end_after_a_joined_step(self):
+        text = '名称: 起手\n队伍: 灰姑娘\n[启动]\n灰姑娘 技能+长按普攻 1秒\n'
+        found = axis.parse(text+'[循环]\n')
+        self.assertEqual(axis.dump(found), text)
+        self.assertEqual(found.group(2), (1, 2))
+        self.assertEqual(set(axis_overlay.places(found, 1, 90)), {0, 1, 2})
+        self.assertIsNone(found.at(3))
+        self.assertIsNone(found.entry(3))
+        with self.assertRaisesRegex(axis.AxisError, '启动和循环都没有步骤'):
+            axis.parse('队伍: 灰姑娘\n[启动]\n[循环]')
+
     def test_hold_and_release_are_paired_in_the_same_section(self):
         team = '队伍: 灰姑娘, 汀思黎\n'
         text = '1 按住普攻{别松手}\n2 奇袭, 等待 0.07秒\n1 松开普攻'

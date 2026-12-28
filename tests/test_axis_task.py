@@ -57,6 +57,23 @@ class Case(unittest.TestCase):
 
 
 class ReminderTests(Case):
+    def test_opening_ends_without_marks_until_the_next_fight(self):
+        self.found = axis.parse('队伍: 灰姑娘\n[启动]\n1 技能, 绝技, 等待 0.2秒'), ''
+        for _ in range(2):
+            self.frames(.3)
+            self.assertEqual(self.task.view().n, 1)
+            self.task.pressed('q', self.now)
+            self.assertEqual(self.task.view().missed, 1)
+            self.now += .3
+            for key in ('e', 'shift', '1', 'lmb'):
+                self.task.pressed(key, self.now)
+                self.task.released(key, self.now+.05)
+            self.frames(.2, 'unknown')
+            self.frames(.3)
+            self.assertEqual(self.task.view(), axis_overlay.View(None, words='启动打完了，后面自己打'))
+            self.frames(.2, 'settlement')
+            self.assertIsNone(self.task.view())
+
     def test_only_the_choice_and_program_switches_are_shown_first(self):
         self.assertFalse(self.task.default_config['_enabled'])
         self.assertEqual(self.task.config[module.WHO], module.SELF)  # 默认不发送任何输入

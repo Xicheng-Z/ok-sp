@@ -29,6 +29,7 @@ SHOWN = 1.8     # 按错、漏步的说明显示这么久
 CHECKS = 3      # 开打后最多核对几次队伍；连续两次对不上才算数
 UNCHECKED = 2.  # 一直看不清队伍、没法核对时，程序最多等这么久就开始打
 CLASSIC = '经典模式：化解和轴外的闪避要你自己按'
+NORMAL = '启动打完了，接着普攻'
 
 
 def chosen():
@@ -62,7 +63,7 @@ class AxisPlayer(combat.Player):
 
 
 def _finish(step, frame, state):
-    if step.kind == 'finish' and not state.get('bridged'):
+    if step and step.kind == 'finish' and not state.get('bridged'):
         return finisher.find(frame) is not None
 
 
@@ -292,6 +293,7 @@ class AxisAssist:
         with self._lock:
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
         self._fighting, self._began, self._checks, self._doubts, self._note = True, now, 0, 0, (-1e9, '')
+        self._announced = False
         self._simple = False
         self.info_set('状态', self._reason or f'看到战斗，按「{found.name}」打轴')
 
@@ -425,6 +427,9 @@ class AxisAssist:
             follow, play = self._follow, self._play
             if follow is None:
                 return
+            if follow.step is None:
+                follow.fresh()
+                return
             keys = [(key, down, time) for key, down, time in list(hands.keys) if now-time <= hands.SPAN]
             # 双方同时按 Shift 只过一格。长按只按下去了，不能证明已经按够。
             dodge = follow.step.kind == 'dodge' and any(key == 'shift' and down for key, down, _ in keys)
@@ -464,6 +469,9 @@ class AxisAssist:
             for note in play.notes[noted:]:
                 self._note = self._seen_at, note
                 self.info_set('打轴', note)
+            if play.track.step is None and not self._announced:
+                self.info_set('状态', NORMAL)
+                self._announced = True
         return events
 
     # 提示条 ------------------------------------------------------------
@@ -479,11 +487,16 @@ class AxisAssist:
             if follow is None:
                 return axis_overlay.View(None, words=self._reason, off=True)
             if self._driving:
-                step = play.track.step
+                n = play.track.n
+                step = play.axis.at(n)
+                if step is None:
+                    return axis_overlay.View(None, words=NORMAL)
                 share = min(1., play.spent/step.seconds) if step.seconds else 0.
                 time, words = self._note
-                return axis_overlay.View(play.axis, play.track.n, share, words=words if now-time < SHOWN else '')
+                return axis_overlay.View(play.axis, n, share, words=words if now-time < SHOWN else '')
             share, slip = follow.tick(now), follow.slip
+            if follow.step is None:
+                return axis_overlay.View(None, words=self._reason or '启动打完了，后面自己打', off=bool(self._reason))
             off = self._reason or follow.unclear(now)
             if off or slip is None or now-slip.time >= SHOWN:
                 return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now), off,

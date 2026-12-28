@@ -148,7 +148,7 @@ def build(axis, scroll, work_name):
     preview.cells = []
     for title, steps, start, first in (('启动', axis.opening, 0, 1), ('循环', axis.loop, len(axis.opening), 0)):
         if not steps:
-            layout.addWidget(Label('没有开场动作，直接进入循环', 'secondary'))
+            layout.addWidget(Label(workshop_axis.empty_section(start), 'secondary'))
             continue
         layout.addWidget(Label(f'{title} · {len(steps)} 步', 'strong'))
         board = Board(title, steps, start, first)

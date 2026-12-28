@@ -50,6 +50,7 @@ MAX_APPROACHES = 3  # 同一样东西最多走几趟
 HOARD = '挥金如土'  # 这张礼宾卡按手里的入住招待券加伤害，有它就不花
 QUIET_SECONDS = 12.  # 实测打完到出牌、两组牌之间最多隔 9 秒，再久就不会有别的页面了
 KEY_WAIT = 1.5  # 选牌页按键后实测 0.5 秒内就有变化，再久就是没收到
+FIGHT_WAIT = 10.  # 按过「开启战斗」后等这么久再重新找沙漏：战斗画面出来前左上角还写着要去开打，群友的电脑上最慢 4.8 秒
 GLOW_WAIT = .8  # 按钮已经能确认、却看不清亮的是哪张牌时，等这么久就照样确认
 REGISTER_RETRY_WAIT = 6.0
 REGISTER_MAX_RETRIES = 2
@@ -821,8 +822,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return None
             if not run.door_walked and hotel_entry.room_start(frame, task):
                 return '开启旅馆战斗', 'f'
-            if (not run.door_walked and not reason and hotel_entry.start_waiting(
-                    frame, task, not walked_in and monotonic()-changed > 2)):
+            if (not run.door_walked and not reason
+                    and monotonic()-last_sent.get('开启旅馆战斗', float('-inf')) > FIGHT_WAIT
+                    and hotel_entry.start_waiting(frame, task, not walked_in and monotonic()-changed > 2)):
                 return '走向开战点', 'start'
             answered = '电话开启随机事件' in run.sent
             # F 没被收到时，对白没开始，F 提示还在，或者人滑过了头、标记还在。

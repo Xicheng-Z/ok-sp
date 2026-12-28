@@ -140,6 +140,46 @@ class ClockTests(unittest.TestCase):
                 events = play.plan(Seen(1, skill=True, ultimate=True), .18, False)
                 self.assertEqual([(e.at, e.key) for e in events if e.down], [(.31, key)])
 
+    def test_opening_releases_before_classic_attacks_resume_on_new_frames(self):
+        self.begin('[启动]\n1 普攻 2下 0.2秒+长按技能 0.2秒')
+        self.frame(0)
+        self.frame(.16, skill=True)
+        self.sim.advance(.5)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.05, 'up', 'left'),
+                                           (.1, 'down', 'left'), (.15, 'up', 'left'),
+                                           (.2, 'down', 'e'), (.4, 'up', 'e')])
+        self.assertIsNone(self.play.track.step)
+        for t in (.51, .54, .57, .63):
+            self.frame(t, slot=2)
+        self.sim.advance(.7)
+        self.assertEqual(self.sim.events[6:], [(.51, 'down', 'left'), (.56, 'up', 'left'),
+                                               (.61, 'down', 'left'), (.66, 'up', 'left')])
+        self.sender.timing.late(self.play.axis, self.play.track.n, .1, '发键晚')
+        self.assertFalse(self.sender.timing.worst)
+
+    def test_simple_mode_keeps_holding_after_the_opening(self):
+        """4K 一张图要 0.2 秒左右，两张图之间不能松手，不然简化模式的连招会断。没有新图时照旧松开。"""
+        self.begin('[启动]\n1 等待 0.1秒')
+        for i in range(12):
+            self.sim.advance(i*.2)
+            self.sender.fill(Seen(1), True, False)
+        self.assertIsNone(self.play.track.step)
+        self.assertEqual([(way, key) for _, way, key in self.sim.events], [('down', 'left')])
+        self.sim.advance(3.2)
+        self.assertEqual([(way, key) for _, way, key in self.sim.events], [('down', 'left'), ('up', 'left')])
+        self.assertLess(self.sim.events[-1][0]-2.2, .52)
+
+    def test_failed_last_switch_releases_the_charge_before_simple_attack(self):
+        self.begin('[启动]\n1 按住普攻\n2 松开普攻')
+        for i in range(86):
+            self.sim.advance(i*.05)
+            self.sender.fill(Seen(1), True, False)
+        self.assertIsNone(self.play.track.step)
+        self.assertEqual([way for _, way, key in self.sim.events if key == 'left'][:3], ['down', 'up', 'down'])
+        self.sender.pause()
+        self.sender.reconnected()
+        self.assertFalse(self.sim.down)
+
     def test_simple_attack_expires_at_the_old_limit(self):
         self.begin('1 普攻 1秒')
         self.sender.fill(Seen(1), True, False)

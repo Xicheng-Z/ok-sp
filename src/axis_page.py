@@ -10,7 +10,7 @@ from src.daily_flow import axis as data, axis_advice, axis_record
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
-SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动打完后一直重复'))
+SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动后重复，留空时「程序打」接着普攻'))
 PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'hold', 'release', 'gauge', 'dodge', 'wait')
 HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按住 E', 'ultimate': '按一下 Q',
          'ambush': '等满环再切人，程序打按普通切人处理', 'finish': f'看到红圈按一下 {KINDS["finish"].label}',
