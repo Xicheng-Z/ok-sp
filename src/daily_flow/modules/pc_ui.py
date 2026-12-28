@@ -2,7 +2,7 @@
 from src.daily_flow.menu import TODO_LOCKED, bag_moved, first_page_mark, todo_point
 from src.daily_flow.modules.reward_types import (
     CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN, Snapshot, Target,
-    DONE, READY, WAIT, ENTRY, TODO_TRAINING,
+    DONE, READY, WAIT, ENTRY, TODO_TRAINING, UNREAD,
 )
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.key_vision import hud_key
@@ -180,8 +180,11 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
         return Snapshot()
     if mail or footer:
         # 仅核对信箱页和底栏。删除已读只作位置参照，永远不交给输入层。
-        if not mail or not footer:
+        if not mail:
             return Snapshot()
+        unread = Snapshot(UNREAD, payload=('邮件',))
+        if not footer:
+            return unread
         ready = hit('all_text', 286, 942, 476, 1025, threshold=.82)
         dim = hit('all_off', 286, 942, 476, 1025, threshold=.75)
         dim = dim or hit('all_dim', 291, 941, 461, 1024, threshold=.78)
@@ -193,7 +196,7 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
             if hit('single_on', 1540, 938, 1840, 1027, threshold=.82):
                 return Snapshot()
             return page(MAIL, payload=('all_done',))
-        return Snapshot()
+        return Snapshot() if ready and dim else unread
     if training:
         # 待办事项有时默认落在历练。只交付未选中的漫游页签，不接受弹层下的暗背景。
         tab_pos = hit('roam_off', 279, 201, 484, 277, threshold=.74)

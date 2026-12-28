@@ -322,6 +322,42 @@ class GiftRunTests(unittest.TestCase):
             except RuntimeError as error:
                 return str(error), run.refused, clicked
 
+    def test_talk_uses_the_current_row_and_checks_the_last_scroll(self):
+        for needed in (0, 4, 6, 8, 9, None):
+            with self.subTest(needed=needed):
+                run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings({}))
+                clock, frames = iter(range(1000)), iter(range(1000))
+                run.frame = lambda: next(frames)
+                run.click = Mock()
+
+                def find(frame, task, area, text):
+                    if text == '赠送礼物':
+                        return 1500, 640
+                    if frame < 4:
+                        return 1120, 540
+                    if needed == 0 and frame < 9:  # 列表滑动时暂时没读到「对话」
+                        return None
+                    if needed is not None:
+                        return 1120, 610
+
+                def selected(frame, y, area=ui.OPTIONS_AREA):
+                    if area == ui.TALK_AREA:
+                        return True
+                    self.assertEqual(y, 610)
+                    return run.native.option_scroll.call_count == needed
+
+                with patch.object(gift, 'monotonic', lambda: next(clock)*.55), \
+                        patch.multiple(ui, prompt=lambda *_: (1130, 644), find=find, row_selected=selected,
+                                       gift_page=lambda *_: '送礼页'):
+                    if needed in (9, None):
+                        with self.assertRaisesRegex(RuntimeError, '没能选中'):
+                            run.visit('甲')
+                        run.native.activity_keys.assert_not_called()
+                    else:
+                        self.assertEqual(run.visit('甲'), '送礼页')
+                        self.assertEqual(run.native.activity_keys.call_count, 2)
+                self.assertEqual(run.native.option_scroll.call_count, min(needed or 0, 8))
+
     def test_an_occupied_person_is_not_clicked_again(self):
         busy = '甲已被任务占用，请取消任务追踪后再试'
         for answers in ((busy,), (None, busy)):  # 第二种：头一次点击没反应

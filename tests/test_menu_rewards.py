@@ -17,6 +17,7 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import pc_ui
 from src.daily_flow.modules.menu_rewards import ACHIEVEMENT, REPUTATION, SECOND, AchievementModule, ReputationModule
 from src.daily_flow.modules.pc_ui import page
+from src.daily_flow.modules.reward_types import UNREAD
 from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, MENU, OVERLAY, PC, NativeReader, Profile, Snapshot, Target
 from src.daily_flow.report import display_reason
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
@@ -114,8 +115,8 @@ class MenuRun(unittest.TestCase):
         self.assertIsNotNone(known_cause(result.note))
         result = self.play(ReputationModule, FIRST, level(lower=36), level(37, True))
         self.assertEqual(self.sent, ['rep_entry', 'rep_level'])
-        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertFalse(self.journal.has_pending())
 
     def test_late_close_and_both_achievement_receipts(self):
         for after in (GONE, page(ACHIEVEMENT, payload=('grey',))):
@@ -302,13 +303,13 @@ class MenuVision(unittest.TestCase):
         self.words[56, 71] = [box('39', 35, 28)]
         self.assertIsNone(self.rep('领取').target('rep_level'))
         del self.marks['rep_current']
-        self.assertEqual(self.read(), Snapshot())
+        self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
 
     def test_no_dim_paid_or_ambiguous_reputation_target(self):
         for labels in (('已领取',), ('未达到该等级',), ('领取', '50'), ('领取', '商城'), ('破幕领取',), ('领取', '领取')):
-            self.assertEqual(self.rep(*labels), Snapshot())
-        self.assertEqual(self.rep('领取', bright=50), Snapshot())
-        self.assertEqual(self.rep('领取', selected=39), Snapshot())
+            self.assertEqual(self.rep(*labels), Snapshot(UNREAD, payload=('履迹',)))
+        self.assertEqual(self.rep('领取', bright=50), Snapshot(UNREAD, payload=('履迹',)))
+        self.assertEqual(self.rep('领取', selected=39), Snapshot(UNREAD, payload=('履迹',)))
 
     def ach(self, *buttons, bright=230, alone='一键领取'):
         self.marks.update(achievement_title=True, achievement_total=True)
@@ -327,28 +328,28 @@ class MenuVision(unittest.TestCase):
             self.assertEqual(view.target('achievement_claim').point, (x, y))
             self.assertEqual(self.ach(box('一键领取', x, y), bright=60).payload, ('grey',))
         del self.marks['achievement_total']
-        self.assertEqual(self.read('achievement'), Snapshot())
+        self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
     def test_current_client_calls_the_button_claim_all(self):
         button = box('全部领取', 1752, 988)
-        self.assertEqual(self.ach(button), Snapshot())  # 总览和单独看按钮读到的字不一样，不点
+        self.assertEqual(self.ach(button), Snapshot(UNREAD, payload=('成就',)))  # 总览和单独看按钮读到的字不一样，不点
         self.assertEqual(self.ach(button, alone='全部领取').target('achievement_claim').point, (1752, 988))
 
     def test_no_paid_or_ambiguous_achievement_target(self):
         button = box('一键领取', 1500, 980)
         for label in ('领取', '已领取', '一键领取6元', '一键领取商城', '破幕一键领取'):
-            self.assertEqual(self.ach(box(label, 1500, 980)), Snapshot())
+            self.assertEqual(self.ach(box(label, 1500, 980)), Snapshot(UNREAD, payload=('成就',)))
         for label in ('商城', '破幕', '60', '一键领取'):
-            self.assertEqual(self.ach(button, box(label, 1600, 980)), Snapshot())
+            self.assertEqual(self.ach(button, box(label, 1600, 980)), Snapshot(UNREAD, payload=('成就',)))
         self.assertIsNone(self.ach(box('一键领取', 300, 300)).target('achievement_claim'))
-        self.assertEqual(self.ach(button, bright=120), Snapshot())
+        self.assertEqual(self.ach(button, bright=120), Snapshot(UNREAD, payload=('成就',)))
         self.words.clear()
-        self.assertEqual(self.read('achievement'), Snapshot())
+        self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
     def test_small_price_only_seen_up_close(self):
         self.assertEqual(self.ach(box('一键领取', 1520, 990)), READY)
         self.words[60, 320].append(box('60', 260, 30))
-        self.assertEqual(self.read('achievement'), Snapshot())
+        self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
     def test_missing_text_with_same_bright_button_is_not_a_receipt(self):
         window = SimpleNamespace(hwnd=3)

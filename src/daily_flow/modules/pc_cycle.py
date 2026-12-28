@@ -223,9 +223,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         return stable(lambda v: v.page in pages, budget=52)
 
     def move(view, key, arrived):
-        # 声望和成就的翻页、选级也留记录，切页确认不计作领取。
+        # 发送途中退出或驱动报错仍留记录。正常发出的纯翻页不算领取。
         receipt = send(view, key, claim=True)
-        after = stable(arrived, budget=52)
+        try:
+            after = stable(arrived, budget=52)
+        except UnstableEvidence:
+            check()
+            if (view.page, key) in module.turns and not (INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop):
+                gateway.journal.confirm(receipt.token, '仅翻页或选级，未点击领取，页面未读清')
+            raise
         check()
         gateway.journal.confirm(receipt.token, '连续新画面确认已切页')
         return after

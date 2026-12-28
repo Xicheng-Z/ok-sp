@@ -13,6 +13,7 @@ from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import estate_assist_ui as ui
 from src.daily_flow.modules.gift import same
+from src.daily_flow.modules.reward_types import UnstableEvidence
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import PAGE_CONFIRMED, button, rejection
@@ -71,7 +72,7 @@ class EstateAssistRun:
             previous = value
             self.task.sleep(.15)
         if missing:
-            raise RuntimeError(missing)
+            raise UnstableEvidence(missing)
         return None
 
     def act(self, action, still, check, missing, *, seconds=12.):
@@ -85,7 +86,7 @@ class EstateAssistRun:
                 return value
             if self.wait(still, .5):
                 action(still)
-        raise RuntimeError(missing)
+        raise UnstableEvidence(missing)
 
     def click(self, name, point, still):
         """不留记录的点击。光标落稳以后、按下之前再看一张新画面，still 不成立就不按。"""
@@ -346,7 +347,9 @@ class EstateAssistModule:
             why = str(error).rstrip('。')
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，已保留待核验记录')
-            return result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
+            failed = result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
+            failed.navigation_only = not run.actions and isinstance(error, UnstableEvidence)
+            return failed
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
