@@ -182,6 +182,7 @@ class DailyReturnTests(Fixture):
         report = self.daily(self.later)
         self.assertTrue(report.round_stopped)
         self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 0))
+        self.assertEqual(INTERRUPTIONS.hard_stop, '补按 Esc 后页面未稳定')
 
     def test_retry_driver_error_does_not_start_first_item(self):
         self.start_on('履迹')
@@ -220,6 +221,20 @@ class DailyReturnTests(Fixture):
                 self.assertGreaterEqual(self.esc_at[2] - self.esc_at[1], 32)
                 self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[2], 32)
 
+    def test_world_only_read_error_after_leaving_menu_stops(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        def broken(*_):
+            raise OSError('读取大世界失败')
+
+        self.task.in_world = broken
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run(world_only=True)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+
     def test_one_escape_per_page_keeps_original_frame_count(self):
         self.start_on('履迹')
         self.leads['履迹', 'Esc'] = '邮件'
@@ -256,6 +271,8 @@ class DailyReturnTests(Fixture):
 
         def capture():
             self.here = next(frames, self.here)
+            if isinstance(self.here, Exception):
+                raise self.here
             frame = executor._frame()
             gold = (130, 190, 225)
             if self.here in ('登记', '续订'):
@@ -312,6 +329,60 @@ class DailyReturnTests(Fixture):
         self.assertEqual(self.hotel_start(['大厅']), 0)
         self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
 
+    def test_capture_error_before_hotel_click_defers_to_first_item(self):
+        self.assertEqual(self.hotel_start(['大厅']*3 + [OSError('取帧失败')]), 1)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+    def test_capture_error_after_hotel_click_stops_before_first_item(self):
+        self.assertEqual(self.hotel_start(['大厅']*4 + [OSError('取帧失败')]), 0)
+        self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertIn('取帧失败', self.task.log_warning.call_args.args[0])
+
+    def test_reader_error_after_escape_or_menu_arrow_stops_before_first_item(self):
+        from src.daily_flow.modules import pc_ui
+        read = pc_ui.read_pc
+
+        def broken(*args, **kwargs):
+            if len(self.sent) == len(keys):
+                raise ValueError('识别失败')
+            return read(*args, **kwargs)
+
+        self.leads.update(Esc='履迹', menu_back='菜单')
+        for screen, keys in (('履迹', ['Esc']), ('履迹', ['Esc', 'Esc']), ('成就入口', ['menu_back'])):
+            with self.subTest(keys=keys), patch.object(pc_ui, 'read_pc', broken):
+                self.sent, self.later.calls = [], 0
+                self.start_on(screen)
+                self.assertTrue(self.daily(self.later).round_stopped)
+                self.assertEqual((self.sent, self.later.calls), (keys, 0))
+                self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+                self.assertIn('识别失败', self.task.log_warning.call_args.args[0])
+
+    def test_stop_after_escape_keeps_original_reason(self):
+        from tests.test_daily_flow_estate import Exiting, Stopped
+        executor = self.task.executor
+
+        def capture():
+            if self.sent:
+                raise hard_stop(reason) if reason else error
+            return executor._frame()
+
+        executor.next_frame.side_effect = capture
+        for reason, error in (('按下 F10', None), ('用户接管', None), (None, Exiting()), (None, Stopped())):
+            with self.subTest(reason=reason, error=error):
+                self.sent = []
+                self.start_on('履迹')
+                run = DailyOrchestrator(self.task, [self.later], self.gateway, propagate_exceptions=(Exiting, Stopped))
+                if reason:
+                    self.assertTrue(run.run().round_stopped)
+                else:
+                    with self.assertRaises(type(error)) as caught:
+                        run.run()
+                    self.assertIs(caught.exception, error)
+                self.assertEqual(INTERRUPTIONS.hard_stop, reason)
+                self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
+
     def test_start_never_clicks_settlement_unknown_or_changed_page(self):
         for screen in ('结算', '未知', '续订无箭头'):
             with self.subTest(screen=screen):
@@ -360,22 +431,67 @@ class DailyReturnTests(Fixture):
         self.assertTrue(report.round_stopped)
         self.assertEqual(self.later.calls, 0)
 
+    def estate_start(self, screen):
+        from src.daily_flow.modules import estate, hotel_free
+        from src.estate import View
+        self.start_on(screen)
+        self.enterContext(patch.object(hotel_free, '_text', lambda *_: self.here))
+        self.enterContext(patch.object(estate, '_read_estate', lambda *_: (View(self.here), (), ())))
+
+    def test_estate_returns_through_city_to_menu(self):
+        self.estate_start('城市地产')
+        self.pages_after_esc(['城中动向', '未知'] + ['城中动向']*3, ['菜单']*2)
+        self.assertFalse(self.daily(self.later).round_stopped)
+        self.assertEqual((self.here, self.sent, self.later.calls), ('菜单', ['Esc', 'Esc'], 1))
+        self.assertEqual(self.esc_at, [4, 9])  # 过场打断连续两帧，按键前再复读一帧。
+
+    def test_start_on_city_returns_to_menu(self):
+        self.estate_start('城中动向')
+        self.pages_after_esc(['菜单']*2)
+        self.daily(self.later)
+        self.assertEqual((self.here, self.sent, self.later.calls), ('菜单', ['Esc'], 1))
+
+    def test_unknown_page_after_estate_stops_before_first_item(self):
+        self.estate_start('城市地产')
+        self.pages_after_esc(['未知'])
+        with patch('src.daily_flow.modules.go_home.LOADING', 1):
+            self.assertTrue(self.daily(self.later).round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
+
+    def test_estate_title_and_page_must_agree(self):
+        from src.daily_flow.modules.estate import EstateModule
+        self.estate_start('城中动向详情')
+        frame = self.task.executor._frame()
+        reads = []
+
+        def read(*_):
+            reads.append(self.here)
+            return '城市地产'
+
+        with patch.object(EstateModule, 'pending_exit_page', read):
+            self.assertIsNone(self.task.daily_start_page(frame))
+            self.here = '城中动向'
+            self.assertIsNone(self.task.daily_start_page(frame))
+            self.assertEqual(reads, ['城中动向'])
+
     def test_start_leaves_pages_that_can_be_opened_again(self):
         from src.daily_flow.modules import hotel_free
         from src.daily_flow.modules.estate import EstateModule
         plans = {'estate': ('income', '城市地产', '当前可领取', '核对'),
                  'detective': ('detective-1', 'pass_tasks', 'pass_tasks_claim', '领取')}
-        estate = lambda *_: self.here if self.here == '城市地产' else ''
+        estate = lambda *_: self.here if self.here in ('城市地产', '城中动向') else ''
         with patch.object(EstateModule, 'pending_exit_page', estate), patch.object(hotel_free, '_text', estate):
             for old, plan in plans.items():
                 journal = self.journal.for_module(old)
                 token = journal.begin(ActionPlan(old, *plan))
-                for screen in ('城市地产', '侦探行令', '邮件'):  # 自己的页面也能退：退回去以后随时能再打开核对
+                original = journal.path.read_bytes()
+                for screen in ('城市地产', '城中动向', '侦探行令', '邮件'):  # 自己的页面也能退：退回去以后随时能再打开核对
                     with self.subTest(old=old, screen=screen):
                         self.sent, self.later.calls = [], 0
                         self.start_on(screen)
                         self.daily(self.later)
                         self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
+                        self.assertEqual(journal.path.read_bytes(), original)
                 self.assertTrue(journal.has_pending())
                 journal.confirm(token, '测试')
 

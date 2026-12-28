@@ -148,12 +148,14 @@ class DailyHome(HomeRun):
                 raise RuntimeError('返回前页面变化，本次未发送。')
             if isinstance(fresh, Target) and fresh.point != CORNER:
                 self.native.send_reward_point(fresh.key, fresh.point, self.guard)
+                self.sent = True
                 here = self.wait(lambda frame: self.task.main_page(frame, 'detective'), LOADING, '没有退回大世界')
                 break
             if presses == 4:
                 raise RuntimeError('退了几页还没有回到大世界')
             if isinstance(fresh, Target):
                 self.click('back', CORNER)
+                self.sent = True
                 here = self.wait(lambda frame: at if (at := self.place(frame)) != fresh else None, LOADING)
                 if not here:  # 没看清点击结果，不能交给首项再点一次。
                     raise hard_stop('没有退回大世界')
@@ -162,6 +164,7 @@ class DailyHome(HomeRun):
                 self.retried = True
             previous = here
             self.native.send_reward_esc(self.guard)
+            self.sent = True
             # 等过场，只有原页仍能连续确认才允许再按。
             self.task.sleep(1.5)
             here = self.wait(self.place, LOADING, '没有退回大世界')
@@ -175,11 +178,11 @@ class DailyHome(HomeRun):
 
         here = settled_after_retry(read)
         if here not in (HOME, MENU):
-            raise RuntimeError('补按 Esc 后页面未稳定')
+            raise hard_stop('补按 Esc 后页面未稳定')
         return here
 
     def run(self, *, world_only=False):
-        self.retried = False
+        self.sent = self.retried = False
         try:
             here = self._leave_pages()
             if self.retried:
@@ -190,12 +193,15 @@ class DailyHome(HomeRun):
             if self.gate.resumed or self.place(frame) != MENU or obstructed(frame, self.task):
                 raise RuntimeError('返回前页面变化，本次未发送。')
             self.native.send_reward_esc(self.guard)
+            self.sent = True
             self.wait(self.world, LOADING, '没有退回大世界')
             if self.retried and self._settled_page() != HOME:
                 raise RuntimeError('没有退回大世界')
             return HOME
-        except Exception:
-            # 启动时普通退页失败会交给首项自行识别。补按后连发送或取帧出错也不能这样交接。
-            if self.retried and not INTERRUPTIONS.hard_stop:
-                hard_stop('补按 Esc 后页面未稳定')
-            raise
+        except Exception as error:
+            # 还没发出操作才交给首项自己识别，不能让它重复操作。
+            if not self.sent or INTERRUPTIONS.hard_stop or isinstance(error, self.task.stop_exceptions):
+                raise
+            stop = hard_stop('没有退回大世界')
+            self.task.log_warning(f'退页后核验失败：{error}', screenshot=False)
+            raise stop from error

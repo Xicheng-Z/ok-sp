@@ -125,6 +125,7 @@ def preview(daily, config, shared, estimate):
 
 class DailyUnifiedTask(BaseSPTask):
     manual_daily = True
+    stop_exceptions = FinishedException, TaskDisabledException
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -374,12 +375,13 @@ class DailyUnifiedTask(BaseSPTask):
         return home.run(world_only=world_only)
 
     def daily_start_page(self, frame):
-        """认大世界、主菜单、城市地产，以及菜单第二页和旅馆的返回目标。"""
+        """认大世界、主菜单、城市地产、城中动向，以及菜单第二页和旅馆的返回目标。"""
         from src.daily_flow.mode_prompt import dialog_buttons
         from src.daily_flow.modules import hotel_free
         from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
         from src.daily_flow.modules.pc_ui import read_pc
         from src.daily_flow.modules.reward_types import HOME, MENU, UNKNOWN, Target
+        from src.estate import CITY
 
         if dialog_buttons(frame):
             return None
@@ -392,9 +394,9 @@ class DailyUnifiedTask(BaseSPTask):
         if view.page == UNKNOWN:
             if title := hotel_free.back_page(frame, self):
                 return Target(title, hotel_free.CORNER)
-            if (hotel_free._text(frame, self, hotel_free.HEADER) == EstateModule.title
-                    and EstateModule.pending_exit_page(frame, self) == EstateModule.title):
-                return EstateModule.title
+            title = hotel_free._text(frame, self, hotel_free.HEADER)
+            if title in (EstateModule.title, CITY) and EstateModule.pending_exit_page(frame, self) == title:
+                return title
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
