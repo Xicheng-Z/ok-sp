@@ -107,11 +107,12 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     elif smart is not False:
         names = card_names(frame, task, kind)
         track = cfg.get(hotel_policy.TRACK, '通用')
-        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
-                                        track=track)
-        target_idx = slots[0]
         active_team = team if team is not None else getattr(task, '_hotel_team', None)
         use_smart = smart if smart is not None else cfg.get(CFG_SMART_CARDS, active_team is not None)
+        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
+                                        track=track,
+                                        lead=getattr(active_team, 'active', None) if use_smart else None)
+        target_idx = slots[0]
         if use_smart and len(slots) > 1:
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
             picked = picked_tags or getattr(task, '_hotel_picked_tags', ())

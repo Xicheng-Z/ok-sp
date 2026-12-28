@@ -485,8 +485,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return cards
             return None
         cards = reader(frame, task)
-        if cards and cards[0] == '选择催化剂':
-            team.read_bar(frame)  # 多认出了人，下一眼会重新打分
+        if cards and cards[0] in ('选择催化剂', '刷新催化剂'):
+            team.read_bar(frame)  # 未知队伍也要在首次刷新前补认，避免按灰姑娘误花券。
+            if cards[0] == '刷新催化剂':
+                cards = reader(frame, task)  # 同一画面用补认后的队伍重算，仍走原刷新核验。
         if cards and (cards[0].startswith(('选择', '刷新')) or cards[0] in run.sent):  # 确认过还停在选中的样子，是 F 没被收到
             return cards
         # 若连弹/重进后直接落在已选中但未确认的免费卡页，核实免费无弹窗 F 确认后直接推进。

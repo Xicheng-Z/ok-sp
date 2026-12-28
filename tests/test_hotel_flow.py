@@ -2069,7 +2069,7 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['w','combat','f'])
         self.assertIn('非免费', msg)
 
-    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None):
+    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_fresh=None, team_scoring=False):
         now = [0.]
         clicks = []
         calls = [0]
@@ -2111,6 +2111,14 @@ class HotelFlowTests(unittest.TestCase):
         )
         def fake_cards_action(frame, t, **kw):
             names, info, coins, tag, kind = cur()
+            if team_scoring and tag == 'refresh':
+                decision = hotel.hotel_strategy.should_refresh(
+                    kind, names, t._hotel_team, free_left=info[1],
+                    cost=info[0], tickets=coins, preferred_track='通用')
+                if decision.should_refresh:
+                    return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
+                choice = hotel.hotel_strategy.choose_card_index(kind, names, t._hotel_team)
+                return '选择' + kind, hotel.hotel_cards.CARD_CENTERS[choice.index]
             if tag == 'refresh' and not getattr(t, '_hotel_refresh_page_blocked', False):
                 return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
             if tag == 'next':
@@ -2148,6 +2156,29 @@ class HotelFlowTests(unittest.TestCase):
         journal.for_module('mail').assert_clear()
         self.assertNotIn('hotel_refresh', journal.orchestration_locks())
         return task, clicks, pending, report, titles_seen
+
+    def test_initial_catalyst_refresh_recognizes_team_before_spending(self):
+        names = ('变色钴', '萃取钴', '暗淡蓝')
+        team_state = hotel.hotel_team.TeamState(
+            'tinsley', ('tinsley', None, None, None), 'hotel_bar', .9, complete=False)
+        opts = dict(free_left=3, cost=20, tickets=200, preferred_track='通用')
+        self.assertTrue(hotel.hotel_strategy.should_refresh(
+            '催化剂', names, hotel.hotel_team.DEFAULT, **opts).should_refresh)
+        self.assertFalse(hotel.hotel_strategy.should_refresh(
+            '催化剂', names, team_state, **opts).should_refresh)
+
+        def state(t, n_clicks, _c):
+            return names, (20, 3, 3), 200, 'refresh' if not n_clicks else 'stop'
+
+        with (
+            patch.object(hotel.hotel_team.Team, 'entered_room'),
+            patch.object(hotel.hotel_team.Team, 'read_bar', autospec=True,
+                         side_effect=lambda team, frame: team.update(team_state)) as read_team,
+        ):
+            _, clicks, pending, _, _ = self._run_refresh_case(state, team_scoring=True)
+        self.assertTrue(read_team.called)
+        self.assertEqual(clicks, ['key:3'])
+        self.assertIsNone(pending)
 
     def test_refresh_before_click_rejects_count_or_balance_drift(self):
         old_names = ('斜长晶', '寒水方', '振钴华')

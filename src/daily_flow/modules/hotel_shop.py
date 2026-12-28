@@ -141,8 +141,9 @@ def ranked(items, task, *, extra_owned=()):
         else:
             shop_bonus = 0.0
         if score > 0 or rank == 0:
-            keyed.append((rank, -(score + shop_bonus), item.price, item))
-    return [entry[-1] for entry in sorted(keyed, key=lambda e: e[:3])]
+            survival_rank = 0 if rank == 0 or hotel_strategy.prefers_survival(profile, item.kind, item.name) else 1
+            keyed.append((rank, survival_rank, -(score + shop_bonus), item.price, item))
+    return [entry[-1] for entry in sorted(keyed, key=lambda e: e[:4])]
 
 
 def visit(task, look, click, note, *, kinds=KINDS, sleep=None, clock=monotonic):

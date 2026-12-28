@@ -16,7 +16,7 @@ from typing import Iterable
 
 from src.daily_flow.char_catalog import BY_SLUG, zh_name
 from src.daily_flow.char_recog import TeamState
-from src.daily_flow.modules import hotel_policy
+from src.daily_flow.modules import hotel_lead, hotel_policy
 from src.daily_flow.modules.hotel_catalog import (
     CATALYST_PROFILE,
     CATALYSTS_BY_NAME,
@@ -169,6 +169,14 @@ def build_profile(
     )
 
 
+def prefers_survival(profile: BuildProfile, kind: str, name: str) -> bool:
+    # 主控表分数可达数百；只对有主控表的队伍保留保命优先级，避免压掉原有档位。
+    return (hotel_lead.known(profile.active)
+            and (profile.mode == '保守' or profile.mode == '平衡'
+                 and profile.has_damage_core and not profile.has_survival_pick)
+            and item_category(kind, name) == 'survival')
+
+
 def _catalyst_synergy_score(info: CatalystInfo, profile: BuildProfile) -> tuple[float, str]:
     """计算重塑（T1->T2 同名升级）、熔铸（T2+T2->T3）与主控 3 槽位约束分。"""
     pts = 0.0
@@ -237,7 +245,10 @@ def _card_synergy_score(name: str, profile: BuildProfile) -> tuple[float, str]:
 def _score_catalyst_detail(info: CatalystInfo, profile: BuildProfile) -> tuple[float, str]:
     mode = profile.mode
     cat = item_category('催化剂', info.name)
-    pts = 22.0 if info.tier >= 2 else 8.0
+    own = hotel_lead.score(profile.active, info.name)
+    if own is not None and own < 0:
+        return own, ''  # 已知主控的负伤害收益不能被通用加分反转。
+    pts = own if own is not None else (22.0 if info.tier >= 2 else 8.0)
 
     # 三档功能定位分
     if mode == '伤害':
@@ -257,14 +268,15 @@ def _score_catalyst_detail(info: CatalystInfo, profile: BuildProfile) -> tuple[f
             pts += 16.0
 
     # 属性适配（真伤/泛用不挑属性）
-    if info.element is None:
-        pts += 16.0
-    elif profile.active_element and info.element == profile.active_element:
-        pts += 34.0
-    elif info.element in profile.team_elements:
-        pts += 14.0
-    elif profile.complete:
-        pts -= 12.0
+    if own is None:
+        if info.element is None:
+            pts += 16.0
+        elif profile.active_element and info.element == profile.active_element:
+            pts += 34.0
+        elif info.element in profile.team_elements:
+            pts += 14.0
+        elif profile.complete:
+            pts -= 12.0
 
     # 催化剂侧评分：按「伤害类型偏向」（通用 / 普攻 / 技能 / 绝技）给催化剂加分
     pref_dk = hotel_policy.TRACK_TO_KIND.get(profile.preferred_track)
@@ -316,20 +328,23 @@ def _score_catalyst_detail(info: CatalystInfo, profile: BuildProfile) -> tuple[f
         pts += profile.tag_weights.get(tag, 0.0) * 4.0
 
     # 触发方式加分（基于修正后的 102 条准确 trigger）
-    if info.trigger == 'side':
-        pts += 6.0 if profile.has_support else 2.0
-    elif info.trigger == 'crit':
-        pts += 8.0 if mode == '伤害' else 4.0
-    elif info.trigger == 'break':
-        pts += 6.0
-    elif info.trigger == 'skill' and '战技' in profile.active_style:
-        pts += 6.0
-    elif info.trigger == 'normal' and ('输出' in profile.active_style or not profile.active_style):
-        pts += 5.0
+    if own is None:
+        if info.trigger == 'side':
+            pts += 6.0 if profile.has_support else 2.0
+        elif info.trigger == 'crit':
+            pts += 8.0 if mode == '伤害' else 4.0
+        elif info.trigger == 'break':
+            pts += 6.0
+        elif info.trigger == 'skill' and '战技' in profile.active_style:
+            pts += 6.0
+        elif info.trigger == 'normal' and ('输出' in profile.active_style or not profile.active_style):
+            pts += 5.0
 
     syn_pts, syn_note = _catalyst_synergy_score(info, profile)
     pts += syn_pts
     all_note = '·'.join(part for part in (syn_note, *syn_extra) if part)
+    if own == 0 and not all_note and not (cat == 'survival' and mode != '伤害'):
+        return 0.0, ''  # 无主控收益、无实际联动的牌不靠通用分变成正收益。
     return round(pts, 2), all_note
 
 
@@ -340,7 +355,13 @@ def score_catalyst(info: CatalystInfo, profile: BuildProfile) -> float:
 def _score_privilege_detail(info: PrivilegeCardInfo, profile: BuildProfile) -> tuple[float, str]:
     mode = profile.mode
     cat = item_category('礼宾卡', info.name)
-    pts = {4: 24.0, 3: 12.0, 2: 4.0}.get(info.rarity, 4.0)
+    own = hotel_lead.score(profile.active, info.name)
+    if own is not None and own < 0:
+        return own, ''
+    if (own is not None and info.exclusive_char and info.exclusive_char != profile.active
+            and (mode == '伤害' or info.exclusive_char not in profile.members)):
+        return own, ''  # 伤害档遵循主控专属收益；平衡/保守仍可补实际队友。
+    pts = own if own is not None else {4: 24.0, 3: 12.0, 2: 4.0}.get(info.rarity, 4.0)
 
     # 三档功能定位分
     if mode == '伤害':
@@ -369,13 +390,14 @@ def _score_privilege_detail(info: PrivilegeCardInfo, profile: BuildProfile) -> t
             pts -= 5.0
 
     # 属性适配
-    if info.element:
-        if profile.active_element and info.element == profile.active_element:
-            pts += 22.0
-        elif info.element in profile.team_elements:
-            pts += 8.0
-        elif profile.complete:
-            pts -= 10.0
+    if own is None:
+        if info.element:
+            if profile.active_element and info.element == profile.active_element:
+                pts += 22.0
+            elif info.element in profile.team_elements:
+                pts += 8.0
+            elif profile.complete:
+                pts -= 10.0
 
     for tag in info.tags:
         pts += profile.tag_weights.get(tag, 0.0) * 4.5
@@ -400,6 +422,9 @@ def _score_privilege_detail(info: PrivilegeCardInfo, profile: BuildProfile) -> t
     pts += syn_pts
     if syn_note:
         syn_notes.append(syn_note)
+    if (own == 0 and not syn_notes and info.exclusive_char not in profile.members
+            and not (cat == 'survival' and mode != '伤害')):
+        return 0.0, ''
     return round(pts, 2), '·'.join(syn_notes)
 
 
@@ -410,8 +435,11 @@ def score_privilege_card(info: PrivilegeCardInfo, profile: BuildProfile) -> floa
 def _score_curio_detail(info: CurioInfo, profile: BuildProfile) -> tuple[float, str]:
     mode = profile.mode
     cat = item_category('纪念品', info.name)
-    pts = info.base_score + info.rarity * 2.5
+    own = hotel_lead.score(profile.active, info.name)
+    pts = own if own is not None else info.base_score + info.rarity * 2.5
 
+    if own is not None and own < 0:
+        return min(own, -40.0) if cat == 'trap' else own, ''
     if cat == 'trap':
         # 负面纪念品（下行债券 / 贪婪之口 / 贵宾服务礼单 / 损坏的时间）全档位严格避雷
         pts = min(pts, -40.0)
@@ -567,7 +595,8 @@ def choose_card_index(
     )
     details = [score_fn(item, profile) if item is not None else (0.0, '') for item in resolved]
     scores = tuple(d[0] for d in details)
-    best_idx = max(valid, key=lambda i: (scores[i], i == default_idx, -i))
+    survival = [i for i in valid if scores[i] > 0 and prefers_survival(profile, kind, resolved[i].name)]
+    best_idx = max(survival or valid, key=lambda i: (scores[i], i == default_idx, -i))
     if resolved[default_idx] is None and scores[best_idx] < 0:
         return CardChoice(default_idx, None, scores, False, '已知候选均为负收益，沿用原策略')
 
@@ -654,6 +683,16 @@ def should_refresh(
     best_item = resolved[best_idx]
     best_score, best_note = details[best_idx]
 
+    # 三档已有合适保命候选，不因主控表高低或伤害类型偏向而花券刷新。
+    for item, (score, _) in zip(resolved, details):
+        if score > 0 and prefers_survival(profile, kind, item.name):
+            return RefreshDecision(False, f'命中{profile.mode}档保命牌「{item.name}」，不刷新', best_score)
+    # 主控收益表把队友专属卡记为零伤害；仍保留原有“不花券刷新队伍专属卡”保护。
+    if kind == '礼宾卡':
+        for item, (score, _) in zip(resolved, details):
+            if (item.exclusive_char in profile.members and
+                    hotel_lead.score(profile.active, item.name) == 0):
+                return RefreshDecision(False, f'命中队伍专属卡「{item.name}」，不刷新', best_score)
     # 必刷局：三张全为负收益/陷阱（或保守档全为增伤负效应）
     if best_score <= 0:
         return RefreshDecision(True, f'{kind}三张最高分仅 {best_score:+.1f}（避雷），刷新', best_score)

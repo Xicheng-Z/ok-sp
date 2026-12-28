@@ -1,6 +1,7 @@
 """希尔伯特旅馆全局三档选牌策略（伤害 / 平衡 / 保守）与催化剂伤害类型偏向（通用 / 普攻 / 技能 / 绝技）。"""
 import re
 
+from src.daily_flow.modules import hotel_lead
 from src.daily_flow.modules.hotel_catalog import (
     CATALYSTS_BY_NAME,
     DAMAGE_KIND_ZH,
@@ -87,13 +88,13 @@ def priorities(task, kind):
                               if (item := exact_item(kind, name)) is not None))
 
 
-def groups(mode, track='通用'):
+def groups(mode, track='通用', lead=None):
     """兼容旧调用：非「通用」流派时返回对应催化剂列表，否则返回空元组。"""
     matched = TRACKS.get(track, ())
     return (list(matched),) if matched else ()
 
 
-def candidates(kind, names, mode, *, priority=(), track='通用'):
+def candidates(kind, names, mode, *, priority=(), track='通用', lead=None):
     """返回可供策略打分的候选槽位；仅在优先牌名命中时硬锁定，其余交给三档评分器统一排序。"""
     if kind not in KNOWN or not names or len(names) != 3:
         return (1,)
@@ -104,6 +105,8 @@ def candidates(kind, names, mode, *, priority=(), track='通用'):
         item = exact_item(kind, name)
         if item is not None and item.name in resolved:
             return (resolved.index(item.name),)
+    if hotel_lead.known(lead):
+        return tuple(sorted((1, 0, 2), key=lambda i: -hotel_lead.score(lead, resolved[i])))
     return (1, 0, 2)
 
 
