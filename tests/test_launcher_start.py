@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
+from ok.task.task import BaseTask
+
 from src import game_start
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.failure import Kind, known_cause
@@ -491,8 +493,8 @@ class HandoverTest(LauncherCase):
                 self.assertEqual(desktop.events[-3:], [('frame',), ('frame',), ('approve', GAME, desktop.size)])
                 log.assert_called_once_with('游戏还在加载，等加载完再改分辨率')
 
-    def test_title_is_read_when_the_start_button_brings_no_task(self):
-        """子会话改用普通桌面启动时没有任务：借已登记任务的文字识别，标题页看满 3 秒就调窗，不用等满 5 分钟。"""
+    def press_start(self):
+        """子会话配置改用普通桌面，从开始按钮冷启动，没有任务。40 秒时到标题页。返回识别和调窗的时刻。"""
         self.show(own_label())
         self.desktop.size = self.desktop.screen = (2560, 1600)
         self.desktop.titled = False
@@ -501,20 +503,45 @@ class HandoverTest(LauncherCase):
         picture[:800] = 100
         self.desktop.preview = picture.copy
 
-        def ocr(**kwargs):
+        def recognize(image):
             reads.append(self.desktop.now)
-            return [SimpleNamespace(name='点击进入', x=920, y=655)] if self.desktop.now >= 40 else []
-        self.og.executor = SimpleNamespace(current_task=None, current_job=None, trigger_tasks=[],
-                                           onetime_tasks=[SimpleNamespace(ocr=ocr)])
+            corners = [[920, 655], [1020, 655], [1020, 695], [920, 695]]
+            return [[(corners, ('点击进入', .99))] if self.desktop.now >= 40 else []]
+        # 用真的 OCR 代码。执行器这时还停着，任务自己的 ocr 会一直等到恢复运行，不能走那条路。
+        executor = SimpleNamespace(current_task=None, current_job=None, trigger_tasks=[], paused=True,
+                                   blocked_by_pause=lambda: True, sleep=Mock(side_effect=AssertionError('在等执行器恢复')),
+                                   config={'ocr': {'default': {'lib': 'onnxocr'}}}, ocr_po_translation=None,
+                                   feature_set=None, text_fix={},
+                                   ocr_lib=lambda name='default': SimpleNamespace(ocr=recognize))
+        task = object.__new__(BaseTask)
+        task._executor, task.ocr_default_threshold = executor, .8
+        executor.onetime_tasks = [task]
+        self.og.executor = executor
         self.desktop.after_resize = lambda: changes.append(self.desktop.now)
         self.ctrl.start_device = self.ctrl._do_start = Mock()      # 原来的启动步骤，子会话才用
         with patch.object(self.windows, '_use_child_backend', return_value=False):
             self.windows.install_game_start(SimpleNamespace(
                 config={'oksp_start_from_ui': True, 'child_session': {'enabled': True}}, start_controller=self.ctrl))
             self.assertTrue(self.ctrl.start_device(), self.error())
-        self.assertEqual(changes, [43])
-        self.assertEqual(reads[-4:], [40, 41, 42, 43])
+        return reads, changes
+
+    def test_title_is_read_when_the_start_button_brings_no_task(self):
+        """借已登记任务的识别库，标题页看满 3 秒就调窗，不用等满 5 分钟。"""
+        reads, changes = self.press_start()
+        self.assertEqual((reads[-4:], changes), ([40, 41, 42, 43], [43]))
         self.assertEqual(self.desktop.size, (2560, 1440))
+
+    def test_requested_size_waits_for_the_title_too(self):
+        """带 --resize 时也一样：OK 自己的调窗入口只在看满标题页以后用一次。"""
+        def native():
+            called.append(self.desktop.now)
+            return self.window.try_resize_to([FULL_HD], force=True)
+        called = []
+        self.og.ok.args['resize'] = FULL_HD
+        self.ctrl.resize_to_requested_size = native
+        reads, changes = self.press_start()
+        self.assertEqual((reads[-4:], changes, called), ([40, 41, 42, 43], [43], [43]))
+        self.assertEqual(self.desktop.size, FULL_HD)
 
     def test_unknown_screen_falls_back_after_five_minutes(self):
         self.show(own_label())

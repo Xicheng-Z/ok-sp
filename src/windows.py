@@ -502,11 +502,24 @@ AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，
 HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
 
+class _PageReader:
+    """从开始按钮直接启动时没有任务，执行器也还停着，任务自己的 ocr 会一直等到恢复运行。
+
+    直接用同一个识别库读这一张画面：不等、不启动任务，也不发送输入。"""
+
+    def __init__(self, task):
+        self.executor, self._read = task.executor, task.ocr_fun('default')
+
+    def ocr(self, *, frame, threshold=0, **_):
+        return self._read(None, frame, None, 1, threshold, 'default')[0]
+
+
 def _page_reader(og):
-    """从开始按钮直接启动时没有任务：借一个已登记任务的文字识别来认标题页，不启动它。"""
+    """借一个已登记任务的识别库来认标题页。"""
     executor = getattr(og, 'executor', None)
     tasks = (*(getattr(executor, 'onetime_tasks', None) or ()), *(getattr(executor, 'trigger_tasks', None) or ()))
-    return next((task for task in tasks if callable(getattr(task, 'ocr', None))), None)
+    task = next((task for task in tasks if callable(getattr(task, 'ocr_fun', None))), None)
+    return task and _PageReader(task)
 
 
 def _start_game_device(controller, *, task=None, initial_refresh_done=False):
