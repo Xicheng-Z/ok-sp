@@ -131,9 +131,10 @@ class Play:
                 return move
             # 点按后的停手时间从发键算。下一帧来晚了，多停的部分也算进紧接着的等待。
             elapsed = 0.
-            if step.switches and self.here == 0.:
-                elapsed = lag       # 人在画面拍下时就上场了，下一格从那时算起
-                if self.counted and self.sent and self.axis.at(self.track.n+1).kind == 'wait':
+            if step.switches and self.here == 0. and self.axis.at(self.track.n+1).kind == 'wait':
+                # 人在画面拍下时就上场了，多花的时间从紧接的等待里扣。普攻和长按还没按出去，不能扣，要按满。
+                elapsed = lag
+                if self.counted and self.sent:
                     # 必须先认到新人。等确认多花的时间，从紧接的等待里扣掉。
                     elapsed = now-self.due-LANDED
             if (self.sent and not self.away and step.kind in ('skill', 'ultimate', 'finish', 'dodge')

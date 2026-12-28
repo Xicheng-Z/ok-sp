@@ -126,6 +126,24 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual([e for e in self.sim.events if e[1] == 'down'],
                                  [(.1, 'down', '2')]+[(.41, 'down', '2')]*again)
 
+    def test_late_picture_after_a_switch_never_eats_unsent_presses(self):
+        """认到新人的画面晚了 0.16 秒：只从等待里扣，普攻按满次数，长按按满时间。"""
+        for steps, expected in (('普攻 1下 0.1秒', [(.4, .45)]),
+                                ('普攻 4下 0.4秒', [(.4, .45), (.5, .55), (.6, .65), (.7, .75)]),
+                                ('长按普攻 0.2秒', [(.4, .6)]),
+                                ('等待 0.3秒, 普攻 1下 0.1秒', [(.55, .6)])):
+            with self.subTest(steps):
+                self.sim.events.clear()
+                self.sim.now = 0.
+                self.begin(f'1 等待 0.1秒\n2 {steps}, 等待 1秒')
+                self.frame(0)
+                self.sim.advance(.4)
+                self.sender.fill(Seen(2), False, False, .16)
+                self.sim.advance(.85)
+                left = [(t, op) for t, op, key in self.sim.events if key == 'left']
+                self.assertEqual([(a[0], b[0]) for a, b in zip(left[::2], left[1::2])], expected)
+                self.assertEqual([op for _, op in left], ['down', 'up']*len(expected))
+
     def test_late_switch_skill_and_picture_are_measured_from_the_plan(self):
         self.begin('2 等待 0.2秒, 技能, 等待 1秒')
         self.frame(0)
