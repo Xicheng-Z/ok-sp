@@ -1,11 +1,11 @@
 """只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
-from time import monotonic
 from pathlib import Path
+from src.daily_flow.reconnect import monotonic
 from src.resolution import supported_size
 
 from src.daily_flow.menu import first_page_mark
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.modules import fight_icon
 from src.daily_flow.key_vision import hud_key
@@ -118,7 +118,8 @@ class WorldChanged(Exception):
     """还没按 Esc，大世界画面已经变了。"""
 
 
-def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None):
+def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None,
+                  change_mode=True):
     """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。
     before_close 在确认简化模式后接手设置页，负责核对其他设置并返回大世界。"""
     gate = FrameGate()
@@ -139,7 +140,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
     def read(hover=False, *, recognize=None):
         guard()
-        frame = gate.accept(capture(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard, capture=capture)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
@@ -157,6 +158,8 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
     def send(key, point):
         nonlocal previous
+        if not change_mode and key in ('classic', 'pick_simple'):
+            raise RuntimeError('未确认简化战斗界面，未发送战斗按键。请先开启简化模式')
 
         def recheck():
             page, at = read(hover=point is not None) or (None, None)

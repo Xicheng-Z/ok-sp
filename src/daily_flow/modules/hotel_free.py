@@ -1,10 +1,10 @@
 """最后一轮退房后，按大厅红点领取两项免费奖励。"""
 import re
-from time import monotonic
 
 import cv2
 import numpy as np
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
 from src.daily_flow.modules import gift_ui, hotel_entry

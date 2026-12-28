@@ -1,5 +1,5 @@
 """咖啡工坊·速清空闲行程：每轮做满五杯就提前退出、领奖并重开，达到指定次数或不足 20 时退出。"""
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.modules import coffee_business, coffee_reward
 from src.daily_flow.modules.coffee import Player, first_gift, first_skip

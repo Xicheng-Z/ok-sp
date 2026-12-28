@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
-from time import monotonic
 from typing import Iterable
 
 import numpy as np
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.char_catalog import BY_SLUG, ELEMENT_ZH, resolve_character
 from src.daily_flow.char_recog import (
     _LEVEL_RE,

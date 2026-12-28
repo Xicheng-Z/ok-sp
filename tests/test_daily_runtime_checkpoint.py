@@ -1061,7 +1061,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 self.assertIsNotNone(t.shared_budget)
                 self.assertTrue(t.shared_budget.energy.begin('e-1', 30, balance=120, authorized=30))
                 self.assertTrue(t.shared_budget.energy.confirm('e-1', balance=90, verified=True))
-                return _ok_result('estate', '城市地产', note=r'OCR原文=账号A UID 9988 C:\secret\frame.png')
+                return _ok_result('estate', '城市地产', note=r'OCR原文=账号A UID 9988776655 C:\secret\frame.png')
 
             mods_pos = [
                 _ScriptModule('estate', '城市地产', '城市地产', 10, estate_with_budget),
@@ -1073,7 +1073,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 task.run()
             self.assertTrue(cp_path.is_file())
             raw_text = cp_path.read_text(encoding='utf-8')
-            for leaked in ('账号A', '9988', 'frame.png', self.tmp.name):
+            # 用十位数。短的数字会偶尔撞上随机的运行编号。
+            for leaked in ('账号A', '9988776655', 'frame.png', self.tmp.name):
                 self.assertNotIn(leaked, raw_text)
             cp1 = CheckpointStore(cp_path).load()
             self.assertEqual({i.module_id: i.state for i in cp1.items}, {'estate': 'done', 'mail': 'failed'})
@@ -1474,7 +1475,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             try:
                 rep = DailyReport.create()
                 rep.modules.append(
-                    _ok_result('estate', '城市地产', note=r'OCR原文=测试账号 UID 776655 C:\Users\demo\secret.png')
+                    _ok_result('estate', '城市地产', note=r'OCR原文=测试账号 UID 7766554433 C:\Users\demo\secret.png')
                 )
                 rep.finish('partial')
                 self.assertTrue(rec.on_progress(rep, activated=True))
@@ -1485,7 +1486,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             cp_file = rdialog.checkpoint_path_for(daily)
             self.assertTrue(cp_file.is_file())
             raw_saved = cp_file.read_text(encoding='utf-8')
-            for leaked in ('测试账号', '776655', 'secret.png', self.tmp.name, '礼物不够就去买'):
+            for leaked in ('测试账号', '7766554433', 'secret.png', self.tmp.name, '礼物不够就去买'):
                 self.assertNotIn(leaked, raw_saved)
 
             # 2. 模拟重启：重新构建真实任务并重新 load_config()，配置未变 -> 两端摘要一致、预览可识别可继续项

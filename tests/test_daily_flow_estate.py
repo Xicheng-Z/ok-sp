@@ -131,7 +131,7 @@ class FakeEstateRun:
         self.skipped_cooldown = False
         self.step = 0
 
-    def tick(self, view, now):
+    def tick(self, view, now, *, real_now=None):
         if self.step == 0:
             self.step = 1
             self.pending = INCOME

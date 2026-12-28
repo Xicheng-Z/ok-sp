@@ -1,7 +1,7 @@
 """希尔伯特旅馆独立实验入口。"""
-from time import monotonic
 
 from src import task_settings
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 from src.daily_flow.modules import combat, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special

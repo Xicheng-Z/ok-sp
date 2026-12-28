@@ -3,6 +3,7 @@ import ast
 from contextlib import nullcontext
 from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
@@ -75,7 +76,7 @@ class PictureTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
-    def test_only_bounty_and_street_use_the_check(self):
+    def test_only_bounty_street_and_gather_use_the_check(self):
         from tests.test_import_cycles import runtime_imports
 
         root = Path(__file__).resolve().parents[1]
@@ -86,7 +87,7 @@ class EntryTests(unittest.TestCase):
                 if any(name == lock.__name__ or name.startswith(lock.__name__+'.')
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
-        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask'})
+        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask'})
 
 
 class SettingsTests(unittest.TestCase):
@@ -297,6 +298,52 @@ class SettingsTests(unittest.TestCase):
                         self.assertEqual(cause.kind, failure.Kind.UNRECOGNIZED)
                         self.assertIn('未确认', cause.reason)
                         self.assertIn(PATH, cause.reason)
+
+    def gather_task(self):
+        from src.tasks import GatherTask as entry
+
+        run = entry.gather.GatherRun
+        self.task.executor.scene = None
+        task = entry.GatherTask(executor=self.task.executor, app=None)
+        task.route_file = Path(self.enterContext(TemporaryDirectory())) / entry.gather_routes.FILE
+        task.next_frame, task.sleep = self.task.next_frame, self.advance
+        self.enterContext(patch.dict(entry.gather_routes.BUILTIN, {'小路': {}}))
+        self.enterContext(patch.object(entry, 'PlayerInput', nullcontext))
+        self.enterContext(patch.object(run, 'leave', lambda _: None))
+        self.enterContext(patch.object(run, 'frame', lambda _: False))
+        self.enterContext(patch.object(run, 'run', lambda r, _: self.actions.append('录制' if r.record_start else '回走')))
+        task.config = {**task.default_config, entry.gather.ROADS: ['小路']}
+        return task
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_gather_checks_before_recording_and_walking(self):
+        task = self.gather_task()
+        for record in (True, False):
+            for allow in (False, True):
+                with self.subTest(record=record, allow=allow):
+                    self.actions.clear()
+                    task.config['录一条新路线'], task.config[ALLOW] = record, allow
+                    with nullcontext() if allow else self.assertRaisesRegex(RuntimeError, lock.MANUAL):
+                        task.run_flow(self.run.native, self.run.lease, self.run.journal)
+                    if allow:
+                        self.assertEqual(self.actions[3:], ['e', (1829, 216), (1628, 304), 'esc', 'esc',
+                                                            '录制' if record else '回走'])
+                        self.assertIn(lock.VIEW, task.info['小地图'])
+                    else:
+                        self.assertEqual(self.actions[3:], ['e', 'esc', 'esc'])
+                        self.assertEqual(task.info['小地图'], lock.MANUAL)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_gather_permission_does_not_change_combat_mode(self):
+        task = self.gather_task()
+        for page, point in (('classic', (1630, 547)), ('pick_simple', (1630, 708))):
+            for allow in (False, True):
+                with self.subTest(page=page, allow=allow):
+                    task.config[ALLOW] = allow
+                    with (patch.object(battle_mode, 'classify', lambda *args, **kw: (page, point)),
+                          self.assertRaisesRegex(RuntimeError, '请先开启简化模式')):
+                        task.run_flow(self.run.native, self.run.lease, self.run.journal)
+                    self.assertEqual(self.actions, [])
 
     def daily(self):
         return NS(executor=self.task.executor, config={ALLOW: True}, _started_extras=set(),

@@ -1,7 +1,7 @@
 """用稳定剂（体力药）补精力。只认整句「消耗1稳定剂补充60精力」，选中其他补充方式（如黄色货币）时一律不确认。"""
 from dataclasses import dataclass
 import re
-from time import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import Balance, parse_balance
@@ -114,12 +114,12 @@ def before_training(task, native, journal, sample, guard, policy, used=None, cos
             count = bottles_for_costs(reading, costs, shared_reserve, count)
     if not count:
         return
-    from src.daily_flow.frame_gate import FrameGate
+    from src.daily_flow.frame_gate import FrameGate, read_frame
     from src.resolution import supported_size
     gate = FrameGate()
 
     def frame():
-        value = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        value = read_frame(gate, task, native, guard)
         if (value.shape[:2] != (1080, 1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
@@ -139,9 +139,10 @@ def refill(task, native, journal, frame, guard, plus, balance, count, used=None)
         while monotonic() < until:
             guard()
             view = read(frame(), task)
-            if view.page in pages and view == last:
+            now = view, recoveries()     # 断线前后的画面不算连续两帧
+            if view.page in pages and now == last:
                 return view
-            last = view
+            last = now
             task.sleep(.1)
         raise RuntimeError('未确认体力药页面，停止补充')
 
@@ -194,10 +195,12 @@ def refill(task, native, journal, frame, guard, plus, balance, count, used=None)
     click('energy_close', (1449, 294))
     # 「已获得」会在关掉补充页后才弹出。等到带「+」的页面重新露出且精力读数一致才算完。
     x = plus[0]-111
-    began, previous = monotonic(), None
+    began, previous, online = monotonic(), None, recoveries()
     while monotonic()-began < 10:
         guard()
         now = frame()
+        if online != recoveries():      # 断线前后的读数不算连续
+            previous, online = None, recoveries()
         if read(now, task).page == 'obtained':
             click('energy_obtained', (960, 900))
             previous = None

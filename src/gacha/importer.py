@@ -5,10 +5,10 @@
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
 from dataclasses import dataclass, field
 from threading import Event
-from time import monotonic
 from types import SimpleNamespace
 
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import menu_entry
 from src.daily_flow.modules.reward_types import HOME, MENU
@@ -111,7 +111,8 @@ class GachaRun:
             if any(result.read.values()):
                 store.add(uid, ())  # 每个卡池都看过了，才更新上次导入的时间
         except (RuntimeError, GachaError):
-            self.retreat()
+            if INTERRUPTIONS.hard_stop is None:
+                self.retreat()
             raise
         self.leave()
         if part:
@@ -226,6 +227,8 @@ class GachaRun:
         start, moved, last = monotonic(), old is None, None
         while monotonic() < start+(LOAD if moved else STUCK):
             frame = self.fresh()
+            if self.gate.resumed:
+                last = None
             table = ui.table(frame)
             moved = moved or not same(table, old)
             if moved and last is not None and same(table, last) and (page := ui.page(frame, self.task)):
@@ -320,7 +323,7 @@ class GachaRun:
 
     def frame(self):
         self.guard()
-        return self.gate.accept(self.task.next_frame(), self.task.executor, client_size=self.native.size)
+        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def fresh(self):
         """取一张新画面。窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
@@ -342,6 +345,8 @@ class GachaRun:
         end, previous, seen = monotonic()+seconds, None, 0
         while seen < 2 or monotonic() < end:
             value, seen = check(self.fresh()), seen+1
+            if self.gate.resumed:
+                previous, seen = None, 1
             if value and value == previous:
                 return value
             previous = value

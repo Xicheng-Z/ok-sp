@@ -43,9 +43,9 @@ def read(payload):
     return replace(axis, name=name)
 
 
-def _line(step, team):
+def _line(step, team, holding):
     marks = '（没亮就跳过）' * step.optional + '（紧跟上一步）' * step.joined
-    return data.how(step, team) + marks + ('  备注：' + step.note if step.note else '')
+    return data.how(step, team, holding=holding) + marks + ('  备注：' + step.note if step.note else '')
 
 
 def preview(payload):
@@ -56,7 +56,8 @@ def preview(payload):
     for title, steps in (('启动（只打一遍）', axis.opening), ('循环', axis.loop)):
         if steps:
             lines += ['', f'{title} · {len(steps)} 步']
-            lines += [f'{i}. {_line(step, axis.team)}' for i, step in enumerate(steps, 1)]
+            offset = 0 if steps is axis.opening else len(axis.opening)
+            lines += [f'{i+1}. {_line(step, axis.team, axis.holding(offset+i))}' for i, step in enumerate(steps)]
     lines += ['', '另存后到「打轴」里查看和选用。另存不会改动正在使用的轴，也不会开始战斗。']
     return '\n'.join(lines)
 
@@ -87,6 +88,7 @@ def export(axis):
     """打包成工坊作品内容（UTF-8 JSON）。导出前同样校验，坏轴不导出。只含轴本身，不带账号、路径或设置。"""
     payload = {'text': data.dump(axis)}
     read(payload)
-    extended = any(step.note or step.kind in ('finish', 'ambush') for step in axis.steps)
+    extended = any(step.note or step.kind in ('finish', 'ambush', 'hold', 'release')
+                   or step.seconds != round(step.seconds, 1) for step in axis.steps)
     doc = {'kind': KIND, 'schema': EXTENDED if extended else SCHEMA, 'data': payload}
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf8')
