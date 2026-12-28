@@ -56,6 +56,7 @@ class Play:
         self.calm = 0.        # 上一次被打断后打了多久
         self.timing = None
         self.simple = False
+        self.unsettled = None  # 防御松手后，从什么时候起人不对或看不清
         self.counted = any(s.taps for s in axis.steps)
         self.fresh()
 
@@ -161,7 +162,18 @@ class Play:
         self.started = self.due = None
         self.calm = 0.
 
+    def settled(self, seen, now):
+        """防御后场上的人不对或看不清：先不出手，这段不算进这一步。满 STRAY 秒才往下走，人不对就从切人那一步重来。"""
+        if self.unsettled is None:
+            self.unsettled = now
+        if now-self.unsettled+1e-7 < STRAY:
+            return False
+        if seen.slot is not None:
+            self._go(self.axis.entry(self.track.n))
+        return True
+
     def defended(self):
+        self.unsettled = None
         to = self.track.restart(self.hits)
         if to is not None:
             self._go(to)

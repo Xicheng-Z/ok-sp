@@ -99,6 +99,8 @@ class Sender:
         """断线时键已松开、计划已清空。从断线前那一刻接着走，领取记录重新核对。"""
         with self.wake:
             self.lost, self.cleared = offline()-self.before, -1e9
+            if self.released is not None:  # 断线时松开的防御键，也换到不含断线的时间上
+                self.released = min(self.released, self.now())
             self.play.reconnected()
 
     def fill(self, seen, simple, clicked, lag=0.):
@@ -113,8 +115,9 @@ class Sender:
                 if now-lag < self.released or now-self.released+1e-7 < RESUME:
                     return []
                 track = self.play.track
-                if len(track.axis.team) > 1 and (seen.slot is None or
-                        not track.step.switches and seen.slot != track.axis.slot(track.n)):
+                if (len(track.axis.team) > 1 and (seen.slot is None or
+                        not track.step.switches and seen.slot != track.axis.slot(track.n))
+                        and not self.play.settled(seen, now)):
                     return []
                 self.released = None
             if self.play.tapping and 'left' not in keys:

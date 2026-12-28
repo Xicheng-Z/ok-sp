@@ -1,12 +1,13 @@
 """打轴被打断。画面和发键共用模拟时钟，不连接游戏。"""
 import json
 import unittest
+from unittest.mock import patch
 
 from src import workshop_axis
-from src.daily_flow import axis
+from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_follow import Follow
 from src.daily_flow.axis_play import Play, Seen
-from src.daily_flow.axis_sender import Replay
+from src.daily_flow.axis_sender import Replay, Sender, Timing
 
 TEAM = '队伍: 灰姑娘, 汀思黎, 库拉蒂\n'
 STRING = '1 普攻 2下 0.4秒, 普攻 2下 0.4秒{}, 等待 3秒'
@@ -79,6 +80,48 @@ class GuardTests(unittest.TestCase):
         self.frame(.9)
         self.frame(1.3)
         self.assertEqual(len(self.downs()), 4)  # 主线的暂停松键也计一次
+
+    def test_wrong_person_after_defence_is_switched_back(self):
+        for simple in (True, False):
+            with self.subTest(simple=simple):
+                self.begin('1 普攻 4下 0.8秒 第1下起算数, 等待 1秒')
+                self.frame(0., simple=simple)
+                self.clock.advance(.03)
+                self.sender.reaction(True)
+                self.clock.advance(.2)
+                self.sender.reaction(False)
+                keys = lambda: [(e.key, round(e.at, 2)) for e in self.sender.events if e.down]
+                t = .3
+                while t < 1.2 and self.track.step.kind == 'attack':
+                    self.frame(t, slot=2, simple=simple)
+                    t += .1
+                self.assertEqual(keys()[0], ('left', 0.))
+                self.assertEqual([key for key, _ in keys()[1:]], ['1'], '不向错误的人出招，只切回来')
+                self.assertAlmostEqual(keys()[1][1], .9, delta=.11)
+                for i in range(12):
+                    self.frame(t+i/10, simple=simple)
+                self.assertEqual(sum(key == 'left' for key, _ in keys()), 5, '切回来后从头打满四下')
+
+    def test_unreadable_wheel_after_defence_does_not_wait_for_ever(self):
+        self.begin('1 普攻 4下 0.8秒 第1下起算数, 等待 1秒')
+        self.frame(0.)
+        self.clock.advance(.03)
+        self.sender.reaction(True)
+        self.clock.advance(.2)
+        self.sender.reaction(False)
+        for i in range(3, 20):
+            self.frame(i/10, slot=None)
+        self.assertEqual(len(self.downs()), 4)
+
+    def test_defence_key_let_go_during_an_outage_adds_no_wait(self):
+        clock, lost = [100.], [0.]
+        with patch.object(axis_sender, 'perf_counter', lambda: clock[0]), patch.object(axis_sender, 'offline', lambda: lost[0]):
+            sender = Sender(Play(axis.parse(TEAM+'1 普攻 1秒')), None, None, Timing())
+            clock[0] = 110.
+            sender.defended()
+            clock[0], lost[0] = 120., 15.  # 105 秒起断线，120 秒恢复
+            sender.reconnected()
+            self.assertEqual((sender.now(), sender.released), (105., 105.))
 
     def test_auto_taps_are_counted_only_in_classic_mode(self):
         for simple in (False, True):
