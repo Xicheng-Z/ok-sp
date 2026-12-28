@@ -1250,6 +1250,23 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(len(self._activities('w')), 1)
         self.assertFalse([c for c in self.native.calls if c[0] == 'smooth_turn'])
 
+    def test_prompt_that_does_not_answer_still_turns_to_the_glow(self):
+        """走到跟前光点偏在一边，提示一直在，按了几次都没反应，就照旧转过去对准光点。对准了按才管用。"""
+        turned = self.native.weekly_scan_turn
+
+        def face(guard, units=600):
+            self.game.f_works = True
+            return turned(guard, units)
+        self.native.weekly_scan_turn = face
+        beside = lambda frame: (1260, 248) if self.game.prompt and not self.game.f_works else (960, 300)
+        state = lambda frame: 'reward_panel' if frame.state == 'panel' else 'other'
+        with patch.object(runner, '_current_glow', side_effect=beside), \
+                patch.object(runner, '_claim_visual_state', side_effect=state):
+            result = self._run_claim(prompt_shown=True, prompt_at=1., f_works=False)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual(self.game.claim_clicks, 1)
+        self.assertEqual(len([call for call in self.native.calls if call[0] == 'smooth_turn']), 1)
+
     def test_prompt_that_never_opens_falls_back_to_the_glow(self):
         """提示像是有了却按不开：最多停几次去按，之后照旧朝光点走，走满时限再停。"""
         result = self._run_claim(prompt_shown=True, prompt_at=1., f_works=False)

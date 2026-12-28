@@ -978,8 +978,8 @@ class WeeklyReviewModule:
             missed = 0
             for _ in range(limit):
                 frame = capture()
-                if _reward_prompt(task, frame):
-                    return True         # 已经站在光点旁边，不用再对准
+                if prompt_stops < CLAIM_PROMPT_STOPS and _reward_prompt(task, frame):
+                    return True         # 已经站在光点旁边，先停下来按，不用再对准。按了几次都没打开就照旧对准
                 glow_now = locate_glow(frame)
                 if glow_now is None:
                     # 实测有单帧漏检：x=1006 时画面里白光很清晰，但某一帧 _glow_point
@@ -1061,6 +1061,7 @@ class WeeklyReviewModule:
         # 不能作为跳过白光对准或开始前进的门槛。始终先找光球并对中。
         # 不再在走路前用 OCR 识别「领取奖励」提示：对准白光后就直接 W+Shift+纯连点 F。
         walked = 0.0
+        prompt_stops = 0
         walk_limit = CLAIM_WALK_SECONDS
         # 先找当前视角里的真实白光；看不到不止步，连续按住右键完整
         # 扫一圈（不在每段之间松键，避免一顿一顿地扫视）。一圈仍没有
@@ -1216,7 +1217,6 @@ class WeeklyReviewModule:
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
         lost = elsewhere = beside = False
-        prompt_stops = 0
         while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
             remaining = walk_limit - walked
