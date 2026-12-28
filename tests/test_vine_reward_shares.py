@@ -289,6 +289,56 @@ class ReplayWinTests(SharesCase):
         self.assertIn('1/1', [v for k, v in game.infos if k == '已核验领取'])
         self.assertFalse(self.journal.has_pending())
 
+    def stalled(self, when, change=None):
+        """竞秘失败、选中 4 份、只许领 1 份。第一次满足 when 时取到的画面时间没往前走，恢复时先做 change。"""
+        dial = Dial(4, 16, energy=22)
+        dial.page = lambda: lost(dial.selected)
+        paid = received(17, title='竞秘失败', marks={'failed': .95})
+        game = Settlement(self.journal, [*START, dial, paid], **{vine.RETRY_OPTION: 0, **PAY})
+        game.points, stalls = [], []
+
+        def next_frame():
+            frame = game.capture()
+            if not stalls and when(game, dial):
+                stalls.append(game.reads)
+                game.executor._last_frame_time -= 1
+                if change:
+                    change(dial)
+            return frame
+        game.task.next_frame = next_frame
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game.play()
+        self.assertEqual(len(stalls), 1)
+        return game, dial
+
+    def test_a_pause_while_reducing_or_before_the_claim_still_claims_once(self):
+        """画面停一下再恢复：重新确认后接着减，不多减，也不重复提交。"""
+        over = lambda game, key: (game.native.point or (0, 0))[0] in range(*key)
+        for name, when in {
+                '减份前确认画面': lambda game, dial: game.screen is dial and dial.presses == 0 and game.reads == 2,
+                '光标落在减号上': lambda game, dial: dial.presses == 1 and game.native.point == MINUS,
+                '按完一次减号': lambda game, dial: dial.presses == 2 and not game.native.point,
+                '减到位以后': lambda game, dial: dial.presses == 3 and not game.native.point and game.screen is dial,
+                '光标落在领取上': lambda game, dial: over(game, (1280, 1333)) and game.native.point[1] > 900,
+                '等到账画面': lambda game, dial: isinstance(game.screen, Page) and game.reads == 1}.items():
+            with self.subTest(name):
+                self.setUp()
+                game, dial = self.stalled(when)
+                self.assertEqual(game.keys[4:8], ['vine_minus']*3 + ['vine_claim'])
+                self.assertEqual((dial.presses, game.keys.count('vine_claim')), (3, 1))
+                self.assertIn('1/1', [v for k, v in game.infos if k == '已核验领取'])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_shares_changed_during_a_pause_are_not_claimed_on_the_old_reading(self):
+        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，留下记录等人核对。"""
+        def more(dial):
+            dial.selected = 2
+        game, dial = self.stalled(lambda game, dial: dial.presses == 3 and (game.native.point or (0, 0))[1] > 900, more)
+        self.assertNotIn('vine_claim', game.keys)
+        self.assertEqual(dial.presses, 3)
+        self.assertIn('点击前复核画面变化', str(game.result))
+        self.assertTrue(self.journal.has_pending())
+
     def test_wrong_fee_or_whole_page_conflict(self):
         page = replay_win(fee=40)
         self.assertIsNone(page.action())
