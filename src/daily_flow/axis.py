@@ -41,6 +41,8 @@ KINDS = {
     'ultimate': Kind('绝技', 'q', 'Q', aliases=('q', '大招', '终结技'), lit=True),
     'attack': Kind('普攻', 'lmb', '左键', 1.5, 90., ('a', '平a', '点按普攻')),
     'charge': Kind('长按普攻', 'lmb', '左键', 1., 10., ('重击', '蓄力', '长按a')),
+    'hold': Kind('按住普攻', 'lmb', '左键'),
+    'release': Kind('松开普攻', 'lmb', '左键'),
     'gauge': Kind('普攻到充满', 'lmb', '左键', 15., 90., ('充满', '攒满')),
     'dodge': Kind('闪避', 'shift', 'Shift', aliases=('shift',)),
     'wait': Kind('等待', '', '', .5, 30., ('等',)),
@@ -94,6 +96,14 @@ class Axis:
         entry = self.entry(n)
         return 0 if entry is None else self.at(entry).slot
 
+    def holding(self, n):
+        """走到第 n 步之前，左键是不是还该按着。每段结束前必须松开。"""
+        for i in range(n-1, max(-1, n-len(self.steps)-1), -1):
+            step = self.at(i)
+            if not step.switches and step.kind != 'wait':
+                return step.kind == 'hold'
+        return False
+
     def group(self, n):
         """和第 n 步连着按的是第几步到第几步；没有合轴时就是它自己。"""
         first = last = n
@@ -117,7 +127,7 @@ def make(kind, slot=0):
 
 
 def number(value):
-    return f'{value:.1f}'.rstrip('0').rstrip('.')
+    return f'{value:.2f}'.rstrip('0').rstrip('.')
 
 
 def describe(step, team=()):
@@ -128,14 +138,17 @@ def describe(step, team=()):
     return KINDS[step.kind].name + (f' {number(step.seconds)}秒' if step.seconds else '')
 
 
-def how(step, team=()):
+def how(step, team=(), *, holding=False):
     """照着做的一句话，先说按什么：「按 3 · 换库拉蒂」「按住 E 1.8 秒 · 技能」。"""
     info, time = KINDS[step.kind], f' {number(step.seconds)} 秒' if step.seconds else ''
+    if step.kind == 'wait' and holding:
+        return f'继续按住左键{time}'
     if step.kind == 'ambush':
         return f'等满环按 {step.key} · {describe(step, team)}'
     if step.kind == 'switch':
         return f'按 {step.slot} · 换{team[step.slot-1] if 0 < step.slot <= len(team) else "人"}'
     return {'hold_skill': f'按住 E{time} · 技能', 'attack': f'连点左键{time} · 普攻', 'charge': f'按住左键{time} · 蓄力',
+            'hold': '按住左键，切人时别松手', 'release': '松开左键 · 重击',
             'gauge': '连点左键 · 打到圆盘变金色', 'wait': f'先停手{time}'}.get(step.kind) or f'按 {info.label} · {info.name}'
 
 
@@ -156,15 +169,27 @@ def check(axis):
     if not axis.loop:
         found.append('循环里还没有步骤')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
+        holding = False
         if steps and not steps[0].switches:
             found.append(f'「{title}」的第一步要先选谁上场')
         for i, step in enumerate(steps, 1):
             info = KINDS[step.kind]
+            if step.kind == 'release':
+                if not holding:
+                    found.append(f'「{title}」第 {i} 步：松开普攻前要先按住普攻')
+                holding = False
+            elif holding and not step.switches and step.kind != 'wait':
+                found.append(f'「{title}」第 {i} 步：按住普攻和松开普攻之间只能切人、奇袭或等待')
+            elif step.kind == 'hold':
+                holding = True
             if step.switches and not (0 < step.slot <= len(axis.team) and axis.team[step.slot-1] != EMPTY):
                 found.append(f'「{title}」第 {i} 步：队伍里没有 {step.slot} 号位')
             elif info.longest and not 0 < step.seconds <= info.longest:
                 found.append(f'「{title}」第 {i} 步：{info.name}的时间要在 0 到 {info.longest:g} 秒之间')
-    if axis.loop and not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in axis.loop):
+        if holding:
+            found.append(f'「{title}」结束前要加上「松开普攻」')
+    changes = len({s.slot for s in axis.loop if s.switches}) > 1 and any(s.kind == 'hold' for s in axis.loop)
+    if axis.loop and not changes and not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in axis.loop):
         found.append('循环里至少要有一步普攻、等待，或必须放出来的技能')
     return found
 
@@ -242,6 +267,8 @@ def parse(text, *, draft=False):
                 continue
             info = KINDS[kind]
             seconds = float(found['sec']) if found['sec'] and info.seconds else info.seconds
+            if seconds != round(seconds, 2):
+                problems.append(f'第 {n} 行：秒数最多写两位小数')
             steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋', note))
     axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']))
     problems = problems or ([] if draft else check(axis))

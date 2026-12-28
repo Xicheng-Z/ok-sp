@@ -211,6 +211,13 @@ class HuntRun(BountyRun):
                 return True
         return False
 
+    def travel(self, here, spot):
+        if not self.select(here, spot):
+            return False
+        self.departure = spot
+        self.depart(*self.wait(self.offered, 5, '地图上没有「快速移动」或「前往」'))
+        return True
+
     # ---- 找人 ----
     def ring(self, frame):
         """小地图外圈现在的样子。刚才还在远处，忽然没有了尖角，先当作没看清他在哪：人不会一下子就到身边。"""
@@ -297,8 +304,14 @@ class HuntRun(BountyRun):
                 return 0 if clear > 1 else None     # 近处标记会消失。最后两帧小地图也看不清时，不能据此开始找人
             route = Route(str(spot) if spot else None, self.journal.path.with_name('street-routes.json'), self.say)
             ground = Ground()
+        return self.walk_street(route, ground, reach, until)
+
+    def walk_street(self, route, ground, reach=None, until=None, observe=None, *, way=None, timeout=NEARER[0]):
+        """不给巡逻范围时只走传入的路线。到达返回 True，路点超时返回 False，定位丢失返回 None。"""
+        searching, fixed = until is not None, reach is None
         self.check_turn()
-        way = Way(read_map=None if searching else street_map.read)
+        if way is None:
+            way = Way(read_map=None if searching or fixed else street_map.read)
         note = ''
         last, best, now = None, inf, monotonic()
         end, placed, shown, result = now+NEARER[0], now, now, inf
@@ -318,13 +331,16 @@ class HuntRun(BountyRun):
             if lost:
                 way.landing = None             # 先松键。一张认不出不算数，外面再等两秒看看
                 return True
-            marker, at = find_marker(frame, self.task, kind=PATROL), ground(frame, now)
+            marker = None if fixed else find_marker(frame, self.task, kind=PATROL)
+            at = ground(frame, now)
             if at:
                 placed = now
                 way.mark(at, *(marker.bearing, marker.metres) if marker else ())
                 last = way.far
                 if route:
                     route.locate(at, marker)
+                if observe:
+                    observe(frame)
             if last is not None and last <= best-10:
                 best, end = last, now+NEARER[0]
             shown = now if marker else shown
@@ -335,7 +351,14 @@ class HuntRun(BountyRun):
                 near = at is not None and now-shown >= LOST
             else:
                 near = last <= AT or last <= GONE and marker is None and at is None
-            if searching:
+            if fixed:
+                if route.index != best:
+                    best, end = route.index, now+timeout
+                if now-placed >= LOST:
+                    result = None
+                elif at and now >= end:
+                    result = False
+            elif searching:
                 if ring.color == RED:
                     result = True
                 elif now >= until:
@@ -346,7 +369,7 @@ class HuntRun(BountyRun):
                 result = round(last) if marker and last is not None and AT < last <= reach else 0
             elif now >= end or now-shown >= LOST and not close:
                 result = 0 if last is not None and last <= GONE else None
-            if result is not inf or at is None or marker is None and not searching and not close:
+            if result is not inf or at is None or marker is None and not (fixed or searching or close):
                 way.landing = None             # 丢了标记或定位就松键，恢复时不补跳
                 return True
             stops, walls = len(way.stops), len(way.walls)
@@ -363,12 +386,12 @@ class HuntRun(BountyRun):
                 return True
             heading = None
             if route and route.path:
-                heading = route.turn(at, len(way.walls) > walls, searching or last is not None and last <= max(GONE, reach))
+                heading = route.turn(at, len(way.walls) > walls, fixed or searching or last is not None and last <= max(GONE, reach))
                 if heading is not None:
                     way.slant = SLANT if marker and wrap(marker.bearing-heading) > 0 else -SLANT
                     heading = way.aside(at, heading)
-            if searching and heading is None:
-                result = None
+            if (fixed or searching) and heading is None:
+                result = True if fixed and not route.path and not route.lost else None
                 return True
             if route and route.arrived:
                 result = round(last) if marker else 0       # 去程走完了，接下来绕圈找人
@@ -403,7 +426,7 @@ class HuntRun(BountyRun):
                 way.rest()
                 look()
                 continue
-            if at is None or marker is None and not searching and not close:
+            if at is None or marker is None and not (fixed or searching or close):
                 if monotonic()-placed >= LOST and marker is not None and not searching:
                     self.task.log_info('小地图对不上，照标记的方向走')
                     if route and route.path:
@@ -420,6 +443,10 @@ class HuntRun(BountyRun):
                 self.shift(bend)
                 sent, bend = (monotonic(), at[2], bend), None
                 self.task.sleep(turn_rate.SETTLE)
+                if fixed:
+                    facing = None
+                    look()
+                    continue
             facing, placed = None, monotonic()
             start = placed
             with release_on_reconnect():
@@ -429,6 +456,8 @@ class HuntRun(BountyRun):
                 sent = facing = None
                 way.rest()
                 look()
+        if fixed:
+            return result
         if route and not searching:
             if result is None:
                 if route.path:
@@ -962,9 +991,7 @@ class HuntRun(BountyRun):
             spot = next(tour, None)
             if spot is None:
                 return self.finish('选的巡逻点走完一圈了')
-            if self.select(here, spot):
-                self.departure = spot
-                self.depart(*self.wait(self.offered, 5, '地图上没有「快速移动」或「前往」'))
+            if self.travel(here, spot):
                 self.visit(spot)
             else:
                 self.skipped.append(f'{spot}在地图上点不开')

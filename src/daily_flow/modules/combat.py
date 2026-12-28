@@ -761,13 +761,15 @@ def _check_manual_skills(guard=None):
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
 
 
-def _controller(native, guard, on_attempt=None):
+def _controller(native, guard, on_attempt=None, *, own_left=False):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
     # The child-session adapter performs foreground, cursor and manual-key checks
     # inside the child session; host Win32 helpers must not be called for it.
     guard()
     native.point = None
-    if hasattr(native, '_wait_keys_clear'):
+    if own_left:
+        native._wait_keys_clear(guard, ours=1)
+    elif hasattr(native, '_wait_keys_clear'):
         native._wait_keys_clear(guard)
     else:
         native.clickable()
@@ -956,12 +958,13 @@ class AttackHold:
 
 def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills=True,
                lost_after=None, untimed=False, person=None, choose_attack=None, watch=None,
-               wait_reason=None, resume_wait=6, on_mode=None):
+               wait_reason=None, resume_wait=6, on_mode=None, sender=None):
     """只打眼前这一场，不操作战后页面。player 可传玩法的 Player 实例，也可传子类，等首帧核验模板后再创建。
 
     untimed 也接无倒计时战斗。开战前等 45 秒，开战后等 resume_wait 秒；lost_after 同时指定两段时长。
     开战后画面不明时，wait_reason(hit) 返回等候理由就从当前帧重新计时，仍不出招。
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
+    提供 sender 时，由 choose_attack 给它安排按键。其他动作前先清空计划并松键。
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic as clock
@@ -1042,6 +1045,11 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     attack_hold = AttackHold()
     previous_frame = recognition_start = None
 
+    def let_go():
+        if sender is not None:
+            sender.pause()
+        attack_hold.stop()
+
     def capture():
         nonlocal previous_frame, recognition_start
         raw = task.next_frame()
@@ -1056,10 +1064,14 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
     try:
+        if sender is not None:
+            sender.start(guard)
         while True:
             guard()
+            if sender is not None:
+                sender.check()
             attack_hold.check()
-            frame = read_frame(gate, task, native, guard, capture=capture, release=attack_hold.stop)
+            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
                 if player is not None:
                     player.reset_recognition()
@@ -1085,7 +1097,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
             spot = qte.find(frame) if qte_turn else None
             if spot:
-                attack_hold.stop()
+                let_go()
                 decision.interrupt()
                 note = qte.play(task, native, lambda: read_frame(gate, task, native, guard), guard, spot)
                 if note:
@@ -1109,7 +1121,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else '普攻会断续'))
             if handoff and state['page'] == 'combat' and now - recognition_start > frame_limit:
                 # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
-                attack_hold.stop()
+                let_go()
                 decision.interrupt()
                 stale_frames += 1
                 if stale_frames == 1:
@@ -1154,12 +1166,16 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 elif now - last_pair > HUD_SECONDS:
                     return rules.gave_up
             action = decision.next_action(state, options, now)
+            if sender is not None and action != 'attack':
+                sender.pause()
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
                     task.info_set(label, shown_prompts[flag])
             if action == 'attack' and choose_attack is not None:
                 action = choose_attack(frame, state, now)
+                if sender is not None:
+                    action = None
             custom = isinstance(action, Attack)
             button = action.key if custom and action.hold else 'left' if action == 'attack' else None
             if not button or button != attack_hold.button:
@@ -1221,6 +1237,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     lost = True
             elif now-last_seen > (CLEARED_LOST if entered and cleared >= 2 else
                                   lost_after or (resume_wait if entered else 45)):
+                if sender is not None:
+                    total += sender.presses
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
@@ -1276,6 +1294,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     finally:
         had_error = exc_info()[0] is not None
         vars(features).pop('_draw_boxes_enabled', None)
+        if sender is not None:
+            sender.close()
         try:
             attack_hold.stop()
         except RuntimeError:
@@ -1284,7 +1304,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 raise
         finally:
             evidence.finish()
-            task.info_set('普攻统计', f'左键按下 {attacks} 次，长按请求 {held_frames} 帧，未核验伤害')
+            if sender is not None:
+                task.info_set('普攻统计', f'左键按下 {sender.attacks} 次，未核验伤害')
+            else:
+                task.info_set('普攻统计', f'左键按下 {attacks} 次，长按请求 {held_frames} 帧，未核验伤害')
             task.info_set('技能回执', evidence.report())
             task.info_set(rules.place+'战斗帧统计', (f'识别过期 {stale_frames} 帧，' if handoff else '')
                           + f'连续战斗帧间隔超限 {capture_gaps} 次')

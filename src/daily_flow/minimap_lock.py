@@ -117,7 +117,7 @@ def finish(task, native, read, current):
     return view[0] == 'view'
 
 
-def prepare(run):
+def prepare(run, *, change_mode=True):
     """两次看到小地图随视角转就只检查简化模式。主菜单看不到小地图，顺路查设置。"""
     run.leave()
 
@@ -140,6 +140,6 @@ def prepare(run):
     ready = follows_view() and follows_view()
     if battle_mode.available():
         battle_mode.ensure_simple(run.task, run.native, run.lease, run.journal,
-                                  before_close=None if ready else before_close)
+                                  before_close=None if ready else before_close, change_mode=change_mode)
     elif not ready:
         raise RuntimeError(STOP)

@@ -1267,6 +1267,7 @@ class CardsBody(Panel):
     def __init__(self, desk, task, keys, more, area):
         super().__init__(desk, task, None)
         self.area, self.keys, self.fields = area, keys, []
+        self.config_type = task.config_type
         self.plan, self.plain_keys = None, []
         self.tiles = [Tile(self, name, name, symbol, text, own, own) for name, symbol, own, text in more]
         self.title = 0
@@ -2171,6 +2172,15 @@ class Desk(QWidget):
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
             self.go.set('停止' if active else '继续' if task.enabled and task.paused else '运行',
                         'stop' if active else 'play', 'stop' if active else 'go')
+        if self.cards and self.cards.body.config_type is not self.cards.body.task.config_type:
+            # 运行后多选项变了，旧控件里还是建表时的那一份。
+            body = self.cards.body
+            body.config_type = body.task.config_type
+            for field in body.fields:
+                field.hide()
+                field.deleteLater()
+            body.fields = []
+            body.build()
         ready = self.board is not None or self.cards is not None
         self.reset.setVisible(ready and bool(task.default_config) and not (active and not self.trigger)
                               and (self.came is None or self.board is None))

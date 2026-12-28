@@ -123,7 +123,7 @@ class Route:
             self.seconds = self.seconds or sum(map(dist, self.path, path))/SPEED
             self.say('照走过的路去'+self.name)
 
-    def _local(self, point):
+    def local(self, point):
         u, v = ahead(self.axis)
         x, y = point[0]-self.origin[0], point[1]-self.origin[1]
         return x*v-y*u, x*u+y*v
@@ -160,10 +160,10 @@ class Route:
             return
         # 进范围或标记消失时可能还剩一段。提前开始找人，不能算抄了近路。
         remaining = self.path[self.index:]
-        rest = [self._local(self.track[-1]), *remaining]
+        rest = [self.local(self.track[-1]), *remaining]
         if self.seconds and not self.bumps and seconds+sum(map(dist, rest, remaining))/SPEED >= self.seconds*.75:
             return
-        points = [self._local(p) for p in self.track]
+        points = [self.local(p) for p in self.track]
         if dist(points[-1], (0, self.start)) > max(16, reach) or any(dist(a, b) > 5 for a, b in zip(points, points[1:])):
             return
         # 撞上东西的前后几步不记，下次提前从旁边走
@@ -206,7 +206,7 @@ class Route:
 
     def turn(self, at, blocked=False, nearby=True):
         """沿路看前面八米。急弯先走到拐角，偏离时先回到还没走完的路段。自己绕的时候返回 None。"""
-        here = self._local(at)
+        here = self.local(at)
         if self.lost and not self._rejoin(at, here):
             return None
         if blocked:
