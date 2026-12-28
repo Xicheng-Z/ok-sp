@@ -659,6 +659,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 action = hotel_entry.entry_action(frame, task, hit) if no_answer(raw, reason) else None
                 return again(action) or event_overlay(frame, raw)
             register_stuck_frames = 0
+            if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
+                return hotel_free.CLOSE_WEEKLY
             action = hotel_entry.entry_action(frame, task, hit)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
@@ -1194,7 +1196,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         # 传送与入场加载期间严禁重复点击或连按 F；
         # 登记和续订仅在长时间仍确认停留在原来那一页时受限重试。
         retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
-                               *hotel_entry.OPEN_LEVEL, '开启旅馆战斗', '电话开启随机事件', '清空编队', '领取宝箱奖励')
+                               *hotel_entry.OPEN_LEVEL, hotel_free.CLOSE_WEEKLY[0], '开启旅馆战斗', '电话开启随机事件',
+                               '清空编队', '领取宝箱奖励')
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                      or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or (card_action and (label.startswith('选择') or label == confirming))
