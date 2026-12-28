@@ -201,7 +201,7 @@ class DailyHandoffTests(unittest.TestCase):
                 patch.object(go_home, '_button', lambda frame: 'close' if cafe.page == 'list' else None), \
                 patch.object(go_home, '_text', lambda *a: '咖啡工坊' if cafe.page == 'list' else ''), \
                 patch.object(go_home, '_ocr_boxes', cafe.words), \
-                patch('src.daily_flow.activities.monotonic', clock), patch('src.daily_flow.modules.bounty.monotonic', clock), \
+                patch('src.daily_flow.activities.monotonic', clock), patch('src.daily_flow.page_run.monotonic', clock), \
                 patch.object(coffee_idle, 'monotonic', clock):
             daily.run()
         self.shared = daily.shared_budget
@@ -236,7 +236,7 @@ class DailyHandoffTests(unittest.TestCase):
                 cafe.page = 'world'
 
         cafe.on_page = after_exit
-        with patch('src.daily_flow.modules.bounty.loading_percent', new=progress):
+        with patch('src.daily_flow.page_run.loading_percent', new=progress):
             self.assert_handed_over(self.play(IDLE, cafe), ModuleStatus.COMPLETED)
         self.assertEqual(cafe.clicks.count('activity_workshop_exit'), 1)
         self.assertEqual(cafe.page, 'world')
@@ -299,7 +299,7 @@ class DailyHandoffTests(unittest.TestCase):
                     patch.object(games, 'run_activity', lambda *_: type(extra).run(extra)), \
                     patch.object(og, 'global_config', NS(get_config=lambda *_: {}), create=True), \
                     patch.object(pc_ui, 'read_pc', lambda *_: NS(page=None)), \
-                    patch('src.daily_flow.modules.bounty.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
+                    patch('src.daily_flow.page_run.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
                 game.play()
         finally:
             executor.method, executor.feature_set, executor.interaction = kept

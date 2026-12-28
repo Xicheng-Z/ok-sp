@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 try:
     import numpy as np
-    from src.daily_flow import stop_outcome
+    from src.daily_flow import page_run, stop_outcome
     from src.daily_flow.failure import Kind
     from src.daily_flow.idle_balance import Balance
     from src.daily_flow.journal import ActionJournal
@@ -619,7 +619,7 @@ class Street:
             (people, dict(find=find, load=lambda: None)),
             (street_aim, dict(moved=moved, clues=lambda frame: frame.clues, cleared=lambda frame: frame.card)),
             (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
-            (bounty, dict(monotonic=clock)),
+            (bounty, dict(monotonic=clock)), (page_run, dict(monotonic=clock)),
             (bounty.street_vision, dict(watching=lambda frame: frame.watch)),
             (marker_walk, dict(find_marker=find_marker, Stillness=Stillness)),
             (street_map, dict(read=lambda frame: None)),

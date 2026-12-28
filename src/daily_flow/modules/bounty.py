@@ -4,20 +4,15 @@
 游戏一次只能接一个悬赏，所以做不了时停在那里，说清卡在哪一步；不放弃悬赏，也不花任何东西。"""
 from dataclasses import dataclass
 from math import atan2, degrees
-from types import SimpleNamespace
 
-from src.daily_flow.reconnect import monotonic, recoveries
+from src.daily_flow.reconnect import monotonic
+from src.daily_flow.page_run import PageRun
 from src.daily_flow import turn_rate
-from src.daily_flow.frame_gate import FrameGate, read_frame
-from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
 from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, jump_forward, start_gain, walk_to
 from src.daily_flow.modules.reward_types import HOME, MENU
-from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
-from src.resolution import supported_size
 
 LIMIT, WAIT, SKIP = '最多做几个悬赏', '等告示板补新悬赏', '跳过这些悬赏'
 DEFAULTS = {LIMIT: 0, WAIT: True, SKIP: ''}
@@ -42,7 +37,6 @@ CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
 BOARD_TRIES = 3     # 「前往万事公契栏」连同没反应时的补点，最多点几次
 PICKS = 3           # 点开的海报和告示板上选中的对不上时，最多重挑几次
-RETRY = 1.5         # 点了多久没反应就看看要不要再点
 
 
 @dataclass(frozen=True)
@@ -62,120 +56,21 @@ def settings(config):
     return Plan(max(0, limit), values[WAIT] is not False, tuple(filter(None, (word.strip() for word in skip.split(',')))))
 
 
-class BountyRun:
+class BountyRun(PageRun):
     """一轮悬赏。每一步都等到画面确认才走下一步；等不到就抛出，由任务报告停在哪里。"""
     NAME, KEY = '自动悬赏', 'bounty'
 
     def __init__(self, task, native, lease, journal, plan):
-        self.task, self.native, self.lease, self.journal, self.plan = task, native, lease, journal, plan
-        self.gate, self.done = FrameGate(), []
+        super().__init__(task, native, lease, journal)
+        self.plan, self.done = plan, []
         self.refused = set()    # 看清过、在跳过名单里的名字
-        waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
-        self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
     # ---- 共用 ----
-    def guard(self):
-        self.lease.assert_valid()
-        check_key_runtime(self.task)
-        if hasattr(self.task, 'check_exit_policy'):      # 红藤到时后也用这里看画面，它没有这一项
-            self.task.check_exit_policy()
-        self.native.check()
-        window = self.task.executor.method.hwnd_window
-        if (not supported_size(self.native.size) or window is not self.native.hwnd_window
-                or window.hwnd != self.native.target):
-            raise RuntimeError(f'{self.NAME}时窗口或客户区变化')
-
-    def pause(self, seconds):
-        """等窗口恢复的几秒里也一直看着 F10。窗口还不能用，其余检查留到恢复后取新画面时做。"""
-        for _ in range(round(seconds*5)):
-            self.native._check_binding()
-            self.task.sleep(.2)
-
-    def frame(self):
-        """取一张新画面，窗口失焦时马上抛出。按着键时只能用它，先松开键才能等。"""
-        self.guard()
-        return read_frame(self.gate, self.task, self.native, self.guard)
-
-    def fresh(self):
-        """没按着键时取一张新画面：窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
-        self.reading.clear()
-        return self.reading.read(self.frame)
-
-    def send(self, action):
-        """做一次输入。窗口短暂失焦或点击位置被挡住时等 2 秒，返回 False，由调用方照新画面决定还要不要做；
-        连着 3 次都这样就停下。"""
-        try:
-            action()
-        except WindowTemporarilyBlocked as error:
-            self.acting.pause(error)
-            return False
-        self.acting.clear()
-        return True
-
-    def _loading(self):
-        return Loading(self.task, monotonic)
-
-    def wait(self, check, seconds, missing=None, *, loader=None):
-        """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。
-        中途等窗口恢复的次数合起来算，窗口反复失焦也不会一直等下去。"""
-        self.reading.clear()
-        loader = loader or self._loading()
-        now = loader.now
-        end, previous, seen = now() + seconds, None, 0
-        while seen < 2 or now() < end:
-            waits = self.reading.count
-            frame = self.reading.read(self.frame)
-            if self.reading.count > waits:      # 刚等过窗口恢复：之前看到的不算，重新计时
-                end, previous, seen = now() + seconds, None, 0
-            if loader.wait(loading_percent(frame, self.task)):
-                previous, seen = None, 0
-                continue
-            if self.gate.resumed:
-                previous, seen = None, 0
-            value, seen = check(frame), seen + 1
-            if value and value == previous:
-                return value
-            previous = value
-            self.task.sleep(.1)
-        if missing:
-            raise RuntimeError(missing)
-        return None
-
-    def act(self, action, still, check, missing, *, seconds=12.):
-        """做一次动作并等结果 check。刚切页时游戏会吞掉点击：过一会儿原来的画面 still 还在就再做一次，
-        已经不在就只等，免得点到下一页上。"""
-        before = recoveries()
-        self.send(action)
-        loader = self._loading()
-        now = loader.now
-        end, again = now() + seconds, 3
-        while now() < end:
-            value = self.wait(check, RETRY, loader=loader)
-            if value:
-                return value
-            # 等回执或复查原页时断过线或见过加载，只继续等结果。
-            if loader.spent or recoveries() != before or not self.wait(still, .5, loader=loader):
-                continue
-            if not loader.spent and recoveries() == before and not self.send(action) and again:
-                end, again = now() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
-        raise RuntimeError(missing)
-
-    def click(self, name, point):
-        self.native.click_client(f'{self.KEY}_{name}', point, self.guard)
-
     def say(self, text):
         self.task.info_set(PROGRESS, text)
 
     def turned_to(self, name):
         return lambda frame: ui.title(frame, self.task) == name
-
-    def world(self, frame):
-        return self.task.in_world(frame, 'detective')
-
-    def picture(self):
-        """量转角用的新画面；不在大世界时为 None。"""
-        frame = self.frame()
-        return frame if self.world(frame) else None
 
     def bounty_page(self, frame):
         """悬赏令可能挡在告示板上。只读到接取按钮也能返回，接取时再核对名字。"""

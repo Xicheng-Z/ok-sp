@@ -6,7 +6,7 @@
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
 from src.daily_flow.modules import coffee_business
-from src.daily_flow.modules.bounty import BountyRun
+from src.daily_flow.page_run import PageRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
 from src.daily_flow.modules.hotel_free import CORNER, HEADER, _button
@@ -28,13 +28,13 @@ def leave_button(frame, task):
         return found[0]
 
 
-class HomeRun(BountyRun):
-    """等画面、点击和窗口短暂失焦的处理都沿用自动悬赏的做法。"""
+class HomeRun(PageRun):
+    """等画面、点击和窗口恢复使用公共能力，不加载悬赏和地图导航。"""
     NAME, KEY = '退回大世界', 'home'
 
     def __init__(self, task, native, lease, journal, leave=True):
         """leave：停在结算页时要不要点「退出」。没领的奖励退出后就没了，上一个任务没有正常结束时留给用户处理。"""
-        super().__init__(task, native, lease, journal, None)
+        super().__init__(task, native, lease, journal)
         self.leave, self.exit = leave, None     # exit：结算页上「退出」在哪
 
     def place(self, frame):

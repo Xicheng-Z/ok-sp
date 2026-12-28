@@ -66,7 +66,8 @@ class ReturnVisionTests(unittest.TestCase):
 class DailyReturnTests(Fixture):
     def setUp(self):
         super().setUp()
-        from src.daily_flow.modules import bounty, go_home, gift
+        from src.daily_flow import page_run
+        from src.daily_flow.modules import go_home, gift
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
         self.task, _ = load_task()
@@ -83,7 +84,7 @@ class DailyReturnTests(Fixture):
         def sleep(seconds):
             self.now += seconds
         self.task.sleep = sleep
-        for module in (bounty, gift):
+        for module in (page_run, gift):
             self.enterContext(patch.object(module, 'monotonic', lambda: self.now))
 
         self.views = {
@@ -106,6 +107,17 @@ class DailyReturnTests(Fixture):
                                 lambda *a, **kw: self.views.get(self.here, Snapshot())))
         self.enterContext(patch.object(go_home, 'full_page',
                                        new=lambda *_: self.here if self.here in ('邮件', '履迹', '成就', '侦探行令') else None))
+
+    def test_page_wait_uses_the_fixture_clock_without_spinning_frames(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 在进入读帧循环前就检查计时来源，避免误用真时钟时积累大批模拟画面。
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            loader = home._loading()
+            self.assertEqual(loader.now(), self.now)
+            self.task.sleep(.25)
+            self.assertEqual(loader.now(), self.now)
 
     def daily(self, *items):
         return DailyOrchestrator(self.task, items or [self.mail, self.later], self.gateway).run()

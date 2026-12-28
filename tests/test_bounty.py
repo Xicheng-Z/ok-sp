@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 try:
     import cv2
     import numpy as np
-    from src.daily_flow import stop_outcome, turn_rate
+    from src.daily_flow import page_run, stop_outcome, turn_rate
     from src.daily_flow.failure import Kind, known_cause
     from src.daily_flow.modules import bounty, bounty_ui as ui
     from src.daily_flow.modules.marker_walk import ARRIVED
@@ -427,6 +427,7 @@ class FlowTests(unittest.TestCase):
         task.main_page = lambda *_: game.place() if game.page in ('world', 'menu') else None
         task.in_world = lambda *_: game.page == 'world'
         stubs = [(bounty, dict(monotonic=lambda: game.now, walk_to=game.walk, Eyes=Mock(), run_combat=game.combat)),
+                 (page_run, dict(monotonic=lambda: game.now)),
                  (bounty.BountyRun, dict(frame=frame, guard=lambda run: game.check())), (ui, game.readers()), (bounty.story, game.talking()),
                  (turn_rate, dict(TURN=turn_rate.TurnRate(), ready=game.rate))]
         with ExitStack() as patches:
@@ -563,7 +564,7 @@ class FlowTests(unittest.TestCase):
         """读完盘还停在缉录就不再点；关掉悬赏令、读完盘退回缉录，可以重新前往。"""
         def load(game):
             game.loaded = game.now + 5
-            return patch.object(bounty, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
+            return patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
 
         game = Game(['哈曼特'])
         game.page = 'case'
@@ -969,7 +970,7 @@ class ExitPolicyTests(unittest.TestCase):
         window = NS(hwnd=5)
         native = NS(check=Mock(), size=(1920, 1080), hwnd_window=window, target=5)
         task = NS(executor=NS(method=NS(hwnd_window=window)), info_set=Mock())
-        with patch.object(bounty, 'check_key_runtime'):
+        with patch.object(page_run, 'check_key_runtime'):
             run = bounty.BountyRun(task, native, NS(assert_valid=Mock()), NS(), None)
             run.guard()         # 红藤没有这一项
             native.check.assert_called_once_with()
