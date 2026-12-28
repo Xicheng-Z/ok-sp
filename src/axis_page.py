@@ -514,12 +514,8 @@ def build_page(store=None, parent=None):
             self.checked, self.problem = self.draft, raw.problem
             self.whole = '' if raw.repeats else self.draft.name
             self.record_note.setText(note+('已找到循环。' if raw.repeats else axis_record.NO_LOOP))
-            try:
-                self.reload(self.draft.name)
-            except OSError:  # 读不出原来的选择，只展示草稿。
-                self.open(self.draft.name, use=False)
-                return
-            self.change()
+            if self.reload(self.draft.name):
+                self.change()
 
         def mark_loop(self):
             note = self.record_note.text().partition(axis_record.NO_LOOP)[0]
@@ -541,7 +537,7 @@ def build_page(store=None, parent=None):
             self.show_timing()
             self.clock.start(1000)
             # 工坊另存的轴直接写进同一个目录。回到这页时补进列表，正在用的那条不变（#378）。
-            if [self.names.itemText(i) for i in range(self.names.count())] != self.options():
+            if not self.isEnabled() or [self.names.itemText(i) for i in range(self.names.count())] != self.options():
                 self.reload(self.draft.name if self.draft and self.axis is self.draft else '')
 
         def hideEvent(self, event):
@@ -554,16 +550,27 @@ def build_page(store=None, parent=None):
             self.scroll.verticalScrollBar().setValue(0)
 
         def reload(self, name=''):
+            try:
+                self.active = axis_local.selected(self.store)
+            except (OSError, ValueError):
+                self.active = ''
+                self.setEnabled(False)
+                if self.draft:
+                    self.open(self.draft.name, use=False)
+                else:
+                    self.show_axis(None, '请先检查工坊备份和打轴文件权限，再重新打开这页。')
+                return False
+            self.setEnabled(True)
             names = self.options()
             self._loading = True
             self.names.clear()
             self.names.addItems(names)
             self._loading = False
-            self.active = axis_local.selected(self.store)
             if names:
                 self.open(name or self.active or names[0], use=False)
             else:
                 self.show_axis(None)
+            return True
 
         def open(self, name, *, use=True):
             draft = self.draft and self.draft.name == name
@@ -595,7 +602,7 @@ def build_page(store=None, parent=None):
         def refresh(self, problem=''):
             found = self.axis
             viewing = bool(found and found.name != self.active)
-            self.mode.setText('查看中' if viewing else '正在用')
+            self.mode.setText('查看中' if viewing else '正在用' if self.active else '未选用')
             problems = data.check(found) if found else []
             ready = bool(found and not problems and found is not self.draft)
             self.use_button.setVisible(viewing)
@@ -762,7 +769,7 @@ def build_page(store=None, parent=None):
         def set_team(self):
             if self._loading or self.axis is None:
                 return
-            team = [data.official(box.currentText()) or EMPTY for box in self.people]
+            team = [data.team_name(box.currentText()) or EMPTY for box in self.people]
             while team and team[-1] == EMPTY:
                 team.pop()
             if tuple(team) != self.axis.team:

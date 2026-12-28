@@ -126,6 +126,7 @@ def preview(daily, config, shared, estimate):
 
 class DailyUnifiedTask(BaseSPTask):
     manual_daily = True
+    stop_exceptions = FinishedException, TaskDisabledException
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -327,23 +328,35 @@ class DailyUnifiedTask(BaseSPTask):
                 native.hwnd_window.visible_monitors.remove(native)
 
     def start_daily(self, lease, gateway, locks, can_return):
-        """上次停在整页时，先退回菜单或大世界。旧记录仍交给原玩法核验。"""
+        """从认得的页面退回菜单或大世界。旧记录仍交给原玩法核验。"""
         capture = getattr(self.executor, 'method', None)
         if type(getattr(capture, 'capture_hwnd', None)) is not int or not capture.capture_hwnd:
             return
+        from src.daily_flow.journal import affects, blocks_all_inputs
+        from src.daily_flow.modules import hotel_free
         from src.daily_flow.modules.go_home import full_page
         from src.daily_flow.modules.menu_rewards import TURNS, page_turn
-        from src.daily_flow.modules.reward_ui import NativeRewardDriver, Target
+        from src.daily_flow.modules.reward_ui import HOME, MENU, NativeRewardDriver, Target
         from src.resolution import normalize_frame
 
+        frame = normalize_frame(capture.get_frame())
+        if frame is None:
+            return
+        start = self.daily_start_page(frame)
+        if start in (HOME, MENU):
+            return
+        title = '' if isinstance(start, Target) else start or full_page(frame, self)
+        if title is None:
+            return
+        hotel = isinstance(start, Target) and start.point == hotel_free.CORNER
+        # 停在这一笔自己的页面上才留给原玩法。别的页看不到它有没有领到，地产和行令随时能再打开看。
+        own = {'履迹': 'reputation', '成就': 'achievement', '邮件': 'mail', '同谋': 'gift'}.get(title)
         for kind, record in locks.items():
-            if free_claim.previous(gateway.journal, record):
+            theirs = kind == own or hotel and (affects(kind, 'hotel') or kind.startswith('hotel'))
+            if free_claim.previous(gateway.journal, record) or not theirs and not blocks_all_inputs(record):
                 continue
             if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
                 return
-        frame = normalize_frame(capture.get_frame())
-        if frame is None or not (full_page(frame, self) or isinstance(self.daily_start_page(frame), Target)):
-            return
         native = self.executor.interaction.foreground_input()
         try:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
@@ -363,11 +376,13 @@ class DailyUnifiedTask(BaseSPTask):
         return home.run(world_only=world_only)
 
     def daily_start_page(self, frame):
-        """成就退出后常停在菜单第二页，复用原来的翻页箭头识别。"""
+        """认大世界、主菜单、城市地产、城中动向，以及菜单第二页和旅馆的返回目标。"""
         from src.daily_flow.mode_prompt import dialog_buttons
+        from src.daily_flow.modules import hotel_free
         from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
         from src.daily_flow.modules.pc_ui import read_pc
-        from src.daily_flow.modules.reward_types import HOME, MENU
+        from src.daily_flow.modules.reward_types import HOME, MENU, UNKNOWN, Target
+        from src.estate import CITY
 
         if dialog_buttons(frame):
             return None
@@ -377,6 +392,12 @@ class DailyUnifiedTask(BaseSPTask):
             return view.page
         if view.page == SECOND:
             return view.target('menu_back')
+        if view.page == UNKNOWN:
+            if title := hotel_free.back_page(frame, self):
+                return Target(title, hotel_free.CORNER)
+            title = hotel_free._text(frame, self, hotel_free.HEADER)
+            if title in (EstateModule.title, CITY) and EstateModule.pending_exit_page(frame, self) == title:
+                return title
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
         from src.daily_flow.loading import Loading, loading_percent

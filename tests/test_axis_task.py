@@ -447,6 +447,26 @@ class SwitchTests(unittest.TestCase):
                 store.use(found.name)
                 self.assertEqual(module.chosen(), (found, ''))
 
+    def test_unfinished_restore_does_not_start_an_axis(self):
+        with patch.object(module.axis_local, 'recover', side_effect=PermissionError):
+            self.assertEqual(module.chosen(), (None, module.NO_AXIS))
+
+    def test_running_copy_is_held_until_finish_even_if_choice_changes(self):
+        from tempfile import TemporaryDirectory
+        from src import axis_local
+        with TemporaryDirectory() as folder:
+            store = axis.Store(folder)
+            name = store.save(axis.parse(TEXT))
+            axis_local.mark(store.folder / (name+'.axis'), '1'*32)
+            store.use(name)
+            task = make(AxisTask)
+            with patch.object(axis, 'Store', return_value=store):
+                task._start(1)
+                store.use('')
+                self.assertEqual(axis_local.playing, '1'*32)
+                task.finish()
+                self.assertEqual(axis_local.playing, '')
+
     def test_only_one_of_them_is_on(self):
         ours, fight = make(AxisTask), make(CombatAssist)
         for task in (ours, fight):
@@ -459,6 +479,29 @@ class SwitchTests(unittest.TestCase):
 
 
 class OverlayTests(unittest.TestCase):
+    def test_huginn_uses_his_own_picture_or_text(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(axis_overlay, 'AVATARS', folder))
+        axis_overlay.avatar.cache_clear()
+        self.addCleanup(axis_overlay.avatar.cache_clear)
+        image = QImage(8, 8, QImage.Format_RGB32)
+        image.fill(0xff0000)
+        image.save(str(folder / 'detective-muninn.png'))
+        self.assertIsNone(axis_overlay.avatar('海基'))
+        image.fill(0x0000ff)
+        image.save(str(folder / 'detective-huginn.png'))
+        axis_overlay.avatar.cache_clear()
+        found = axis.parse('队伍: 海基\n侦探 普攻 1秒')
+        self.assertEqual(axis.parse(axis.dump(found)), found)
+        self.assertEqual(axis_overlay.avatar(found.team[0]).toImage().pixelColor(0, 0).blue(), 255)
+        self.assertEqual(axis_overlay.avatar('雾宁').toImage().pixelColor(0, 0).red(), 255)
+        with self.assertRaisesRegex(axis.AxisError, '重复'):
+            axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
+
     def test_only_the_current_note_is_drawn_below_the_strip(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

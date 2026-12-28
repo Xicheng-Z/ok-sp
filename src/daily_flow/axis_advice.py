@@ -3,7 +3,7 @@
 按游戏内的技能说明和玩家公开的打法归纳，秒数是玩家实测，会随版本变。拿来当起点，再照自己的练度改。"""
 from dataclasses import dataclass, replace
 
-from src.daily_flow.axis import EMPTY, KINDS, AxisError, make, parse
+from src.daily_flow.axis import EMPTY, KINDS, AxisError, make, official, parse
 from src.daily_flow.char_catalog import resolve_character
 
 ORDER = {'support': 0, 'healer': 1, 'breaker': 2, 'striker': 3}  # 加增益的先上，输出最后上、待得最久
@@ -67,7 +67,7 @@ def suggest(team):
         raise AxisError(['还没选队伍'])
     lines, joined = [], False
     for slot in slots:
-        use = USES.get(team[slot-1], OTHER)
+        use = USES.get(official(team[slot-1]), OTHER)
         lines.append(f'{"+"*joined}{slot} {use.line}')
         joined = use.quick
     loop = parse('\n'.join([f'队伍: {", ".join(team)}', '[循环]', *lines]), draft=True).loop

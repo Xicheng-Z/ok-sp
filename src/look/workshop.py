@@ -537,8 +537,28 @@ class Message(QWidget):
             glass.plate(p, box, 'panel', self.devicePixelRatioF())
 
 
+class LocalCard(QWidget):
+    def __init__(self, row):
+        super().__init__()
+        self.row = row
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHints(SMOOTH)
+            p.setClipPath(glass.shape(QRectF(self.rect()), RADIUS))
+            glass.plate(p, QRectF(self.rect()), 'card', self.devicePixelRatioF())
+            box = QRectF(16, 16, 128, self.height()-32)
+            p.setClipPath(glass.shape(box, 18))
+            hills(p, box, self.row.work, '战斗轴', self.row.kind)
+
+
 class Gallery:
     size = 12
+    local_card = LocalCard
+
+    @staticmethod
+    def local_button(label, primary):
+        return Pill('go' if primary else 'glass', label)
 
     def __init__(self, page, manage, website):
         self.page, self.sheet, self.installing, self.tag = page, None, None, ''
@@ -571,7 +591,7 @@ class Gallery:
         head.addWidget(self.more)
         page.share = button('go', '分享作品', lambda: website('?share=1'), 'plus')
         head.addWidget(page.share)
-        tools = row(12)
+        self.tools = tools = row(12)
         page.view = Views([text for text, _ in VIEWS], height=42)
         page.view.set_current(0, False)
         page.view.picked.connect(page.fetch)
@@ -580,7 +600,7 @@ class Gallery:
         page.search.textChanged.connect(page.filter)
         page.search.returnPressed.connect(page.find)
         tools.addWidget(page.search, 1)
-        filters = row()
+        self.filters = filters = row()
         self.clear = Chip('', lambda: self.filter_tag(''))
         self.clear.hide()
         filters.addWidget(self.clear)
@@ -615,6 +635,7 @@ class Gallery:
         page.content = Grid()
         page.scroll = scroll(page.content)
         outer.addWidget(page.scroll, 1)
+        page.library_area(outer)
         self.footer = QWidget()
         footer = QHBoxLayout(self.footer)
         footer.setContentsMargins(EDGE, 10, EDGE, 0)
@@ -632,6 +653,14 @@ class Gallery:
         self.timer = QTimer(self.body, interval=1000)
         self.timer.timeout.connect(self.tick)
         restore(page, self.undo)
+
+    def library_mode(self, visible):
+        self.loaded()
+        self.message.hide()
+        self.footer.setVisible(not visible)
+        self.clear.setVisible(not visible and bool(self.tag))
+        self.tools.setAlignment(self.page.view, Qt.AlignLeft if visible else Qt.Alignment())
+        (self.tools if visible else self.filters).addWidget(self.page.refresh, 0, Qt.AlignRight)
 
     def add_card(self):
         cards = self.page.content.cards
@@ -668,6 +697,7 @@ class Gallery:
         page.gallery = None
         page.original()
         page.reset_tab()
+        page.count_updates(page.entries)
         page.categories()
         page.info.setText(WARNING)
         page.rebuild()
@@ -782,7 +812,9 @@ class Gallery:
             self.tick()
         else:
             self.timer.stop()
-            if self.page.view.current:
+            if self.page.tab == 'installed':
+                self.page.library_mode(True)
+            elif self.page.view.current:
                 self.request_login()
             else:
                 if self.page.rows:
