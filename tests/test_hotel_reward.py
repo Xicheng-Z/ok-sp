@@ -1,4 +1,5 @@
 """旅馆住宿激励的单次领奖和按局计数。只替换画面文字和输入，不连接游戏。"""
+from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -372,6 +373,17 @@ class RoundTests(TestCase):
                                       *self.QUIT])
         self.assertIn('四层速刷完成', message)
         self.assertNotIn('hotel_确认退出战斗', actions)
+
+    def test_quit_confirmation_wobbles_during_hover(self):
+        """光标停上去后文字框会差几个像素，仍在同一个按钮上就照点，挪远了不点。"""
+        for shift, clicked in (((1, 0), True), ((-8, 8), True), ((9, 0), False), ((0, 40), False)):
+            with self.subTest(shift=shift):
+                spots = cycle(((1130, 760), (1130+shift[0], 760+shift[1])))
+                self.confirm = lambda f, t: ('确认退出战斗', next(spots)) if f[0] == 'confirm' else None
+                message, actions = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1),
+                                              *self.QUIT])
+                self.assertIn('四层速刷完成', message)
+                self.assertEqual('hotel_确认退出战斗' in actions, clicked)
 
     def test_elite_claim_and_confirmed_exit_is_one_round(self):
         message, actions = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1), *self.QUIT])

@@ -101,10 +101,12 @@ def _same_step(old, new):
 
 
 def _same_target(a, b):
-    """同一个操作。待办事项入口和事件选项按认出的文字定位，每次会差几个像素，最终使用最新帧坐标。"""
+    """同一个操作。待办事项入口和事件选项按认出的文字定位，每次会差几个像素，最终使用最新帧坐标。
+    退出战斗的确认键也会差几个像素，光标已停在上面，照原位置点。"""
     if a == b:
         return True
-    return bool(a and b and a[0] == b[0] and (a[0] in _ENTRY_JITTER_LABELS or a[0].startswith('事件选项·'))
+    return bool(a and b and a[0] == b[0]
+                and (a[0] in _ENTRY_JITTER_LABELS or a[0] == '确认退出战斗' or a[0].startswith('事件选项·'))
                 and isinstance(a[1], tuple) and isinstance(b[1], tuple)
                 and all(abs(x-y) <= 8 for x,y in zip(a[1], b[1])))
 
@@ -1065,7 +1067,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                             guard()
                             if getattr(native, 'point', None) is not None:
                                 fresh, _ = sample()
-                                if hotel_special.quit_confirm_action(fresh, task) != conf:
+                                if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
                                     raise _ChangedBeforeClick
                                 guard()
                         try:
