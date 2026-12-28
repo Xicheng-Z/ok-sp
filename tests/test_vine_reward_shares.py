@@ -225,15 +225,22 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(str(seen), text)
 
 
-def replay_win(selected=9, *, fee=None, labels=('跳过并退出', '重新挑战', '领取奖励'), sentence=SENTENCE):
+def replay_win(selected=9, *, fee=None, labels=('跳过并退出', '重新挑战', '领取奖励'), sentence=SENTENCE, title='竞秘成功'):
     page = Page((f'{selected}/16', 959, 600), sentence, (str(selected*5000), 960, 736),
                 (f'消耗:{fee if fee is not None else selected*5}', 1298, 936),
-                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text), left='', right='')
+                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text), left='', right='', title=title)
     page.base[959:1019] = 0
     for x in (462, 801, 1139):
         draw_button(page.base, x, x == 1139)
     page.energy = 48
     page.marks = dict.fromkeys(('items', 'exit', 'again', 'reward_claim', 'reward_preview', 'cost'), .95)
+    return page
+
+
+def lost(selected=4, **more):
+    """竞秘失败也可能有能选份数的奖励：左边是「退出」，不是「跳过并退出」。"""
+    page = replay_win(selected, title='竞秘失败', **{'labels': ('退出', '重新挑战', '领取奖励'), **more})
+    page.marks['failed'], page.energy = .95, 22
     return page
 
 
@@ -257,6 +264,30 @@ class ReplayWinTests(SharesCase):
                 self.assertEqual((value.shares, value.total, value.cost, value.energy), (n, 16, n*5, 48))
                 self.assertTrue(1139 <= value.point[0] < 1458 and 959 <= value.point[1] < 1019)
                 self.assertEqual(page.action(), 'skip_exit')
+
+    def test_shares_after_a_lost_game_are_read_like_a_win(self):
+        for n in (4, 1, 16):
+            with self.subTest(n=n):
+                value, why = self.read_page(page := lost(n))
+                self.assertEqual(why, [])
+                self.assertEqual((value.state, value.outcome, value.shares, value.total, value.cost),
+                                 ('ready', '竞秘失败', n, 16, n*5))
+                self.assertTrue(1139 <= value.point[0] < 1458 and 959 <= value.point[1] < 1019)
+                self.assertIsNone(page.action())        # 不当成能跳过的胜利页
+        self.assertEqual(self.read_page(lost(fee=40)), (None, ['price']))
+        for more in (dict(labels=('跳过并退出', '重新挑战', '领取奖励')), dict(labels=('退出', '重新挑战', '退出')),
+                     dict(sentence=('可能获得', 960, 645))):
+            self.assertIsNone(self.read_page(lost(**more))[0])
+
+    def test_one_allowed_after_a_lost_game_reduces_four_then_claims_once(self):
+        dial = Dial(4, 16, energy=22)
+        dial.page = lambda: lost(dial.selected)
+        paid = received(17, title='竞秘失败', marks={'failed': .95})
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game = self.game(PAY, dial, paid)
+        self.assertEqual(game.keys[:4], ['vine_minus']*3 + ['vine_claim'])
+        self.assertIn('1/1', [v for k, v in game.infos if k == '已核验领取'])
+        self.assertFalse(self.journal.has_pending())
 
     def test_wrong_fee_or_whole_page_conflict(self):
         page = replay_win(fee=40)
