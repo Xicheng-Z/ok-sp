@@ -178,7 +178,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
             if not matches_effect(name, effect):
                 continue
             if '手牌上限+1' in effect:
-                if not include_full and getattr(task, 'vine_hand_count', None) != 8:
+                if getattr(task, 'vine_hand_count', None) != 8:
                     continue
                 special = 'hand_limit'
             elif (name in ('节俭', '苦修', '穷途之冠', '最后一战')

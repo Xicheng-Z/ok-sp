@@ -202,18 +202,31 @@ def install():
     return True
 
 
+def resume_label():
+    """右上角、开关旁和提示里用同一个叫法。"""
+    from src import start_queue
+    return '继续辅助' if start_queue.begun else '开始辅助'
+
+
 def assist_hint(task):
-    if getattr(task, 'live_assist', False) and task.enabled and task.executor.paused:
-        return '还没开始看画面，点右上角「启动ok-sp助手」'
-    return ''
+    """开着却没在看画面时，写明在等什么、怎么继续。"""
+    from src.start_queue import due
+    executor = task.executor
+    if not (getattr(task, 'live_assist', False) and task.enabled and executor.paused):
+        return ''
+    if not executor.connected():
+        return '等游戏打开，连上就开始' if due(executor) else f'已暂停，打开游戏后点「{resume_label()}」'
+    return f'{"还没开始" if due(executor) else "已暂停"}，点「{resume_label()}」'
 
 
 def _install_assists():
     """两个界面的列表和详情共用同一个开关入口。恢复配置和刷新页面时不会调用它。"""
+    from ok.ui.qt.shell import run_bar
     from ok.ui.qt.tasks import tasks_page as base
-    from src.start_queue import start_watching
+    from src.start_queue import live_on, note_begin, start_watching
 
-    switch = base.set_trigger_enabled
+    base.communicate.executor_paused.connect(note_begin)
+    switch, compute = base.set_trigger_enabled, run_bar.compute_run_state
     refresh_row, refresh_detail = base.TaskRow.refresh, base.TaskDetail.refresh
     init, dispose = base.TasksPage.__init__, base.TasksPage.dispose
 
@@ -228,6 +241,21 @@ def _install_assists():
 
         # 和 OK 一样在线程里启用，等互斥的辅助关掉再看画面。
         threading.Thread(target=enable, name='TaskEnable', daemon=True).start()
+
+    def run_state(executor, *args, **kwargs):
+        """右上角的按钮写清楚点了会做什么。没连上游戏时仍是启动游戏。"""
+        state = compute(executor, *args, **kwargs)
+        current = executor.current_task
+        if state.button == 'pause' and state.task is None and not executor.connected() and (
+                current in executor.onetime_tasks and current.enabled):
+            # 任务正在打开游戏。框架这时只报「游戏窗口已断开」，换成照常显示任务名和用时。
+            state.task, state.message = current, ''
+        if live_on(executor) and state.task is None:
+            if state.button == 'pause':
+                state.button_text = '暂停辅助'
+            elif state.button in ('start', 'disabled') and executor.connected():
+                state.button_text = resume_label()
+        return state
 
     def row_status(row):
         refresh_row(row)
@@ -256,7 +284,7 @@ def _install_assists():
         base.communicate.executor_paused.disconnect(page._on_task_event)
         dispose(page)
 
-    base.set_trigger_enabled = set_enabled
+    base.set_trigger_enabled, run_bar.compute_run_state = set_enabled, run_state
     base.TaskRow.refresh, base.TaskDetail.refresh = row_status, detail_status
     base.TasksPage.__init__, base.TasksPage.dispose = build, close
 

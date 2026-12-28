@@ -390,7 +390,7 @@ class ProgramTests(Case):
 
 
     def test_attack_follows_the_control_mode_of_the_game(self):
-        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，长按普攻才一直按住。"""
+        """简化模式按住左键就会连招。经典模式按住只出重击：普攻一下一下点，蓄力才一直按住。"""
         self.found = axis.parse('队伍: 灰姑娘\n灰姑娘 普攻 1秒, 长按普攻 1秒'), ''
         from tests.test_axis_sender import Scheduled, Sim
         self.enterContext(patch.object(module, 'Sender', Scheduled))
@@ -471,7 +471,7 @@ class CombatTests(unittest.TestCase):
         self.assertEqual([v for k, v in info.history if k == '上次操作意图'], ['左键普攻'])  # 按住的键只记第一次
 
     def test_held_keys_stay_down_between_slow_frames(self):
-        """4K 时两眼相隔约 0.16 秒。蓄力和长按技能中途松开就白按了。"""
+        """4K 时两眼相隔约 0.16 秒。蓄力和技能长按中途松开就白按了。"""
         for move, key in (('charge', 'left'), ('hold_skill', 'e')):
             sim, result, _ = self.play('12A', [move]*8+['idle']*3, apart=4)
             self.assertIsInstance(result, str)
@@ -553,6 +553,34 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(axis_overlay.avatar('雾宁').toImage().pixelColor(0, 0).red(), 255)
         with self.assertRaisesRegex(axis.AxisError, '重复'):
             axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
+
+    def test_tile_names_fit_the_editor_and_the_small_strip(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        found = axis.parse('队伍: 灰姑娘\n1 奇袭, 长按技能 9.99秒, 长按普攻 1秒, 普攻到充满')
+
+        class Painter(QPainter):
+            def drawText(painter, box, flags, words):
+                shown = painter.transform().mapRect(QRectF(box))
+                if shown.top() > size/2:
+                    labels.append(words)
+                    self.assertLessEqual(painter.fontMetrics().horizontalAdvance(words), box.width()+1, words)
+                    self.assertGreaterEqual(shown.left(), 0, words)
+                    self.assertLessEqual(shown.right(), size, words)
+                return super().drawText(box, flags, words)
+
+        for size in (68, 80*axis_overlay.SMALL):
+            labels = []
+            image = QImage(74, 74, QImage.Format_ARGB32)
+            with Painter(image) as painter:
+                for step in found.loop:
+                    axis_overlay.paint_tile(painter, QRectF(0, 0, size, size), step, 1, found.team)
+            self.assertEqual(labels, ['奇袭技', '技能长按9.99秒', '蓄力1秒', '普攻到充满'])
+        app.processEvents()
 
     def test_only_the_current_note_is_drawn_below_the_strip(self):
         import os
