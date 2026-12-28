@@ -320,6 +320,22 @@ class TakeOverTests(unittest.TestCase):
                 self.assertEqual(fight.yields, 1)
                 self.assertFalse(fight.down)
 
+    def test_shift_still_defends_while_the_last_step_is_ending(self):
+        """原始输入线程正在判断 Shift 时，发送线程走完了启动的最后一格。"""
+        for kind in ('attack', 'dodge'):
+            with self.subTest(kind=kind):
+                steps, states = [axis.make(kind)], []
+
+                class Track:
+                    step = property(lambda _: steps.pop() if steps else None)  # 第二次再读已经没有下一格
+
+                hands = axis_keys.Hands(Track(), states.append)
+                hands.feed(item('shift'), 1.)
+                hands.feed(item('shift', False), 1.1)
+                # 轮到闪避格时这一下算在轴里，松开已经在轴外，不会多报一次。
+                self.assertEqual(states, [True, False] if kind == 'attack' else [])
+                self.assertFalse(hands.defending)
+
     def test_turning_the_mouse_still_takes_over_while_defending(self):
         hands = axis_keys.Hands()
         hands.feed(item('shift'), 1.)
