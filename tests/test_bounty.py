@@ -211,7 +211,7 @@ class Game:
         self.poster = lambda name: name     # 点开的海报上把名字读成了什么
         self.eyed = self.gap = 0.   # 上次看 F10 的时刻，两次之间最长隔了几秒
         self.closer = False         # 人比最近的思维图钉离目标还近
-        self.below = 'board'        # 关掉悬赏令后露出告示板还是地图
+        self.below = 'board'        # 关掉悬赏令后露出的页面
         self.rated = 0              # 站着核对过几次转角，走一段路用掉
 
     # ---- 画面 ----
@@ -488,6 +488,101 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(game.log, ['bounty_board', 'bounty_back', 'bounty_poster', 'bounty_accept', 'bounty_case'])
         self.assertEqual(game.board[1].name, '银刃')
 
+    def test_go_to_board_again_after_closing_a_poster(self):
+        for page, path in (('case', []), ('world', ['esc', 'bounty_next', 'bounty_case']),
+                           ('menu', ['bounty_next', 'bounty_case']), ('second', ['bounty_case'])):
+            with self.subTest(page):
+                game = Game(['哈曼特', '银刃'])
+                game.page, game.below = 'case', page
+
+                def board(point):
+                    if game.log.count('bounty_board') == 1:
+                        game.on_poster(ui.POSTERS[1])
+                    else:
+                        Game.on_board(game, point)
+
+                game.on_board = board
+                self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+                self.assertEqual(game.log, ['bounty_board', 'bounty_back', *path, 'bounty_board', 'bounty_travel',
+                                            'w', 'w', 'f', 'bounty_poster', 'bounty_accept', 'bounty_case'])
+
+    def test_board_attempts_include_a_lost_click_and_stop_on_the_last_page(self):
+        for page, title in (('case', ui.CASE), ('world', '大世界'), ('menu', '主菜单'), ('second', bounty.SECOND)):
+            with self.subTest(page):
+                game = Game(['哈曼特'], lost={'bounty_board'})
+                game.page, game.below = 'case', page
+                game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+                with self.assertRaisesRegex(RuntimeError, f'3 次.*停在{title}，请手动') as caught:
+                    self.play(game, bounty.BountyRun.take)
+                cause = known_cause(str(caught.exception))
+                self.assertEqual(cause.kind, Kind.STOPPED)
+                self.assertIn(title, cause.reason)
+                self.assertIn('在万事公契栏接一个悬赏', cause.action)
+                self.assertEqual((game.log.count('bounty_board'), game.log.count('bounty_back')), (3, 2))
+                self.assertEqual((game.log[-1], game.page), ('bounty_back', page))
+                self.assertNotIn('bounty_accept', game.log)
+
+    def test_board_button_that_never_responds_is_clicked_only_three_times(self):
+        game = Game()
+        game.page = 'case'
+        game.on_board = lambda _: None
+        with self.assertRaisesRegex(RuntimeError, '3 次.*停在悬赏缉录，请手动'):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'] * 3)
+
+    def test_each_attempt_uses_the_latest_button_on_the_empty_case(self):
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'case'
+        points = [(961, 569), (963, 571), (960, 570)]
+        readers = game.readers()
+        game.readers = lambda: dict(readers, vacant=lambda f, t: points[game.log.count('bounty_board')])
+
+        def board(point):
+            attempt = game.log.count('bounty_board')
+            self.assertEqual(point, points[attempt-1])
+            if attempt == 2:  # 第一次没反应，第二次弹出悬赏令，第三次才到告示板
+                game.on_poster(ui.POSTERS[0])
+            elif attempt == 3:
+                game.page = 'board'
+
+        game.on_board = board
+        self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:4], ['bounty_board', 'bounty_board', 'bounty_back', 'bounty_board'])
+
+    def test_board_button_alone_on_an_unknown_page_is_not_clicked_again(self):
+        game = Game()
+        game.page = 'case'
+        game.on_board = lambda _: setattr(game, 'page', 'login')
+        readers = game.readers()
+        game.readers = lambda: dict(readers, vacant=lambda f, t: (961, 569))
+        with self.assertRaises(RuntimeError):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'])
+
+    def test_a_lost_close_is_retried_before_using_the_map_behind_the_poster(self):
+        game = Game(['哈曼特'], lost={'bounty_back'})
+        game.page, game.below = 'case', 'map'
+        game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+        readers = game.readers()
+
+        def button(frame, task, name):
+            if game.page == 'poster' and name == ui.TRAVEL:
+                return (1621, 988)
+            return readers['button'](frame, task, name)
+
+        game.readers = lambda: dict(readers, button=button)
+        self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:4], ['bounty_board', 'bounty_back', 'bounty_back', 'bounty_travel'])
+
+    def test_unknown_page_after_closing_gets_no_more_clicks(self):
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'login'
+        game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+        with self.assertRaisesRegex(RuntimeError, '悬赏令.*请手动') as caught:
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(known_cause(str(caught.exception)).kind, Kind.UNRECOGNIZED)
+        self.assertEqual(game.log, ['bounty_board', 'bounty_back'])
+
     def test_a_poster_over_the_map_is_closed_and_the_trip_goes_on(self):
         for start in ('case', 'poster'):
             with self.subTest(start=start):
@@ -526,6 +621,16 @@ class FlowTests(unittest.TestCase):
         self.play(game, bounty.BountyRun.leave)
         self.assertEqual(game.log, ['bounty_back', 'esc'])
         self.assertEqual(game.page, 'world')
+
+    def test_leaving_a_poster_does_not_start_a_new_board_trip(self):
+        for page, escapes in (('case', 2), ('second', 1), ('menu', 0), ('world', 0)):
+            with self.subTest(page):
+                game = Game(['哈曼特'])
+                game.on_poster(ui.POSTERS[0])
+                game.below = page
+                self.play(game, bounty.BountyRun.leave)
+                self.assertEqual(game.log, ['bounty_back'] + ['esc'] * escapes)
+                self.assertIn(game.page, ('world', 'menu'))
 
     def test_goes_back_to_the_world_before_the_settings_check(self):
         for page in ('panel', 'case', 'board', 'second'):
