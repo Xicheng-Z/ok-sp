@@ -82,12 +82,17 @@ class Sender:
 
     def fill(self, seen, simple, clicked, lag=0.):
         with self.wake:
-            self.check()
-            now = self.now()
+            with self.lock:
+                self.check()
+                now = self.now()
+                keys = tuple(self.keys)
+            if self.play.tapping and 'left' not in keys:
+                # 保护计时器已松键，新帧比发送线程先到，按暂停的规则记完这一下。
+                self.play.pause(now)
             events = self.play.plan(seen, now, simple, lag)
             # 点按还没结束时保留原定松键时刻。持续按住的键每帧都要重新确认。
             keep = {e.key for e in events if e.at == now}
-            for key in tuple(self.keys):
+            for key in keys:
                 if key == 'left' and (clicked or self.play.track.step.taps and not self.play.tapping):
                     events.insert(0, Event(now, key, False, self.play.track.n))
                     continue
@@ -98,8 +103,11 @@ class Sender:
                     events.insert(0, up)
                 else:
                     events.insert(0, Event(now, key, False, self.play.track.n))
-            self.queue = deque(sorted(events, key=lambda e: e.at))
+            queue = deque(sorted(events, key=lambda e: e.at))
             with self.lock:
+                if keys and not self.until:  # 排键期间已经松手，不能给这份计划续期
+                    return []
+                self.queue = queue
                 self.until = now+.5
                 self.renew = now+HELD
             self.wake.notify()
@@ -134,7 +142,10 @@ class Sender:
                     self.error = error
             self.until = 0.
             self.timer = None
+            held_left = 'left' in self.keys
             self._release()
+            if held_left:
+                self.late_release = self.now()
 
     def _arm(self, seconds):
         self.timer = self.timer_factory(seconds, self._expire)
@@ -221,7 +232,8 @@ class Sender:
                     # 按下和松开之间、松开和下一次按下之间都留足原来的间隔。旧计划不续期。
                     self.play.started += delay
                     self.queue = deque(Event(e.at+delay, e.key, e.down, e.n) for e in self.queue)
-        if self.until and sent:
+        # 按下返回前计时器可能已经松键。计次普攻仍要记下这一下，暂停后才不会重按。
+        if sent and (self.until or event.key == 'left' and step.taps):
             self.play.reached(event)
         return 0.
 

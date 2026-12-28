@@ -253,6 +253,56 @@ class ClockTests(unittest.TestCase):
         self.frame(1.8)
         self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, 1.16, 1.42, 1.68])
 
+    def test_watchdog_release_then_fill_before_step(self):
+        self.begin('1 普攻 3下 0.3秒, 等待 1秒')
+        self.frame(0)
+        self.sender.alarm.cancel()  # 发送线程没醒，只有保护计时器能松键
+        self.sim.advance(.45)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left')])
+        for t in range(46, 68, 3):
+            self.frame(t/100)
+        self.assertEqual(self.sim.events[2:], [(.5, 'down', 'left'), (.55, 'up', 'left'),
+                                             (.6, 'down', 'left'), (.65, 'up', 'left')])
+        self.assertEqual(self.play.hits, 3)
+        self.assertFalse(self.play.tapping)
+
+    def test_watchdog_during_plan_does_not_renew_the_old_press(self):
+        self.begin('1 普攻 2下 0.2秒, 等待 1秒')
+        self.frame(0)
+        self.sender.alarm.cancel()
+        plan = self.play.plan
+
+        def slow(*args):
+            events = plan(*args)
+            self.sim.advance(.45)
+            return events
+
+        self.sim.advance(.44)
+        with patch.object(self.play, 'plan', slow):
+            self.assertEqual(self.sender.fill(Seen(1), False, False), [])
+        self.assertFalse(self.sender.live())
+        self.frame(.46)
+        self.sim.advance(.58)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left'),
+                                          (.5, 'down', 'left'), (.55, 'up', 'left')])
+
+    def test_watchdog_before_press_returns_counts_the_tap_once(self):
+        self.begin('1 普攻 2下 0.2秒, 等待 1秒')
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.advance(.45)
+
+        with patch.object(self.sim, 'press', slow):
+            self.frame(0)
+        self.assertFalse(self.sim.down)
+        self.assertEqual(self.play.hits, 1)
+        self.frame(.46)
+        self.sim.advance(.8)
+        self.assertEqual(self.sender.attacks, 2)
+        self.assertFalse(self.sim.down)
+
     def test_late_counted_press_or_release_moves_the_following_steps(self):
         order = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 0.04秒, 长按普攻 0.06秒, 等待 1秒')
         for late in (.03, .08, .2):
