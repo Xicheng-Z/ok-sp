@@ -19,6 +19,8 @@ ES_POLICY = '上游新策略 E_s'
 HIGHSCORE_POLICY = '高分稳过'
 POLICIES = (CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY, LOCAL_POLICY)
 
+KULATI_FLUSH = {'同心拉格', '金月之冠', '长风之冠', '亲与爱', '血亲之冠', '饱和集'}
+KULATI_EARLY = KULATI_FLUSH | {'加冕', '双射之冠', '特权', '最后一战', '苦修', '节俭', '穷途之冠', '同谋', '储君之冠'}
 
 
 def convert(card):
@@ -44,6 +46,11 @@ def check_action(action, idx, size, discards):
         raise ValueError('红藤策略返回了无效动作，未选牌')
 
 
+def _remaining_suits(cards, st):
+    counts = Counter(c[1] for c in strategy.unseen(cards, st))
+    return {suit: counts[code] for suit, code in SUIT.items()}
+
+
 def _high_target(known, st, need):
     """无已核实知情者且目标较高时，优先兑现强牌，保留有成型机会的余牌。"""
     plays, disc = st['plays'], st['disc']
@@ -61,9 +68,13 @@ def _high_target(known, st, need):
     if best['牌型'] in st['levels']:
         threshold = max(threshold, min(420, .70*need/plays))
     if disc and (plays == 1 or best['分数'] < threshold):
-        spent = Counter(c[1] for c in set(st['seen']) - set(cards))
-        seen = {suit: spent[code] for suit, code in SUIT.items()}
-        keep = _draw_keep(known, ranks, [i-1 for i in advise.scoring_slots(best)], seen=seen)
+        counted = [i-1 for i in advise.scoring_slots(best)]
+        if st['no_face'] or st.get('copies'):
+            keep = _draw_keep(known, ranks, counted, remaining=_remaining_suits(cards, st))
+        else:
+            spent = Counter(c[1] for c in set(st['seen']) - set(cards))
+            seen = {suit: spent[code] for suit, code in SUIT.items()}
+            keep = _draw_keep(known, ranks, counted, seen=seen)
         drop = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
         if drop:
             return 'discard', [i+1 for i in drop], best
@@ -104,9 +115,6 @@ class Strategy:
         pile = self.pile
         if pile is None:
             pile = max(0, (40 if self.role == 3 else 52) - len(self.seen) - len(cards))
-        if needed is None and pile:
-            self.decision_trace = {'path': 'legacy_no_score'}
-            return choose(cards, discards, plays, needed, levels)
         # 灰纹牌始终留在原位，不参与计分或补牌。
         # 牌面可以重复（#196），每个位置是一张实体牌；同一张牌被读两次由画面层按牌位拦截。
         visible = [i for i,c in enumerate(cards) if c != MASKED]
@@ -122,6 +130,10 @@ class Strategy:
         if self.role == 6:
             st['suits'] = 'MF'
             st['copies'] = 2
+        if needed is None and pile:
+            self.decision_trace = {'path': 'legacy_no_score'}
+            remaining = _remaining_suits(list(map(convert, known)), st) if self.role in (3, 6) else None
+            return choose(cards, discards, plays, needed, levels, remaining=remaining)
         if plays + discards > 0:
             sizes = max(len(cards), self.hand_limit or 0), plays, discards
             if self.round_shape is not None:
@@ -131,7 +143,7 @@ class Strategy:
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
         # 更高分牌型。只用完整识别的可见牌，灰纹牌不参与。
-        # 有遮蔽牌时，以及对 3 号、6 号对手，E_s 照旧交给原版策略。
+        # 有遮蔽牌时，以及对劳伦、库拉蒂时，E_s 交给上游经典策略。
         es = self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6)
         classic = not es and self.policy in (CLASSIC_POLICY, ES_POLICY)
         if not pile:
@@ -315,6 +327,8 @@ class Strategy:
     def prefer(self, offers):
         rnd, total = self._shop_rounds()
         last = rnd is not None and rnd == total - 1
+        kulati = (self.role == 6 and self.policy in (ES_POLICY, HIGHSCORE_POLICY)
+                  and self.refresh_rounds()[1] == 14)
         # 红蔷薇沿用原来的牌型优先级，其他对手末店直接比较核实过的商品分值。
         by_value = last and self.role != 1
         if rnd and not last:
@@ -337,6 +351,10 @@ class Strategy:
                     fallback.append(offer)
                 continue
             weight, rec = rated
+            # 库拉蒂只有两种花色。前十二店给同族、成长和强化知情者留位置和线索。
+            if kulati and not last and offer.name not in KULATI_EARLY:
+                if not rec or not {'blue', 'red', 'joy'} & rec.keys():
+                    continue
             if bool(rec) != (offer.category == 'white'):
                 continue
             if not rec and market.LAGER[offer.name] != (offer.kind, *offer.delta):
@@ -344,6 +362,8 @@ class Strategy:
             if market.affordable(weight, offer.price, offer.clues, rec, offer.owned is not None, last=last):
                 rows.append((weight, offer.name, offer))
         if rows:
+            if kulati:
+                rows = [row for row in rows if row[1] in KULATI_FLUSH] or rows
             main = [] if by_value else market.select_lagers({'played': self.played}, rows)
             return max(main or rows, key=lambda row: row[0])[2]
         return fallback[0] if fallback else None
