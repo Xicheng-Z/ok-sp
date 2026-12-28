@@ -10,6 +10,7 @@ from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import (
     combat,
@@ -220,6 +221,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     missing_since = None
     support = None  # 支援技的顺序整局接着轮
     changed = monotonic()
+    loader = Loading(task, monotonic)
     reported_wait = None
     diagnostic_key = None
     last_diagnostic = ''
@@ -278,6 +280,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
         return char_recog
 
     team = hotel_team.Team(task, get_char_recog)
+
+    def entry_action(frame, hit):
+        action = hotel_entry.entry_action(frame, task, hit, level)
+        if not registered and action and action[0].startswith('登记入住难度') and team.needs_change(frame):
+            point = hotel_entry.lineup_point(frame, task)
+            if point:
+                return hotel_entry.NO_TEAM + action[0].removeprefix('登记入住难度'), point
+        return action
 
     def diagnose(stage, raw, *, detail='', tier=None):
         nonlocal diagnostic_key, last_diagnostic
@@ -370,6 +380,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         elif action:
             native.click_client('hotel_'+action[0], action[1], guard)
             pause = None
+            loader.reset()
             now = monotonic()
             if saving:
                 decision = door_wait.click(now, action, 'saved')
@@ -489,6 +500,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
             team.read_bar(frame)  # 未知队伍也要在首次刷新前补认，避免按灰姑娘误花券。
             if cards[0] == '刷新催化剂':
                 cards = reader(frame, task)  # 同一画面用补认后的队伍重算，仍走原刷新核验。
+                if cards and cards[0] == '刷新催化剂' and not team.verified_lead():
+                    ref = hotel_refresh.refresh_button(frame, task, '催化剂')
+                    if ref is not None and ref[2] > 0:
+                        task._hotel_refresh_page_blocked = True
+                        task.info_set('旅馆选卡策略', '主控未核实，本页不主动付费刷新，直接选牌')
+                        cards = reader(frame, task)
+                        if cards and cards[0] == '刷新催化剂':
+                            return None
         if cards and (cards[0].startswith(('选择', '刷新')) or cards[0] in run.sent):  # 确认过还停在选中的样子，是 F 没被收到
             return cards
         # 若连弹/重进后直接落在已选中但未确认的免费卡页，核实免费无弹窗 F 确认后直接推进。
@@ -667,6 +686,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def leave(message):
         nonlocal leaving, leave_deadline, leave_clicked, leave_clicks, outside_frames
+        loader.reset()
         leaving, leave_clicked, leave_clicks, outside_frames = message, monotonic(), 1, 0
         leave_deadline = leave_clicked + LOAD_SECONDS
         task.info_set('旅馆复核', '等待返回旅馆或大世界')
@@ -764,7 +784,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             register_stuck_frames = 0
             if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
                 return hotel_free.CLOSE_WEEKLY
-            action = hotel_entry.entry_action(frame, task, hit, level)
+            action = entry_action(frame, hit)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
                 return RESUME
@@ -1013,6 +1033,19 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 show_handoff(waiting=True)
         last_corner, corner = corner, None
         frame, hit = sample()
+        if loader.wait(loading_percent(frame, task)):
+            previous = run.candidate = room_tier = last_tier_room = missing_since = None
+            outside_frames = cleared_frames = register_stuck_frames = 0
+            continue
+        if loader.delay:
+            changed += loader.delay
+            if leaving:
+                leave_deadline += loader.delay
+            elif speedrun_state:
+                speedrun_deadline += loader.delay
+            elif door_wait.phase in ('saved', 'renew_sent'):
+                door_wait.deadline += loader.delay
+                door_wait.button = None  # 见过加载就不再补点保留进度或续订
         taken = monotonic()
         if refresh_waiting is not None and refresh_waiting[3] > 0:
             # 必须在任何页面、战斗、寻路或选牌动作之前处理悬而未决的付费刷新。
@@ -1049,6 +1082,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         last_tier_room = raw if expected and tier == expected else None
         before = run.room
         if door_wait.observe(raw, battle):
+            loader.reset()
             turns, last_corner = 0, None
             room = run.room
             walked_in = bool(before)
@@ -1102,7 +1136,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if monotonic() > leave_deadline:
                 return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')
             again = hotel_special.abort_summary_exit(frame, task) or hotel_special.summary_exit(frame, task)
-            if again and leave_clicks < 3 and monotonic()-leave_clicked >= 3.:
+            if again and not loader.spent and leave_clicks < 3 and monotonic()-leave_clicked >= 3.:
                 native.click_client('hotel_'+again[0], again[1], guard)
                 leave_clicks, leave_clicked = leave_clicks+1, monotonic()
             task.sleep(.18)
@@ -1150,6 +1184,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 label, point = decision.action
                 native.click_client('hotel_'+label, point, guard)
                 door_wait.last_action = monotonic()
+                if door_wait.phase == 'renew_sent' and not door_wait.retries:
+                    loader.reset()
             if decision.resume:
                 walked_in = False
                 door_kind = previous = last_problem = None
@@ -1370,7 +1406,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             reported_wait = changed
             task.info_set('旅馆复核', f'等待「{label}」后的画面变化' if repeated else f'等待再次确认「{label}」')
         if repeated and not next_group and (
-                (not retryable and not register_retry)
+                loader.spent or (not retryable and not register_retry)
                 or retries.get(label, 0) >= retry_limit
                 or monotonic() - last_sent[label] < retry_cooldown):
             previous = None
@@ -1665,7 +1701,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if ((registering or arranging or renewing or label in _ENTRY_JITTER_LABELS)
                         and getattr(native, 'point', None) is not None):
                     fresh, matches = sample()
-                    latest_entry = hotel_entry.entry_action(fresh, task, matches)
+                    latest_entry = entry_action(fresh, matches)
                     if not latest_entry or latest_entry[0] != label:
                         raise _ChangedBeforeClick
                     if registration and kept is not None and hotel_entry.page_level(fresh, task) != level:
@@ -1677,7 +1713,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                                  or any(abs(x - y) > 8 for x, y in zip(latest_entry[1], target)))):
                         raise _ChangedBeforeClick
                     guard()
-                if roster_submitting and getattr(native, 'point', None) is not None:
+                if (roster_submitting or label == '清空编队' and team.chosen) and getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     fresh_dec = hotel_roster.roster_action(fresh, task, recognizer=get_char_recog())
                     if not fresh_dec or fresh_dec.action != action:
@@ -1845,4 +1881,5 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.info_set('旅馆重试', detail)
             else:
                 changed = last_sent[label]
+                loader.reset()
         task.sleep(.12 if move else .20)

@@ -24,7 +24,8 @@ class HotelTask(CombatTask):
         self.name = '希尔伯特旅馆（实验）'
         self.description = '实验功能。从大世界任何地方开始，支持循环刷取、四层速刷与可选宝箱领奖。按住 F10 停止。'
         self.instructions = ('实验功能，宝箱领奖与四层速刷默认关闭。在大世界任何地方都能启动，停在别的页面会先退出来；请别停在选人页启动，避免登记到错误难度。'
-                             '「旅馆自动选人」默认关闭，开启后所选难度还没配队时自动选：主控灰姑娘，再配击破、生存、辅助各一名，先看练度再看优先级；配过的队伍不改。'
+                             '「旅馆自动选人」默认关闭。开启后按主 C 配击破、生存、辅助各一名，先看练度再看搭配。'
+                             '跟随队伍时保留已有队伍，新队用灰姑娘。填了「旅馆目标阵容」就以第一位为主控。'
                              '按设置选择层级和难度，优先走战斗门，并按三档选牌策略（伤害 / 平衡 / 保守）与重塑/熔铸/跨卡联动自动选择催化剂、礼宾卡、随机事件和免费纪念品（伤害档纪念品：伤害 > 给/刷礼宾卡 > 钱；商店优先买纪念品与礼宾卡）。'
                              '补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
@@ -65,7 +66,8 @@ class HotelTask(CombatTask):
             hotel_roster.CFG_LINEUP, hotel_roster.CFG_AUTO_REGISTER, hotel_policy.TRACK, hotel_policy.WISHLIST)
             if key in descriptions}
         task_settings.arrange(
-            self, [hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER, hotel_policy.MODE],
+            self, [hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER,
+                   hotel_roster.CFG_LEAD, hotel_policy.MODE],
             [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
              hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP,
@@ -74,7 +76,7 @@ class HotelTask(CombatTask):
              hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
-                hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
+                hotel_roster.CFG_AUTO_ROSTER: '默认关闭。开启后按主 C 配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
                 CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
@@ -96,6 +98,8 @@ class HotelTask(CombatTask):
                 **combat.TIPS, **moved,
                 hotel_difficulty.LEVEL: '停在某个层级的登记页或房间里启动时，就打那个层级。',
                 hotel_difficulty.MODE: '最高-X 最低降到难度 I。',
+                hotel_roster.CFG_LEAD: '开启自动选人后，选人页会按指定的主 C 重新配队。找不到时保留原队。'
+                                       '关闭自动选人时按实际主控选牌，认不出才用指定的人。旅馆目标阵容优先。',
                 hotel_policy.MODE: (
                     '伤害：催化剂先凑重塑(单卡Lv.3→T2)和熔铸(双T2→T3)，主控满 3 槽后优先升级/熔铸/协战；'
                     '礼宾卡优先伤害加成、暴击、攻击与专属输出；'

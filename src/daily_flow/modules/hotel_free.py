@@ -70,6 +70,16 @@ def can_close(frame, task, kind):
     return _button(frame) == 'back' and _text(frame, task, HEADER) == '积分兑换'
 
 
+def back_page(frame, task):
+    """能从右上角退回的旅馆页面。登记和续订都只认返回箭头，保留原来的进度。"""
+    if _button(frame) == 'back':
+        return hotel_entry.page_level(frame, task)
+    if can_close(frame, task, WEEKLY):  # 弹窗后面也能读到大厅的字
+        return '每周报酬'
+    if is_lobby(frame, task):
+        return hotel_entry.HOTEL
+
+
 def page(frame, task, kind):
     if not can_close(frame, task, kind):
         return False

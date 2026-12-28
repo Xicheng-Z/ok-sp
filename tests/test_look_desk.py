@@ -240,6 +240,21 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    def test_daily_hotel_lead_is_the_same_setting(self):
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
+        for keys in (tile.keys, tile.every):
+            self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+        board.open(tile)
+        field = next(f for f in self.desk.sheet.fields if f.key == '主 C')
+        field.control.picked.emit(field.choices.index('侦探'))
+        self.assertEqual(self.hotel.config['主 C'], '侦探')
+        self.desk.close_sheet(True)
+        self.pick(self.hotel)
+        clock.settle()
+        keys = [f.key for f in self.desk.cards.body.fields]
+        self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+
     def test_daily_training_goal_in_quick_and_full_settings(self):
         from src.daily_flow import consumption_plan as cp
         from src.look import desk

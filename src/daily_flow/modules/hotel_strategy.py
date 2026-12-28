@@ -41,7 +41,11 @@ CFG_AUTO_REFRESH = '自动刷新三选一'
 LEGACY_AUTO_REFRESH = '自动使用免费刷新'
 _PICKED_BONUSES = (2.0, 1.0, 0.5)
 _HIGH_RISK_CURIOS = frozenset(('金枝之剪', '藏匿的尖刺'))
-_PROTECT_NOTES = ('可重塑↑', '熔铸:', '绑定:', '联动:', '配礼宾', '配炼金药', '配双重灼烧', '配强运纸牌', '配噩梦侵蚀', '配加护勋章', '配幸运吊坠')
+_PROTECT_NOTES = (
+    '可重塑↑', '熔铸:', '绑定:', '联动:', '配礼宾', '配炼金药', '配双重灼烧',
+    '配强运纸牌', '配噩梦侵蚀', '配加护勋章', '配幸运吊坠',
+    '配训练的基础', '配异常药剂测试', '配饮鸩之鞭',
+)
 _PROTECT_CURIOS = frozenset(('秘密雪克杯', '警用餐盒'))
 LEAD_CATALYST_SLOTS = 3
 
@@ -111,10 +115,11 @@ def build_profile(
             has_healer = True
         if info.role in ('support', 'breaker'):
             has_support = True
-        w = 3.0 if slug == active else 1.0
-        for tag in info.hotel_tags:
+        is_lead = slug == active
+        w = 3.0 if is_lead else 1.0
+        for tag in info.hotel_card_tags(is_lead):
             tag_weights[tag] = tag_weights.get(tag, 0.0) + w
-        if slug == active:
+        if is_lead:
             active_element = info.element
             active_style = info.combat_style
 

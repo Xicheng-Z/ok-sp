@@ -21,7 +21,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow import click_policy
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
-from src.daily_flow.player_input import take_f10
+from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -278,8 +278,8 @@ def refresh_binding(capture):
 
 def _check_f10():
     from ok import og
-    tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
-    if tapped or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    if stopped_by_f10(task) or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
         raise hard_stop('按下 F10，停止本次前台操作')
 
 

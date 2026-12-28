@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import itertools
 import json
 from pathlib import Path
@@ -1301,6 +1302,35 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
 
+    def test_slow_load_on_entry_and_checkout(self):
+        special = hotel.hotel_special
+        wait = [scene('loading')]*200  # 每组 5 帧，共 100 秒
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('todo_card'), *wait, scene('wagon'), *wait, scene('paid')])
+            self.assertEqual(actions, ['hotel_点击希尔伯特旅馆卡片', 'f'])
+            receipt = hotel.HotelRound()
+            _, actions = self.simulate([scene('end'), *wait, scene('register')], receipt=receipt)
+            self.assertTrue(receipt.left)
+            self.assertEqual(actions, ['hotel_退出退房结算'])
+
+    def test_loading_then_the_same_page_never_retries(self):
+        special = hotel.hotel_special
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            for page, action in (('todo_card', 'hotel_点击希尔伯特旅馆卡片'), ('wagon', 'f'),
+                                 ('register', 'hotel_登记入住难度I'), ('end', 'hotel_退出退房结算')):
+                with self.subTest(page=page):
+                    _, actions = self.simulate([*[scene(page)]*2, *[scene('loading')]*20, *[scene(page)]*15])
+                    self.assertEqual(actions, [action])
+
+    def test_reentry_waits_separately_for_save_and_renewal(self):
+        wait = [scene('loading')]*950
+        with patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None):
+            _, actions = self.reenter([scene('pause')]*4 + wait + [scene('pause')]*4 +
+                                      [scene('renew')]*4 + wait + [scene('renew')]*4)
+        self.assertEqual(actions, ['w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'w'])
+
     def test_checkout_after_boss_only_once_then_stop(self):
         special = hotel.hotel_special
         def decide(frame,task):
@@ -2115,7 +2145,7 @@ class HotelFlowTests(unittest.TestCase):
                 decision = hotel.hotel_strategy.should_refresh(
                     kind, names, t._hotel_team, free_left=info[1],
                     cost=info[0], tickets=coins, preferred_track='通用')
-                if decision.should_refresh:
+                if decision.should_refresh and not getattr(t, '_hotel_refresh_page_blocked', False):
                     return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
                 choice = hotel.hotel_strategy.choose_card_index(kind, names, t._hotel_team)
                 return '选择' + kind, hotel.hotel_cards.CARD_CENTERS[choice.index]
@@ -2132,7 +2162,13 @@ class HotelFlowTests(unittest.TestCase):
         journal = ActionJournal(Path(folder) / 'pending.json', Path(folder) / 'estate.txt')
         refresh_journal = journal.for_module('hotel_refresh')
         run = stop_outcome.Run.begin(journal)
+        recognized = hotel.hotel_team.TeamState('cinderella', ('cinderella', None, None, None),
+                                               'hotel_bar', .9, complete=False)
+        verify_team = nullcontext() if team_scoring else patch.object(
+            hotel.hotel_team.Team, 'read_bar', autospec=True,
+            side_effect=lambda team, frame: team.update(recognized))
         with (
+            verify_team,
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
@@ -2179,6 +2215,26 @@ class HotelFlowTests(unittest.TestCase):
         self.assertTrue(read_team.called)
         self.assertEqual(clicks, ['key:3'])
         self.assertIsNone(pending)
+
+    def test_unverified_lead_blocks_paid_but_not_free_catalyst_refresh(self):
+        names = ('变色钴', '萃取钴', '暗淡蓝')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        for cost in (20, 0):
+            with self.subTest(cost=cost):
+                def state(t, n_clicks, _c):
+                    if not n_clicks:
+                        return names, (cost, 3, 3), 200, 'refresh'
+                    return new_names, (cost, 2, 3), 200, 'stop'
+
+                with (patch.object(hotel.hotel_team.Team, 'entered_room'),
+                      patch.object(hotel.hotel_team.Team, 'read_bar')):
+                    _, clicks, pending, _, _ = self._run_refresh_case(state, team_scoring=True)
+                if cost:
+                    self.assertNotIn('hotel_刷新催化剂', clicks)
+                    self.assertTrue(any(click.startswith('key:') for click in clicks))
+                else:
+                    self.assertEqual(clicks, ['hotel_刷新催化剂'])
+                self.assertIsNone(pending)
 
     def test_refresh_before_click_rejects_count_or_balance_drift(self):
         old_names = ('斜长晶', '寒水方', '振钴华')

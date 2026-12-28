@@ -60,7 +60,8 @@ class Installs(Local):
         row, = records.load(self.path)
         digest = sha256((self.store.folder / (name+'.axis')).read_bytes()).hexdigest()
         self.assertEqual(row, records.Record('https://one.example', 'test-axis', 'SP-31', '1.2.0', 41,
-                                             'axis', 1, item.sha256, item.author, item.name, local_id, digest))
+                                             'axis', 1, item.sha256, item.author, item.name, local_id, digest,
+                                             (self.store.folder / (name+'.axis')).read_bytes().decode()))
         self.store.use(name)
         self.assertEqual(axis_local.selected(self.store), name)
 
@@ -282,7 +283,7 @@ class Installs(Local):
 
 
 @skipUnless(DESKTOP, '需要桌面框架')
-class Pages(Local):
+class PageCase(Local):
     def setUp(self):
         super().setUp()
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -329,6 +330,8 @@ class Pages(Local):
             self.app.sendEvent(widget, QKeyEvent(kind, key, Qt.NoModifier))
         self.app.processEvents()
 
+
+class Pages(PageCase):
     def test_new_look_by_code_scrolls_open_page_without_activating(self):
         from PySide6.QtCore import Qt
         self.store.save(replace(AXIS, name='常用队'))

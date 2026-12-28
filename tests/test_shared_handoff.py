@@ -222,6 +222,25 @@ class DailyHandoffTests(unittest.TestCase):
         self.assertEqual((cafe.rounds, cafe.balance, cafe.clicks.count('coffee_claim'), cafe.page), (1, 180, 1, 'world'))
         self.assertTrue(any('共享额度剩余 0，不足 20' in note for note in result[0].notes))
 
+    def test_slow_workshop_exit_still_starts_the_next_task(self):
+        cafe = Cafe()
+
+        def after_exit(page):
+            if page == 'world' and cafe.rounds:
+                cafe.page, cafe.ready = 'loading', cafe.now + 60
+
+        def progress(*_):
+            if cafe.page == 'loading':
+                if cafe.now < cafe.ready:
+                    return '65%'
+                cafe.page = 'world'
+
+        cafe.on_page = after_exit
+        with patch('src.daily_flow.modules.bounty.loading_percent', new=progress):
+            self.assert_handed_over(self.play(IDLE, cafe), ModuleStatus.COMPLETED)
+        self.assertEqual(cafe.clicks.count('activity_workshop_exit'), 1)
+        self.assertEqual(cafe.page, 'world')
+
     def test_a_used_up_cap_hands_over_but_a_stopped_round_does_not(self):
         # 并排对照（#449）：额度用完是正常结束，后面照常；整轮停手后不再启动追加任务和补领。
         for name, stopped, late in (('额度用完', False, False), ('日常已停手', True, False), ('额度用完后按了 F10', False, True)):

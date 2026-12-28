@@ -74,7 +74,7 @@ def first_screen():
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
-        'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '旅馆选牌策略'],
+        'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
         'GatherTask': ['起点巡逻点', '录一条新路线', '采集路线', '轮数', MAP_LOCK],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP, MAP_LOCK],
         'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE, MAP_LOCK],
@@ -742,6 +742,19 @@ class OffscreenFormTests(unittest.TestCase):
                 form.update_config()
                 self.assertEqual(self.visible(form), shown)
                 self.assertTrue(row.title_label.text().endswith('▸'))
+
+    def test_hotel_lead_on_first_screen(self):
+        task, form = self.form('HotelTask', {'旅馆自动选人': False})
+        keys = self.visible(form)
+        self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+        self.assertEqual(task.config['主 C'], '跟随队伍')
+        options = ['跟随队伍', '灰姑娘', '侦探', '阿芙', '雷可司', '边沁']
+        self.assertEqual(task.config_type['主 C']['options'], options)
+        combo = form.config_widget_by_key['主 C'].combo_box
+        for i, name in enumerate(options):
+            combo.setCurrentIndex(i)
+            self.assertEqual(task.config['主 C'], name)
+        self.assertEqual(self.form('HotelTask')[0].config['主 C'], '边沁')
 
     def test_hotel_offset_only_for_highest_minus(self):
         task, form = self.form('HotelTask')

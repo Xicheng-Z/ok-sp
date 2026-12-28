@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import median
 
-from src.daily_flow.axis import Axis, AxisError, EMPTY, KINDS, Step, check
+from src.daily_flow.axis import Axis, AxisError, EMPTY, KINDS, Step, check, official
 from src.daily_flow.axis_follow import DARK, REFUSED
 from src.daily_flow.axis_play import JOINED, LANDED, SETTLE, TAP, Play, Seen
 from src.daily_flow.axis_sender import Replay
@@ -66,7 +66,7 @@ class Recording:
             names = list(team or (EMPTY,)*size)
             if wheel:
                 for i, member in enumerate(wheel.members[:size]):
-                    if member:
+                    if member and official(names[i]) != zh_name(member):
                         names[i] = zh_name(member)
             team = tuple(names)
         seen = Seen(slot, skill=state['skill_ready'], skill_dark=state['skill_dim'],

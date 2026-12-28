@@ -344,11 +344,18 @@ class HotelCardsTests(unittest.TestCase):
         self.task.config = {hotel_cards.CFG_SMART_CARDS: True, policy.MODE: '伤害'}
         self.task._hotel_team = SimpleNamespace(
             active='cinderella', members=('cinderella', 'tinsley', 'cynthia-ii', 'firtho'), complete=True)
-        names = ('云母铀', '寒水方', '发烟硫')
+        names = ('云母铀', '南红石', '发烟硫')
         self.assertEqual(policy.candidates('催化剂', names, '伤害'), (1, 0, 2))
+        team = self.task._hotel_team
+        self.assertEqual(hotel_cards.choose_card_index('催化剂', names, team).matched_name, '发烟硫')
         with patch.object(hotel_cards, 'card_names', return_value=names):
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (1416, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 1416, '发烟硫'))
+            # 三档伤害比较全部三张，手动偏好协战后南红石分更高，应选择南红石。
+            self.task._hotel_preferred_tags = ('协战',)
+            choice = hotel_cards.choose_card_index('催化剂', names, team, preferred_tags=self.task._hotel_preferred_tags)
+            self.assertEqual(choice.matched_name, '南红石')
+            self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (960, 512)))
             self.task.config[policy.WISHLIST] = '云母铀'
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (506, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 506, '云母铀'))
