@@ -51,6 +51,8 @@ HOARD = '挥金如土'  # 这张礼宾卡按手里的入住招待券加伤害，
 QUIET_SECONDS = 12.  # 实测打完到出牌、两组牌之间最多隔 9 秒，再久就不会有别的页面了
 KEY_WAIT = 1.5  # 选牌页按键后实测 0.5 秒内就有变化，再久就是没收到
 FIGHT_WAIT = 10.  # 按过「开启战斗」后等这么久再重新找沙漏：战斗画面出来前左上角还写着要去开打，群友的电脑上最慢 4.8 秒
+GROUP_WAIT = 3.  # 确认过一组以后，又停在一张都没选的同类选牌页这么久，就是在等人选
+MAX_WAITED_GROUPS = 5  # 同一间房里这样再选的次数
 GLOW_WAIT = .8  # 按钮已经能确认、却看不清亮的是哪张牌时，等这么久就照样确认
 REGISTER_RETRY_WAIT = 6.0
 REGISTER_MAX_RETRIES = 2
@@ -206,6 +208,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     misses = 0
     confirming = None  # 刚按过 F 的那次「确认…」，页面还没变
     confirmed_buff = skipped_buff = None
+    skipped_at, waited_groups = 0., {}
     card_teleporting = card_left_todo = False
     wagon_entering = wagon_left_prompt = False
     entry_sent = set()
@@ -1124,7 +1127,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             go_on()
         # 一直没有进展就停。走向门的路上另有时限，走完重新计时。
         if decision.timeout:
-            if cards or (skipped_buff and not raw and not battle):
+            if cards or ((skipped_buff or run.pending_card) and not raw and not battle):
                 return stop('选牌页没有进展，已停止输入。')
             if shop_wait:
                 return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
@@ -1260,12 +1263,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
                       and '确认' + label[2:] in run.sent)
         if next_group and not run.new_buff_group(buff_kind, signature[3], confirmed_buff != buff_kind):
             if skipped_buff != buff_kind:
-                task.log_info(f'旅馆选牌：未确认是新一组{buff_kind}，暂不重复选择。')
+                groups = ['/'.join(names or ('没读到',)) for names in (*run.buff_groups.get(buff_kind, ()), signature[3])]
+                task.log_info(f'旅馆选牌：未确认是新一组{buff_kind}，暂不重复选择。{" → ".join(groups)}')
                 task.info_set('旅馆复核', f'等待确认是新一组{buff_kind}，暂不重复选牌')
-                skipped_buff = buff_kind
-            previous = None
-            task.sleep(.12)
-            continue
+                skipped_buff, skipped_at = buff_kind, monotonic()
+            # 选中的牌不会自己变回没选：牌名没读到或几组差不多时，一直停在没选的页面就是新的一组。
+            if (monotonic()-skipped_at < GROUP_WAIT
+                    or waited_groups.get((run.room, buff_kind), 0) >= MAX_WAITED_GROUPS):
+                previous = None
+                task.sleep(.12)
+                continue
         label_stage = None if run.room else _entry_stage_for(label)
         register_retry = registered and not run.room and label == check_in
         click_point = (
@@ -1693,6 +1700,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if next_group:
                 run.sent.discard('确认' + label[2:])
                 repeated = False
+                if skipped_buff == buff_kind:
+                    waited_groups[run.room, buff_kind] = waited_groups.get((run.room, buff_kind), 0)+1
         else:
             return stop('未确认旅馆操作。')
 

@@ -809,12 +809,43 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertIn('催化剂', self.logs[0])
 
     def test_choice_timeout_does_not_ask_for_a_walk(self):
-        message, actions = self.first_room_cards(['unknown'] + ['c2']*55, ('绿铜矿','猫眼晶','发烟硫'))
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.first_room_cards(['unknown'] + ['c2']*90, ('绿铜矿','猫眼晶','发烟硫'))
+        self.assertEqual(actions, ['2','f']+['2']*4)    # 按了没反应，试几次就停
         self.assertEqual(len(self.logs), 1)
         self.assertEqual(self.told('旅馆复核').count('等待确认是新一组催化剂，暂不重复选牌'), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
+
+    def test_a_page_that_keeps_waiting_for_a_choice_is_a_new_group(self):
+        """12-28 群友日志：第一组的牌名没读到，确认完又来一组，一直不选，30 秒后停下。同样三张、没读到名字也一样会等在那里。"""
+        first = ('绿铜矿', '猫眼晶', '发烟硫')
+        for before, after in ((None, ('雾凇晶', '白柱盐', '日出红')), (first, first), (first, None), (None, None)):
+            with self.subTest(before=before, after=after):
+                def names(frame, task, kind):
+                    return after if frame[0].endswith('2') else before
+                with patch.object(hotel.hotel_cards, 'picking',
+                                  new=lambda f, t: '催化剂' if f[0] in ('c', 'cc', 'c2', 'cc2') else None):
+                    _, actions = self.simulate([scene('unknown', (1,12), 'I')]+[scene(k) for k in ('c', 'cc', 'unknown')]
+                                               + [scene('c2')]*6 + [scene('cc2'), scene('paid')], card_names=names)
+                self.assertEqual(actions, ['2','f','2','f'])
+                self.assertGreater(self.sent_at[2]-self.sent_at[1], hotel.GROUP_WAIT)
+                self.assertEqual(len(self.logs), 1)
+                self.assertIn('没读到' if before is None or after is None else '绿铜矿/猫眼晶/发烟硫', self.logs[0])
+
+    def test_picking_again_and_again_in_one_room_has_an_end(self):
+        """确认以后总是回到没选的页面：一间房里只再选几次。"""
+        pages = ['c']
+
+        def story():
+            for _ in range(900):
+                yield scene(pages.pop() if len(pages) > 1 else pages[0])
+
+        def press(target):
+            pages[:] = ['cc'] if target == '2' else ['c']+['unknown']*5 if target == 'f' else pages
+        with patch.object(hotel.hotel_cards, 'picking', new=lambda f, t: '催化剂' if f[0] in ('c', 'cc') else None):
+            message, actions = self.simulate(story(), count=1, on_input=press, card_names=lambda *_: ('绿铜矿', '猫眼晶', '发烟硫'))
+        self.assertEqual(actions, ['2','f']*(1+hotel.MAX_WAITED_GROUPS))
+        self.assertIn('选牌页没有进展', message)
 
     def test_wait_for_the_chosen_card(self):
         _, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('unknown'), scene('paid')])
@@ -833,8 +864,8 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(sum('等待再次确认' in text for text in self.told('旅馆复核')), 1)
 
     def test_choice_timeout_when_only_the_card_action_is_readable(self):
-        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*55)
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*90)
+        self.assertEqual(actions, ['2','f']+['2']*4)
         self.assertEqual(len(self.logs), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
