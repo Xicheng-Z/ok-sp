@@ -309,21 +309,21 @@ class Clock:
         self.now = max(self.now, until)
 
     def timer(self, seconds, fn, args=()):
-        sim = self
+        return self.FakeTimer(self, seconds, fn, args)
 
-        class FakeTimer:
-            daemon = False
+    class FakeTimer:
+        daemon = False
 
-            def __init__(self):
-                self.at, self.fn, self.args, self.live = sim.now + seconds, fn, args, False
+        def __init__(self, sim, seconds, fn, args):
+            self.sim = sim
+            self.at, self.fn, self.args, self.live = sim.now + seconds, fn, args, False
 
-            def start(self):
-                self.live = True
-                sim.timers.append(self)
+        def start(self):
+            self.live = True
+            self.sim.timers.append(self)
 
-            def cancel(self):
-                self.live = False
-        return FakeTimer()
+        def cancel(self):
+            self.live = False
 
 
 class Replay(Scheduled):

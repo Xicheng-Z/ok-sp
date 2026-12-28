@@ -12,6 +12,7 @@
 """
 import re
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 
 from src.daily_flow.char_catalog import resolve_character
@@ -89,8 +90,20 @@ class Axis:
     def at(self, n):
         return self.steps[n if n < len(self.steps) else len(self.opening)+(n-len(self.opening)) % len(self.loop)]
 
+    @cached_property
+    def _entries(self):
+        """回放逐帧查在场角色。启动和第一圈的上场位置只排一次。"""
+        entries, last = [], None
+        for i, step in enumerate(self.steps):
+            if step.switches:
+                last = i
+            entries.append(last)
+        return entries
+
     def entry(self, n):
         """第 n 步的人是在第几步上场的；没写谁上场时为 None。"""
+        if 0 <= n < len(self._entries):
+            return self._entries[n]
         return next((i for i in range(n, -1, -1) if self.at(i).switches), None)
 
     def slot(self, n):

@@ -514,7 +514,11 @@ def build_page(store=None, parent=None):
             self.checked, self.problem = self.draft, raw.problem
             self.whole = '' if raw.repeats else self.draft.name
             self.record_note.setText(note+('已找到循环。' if raw.repeats else axis_record.NO_LOOP))
-            self.reload(self.draft.name)
+            try:
+                self.reload(self.draft.name)
+            except OSError:  # 读不出原来的选择，只展示草稿。
+                self.open(self.draft.name, use=False)
+                return
             self.change()
 
         def mark_loop(self):
@@ -533,7 +537,7 @@ def build_page(store=None, parent=None):
             self.clock.start(1000)
             # 工坊另存的轴直接写进同一个目录。回到这页时补进列表，正在用的那条不变（#378）。
             if [self.names.itemText(i) for i in range(self.names.count())] != self.options():
-                self.reload()
+                self.reload(self.draft.name if self.draft and self.axis is self.draft else '')
 
         def hideEvent(self, event):
             self.clock.stop()
@@ -647,7 +651,10 @@ def build_page(store=None, parent=None):
                 self.joined.setChecked(step.joined)
                 self._loading = False
             if found is self.draft:
-                self._say('录制草稿未保存，原始按键还在本页。'+'；'.join(problems), 'warning')
+                if problems:
+                    self._say('录制草稿未保存，原始按键还在本页。'+'；'.join(problems), 'warning')
+                else:
+                    self._say('没存上，草稿还在。请检查重名、磁盘空间和文件权限。', 'warning')
             elif problems:
                 self._say('还不能用：' + '；'.join(problems), 'warning')
             elif viewing:
@@ -678,13 +685,13 @@ def build_page(store=None, parent=None):
                     axis_local.edit(self.store, changed, self.axis.name)
                     self.axis = changed
             except OSError:
-                show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
+                if self.axis is not self.draft:
+                    show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
             self.refresh()
 
         def keep(self):
             """录好的草稿能打了，存成正式的一条。正在用的不变，原来没选用的也不替他选。"""
-            self.store.use(self.active)     # 没有记录时按名字取第一条，新的可能排到前面
-            saved = self.store.save(replace(self.draft, name=self.store.free(self.draft.name)))
+            saved = axis_local.create(self.store, self.draft, select=False)
             if self.whole == self.draft.name:
                 self.whole = saved
             self.draft = self.raw = None
@@ -692,10 +699,13 @@ def build_page(store=None, parent=None):
 
         # 操作 --------------------------------------------------------------
         def create(self, source):
-            name = self.store.free(source.name or '新的轴')
-            self.store.save(replace(source, name=name))
-            self.store.use(name)
+            try:
+                axis_local.create(self.store, source, select=True)
+            except OSError:
+                show_toast(self, '没存上，请检查磁盘空间和文件权限。', tone='danger')
+                return
             self.reload()
+            return True
 
         def rename(self):
             name = ' '.join(self.title.text().split())
@@ -737,8 +747,8 @@ def build_page(store=None, parent=None):
             except AxisError as error:
                 show_toast(self, '；'.join(error.problems[:4]), title='这段文字不是能用的轴', tone='danger', duration=9000)
                 return
-            self.create(found)
-            show_toast(self, f'已导入「{self.axis.name}」', tone='success')
+            if self.create(found):
+                show_toast(self, f'已导入「{self.axis.name}」', tone='success')
 
         def send_out(self):
             QApplication.clipboard().setText(data.dump(self.axis))

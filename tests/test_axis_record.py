@@ -1,10 +1,12 @@
 """打轴录制。按键和画面独立到达，回放用发送器的模拟时钟。"""
+from random import Random
 import unittest
+from unittest.mock import patch
 
 from src.daily_flow import axis, axis_record
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.axis_record import Recording
-from src.daily_flow.axis_sender import Replay
+from src.daily_flow.axis_sender import Clock, Replay
 
 TEAM = ('灰姑娘', '考狄莱', '馨西亚二世', '库拉蒂')
 
@@ -36,7 +38,85 @@ def rotation():
     return record(keys, pictures, 48)
 
 
+def long_recordings():
+    random = Random(615)
+    turn = [(key, .08) for slot in '2341' for key in
+            (slot, 'e', 'lmb', 'lmb', 'q', 'lmb', 'shift', 'lmb', 'e', 'lmb', 'lmb', 'shift', 'f', 'lmb', 'lmb')]
+    for name, presses in (
+            ('同键', [('lmb', .4)]*400),
+            ('交替', [('e' if i%2 else 'lmb', random.choice((.3, .45, .8))) for i in range(400)]),
+            ('随机', [(random.choice(('lmb', 'e', 'q', 'shift', 'f')), .08) for _ in range(400)]),
+            ('六轮多四十格', turn*6+turn[:40])):
+        keys, pictures, slot = [], [], 1
+        for i, (key, duration) in enumerate(presses):
+            at = i*.9
+            keys.append((at, key, duration))
+            pictures.append((at, Seen(slot, skill=True, ultimate=True, finish=True)))
+            if key.isdigit():
+                slot = int(key)
+            pictures.append((at+.15, Seen(slot)))
+        yield name, record(keys, pictures, 360.)
+
+
 class RecordTests(unittest.TestCase):
+    def test_replay_does_not_scan_back_to_the_start_on_each_picture(self):
+        order = axis.Axis(opening=(axis.make('switch', 2),),
+                          loop=(axis.make('switch', 1),)+(axis.make('attack'),)*400)
+        with patch.object(axis.Axis, 'at', wraps=order.at) as at:
+            for i in range(1, 402):
+                self.assertEqual(order.slot(i), 1)
+            self.assertLessEqual(at.call_count, 2*len(order.steps))
+        self.assertEqual((order.entry(0), order.entry(401), order.entry(802)), (0, 1, 402))
+
+    def test_replay_reuses_timer_type_but_cancels_only_one_alarm(self):
+        clock, events = Clock(), []
+        first = clock.timer(.1, events.append, (1,))
+        second = clock.timer(.2, events.append, (2,))
+        self.assertIs(type(first), type(second))
+        first.start()
+        second.start()
+        first.cancel()
+        clock.advance(.2)
+        self.assertEqual(events, [2])
+
+    def test_long_recordings_bound_comparisons_and_keep_the_tail(self):
+        same = axis_record._same
+
+        def counted(a, b):
+            nonlocal calls
+            calls += 1
+            self.assertLessEqual(calls, 60000)
+            return same(a, b)
+
+        for name, raw in long_recordings():
+            with self.subTest(name=name), patch.object(axis_record, '_same', counted):
+                calls = 0
+                order = raw.order()
+                self.assertEqual((raw.total, raw.omitted), (400, 0))
+                actions = raw._actions()
+                self.assertEqual(len(actions), 400)
+                if name == '六轮多四十格':
+                    self.assertTrue(raw.repeats)
+                    self.assertEqual([s.kind for s in order.loop if s.kind != 'wait'],
+                                     ['switch']+[a.kind for a in actions[-60:]])
+                    self.assertEqual(order.opening, axis_record._section(axis_record._cells(actions)[:40]))
+                elif name == '同键':
+                    self.assertEqual([s.kind for s in order.loop], ['switch', 'charge', 'wait', 'charge', 'wait'])
+                else:
+                    self.assertFalse(raw.repeats)
+                    self.assertEqual(order.loop, axis_record._section(axis_record._cells(actions)))
+
+    def test_search_limit_keeps_all_actions_even_when_a_loop_would_match(self):
+        raw = rotation()
+        with patch.object(axis_record, 'MAX_COMPARISONS', 3):
+            order = raw.order()
+        self.assertFalse(raw.repeats or order.opening)
+        self.assertEqual(order.loop, axis_record._section(axis_record._cells(raw._actions())))
+
+    def test_long_run_of_identical_keys_counts_previous_rounds_too(self):
+        actions = [axis_record.Action('charge', 1, i, i+.5) for i in range(600)]
+        self.assertIsNone(axis_record._split(axis_record._cells(actions), actions))
+
     def test_taps_pause_and_long_presses(self):
         keys = [(0, 'lmb', .05), (.1, 'lmb', .05), (.2, 'lmb', .1), (.55, 'lmb', .67), (1.55, 'e', .82)]
         raw = record(keys, [(i/10, Seen(1, skill=True)) for i in range(25)], 2.5)

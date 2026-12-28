@@ -9,7 +9,7 @@ try:
     import win32api
     from PySide6.QtWidgets import QApplication
     from ok import og
-    from src import axis_overlay, axis_page
+    from src import axis_local, axis_overlay, axis_page
     from src.tasks import AxisTask as module
     from tests.test_axis_task import Case
 except ImportError as error:
@@ -254,6 +254,144 @@ class PageTests(Setup):
         self.page.show()
         self.addCleanup(self.page.deleteLater)
         self.addCleanup(self.page.hide)
+
+    def test_hidden_timer_preserves_draft_and_selection_after_three_conflicts(self):
+        page = self.page
+        page.record_button.click()
+        self.task.run()
+        self.task.pressed('lmb', self.now)
+        page.hide()
+        self.task.stop_recording(self.now+.55)
+        self.assertTrue(page.timer.isActive())
+        free = self.store.free
+        taken = []
+
+        def take(name):
+            found = free(name)
+            if page.draft:
+                taken.append(self.store.save(axis.replace(self.store.load('老轴'), name=found)))
+            return found
+
+        with patch.object(self.store, 'free', take):
+            page.timer.timeout.emit()
+        self.assertFalse(page.timer.isActive())
+        page.show()
+        self.assertEqual(len(taken), 3)
+        self.assertEqual(self.store.using(), '老轴')
+        self.assertIs(page.axis, page.draft)
+        self.assertIsNotNone(page.raw)
+        self.assertIn('没存上', page.status.text())
+        for name in taken:
+            self.assertEqual(self.store.load(name).steps, self.store.load('老轴').steps)
+        page.retry.click()
+        self.assertEqual(self.store.load(page.axis.name).loop[-1].seconds, .55)
+        self.assertEqual(self.store.using(), '老轴')
+
+    def test_two_pages_finish_with_the_same_name_before_first_publication(self):
+        page = self.page
+        other = axis_page.build_page(axis.Store(self.store.folder))
+        self.addCleanup(other.deleteLater)
+        raw = record([(0, 'lmb', .4)], [(0, Seen(1))], .5)
+        second = rotation()
+        first = axis.replace(raw.order(), name='同名')
+        second_order = axis.replace(second.order(), name='同名')
+        free = self.store.free
+
+        def finish_other(name):
+            found = free(name)
+            if page.draft and '同名' not in self.store.names():
+                other.result(second)
+            return found
+
+        with (patch.object(raw, 'order', return_value=first), patch.object(second, 'order', return_value=second_order),
+              patch.object(self.store, 'free', finish_other)):
+            page.result(raw)
+        self.assertEqual(other.axis, second_order)
+        self.assertEqual(self.store.load('同名'), second_order)
+        self.assertEqual(self.store.load('同名 2'), axis.replace(first, name='同名 2'))
+        self.assertEqual(page.whole, page.axis.name)
+        self.assertEqual(self.store.using(), '老轴')
+
+    def test_page_create_retries_a_name_taken_before_writing(self):
+        free = self.store.free
+        mine = self.store.load('老轴')
+
+        def take(name):
+            found = free(name)
+            if found == '新轴':
+                self.store.save(axis.replace(mine, name=found))
+            return found
+
+        with patch.object(self.store, 'free', take):
+            self.page.create(axis.Axis('新轴'))
+        self.assertEqual(self.store.load('新轴').steps, mine.steps)
+        self.assertEqual(self.store.using(), '新轴 2')
+        self.assertEqual(self.page.axis, axis.Axis('新轴 2'))
+
+    def test_failed_import_does_not_select_or_announce_a_new_axis(self):
+        with patch('ok.ui.qt.kit.show_toast') as toast:
+            page = axis_page.build_page(self.store)
+        self.addCleanup(page.deleteLater)
+        clipboard = SimpleNamespace(text=lambda: '队伍: 灰姑娘\n1 技能')
+        with (patch.object(QApplication, 'clipboard', return_value=clipboard),
+              patch.object(axis.Store, 'use', side_effect=PermissionError)):
+            page.bring_in()
+        self.assertEqual(self.store.names(), ['老轴'])
+        self.assertEqual(self.store.using(), '老轴')
+        toast.assert_called_once()
+        self.assertIn('没存上', toast.call_args.args[1])
+
+    def test_failed_selection_does_not_remove_a_later_recording(self):
+        self.store.use('老轴')
+        recorded = axis.replace(rotation().order(), name='同名')
+        use = axis.Store.use
+
+        def fail(store, name):
+            if name == recorded.name:
+                self.store.delete(name)
+                axis_local.create(self.store, recorded, select=False)
+                raise PermissionError
+            use(store, name)
+
+        with patch.object(axis.Store, 'use', fail):
+            self.page.create(axis.Axis('同名'))
+        self.assertEqual(self.store.load('同名'), recorded)
+        self.assertEqual(self.store.using(), '老轴')
+
+    def test_disk_failure_keeps_draft_and_exact_choice(self):
+        page = self.page
+        self.store.use('老轴')
+        before = {p: p.read_bytes() for p in self.store.folder.iterdir()}
+
+        def broken(store, order):
+            store._file(order.name).write_text('写了一半', 'utf-8')
+            raise OSError('磁盘已满')
+
+        def denied(store, name):
+            (store.folder / store.USING).write_text('', 'utf-8')
+            raise PermissionError
+
+        for method, failure in [('save', broken), ('use', denied)]:
+            raw = rotation()
+            with self.subTest(method=method), patch.object(axis.Store, method, failure):
+                page.result(raw)
+                self.assertIs(page.axis, page.draft)
+                self.assertIs(page.raw, raw)
+                self.assertIn('没存上', page.status.text())
+                self.assertEqual({p: p.read_bytes() for p in self.store.folder.iterdir()}, before)
+                self.assertEqual(axis_local.selected(self.store), '老轴')
+        page.retry.click()
+        self.assertEqual(self.store.load(page.axis.name), page.axis)
+        self.assertIsNone(page.draft)
+
+    def test_unreadable_choice_leaves_recording_on_page(self):
+        raw = rotation()
+        with patch.object(axis_local, 'selected', side_effect=PermissionError):
+            self.page.result(raw)
+        self.assertIs(self.page.axis, self.page.draft)
+        self.assertIs(self.page.raw, raw)
+        self.assertIn('没存上', self.page.status.text())
+        self.assertEqual(self.store.names(), ['老轴'])
 
     def test_count_and_hundredths_survive_edit_save_and_reload(self):
         page = self.page

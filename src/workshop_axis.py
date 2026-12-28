@@ -162,7 +162,12 @@ def install(payload, origin, item, store=None):
 
         target = store.folder / source.name
         axis_local.publish(source, target)
-        undo.callback(target.unlink)
+
+        @undo.callback
+        def remove_copy():
+            if target.exists() and axis_local.identity(target) == local_id:
+                target.unlink()
+
         installed.save(path, records)
         undo.pop_all()
     return name, local_id

@@ -203,6 +203,20 @@ class Installs(Local):
                 self.install()
         self.assertEqual(self.files(), before)
 
+    def test_rollback_leaves_a_recording_that_reused_the_installed_name(self):
+        recording = replace(AXIS, opening=())
+
+        def fail(path, rows):
+            self.store.delete(AXIS.name)
+            axis_local.create(self.store, recording, select=False)
+            raise OSError('磁盘已满')
+
+        with patch.object(records, 'save', fail):
+            self.assertRaises(OSError, self.install)
+        self.assertEqual(self.store.load(recording.name), recording)
+        self.assertEqual(axis_local.selected(self.store), '')
+        self.assertFalse(self.path.exists())
+
     def test_failed_edit_preserves_the_number_and_content(self):
         name, _ = self.install()
         before = self.files()

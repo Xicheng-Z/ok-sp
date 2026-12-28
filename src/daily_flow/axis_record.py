@@ -14,6 +14,7 @@ from src.daily_flow.modules import team_wheel
 
 GAP = .25
 TOLERANCE = .4
+MAX_COMPARISONS = 60000
 NO_LOOP = '没找到重复的一轮，先把整段当作循环。开场只打一遍的，选中后面那格点「从这里循环」。'
 
 
@@ -434,6 +435,11 @@ def _match(columns, cells, pos):
 
 def _split(cells, actions):
     """取连续重复覆盖最多动作的一段。同样长时取最短的一圈。"""
+    # 只有亮了才能用的技能可以增减。其余动作每圈一样多，必须能整分到末尾。
+    required = [0]
+    for cell in cells:
+        required.append(required[-1] + (not KINDS[cell.step.kind].lit))
+    left = MAX_COMPARISONS
     holding = False
     for start, cell in enumerate(cells):
         if cell.step.kind == 'release':
@@ -442,21 +448,43 @@ def _split(cells, actions):
         if holding:
             continue
         holding = cell.step.kind == 'hold'
+        total = required[-1]-required[start]
         for second in range(start+2, len(cells)-1):
+            left -= 1
+            if left < 0:
+                return
+            count = required[second]-required[start]
+            if count*2 > total:
+                break
+            if total and (not count or total%count):
+                continue
             if not _same(cell, cells[second]):
                 continue
+            # 每格至多比较三次（本格、少一个技能、多一个技能）。建表前先扣第一圈。
+            left -= 3*(second-start)
+            if left < 0:
+                return
             columns = [(item, [item.step.seconds], [item.wait]) for item in cells[start:second]]
             pos = second
             starts = [start]
             while (match := _match(columns, cells, pos)):
                 starts.append(pos)
                 pos, columns = match
+                if pos == len(cells):
+                    break
+                # 核对时长还要回看前几圈。长串同键也不能一直往下试。
+                left -= 3*len(columns) + pos-start
+                if left < 0:
+                    return
             # 末尾哪怕只多一键，也不能在折叠循环时丢掉。
             if pos == second or pos != len(cells):
                 continue
             merged = [Cell(c.slot, replace(c.step, seconds=_round(median(lengths))), _round(median(waits)))
                       for c, lengths, waits in columns]
             if any(c.step.taps for c in merged) and not any(c.step.optional for c in merged):
+                left -= sum(c.step.taps for c in merged)*len(starts)
+                if left < 0:
+                    return
                 merged = _rhythm(merged, actions, starts)
                 if not merged:
                     continue
