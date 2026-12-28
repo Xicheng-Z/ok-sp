@@ -68,10 +68,13 @@ class PcCycleTests(unittest.TestCase):
                 hits.add(blocker)
                 self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
                 hits.remove(blocker)
-            for remaining in (set(), {'mail_footer'}, {'mail_anchor'}, {'mail_footer', 'hud_h'}):
+            for remaining in (set(), {'mail_footer'}, {'mail_footer', 'hud_h'}):
                 hits.clear()
                 hits.update(remaining)
                 self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
+            hits.clear()
+            hits.add('mail_anchor')
+            self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot('reward_unread', payload=('邮件',)))
             confirm.assert_not_called()
 
     def run_screens(self, module, *screens):
@@ -186,6 +189,39 @@ class PcCycleTests(unittest.TestCase):
         self.assertEqual(result.verified_actions, 1)
         self.assertTrue(result.returned_home)
         self.assertFalse(self.journal.has_pending())
+
+    def test_mail_uses_latest_point_after_small_shifts(self):
+        def shifted(key, x, y):
+            return page(MENU, (Target(key, (x, y)),)) if key == 'mail_entry' else page(
+                MAIL, (Target(key, (x, y)),), ('all_ready',))
+
+        screens = iter([self.menu, shifted('mail_entry', 1415, 326), shifted('mail_entry', 1413, 327),
+                        *([Snapshot()] * 15), self.ready, shifted('mail_all', 381, 982),
+                        shifted('mail_all', 382, 981), self.done, self.done, self.done, self.home, self.home])
+        def send(key, targets):
+            self.sent.append((key, next(t.point for t in targets if t.key == key)))
+
+        with WindowLeaseManager().acquire() as lease:
+            result = MailModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, SimpleNamespace(send=send), lambda: next(screens))
+        self.assertEqual(self.sent, [('mail_entry', (1413, 327)), ('mail_all', (382, 981)), (ESC, None)])
+        self.assertEqual(result.verified_actions, 1)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_mail_fresh_check_blocks_changed_or_ambiguous_target(self):
+        target = Target('mail_all', (380, 983))
+        for changed in (self.done, self.menu, page(MAIL, (target,), self.ready.payload),
+                        page(MAIL, (target, target), self.ready.payload),
+                        page(MAIL, (Target('other', (380, 980)),), self.ready.payload)):
+            with self.subTest(changed=changed), WindowLeaseManager().acquire() as lease:
+                self.sent.clear()
+                screens = iter([self.menu]*3 + [self.ready]*2 + [changed])
+                driver = SimpleNamespace(send=lambda key, _: self.sent.append(key))
+                result = MailModule(Profile(execution_scope=PC)).execute(
+                    self.task, lease, self.gateway, driver, lambda: next(screens, self.home))
+                self.assertEqual(self.sent, ['mail_entry'])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertFalse(self.journal.has_pending())
 
     def test_pass_collects_experience_before_track_and_stops_after_receipts(self):
         menu = page(MENU, (Target('pass_entry', (1466, 460)),))

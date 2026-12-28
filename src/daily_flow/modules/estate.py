@@ -194,6 +194,7 @@ class EstateModule:
             actions=cycle.actions,
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
+            navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
             note=note,
         )
 
@@ -221,6 +222,7 @@ class EstateModule:
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
+                    navigation_only=True,
                     note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
                 )
             # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。

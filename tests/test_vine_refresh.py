@@ -87,7 +87,7 @@ class ShopCase(unittest.TestCase):
         self.before = lambda: self.click_times.append(self.now)
 
     def next_picture(self, seconds):
-        self.now += .4
+        self.now += seconds if seconds == shop.LEAVE_BUTTON_DELAY else .4
         self.frame = self.frame.copy()
 
     def hit(self, key, x, y, *args, **kwargs):
@@ -648,10 +648,147 @@ class RefreshTests(ShopCase):
         def after():
             self.change()
             self.names[1] = '?'
+            if len(self.sent) == 2:
+                self.names[0] = '己己'  # 上一架已有一格没读出名字，要多出两件才能确定换过
         self.after = after
         self.shop()
         self.assertEqual(len(self.sent), 2)  # 两次都核对成功
         self.assertFalse(self.journal.has_pending())
+
+    def test_moving_an_item_is_not_enough_but_a_second_copy_is(self):
+        self.balance = 7
+        self.frame[290:470, 989:1003] = 180
+        polls = []
+
+        def wait(seconds):
+            if self.sent and not self.verified and seconds == .20:
+                polls.append(seconds)
+                self.names[2] = '甲甲'
+                self.names[0] = '' if len(polls) <= 2 else '甲甲'
+                self.names[1] = '?' if len(polls) % 2 else '乙乙'
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(len(polls), 4)
+        self.assertEqual(self.verified, [3])
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_goods_from_an_unread_slot_are_not_new(self):
+        """原来有一格没读出名字，余额对得上，现在读到的可能只是那件换了位置。"""
+        for shelf in (['乙乙', '甲甲', '丙丙', '丁丁'], ['丙丙', '甲甲', '甲甲', '丁丁'], ['?', '乙乙', '丙丙', '丁丁']):
+            with self.subTest(shelf=shelf):
+                self.setUp()
+                self.balance = 7
+                self.names = ['甲甲', '?', '丙丙', '丁丁']
+
+                def after():
+                    self.change()
+                    self.names = shelf
+
+                self.after = after
+                with self.assertRaisesRegex(RuntimeError, '未确认新商品'):
+                    self.shop()
+                self.assertEqual(len(self.sent), 1)
+                self.assertFalse(self.verified)
+                self.assertTrue(self.journal.has_pending())
+
+    def test_more_new_goods_than_unread_slots_is_a_finished_change(self):
+        for old, new in ((['甲甲', '?', '丙丙', '丁丁'], ['戊戊', '己己', '丙丙', '丁丁']),
+                         (['甲甲', '?', '', '丁丁'], ['甲甲', '?', '丙丙', '丁丁'])):  # 空格补了货
+            with self.subTest(old=old):
+                self.setUp()
+                self.balance = 7
+                self.names = list(old)
+
+                def after():
+                    self.change()
+                    self.names = new
+                    self.frame[512:692, 449:463] = (30, 140, 170)
+
+                self.after = after
+                self.shop()
+                self.assertEqual(self.verified, [3])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_refilled_slot_has_goods_even_when_no_name_is_readable(self):
+        self.balance = 7
+
+        def after():
+            self.change()
+            self.names = ['长名·甲', '乙乙+1', '丙丙2', '?']
+            self.frame[512:692, 449:463] = (30, 140, 170)
+
+        self.after = after
+        self.shop()
+        self.assertEqual(self.verified, [3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_unaffordable_slot_without_button_match_does_not_hide_new_goods(self):
+        self.balance = 7
+        original = self.hit
+
+        def hit(key, x, y, *args, **kwargs):
+            if self.sent and key == 'vine_shop_buy' and (x, y) == (851, 450):
+                return None
+            return original(key, x, y, *args, **kwargs)
+
+        def words(frame, task, x, y, r, b):
+            if self.sent and (x, y) == (821, 460):
+                return prices.pop(0), '购买'
+            if (x, y) == (821, 682):
+                return '3', '购买'
+            if (x, y) == (589, 507):
+                return '琥珀拉格', '提升成对等级,+15传闻+2可信度'
+            return self.words(frame, task, x, y, r, b)
+
+        def after():
+            if len(self.sent) == 1:
+                self.change()
+                self.names[2] = '琥珀拉格'
+                self.frame[512:692, 449:463] = (30, 140, 170)
+            else:
+                self.balance -= 3
+                self.names[2] = ''
+
+        self.hit, self.after = hit, after
+        self.frame[290:470, 449:463] = 180
+        prices = ['3', '?', '11', '10|', '10|']
+        with patch.object(goods, '_read', new=words), patch.object(shop, '_extra_offers', new=goods.read_offers):
+            self.shop()
+        self.assertFalse(prices)
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968)), ('vine_upgrade', (894, 697))])
+        self.assertEqual(self.verified, [3, 0])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_new_name_in_only_one_of_two_paid_frames_is_not_enough(self):
+        self.balance = 7
+        names = iter(('?', '新货'))
+
+        def wait(seconds):
+            if self.sent and seconds == .20:
+                self.names[0] = next(names, '?')
+                self.names[2] = ''
+
+        self.task.sleep = wait
+        with self.assertRaisesRegex(RuntimeError, '未确认新商品'):
+            self.shop()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_floating_debit_read_as_remaining_balance_needs_two_clear_frames(self):
+        self.balance = 8
+        polls = []
+
+        def wait(seconds):
+            if self.sent and not self.verified and seconds == .20:
+                polls.append(seconds)
+                self.frame[56:72, 351:361] = (45, 45, 200) if len(polls) <= 2 else 230
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(self.verified, [4])
+        self.assertEqual(len(polls), 4)
 
     def test_no_readable_new_name_stays_unknown(self):
         def after():
@@ -694,6 +831,7 @@ class RefreshTests(ShopCase):
 
     def test_before_click_rechecks_shop_price_balance_stock_and_switch(self):
         for field, value in [('balance', 31), ('price', '5'), ('dialog', '提示'), ('names', ['甲甲']*4),
+                             ('names', ['甲甲', '乙乙', '?', '丁丁']),
                              ('button', '购买'), ('missing', {'vine_shop'})]:
             old = getattr(self, field)
             self.before = lambda: setattr(self, field, value)
@@ -764,7 +902,7 @@ class RefreshTests(ShopCase):
         self.after = act
         def wait(seconds):
             nonlocal polls
-            if self.sent:
+            if self.sent and seconds == .20:
                 polls += 1
             if polls >= 2:
                 self.names[2] = ''
@@ -806,6 +944,203 @@ class RefreshTests(ShopCase):
         self.assertEqual(self.verified, [26])
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.journal.has_pending())
+
+    def _prepare_leave_case(self, mode):
+        self.sent.clear()
+        self.moves.clear()
+        self.verified.clear()
+        if hasattr(self, 'click_times'):
+            self.click_times.clear()
+        self.names = ['甲甲', '乙乙', '', '丁丁']
+        self.price = '4'
+        self.strategy.refreshes = 0
+        self.task.config[shop.REFRESH_OPTION] = True
+        if mode == 'refresh':
+            self.balance = 8
+            self.after = self.change
+            return 'vine_refresh', 4
+        self.balance = 3
+        self.names[0] = '琥珀拉格'
+        def buy():
+            self.balance -= 3
+            self.names[0] = ''
+        self.after = buy
+        return 'vine_upgrade', 0
+
+    def test_leave_button_waits_after_click_before_centering_cursor(self):
+        for mode in ('refresh', 'buy'):
+            with self.subTest(mode=mode):
+                expected_key, expected_balance = self._prepare_leave_case(mode)
+                events = []
+                self.native.click_client = lambda k, p, g: (self.click(k, p, g), events.append(('click', k)))
+                self.native.center_cursor = lambda u, g: (events.append(('center', u)), self.center(u, g))
+                self.task.sleep = lambda seconds: events.append(('sleep', seconds))
+                self.shop()
+                self.assertEqual(self.verified, [expected_balance])
+                self.assertFalse(self.journal.has_pending())
+                click_at = events.index(('click', expected_key))
+                self.assertEqual(
+                    events[click_at:click_at + 3],
+                    [('click', expected_key), ('sleep', shop.LEAVE_BUTTON_DELAY), ('center', 0)],
+                )
+
+    def test_soft_guard_interrupt_after_leave_delay_skips_center_and_still_verifies(self):
+        cases = (('refresh', 'blocked'), ('refresh', 'refresh_changed'), ('buy', 'blocked'))
+        for mode, reason in cases:
+            with self.subTest(mode=mode, reason=reason):
+                _, expected_balance = self._prepare_leave_case(mode)
+                state = {'waited': 0, 'block': False, 'centers': 0}
+
+                def wait(seconds):
+                    if seconds != shop.LEAVE_BUTTON_DELAY:
+                        return
+                    state['waited'] += 1
+                    state['block'] = reason == 'blocked'
+                    if reason == 'refresh_changed':
+                        self.task.config[shop.REFRESH_OPTION] = False
+
+                def guard():
+                    if not state['block']:
+                        return
+                    state['block'] = False
+                    raise WindowTemporarilyBlocked
+
+                self.task.sleep = wait
+                self.native.center_cursor = lambda u, g: state.__setitem__('centers', state['centers'] + 1)
+                shop.handle_shop(self.task, self.native, self.lease, self.journal,
+                                 lambda: (self.frame, self.hit), guard, strategy=self.strategy,
+                                 on_verified=lambda: self.verified.append(self.balance))
+                self.assertEqual(state['waited'], 1)
+                self.assertFalse(state['block'])
+                self.assertEqual(state['centers'], 0)
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(self.verified, [expected_balance])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_soft_guard_interrupt_after_leave_delay_blocks_missed_click_retry(self):
+        self.clock()
+        cases = (('refresh', 'blocked'), ('refresh', 'refresh_changed'), ('buy', 'blocked'))
+        for mode, reason in cases:
+            with self.subTest(mode=mode, reason=reason):
+                self._prepare_leave_case(mode)
+                self.after = lambda: None
+                state = {'waited': 0, 'block': False, 'centers': 0}
+
+                def wait(seconds):
+                    self.next_picture(seconds)
+                    if seconds != shop.LEAVE_BUTTON_DELAY:
+                        return
+                    state['waited'] += 1
+                    state['block'] = reason == 'blocked'
+                    if reason == 'refresh_changed':
+                        self.task.config[shop.REFRESH_OPTION] = False
+
+                def guard():
+                    if not state['block']:
+                        return
+                    state['block'] = False
+                    raise WindowTemporarilyBlocked
+
+                self.task.sleep = wait
+                self.native.center_cursor = lambda u, g: state.__setitem__('centers', state['centers'] + 1)
+                error = '未确认新商品' if mode == 'refresh' else '升级结果不明'
+                with self.assertRaisesRegex(RuntimeError, error):
+                    shop.handle_shop(self.task, self.native, self.lease, self.journal,
+                                     lambda: (self.frame, self.hit), guard, strategy=self.strategy,
+                                     on_verified=lambda: self.verified.append(self.balance))
+                self.assertEqual(state['waited'], 1)
+                self.assertFalse(state['block'])
+                self.assertEqual(state['centers'], 0)
+                self.assertEqual(len(self.sent), 1)
+                self.assertFalse(self.verified)
+                self.assertTrue(self.journal.has_pending())
+                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+
+    def test_hard_stop_after_leave_delay_skips_center_propagates_and_keeps_journal(self):
+        for mode in ('refresh', 'buy'):
+            with self.subTest(mode=mode):
+                self._prepare_leave_case(mode)
+                state = {'waited': 0, 'stopped': False, 'centers': 0}
+
+                def wait(seconds):
+                    if seconds == shop.LEAVE_BUTTON_DELAY:
+                        state['waited'] += 1
+                        state['stopped'] = True
+
+                def guard():
+                    if state['stopped']:
+                        raise RuntimeError('已失焦')
+
+                self.task.sleep = wait
+                self.native.center_cursor = lambda u, g: state.__setitem__('centers', state['centers'] + 1)
+                with self.assertRaises(RuntimeError) as ctx:
+                    shop.handle_shop(self.task, self.native, self.lease, self.journal,
+                                     lambda: (self.frame, self.hit), guard, strategy=self.strategy,
+                                     on_verified=lambda: self.verified.append(self.balance))
+                cause = ctx.exception if mode == 'refresh' else ctx.exception.__cause__
+                if mode == 'buy':
+                    self.assertIsInstance(ctx.exception, shop.VineShopUncertain)
+                self.assertIn('已失焦', str(cause))
+                self.assertEqual(state['waited'], 1)
+                self.assertEqual(state['centers'], 0)
+                self.assertEqual(len(self.sent), 1)
+                self.assertTrue(self.journal.has_pending())
+                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+
+    def test_focus_pause_or_split_gap_across_leave_delay_disables_retry(self):
+        self.clock()
+        for mode in ('refresh', 'buy'):
+            for pause in (3.0, .7):
+                with self.subTest(mode=mode, pause=pause):
+                    self._prepare_leave_case(mode)
+                    self.after = lambda: None
+                    waited = 0
+
+                    def wait(seconds):
+                        nonlocal waited
+                        if seconds == shop.LEAVE_BUTTON_DELAY:
+                            waited += 1
+                            self.now += pause
+                        else:
+                            self.next_picture(seconds)
+
+                    self.task.sleep = wait
+                    error = '未确认新商品' if mode == 'refresh' else '升级结果不明'
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        self.shop()
+                    self.assertEqual(waited, 1)
+                    self.assertEqual(len(self.moves), 1)
+                    self.assertEqual(len(self.sent), 1)
+                    self.assertFalse(self.verified)
+                    self.assertTrue(self.journal.has_pending())
+                    self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+
+    def test_focus_pause_during_leave_delay_keeps_full_receipt_budget(self):
+        self.clock()
+        for mode in ('refresh', 'buy'):
+            with self.subTest(mode=mode):
+                _, expected_balance = self._prepare_leave_case(mode)
+                apply_effect = self.after
+                self.after = lambda: None
+                applied = False
+
+                def wait(seconds):
+                    nonlocal applied
+                    if seconds == shop.LEAVE_BUTTON_DELAY:
+                        self.now += 3.0
+                        return
+                    self.next_picture(seconds)
+                    if not applied and self.sent and self.now - self.click_times[-1] >= 12.5:
+                        applied = True
+                        apply_effect()
+
+                self.task.sleep = wait
+                self.shop()
+                self.assertTrue(applied)
+                self.assertEqual(len(self.moves), 1)
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(self.verified, [expected_balance])
+                self.assertFalse(self.journal.has_pending())
 
 
 class ShopPlanTests(unittest.TestCase):

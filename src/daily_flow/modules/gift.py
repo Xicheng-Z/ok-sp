@@ -148,7 +148,13 @@ class GiftRun:
         task = self.task
         entry = lambda frame: task.in_menu(frame, 'detective') and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
         start = lambda frame: self.place(frame) or ('gift' if ui.gift_page(frame, task) else None)
-        place, missing = self.wait(start, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
+        place, missing = self.wait(start, 10), '主菜单里没找到「同谋」'
+        if place is None:
+            if self.actions:
+                raise RuntimeError('没有回到大世界或主菜单，没去送礼')
+            from src.daily_flow.modules.go_home import DailyHome
+            journal = self.gateway.journal.for_module(GiftModule.module_id)
+            place = DailyHome(task, self.native, self.lease, journal, self.guard).run()
         if place == 'gift':
             self.leave()
             place = HOME
@@ -315,11 +321,20 @@ class GiftRun:
             return None
         self.click('confirm', found)
         talk = lambda frame: ui.find(frame, task, ui.OPTIONS_AREA, '对话')
-        row = self.wait(talk, 60, f'传送后没看到{name}的互动选项')
-        for _ in range(4):
-            if self.wait(lambda frame: talk(frame) and ui.row_selected(frame, row[1]), .8):
+        self.wait(talk, 60, f'传送后没看到{name}的互动选项')
+
+        def selected(frame):
+            point = talk(frame)
+            if point:
+                return '已选' if ui.row_selected(frame, point[1]) else '未选'
+
+        # 人多时多看几行。滚动后重读，最后一次也检查，不假定列表会绕回去。
+        for step in range(9):
+            state = self.wait(selected, 2)
+            if state == '已选':
                 break
-            self.native.option_scroll(self.guard)
+            if state == '未选' and step < 8:
+                self.native.option_scroll(self.guard)
         else:
             raise RuntimeError('没能选中「对话」')
         press = lambda: self.native.activity_keys(('f',), .06, self.guard)

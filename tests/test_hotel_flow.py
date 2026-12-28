@@ -801,6 +801,22 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('重试 3/3', msg_wagon_retry)
         self.assertNotIn('未重复按键', msg_wagon_retry)
 
+    def test_weekly_window_on_entering_is_closed_before_the_lobby(self):
+        """每周第一次进大厅自己弹出「每周报酬」，后面大厅的字仍读得到（weekly 就按大厅给动作）。"""
+        close, lobby = 'hotel_关闭每周报酬', 'hotel_选择辉煌岁月层级'
+        action = hotel.hotel_entry.entry_action
+        with patch.object(hotel.hotel_free, 'can_close', side_effect=lambda f, task, kind: f[0] == 'weekly'), \
+             patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, *a: action(
+                 scene('lobby') if f[0] == 'weekly' else f, *a)):
+            after = [scene('lobby'), scene('register'), scene('paid')]
+            _, actions = self.simulate([scene('wagon'), scene('unknown'), scene('weekly'), *after])
+            self.assertEqual(actions[:3], ['f', close, lobby])
+            _, actions = self.simulate([scene('weekly')]*12+after)      # 直接在弹窗上启动，头一下没点上
+            self.assertGreater(actions.count(close), 1)
+            self.assertEqual(actions[actions.count(close)], lobby)
+            _, actions = self.simulate([scene('weekly')]*400)
+            self.assertEqual(actions, [close]*4)
+
     def test_todo_entry_alternating_card_and_tab_cannot_bypass_retry_limit_or_refresh_timeout(self):
         """离线复现 ['todo_card', 'todo_tab'] * 8 交替识别：不回切页签、不绕过重试上限、不无限续期超时、文案不误报未重复点击。"""
         msg, actions = self.simulate([scene(k) for k in ['todo_card', 'todo_tab'] * 8], count=5)
@@ -1095,6 +1111,20 @@ class HotelFlowTests(unittest.TestCase):
                     [scene('door',(7,8),'I'),scene('paid',(8,8),'I')])
             self.assertEqual(actions,[('to',hotel.EVENT)]*len(far)+['f']+
                              ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
+
+    def test_phone_retries_the_same_question_or_choice_at_most_three_times(self):
+        points = {'显示套餐选项': (960,1004), '食肉者狂欢': (1430,521)}
+        def dialogue(frame, *args, **kwargs):
+            if frame[0] in points:
+                return '电话对白·' + frame[0], points[frame[0]]
+        with self.at_event(), patch.object(hotel.hotel_special, 'phone_dialogue', new=dialogue):
+            for name in points:
+                for pages, clicks in ((6, 2), (30, 4)):
+                    with self.subTest(name=name, pages=pages):
+                        _, actions = self.simulate([scene('phone',(7,8),'I')] + [scene(name)]*pages + [scene('paid')])
+                        self.assertEqual(actions, ['f'] + ['hotel_电话对白·' + name]*clicks)
+                        for prev, now in zip(self.sent_at[1:], self.sent_at[2:]):
+                            self.assertGreaterEqual(now - prev, 2.)
 
     def test_a_lost_key_at_the_phone_is_pressed_again_until_the_talk_starts(self):
         special = hotel.hotel_special
