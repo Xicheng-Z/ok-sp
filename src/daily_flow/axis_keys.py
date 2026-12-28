@@ -74,7 +74,7 @@ class Hands(PlayerInput):
     def _press(self, key, down, now):
         name = self.NAMES.get(key)
         # 已接管时，前一个键可能刚好走到闪避格，交给提醒按顺序补记。
-        planned = name == 'shift' and (self.took or self.track and self.track.step.kind == 'dodge')
+        planned = name == 'shift' and (self.took or self.track and self.track.step and self.track.step.kind == 'dodge')
         if name in DEFENCE and (key in self.defending or not planned):
             held = bool(self.defending)
             (self.defending.add if down else self.defending.discard)(key)

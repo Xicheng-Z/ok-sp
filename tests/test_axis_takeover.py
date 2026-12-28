@@ -209,6 +209,20 @@ def item(key, down=True, device=1):
     return found
 
 
+def held(fight, start, end):
+    """这段时间左键是不是一直按着。"""
+    down = None
+    for at, way, key in fight.events:
+        if key == 'left':
+            if way == 'down':
+                down = at
+            elif down is not None:
+                if down <= start and end <= at:
+                    return True
+                down = None
+    return down is not None and down <= start
+
+
 class TakeOverTests(unittest.TestCase):
     def setUp(self):
         # 战斗函数在调用时才导入 time。只让它们用模拟时钟，免得小窗快捷键线程的等待也推进战斗。
@@ -231,6 +245,54 @@ class TakeOverTests(unittest.TestCase):
                 return super().picture()
 
         CheckClock(TWO, seconds=.2)
+
+    def test_last_switch_hands_off_to_normal_attack_once_per_fight(self):
+        notices = []
+
+        class Twice(Fight):
+            def run(fight, found):
+                def notice(key, words):
+                    if key == '状态' and words == '启动打完了，接着普攻':
+                        notices.append(fight.task.view())
+                fight.task.info_set = notice
+                super().run(found)
+
+            def state(fight):
+                if 103 < fight.now < 104 or fight.now > 107:
+                    return dict(page='settlement', label='结算')
+                return super().state()
+
+        fight = Twice('队伍: 灰姑娘, 汀思黎\n[启动]\n1 等待 0.2秒\n2', seconds=7.5)
+        self.assertEqual(fight.log, [('程序', '2', 1), ('程序', '1', 2), ('程序', '2', 1)])
+        self.assertEqual(notices, [module.axis_overlay.View(None, words='启动打完了，接着普攻')]*2)
+        self.assertTrue(held(fight, 101, 103))
+        self.assertTrue(held(fight, 106, 107))
+        self.assertFalse(fight.down)
+        self.assertIsNone(fight.task.view())
+
+    def test_last_ultimate_and_manual_takeover_never_restart_the_opening(self):
+        fight = Fight('队伍: 灰姑娘, 汀思黎\n[启动]\n1 绝技', ('2', 4., .1), ('shift', 6., .2), seconds=7.)
+        self.assertEqual(fight.log, [('程序', 'q', 1), ('玩家', '2', 1), ('玩家', 'shift', 2)])
+        self.assertTrue(held(fight, 106.3, 106.9))
+        self.assertFalse(fight.down)
+
+    def test_defence_after_the_opening_goes_back_to_normal_attack(self):
+        """启动打完、后面没有格子时防御：马上松键，松开后接着普攻，不算接管，也不回到启动。"""
+        class Classic(Fight):
+            simple = False
+
+        for kind in (Fight, Classic):
+            for text, keys in (('队伍: 灰姑娘\n[启动]\n1 技能', ['e']), ('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2', ['e', '2'])):
+                for guard in ('rmb', 'shift'):
+                    with self.subTest(simple=kind.simple, text=text, guard=guard):
+                        fight = kind(text, (guard, 4.03, .6), seconds=6.)
+                        self.assertEqual([k for who, k, _ in fight.log if who == '程序'], keys)
+                        left = [(round(t-100, 2), way) for t, way, k in fight.events if k == 'left']
+                        self.assertFalse([t for t, way in left if way == 'down' and 4.03 <= t < 4.7])
+                        self.assertTrue([t for t, way in left if way == 'down' and 4.7 <= t < 5.])
+                        self.assertTrue(any(way == 'up' and 3.9 < t <= 4.03 for t, way in left))
+                        self.assertEqual(fight.yields, 1)
+                        self.assertFalse(fight.down)
 
     def test_player_shift_before_or_during_the_program_dodge_counts_once(self):
         for at in (.45, .52):
@@ -308,6 +370,11 @@ class TakeOverTests(unittest.TestCase):
                                  [(way, k) for k in ('left', key, 'left') for way in ('down', 'up')])
                 times = [t for t, _, k in fight.events if k == 'left']
                 self.assertAlmostEqual(times[1]-times[0]+times[3]-times[2], .9)
+                self.assertFalse(fight.down)
+                fight = Defence('队伍: 灰姑娘\n[启动]\n1', seconds=3)
+                keys = [k for _, way, k in fight.events if way == 'down']
+                self.assertEqual([k for k in keys if k != 'left'], [key])
+                self.assertEqual((keys[0], keys[-1]), ('left', 'left'))
                 self.assertFalse(fight.down)
 
     def test_prompt_restarts_only_before_the_third_attack(self):

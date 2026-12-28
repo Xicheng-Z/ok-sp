@@ -62,6 +62,8 @@ def places(axis, n, height, missed=None):
     x = HERE*height
     spots = {n: (x, (MIDDLE-BIG/2)*height, big)}
     for i in range(n+1, n+AHEAD+1):
+        if axis.at(i) is None:
+            break
         x += (big if i == n+1 else small)+space(i)
         spots[i] = x, y, small
     x, before = HERE*height, list(range(n-1, max(-1, n-1-KEEP), -1))
