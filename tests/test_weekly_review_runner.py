@@ -11,7 +11,7 @@ from unittest.mock import Mock, create_autospec, patch
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow import reward_budget
+from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.journal_parse import record_kind
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -1328,6 +1328,44 @@ class WeeklyClaimTests(_FakeGameCase):
                     self.assertIs(result.status, ModuleStatus.COMPLETED)
                     self.assertLessEqual(turns, (runner.CLAIM_SCAN_STEPS+2)*(3 if rate < .001 else 1))
                     self.assertFalse([c for c in self.native.calls if c[0] in ('smooth_turn', 'continuous_scan', 'look_up')])
+
+    def test_turning_stops_once_the_arena_is_gone(self):
+        """转到一半换成别的页面，或断线恢复后已经不在场地里：马上停，不再转视角、不抬头、不走也不按键。"""
+        for offline in (False, True):
+            for last, glow in ((1, None), (4, None), (runner.CLAIM_SCAN_STEPS, None), (1, (1500, 440)), (2, (1500, 440))):
+                with self.subTest(offline=offline, last=last, glow=glow):
+                    self.setUp()
+                    turned = []
+
+                    def view(units, guard):
+                        turned.append(units)
+                        if len(turned) == last:
+                            self.game.state = 'offline' if offline else 'elsewhere'
+
+                    def cut(frame, task):
+                        if frame.state != 'offline':
+                            return False
+                        self.game.state = 'elsewhere'       # 恢复以后是一张认不出的页面
+                        return True
+                    self.native.view_turn = view
+                    with (patch.object(runner.turn_rate, 'ready', return_value=True), patch.object(runner, '_current_glow', return_value=glow),
+                          patch.object(reconnect, 'is_reconnecting', side_effect=cut)):
+                        result = self._run_claim(roof=None)
+                    self.assertEqual(len(turned), last)
+                    self.assertIs(result.status, ModuleStatus.UNCONFIRMED if glow else ModuleStatus.UNCERTAIN)
+                    self.assertIn('未能把它稳定对准' if glow else '接近目标时页面变化，停止移动', result.note)
+                    self.assertFalse(self.gateway.journal.has_pending())
+                    self.assertEqual(self.native.calls[-1][:2], ('click', 'weekly_start_battle'))       # 开战以后没有别的输入
+
+    def test_one_unreadable_picture_does_not_end_the_scan(self):
+        real, reads = runner._victory_visible, []
+
+        def seen(task, frame):
+            reads.append(1)
+            return False if len(reads) % 5 == 0 else real(task, frame)
+        with patch.object(runner, '_victory_visible', side_effect=seen):
+            result, _ = self.world(100, .0062)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
 
     def test_light_nowhere_in_a_full_circle(self):
         self.native.view_turn = lambda units, guard: self.native.calls.append(('view', units))

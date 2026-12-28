@@ -1002,6 +1002,20 @@ class WeeklyReviewModule:
             frame = capture()
             return frame if _victory_visible(task, frame) else None
 
+        def on_field():
+            """转视角前后都要看清还在打完的场地里。偶尔一张读不清就再看两张，这期间什么也不按；还是认不出返回 None。"""
+            for look in range(CLAIM_LOOKS):
+                if look:
+                    task.sleep(.12)
+                if (frame := scene()) is not None:
+                    return frame
+
+        def still_there():
+            """断线恢复或弹出别的页面后，不再找光点，也不抬头。"""
+            if (frame := on_field()) is None:
+                raise RuntimeError('接近目标时页面变化，停止移动')
+            return frame
+
         measured = turn_rate.ready(native, scene, guard, task.sleep)
 
         def swing(angle):
@@ -1014,16 +1028,19 @@ class WeeklyReviewModule:
                 task.sleep(.07 if units else turn_rate.SETTLE)
 
         def shift(units, angle):
-            """量过就按角度转准，没量出来才按旧的鼠标单位转。"""
+            """量过就按角度转准，没量出来才按旧的鼠标单位转。不在场地里就不转，返回 False。"""
+            if on_field() is None:
+                return False
             swing(angle) if measured else native.weekly_scan_turn(guard, units)
+            return True
 
         def scan(locate, remaining):
             if measured:
+                still_there()
                 for _ in range(CLAIM_SCAN_STEPS):
                     swing(CLAIM_SCAN_STEP)
                     for _ in range(2):
-                        frame = scene()
-                        if frame is not None and (found := locate(frame)) is not None:
+                        if (found := locate(still_there())) is not None:
                             return found
                 return None
             while remaining > 0:
@@ -1091,7 +1108,8 @@ class WeeklyReviewModule:
                     # 视界外。用户提示并实测：向左两段即可从角色旁滑开看见球。
                     for _ in range(CLAIM_OCCLUSION_STEPS):
                         guard()
-                        shift(-CLAIM_OCCLUSION_STEP_UNITS, -CLAIM_OCCLUSION_ANGLE)
+                        if not shift(-CLAIM_OCCLUSION_STEP_UNITS, -CLAIM_OCCLUSION_ANGLE):
+                            return False
                         task.sleep(.12)
                         glow_now = wait_glow(1.0)
                         if glow_now is not None:
@@ -1100,7 +1118,8 @@ class WeeklyReviewModule:
                         # 不是角色遮挡：保留原地朝右找一圈的兜底；找到后继续收口。
                         for _ in range(CLAIM_SCAN_STEPS if measured else CLAIM_SCAN_TURNS):
                             guard()
-                            shift(600, CLAIM_SCAN_STEP)
+                            if not shift(600, CLAIM_SCAN_STEP):
+                                return False
                             task.sleep(.18)
                             glow_now = wait_glow(1.0)
                             if glow_now is not None:
@@ -1116,7 +1135,8 @@ class WeeklyReviewModule:
                     units = 20 if dx > 0 else -20
                 units = max(-CLAIM_AIM_MAX_UNITS, min(CLAIM_AIM_MAX_UNITS, units))
                 guard()
-                shift(units, degrees(atan2(dx, turn_rate.FOCAL)))
+                if not shift(units, degrees(atan2(dx, turn_rate.FOCAL))):
+                    return False
                 task.sleep(.12)
             # 最后一步转到中线时循环恰好用完，不能把这一帧已对中的结果丢掉；
             # 实机 19:21 就是最后一步已经居中却按超时失败退出。
@@ -1179,7 +1199,7 @@ class WeeklyReviewModule:
         if glow is None:
             # 整圈都没看到白光（距离太远）：抬头找屋顶圆形缺口。
             # 屋顶候选不能短路白光扫描；先看白光，抬头后再复核一次白光。
-            guard()
+            still_there()
             native.weekly_look_up(guard)
             task.sleep(.25)
             target = _recovery_target(capture())
