@@ -95,6 +95,18 @@ class HotelLeadTests(unittest.TestCase):
                 task = SimpleNamespace(config=config, _hotel_team=TEAM, ocr=lambda: None)
                 self.assertEqual(hotel_cards.cards_action(frame, task), ('选择催化剂', hotel_cards.CARD_CENTERS[index]))
 
+    @unittest.skipIf(samples.np is None, '需要 NumPy')
+    def test_smart_cards_off_ignores_the_lead(self):
+        frame = samples.HotelCardsTests().screen('催化剂')
+        self.enterContext(patch.object(hotel_cards, '_read', lambda *_: ('查看催化剂',)))
+        self.enterContext(patch.object(hotel_cards, 'choice_button', lambda *_: '选择'))
+        self.enterContext(patch.object(hotel_cards, 'card_names', lambda *_: ('寒水方', '沸腾矾', '火彩晶')))
+        for smart, index in ((True, 0), (False, 2)):
+            with self.subTest(smart=smart):
+                config = {policy.MODE: '输出优先', hotel_cards.CFG_SMART_CARDS: smart}
+                task = SimpleNamespace(config=config, _hotel_team=TEAM, ocr=lambda: None)
+                self.assertEqual(hotel_cards.cards_action(frame, task), ('选择催化剂', hotel_cards.CARD_CENTERS[index]))
+
     def test_cinderella_and_unknown_team_keep_their_choices(self):
         rng = random.Random(42)
         pools = [('催化剂', tuple(catalog.CATALYSTS_BY_NAME)), ('礼宾卡', tuple(catalog.PRIVILEGE_BY_NAME))]
