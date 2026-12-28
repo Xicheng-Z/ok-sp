@@ -53,6 +53,8 @@ def translate(source, text, level=logging.INFO):
             return None
         if key == '当前模块':
             return GOOD, f'▶ 开始：{value}'
+        if key == '加载进度':
+            return INFO, value
         if key == '本次操作':
             value = _ACTIONS.get(value, value)
             return (INFO, value if value in _ACTIONS.values() else f'点击「{value}」') if _CHINESE.search(value) else None

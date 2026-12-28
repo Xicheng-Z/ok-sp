@@ -34,11 +34,11 @@ jobs:
     name: Windows 离线测试（第 ${{ matrix.part }} 组）
     if: github.event_name == 'pull_request' || (github.repository == 'Xicheng-Z/ok-sp' && startsWith(github.ref, 'refs/heads/release/v'))
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
-        # 按文件名末尾分组，把耗时长的红藤测试分开；新增的测试文件会自动进其中一组。
+        # 按文件名末尾分组。第 4 组分担较慢的 n、p 结尾用例，和 release.yml 保持一致。
         include:
           - part: 1
             pattern: 'test*[!o-z][de].py'
@@ -47,9 +47,9 @@ jobs:
           - part: 3
             pattern: 'test*t.py'
           - part: 4
-            pattern: 'test*s.py'
+            pattern: 'test*[nps].py'
           - part: 5
-            pattern: 'test*[!dest].py'
+            pattern: 'test*[!denpst].py'
     outputs:
       started: ${{ steps.start.outputs.time }}
     env:

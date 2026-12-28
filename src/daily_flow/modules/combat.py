@@ -790,15 +790,18 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
         native._wait_keys_clear(guard)
     else:
         native.clickable()
-    if getattr(native, 'is_child_session', False):
-        def child_controller(button):
+    # 子会话和后台都由驱动选择输入设备，不能碰宿主桌面的鼠标。
+    child = getattr(native, 'is_child_session', False)
+    if child or getattr(native, 'is_background', False):
+        def driver_controller(button):
             pair = native._key_controller(button)
             guard()
             if on_attempt:
                 on_attempt()
             return pair
-        native.manual_keys_pressed()
-        return child_controller
+        if child:
+            native.manual_keys_pressed()
+        return driver_controller
     import win32api, win32gui
     _check_manual_skills(guard)
     def controller(button):

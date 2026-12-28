@@ -559,6 +559,34 @@ class FlowTests(unittest.TestCase):
             self.play(game, bounty.BountyRun.take)
         self.assertEqual(game.log, ['bounty_board'])
 
+    def test_loading_on_the_way_to_the_board(self):
+        """读完盘还停在缉录就不再点；关掉悬赏令、读完盘退回缉录，可以重新前往。"""
+        def load(game):
+            game.loaded = game.now + 5
+            return patch.object(bounty, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
+
+        game = Game(['哈曼特'])
+        game.page = 'case'
+        game.on_board = lambda _: setattr(game, 'loaded', game.now + 5)
+        with load(game), self.assertRaisesRegex(RuntimeError, '地图上没有'):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'])
+
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'case'
+        close = game.on_back
+
+        def board(_):
+            game.on_poster(ui.POSTERS[0]) if game.log.count('bounty_board') < 3 else setattr(game, 'page', 'board')
+
+        def back(point):
+            close(point)
+            game.loaded = game.now + 5
+        game.on_board, game.on_back = board, back
+        with load(game):
+            self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:5], ['bounty_board', 'bounty_back', 'bounty_board', 'bounty_back', 'bounty_board'])
+
     def test_a_lost_close_is_retried_before_using_the_map_behind_the_poster(self):
         game = Game(['哈曼特'], lost={'bounty_back'})
         game.page, game.below = 'case', 'map'

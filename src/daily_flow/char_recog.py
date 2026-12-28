@@ -649,7 +649,7 @@ def select_lineup(
             elif not is_lead and lead_elem and info.element == lead_elem:
                 pts += 12.0
             if pref_tags:
-                pts += 10.0 * len(pref_tags.intersection(info.hotel_tags))
+                pts += 10.0 * len(pref_tags.intersection(info.hotel_card_tags(is_lead)))
             pts += 8.0 if info.rarity >= 5 else 0.0
             if card.level is not None:
                 pts += card.level * 0.6
