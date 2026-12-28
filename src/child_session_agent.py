@@ -22,12 +22,16 @@ import time
 if __package__:
     from .launcher_readonly import (
         LAUNCHER_EXES, LAUNCHER_TITLE,
+        launcher_edition as _launcher_edition,
+        launcher_edition_conflict as _launcher_edition_conflict,
         launcher_button_status as _launcher_button_status,
         launcher_button_center as _launcher_button_center,
     )
 else:
     from launcher_readonly import (
         LAUNCHER_EXES, LAUNCHER_TITLE,
+        launcher_edition as _launcher_edition,
+        launcher_edition_conflict as _launcher_edition_conflict,
         launcher_button_status as _launcher_button_status,
         launcher_button_center as _launcher_button_center,
     )
@@ -305,7 +309,10 @@ def _agent_probe(agent, req):
         width, height = int(right - left), int(bottom - top)
         _, game_pid = win32process.GetWindowThreadProcessId(hwnd)
         try:
-            game_exe = os.path.basename(psutil.Process(game_pid).exe())
+            game_path = psutil.Process(game_pid).exe()
+            game_exe = os.path.basename(game_path)
+            if os.path.isabs(game_path):
+                result["game_path"] = game_path
         except Exception:
             game_exe = ""
         try:
@@ -339,11 +346,12 @@ def _agent_probe(agent, req):
     return result
 
 
-def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=None):
-    """Return every visible official launcher window, in EnumWindows order.
+def _visible_launcher_entries(win32gui=None, win32process=None, psutil_module=None):
+    """Return every visible official launcher window with verified full exe path.
 
-    This is read-only and deliberately does not truncate: callers must reject
-    zero or multiple matches rather than picking an arbitrary launcher.
+    Each item is (hwnd, exe_basename_lower, title, exe_path). Unverifiable
+    candidates are returned as (0, "", "", "") sentinels so callers refuse
+    ambiguous or degraded state rather than guessing.
     """
     if win32gui is None:
         import win32gui
@@ -365,20 +373,37 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
         except Exception:
             # Window identity could not be read at all; it might be a second
             # launcher, so report a sentinel instead of silently skipping it.
-            launchers.append((0, "", ""))
+            launchers.append((0, "", "", ""))
             return
         try:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            exe = os.path.basename(psutil_module.Process(pid).exe()).casefold()
+            exe_path = str(psutil_module.Process(pid).exe() or "")
+            exe = exe_path.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            if not exe:
+                launchers.append((0, "", "", ""))
+                return
         except Exception:
             # A matching window whose executable cannot be verified must also
             # make the target ambiguous; never fall through to another window.
-            launchers.append((0, "", ""))
+            launchers.append((0, "", "", ""))
             return
         if exe in LAUNCHER_EXES:
-            launchers.append((int(hwnd), exe, title))
+            launchers.append((int(hwnd), exe, title, exe_path))
     win32gui.EnumWindows(collect, None)
     return launchers
+
+
+def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=None):
+    """Return every visible official launcher window, in EnumWindows order.
+
+    This is read-only and deliberately does not truncate: callers must reject
+    zero or multiple matches rather than picking an arbitrary launcher.
+    """
+    return [(hwnd, exe, title) for hwnd, exe, title, _ in _visible_launcher_entries(
+        win32gui, win32process, psutil_module)]
+
+
+_DEFAULT_VISIBLE_LAUNCHER_WINDOWS = _visible_launcher_windows
 
 
 def _click_launcher_button(hwnd, point, *, before_down=None):
@@ -422,14 +447,20 @@ def _click_launcher_button(hwnd, point, *, before_down=None):
         user32.mouse_event(0x0004, 0, 0, 0, 0)
 
 
-def _launcher_control_on_sta(invoke=False):
+def _launcher_control_on_sta(invoke=False, expected_edition=None, expected_hwnd=None):
     """Inspect/click the official launcher; runs only on its persistent STA worker."""
     import win32gui
     try:
         # Resolve the window first, while staying on the persistent STA worker.
         # UIAutomation is initialized only after there is exactly one verifiable
         # target; ambiguous or unknown state must never inspect or click a guess.
-        launchers = _visible_launcher_windows(win32gui)
+        if _visible_launcher_windows is _DEFAULT_VISIBLE_LAUNCHER_WINDOWS:
+            launchers = _visible_launcher_entries(win32gui)
+        else:
+            launchers = [
+                (item[0], item[1], item[2], item[3] if len(item) > 3 else "")
+                for item in _visible_launcher_windows(win32gui)
+            ]
         if not launchers:
             return {"ok": False, "launcher_found": False}
         if len(launchers) != 1 or not launchers[0][0]:
@@ -441,7 +472,22 @@ def _launcher_control_on_sta(invoke=False):
                     "invoked": False,
                     "reason": "multiple matching launcher windows are visible"
                     if len(launchers) > 1 else "launcher window identity could not be verified"}
-        hwnd, exe, title = launchers[0]
+        hwnd, exe, title, exe_path = launchers[0]
+        target = exe_path or exe
+        conflict = _launcher_edition_conflict(target, title) or _launcher_edition_conflict(exe, title)
+        edition = None if conflict else _launcher_edition(target, title)
+        if conflict or (expected_edition and edition != expected_edition):
+            reason = ("launcher edition conflict in process path/title" if conflict
+                      else f"launcher edition mismatch: expected {expected_edition}, got {edition or 'unknown'}")
+            return {"ok": False, "launcher_found": True, "hwnd": hwnd,
+                    "launcher_exe": exe, "launcher_path": exe_path, "launcher_title": title,
+                    "wrong_edition": True, "invoked": False,
+                    "reason": reason}
+        if expected_hwnd and hwnd != int(expected_hwnd):
+            return {"ok": False, "launcher_found": True, "hwnd": hwnd,
+                    "launcher_exe": exe, "launcher_path": exe_path, "launcher_title": title,
+                    "invoked": False,
+                    "reason": f"launcher window changed: expected {expected_hwnd}, got {hwnd}"}
         import comtypes.client
         uia_module = comtypes.client.GetModule("UIAutomationCore.dll")
         uia = comtypes.client.CreateObject(
@@ -452,12 +498,13 @@ def _launcher_control_on_sta(invoke=False):
         button = root.FindFirst(uia_module.TreeScope_Descendants, condition)
         if button is None:
             return {"ok": False, "launcher_found": True, "hwnd": hwnd,
-                    "launcher_exe": exe, "launcher_title": title,
+                    "launcher_exe": exe, "launcher_path": exe_path, "launcher_title": title,
                     "invoked": False, "reason": "start button not found"}
         status, rect = _launcher_button_status(button, uia, uia_module)
         startable = status.casefold() in LAUNCHER_START_LABELS
         result = {"ok": True, "launcher_found": True, "hwnd": hwnd,
-                  "launcher_exe": exe, "launcher_title": title,
+                  "launcher_exe": exe, "launcher_path": exe_path, "launcher_title": title,
+                  "edition_guard": True,
                   "status": status, "startable": startable,
                   "rect": [int(rect.left), int(rect.top),
                            int(rect.right), int(rect.bottom)],
@@ -505,12 +552,21 @@ def _launcher_worker_loop():
     pythoncom.CoInitialize()
     try:
         while True:
-            invoke, reply_q = _LAUNCHER_QUEUE.get()
+            item = _LAUNCHER_QUEUE.get()
+            if len(item) == 2:
+                invoke, reply_q = item
+                expected_edition = expected_hwnd = None
+            else:
+                invoke, expected_edition, expected_hwnd, reply_q = item
             if invoke == "close":
                 reply_q.put({"ok": True})
                 return
             try:
-                result = _launcher_control_on_sta(invoke)
+                if expected_edition is None and expected_hwnd is None:
+                    result = _launcher_control_on_sta(invoke)
+                else:
+                    result = _launcher_control_on_sta(
+                        invoke, expected_edition=expected_edition, expected_hwnd=expected_hwnd)
             except Exception as exc:
                 result = {"ok": False, "reason": f"launcher control failed: {exc}"}
             reply_q.put(result)
@@ -521,7 +577,7 @@ def _launcher_worker_loop():
             pass
 
 
-def _launcher_control(invoke=False):
+def _launcher_control(invoke=False, *, expected_edition=None, expected_hwnd=None):
     """Run launcher inspection/click on the persistent STA worker."""
     global _LAUNCHER_THREAD
     invoke = bool(invoke)
@@ -531,7 +587,7 @@ def _launcher_control(invoke=False):
                 target=_launcher_worker_loop, name="OkSpChildLauncherWorker", daemon=True)
             _LAUNCHER_THREAD.start()
     reply_q = queue.Queue(maxsize=1)
-    _LAUNCHER_QUEUE.put((invoke, reply_q))
+    _LAUNCHER_QUEUE.put((invoke, expected_edition, expected_hwnd, reply_q))
     try:
         return reply_q.get(timeout=15.0)
     except queue.Empty:
@@ -807,9 +863,15 @@ def _install():
         if cmd == "ok_probe":
             return _agent_probe(self, req), None
         if cmd == "launcher_info":
-            return _launcher_control(invoke=False), None
+            edition = req.get("expected_edition")
+            return (_launcher_control(invoke=False, expected_edition=edition)
+                    if edition is not None else _launcher_control(invoke=False)), None
         if cmd == "launcher_start":
-            return _launcher_control(invoke=True), None
+            edition = req.get("expected_edition")
+            hwnd = req.get("expected_hwnd")
+            if edition is None and hwnd is None:
+                return _launcher_control(invoke=True), None
+            return _launcher_control(invoke=True, expected_edition=edition, expected_hwnd=hwnd), None
         if cmd == "ok_clear_stop":
             # Only a fresh task may clear the latch. If a manual key or F10 is
             # still down, the very next probe/input re-latches it.

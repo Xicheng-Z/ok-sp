@@ -22,6 +22,7 @@ try:
     from src.daily_flow.modules import (bounty, bounty_ui as ui, marker_walk, pc_ui, people, street_aim, street_hunt as hunt,
                                         street_map, street_ui)
     from src.daily_flow import turn_rate
+    from src.daily_flow.camera_turn import check_run
     from src.daily_flow.modules.marker_vision import PATROL
     from src.daily_flow.modules.reward_ui import HOME, MENU
     from src.daily_flow.modules.street_ui import SPOTS
@@ -179,6 +180,7 @@ class Street:
         self.centre = self.panel = None
         self.shift = 0., 0.
         self.held, self.legs = None, False      # 按着什么；按着右键时是不是同时按着 W
+        self.strafe = 0                     # 斜走只改变脚下的方向，镜头不动
         self.raised = self.locked_at = 0.
         self.torn = None                    # 对着人时转开了一大下，什么时候松开他
         self.outed = set()                  # 已经亮出职业的普通人，再对上马上又亮
@@ -265,12 +267,14 @@ class Street:
             if self.page == 'stance' and self.now-self.exposed > 8:
                 self.page = 'world'
             if self.page == 'world':
-                self.go(({'w': SPEED, 's': -SPEED}.get(self.held, 0)+CREEP*(self.legs and not self.locked))*dt)
+                speed = SPEED if self.strafe else {'w': SPEED, 's': -SPEED}.get(self.held, 0)
+                self.go((speed+CREEP*(self.legs and not self.locked))*dt)
                 self.observe()
 
     def go(self, far):
         """往前走一步；碰到墙就贴着墙滑，人也挡路。"""
-        x, y = self.x+sin(radians(self.yaw))*far, self.y-cos(radians(self.yaw))*far
+        angle = radians(self.yaw+self.strafe)
+        x, y = self.x+sin(angle)*far, self.y-cos(angle)*far
         for x, y in ((x, y), (x, self.y), (self.x, y)):
             if (not any(left < x < right and top < y < bottom for left, top, right, bottom in self.walls)
                     and not any(hypot(one.x-x, one.y-y) < min(.7, hypot(one.x-self.x, one.y-self.y)) for one in self.people+self.crowd)):
@@ -452,6 +456,11 @@ class Street:
         self.log.append('esc')
         self.page, self.panel = {'world': 'menu', 'map': 'affairs', 'affairs': 'city', 'city': 'menu'}.get(self.page, 'world'), None
 
+    def run(self, keys, seconds, guard, release_when):
+        check_run(keys, seconds, release_when)
+        assert keys in (('w', 'a'), ('w', 'd'))
+        self.keys(keys, seconds, guard, release_when)
+
     def keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
             assert self.held == 'w' and self.page == 'world' and seconds == .07
@@ -465,12 +474,16 @@ class Street:
             self.log.append('f')
             return self.take()
         self.held, end = keys[0], self.now+seconds
+        if keys[-1] in ('a', 'd'):
+            angle = 45 if self.held == 'w' else 90
+            self.strafe = angle if keys[-1] == 'd' else -angle
         try:
             while self.now < end and not (release_when and release_when()):
                 guard()
                 self.pass_time(.02)
         finally:
             self.held = None
+            self.strafe = 0
         self.go(self.slide if keys == ('w',) else 0)
 
     def near(self, goal):
@@ -674,7 +687,7 @@ def stage(street):
             for name, stub in names.items():
                 patches.enter_context(patch.object(owner, name, stub))
         street.native = NS(size=SIZE, point=None, click_client=street.click, swipe=street.drag, send_reward_esc=street.esc,
-                           activity_keys=street.keys, hotel_turn_step=street.steer, hotel_steer=street.steer, view_turn=street.turn,
+                           run=street.run, activity_keys=street.keys, hotel_turn_step=street.steer, hotel_steer=street.steer, view_turn=street.turn,
                            _check_binding=lambda: None)
         yield street.native
 
@@ -1163,8 +1176,14 @@ class FlowTests(Records):
                 run.alarmed = lambda frame: street.now > 9
                 run.approach(78)
             self.assertEqual(len(jumps), 2)
-            self.assertLess(jumps[0], 3)
-            self.assertEqual(reads, jumps[:1])
+            self.assertEqual(len(reads), 1)
+            self.assertLess(reads[0], 3)
+            if hint:
+                self.assertEqual(reads, jumps[:1])
+            else:
+                # 没有翻越提示，左右都试过、后退也走不动，才照原来的办法跳。
+                self.assertGreaterEqual(jumps[0]-reads[0], 1.1)
+                self.assertLess(jumps[0]-reads[0], 2)
             self.assertTrue(blocked)
             self.assertIsNone(street.held)
 
@@ -1246,12 +1265,12 @@ class FlowTests(Records):
                 self.assertEqual(street.log.count('space'), count)
                 self.assertIsNone(street.held)
 
-    def test_the_minimap_route_jumps_before_walking_around(self):
+    def test_the_minimap_route_jumps_before_walking_around_with_a_climb_prompt(self):
         spot = SPOTS[0]
         street = Street(tracked=spot)
         street.x, street.y = spot.x, spot.y-90
         street.walls = [(spot.x-6, spot.y-60, spot.x+6, spot.y-50)]
-        with stage(street) as native:
+        with stage(street) as native, patch.object(street_ui, 'can_climb', lambda *_: True):
             run = self.hunter(street, native)
             notes = []
             run.task.log_info = notes.append

@@ -234,15 +234,34 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
     painter.restore()
 
 
-def paint_words(painter, words, x, height, color, *, centred=True):
-    """格子下面写一句话，x 是正中或左端；返回这句话占到哪里。"""
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetricsF
+def _words_font(height):
+    from PySide6.QtGui import QFont
     font = QFont('Microsoft YaHei UI')
     font.setPixelSize(max(9, round(height*.155)))
     font.setBold(True)
-    room = QFontMetricsF(font).horizontalAdvance(words)+height*.18
-    box = QRectF(max(0., x-room/2) if centred else x, height*LINE, room, height*(1-LINE))
+    return font
+
+
+def _words_room(words, height, font=None):
+    from PySide6.QtGui import QFontMetricsF
+    return QFontMetricsF(font or _words_font(height)).horizontalAdvance(words)+height*.18
+
+
+def paint_words(painter, words, x, height, color, *, centred=True, limit=None):
+    """格子下面写一句话，x 是正中或左端；返回这句话占到哪里。"""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFontMetricsF
+    font = _words_font(height)
+    pad = height*.18
+    metrics = QFontMetricsF(font)
+    room = metrics.horizontalAdvance(words)+pad
+    if limit is not None and room > limit:
+        words = metrics.elidedText(words, Qt.TextElideMode.ElideRight, max(0., limit-pad))
+        room = min(limit, metrics.horizontalAdvance(words)+pad)
+    left = max(0., x-room/2) if centred else x
+    if limit is not None and left+room > limit:
+        left = max(0., limit-room)
+    box = QRectF(left, height*LINE, room, height*(1-LINE))
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(16, 20, 32, 170))
@@ -305,12 +324,19 @@ def paint_strip(painter, width, height, view, now=0., old=None, slid=1.):
         return
     action = how(axis.at(n), axis.team, holding=axis.holding(n))
     right = paint_words(painter, action+(' · 还没亮，先普攻' if view.waiting else ''), middle, height, '#FFFFFF')
+    note, note_color = axis.at(n).note, '#FFD479'
     if view.words:
-        paint_words(painter, view.words, right+height*.06, height, tone, centred=False)
-    if axis.at(n).note:
+        gap = height*.06
+        if right+gap+_words_room(view.words, height) <= width:
+            paint_words(painter, view.words, right+gap, height, tone, centred=False)
+        elif not note:
+            note, note_color = view.words, tone
+        else:
+            note, note_color = f'{view.words} · {note}', tone
+    if note:
         painter.save()
         painter.translate(0, NOTE_LINE*height)
-        paint_words(painter, axis.at(n).note, middle, height, '#FFD479')
+        paint_words(painter, note, middle, height, note_color, limit=width)
         painter.restore()
 
 

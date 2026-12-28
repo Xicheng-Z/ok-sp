@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, ModuleResult, ModuleStatus
-from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal
+from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, PendingOperationError, file_for_return
 from src.daily_flow.modules import gift
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
@@ -176,6 +176,31 @@ class ContinueTests(unittest.TestCase):
                 self.assertEqual(old.path.read_bytes(), original)
                 self.assertFalse(self.archives())
                 old.path.unlink()  # 仅清理本测试自己的临时文件，下一种资源单独检查。
+
+    def test_hotel_refresh_keeps_current_and_previous_local_debit_locks(self):
+        # #352 的付费刷新只约束本局，不能被日常留档解锁，也不阻断无关分项。
+        scope = self.root.for_module('hotel_refresh')
+        plan = ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
+                          '招待券 200 → 180，刷新次数 3 → 2，原牌组回执不明', mutating=True)
+        token = scope.begin(plan)
+        scope.mark_uncertain(token, '未核验牌组与扣费')
+        original = scope.path.read_bytes()
+        record = self.root.scoped_records()['hotel_refresh']
+        self.assertTrue(record.archivable)
+        self.assertNotIn('hotel_refresh', self.root.orchestration_locks())
+        with WindowLeaseManager().acquire() as lease:
+            self.assertFalse(scope.file_unverified(lease))
+            self.assertFalse(file_for_return(ActionGateway(self.task, scope), lease))
+            reopened = self.root.for_module('hotel_refresh')
+            self.assertFalse(reopened.file_unverified(lease, record))
+        with self.assertRaises(PendingOperationError):
+            self.root.for_module('hotel_refresh').assert_clear()
+        first = FakeModule('gift', '送礼', 10)
+        report = self.play(first)
+        self.assertEqual((first.calls, self.next.calls), (1, 1))
+        self.assertFalse(report.pending)
+        self.assertFalse(self.archives())
+        self.assertEqual(scope.path.read_bytes(), original)
 
     def test_existing_dedicated_review_takes_precedence(self):
         self.task.config['侦探行令'] = True

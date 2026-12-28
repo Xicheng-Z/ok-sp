@@ -84,14 +84,14 @@ def common(task):
 
 # ---- 每个任务的样子：一句话、卡片图标、收起来的几组 ----
 def fighting():
-    from src.daily_flow.modules import combat, hotel_fight
+    from src.daily_flow.modules import combat, hotel_fight, hotel_support
     return [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], hotel_fight.DODGE, combat.FINISH,
-            combat.LOCK_ONCE, '大招 Q', '技能 E']
+            combat.LOCK_ONCE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER]
 
 
 def fight_text(task, keys):
     names = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避', '红圈 F 追击': '追击',
-             '开场按一次中键锁敌': '锁敌', '大招 Q': '大招', '技能 E': '技能'}
+             '开场按一次中键锁敌': '锁敌', '大招 Q': '大招', '技能 E': '技能', '自动放支援技': '支援技'}
     return '、'.join(names.get(short(k), short(k)) for k in keys if task.config.get(k) is True) or '全部关闭'
 
 
@@ -119,8 +119,8 @@ MORE = {
                       lambda t, k: f'最多打 {t.config[k[0]]} 场' if t.config[k[0]] > 1 else '只打 1 场')],
     registry.manual('HotelTask'): [('领奖', 'gift', ('刷取次数', '领取旅馆免费奖励', '自动领取宝箱奖励', '领奖倍率', '四层速刷'),
                    lambda t, k: f'刷 {t.config[k[0]]} 次 · {"领宝箱" if t.config[k[2]] else "不领宝箱"}'),
-                  ('选人和选卡', 'cards', ('旅馆目标阵容', '旅馆偏好属性', '旅馆流派偏好', '选人后自动登记', '旅馆智能选卡',
-                                    '催化剂流派', '优先牌名'), None)],
+                  ('选人和选卡', 'cards', ('旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
+                                    '自动刷新三选一', '伤害类型偏向', '优先牌名'), None)],
     registry.manual('VineTask'): [('出牌', 'cards', ('红藤出牌策略', '使用秘密线索升级牌型', '自动更换商品', 'E_s 自动出售知情者换卡'),
                   lambda t, k: str(t.config[k[0]])),
                  ('换关和换人', 'fast', ('通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '通关后进入下一关', '当前关为末关'),
@@ -1582,6 +1582,9 @@ class Desk(QWidget):
         self.power = Toggle(parent=self.right)
         self.undo = Pill('soft', '撤销', parent=self.right)
         self.reset = Pill('soft', '恢复默认', 'reset', self.right)
+        self.schedule = Pill('soft', '定时开始', 'clock', self.right)
+        self.schedule.hide()
+        self.schedule.clicked.connect(self.open_schedule)
         for widget in (self.back, self.hold, self.power, self.undo):
             widget.hide()
         self.help.setToolTip('使用说明')
@@ -1623,6 +1626,7 @@ class Desk(QWidget):
         self.tabs.move(GAP, top)
         if self.reset.parent() is self.right:
             self.reset.move(w - 14 - self.reset.width(), top + 7)
+            self.schedule.move(self.reset.x() - self.schedule.width() - 8, top + 7)
         head = self.tabs.isVisibleTo(self.right)
         if self.board:
             y = 146 - Board.TOP
@@ -1651,7 +1655,8 @@ class Desk(QWidget):
             self.sub.paint(p, QRectF(GAP + 1, 55, wide, 20), font(13), theme.color('text_secondary'))
             if self.board and not self.board.isHidden():
                 x = self.tabs.geometry().right() + 14
-                self.tip.paint(p, QRectF(x, 101, max(10, self.reset.x() - x - 10), 20), font(13), theme.color('text_secondary'))
+                end = self.reset.x() if self.schedule.isHidden() else self.schedule.x()
+                self.tip.paint(p, QRectF(x, 101, max(10, end - x - 10), 20), font(13), theme.color('text_secondary'))
             self.soften(p, self.right)
 
     # ---- 底图 ----
@@ -1930,6 +1935,10 @@ class Desk(QWidget):
             self.undone()
         self.hint()
 
+    def open_schedule(self):
+        from src.daily_timer_ui import show_settings
+        show_settings(self)
+
     def open_presets(self):
         if self.daily and self.came is None:
             from src.daily_preset_dialog import show_presets
@@ -2009,6 +2018,7 @@ class Desk(QWidget):
         board = self.board
         sheet.close_now()
         self.came = tile
+        self.schedule.hide()
         self.presets.hide()
         self.resume_preview.hide()
         board.hide()
@@ -2195,6 +2205,7 @@ class Desk(QWidget):
         self.reset.setVisible(ready and bool(task.default_config) and not (active and not self.trigger)
                               and (self.came is None or self.board is None))
         self.presets.setVisible(self.daily and self.came is None and not active)
+        self.schedule.setVisible(self.daily and self.came is None and not active)
         self.resume_preview.setVisible(self.daily and self.came is None and not active)
         if self.came is None and ready:
             info = self.counted()

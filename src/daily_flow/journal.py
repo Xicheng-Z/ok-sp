@@ -107,7 +107,7 @@ class ActionJournal:
                     or any(blocks_all_inputs(r) for r in self.scoped_records().values())):
                 return False
             # 这些记录占有原资源/扣费锁。不能把未核对留档当成扣费已经结算。
-            if (record.kind in _ENERGY | _TRIPS | {VINE_SHOP, 'hotel_perks'}
+            if (record.kind in _ENERGY | _TRIPS | _IN_GAME_SCOPES | {'hotel_perks'}
                     or record.operation == 'gift:gift_buy'):
                 return False
             written = self._read()
@@ -482,7 +482,7 @@ _ENERGY = {'training', 'hotel', 'weekly_review'}
 # 旧版骑术的未决记录仍占用行程，须允许核对和归档。
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
 # 有效的单局记录只约束玩法内部动作，不参加整轮编排的锁快照。
-_IN_GAME_SCOPES = frozenset({VINE_SHOP})
+_IN_GAME_SCOPES = frozenset({VINE_SHOP, 'hotel_refresh'})
 _SCOPES = {
     COFFEE: '咖啡工坊领奖', VINE_SHOP: '红藤秘弈局内商店',
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
@@ -490,7 +490,7 @@ _SCOPES = {
     'detective': '侦探行令', 'gift': '每日送礼', 'exploration': '探索开箱', 'street': '自动刷狼人领奖',
     'training': '自动历练', 'hotel': '旅馆宝箱', 'riding': '骑术领奖', 'vine': '红藤秘弈结算领奖',
     'weekly_review': '重案回顾',
-    'hotel_perks': '旅馆会员特权',
+    'hotel_perks': '旅馆会员特权', 'hotel_refresh': '旅馆三选一刷新',
     **{kind: '旅馆' + name for kind, name in HOTEL_FREE.items()},
 }
 
@@ -533,6 +533,7 @@ _ACTION_CHECK = {
     'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
     'hotel:hotel_reward': '旅馆住宿激励：查看精力是否已扣减 60 或 120、宝箱是否已消失、奖励道具是否已到账。',
     'hotel_perks:activate': '在旅馆大厅打开「会员特权」，核对特权是否已激活、会员印章是否按标价扣减。',
+    'hotel_refresh:refresh': '在游戏内核对本次三选一刷新前后的牌组、刷新次数和入住招待券余额，再人工处理记录。',
     'vine:vine_reward': '红藤秘弈整局结算领奖：查看结算页领奖按钮是否已变为已领取、空闲行程是否已扣减、奖励道具是否已到账。',
     'vine:shop_upgrade': '红藤秘弈局内商店升级：在本局商店查看该牌型等级是否已提升、秘密线索是否已扣减。',
     'vine:shop_sell': '红藤秘弈局内商店出售：在本局查看该牌是否已从库存移除、秘密线索是否已返还。',

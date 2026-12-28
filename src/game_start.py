@@ -9,7 +9,8 @@ import subprocess
 import time
 
 from src.launcher_readonly import (
-    LAUNCHER_EXES, LAUNCHER_TITLE, launcher_button_center, launcher_button_status,
+    GLOBAL_ROOT, LAUNCHER_EXES, LAUNCHER_TITLE, global_install as _global_install,
+    launcher_button_center, launcher_button_status,
 )
 from src.config import GAME_EXE
 
@@ -19,7 +20,6 @@ TAPTAP_URL = ('taptap://taptap.com/app?app_id=754910&auto_launch=true'
               '&ch_src=desktop---&game_type=pc&platform=pc')
 
 PLAY_LABEL, PLAY_CLASS = '开始游戏', 'GameStatusButton'
-GLOBAL_ROOT = 'silverpalacelauncherglobal'
 GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
 CLOSE_LAUNCHER_SWITCH = '游戏关闭后关闭启动器'
@@ -130,10 +130,6 @@ def _registered_launcher(game_path):
         if len(candidates) != 1:
             raise RuntimeError(_NO_LAUNCHER)
     return next(iter(candidates), None)
-
-
-def _global_install(game_path):
-    return bool(game_path) and GLOBAL_ROOT in str(game_path).replace('\\', '/').casefold().split('/')
 
 
 def check_launch_install(saved, actual, *, exact=False):
@@ -264,7 +260,7 @@ def _launcher_windows(*, include_hidden=False):
             pid = win32process.GetWindowThreadProcessId(hwnd)[1]
             process = psutil.Process(pid)
             exe = Path(process.exe()).resolve(strict=True)
-            if exe.name.casefold() not in LAUNCHER_EXES and exe.name.casefold() != GLOBAL_EXE:
+            if exe.name.casefold() not in LAUNCHER_EXES:
                 return True
             titled = (title == GLOBAL_TITLE if exe.name.casefold() == GLOBAL_EXE or _global_launcher(exe)
                       else LAUNCHER_TITLE in title)

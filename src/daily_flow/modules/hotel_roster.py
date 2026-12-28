@@ -75,13 +75,9 @@ def configure(task) -> None:
         CFG_AUTO_ROSTER: False,
         CFG_LEAD: FOLLOW,
         CFG_LINEUP: '',
-        CFG_ELEMENT: '自动',
-        CFG_STYLE: '自动',
         CFG_AUTO_REGISTER: True,
     })
     task.config_type[CFG_LEAD] = {'type': 'drop_down', 'options': [FOLLOW, '灰姑娘', '侦探', '阿芙', '雷可司', '边沁']}
-    task.config_type[CFG_ELEMENT] = {'type': 'drop_down', 'options': list(_ELEMENT_CHOICES)}
-    task.config_type[CFG_STYLE] = {'type': 'drop_down', 'options': list(_STYLE_CHOICES)}
     if hasattr(task, 'config_description'):
         task.config_description[CFG_AUTO_ROSTER] = '关闭时不改队伍。开启后按主 C 和队友练度配队。'
         task.config_description[CFG_LEAD] = '跟随队伍时按实际主控选牌，自动组新队用灰姑娘。'
@@ -457,8 +453,7 @@ def _stand_in(picks, cfg):
             x, y = _corner(cell)
             cards.append(RosterCard(*cell, info.slug, info.zh_name, info.element, (x + 66, y + 63),
                                     (x, y, x + 132, y + 126), 1., 0., 1., picks.levels[cell]))
-    best = select_lineup(cards, preferred_element=parse_element_pref(cfg.get(CFG_ELEMENT)),
-                         preferred_tags=parse_style_pref(cfg.get(CFG_STYLE)), size=1)
+    best = select_lineup(cards, size=1)
     return (best[0].row, best[0].col) if best else max(picks.levels, key=picks.levels.get)
 
 
@@ -597,8 +592,6 @@ def roster_action(
             task,
             recognizer=recognizer,
             desired=cfg.get(CFG_LINEUP, ''),
-            preferred_element=cfg.get(CFG_ELEMENT, '自动'),
-            preferred_tags=cfg.get(CFG_STYLE, '自动'),
             auto_register=auto_register,
         )
     else:

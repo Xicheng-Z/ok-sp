@@ -1,6 +1,7 @@
 """只核对发给谁、发了几次和怎样松开。游戏有没有响应要另行实测。"""
 from contextlib import nullcontext
 import importlib.util
+from itertools import product
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -110,6 +111,57 @@ class DesktopInputTests(unittest.TestCase):
                         getattr(self.driver, method)(*args)
                     selected.assert_called_once()
                     other.assert_not_called()
+
+    def test_walking_round_the_table_holds_both_keys(self):
+        """每日送礼绕沙盘：侧向键和 W 一样一直按着，不是点一下。看到人、离开大世界、断线或失焦，两个键都马上松开。"""
+        from src.daily_flow import key_runtime, reconnect
+        from src.daily_flow.modules import gift
+        now, keys = [0.], []
+
+        def device(key):
+            return SimpleNamespace(press=lambda k: keys.append((round(now[0], 1), '按', k)),
+                                   release=lambda k: keys.append((round(now[0], 1), '松', k))), key
+
+        def around(event=None, at=99.):
+            """走一遍；at 秒时发生 event。返回每个键的按下和松开。"""
+            now[0], self.foreground.return_value = 0., 101
+            keys.clear()
+            run = gift.GiftRun(Mock(), self.driver, None, None, None)
+            run.guard, run.wait = self.driver.check, lambda check, seconds: check(run.frame())
+
+            def frame():
+                now[0] += .05
+                if now[0] >= at and event == '失焦':
+                    self.foreground.return_value = 202
+                if now[0] >= at and event == '断线' and not lost:
+                    lost.append(now[0])
+                    reconnect.wait(run.task, lambda: True, lambda: None)
+                run.guard()
+                return now[0]
+            lost, run.frame = [], frame
+            run.task.in_world = lambda frame, mode: not (event == '读盘' and frame >= at)
+            return run.around(lambda frame: (0, 540) if event == '看到人' and frame >= at else None)
+        self.controller.side_effect = device
+        self.enterContext(patch.object(key_runtime, 'monotonic', lambda: now[0]))
+        self.enterContext(patch.object(key_runtime, 'sleep', lambda seconds: now.__setitem__(0, now[0]+seconds)))
+        self.enterContext(patch.object(reconnect, 'wall_time', lambda: now[0]))
+
+        self.assertIsNone(around())
+        self.assertEqual([(way, key) for _, way, key in keys],
+                         [('按', 'w'), ('按', 'd'), ('松', 'd'), ('松', 'w'), ('按', 'w'), ('按', 'a'), ('松', 'a'), ('松', 'w')])
+        for first, seconds in ((0, 1.2), (4, 2.)):
+            (a, *_), (b, *_), (c, *_), (d, *_) = keys[first:first+4]
+            self.assertEqual((a, c), (b, d))
+            self.assertAlmostEqual(c-a, seconds, delta=.11)
+        self.assertEqual(around('看到人', 2.), (0, 540))
+        self.assertAlmostEqual(keys[-1][0], 2., delta=.11)
+        for event, (at, legs) in product(('读盘', '断线', '失焦'), ((.5, 1), (2., 2))):   # 第一段就出事的不再走第二段
+            with self.subTest(event=event, at=at):
+                with self.assertRaisesRegex(RuntimeError, '不在前台') if event == '失焦' else nullcontext():
+                    around(event, at)
+                self.assertEqual([sum(way == one for _, way, _ in keys) for one in '按松'], [2*legs]*2)
+                self.assertLess(keys[-1][0], at+.2)
+        self.assertEqual(self.back.method_calls, [])
 
     def test_focus_loss_releases_original_foreground_key(self):
         def interrupt():
