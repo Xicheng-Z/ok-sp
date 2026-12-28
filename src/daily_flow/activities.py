@@ -372,6 +372,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 or native.hwnd_window.hwnd != native.target):
             h,w=frame.shape[:2]
             raise RuntimeError(f'活动截图 {w}×{h}，客户区 {native.size}。需要受支持的16:9尺寸，窗口重连后请重启任务。')
+        if (recent := getattr(task, '_result_frames', None)) is not None:
+            recent.append((gate, frame))
         latest = frame
         return frame
 
