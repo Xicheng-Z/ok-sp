@@ -307,6 +307,26 @@ class DesktopInputTests(unittest.TestCase):
         self.assertEqual([(c[0], c[1]) for c in clicks], [(101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
         self.assertEqual(clicks[0][3], clicks[1][3])
 
+    def test_background_scroll_checks_held_input_each_tick(self):
+        driver = self.driver
+        driver.is_background = driver.sync_cursor = True
+        driver.scroll = Mock()
+        with patch.object(driver, '_any_input_held', side_effect=[None] + ['left']*16), \
+                patch.object(live.time, 'sleep'), self.assertRaisesRegex(RuntimeError, '持续按下'):
+            driver._scroll_once((900, 650), Mock(), ticks=2)
+        driver.scroll.assert_called_once()
+
+    def test_mode_prompt_waits_for_posted_hold(self):
+        from src.daily_flow import mode_prompt
+        driver = self.driver
+        driver.is_background = driver.window_pos = True
+        driver.hwnd_window.visible_monitors.append(driver)
+        task = SimpleNamespace(executor=SimpleNamespace(method=driver))
+        driver._post._held_buttons = {(True, 'left'): (101, 0)}
+        self.assertIsNone(mode_prompt._driver(task))
+        driver._post._held_buttons.clear()
+        self.assertIs(mode_prompt._driver(task), driver)
+
     def test_background_scroll_respects_direction_and_page_change(self):
         driver = self.driver
         driver.is_background = driver.sync_cursor = True

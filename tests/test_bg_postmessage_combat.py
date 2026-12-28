@@ -682,6 +682,16 @@ class BackgroundLiveInputTests(unittest.TestCase):
             native.click_client('activity_city', (450, 600), MagicMock())
         self.assertFalse(any(a[1] == 513 for a, _ in self.sent))
 
+    def test_window_pos_cleanup_reports_unsettled_move_even_if_centered(self):
+        native = self.window_fixture()
+        native.begin_window_pos()
+        estate_live.win32gui.SetWindowPos.side_effect = None
+        with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(Exception, '窗口未对齐'):
+            native.click_client('activity_city', (450, 600), MagicMock())
+        with self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
+            native.on_destroy()
+        self.assertTrue(native.hwnd_window._oksp_pending)
+
     def test_window_pos_reports_drift_to_ok(self):
         native = self.window_fixture()
         with self.assertLogs('ok', level='INFO') as logs:
@@ -840,6 +850,35 @@ class BackgroundLiveInputTests(unittest.TestCase):
         post.click.assert_not_called()
         self.assertFalse(native.acting)
 
+    def test_foreground_failed_post_reports_error_and_releases_only_after_down(self):
+        import win32con as wm
+        from ok.device.interaction_methods.post_message import PostMessageInteraction
+        native = estate_live.LiveInput.__new__(estate_live.LiveInput)
+        native.target, native.size = 100, (1280, 720)
+        native.hwnd_window = SimpleNamespace(hwnd=100, top_hwnd=100, top_offset_x=0, top_offset_y=0, visible_monitors=[], hwnds=[],
+                                             get_top_window_cords=lambda x, y: (x, y))
+        native._wait_keys_clear = native._settle_cursor = native.clickable = MagicMock()
+        for failed in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP):
+            native.hwnd_window.top_hwnd = 100
+            native._post = PostMessageInteraction(MagicMock(), native.hwnd_window)
+            sent = []
+            def send(hwnd, message, wparam, lparam):
+                if message in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP):
+                    sent.append((hwnd, message))
+                    if message == failed and sent.count((hwnd, message)) == 1:
+                        native.hwnd_window.top_hwnd = 200
+                        raise OSError('投递失败')
+            with patch.object(estate_live.win32gui, 'PostMessage', side_effect=send), \
+                    patch.object(estate_live.win32gui, 'ClientToScreen', return_value=(410, 173)), \
+                    patch.object(estate_live.win32gui, 'ScreenToClient', return_value=(400, 153)), \
+                    patch.object(estate_live.win32gui, 'IsWindow', return_value=True), \
+                    self.assertRaisesRegex(OSError, '投递失败'):
+                native.click_client('training_tab', (600, 230), MagicMock())
+            expected = [(100, wm.WM_LBUTTONDOWN)]
+            if failed == wm.WM_LBUTTONUP:
+                expected += [(100, wm.WM_LBUTTONUP)] * 2
+            self.assertEqual(sent, expected)
+
     def test_foreground_framework_messages_at_client_point(self):
         import win32con
         from ok.device.interaction_methods.post_message import PostMessageInteraction
@@ -947,6 +986,26 @@ class BackgroundLiveInputTests(unittest.TestCase):
 
 
 class CombatAssistBackgroundTests(unittest.TestCase):
+    def test_activity_unregisters_child_even_if_destroy_raises(self):
+        from src.tasks import ActivityTask
+        task = MagicMock()
+        native = task.executor.interaction.foreground_input.return_value
+        native.hwnd_window.visible_monitors = [native]
+        native.on_destroy.side_effect = RuntimeError('释放失败')
+        with patch.object(ActivityTask, 'ActionJournal', autospec=True), patch.object(ActivityTask, 'run_activity'), \
+                patch.object(ActivityTask.extras, 'notify_started'), self.assertRaisesRegex(RuntimeError, '释放失败'):
+            ActivityTask._ActivityTask.run(task)
+        self.assertEqual(native.hwnd_window.visible_monitors, [])
+
+    def test_combat_background_filters_events_when_received(self):
+        task = MagicMock(_opening=False)
+        native = SimpleNamespace(is_background=True, target=100, identity=object())
+        with patch.object(AssistTask.mode_prompt, 'cancel_button', return_value=None), \
+                patch.object(AssistTask, 'ActionJournal', autospec=True), patch.object(AssistTask.combat, 'run_combat', return_value='ok'), \
+                patch.object(AssistTask, 'PlayerInput') as listener:
+            AssistTask.CombatAssist.engage(task, native, None)
+            listener.assert_called_once_with(foreground_target=100)
+
     def test_story_background_filters_off_game_input_and_yields_on_return(self):
         task = SimpleNamespace(_skips=0, on_foreground=MagicMock(side_effect=[False, True]))
         def story(native, lease, *, lost_after, player_acting):
@@ -957,7 +1016,8 @@ class CombatAssistBackgroundTests(unittest.TestCase):
         with patch.object(AssistTask, 'PlayerInput') as listener:
             raw = listener.return_value.__enter__.return_value
             raw.acting.return_value = True
-            AssistTask.StoryAssist.engage(task, SimpleNamespace(is_background=True), None)
+            AssistTask.StoryAssist.engage(task, SimpleNamespace(is_background=True, target=100), None)
+            listener.assert_called_once_with(foreground_target=100)
             raw.acting.assert_called_once()
             self.assertEqual(task._skips, 1)
 

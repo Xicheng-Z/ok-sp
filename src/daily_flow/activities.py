@@ -390,7 +390,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         return resumed, resumed
 
     def wait_reconnect(sample):
-        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed, started, deadline
+        nonlocal changed, last_seen, idle_tick, previous, result_before, stage_proposed, started, deadline, list_candidate
         since = monotonic()
         if not is_reconnecting(sample, task):
             return False
@@ -422,6 +422,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if hasattr(player, 'resume_after_pause'):
             player.resume_after_pause(pause)
         previous = result_before = stage_proposed = None
+        list_candidate = None  # 断线期间无法确认原列表一直可见，不能补点开始制作。
         return True
 
     def route_frame():

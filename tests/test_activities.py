@@ -122,6 +122,15 @@ class ActivityCases(unittest.TestCase):
             if count == 2:
                 self.assertEqual(native.click_client.call_args.args[:2], ('activity_list', start['click']))
 
+    def test_reconnect_revokes_background_coffee_retry(self):
+        start = dict(page='list', label='理论与实践 · 开始制作', click=(1667, 932))
+        with patch('src.daily_flow.activities.monotonic', side_effect=(n/10 for n in range(500))), \
+                patch('src.daily_flow.activities.is_reconnecting', return_value=True), \
+                patch('src.daily_flow.activities.reconnect.wait') as wait:
+            native, _ = self.simulate([start, start, dict(page='transition')] + [start]*120, sync_cursor=True)
+        wait.assert_called_once()
+        native.click_client.assert_called_once()
+
     def test_no_second_click_without_receipt(self):
         click = {'page':'beans','label':'小杯','click':(1506,503)}
         end = {'page':'result','won':True,'again':(960,987)}

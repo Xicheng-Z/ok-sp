@@ -95,14 +95,15 @@ def _advanced_enabled(option):
 
 
 @contextmanager
-def _post_button(post, button=None, *, release=False, hovered=False, align_button=None):
+def _post_button(post, button=None, *, release=False, hovered=False, align_button=None, strict_click=False):
     """在后台输入锁内，按下时记住框架实际选中的窗口和鼠标客户区坐标。"""
     held = vars(post).setdefault('_held_buttons', {})
     target = held.pop(button, None) if release else None
     send = post.post
+    down = False
 
     def route(message, wParam=0, lParam=0, hwnd=None):
-        nonlocal target
+        nonlocal target, down
         if message in (win32con.WM_ACTIVATE, win32con.WM_MOUSEMOVE):
             return send(message, wParam, lParam, hwnd)
         if target is None:
@@ -116,6 +117,11 @@ def _post_button(post, button=None, *, release=False, hovered=False, align_butto
                 lParam = position
         if align_button and message in (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP):
             align_button(message)
+        if strict_click and message in (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP):
+            # ok-script 3.0.26 的 post 会吞掉投递异常，前台实验点击必须向调用方报告。
+            win32gui.PostMessage(hwnd, message, wParam, lParam)
+            down = message == win32con.WM_LBUTTONDOWN
+            return
         return send(message, wParam, lParam, hwnd)
 
     # 短按和点击在一次调用里发完，分开按下和松开时才需要跨调用保存。
@@ -132,6 +138,9 @@ def _post_button(post, button=None, *, release=False, hovered=False, align_butto
         yield
     finally:
         post.post = send
+        if down:
+            # DOWN 已投递但中途异常，仅向原目标补一次 UP，原异常仍向上传递。
+            win32gui.PostMessage(target[0], win32con.WM_LBUTTONUP, 0, target[1])
 
 
 def _reclaim_enabled():
@@ -531,6 +540,15 @@ class LiveInput(PynputInteraction):
     def _center_window(self):
         with self._position_lock:
             self.hwnd_window._oksp_placed = None
+            # 取消点击不能撤回异步移窗。等已入队的请求落位后才检查是否需要居中。
+            pending = vars(self.hwnd_window).get('_oksp_pending')
+            if pending and pending[0] == self.target:
+                deadline = time.perf_counter() + .15
+                while win32gui.GetWindowRect(self.target) != pending[1]:
+                    if time.perf_counter() >= deadline:
+                        raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。')
+                    time.sleep(.005)
+                self.hwnd_window._oksp_pending = None
             from ok import og
             if (not host_input_ready(getattr(og, 'device_manager', None))
                     or self.capture.hwnd_window is not self.hwnd_window
@@ -556,6 +574,8 @@ class LiveInput(PynputInteraction):
         try:
             self._center_window()
         except Exception as error:
+            if vars(self.hwnd_window).get('_oksp_pending'):
+                raise
             logging.getLogger('ok').warning('WindowPos 结束时未能居中：%s', error)
         finally:
             self._remove_monitors()
@@ -770,7 +790,8 @@ class LiveInput(PynputInteraction):
     @property
     def busy(self):
         """正在做一次输入，或有键、鼠标键按着（自己按的、玩家按的都算）。这时不插进别的输入，画面先交还正在做的事。"""
-        return self.acting or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE)
+        return (self.acting or bool(self._post is not None and vars(self._post).get('_held_buttons'))
+                or any(win32api.GetAsyncKeyState(k) & 0x8000 for k in HOLDABLE))
 
     def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08, ours=None):
         if self.is_background and win32gui.GetForegroundWindow() != self.target:
@@ -952,6 +973,7 @@ class LiveInput(PynputInteraction):
                 if dest != placed:
                     win32gui.SetWindowPos(hwnd, 0, dest[0], dest[1], 0, 0,
                                           self._position_flags | win32con.SWP_ASYNCWINDOWPOS)
+                    window._oksp_pending = (hwnd, dest)
                 if hover:
                     # 异步请求与框架悬停重叠，按下前仍须确认实际落位。
                     self._post.activate(hwnd)
@@ -967,6 +989,7 @@ class LiveInput(PynputInteraction):
                     placed = actual
                     if placed != dest or win32gui.ClientToScreen(hwnd, client) != (px, py):
                         raise hard_stop('WindowPos 窗口未对齐，请使用普通窗口模式。')
+                    window._oksp_pending = None
                     window._oksp_placed = (hwnd, placed)
                     # 失焦且负坐标时框架不会更新原点，下一次点击仍须核对客户区。
                     window.x, window.y = win32gui.ClientToScreen(hwnd, (0, 0))
@@ -1141,7 +1164,7 @@ class LiveInput(PynputInteraction):
                                 if sync_cursor and (win32gui.GetCursorPos() != placement
                                                     or win32gui.ClientToScreen(self.target, client) != placement):
                                     raise hard_stop('后台光标偏离目标，停止点击。')
-                            with _post_button(self._post, hovered=background,
+                            with _post_button(self._post, hovered=background, strict_click=not background,
                                               align_button=placement if window_pos else None):
                                 self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break
@@ -1460,6 +1483,8 @@ class LiveInput(PynputInteraction):
         point = client_point(point, self.size)
         if self.is_background:
             for i in range(ticks):
+                guard()
+                self._wait_keys_clear(guard)
                 if still_list and not still_list():
                     return i
                 guard()

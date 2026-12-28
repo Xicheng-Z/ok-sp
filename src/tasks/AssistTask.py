@@ -255,7 +255,7 @@ class CombatAssist(FightAssist, CombatTask):
         self.info_set('状态', '看到战斗，接手')
         bg = bool(getattr(native, 'is_background', False))
         self._fight_window = native.identity
-        with PlayerInput() as raw_player:
+        with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             try:
                 result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
@@ -372,8 +372,8 @@ class StoryAssist(Assist, StoryTask):
 
     def engage(self, native, lease):
         self._skips, self._control_since = self._skips or 0, None
-        with PlayerInput() as raw_player:
-            bg = getattr(native, 'is_background', False) is True
+        bg = getattr(native, 'is_background', False) is True
+        with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
 

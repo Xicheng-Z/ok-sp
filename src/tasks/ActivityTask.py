@@ -60,9 +60,10 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
                 self.show_outcome(status)
             finally:
                 destroy = getattr(native, 'on_destroy', None)
-                if callable(destroy):
-                    destroy()
-                else:
+                try:
+                    if callable(destroy):
+                        destroy()
+                finally:
                     monitors = native.hwnd_window.visible_monitors
                     if native in monitors:
                         monitors.remove(native)
