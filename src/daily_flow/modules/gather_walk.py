@@ -34,6 +34,13 @@ class Trail(Route):
 
     def turn(self, at, blocked=False, nearby=True):
         here = self.local(at)
+        goal = self.next_goal(here)
+        if goal is None:
+            return None
+        return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
+
+    def next_goal(self, here):
+        """按传入的同一平面坐标系推进路线，返回前视点。"""
         goal = self.join(here)
         if goal is None:
             while dist(here, self.path[self.index]) <= .9:
@@ -48,7 +55,7 @@ class Trail(Route):
                 if dist(here, step) > 4 or any(dist(p, _foot(here, step, p)) > .65 for p in self.path[self.index:i]):
                     break
                 goal = step
-        return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
+        return goal
 
 
 class TrailWay(Way):

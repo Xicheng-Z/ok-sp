@@ -1,0 +1,125 @@
+"""只对模拟输入和临时路线测试。"""
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from src.daily_flow.modules import gather_motion as motion, gather_route, material_walk as gather_walk
+from tests.test_gather_walk import World
+
+
+class MotionTests(TestCase):
+    def route(self):
+        w = World()
+        c = motion.Capture(w,3,'图钉 · 桥前街西北 · 11142401',None)
+        states = [(),('move_forward',),('move_forward','sprint','jump'),
+                  ('move_forward','sprint'),(),()]
+        with patch.object(motion,'read_buttons',side_effect=states):
+            for i in range(6):
+                c.feed((0,i*2,i*3),i)
+        data = c.finish(dict(version=1,origin={},checks=[],points=[[0,i*2] for i in range(6)]))
+        gather_route.validate(data)
+        return data
+
+    def test_motion_schema(self):
+        d = self.route()
+        self.assertTrue(d['complete'])
+        self.assertEqual(d['version'],2)
+        self.assertEqual(d['destination_id'],'11142401')
+        self.assertIsNone(d['start_world_xyz'])
+        self.assertIsNone(d['trajectory'][0]['z'])
+        self.assertEqual(len(d['special_actions']),1)
+        self.assertEqual([e['action'] for e in d['events'] if e['type']=='press'],
+                         ['move_forward','sprint','jump'])
+        self.assertTrue(any(e['action']=='camera_turn' for e in d['events']))
+
+    def test_position_trigger_and_no_physical_key_from_file(self):
+        d=self.route()
+        for event in d['events']:
+            event['physical_key']='f'
+        a=motion.Actions(d)
+        self.assertFalse(a.update(0,(0,4),0))
+        self.assertFalse(a.update(2,(0,1),.1))
+        self.assertEqual(a.update(2,(0,4),.2),('shift','space'))
+        self.assertFalse(a.update(3,(0,4),12))
+        self.assertFalse(a.queue)
+
+    def test_reject_invalid_and_incomplete(self):
+        d=self.route()
+        d['complete']=False
+        with self.assertRaises(ValueError):
+            gather_route.validate(d)
+        d['complete']=True
+        next(e for e in d['events'] if e['action']=='jump')['route_index']=88
+        with self.assertRaises(ValueError):
+            gather_route.validate(d)
+
+    def test_recording_drops_blackout(self):
+        c=motion.Capture(World(),4,None,None)
+        with patch.object(motion,'read_buttons',return_value=()):
+            c.feed((0,0,0),0)
+            c.samples.append((0,('jump',)))
+            c.feed(None,0)
+            c.feed((0,2,0),1)
+            c.feed((0,4,0),2)
+        d=c.finish(dict(version=1,origin={},checks=[],points=[[0,0],[0,2],[0,4]]))
+        self.assertFalse(d['events'])
+        self.assertEqual(d['confidence_summary']['blackout_count'],1)
+
+    def test_replay_at_different_speeds(self):
+        d=self.route()
+        for speed in (3,7):
+            w=World(speed=speed)
+            presses=[]
+            def action(direction,extras,guard,next_keys):
+                step=(direction,extras)
+                while step:
+                    direction,extras=step
+                    if 'space' in extras:
+                        presses.append(w.point[1])
+                    guard()
+                    w.now+=.04
+                    w.point=(0,w.point[1]+speed*.04)
+                    step=next_keys(direction)
+            w.run_route_action=action
+            with patch.object(gather_walk,'PlayerInput') as person, patch.object(gather_walk,'monotonic',lambda:w.now):
+                person.return_value.__enter__.return_value.acting.return_value=False
+                gather_walk.walk(w,d['points'],w.sample,w.note,w,SimpleNamespace(assert_valid=Mock()),motion.Actions(d))
+            self.assertLessEqual(abs(presses[0]-4),1.2)
+            self.assertGreaterEqual(w.point[1],9.1)
+
+    def test_release_on_stop_and_lost_pose(self):
+        from src.estate_live import LiveInput
+        for reason in ('F10','失焦','断帧'):
+            held=set()
+            keyboard=SimpleNamespace(press=held.add,release=held.remove)
+            fake=SimpleNamespace(is_background=False,_wait_keys_clear=Mock(),
+                                 _key_controller=lambda key:(keyboard,key))
+            def step(current):
+                if current=='w':
+                    self.assertEqual(held,{'w','shift','space'})
+                    return 'wd',('shift',)
+                self.assertEqual(held,{'w','d','shift'})
+                if reason!='断帧':
+                    raise RuntimeError(reason)
+            try:
+                LiveInput.run_route_action(fake,'w',('shift','space'),lambda:None,step)
+            except RuntimeError as e:
+                self.assertEqual(str(e),reason)
+            self.assertFalse(held)
+            self.assertFalse(fake.acting)
+
+    def test_replay_map_uses_next_action(self):
+        data=self.route()
+        data.update(atlas_heading=90,start_world_xyz=[70,50,None])
+        grid=Mock()
+        grid.map_to_world.return_value=(70,50)
+        grid.world_to_map.return_value=(100,200)
+        display=Mock()
+        view=motion.ReplayMap(SimpleNamespace(grid=grid,unit=.390625),data,3,display)
+        view.update((0,1,30),1,motion.Actions(data))
+        pose,goal,plan=display.call_args.args
+        self.assertAlmostEqual(pose[1],200)
+        self.assertEqual(pose[2],120)
+        self.assertGreater(goal[0]['u'],pose[0])
+        self.assertEqual(goal[0]['keys'],'Shift')
+        self.assertEqual(plan[0][-1],plan[1])

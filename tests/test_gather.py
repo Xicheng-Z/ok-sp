@@ -60,6 +60,33 @@ class Rail(Block):
         super().go(far)
 
 
+class PatrolFiles(unittest.TestCase):
+    def test_import_collision_and_export(self):
+        with TemporaryDirectory() as tmp:
+            shared,local,out=[Path(tmp)/name for name in ('share.json','local.json','out.json')]
+            original=files.Routes(local)
+            original.saved['桥边']=road()
+            original.last['桥边']=STAMP
+            original.save()
+            incoming=files.Routes(shared)
+            incoming.saved['桥边']=road(SPOTS[1])
+            incoming.last['桥边']=STAMP
+            incoming.save()
+            self.assertEqual(files.import_patrol(shared,local),['桥边（2）'])
+            self.assertEqual(files.import_patrol(shared,local),[])
+            self.assertEqual(files.Routes(local).last,{'桥边':STAMP})
+            files.export_patrol(local,['桥边（2）'],out)
+            self.assertEqual(files.Routes(out).saved,{'桥边（2）':road(SPOTS[1])})
+            self.assertEqual(files.Routes(out).last,{})
+            before=local.read_bytes()
+            with self.assertRaises(ValueError):
+                files.export_patrol(local,['桥边'],local)
+            shared.write_text('{}')
+            with self.assertRaises(RuntimeError):
+                files.import_patrol(shared,local)
+            self.assertEqual(local.read_bytes(),before)
+
+
 class Track(unittest.TestCase):
     def test_only_space_and_only_once_per_press(self):
         seen = []
@@ -637,7 +664,7 @@ class Flow(unittest.TestCase):
             executor = NS(scene=None, feature_set=None, interaction=NS(foreground_input=lambda: native))
             task = entry.GatherTask(executor=executor, app=None)
             task.route_file = self.path
-            task.config = {**task.default_config, gather.ROADS: [name]}
+            task.config = {**task.default_config, entry.MODE:entry.PATROL, gather.ROADS: [name]}
             task.sleep = city.sleep
             native.is_child_session = True
             with self.assertRaisesRegex(RuntimeError, '不支持子会话'):

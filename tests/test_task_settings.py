@@ -75,7 +75,7 @@ def first_screen():
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
-        'GatherTask': ['起点巡逻点', '录一条新路线', '采集路线', '轮数', MAP_LOCK],
+        'GatherTask': ['操作方式'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP, MAP_LOCK],
         'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE, MAP_LOCK],
     }
@@ -88,7 +88,7 @@ class LayoutTests(unittest.TestCase):
         for name in ORDER:
             with self.subTest(task=name):
                 task = make(name)
-                keys = [k for k in task.default_config if not k.startswith('_')]
+                keys = [k for k in task.default_config if not k.startswith('_') and not task.config_type.get(k,{}).get("hidden")]
                 common = expected[name]
                 self.assertEqual(keys[:len(common)+1], [*common, ADVANCED])
                 self.assertIs(task.default_config[ADVANCED], False)
@@ -659,6 +659,9 @@ class OffscreenFormTests(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+        from src.look import style
+        style.fill()
+        cls.addClassCleanup(style.restore)
         cls.installed = bool(task_settings and task_settings.install())
 
     def setUp(self):
@@ -746,7 +749,7 @@ class OffscreenFormTests(unittest.TestCase):
     def test_minimap_switch_and_tip_are_visible_before_expanding(self):
         for name in ('StreetHuntTask', 'BountyTask', 'GatherTask'):
             with self.subTest(task=name):
-                task, form = self.form(name)
+                task, form = self.form(name, {'操作方式':'巡逻点路线'} if name=='GatherTask' else None)
                 self.assertIn(MAP_LOCK, self.visible(form))
                 row = form.config_widget_by_key[MAP_LOCK]
                 self.assertFalse(row.switch_button.isChecked())

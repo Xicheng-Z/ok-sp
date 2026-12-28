@@ -646,6 +646,7 @@ class Gallery:
         footer.addWidget(page.count, 1)
         page.prev = button('soft', '上一页', lambda: page.filter(offset=page.offset-self.size), 'back')
         page.next = button('soft', '下一页', lambda: page.filter(offset=page.offset+self.size), 'next')
+        footer.addWidget(button('soft','采集路线',page.route_library))
         footer.addWidget(page.prev)
         footer.addWidget(page.next)
         outer.addWidget(self.footer)
@@ -1259,7 +1260,7 @@ class Details(QWidget):
             self.preview_box.addWidget(self.preview_content)
             self.reveal(self.preview_content)
         if saver:
-            self.action.setToolTip('只添加副本，稍后可在打轴里选用')
+            self.action.setToolTip('只添加副本，稍后可在打轴里选用' if (self.item.kind,self.item.schema) in AXES else '保存后请在采集路线中启用')
             self.label, self.run = saver[0], lambda: self.gallery.page.save_data(self.item, saver)
         else:
             self.label, self.run = '已预览', None

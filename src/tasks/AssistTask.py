@@ -1,6 +1,7 @@
 """实时辅助：开着就一直看画面，出现战斗、剧情或地图上点开的地点才动手，结束后继续等。
 
 玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；F10 停止全部实时辅助。"""
+from contextlib import contextmanager
 
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
@@ -396,7 +397,38 @@ class TravelAssist(Assist, BaseSPTask):
         self.trigger_interval = .02
         self._travel, self._target = map_travel.Travel(), None
 
+    _gather_paused = False
+    _wait_map_clear = False
+
+    @property
+    def enabled(self):
+        # TriggerTask.disable() 会把关闭写入配置。临时暂停只影响调度和界面。
+        return not self._gather_paused and super().enabled
+
+    @contextmanager
+    def suspend_for_gather(self):
+        from ok.core.events import communicate
+        previous = self._gather_paused
+        self._gather_paused = True
+        self._target = None
+        self._hits = 0
+        try:
+            self._travel.reset()
+            communicate.task.emit(self)
+            yield
+        finally:
+            # F10 或异常可能留下详情栏、确认框。等旧面板消失再接受新的点击。
+            self._wait_map_clear = True
+            self._gather_paused = previous
+            communicate.task.emit(self)
+
     def seen(self, frame):
+        if self._gather_paused:
+            return False
+        if self._wait_map_clear:
+            if map_travel.panel_open(frame) or map_travel.confirm_button(frame):
+                return False
+            self._wait_map_clear = False
         self._target = self._travel.look(frame, monotonic())
         return self._target is not None
 

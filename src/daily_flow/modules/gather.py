@@ -82,6 +82,9 @@ class GatherRun(street.HuntRun):
         self.task.info_set(PROGRESS, text)
 
     def land(self, spot):
+        if getattr(self, 'map_game', None):
+            from src import harvest_overlay
+            harvest_overlay.hide()
         self.say(f'前往{spot}')
         if not self.travel(self.open_map(), spot):
             raise RuntimeError('地图上点不开采集路线的巡逻点')
@@ -106,10 +109,14 @@ class GatherRun(street.HuntRun):
             return steady
         self.wait(placed, 8, '传送后没有认出落点和巡逻点方向')
         self.sure = None
+        if getattr(self, 'map_game', None):
+            ground = harvest_overlay.PatrolMap(self.map_game, ground, route, spot)
         return route, ground
 
     def record(self, routes, spot):
         route, ground = self.land(spot)
+        if getattr(self, 'map_game', None):
+            ground.recording = True
         points, pickups = [dict(位置=[0, 0])], Pickups()
         presses = deque()
         watch = SpaceWatch(lambda _, t: presses.append(t), lambda *_: None)
