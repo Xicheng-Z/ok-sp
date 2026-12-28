@@ -27,6 +27,7 @@
 ### 移动
 
 - **旅馆没有小地图。** [旅馆寻路](../src/daily_flow/modules/hotel_walk.py) 自己维护选门目标、门标丢失后的绕行、过门确认及人工接管。可共享转角校准和松键等基础能力，不依赖探索地图包、路线编辑器或大世界定位。
+- [页面动作会话](../src/daily_flow/page_run.py) 共享已绑定窗口的取帧、连续复核、短暂失焦恢复与动作确认；返回大世界不应借用悬赏整套地图导航。
 - [目标标记跟随](../src/daily_flow/modules/marker_walk.py) 接收相对镜头的角度和距离。大世界[定位结果](../src/daily_flow/modules/exploration/locate.py)给出地图像素，小地图旋转不一定等于镜头朝向。转换和校准归探索侧。定位失效时先松键，禁止照搬标记暂时被挡住时的侧移。
 - 录制和预览不发游戏输入。实机接入前保留[定位隔离](../tests/test_explore_map.py)与[开箱保护](../tests/test_chest_open.py)。试走到达、交互发出、开箱到账分别验收。
 

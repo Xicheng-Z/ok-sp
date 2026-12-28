@@ -467,6 +467,21 @@ class SavedConfigTests(unittest.TestCase):
         self.assertIs(migrated.config[key], False)
         self.assertNotIn('自动使用免费刷新', migrated.config)
 
+    def test_hotel_refresh_migration_error_never_authorizes_paid_refresh(self):
+        name, paid = 'HotelTask', '自动刷新三选一'
+        # 老版仅免费授权 + 非法（不可哈希）策略，迁移会在旧免费键处理前抛出 TypeError。
+        for old_free in (True, False):
+            with self.subTest(old_free=old_free):
+                self.write(name, {'自动使用免费刷新': old_free, '旅馆选牌策略': []})
+                task = self.load(name)
+                self.assertIs(task.config[paid], False)
+                disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+                self.assertIs(disk[paid], False)
+                self.assertIs(self.load(name).config[paid], False)
+        # 正常新配置仍保留维护者明确默认开启。
+        self.write(name, {})
+        self.assertIs(self.load(name).config[paid], True)
+
     def test_vine_old_defaults_migrate_once(self):
         policy, shop, sale = '红藤出牌策略', '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡'
         old = {policy: '上游经典', shop: False, sale: False}

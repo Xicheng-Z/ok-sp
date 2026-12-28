@@ -372,6 +372,9 @@ class HotelCatalogAndStrategyTests(unittest.TestCase):
                 ('【手 抄本･直击】', '手抄本·直击')):
             self.assertEqual(exact_item('礼宾卡', shown).name, canonical)
         self.assertIsNone(exact_item('礼宾卡', '手抄本·直记'))
+        for kind, read, name in (('催化剂', '雾淞晶', '雾凇晶'), ('礼宾卡', '甲冑洞穿', '甲胄洞穿'), ('礼宾卡', '荣誉的決斗', '荣誉的决斗'),
+                                 ('纪念品', '奧古利亚纪念币', '奥古利亚纪念币'), ('纪念品', '黃金壶', '黄金壶')):
+            self.assertEqual(exact_item(kind, read).name, name)    # 真的文字识别会读成左边这样
         self.assertIsNone(exact_item('礼宾卡', '详情刻录唱片'))
 
     def test_current_card_name_is_ranked_not_treated_as_an_unknown(self):

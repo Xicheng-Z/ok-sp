@@ -136,7 +136,8 @@ class HotelTask(CombatTask):
             })
 
     def load_config(self):
-        task_settings.load(self, super().load_config, hotel_policy.migrate_config)
+        task_settings.load(self, super().load_config, hotel_policy.migrate_config,
+                           fail_safe={hotel_strategy.CFG_AUTO_REFRESH: False})
 
     def describe(self, outcome, info, run):
         return stop_outcome.hotel_result(self.name, outcome, info, run)

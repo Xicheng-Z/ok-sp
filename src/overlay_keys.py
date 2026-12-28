@@ -240,10 +240,10 @@ def cancel_queue():
 
 
 def assists():
-    """已开启的实时辅助。常驻任务里还有隐藏的取帧任务，不算。"""
+    """已开启的实时辅助。"""
     from ok import og
-    return [t for t in getattr(getattr(og, 'executor', None), 'trigger_tasks', None) or ()
-            if t.enabled and getattr(t, 'live_assist', False)]
+    from src.start_queue import live_on
+    return live_on(getattr(og, 'executor', None))
 
 
 def assisting():
@@ -265,11 +265,14 @@ class Hotkeys:
         self.logic = KeyLogic()
 
     def next_task(self):
-        """长按 F10 会开启的任务；None 表示开启实时辅助。"""
+        """长按 F10 会开启的任务；None 表示开启实时辅助。
+
+        开着实时辅助时，继续的是它们，或刚停下的单项任务，不会去开一键日常。"""
         from ok import og
-        if self.last is not None and getattr(self.last, 'visible', True):
-            return self.last
-        if assists():
+        last, live = self.last, assists()
+        if last is not None and getattr(last, 'visible', True) and not (live and type(last).__name__ == DEFAULT_TASK):
+            return last
+        if live:
             return None
         tasks = getattr(getattr(og, 'executor', None), 'onetime_tasks', None) or ()
         return next((t for t in tasks if type(t).__name__ == DEFAULT_TASK), None)

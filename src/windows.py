@@ -1,5 +1,6 @@
 """将窗口元数据查询限制在程序路径，不查询命令行。"""
 import os
+import sys
 import threading
 import time
 import psutil
@@ -246,10 +247,31 @@ def _maybe_auto_connect():
         pass
 
 
+def _watch_when_ready(seconds=10.):
+    """上次开着的实时辅助，连上游戏就接着看，不用再点启动。
+
+    带参数打开（例如定时日常）或设了启动后自动跑一键日常时，先做指定的任务。"""
+    from ok import og
+    from src.start_queue import due, live_on, start_watching
+    dm, executor = og.device_manager, og.executor
+    window, until = getattr(dm, 'hwnd_window', None), time.monotonic() + seconds
+    if len(sys.argv) > 1 or og.ok.args.get('task') or not getattr(window, 'exists', False) or _use_child_backend(dm):
+        return
+    while due(executor) and time.monotonic() < until and not og.exit_event.is_set():
+        if _capture_ready(dm.capture_method, dm.hwnd_window):
+            start_watching(executor, og.app.start_controller)
+            if not executor.paused:
+                from src.overlay_keys import _emit_notice
+                _emit_notice(f'{"、".join(task.name for task in live_on(executor))}已经在看画面，按 F10 停止。', '实时辅助')
+                return
+        time.sleep(.2)
+
+
 def _auto_worker():
     global _auto_timer
     try:
         _maybe_auto_connect()
+        _watch_when_ready()
     except Exception:
         pass
     finally:
@@ -422,8 +444,23 @@ _live = None  # 最近一次允许开始的窗口
 
 
 def fix_live_size():
-    if _live is not None:
-        _live.check()
+    """实时辅助看到尺寸不受支持的画面时调用。
+
+    滑开开关，或重开助手后自己接上，都没有走点「开始」的流程，第一次用到时在这里补上同样的检查。"""
+    global _live
+    if _live is None:
+        from ok import og
+        from src.startup_resize import StartupResize, requested_size, switched_on
+        try:
+            match = None if requested_size(og) else _visible_game()  # --resize 由 OK 保持尺寸
+            target = _identify(match) if match else None
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error):
+            return  # 窗口正在切换或刚关闭，下次再看
+        if target is None:
+            return
+        _live = LiveSize(target, StartupResize(allowed=lambda: switched_on(og)),
+                         og.app.start_controller.window_stable_seconds)
+    _live.check()
 
 
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
@@ -737,11 +774,11 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             lock.unlock()
 
 
-def _capture_bound_game_info():
-    """读取当前绑定游戏窗口的进程、创建时间、会话和安装根目录；子会话或归属不明返回 None。"""
+def _capture_bound_game_info(*, require_launcher_root=True):
+    """核验宿主绑定的游戏窗口与进程；仅启动器清理和检查点必须有独立启动器目录。"""
     from ok import og
-    from src.config import child_selected
-    from src.game_start import _default_session_of, _launcher_root_from_game, _valid_session_id
+    from src.config import child_selected, game_window
+    from src.game_start import _default_session_of, _launcher_root_from_game, _valid_create_time, _valid_session_id
 
     dm = getattr(og, 'device_manager', None)
     if dm is None:
@@ -757,14 +794,20 @@ def _capture_bound_game_info():
         proc = psutil.Process(pid)
         exe_path = proc.exe() or ''
         create_time = proc.create_time()
+        target = (hwnd, win32gui.GetWindowText(hwnd), os.path.basename(exe_path), exe_path)
+        if (pid == os.getpid() or not os.path.isabs(exe_path) or not _valid_create_time(create_time)
+                or not game_window([target], win32gui.GetClassName, allow_missing=True)):
+            return None
     except (psutil.Error, OSError, ValueError, pywintypes.error):
         return None
     launcher_root = _launcher_root_from_game(exe_path)
     session_id = _default_session_of(pid)
     host_session = _default_session_of(os.getpid())
-    if not launcher_root or not _valid_session_id(session_id) or session_id != host_session:
+    if (not _valid_session_id(session_id) or session_id != host_session
+            or (require_launcher_root and not launcher_root)):
         return None
     return {
+        'hwnd': hwnd,
         'pid': pid,
         'create_time': create_time,
         'session_id': session_id,
