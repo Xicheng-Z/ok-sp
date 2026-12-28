@@ -19,7 +19,7 @@ def daily(config=None):
     """真实对象不需要；只需要 type(task).__name__ == 'DailyUnifiedTask'。"""
     DailyUnifiedTask = type('DailyUnifiedTask', (), {})
     task = DailyUnifiedTask()
-    task.config = dict(config or {})
+    task.config = {tr.ALLOW: True, **(config or {})}
     return task
 
 
@@ -43,6 +43,21 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(
             extended.training_summary(daily({AUTO: True, cp.TRAIN_MODE_KEY: '旧消耗方式'})),
             '消耗方式设置待调整')
+
+    def test_missing_permission_is_said_on_the_card(self):
+        # 12-29 实机：恢复默认后只打开了「自动历练」，卡片写着「按培养目标 · 全部消耗」，日常却没有打。
+        chosen = {cp.MODE_COUNT: {cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(((FIRST, 60),))},
+                  cp.MODE_ALL: {cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config((FIRST,))},
+                  cp.MODE_LEGACY: {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.RATE: tr.SINGLE,
+                                   tr.BUDGET: 90, tr.RESERVE: 0}}
+        for mode, plan in chosen.items():
+            for goal in (True, False):
+                config = {AUTO: True, cp.GOAL: goal, cp.TRAIN_MODE_KEY: mode, **plan}
+                with self.subTest(mode=mode, goal=goal):
+                    self.assertEqual(extended.training_summary(daily({**config, tr.ALLOW: False})),
+                                     '已开启 · 还没允许消耗精力')
+                    self.assertNotIn('还没允许', extended.training_summary(daily(config)))
+        self.assertEqual(extended.training_summary(daily({AUTO: False, tr.ALLOW: False})), '未开启')
 
     def test_count_mode_lists_copies_and_total_energy(self):
         entries = ((FIRST, 60), (SECOND, 30))

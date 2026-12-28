@@ -272,7 +272,15 @@ class DeskTests(unittest.TestCase):
         from src.look import desk
         self.daily.config['自动历练'] = True
         tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        # 没有授权就不会打：卡片要写明，小窗里直接能打开，不用进「全部设置」找。
+        self.assertIn('还没允许消耗精力', tile.words())
+        self.desk.board.open(tile)
+        allow = next(f for f in self.desk.sheet.fields if f.key == cp.ALLOW)
+        allow.control.toggled.emit(True)
+        self.assertIs(self.daily.config[cp.ALLOW], True)
+        self.desk.close_sheet(True)
         self.assertIn('按培养目标', tile.words())
+        self.daily.config[cp.ALLOW] = False
         self.assertIs(self.daily.config[cp.ONLY], True)
         for keys in (tile.keys, tile.every):
             self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
