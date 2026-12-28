@@ -286,6 +286,27 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left'),
                                           (.5, 'down', 'left'), (.55, 'up', 'left')])
 
+    def test_watchdog_during_plan_keeps_unsent_dodge_for_next_frame(self):
+        self.begin('1 长按普攻 0.4秒, 闪避, 等待 1秒')
+        self.frame(0)
+        self.sender.alarm.cancel()
+        plan = self.play.plan
+
+        def slow(*args):
+            events = plan(*args)
+            self.assertIn('shift', [e.key for e in events if e.down])
+            self.sim.advance(.45)
+            return events
+
+        self.sim.advance(.44)
+        with patch.object(self.play, 'plan', slow):
+            # 直接排键，让下一帧赶在发送线程醒来前到达。
+            self.assertEqual(Sender.fill(self.sender, Seen(1), False, False), [])
+        self.frame(.46)
+        self.sim.advance(.55)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left'),
+                                          (.46, 'down', 'shift'), (.51, 'up', 'shift')])
+
     def test_watchdog_before_press_returns_counts_the_tap_once(self):
         self.begin('1 普攻 2下 0.2秒, 等待 1秒')
         press = self.sim.press
