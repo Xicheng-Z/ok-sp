@@ -544,6 +544,35 @@ class TurnTest(unittest.TestCase):
                          walker, wait=lambda t: None)
         self.assertEqual(steps, [20000, 20000])
 
+    def test_room_number_back_after_a_split_turn_keeps_the_heading(self):
+        """转到一半房号没了，过一会儿还是这一间：转过的那部分要算进朝向，不然会照着错的方向找门。"""
+        self.rate.learn(1, .001)
+        # 先转 20 度比出了转角，接着转到一半停下；比不出转角，只转了那 20 度就停下
+        for compare, sent, heading in ((20, [20000]*2, 40), (None, [20000], 20)):
+            with self.subTest(compare=compare):
+                self.rate.known = True
+                walker, steps, headings = hw.DoorWalker(), [], []
+                think = walker.decide
+
+                def decide(look, walking=False):
+                    think(look, walking)
+                    headings.append(round(walker.final))
+                    if look.frame == 1:
+                        return walker._send(hw.TURN, '转向门', 150)
+                    return walker.left if look.frame == 4 else walker._send(hw.LOOK, '停下重新认')
+
+                walker.decide = decide
+                frames = iter((1, 2, 3, 4))
+
+                def see(door):
+                    n = next(frames)
+                    return Look(n, n, here=n != 2, picture=0, fresh=lambda: 0 if len(steps) < 2 else None)
+                with (patch.object(hw.turn_rate, 'turned', return_value=compare),
+                      patch.object(hw.turn_rate, 'measure', return_value=True)):
+                    walk_through(NS(view_turn=lambda units, guard: steps.append(units)), see, lambda: None,
+                                 walker, wait=lambda t: None)
+                self.assertEqual((steps, headings), (sent, [0]+[heading]*3))
+
     def test_no_search_turn_when_the_room_number_is_already_gone(self):
         walker, steps = hw.DoorWalker(), []
 
