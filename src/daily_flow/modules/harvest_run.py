@@ -85,6 +85,8 @@ class _MinimapRun:
 
 class Run:
     def __init__(self, task, native, lease):
+        if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
+            raise RuntimeError('材料采集只支持前台游戏窗口')
         self.task, self.native, self.lease = task, native, lease
         self.note = task.note
         self.gate = FrameGate()

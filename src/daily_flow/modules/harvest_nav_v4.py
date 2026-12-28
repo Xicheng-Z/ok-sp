@@ -1,4 +1,4 @@
-﻿"""ok-sp v4 运行时寻路原型（不依赖任何手动录制路线；Python + NumPy + OpenCV，无 SciPy）。
+"""ok-sp v4 运行时寻路原型（不依赖任何手动录制路线；Python + NumPy + OpenCV，无 SciPy）。
 
 坐标约定（与 v2/v3 一致）：
 - start_xyz / target_xyz = UE cm (x,y,z)；path_xyz = cm；profile/distance 单位 m

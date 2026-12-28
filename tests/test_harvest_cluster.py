@@ -162,6 +162,31 @@ class ClusterExecutionTests(TestCase):
         self.assertTrue(shown_goals)
         self.assertEqual(shown_goals[0][0]['cluster_markers'], ((3.0, 0.0),))
 
+    def test_material_frontend_helpers_refuse_child_or_background_without_input(self):
+        from src.daily_flow.modules import atlas_drag, gather_travel, harvest_walk, material_walk
+        for mode in ('child', 'background'):
+            native = SimpleNamespace(is_child_session=mode=='child', is_background=mode=='background',
+                                     size=(1920,1080), check=Mock(), drag_map=Mock(),
+                                     open_harvest_map=Mock(), run_route_action=Mock())
+            task = SimpleNamespace(executor=SimpleNamespace(trigger_tasks=[]))
+            lease=SimpleNamespace(assert_valid=Mock())
+            # 此处传入的目标均合法，拒绝原因只能是运行环境而非参数错误。
+            for action in (
+                    lambda: atlas_drag.drag(task,native,lease,(100,50),Mock()),
+                    lambda: hr.Run(task,native,lease),
+                    lambda: harvest_walk.Walker(task,native,lease,Mock(),Mock()).go((10.,10.),2.),
+                    lambda: material_walk.walk(task,[(0.,0.),(0.,2.)],Mock(),Mock(),native,lease)):
+                with self.subTest(mode=mode, action=action):
+                    with self.assertRaisesRegex(RuntimeError, '前台'):
+                        action()
+            if mode=='child':
+                with self.assertRaisesRegex(RuntimeError, '前台'):
+                    gather_travel._Map(task,native,lease).guard()
+            native.check.assert_not_called()
+            native.drag_map.assert_not_called()
+            native.open_harvest_map.assert_not_called()
+            native.run_route_action.assert_not_called()
+
     def test_display_is_closed_and_flow_reset_on_stop(self):
         from src import harvest_overlay
         self.addCleanup(harvest_overlay.hide)

@@ -24,6 +24,15 @@ NAMED = {'src/daily_flow/estate_runner.py': {'driver': 'estate_input'}}
 # (文件, 方法): 为什么子会话驱动可以没有，或参数可以不同。补上以后要从这里删掉。
 EXEMPT = {
     ('src/daily_flow/modules/street_hunt.py', 'view_turn'): '自动刷狼人和自动采集不支持子会话，任务一开始就拒绝',
+    # #687 材料采集只支持前台；GatherTask.run、下列入口均明确拒绝子会话，
+    # 不新增子会话拖图/地图/复合动作能力。每个实际缺口独立登记。
+    ('src/daily_flow/modules/atlas_drag.py', 'drag_map'): 'drag 先拒绝子会话',
+    ('src/daily_flow/modules/atlas_drag.py', 'is_background'): 'drag 子会话判断先短路，再检查前台',
+    ('src/daily_flow/modules/gather_travel.py', 'is_background'): '_Map.guard 在读帧或输入之前拒绝子会话',
+    ('src/daily_flow/modules/harvest_run.py', '_check_binding'): 'Run 构造即拒绝子会话；等手动传送时只读绑定',
+    ('src/daily_flow/modules/harvest_run.py', 'open_harvest_map'): 'Run 构造即拒绝子会话',
+    ('src/daily_flow/modules/harvest_walk.py', 'run_route_action'): 'Walker.go 先拒绝子会话',
+    ('src/daily_flow/modules/material_walk.py', 'run_route_action'): 'walk 先拒绝子会话',
     ('src/daily_flow/page_run.py', '_check_binding'): '只在等窗口恢复时用；子会话失焦直接停止，不会等',
     ('src/gacha/importer.py', '_check_binding'): '同上',
     ('src/daily_flow/modules/combat.py', '_wait_keys_clear'): '已知缺口：自动轴按着普攻再按别的键时才用，子会话里会报错停止',

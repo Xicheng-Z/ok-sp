@@ -118,6 +118,8 @@ class _Map:
         if any(type(t).__name__ == 'TravelAssist' and t.enabled
                for t in getattr(self.task.executor, 'trigger_tasks', ()) or ()):
             raise RuntimeError('请先关闭「地图快速传送」常驻辅助，避免它在采集任务结束后代点传送。')
+        if getattr(self.native, 'is_child_session', False):
+            raise RuntimeError('传送点标记和自动传送仅支持前台 16:9 窗口。')
         check_key_runtime(self.task)
         self.native.check()  # 原生窗口绑定、前台、F10
         if self.native.is_background or not supported_size(self.native.size):

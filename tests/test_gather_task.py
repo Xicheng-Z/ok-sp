@@ -89,6 +89,22 @@ class EntryTests(TestCase):
             lease.assert_not_called()
             native.assert_not_called()
 
+    def test_material_modes_refuse_child_and_background_before_execution(self):
+        t,w = self.task,self.world
+        t.config[ui.MATERIAL] = '金枝槲寄生'
+        with patch.object(t, '_run', side_effect=AssertionError('禁止开始材料流程')) as execute:
+            for child,background in ((True,False),(False,True)):
+                w.is_child_session,w.is_background = child,background
+                for mode in (ui.AUTO, ui.JSON_MODE, ui.GUIDE):
+                    w.hwnd_window.visible_monitors = [w]
+                    t.config[ui.MODE] = mode
+                    with self.assertRaisesRegex(RuntimeError, '只支持前台游戏'):
+                        t.run()
+                    self.assertNotIn(w,w.hwnd_window.visible_monitors)
+            execute.assert_not_called()
+        self.assertFalse(w.keys)
+        self.assertFalse(w.held)
+
     def test_trial_missing_map_keeps_patrol_available(self):
         from src.daily_flow.modules import harvest_materials
         with patch.object(harvest_materials, 'require_catalog', side_effect=ValueError('采集地图资料不可用')):
