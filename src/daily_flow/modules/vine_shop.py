@@ -1,4 +1,5 @@
 """红藤桌边服务。只用已核验的本局秘密线索逐笔购买和更换商品。"""
+from collections import Counter
 from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
@@ -192,19 +193,17 @@ def _read_shelf(frame, task, hit, remaining):
 
 
 def _new_goods(old, previous, current):
-    """同一格连续两帧出现新货。空格补货可以同名，单纯换位或商品消失不算。"""
+    """连续两帧读到的货比原来多。空格补货可以同名，单纯换位或商品消失不算。"""
     first, marks = previous
     names, now = current
     if marks != now or (first != names and not _same_shelf(first, names)):
         return False
-    for slot, before, a, b in zip(SLOTS, old, first, names):
-        if a != b or before is None:
-            continue
-        if before == '' and slot in marks and names.count('') < old.count(''):
-            return True
-        if b and b != before and min(first.count(b), names.count(b)) > old.count(b):
-            return True
-    return False
+    if names.count('') < old.count('') and any(
+            before == '' and a == b and slot in marks for slot, before, a, b in zip(SLOTS, old, first, names)):
+        return True
+    # 原来没读出名字的几格，可能就是现在读到的货换了位置。多出来的件数超过这几格，才一定有新货。
+    seen = Counter(a for a, b in zip(first, names) if a and a == b)
+    return (seen - Counter(old)).total() > old.count(None)
 
 
 def _same_shelf(a, b):

@@ -648,6 +648,8 @@ class RefreshTests(ShopCase):
         def after():
             self.change()
             self.names[1] = '?'
+            if len(self.sent) == 2:
+                self.names[0] = '己己'  # 上一架已有一格没读出名字，要多出两件才能确定换过
         self.after = after
         self.shop()
         self.assertEqual(len(self.sent), 2)  # 两次都核对成功
@@ -671,6 +673,43 @@ class RefreshTests(ShopCase):
         self.assertEqual(self.verified, [3])
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.journal.has_pending())
+
+    def test_goods_from_an_unread_slot_are_not_new(self):
+        """原来有一格没读出名字，余额对得上，现在读到的可能只是那件换了位置。"""
+        for shelf in (['乙乙', '甲甲', '丙丙', '丁丁'], ['丙丙', '甲甲', '甲甲', '丁丁'], ['?', '乙乙', '丙丙', '丁丁']):
+            with self.subTest(shelf=shelf):
+                self.setUp()
+                self.balance = 7
+                self.names = ['甲甲', '?', '丙丙', '丁丁']
+
+                def after():
+                    self.change()
+                    self.names = shelf
+
+                self.after = after
+                with self.assertRaisesRegex(RuntimeError, '未确认新商品'):
+                    self.shop()
+                self.assertEqual(len(self.sent), 1)
+                self.assertFalse(self.verified)
+                self.assertTrue(self.journal.has_pending())
+
+    def test_more_new_goods_than_unread_slots_is_a_finished_change(self):
+        for old, new in ((['甲甲', '?', '丙丙', '丁丁'], ['戊戊', '己己', '丙丙', '丁丁']),
+                         (['甲甲', '?', '', '丁丁'], ['甲甲', '?', '丙丙', '丁丁'])):  # 空格补了货
+            with self.subTest(old=old):
+                self.setUp()
+                self.balance = 7
+                self.names = list(old)
+
+                def after():
+                    self.change()
+                    self.names = new
+                    self.frame[512:692, 449:463] = (30, 140, 170)
+
+                self.after = after
+                self.shop()
+                self.assertEqual(self.verified, [3])
+                self.assertFalse(self.journal.has_pending())
 
     def test_refilled_slot_has_goods_even_when_no_name_is_readable(self):
         self.balance = 7
