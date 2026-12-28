@@ -383,7 +383,8 @@ class PickingTests(unittest.TestCase):
 
 
 class FlowTests(unittest.TestCase):
-    def run_flow(self, page, config, *, lag=0., after=lambda page, where: None, registered=None, edit='配置阵容', lose_card=False):
+    def run_flow(self, page, config, *, lag=0., after=lambda page, where: None, registered=None, edit='配置阵容', lose_card=False,
+                 button=None):
         """从登记页开始：没配队 → 选人页 → 登记 → 进第一间。
 
         lag 是点击多少秒后页面才有反应；after 在选人页每次点击后调用，用来让页面自己变样。"""
@@ -426,7 +427,7 @@ class FlowTests(unittest.TestCase):
         recognizer.rank_cards.side_effect = lambda img, slug, corners: list(range(len(corners)))
         recognizer.recognize_heads.return_value = registered
         recognizer.recognize_roster_grid.return_value = [SimpleNamespace(row=1, col=2, slug='detective-muninn', margin=.3)]
-        button = '登记入住难度' if registered else hotel_entry.NO_TEAM
+        button = button or ('登记入住难度' if registered else hotel_entry.NO_TEAM)
         with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
               patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
               patch.object(roster, 'monotonic', side_effect=lambda: now[0]),
@@ -547,6 +548,13 @@ class FlowTests(unittest.TestCase):
         self.assertIn('难度 III 还没有配队，「旅馆自动选人」又是关着的', said)
         self.assertEqual(clicks, [])
 
+    def test_reward_not_picked_names_the_reason_and_clicks_nothing(self):
+        """住宿激励里有两样要玩家自己挑，没挑过时进不去：不替玩家选，也不当成没配队。"""
+        for auto in (True, False):
+            said, clicks = self.run_flow(Page(), {roster.CFG_AUTO_ROSTER: auto}, button=hotel_entry.NO_REWARD)
+            self.assertEqual((said, clicks), ('难度 III 的「自选奖励」还没挑。请先在游戏里挑好，再启动。', []))
+            self.assertLess(self.seconds, 5)
+
 
 class TeamMemoryTests(unittest.TestCase):
     full = TeamState('cinderella', ('cinderella', 'tinsley', 'gratia', 'cynthia-ii'), 'hotel_tier', .9)
@@ -604,7 +612,9 @@ class TeamMemoryTests(unittest.TestCase):
         from src.daily_flow.modules import hotel_lead, hotel_shop, hotel_special
         # 借侦探的表核对接线，角色自己的分数另测。
         self.configured(**{'主 C': '阿芙', '旅馆选牌策略': '输出优先'})
-        self.enterContext(patch.dict(hotel_lead.SCORES, alf=hotel_lead.SCORES['detective-muninn']))
+        # 三档与真实标签还会加分；使用显著差异专门验证阿芙评分表接线，而非两种角色最后分相同。
+        sample_scores = dict(hotel_lead.SCORES['detective-muninn'], 藏匿的尖刺=100.)
+        self.enterContext(patch.dict(hotel_lead.SCORES, alf=sample_scores))
         names = ('火彩晶', '寒水方', '火欧珀')
         choice = hotel.hotel_strategy.choose_card_index('催化剂', names, self.task._hotel_team)
         self.assertEqual(choice.matched_name, '寒水方')

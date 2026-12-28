@@ -164,6 +164,7 @@ class DoorWalker:
     close = False                                # 就在旁边，一下一下地点着走：每下之前不必先核对转角
     above = CLOSE                                # 离得这么近时标记会在画面外面，看不到不算丢了
     slides = True                                # 松键后滑的一米多算进位置：停下来再看时常常已经看不到门标
+    limit = 60.                                  # 走一扇门最多多少秒
     unseen = stop('换了几个地方环视，都没看到门标，已停下')
     left = Intent(PASSED, '已离开这间房')
     unsure = Intent(GONE, '读不到房号，停下看看在哪')
@@ -422,7 +423,7 @@ class DoorWalker:
         else:
             self._moved(look, walking)
         self.last = look
-        if look.t-self.start > 60:
+        if look.t-self.start > self.limit:
             return self._end(stop('走向门超过 60 秒，已停下'))
         self._notice(look)
         if look.next and self._through(look):
@@ -721,6 +722,7 @@ class ThingWalker(DoorWalker):
     unseen = stop('换了几个地方环视，都没看到要找的标记，已停下')
     left, unsure = stop('画面换了，没有走到要去的东西旁边，已停下'), None
     drift, learns = .4, False
+    limit = float('inf')                         # 时限每次不同，在 _next 里看，停下时才说得出原因
 
     def __init__(self, kind, seconds=25.):
         super().__init__()
@@ -730,6 +732,7 @@ class ThingWalker(DoorWalker):
         self.waits, self.backs = 0, 0            # 停下以后看过几张；连着退了几下
         self.faced = False                       # 上一下是不是朝着它走的
         self.close = True
+        self.found = False                       # 见过标记或提示没有
 
     def _ground(self, door):
         """6 米以外按字的大小只看得出大概。远的不能当成近的：以为快到了就会转头去对，把它转出画面。"""
@@ -769,10 +772,12 @@ class ThingWalker(DoorWalker):
         return Door(door.kind, max(200, min(1700, door.x)), max(60, door.y)) if self.goal and door else door
 
     def _next(self, look, walking):
+        self.found |= bool(look.doors or look.prompt)
         if look.prompt:
             return self._end(Intent(ARRIVED, '出现 F 提示'))
         if look.t-self.start > self.seconds:
-            return self._end(stop(f'走了 {self.seconds:.0f} 秒还没有出现 F 提示，已停下'))
+            why = '还没有出现 F 提示' if self.found else '一直没看到标记'
+            return self._end(stop(f'走了 {self.seconds:.0f} 秒{why}，已停下'))
         if self.goal is None and self.ran == (0., 0.) and not look.doors and self.waits < 2:
             self.waits += 1                      # 提示可能马上就出来；还没有，多半是离得太近，标记在头顶上
             return self._send(*((LOOK, '停稳了看有没有 F 提示') if self.waits == 1 else ('s', '没看到标记，先退一步')))
@@ -831,11 +836,9 @@ class ChestSearch(ThingWalker):
     """接手已打完的房间。看过宝箱标记就照常找到底，没走到不能当作没有。"""
     def __init__(self):
         super().__init__('住宿激励', 60.)
-        self.found = False
         self.scans = 0
 
     def _next(self, look, walking):
-        self.found |= bool(look.doors or look.prompt)
         if not self.scan:
             self.clear_view = look.here
         elif look.still or not look.here:
