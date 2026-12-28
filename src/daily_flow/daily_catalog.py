@@ -12,5 +12,10 @@ DAILY = tuple(MODULES.values())
 DEFAULT = (*DAILY, *EXTRAS.values())
 KEYS = {**MODULES, **EXTRAS}
 
+EXTRA_SCOPES = {key: key.removeprefix('extra_') for key in EXTRAS}
+EXTRA_SCOPES['extra_idle'] = 'coffee'  # 速清和咖啡工坊用同一份领奖记录
+CLAIM_LOCKS = {'extra_hotel': 'coffee'}  # 日常接着领旅馆宝箱前，还要等咖啡那笔核清
+UNCLAIMED = '停在还没领的结算页，先处理这一笔'
+
 # 行令结算生成这条提示，报告在已完成时也要保留它。
 WEEKLY_FULL = '已达本周经验上限，下周刷新后再领'

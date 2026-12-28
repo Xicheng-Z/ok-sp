@@ -440,6 +440,16 @@ def affects(kind, module):
     return kind == module or any(kind in group and module in group for group in (_ENERGY, _TRIPS))
 
 
+def lock_for(locks, scope):
+    """先查本项，再查共用同一资源的记录。"""
+    return locks.get(scope) or next((record for kind, record in locks.items() if affects(kind, scope)), None)
+
+
+def added_since_start(record, initial_digests):
+    return (getattr(record, 'kind', record) not in _IN_GAME_SCOPES
+            and getattr(record, 'digest', None) not in initial_digests)
+
+
 def blocks_all_inputs(record) -> bool:
     """只有可归档的已知分项记录才能单独限项。旧记录、异常保护及未知来源均阻止整轮。"""
     kind = getattr(record, 'kind', record)  # 离线计划也接受已核对的分项名称。
