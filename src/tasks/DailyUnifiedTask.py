@@ -490,6 +490,9 @@ class DailyUnifiedTask(BaseSPTask):
                     report.notes.append(note)
                     self.info_set(name, note)
                 recorder.on_progress(report)
+            # 构建期跳过项、追加任务与最后一轮领完后，以最终逐项结果复核整轮完成状态。
+            if report.reconcile_completion():
+                recorder.on_progress(report)
             self.show_results(report)
         except BaseException as exc:
             if last_report is not None:

@@ -468,6 +468,20 @@ class DailyReport:
         self.finished_at = _now()
         return self
 
+    def reconcile_completion(self) -> bool:
+        """只收紧整轮完成状态：构建期跳过与追加项目可能在编排器汇总之后写入。"""
+        if self.overall_status != 'completed':
+            return False
+        modules = final_modules(self.modules)
+        if not modules:
+            self.finish('no_work')
+        elif any(module.status not in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
+                                       ModuleStatus.SKIPPED_COOLDOWN) for module in modules):
+            self.finish('partial')
+        else:
+            return False
+        return True
+
     def summary(self) -> str:
         home = ('是' if self.returned_home else '否（停在主菜单）' if self.returned_menu else
                 '否' if self.returned_home is False else '未确认')

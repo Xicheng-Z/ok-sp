@@ -2,6 +2,7 @@
 import logging
 import time
 
+from src.daily_flow.player_input import f10_down, take_f10
 from src.game_start import close_launcher_enabled, kill_official_launchers
 
 SWITCH = '一键日常完成后关闭游戏和助手'
@@ -20,6 +21,8 @@ def capture_daily_game(og):
 
 
 def finish_daily(og, bound, report):
+    # 关闭进程前也独立核对，不能只信任编排器先前给出的 overall_status。
+    report.reconcile_completion()
     if (not bound or report.overall_status != 'completed' or report.pending
             or getattr(report, 'round_stopped', False)):
         logger.info('一键日常未完整完成，保留游戏和助手')
@@ -33,9 +36,20 @@ def _still_current(og, bound):
     if executor is None or executor.exit_event.is_set():
         return False
     current = executor.current_task
-    if not current or not current.enabled or any(task is not current for task in onetime_tasks(executor)):
+    def active():
+        return (current is not None and executor.current_task is current and current.enabled
+                and not getattr(current, 'paused', False) and not getattr(executor, 'paused', False)
+                and not executor.exit_event.is_set()
+                and not any(task is not current for task in onetime_tasks(executor)))
+
+    if not active():
         return False
-    return capture_daily_game(og) == bound
+    if take_f10(current) or f10_down():
+        return False
+    if capture_daily_game(og) != bound:
+        return False
+    # 窗口身份核验期间也可能按下 F10；复用常驻任务记录的本轮短按。
+    return active() and not (take_f10(current) or f10_down())
 
 
 def shutdown_bound_game(og, bound):
@@ -44,8 +58,22 @@ def shutdown_bound_game(og, bound):
     try:
         import psutil
         from ok.core.events import communicate
-        if not _still_current(og, bound):
-            logger.warning('自动退出已关闭或游戏窗口已切换，取消退出')
+        executor = getattr(og, 'executor', None)
+        current = getattr(executor, 'current_task', None)
+        started = getattr(current, 'start_time', None)
+        stopped = False
+
+        def cancelled():
+            nonlocal stopped
+            # take_f10 会取走短按记录，一旦读到取消，本轮余下所有关闭操作都不得继续。
+            stopped = (stopped or getattr(og, 'executor', None) is not executor
+                       or getattr(executor, 'current_task', None) is not current
+                       or getattr(current, 'start_time', None) is not started
+                       or not _still_current(og, bound))
+            return stopped
+
+        if cancelled():
+            logger.warning('自动退出已取消、任务已停止或游戏窗口已切换，保留现场')
             return
         game = psutil.Process(bound['pid'])
         if game.create_time() != bound['create_time']:
@@ -53,16 +81,22 @@ def shutdown_bound_game(og, bound):
         if close_launcher_enabled(og):
             # 助手通过 startfile 拉起的官方启动器也属于本轮。仍需路径、会话、创建时间核验。
             for attempt in range(2):
+                if cancelled():
+                    return
+                if not close_launcher_enabled(og):
+                    break
                 killed = kill_official_launchers(
                     bound_game=bound, include_started=True,
-                    cancelled=lambda: not close_launcher_enabled(og) or not _still_current(og, bound))
+                    cancelled=lambda: cancelled() or not close_launcher_enabled(og))
                 logger.info('一键日常退出前清理启动器，第 %s 次结束 %s', attempt + 1, killed)
+                if cancelled():
+                    return
                 if attempt == 0:
                     time.sleep(0.35)
-        if not _still_current(og, bound):
+        if cancelled():
             return
-        logger.info('一键日常完成，关闭绑定游戏 pid=%s', bound['pid'])
         game.kill()
+        logger.info('一键日常完成，已关闭绑定游戏 pid=%s', bound['pid'])
         game.wait(timeout=5)
         communicate.quit.emit()
     except Exception:
