@@ -26,8 +26,8 @@ def loading_percent(frame, task):
 class Loading:
     """一次等待共用 120 秒，进度暂时读不出也不重新计时。"""
 
-    def __init__(self, task, native, clock=monotonic):
-        self.task, self.native, self.clock = task, native, clock
+    def __init__(self, task, clock=monotonic):
+        self.task, self.clock = task, clock
         self.reset()
 
     def reset(self):
@@ -42,8 +42,6 @@ class Loading:
         self.delay = 0.
         if not percent and self.since is None:
             return False
-        if hasattr(self.native, 'clickable'):
-            self.native.clickable()
         now = self.clock()
         if self.since is None:
             self.since, self.last = now, None

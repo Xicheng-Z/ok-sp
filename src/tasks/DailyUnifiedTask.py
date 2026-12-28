@@ -405,7 +405,7 @@ class DailyUnifiedTask(BaseSPTask):
                 native.clickable()
 
             previous, exited, presses, looks, loading = None, None, 0, 0, 0
-            loader = Loading(self, native)
+            loader = Loading(self)
             while looks < 24:
                 if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
                     return None

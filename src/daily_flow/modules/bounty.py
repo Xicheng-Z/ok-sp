@@ -113,7 +113,7 @@ class BountyRun:
         return True
 
     def _loading(self):
-        return Loading(self.task, self.native, monotonic)
+        return Loading(self.task, monotonic)
 
     def wait(self, check, seconds, missing=None, *, loader=None):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。

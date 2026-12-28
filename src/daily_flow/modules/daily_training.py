@@ -14,7 +14,7 @@ from src.resolution import supported_size
 def _back_in_world(task, native, lease, gateway):
     # 退出历练后可能留在沙漏旁。只读新帧，绝不补按 Esc 或 F。
     gate = FrameGate()
-    loader, seen = Loading(task, native), 0
+    loader, seen = Loading(task), 0
     stable = 0
     while seen < 12:
         lease.assert_valid()

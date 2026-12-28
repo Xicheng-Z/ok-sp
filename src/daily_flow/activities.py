@@ -1458,7 +1458,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                      'skip_reward', 'exit_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
-            loader = Loading(task, native) if page in ('result', 'campaign_exit', 'idle_confirm', 'exit_win') else None
+            loader = Loading(task) if page in ('result', 'campaign_exit', 'idle_confirm', 'exit_win') else None
             if mode == 'vine' and page == 'round':
                 round_started(identity)
             else:

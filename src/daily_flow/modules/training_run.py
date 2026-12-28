@@ -697,7 +697,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              retry_prompt=False, reason='未确认历练下一步，停止操作'):
-        loader = Loading(task, native, monotonic)
+        loader = Loading(task, monotonic)
         until = monotonic()+timeout
         last, seen = None, recoveries()
         stable_world = stable_prompt = False

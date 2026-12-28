@@ -86,7 +86,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                          align=('align', 'approach', 'ready'))
         align = route.Aligner()
     last, previous, moved = None, first, 0
-    loader = Loading(task, native, monotonic)
+    loader = Loading(task, monotonic)
     start = monotonic()
     while True:
         # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。

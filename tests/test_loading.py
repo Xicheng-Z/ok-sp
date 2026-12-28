@@ -144,8 +144,7 @@ class LoadingTests(unittest.TestCase):
         self.assertFalse(self.sent)
 
     def test_f10_takeover_and_total_deadline(self):
-        for name, owner, key in (('F10', self.native, 'check'), ('接管', self.native, 'clickable'),
-                                 ('总超时', self.task, 'check_exit_policy')):
+        for name, owner, key in (('F10', self.native, 'check'), ('总超时', self.task, 'check_exit_policy')):
             def stop():
                 if self.now >= .5:
                     raise RuntimeError(name)
@@ -155,6 +154,15 @@ class LoadingTests(unittest.TestCase):
                 self.home()
             self.assertEqual(self.now, .5)
             self.assertFalse(self.sent)
+
+    def test_cursor_may_move_while_loading(self):
+        """等加载时不点东西，鼠标离开上次点的位置也接着等。"""
+        def moved():
+            raise RuntimeError('光标偏移，停止点击。')
+        self.scene = lambda: '加载' if self.now < 60 else '世界'
+        with patch.object(self.native, 'clickable', new=moved, create=True):
+            self.home()
+        self.assertFalse(self.sent)
 
     def test_reconnect_during_loading(self):
         self.scene = lambda: '重连' if 50 <= self.now < 70 else '加载' if self.now < 130 else '世界'
