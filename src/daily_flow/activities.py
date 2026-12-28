@@ -372,6 +372,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 or native.hwnd_window.hwnd != native.target):
             h,w=frame.shape[:2]
             raise RuntimeError(f'活动截图 {w}×{h}，客户区 {native.size}。需要受支持的16:9尺寸，窗口重连后请重启任务。')
+        if (recent := getattr(task, '_result_frames', None)) is not None:
+            recent.append((gate, frame))
         latest = frame
         return frame
 
@@ -759,7 +761,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             window_retry.clear()
             previous = None
             changed = last_seen = monotonic()
-            task.info_set('当前操作', '五杯完成，退出经营')
+            task.info_set('当前操作', state['label'])
             # 暂停菜单有淡入动画；先等界面稳定再点击「退出经营」，避免动画早期的点击被吞。
             task.sleep(.35)
             continue

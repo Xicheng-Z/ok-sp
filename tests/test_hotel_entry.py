@@ -73,6 +73,17 @@ class HotelEntryTests(unittest.TestCase):
                 self.words[(1628,772,1863,836)] = text
                 self.assertEqual(self.read() is not None, seen)
 
+    def test_lobby_reads_original_plate_without_the_configured_one(self):
+        self.task.config = {difficulty.LEVEL: '摩登时代'}
+        self.words = {(100,29,297,98): entry.HOTEL, (72,285,235,356): '每周报酬',
+                      (1416,873,1651,937): '窃语与秘辛层级'}
+        self.assertIsNone(self.read())
+        self.assertEqual(entry.entry_action(self.frame, self.task, None, '窃语与秘辛'),
+                         ('选择窃语与秘辛层级', (1381,907)))
+        self.words[(1416,873,1651,937)] = ''
+        self.words[(1628,772,1863,836)] = '摩登时代层级'
+        self.assertIsNone(entry.entry_action(self.frame, self.task, None, '窃语与秘辛'))
+
     def registration(self, selected=0, highest=2):
         self.frame.fill(0)
         self.words.update({(100,29,297,98):entry.HOTEL+LAYER,

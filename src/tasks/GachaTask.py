@@ -23,7 +23,7 @@ class GachaTask(stop_outcome.StopReport, BaseSPTask):
 
     def show_outcome(self, outcome, text=None):
         """停下的原因和建议写在「抽卡总结」页上，不另开结果窗口。原因里冒号后面的是细节，和建议放在一起。"""
-        found = self.describe(outcome, self.info, self._stop_run)
+        found = self.conclusion(outcome, self.info)
         if type(outcome).__name__ != 'TaskDisabledException':
             what, _, why = redact(found.reason).partition('：')
             self.order.result.problem = () if found.quiet else (what, (why and why+'。')+found.suggestion().rstrip('。')+'。')

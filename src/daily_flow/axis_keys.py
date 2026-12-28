@@ -16,11 +16,12 @@ class Watch:
     """后台线程里轮询，按下和松开各回调一次：pressed(key, now)、released(key, now)。"""
     codes = KEYS
 
-    def __init__(self, pressed, released, read=None, held=None):
+    def __init__(self, pressed, released, read=None, held=None, *, right=False):
         """held：已经记过、还按着的键。不给时，开始时就按着的都不算新按下。"""
         self.pressed, self.released = pressed, released
         self.read = read or self._read
-        self.held = {key for key in self.codes if self.read(key)} if held is None else held
+        self.keys = (*self.codes, 'rmb') if right else self.codes
+        self.held = {key for key in self.keys if self.read(key)} if held is None else held
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._loop, name='AxisKeys', daemon=True)
         self.thread.start()
@@ -29,15 +30,15 @@ class Watch:
     def _read(cls, key):
         import win32api
         import win32con
-        code = cls.codes[key]
-        if key == 'lmb' and win32api.GetSystemMetrics(win32con.SM_SWAPBUTTON):
-            code = 2  # 系统里左右键对调过：读到的是物理按键
+        code = 2 if key == 'rmb' else cls.codes[key]
+        if key in ('lmb', 'rmb') and win32api.GetSystemMetrics(win32con.SM_SWAPBUTTON):
+            code = 3-code  # 系统里左右键对调过：读到的是物理按键
         return bool(win32api.GetAsyncKeyState(code) & 0x8000)
 
     def _loop(self):
         while not self._stop.wait(STEP):
             now = time.monotonic()
-            for key in self.codes:
+            for key in self.keys:
                 down = self.read(key)
                 if down and key not in self.held:
                     self.held.add(key)

@@ -1,4 +1,5 @@
 """OK 原生一键日常入口：每次点击运行执行一轮。"""
+from collections import deque
 from copy import copy
 
 from ok import og
@@ -7,7 +8,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode, daily_order, extras, reward_budget, roam_topup
+from src.daily_flow import battle_mode, color_check, daily_order, extras, reward_budget, roam_topup
 from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
@@ -510,6 +511,7 @@ class DailyUnifiedTask(BaseSPTask):
                 self.shared_budget.check_records(journal)
             recorder.on_progress(rep, exc=exc)
 
+        self._result_frames = deque(maxlen=2)
         try:
             self.shared_budget = reward_budget.SharedBudget.start(config)
             self.check_runtime()
@@ -568,6 +570,7 @@ class DailyUnifiedTask(BaseSPTask):
                 recorder.on_progress(last_report, exc=exc)
             raise
         finally:
+            self._result_frames = None
             self._started_extras = None
             self._extra_started = None
             self._checkpoint_progress = None
@@ -671,7 +674,9 @@ class DailyUnifiedTask(BaseSPTask):
     def show_results(self, report):
         # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。
         try:
-            line = report_failure(report).headline()
+            top = report_failure(report)
+            report.color_hint = color_check.hint(self, top)
+            line = top.headline() + report.color_hint
         except Exception as error:  # 说明出错时退回原来的摘要，照常显示、保存和弹出结果
             line = report.summary()
             self.log_warning(f'结论未能生成：{type(error).__name__}', screenshot=False)
