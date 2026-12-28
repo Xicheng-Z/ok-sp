@@ -120,7 +120,7 @@ class Sender:
                         and not self.play.settled(seen, now)):
                     return []
                 self.released = None
-            if self.play.tapping and 'left' not in keys:
+            if self.play.down and 'left' not in keys:
                 # 保护计时器已松键，新帧比发送线程先到，按暂停的规则记完这一下。
                 self.play.pause(now)
             events = self.play.plan(seen, now, simple, lag)
@@ -276,8 +276,8 @@ class Sender:
                     # 按下和松开之间、松开和下一次按下之间都留足原来的间隔。旧计划不续期。
                     self.play.started += delay
                     self.queue = deque(Event(e.at+delay, e.key, e.down, e.n) for e in self.queue)
-        # 按下返回前计时器可能已经松键。计次普攻仍要记下这一下，暂停后才不会重按。
-        if sent and (self.until or event.key == 'left' and step.taps):
+        # 按下返回前可能已经松键。普攻仍要记下这一下，暂停后才不会重按。
+        if sent and (self.until or event.key == 'left' and step.kind == 'attack'):
             self.play.reached(event)
         return 0.
 

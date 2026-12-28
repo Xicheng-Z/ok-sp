@@ -135,6 +135,47 @@ class GuardTests(unittest.TestCase):
             self.frame(.6, simple=simple)
             self.assertEqual(self.track.step.kind, 'attack' if simple else 'wait')
 
+    def test_auto_tap_cut_off_by_defence_is_counted_once(self):
+        """连点按到一半被防御松开，这一下也算，已经松开的不多算。简化模式按住时不猜打了几下。"""
+        for simple, at, counts, goes_on in ((False, .12, 2, True), (False, .12, 3, False), (False, .18, 2, True),
+                                            (False, .18, 3, False), (True, .12, 1, False)):
+            with self.subTest(simple=simple, at=at, counts=counts):
+                self.begin(f'1 普攻 0.4秒 第{counts}下起算数, 等待 2秒')
+                self.frame(0., simple=simple)
+                self.frame(.1, simple=simple)
+                self.clock.advance(at)
+                self.sender.reaction(True)
+                self.assertFalse(self.sender.keys)
+                self.sender.reaction(False)
+                self.frame(.3, simple=simple)
+                self.frame(.6, simple=simple)  # 接着打已经打满，重打还差 0.1 秒
+                self.assertEqual(self.track.step.kind, 'wait' if goes_on else 'attack')
+
+    def test_auto_tap_still_down_at_the_end_belongs_to_its_own_cell(self):
+        self.begin('1 普攻 0.12秒, 普攻 0.4秒 第3下起算数, 等待 2秒')
+        self.frame(0.)
+        self.clock.advance(.11)
+        self.clock.now = .13  # 发送线程醒晚了，新帧先到
+        self.sender.fill(Seen(1), False, False)
+        self.clock.advance(.131)
+        self.assertEqual((self.track.before, self.sender.play.hits), (2, 0))
+
+    def test_hand_over_after_the_last_tap_moves_on(self):
+        """次数打满、只差时间没到时玩家接手，提醒走到下一格。没打满的照旧等他打完。"""
+        for at, hits, kind in ((.7, 4, 'skill'), (.5, 3, 'attack')):
+            with self.subTest(hits=hits):
+                self.begin('1 普攻 4下 0.8秒, 技能, 等待 1秒')
+                for i in range(int(at*10)+1):
+                    self.frame(i/10)
+                self.sender.pause()
+                self.assertEqual((self.track.step.kind, self.sender.play.hits), ('attack', hits))
+                follow = Follow(self.track.axis, self.track)
+                follow.take(self.sender.play, False, at)
+                self.assertEqual(follow.step.kind, kind)
+                follow.press('lmb', at+.1)
+                follow.release('lmb', at+.15)
+                self.assertEqual(follow.step.kind, 'skill')
+
     def test_charge_restarts_without_losing_the_completed_prefix(self):
         self.begin('1 普攻 2下 0.4秒 第2下起算数, 长按普攻 0.6秒, 等待 2秒')
         for t in (0., .2, .4):

@@ -69,12 +69,17 @@ class Play:
         self.tries = 0
         step = self.track.step
         self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps))
-        self.tapping = False  # 这一下已经按下，松开才计数
+        self.down = False     # 普攻已经按下，松开才计数
         self.due = None
         self.unlit = False
         self.stray = 0.
         self.away = False     # 按完后画面消失过一阵
         self.cut = False      # 长按技能按到一半断线了
+
+    @property
+    def tapping(self):
+        """计次普攻的这一下已经按下，还没松开。"""
+        return self.down and self.track.step.taps > 0
 
     def reconnected(self):
         """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
@@ -89,7 +94,7 @@ class Play:
         del self.notes[:-20]
 
     def _go(self, to):
-        self.track.go(to, self.hits)
+        self.track.go(to, self.hits+self.down)  # 到点时还没松开的那一下，算在按下的那一格
         self.fresh()
 
     def _look(self, seen, gap):
@@ -149,10 +154,10 @@ class Play:
 
     def pause(self, now):
         """防御或断帧时停表，下一帧只补剩下的时间。"""
-        if self.tapping:
+        if self.down:
             # 发送器已经松键，恢复后不重按这一下。
             self.hits += 1
-            self.tapping = False
+            self.down = False
         if self.started is not None:
             self.spent = now-self.started
         if self.track.step.seconds:
@@ -190,12 +195,12 @@ class Play:
         elif event.key == 'left':
             if event.down:
                 self.tapped = event.at
-                self.tapping = bool(self.track.step.taps)
-            elif self.tapping:
+                step = self.track.step
+                # 经典模式的自动连点也逐下计数。简化模式按住时看不出打了几下。
+                self.down = step.taps > 0 or step.kind == 'attack' and not self.simple
+            elif self.down:
                 self.hits += 1
-                self.tapping = False
-            elif self.track.step.kind == 'attack' and not self.track.step.taps and not self.simple:
-                self.hits += 1  # 经典模式自动连点。简化模式按住时看不出打了几下。
+                self.down = False
         elif event.down:
             self.sent = True
             if self.pressed is None:

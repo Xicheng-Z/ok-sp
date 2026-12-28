@@ -340,6 +340,28 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(self.sender.attacks, 2)
         self.assertFalse(self.sim.down)
 
+    def test_auto_tap_released_by_the_watchdog_is_counted_once(self):
+        """按时长连点时，保护计时器松开的那一下也只算一次，不管先醒的是新帧还是发送线程。"""
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.advance(self.sim.now+.45)
+
+        for blocked in (True, False):
+            with self.subTest(blocked=blocked):
+                start = self.sim.now+1.
+                self.begin('1 普攻 2秒 第3下起算数, 等待 1秒')
+                with patch.object(self.sim, 'press', slow if blocked else press):
+                    self.frame(start)
+                if not blocked:
+                    self.sender.alarm.cancel()
+                    self.sim.advance(start+.45)
+                self.assertFalse(self.sim.down)
+                self.frame(start+.46)
+                self.assertEqual(self.play.hits, 1)
+                self.sender.close()
+
     def test_late_counted_press_or_release_moves_the_following_steps(self):
         order = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 0.04秒, 长按普攻 0.06秒, 等待 1秒')
         for late in (.03, .08, .2):

@@ -50,7 +50,7 @@ class Follow:
         """程序让开，改为跟着玩家走。used：这一步的键程序刚按出去，算做过了。"""
         self.fresh()
         self.hits = play.hits
-        if used:
+        if used or self.step.taps and self.hits >= self.step.taps:  # 次数已打满，只差时间没到，也算做完
             self._done(now)
         elif self.step.kind in RUNNING:
             self.began = now-play.spent
