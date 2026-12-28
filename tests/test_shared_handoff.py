@@ -195,6 +195,7 @@ class DailyHandoffTests(unittest.TestCase):
                 patch.object(coffee_reward, '_layout', cafe.layout), patch.object(coffee_reward, 'read_reward', cafe.reward), \
                 patch.object(coffee_reward, 'balance', lambda *a: Balance(cafe.balance, 300)), \
                 patch.object(coffee_idle, 'read_region_words', lambda *a: ('跳过并退出',)), \
+                patch.object(coffee_idle, '_income', lambda *_: cafe.cups // 4 * 200), \
                 patch('src.daily_flow.activities.unique_hit', lambda frame, features, spec, threshold:
                       SKIP if spec.name.endswith('coffee_skip') and cafe.page == 'ready' else None), \
                 patch.object(go_home, '_button', lambda frame: 'close' if cafe.page == 'list' else None), \
@@ -220,6 +221,25 @@ class DailyHandoffTests(unittest.TestCase):
         self.assert_handed_over(result, ModuleStatus.COMPLETED, '已核验领取 1/15，消耗 20 点', '共享额度剩余 0，不足 20', '不再开下一局')
         self.assertEqual((cafe.rounds, cafe.balance, cafe.clicks.count('coffee_claim'), cafe.page), (1, 180, 1, 'world'))
         self.assertTrue(any('共享额度剩余 0，不足 20' in note for note in result[0].notes))
+
+    def test_slow_workshop_exit_still_starts_the_next_task(self):
+        cafe = Cafe()
+
+        def after_exit(page):
+            if page == 'world' and cafe.rounds:
+                cafe.page, cafe.ready = 'loading', cafe.now + 60
+
+        def progress(*_):
+            if cafe.page == 'loading':
+                if cafe.now < cafe.ready:
+                    return '65%'
+                cafe.page = 'world'
+
+        cafe.on_page = after_exit
+        with patch('src.daily_flow.modules.bounty.loading_percent', new=progress):
+            self.assert_handed_over(self.play(IDLE, cafe), ModuleStatus.COMPLETED)
+        self.assertEqual(cafe.clicks.count('activity_workshop_exit'), 1)
+        self.assertEqual(cafe.page, 'world')
 
     def test_a_used_up_cap_hands_over_but_a_stopped_round_does_not(self):
         # 并排对照（#449）：额度用完是正常结束，后面照常；整轮停手后不再启动追加任务和补领。

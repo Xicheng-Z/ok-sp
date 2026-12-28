@@ -1,9 +1,11 @@
 """从认得的页面一页页退回大世界。一键日常接着跑别的任务时用：上一个任务做完，停在哪一页都有可能。
 
-只认四种画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
-咖啡和红藤的结算页（点左边的「退出」，不碰「重新挑战」和要花行程的「领取奖励」）。
+只认五种画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
+咖啡和红藤的结算页（点左边的「退出」，不碰「重新挑战」和要花行程的「领取奖励」）、「是否退出咖啡工坊？」（点「退出」）。
 每一步都要连着两张新画面认出来才动，画面换了才算这一步做成。认不出就停下，不连着盲按 Esc，也不点别的按钮。"""
 from src.daily_flow.daily_catalog import UNCLAIMED
+from src.daily_flow.loading import loading_percent
+from src.daily_flow.modules import coffee_business
 from src.daily_flow.modules.bounty import BountyRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
@@ -12,9 +14,10 @@ from src.daily_flow.modules.reward_types import HOME, MENU, Target
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 
 PAGES = 6       # 旅馆的层级页 → 大厅 → 大世界，两三页就到；再多就是在原地打转
-LOADING = 25    # 走出旅馆、咖啡店要读盘，最多等这么多秒
+LOADING = 25    # 不含已认出的加载画面
 BUTTONS = 430, 955, 1500, 1024      # 结算页最下面那一排按钮
 RESULT = '结算页'
+CAFE = '是否退出咖啡工坊'
 
 
 def leave_button(frame, task):
@@ -47,6 +50,9 @@ class HomeRun(BountyRun):
         title = _text(frame, self.task, HEADER) if kind else ''
         if len(title) >= 2:
             return kind, title
+        if not kind:    # 点了关卡列表的叉号会问一句。标题、正文和两个按钮的字都对才点「退出」
+            self.exit = coffee_business.end_step(frame, self.task, 'workshop').get('click')
+            return CAFE if self.exit else None
 
     def run(self):
         here = self.wait(self.place, LOADING, '没有认出能退回大世界的画面')
@@ -56,7 +62,7 @@ class HomeRun(BountyRun):
             if here == RESULT and not self.leave:
                 raise RuntimeError(UNCLAIMED)
             step = ((lambda: self.native.send_reward_esc(self.guard)) if here == MENU
-                    else lambda: self.click('back', self.exit if here == RESULT else CORNER))
+                    else lambda: self.click('back', self.exit if here in (RESULT, CAFE) else CORNER))
             here = self.act(step, lambda frame: self.place(frame) == here,
                             lambda frame: at if (at := self.place(frame)) != here else None, '没有退回大世界', seconds=LOADING)
         raise RuntimeError('退了几页还没有回到大世界')
@@ -143,7 +149,8 @@ class DailyHome(HomeRun):
         for presses in range(5):
             if here in (HOME, MENU):
                 break
-            fresh = self.place(self.frame())
+            frame = self.frame()
+            fresh = None if loading_percent(frame, self.task) else self.place(frame)
             if fresh != here or self.gate.resumed:
                 raise RuntimeError('返回前页面变化，本次未发送。')
             if isinstance(fresh, Target) and fresh.point != CORNER:
@@ -167,14 +174,21 @@ class DailyHome(HomeRun):
             self.sent = True
             # 等过场，只有原页仍能连续确认才允许再按。
             self.task.sleep(1.5)
-            here = self.wait(self.place, LOADING, '没有退回大世界')
+            loader = self._loading()
+            here = self.wait(self.place, LOADING, '没有退回大世界', loader=loader)
+            if loader.spent and here == previous:
+                raise RuntimeError('没有退回大世界')
         return here
 
     def _settled_page(self):
+        loader = self._loading()
+
         def read():
             self.task.sleep(.15)
             frame = self.frame()
-            return None if self.gate.resumed else self.place(frame)
+            while loader.wait(loading_percent(frame, self.task)):
+                frame = self.frame()
+            return None if self.gate.resumed or loader.delay else self.place(frame)
 
         here = settled_after_retry(read)
         if here not in (HOME, MENU):
@@ -190,7 +204,8 @@ class DailyHome(HomeRun):
             if not world_only or here == HOME:
                 return here
             frame = self.frame()
-            if self.gate.resumed or self.place(frame) != MENU or obstructed(frame, self.task):
+            if (self.gate.resumed or loading_percent(frame, self.task)
+                    or self.place(frame) != MENU or obstructed(frame, self.task)):
                 raise RuntimeError('返回前页面变化，本次未发送。')
             self.native.send_reward_esc(self.guard)
             self.sent = True

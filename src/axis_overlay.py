@@ -195,9 +195,11 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
             painter.drawRoundedRect(cap, 9*u, 9*u)
             text(cap, info.label, 24 if len(info.label) > 1 else 32, '#10141F', True)
         words = {'hold_skill': '长按', 'charge': '长按', 'gauge': '打到充满'}.get(step.kind, info.name)
+        if step.taps:
+            words = f'{step.taps}下 '
         if step.seconds and step.kind != 'gauge':
             words += f'{number(step.seconds)}秒'
-        text(foot, words, 19 if len(words) < 6 else 17)
+        text(foot, words, 19 if len(words) < 6 else min(17, 140//len(words)))
         if step.optional and not done:  # 没亮就跳过
             text(QRectF(rect.right()-27*u, rect.top()+4*u, 24*u, 26*u), '?', 22, '#FFD479', True)
     if solid and step.note:

@@ -17,6 +17,10 @@ def selected(store):
     names = store.names()
     if choice in names:
         return choice
+    return _first_local(store, names)
+
+
+def _first_local(store, names):
     # 选用的文件可能已经删除。不能把排序靠前但没选过的工坊副本交给任务。
     for name in names:
         try:
@@ -46,6 +50,42 @@ def publish(source, target):
         os.link(source, target)
 
 
+def _restore(path, same, backup=None):
+    """回滚前核对文件，保留别人后来存下的同名轴或选用记录。"""
+    if path.exists() and same():
+        if backup:
+            backup.replace(path)
+        else:
+            path.unlink()
+
+
+def create(store, axis, *, select):
+    """只新建。录制先固定原来的选择，手动新建则在存好后选用。"""
+    store.folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=store.folder, ignore_cleanup_errors=True) as folder, ExitStack() as undo:
+        stage = type(store)(folder)
+        if not select:
+            choose(store, selected(store), stage, undo)
+        for attempt in range(3):
+            name = stage.save(replace(axis, name=store.free(axis.name or '新的轴')))
+            source = stage.folder / (name + '.axis')
+            target = store.folder / source.name
+            written = source.stat()
+            try:
+                publish(source, target)
+                break
+            except FileExistsError:
+                # 已经有别的轴存进来了。即使重试失败，也要保留原选择，不能改按名字排序。
+                undo.pop_all()
+                if attempt == 2:
+                    raise
+        if select:
+            undo.callback(_restore, target, lambda: os.path.samestat(written, target.stat()))
+            choose(store, name, stage, undo)
+        undo.pop_all()
+    return name
+
+
 def choose(store, name, stage, undo):
     """换掉正在用的轴。先在 stage 写好再替换，后面哪步失败由 undo 换回来。"""
     choice, backup = store.folder / store.USING, stage.folder / 'old'
@@ -53,11 +93,17 @@ def choose(store, name, stage, undo):
     if exists:
         backup.write_bytes(choice.read_bytes())
     stage.use(name)
-    (stage.folder / stage.USING).replace(choice)
-    if exists:
-        undo.callback(backup.replace, choice)
-    else:
-        undo.callback(choice.unlink)
+    source = stage.folder / stage.USING
+    written = source.read_bytes()
+    source.replace(choice)
+
+    def same():
+        if choice.read_bytes() != written:
+            return False
+        # 另一页刚录完也会写空记录。删掉它会自动选中那条新轴。
+        return exists or bool(written) or not _first_local(store, store.names())
+
+    undo.callback(_restore, choice, same, backup if exists else None)
 
 
 def rename(store, axis, name):
@@ -74,7 +120,7 @@ def rename(store, axis, name):
 
 
 def edit(store, axis, old):
-    """改名和修改步骤时保留原编号，新建、复制和剪贴板导入仍走 Store.save。"""
+    """改名和修改步骤时保留原编号。"""
     local_id = identity(store.folder / (old + '.axis'))
     with TemporaryDirectory(dir=store.folder, ignore_cleanup_errors=True) as folder:
         stage = type(store)(folder)

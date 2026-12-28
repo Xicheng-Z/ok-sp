@@ -108,7 +108,7 @@ def export(axis):
     payload = {'text': data.dump(axis)}
     if read(payload) != axis:
         raise ValueError('导出的内容和原轴不一致，请检查名称和动作。')
-    extended = any(step.note or step.kind in ('finish', 'ambush', 'hold', 'release')
+    extended = any(step.taps or step.note or step.kind in ('finish', 'ambush', 'hold', 'release')
                    or step.seconds != round(step.seconds, 1) for step in axis.steps)
     doc = {'kind': KIND, 'schema': EXTENDED if extended else SCHEMA, 'data': payload}
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf8')
@@ -162,7 +162,12 @@ def install(payload, origin, item, store=None):
 
         target = store.folder / source.name
         axis_local.publish(source, target)
-        undo.callback(target.unlink)
+
+        @undo.callback
+        def remove_copy():
+            if target.exists() and axis_local.identity(target) == local_id:
+                target.unlink()
+
         installed.save(path, records)
         undo.pop_all()
     return name, local_id

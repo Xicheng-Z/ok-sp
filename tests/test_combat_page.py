@@ -306,6 +306,13 @@ class BridgeTests(unittest.TestCase):
             self.expect(f'6A 3d 2{lost} A 6p 4d', [])
             self.expect(f'6A 3d 2{lost} 3A 6p 4d', ['right'])
 
+    def test_unknown_page_says_whether_the_countdown_is_still_shown(self):
+        """打轴凭它决定漏认时照排好的接着按，还是马上停手。"""
+        task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))
+        for found, clock in ((DIM['t'], True), (DIM['d'], True), (DIM['c'], False), ({}, False)):
+            state = combat.Player().step(np.zeros((1080, 1920, 3), np.uint8), task, scored_hit(found), 1.)
+            self.assertEqual((state['page'], state['clock']), ('unknown', clock))
+
     def test_fight_that_ends_while_dim_gets_no_input(self):
         for ending in ('4z 6U', '6U', '2z 10N'):
             for entry, sim, result in self.run_all(f'6A 6d {ending}'):

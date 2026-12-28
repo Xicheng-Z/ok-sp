@@ -10,6 +10,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import turn_rate
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
@@ -39,6 +40,7 @@ TALK, TALK_LOST = 120, 2.   # 一段对话最多跳多少秒；剧情按钮消�
 VIEWS = 's'*6 + 'w'*9       # 观察人物时镜头怎么找：从脸往下到脚，再往上回到脸
 CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
+BOARD_TRIES = 3     # 「前往万事公契栏」连同没反应时的补点，最多点几次
 PICKS = 3           # 点开的海报和告示板上选中的对不上时，最多重挑几次
 RETRY = 1.5         # 点了多久没反应就看看要不要再点
 
@@ -110,16 +112,24 @@ class BountyRun:
         self.acting.clear()
         return True
 
-    def wait(self, check, seconds, missing=None):
+    def _loading(self):
+        return Loading(self.task, monotonic)
+
+    def wait(self, check, seconds, missing=None, *, loader=None):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。
         中途等窗口恢复的次数合起来算，窗口反复失焦也不会一直等下去。"""
         self.reading.clear()
-        end, previous, seen = monotonic() + seconds, None, 0
-        while seen < 2 or monotonic() < end:
+        loader = loader or self._loading()
+        now = loader.now
+        end, previous, seen = now() + seconds, None, 0
+        while seen < 2 or now() < end:
             waits = self.reading.count
             frame = self.reading.read(self.frame)
             if self.reading.count > waits:      # 刚等过窗口恢复：之前看到的不算，重新计时
-                end, previous, seen = monotonic() + seconds, None, 0
+                end, previous, seen = now() + seconds, None, 0
+            if loader.wait(loading_percent(frame, self.task)):
+                previous, seen = None, 0
+                continue
             if self.gate.resumed:
                 previous, seen = None, 0
             value, seen = check(frame), seen + 1
@@ -136,16 +146,18 @@ class BountyRun:
         已经不在就只等，免得点到下一页上。"""
         before = recoveries()
         self.send(action)
-        end, again = monotonic() + seconds, 3
-        while monotonic() < end:
-            value = self.wait(check, RETRY)
+        loader = self._loading()
+        now = loader.now
+        end, again = now() + seconds, 3
+        while now() < end:
+            value = self.wait(check, RETRY, loader=loader)
             if value:
                 return value
-            # 等回执或复查原页时断过线，只继续等结果。
-            if recoveries() != before or not self.wait(still, .5):
+            # 等回执或复查原页时断过线或见过加载，只继续等结果。
+            if loader.spent or recoveries() != before or not self.wait(still, .5, loader=loader):
                 continue
-            if recoveries() == before and not self.send(action) and again:
-                end, again = monotonic() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
+            if not loader.spent and recoveries() == before and not self.send(action) and again:
+                end, again = now() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
         raise RuntimeError(missing)
 
     def click(self, name, point):
@@ -181,17 +193,22 @@ class BountyRun:
 
     def where(self):
         here = self.wait(self.place, 15, '没有认出大世界、主菜单、万事公契栏或悬赏缉录，请回到大世界再启动')
-        return self.close_poster() if here == POSTER else here
+        if here == POSTER:
+            here = self.close_poster()
+            if isinstance(here, tuple):
+                self.depart(*here)
+                return HOME
+        return here
 
     def close_poster(self):
-        """启动或前往告示板时已打开悬赏令，先关掉再挑。下面可能是告示板，也可能是前往时打开的地图，是地图就传送过去。"""
-        below = self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
-                         lambda frame: ui.BOARD if self.bounty_page(frame) == ui.BOARD else self.offered(frame),
-                         '没有读出万事公契栏上的悬赏')
-        if below == ui.BOARD:
-            return below
-        self.depart(*below)
-        return HOME
+        """返回关掉悬赏令后露出的页面，地图返回传送按钮。悬赏令还在时不点底下的地图。"""
+        def below(frame):
+            page = self.place(frame)
+            if page != POSTER:
+                return page or self.offered(frame)
+
+        return self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task), below,
+                        '点了悬赏令右上角的叉号，没认出下一页，请手动确认当前页面再启动')
 
     def leave(self):
         """从缉录、告示板或主菜单第二页退回大世界。检查战斗设置、接着跑别的任务都要从那里开始。"""
@@ -268,18 +285,49 @@ class BountyRun:
     # ---- 路上 ----
     def travel(self, name, still):
         """打开地图再传送。前往万事公契栏时也可能直接打开告示板或悬赏令。"""
+        if name == 'board':
+            result = self.board_route(still)
+            if result == ui.BOARD:
+                return result
+        else:
+            opener = self.wait(still, 5, '目标说明里没有「追踪调查」')
+            result = self.act(lambda: self.click(name, opener), still, self.offered, '地图上没有「快速移动」或「前往」')
+        self.depart(*result)
+
+    def board_route(self, vacant):
+        """从空缉录去告示板。关掉悬赏令直接回到大世界时还没传送，要重新走入口。"""
+        def button(frame):
+            nonlocal point
+            point = vacant(frame) if self.bounty_page(frame) == ui.CASE else None
+            return point
+
         def destination(frame):
-            if name == 'board' and (page := self.bounty_page(frame)) in (ui.BOARD, POSTER):
+            if (page := self.bounty_page(frame)) in (ui.BOARD, POSTER):
                 return page
             return self.offered(frame)
 
-        opener = self.wait(still, 5, '目标说明里没有「追踪调查」' if name == 'track' else '悬赏缉录里没有「前往万事公契栏」')
-        result = self.act(lambda: self.click(name, opener), still, destination, '地图上没有「快速移动」或「前往」')
-        if result == POSTER:
-            return self.close_poster()
-        if result == ui.BOARD:
-            return result
-        self.depart(*result)
+        def check_limit(page):
+            if tries == BOARD_TRIES:
+                title = {HOME: '大世界', MENU: '主菜单'}.get(page, page)
+                raise RuntimeError(f'前往万事公契栏试了 {tries} 次，仍停在{title}，请手动在万事公契栏接一个悬赏再启动')
+
+        def go():
+            nonlocal tries
+            check_limit(ui.CASE)
+            self.click('board', point)
+            tries += 1
+
+        tries, point = 0, None
+        while True:
+            self.wait(button, 5, '悬赏缉录里没有「前往万事公契栏」')
+            result = self.act(go, button, destination, '地图上没有「快速移动」或「前往」')
+            if result == POSTER:
+                result = self.close_poster()
+            if result == ui.BOARD or isinstance(result, tuple):
+                return result
+            check_limit(result)
+            if result != ui.CASE:
+                self.open_case()
 
     def offered(self, frame):
         """地图右下角是「快速移动」还是「前往」，以及它的位置。"""

@@ -12,6 +12,7 @@
 """
 import re
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 
 from src.daily_flow.char_catalog import resolve_character
@@ -50,7 +51,8 @@ KINDS = {
 _NAMES = {alias: kind for kind, info in KINDS.items() if info.key != 'slot' for alias in (info.name.casefold(), *info.aliases)}
 _SECTIONS = {'启动': 'opening', '开场': 'opening', '起手': 'opening', '循环': 'loop'}
 _CELL = re.compile(r'([+＋,，、;；])([^+＋,，、;；{}]*)(?:\{([^{}]*)\})?\s*')
-_ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*(?P<late>[?？])?',
+_ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*'
+                   r'(?:(?P<taps>[1-9]\d{0,3})\s*下\s*)?(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*(?P<late>[?？])?',
                    re.I)
 
 
@@ -62,6 +64,7 @@ class Step:
     optional: bool = False
     joined: bool = False  # 合轴：紧跟上一步按，不等它放完
     note: str = ''
+    taps: int = 0       # 普攻次数。没写就沿用游戏模式的打法
 
     @property
     def switches(self):
@@ -87,8 +90,20 @@ class Axis:
     def at(self, n):
         return self.steps[n if n < len(self.steps) else len(self.opening)+(n-len(self.opening)) % len(self.loop)]
 
+    @cached_property
+    def _entries(self):
+        """回放逐帧查在场角色。启动和第一圈的上场位置只排一次。"""
+        entries, last = [], None
+        for i, step in enumerate(self.steps):
+            if step.switches:
+                last = i
+            entries.append(last)
+        return entries
+
     def entry(self, n):
         """第 n 步的人是在第几步上场的；没写谁上场时为 None。"""
+        if 0 <= n < len(self._entries):
+            return self._entries[n]
         return next((i for i in range(n, -1, -1) if self.at(i).switches), None)
 
     def slot(self, n):
@@ -135,12 +150,15 @@ def describe(step, team=()):
     if step.switches:
         action = '奇袭换上' if step.kind == 'ambush' else '切到'
         return f'{action}{team[step.slot-1] if 0 < step.slot <= len(team) else f" {step.slot} 号位"}'
-    return KINDS[step.kind].name + (f' {number(step.seconds)}秒' if step.seconds else '')
+    count = f' {step.taps}下' if step.taps else ''
+    return KINDS[step.kind].name + count + (f' {number(step.seconds)}秒' if step.seconds else '')
 
 
 def how(step, team=(), *, holding=False):
     """照着做的一句话，先说按什么：「按 3 · 换库拉蒂」「按住 E 1.8 秒 · 技能」。"""
     info, time = KINDS[step.kind], f' {number(step.seconds)} 秒' if step.seconds else ''
+    if step.taps:
+        return f'点左键 {step.taps} 下 · 普攻{time}'
     if step.kind == 'wait' and holding:
         return f'继续按住左键{time}'
     if step.kind == 'ambush':
@@ -174,6 +192,8 @@ def check(axis):
             found.append(f'「{title}」的第一步要先选谁上场')
         for i, step in enumerate(steps, 1):
             info = KINDS[step.kind]
+            if step.taps and (step.kind != 'attack' or not 1 <= step.taps <= step.seconds*100+1e-6):
+                found.append(f'「{title}」第 {i} 步：只有普攻能写次数，每下至少留 0.01 秒')
             if step.kind == 'release':
                 if not holding:
                     found.append(f'「{title}」第 {i} 步：松开普攻前要先按住普攻')
@@ -266,10 +286,13 @@ def parse(text, *, draft=False):
                 problems.append(f'第 {n} 行：不认识的动作「{item}」')
                 continue
             info = KINDS[kind]
+            taps = int(found['taps'] or 0)
+            if taps and (kind != 'attack' or not found['sec']):
+                problems.append(f'第 {n} 行：只有普攻能写次数，还要写秒数')
             seconds = float(found['sec']) if found['sec'] and info.seconds else info.seconds
             if seconds != round(seconds, 2):
                 problems.append(f'第 {n} 行：秒数最多写两位小数')
-            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋', note))
+            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋', note, taps))
     axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']))
     problems = problems or ([] if draft else check(axis))
     if problems:
@@ -359,6 +382,8 @@ class Store:
     def using(self):
         path = self.folder/self.USING
         name = path.read_text('utf-8').strip() if path.is_file() else ''
+        if not name and path.is_file():  # 只录过轴，还没选用
+            return ''
         names = self.names()
         return name if name in names else names[0] if names else ''
 

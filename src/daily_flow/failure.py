@@ -10,6 +10,7 @@ from unicodedata import normalize
 from urllib.parse import unquote
 
 from src.daily_flow.daily_catalog import UNCLAIMED
+from src.daily_flow.loading import LOAD_TIMEOUT
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
@@ -290,6 +291,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'实机任务要求 WGC 截图，.*', _N, '游戏窗口尚未连接成功', RECONNECT),
     (r'(?P<why>Windows 未接受启动器请求|TapTap 未接受启动请求)，请从官方入口打开游戏后重试', _N, '{why}', '从官方入口打开游戏后重试'),
     # 总超时与动作超时
+    (r'(?:(?:开始前|做完后)没有回到大世界：)?' + LOAD_TIMEOUT, _O, None, ''),
     (r'网络一直在重新连接，已停下', _O, None, '请检查网络，恢复后重新启动任务'),
     (r'等待文字识别超时，未运行任务(?:。请重启助手后再试)?', _O, '等待文字识别超时，未运行任务', '重启助手后再试'),
     (r'等待白银之城超时，未运行任务。启动器的「开始游戏」按钮被遮挡或不在屏幕内。.*', _O,
@@ -356,6 +358,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'未确认咖啡到账后的结算页，停止续局', _U, None, ''),
     (r'未确认本关通关，不自动进入下一关', _U, None, '在游戏内确认本关成绩，再选择要打的关卡'),
     (r'未确认「理论与实践」已解锁', _U, None, ''),
+    (r'连续两次营业失败，已停止速清', _S, None, '点「退出」回到营业列表，检查「理论与实践」的营收目标后再启动'),
     (r'(?P<step>.{1,20})后未确认下一步，已停止导航', _O, '等待下一页面超时', ''),
     (r'「(?P<step>.{1,40})」后界面未变化，已停止', _O, '已点击，但画面在时限内没有变化', ''),
     (r'「(?P<step>.{1,40})」后界面未变化（已点但未换页，重试 (?P<n>\d+) 次），已停止', _O, '已点击，但没有换页', ''),
@@ -436,6 +439,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'窗口操作租约已失效，禁止输入', _S, None, ''),
     (UNCLEAR_INPUT + r'|子会话命令 \w+ (?:执行出错，)?结果不明.*|上一次子会话输入结果不明，本驱动不再发送输入',
      Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
+    (r'子会话 agent 还是旧版本，未按键', _N, None,
+     '在「Child Session」页先停止再启动子会话（其中的游戏会关闭），然后重新启动任务'),
     (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),
@@ -491,7 +496,11 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '先在游戏里点一下，看看是不是还没解锁'),
     (r'保留的是「(?P<a>.{1,8})」的进度，打开的却是「(?P<b>.{1,8})」，没有续订', _C, None,
      '在旅馆大厅打开保留了进度的层级，点「续订客房」回到房间，再启动'),
+    (r'没有认出能退回大世界的画面|退了几页还没有回到大世界', _O, None, '回到大世界后再启动'),
+    (r'未能回到原来的旅馆页面，未登记或续订', _C, None, '请核对原来的层级和入住进度'),
     (r'未确认简化战斗界面，未发送战斗按键。请先开启简化模式', _U, '未确认简化战斗界面，未发送战斗按键', '先在游戏内开启简化模式'),
+    (r'未确认简化战斗界面，未发送战斗按键。请先开启简化模式。位置在「设置 → 战斗 → 操作模式」',
+     _U, '未确认简化战斗界面，未发送战斗按键', '请到「设置 → 战斗 → 操作模式」开启简化模式'),
     (r'缺少角色头像模板，请关闭自动选人并手动选人', _N, '缺少角色头像模板', '关闭自动选人，手动选人后再启动'),
     (r'难度 (?P<a>.{1,8}) 还没有配队，「旅馆自动选人」又是关着的', _N, '难度 {a} 还没有配队',
      '打开「旅馆自动选人」；或在登记页选中这一档，点「配置阵容」配好队伍后再启动'),
@@ -558,6 +567,10 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'地图上没有「快速移动」或「前往」', _U, None, '先在附近开启一个思维图钉，或手动走过去'),
     (r'悬赏目标还没解锁，也没有能追踪的前置目标|这个悬赏做了 \d+ 个目标还没完成，请手动看看', _U, None,
      '看看悬赏缉录里还剩什么没做，手动做完它'),
+    (r'前往万事公契栏试了 (?P<n>\d+) 次，仍停在(?P<page>.{1,6})，请手动在万事公契栏接一个悬赏再启动', _S,
+     '前往万事公契栏试了 {n} 次，仍停在{page}', '手动在万事公契栏接一个悬赏再启动'),
+    (r'点了悬赏令右上角的叉号，没认出下一页，请手动确认当前页面再启动', _U,
+     '点了悬赏令右上角的叉号，没认出下一页', '手动确认当前页面再启动'),
     (r'悬赏缉录里(?:没有「前往万事公契栏」|没读出现在的悬赏)|没有读出万事公契栏上的悬赏|没有认出悬赏缉录页|主菜单第二页没找到「悬赏缉录」'
      r'|目标说明里没有「追踪调查」|没走到万事公契栏跟前|看不出「.{1,30}」身上还差几条线索|没找到「结束观察」', _U, None, ''),
     (r'没有(?:从告示板打开悬赏缉录|从结算回到悬赏缉录|打开悬赏缉录|打开目标说明|打开主菜单|退回大世界|打开「.{1,30}」的悬赏令，或没读出上面的名字|关掉「.{1,30}」的悬赏令)'
@@ -795,8 +808,8 @@ def known_cause(text) -> Cause | None:
 
 
 def stop_cause(text) -> Cause:
-    """本轮停止信号的原因：子会话输入结果不明单列，其余都是手动停止。"""
-    if text == UNCLEAR_INPUT:
+    """本轮停止信号的原因：子会话输入结果不明和加载超时单列。"""
+    if text in (UNCLEAR_INPUT, LOAD_TIMEOUT):
         return known_cause(text)
     return Cause(Kind.TAKEOVER, str(text).rstrip('。'))
 

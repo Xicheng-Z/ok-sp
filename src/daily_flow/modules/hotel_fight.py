@@ -10,6 +10,19 @@ DODGE = 'Shift 闪避（时缓中央提示）'
 HUD_TIMEOUT = '旅馆战斗画面未恢复，已松键，未确认战斗结果'
 
 
+def extra_e_key(frame, find, fallback=None):
+    """首战只补查 720p 小图。战斗中还可用原有的字形和键框识别。"""
+    if source_size() == (1280, 720):
+        if fight_icon.cleared(frame):
+            return None
+        # 720p 放大后，整块键帽连边框常只有 0.65。用同尺寸实录的字母内部再核对一次。
+        small = find('e_small', 1740, 870, 1855, 928, .90)
+        if small:
+            return small
+    if fallback:
+        return fallback(frame)
+
+
 def read_dodge(frame, task):
     """在已有中央化解提示附近查找上下对齐的 Shift 和闪避，忽略右侧常驻键位。"""
     import cv2
@@ -83,13 +96,8 @@ class RoomPlayer(combat.Player):
             return self.boss and self.boss(frame)
         if name == 'dodge':
             return read_dodge(frame, task)
-        if name == 'e_key' and source_size() == (1280, 720):
-            if fight_icon.cleared(frame):
-                return None
-            # 720p 放大后，整块键帽连边框常只有 0.65。用同尺寸实录的字母内部再核对一次。
-            small = find('e_small', 1740, 870, 1855, 928, .90)
-            if small:
-                return small
+        if name == 'e_key':
+            return extra_e_key(frame, find, fight_icon.e_key)
         return super().extra(name, frame, task, find)
 
     def handoff(self, frame, task):
