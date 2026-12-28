@@ -182,7 +182,8 @@ class DoorWait:
                 self.button = None
             elif not self.misses and self.retries < 3 and elapsed >= 2.:
                 self.retries += 1
-                return Decision(.18, status=f'「{button[0]}」没点上，再点一次', action=button)
+                target = '返回旅馆界面' if self.phase == 'saved' else '回到房间'
+                return Decision(.18, status=f'已再次点击「{button[0]}」，等待{target}', action=button)
         return Decision(.18)
 
     def reenter(self, clock, frame, task, raw, home, expected):

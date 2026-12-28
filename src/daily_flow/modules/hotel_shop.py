@@ -111,7 +111,7 @@ def ranked(items, task):
         getattr(task, '_hotel_team', None), preferred_tags=getattr(task, '_hotel_preferred_tags', ()),
         picked_tags=getattr(task, '_hotel_picked_tags', ()))
     wish = [name for kind in KINDS for name in hotel_policy.priorities(task, kind)]
-    groups = [wish, *hotel_policy.groups(mode, track)]
+    groups = [wish, *hotel_policy.groups(mode, track, profile.active)]
     keyed = []
     for item in items:
         score = _score(item, profile)

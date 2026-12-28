@@ -73,6 +73,17 @@ class HotelEntryTests(unittest.TestCase):
                 self.words[(1628,772,1863,836)] = text
                 self.assertEqual(self.read() is not None, seen)
 
+    def test_lobby_reads_original_plate_without_the_configured_one(self):
+        self.task.config = {difficulty.LEVEL: '摩登时代'}
+        self.words = {(100,29,297,98): entry.HOTEL, (72,285,235,356): '每周报酬',
+                      (1416,873,1651,937): '窃语与秘辛层级'}
+        self.assertIsNone(self.read())
+        self.assertEqual(entry.entry_action(self.frame, self.task, None, '窃语与秘辛'),
+                         ('选择窃语与秘辛层级', (1381,907)))
+        self.words[(1416,873,1651,937)] = ''
+        self.words[(1628,772,1863,836)] = '摩登时代层级'
+        self.assertIsNone(entry.entry_action(self.frame, self.task, None, '窃语与秘辛'))
+
     def registration(self, selected=0, highest=2):
         self.frame.fill(0)
         self.words.update({(100,29,297,98):entry.HOTEL+LAYER,
@@ -513,3 +524,82 @@ class HotelEntryTests(unittest.TestCase):
     def test_entry_falls_back_to_renew_when_saved_run_exists(self):
         self.renewal()
         self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+
+    def test_renewal_with_single_channel_and_full_screen_filters(self):
+        gains = [(1., 1., 1.)]
+        for k in (.85, 1.15):
+            gains.extend(((k, 1, 1), (1, k, 1), (1, 1, k), (k, k, k)))
+        renew = '续订客房', (1742, 988)
+        for color, expected in (((125, 165, 205), renew), ((160, 180, 195), renew),
+                                ((140, 140, 140), None), ((95, 160, 190), None), ((140, 134, 195), None)):
+            self.renewal()
+            self.frame[950:970, 90:150] = (231, 250, 255)
+            for x in (1648, 1792):
+                self.frame[972:1004, x:x+40] = color
+            row = self.frame[940:1004].copy()
+            for gain in gains:
+                with self.subTest(color=color, gain=gain):
+                    self.frame[940:1004] = np.clip(row * gain, 0, 255)
+                    self.assertEqual(self.read(), expected)
+                    self.assertEqual(entry.renew_action(self.frame, self.task, 'IV'), expected)
+
+    def test_renewal_checks_gold_and_exit_after_restoring_blue(self):
+        self.renewal()
+        self.frame[950:970, 90:150] = (196, 250, 255)
+        wing = self.frame[972:1004, 1648:1688]
+        wing[:] = (153, 180, 180)  # 灰色也能达到亮度要求
+        self.assertIsNone(self.read())
+        wing[:] = (106, 165, 205)
+        left = self.frame[972:1004, 1520:1580]
+        left[:] = (106, 110, 120)
+        self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+        left[:] = (106, 111, 120)
+        self.assertIsNone(self.read())
+
+    def test_normal_difficulty_text_keeps_the_renewal_limits(self):
+        self.renewal()
+        for white in ((231, 250, 255), (225, 244, 248)):
+            with self.subTest(white=white):
+                self.frame[950:970, 90:150] = white
+                wing = self.frame[972:1004, 1792:1832]
+                wing[:] = (114, 155, 200)
+                self.assertIsNone(self.read())
+                wing[:] = (115, 154, 200)
+                self.assertIsNone(self.read())
+                wing[:] = (115, 155, 200)
+                self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+                wing[:] = (160, 170, 168)
+                self.assertIsNone(self.read())
+                wing[:] = (160, 170, 169)
+                self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+                self.frame[972:1004, 1520:1580] = 111
+                self.assertIsNone(self.read())
+                self.frame[972:1004, 1520:1580] = 110
+                self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+
+    def test_dim_renewal_needs_both_gold_wings_and_the_dark_exit(self):
+        self.renewal()
+        self.frame[950:970, 90:150] = 244
+        self.frame[972:1004, 1792:1832] = (140, 187, 212)
+        self.frame = (self.frame * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+        self.frame[972:1004, 1520:1580] = 95
+        self.assertIsNone(self.read())
+        self.frame[972:1004, 1520:1580] = 28
+        self.frame[972:1004, 1792:1832] = 130
+        self.assertIsNone(self.read())
+        self.frame[972:1004, 1792:1832] = (84, 131, 148)
+        self.assertIsNone(self.read())
+        self.frame[972:1004, 1792:1832] = (98, 131, 148)
+        self.frame[950:970, 90:150] = 244
+        self.assertIsNone(self.read())
+
+    def test_renewal_with_an_extra_letter_needs_both_button_names(self):
+        self.renewal()
+        wide = (1635, 953, 1850, 1026)
+        left, right = (1439, 960, 1592, 1016), (1648, 960, 1832, 1016)
+        self.words.update({wide: '续订客房H', left: '终止并结算', right: '续订客房'})
+        self.assertEqual(self.read(), ('续订客房', (1742, 988)))
+        for box, text in ((wide, '续订客房60'), (wide, ''), (left, ''), (right, '确认')):
+            with patch.dict(self.words, {box: text}):
+                self.assertIsNone(self.read())

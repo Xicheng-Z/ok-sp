@@ -18,7 +18,7 @@ def marker(hit):
 
 
 def read_pass(frame, task, hit):
-    from src.daily_flow.ocr import region_is
+    from src.daily_flow.ocr import read_region_words
     if frame.shape[:2] != (1080, 1920) or not marker(hit):
         return Snapshot()
     track = hit('pass_track_title', 94, 56, 184, 114, threshold=.80)
@@ -51,7 +51,8 @@ def read_pass(frame, task, hit):
     targets = [Target(other + '_tab', tab)]
     state = proof = 'unknown'
     # 纪事到上限后按钮仍可能亮着，鼠标停在上面时颜色也会变。行录照常看按钮。
-    if tasks and region_is(frame, task, WEEKLY_TIP, '已达本周经验上限'):
+    tip = read_region_words(frame, task, *WEEKLY_TIP) if tasks and callable(getattr(task, 'ocr', None)) else ()
+    if ''.join(tip) in ('已达本周经验上限', '本周经验已达上限', '本周经验达到上限', '周经验到达上限'):
         state, proof = 'blocked', 'weekly_tip'
     elif not button and min(left, right) > 175:
         state, proof = 'done', 'inactive_bulk'
@@ -61,6 +62,12 @@ def read_pass(frame, task, hit):
         targets.append(Target(active + '_claim', button))
         state, proof = 'ready', 'active_bulk'
     return page(active, targets, (state, *xp, track_dot, tasks_dot, proof))
+
+
+def weekly_full(view):
+    """纪事的封顶提示和周进度各自有效，行录奖励不受影响。"""
+    return (view.page == TASKS and len(view.payload) >= 4
+            and (view.payload[3] == WEEKLY_LIMIT or view.payload[-1] == 'weekly_tip'))
 
 
 def reward_popup(frame, task):
@@ -81,9 +88,14 @@ def reward_popup(frame, task):
 
 
 def weekly_refused(before, after):
-    """只认本次点击后纪事页的完整提示，等级和两处经验都要读全且没变。"""
-    return (before.page == after.page == TASKS and after.payload[-1:] == ('weekly_tip',)
-            and None not in before.payload[1:4] and before.payload[1:4] == after.payload[1:4])
+    """提交后只认明确封顶提示与完整、未变化的经验；封顶读数本身不能否定到账。"""
+    return (before.page == after.page == TASKS
+            and len(before.payload) == len(after.payload) == 7
+            and before.payload[0] == 'ready' and before.payload[6] == 'active_bulk'
+            and before.target(TASKS + '_claim') is not None
+            and after.payload[0] == 'blocked' and after.payload[6] == 'weekly_tip'
+            and None not in before.payload[1:4]
+            and before.payload[1:4] == after.payload[1:4])
 
 
 def _xp_increased(before, after):

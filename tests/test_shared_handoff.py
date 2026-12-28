@@ -195,6 +195,7 @@ class DailyHandoffTests(unittest.TestCase):
                 patch.object(coffee_reward, '_layout', cafe.layout), patch.object(coffee_reward, 'read_reward', cafe.reward), \
                 patch.object(coffee_reward, 'balance', lambda *a: Balance(cafe.balance, 300)), \
                 patch.object(coffee_idle, 'read_region_words', lambda *a: ('跳过并退出',)), \
+                patch.object(coffee_idle, '_income', lambda *_: cafe.cups // 4 * 200), \
                 patch('src.daily_flow.activities.unique_hit', lambda frame, features, spec, threshold:
                       SKIP if spec.name.endswith('coffee_skip') and cafe.page == 'ready' else None), \
                 patch.object(go_home, '_button', lambda frame: 'close' if cafe.page == 'list' else None), \

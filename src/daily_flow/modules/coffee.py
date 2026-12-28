@@ -5,7 +5,7 @@ from time import monotonic
 
 from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
 from src.daily_flow.modules.coffee_nav import enter_prompt
-from src.daily_flow.modules.coffee_reward import COSTS, price, result_view
+from src.daily_flow.modules.coffee_reward import COSTS, error_dialog, price, result_view
 from src.daily_flow.modules.coffee_order import (
     BEANS as _BEANS, CUPS as _CUPS, BASE_ADDINS as _BASE_ADDINS, NAMES as _NAMES, SYRUPS as _SYRUPS, recover_addin,
 )
@@ -335,8 +335,7 @@ class Player:
         def find(key, x, y, r, b, threshold=.90):
             return hit('coffee_'+key, x, y, r, b, threshold=threshold)
 
-        # 录像出现过白色系统错误框。窗口身份、前台和焦点仍由外层复核。
-        if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
+        if error_dialog(frame):
             return {'page': 'unknown'}
 
         if self.campaign_level is not None and not campaign_enabled(task):
