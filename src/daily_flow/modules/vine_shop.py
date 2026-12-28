@@ -11,6 +11,7 @@ from src.daily_flow.modules.vine_wait import shop_frames
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
     REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, shop_page, shop_ready as _shop, stock,
+    _category, buy_price,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
@@ -158,7 +159,15 @@ def _extra_prompt(frame, task):
 
 def _shelf(frame, task, hit):
     """按格读商品名，空格是 ''，有购买按钮但名字没读出来是 None。位置对不上就整架不认。"""
+    shelf = _read_shelf(frame, task, hit, None)
+    if shelf:
+        return shelf[0]
+
+
+def _read_shelf(frame, task, hit, remaining):
+    """扣款后另记商品边框和替代按钮的标价。名字偶尔漏读，仍能对照同一格的边框。"""
     names = []
+    marks = {}
     for x, y in SLOTS:
         buy = buy_button(frame, hit, x, y)
         if _empty(frame, hit, x, y):
@@ -166,16 +175,41 @@ def _shelf(frame, task, hit):
                 return None
             names.append('')
             continue
-        if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
+        if buy and (abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9):
+            return None
+        if remaining is not None:
+            category = _category(frame, x, y)
+            price = None if buy else buy_price(frame, task, x, y)
+            if not buy and (not category or price is None or price <= remaining):
+                return None
+            if category:
+                marks[x, y] = category, price
+        elif not buy:
             return None
         label = _read(frame, task, 590+x, 286+y, 793+x, 329+y)
         names.append(label[0] if len(label) == 1 and re.fullmatch(r'[\u4e00-\u9fff]{2,9}', label[0]) else None)
-    return tuple(names)
+    return tuple(names), marks
+
+
+def _new_goods(old, previous, current):
+    """同一格连续两帧出现新货。空格补货可以同名，单纯换位或商品消失不算。"""
+    first, marks = previous
+    names, now = current
+    if marks != now or (first != names and not _same_shelf(first, names)):
+        return False
+    for slot, before, a, b in zip(SLOTS, old, first, names):
+        if a != b or before is None:
+            continue
+        if before == '' and slot in marks and names.count('') < old.count(''):
+            return True
+        if b and b != before and min(first.count(b), names.count(b)) > old.count(b):
+            return True
+    return False
 
 
 def _same_shelf(a, b):
-    """两次读到的是不是同一架货。没读出来的那格不算不同，但至少要有一格两次都读到同一个名字。"""
-    return (all(x == y or None in (x, y) for x, y in zip(a, b))
+    """名字漏读时至少要有一格读到同名商品。有货但没读到名字，不能当成空格。"""
+    return (all(x == y or (None in (x, y) and '' not in (x, y)) for x, y in zip(a, b))
             and (any(x and x == y for x, y in zip(a, b)) or a == b and None not in a))
 
 
@@ -279,20 +313,20 @@ def _refresh(task, native, journal, sample, check, view):
                 continue
             if _extra_prompt(frame, task):
                 raise RuntimeError('出现额外确认提示')
-            # 扣款时余额的位置先飘一个红色的「-5」，会被读成 5。只等它变成扣完的数，等不到才算没核实。
-            clues = _clues(frame, task)
+            # 红色的「-5」可能被读成 5，恰好等于余额。避开左侧红账本，等飘字消失。
+            b, g, r = frame[39:94, 339:410, :3].astype('int16').transpose(2, 0, 1)
+            clues = None if ((r-g > 35) & (r-b > 35)).any() else _clues(frame, task)
             same = same and clues == view.clues and _refresh_view(frame, task, hit) == view
             if same and long_enough:
                 check()
                 journal.confirm(token, '更换未生效，秘密线索、库存、标价和整架商品未变')
                 return _MISSED
-            names = _shelf(frame, task, hit) if clues == expected else None
-            # 名字一个都不在原来货架上的那格，才说明真的换了货。
-            if names and previous and _same_shelf(names, previous) and any(name and name not in view.names for name in names):
+            shelf = _read_shelf(frame, task, hit, expected) if clues == expected else None
+            if shelf and previous and _new_goods(view.names, previous, shelf):
                 check()
                 journal.confirm(token, plan.expected_effect+'，已见新商品')
                 return expected
-            previous = names
+            previous = shelf
         raise RuntimeError('更换商品后未确认新商品和秘密线索扣款')
     except RefreshChanged:
         return None

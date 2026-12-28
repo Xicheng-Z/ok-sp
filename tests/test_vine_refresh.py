@@ -637,6 +637,104 @@ class RefreshTests(ShopCase):
         self.assertEqual(len(self.sent), 2)  # 两次都核对成功
         self.assertFalse(self.journal.has_pending())
 
+    def test_moving_an_item_is_not_enough_but_a_second_copy_is(self):
+        self.balance = 7
+        self.frame[290:470, 989:1003] = 180
+        polls = []
+
+        def wait(seconds):
+            if self.sent and not self.verified and seconds == .20:
+                polls.append(seconds)
+                self.names[2] = '甲甲'
+                self.names[0] = '' if len(polls) <= 2 else '甲甲'
+                self.names[1] = '?' if len(polls) % 2 else '乙乙'
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(len(polls), 4)
+        self.assertEqual(self.verified, [3])
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_refilled_slot_has_goods_even_when_no_name_is_readable(self):
+        self.balance = 7
+
+        def after():
+            self.change()
+            self.names = ['长名·甲', '乙乙+1', '丙丙2', '?']
+            self.frame[512:692, 449:463] = (30, 140, 170)
+
+        self.after = after
+        self.shop()
+        self.assertEqual(self.verified, [3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_unaffordable_slot_without_button_match_does_not_hide_new_goods(self):
+        self.balance = 7
+        original = self.hit
+
+        def hit(key, x, y, *args, **kwargs):
+            if self.sent and key == 'vine_shop_buy' and (x, y) == (851, 450):
+                return None
+            return original(key, x, y, *args, **kwargs)
+
+        def words(frame, task, x, y, r, b):
+            if self.sent and (x, y) == (821, 460):
+                return prices.pop(0), '购买'
+            if (x, y) == (821, 682):
+                return '3', '购买'
+            if (x, y) == (589, 507):
+                return '琥珀拉格', '提升成对等级,+15传闻+2可信度'
+            return self.words(frame, task, x, y, r, b)
+
+        def after():
+            if len(self.sent) == 1:
+                self.change()
+                self.names[2] = '琥珀拉格'
+                self.frame[512:692, 449:463] = (30, 140, 170)
+            else:
+                self.balance -= 3
+                self.names[2] = ''
+
+        self.hit, self.after = hit, after
+        self.frame[290:470, 449:463] = 180
+        prices = ['3', '?', '11', '10|', '10|']
+        with patch.object(goods, '_read', new=words), patch.object(shop, '_extra_offers', new=goods.read_offers):
+            self.shop()
+        self.assertFalse(prices)
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968)), ('vine_upgrade', (894, 697))])
+        self.assertEqual(self.verified, [3, 0])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_new_name_in_only_one_of_two_paid_frames_is_not_enough(self):
+        self.balance = 7
+        names = iter(('?', '新货'))
+
+        def wait(seconds):
+            if self.sent and seconds == .20:
+                self.names[0] = next(names, '?')
+                self.names[2] = ''
+
+        self.task.sleep = wait
+        with self.assertRaisesRegex(RuntimeError, '未确认新商品'):
+            self.shop()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_floating_debit_read_as_remaining_balance_needs_two_clear_frames(self):
+        self.balance = 8
+        polls = []
+
+        def wait(seconds):
+            if self.sent and not self.verified and seconds == .20:
+                polls.append(seconds)
+                self.frame[56:72, 351:361] = (45, 45, 200) if len(polls) <= 2 else 230
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(self.verified, [4])
+        self.assertEqual(len(polls), 4)
+
     def test_no_readable_new_name_stays_unknown(self):
         def after():
             self.change()
@@ -678,6 +776,7 @@ class RefreshTests(ShopCase):
 
     def test_before_click_rechecks_shop_price_balance_stock_and_switch(self):
         for field, value in [('balance', 31), ('price', '5'), ('dialog', '提示'), ('names', ['甲甲']*4),
+                             ('names', ['甲甲', '乙乙', '?', '丁丁']),
                              ('button', '购买'), ('missing', {'vine_shop'})]:
             old = getattr(self, field)
             self.before = lambda: setattr(self, field, value)
