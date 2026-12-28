@@ -444,8 +444,23 @@ _live = None  # 最近一次允许开始的窗口
 
 
 def fix_live_size():
-    if _live is not None:
-        _live.check()
+    """实时辅助看到尺寸不受支持的画面时调用。
+
+    滑开开关，或重开助手后自己接上，都没有走点「开始」的流程，第一次用到时在这里补上同样的检查。"""
+    global _live
+    if _live is None:
+        from ok import og
+        from src.startup_resize import StartupResize, requested_size, switched_on
+        try:
+            match = None if requested_size(og) else _visible_game()  # --resize 由 OK 保持尺寸
+            target = _identify(match) if match else None
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error):
+            return  # 窗口正在切换或刚关闭，下次再看
+        if target is None:
+            return
+        _live = LiveSize(target, StartupResize(allowed=lambda: switched_on(og)),
+                         og.app.start_controller.window_stable_seconds)
+    _live.check()
 
 
 AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
