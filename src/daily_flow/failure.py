@@ -432,6 +432,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'窗口操作租约已失效，禁止输入', _S, None, ''),
     (UNCLEAR_INPUT + r'|子会话命令 \w+ (?:执行出错，)?结果不明.*|上一次子会话输入结果不明，本驱动不再发送输入',
      Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
+    (r'子会话 agent 还是旧版本，未按键', _N, None,
+     '在「Child Session」页先停止再启动子会话（其中的游戏会关闭），然后重新启动任务'),
     (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
     # 战斗（独立、历练、旅馆共用）
     (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),

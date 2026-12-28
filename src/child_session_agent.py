@@ -58,7 +58,7 @@ _VK_LIST = (
     0x10, 0x11, 0x12, 0x1B, 0x20,
     0x32, 0x33, 0x34,
     0x41, 0x44, 0x45, 0x46, 0x51, 0x53, 0x57,
-    0x5B, 0x5C, 0x79, 0xA0, 0xA1,
+    0x5B, 0x5C, 0x71, 0x79, 0xA0, 0xA1,
 )
 
 
@@ -230,7 +230,7 @@ def _vks_for(agent, key):
     aliases = {"shift": {16, 160}, "lshift": {16, 160}, "ctrl": {17, 162},
                "alt": {18, 164}, "space": {32}, "esc": {27}, "f": {70},
                "q": {81}, "e": {69}, "w": {87}, "a": {65}, "d": {68}, "s": {83},
-               "left": {37}, "right": {39}, "up": {38}, "down": {40}}
+               "f2": {113}, "left": {37}, "right": {39}, "up": {38}, "down": {40}}
     if name in aliases:
         return set(aliases[name])
     if len(name) == 1 and (name.isalpha() or name in "234"):
@@ -269,6 +269,7 @@ def _agent_probe(agent, req):
               "game_class": "", "game_pid": 0, "game_exe": "", "game_age": None, "cursor": None,
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
               "point_clear": False, "cursor_at_point": False, "down": [],
+              "watched": list(_VK_LIST),  # 会查哪些键有没有被玩家按着
               "stopped_before": bool(getattr(agent, "_ok_stop_latch", False))}  # 不含这次核验自己触发的
     for vk in _VK_LIST:
         try:
