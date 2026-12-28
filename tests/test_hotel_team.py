@@ -622,9 +622,12 @@ class TeamMemoryTests(unittest.TestCase):
 
     def test_random_event_uses_the_lead_tags(self):
         from src.daily_flow.modules.hotel_event_strategy import choose_event_option
-        self.configured(**{'主 C': '侦探'})
-        choice = choose_event_option(('多多益善', '有把握的最好'), speaker='狂热的赌徒', team=self.task._hotel_team)
-        self.assertEqual(choice.scores, (-13.5, -14.5))  # 高频和破韧各加 1.5 分
+        # 前一个选项偏高频，后一个偏低频和破韧，和主控的标签对上的加 1.5 分。
+        for lead, scores in (('侦探', (-15., -14.5)), ('阿芙', (-15., -14.5)), ('雷可司', (-13.5, -16.))):
+            with self.subTest(lead=lead):
+                self.configured(**{'主 C': lead})
+                choice = choose_event_option(('多多益善', '有把握的最好'), speaker='狂热的赌徒', team=self.task._hotel_team)
+                self.assertEqual(choice.scores, scores)
 
     def test_unknown_team_counts_as_a_cinderella_team_and_is_looked_for_only_a_few_times(self):
         for _ in range(9):
