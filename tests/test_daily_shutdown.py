@@ -127,14 +127,13 @@ class DailyStartupTests(TestCase):
         self.assertIsNone(capture_daily_game(app))
 
     def test_only_launcher_cleanup_requires_matching_root(self):
-        from src.daily_shutdown import _still_current
+        from src.daily_shutdown import _bound_matches
 
-        current = NS(enabled=True, start_time=object())
-        app = NS(executor=NS(current_task=current, onetime_tasks=[current], exit_event=Event()))
+        app = NS()
         bound = dict(_bound(), hwnd=42)
         with patch('src.daily_shutdown.capture_daily_game', return_value=dict(bound, launcher_root='')):
-            self.assertTrue(_still_current(app, bound))
-            self.assertFalse(_still_current(app, bound, check_launcher=True))
+            self.assertTrue(_bound_matches(app, bound))
+            self.assertFalse(_bound_matches(app, bound, check_launcher=True))
 
     def test_order_and_incomplete_or_changed_game(self):
         current = NS(enabled=True, start_time=object())
@@ -173,28 +172,27 @@ class DailyStartupTests(TestCase):
             self.assertEqual(events, ['launcher', 'launcher', 'game', 'wait', 'quit'])
 
     def test_queued_or_cancelled_task_keeps_game(self):
-        from src.daily_shutdown import _still_current
+        from src.daily_shutdown import _run_guard
 
         current = NS(enabled=True, start_time=object())
         executor = NS(current_task=current, onetime_tasks=[current], exit_event=Event())
         og = NS(executor=executor)
-        bound = dict(_bound(), hwnd=42)
-        with patch('src.daily_shutdown.capture_daily_game', return_value=bound):
-            self.assertTrue(_still_current(og, bound))
-            executor.onetime_tasks.append(NS(enabled=True))
-            self.assertFalse(_still_current(og, bound))
-            executor.onetime_tasks.pop()
-            current.enabled = False
-            self.assertFalse(_still_current(og, bound))
-            current.enabled = True
-            current.paused = True
-            self.assertFalse(_still_current(og, bound))
-            current.paused = False
-            executor.paused = True
-            self.assertFalse(_still_current(og, bound))
-            executor.paused = False
-            executor.exit_event.set()
-            self.assertFalse(_still_current(og, bound))
+        active = _run_guard(og)
+        self.assertTrue(active())
+        executor.onetime_tasks.append(NS(enabled=True))
+        self.assertFalse(active())
+        executor.onetime_tasks.pop()
+        current.enabled = False
+        self.assertFalse(active())
+        current.enabled = True
+        current.paused = True
+        self.assertFalse(active())
+        current.paused = False
+        executor.paused = True
+        self.assertFalse(active())
+        executor.paused = False
+        executor.exit_event.set()
+        self.assertFalse(active())
 
     def test_final_incomplete_modules_keep_game_and_launcher(self):
         report = DailyReport.create().finish('completed')
@@ -222,6 +220,51 @@ class DailyStartupTests(TestCase):
             finish_daily(NS(), {'pid': 7}, empty)
             shutdown.assert_called_once()
             self.assertEqual(empty.overall_status, 'no_work')
+
+    def test_wait_rechecks_run_before_quitting_without_a_live_window(self):
+        from src.daily_flow.player_input import remember_f10
+
+        def replace_task(app, task):
+            app.executor.current_task = app.executor.onetime_tasks[0] = NS(**vars(task))
+
+        changes = {
+            'unchanged': lambda app, task: None,
+            'queued': lambda app, task: app.executor.onetime_tasks.append(NS(enabled=True)),
+            'cancelled': lambda app, task: setattr(task, 'enabled', False),
+            'short F10': lambda app, task: remember_f10(task, task.start_time),
+            'new executor': lambda app, task: setattr(app, 'executor', NS(**vars(app.executor))),
+            'new task': replace_task,
+            'new round': lambda app, task: setattr(task, 'start_time', object()),
+            'executor stopped': lambda app, task: app.executor.exit_event.set(),
+        }
+        bound = dict(_bound(pid=123, ctime=100.0), hwnd=42, launcher_root=None)
+        for name, change in changes.items():
+            with self.subTest(change=name), patch(
+                'src.daily_shutdown.capture_daily_game', return_value=bound
+            ) as capture, patch('psutil.Process') as process, patch(
+                'ok.core.events.communicate.quit.emit'
+            ) as quit:
+                task = NS(enabled=True, start_time=object())
+                app = NS(executor=NS(current_task=task, onetime_tasks=[task], exit_event=Event()))
+                report = DailyReport.create().finish('completed')
+                report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED))
+                game = process.return_value
+                game.create_time.return_value = bound['create_time']
+
+                def wait(*, timeout):
+                    capture.reset_mock()
+                    capture.return_value = None  # 游戏和对应窗口已经退出。
+                    change(app, task)
+
+                game.wait.side_effect = wait
+                finish_daily(app, bound, report)
+                game.kill.assert_called_once_with()
+                game.wait.assert_called_once_with(timeout=5)
+                capture.assert_not_called()
+                if name == 'unchanged':
+                    quit.assert_called_once_with()
+                else:
+                    quit.assert_not_called()
 
     def test_f10_short_press_during_launcher_cleanup_never_closes_game(self):
         current = NS(enabled=True, start_time=object())

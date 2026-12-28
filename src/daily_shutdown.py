@@ -30,22 +30,25 @@ def finish_daily(og, bound, report):
     shutdown_bound_game(og, bound)
 
 
-def _still_current(og, bound, *, check_launcher=False):
+def _run_guard(og):
     from src.start_queue import onetime_tasks
     executor = getattr(og, 'executor', None)
-    if executor is None or executor.exit_event.is_set():
-        return False
-    current = executor.current_task
+    current = getattr(executor, 'current_task', None)
+    started = getattr(current, 'start_time', None)
+
     def active():
-        return (current is not None and executor.current_task is current and current.enabled
+        return (executor is not None and getattr(og, 'executor', None) is executor
+                and current is not None and executor.current_task is current
+                and getattr(current, 'start_time', None) is started and current.enabled
                 and not getattr(current, 'paused', False) and not getattr(executor, 'paused', False)
                 and not executor.exit_event.is_set()
-                and not any(task is not current for task in onetime_tasks(executor)))
+                and not any(task is not current for task in onetime_tasks(executor))
+                and not (take_f10(current) or f10_down()))
 
-    if not active():
-        return False
-    if take_f10(current) or f10_down():
-        return False
+    return active
+
+
+def _bound_matches(og, bound, *, check_launcher=False):
     current_game = capture_daily_game(og)
     if not current_game or any(key not in bound or bound[key] != current_game.get(key)
                                for key in ('hwnd', 'pid', 'create_time', 'session_id', 'game_path')):
@@ -53,8 +56,7 @@ def _still_current(og, bound, *, check_launcher=False):
     if check_launcher and (not bound.get('launcher_root')
                            or current_game.get('launcher_root') != bound['launcher_root']):
         return False
-    # 窗口身份核验期间也可能按下 F10；复用常驻任务记录的本轮短按。
-    return active() and not (take_f10(current) or f10_down())
+    return True
 
 
 def shutdown_bound_game(og, bound):
@@ -63,18 +65,15 @@ def shutdown_bound_game(og, bound):
     try:
         import psutil
         from ok.core.events import communicate
-        executor = getattr(og, 'executor', None)
-        current = getattr(executor, 'current_task', None)
-        started = getattr(current, 'start_time', None)
+        active = _run_guard(og)
         stopped = False
 
         def cancelled(*, check_launcher=False):
             nonlocal stopped
             # take_f10 会取走短按记录，一旦读到取消，本轮余下所有关闭操作都不得继续。
-            stopped = (stopped or getattr(og, 'executor', None) is not executor
-                       or getattr(executor, 'current_task', None) is not current
-                       or getattr(current, 'start_time', None) is not started
-                       or not _still_current(og, bound, check_launcher=check_launcher))
+            stopped = (stopped or not active()
+                       or not _bound_matches(og, bound, check_launcher=check_launcher)
+                       or not active())
             return stopped
 
         if cancelled():
@@ -103,6 +102,10 @@ def shutdown_bound_game(og, bound):
         game.kill()
         logger.info('一键日常完成，已关闭绑定游戏 pid=%s', bound['pid'])
         game.wait(timeout=5)
+        # 游戏已经退出，只复核本轮任务，不再读取已消失的窗口。
+        if not active():
+            logger.info('等待游戏退出时任务或停止状态已改变，保留助手')
+            return
         communicate.quit.emit()
     except Exception:
         logger.exception('一键日常自动退出未完成，停止后续关闭操作')
