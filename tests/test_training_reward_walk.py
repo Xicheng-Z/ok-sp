@@ -1,9 +1,13 @@
 """历练战后从屏边走到 F。全程替身输入，F 只计意图。"""
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from src.daily_flow import turn_rate
+from src.daily_flow.failure import known_cause
 from src.daily_flow.modules import training_run as tr
+from src.daily_flow.modules.training_reward_search import SearchBudget
+from src.daily_flow.modules.training_reward_walk import walk_reward
 from tests.marker_walk_sim import wall
 from tests.training_walk_sim import RewardWorld
 
@@ -213,3 +217,213 @@ class RewardWalkTest(unittest.TestCase):
 
         with patch.object(tr, 'read_region_words', lambda *a: ('321m',)):
             self.assertEqual(tr.recognize(None, None, hit, True).page, 'unknown')
+
+
+def chest(y, metres):
+    return tr.Scene('reward_walk', reward_marker=(960, y), reward_distance=metres)
+
+
+class Tape:
+    """按脚本给画面。时钟只在取帧、等待和按键时往前走，方便卡在 5 秒这道旧门槛上。"""
+
+    def __init__(self, script):
+        self.t = 0.
+        self.calls = []
+        self.script = script
+        self.down = False
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+    def sample(self, reward):
+        view = self.script(self)
+        self.t += .2
+        return view
+
+    def view_turn(self, units, guard):
+        guard()
+        self.calls.append(('转向', units))
+        self.t += .05
+
+    def activity_keys(self, keys, seconds, guard, release_when=None):
+        guard()
+        self.calls.append((keys[0], seconds))
+        if keys != ('w',) or release_when is None:
+            self.t += seconds
+            return
+        self.down = True
+        end = self.t + seconds
+        try:
+            while self.t < end-1e-9 and not release_when():
+                self.t += .02
+        finally:
+            self.down = False
+
+
+def walk(tape, anchor=(960, 320)):
+    task = NS(sleep=tape.sleep, info_set=lambda *a: None)
+    native = NS(view_turn=tape.view_turn, activity_keys=tape.activity_keys)
+    return walk_reward(task, native, tape.sample, lambda: None, None, SearchBudget(), tape.clock, anchor)
+
+
+class FarJump:
+    """标记一直可见，纵跳 160 像素后停在新位置约 5.4 秒。横跳 160 仍在锚点门限内，所以必须纵跳。"""
+
+    def __init__(self):
+        self.phase, self.mark, self.span = 'settle', None, 0.
+
+    def __call__(self, tape):
+        if self.phase == 'settle':
+            if any(key == 'w' for key, _ in tape.calls):
+                self.phase, self.mark = 'jump', tape.t
+            else:
+                return chest(320, 20)
+        if self.phase == 'jump':
+            self.span = tape.t-self.mark
+            if self.span < 5.4:
+                return chest(480, 20)
+            self.phase = 'prompt'
+        return tr.Scene('reward_prompt')
+
+
+class LostAfterApproach:
+    """距离从 10 降到 6 之后，标记空 6.2 秒，再回到同一点，然后出现领取提示。"""
+
+    def __init__(self):
+        self.phase, self.near, self.back = 'far', 0, 0
+        self.mark, self.span = None, 0.
+
+    def __call__(self, tape):
+        if self.phase == 'far':
+            if any(key == 'w' for key, _ in tape.calls):
+                self.phase = 'near'
+            else:
+                return chest(320, 10)
+        if self.phase == 'near':
+            self.near += 1
+            if self.near >= 3:
+                self.phase, self.mark = 'gap', tape.t
+            return chest(320, 6)
+        if self.phase == 'gap':
+            self.span = tape.t-self.mark
+            if self.span < 6.2:
+                return tr.Scene('reward_walk')
+            self.phase = 'back'
+        if self.phase == 'back':
+            self.back += 1
+            if self.back >= 2:
+                self.phase = 'prompt'
+            return chest(320, 6)
+        return tr.Scene('reward_prompt')
+
+
+class MetreJump:
+    """同一个像素上，米数在 8 和 14 之间来回跳约 5.4 秒。"""
+
+    def __init__(self):
+        self.phase, self.mark, self.span, self.high = 'steady', None, 0., False
+
+    def __call__(self, tape):
+        if self.phase == 'steady':
+            if any(key == 'w' for key, _ in tape.calls):
+                self.phase, self.mark = 'jump', tape.t
+            else:
+                return chest(320, 8)
+        if self.phase == 'jump':
+            self.span = tape.t-self.mark
+            if self.span < 5.4:
+                self.high = not self.high
+                return chest(320, 14 if self.high else 8)
+            self.phase = 'prompt'
+        return tr.Scene('reward_prompt')
+
+
+class SecondMarker:
+    """A、B、A、B。两点相距 160 像素，隔一帧就换。"""
+
+    def __init__(self):
+        self.n = 0
+        self.spots = ((960, 320), (1120, 320))
+
+    def __call__(self, tape):
+        spot = self.spots[self.n % 2]
+        self.n += 1
+        return tr.Scene('reward_walk', reward_marker=spot, reward_distance=10)
+
+
+class NoMarker:
+    def __call__(self, tape):
+        if any(key == 'w' for key, _ in tape.calls):
+            return tr.Scene('reward_walk')
+        return chest(320, 12)
+
+
+class ClaimRecoveryTest(unittest.TestCase):
+    def keys(self, tape):
+        return [key for key, _ in tape.calls]
+
+    def claim(self, tape, view):
+        """与领奖前再看一帧相同：仍是领取提示才按 F。走路本身不按。"""
+        self.assertNotIn('f', self.keys(tape), tape.calls)
+        fresh = tape.sample(True)
+        self.assertEqual(view.page, fresh.page)
+        self.assertEqual(fresh.page, 'reward_prompt')
+        tape.activity_keys(('f',), .06, lambda: None)
+        self.assertEqual(self.keys(tape).count('f'), 1)
+        self.assertEqual(tape.calls[-1][0], 'f')
+        self.assertFalse(tape.down)
+
+    def test_marker_jumps_far_then_claim_continues(self):
+        script = FarJump()
+        tape = Tape(script)
+        view = walk(tape)
+        self.assertGreaterEqual(script.span, 5.4)
+        self.claim(tape, view)
+
+    def test_marker_lost_after_approach_then_claim_continues(self):
+        script = LostAfterApproach()
+        tape = Tape(script)
+        view = walk(tape)
+        self.assertGreaterEqual(script.near, 3)
+        self.assertGreaterEqual(script.span, 6.2)
+        self.claim(tape, view)
+
+    def test_metre_jumps_then_claim_continues(self):
+        script = MetreJump()
+        tape = Tape(script)
+        view = walk(tape)
+        self.assertGreaterEqual(script.span, 5.4)
+        self.assertTrue(script.high)
+        self.claim(tape, view)
+
+    def test_second_marker_stops_without_pressing_f(self):
+        tape = Tape(SecondMarker())
+        with self.assertRaises(RuntimeError) as caught:
+            walk(tape)
+        text = str(caught.exception)
+        self.assertIn('旁边多了一个领奖标记', text)
+        self.assertIn('未按交互', text)
+        self.assertIn('退出副本会丢掉未领的奖励', text)
+        self.assertNotIn('f', self.keys(tape), tape.calls)
+        cause = known_cause(text)
+        self.assertIn('不能退出', cause.action)
+        self.assertNotIn('放弃', cause.action)
+
+    def test_no_marker_stops_without_leaving(self):
+        tape = Tape(NoMarker())
+        with self.assertRaises(RuntimeError) as caught:
+            walk(tape)
+        text = str(caught.exception)
+        self.assertIn('完全没有领奖标记', text)
+        self.assertIn('退出副本会丢掉未领的奖励，所以不退出', text)
+        self.assertNotIn('f', self.keys(tape), tape.calls)
+        self.assertNotIn('esc', self.keys(tape))
+        cause = known_cause(text)
+        self.assertIn('不能退出', cause.action)
+        self.assertIn('后面的日常先不开始', cause.action)
+        nearby = ('近点横移或前进未确认领奖：近点，末帧=reward_walk，'
+                  '原因=连续 5 秒未重获同一领奖标记；未领奖')
+        self.assertIn('放弃本场', known_cause(nearby).action)

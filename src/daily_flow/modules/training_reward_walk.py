@@ -61,6 +61,22 @@ class RewardWalker(mw.Walker):
         return super().decide(sight, walking)
 
 
+def _apart(a, b):
+    return max(abs(a[0]-b[0]), abs(a[1]-b[1]))
+
+
+def _second_marker(trail, point):
+    """相邻帧在两个位置之间来回换，是旁边还有一个标记。同一处的抖动不算。"""
+    if trail and _apart(point, trail[-1]) <= 42:
+        trail[-1] = point
+        return None
+    trail.append(point)
+    if (len(trail) >= 4 and _apart(trail[-1], trail[-3]) <= 42
+            and _apart(trail[-2], trail[-4]) <= 42 and _apart(trail[-1], trail[-2]) > 42):
+        return mw.stop('旁边多了一个领奖标记，分不清是哪一个，未按交互')
+    return None
+
+
 def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor):
     walker = RewardWalker(mw.Limits(front=5, swerve=12, arrive=2, total=60))
     stillness = Stillness()
@@ -70,6 +86,12 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
     frame = holds = misses = 0
     steered = start-turn_rate.SETTLE
     correction = None
+    # 还没走近时，标记消失 5 秒就停。已经走近之后，被挡住可以再等一会儿。
+    lost_before, lost_after = 5., 12.
+    linked = approached = False
+    trusted = None
+    seen_point = False
+    trail = []
 
     def turn(units, check):
         nonlocal pending, previous, anchor
@@ -98,15 +120,20 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
 
     def look(walking=False):
         nonlocal previous, anchor, last_seen, pending, frame, holds, misses, correction
+        nonlocal linked, approached, trusted, seen_point
         guard()
         now = clock()
         view = sample(True)
         guard()
         frame += 1
         old, previous = previous, view
+        point = view.reward_marker or view.reward_edge
         if clock()-start >= walker.limits.total:
             return mw.stop(f'走向宝箱已达 {walker.limits.total:g} 秒')
-        if clock()-last_seen >= 5:
+        if clock()-last_seen >= (lost_after if approached else lost_before):
+            # 这一段里一个标记点都没再出现，和「看见了但对不上」分开说。
+            if point is None and view.page != 'reward_prompt' and not seen_point:
+                return mw.stop('未重获同一领奖标记：完全没有领奖标记')
             return mw.stop('未重获同一领奖标记')
         if view.page == 'reward_prompt' and old.page == view.page:
             return mw.Intent(mw.ARRIVED, '已确认领取奖励')
@@ -118,24 +145,49 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
                 task.sleep(.08)
             return mw.Intent(mw.LOOK, '原地复核宝箱')
 
-        point = view.reward_marker or view.reward_edge
         before = old.reward_marker or old.reward_edge
         if not point or not before or view.page != old.page:
+            if not point or view.page != old.page:
+                linked = False
+                trail.clear()
+            if point:
+                seen_point = True
+                stopped = _second_marker(trail, point)
+                if stopped:
+                    return stopped
             return wait()
+        seen_point = True
+        stopped = _second_marker(trail, point)
+        if stopped:
+            return stopped
         x, y = point
-        if max(abs(x-before[0]), abs(y-before[1])) > 42:
+        if _apart(point, before) > 42:
             return wait()
-        if anchor and (abs(x-anchor[0]) > 180 or abs(y-anchor[1]) > 140):
+        # 横 180、纵 140 的门限不动。标记一直没丢、只是跳离上次的位置时，换成新位置接着走。
+        if anchor and (abs(x-anchor[0]) > 180 or abs(y-anchor[1]) > 140) and not linked:
             return wait()
         distance = view.reward_distance
         if distance is not None:
-            if distance >= 100 or old.reward_distance is not None and abs(distance-old.reward_distance) > 3:
+            if distance >= 100:
                 return wait()
+            if old.reward_distance is not None and abs(distance-old.reward_distance) > 3:
+                # 位置没动时，跳变的米数不当作走近或走过头，沿用上次可信的读数。
+                same_place = (anchor is None or (abs(x-anchor[0]) <= 180 and abs(y-anchor[1]) <= 140))
+                if same_place and trusted is not None:
+                    distance = trusted
+                else:
+                    return wait()
             if walking and not walker.detour and walker.leg is not None and distance > walker.leg:
                 return mw.stop('前进后距离增大，疑似越过宝箱')
         elif walking and not walker.detour and old.reward_distance is not None:
             # 短步不能缩短已经按下的 W，先松键再看。
             return wait()
+        if trusted is not None and distance is not None and distance < trusted:
+            approached = True
+        if distance is not None:
+            trusted = distance
+        linked, seen_point = True, False
+        trail[:] = [point]
         last_seen, anchor = clock(), point
         angle = bearing(view)
         # 大转向碰巧对准了，行进微调仍可能被放大。走动中的位移不能拿来量转速，
@@ -179,5 +231,6 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
 
     end = mw.follow(native, look, guard, turn, steer)
     if end.action != mw.ARRIVED:
-        raise RuntimeError(f'近点横移或前进未确认领奖：{end.reason}')
+        # 宝箱还没领。退出副本会把这一场奖励丢掉，所以停在这里，不替玩家退出。
+        raise RuntimeError(f'近点横移或前进未确认领奖：{end.reason}。退出副本会丢掉未领的奖励，所以不退出')
     return previous

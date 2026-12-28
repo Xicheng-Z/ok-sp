@@ -109,7 +109,7 @@ python -I tools/explore_replay.py run 录像.mp4 --pack 数据包目录 --client
 
 | 入口和调用 | 何时停下 | 丢标和绕行 |
 | --- | --- | --- |
-| 历练战后 `training_run.execute` → `training_reward_walk.walk_reward` → `RewardWalker` → `follow` | 看到领取提示先松键，再看一帧，按 F 前复核。接近最多 60 秒 | 宝箱不靠小地图。丢标原地等 5 秒，绕行只偏 25 度。没量到转角仍用原来的小步走 |
+| 历练战后 `training_run.execute` → `training_reward_walk.walk_reward` → `RewardWalker` → `follow` | 看到领取提示先松键，再看一帧，按 F 前复核。接近最多 60 秒 | 宝箱不靠小地图。还没走近时丢标原地等 5 秒；已经走近后同一个标记再等一会儿。标记跳离原处或米数乱跳，确认仍是这一个就接着走。绕行只偏 25 度。没量到转角仍用原来的小步走 |
 | 悬赏 `bounty.BountyRun.approach` → `Eyes` → `walk_to` | 看到宣战、开战或对话提示。每段最多 240 秒，可重新传送一次 | 星标被挡先松键，等不到可侧移找回。画面内有星标就能走，受阻先试跳 |
 | 刷狼人 `street_hunt.HuntRun.approach` → `Ground` 和 `Way` | 看巡逻点距离、活动范围和外圈红色。100 秒没再靠近 10 米就结束这段 | 定位还在可照记下的坐标走，遇阻先跳再绕。定位丢了先松键，3 秒仍对不上但标记还在才改跟标记 |
 | 刷狼人 `approach_by_mark`、`along` 和追人的 `HuntRun.follow` → `walk_to` | 跟标记时 140 秒没再靠近 10 米就放弃。追人看外圈远近，每段最多 45 秒 | 巡逻点走不通可贴墙绕。切换时丢标，只有上次距离在 25 米内才算在附近 |
