@@ -1199,6 +1199,103 @@ class ReturnResumeTests(ModuleHarness):
         self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
 
 
+class LostEscTests(ModuleHarness):
+    """12-29 实机：从地产退到城中动向后按的 Esc 没有反应，画面停在原页，后面的日常全停。"""
+
+    def lose(self, driver, page, count):
+        """在 page 上按的前 count 次 Esc 游戏没有理会。"""
+        original, lost = driver.screen.advance, []
+
+        def advance(action):
+            if (action == ESC and '地产' in driver.sent and driver.screen.index is None
+                    and driver.screen.view.page == page and len(lost) < count):
+                lost.append(len(driver.sent))
+                return
+            original(action)
+        driver.screen.advance = advance
+        return lost
+
+    def test_lost_esc_after_a_claim_is_pressed_again_and_the_daily_goes_on(self):
+        for step in CADENCES:
+            for page in (CITY, MENU):
+                with self.subTest(step=step, page=page):
+                    task, driver, clock = self.make([(READY, None)], step=step)
+                    lost = self.lose(driver, page, 1)
+                    report, after = self.run_daily(task, clock)
+                    self.assertEqual(len(lost), 1)
+                    self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC, ESC])
+                    self.assertEqual(driver.screen.view.page, HOME)
+                    self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+                    self.assertEqual(after.runs, 1)
+
+    def test_same_page_waits_before_the_second_press(self):
+        task, driver, clock = self.make([(READY, None)])
+        self.lose(driver, CITY, 1)
+        times, send = [], driver.send
+
+        def timed(action, found):
+            times.append((action, clock()))
+            send(action, found)
+        driver.send = timed
+        self.run_module(task)
+        first, second, third = (t for _, t in times[5:8])
+        self.assertGreaterEqual(second - first, estate_run.ESC_WAIT)
+        # 补按过也要再看一会儿，确认停稳了才按下一页的 Esc。
+        self.assertGreaterEqual(third - second, estate_run.ESC_WAIT)
+
+    def test_page_that_never_leaves_stops_and_names_the_page(self):
+        task, driver, clock = self.make([(READY, None)])
+        self.lose(driver, CITY, 99)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC] + [ESC] * 3)
+        note = report.modules[0].note
+        self.assertEqual(report.modules[0].status, ModuleStatus.NOT_RETURNED)
+        self.assertIn('未确认主菜单（一直停在城中动向，补按 2 次 Esc 没有反应）', note)
+        self.assertNotIn('最后拒绝', note)
+        self.assertEqual(after.runs, 0)
+
+    def test_both_presses_take_effect(self):
+        # 第一次 Esc 只是晚到，补按后连退两页：已经在主界面，不能再按出主菜单。
+        task, driver, clock = self.make([(READY, None)])
+        self.lose(driver, CITY, 1)
+        send = driver.send
+
+        def late(action, found):
+            send(action, found)
+            if len(driver.sent) == 7:
+                driver.screen.view = View(HOME)
+        driver.send = late
+        result = self.run_module(task)
+        self.assertEqual(len(driver.sent), 7)
+        self.assertTrue(result.returned_home)
+
+    def test_page_that_moves_right_before_the_second_press(self):
+        # 补按前的复读看到已经退到主菜单：这次不发送，也不当成出错。
+        task, driver, clock = self.make([(READY, None)])
+        self.lose(driver, CITY, 1)
+        reads, send = [], driver.send
+
+        def count(action, found):
+            reads.append(driver.screen.reads)
+            send(action, found)
+        driver.send = count
+        self.run_module(task)
+        before_second = reads[6]
+
+        task, driver, clock = self.make([(READY, None)])
+        self.lose(driver, CITY, 1)
+        read = driver.screen.read
+
+        def moved(*args):
+            if driver.screen.reads == before_second - 1:
+                driver.screen.view = View(MENU)
+            return read(*args)
+        with patch('src.daily_flow.modules.estate._read_estate', side_effect=moved):
+            result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+
 class StandaloneEntryTests(unittest.TestCase):
     """AutoEstateTask / GameEstateTask 不调用 observe：入页时限到时的新行为（#79 共用改动）。"""
 
