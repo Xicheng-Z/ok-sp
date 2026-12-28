@@ -110,6 +110,21 @@ class SheetAdaptationTests(unittest.TestCase):
             daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO, cp.EDIT_TRAIN_PLAN_KEY]), [AUTO, cp.EDIT_TRAIN_PLAN_KEY])
         self.assertEqual(extended.sheet_field_keys(daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO]), [AUTO])
 
+    def test_legacy_mode_offers_the_category_and_its_dungeon(self):
+        """旧版预算照手选的副本打：看不到也改不了的话，玩家不知道它会去打哪个。"""
+        picked = {tr.TARGET: '行装整顿', '行装整顿': '请选择副本', '日常筹备': tr.EXERCISE}
+        page = [cp.GOAL, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.BUDGET]
+        legacy = daily({cp.TRAIN_MODE_KEY: cp.MODE_LEGACY, **picked})
+        for keys in (page, [k for k in page if k != cp.EDIT_TRAIN_PLAN_KEY]):
+            self.assertEqual(extended.sheet_field_keys(legacy, keys),
+                             [cp.GOAL, cp.TRAIN_MODE_KEY, tr.TARGET, '行装整顿', cp.RATE_KEY, tr.BUDGET])
+        legacy.config[tr.TARGET] = '日常筹备'          # 换了分类，跟着换成那一类的副本
+        self.assertEqual(extended.sheet_field_keys(legacy, page)[2:4], [tr.TARGET, '日常筹备'])
+        legacy.config[tr.TARGET] = '不刷'              # 旧设置里留下的值，没有对应的副本
+        self.assertEqual(extended.sheet_field_keys(legacy, page)[2:4], [tr.TARGET, cp.RATE_KEY])
+        for mode in (cp.MODE_COUNT, cp.MODE_ALL, cp.MODE_NONE):
+            self.assertNotIn(tr.TARGET, extended.sheet_field_keys(daily({cp.TRAIN_MODE_KEY: mode, **picked}), page))
+
     def test_sheet_width_depends_on_mode(self):
         for mode, width in ((cp.MODE_COUNT, 430), (cp.MODE_ALL, 316), (cp.MODE_LEGACY, 316),
                             (cp.MODE_NONE, 316)):
