@@ -227,22 +227,27 @@ def _maybe_auto_connect():
     if dm is None or _use_child_backend(dm):
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
-    if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
-            or not getattr(hwnd_window, 'hwnd', 0)):
-        return
-    if _capture_ready(getattr(dm, 'capture_method', None), hwnd_window):
+    hwnd = getattr(hwnd_window, 'hwnd', 0)
+    if (not hwnd or not hwnd_window.exists or not getattr(hwnd_window, 'pos_valid', True)
+            or _capture_ready(getattr(dm, 'capture_method', None), hwnd_window)):
+        dm._ok_auto_connect = (0, 0)
         return
     if _task_running():
         return
     global _auto_last_request
     with _auto_lock:
+        # OK 刷新时会重新绑定同一个窗口，再发一次窗口变化。失败后不能一直自己触发自己。
+        previous, attempts = getattr(dm, '_ok_auto_connect', (0, 0))
+        if previous != hwnd:
+            attempts = 0
         now = time.monotonic()
-        if now - _auto_last_request < 2.0:
+        if attempts >= 2 or now - _auto_last_request < 2.0:
             return
         _auto_last_request = now
     _clear_stale_selected(dm)
     try:
-        dm.refresh()
+        if dm.refresh():
+            dm._ok_auto_connect = (hwnd, attempts + 1)
     except Exception:
         pass
 
@@ -580,7 +585,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         alert(lines, seconds)
 
     def notify(message):
-        communicate.notification.emit(message, '白银之城启动', False, True, 'start', None, None)
+        # 只提示，不跳到「启动」：跳过去会弹出连接面板，连上以后还一直挡着页面
+        communicate.notification.emit(message, '白银之城启动', False, True, None, None, None)
 
     def follow_launcher(now):
         """游戏窗口出现前检查启动器，最多调用一次「开始游戏」；同一原因持续几秒时提示一次。"""
