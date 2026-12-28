@@ -1,4 +1,5 @@
 """历练战后从屏边走到 F。全程替身输入，F 只计意图。"""
+import copy
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -226,8 +227,9 @@ def chest(y, metres):
 class Tape:
     """按脚本给画面。时钟只在取帧、等待和按键时往前走，方便卡在 5 秒这道旧门槛上。"""
 
-    def __init__(self, script):
+    def __init__(self, script, pace=.2):
         self.t = 0.
+        self.pace = pace            # 取一张画面要多少秒
         self.calls = []
         self.script = script
         self.down = False
@@ -240,7 +242,7 @@ class Tape:
 
     def sample(self, reward):
         view = self.script(self)
-        self.t += .2
+        self.t += self.pace
         return view
 
     def view_turn(self, units, guard):
@@ -407,6 +409,32 @@ class MisreadBeforeWalking:
         return chest(320, self.metres)
 
 
+class MisreadAfterWalking(MisreadBeforeWalking):
+    """站在 20 米处按下 W，然后按给定的米数逐张出现，再从最后那个数每张近一米，直到领取提示。"""
+
+    def __init__(self, *readings):
+        super().__init__(*readings)
+        self.metres = readings[-1]
+
+    def __call__(self, tape):
+        if not tape.calls:
+            return chest(320, 20)
+        return super().__call__(tape)
+
+
+class ShortJump:
+    """按下 W 后标记挪开 100 像素，停在新位置，松键后再看 shown 张才出现领取提示。"""
+
+    def __init__(self, shown):
+        self.shown = shown
+
+    def __call__(self, tape):
+        if not tape.calls:
+            return chest(320, 20)
+        self.shown -= 1
+        return chest(420, 20) if self.shown >= 0 else tr.Scene('reward_prompt')
+
+
 class SecondMarker:
     """A、B、A、B。两点相距 160 像素，隔一帧就换。"""
 
@@ -506,6 +534,29 @@ class ClaimRecoveryTest(unittest.TestCase):
             with self.subTest(readings=readings):
                 tape = Tape(MisreadBeforeWalking(*readings))
                 self.claim(tape, walk(tape))
+
+    def test_one_smaller_metre_after_a_misread_is_not_trusted(self):
+        # 走着时读错一张，恢复后的第一张又小了一米：还没确认就当真，后面读对的 20 米会被当成走过了头。
+        for readings in ((30, 19, 20, 20), (30, 18, 20, 20), (30, 19, 19), (14, 19, 20, 20)):
+            with self.subTest(readings=readings):
+                tape = Tape(MisreadAfterWalking(*readings))
+                self.claim(tape, walk(tape))
+
+    def test_slow_pictures_finish_the_check_before_the_marker_counts_as_lost(self):
+        # 每张 1.2 秒，连看四张要 5 秒多：刚站定时、走着时标记挪开后，都要让复核做完。
+        for script in (MisreadBeforeWalking(20, 20, 20, 20, 20), ShortJump(6)):
+            for pace in (1.2, 1.5):
+                with self.subTest(script=type(script).__name__, pace=pace):
+                    tape = Tape(copy.deepcopy(script), pace)
+                    self.claim(tape, walk(tape))
+        # 总时限不变：一张要 25 秒，复核没做完也停。
+        def slower(tape):
+            tape.pace = 25. if tape.t else .2
+            return chest(320, 20)
+        tape = Tape(slower)
+        with self.assertRaisesRegex(RuntimeError, '走向宝箱已达 60 秒'):
+            walk(tape)
+        self.assertEqual(tape.calls, [])
 
     def test_one_slightly_larger_metre_does_not_stop(self):
         # 走着时只有一张多出 1～3 米，松键再看，不当成走过了宝箱。

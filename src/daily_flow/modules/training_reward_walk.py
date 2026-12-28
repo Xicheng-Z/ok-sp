@@ -78,6 +78,10 @@ class _Spots:
         """自己转了视角，或标记不见了：旧位置不能再拿来比。"""
         self.trail, self.held = [], 0
 
+    def checking(self, point):
+        """标记还停在上一张的位置，连看几张的复核正做到一半。"""
+        return bool(point and self.trail) and self.held < self.STEADY and _apart(point, self.trail[-1]) <= 42
+
     def add(self, point):
         """记下这一张。分不清是哪一个标记时返回 True。"""
         trail = self.trail
@@ -149,7 +153,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         point = view.reward_marker or view.reward_edge
         if clock()-start >= walker.limits.total:
             return mw.stop(f'走向宝箱已达 {walker.limits.total:g} 秒')
-        if clock()-last_seen >= (lost_after if approached else lost_before):
+        # 取帧慢时连看几张就要好几秒。标记正停在原地复核，就看完再说，仍受总时限约束。
+        if clock()-last_seen >= (lost_after if approached else lost_before) and not spots.checking(point):
             # 这一段里一个标记点都没再出现，和「看见了但对不上」分开说。
             if point is None and view.page != 'reward_prompt' and not seen_point:
                 return mw.stop('未重获同一领奖标记：完全没有领奖标记')
@@ -186,8 +191,9 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             if distance >= 100:
                 return wait()
             # 和上一张差得多就先松键再看。回到上次可信的米数附近，说明刚才那张读错了，直接接着走。
+            # 但比上次可信的还小时再看一张：刚读错过，只凭一张就改小，后面读对的反而像走过了头。
             jumped = old.reward_distance is not None and abs(distance-old.reward_distance) > 3
-            if jumped and (trusted is None or abs(distance-trusted) > 3):
+            if jumped and (trusted is None or abs(distance-trusted) > 3 or distance < trusted):
                 return wait()
             if not walker.detour and walker.leg is not None and distance > walker.leg and (walking or farther):
                 if distance-walker.leg > 3:
