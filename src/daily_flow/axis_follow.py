@@ -59,6 +59,8 @@ class Follow:
         """程序要接着打。在场的不是该在场的人时，马上跟到他那里，不再等。返回这一步已经打了多久。"""
         if self.wrong is not None and (self._asked() or now-self.wrong >= REFUSED):
             self._catch_up(now)
+        if self.step is None:
+            return 0.
         if self.step.taps:
             return self.hits*self.step.seconds/self.step.taps
         return now-self.began if self.began is not None and self.step.kind in RUNNING else 0.
@@ -77,6 +79,9 @@ class Follow:
         self.paused = None
         self.wrong = None
         step = self.step
+        if step is None:
+            self.began = self.slip = None
+            return
         # 上一步一直按着左键没松，这一步也是左键：从现在开始算
         going = step.kind == 'wait' or bool(step.seconds) and self.key(step) == 'lmb' and 'lmb' in self.held
         self.began = now if going else None
@@ -106,16 +111,18 @@ class Follow:
         if key == KINDS['finish'].key and not self.has_finish:
             return
         self.tick(now)  # 前面按时间走的步骤可能已经到点，只是下一张画面还没来
+        step = self.step
+        if step is None:
+            return
         self.held.add(key)
-        if key in DEFENCE and key != self.step.key:
-            if self.paused is None and (self.step.kind in COMBO or self.step.kind == 'wait'):
+        if key in DEFENCE and key != step.key:
+            if self.paused is None and (step.kind in COMBO or step.kind == 'wait'):
                 self.paused = now
             return
         kind = {'e': 'skill', 'q': 'ultimate'}.get(key)
         # 玩家切上来的这个人技能还没亮，按了没用，不用记
         if key not in ('shift', 'lmb') and not (kind and self._asked() and self.dark(kind, now, self.shown)):
             self.recent.append((key, now))
-        step = self.step
         if step.kind == 'release' and key == 'lmb':
             return
         if key == self.key(step):
@@ -185,6 +192,8 @@ class Follow:
             return
         self.tick(now)
         step = self.step
+        if step is None:
+            return
         if key == 'lmb' and held and step.kind == 'attack':
             self.hits += 1
             if self.hits == step.taps:
@@ -218,6 +227,8 @@ class Follow:
 
     def look(self, slot, now, *, skill=None, ultimate=None, full=False, finish=None):
         """一帧战斗画面：谁在场、技能和绝技亮没亮（True / False / None 不确定）、圆盘满没满。"""
+        if self.step is None:
+            return
         if slot != self.slot:
             self.slot, self.wrong = slot, None
             self.dark_since.clear()  # 换了人，图标也换了

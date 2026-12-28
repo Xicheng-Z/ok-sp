@@ -155,6 +155,8 @@ CLAIM_F_TRIES = 20
 # 109/125/109/141ms，按住约31-63ms，5次内就打开提示。这里以按下时刻为节拍，
 # 每100ms一点；绝不在连点回路里截图、OCR或等待界面文字。
 CLAIM_F_TAP_PERIOD_SECONDS = .10
+CLAIM_PANEL_FADE_SECONDS = .6  # F 打开的弹窗淡入要多久，松键后先等这么久再当作没开
+CLAIM_F_IN_PLACE = 6  # 走到光点旁边却对不准时，原地最多再按几次 F
 CLAIM_NOTICE_DARK_MEAN = 50.0  # 非OCR停手：只有整屏压暗（实测约37–38；正常画面≥62）才松开
 CLAIM_DEADLINE_SECONDS = 90  # 战斗控制器有自己的超时；战后领奖阶段单独计时，不挤占导航的 120 秒
 CLAIM_CLOSE_FRAMES = 12
@@ -1109,9 +1111,35 @@ class WeeklyReviewModule:
                 return False
             return False
 
+        def panel_open(seconds=0.):
+            """弹窗开了没有。按下 F 后要过一两帧才显示，先等它，免得对着弹窗找光点。"""
+            end = monotonic() + seconds
+            while True:
+                if _claim_visual_state(capture()) in ('reward_panel', 'exhausted_notice'):
+                    return True
+                if monotonic() >= end:
+                    return False
+                task.sleep(.1)
+
+        def press_in_place():
+            """光点在脚边时会被角色挡住，转镜头也几乎不动它。原地再按几次 F，每次看弹窗开没开。
+
+            每次按之前都用新画面确认还是打完后的场景。换成别的页面或被挡住就不按，只等一下弹窗。"""
+            nonlocal f_taps, elsewhere
+            for _ in range(CLAIM_F_IN_PLACE):
+                if not _victory_visible(task, capture()):
+                    elsewhere = not panel_open(CLAIM_PANEL_FADE_SECONDS)
+                    return not elsewhere
+                native.activity_keys(('f',), .06, guard)
+                f_taps += 1
+                if panel_open(.35):
+                    return True
+            return False
+
         # 仅当白光可见且偏轴时，才松开 W+Shift 后按白光重新对中并继续剩余路程。
         # 居中的白光不会造成停步；不能把屋顶方向一路盲走到底。
         baseline_brightness = frame_mean_brightness(capture())
+        lost = elsewhere = False
         while walked < walk_limit and steer_count < CLAIM_APPROACH_BURSTS:
             steer_to = None
             remaining = walk_limit - walked
@@ -1145,14 +1173,23 @@ class WeeklyReviewModule:
             walked += elapsed if elapsed > .05 else min(remaining, .2)
             if f_taps == 0 and f_error is not None:
                 raise RuntimeError(f'周本持键前进期间连点 F 失败：{f_error}')
+            if panel_open(CLAIM_PANEL_FADE_SECONDS):
+                notice_darkened = True
+                break
             if not aim_glow():
-                return stop(ModuleStatus.UNCONFIRMED,
-                            f'前进约 {walked:.1f} 秒后看见白色领奖光点偏出屏幕中线，'
-                            f'但未能重新对准（已校正 {steer_count} 次）；'
-                            '未继续盲走、未按 F 领取、未发送其他输入，需人工核对。')
+                lost = True
+                break
             steer_count += 1
         if f_taps == 0 and f_error is not None:
             raise RuntimeError(f'周本持键前进期间连点 F 失败：{f_error}')
+        if lost:
+            notice_darkened = panel_open() or press_in_place()
+            if not notice_darkened:
+                return stop(ModuleStatus.UNCONFIRMED,
+                            f'前进约 {walked:.1f} 秒后看见白色领奖光点偏出屏幕中线，'
+                            f'但未能重新对准（已校正 {steer_count} 次）。边走边按、原地再按，一共按了 {f_taps} 次 F，'
+                            '都没有出现领奖面板；' + ('画面换成了别的页面或被挡住，没有再按；' if elsewhere else '')
+                            + '未点击领取，没有消耗精力，需人工核对。')
 
         # 所有按键已由 activity_keys 释放；之后只做画面分型，不读文字、不再连点。
         if notice_darkened:

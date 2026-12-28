@@ -1109,10 +1109,24 @@ class HotelFlowTests(unittest.TestCase):
             _, actions = self.simulate([far, near, scene('battle'), scene('paid')])
             self.assertEqual(actions, [('to', hotel.START), 'f', 'combat'])
             _, actions = self.simulate([far, near, far, near, near, near, near, scene('battle'), scene('paid')])
-            self.assertEqual(actions, [('to', hotel.START), 'f']*2+['combat'])        # 没按上就再走一趟、再按
+            self.assertEqual(actions, [('to', hotel.START), 'f', 'f', 'combat'])      # 没按上，F 提示还在就再按
             msg, actions = self.simulate([far]*60)
             self.assertEqual(actions[:2], [('to', hotel.START), 'esc'])               # 走不到就存好进度重进
             self.assertIn('停止', msg)
+
+    def test_slow_fight_is_waited_for_after_starting_it(self):
+        """12-28 群友日志：按了 F，战斗画面最慢 4.8 秒才出来，这时左上角还写着要去开打。不能回头再找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(self, 'near', {hotel.START: ('start',)}), \
+             patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'):
+            for first in ([far, near], [near]):                                       # 走过去按的，或一来就在沙漏旁
+                _, actions = self.simulate(first+[far]*8+[scene('battle'), scene('paid')])
+                self.assertGreater(self.sent_at[-1]-self.sent_at[-2], 4.8)
+                self.assertEqual(actions[-2:], ['f', 'combat'])
+                self.assertEqual(actions.count(('to', hotel.START)), len(first)-1)
+            _, actions = self.simulate([near]+[far]*25+[near, scene('battle'), scene('paid')])
+            self.assertEqual(actions[:2], ['f', ('to', hotel.START)])                 # 一直没开打才再走过去
+            self.assertGreater(self.sent_at[1]-self.sent_at[0], hotel.FIGHT_WAIT)
 
     def test_short_start_line_counts_only_after_renewing(self):
         """12-25 实机：从门走进会自己开打的房间，头一秒也写「开启战斗」，那时去找沙漏会在打斗中退出去。"""
