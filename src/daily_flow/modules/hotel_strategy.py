@@ -11,6 +11,7 @@ from typing import Iterable
 
 from src.daily_flow.char_catalog import BY_SLUG, zh_name
 from src.daily_flow.char_recog import TeamState
+from src.daily_flow.modules import hotel_lead
 from src.daily_flow.modules.hotel_catalog import (
     CatalystInfo,
     CurioInfo,
@@ -104,6 +105,8 @@ def build_profile(
 
 
 def score_catalyst(info: CatalystInfo, profile: BuildProfile) -> float:
+    if (own := hotel_lead.score(profile.active, info.name)) is not None:
+        return own
     pts = 22.0 if info.tier >= 2 else 8.0
     if info.element is None:
         pts += 16.0  # 真伤/泛用催化剂不挑属性
@@ -127,6 +130,8 @@ def score_catalyst(info: CatalystInfo, profile: BuildProfile) -> float:
 
 
 def score_privilege_card(info: PrivilegeCardInfo, profile: BuildProfile) -> float:
+    if (own := hotel_lead.score(profile.active, info.name)) is not None:
+        return own
     pts = {4: 24.0, 3: 12.0, 2: 4.0}.get(info.rarity, 4.0)
 
     if info.exclusive_char:
@@ -157,6 +162,8 @@ def score_privilege_card(info: PrivilegeCardInfo, profile: BuildProfile) -> floa
 
 
 def score_curio(info: CurioInfo, profile: BuildProfile) -> float:
+    if (own := hotel_lead.score(profile.active, info.name)) is not None:
+        return own
     pts = info.base_score + info.rarity * 2.5
     for tag in info.synergy_tags:
         pts += profile.tag_weights.get(tag, 0.0) * 5.0

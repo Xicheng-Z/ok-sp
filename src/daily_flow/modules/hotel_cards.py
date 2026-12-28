@@ -100,10 +100,11 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         target_idx = CLICK_X.index(selected_x)
     elif mode in hotel_policy.OPTIONS[:2] and smart is not False:
         names = card_names(frame, task, kind)
-        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
-                                        track=cfg.get(hotel_policy.TRACK, '通用'))
-        target_idx = slots[0]
         active_team = team if team is not None else getattr(task, '_hotel_team', None)
+        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
+                                        track=cfg.get(hotel_policy.TRACK, '通用'),
+                                        lead=getattr(active_team, 'active', None))
+        target_idx = slots[0]
         use_smart = smart if smart is not None else cfg.get(CFG_SMART_CARDS, active_team is not None)
         if use_smart and len(slots) > 1:
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
