@@ -446,6 +446,25 @@ class HotelEntryTests(unittest.TestCase):
         self.assertLessEqual(cy, 754 - 80)
         self.assertTrue(440 <= cy <= 600)
 
+        # 未显示「每周积分」仅显示倒计时与底部「积分兑换」时，仍可凭标题+积分兑换+画作纹理点击主画作。
+        card_boxes[:] = [
+            SimpleNamespace(name='493天3小时', x=678, y=303, width=144, height=30),
+            SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30),
+            SimpleNamespace(name='积分兑换', x=385, y=753, width=70, height=25),
+        ]
+        act = self.read()
+        self.assertEqual(act, ('点击希尔伯特旅馆卡片', (574, 527)))
+
+        # 仅有卡片标题但缺少「每周积分」和「积分兑换」锚点时，或「积分兑换」不在标题下方时，拒绝盲点。
+        card_boxes[:] = [SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30)]
+        self.assertIsNone(self.read())
+        self.assertIn('加载中', entry.todo_entry_reject_reason(self.frame, self.task))
+        card_boxes[:] = [
+            SimpleNamespace(name=entry.HOTEL, x=497, y=677, width=153, height=30),
+            SimpleNamespace(name='积分兑换', x=385, y=690, width=70, height=25),
+        ]
+        self.assertIsNone(self.read())
+
     def test_world_with_only_the_inside_of_tab_visible(self):
         from tests.test_training_reward_glow import template
         key = template('hud_tab')

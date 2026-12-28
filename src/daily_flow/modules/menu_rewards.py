@@ -75,6 +75,16 @@ def _level(frame, task):
         return int(words[0].text)
 
 
+def _selected(frame, task):
+    """选中的等级，大号细字。「40」在原图上常常一个字都找不到，再把彩色横条压暗、缩小一半读一次。"""
+    import cv2
+    if level := _level(frame[552:655, 1734:1864], task):
+        return level
+    grey = cv2.convertScaleAbs(cv2.subtract(frame[540:670, 1715:1885, :3].min(-1), 40), alpha=2.2)
+    grey = cv2.resize(grey, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+    return _level(cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR), task)
+
+
 def _menu_level(crop, task):
     # 声望数字是亮白色，背后转动的金色纹样会让 OCR 偶尔把 43 读成 843。
     # 只压暗主菜单的底纹，保留数字的灰度边缘。履迹页使用原图。
@@ -128,7 +138,10 @@ def read_reputation(frame, task, hit, wanted=None):
     if not hit('rep_current', 89, 133, 260, 183):
         return Snapshot()
     level = _level(frame[177:249, 103:206], task)
-    selected = _level(frame[552:655, 1734:1864], task)
+    selected = _selected(frame, task)
+    if level and not selected and _level(frame[670:726, 1765:1836], task) == level:
+        # 列表里夹着危情等级升级的徽章，刚升过级时打开就停在它上面，没有大号数字和「已领取」。当前等级在它下面一行。
+        return page(REPUTATION, (Target('rep_level', (1798, 698)),), ('badge', level, None, level))
     words = _words(frame[960:1020, 1380:1700], task)
     if not level or not selected or len(words) != 1:
         return Snapshot()
@@ -288,10 +301,13 @@ class MenuReward(FreeReward):
                         and view.payload[0] in ('ready', 'done'))
 
             def opened(view):
-                # 打开履迹时可能停在「未达到该等级」。只确认翻页，不能作为选级或领取回执。
-                return selected(view) or (view.page == REPUTATION and view.payload[:2] == ('locked', level))
+                # 打开履迹时可能停在「未达到该等级」或升级徽章。只确认翻页，不能作为选级或领取回执。
+                return selected(view) or (view.page == REPUTATION
+                                          and view.payload[:2] in (('locked', level), ('badge', level)))
 
             current = move(current, 'rep_entry', opened)
+            if current.payload[0] == 'badge':
+                current = move(current, 'rep_level', selected)
             while True:
                 if current.payload[0] == 'ready':
                     current = claim(current, 'rep_claim', lambda v: selected(v) and v.payload[0] == 'done'
@@ -384,6 +400,9 @@ class ReputationModule(MenuReward):
             return current
         current = goto(current, 'rep_entry', {REPUTATION})
         wanted = int(match['selected'])
+        if current.payload[:2] == ('badge', int(match['level'])):
+            current = goto(current, 'rep_level', lambda v: v.page == REPUTATION
+                           and v.payload[1:3] == (int(match['level']),) * 2)
         if (current.payload[1:3] == (int(match['level']),) * 2
                 and current.payload[3:] == (wanted,) and current.target('rep_level')):
             current = goto(current, 'rep_level', lambda v: v.page == REPUTATION

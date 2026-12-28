@@ -5,11 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
-from src.daily_flow import stop_outcome
+from src.daily_flow import reconnect, stop_outcome
 from src.daily_flow.failure import known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -48,7 +48,7 @@ class HotelFlowTests(unittest.TestCase):
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
-                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None):
+                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
@@ -59,10 +59,17 @@ class HotelFlowTests(unittest.TestCase):
         executor = executor or SimpleNamespace(feature_set=object())
         executor.method = SimpleNamespace(hwnd_window=window)
 
+        class Picture(tuple):
+            shape = (1080, 1920, 3)
+
         def next_frame():
             self.taken.append(now[0])
             self.assertLess(len(self.taken), 9000, '一直没有结束')
-            return next(frames, scene('unknown'))
+            frame = next(frames, scene('unknown'))
+            if stamp:
+                executor._last_frame_time = stamp(frame[0], len(self.taken))
+                return Picture(frame)
+            return frame
         self.logs = []
         task = SimpleNamespace(
             config=config or {}, executor=executor,
@@ -197,7 +204,8 @@ class HotelFlowTests(unittest.TestCase):
             return spec.name == 'sp_auto_settings_simple_hud' and f[0] == 'template'
 
         patches = [
-            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
+            patch.object(hotel, 'FrameGate', return_value=hotel.FrameGate() if stamp else
+                         SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
             patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
@@ -1381,6 +1389,56 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
 
+    def test_stale_picture_around_starting_the_fight(self):
+        """按开打之前、按完等战斗画面时画面停了一下：重新确认，F 只按一次，也不回头找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with (patch('src.resolution.normalize_frame', new=tuple), patch.object(self, 'near', {hotel.START: ('start',)}),
+              patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f, *a: f[0] == 'far')):
+            for stale in range(1, 46):
+                pressed = []
+
+                def story():
+                    while 'f' not in pressed:
+                        yield near
+                    yield from [far]*40+[scene('battle')]*5+[scene('paid')]*5
+                with self.subTest(stale=stale):
+                    _, actions = self.simulate(story(), count=1, on_input=pressed.append,
+                                               stamp=lambda _, n: n-1 if n == stale else n)
+                    self.assertEqual(actions, ['f', 'combat'])
+            _, actions = self.simulate([near, near]+[far]*8+[scene('battle'), scene('paid')], count=1,
+                                       stamp=lambda _, n: n-1 if n == 2 else n)
+            self.assertNotIn('f', actions)              # 停顿前后各看到一张提示，不算连着两张
+
+    def test_stale_picture_after_checkout_still_completes_the_round(self):
+        special = hotel.hotel_special
+        receipt = hotel.HotelRound()
+        outside = []
+
+        def stamp(page, n):
+            if page == 'register':
+                outside.append(n)
+                if len(outside) == 2:
+                    return n-1
+            return n
+
+        with (patch('src.resolution.normalize_frame', new=tuple),
+              patch.object(special, 'checkout_action', new=lambda f, t: ('退房离店', 'f') if f[0]=='check' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('unknown', (8,8), 'I'), scene('battle'), scene('check', (8,8), 'I'),
+                                        scene('end'), scene('register')], receipt=receipt, stamp=stamp)
+        self.assertEqual(actions, ['combat', 'f', 'hotel_退出退房结算'])
+        self.assertTrue(receipt.complete)
+        self.assertEqual(len(outside), 4)  # 回来一帧、停顿、重新确认两帧
+
+    def test_stale_picture_at_last_check_cancels_checkout(self):
+        special = hotel.hotel_special
+        for stale in (3, 4):
+            with self.subTest(stale=stale), patch('src.resolution.normalize_frame', new=tuple), patch.object(
+                    special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None):
+                _, actions = self.simulate([scene('end')]*(stale+1) + [scene('paid')]*4, count=1,
+                                           stamp=lambda _, n: n-1 if n == stale else n)
+                self.assertEqual(actions, [])
+
     def test_slow_load_on_entry_and_checkout(self):
         special = hotel.hotel_special
         wait = [scene('loading')]*200  # 每组 5 帧，共 100 秒
@@ -2179,7 +2237,7 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('非免费', msg)
 
     def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_click=None, team_scoring=False,
-                          settlement_at=None):
+                          settlement_at=None, freeze_on_click=False):
         now = [0.]
         clicks = []
         calls = [0]
@@ -2193,7 +2251,11 @@ class HotelFlowTests(unittest.TestCase):
                     or settlement_at == 'after_click' and 'hotel_刷新催化剂' in clicks)
 
         def next_frame():
+            nonlocal freeze_on_click
             calls[0] += 1
+            if freeze_on_click and checking[0]:
+                freeze_on_click = False
+                reconnect.recovered()  # 点下去之前截图停了一下，拿到的是恢复后的第一张
             if settlement_visible():
                 frame = blank_frame.copy()
                 frame[731:796, 970:1300] = 230  # 同一 #658 弹窗按钮几何，走真实识别。
@@ -2387,6 +2449,21 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(clicks, ['key:1'])  # 没有付费点击，撤回后仍按目标难度 I 继续选卡。
                 self.assertIsNone(pending)
                 self.assertNotIn('与目标难度', report.reason)
+
+    def test_freeze_right_before_paid_refresh_waits_for_another_look(self):
+        """付费换牌点下去之前画面停了一下：这次不点，重新认过再点，也只付一次。"""
+        old_names, new_names = ('斜长晶', '寒水方', '振钴华'), ('发烟硫', '绿铜矿', '红石髓')
+
+        def state(t, n_clicks, _c):
+            return ((old_names, (20, 3, 3), 200, 'refresh') if n_clicks == 0 else
+                    (new_names, (20, 2, 3), 180, 'pick' if n_clicks == 1 else 'stop'))
+        for freeze in (False, True):
+            with self.subTest(freeze=freeze):
+                task, clicks, pending, _, _ = self._run_refresh_case(state, stop_at=5., freeze_on_click=freeze)
+                self.assertEqual(clicks, ['hotel_刷新催化剂', 'key:1'])
+                self.assertIsNone(pending)
+                self.assertEqual(task.info_set.call_args_list.count(
+                    call('旅馆复核', '页面或目标发生变化，未点击，重新识别')), int(freeze))
 
     def test_paid_refresh_anomalies_stop_the_round_with_durable_receipt(self):
         old_names = ('斜长晶', '寒水方', '振钴华')

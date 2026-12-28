@@ -15,6 +15,7 @@ try:
     from src.daily_flow.actions import ActionGateway
     from src.daily_flow.contracts import ModuleResult, ModuleStatus
     from src.daily_flow.failure import note_cause
+    from src.daily_flow.frame_gate import FrameGate, read_frame
     from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, _ACTION_CHECK
     from src.daily_flow import estate_runner
     from src.daily_flow.modules import estate, estate_assist as assist, estate_assist_ui as ui, gift_ui
@@ -66,6 +67,7 @@ class Game:
         self.done, self.back, self.shown = done, (), 0.     # 哪几行完成了等着领；协助报告上的几行，什么时候弹出来的
         self.again, self.one_key = again, one_key   # 点「一键协助」以后到哪一页；那个按钮上的字
         self.trouble = None                     # (什么时候, 异常)，只出一次
+        self.shoot = None                       # 要试真的取帧时，从这里取画面
         self.late, self.tries = None, []        # (哪个点击, 第几次, 点击途中的哪一刻, 变化)；开始过的点击，没按下去的也算
         self.row, self.team = None, []
         self.clicks, self.escapes, self.sent = [], 0, []
@@ -261,7 +263,7 @@ class Fakes(unittest.TestCase):
             if game.trouble and game.trouble[0]():
                 (_, signal), game.trouble = game.trouble, None
                 raise signal()
-            return game.picture()
+            return game.shoot(run.gate, run.task, run.native, run.guard) if game.shoot else game.picture()
         patches = ExitStack()
         for owner, names in ((assist, dict(monotonic=lambda: game.now, check_key_runtime=lambda task: None)),
                              (assist.EstateAssistRun, dict(frame=frame)), (ui, dict(read=game.read)), (gift_ui, dict(read=game.read))):
@@ -777,9 +779,13 @@ class HandoverTests(Fakes):
             module.run = run
 
         def reader(_task, driver):
+            gate = FrameGate()
+
             def next_image():
                 driver.check()
                 game.now += .1
+                if game.shoot:
+                    game.shoot(gate, _task, driver, driver.check)
                 next_image.frame, next_image.result = game.blank, game.read_estate(None, None, .75)
                 return next_image.result
             return next_image
@@ -913,6 +919,34 @@ class HandoverTests(Fakes):
         self.assertEqual(self.statuses(report)[1:], [ModuleStatus.PENDING]*2)
         self.assertNotIn('estate_assist', self.options)
         self.assertTrue(report.pending)
+
+    def test_a_gap_right_after_the_handover_confirms_the_page_again(self):
+        """交接后第二眼没取到画面：恢复后重新用两张新画面确认。还在地产页就接着做，已经换了页就重新走进去。"""
+        for order, buttons, between in ((('estate', 'estate_assist', 'mail'), ('召回', '协助'), ['overview', 'pick', 'overview', 'estate']),
+                                        (('estate_assist', 'estate', 'mail'), ('召回', '召回'), [])):
+            for left in (False, True):
+                with self.subTest(order[0], left=left):
+                    game, seen = Town(*buttons), []
+
+                    def shoot(gate, task, native, guard):
+                        def capture():
+                            if left and seen == ['交接', '画面', '停顿', '画面']:
+                                game.page = 'world'     # 恢复后第一张还是地产页，下一张已经不是
+                            lost = seen == ['交接', '画面']
+                            if seen:
+                                seen.append('停顿' if lost else '画面')
+                            if lost:
+                                return None
+                            game.now += .1
+                            task.executor._last_frame_time = game.now
+                            return game.picture().copy()
+                        native.size = 1920, 1080
+                        return read_frame(gate, task, native, guard, capture=capture)
+
+                    game.shoot = shoot
+                    report = self.daily(game, order, after=lambda: seen.append('交接'))
+                    self.assertEqual(game.pages, THERE + (['world'] + THERE[1:] if left else []) + between + HOMEWARD)
+                    self.assertEqual((report.overall_status, self.mail, seen[2]), ('completed', ['world'], '停顿'))
 
     def test_out_of_time_between_the_two_sends_nothing_more(self):
         game = Town('召回', '召回')

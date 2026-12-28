@@ -70,6 +70,21 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(self.inputs.count(('activity_challenge',(1680,940))),1)
         self.assertEqual(self.players[-1].chapter,(2,3))
 
+    def test_stale_frame_invalidates_round_button(self):
+        self.native.release_all = lambda: setattr(self.native, 'point', None)
+        for refused in (2, 3):  # 连续确认中，或光标移到按钮上之后
+            with self.subTest(refused=refused):
+                self.executor._last_frame_time = 0
+                times = iter(n if n != refused else n-1 for n in range(1, 10))
+
+                def capture():
+                    self.executor._last_frame_time = next(times)
+                    return np.zeros((1080,1920,3), np.uint8)
+
+                self.task.next_frame = capture
+                self.simulate([self.start]*2 + [self.done])
+                self.assertFalse(self.inputs)
+
     def test_consecutive_failure_limit_and_new_run(self):
         result = self.simulate([self.start]*2 + [self.end]*3 + [self.start]*2 + [self.end]*3)
         self.assertIn('重挑战', result)

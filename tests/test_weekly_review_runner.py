@@ -441,6 +441,25 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(result.returned_home, True)
         self.assertEqual(self.native.calls, [])
 
+    def test_old_picture_while_leaving_cards_restarts_confirmation(self):
+        self.game.remaining = 0
+        capture = self.task.executor.next_frame
+        reads = []
+
+        def next_frame(time_out=6):
+            frame = capture()
+            if self.game.state == 'cards' and ('esc',) in self.native.calls:
+                reads.append(frame)
+            if len(reads) != 2:
+                self.task.executor._last_frame_time += 1
+            return frame
+
+        self.task.executor._last_frame_time = 0
+        self.task.executor.next_frame = next_frame
+        result = self._run(重案回顾阶段='最高已解锁')
+        self.assertTrue(result.returned_home)
+        self.assertEqual(len(reads), 4)
+
     def test_zero_remaining_records_and_returns_world(self):
         self.game.remaining = 0
         result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
@@ -1195,7 +1214,7 @@ class WeeklyClaimTests(_FakeGameCase):
         返回结果和原地按了几次。"""
         shown, pressed, keys, take = [0], [], self.native.activity_keys, self.task.executor.next_frame
 
-        def frame():
+        def frame(time_out=6):
             found = take()
             if self.game.state == 'panel':
                 shown[0] += 1
@@ -1340,6 +1359,41 @@ class WeeklyClaimTests(_FakeGameCase):
                 self.assertEqual((pressed, self.game.claim_clicks), (page_at, 0))
                 self.assertIn('没有再按', result.note)
                 self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_a_pause_just_before_f_is_confirmed_again(self):
+        """原地按 F 之前画面停了一下：恢复后再看一张，还是打完的场景才按；已经换成别的页面就不按。"""
+        def play(*stale, after=None, **more):
+            """stale 里的几张画面时间没往前走，最后一次恢复后的第二张起换成 after。返回按了几次、第一次按之前取了几张、领了几次。"""
+            self.setUp()
+            taken, first, take, keys = [0], [], self.task.executor.next_frame, self.native.activity_keys
+
+            def next_frame():
+                found = take()
+                taken[0] += 1
+                if taken[0] not in stale:
+                    self.task.executor._last_frame_time += 1
+                if after and taken[0] > stale[-1]+1:
+                    found.state = after
+                return found
+
+            def activity(names, *args, **kwargs):
+                if tuple(names) == ('f',):
+                    first.append(taken[0])
+                keys(names, *args, **kwargs)
+            self.task.executor._last_frame_time = 0
+            self.task.executor.next_frame, self.native.activity_keys = next_frame, activity
+            play.note, pressed = self.drift(prompt_at=99., **more)
+            return pressed, first[:1], self.game.claim_clicks
+        pressed, first, claimed = play(opens_at=1)
+        self.assertEqual((pressed, claimed), (1, 1))
+        stale = first[0]                                # 按之前最后核对的那一张
+        self.assertEqual(play(stale, opens_at=1), (1, [stale+2], 1))
+        self.assertEqual(play(stale, after='other'), (0, [], 0))
+        # 恢复后重看的那一张又停顿：还要再看一张。连着三次都停顿就不按了。
+        self.assertEqual(play(stale, stale+2, opens_at=1), (1, [stale+4], 1))
+        self.assertEqual(play(stale, stale+2, after='other'), (0, [], 0))
+        self.assertEqual(play(stale, stale+2, stale+4), (0, [], 0))
+        self.assertIn('画面连着停顿，没有再按', play.note.note)
 
     def test_lost_glow_without_a_panel_says_how_often_f_was_pressed(self):
         result, pressed = self.drift(prompt_at=99.)

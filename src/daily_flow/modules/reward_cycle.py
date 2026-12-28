@@ -1,7 +1,7 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
 from src.daily_flow.menu import TODO_LOCKED
-from src.daily_flow.reconnect import NetworkTimeout
+from src.daily_flow.reconnect import NetworkTimeout, recoveries
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
@@ -174,8 +174,9 @@ class RewardModule:
             progress.rechecks, progress.budget = 0, budget
             matched = other = on_same = 0
             for attempt in range(budget):
+                before = recoveries()
                 view = sample()
-                if isinstance(read, NativeReader) and read.gate.resumed:
+                if before != recoveries():
                     previous = None
                 progress.rechecks += 1
                 if pc:
@@ -410,7 +411,10 @@ class RewardModule:
         previous = None
         for _ in range(24):
             check_task_runtime(task)
+            before = recoveries()
             view = reader()
+            if before != recoveries():
+                previous = None
             if view.page == SIGN:
                 choice = self.decision(view)
                 if previous == view:

@@ -31,7 +31,8 @@ class HotelCombatTests(unittest.TestCase):
 
         def capture():
             self.now, self.scene = next(steps)
-            self.task.executor._last_frame_time += 1
+            if self.scene != 'stale':
+                self.task.executor._last_frame_time += 1
             if self.scene == 'pause':
                 self.task.executor.paused = True
             if self.scene == 'focus':
@@ -112,6 +113,20 @@ class HotelCombatTests(unittest.TestCase):
         self.task.info_set.assert_any_call('Shift 派发次数', 2)
         self.task.info_set.assert_any_call('右键派发次数', 1)
         self.assertAlmostEqual(self.events[3][0] - self.events[2][0], .045)
+
+    def test_stale_frame_releases_then_restarts_attack(self):
+        self.play([(0, 'combat'), (.05, 'combat'), (.10, 'stale'),
+                   (.15, 'combat'), (.20, 'combat'), (.25, 'win')])
+        self.assertEqual(self.events, [(.05, 'down', 'left'), (.10, 'up', 'left'),
+                                       (.20, 'down', 'left'), (.25, 'up', 'left')])
+
+    def test_stale_frame_breaks_defence_pair(self):
+        for scene, key in (('dodge', 'shift'), ('parry', 'right')):
+            with self.subTest(scene=scene):
+                self.events.clear()
+                self.prepare_defense()
+                self.play([(0, scene), (.03, 'stale'), (.06, scene), (.11, scene), (.21, 'win')])
+                self.assertEqual([event for event in self.events if event[1] == 'down'], [(.11, 'down', key)])
 
     def test_brief_prompt_dropout_does_not_restart_attack_or_count_twice(self):
         self.prepare_defense()
@@ -229,8 +244,9 @@ class HotelCombatTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.image = self.image[:720, :1280]
         self.native.size = (1280, 720)
-        with self.assertRaisesRegex(RuntimeError, '重复'):
-            self.play([(0, 'repeat'), (.05, 'repeat')])
+        with (patch('src.daily_flow.frame_gate.monotonic', new=lambda: self.now),
+              self.assertRaisesRegex(RuntimeError, '重复的画面对象，停止输入')):
+            self.play([(0, 'repeat'), (.05, 'repeat'), (2.1, 'repeat')])
         self.assertEqual(self.events, [])
 
     def test_hotel_reads_center_without_dodge_template_but_non_hotel_stays_strict(self):

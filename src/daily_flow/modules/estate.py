@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.daily_flow import free_claim
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -181,11 +181,12 @@ class EstateModule:
         previous, gap = None, '未取得画面'
         for count in range(1, frames + 1):
             lease.assert_valid()
+            before = recoveries()
             view, boxes, _ = next_image()
             check_task_runtime(task)
             page = view.page
             legal = page == HOME or (page == MENU and button(CITY, boxes) is not None)
-            if legal and previous == page:
+            if before == recoveries() and legal and previous == page:
                 return page, ''
             if page == UNKNOWN:
                 gap = '起始页未知'
@@ -212,11 +213,12 @@ class EstateModule:
             lease.assert_valid()
             if callable(expired) and expired():
                 raise RuntimeError('超过总超时，未发送输入。')
+            before = recoveries()
             view, _, logs = next_image()
             check_task_runtime(task)
             page = flow.observe(view, logs).page
             legal = page in (ESTATE, CITY, MENU, HOME)
-            if legal and previous == page:
+            if before == recoveries() and legal and previous == page:
                 return page, ''
             gap = '当前页面未知' if not legal else '页面切换中' if previous else '仅一帧确认当前页面'
             previous = page if legal else None

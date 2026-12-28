@@ -520,7 +520,7 @@ class Executor:
         self.repeat = False
         self._frame = None
 
-    def next_frame(self):
+    def next_frame(self, time_out=6):
         self.clock.t += self.step
         self._last_frame_time = self.clock.t
         if not (self.repeat and self._frame is not None):
