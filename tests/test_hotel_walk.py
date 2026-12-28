@@ -573,6 +573,36 @@ class TurnTest(unittest.TestCase):
                                  walker, wait=lambda t: None)
                 self.assertEqual((steps, headings), (sent, [0]+[heading]*3))
 
+    def test_room_number_gone_for_a_moment_ends_this_turn(self):
+        """先转的 20 度分两段发，第一段后房号闪了一下：剩下的不接着转，重新认过画面再决定。"""
+        self.rate.learn(1, .0008)
+        walker, log = hw.DoorWalker(), []
+        turns, looks = iter((150, 134, 0)), iter((None,))
+
+        def decide(look):
+            walker.last = look
+            log.append('认画面')
+            left = next(turns)
+            return walker._send(hw.TURN, '转向门', left) if left else walker.left
+
+        walker.decide = decide
+        native = NS(view_turn=lambda units, guard: log.append(units))
+        sent = []
+        keep = walker._send
+
+        def send(action, reason, turn=0.):
+            sent.append(round(turn))
+            return keep(action, reason, turn)
+
+        walker._send = send
+        with patch.object(hw.turn_rate, 'turned', side_effect=lambda *_: 20):
+            walk_through(native, lambda door: Look(0, 1, picture=0, fresh=lambda: next(looks, 0)), lambda: None,
+                         walker, wait=lambda t: None)
+        # 第一次只发出一段（16 度），记下后重新认；第二次照新画面先转 20 度核对，再转完
+        self.assertEqual(log[:3], ['认画面', 20000, '认画面'])
+        self.assertEqual(sent[:3], [150, 16, 134])
+        self.assertEqual(sum(units for units in log[3:] if units != '认画面'), 25000+round((134-20)/.0008))
+
     def test_no_search_turn_when_the_room_number_is_already_gone(self):
         walker, steps = hw.DoorWalker(), []
 

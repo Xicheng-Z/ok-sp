@@ -903,11 +903,13 @@ def _walk(native, see, guard, walker, note, wait):
         return left
 
     def check(before, units):
-        """转 units，返回 (新画面, 实际转了多少度, 发出去多少)；量不出转了多少度时为 None。"""
+        """转 units，返回 (新画面, 实际转了多少度, 发出去多少)；量不出转了多少度时为 None。
+        没转完就停下时画面也是 None：房号马上又回来，剩下的也不接着转，先重新认画面。"""
         nonlocal ready
-        units -= send(units)
+        left = send(units)
+        units -= left
         wait(SETTLE)
-        after = walker.last.fresh()
+        after = None if left else walker.last.fresh()
         if after is None:
             return None, None, units
         expected = units*rate.value
@@ -929,13 +931,13 @@ def _walk(native, see, guard, walker, note, wait):
             # 先转一小段。比例变了时，剩下的按新比例算。
             first = rate.units(20 if units > 0 else -20)
             before, angle, sent = check(before, first)
-            checked = True
+            checked = before is not None
             done = sent*rate.value if angle is None else angle
             units = rate.units(degrees-done) if before is not None else 0
         proven = angle is not None
         if units and abs(units*rate.value) <= 30:
-            _, angle, sent = check(before, units)
-            checked = True
+            after, angle, sent = check(before, units)
+            checked = checked or after is not None
             proven = proven and angle is not None
             done += sent*rate.value if angle is None else angle
         elif units:
