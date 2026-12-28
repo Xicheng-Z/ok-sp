@@ -152,7 +152,11 @@ class HotelTask(CombatTask):
         return self.config.get(hotel_special.CFG_CLAIM_REWARD) is True
 
     def task_journal(self, journal):
-        return journal.for_module('hotel') if self.will_claim else journal
+        selected = journal.for_module('hotel') if self.will_claim else journal
+        # 已有宝箱或全局保护优先；再检查独立刷新待核记录，哪怕此次关闭了刷新也不绕过。
+        selected.assert_clear()
+        journal.for_module('hotel_refresh').assert_clear()
+        return selected
 
     def shared_short(self):
         """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。"""

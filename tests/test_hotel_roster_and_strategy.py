@@ -16,7 +16,7 @@ from src.daily_flow.char_recog import (
     CharacterRecognizer,
     TeamState,
 )
-from src.daily_flow.modules import hotel, hotel_cards, hotel_roster, hotel_special, hotel_strategy
+from src.daily_flow.modules import hotel, hotel_cards, hotel_refresh, hotel_roster, hotel_special, hotel_strategy
 from src.daily_flow.modules.hotel_catalog import (
     CATALYSTS,
     CURIOS,
@@ -467,6 +467,41 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             self.assertEqual(hotel_special.free_souvenir(frame, task, selected_x=1413),
                              ('确认纪念品', hotel_special.CHOICE_CONFIRM))
 
+    def test_souvenir_refresh_uses_shared_reader_and_respects_paid_authorization(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        labels = {
+            hotel_special.ROOM_TITLE: ('纪念品选择',),
+            (1345, 29, 1479, 87): ('查看纪念品',),
+            hotel_special.CHOICE_LABEL: ('确认',),
+            hotel_refresh.REFRESH_BTN_BOX: ('R刷新',),
+            hotel_refresh.REFRESH_INFO_BOX: ('20|剩余次数：3/3',),
+            hotel_refresh.TICKET_BALANCE_BOX: ('200',),
+        }
+        for (x, _), name in zip(hotel_special.SOUVENIR_CENTERS, ('下行债券', '贪婪之口', '双重灼烧')):
+            frame[780:800, x - 4:x + 4] = 230
+            frame[530:630, x - 100:x + 100] = 200
+            labels[x - 126, 390, x + 126, 485] = (name,)
+        x, y, r, _ = hotel_refresh.REFRESH_BORDER_BOX
+        frame[y:y + 2, x + 10:r - 10] = (140, 205, 225)
+        task = SimpleNamespace(ocr=Mock(), config={hotel_strategy.CFG_SMART_CARDS: True,
+                                                  hotel_strategy.CFG_AUTO_REFRESH: True})
+        read = lambda _f, _t, *r: labels.get(r, ())
+        with (patch.object(hotel_special, '_read', side_effect=read),
+              patch.object(hotel_refresh, '_read', side_effect=read),
+              patch.object(hotel_strategy, 'should_refresh', return_value=SimpleNamespace(
+                  should_refresh=True, reason='测试')) as decision):
+            self.assertEqual(hotel_special.free_souvenir(frame, task), ('刷新纪念品', hotel_refresh.REFRESH_POINT))
+            self.assertEqual(decision.call_args.kwargs['cost'], 20)
+            self.assertEqual(decision.call_args.kwargs['tickets'], 200)
+            decision.reset_mock()
+            labels[hotel_refresh.TICKET_BALANCE_BOX] = ('10',)
+            self.assertEqual(hotel_special.free_souvenir(frame, task)[0], '选择纪念品')
+            decision.assert_not_called()
+            labels[hotel_refresh.TICKET_BALANCE_BOX] = ('200',)
+            task.config[hotel_strategy.CFG_AUTO_REFRESH] = False
+            self.assertEqual(hotel_special.free_souvenir(frame, task)[0], '选择纪念品')
+            decision.assert_not_called()
+
     def test_run_hotel_performs_roster_selection_and_passes_team_to_card_scoring(self):
         self._run_roster('最低')
 
@@ -506,7 +541,7 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
-            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(clock=False, step=lambda *a: {'page': 'unknown'})),
             patch.object(hotel.fight_icon, 'visible', return_value=False),
             patch.object(hotel.hotel_roster, 'roster_action', side_effect=lambda f, *a, **kw: decisions.get(f[0])),
             patch.object(hotel.hotel_entry, 'entry_action', return_value=None),

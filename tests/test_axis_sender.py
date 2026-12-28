@@ -6,41 +6,10 @@ from unittest.mock import patch
 
 from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_play import Play, Seen
-from src.daily_flow.axis_sender import Sender, Timing
+from src.daily_flow.axis_sender import Scheduled, Sender, Timing
 from src.daily_flow.modules import combat
+from tests import test_combat_entries as entries
 from tests.test_combat_parry_timing import Sim
-
-
-class Scheduled(Sender):
-    """把发送线程的等待交给测试里的时钟。"""
-    def start(self, guard):
-        self.guard = guard
-        self.alarm = None
-
-    def fill(self, *args):
-        events = super().fill(*args)
-        self.run_due()
-        return events
-
-    def run_due(self):
-        if self.alarm:
-            self.alarm.cancel()
-        with self.wake:
-            try:
-                delay = self._step()
-                while delay == 0:
-                    delay = self._step()
-                if delay is not None:
-                    self.alarm = axis_sender.Timer(delay, self.run_due)
-                    self.alarm.start()
-            except BaseException as error:
-                self.error = error
-                self._release()
-
-    def pause(self):
-        if self.alarm:
-            self.alarm.cancel()
-        super().pause()
 
 
 class ClockTests(unittest.TestCase):
@@ -69,6 +38,68 @@ class ClockTests(unittest.TestCase):
         self.sim.advance(t)
         events = self.sender.fill(Seen(slot, **icons), False, False)
         self.assertTrue(all(t <= e.at <= t+.5 for e in events))
+
+    def fight(self, spec, scene=None, **options):
+        self.begin('1 普攻 2秒')
+        planned = []
+
+        def choose(frame, state, now):
+            planned.append(now)
+            return self.sender.fill(Seen(1), False, False)
+
+        config = {'总超时（秒）': 90, **dict.fromkeys(combat.OPTIONAL.values(), True)}
+        with patch.object(entries, 'Sim', lambda: self.sim), patch.dict(entries.SCENES, {'x': scene}):
+            _, result, _ = entries.play('打轴', entries.frames(spec), config=config, untimed=True,
+                                        sender=self.sender, choose_attack=choose, **options)
+        self.assertNotIsInstance(result, Exception, result)
+        self.assertFalse(self.sim.down)
+        return planned
+
+    def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}
+        self.fight('2A 5x', scene)
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_unreadable_prompt_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_key': RuntimeError('无效视觉模板')}
+        self.fight('2A 5x', scene)
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_local_prompt_on_unknown_page_only_stops_input(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_prompt': (960, 705)}
+        self.fight('2A 5x', scene, local=('combat_dodge_prompt',))
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_ambiguous_local_prompt_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_prompt': RuntimeError('视觉目标存在多个匹配')}
+        self.fight('2A 5x', scene, local=('combat_dodge_prompt',))
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_gap_keeps_old_taps_but_new_layout_needs_two_frames(self):
+        moved = {name: (x+60 if x > 1700 else x, y) for name, (x, y) in entries.HUD.items()}
+        planned = self.fight('2A 2R 2x 2A', moved)
+        self.assertEqual(planned, [.04, .20, .28])
+        self.assertIn((.14, 'down', 'left'), self.sim.events)
+
+    def test_single_changed_layout_does_not_extend_the_plan(self):
+        planned = self.fight('2A 9R X 6R')
+        self.assertEqual(planned, [.04])
+        self.assertTrue(all(t < .54 for t, op, _ in self.sim.events if op == 'down'))
+
+    def test_layout_change_releases_and_cancels_the_old_plan(self):
+        moved = {name: (x+60 if x > 1700 else x, y) for name, (x, y) in entries.HUD.items()}
+        self.assertEqual(self.fight('2A x 2R 2x 2R', moved), [.04, .24])
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left'),
+                                           (.24, 'down', 'left'), (.29, 'up', 'left')])
+
+    def test_clock_change_releases_and_cancels_the_old_plan(self):
+        self.assertEqual(self.fight('2A X 2R 2X 2R'), [.04, .24])
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left'),
+                                           (.24, 'down', 'left'), (.29, 'up', 'left')])
+
+    def test_first_matching_frame_after_a_miss_keeps_only_the_old_deadline(self):
+        self.assertEqual(self.fight('2A 2R A 11R 2A'), [.04, .68])
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [.04, .14, .24, .34, .44, .68])
 
     def test_uneven_frames_do_not_move_taps_holds_or_switch(self):
         self.begin('1 普攻 0.23秒, 等待 0.13秒, 长按普攻 0.19秒, 等待 0.03秒, 长按技能 0.21秒\n2 普攻 1秒')
@@ -139,8 +170,213 @@ class ClockTests(unittest.TestCase):
         self.begin('1 长按普攻 1秒')
         self.frame(0)
         self.frame(.16)
-        self.sim.advance(.47)
-        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.46, 'up', 'left')])
+        self.assertTrue(self.sender.live())
+        self.sim.advance(.62)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.61, 'up', 'left')])
+        self.assertFalse(self.sender.live())
+
+    def test_a_slowly_read_picture_does_not_press_the_switch_twice(self):
+        """按下后 0.14 秒拍的画面还没换人，认完已过 0.31 秒，不能当成没换过去。"""
+        for taken, again in ((.14, False), (.26, True)):
+            with self.subTest(taken=taken):
+                self.sim.events.clear()
+                self.sim.now = 0.
+                self.begin('1 等待 0.1秒\n2 普攻 1秒')
+                self.frame(0)
+                self.sim.advance(.41)
+                self.sender.fill(Seen(1), False, False, .41-.1-taken)
+                self.sim.advance(.45)
+                self.assertEqual([e for e in self.sim.events if e[1] == 'down'],
+                                 [(.1, 'down', '2')]+[(.41, 'down', '2')]*again)
+
+    def test_late_picture_after_a_switch_never_eats_unsent_presses(self):
+        """认到新人的画面晚了 0.16 秒：只从等待里扣，普攻按满次数，长按按满时间。"""
+        for steps, expected in (('普攻 1下 0.1秒', [(.4, .45)]),
+                                ('普攻 4下 0.4秒', [(.4, .45), (.5, .55), (.6, .65), (.7, .75)]),
+                                ('长按普攻 0.2秒', [(.4, .6)]),
+                                ('等待 0.3秒, 普攻 1下 0.1秒', [(.55, .6)])):
+            with self.subTest(steps):
+                self.sim.events.clear()
+                self.sim.now = 0.
+                self.begin(f'1 等待 0.1秒\n2 {steps}, 等待 1秒')
+                self.frame(0)
+                self.sim.advance(.4)
+                self.sender.fill(Seen(2), False, False, .16)
+                self.sim.advance(.85)
+                left = [(t, op) for t, op, key in self.sim.events if key == 'left']
+                self.assertEqual([(a[0], b[0]) for a, b in zip(left[::2], left[1::2])], expected)
+                self.assertEqual([op for _, op in left], ['down', 'up']*len(expected))
+
+    def test_late_switch_skill_and_picture_are_measured_from_the_plan(self):
+        self.begin('2 等待 0.2秒, 技能, 等待 1秒')
+        self.frame(0)
+        self.frame(.32, 2)
+        self.frame(.5, 2)
+        self.frame(.6, 2)
+        self.frame(.93, 2, skill=True)
+        text = self.sender.timing.report()
+        self.assertIn('循环1 切人确认晚 0.17 秒', text)
+        self.assertIn('循环3 技能没亮 0.41 秒', text)
+        self.assertLess(text.index('技能没亮'), text.index('切人确认晚'))
+        self.begin('1 等待 0.12秒, 技能, 等待 1秒')
+        self.frame(1.)
+        self.frame(1.4, skill=True)
+        self.assertIn('循环3 画面晚 0.28 秒', self.sender.timing.report())
+
+    def test_only_the_three_latest_distinct_cells_including_slow_keys(self):
+        self.begin('1 普攻 4下 1秒, 等待 0.2秒, 技能, 等待 1秒')
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.now += .06
+
+        self.sim.press = slow
+        self.frame(0)
+        timing = self.sender.timing
+        for n, delay in ((2, .02), (3, .15), (4, .08), (8, .2)):
+            timing.late(self.play.axis, n, delay, '画面晚')
+        report = timing.report()
+        self.assertEqual(report.count('循环'), 3)
+        self.assertIn('循环2 发键晚 0.06 秒', report)
+        self.assertNotIn('循环3', report)
+        self.assertIn('循环4 画面晚 0.20 秒', report)
+        self.assertLess(report.index('循环4'), report.index('循环5'))
+
+    def test_counted_taps_resume_after_defence_without_repeating_the_first(self):
+        self.begin('1 普攻 4下 1.04秒, 等待 1秒')
+        self.frame(0)
+        self.sim.advance(.1)
+        self.sender.pause()
+        self.frame(1.)
+        self.frame(1.4)
+        self.frame(1.8)
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, 1.16, 1.42, 1.68])
+
+    def test_watchdog_release_then_fill_before_step(self):
+        self.begin('1 普攻 3下 0.3秒, 等待 1秒')
+        self.frame(0)
+        self.sender.alarm.cancel()  # 发送线程没醒，只有保护计时器能松键
+        self.sim.advance(.45)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left')])
+        for t in range(46, 68, 3):
+            self.frame(t/100)
+        self.assertEqual(self.sim.events[2:], [(.5, 'down', 'left'), (.55, 'up', 'left'),
+                                             (.6, 'down', 'left'), (.65, 'up', 'left')])
+        self.assertEqual(self.play.hits, 3)
+        self.assertFalse(self.play.tapping)
+
+    def test_watchdog_during_plan_does_not_renew_the_old_press(self):
+        self.begin('1 普攻 2下 0.2秒, 等待 1秒')
+        self.frame(0)
+        self.sender.alarm.cancel()
+        plan = self.play.plan
+
+        def slow(*args):
+            events = plan(*args)
+            self.sim.advance(.45)
+            return events
+
+        self.sim.advance(.44)
+        with patch.object(self.play, 'plan', slow):
+            self.assertEqual(self.sender.fill(Seen(1), False, False), [])
+        self.assertFalse(self.sender.live())
+        self.frame(.46)
+        self.sim.advance(.58)
+        self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.45, 'up', 'left'),
+                                          (.5, 'down', 'left'), (.55, 'up', 'left')])
+
+    def test_watchdog_before_press_returns_counts_the_tap_once(self):
+        self.begin('1 普攻 2下 0.2秒, 等待 1秒')
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.advance(.45)
+
+        with patch.object(self.sim, 'press', slow):
+            self.frame(0)
+        self.assertFalse(self.sim.down)
+        self.assertEqual(self.play.hits, 1)
+        self.frame(.46)
+        self.sim.advance(.8)
+        self.assertEqual(self.sender.attacks, 2)
+        self.assertFalse(self.sim.down)
+
+    def test_late_counted_press_or_release_moves_the_following_steps(self):
+        order = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 0.04秒, 长按普攻 0.06秒, 等待 1秒')
+        for late in (.03, .08, .2):
+            for due in (.0625, .075, .0875):
+                for replan in (True, False):
+                    with self.subTest(late=late, due=due, replan=replan):
+                        sender = axis_sender.Replay(Play(order))
+                        sender.fill(Seen(1), False, False)
+                        clock = sender.clock
+                        clock.advance(due-.001)
+                        clock.now = due+late  # 发送线程醒晚了，新帧可能先换掉旧计划
+                        if replan:
+                            sender.fill(Seen(1), False, False)
+                        clock.advance(clock.now+.005)
+                        sender.fill(Seen(1), False, False)
+                        clock.advance(.45)
+                        sender.close()
+                        self.assertEqual([(e.key, e.down) for e in sender.events], [('left', True), ('left', False)]*5)
+                        times = [i*.0125 for i in range(8)]+[.14, .2]
+                        for e, t in zip(sender.events, times):
+                            self.assertAlmostEqual(e.at, t+(late if t >= due else 0.))
+
+    def test_stop_during_late_counted_taps_releases_without_catching_up(self):
+        for reason in ('按下 F10', '窗口失焦', '手动接管'):
+            with self.subTest(reason):
+                sender = axis_sender.Replay(Play(axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 1秒')))
+                clock = sender.clock
+
+                def guard():
+                    if clock.now >= .11:
+                        raise RuntimeError(reason)
+
+                sender.start(guard)
+                sender.fill(Seen(1), False, False)
+                clock.advance(.02)
+                clock.now = .105
+                clock.advance(1.)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    sender.fill(Seen(1), False, False)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    sender.close()
+                clock.advance(2.)
+                self.assertEqual([e.down for e in sender.events], [True, False]*2)
+                self.assertAlmostEqual(sender.events[-1].at, .1175)
+                self.assertFalse(sender.keys)
+
+    def test_counted_taps_wait_for_the_previous_steps_late_release(self):
+        order = axis.parse('队伍: 灰姑娘\n1 普攻 0.1秒, 普攻 4下 0.1秒, 等待 1秒')
+        for replan in (True, False):
+            with self.subTest(replan=replan):
+                sender = axis_sender.Replay(Play(order))
+                sender.fill(Seen(1), False, False)
+                sender.clock.now = .11
+                if replan:
+                    sender.fill(Seen(1), False, False)
+                sender.clock.advance(.4)
+                sender.close()
+                self.assertEqual([e.down for e in sender.events], [True, False]*5)
+                self.assertEqual(sender.events[1].at, .11)
+                for a, b in zip(sender.events[1:], sender.events[2:]):
+                    self.assertAlmostEqual(b.at-a.at, .0125)
+
+    def test_pause_releases_a_late_press_once_and_resume_skips_it(self):
+        self.begin('1 普攻 4下 0.1秒, 等待 1秒')
+        self.frame(0)
+        self.sim.advance(.02)
+        self.sim.now = .105
+        self.sim.advance(.109)
+        self.assertEqual(self.play.hits, 1)
+        self.sender.pause()
+        self.assertEqual(self.sim.events[-1], (.109, 'up', 'left'))
+        self.frame(.2)
+        self.sim.advance(.4)
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, .105, .221, .246])
 
     def test_report_is_for_dispatched_keys_only(self):
         timing = Timing()

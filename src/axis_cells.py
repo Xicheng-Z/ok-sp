@@ -14,11 +14,11 @@ def cell(i, count, edge):
     return QRectF(edge+i % count*(TILE+GAP), i//count*(TILE+GAP), TILE, TILE)
 
 
-def draw(painter, box, step, slot, team, *, selected=False, hover=False):
+def draw(painter, box, step, slot, team, *, selected=False, hover=False, wrong=False):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QPen
     rect = box.adjusted(3, 3, -3, -3)
-    paint_tile(painter, rect, step, slot, team, now=selected, solid=True)
+    paint_tile(painter, rect, step, slot, team, now=selected, wrong=wrong, solid=True)
     if hover:
         painter.setPen(QPen(QColor(255, 255, 255, 120), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)

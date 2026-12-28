@@ -203,12 +203,42 @@ class Installs(Local):
                 self.install()
         self.assertEqual(self.files(), before)
 
+    def test_rollback_leaves_a_recording_that_reused_the_installed_name(self):
+        recording = replace(AXIS, opening=())
+
+        def fail(path, rows):
+            self.store.delete(AXIS.name)
+            axis_local.create(self.store, recording, select=False)
+            raise OSError('磁盘已满')
+
+        with patch.object(records, 'save', fail):
+            self.assertRaises(OSError, self.install)
+        self.assertEqual(self.store.load(recording.name), recording)
+        self.assertEqual(axis_local.selected(self.store), '')
+        self.assertFalse(self.path.exists())
+
     def test_failed_edit_preserves_the_number_and_content(self):
         name, _ = self.install()
         before = self.files()
         with patch.object(Path, 'replace', side_effect=PermissionError):
             self.assertRaises(PermissionError, axis_local.edit, self.store, replace(AXIS, opening=()), name)
         self.assertEqual(self.files(), before)
+
+    def test_failed_rename_preserves_a_choice_written_in_place(self):
+        self.store.save(AXIS)
+        self.store.save(replace(AXIS, name='乙队'))
+
+        def fail(name):
+            self.assertEqual(self.store.using(), '新名字')
+            if change:
+                self.store.use('乙队')
+            raise PermissionError
+
+        for change in (False, True):
+            self.store.use(AXIS.name)
+            with self.subTest(change=change), patch.object(self.store, 'delete', fail):
+                self.assertRaises(PermissionError, axis_local.rename, self.store, AXIS, '新名字')
+                self.assertEqual(self.store.using(), '乙队' if change else AXIS.name)
 
     def test_failed_rename_keeps_one_original_and_its_choice(self):
         """选择文件写不进、旧文件删不掉，都退回原样，同一版本仍找得到原来那份。"""

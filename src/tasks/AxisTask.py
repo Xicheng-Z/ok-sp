@@ -14,10 +14,13 @@ from src import axis_local, axis_overlay, task_settings
 from src.daily_flow import axis, axis_keys, reconnect
 from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
+from src.daily_flow.axis_record import Recording
 from src.daily_flow.axis_sender import Sender, Timing
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, fight_icon, finisher, team_wheel
 from src.daily_flow.player_input import f10_down
+from src.daily_flow.window_lease import acquire_window_lease
+from src.start_queue import busy, start_watching
 
 WHO = '谁来打'
 SELF, PROGRAM = '只提醒，我自己打', '程序打'
@@ -81,6 +84,8 @@ class AxisAssist:
         self._recovered = 0       # 程序打时已经处理过几次断线恢复
         self._red_at = self._finish_after = -1e9
         self._timing = None
+        self.last_timing = ''
+        self.recording = None
         self._reason, self._checks, self._doubts = '', 0, 0
         self._note = -1e9, ''
         self.arrange_settings()
@@ -96,8 +101,105 @@ class AxisAssist:
                               descriptions={**combat.DESCRIPTIONS, WHO: '只提醒：经典、简化模式都行；程序打：用简化模式。'},
                               tips=combat.TIPS)
 
+    # 录一场 ------------------------------------------------------------
+    def start_recording(self, team, controller):
+        with self._lock:
+            if (self._driving or self.recording or busy(self.executor) or self.executor.exclusive_owner
+                    or controller.starting):
+                return None, '请等当前任务结束再录。'
+            if any(t is not self and t.enabled and getattr(t, 'live_assist', False)
+                   for t in self.executor.trigger_tasks):
+                return None, '请先关掉其他实时辅助，录制时由你自己打。'
+            self.finish()
+            self._hits = 0
+            self._temporary = not self.enabled
+            self.recording = Recording(team)
+            self._lease = None
+            try:
+                if self._temporary:
+                    self.enable()
+                start_watching(self.executor, controller)
+            except Exception:
+                self.stop_recording()
+                raise
+            axis_overlay.show(self)
+            return self.recording, ''
+
+    def stop_recording(self, end=None):
+        with self._lock:
+            record = self.recording
+            if not record:
+                return
+            self.finish()
+            if self._lease:
+                self._lease.release()
+            self.recording = None
+            if self._temporary and self.enabled:
+                super().disable()
+            record.end = monotonic() if end is None else end
+
+    def _record(self, record):
+        foreground = self.on_foreground()
+        if foreground and f10_down():
+            self.stop_recording()
+            self.executor.pause()
+            self.info_set('状态', '已按 F10 停止实时辅助')
+            return
+        frame = self.picture() if foreground else None
+        now = monotonic()
+        with self._lock:
+            if self.recording is not record:
+                return
+            if frame is None:
+                # 失焦后仍要等原来按住的键松手。新按键只计总数。
+                if record.pictures and now-self._seen_at > self.lost_after:
+                    self.stop_recording(self._seen_at)
+                return
+            if reconnect.is_reconnecting(frame, self):
+                if record.pictures:     # 断线时角色不动，这段时间不能录进节奏
+                    record.cut = '中途断线，只录到断线前。'
+                    self.stop_recording(self._seen_at)
+                return
+            if self._lease is None:
+                self._lease = acquire_window_lease()
+                self._player = combat.Player(untimed=True)
+            player = self._player
+        options = dict.fromkeys((combat.FINISH, *combat.OPTIONAL.values()), True)
+        state = player.step(frame, SimpleNamespace(config=options), combat.frame_hit(frame, self.executor.feature_set), now)
+        with self._lock:
+            if self.recording is not record:
+                return
+            if record.pictures and now-self._seen_at > self.lost_after:
+                self.stop_recording(self._seen_at)
+                return
+            if state['page'] != 'combat':
+                if record.pictures and state['page'] in ('settlement', 'cleared'):
+                    self.stop_recording(now)
+                elif not record.pictures:
+                    self._listen(False)
+                # 开打以后，大招和满屏特效会有几张认不出。继续听着，按住的键才不会当成松开
+                return
+            self._seen_at = now
+            self._listen(True)
+        # 第一次认头像比较慢，不能挡住监听线程记按键。
+        team, seen = record.read(frame, state)
+        record.simple = record.simple or fight_icon.simple_mode(frame)
+        record.prompted |= any(state.get(key) for key in ('parry', 'dodge'))
+        with self._lock:
+            if self.recording is record:
+                record.team = team
+                record.look(now, seen, state.get('dodge'))
+
     # 看画面 ------------------------------------------------------------
     def run(self):
+        record = self.recording
+        if record:
+            try:
+                self._record(record)
+            except Exception:
+                self.stop_recording()
+                raise
+            return False
         if not self.on_foreground():
             self._hits = 0
             self._listen(False)  # 在别的窗口里打字不算
@@ -207,7 +309,8 @@ class AxisAssist:
 
     def _report(self):
         if self._timing is not None:
-            self.log_info(self._timing.report())
+            self.last_timing = self._timing.report()
+            self.log_info(self.last_timing)
             self._timing = None
 
     def finish(self):
@@ -224,28 +327,47 @@ class AxisAssist:
 
     def disable(self):
         super().disable()
-        self.finish()
+        if self.recording:
+            self.stop_recording()
+        else:
+            self.finish()
 
     # 玩家的按键 --------------------------------------------------------
     def _listen(self, on, held=None):
         if on and self._keys is None:
-            self._keys = axis_keys.Watch(self.pressed, self.released, held=held)
+            self._keys = axis_keys.Watch(self.pressed, self.released, held=held, right=bool(self.recording))
+            if self.recording:
+                self.recording.ignored['开始时已按住'] += len(self._keys.held)
         elif not on and self._keys is not None:
             self._keys.stop()
             self._keys = None
 
     def pressed(self, key, now):
         with self._lock:
-            if self._follow is not None and not self._reason:
+            if self.recording:
+                if not self._keys:
+                    return
+                if not self.on_foreground():
+                    self.recording.ignored['游戏不在前台'] += 1
+                elif self.executor.paused:
+                    self.recording.ignored['已暂停'] += 1
+                else:
+                    self.recording.press(key, now)
+            elif self._follow is not None and not self._reason:
                 self._follow.press(key, now)
 
     def released(self, key, now):
         with self._lock:
-            if self._follow is not None:
+            if self.recording:
+                if self._keys:
+                    self.recording.release(key, now)
+            elif self._follow is not None:
                 self._follow.release(key, now)
 
     # 程序打 ------------------------------------------------------------
     def engage(self, native, lease):
+        if self.recording:
+            return
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
@@ -308,7 +430,8 @@ class AxisAssist:
                 finish = None
             seen = Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                         state['ultimate_dim'], team_wheel.charged(frame), finish)
-            events = self._sender.fill(seen, self._simple, self._hands.take_click())
+            lag = now-state.get('taken', now) + monotonic()-self._seen_at
+            events = self._sender.fill(seen, self._simple, self._hands.take_click(), lag)
             if any(e.down and e.key == axis.KINDS['finish'].key for e in events):
                 self._finish_after = now+combat.FINISH_GAP
             # 玩家抢着按技能时，要知道当时亮没亮
@@ -323,6 +446,8 @@ class AxisAssist:
         """给提示条画的当前状态；没有内容时为 None。界面线程调用。"""
         now = monotonic()
         with self._lock:
+            if self.recording:
+                return axis_overlay.View(None, words=self.recording.words(now))
             if self._waiting_at is not None or not self._fighting or self._over or now-self._seen_at > self.lost_after:
                 return None
             follow, play = self._follow, self._play

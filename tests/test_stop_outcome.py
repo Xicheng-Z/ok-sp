@@ -153,6 +153,24 @@ class PendingStartTests(RunCase):
                 self.journal.path.unlink()
                 journal.path.unlink()
 
+    def test_hotel_refresh_pending_blocks_restart_even_after_player_disables_refresh(self):
+        refresh = self.journal.for_module('hotel_refresh')
+        token = refresh.begin(ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
+                                         '核对入住招待券 200 → 180', mutating=True))
+        refresh.mark_uncertain(token, '付费刷新次数或扣费未核验')
+        before = refresh.path.read_bytes()
+        for enabled in (True, False):
+            with self.subTest(enabled):
+                task = self.make('HotelTask', **{'自动刷新三选一': enabled})
+                self.bind(task, NS(hwnd_window=self.window), NS())
+                task.executor.interaction.foreground_input = lambda: self.fail('旧刷新待核时不得取得输入驱动')
+                line = self.finish(task, PendingOperationError)
+                self.assertIn('未提交', line)
+                self.assertEqual(self.shown[-1].record, refresh.path.name)
+                self.assertEqual(refresh.path.read_bytes(), before)
+        self.journal.for_module('training').assert_clear()
+        self.journal.for_module('mail').assert_clear()
+
     def test_two_other_records_do_not_pick_one_for_the_player(self):
         run = stop_outcome.Run.begin(self.journal)
         self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))

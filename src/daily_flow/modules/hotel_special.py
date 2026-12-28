@@ -587,15 +587,15 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
     if selected_x is None and button == '选择':  # 按钮还是灰的就是一张都没选，亮边只是稀有度或鼠标停在上面
         if (use_smart and names and cfg.get('自动刷新三选一', True)
                 and not getattr(task, '_hotel_refresh_page_blocked', False)):
-            from src.daily_flow.modules import hotel_cards, hotel_policy
+            from src.daily_flow.modules import hotel_policy, hotel_refresh
             from src.daily_flow.modules.hotel_strategy import should_refresh
             blocked = getattr(task, '_hotel_refresh_blocked', None) or set()
             screen_key = ('纪念品', tuple(names))
             if screen_key not in blocked:
-                ref = hotel_cards.refresh_button(frame, task, '纪念品')
+                ref = hotel_refresh.refresh_button(frame, task, '纪念品')
                 if ref is not None:
                     ref_pt, free_left, ref_cost = ref
-                    coins = hotel_cards.ticket_balance(frame, task) if ref_cost > 0 else None
+                    coins = hotel_refresh.ticket_balance(frame, task) if ref_cost > 0 else None
                     if ref_cost > 0 and (coins is None or coins < ref_cost):
                         ref_dec = None
                     else:
