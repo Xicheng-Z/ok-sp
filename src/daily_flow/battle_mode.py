@@ -238,8 +238,11 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
                     if white.min() >= 140:
                         screen = cv2.transform(frame[:, :, :3], np.diag([231, 250, 255]/white))
             if key == 'settings_battle_tab':
-                # 红点和鼠标挡住右半，左半仍能看到剑和圆弧。残缺的图标不点。
-                point = point or unique_hit(screen, features, spec, .82, trim_right=20)
+                # 红点和鼠标挡住右半，左半仍能看到剑和圆弧。找到完整的也再看一遍左半，另有一处被挡住的就停。残缺的图标不点。
+                half = unique_hit(screen, features, spec, .82, trim_right=20)
+                if point and half and max(abs(a-b) for a, b in zip(point, half)) > 4:
+                    raise RuntimeError('视觉目标存在多个匹配')
+                point = point or half
                 if point:
                     cx, cy = point
                     if np.count_nonzero(screen[cy-20:cy+20, cx:cx+20, 2] > 120) < 40:

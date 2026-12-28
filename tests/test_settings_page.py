@@ -96,6 +96,22 @@ class SettingsPageTests(unittest.TestCase):
             self.start()
         self.assertEqual(self.actions, [])
 
+    def test_a_whole_and_a_covered_pair_of_swords_stop_too(self):
+        """一处完整、一处被红点或鼠标盖住右半：左右都试，都不点。"""
+        for whole, covered in ((1067, 1205), (1205, 1067)):
+            for cover in ('红点', '鼠标'):
+                with self.subTest(whole=whole, cover=cover):
+                    self.setUp()
+                    self.put('battle_tab', whole, 42)
+                    self.put('battle_tab', covered, 42)
+                    if cover == '红点':
+                        cv2.circle(self.frame, (covered+32, 50), 12, (20, 30, 240), -1)
+                    else:
+                        cv2.fillPoly(self.frame, [np.int32([(20, 20), (23, 41), (30, 37), (39, 34)])+(covered, 42)], (245,)*3)
+                    with self.assertRaisesRegex(RuntimeError, '多个匹配'):
+                        self.start()
+                    self.assertEqual(self.actions, [])
+
     def test_red_dot_keeps_the_original_centre(self):
         self.put('battle_tab', 1205, 42)
         cv2.circle(self.frame, (1237, 50), 12, (20, 30, 240), -1)
