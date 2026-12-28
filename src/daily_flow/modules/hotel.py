@@ -275,6 +275,18 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if name != chosen:
             task.info_set('旅馆层级', f'现在在「{name}」，和设置里的「{chosen}」不一样，就打现在这个')
 
+    def reset_entry():
+        """检查设置后可能回到主菜单或大世界，重新认路，保留原来的层级和续订状态。"""
+        nonlocal card_teleporting, card_left_todo, wagon_entering, wagon_left_prompt
+        nonlocal last_entry, entry_stage
+        card_teleporting = card_left_todo = False
+        wagon_entering = wagon_left_prompt = False
+        last_entry, entry_stage = None, 0
+        for label in entry_sent:
+            retries.pop(label, None)
+            last_sent.pop(label, None)
+        entry_sent.clear()
+
     def stop(message):
         if run.room and last_diagnostic:
             task.info_set('旅馆停止前证据', last_diagnostic)
@@ -667,9 +679,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             register_stuck_frames = 0
             if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
                 return hotel_free.CLOSE_WEEKLY
-            action = hotel_entry.entry_action(frame, task, hit)
-            if level and level != chosen and action and action[0] in hotel_entry.OPEN_LEVEL:
-                action = hotel_entry.lobby_level(frame, task, level)
+            action = hotel_entry.entry_action(frame, task, hit, level)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
                 return RESUME
@@ -1299,10 +1309,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 # 只用右上角返回，离开续订页会保留进度，不点「终止并结算」。
                 task.info_set('旅馆操作', '返回大世界检查简化模式，离开续订页会保留本局进度' if kept else '返回大世界检查简化模式')
                 go_home.HomeRun(task, native, lease, journal, leave=False).run()
-                card_teleporting = wagon_entering = False
-                last_entry, entry_stage = None, 0
-                entry_sent.clear()
             battle_mode.ensure_simple(task, native, lease, journal)
+            reset_entry()
             check_mode = False
             changed = monotonic()
             continue

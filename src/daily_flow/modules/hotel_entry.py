@@ -302,7 +302,7 @@ def _prompt_key_f(frame, task, expected_label):
     return _text(frame, task, (870, 505, 1310, 610)) == 'F' + expected_label
 
 
-def entry_action(frame, task, hit):
+def entry_action(frame, task, hit, level=None):
     """返回 (动作名称, 客户区坐标或 esc/f)，经由「待办事项」进入旅馆，所有消费与未知页均不给动作。"""
     if frame is None or frame.shape[:2] != (1080,1920) or task is None:
         return None
@@ -313,7 +313,9 @@ def entry_action(frame, task, hit):
             if reg is not None:
                 return reg
             return renew_action(frame, task)
-        return lobby_level(frame, task, getattr(task, 'config', {}).get(difficulty.LEVEL, difficulty.LEVELS[0]))
+        if level is None:
+            level = getattr(task, 'config', {}).get(difficulty.LEVEL, difficulty.LEVELS[0])
+        return lobby_level(frame, task, level)
 
     interaction = _text(frame,task,(1050,537,1300,590))
     if interaction in (HOTEL,'开启战斗') and _prompt_key_f(frame, task, interaction):

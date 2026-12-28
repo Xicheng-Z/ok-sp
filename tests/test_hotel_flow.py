@@ -208,7 +208,8 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.fight_icon, 'simple_mode', new=lambda f: simple and f[0] in ('battle', 'clock')),
             patch.object(hotel.fight_icon, '_count', new=lambda f: True if f[0] in ('counter', 'done') else None),
             patch.object(hotel.fight_icon, 'cleared', new=lambda f: f[0] == 'done'),
-            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0]) or plate(f, task, wanted)),
+            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, t, hit, level=None:
+                         entries.get(f[0]) or plate(f, t, level or wanted)),
             patch.object(hotel.hotel_entry, 'renew_tier', new=lambda f, t: 'I'),
             patch.object(hotel.hotel_entry, 'lobby_level', side_effect=plate),
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
@@ -516,6 +517,17 @@ class HotelFlowTests(unittest.TestCase):
                 if start == 'renew':
                     self.assertTrue(any('保留' in c.args[1] for c in self.info.call_args_list))
 
+    def test_mode_check_needs_only_the_original_level_plate(self):
+        kept, chosen = '窃语与秘辛', '摩登时代'
+        self.signs = {'lobby': (kept,)}
+        for page, button in (('register', '登记入住难度I'), ('renew', '续订客房')):
+            with (self.subTest(page), patch.object(hotel.hotel_entry, 'page_level',
+                  new=lambda f, t: kept if f[0] == page else None)):
+                frames = [scene(page)]*2 + [scene(p) for p in ('lobby', page, 'paid') for _ in range(5)]
+                _, actions = self.simulate(frames, count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
+                self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+                self.assertEqual(actions, [f'hotel_选择{kept}层级', 'hotel_'+button])
+
     def test_mode_check_does_not_start_a_new_round_in_place_of_a_kept_one(self):
         for end in ('register', 'other_renew'):
             with (self.subTest(end), patch.object(hotel.hotel_entry, 'page_level',
@@ -552,6 +564,24 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate(pages, count=1)
         self.assertEqual(self.mode_steps, [('设置', [])])  # 进去以后才查就要再出来一趟
         self.assertEqual(actions, ['f', 'hotel_选择辉煌岁月层级', 'hotel_登记入住难度I'])
+
+    def test_mode_check_after_teleport_to_wagon_can_restart_from_menu(self):
+        route = ('todo_tab', 'todo_card', 'unknown')
+        before = [scene(page) for page in route for _ in range(4)] + [scene('wagon')]*2
+        after = ('menu', *route, 'wagon', 'lobby', 'register', 'paid')
+        _, actions = self.simulate(before + [scene(page) for page in after for _ in range(4)], count=1)
+        todo = ['hotel_切换希尔伯特旅馆页签', 'hotel_点击希尔伯特旅馆卡片']
+        self.assertEqual(self.mode_steps, [('设置', todo)])
+        self.assertEqual(actions, [*todo, 'hotel_打开待办事项', *todo, 'f',
+                                   'hotel_选择辉煌岁月层级', 'hotel_登记入住难度I'])
+
+    def test_mode_check_at_wagon_leaves_old_card_retries_behind(self):
+        before = [scene('todo_card')]*65 + [scene('wagon')]*2
+        after = [scene(page) for page in ('home', 'menu', 'todo_card') for _ in range(4)]
+        msg, actions = self.simulate(before + after, count=1)
+        card = 'hotel_点击希尔伯特旅馆卡片'
+        self.assertEqual(actions, [card, card, 'esc', 'hotel_打开待办事项', card])
+        self.assertIn('未重复点击', msg)
 
     def test_mode_check_once_and_only_if_enabled(self):
         for start in ('home', 'lobby'):
