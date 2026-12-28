@@ -113,12 +113,16 @@ class HotelTask(CombatTask):
         if self._hotel_deadline is not None and monotonic() >= self._hotel_deadline:
             raise RuntimeError('旅馆任务达到总超时')
 
+    @property
+    def will_claim(self):
+        return self.config.get(hotel_special.CFG_CLAIM_REWARD) is True
+
     def task_journal(self, journal):
-        return journal.for_module('hotel') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else journal
+        return journal.for_module('hotel') if self.will_claim else journal
 
     def shared_short(self):
         """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。"""
-        shared = shared_resource(self, 'energy') if self.config.get(hotel_special.CFG_CLAIM_REWARD) is True else None
+        shared = shared_resource(self, 'energy') if self.will_claim else None
         multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
         return shared.exhausted(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 

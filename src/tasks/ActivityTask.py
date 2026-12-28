@@ -38,13 +38,17 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
     def load_config(self):
         task_settings.load(self, super().load_config, self.migrate_config)
 
+    @property
+    def will_claim(self):
+        count = self.config.get(CLAIMS)
+        return getattr(self, 'idle_clear', False) is True or (type(count) is int and 0 < count <= 10)
+
     @stop_outcome.reported
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal)
-            count = self.config.get(CLAIMS)
-            if getattr(self, 'idle_clear', False) is True or (type(count) is int and 0 < count <= 10):
+            if self.will_claim:
                 journal = journal.for_module(self.mode)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()

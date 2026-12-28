@@ -38,8 +38,12 @@ class StreetHuntTask(CombatTask):
     def describe(self, outcome, info, run):
         return stop_outcome.hunt_result(self.name, outcome, info, run)
 
+    @property
+    def will_claim(self):
+        return street_hunt.settings(self.config).claims > 0
+
     def task_journal(self, journal):
-        return journal.for_module('street') if street_hunt.settings(self.config).claims else journal
+        return journal.for_module('street') if self.will_claim else journal
 
     def run_flow(self, native, lease, journal):
         if getattr(native, 'is_child_session', False):
