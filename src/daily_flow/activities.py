@@ -8,6 +8,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.idle_balance import Balance
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.key_vision import hud_key
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_wait import HandWait, VINE_WAIT_SECONDS
 from src.daily_flow.reconnect import Reconnected, is_reconnecting
@@ -304,6 +305,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     played = False
     checked = False
     changed = last_seen = monotonic()
+    loader = None
     # 牌局停滞计时（#178）：idle 为最近一次已核实进展后的累计秒数。
     idle, idle_tick = 0., changed
     entering, receipts_seen, round_due = True, 0, True
@@ -487,6 +489,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 raise RuntimeError('缺少活动识别模板，请完整解压或修复安装后重启助手。')
             checked = True
 
+        if loader is not None:
+            if wait_reconnect(frame) or loader.wait(loading_percent(frame, task)):
+                previous = result_before = stage_proposed = None
+                continue
+            changed, last_seen = changed + loader.delay, last_seen + loader.delay
+            idle_tick += loader.delay
         hit = matcher(frame)
         settling = getattr(player, 'settling', None) if mode == 'vine' else None
         repeat_skipped = mode == 'vine' and getattr(player, 'repeat_skipped', False)
@@ -1450,6 +1458,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                      'skip_reward', 'exit_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
+            loader = Loading(task) if page in ('result', 'campaign_exit', 'idle_confirm', 'exit_win') else None
             if mode == 'vine' and page == 'round':
                 round_started(identity)
             else:
