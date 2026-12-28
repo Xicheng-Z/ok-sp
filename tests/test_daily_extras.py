@@ -1,5 +1,8 @@
 """一键日常做完后接着跑勾上的单独任务。只用替身，不启动任务，不碰游戏。"""
 import importlib.util
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import MagicMock, patch
@@ -143,6 +146,29 @@ class ExtraTests(unittest.TestCase):
         self.report.finish('no_work')
         self.assertTrue(extras.run(self.daily(), self.report, [STREET]))
         self.assertEqual((self.report.overall_status, self.report.notes), ('completed', []))
+
+    def test_only_the_vine_task_with_a_shop_record_of_a_past_game(self):
+        """只勾红藤，上一局商店留了一笔：红藤照跑，开了新局那笔自己留档。用真的记录文件和整轮编排。"""
+        from src.daily_flow.actions import ActionGateway
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from tests.test_pending_records import vine_record
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        journal = ActionJournal(folder/'daily-pending.json', folder/'estate-pending.txt')
+        shop = journal.vine_shop()
+        shop.path.write_text(json.dumps(vine_record(), ensure_ascii=False), encoding='utf8')
+
+        def new_game(task):
+            journal.assert_clear()
+            self.assertTrue(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+            task.outcome = ending(Kind.FINISHED)
+
+        daily = self.daily(**{VINE: new_game})
+        report = DailyOrchestrator(daily, [], ActionGateway(daily, journal), config={'自动执行授权': True}).run()
+        self.assertTrue(extras.run(daily, report, [VINE]))
+        self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
+        self.assertEqual((report.overall_status, report.pending, report.notes), ('completed', False, []))
+        self.assertFalse(shop.path.exists())
 
     def test_switching_the_daily_off_ends_it_all(self):
         class TaskDisabledException(Exception):

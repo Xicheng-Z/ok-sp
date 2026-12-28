@@ -20,7 +20,7 @@ from src.daily_flow.contracts import (
 )
 from src.daily_flow import daily_order
 from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, classify_block, list_pending_records
-from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
+from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, MAX_RESUMES, UNCLEAR_INPUT
 
@@ -294,7 +294,12 @@ class DailyOrchestrator:
             report.notes.append(message)
             return report.finish('uncertain')
 
-        records = root.scoped_records if isinstance(root, ActionJournal) else dict
+        def records():
+            # 红藤局内商店那笔只管那一局还买不买，要等红藤开了新局才会留档。算进来就挡住红藤，永远消不掉。
+            found = root.scoped_records() if isinstance(root, ActionJournal) else {}
+            found.pop(VINE_SHOP, None)
+            return found
+
         locks = records()
 
         def locked(module):
