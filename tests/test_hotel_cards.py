@@ -72,6 +72,43 @@ class HotelCardsTests(unittest.TestCase):
                 frame[501:576, 857:1067] = 166
                 self.assertEqual(self.action(frame, '礼宾卡'), ('选择礼宾卡', (960, 512)))
 
+    def test_dimming_red_keeps_the_blue_limit_on_paper(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = (231, 250, 255)
+        frame[501:576, 857:1067] = (150, 200, 200)
+        frame[:, :, 2] = frame[:, :, 2] * .85
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+        frame[501:576, 857:1067] = (165, 200, 150)
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+        frame[501:576, 857:1067] = (166, 200, 150)
+        self.assertEqual(self.action(frame, '礼宾卡'), ('选择礼宾卡', (960, 512)))
+
+    def test_separate_coloured_patches_are_not_white_title_text(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = (185, 0, 0)
+        frame[55:75, 150:163] = (0, 200, 204)
+        frame[501:576, 857:1067] = 150
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+
+    def test_dimming_red_cannot_make_a_faint_key_pass(self):
+        frame = self.screen('催化剂')
+        frame[55:75, 130:143] = (231, 250, 216)
+        frame[780:797, 501:511] = (110, 192, 163)
+        self.words.return_value = ('催化剂选择',)
+        self.assertIsNone(hotel_cards.picking(frame, self.task))
+        self.assertIsNone(self.action(frame))
+
+    def test_dimming_red_keeps_white_and_blue_edge_limits(self):
+        frame = self.screen('礼宾卡', True)
+        frame[55:75, 130:143] = (231, 250, 216)
+        frame[270:403, 796:800] = (200, 230, 200)
+        self.assertIsNone(self.action(frame, '礼宾卡', 'F确认'))
+        frame[270:403, 796:800] = (170, 230, 140)
+        self.assertIsNone(hotel_cards.cards_action(frame, self.task, selected_x=960))
+        frame[270:403, 796:800] = (181, 230, 140)
+        self.assertEqual(hotel_cards.cards_action(frame, self.task, selected_x=960),
+                         ('确认礼宾卡', hotel_special.CHOICE_CONFIRM))
+
     def test_dim_title_uses_each_channels_own_white(self):
         frame = self.screen('礼宾卡')
         frame[55:75, 130:143] = (185, 200, 204)

@@ -492,8 +492,10 @@ def choice_scale(frame):
     """用左上标题的亮字估计三通道的白点。字和底分不开时沿用原亮度。"""
     import numpy as np
     x, y, r, b = ROOM_TITLE
-    dark, white = np.percentile(frame[y:b, x:r, :3], (50, 99), axis=(0, 1))
-    if white.min() < 160 or (white-dark).min() < 120:
+    title = frame[y:b, x:r, :3]
+    dark, white = np.percentile(title, (50, 99), axis=(0, 1))
+    # 同一处字迹的三个通道都要亮，不能把几块不同的颜色拼成白字。
+    if np.percentile(title.min(axis=2), 99) < 160 or (white-dark).min() < 120:
         return np.ones(3)
     # 界面白字偏暖。缩到 1280 再放大，红通道可能只剩 246，只补明显偏暗的通道。
     scale = white / (231, 250, 255)
@@ -501,10 +503,16 @@ def choice_scale(frame):
     return scale
 
 
+def choice_light(pixels, scale):
+    """先按标题白字分别还原各通道，再取每个像素最暗的通道。"""
+    return (pixels / scale).min(axis=2)
+
+
 def choice_key(frame, x, scale):
     # 数字本就看得清时不再提亮，否则选中后的流光会被算进数字。
-    key = frame[774:804, x-24:x+24, :3].min(axis=2)
-    return key / scale if (key > 120).sum() < 55 else key
+    pixels = frame[774:804, x-24:x+24, :3]
+    key = pixels.min(axis=2)
+    return choice_light(pixels, scale) if (key > 120).sum() < 55 else key
 
 
 def gold_confirm(frame, task) -> bool:
@@ -575,15 +583,12 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
             or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
         return None
 
-    def light(x, y, r, b):
-        return frame[y:b, x:r, :3].min(axis=2)
-
     # 三列说明纸面和键帽都已就位，排除进场和单卡飞出动画。
-    scale = choice_scale(frame).min()
+    scale = choice_scale(frame)
     for x, _ in SOUVENIR_CENTERS:
         key = choice_key(frame, x, scale)
         if (not 55 <= (key > 120).sum() <= 340 or (key < 75).mean() < .20
-                or (light(x-100, 530, x+100, 630) > 165*scale).mean() < .60):
+                or (choice_light(frame[530:630, x-100:x+100, :3], scale) > 165).mean() < .60):
             return None
     if ''.join(_read(frame, task, 1345, 29, 1479, 87)) != '查看纪念品':
         return None
@@ -621,7 +626,7 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
 
     # 金色稀有度本身也会亮边，不能单看卡面颜色；同时核对按钮能否确认。
     def lit_edge(x, r):
-        edge = light(x, 270, r, 403) / scale
+        edge = choice_light(frame[270:403, x:r, :3], scale)
         # 细白光在缩放后只剩几列。核对沿纵向延伸的高光，排除局部金纹。
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))

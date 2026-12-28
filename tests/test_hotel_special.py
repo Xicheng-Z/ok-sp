@@ -81,6 +81,20 @@ class FreeSouvenirTests(TestCase):
             self.frame[270:403, x:x+9] = 235
         self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
 
+    def test_dimming_blue_keeps_the_green_limit_on_souvenir_paper(self):
+        self.frame[55:75, 130:143] = (231, 250, 255)
+        self.frame[530:630, 865:1065] = (200, 150, 200)
+        self.frame[:, :, 0] = self.frame[:, :, 0] * .85
+        self.assertIsNone(self.read())
+        self.frame[530:630, 865:1065] = (150, 200, 200)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+
+    def test_dimming_red_cannot_make_a_faint_souvenir_edge_pass(self):
+        self.select()
+        self.frame[55:75, 130:143] = (231, 250, 216)
+        self.frame[270:403, 338:347] = (170, 200, 190)
+        self.assertIsNone(self.read())
+
     def test_dim_souvenir_needs_all_three_sheets(self):
         self.frame[55:75, 130:143] = 245
         self.frame = (self.frame * .7).astype(np.uint8)
