@@ -200,6 +200,23 @@ class EntryTests(Setup):
         self.assertNotIn('e', [key for _, key, _ in raw.keys])
         watcher.stop.assert_called_once()
 
+    def test_old_watcher_cannot_press_or_release_in_next_recording(self):
+        with patch.object(module.axis_keys, 'Watch', side_effect=[MagicMock(), MagicMock()]) as watch:
+            self.start()
+            old_press, old_release = watch.call_args.args
+            old_press('lmb', self.now)
+            self.task.stop_recording()
+            self.now += 1.
+            raw = self.start()
+            press, release = watch.call_args.args
+        press('lmb', self.now)
+        old_release('lmb', self.now+.05)
+        old_press('e', self.now+.1)
+        release('lmb', self.now+.5)
+        self.task.stop_recording(self.now+.6)
+        self.assertEqual(raw.keys, [(self.now, 'lmb', True), (self.now+.5, 'lmb', False)])
+        self.assertEqual(steps(raw.order()), [('switch', 1), ('charge', .5)])
+
     def test_switch_in_a_cutscene_is_confirmed_on_return(self):
         raw = self.start()
         self.state['page'] = 'unknown'

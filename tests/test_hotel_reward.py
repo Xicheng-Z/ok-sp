@@ -512,4 +512,6 @@ class RoundTests(TestCase):
         message, _ = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1), ('pause', None),
                                 ('confirm', None), ('ended', None)] + [('unknown', None)]*90)
         self.assertIn('未确认回到旅馆或大世界，本局不计入完成', message)
+        self.info.assert_any_call('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
+        self.info.assert_any_call('旅馆复核', '等待返回旅馆或大世界')
         self.assertFalse(self.receipt.complete)
