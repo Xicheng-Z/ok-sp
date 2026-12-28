@@ -5,11 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
-from src.daily_flow import stop_outcome
+from src.daily_flow import reconnect, stop_outcome
 from src.daily_flow.failure import known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -2237,7 +2237,7 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('非免费', msg)
 
     def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_click=None, team_scoring=False,
-                          settlement_at=None):
+                          settlement_at=None, freeze_on_click=False):
         now = [0.]
         clicks = []
         calls = [0]
@@ -2251,7 +2251,11 @@ class HotelFlowTests(unittest.TestCase):
                     or settlement_at == 'after_click' and 'hotel_刷新催化剂' in clicks)
 
         def next_frame():
+            nonlocal freeze_on_click
             calls[0] += 1
+            if freeze_on_click and checking[0]:
+                freeze_on_click = False
+                reconnect.recovered()  # 点下去之前截图停了一下，拿到的是恢复后的第一张
             if settlement_visible():
                 frame = blank_frame.copy()
                 frame[731:796, 970:1300] = 230  # 同一 #658 弹窗按钮几何，走真实识别。
@@ -2445,6 +2449,21 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(clicks, ['key:1'])  # 没有付费点击，撤回后仍按目标难度 I 继续选卡。
                 self.assertIsNone(pending)
                 self.assertNotIn('与目标难度', report.reason)
+
+    def test_freeze_right_before_paid_refresh_waits_for_another_look(self):
+        """付费换牌点下去之前画面停了一下：这次不点，重新认过再点，也只付一次。"""
+        old_names, new_names = ('斜长晶', '寒水方', '振钴华'), ('发烟硫', '绿铜矿', '红石髓')
+
+        def state(t, n_clicks, _c):
+            return ((old_names, (20, 3, 3), 200, 'refresh') if n_clicks == 0 else
+                    (new_names, (20, 2, 3), 180, 'pick' if n_clicks == 1 else 'stop'))
+        for freeze in (False, True):
+            with self.subTest(freeze=freeze):
+                task, clicks, pending, _, _ = self._run_refresh_case(state, stop_at=5., freeze_on_click=freeze)
+                self.assertEqual(clicks, ['hotel_刷新催化剂', 'key:1'])
+                self.assertIsNone(pending)
+                self.assertEqual(task.info_set.call_args_list.count(
+                    call('旅馆复核', '页面或目标发生变化，未点击，重新识别')), int(freeze))
 
     def test_paid_refresh_anomalies_stop_the_round_with_durable_receipt(self):
         old_names = ('斜长晶', '寒水方', '振钴华')
