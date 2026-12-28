@@ -85,6 +85,17 @@ def _key_vks(key):
     return {_KEY_VK[key]}
 
 
+def _latched_f10():
+    """小窗已经记下这一轮按过 F10。松手以后子会话仍要停，不能只看此刻还按着没有。"""
+    try:
+        from ok import og
+    except Exception:
+        return False
+    from src.daily_flow.player_input import stopped_by_f10
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    return bool(stopped_by_f10(getattr(task, 'within', None) or task))
+
+
 class DriverRetired(InputNotSent):
     """截图方式已切换或断开，这个驱动不再有效。"""
 
@@ -296,7 +307,7 @@ class ChildInputBase:
         self._validate_probe(probe)
         if probe.get("safety_stop"):
             raise RuntimeError("子会话 agent 已触发安全停止（F10、失焦或人工输入），请重新启动任务")
-        if _f10_pressed():
+        if _f10_pressed() or _latched_f10():
             raise RuntimeError("按下 F10，停止本次子会话操作")
         if not probe.get("foreground"):
             raise RuntimeError("子会话游戏窗口不在前台，已停止输入。")

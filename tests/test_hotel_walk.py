@@ -524,6 +524,40 @@ class TurnTest(unittest.TestCase):
             steps, _ = self.walk(10, 1)
         self.assertEqual(steps, [])
 
+    def test_page_during_split_turn_stops_the_next_part(self):
+        self.rate.learn(1, .001)
+        walker, steps = hw.DoorWalker(), []
+        turns = iter((150, 0))
+
+        def decide(look):
+            walker.last = look
+            return walker._send(hw.TURN, '转向门', 150) if next(turns) else walker.left
+
+        walker.decide = decide
+
+        def fresh():
+            return None if len(steps) >= 2 else 0
+
+        native = NS(view_turn=lambda units, guard: steps.append(units))
+        with patch.object(hw.turn_rate, 'turned', return_value=20):
+            walk_through(native, lambda door: Look(0, 1, picture=0, fresh=fresh), lambda: None,
+                         walker, wait=lambda t: None)
+        self.assertEqual(steps, [20000, 20000])
+
+    def test_no_search_turn_when_the_room_number_is_already_gone(self):
+        walker, steps = hw.DoorWalker(), []
+
+        def decide(look):
+            walker.last = look
+            return walker.left if look.frame > 1 else walker._send(hw.TURN, '找门', 20)
+
+        walker.decide = decide
+        frames = iter((1, 2))
+        walk_through(NS(view_turn=lambda units, guard: steps.append(units)),
+                     lambda door: Look(0, next(frames), here=False, fresh=lambda: None),
+                     lambda: None, walker, wait=lambda t: None)
+        self.assertEqual(steps, [])
+
     def test_number_gone_after_letting_go_sends_no_turn(self):
         """跑着时要站住转视角，松键后房号却没了（切了页面，或已经进了门）：不转，先重新认；房号回来再转。"""
         for back in (False, True):

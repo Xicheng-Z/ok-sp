@@ -184,6 +184,16 @@ class WindowBindingTests(unittest.TestCase):
                 self.assertEqual(client.landed, ["key_down"])
                 self.assertEqual(client.state["down"], [])
 
+    def test_released_f10_still_stops_the_next_move(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        started = object()
+        task = SimpleNamespace(start_time=started, _f10_run=started)
+        with patch('ok.og', SimpleNamespace(executor=SimpleNamespace(current_task=task))):
+            with self.assertRaisesRegex(RuntimeError, 'F10'):
+                driver.view_turn(100, lambda: None)
+        self.assertFalse(any(cmd == 'move_relative' for cmd, _ in client.calls))
+
 
 class LauncherClient:
     """只有启动器命令的 agent 客户端；子类实现 call。"""

@@ -888,12 +888,19 @@ def _walk(native, see, guard, walker, note, wait):
         return last
 
     def send(left):
+        """房号已经没了就不要转。大角度拆成几段时，每段之间再看一次，结算框或别的页面出来就停。"""
+        fresh = getattr(walker.last, 'fresh', None)
+        if left and callable(fresh) and not walker.last.here:
+            return False
         while left:
             part = max(-20000, min(20000, left))
             native.view_turn(part, guard)
             left -= part
             if left:
                 wait(.07)
+                if callable(fresh) and fresh() is None:
+                    return False
+        return True
 
     def check(before, units):
         """转 units，返回 (新画面, 实际转了多少度)；量不出转了多少度时为 None。"""
@@ -932,12 +939,14 @@ def _walk(native, see, guard, walker, note, wait):
             proven = proven and angle is not None
             done += units*rate.value if angle is None else angle
         elif units:
-            send(units)
+            if not send(units):
+                return False
             wait(SETTLE)
             proven = False
             done += units*rate.value
         walker._send(TURN, intent.reason, done)
         walker.proven = proven
+        return True
 
     intent = walker.decide(see(walker.door))
     while intent.action not in (PASSED, ARRIVED, STOP, GONE):
@@ -973,9 +982,11 @@ def _walk(native, see, guard, walker, note, wait):
             if before is None:                    # 松键后房号没了，可能已经切了页面：不转，先重新认画面
                 intent = walker._send(LOOK, '没看到标记，停下重新认')
             else:
-                turn(before, intent.step)
+                if not turn(before, intent.step):
+                    intent = walker._send(LOOK, '没看到标记，停下重新认')
         else:
-            send(intent.step)
+            if intent.step and not send(intent.step):
+                intent = walker._send(LOOK, '没看到标记，停下重新认')
             if intent.action in (TURN, LOOK):
                 wait(.1 if walker.missing and intent.action == LOOK else SETTLE)
         if intent.action == LOOK and moving and not walker.close:       # 跑着跑着跟丢了
