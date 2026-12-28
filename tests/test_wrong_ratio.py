@@ -302,7 +302,7 @@ class LiveSizeTest(StartHarness):
     def look(self, seconds):
         until = self.desktop.now + seconds
         while self.desktop.now < until:
-            self.windows.fix_live_size()
+            self.windows.fix_live_size(self.desktop.preview(), None)
             self.desktop.now += .3
 
     def test_wrong_size_is_corrected_once_it_is_stable(self):
@@ -313,6 +313,18 @@ class LiveSizeTest(StartHarness):
         self.look(3)
         self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
         self.assertEqual(self.told()[1:], [(WRONG, '正在帮你改成 1920×1080…'), ('已改成 1920×1080，继续',)])
+
+    def test_loading_blocks_live_correction_too(self):
+        desktop = self.ready()
+        desktop.size = WUXGA
+        with patch('src.startup_resize.resize_page', new=lambda *_: 'loading'):
+            self.look(10)
+        self.assertEqual(desktop.resizes, [])
+        with patch('src.startup_resize.resize_page', new=lambda *_: 'game'):
+            self.look(2)
+            self.assertEqual(desktop.resizes, [])
+            self.look(3)
+        self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
 
     def test_works_without_pressing_start(self):
         """滑开开关，或重开助手后自己接上：没有走过点「开始」的流程，尺寸不对照样提醒、改好，次数限制也一样。"""
