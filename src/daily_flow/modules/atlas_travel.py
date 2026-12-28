@@ -158,6 +158,8 @@ class Atlas:
 
     def try_direct(self, item):
         """自动选择时，只有已知的不可用状态才允许换下一个。任何点击后异常都上抛。"""
+        if not icons.has_template(db.ROOT, item):
+            return icons.NO_TEMPLATE
         state, point, check = self.icon(item, self.seek(item, self.view()))
         if state not in (icons.OPEN, icons.OTHER) or not point:
             return state
@@ -225,6 +227,8 @@ class Atlas:
         return state, point, check
 
     def travel(self, item):
+        if not icons.has_template(db.ROOT, item):
+            raise RuntimeError(icons.NO_TEMPLATE)
         state, point, check = self.icon(item, self.seek(item, self.view()))
         if state == icons.CLOSED:
             raise RuntimeError('此思维图钉显示为未开启，未点击')

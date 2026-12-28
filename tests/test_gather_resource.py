@@ -7,9 +7,12 @@ import subprocess
 import sys
 import tempfile
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from src.daily_flow.modules import atlas_points, harvest_materials
+import cv2
+import numpy as np
+
+from src.daily_flow.modules import atlas_icons as icons, atlas_points, harvest_materials
 from src.daily_flow.modules.exploration import pack
 from tests.test_explore_map import write_pack
 from tools import gather_resource as resources
@@ -64,6 +67,86 @@ class GatherResourceTests(TestCase):
     def install(self, **kw):
         return resources.install(self.source, self.store, local_only=True, **kw)
 
+    def icon(self, name=icons.PIN):
+        path = self.source / '10_地图与探索' / '图片' / (name + '__aaaa_0.png')
+        picture = np.zeros((64, 64, 4), dtype=np.uint8)
+        cv2.line(picture, (6, 51), (30, 8), (250, 180, 65, 255), 7)
+        cv2.line(picture, (30, 8), (56, 48), (200, 140, 45, 255), 5)
+        cv2.circle(picture, (35, 37), 6, (238, 220, 70, 255), -1)
+        ok, data = cv2.imencode('.png', picture)
+        self.assertTrue(ok)
+        path.write_bytes(data.tobytes())
+        return path, picture
+
+    def test_only_referenced_icon_reaches_actual_recognizer(self):
+        expected, picture = self.icon()
+        unrelated, _ = self.icon('T_Navigation_Unused')
+        result = self.install()
+        self.assertTrue((self.target / expected.relative_to(self.source)).is_file())
+        self.assertFalse((self.target / unrelated.relative_to(self.source)).exists())
+        self.source.rename(self.source.with_name('removed_source'))
+        port = next(iter(atlas_points.selectable(self.target).values()))
+        self.assertEqual((result['ports_with_icon_template'], result['ports_without_icon_template']), (1, 0))
+        self.assertEqual(resources.status(self.store)['ports_with_icon_template'], 1)
+        # Feed an independently composed synthetic screen to the production matcher.
+        frame = np.full((240, 320, 3), 105, dtype=np.uint8)
+        a = picture[..., 3:4].astype(float) / 255
+        frame[88:152, 128:192] = picture[..., :3] * a + 105 * (1-a)
+        state, point = icons.recognize(self.target, frame, port, (160, 120))
+        self.assertEqual(state, icons.OPEN)
+        self.assertLessEqual(max(abs(point[0]-160), abs(point[1]-120)), 2)
+
+    def test_partial_coverage_uses_actual_facility_reference(self):
+        def append(stem, row):
+            path = next(self.source.glob('*/配置表/' + stem + '__*.csv'))
+            with path.open('a', newline='', encoding='utf8') as writer:
+                csv.writer(writer).writerow(row)
+        append('p_functionalnpctable_main', ('facility','region','106',json.dumps(['FVector',705,-567.5,0]),
+                                            '241406002','14'))
+        append('c_functionalnpcinfo', ('14','facility','port-name','9'))
+        append('c_mapicontable', ('9','Fixture.T_Navigation_Fixture_Facility'))
+        self.icon('T_Navigation_Fixture_Facility')
+        absent, _ = self.icon('T_Navigation_NotReferenced')
+        result = self.install()
+        self.assertEqual((result['ports'], result['ports_with_icon_template'], result['ports_without_icon_template']),
+                         (2, 1, 1))
+        self.assertFalse((self.target / absent.relative_to(self.source)).exists())
+        targets = {port['kind']: port for port in atlas_points.selectable(self.target).values()}
+        self.assertTrue(icons.has_template(self.target, targets['facility']))
+        self.assertFalse(icons.has_template(self.target, targets['pin']))
+
+    def test_missing_template_keeps_catalog_but_never_selects_or_drags(self):
+        from src.daily_flow.modules import atlas_travel
+        result = self.install()
+        self.assertTrue(result['catalog_ready'])
+        self.assertEqual((result['ports_with_icon_template'], result['ports_without_icon_template']), (0, 1))
+        self.assertIn('缺少图标', result['icon_hint'])
+        port = next(iter(atlas_points.selectable(self.target).values()))
+        atlas = object.__new__(atlas_travel.Atlas)
+        atlas.view, atlas.seek, atlas.page = Mock(), Mock(), Mock()
+        with patch.object(atlas_points, 'ROOT', self.target):
+            self.assertEqual(atlas.try_direct(port), icons.NO_TEMPLATE)
+            with self.assertRaisesRegex(RuntimeError,'入口图标模板'):
+                atlas.travel(port)
+        atlas.view.assert_not_called()
+        atlas.seek.assert_not_called()
+        self.assertFalse(atlas.page.mock_calls)
+
+    def test_bad_or_ambiguous_requested_template_preserves_previous_install(self):
+        icon, _ = self.icon()
+        self.install()
+        before = icon.read_bytes()
+        installed = self.target / icon.relative_to(self.source)
+        icon.write_bytes(b'not a png')
+        with self.assertRaisesRegex(resources.GatherResourceError, '入口图标'):
+            self.install(replace=True)
+        self.assertEqual(installed.read_bytes(), before)
+        icon.write_bytes(before)
+        icon.with_name(icons.PIN + '__bbbb_1.png').write_bytes(before)
+        with self.assertRaisesRegex(resources.GatherResourceError, '入口图标重复'):
+            self.install(replace=True)
+        self.assertEqual(installed.read_bytes(), before)
+
     def test_cli_reads_installed_catalog_without_original_directory(self):
         (self.source / 'private.txt').write_text('not imported')
         script = Path(__file__).resolve().parents[1] / 'tools' / 'map_resource.py'
@@ -88,12 +171,13 @@ class GatherResourceTests(TestCase):
 
     def test_portable_layout_default_cli_does_not_use_source_checkout(self):
         # 实际发行流程也用包内 python.exe 执行测试，覆盖源码工作目录之外的缺省安装路径。
+        self.icon()
         repo = Path(__file__).resolve().parents[1]
         working = self.store.parents[1]
         files = ('tools/map_resource.py','tools/gather_resource.py','src/__init__.py',
                  'src/daily_flow/__init__.py','src/daily_flow/contracts.py','src/daily.py','src/daily_observation.py',
                  'src/daily_flow/modules/__init__.py','src/daily_flow/modules/atlas_points.py',
-                 'src/daily_flow/modules/harvest_materials.py',
+                 'src/daily_flow/modules/harvest_materials.py','src/daily_flow/modules/atlas_icons.py',
                  *('src/daily_flow/modules/exploration/'+name+'.py'
                    for name in ('__init__','geo','pack','resources','route')))
         for rel in files:
@@ -113,6 +197,7 @@ class GatherResourceTests(TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertTrue(json.loads(result.stdout)['catalog_ready'])
         self.assertFalse(json.loads(result.stdout)['navigation_included'])
+        self.assertEqual(json.loads(result.stdout)['ports_with_icon_template'], 1)
 
     def test_no_authorization_no_copy_and_no_config(self):
         with self.assertRaisesRegex(resources.GatherResourceError, 'local-only'):

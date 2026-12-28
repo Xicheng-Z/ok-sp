@@ -6,7 +6,7 @@ import shutil
 import stat
 import tempfile
 
-from src.daily_flow.modules import atlas_points, harvest_materials
+from src.daily_flow.modules import atlas_icons, atlas_points, harvest_materials
 from src.daily_flow.modules.exploration import pack
 
 CSV_LIMIT = atlas_points.CSV_LIMIT
@@ -73,13 +73,34 @@ def _input_files(root):
     total = sum(_checked_file(root, path, limit) for path, limit in selected)
     if total > TOTAL_LIMIT:
         raise GatherResourceError('invalid', '采集资料超过总大小上限')
-    return loaded, selected
+    # 只选实际可选入口识别所用的精确名称，不复制整个图片目录（也不随包分发）。
+    atlas_points.load_points.cache_clear()
+    ports = atlas_points.selectable(root)
+    names = {atlas_icons.template_name(port) for port in ports.values()} - {None}
+    icons = {}
+    for name in sorted(names):
+        paths = atlas_icons.template_paths(root, name)
+        if len(paths) > 1:
+            raise GatherResourceError('invalid', '传送入口图标重复，无法确定使用哪一个')
+        if paths:
+            path = paths[0]
+            total += _checked_file(root, path, atlas_icons.MAX_BYTES)
+            if total > TOTAL_LIMIT:
+                raise GatherResourceError('invalid', '采集资料超过总大小上限')
+            selected.append((path, atlas_icons.MAX_BYTES))
+            icons[name] = path
+    return loaded, selected, icons
 
 
 def _validate(root):
-    loaded, _ = _input_files(root)
+    loaded, _, icons = _input_files(root)
     # 解码真实待安装文件，读取所有当前消费的采集和传送数据，不把只有地图首部当做有效目录。
     pack.load_ground(loaded)
+    for path in icons.values():
+        try:
+            atlas_icons.decode_template(loaded.root, path)
+        except (ValueError, OSError):
+            raise GatherResourceError('invalid', '传送入口图标损坏，未启用新资料') from None
     try:
         ports = atlas_points.selectable(loaded.root)
         catalog = harvest_materials.breakthrough_materials(loaded.root)
@@ -88,7 +109,11 @@ def _validate(root):
     finally:
         atlas_points.load_points.cache_clear()
         harvest_materials.materials.cache_clear()
-    return {'catalog_ready': True, 'version': loaded.version,
+    ready = sum(atlas_icons.template_name(port) in icons for port in ports.values())
+    return {'ports_with_icon_template': ready, 'ports_without_icon_template': len(ports) - ready,
+            'icon_hint': ('部分或全部传送入口缺少图标模板；仅有坐标不能自动选择入口' if ready < len(ports)
+                          else '已导入入口图标模板；仍须实时复核画面及落点'),
+            'catalog_ready': True, 'version': loaded.version,
             'tile_count': len(loaded.images), 'materials': len(catalog), 'ports': len(ports)}
 
 
@@ -134,7 +159,7 @@ def install(source, store=None, *, replace=False, local_only=False):
             _checked(target, directory=True)
             if not replace:
                 raise GatherResourceError('exists', '已有采集资料；如确需替换，请关闭助手后加 --replace')
-        loaded, files = _input_files(source)
+        loaded, files, _ = _input_files(source)
         installed = target.resolve()
         if loaded.root.is_relative_to(installed) or installed.is_relative_to(loaded.root):
             raise GatherResourceError('unsafe', '源目录与安装资料目录不能包含对方')

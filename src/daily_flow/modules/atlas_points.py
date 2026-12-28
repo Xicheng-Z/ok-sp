@@ -16,8 +16,8 @@ NO_TARGET = '请选择目标地点'
 CSV_LIMIT = 64 * 1024 * 1024
 
 
-def checked_csv(root, path):
-    # 进口后的目录也可能被手动修改，每次重读 CSV 前拒绝链接和越界。
+def checked_file(root, path, limit):
+    # 导入后的本机资源仍只读包内普通文件。
     root, path = Path(root), Path(path)
     relative = path.relative_to(root)
     current = root
@@ -29,9 +29,13 @@ def checked_csv(root, path):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode)
             or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not path.resolve().is_relative_to(root.resolve()) or info.st_size > CSV_LIMIT):
-        raise ValueError('地图表不是包内普通文件或超过大小上限')
+            or not path.resolve().is_relative_to(root.resolve()) or info.st_size > limit):
+        raise ValueError('地图资料不是包内普通文件或超过大小上限')
     return path
+
+
+def checked_csv(root, path):
+    return checked_file(root, path, CSV_LIMIT)
 
 
 def table_path(root, section, stem):

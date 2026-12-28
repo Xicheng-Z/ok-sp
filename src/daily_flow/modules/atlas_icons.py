@@ -2,9 +2,12 @@
 from functools import lru_cache
 from pathlib import Path
 import re
+from struct import unpack
 
 import cv2
 import numpy as np
+
+from src.daily_flow.modules import atlas_points
 
 OPEN = '图钉已开启'
 CLOSED = '图钉未开启'
@@ -14,16 +17,52 @@ PIN = 'T_Navigation_Transmission_Open'
 LOCK = 'T_Navigation_Transmission_Close'
 
 
+MAX_BYTES = 2_000_000
+NO_TEMPLATE = '缺少可用的传送入口图标模板，未选择该入口'
+
+
+def template_name(target):
+    name = PIN if target.get('kind') == 'pin' else target.get('icon')
+    return name if isinstance(name, str) and re.fullmatch(r'T_Navigation_[A-Za-z0-9_]{1,100}', name) else None
+
+
+def template_paths(root, name):
+    if template_name({'icon': name}) is None:
+        return []
+    return list(Path(root).glob('*/图片/' + name + '__*.png'))
+
+
+def decode_template(root, path):
+    data = atlas_points.checked_file(root, path, MAX_BYTES).read_bytes()
+    # 真实识别器仅支持 RGBA 的图标，不把底图或可任意放大的图像算作模板。
+    if len(data) < 33 or data[:16] != bytes.fromhex('89504e470d0a1a0a0000000d49484452'):
+        raise ValueError('传送入口图标不是有效 PNG')
+    w, h = unpack('>II', data[16:24])
+    if not (1 <= w <= 2048 and 1 <= h <= 2048 and max(w,h) <= 16 * min(w,h)):
+        raise ValueError('传送入口图标尺寸不合理')
+    try:
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    except cv2.error as exc:
+        raise ValueError('传送入口图标无法解码') from exc
+    if (image is None or image.shape != (h, w, 4) or image.dtype != np.uint8
+            or not np.any(image[..., 3] > 174)):
+        raise ValueError('传送入口图标无法解码或缺少可见区域')
+    return image
+
+
 @lru_cache(maxsize=96)
 def _picture(root, name):
-    if not re.fullmatch(r'T_Navigation_[A-Za-z0-9_]+', name):
-        return None
-    paths = list(Path(root).glob('*/图片/'+name+'__*.png'))
-    if len(paths) != 1 or paths[0].stat().st_size > 2000000:
-        return None
-    image = cv2.imdecode(np.frombuffer(paths[0].read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
-    if image is not None and image.ndim == 3 and image.shape[2] == 4:
-        return image
+    try:
+        paths = template_paths(root, name)
+        if len(paths) == 1:
+            return decode_template(root, paths[0])
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def has_template(root, target):
+    return _picture(root, template_name(target)) is not None
 
 
 @lru_cache(maxsize=96)
@@ -53,7 +92,7 @@ def shapes(root, name):
 def recognize(root, frame, target, predicted, radius=15):
     """投影位置附近局部匹配，返回状态与图标中心。未确认时绝不回退到盲点。"""
     pin = target['kind'] == 'pin'
-    name = PIN if pin else target.get('icon') or ''
+    name = template_name(target)
     px, py = (round(k) for k in predicted)
     bgr = frame[:, :, :3]
     best, at, tint = .0, None, 0
