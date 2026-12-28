@@ -121,6 +121,22 @@ class Fixture(unittest.TestCase):
         self.journal = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
         self.leases = WindowLeaseManager()
 
+    def isolate_preview(self):
+        from src import log_overlay
+        # 只测待核验入口。日志小窗会启动常驻快捷键线程，自动连接会订阅窗口变化。
+        widget = log_overlay._widget
+        self.addCleanup(lambda: self.assertIs(log_overlay._widget, widget))
+        self.enterContext(patch.object(log_overlay, 'install'))
+        self.enterContext(patch('src.axis_overlay.install'))
+        try:
+            import src.windows as windows
+        except ImportError:
+            from types import ModuleType
+            windows = sys.modules['src.windows'] = ModuleType('src.windows')
+            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.enterContext(patch.object(windows, 'install_game_start', create=True))
+        self.enterContext(patch.object(windows, 'install_auto_connect', create=True))
+
     def write(self, name, payload):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False,
                                                                     indent=2).encode('utf8')
@@ -1754,16 +1770,7 @@ class PendingRecordsOffscreenTests(Fixture):
         # 其他测试可能重新导入过 src.overview：始终使用 preview 实际引用的那份模块。
         used = preview.attach_pending_entry.__globals__
         real = used['list_pending_records']
-        # on_show_main_window 还会按需导入 src.windows（#87 启动游戏与 WGC 自动连接），它在模块顶层导入
-        # win32process 等 Windows 专用库。只有在本机导入不了时才换成空壳，Windows 上照常走真实模块。
-        try:
-            import src.windows  # noqa: F401
-        except ImportError:
-            stub = ModuleType('src.windows')
-            stub.install_game_start = lambda app: None
-            stub.install_auto_connect = lambda: None
-            sys.modules['src.windows'] = stub  # 只放这一项，结束时只移走它，不动测试期间导入的其他模块
-            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.isolate_preview()
         with patch.dict(used, {'list_pending_records': lambda journal=None: real(journal or self.journal)}):
             window = QWidget()
             self.addCleanup(window.deleteLater)
@@ -3106,14 +3113,7 @@ class RecoveryOffscreenTests(Fixture):
                 sys.modules.pop('src.preview', None)
                 from src import preview
             sys.modules.pop('src.preview', None)
-        try:
-            import src.windows  # noqa: F401
-        except ImportError:
-            stub = ModuleType('src.windows')
-            stub.install_game_start = lambda app: None
-            stub.install_auto_connect = lambda: None
-            sys.modules['src.windows'] = stub
-            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        self.isolate_preview()
         from ok.core.events import communicate
         used = preview.attach_pending_entry.__globals__
         real = _journal_module.list_pending_records

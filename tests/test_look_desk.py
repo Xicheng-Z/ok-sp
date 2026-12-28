@@ -26,6 +26,7 @@ class DeskTests(unittest.TestCase):
         from PySide6.QtGui import QPainter
         from PySide6.QtWidgets import QWidget
         from ok import og
+        from ok.core.events import communicate
         from ok.ui.qt.kit import theme
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -72,6 +73,8 @@ class DeskTests(unittest.TestCase):
         self.addCleanup(self.win.hide)
         self.win.resize(1060, 720)
         self.page = TasksPage(self.win)
+        self.addCleanup(self.assertNotIn, self.page._on_task_event, communicate.task._subscribers)
+        self.addCleanup(self.page.dispose)
         self.page.setGeometry(self.win.rect())
         self.desk = self.page.desk
         self.win.show()

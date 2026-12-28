@@ -212,12 +212,46 @@ def fake_manager(config):
     return dm
 
 
+def local_clock():
+    clock = SimpleNamespace(**vars(rt.time))
+    clock.sleep = Mock(return_value=None)
+    return patch.object(rt, "time", clock)
+
+
 @unittest.skipIf(sys.platform != "win32", "Windows child-session runtime")
 class ChildSessionRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
-        self.addCleanup(patch.stopall)
+        self.enterContext(local_clock())
         self.addCleanup(rt.INTERRUPTIONS.clear)
+
+    def save_hooks(self, owner, *names):
+        for name in names:
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+
+    def save_host_hooks(self):
+        from ok.child_session import host, protocol
+        from ok.device import DeviceManager
+        from ok.ui.qt.child_session import child_session_tab
+        self.save_hooks(rt, "_INSTALLED")
+        self.save_hooks(host, "agent_script")
+        self.save_hooks(protocol, "state_dir")
+        self.save_hooks(DeviceManager, "ChildSessionInteraction")
+        self.save_hooks(child_session_tab, "ChildSessionTab")
+
+    def save_agent_hooks(self):
+        from ok.child_session import agent_input, agent_server, host, protocol
+        from src import child_session_agent
+        # 启动保护测试需要框架原来的构造函数，清理完成后再核对。
+        original = agent_server.Agent.__init__
+        self.addCleanup(lambda: self.assertIs(agent_server.Agent.__init__, original))
+        self.save_hooks(child_session_agent, "_PATCHED")
+        self.save_hooks(host, "agent_script")
+        self.save_hooks(protocol, "state_dir")
+        self.save_hooks(agent_server, "_relaunch_elevated")
+        self.save_hooks(agent_server.GameWindow, "_matches")
+        self.save_hooks(agent_server.Agent, "__init__", "frame", "serve", "handle", "restart")
+        self.save_hooks(agent_input.Input, "_front", "click", "send_key", "key_down", "key_up",
+                        "mouse_down", "mouse_up", "move_relative")
 
     def test_opt_in_config_and_default_unchanged(self):
         self.assertNotIn("child_session", build_config("test.exe"))
@@ -978,6 +1012,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_auto_start_game_once_after_ready_child_session_and_skip_other_states(self):
         import threading as _threading
+        self.save_host_hooks()
         rt.install()
         spawned = []
         class FakeThread:
@@ -1089,6 +1124,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(emitted, [])
 
     def test_child_session_startup_is_manual_not_automatic(self):
+        self.save_host_hooks()
         rt.install()
         from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
         # app launch / periodic refresh: never auto sign in a child session.
@@ -1312,6 +1348,13 @@ class ChildSessionRuntimeTests(unittest.TestCase):
 
     def test_create_app_does_not_require_host_game_window_in_child_mode(self):
         import importlib
+        from ok.util import win32_window
+        self.save_host_hooks()
+        self.save_hooks(win32_window, "get_exe_by_hwnd")
+        # 保留子会话安装流程，不让其他页面和识别设置改动框架。
+        for name in ("task_settings.install", "task_settings.install_advanced", "template_scale.install",
+                     "ocr_button.install", "log_export.install"):
+            self.enterContext(patch("src." + name))
         main = importlib.import_module("main")
         seen = {}
         class App:
@@ -1374,6 +1417,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         from ok.child_session import host
         from ok.device.capture_methods.child_session import ChildSessionCaptureMethod, ChildSessionWindow
         from ok.device import DeviceManager as dm_module
+        self.save_host_hooks()
         rt.install()
         self.assertTrue(host.agent_script().endswith("child_session_agent.py"))
         self.assertIs(dm_module.ChildSessionInteraction, rt.ChildSessionAdapter)
@@ -1398,6 +1442,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertIsNone(capture.get_frame_for_probe(.04))
         from src import child_session_agent as agent_wrapper
         from ok.child_session import agent_input, agent_server
+        self.save_agent_hooks()
         agent_wrapper._install()
         self.assertEqual(agent_input.Input.click.__name__, "safe_click")
         self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
@@ -1420,6 +1465,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
     def test_agent_wrapper_routes_launcher_commands_without_moving_cursor_for_info(self):
         from src import child_session_agent as aw
         from ok.child_session import agent_server
+        self.save_agent_hooks()
         aw._install()
         calls = []
         def fake_control(invoke=False):
@@ -1476,8 +1522,7 @@ class ChildInputPointerTests(unittest.TestCase):
     """输入驱动只经过替身 agent，不依赖 Windows，在 Linux 上同样运行。"""
 
     def setUp(self):
-        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
-        self.addCleanup(patch.stopall)
+        self.enterContext(local_clock())
         self.addCleanup(rt.INTERRUPTIONS.clear)
 
     def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
