@@ -46,6 +46,18 @@ class BattleModeTest(unittest.TestCase):
             self.assertIsNone(classify(hit, simple=lambda: True), key)
             seen.add(key)
 
+    def test_extra_e_key_only_replaces_a_missed_key(self):
+        seen = {'settings_simple_hud', 'combat_shift'}
+        hit = lambda name, *args: name in seen
+        self.assertIsNone(classify(hit))
+        self.assertEqual(classify(hit, e_key=lambda: True), ('in_combat', None))
+        for missing in tuple(seen):
+            seen.remove(missing)
+            self.assertIsNone(classify(hit, e_key=lambda: True), missing)
+            seen.add(missing)
+        seen.add('combat_e_key')
+        self.assertEqual(classify(hit, e_key=self.fail), ('in_combat', None))
+
     def simulate(self,path,**options):
         actions = []
         screens = iter((p,None) for p in path)

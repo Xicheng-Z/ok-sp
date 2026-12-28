@@ -59,6 +59,98 @@ class HotelCardsTests(unittest.TestCase):
                 self.assertEqual(self.action(self.screen(kind, True), kind, 'F确认'),
                                  ('确认' + kind, (1610, 1008)))
 
+    def test_normal_title_keeps_the_paper_limit(self):
+        frame = self.screen('礼宾卡')
+        for white in ((231, 250, 255), (225, 244, 248), (235, 245, 246), (244, 253, 254)):
+            with self.subTest(white=white):
+                frame[55:75, 130:143] = white
+                np.testing.assert_array_equal(hotel_special.choice_scale(frame), (1, 1, 1))
+                frame[501:576, 857:1067] = 164
+                self.assertIsNone(self.action(frame, '礼宾卡'))
+                frame[501:576, 857:1067] = 165
+                self.assertIsNone(self.action(frame, '礼宾卡'))
+                frame[501:576, 857:1067] = 166
+                self.assertEqual(self.action(frame, '礼宾卡'), ('选择礼宾卡', (960, 512)))
+
+    def test_dimming_red_keeps_the_blue_limit_on_paper(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = (231, 250, 255)
+        frame[501:576, 857:1067] = (150, 200, 200)
+        frame[:, :, 2] = frame[:, :, 2] * .85
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+        frame[501:576, 857:1067] = (165, 200, 150)
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+        frame[501:576, 857:1067] = (166, 200, 150)
+        self.assertEqual(self.action(frame, '礼宾卡'), ('选择礼宾卡', (960, 512)))
+
+    def test_separate_coloured_patches_are_not_white_title_text(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = (185, 0, 0)
+        frame[55:75, 150:163] = (0, 200, 204)
+        frame[501:576, 857:1067] = 150
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+
+    def test_dimming_red_cannot_make_a_faint_key_pass(self):
+        frame = self.screen('催化剂')
+        frame[55:75, 130:143] = (231, 250, 216)
+        frame[780:797, 501:511] = (110, 192, 163)
+        self.words.return_value = ('催化剂选择',)
+        self.assertIsNone(hotel_cards.picking(frame, self.task))
+        self.assertIsNone(self.action(frame))
+
+    def test_dimming_red_keeps_white_and_blue_edge_limits(self):
+        frame = self.screen('礼宾卡', True)
+        frame[55:75, 130:143] = (231, 250, 216)
+        frame[270:403, 796:800] = (200, 230, 200)
+        self.assertIsNone(self.action(frame, '礼宾卡', 'F确认'))
+        frame[270:403, 796:800] = (170, 230, 140)
+        self.assertIsNone(hotel_cards.cards_action(frame, self.task, selected_x=960))
+        frame[270:403, 796:800] = (181, 230, 140)
+        self.assertEqual(hotel_cards.cards_action(frame, self.task, selected_x=960),
+                         ('确认礼宾卡', hotel_special.CHOICE_CONFIRM))
+
+    def test_dim_title_uses_each_channels_own_white(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = (185, 200, 204)
+        np.testing.assert_allclose(hotel_special.choice_scale(frame), (185/231, .8, .8))
+
+    def test_dim_cards_use_title_brightness_but_still_need_all_three_keys_and_descriptions(self):
+        for kind in ('礼宾卡', '催化剂'):
+            with self.subTest(kind):
+                frame = self.screen(kind)
+                frame[55:75, 130:143] = 245
+                frame[frame == 192] = 166
+                frame = (frame * .7).astype(np.uint8)
+                self.assertEqual(self.action(frame, kind), ('选择' + kind, (960, 512)))
+                self.words.return_value = (kind + '选择',)
+                self.assertEqual(hotel_cards.picking(frame, self.task), kind)
+                frame[774:804, 482:530] = 22
+                self.assertIsNone(hotel_cards.picking(frame, self.task))
+                self.assertIsNone(self.action(frame, kind))
+                frame[780:797, 501:511] = 116
+                frame[501:576, 857:1067] = 90
+                self.assertIsNone(self.action(frame, kind))
+
+    def test_usable_keys_keep_their_glow_when_paper_is_dim(self):
+        frame = self.screen('礼宾卡')
+        frame[55:75, 130:143] = 245
+        frame = (frame * .75).astype(np.uint8)
+        frame[774:780, 938:986] = 115
+        self.assertEqual(self.action(frame, '礼宾卡'), ('选择礼宾卡', (960, 512)))
+        self.words.return_value = ('礼宾卡选择',)
+        self.assertEqual(hotel_cards.picking(frame, self.task), '礼宾卡')
+        frame[55:75, 130:143] = 255  # 只有纸面暗时不能补亮
+        self.assertIsNone(self.action(frame, '礼宾卡'))
+
+    def test_dim_selected_edges_still_have_to_agree(self):
+        for kind in ('礼宾卡', '催化剂'):
+            frame = self.screen(kind, True)
+            frame[55:75, 130:143] = 245
+            frame[:910] = (frame[:910] * .7).astype(np.uint8)
+            self.assertEqual(self.action(frame, kind, 'F确认'), ('确认' + kind, (1610, 1008)))
+            frame[270:403, 335:340] = 163
+            self.assertIsNone(self.action(frame, kind, 'F确认'))
+
     def test_cursor_after_confirmation_leaves_next_gray_button_readable(self):
         frame = self.screen('催化剂', True)
         _, (x, y) = self.action(frame, '催化剂', 'F确认')
@@ -247,10 +339,16 @@ class HotelCardsTests(unittest.TestCase):
             active='cinderella', members=('cinderella', 'tinsley', 'cynthia-ii', 'firtho'), complete=True)
         names = ('云母铀', '南红石', '发烟硫')
         self.assertEqual(policy.candidates('催化剂', names, '输出优先'), (0, 2))
-        # 南红石全局评分更高，但不在输出策略候选内。组内应该选右侧发烟硫。
+        team = self.task._hotel_team
+        self.assertEqual(hotel_cards.choose_card_index('催化剂', names, team).matched_name, '发烟硫')
         with patch.object(hotel_cards, 'card_names', return_value=names):
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (1416, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 1416, '发烟硫'))
+            # 手动偏好协战后，南红石分更高，但不在输出策略候选内，仍选发烟硫。
+            self.task._hotel_preferred_tags = ('协战',)
+            choice = hotel_cards.choose_card_index('催化剂', names, team, preferred_tags=self.task._hotel_preferred_tags)
+            self.assertEqual(choice.matched_name, '南红石')
+            self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (1416, 512)))
             self.task.config[policy.WISHLIST] = '云母铀'
             self.assertEqual(self.action(self.screen('催化剂')), ('选择催化剂', (506, 512)))
             self.assertEqual(self.task._hotel_last_choice, ('催化剂', 506, '云母铀'))

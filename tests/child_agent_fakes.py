@@ -7,6 +7,7 @@ import json
 import threading
 
 from src import child_session_runtime as rt
+from src.child_session_agent import _VK_LIST
 
 GAME_HWND = 101
 INPUTS = ('click', 'send_key', 'key_down', 'mouse_down', 'move', 'move_relative', 'scroll', 'swipe', 'input_text')
@@ -82,6 +83,7 @@ class FakeAgentClient(WireClient):
             'game_class': rt.GAME_CLASS, 'game_pid': 88, 'game_exe': rt.GAME_EXE, 'game_age': 1000,
             'cursor_client': [500, 400], 'cursor_inside': True, 'cursor_on_game': True,
             'point_clear': True, 'cursor_at_point': True, 'down': [], 'safety_stop': False,
+            'watched': list(_VK_LIST),
         }
 
     def names(self):

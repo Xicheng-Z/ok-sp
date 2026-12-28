@@ -2,7 +2,9 @@
 from src.daily_flow.modules import hotel_policy
 from src.daily_flow.modules.hotel_catalog import exact_item
 from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.modules.hotel_special import CHOICE_CONFIRM, ROOM_TITLE, choice_button
+from src.daily_flow.modules.hotel_special import (
+    CHOICE_CONFIRM, ROOM_TITLE, choice_button, choice_key, choice_light, choice_scale,
+)
 from src.daily_flow.modules.hotel_strategy import CFG_SMART_CARDS, choose_card_index, remember_selection
 
 CARD_CENTERS = ((506, 512), (960, 512), (1416, 512))
@@ -15,8 +17,9 @@ def picking(frame, task):
     """三选一页是哪一类牌，不是就返回 None。1、2、3 键帽都在才去读标题，别的画面几乎不花时间。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not hasattr(frame, '__array_interface__'):
         return None
+    scale = choice_scale(frame)
     for x in CENTERS:
-        key = frame[774:804, x-24:x+24, :3].min(axis=2)
+        key = choice_key(frame, x, scale)
         if not 55 <= (key > 120).sum() <= 340 or (key < 75).mean() < .20:
             return None
     title = ''.join(_read(frame, task, *ROOM_TITLE))
@@ -55,13 +58,11 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
             or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
         return None
 
-    def light(x, y, r, b):
-        return frame[y:b, x:r, :3].min(axis=2)
-
     # 两种页面的槽位略有横向差异。先核对 1、2、3 键帽都在，排除确认后的单卡动画。
     centers = NAME_X
+    scale = choice_scale(frame)
     for x in centers:
-        key = light(x-24, 774, x+24, 804)
+        key = choice_key(frame, x, scale)
         # 选中后的流光会照亮键帽外侧，核对键帽内部的暗底和数字。
         inner = key[6:24,12:36]
         if (not 55 <= (key > 120).sum() <= 340
@@ -75,7 +76,7 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     kind = title[2:]
     for x in centers:
         # 礼宾卡说明是浅色纸面，催化剂说明是蓝底亮字，三列应与标题一致。
-        ratio = (light(x-105, 501, x+105, 576) > 165).mean()
+        ratio = (choice_light(frame[501:576, x-105:x+105, :3], scale) > 165).mean()
         if kind == '礼宾卡' and ratio < .58:
             return None
         if kind == '催化剂' and not .015 < ratio < .40:
@@ -100,11 +101,12 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         target_idx = CLICK_X.index(selected_x)
     elif mode in hotel_policy.OPTIONS[:2] and smart is not False:
         names = card_names(frame, task, kind)
-        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
-                                        track=cfg.get(hotel_policy.TRACK, '通用'))
-        target_idx = slots[0]
         active_team = team if team is not None else getattr(task, '_hotel_team', None)
         use_smart = smart if smart is not None else cfg.get(CFG_SMART_CARDS, active_team is not None)
+        slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
+                                        track=cfg.get(hotel_policy.TRACK, '通用'),
+                                        lead=getattr(active_team, 'active', None) if use_smart else None)
+        target_idx = slots[0]
         if use_smart and len(slots) > 1:
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
             picked = picked_tags or getattr(task, '_hotel_picked_tags', ())
@@ -118,7 +120,7 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     # 蓝/银色礼宾卡选中光边偏蓝白（min 通道较低但 b/g 通道高亮），兼容两种配色。
     raw_edges = [frame[270:403, x:r, :3] for x, r in (
         (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1560, 1606))]
-    edges = [raw.min(axis=2) for raw in raw_edges]
+    edges = [choice_light(raw, scale) for raw in raw_edges]
     if kind == '礼宾卡':
         white = [edge > 220 for edge in edges]
         bright = [mask.any(axis=1).sum() for mask in white]
@@ -128,7 +130,7 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
             # 若目标卡是蓝/银色卡且其它卡无明确白光冲突，用蓝白通道复核选中态，避免因配色卡死。
             other_white = [conflict[i] for i in range(6) if i // 2 != target_idx]
             if max(other_white) <= dark_limit:
-                b_lit = [((raw[:, :, 0] > 180) & (raw[:, :, 1] > 180)).any(axis=1).sum()
+                b_lit = [(choice_light(raw[:, :, :2], scale[:2]) > 180).any(axis=1).sum()
                          for raw in raw_edges[target_idx*2:target_idx*2+2]]
                 if min(b_lit) >= 10 and max(b_lit) >= 35:
                     bright[target_idx*2], bright[target_idx*2+1] = lit_limit + 1, lit_limit + 1

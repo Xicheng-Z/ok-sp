@@ -1,9 +1,9 @@
 """历练开战前的有界返回。只取消图钉提示或退出已确认的页面。"""
-from time import monotonic
+from src.daily_flow.reconnect import monotonic
 from src.resolution import supported_size
 
 from src.daily_flow.key_runtime import check_key_runtime
-from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_nav, training_run, training_targets
 from src.daily_flow.template_match import Feature, unique_hit
 
@@ -104,7 +104,7 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
 
     def sample():
         guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard)
         if frame.shape[:2] != (1080, 1920):
             raise RuntimeError('历练返回时画面尺寸变化')
 

@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.journal import PendingOperationError
@@ -26,9 +27,12 @@ class JoinTests(opens.Scene):
     def setUp(self):
         super().setUp()
         watches.WatchCase.setUp(self)
+        self.enterContext(mock.patch.object(chest_view, 'Watch', watches.start))  # 仍是真实的 Watch，同样的第一张只算一次
 
     def run_once(self, after, before=(({}, ASK),), *, boxes=(TARGET, OTHER), target=0, alone=True, free=True,
-                 page=lambda frame: co.WORLD, cost=.1, target_id='box-1'):
+                 page=lambda frame: co.WORLD, cost=.5, target_id='box-1'):
+        # cost 是每张画面用掉的秒数。取 .5 只是少看几张一样的；要数时间的用例自己给。
+        self.grain = watches.np.random.default_rng(9)  # 噪点从头开始，第一张就和别的用例相同
         steps, clock = {False: list(before), True: list(after)}, [100.]
         self.keyboard, self.sent, self.done = opens.Keyboard(), False, set()
         executor, reader = NS(_last_frame_time=1.), Task()
@@ -95,10 +99,10 @@ class JoinTests(opens.Scene):
     def test_second_list_is_not_the_first(self):
         # 第一份 3 秒内出现又没了，另一份到 3 秒后才出现。
         gone = {'gone': (TARGET,)}
-        self.assertEqual(self.unknown([(gone, LIST)] + [(gone, ())] * 13 + [(gone, LIST)]).reward, co.UNKNOWN)
+        self.assertEqual(self.unknown([(gone, LIST)] + [(gone, ())] * 13 + [(gone, LIST)], cost=.1).reward, co.UNKNOWN)
         # 中间只是没读准，不算没有；都在 3 秒内也行。
         torn = (word('编号甲', 1674, 408),)
-        self.candidate([(gone, LIST)] + [(gone, torn)] * 13 + [(gone, LIST)])
+        self.candidate([(gone, LIST)] + [(gone, torn)] * 13 + [(gone, LIST)], cost=.1)
         self.candidate([(gone, LIST), (gone, ()), (gone, LIST)])
 
     def test_each_missing_proof_leaves_the_result_unknown(self):
@@ -146,10 +150,10 @@ class JoinTests(opens.Scene):
 
     def test_list_must_appear_soon_after_the_press(self):
         gone = {'gone': (TARGET,)}
-        self.candidate([(gone, ())] * 10 + [(gone, LIST)])  # 约 2.7 秒
+        self.candidate([(gone, ())] * 10 + [(gone, LIST)], cost=.1)  # 约 2.7 秒
         # 识别很慢时，第一次看到在 3 秒内就算，第二次可以晚一点。
         self.candidate([(gone, ())] * 2 + [(gone, LIST)], cost=.75)
-        self.assertEqual(self.unknown([(gone, ())] * 14 + [(gone, LIST)]).reward, co.UNKNOWN)  # 约 3.7 秒：不是这次的
+        self.assertEqual(self.unknown([(gone, ())] * 14 + [(gone, LIST)], cost=.1).reward, co.UNKNOWN)  # 约 3.7 秒：不是这次的
 
     def test_list_already_there_blocks_the_press(self):
         self.untouched([({}, ())], before=[({}, (*ASK, *LIST))])
@@ -200,6 +204,7 @@ class EyesTests(opens.Scene):
 
     def test_what_is_reported_and_what_stays_unknown(self):
         reader = Task(*ASK)
+        self.enterContext(mock.patch.object(chest_view, 'Watch', watches.start))
         eyes = Eyes(NS(ocr=reader.ocr), (TARGET, OTHER), 0, page=lambda frame: co.WORLD)
         state = co.State
         for shown, words, states in (({}, ASK, (state.UNOPENED, state.UNKNOWN)), ({}, ASK, (state.UNOPENED, state.UNKNOWN)),

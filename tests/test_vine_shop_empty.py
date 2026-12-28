@@ -65,6 +65,9 @@ class EmptySlotTests(unittest.TestCase):
         self.assertFalse(vine_shop._extra_offers(frame, task, hit, 2))
         offer, = vine_shop._extra_offers(frame, task, hit, 3)
         self.assertEqual((offer.name, offer.point), ('烟熏拉格', (894, 475)))
+        self.assertTrue(vine_shop._lit(frame, offer.point))
+        frame[450:500, 851:938] //= 2
+        self.assertFalse(vine_shop._lit(frame, offer.point))
         frame[450:500, 851:938] = 0
         self.assertIsNone(vine_shop._shelf(frame, task, hit))
         frame[15:104, 279:355] = 0

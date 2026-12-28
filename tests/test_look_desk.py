@@ -26,6 +26,7 @@ class DeskTests(unittest.TestCase):
         from PySide6.QtGui import QPainter
         from PySide6.QtWidgets import QWidget
         from ok import og
+        from ok.core.events import communicate
         from ok.ui.qt.kit import theme
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -72,6 +73,8 @@ class DeskTests(unittest.TestCase):
         self.addCleanup(self.win.hide)
         self.win.resize(1060, 720)
         self.page = TasksPage(self.win)
+        self.addCleanup(self.assertNotIn, self.page._on_task_event, communicate.task._subscribers)
+        self.addCleanup(self.page.dispose)
         self.page.setGeometry(self.win.rect())
         self.desk = self.page.desk
         self.win.show()
@@ -188,7 +191,7 @@ class DeskTests(unittest.TestCase):
                     keys = [f.key for f in self.desk.cards.body.fields]
                     self.assertTrue(keys)
                     self.assertLessEqual(set(keys), {*task.config, *task.config_type})
-                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask'))
+                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask', 'GatherTask'))
 
     def test_weekly_review_page_shows_its_own_settings(self):
         from src.daily_flow import consumption_plan as cp
@@ -225,6 +228,36 @@ class DeskTests(unittest.TestCase):
         mail = next(t for t in board.tiles if t.key == '邮件')
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
+
+    def test_daily_hotel_lead_is_the_same_setting(self):
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
+        for keys in (tile.keys, tile.every):
+            self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+        board.open(tile)
+        field = next(f for f in self.desk.sheet.fields if f.key == '主 C')
+        field.control.picked.emit(field.choices.index('侦探'))
+        self.assertEqual(self.hotel.config['主 C'], '侦探')
+        self.desk.close_sheet(True)
+        self.pick(self.hotel)
+        clock.settle()
+        keys = [f.key for f in self.desk.cards.body.fields]
+        self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+
+    def test_daily_training_goal_in_quick_and_full_settings(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.look import desk
+        self.daily.config['自动历练'] = True
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        self.assertIn('按培养目标', tile.words())
+        self.assertIs(self.daily.config[cp.ONLY], True)
+        for keys in (tile.keys, tile.every):
+            self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
+            self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.daily.config[cp.GOAL] = False
+        for keys in (tile.keys, tile.every):
+            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
+        self.assertIs(self.daily.config[cp.ALLOW], False)
 
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):
         d = self.desk

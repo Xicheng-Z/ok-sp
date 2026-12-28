@@ -43,7 +43,9 @@ class PerkTests(RunCase):
         self.frames = 0
         for module in (hotel_entry, hotel_free, perks):
             self.enterContext(patch.object(module, '_text', self.text))
-        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', lambda boss: NS(step=lambda *a: {'page': ''})))
+        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', lambda boss: NS(clock=False, step=lambda *a: {'page': ''})))
+        self.home = self.enterContext(patch.object(hotel.go_home.HomeRun, 'run'))
+        self.mode_check = self.enterContext(patch.object(hotel.battle_mode, 'ensure_simple'))
         self.enterContext(patch.object(hotel.hotel_roster, 'roster_action', lambda *a, **kw: None))
         self.enterContext(patch.object(hotel, 'CharacterRecognizer', lambda: None))
         self.enterContext(patch.object(hotel.hotel_special, 'summary_exit',
@@ -170,6 +172,8 @@ class PerkTests(RunCase):
 
     def test_single_and_next_round(self):
         self.play(2)
+        self.home.assert_called_once()
+        self.mode_check.assert_called_once()
         self.assertEqual(self.actions, [perks.ENTRY, perks.CENTER, perks.ACTIVATE, perks.CLOSE, LEVEL, EXIT]*2)
         self.assertIn('会员特权：点了逾期清算（暴击伤害提升10%），还剩 45 个印章', self.task.logs)
         self.assertEqual(list_pending_records(self.journal), [])

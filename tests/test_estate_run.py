@@ -436,6 +436,17 @@ class EstateRunTests(unittest.TestCase):
                 self.assertIsNone(self.runflow.pending)
                 self.assertIn('两栏余额增量', self.runflow.report())
 
+    def test_missing_zero_uses_real_elapsed_time_after_reconnect(self):
+        paid = self._income_with_missed_zero()
+        # 重连期间任务时限暂停，收益和冷却仍按实时时钟走。
+        self.assertIsNone(self.runflow.tick(paid, 1.5, real_now=2.93))
+        later = replace(paid, amount=(2, 0), cooldown=298)
+        self.assertIsNone(self.runflow.tick(later, 1.7, real_now=4.58))
+        self.assertEqual(self.runflow.tick(replace(later, amount=(3, 0), cooldown=297),
+                                           1.9, real_now=5.36), ESC)
+        self.assertIsNone(self.runflow.pending)
+        self.assertIn('两栏余额增量', self.runflow.report())
+
     def test_missing_right_zero_also_needs_both_balance_increases(self):
         paid = replace(self._income_with_missed_zero(), amount=(0, None), balance=(11200, 20400))
         self.assertIsNone(self.runflow.tick(paid, self.time + 1.6))

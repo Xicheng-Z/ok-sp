@@ -34,6 +34,22 @@ def offer(name, owned=0, capacity=6):
 
 
 class KnowerTests(unittest.TestCase):
+    def test_sale_compares_effect_without_rarity_or_growth_numbers(self):
+        from src.daily_flow.modules.vine_sale import same_description
+        cards = [dict(name=n, description=text) for n, text in market.EFFECTS.items()]
+        for rarity in ('普通', '罕见', '稀有', '至高'):
+            for card in cards:
+                name = card['name']
+                with self.subTest(rarity=rarity, name=name):
+                    stored = dict(card, description=rarity+card['description'])
+                    rivals = [k for k in cards if k is not card]
+                    text = CARDS[name][0].replace('当前可信度+', '当前可信度+12').replace('x2', '×2')
+                    self.assertTrue(same_description(text, stored, [stored, *rivals]))
+                    self.assertTrue(same_description(rarity+text, stored, [stored, *rivals]))
+                    for other in rivals:
+                        self.assertFalse(same_description(other['description'], stored, [stored, *rivals]))
+                        self.assertFalse(same_description(rarity+other['description'], stored, [stored, *rivals]))
+
     def test_hand_scores_in_all_modes(self):
         # 传闻和可信度分别手算，未参与计分的牌不触发奇巧。
         for names, cards, blue, red in (

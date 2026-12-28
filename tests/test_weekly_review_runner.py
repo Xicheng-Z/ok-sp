@@ -44,7 +44,7 @@ class _FakeGameCase(TestCase):
                                     stage='三阶',
                                     f2_works=True, mode='all',
                                     f_works=True, prompt=False, prompt_at=1.6, walked=0.0,
-                                    energy=106, cost=60, claim_closes=True, claim_clicks=0,
+                                    energy=106, cap=240, cost=60, claim_closes=True, claim_clicks=0,
                                     result_visible=True, result_confirms=True, result_clicks=0,
                                     result_returns_detail=True, claim_return_esc_works=True,
                                     diag_text='', glow=(960, 300), roof=None, turn_reveals=False,
@@ -183,7 +183,7 @@ class _FakeGameCase(TestCase):
             self.game.glow = (960, 300)
         return 'turned'
 
-    def _weekly_scan_for_glow(self, guard, observe, *, max_units=18000):
+    def _weekly_scan_for_glow(self, guard, observe, *, max_units=18000, progress=None):
         guard()
         self.native.calls.append(('continuous_scan', max_units))
         if ('look_up',) in self.native.calls:
@@ -218,7 +218,7 @@ class _FakeGameCase(TestCase):
         if state == 'world' and tuple(region) == runner.WORLD_ENERGY_REGION:
             if self.game.energy is None:
                 return []
-            return [SimpleNamespace(text=f'{self.game.energy}/240', x=.90, y=.055)]
+            return [SimpleNamespace(text=f'{self.game.energy}/{self.game.cap}', x=.90, y=.055)]
         if state == 'todo' and tuple(region) == runner.CATEGORY_REGION:
             return self._words('重案回顾')
         if state == 'cards' and tuple(region) == runner.CARDS_REGION:
@@ -251,7 +251,7 @@ class _FakeGameCase(TestCase):
             if tuple(region) == runner.PANEL_ENERGY_REGION:
                 if self.game.energy is None:
                     return []
-                return [SimpleNamespace(text=f'{self.game.energy}/240', x=.93, y=.055)]
+                return [SimpleNamespace(text=f'{self.game.energy}/{self.game.cap}', x=.93, y=.055)]
         if state == 'claimed':
             if (tuple(region) == runner.CLAIM_RESULT_TITLE_REGION
                     and self.game.result_visible):
@@ -1326,7 +1326,23 @@ class WeeklySharedBudgetTests(_FakeGameCase):
 
 
 
-    def _run_with_world_energy_after_claim(self, observed):
+    def test_panel_records_the_real_cap_and_confirms_overflow_energy(self):
+        self.game.energy, self.game.cap = 420, 350
+        with patch.object(self.journal, 'begin', wraps=self.journal.begin) as begin:
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.shared.balance, 360)
+        self.assertIn('420/350', begin.call_args.args[0].expected_effect)
+
+    def test_same_deduction_with_changed_cap_stays_pending(self):
+        self.game.energy = 106
+        result = self._run_with_world_energy_after_claim(46, cap=350)
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.game.claim_clicks, 1)
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.shared.spent, 0)
+
+    def _run_with_world_energy_after_claim(self, observed, cap=240):
         """领奖后从大世界右上角读到的精力；None 表示这一帧读不到。"""
         original_read = self._read
 
@@ -1335,7 +1351,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                     and self.game.claim_clicks >= 1):
                 if observed is None:
                     return []
-                return [SimpleNamespace(text=f'{observed}/240', x=.90, y=.055)]
+                return [SimpleNamespace(text=f'{observed}/{cap}', x=.90, y=.055)]
             return original_read(task, frame, region)
 
         with patch.object(runner, '_read', side_effect=fake_read):

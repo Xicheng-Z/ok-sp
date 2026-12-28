@@ -17,6 +17,7 @@ from src.daily_flow import extras, failure, reward_budget, stop_outcome
 from src.daily_flow.contracts import ActionPlan, ModuleResult, ModuleStatus
 from src.daily_flow.daily_resume import CheckpointStore
 from src.daily_flow.failure import redact
+from src.daily_flow.idle_balance import Balance
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward, vine, vine_reward
 from src.daily_flow.report import DailyReport
@@ -117,9 +118,9 @@ class Cafe:
 
     def reward(self, frame, task, hit, *, why=None):
         if self.page == 'ready' and not self.unread:
-            return coffee_reward.Reward('ready', self.balance, self.price, CLAIM, 0)
+            return coffee_reward.Reward('ready', self.balance, 300, self.price, CLAIM, 0)
         if self.page == 'paid':
-            return coffee_reward.Reward('paid', self.balance, 0, None, self.price*1000)
+            return coffee_reward.Reward('paid', self.balance, 300, 0, None, self.price*1000)
         if why is not None:
             why.append('领取价格')
 
@@ -192,14 +193,15 @@ class DailyHandoffTests(unittest.TestCase):
                 patch.object(coffee.Player, 'step', lambda player, *a: cafe.step(player, *a)), \
                 patch.object(coffee_business, 'business', lambda *a: {}), patch.object(coffee_business, 'end_step', cafe.end), \
                 patch.object(coffee_reward, '_layout', cafe.layout), patch.object(coffee_reward, 'read_reward', cafe.reward), \
-                patch.object(coffee_reward, 'balance', lambda *a: cafe.balance), \
+                patch.object(coffee_reward, 'balance', lambda *a: Balance(cafe.balance, 300)), \
                 patch.object(coffee_idle, 'read_region_words', lambda *a: ('跳过并退出',)), \
+                patch.object(coffee_idle, '_income', lambda *_: cafe.cups // 4 * 200), \
                 patch('src.daily_flow.activities.unique_hit', lambda frame, features, spec, threshold:
                       SKIP if spec.name.endswith('coffee_skip') and cafe.page == 'ready' else None), \
                 patch.object(go_home, '_button', lambda frame: 'close' if cafe.page == 'list' else None), \
                 patch.object(go_home, '_text', lambda *a: '咖啡工坊' if cafe.page == 'list' else ''), \
                 patch.object(go_home, '_ocr_boxes', cafe.words), \
-                patch('src.daily_flow.activities.monotonic', clock), patch('src.daily_flow.modules.bounty.monotonic', clock), \
+                patch('src.daily_flow.activities.monotonic', clock), patch('src.daily_flow.page_run.monotonic', clock), \
                 patch.object(coffee_idle, 'monotonic', clock):
             daily.run()
         self.shared = daily.shared_budget
@@ -219,6 +221,25 @@ class DailyHandoffTests(unittest.TestCase):
         self.assert_handed_over(result, ModuleStatus.COMPLETED, '已核验领取 1/15，消耗 20 点', '共享额度剩余 0，不足 20', '不再开下一局')
         self.assertEqual((cafe.rounds, cafe.balance, cafe.clicks.count('coffee_claim'), cafe.page), (1, 180, 1, 'world'))
         self.assertTrue(any('共享额度剩余 0，不足 20' in note for note in result[0].notes))
+
+    def test_slow_workshop_exit_still_starts_the_next_task(self):
+        cafe = Cafe()
+
+        def after_exit(page):
+            if page == 'world' and cafe.rounds:
+                cafe.page, cafe.ready = 'loading', cafe.now + 60
+
+        def progress(*_):
+            if cafe.page == 'loading':
+                if cafe.now < cafe.ready:
+                    return '65%'
+                cafe.page = 'world'
+
+        cafe.on_page = after_exit
+        with patch('src.daily_flow.page_run.loading_percent', new=progress):
+            self.assert_handed_over(self.play(IDLE, cafe), ModuleStatus.COMPLETED)
+        self.assertEqual(cafe.clicks.count('activity_workshop_exit'), 1)
+        self.assertEqual(cafe.page, 'world')
 
     def test_a_used_up_cap_hands_over_but_a_stopped_round_does_not(self):
         # 并排对照（#449）：额度用完是正常结束，后面照常；整轮停手后不再启动追加任务和补领。
@@ -278,7 +299,7 @@ class DailyHandoffTests(unittest.TestCase):
                     patch.object(games, 'run_activity', lambda *_: type(extra).run(extra)), \
                     patch.object(og, 'global_config', NS(get_config=lambda *_: {}), create=True), \
                     patch.object(pc_ui, 'read_pc', lambda *_: NS(page=None)), \
-                    patch('src.daily_flow.modules.bounty.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
+                    patch('src.daily_flow.page_run.monotonic', lambda: game.now), patch.object(go_home, '_ocr_boxes', words):
                 game.play()
         finally:
             executor.method, executor.feature_set, executor.interaction = kept
@@ -769,7 +790,7 @@ class StreetHandoffTests(street.Records):
         found = real(city)
         for module, readers in found:
             if module is street.street_ui:
-                readers['balance'] = lambda frame, task, area=None: city.trips if not area and frame.page == 'city' else None
+                readers['balance'] = lambda frame, task, area=None: Balance(city.trips, 300) if not area and frame.page == 'city' else None
         return found
 
     def test_locked_budget_still_stops(self):

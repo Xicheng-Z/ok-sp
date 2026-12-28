@@ -15,8 +15,9 @@ from unittest.mock import patch
 
 try:
     import numpy as np
-    from src.daily_flow import stop_outcome
+    from src.daily_flow import page_run, stop_outcome
     from src.daily_flow.failure import Kind
+    from src.daily_flow.idle_balance import Balance
     from src.daily_flow.journal import ActionJournal
     from src.daily_flow.modules import (bounty, bounty_ui as ui, marker_walk, pc_ui, people, street_aim, street_hunt as hunt,
                                         street_map, street_ui)
@@ -105,11 +106,16 @@ class ReadingTests(unittest.TestCase):
                                  [shown is None, shown is spot, False])
 
     def test_spare_trips_are_read_only_from_their_own_line(self):
-        for text, left in (('262/300', 262), ('300/300+', 300), ('5/300', 5), ('262', None), ('1262/300', None), ('66/240', None)):
+        for text, left in (('262/300', (262, 300)), ('300/300+', (300, 300)), ('117/350十', (117, 350)), ('117/35O', None), ('5/300', (5, 300)),
+                           ('262', None), ('1262/300', None), ('66/240', (66, 240)), ('117/350', (117, 350))):
             self.words = [(text, 1650, 60)]
             self.assertEqual(street_ui.balance(self.frame, self.task), left)
             self.words = [(text, 1788, 60)]
             self.assertEqual(street_ui.balance(self.frame, self.task, street_ui.PURSE_AREA), left)
+
+        for extra in ('1', '117/300', '117/35O'):
+            self.words = [('117/350', 1788, 60), (extra, 1750, 60)]
+            self.assertIsNone(street_ui.balance(self.frame, self.task, street_ui.PURSE_AREA))
 
     def test_the_panel_names_one_of_sixteen_spots(self):
         self.assertEqual(len({(spot.kind, spot.area) for spot in SPOTS}), 16)
@@ -177,6 +183,7 @@ class Street:
         self.torn = None                    # 对着人时转开了一大下，什么时候松开他
         self.outed = set()                  # 已经亮出职业的普通人，再对上马上又亮
         self.locked = self.freed = self.caught = None
+        self.cap = 300
         self.trips, self.visited, self.log = 262, [], []
         self.lag, self.flicker, self.luck = .1, 0., Random(1)   # 认一张画面多久；多大比例的画面认不出外圈
         self.swings = 0
@@ -612,7 +619,7 @@ class Street:
             (people, dict(find=find, load=lambda: None)),
             (street_aim, dict(moved=moved, clues=lambda frame: frame.clues, cleared=lambda frame: frame.card)),
             (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
-            (bounty, dict(monotonic=clock)),
+            (bounty, dict(monotonic=clock)), (page_run, dict(monotonic=clock)),
             (bounty.street_vision, dict(watching=lambda frame: frame.watch)),
             (marker_walk, dict(find_marker=find_marker, Stillness=Stillness)),
             (street_map, dict(read=lambda frame: None)),
@@ -623,7 +630,7 @@ class Street:
             (hunt.fight_icon, dict(visible=lambda frame: frame.page == 'fight')),
             (street_ui, dict(page=lambda frame, task: pages.get(frame.page), onward=lambda frame, task, here: (1000, 500),
                              ready=lambda frame, task, shown: frame.page == 'map' and self.panel == shown and self.now >= self.hazy,
-                             balance=lambda frame, task, area=None: self.trips if frame.page == ('offer' if area else 'city') else None,
+                             balance=lambda frame, task, area=None: Balance(self.trips, self.cap) if frame.page == ('offer' if area else 'city') else None,
                              spot=lambda frame, task: self.panel if frame.page == 'map' else None,
                              tracked=lambda frame, task: self.panel == self.tracked if frame.page == 'map' and self.panel else None,
                              kind=lambda frame, task: frame.kind, loot=lambda frame, task: frame.loot,
@@ -1587,6 +1594,28 @@ class FlowTests(Records):
         with self.assertRaisesRegex(RuntimeError, 'daily-pending-street'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
+
+    def test_cap_is_checked_again_before_click_and_after_payment(self):
+        for when in ('before', 'unchanged', 'after'):
+            with self.subTest(when):
+                street = Street(wolf(SPOTS[0]))
+                street.trips, street.cap, street.silent = 117, 350, True
+                if when == 'before':
+                    street.sudden = dict(cap=300)
+                    with self.assertRaisesRegex(RuntimeError, '窗口变了'):
+                        self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertNotIn('claim', street.log)
+                elif when == 'after':
+                    def claim(point):
+                        Street.on_claim(street, point)
+                        street.cap = 300
+                    street.on_claim = claim
+                    with self.assertRaisesRegex(RuntimeError, '结果不明'):
+                        self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertTrue(self.journal.for_module('street').has_pending())
+                else:
+                    self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertEqual((street.trips, street.log.count('claim')), (97, 1))
 
     def test_a_receipt_that_was_missed_is_replaced_by_the_balance(self):
         street = Street(wolf(SPOTS[0]))

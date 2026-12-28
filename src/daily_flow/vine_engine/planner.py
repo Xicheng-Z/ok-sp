@@ -50,7 +50,7 @@ def plan(cards, st, need, stats, tol=TOL):
     if '苦修' in owned or '辐射' in owned:          # 苦修 pays for unused discards; 辐射 is outside the rollout model
         return reference()
     pool = mc.unseen(cards, st)
-    if len(pool) < 5 * (plays + disc - 1):
+    if strategy.available(pool, st) < 5 * (plays + disc - 1):
         return reference()
     ref = reference()
     actions = [ref]

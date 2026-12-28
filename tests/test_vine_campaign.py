@@ -289,7 +289,7 @@ class RewardReasonCampaignTests(unittest.TestCase):
         from src.daily_flow.modules.vine_reward import Reward
         title = '竞秘成功' if won else '竞秘失败'
         point = (1330, 989) if won else (1306, 988)
-        return Reward('ready', title, 240, point), Reward('paid', title, 235)
+        return Reward('ready', title, 240, 300, point), Reward('paid', title, 235, 300)
 
     def test_win_and_loss_recover_brief_missing_reading_and_claim_once(self):
         for won in (True, False):

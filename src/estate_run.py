@@ -215,7 +215,7 @@ class EstateRun:
         self.expected = page
         self.deadline = now + 10
 
-    def dispatched(self, action, now):
+    def dispatched(self, action, now, *, real_now=None):
         """执行循环在驱动成功发送后调用。地产入页和收益核账计时均从实际点击起算（#90）。"""
         if action == '地产' and self._entry():
             self.deadline = now + ENTRY_SECONDS
@@ -223,7 +223,7 @@ class EstateRun:
             self.stage_start = now
             self.rounds = 0
         elif action == INCOME and self.pending == INCOME and self.pending_since is None:
-            self.pending_since = now
+            self.pending_since = now if real_now is None else real_now
             self.settled_at = None
             self.col_cleared_at = [None, None]
 
@@ -270,12 +270,14 @@ class EstateRun:
         self.returning = True
         return self._send(ESC, CITY, now)
 
-    def tick(self, view, now):
+    def tick(self, view, now, *, real_now=None):
         if self.finished:
             return
+        # 重连只暂停任务时限。收益增长、清零和冷却都按实际经过的时间核对。
+        real_now = now if real_now is None else real_now
         previous = self.session.last
         previous_time = self.session.last_time
-        stable = self.session.feed(view, now).page
+        stable = self.session.feed(view, now, real_now=real_now).page
         self._count(view, now, self._stage())
         while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)
@@ -315,11 +317,11 @@ class EstateRun:
                 else:
                     for idx, val in enumerate(view.amount):
                         if val == 0 and self.col_cleared_at[idx] is None:
-                            self.col_cleared_at[idx] = now
+                            self.col_cleared_at[idx] = real_now
             if (self.pending_since is not None and self.settled_at is None
                     and view.page == ESTATE and view.amount == (0, 0)
                     and not view.available and view.cooldown is not None and view.cooldown > 0):
-                self.settled_at = now
+                self.settled_at = real_now
         if self._entry() and self.rounds and stable in (HOME, MENU):
             # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
             return self._entry_stop(stable, now)
@@ -327,23 +329,23 @@ class EstateRun:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
-            self._track_credit(view, now, previous, previous_time)
+            self._track_credit(view, real_now, previous, previous_time)
             if (old is not None and old.ready and old.stage is not None and previous is not None
                     and previous_time is not None and self.expected == ESTATE
                     and all(v.page == ESTATE and v.stage == old.stage and not v.available
                             and None not in v.amount and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
-                    and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
+                    and 0 <= previous.cooldown - view.cooldown <= real_now - previous_time + 1.5):
                 if previous.amount == (0, 0) and view.amount == (0, 0):
                     self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
-                elif _post_clear_regrowth_ok(old, previous, view, self.col_cleared_at, previous_time, now):
+                elif _post_clear_regrowth_ok(old, previous, view, self.col_cleared_at, previous_time, real_now):
                     self.notes.append(
                         f'普通收益已清零并进入冷却 {clock(view.cooldown)}（复核帧自然增长至 {pair(view.amount)}）；未逐笔核对金额。'
                     )
                 elif (self._income_baseline is not None and self._credit_at is not None
                       and self.col_cleared_at.count(None) == 1
                       and _post_clear_regrowth_ok(self._income_baseline, previous, view,
-                                                  (self._credit_at, self._credit_at), previous_time, now)):
+                                                  (self._credit_at, self._credit_at), previous_time, real_now)):
                     self.notes.append(f'普通收益一栏未读到清零，已核对两栏余额增量、收益增长和冷却 {clock(view.cooldown)}。')
                 else:
                     return
@@ -389,7 +391,7 @@ class EstateRun:
             # 下一个里程碑的奖励也可能与刚领的相同，此时须两栏余额都恰好到账。
             if (view.milestone_ready is None or
                     (view.milestone == old.milestone and delta(old, view) != old.milestone) or
-                    not _grown(old, view, now - self.stage_start) or
+                    not _grown(old, view, real_now - self.pending_since) or
                     view.rate != old.rate or view.stage != old.stage or
                     not _bonus_paid(old.milestone, delta(old, view), view.milestone_ready)):
                 return
@@ -436,7 +438,7 @@ class EstateRun:
         self.before = view
         self._income_baseline = self._credit_at = None
         self.pending = BONUS if view.milestone_ready else INCOME
-        self.pending_since = None
+        self.pending_since = real_now if self.pending == BONUS else None
         self.settled_at = None
         self.col_cleared_at = [None, None]
         return self._send(self.pending, ESTATE, now)

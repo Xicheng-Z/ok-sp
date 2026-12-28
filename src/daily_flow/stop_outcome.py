@@ -3,10 +3,12 @@
 只读已有结果、异常类型和现场、回执和记录文件；不改执行器流程，不发送输入。异常照常抛出。
 「未提交」只在能证明没有发出时使用，有疑问一律写「提交结果不明」。
 """
+from collections import deque
 from dataclasses import dataclass, replace
 from functools import wraps
 import re
 
+from src.daily_flow import color_check
 from src.daily_flow.failure import (HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
                                     Cause, Failure, Kind, _chain, activity_view, error_cause, first_cause,
                                     known_cause, redact, safe_note, stop_cause, with_claims)
@@ -230,9 +232,13 @@ def hunt_result(task, outcome, info, run):
     return found
 
 
+def progress_result(task, outcome, info, run, key):
+    return _settle(task, outcome, run, str(info.get(key) or '启动阶段'))
+
+
 def gacha_result(task, outcome, info, run):
     from src.gacha import PROGRESS
-    return _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'))
+    return progress_result(task, outcome, info, run, PROGRESS)
 
 
 # ---- 历练 ----
@@ -422,12 +428,15 @@ def reported(run):
     @wraps(run)
     def wrapped(self, *args, **kwargs):
         self._stop_run = Run()
+        self._result_frames = getattr(self.within, '_result_frames', deque(maxlen=2))
         try:
             return run(self, *args, **kwargs)
         except Exception as error:
             if type(error).__name__ != 'FinishedException':
                 self.show_outcome(error)
             raise
+        finally:
+            self._result_frames = None
     return wrapped
 
 
@@ -454,6 +463,11 @@ class StopReport:
     def describe(self, outcome, info, run):
         raise NotImplementedError
 
+    def conclusion(self, outcome, info):
+        result = self.describe(outcome, info, self._stop_run)
+        hint = color_check.hint(self, result) if self.within is None else ''
+        return replace(result, action=result.suggestion()+hint) if hint else result
+
     def extra_lines(self, outcome, info, run):
         return [f'{label}：{redact(safe_note(info[key]), 200)}' for key, label in self.evidence if info.get(key)]
 
@@ -461,7 +475,7 @@ class StopReport:
         info = getattr(self, 'info', None)
         info = info if isinstance(info, dict) else {}
         try:
-            result = self.outcome = self.describe(outcome, info, self._stop_run)
+            result = self.outcome = self.conclusion(outcome, info)
             disabled = type(outcome).__name__ == 'TaskDisabledException'
             if disabled and not self.show_disabled and not result.pending:
                 return

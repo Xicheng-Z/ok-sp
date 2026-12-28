@@ -8,11 +8,11 @@ from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
-import time
 
 import cv2
 import numpy as np
 
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_gate import Gates
 from src.daily_flow.modules.hotel_walk import GATE, Door, Look
@@ -224,7 +224,7 @@ class DoorEyes:
     shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
 
-    def __init__(self, capture, task, kind=None, clock=time.monotonic, ahead=None, shop=None):
+    def __init__(self, capture, task, kind=None, clock=monotonic, ahead=None, shop=None):
         self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
         self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0

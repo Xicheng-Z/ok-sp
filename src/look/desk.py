@@ -107,7 +107,7 @@ def summary(task):
 
 SYMBOL = {
     '按培养目标选副本': 'star', '历练目标': 'sword', '允许消耗精力领奖': 'bolt', '领取倍率': 'coins', '领奖倍率': 'coins',
-    '体力药上限': 'plus', '旅馆层级': 'key', '旅馆难度': 'bars', '旅馆自动选人': 'star', '旅馆选牌策略': 'cards',
+    '体力药上限': 'plus', '旅馆层级': 'key', '旅馆难度': 'bars', '旅馆自动选人': 'star', '主 C': 'sword', '旅馆选牌策略': 'cards',
     '领取次数': 'coins', '通关后进入下一关': 'fast', '失败重挑战次数': 'cards', '消耗模式': 'fast', '部分领取次数': 'coins',
     '抓几个就停': 'wolf', '去哪些巡逻点': 'pin', '最多做几个悬赏': 'poster', '等告示板补新悬赏': 'clock',
     '跳过这些悬赏': 'cards', '左键长按普攻': 'sword', '右键格挡': 'shield', 'Shift 闪避': 'fast', '红圈 F 追击': 'star',
@@ -168,7 +168,7 @@ def times(task, keys, unit='领'):
 AFTER = {
     '希尔伯特旅馆': (lambda t, k: ' · '.join(str(t.config[x]).split('（')[0] if short(x) != '刷取次数' else f'刷 {t.config[x]} 次'
                                               for x in k if short(x) in ('旅馆层级', '旅馆难度', '刷取次数')),
-                   ('旅馆层级', '旅馆难度', '刷取次数', '旅馆自动选人')),
+                   ('旅馆层级', '旅馆难度', '刷取次数', '旅馆自动选人', '主 C')),
     '咖啡工坊': (times, ('领取次数', '通关后进入下一关')),
     '速清空闲行程': (lambda t, k: '用完全部行程' if t.config[k[0]] == '全部' else times(t, k[1:]), ('消耗模式', '部分领取次数')),
     '红藤秘弈': (times, ('领取次数', '红藤出牌策略', '使用秘密线索升级牌型', '自动更换商品')),
@@ -210,7 +210,7 @@ def daily_items(task):
     from src.daily_flow.modules import weekly_review_runner
     weekly_keys = (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(),
                    weekly_review_runner.STAGE_KEY, weekly_review_runner.ASSEMBLE_KEY)
-    training_keys = (cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
+    training_keys = (cp.GOAL, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
                      energy_refill.LIMIT, reward_budget.ENABLED, run.BUDGET, run.RESERVE, *fight)
     return [
         ('每日领取', [
@@ -225,7 +225,7 @@ def daily_items(task):
             (gift.ENABLED, '每日送礼', 'gift', giving, (gift.PEOPLE, gift.EACH, gift.BUY),
              (gift.PEOPLE, gift.EACH, gift.BUY, gift.ANY, gift.ONLY, gift.SKIP))]),
         ('消耗精力', [
-            (auto, '自动历练', 'sword', training, (cp.TRAIN_MODE_KEY,), training_keys),
+            (auto, '自动历练', 'sword', training, (cp.GOAL, cp.TRAIN_MODE_KEY), training_keys),
             ('自动重案回顾', '重案回顾', 'star', extended.weekly_summary,
              (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values()), weekly_keys)]),
         *([('日常做完接着跑', after)] if (after := after_items(task)) else []),
@@ -1267,6 +1267,7 @@ class CardsBody(Panel):
     def __init__(self, desk, task, keys, more, area):
         super().__init__(desk, task, None)
         self.area, self.keys, self.fields = area, keys, []
+        self.config_type = task.config_type
         self.plan, self.plain_keys = None, []
         self.tiles = [Tile(self, name, name, symbol, text, own, own) for name, symbol, own, text in more]
         self.title = 0
@@ -2171,6 +2172,15 @@ class Desk(QWidget):
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
             self.go.set('停止' if active else '继续' if task.enabled and task.paused else '运行',
                         'stop' if active else 'play', 'stop' if active else 'go')
+        if self.cards and self.cards.body.config_type is not self.cards.body.task.config_type:
+            # 运行后多选项变了，旧控件里还是建表时的那一份。
+            body = self.cards.body
+            body.config_type = body.task.config_type
+            for field in body.fields:
+                field.hide()
+                field.deleteLater()
+            body.fields = []
+            body.build()
         ready = self.board is not None or self.cards is not None
         self.reset.setVisible(ready and bool(task.default_config) and not (active and not self.trigger)
                               and (self.came is None or self.board is None))

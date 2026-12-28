@@ -3,10 +3,10 @@
 # silverpalace-auto/coffee/coffee.py (cb9afc49).
 # Copyright (c) 2026 Gloaming02 MIT — licenses/silverpalace-auto-MIT.txt
 from dataclasses import dataclass
-import re
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.idle_balance import Balance, parse_balance
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.reward_budget import claim_allowed, idle_limit
 from src.daily_flow.reward_result import NOT_SUBMITTED, Claim
@@ -22,16 +22,23 @@ REREADS = 6
 class Reward:
     state: str
     energy: int
+    cap: int
     cost: int
     point: tuple[int, int] | None
     amount: int
     two_buttons: bool = False
 
 
+def error_dialog(frame):
+    # 录像出现过白色系统错误框，底下的标题和按钮仍然可见。
+    return (frame is not None and frame.shape[:2] == (1080, 1920)
+            and (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79)
+
+
 def _layout(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
-    if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
+    if error_dialog(frame):
         return None
     if not hit('coffee_complete', 839, 151, 1080, 244, .90):
         return None
@@ -89,9 +96,8 @@ def price(frame, task, hit):
 
 def balance(frame, task):
     words = _read(frame, task, 1735, 29, 1843, 91)
-    found = len(words) == 1 and re.fullmatch(r'([0-9]{1,3})/300', words[0])
-    if found and int(found[1]) <= 300:
-        return int(found[1])
+    if len(words) == 1:
+        return parse_balance(words[0])
 
 
 def read_reward(frame, task, hit, *, why=None):
@@ -106,9 +112,10 @@ def read_reward(frame, task, hit, *, why=None):
     if not layout:
         return miss('结算页标题或按钮')
     kind, claim, _, _ = layout
-    energy = balance(frame, task)
-    if energy is None:
+    reading = balance(frame, task)
+    if reading is None:
         return miss('空闲行程余额')
+    energy, cap = reading
     if claim:
         if not 968 <= claim[1] <= 1010:
             return miss('领取按钮位置')
@@ -127,13 +134,13 @@ def read_reward(frame, task, hit, *, why=None):
             return miss('领取份数')
         if _read(frame, task, 895, 705, 1034, 768) != (str(cost*1000),):
             return miss('奖励数量')
-        return Reward('ready', energy, cost, claim, 0, kind == 'two')
+        return Reward('ready', energy, cap, cost, claim, 0, kind == 'two')
     title = _read(frame, task, 864, 372, 1054, 450)
     words = _read(frame, task, 899, 534, 1026, 648)
     amount = next((n*1000 for n in COSTS if words == (str(n*1000),)), None)
     if title != ('获得道具',) or amount is None:
         return miss('到账画面')
-    return Reward('paid', energy, 0, None, amount)
+    return Reward('paid', energy, cap, 0, None, amount)
 
 
 def verified(before, after):
@@ -141,13 +148,13 @@ def verified(before, after):
     return bool(before and after and before.state == 'ready' and before.point
                 and before.cost in COSTS and before.amount == 0 and after.state == 'paid'
                 and after.point is None and after.cost == 0 and after.amount == before.cost*1000
-                and 0 <= after.energy < before.energy <= 300
+                and after.cap == before.cap and 0 <= after.energy < before.energy <= 999
                 and before.energy - after.energy == before.cost)
 
 
 def _claimable(value):
     if (not value or value.state != 'ready' or value.cost not in COSTS
-            or not value.cost <= value.energy <= 300 or value.amount != 0 or not value.point):
+            or not value.cost <= value.energy <= 999 or value.amount != 0 or not value.point):
         return False
     x, y = value.point
     return (1180 <= x <= 1240 if value.two_buttons else 1270 <= x <= 1320) and 968 <= y <= 1010
@@ -201,7 +208,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         reason = shared.blocked(before.cost, balance=before.energy, authorized=budget)
         if not shared.exhausted(before.cost, before.energy):
             return Claim(0, NOT_SUBMITTED, None, reason)
-        task._coffee_last_energy = before.energy
+        task._coffee_last_energy = Balance(before.energy, before.cap)
         return Claim(0, NOT_SUBMITTED, 'shared_budget', reason)
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
                       f'空闲行程 {before.energy} → {before.energy-before.cost}，获得道具 {before.cost*1000}',
@@ -226,12 +233,14 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         for _ in range(26):
             task.sleep(.15)
             after = observe()
+            if after and after.cap != before.cap:
+                break
             if verified(before, after):
                 if after == previous:
                     if shared is not None and not shared.confirm(token, balance=after.energy, verified=True):
                         raise RuntimeError('空闲行程扣减与共享预算不符')
                     scope.confirm(token, plan.expected_effect)
-                    task._coffee_last_energy = after.energy
+                    task._coffee_last_energy = Balance(after.energy, after.cap)
                     return before.cost
                 previous = after
             else:

@@ -19,43 +19,56 @@ def indirect(hit):
                     and hit('training_nearby', 1396, 940, 1595, 1032, .85)))
 
 
-def direct(frame, hit):
-    # 「前往 / 追踪」与「快速移动」在同一底栏。只接受完整的一枚长按钮。
-    if indirect(hit):
-        return None
-    button = hit('training_travel', 1490, 932, 1793, 1035, .84)
-    if (button and hit('training_direct_left', 1385, 943, 1496, 1040, .78)
-            and hit('training_direct_right', 1755, 942, 1888, 1040, .78)
-            and (frame[975:1000, 1460:1540, :3].min(axis=2) > 153).mean() > .80):
-        return button
-
-
-def _near_clock(frame):
-    """滚石入口近景。只提供门体证据，不能据此选副本或交互。"""
+def _button(frame, hit):
     import cv2
     import numpy as np
-    if frame is None:
-        return False
-    area = frame[:770, 400:1100, :3]
-    bright = ((area.min(axis=2) > 177) & (area[:, :, 0] >= area[:, :, 2])).astype(np.uint8)
-    mask = cv2.dilate(bright, np.ones((5, 5), np.uint8))
-    parts = cv2.connectedComponentsWithStats(mask)[2][1:]
-    large = [box for box in parts if box[4] > 35000]
-    if len(large) != 1:
-        return False
-    x, y, w, h, _ = large[0]
-    if not (250 <= w <= 390 and 555 <= h <= 755 and y <= 90 and 675 <= 400+x+w/2 <= 865):
-        return False
-    # 上檐与底座横贯门体，中间是两条细长立柱，钟摆两侧应大部分透空。
-    door = mask[:, x:x+w]
-    columns = door[310:480].mean(axis=0)
-    return bool(door[60:170].mean(axis=1).max() > .68
-                and door[510:660].mean(axis=1).max() > .60
-                and columns[:w//3].max() > .70 and columns[2*w//3:].max() > .85
-                and columns[w//3:2*w//3].mean() < .55)
+    # 两个短按钮即使只露出一个，也不能当成长按钮。只有两者都在才由 indirect 判为不可直达。
+    if (hit('training_track', 1664, 940, 1842, 1032, .85)
+            or hit('training_nearby', 1396, 940, 1595, 1032, .85)):
+        return None, '看到了前往或追踪'
+    button = hit('training_travel', 1490, 932, 1793, 1035, .84)
+    if not button:
+        return None, '看到了标价，没认出快速移动'
+    if not hit('training_direct_left', 1385, 943, 1496, 1040, .78):
+        return None, '没认出按钮左端'
+    if not hit('training_direct_right', 1755, 942, 1888, 1040, .78):
+        return None, '没认出按钮右端'
+
+    # 用同帧标价白字和下方暗底作参照。金色流光会压低蓝色，取绿色比亮度。
+    price = frame[887:938, 1538:1716, :3]
+    dark = np.median(frame[940:955, 1460:1790, 1])
+    span = np.percentile(price[:, :, 1], 99) - dark
+    if span < 112:  # 录像调暗三成后仍有 131，提高两成对比度再对半混合最多 111
+        return None, '标价和底色太接近'
+    # 右边流光较暗。两侧都要有八成以上的亮底，字与底也不能一起淡掉。
+    for x, level in ((1460, .83), (1710, .64)):
+        lit = (frame[975:1000, x:x+80, 1] > dark + level*span).mean()
+        if lit <= .80:
+            return None, f'快速移动按钮亮区只有{lit:.0%}'
+    # 画面过亮时两侧都可能过线。用中值去掉小窗口放大后字边的亮点，再与按钮高亮处比。
+    peak = np.percentile(cv2.medianBlur(price[:, :, 1], 3), 99.9)
+    if np.percentile(frame[975:1000, 1425:1820, 1], 99) < .99*peak:
+        return None, '快速移动按钮变暗'
+    label = frame[971:1003, 1578:1678, :3]
+    ink, fill = np.percentile(label[:, :, 1], (10, 75))
+    if fill - ink < .46*span:
+        return None, '快速移动的字太淡'
+    # 灰按钮加上全屏暖色后也会偏黄，但字与底的红蓝比例几乎不变。整页去色时两处都为零。
+    def color_spread(area):
+        blue, green, red = area.astype(np.float32).T
+        return np.std((red-blue)/(green+1))
+
+    if color_spread(label) < .1*color_spread(price):
+        return None, '快速移动按钮发灰'
+    return button, ''
 
 
-def recognize(frame, task, hit, target, *, bright_key=None):
+def direct(frame, hit):
+    if not indirect(hit):
+        return _button(frame, hit)[0]
+
+
+def recognize(frame, task, hit, target, *, bright_key=None, landing=False):
     if target not in TARGETS or indirect(hit):
         return Scene()
 
@@ -69,35 +82,36 @@ def recognize(frame, task, hit, target, *, bright_key=None):
             (w.text.strip().replace(' ', ''), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, box)]
             if callable(getattr(task, 'ocr', None)) else [])
         if step:
-            return Scene(*step, _balance(task,frame,1571))
-        return Scene()
+            energy, cap = _balance(task,frame,1571)
+            return Scene(*step, energy, energy_cap=cap)
+        return Scene(detail='没认出历练分类或副本卡片')
 
     if hit('training_travel_cost', 1482,851,1779,962,.86):
-        point = direct(frame, hit)
-        if point:
-            marker = _MAP_TEMPLATES.get(target)
-            title = marker and hit('training_'+marker,1362,14,1646,114,.90)
-            if title or words((1412,33,1614,92)) == (target,):
-                return Scene('travel',point)
-        return Scene()
+        point, detail = _button(frame, hit)
+        if not point:
+            return Scene(detail=detail)
+        marker = _MAP_TEMPLATES.get(target)
+        if not (marker and hit('training_'+marker,1362,14,1646,114,.90)):
+            names = words((1412,33,1614,92))
+            if names != (target,):
+                # 只显示目标名中读到的片段，不把无关画面里的文字写进日志。
+                part = f'，只读到「{names[0]}」' if len(names) == 1 and names[0] in target else ''
+                return Scene(detail='没认出副本名'+part)
+        return Scene('travel',point)
 
     # H 键底板半透明，亮色天空下整块模板会不过线，改比键帽内部。
     if hit('hud_h',310,25,365,88,.84) or bright_key and bright_key():
-        # 传送后只允许朝正前方的同名、同分类标记短距离接近。
+        # 行装直达落地正对门，入口文字会移出画面。只在本次快速移动后的接近阶段用 HUD。
+        if landing and category(target) == '行装整顿':
+            return Scene('gate_walk')
+        # 其他情况仍须确认正前方的同名、同分类标记。
         if target == EXERCISE and any(
                 hit('training_'+key,641,221,1055,473,.76)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
-        group = category(target)
-        if target == '滚石的炮火' and callable(getattr(task, 'ocr', None)):
-            # 接近时两行一起向屏顶移动。用同一帧的完整纵向范围，避免裁掉其中一行。
-            rows = _read(task, frame, (641,0,1056,464))
-            if tuple(w.text.strip().replace(' ', '') for w in rows) == (target, group):
-                name, kind = rows
-                if 15 <= (kind.y-name.y)*1080 <= 42 and abs(kind.x-name.x)*1920 <= 24:
-                    return Scene('gate_walk', gate_at_top=name.y*1080 <= 100)
-            elif not rows and _near_clock(frame):
-                return Scene('gate_clock')
-        elif words((641,214,1056,464)) == (target, group):
+        if words((641,214,1056,464)) == (target, category(target)):
             return Scene('gate_walk')
+        return Scene(detail='没认出入口的副本名或分类')
+    if hit('training_travel', 1490, 932, 1793, 1035, .84):
+        return Scene(detail='没认出快速移动的标价')
     return Scene()

@@ -92,6 +92,11 @@ class Game:
         state = 'gift_locked' if tier and tier > self.total else 'gift_done' if tier in self.done else 'gift'
         return center if tier and name == state else None
 
+    def look(self):
+        """画面由什么决定。没有要画的内容时都算同一张。"""
+        return self.page in (ROAM, TODO_TRAINING) and (
+            self.page, self.covered, self.total, tuple(sorted(self.done)), bool(self.rows))
+
     def paint(self, frame):
         if self.page not in (ROAM, TODO_TRAINING):
             return
@@ -162,8 +167,7 @@ PICTURES = OrderedDict()
 
 def picture(game):
     """同样的画面只画一次。三份轮流给，相邻两张不是同一块内存，能过真的重复帧检查。只读，画好后不会变。"""
-    drawn = game.page in (ROAM, TODO_TRAINING)
-    key = drawn and (game.page, game.covered, game.total, tuple(sorted(game.done)), bool(game.rows))
+    key = game.look()
     if key not in PICTURES:
         frames = []
         for _ in range(3):
@@ -264,7 +268,7 @@ def play(game, folder, now=lambda: NOW, **config):
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda *_: now()
     entry = {'ActionJournal': lambda: ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt'),
-             'load_local_profiles': lambda: {k: Profile(execution_scope=PC) for k in ('roam', 'detective')}}
+             'load_local_profiles': lambda: {k: Profile(execution_scope=PC) for k in ('reputation', 'achievement', 'roam', 'detective')}}
     errors = ModuleType('ok.task.exceptions')
     errors.FinishedException, errors.TaskDisabledException = stop_types()
     INTERRUPTIONS.clear()
@@ -1103,8 +1107,7 @@ def load_live():
     return module
 
 
-@unittest.skipIf(np is None or not importlib.util.find_spec('ok'), '需要 NumPy 和 OK 输入库')
-class RealDriverTests(DriverCases, Fixture):
+class RealDriver:
     """LiveInput 和 OK 的 PynputInteraction 都是真的，走到 pynput 才换成假游戏。"""
 
     @classmethod
@@ -1140,7 +1143,7 @@ class RealDriverTests(DriverCases, Fixture):
     def foreground(self):
         return 999 if self.game.native.acting and self.lose() else 7
 
-    def play(self, game, **config):
+    def play(self, game, *modes, **config):
         native = object.__new__(self.Driver)
         native.target, native.size, native.identity = 7, (1920, 1080), 'game'
         native.is_background, native.acting, native.point, native._click_tol = False, False, None, 0
@@ -1149,9 +1152,13 @@ class RealDriverTests(DriverCases, Fixture):
         self.game, game.native, self.pad, native.game = game, native, Pad(game), game
         with swapped(self.pad.modules()), \
                 patch.object(self.live.Window, 'identify', lambda _: 'game'):
-            report = super().play(game, **config)
+            report = super().play(game, *modes, **config)
         self.assertEqual(self.pad.down, [])
         return report
+
+
+@unittest.skipIf(np is None or not importlib.util.find_spec('ok'), '需要 NumPy 和 OK 输入库')
+class RealDriverTests(RealDriver, DriverCases, Fixture):
 
     def test_focus_lost_just_before_the_press_goes_on(self):
         """一次按键里每一处前台核对都轮流失焦一次。"""

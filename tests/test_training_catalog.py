@@ -16,36 +16,18 @@ class _Frame:
 
 
 class CatalogTest(unittest.TestCase):
-    def test_high_stone_gate_needs_two_matching_aligned_lines(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from src.daily import Word
+    def test_gear_landing_needs_hud_but_no_door_text(self):
         from src.daily_flow.modules import training_targets as targets
+        def read(target, landing=True, hud=True):
+            return targets.recognize(None, None, lambda key, *a: hud and key == 'hud_h',
+                                     target, landing=landing).page
 
-        task = SimpleNamespace(ocr=lambda **kwargs: ())
-        gate = Word('滚石的炮火', 862/1920, 194/1080)
-        group = Word('行装整顿', 861/1920, 220/1080)
-
-        def read(rows, target='滚石的炮火', hud=True):
-            def words(_, frame, region):
-                x, y, right, bottom = region
-                return [w for w in rows if x <= w.x*1920 < right and y <= w.y*1080 < bottom]
-            with patch.object(targets, '_read', words):
-                return targets.recognize(None, task, lambda key, *a: hud and key == 'hud_h', target).page
-
-        # 传送落点、短按一次 W 后及继续走近时，两行会一起上移。
-        for y in (280, 194, 160, 110, 40):
-            with self.subTest(y=y):
-                self.assertEqual(read([Word(gate.text, gate.x, y/1080),
-                                       Word(group.text, group.x, (y+27)/1080)]), 'gate_walk')
-        self.assertEqual(read([gate, group], hud=False), 'unknown')
-        self.assertEqual(read([gate, group], target='狼王的狩猎'), 'unknown')
-        for rows in ([group], [gate], [gate, group, group], [group, gate],
-                     [Word('狼王的狩猎', gate.x, gate.y), group],
-                     [gate, Word('日常筹备', group.x, group.y)],
-                     [Word(gate.text, .48, gate.y), group],
-                     [Word(gate.text, gate.x, .15), group]):
-            self.assertEqual(read(rows), 'unknown')
+        for target in GROUPS['行装整顿']:
+            with self.subTest(target=target):
+                self.assertEqual(read(target), 'gate_walk')
+                self.assertEqual(read(target, landing=False), 'unknown')
+                self.assertEqual(read(target, hud=False), 'unknown')
+        self.assertEqual(read('燃烧实验'), 'unknown')
 
     def setUp(self):
         self.seen = {'heading': (664,239), 'catalog_active': (270,508), 'potential': (351,518)}

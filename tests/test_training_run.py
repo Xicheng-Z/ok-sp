@@ -29,70 +29,78 @@ class TrainingRunTest(unittest.TestCase):
 
     def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
         gate = tr.Scene('gate_walk')
-        high = tr.Scene('gate_walk', gate_at_top=True)
         prompt = tr.Scene('open_prompt')
-        for target, tail in (('滚石的炮火', [high, high, tr.Scene('gate_clock'), tr.Scene()]),
-                             ('实战锻炼', [gate, gate])):
-            with self.subTest(target=target):
-                views = iter([gate]*7 + tail + [prompt]*4)
-                actions = []
-                def press(keys, duration, guard, release_when=None):
-                    if keys == ('f',):
-                        actions.append('f')
-                        raise StopIteration('到达入口')
-                    self.assertEqual(keys, ('w',))
-                    self.assertTrue(.12 < duration <= 2.16)
-                    actions.append('down')
-                    for _ in range(6):
-                        self.assertFalse(release_when())
-                    self.assertTrue(release_when())
-                    actions.append('up')
-                with self.assertRaisesRegex(StopIteration, '到达入口'):
-                    tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
-                               lambda reward: next(views), lambda: None, target=target)
-                self.assertEqual(actions, ['down', 'up', 'f'])
+        views = iter([gate]*9 + [prompt]*4)
+        actions = []
+        def press(keys, duration, guard, release_when=None):
+            if keys == ('f',):
+                actions.append('f')
+                raise StopIteration('到达入口')
+            self.assertEqual(keys, ('w',))
+            self.assertTrue(.12 < duration <= 2.16)
+            actions.append('down')
+            for _ in range(6):
+                self.assertFalse(release_when())
+            self.assertTrue(release_when())
+            actions.append('up')
+        with self.assertRaisesRegex(StopIteration, '到达入口'):
+            tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
+                       lambda reward: next(views), lambda: None)
+        self.assertEqual(actions, ['down', 'up', 'f'])
 
-    def test_stone_gate_final_step_is_bounded_and_requires_fresh_evidence(self):
-        clock, prompt, lost = tr.Scene('gate_clock'), tr.Scene('open_prompt'), tr.Scene()
-        def run(sequence, *, high=True, target='滚石的炮火'):
-            start = tr.Scene('gate_walk', gate_at_top=high)
-            views = iter([start]*3 + sequence)
-            now = [0.]
+    def test_gear_walk_only_after_direct_travel_and_landing(self):
+        from src.daily_flow.modules import training_queue
+        travel = tr.Scene('travel', (1624,986))
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        for target in ('狼王的狩猎', '督察的管制', '乱党的骚动', '滚石的炮火'):
+            for frames in (0, 3, 9):
+                with self.subTest(target=target, frames=frames):
+                    views = iter([(True, v) for v in [tr.Scene()]*2 + [gate]*frames + [prompt]*(3 if frames else 2)]
+                                 + [(False, prompt)])
+                    actions = []
+                    def sample(reward=False, *, landing=False):
+                        if not actions:
+                            self.assertFalse(landing)
+                            return travel
+                        expected, view = next(views)
+                        self.assertEqual(landing, expected)
+                        return view
+                    def press(buttons, duration, guard, release_when=None):
+                        actions.append(buttons[0])
+                        if buttons == ('f',):
+                            raise StopIteration('开启历练')
+                        self.assertEqual(duration, 18*.12)
+                        for _ in range(frames-3):
+                            self.assertFalse(release_when())
+                        self.assertTrue(release_when())
+                    native = SimpleNamespace(activity_keys=press,
+                                             click_client=lambda name, point, check: actions.append(name))
+                    carried = training_queue._carried(sample, 240, tr.TrainingReceipt())
+                    with self.assertRaisesRegex(StopIteration, '开启历练'):
+                        tr.execute(self.task, native, Mock(), self.journal, carried, lambda: None, target=target)
+                    self.assertEqual(actions, ['training_travel'] + (['w'] if frames else []) + ['f'])
+
+    def test_gear_never_presses_f_without_confirmed_prompt(self):
+        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w'])):
+            now, keys = [0.], []
             self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
-            keys = []
             def press(buttons, duration, guard, release_when=None):
-                keys.append((buttons[0], duration))
-                if release_when:
-                    self.assertTrue(release_when())
+                keys.append(buttons[0])
+                self.assertLessEqual(duration, 2.16)
+                now[0] += duration
+            def sample(reward=False, *, landing=False):
+                return state if landing else tr.Scene('travel', (1624,986))
+            native = SimpleNamespace(activity_keys=press, click_client=Mock())
             with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
-                tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
-                           lambda reward: next(views, lost), lambda: None, target=target)
-            return keys
+                tr.execute(self.task, native, Mock(), self.journal, sample, lambda: None, target='滚石的炮火')
+            self.assertEqual(keys, expected)
+            self.assertFalse(self.journal.has_pending())
 
-        hold, step, interact = ('w', 18*.12), ('w', .12), ('f', .06)
-        self.assertEqual(run([lost]+[clock]*3+[prompt]*3), [hold, step, interact])
-        self.assertEqual(run([clock]*60), [hold, step])  # 提示一直未出现也不再走
-        self.assertEqual(run([clock]*3+[prompt]*4), [hold, interact])
-        self.assertEqual(run([clock]*3+[lost]), [hold])
-        self.assertEqual(run([clock]*4, high=False), [hold])
-        self.assertEqual(run([clock]*4, target='狼王的狩猎'), [hold])
-        self.assertEqual(run([]), [hold])
-
-    def test_near_clock_rejects_missing_or_conflicting_structure(self):
-        import numpy as np
-        from src.daily_flow.modules.training_targets import _near_clock
-        frame = np.zeros((1080, 1920, 3), np.uint8)
-        self.assertFalse(_near_clock(frame))
-        frame[50:135, 620:910] = 255
-        frame[120:590, 680:711] = 255
-        frame[120:590, 841:872] = 255
-        frame[555:625, 625:905] = 255
-        self.assertTrue(_near_clock(frame))
-        frame[90:590, 407:493] = 255
-        self.assertFalse(_near_clock(frame))
-        frame[:, 400:500] = 0
-        frame[120:590, 680:872] = 255
-        self.assertFalse(_near_clock(frame))
+    def test_energy_cap_must_match_the_entry_at_claim_time(self):
+        with self.assertRaisesRegex(tr.TrainingSkip, '精力上限'):
+            self.play(tr.replace(self.first, energy_cap=350), 'cap_change')
+        self.assertNotIn('training_confirm', self.moves)
+        self.assertFalse(self.journal.has_pending())
 
     def test_small_energy_regen_during_battle_is_accepted(self):
         receipt = tr.TrainingReceipt()
@@ -263,6 +271,8 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
+            if outcome == 'cap_change' and page == 'single':
+                return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
             if outcome == 'approach' and seen[page] == 3:
                 if page == 'gate_walk':
@@ -741,8 +751,8 @@ class TrainingRunTest(unittest.TestCase):
             with patch.object(training_level,'read_levels',return_value=(index,3)), \
                     patch.object(tr,'_read',side_effect=[[SimpleNamespace(text=value)] for value in
                                  ('实战锻炼','实战锻炼·'+number+'阶')]), \
-                    patch.object(tr,'_balance',return_value=135):
-                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3))
+                    patch.object(tr,'_balance',return_value=(135, 350)):
+                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3,energy_cap=350))
         anchors.clear()
         self.assertIsNone(tr.recognize(image,self.task,hit).point)
 
@@ -924,10 +934,11 @@ class TrainingRunTest(unittest.TestCase):
 
         def inspect(price):
             text = ([SimpleNamespace(text=price)], [SimpleNamespace(text='x60获取2倍奖励')])
-            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=30):
+            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=(30, 240)):
                 return tr.recognize(frame, self.task, hit, in_run=True)
 
         self.assertEqual(inspect('x30获取奖励').page, 'single')
+        self.assertEqual(inspect('x30获取奖励').energy_cap, 240)
         self.assertEqual(inspect('x60获取奖励').page, 'unknown')
         frame[606:617, 1309:1320] = 200
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
