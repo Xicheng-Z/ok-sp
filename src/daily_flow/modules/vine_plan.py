@@ -21,6 +21,7 @@ POLICIES = (CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY, LOCAL_POLICY)
 
 KULATI_FLUSH = {'同心拉格', '金月之冠', '长风之冠', '亲与爱', '血亲之冠', '饱和集'}
 KULATI_EARLY = KULATI_FLUSH | {'加冕', '双射之冠', '特权', '最后一战', '苦修', '节俭', '穷途之冠', '同谋', '储君之冠'}
+KULATI_UPGRADES = {effect for name, effect in market.LAGER.items() if name in KULATI_EARLY}
 
 
 def convert(card):
@@ -347,7 +348,8 @@ class Strategy:
                 continue
             rated = self.rate(offer)
             if not rated:
-                if offer.category == 'upgrade' and not by_value:
+                if (offer.category == 'upgrade' and not by_value
+                        and (not kulati or (offer.kind, *offer.delta) in KULATI_UPGRADES)):
                     fallback.append(offer)
                 continue
             weight, rec = rated

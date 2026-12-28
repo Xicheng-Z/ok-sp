@@ -95,6 +95,29 @@ class VinePlanTest(unittest.TestCase):
             s.role, s.policy, s.round = role, policy, number
             self.assertEqual(s.prefer([ally, pair]), ally)
 
+    def test_kulati_checks_upgrade_effect_when_name_is_misread(self):
+        s = Strategy()
+        pair = Offer('成对', (15, 2), 20, (0, 0), (894, 475),
+                     name='琥伯拉格', description='提升成对等级,+15传闻+2可信度')
+        flush = Offer('同族', (15, 3), 20, (540, 0), (1434, 475),
+                      name='同芯拉格', description='提升同族等级,+15传闻+3可信度')
+        wrong = replace(flush, delta=(15, 2), description='提升同族等级,+15传闻+2可信度')
+        verified = replace(pair, name='琥珀拉格')
+        for policy in (ES_POLICY, HIGHSCORE_POLICY):
+            with self.subTest(policy=policy):
+                s.role, s.policy, s.round = 6, policy, '12/14'
+                self.assertEqual(s.prefer([pair, flush]), flush)
+                self.assertIsNone(s.prefer([pair]))
+                self.assertIsNone(s.prefer([wrong]))
+                s.round = '13/14'
+                self.assertIsNone(s.prefer([pair, flush]))
+                self.assertEqual(s.prefer([flush, verified]), verified)
+                s.role, s.round = 2, '4/14'
+                self.assertEqual(s.prefer([pair, flush]), pair)
+        for policy in (CLASSIC_POLICY, LOCAL_POLICY):
+            s.role, s.policy, s.round = 6, policy, '4/14'
+            self.assertEqual(s.prefer([pair, flush]), pair)
+
     def test_kulati_counts_both_copies_when_choosing_a_suit(self):
         s = Strategy()
         s.role = 6
