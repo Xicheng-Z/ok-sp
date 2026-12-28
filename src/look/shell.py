@@ -718,6 +718,7 @@ def status(bar):
     from ok import og
     from ok.ui.qt.shell.run_bar import format_elapsed
     from ok.ui.qt.tasks.tasks_page import display_name
+    from src.start_queue import live_on
 
     if not hasattr(bar, 'live'):
         return
@@ -738,7 +739,9 @@ def status(bar):
     button.set_icon(None)
     button.set_hint('')
     button.setText(state.button_text.replace('启动 ', '启动'))
-    button.setVisible(task is None)
+    # 连上了游戏、又没有开着的实时辅助，点它什么也不会发生，先收起来。
+    idle = state.button in ('start', 'pause') and pill.connected and not live_on(og.executor)
+    button.setVisible(task is None and not idle)
     bar.message_label.setToolTip(state.message)
     if task:
         bar.task_label.setText(display_name(task))

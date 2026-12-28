@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import main
-from src import task_registry as registry
+from src import start_queue, task_registry as registry
 from src.config import build_config
 
 # OK 登记顺序，含高级设置里的单场战斗。
@@ -266,7 +267,9 @@ class PageTests(unittest.TestCase):
         from src import task_settings
         for name in ('task', 'executor_paused'):
             self.enterContext(patch.object(communicate, name, EventSignal(name)))
+        self.enterContext(patch.object(start_queue, 'begun', False))
         task_settings.install()
+        communicate.executor_paused.connect(start_queue.note_begin)
         page, live, once, _ = self.combat_page(original, saved=saved)
         # 在界面线程里同步完成开关动作，只替换这两个入口用的线程。
         threads = SimpleNamespace(Thread=lambda target, **kw: SimpleNamespace(start=target))
@@ -284,16 +287,27 @@ class PageTests(unittest.TestCase):
         ex.enqueue_onetime_task, ex.remove_onetime_task, ex._wake_executor = Mock(), Mock(), Mock()
         return page, live, once
 
-    def check_hint(self, page, live, shown):
-        hint = '还没开始看画面，点右上角「启动ok-sp助手」'
+    def check_hint(self, page, live, hint='', click=''):
+        """hint 是任务说明处的提示；click 是能点的那个键的名字，新界面写在组名右边和开关左边。"""
+        from ok.ui.qt.shell import run_bar
+        from src.task_settings import assist_hint
         if hasattr(page, 'desk'):
-            self.assertEqual(page.desk.sub.now == hint, shown)
-            self.assertEqual(bool(page.desk.list.idle.to), shown)
+            view = page.desk
+            self.assertEqual(view.sub.now if hint else assist_hint(live), hint)
+            self.assertEqual(bool(view.list.idle.to), bool(hint))
+            self.assertEqual((view.go.isVisible(), bool(hint and view.list.note[1])), (bool(click),)*2)
+            if click:
+                self.assertEqual((view.go.say.text, view.list.note[0]), (click, '已停 · '+click))
         else:
-            self.assertEqual(page.detail.status_label.isVisible(), shown)
-            if shown:
+            self.assertEqual(page.detail.status_label.isVisible(), bool(hint))
+            if hint:
                 self.assertEqual(page.detail.status_label.text(), hint)
-            self.assertEqual(page.rows[live].description_label.toolTip() == hint, shown)
+                self.assertEqual(page.rows[live].description_label.toolTip(), hint)
+        device = SimpleNamespace(get_preferred_device=lambda: {'connected': live.executor.connected()})
+        live.executor.can_capture, live.executor.active_trigger_task_count = lambda: True, lambda: 1
+        button = run_bar.compute_run_state(live.executor, device, False, '游戏', 'ok-sp助手').button_text
+        if click or not live.executor.paused and live.enabled:
+            self.assertEqual(button, click or '暂停辅助')
 
     def test_gather_route_choices_refresh_on_both_pages(self):
         from src import task_settings
@@ -339,14 +353,14 @@ class PageTests(unittest.TestCase):
         for original in (True, False):
             with self.subTest(original=original):
                 page, live, _ = self.assist_page(original)
-                ex = live.executor
+                ex, start = live.executor, og.app.start_controller.start
                 switch = page.detail.trigger_switch if original else page.desk.power
                 if original:
                     page.rows[live].switch.click()
                 else:
                     page.desk.list._switch(page.desk.list.rows[0])
                 ex.start.assert_called_once_with()
-                self.check_hint(page, live, False)
+                self.check_hint(page, live)
                 switch.click()
                 self.assertFalse(live.enabled)
                 self.assertFalse(ex.paused)
@@ -356,29 +370,107 @@ class PageTests(unittest.TestCase):
                 keys.stopping = True
                 keys.stop_assists()
                 self.assertTrue(live.enabled)
-                self.check_hint(page, live, True)
+                self.check_hint(page, live, '已暂停，点「继续辅助」', '继续辅助')
                 switch.click()
-                self.check_hint(page, live, False)
+                self.check_hint(page, live)
                 ex.connected.return_value = False
                 switch.click()
                 ex.start.assert_called_once_with()
-                self.check_hint(page, live, True)
+                self.check_hint(page, live, '已暂停，打开游戏后点「继续辅助」')
                 ex.start()
-                self.check_hint(page, live, False)
-                og.app.start_controller.start.assert_not_called()
+                self.check_hint(page, live)
+                start.assert_not_called()
 
-    def test_saved_assist_only_shows_hint(self):
+    def test_resume_beside_the_switch_and_the_group_name(self):
+        from ok import og
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        page, live, once = self.assist_page(False)
+        view, start = page.desk, og.app.start_controller.start
+
+        def click(at):
+            for kind, down in (QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton):
+                self.app.sendEvent(view.list, QMouseEvent(kind, at, view.list.mapToGlobal(at), Qt.LeftButton, down,
+                                                          Qt.NoModifier))
+
+        page.select_task(live)
+        view.power.click()
+        live.executor.pause()
+        self.app.processEvents()
+        self.check_hint(page, live, '已暂停，点「继续辅助」', '继续辅助')
+        self.assertLessEqual(view.go.geometry().right(), view.power.geometry().left())
+        view.go.click()
+        start.assert_called_once_with()
+        view.list.grab()  # 位置在画的时候记下
+        click(view.list.more.center())
+        self.assertEqual(start.call_count, 2)
+        click(QPointF(40, view.list.more.center().y()))
+        with patch.object(live.executor, 'exclusive_owner', '其他程序'):
+            click(view.list.more.center())
+        self.assertEqual(start.call_count, 2)
+        view.play(once)
+        self.assertEqual(start.call_args.args, (once,))
+
+    def test_saved_assist_begins_once_the_game_is_connected(self):
+        """上次开着的开关，游戏连上后自己接着看。玩家停过以后不再替他开。"""
+        from ok import og
+        from src import windows
         for original in (True, False):
             with self.subTest(original=original):
                 page, live, _ = self.assist_page(original, saved=True)
+                ex = live.executor
+                ex.current_task, ex.onetime_task_queue = None, []
+                ex.connected.return_value = False
+                page._on_task_event()
                 self.assertTrue(live.enabled)
-                live.executor.start.assert_not_called()
-                self.check_hint(page, live, True)
+                self.check_hint(page, live, '等游戏打开，连上就开始')
+                self.enterContext(patch.object(og, 'device_manager', SimpleNamespace(
+                    hwnd_window=SimpleNamespace(exists=True), capture_method=None), create=True))
+                self.enterContext(patch.object(og, 'exit_event', threading.Event(), create=True))
+                notice = self.enterContext(patch('src.overlay_keys._emit_notice'))
+                self.enterContext(patch.object(windows, '_use_child_backend', return_value=False))
+                with patch.object(windows, '_capture_ready', return_value=True):
+                    with patch.object(sys, 'argv', ['main.py', '-t', 'DailyUnifiedTask']):
+                        windows._watch_when_ready()
+                    ex.start.assert_not_called()
+                    ex.connected.return_value = True
+                    with patch.object(sys, 'argv', ['main.py']):
+                        windows._watch_when_ready()
+                        ex.start.assert_called_once_with()
+                        self.check_hint(page, live)
+                        self.assertIn('按 F10 停止', notice.call_args.args[0])
+                        ex.pause()
+                        windows._watch_when_ready()
+                ex.start.assert_called_once_with()
+                self.check_hint(page, live, '已暂停，点「继续辅助」', '继续辅助')
                 switch = page.detail.trigger_switch if original else page.desk.power
                 switch.click()
                 switch.click()
-                live.executor.start.assert_called_once_with()
-                self.check_hint(page, live, False)
+                self.assertEqual(ex.start.call_count, 2)
+                self.check_hint(page, live)
+
+    def test_title_bar_names_the_task_that_opens_the_game(self):
+        """任务正在打开游戏时照常显示任务名，不报游戏断开。没有任务时才提示断开。"""
+        from ok.ui.qt.shell import run_bar
+        _, live, once = self.assist_page(False)
+        ex = live.executor
+        ex.connected.return_value, ex.paused, live._enabled = False, False, True
+        for task, enabled in ((None, False), (once, False), (once, True)):
+            ex.current_task, once._enabled = task, enabled
+            state = run_bar.compute_run_state(ex, None, False, '游戏', 'ok-sp助手')
+            with self.subTest(enabled=enabled):
+                self.assertIs(state.task, once if enabled else None)
+                self.assertEqual(bool(state.message), not enabled)
+
+    def test_nothing_begins_without_a_switch(self):
+        from ok import og
+        from src import windows
+        page, live, _ = self.assist_page(False)
+        with patch.object(og, 'device_manager', SimpleNamespace(hwnd_window=SimpleNamespace(exists=True)), create=True), \
+                patch.object(og, 'exit_event', threading.Event(), create=True), \
+                patch.object(windows, '_use_child_backend', return_value=False), patch.object(sys, 'argv', ['main.py']):
+            windows._watch_when_ready()
+        live.executor.start.assert_not_called()
 
     def test_assist_does_not_resume_other_work(self):
         from ok import og
@@ -392,7 +484,7 @@ class PageTests(unittest.TestCase):
                 page.desk.power.click()
                 self.assertTrue(live.enabled)
                 ex.start.assert_not_called()
-                self.check_hint(page, live, True)
+                self.check_hint(page, live, '还没开始，点「开始辅助」', '开始辅助')
                 page.desk.power.click()
 
     def test_original_combat_window_starts_single_fight(self):

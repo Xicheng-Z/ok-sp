@@ -187,14 +187,15 @@ class TurnTests(unittest.TestCase):
         for _ in range(10):
             ready.look()
         self.assertIn(ready.job, clock.jobs)
-        win.executor.paused = False
+        win.executor.onetime_tasks = [SimpleNamespace(enabled=True)]
         self.rest(win)
         self.assertFalse(self.built)
-        win.executor.paused = True
+        win.executor.onetime_tasks = []
+        win.executor.paused, win.executor.current_task = False, object()  # 实时辅助在看画面，不耽误搭页面
         job = ready.ready(win.setting_tab)
         next(job)
         self.assertEqual(self.built, [1])
-        win.executor.current_task = object()
+        win.executor.current_job = object()
         with self.assertRaises(StopIteration):
             next(job)
         self.assertNotIn(win.setting_tab, ready.done)

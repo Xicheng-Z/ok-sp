@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src import update_notice
+from src.daily_flow.actions import acquire_window_lease
 
 try:
     from PySide6.QtWidgets import QApplication, QWidget
@@ -190,18 +191,21 @@ class UpdateNoticeTests(unittest.TestCase):
         self.assertFalse(self.window.findChildren(Toast))
         self.api.update_to_version.assert_not_called()
 
-    def test_active_assist_waits_but_idle_update_uses_original_button(self):
+    def test_update_stops_a_watching_assist_but_waits_for_an_acting_one(self):
         self.check()
         toast, = self.window.findChildren(Toast)
         toast.close_button.click()
         self.window.switch_to.assert_not_called()
         assist = SimpleNamespace(enabled=True, live_assist=True)
         self.executor.trigger_tasks.append(assist)
-        self.card.update_button.click()
+        self.executor.pause = Mock()
+        with acquire_window_lease():  # 正在接手战斗或剧情
+            self.card.update_button.click()
         self.api.update_to_version.assert_not_called()
-        self.assertTrue(assist.enabled)
-        assist.enabled = False
+        self.executor.pause.assert_not_called()
         self.wait_for(self.card.update_button.click)
+        self.executor.pause.assert_called_once_with()
+        self.assertTrue(assist.enabled)
         self.api.update_to_version.assert_called_once_with('v0.0.10', exit_event=self.card.exit_event)
 
     def update_from(self, url, *, windows, bundled, proxy=None, timeout=5):

@@ -1,5 +1,6 @@
 """将窗口元数据查询限制在程序路径，不查询命令行。"""
 import os
+import sys
 import threading
 import time
 import psutil
@@ -246,10 +247,29 @@ def _maybe_auto_connect():
         pass
 
 
+def _watch_when_ready(seconds=10.):
+    """上次开着的实时辅助，连上游戏就接着看，不用再点启动。带参数打开（例如定时日常）时只做指定的任务。"""
+    from ok import og
+    from src.start_queue import due, live_on, start_watching
+    dm, executor = og.device_manager, og.executor
+    window, until = getattr(dm, 'hwnd_window', None), time.monotonic() + seconds
+    if len(sys.argv) > 1 or not getattr(window, 'exists', False) or _use_child_backend(dm):
+        return
+    while due(executor) and time.monotonic() < until and not og.exit_event.is_set():
+        if _capture_ready(dm.capture_method, dm.hwnd_window):
+            start_watching(executor, og.app.start_controller)
+            if not executor.paused:
+                from src.overlay_keys import _emit_notice
+                _emit_notice(f'{"、".join(task.name for task in live_on(executor))}已经在看画面，按 F10 停止。', '实时辅助')
+                return
+        time.sleep(.2)
+
+
 def _auto_worker():
     global _auto_timer
     try:
         _maybe_auto_connect()
+        _watch_when_ready()
     except Exception:
         pass
     finally:
