@@ -241,6 +241,7 @@ class EstateModule:
             text = diag(current_only=bool(getattr(flow, 'pending', None)))
         except TypeError:
             text = diag()
+        text = text or getattr(flow, 'entry_diagnostic', '')
         if text:
             task.info_set('地产识别诊断', text)
             task.log_info('城市地产识别诊断：' + text)

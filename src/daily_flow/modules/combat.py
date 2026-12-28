@@ -22,7 +22,7 @@ RECAST_AFTER = 3.  # 实时辅助：按过 Q/E 后图标一直亮着，至少隔
 SECOND_LOOK = .25  # 看到中央提示后，隔这么久以内的下一眼只核对提示本身
 HUD_SECONDS = 25  # 外层会复核的战斗：这么久看不到战斗画面，或看得到却出不了招，就交回
 SLOW_FRAMES = 3  # 连续这么多次两帧间隔超过 PROMPT_PAIR 才提示取帧过慢，单次卡顿不提示
-# 这次间隔不超过上次的 1.5 倍才算持续偏慢（平均帧距上下浮动两成，最大恰为 1.2/0.8）；明显更长的是断帧，须重新确认。
+# 取帧间隔在基准的 1.5 倍以内算持续偏慢，明显更长的须重新确认。
 STEADY_RATIO = 1.5
 DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
               'objective_done_3', 'objective_done_4', 'objective_done_5')
@@ -998,6 +998,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     last_pair = last_seen = last_clock = monotonic()
     stale_frames = capture_gaps = slow_frames = 0
     last_frame, last_spacing = None, 0
+    recent_spacings = ()
+    attacking = False
     next_handoff_check = 0
     entered = False
     queued_layout = None
@@ -1137,14 +1139,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 slow_shown = True
                 task.info_set('取帧过慢', f'两帧相隔约 {spacing:.2f} 秒，格挡和闪避会偏慢；' + (
                     f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else '普攻会断续'))
-            if handoff and state['page'] == 'combat' and now - recognition_start > frame_limit:
+            if state['page'] == 'combat' and now - recognition_start > frame_limit:
                 # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
                 let_go()
                 decision.interrupt()
+                last_frame = None
                 stale_frames += 1
                 if stale_frames == 1:
                     task.info_set(rules.place+'战斗识别耗时', f'{now-recognition_start:.3f} 秒，已松键等待新帧')
-                if now - last_pair > HUD_SECONDS:
+                if handoff and now - last_pair > HUD_SECONDS:
                     return rules.gave_up
                 task.sleep(.02)
                 continue
@@ -1170,6 +1173,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             # 其他入口与上次间隔相近时属于持续偏慢，不是断帧：两帧都是新画面，可以互相确认，否则永远不会普攻。
             gap = spacing > frame_limit
             steady = not handoff and spacing <= last_spacing*STEADY_RATIO
+            # 连续慢帧有时一长一短。只在延续普通左键时参考最近几次间隔，最多按帧时限的 1.5 倍算。
+            if (gap and not steady and not handoff and attacking and slow_frames >= SLOW_FRAMES
+                    and not any(state.get(k) for k in ('parry', 'dodge', 'finish'))
+                    and not any(state.get(k) and options.get(v) for k, v in SkillEvidence.FLAGS.items())):
+                steady = spacing <= min(frame_limit, max(recent_spacings))*STEADY_RATIO
+            recent_spacings = (*recent_spacings, spacing)[-SLOW_FRAMES:] if slow_frames else ()
             last_spacing = spacing
             if entered and gap:
                 if state['page'] == 'combat' and decision.previous is not None:
@@ -1203,6 +1212,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 if sender is not None:
                     queued_layout = state['layout'], state['timed']
                     action = None
+            attacking = action == 'attack'
             custom = isinstance(action, Attack)
             button = action.key if custom and action.hold else 'left' if action == 'attack' else None
             if not button or button != attack_hold.button:

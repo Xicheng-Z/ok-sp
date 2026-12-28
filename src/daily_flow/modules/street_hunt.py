@@ -319,7 +319,7 @@ class HuntRun(BountyRun):
 
         began, walked = now, 0.             # 只累计按着 W 的时间，定位偶尔对不上时松键等，不把等待算进去
 
-        def look(walking=False):
+        def look(walking=False, backing=False):
             """看一张新画面，往该走的方向转一点。该松开 W 了返回 True。"""
             nonlocal last, best, end, placed, shown, result, at, facing, sent, bend, note, marker, lost, close
             frame, now = self.frame(), monotonic()
@@ -368,17 +368,34 @@ class HuntRun(BountyRun):
             elif near or self.alarmed(frame) or last is not None and last <= reach and now >= end-NEARER[0]+CLOSE:
                 result = round(last) if marker and last is not None and AT < last <= reach else 0
             elif now >= end or now-shown >= LOST and not close:
-                result = 0 if last is not None and last <= GONE else None
+                result = 0 if marker is None and last is not None and last <= GONE else None
             if result is not inf or at is None or marker is None and not (fixed or searching or close):
                 way.landing = None             # 丢了标记或定位就松键，恢复时不补跳
                 return True
             stops, walls = len(way.stops), len(way.walls)
             # 巡逻点在小地图外圈时只有方向也能确认不在跟前。两种距离只要有一个近就不跳。
             allowed = (last is None or last > AT) and (not marker or marker.metres is None or marker.metres > AT)
-            angle = way.jump(walked+now-start, at, allowed, lambda: street_ui.can_climb(frame, self.task)) if walking else None
-            if angle is not None:
-                self.jump(frame, angle)
-                sent = None
+            if backing:
+                return not allowed
+            if way.back:
+                way.backed(at, route.path and not route.lost)
+                if way.retry:
+                    return False
+            if walking:
+                t = walked+now-start
+                side = way.dodge
+                if not side:
+                    angle = way.jump(t, at, allowed, lambda: street_ui.can_climb(frame, self.task))
+                    if angle is not None:
+                        self.jump(frame, angle)
+                        sent = None
+                        return False
+                if way.dodge:
+                    if not allowed:
+                        way.rest()
+                        return True
+                    way.step(t, at, route.room)
+                    return way.dodge != side or bool(way.back)
             if way.landing is not None:
                 return False
             if marker is None and not searching and last is not None and last <= GONE and len(way.walls) > walls:
@@ -403,7 +420,7 @@ class HuntRun(BountyRun):
             if not turning and (sent is None or now-sent[0] >= PACE):
                 if heading is None:
                     heading = way.turn(now, at, frame, marker.bearing if marker else way.side(at))
-                turn = self.checked(heading, at, sent)
+                turn = self.checked(way.steer(at, heading, route.room), at, sent)
                 if way.note and way.note != note:
                     self.task.log_info(way.note)
                 note = way.note
@@ -432,9 +449,13 @@ class HuntRun(BountyRun):
                     if route and route.path:
                         route.fail()
                     return self.approach_by_mark(reach, last)
-                if marker is None:
-                    way.rest()
+                way.rest()
                 look()
+                continue
+            if way.back:
+                self.native.activity_keys(('s',), .3, self.guard, release_when=lambda: look(backing=True))
+                if result is inf and not lost and at is not None:
+                    look()
                 continue
             if bend:
                 if searching and until-monotonic() <= PACE+turn_rate.SETTLE:
@@ -450,7 +471,11 @@ class HuntRun(BountyRun):
             facing, placed = None, monotonic()
             start = placed
             with release_on_reconnect():
-                self.native.activity_keys(('w',), LEG, self.guard, release_when=lambda: look(True))
+                if way.dodge:
+                    # 前台的 activity_keys 只在起步时按侧键，run 才会一直按住两键。
+                    self.native.run(('w', 'd' if way.dodge > 0 else 'a'), LEG, self.guard, lambda: look(True))
+                else:
+                    self.native.activity_keys(('w',), LEG, self.guard, release_when=lambda: look(True))
             walked += monotonic()-start
             if self.gate.resumed:
                 sent = facing = None
@@ -463,7 +488,7 @@ class HuntRun(BountyRun):
                 if route.path:
                     route.fail()
             elif at and last is not None and last <= max(GONE, reach):
-                route.remember(monotonic()-began, reach)
+                route.remember(monotonic()-began, reach, [point for point, _ in way.pillars])
                 if route.path and route.lap and not route.lost:
                     self.patrol = route, ground
         return result
