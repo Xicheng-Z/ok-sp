@@ -436,7 +436,14 @@ def locked_detail(frame, hit):
 
 def _difficulty(frame, task, hit, target, enter):
     from src.daily_flow.modules.training_level import read_levels, level_point
-    levels = read_levels(frame, hit)
+    def text(box):
+        return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
+    def title(level):
+        return target+'·'+'一二三四五六'[level-1]+'阶'
+    def named(level):
+        y = level_point(level)[1]
+        return text((97, y-24, 292, y+24)) == title(level)
+    levels = read_levels(frame, hit, named)
     if not levels:
         return Scene()
     selected, highest = levels
@@ -444,12 +451,7 @@ def _difficulty(frame, task, hit, target, enter):
         return Scene()
     if (selected > highest) != (enter is None):
         return Scene()
-    def text(box):
-        return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
-    if text((97,37,292,98)) != target:
-        return Scene()
-    expected = target+'·'+'一二三四五六'[selected-1]+'阶'
-    if text((1432,88,1720,157)) != expected:
+    if text((97,37,292,98)) != target or text((1432,88,1720,157)) != title(selected):
         return Scene()
     energy, cap = _balance(task,frame,1623)
     if selected != highest:
