@@ -615,34 +615,44 @@ class Player:
             if page in ('shop', 'round'):
                 self.new_round()
 
-    def _matches_submission(self, cards, raised, discards, plays, scores, limit):
+    def _matches_submission(self, cards, raised, discards, plays, scores, limit, read_pile):
         old = self._submitted
+        playing = old['action'] == 'play'
+        if (raised or plays != old['plays'] - int(playing)
+                or discards != old['discards'] - int(not playing)):
+            return False
+        if old['scores']:
+            before, target = old['scores']
+            if not scores or scores[1] != target or (scores[0] <= before if playing else scores[0] != before):
+                return False
+        gone = thrown_gone(old['cards'], old['choice'], cards)
+        pile = self.strategy.pile
+        if limit or not gone:
+            kept = [c for i, c in enumerate(old['cards']) if i not in old['choice']]
+            if any(cards.count(c) < kept.count(c) for c in kept):
+                return False
         if limit:
-            kept = [card for i, card in enumerate(old['cards']) if i not in old['choice']]
             # 最后几张还在路上时，牌堆可能已显示 0。上一手读到的余量必须都发完。
-            pile = self.strategy.pile
             if (limit != old.get('limit', len(old['cards']))
-                    or pile is not None and len(cards) != len(kept) + pile
-                    or any(cards.count(c) < kept.count(c) for c in kept)):
+                    or pile is not None and len(cards) != len(kept) + pile):
                 return False
         elif old.get('limit'):
             return False
-        playing = old['action'] == 'play'
-        if (raised or plays != old['plays'] - int(playing)
-                or discards != old['discards'] - int(not playing)
-                or not thrown_gone(old['cards'], old['choice'], cards)):
-            return False
-        if not old['scores']:
+        if gone:
             return True
-        return (scores and scores[1] == old['scores'][1]
-                and (scores[0] > old['scores'][0] if playing else scores[0] == old['scores'][0]))
+        # 留牌齐全，但又见到刚打出或弃掉的牌面。只认同一帧的牌堆恰好少了补进来的张数。
+        if not old['scores'] or not pile or not read_pile:
+            return False
+        if limit:
+            return True  # 短手牌已核对本帧牌堆为零，余牌全部到手。
+        return len(cards) == len(old['cards']) and read_pile() == pile - len(old['choice'])
 
-    def _dealt(self, cards, raised, discards, plays, scores, frame=None, short=None):
+    def _dealt(self, cards, raised, discards, plays, scores, frame=None, short=None, read_pile=None):
         """提交后和中途接手短手牌时，都要两次独立捕获读到同一手。"""
         old = self._submitted
         if not old and not short:
             return True
-        if old and not self._matches_submission(cards, raised, discards, plays, scores, short and short[0]):
+        if old and not self._matches_submission(cards, raised, discards, plays, scores, short and short[0], read_pile):
             self._receipt = self._receipt_frame = None
             return False
         current = cards, discards, plays, scores, raised, short
@@ -1025,7 +1035,15 @@ class Player:
                 return {'page':'transition'}
         if scores and scores[0] >= scores[1]:
             return {'page': 'transition'}
-        if not self._dealt(cards, raised, discards, plays, scores, frame, short):
+        pile = 0 if short else None
+
+        def read_pile():
+            nonlocal pile
+            if pile is None:
+                pile = _pile(_text(frame, task, PILE_BOX))
+            return pile
+
+        if not self._dealt(cards, raised, discards, plays, scores, frame, short, read_pile):
             if self._receipt is not None:
                 self.wait_phase = 'second_frame'
             return {'page': 'transition'}
@@ -1046,7 +1064,7 @@ class Player:
             if first:
                 self.record.hand(self.strategy, frame, task, plays, discards, scores[0])
                 key = cards, discards, plays, scores, tuple(sorted(self.levels.items())), short
-            self.strategy.pile = 0 if short else _pile(_text(frame, task, PILE_BOX))
+            self.strategy.pile = read_pile()
             self.strategy.hand_limit = short[0] if short else None
             started = perf_counter_ns()
             self._choice = self.strategy.decide(cards, discards, plays, needed, self.levels)
@@ -1065,6 +1083,9 @@ class Player:
                               f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
                 task.info_set('已核实知情者', '、'.join(k['name'] for k in self.strategy.knowers) or '无')
             self._key = key
+        elif self.strategy.pile is None and raised == self._choice[1]:
+            # 首次决策没读清牌堆，选齐后再读，不拿策略估算的余量确认补牌。
+            self.strategy.pile = read_pile()
         action, chosen, kind, points = self._choice
         wanted = set(chosen)
         extra = set(raised)-wanted
