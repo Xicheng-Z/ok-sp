@@ -25,8 +25,21 @@ def remember_f10(task, started):
 def stopped_by_f10(task):
     """这一轮有没有按过 F10。OK 每轮重新赋值 start_time，用它分清是不是同一轮。
     一直记到这一轮结束：停止的错误要是被中间哪一步接住了，下一次输入之前还会再停。"""
-    pressed = vars(task).get('_f10_run') if task is not None else None
+    if task is None:
+        return False
+    try:
+        pressed = vars(task).get('_f10_run')
+    except TypeError:
+        return False
     return pressed is not None and pressed is task.start_time
+
+
+def check_f10(task):
+    """这一轮按过 F10 就停止。追加任务记在外层那一轮上，松手以后也要停。"""
+    owner = getattr(task, 'within', None) or task
+    if stopped_by_f10(owner):
+        from src.daily_flow.window_retry import hard_stop
+        raise hard_stop('按下 F10，停止本次前台操作')
 
 
 class _LastInput(ctypes.Structure):
