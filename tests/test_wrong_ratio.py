@@ -326,6 +326,27 @@ class LiveSizeTest(StartHarness):
             self.look(3)
         self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
 
+    def test_a_gap_starts_the_three_seconds_again(self):
+        """看了两秒就断开（没取到画面、尺寸又合适了、窗口认不出来），接回来要重新看满三秒。改过的次数不清零。"""
+        def failed():
+            with patch.object(self.windows, '_identify', side_effect=OSError):
+                self.look(1.2)      # 等着的时候一秒才看一次
+        for gap in (lambda: self.windows.live_size_fine(), failed):
+            desktop = self.ready()
+            desktop.size = WUXGA
+            with patch('src.startup_resize.resize_page', new=lambda *_: 'loading'):
+                self.look(8)
+            with patch('src.startup_resize.resize_page', new=lambda *_: 'game'):
+                self.look(2)
+                gap()
+                self.windows._live.settle = 0.      # 只看页面那三秒
+                self.look(2)
+                self.assertEqual(desktop.resizes, [])
+                self.look(3)
+                self.assertEqual(desktop.resizes, [(HWND, FULL_HD)])
+                gap()
+                self.assertEqual(self.windows._live.sizing.resizes, 1)
+
     def test_works_without_pressing_start(self):
         """滑开开关，或重开助手后自己接上：没有走过点「开始」的流程，尺寸不对照样提醒、改好，次数限制也一样。"""
         for size in (FULL_HD, WUXGA):  # 看着的时候才改，或一开始就不对

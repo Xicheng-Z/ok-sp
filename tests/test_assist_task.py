@@ -131,16 +131,20 @@ class AssistTests(unittest.TestCase):
     def test_wrong_window_size_is_corrected_instead_of_ignored(self):
         for size, wrong in (((1920, 1200), True), ((1024, 768), True), ((1920, 1080), False), ((2560, 1440), False)):
             with self.subTest(size=size):
-                checks = []
+                checks, fine = [], []
                 task = SimpleNamespace(frame=np.zeros((*size[::-1], 3), np.uint8), _bound=True,
                                        executor=SimpleNamespace(feature_set=MagicMock()))
 
                 def fix(frame, reader):
                     checks.append(frame is task.frame and reader is task)
 
-                with patch.dict(sys.modules, {'src.windows': SimpleNamespace(fix_live_size=fix)}):
+                windows = SimpleNamespace(fix_live_size=fix, live_size_fine=lambda: fine.append(True))
+                with patch.dict(sys.modules, {'src.windows': windows}):
                     picture = module.Assist.picture(task)
-                self.assertEqual(checks, [True] if wrong else [])
+                    self.assertEqual((checks, fine), ([True], []) if wrong else ([], [True]))
+                    task.frame = None       # 没取到画面，之前看的那几秒也作废
+                    self.assertIsNone(module.Assist.picture(task))
+                self.assertEqual(len(fine), 1 if wrong else 2)
                 self.assertEqual((picture is None, task._bound), (wrong, not wrong))
 
     def test_f10_pauses_and_other_errors_are_reported(self):

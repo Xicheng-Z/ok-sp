@@ -410,6 +410,11 @@ class LiveSize:
         sizing.reset_load()
         self.size, self.since, self.next = None, 0., 0.
 
+    def restart(self):
+        """画面断过，或尺寸已经合适：之前看了几秒的页面和尺寸作废，下次不对时重新看满。改过几次不清零。"""
+        self.size = None
+        self.sizing.interrupted()
+
     def check(self, frame, task):
         """看到尺寸不受支持的画面时由任务执行线程调用。"""
         from ok import og
@@ -426,8 +431,7 @@ class LiveSize:
             target = _identify(match) if match else None
             if (target is None or (target.title, target.path) != (match[1], match[3])
                     or target.path != self.target.path or supported_size(target.size)):
-                self.size = None
-                self.sizing.interrupted()
+                self.restart()
                 return
             if (target.pid, target.started) != (self.target.pid, self.target.started):
                 self.sizing = StartupResize(allowed=self.sizing.allowed)
@@ -461,7 +465,7 @@ class LiveSize:
         except LeaseBusy:  # 有任务正在操作游戏，也可能就是这个辅助自己正在点：这次不改，也不算一次
             alert(waiting(target.size))
         except (RuntimeError, OSError, psutil.Error, pywintypes.error):
-            self.size = None  # 窗口正在切换或刚关闭，下次再看
+            self.restart()  # 窗口正在切换或刚关闭，下次再看
 
 
 _live = None  # 最近一次允许开始的窗口
@@ -485,6 +489,12 @@ def fix_live_size(frame, task):
         _live = LiveSize(target, StartupResize(allowed=lambda: switched_on(og)),
                          og.app.start_controller.window_stable_seconds)
     _live.check(frame, task)
+
+
+def live_size_fine():
+    """实时辅助没取到画面，或画面尺寸合适时调用。"""
+    if _live is not None:
+        _live.restart()
 
 
 HANDOVER_SECONDS = 10.0  # 启动初期的临时窗口关掉后，最多等这么久看正式的游戏窗口出不出来
