@@ -585,6 +585,40 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             self.assertEqual(hotel_special.free_souvenir(frame, task)[0], '选择纪念品')
             decision.assert_not_called()
 
+    def test_priority_souvenir_is_not_discarded_by_refresh(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        labels = {
+            hotel_special.ROOM_TITLE: ('纪念品选择',),
+            (1345, 29, 1479, 87): ('查看纪念品',),
+            hotel_special.CHOICE_LABEL: ('确认',),
+            hotel_refresh.REFRESH_BTN_BOX: ('R刷新',),
+            hotel_refresh.TICKET_BALANCE_BOX: ('200',),
+        }
+        for (x, _), name in zip(hotel_special.SOUVENIR_CENTERS, ('祈梦之罟', '守护吊坠', '公正之秤')):
+            frame[780:800, x - 4:x + 4] = 230
+            frame[530:630, x - 100:x + 100] = 200
+            labels[x - 126, 390, x + 126, 485] = (name,)
+        x, y, r, _ = hotel_refresh.REFRESH_BORDER_BOX
+        frame[y:y + 2, x + 10:r - 10] = (140, 205, 225)
+        task = SimpleNamespace(ocr=Mock(), _hotel_team=hotel.hotel_team.DEFAULT,
+                               config={hotel_strategy.CFG_SMART_CARDS: True,
+                                       hotel_strategy.CFG_AUTO_REFRESH: True})
+        from src.daily_flow.modules import hotel_policy
+        read = lambda _f, _t, *r: labels.get(r, ())
+        with (patch.object(hotel_special, '_read', side_effect=read),
+              patch.object(hotel_refresh, '_read', side_effect=read)):
+            for cost in (20, 0):
+                with self.subTest(cost=cost):
+                    labels[hotel_refresh.REFRESH_INFO_BOX] = (f'{cost}|剩余次数：3/3',)
+                    # 同一组低分牌、未命中优先牌仍应允许刷新。
+                    task.config[hotel_policy.WISHLIST] = '强运纸牌'
+                    self.assertEqual(hotel_special.free_souvenir(frame, task),
+                                     ('刷新纪念品', hotel_refresh.REFRESH_POINT))
+                    # 命中时初次与复核都使用真实评分器，不能返回刷新。
+                    task.config[hotel_policy.WISHLIST] = '祈梦之罟'
+                    for _ in range(2):
+                        self.assertEqual(hotel_special.free_souvenir(frame, task)[0], '选择纪念品')
+
     def test_run_hotel_performs_roster_selection_and_passes_team_to_card_scoring(self):
         self._run_roster('最低')
 
