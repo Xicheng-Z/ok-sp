@@ -10,19 +10,14 @@ from src.daily_flow.modules.exploration import pack
 
 
 def _table(root, folder, name, keys=None):
-    paths = sorted(root.glob(folder + '_*/配置表/' + name + '__*.csv'))
-    if not paths:
-        raise ValueError('缺少采集资料表 ' + name)
-    return {r['Key']: r for r in atlas_points.rows(paths[0]) if keys is None or r['Key'] in keys}
+    path = atlas_points.table_path(Path(root), folder, name)
+    return {r['Key']: r for r in atlas_points.rows(path) if keys is None or r['Key'] in keys}
 
 
 def _labels(root, wanted):
     # 文本表有多份，和传送点使用相同的选取规则；只保留本次用到的词条。
-    paths = list(root.glob('92_*/*/c_zh__*.csv'))
-    if not paths:
-        raise ValueError('缺少中文物品名称')
     names = {}
-    with max(paths, key=lambda p: p.stat().st_size).open(encoding='utf-8-sig', newline='') as f:
+    with atlas_points.text_path(Path(root)).open(encoding='utf-8-sig', newline='') as f:
         reader = csv.reader(f)
         header = next(reader, [])
         key, text = header.index('Key'), header.index('TransInfo')
@@ -117,11 +112,12 @@ def materials(root=atlas_points.ROOT):
     return result
 
 
-def breakthrough_materials():
+def breakthrough_materials(root=None):
     """突破模板中的普通采集掉落。完整目录仍用于邻点高度校验。"""
     # 当前地图已核对的角色突破采集物。按物品 ID 筛选，避免混入同名食品。
     ids = {'41030001', '41030002', '41030003', '41030004'}
-    return {name: group for name, group in materials().items()
+    catalog = materials() if root is None else materials(Path(root))
+    return {name: group for name, group in catalog.items()
             if group and all(p['item'] in ids for p in group)}
 
 
@@ -130,6 +126,8 @@ def require_catalog():
     try:
         # 即使目录表已缓存，仍重新核对数据包是否存在、版本及分块是否匹配。
         pack.load_pack(atlas_points.ROOT)
+        materials.cache_clear()
+        atlas_points.load_points.cache_clear()
         names = tuple(breakthrough_materials())
         if not names or not atlas_points.selectable():
             raise ValueError('没有有效材料或传送入口')

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 import numpy as np
 
-V3_ROOT = Path(__file__).resolve().parents[5] / '开发' / 'AGY_三维地图与寻路研究' / 'v3'
+V3_ROOT = Path(__file__).resolve().parents[3] / 'configs' / 'gather_resources' / 'AGY_三维地图与寻路研究' / 'v3'
 DEFAULT_DATA_DIR = V3_ROOT / "data"
 
 TIER_HARD, TIER_CAUTION, TIER_STRICT, TIER_CORRIDOR = 0, 1, 2, 3

@@ -72,7 +72,12 @@ class GatherTask(CombatTask):
                              '「按材料自动采集」未启用材料路线时，在传送点附近自动规划簇路线，一次连续走访同片近邻目标；\n'
                              '「用JSON采集」按所选材料勾选本地/社区路线，逐条回放，未勾选不会自动找近点。\n'
                              '录制社区路线 · '+RECORD_TIP)
-        self.local_help = self.instructions+'\n用 JSON 采集在任务设置里点「选择JSON路线」勾选对应材料。\n巡逻点路线使用独立路线库，录制按 F10 保存。'
+        self.local_help = (self.instructions+'\n用 JSON 采集在任务设置里点「选择JSON路线」勾选对应材料。'
+                           '\n巡逻点路线使用独立路线库，录制按 F10 保存。'
+                           '\n地图资料缺失：关闭助手，在便携版 working 目录运行 '
+                           r'..\python\python.exe tools\map_resource.py import-gather "<你的本机版本目录>" --local-only'
+                           '（详见 docs/map-resources.md），导入自己有权使用的本地版本目录后重启。'
+                           '\n导入目录仅供材料、地图和传送入口；不包含自动规划所需的 V3/V4/V5 路网。无已选路线及可用路网时不自动规划。')
         self.instructions = self.local_help
         from src.daily_flow.modules import harvest_materials
         try:
@@ -276,8 +281,10 @@ class GatherTask(CombatTask):
         session = Run(self, native, lease)
         selected_routes = []
         if mode == AUTO:
-            session.prepare_minimap()
             route = workshop_routes.selected(material)
+            if route is None and not session.navigation_available(material, self.config[RADIUS], self.config[REACH]):
+                raise ValueError('缺少可用 V3/V4/V5 导航地图，自动规划未启动；可使用已录路线')
+            session.prepare_minimap()
             if route is None:
                 self.note('按材料自动采集：自动规划传送点附近的采集簇')
                 session.collect_cluster(material, self.config[LIMIT], self.config[RADIUS],

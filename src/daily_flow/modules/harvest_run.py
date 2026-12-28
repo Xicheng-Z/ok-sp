@@ -141,6 +141,21 @@ class Run:
         if tuple(self.native.size) != self.size or monotonic() >= self.deadline:
             raise RuntimeError('窗口尺寸变化或运行满一小时，已停止')
 
+    def navigation_available(self, material, radius, reach):
+        """只读预检路网或实际 V5 候选；文件存在本身不代表可规划。"""
+        from src.daily_flow.modules import harvest_v5
+        self.check()
+        available = harvest_nav.v4_available() or harvest_nav.v3_available()
+        if not available and radius in (1, 2) and reach in (50, 100):
+            try:
+                pool = harvest_materials.breakthrough_materials().get(material, ())
+                pending = near_targets(material, pool, self.ports, reach)
+                available = bool(harvest_v5.plans(material, pending, self.ports, int(reach)))
+            except (*harvest_nav.ERRORS, AttributeError, IndexError, OverflowError, RecursionError):
+                available = False
+        self.check()
+        return available
+
     def prepare_minimap(self):
         """走路前确认游戏小地图设为「锁定玩家视角」；固定正北会让朝向和移动方向错位。"""
         from src.daily_flow import minimap_lock

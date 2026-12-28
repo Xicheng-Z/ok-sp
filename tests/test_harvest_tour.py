@@ -70,6 +70,22 @@ class HarvestTourTests(TestCase):
         run.execute=lambda:run.collect_cluster('material',limit,2,50, display_factory=harvest_overlay.displaying)
         return run
 
+    def test_navigation_preflight_rejects_absent_or_invalid_v5_without_input(self):
+        r=self.fixture([point('target',4)])
+        with patch.object(hr.harvest_nav,'v4_available',return_value=False), \
+                patch.object(hr.harvest_nav,'v3_available',return_value=False):
+            for bad in (FileNotFoundError(), ValueError(), AttributeError()):
+                r.seed.side_effect=bad
+                self.assertFalse(r.navigation_available('material',2,50))
+            r.seed.side_effect=None
+            r.seed.return_value=[]
+            self.assertFalse(r.navigation_available('material',2,50))
+            r.seed.return_value=[plan(port('a'),[point('target',4)],kind='V5 synthetic')]
+            self.assertTrue(r.navigation_available('material',2,50))
+            self.assertFalse(r.navigation_available('material',3,50))
+        r.jump.assert_not_called()
+        r.walk_target.assert_not_called()
+
     def test_partial_static_route_plans_twenty_remaining_ids(self):
         # Synthetic analogue of real small-snail coverage: 1 static out of 21 candidates.
         points=[point(i,i) for i in range(1,22)]

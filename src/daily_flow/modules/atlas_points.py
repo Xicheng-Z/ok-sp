@@ -4,12 +4,53 @@ import json
 from functools import lru_cache
 from math import dist
 from pathlib import Path
+import stat
 
 from src.daily_flow.modules.exploration import pack
 
-ROOT = Path(__file__).resolve().parents[5] / '开发' / ('版本_' + pack.SUPPORTED_VERSION)
+ROOT = Path(__file__).resolve().parents[3] / 'configs' / 'gather_resources' / ('版本_' + pack.SUPPORTED_VERSION)
 KINDS = {'pin': '图钉', 'dungeon': '历练', 'facility': '设施', 'race': '赛道', 'duct': '风道', 'base': '未确认基座'}
 NO_TARGET = '请选择目标地点'
+
+
+CSV_LIMIT = 64 * 1024 * 1024
+
+
+def checked_csv(root, path):
+    # 进口后的目录也可能被手动修改，每次重读 CSV 前拒绝链接和越界。
+    root, path = Path(root), Path(path)
+    relative = path.relative_to(root)
+    current = root
+    for part in ('', *relative.parts[:-1]):
+        current /= part
+        info = current.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('地图资料目录不是普通目录')
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not path.resolve().is_relative_to(root.resolve()) or info.st_size > CSV_LIMIT):
+        raise ValueError('地图表不是包内普通文件或超过大小上限')
+    return path
+
+
+def table_path(root, section, stem):
+    paths = sorted(root.glob(section+'_*/配置表/'+stem+'__*.csv'))
+    if len(paths) != 1:
+        raise ValueError('缺少或重复地图表 '+stem)
+    return checked_csv(root, paths[0])
+
+
+def text_path(root):
+    paths = [checked_csv(root, p) for p in root.glob('92_*/*/c_zh__*.csv')]
+    if not paths:
+        raise ValueError('缺少中文物品名称')
+    sizes = [(p, p.stat().st_size) for p in paths]
+    largest = max(size for _,size in sizes)
+    selected = [p for p,size in sizes if size == largest]
+    if len(selected) != 1:
+        raise ValueError('中文名称表无法唯一确定')
+    return selected[0]
 
 
 def rows(path):
@@ -29,10 +70,7 @@ def load_points(root=ROOT):
     grid = pack.load_pack(root).grid
 
     def table(section, stem):
-        paths = sorted(root.glob(section+'_*/配置表/'+stem+'__*.csv'))
-        if not paths:
-            raise ValueError('缺少地图表 '+stem)
-        return {r['Key']: r for r in rows(paths[0])}
+        return {r['Key']: r for r in rows(table_path(root, section, stem))}
 
     regions = table('10', 'c_mapregioninfo_sp')
     zones = table('99', 'c_subregiondata')
@@ -57,7 +95,7 @@ def load_points(root=ROOT):
     for r in table('99', 'p_ductinstanceobject').values():
         if r['TeleportPointID'] in npc:
             destinations[r['TeleportPointID']] = ('duct', '1840300169', '55', r)
-    text = max(root.glob('92_*/*/c_zh__*.csv'), key=lambda f: f.stat().st_size)
+    text = text_path(root)
     names = {r['Key']: r['TransInfo'] for r in rows(text)}
     result = []
     for code, r in npc.items():

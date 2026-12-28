@@ -26,7 +26,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 
-V4_ROOT = Path(__file__).resolve().parents[5] / '开发' / 'AGY_三维地图与寻路研究' / 'v4'
+V4_ROOT = Path(__file__).resolve().parents[3] / 'configs' / 'gather_resources' / 'AGY_三维地图与寻路研究' / 'v4'
 DEFAULT_DATA_DIR = V4_ROOT / "data"
 
 TIER_HARD, TIER_CAUTION, TIER_STRICT, TIER_CORRIDOR = 0, 1, 2, 3

@@ -132,6 +132,7 @@ class EntryTests(TestCase):
         t.config.update({ui.MODE: ui.AUTO, ui.MATERIAL: '金枝槲寄生'})
         with patch.object(harvest_run, 'Run') as factory, \
                 patch.object(workshop_routes, 'selected', return_value=None):
+            factory.return_value.navigation_available.return_value = True
             t.run()
         session = factory.return_value
         session.prepare_minimap.assert_called_once_with()
@@ -150,8 +151,27 @@ class EntryTests(TestCase):
             with self.assertRaisesRegex(RuntimeError,'未确认小地图锁定'):
                 t.run()
         session.prepare_minimap.assert_called_once_with()
-        selected.assert_not_called()
+        # 只读选用的路线用于先判断是否需要路网；锁失败仍不能开始路线或输入。
+        selected.assert_called_once_with('金枝槲寄生')
         session.collect_cluster.assert_not_called()
+        session.open_map.assert_not_called()
+        self.assertFalse(self.world.keys)
+        self.assertFalse(self.world.held)
+
+    def test_missing_navigation_stops_auto_before_minimap_or_movement(self):
+        from src import workshop_routes
+        from src.daily_flow.modules import harvest_run
+        t = self.task
+        t.config.update({ui.MODE: ui.AUTO, ui.MATERIAL: '金枝槲寄生'})
+        with patch.object(harvest_run, 'Run') as factory, \
+                patch.object(workshop_routes, 'selected', return_value=None):
+            factory.return_value.navigation_available.return_value = False
+            with self.assertRaisesRegex(ValueError, '自动规划未启动'):
+                t.run()
+        session = factory.return_value
+        session.prepare_minimap.assert_not_called()
+        session.collect_cluster.assert_not_called()
+        session.open_map.assert_not_called()
         self.assertFalse(self.world.keys)
         self.assertFalse(self.world.held)
 
