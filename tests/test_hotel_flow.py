@@ -1339,6 +1339,26 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
 
+    def test_stale_picture_around_starting_the_fight(self):
+        """按开打之前、按完等战斗画面时画面停了一下：重新确认，F 只按一次，也不回头找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with (patch('src.resolution.normalize_frame', new=tuple), patch.object(self, 'near', {hotel.START: ('start',)}),
+              patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f, *a: f[0] == 'far')):
+            for stale in range(1, 46):
+                pressed = []
+
+                def story():
+                    while 'f' not in pressed:
+                        yield near
+                    yield from [far]*40+[scene('battle')]*5+[scene('paid')]*5
+                with self.subTest(stale=stale):
+                    _, actions = self.simulate(story(), count=1, on_input=pressed.append,
+                                               stamp=lambda _, n: n-1 if n == stale else n)
+                    self.assertEqual(actions, ['f', 'combat'])
+            _, actions = self.simulate([near, near]+[far]*8+[scene('battle'), scene('paid')], count=1,
+                                       stamp=lambda _, n: n-1 if n == 2 else n)
+            self.assertNotIn('f', actions)              # 停顿前后各看到一张提示，不算连着两张
+
     def test_stale_picture_after_checkout_still_completes_the_round(self):
         special = hotel.hotel_special
         receipt = hotel.HotelRound()

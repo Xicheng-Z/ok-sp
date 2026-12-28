@@ -16,7 +16,7 @@ try:
     from src.tasks import AssistTask as assist, AxisTask as module
 except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
-from src.daily_flow import axis, axis_keys, player_input, reconnect
+from src.daily_flow import axis, axis_keys, frame_gate, player_input, reconnect
 from src.daily_flow.modules import combat, team_wheel
 from tests.test_axis_sender import Scheduled
 from tests.test_axis_task import make
@@ -269,6 +269,35 @@ class TakeOverTests(unittest.TestCase):
         self.assertTrue(held(fight, 106, 107))
         self.assertFalse(fight.down)
         self.assertIsNone(fight.task.view())
+
+    def test_a_stale_picture_after_the_opening_only_restarts_the_attack(self):
+        """启动打完、接着普攻时画面停了一下：马上松键，重新看到战斗再按，不重打启动。"""
+        class Stale(Fight):
+            at = 0.
+
+            def picture(fight):
+                image = super().picture()
+                if not fight.at and fight.now >= 104:
+                    fight.at = fight.now
+                    fight.task.executor._last_frame_time -= 1
+                return image
+
+            def run(fight, found):
+                with patch.object(frame_gate, 'monotonic', lambda: fight.now), patch.object(frame_gate, 'sleep', lambda _: None):
+                    super().run(found)
+
+        class Classic(Stale):
+            simple = False
+
+        for kind in (Stale, Classic):
+            with self.subTest(simple=kind.simple):
+                fight = kind('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2 绝技', seconds=7.)
+                self.assertTrue(fight.at)
+                self.assertEqual([key for _, key, _ in fight.log], ['e', '2', 'q'])
+                left = [(t, way) for t, way, key in fight.events if key == 'left']
+                self.assertFalse([t for t, way in left if way == 'down' and fight.at <= t < fight.at+2*FRAME-1e-6])
+                self.assertTrue([t for t, way in left if way == 'down' and fight.at < t < fight.at+1])
+                self.assertFalse(fight.down)
 
     def test_last_ultimate_and_manual_takeover_never_restart_the_opening(self):
         fight = Fight('队伍: 灰姑娘, 汀思黎\n[启动]\n1 绝技', ('2', 4., .1), ('shift', 6., .2), seconds=7.)

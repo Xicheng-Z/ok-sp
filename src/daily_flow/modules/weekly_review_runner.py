@@ -1127,7 +1127,11 @@ class WeeklyReviewModule:
             每次按之前都用新画面确认还是打完后的场景。换成别的页面或被挡住就不按，只等一下弹窗。"""
             nonlocal f_taps, elsewhere
             for _ in range(CLAIM_F_IN_PLACE):
-                if not _victory_visible(task, capture()):
+                before = recoveries()
+                frame = capture()
+                if before != recoveries():  # 画面刚停顿过，恢复后的第一张不算，再看一张
+                    frame = capture()
+                if not _victory_visible(task, frame):
                     elsewhere = not panel_open(CLAIM_PANEL_FADE_SECONDS)
                     return not elsewhere
                 native.activity_keys(('f',), .06, guard)
