@@ -90,7 +90,7 @@ _ENTRY_STAGE = {
 def _entry_stage_for(label):
     if label in _ENTRY_STAGE:
         return _ENTRY_STAGE[label]
-    if label.startswith(('选择难度', '登记入住难度', hotel_entry.NO_TEAM)):
+    if label.startswith(('选择难度', '登记入住难度', hotel_entry.NO_TEAM, hotel_entry.NO_REWARD)):
         return 7
     return None
 
@@ -747,6 +747,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if (action and action[0].startswith(hotel_entry.NO_TEAM)
                     and not task.config.get(hotel_roster.CFG_AUTO_ROSTER, False)):
                 return action[0], 'no_team'
+            if action and action[0].startswith(hotel_entry.NO_REWARD):
+                return action[0], 'no_reward'
             if action and action[1] == 'esc' and last_entry and last_entry[1] != 'esc':
                 return None
             act_stage = _entry_stage_for(action[0]) if action else None
@@ -1521,6 +1523,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         elif target == 'no_team':
             return stop(f'难度 {label.removeprefix(hotel_entry.NO_TEAM)} 还没有配队，「旅馆自动选人」又是关着的。')
+        elif target == 'no_reward':
+            return stop(f'难度 {label.removeprefix(hotel_entry.NO_REWARD)} 的「自选奖励」还没挑。请先在游戏里挑好，再启动。')
         elif target == 'supply':
             supplied = True
             task.info_set('旅馆操作', label)
