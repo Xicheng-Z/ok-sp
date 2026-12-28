@@ -8,8 +8,9 @@ from src.daily_flow.modules.harvest_nav import UNIT
 from src.daily_flow.modules.harvest_tour import checked_path
 
 
-def plans(material, pending, ports, reach):
-    rows = json.loads(Path(__file__).with_suffix('.json').read_text('utf8')).get(str(reach), {}).get(material, ())
+def plans(material, pending, ports, reach, *, source=None):
+    source = Path(__file__).with_suffix('.json') if source is None else Path(source)
+    rows = json.loads(source.read_text('utf8')).get(str(reach), {}).get(material, ())
     targets = {str(p['id']): p for p in pending}
     entrances = {str(p['id']): (p, pos) for p,pos in ports}
     result = []

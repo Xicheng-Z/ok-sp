@@ -114,7 +114,45 @@ class Navigation(TestCase):
                 self.assertEqual(harvest_nav.safe_landing((0,0), (1,0), 1), valid)
 
     def test_v5_bundle(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import harvest_v5 as v5
+
+        def point(key, u):
+            return dict(id=key,u=u,v=0.,x=u*v5.UNIT*100,y=0.,z=0.)
+        entry = point('entry', 0.)
+        target1, target2, distant = point('one', 2.), point('two', 6.), point('far', 500.)
+        bundle = {'50':{'fixture':[
+            ['unknown','absent',[['one',[],[[0.,0.],[2.,0.]]]]],
+            ['route','entry',[['two',['one'],[[0.,0.],[2.,0.],[4.,0.],[6.,0.]]],
+                              ['one',[],[[6.,0.],[2.,0.]]],
+                              ['far',[],[[6.,0.],[8.,0.]]]]]
+        ]}}
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / 'fixture.json'
+            source.write_text(json.dumps(bundle), encoding='utf8')
+            plans = v5.plans('fixture',[target1,target2,distant],[(entry,(0.,0.))],50,source=source)
+            self.assertEqual(len(plans),1)
+            self.assertEqual([leg.target['id'] for leg in plans[0].candidate.legs],['one','two'])
+            for leg in plans[0].candidate.legs:
+                self.assertIsNone(v5.path_from(leg,(100.,100.),2))
+                path = v5.path_from(leg,leg.start_uv,2)
+                self.assertIsNotNone(path)
+                def metres(p):
+                    return p[0]*v5.UNIT,-p[1]*v5.UNIT
+                city = City(yaw=37)
+                city.point = metres(leg.start_uv)
+                self.assertTrue(self.follow(city,list(map(metres,path)),metres((leg.target['u'],leg.target['v']))))
+            # 仅本地可选 V5 文件缺失，保留原 OSError 供上层回退地图规划。
+            with self.assertRaises(OSError):
+                v5.plans('fixture',[target1],[(entry,(0.,0.))],50,source=source.with_name('missing.json'))
+
+    def test_local_v5_bundle(self):
+        from pathlib import Path
         from src.daily_flow.modules import harvest_v5 as v5, harvest_run as h, harvest_materials
+        if not h.atlas_points.ROOT.is_dir() or not Path(v5.__file__).with_suffix('.json').is_file():
+            self.skipTest('缺少本机地图/V5资料，独立合成 fixture 另行覆盖')
         grid = h.pack.load_pack(h.atlas_points.ROOT).grid
         ports = [(r,grid.world_to_map(r['x'],r['y'])) for r in h.atlas_points.selectable().values()]
         for name,count,points in [('金枝槲寄生',6,22),('小罐螺',1,1)]:

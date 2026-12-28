@@ -76,10 +76,12 @@ class GatherTask(CombatTask):
         self.instructions = self.local_help
         from src.daily_flow.modules import harvest_materials
         try:
-            names = list(harvest_materials.breakthrough_materials())
-        except (OSError, ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
+            names = list(harvest_materials.require_catalog())
+        except ValueError as exc:
             names = []
-            self.log_warning('材料表不可用：'+str(exc))
+            self.local_help += '\n' + str(exc)
+            self.instructions = self.local_help
+            self.log_warning(str(exc))
         self.default_config.update({MODE:AUTO, MATERIAL:'请选择材料',MANUAL:True})
         self.config_type.update({
             MANUAL: {'hidden': True},
@@ -152,6 +154,13 @@ class GatherTask(CombatTask):
             f'为当前材料勾选本地/社区 JSON 路线（可多选）；当前材料已勾选 {picked} 条。')
 
     def material_map(self):
+        from src.daily_flow.modules import harvest_materials
+        try:
+            harvest_materials.require_catalog()
+        except ValueError as exc:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            QMessageBox.warning(QApplication.activeWindow(), '地图资料不可用', str(exc))
+            return
         from src.harvest_map_view import open_map
         open_map(self, self.config[MATERIAL], self.config[REACH])
 
@@ -227,8 +236,17 @@ class GatherTask(CombatTask):
 
     def run(self):
         mode = self.config[MODE]
-        if mode not in OPTIONS or (mode != PATROL and self.config[MATERIAL] == '请选择材料'):
-            raise ValueError('请先选择采集材料')
+        if mode not in OPTIONS:
+            raise ValueError('采集操作方式无效')
+        if mode != PATROL:
+            from src.daily_flow.modules import harvest_materials
+            try:
+                names = harvest_materials.require_catalog()
+            except ValueError as exc:
+                self.note(str(exc))
+                raise
+            if self.config[MATERIAL] not in names:
+                raise ValueError('请先选择采集材料')
         with ExitStack() as pauses:
             from src.tasks.AssistTask import TravelAssist
             for assist in getattr(self.executor,'trigger_tasks',()) or ():

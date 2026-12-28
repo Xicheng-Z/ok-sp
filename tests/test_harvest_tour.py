@@ -116,8 +116,11 @@ class HarvestTourTests(TestCase):
 
     def test_missing_map_never_falls_back_to_blind_walk(self):
         r=self.fixture([point(1,3)])
-        with self.assertRaisesRegex(RuntimeError,'没有可自动规划'):
-            r.execute()
+        with patch.object(hr.harvest_nav, 'v3_available', return_value=False), \
+                patch.object(hr.harvest_nav, 'v4_available', return_value=False):
+            with self.assertRaisesRegex(RuntimeError,'没有可自动规划'):
+                r.execute()
+        self.assertTrue(any('缺少可用 V3/V4 导航地图' in call.args[0] for call in r.note.call_args_list))
         r.collect.assert_not_called()
         r.jump.assert_not_called()
         r.walk_target.assert_not_called()

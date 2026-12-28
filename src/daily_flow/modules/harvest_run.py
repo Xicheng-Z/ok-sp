@@ -677,6 +677,8 @@ class Run:
         self.check()
         plans = harvest_cluster.plan_clusters(pending, ports, config, check=self.check)
         planned = harvest_tour.covered_ids(plans)
+        if not plans and not (harvest_nav.v4_available() or harvest_nav.v3_available()):
+            self.note('缺少可用 V3/V4 导航地图，未规划其余点，不直线试走')
         self.note(f'补充地图规划：{len(planned)}/{len(pending)} 点有候选路线，'
                   f'{len(pending)-len(planned)} 点无已知路线；不直线试走')
         yield from plans

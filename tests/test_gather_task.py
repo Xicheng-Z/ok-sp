@@ -21,6 +21,9 @@ class EntryTests(TestCase):
         self.enterContext(patch.object(ui, 'sleep', return_value=None))
         self.enterContext(patch.object(ui, 'check_key_runtime'))
         self.enterContext(patch('src.daily_flow.modules.fight_icon.visible', return_value=False))
+        # 任务入口模拟不依赖玩家私有地图包。缺资料行为另有负对照。
+        self.enterContext(patch('src.daily_flow.modules.harvest_materials.require_catalog',
+                                return_value=('金枝槲寄生','小罐螺','短效电激核心','可回收白砂')))
         w = self.world = World(heading=36)
         w.executor.scene = None
         w.executor.interaction = SimpleNamespace(foreground_input=lambda: w)
@@ -70,6 +73,34 @@ class EntryTests(TestCase):
                 look.assert_not_called()
                 self.assertFalse(assist.seen(None))
                 self.assertTrue(assist.seen(None))
+
+    def test_missing_map_blocks_material_modes_before_lease_or_input(self):
+        from src.daily_flow.modules import harvest_materials
+        t = self.task
+        t.config[ui.MATERIAL] = '金枝槲寄生'  # 已保存的旧设置也不能绕过前置检查。
+        with patch.object(harvest_materials, 'require_catalog', side_effect=ValueError('采集地图资料不可用')), \
+                patch.object(ui, 'acquire_window_lease') as lease, \
+                patch.object(self.world.executor.interaction, 'foreground_input') as native:
+            for mode in (ui.AUTO, ui.JSON_MODE, ui.GUIDE):
+                t.config[ui.MODE] = mode
+                with self.assertRaisesRegex(ValueError, '采集地图资料不可用'):
+                    t.run()
+                t.note.assert_called_with('采集地图资料不可用')
+            lease.assert_not_called()
+            native.assert_not_called()
+
+    def test_trial_missing_map_keeps_patrol_available(self):
+        from src.daily_flow.modules import harvest_materials
+        with patch.object(harvest_materials, 'require_catalog', side_effect=ValueError('采集地图资料不可用')):
+            t = ui.GatherTask(self.world.executor, None)
+            self.assertEqual(t.config_type[ui.MATERIAL]['options'], ['请选择材料'])
+            self.assertIn('采集地图资料不可用', t.instructions)
+            self.assertIn(ui.PATROL, t.config_type[ui.MODE]['options'])
+            t.config = dict(t.default_config)
+            t.config[ui.MODE] = ui.PATROL
+            with patch.object(ui.CombatTask, 'run') as patrol:
+                t.run()
+            patrol.assert_called_once_with()
 
     def test_trial_defaults(self):
         self.assertEqual(self.task.config[ui.MODE],ui.AUTO)
@@ -277,6 +308,8 @@ class EntryTests(TestCase):
         w.target=11
         frames=iter(shot(0,y) for y in [0,0,1,2,3,4,5,6,7,8])
         with patch.object(hr,'Run') as factory, patch.object(ui,'f7',side_effect=[False]*7+[True]+[False]*10), \
+             patch.object(hr.harvest_materials,'breakthrough_materials',
+                          return_value={'金枝槲寄生':[dict(u=2.,v=3.)]}), \
              patch.object(ui,'monotonic',side_effect=(i/2 for i in range(100))), \
              patch.object(gather_motion,'read_buttons',side_effect=lambda *_:('move_forward',)):
             session=factory.return_value

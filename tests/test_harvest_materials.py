@@ -25,6 +25,38 @@ class DropTests(TestCase):
             self.assertFalse(list(Path(root).iterdir()))
 
 
+class CatalogTests(TestCase):
+    def test_missing_map_refused_without_private_path_or_new_data(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / 'missing'
+            with patch.object(atlas_points, 'ROOT', root), \
+                    patch.object(hm, 'breakthrough_materials') as materials, \
+                    patch.object(atlas_points, 'selectable') as ports:
+                with self.assertRaisesRegex(ValueError, '采集地图资料不可用') as caught:
+                    hm.require_catalog()
+            self.assertNotIn(str(root), str(caught.exception))
+            materials.assert_not_called()
+            ports.assert_not_called()
+            self.assertFalse(root.exists())
+
+    def test_empty_or_malformed_catalog_does_not_enable_material_gather(self):
+        with patch.object(pack, 'load_pack'), \
+                patch.object(hm, 'breakthrough_materials', return_value={'fixture':[{'id':'one'}]}) as materials, \
+                patch.object(atlas_points, 'selectable', return_value={}):
+            with self.assertRaisesRegex(ValueError, '采集地图资料不完整'):
+                hm.require_catalog()
+            materials.side_effect = OSError('private-local-path')
+            with self.assertRaisesRegex(ValueError, '采集地图资料不完整') as caught:
+                hm.require_catalog()
+            self.assertNotIn('private-local-path',str(caught.exception))
+
+    def test_synthetic_catalog_availability(self):
+        with patch.object(pack, 'load_pack'), \
+                patch.object(hm, 'breakthrough_materials', return_value={'fixture':[{'id':'one'}]}), \
+                patch.object(atlas_points, 'selectable', return_value={'fixture-entry':{'id':'entry'}}):
+            self.assertEqual(hm.require_catalog(), ('fixture',))
+
+
 @skipUnless(atlas_points.ROOT.is_dir(), '缺少本地解包表')
 class LocalMaterialsTests(TestCase):
     @classmethod
