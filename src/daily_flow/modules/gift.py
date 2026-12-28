@@ -6,7 +6,7 @@
 没看到就留待核记录，不重做。"""
 from datetime import datetime, timedelta, timezone
 import re
-from src.daily_flow.reconnect import monotonic, recoveries
+from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
@@ -308,6 +308,15 @@ class GiftRun:
         self.missed_talk = True
         self.open_companions()
 
+    def around(self, talk):
+        """沙盘旁传送落在沙盘这边，人站在对面：斜着绕过右边的桌角，读到「对话」就停。
+
+        别的位置传送后就在人旁边。人不在时走这几步，碰到墙和家具就站住。"""
+        with release_on_reconnect():
+            self.native.activity_keys(('w', 'd'), 1.2, self.guard, lambda: False)
+            self.native.activity_keys(('w', 'a'), 2., self.guard, lambda: talk(self.frame()) is not None)
+        return self.wait(talk, 2)
+
     def visit(self, name):
         """从同谋页去送礼。没弹出送礼提示或没能对话时记下原因，回到同谋页，返回 None。"""
         task, said = self.task, ['']
@@ -330,7 +339,8 @@ class GiftRun:
             self.say(found)
             return None
         self.click('confirm', found)
-        talk = lambda frame: ui.find(frame, task, ui.OPTIONS_AREA, '对话')
+        # 读字的框有时带上图标，左右会差十来像素。只看在哪一行，不然连着两帧总对不上。
+        talk = lambda frame: (point := ui.find(frame, task, ui.OPTIONS_AREA, '对话')) and (0, point[1])
         end, world_since = monotonic() + 60, None
 
         def arrived(frame):
@@ -346,7 +356,11 @@ class GiftRun:
                 return HOME
 
         if self.wait(arrived, 60, f'传送后没看到{name}的互动选项') == HOME:
-            return self.miss_talk(name, f'传送后没看到{name}，可能在做任务')
+            near = [text for text, _ in ui.read(self.frame(), task, ui.OPTIONS_AREA)]
+            if near:
+                return self.miss_talk(name, f'传送后没看到{name}，旁边的选项是「{"、".join(near)}」')
+            if not self.around(talk):
+                return self.miss_talk(name, f'传送后没看到{name}，可能在做任务')
 
         def selected(frame):
             point = talk(frame)

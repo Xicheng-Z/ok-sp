@@ -1,6 +1,7 @@
 """每日送礼：合成画面和假页面，不连接游戏。"""
 from datetime import datetime, timedelta, timezone
 from hashlib import blake2b
+from itertools import cycle
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -214,6 +215,16 @@ class ShopPageTests(unittest.TestCase):
         with self.task(('点击空白区域关闭', 960, 990)):
             self.assertFalse(ui.received(None, None))
 
+    def test_the_line_beside_the_icon_is_not_part_of_an_option(self):
+        """落地窗前「对话」常读成「|对话」。只去掉两头的竖线，多了别的字或有两个仍然不认。"""
+        read = lambda *words: self.task(*((text, 1070, 524+76*i) for i, text in enumerate(words)))
+        for word in ('对话', '|对话', '丨对话', '｜对话'):
+            with self.subTest(word=word), read('互动', word):
+                self.assertEqual(ui.find(None, None, ui.OPTIONS_AREA, '对话'), (1070, 600))
+        for words in (('互动',), ('对话', '|对话'), ('结束对话',)):
+            with self.subTest(words=words), read(*words):
+                self.assertIsNone(ui.find(None, None, ui.OPTIONS_AREA, '对话'))
+
     def test_maxed_people_have_no_progress(self):
         with self.task(('(400/1200)', 685, 440)):
             self.assertEqual(ui.progress(None, None), (400, 1200))
@@ -229,6 +240,8 @@ def person(*cards_, left=3, today=12, owned=None, level=(1, 300), visits=99, mis
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
 class GiftRunTests(unittest.TestCase):
+    options = ()  # 传送后读到的选项，没有「对话」时写进说明
+
     def play(self, people, coins=0, **config):
         """people: {名字: person}，按角色列表的顺序。每个格子一件；一枚币买一件喜欢的。
 
@@ -272,7 +285,9 @@ class GiftRunTests(unittest.TestCase):
                 return None
             return 1, 1
 
-        def press(*_):
+        def press(keys, *_):
+            if keys != ('f',):
+                return  # 没看到人时走几步
             self.assertNotEqual(self.visited.count(now[0]), people[now[0]].missing)
             self.assertTrue(people[now[0]].selectable)
             if place[0] == '世界':
@@ -300,7 +315,8 @@ class GiftRunTests(unittest.TestCase):
         with patch.multiple(ui, progress=lambda *_: people[now[0]].level, companion=lambda *_: now[0],
                             prompt=lambda *_: None if busy() else (1130, 644),
                             banner=lambda *_: f'{now[0]}已被任务占用，请取消任务追踪后再试' if busy() else '',
-                            find=find, row_selected=lambda *_: people[now[0]].selectable, gift_page=lambda *_: people[now[0]].page), \
+                            find=find, row_selected=lambda *_: people[now[0]].selectable, gift_page=lambda *_: people[now[0]].page,
+                            read=lambda *_: [(text, (1070, 524)) for text in self.options]), \
                 patch.object(gift, 'monotonic', lambda: next(clock)/10), patch.object(gift, 'GiftRun', lambda *_: run):
             result = gift.GiftModule().run(task, Mock(assert_valid=Mock()), Mock(journal=journal))
         self.status = result.status
@@ -377,10 +393,12 @@ class GiftRunTests(unittest.TestCase):
                         self.assertEqual(run.native.activity_keys.call_count, 2)
                 self.assertEqual(run.native.option_scroll.call_count, min(needed or 0, 8))
 
-    def teleport(self, world_at, talk_at=None, resumed_at=None, selectable=True):
-        """先闪过大世界，再加载到 world_at 秒。每张新画面用时四分之一秒。"""
+    def teleport(self, world_at, talk_at=None, resumed_at=None, selectable=True, across=False, options=()):
+        """先闪过大世界，再加载到 world_at 秒。每张新画面用时四分之一秒。
+
+        across：人在沙盘对面，往左前走半秒后才读到「对话」；options 是传送后读到的别的选项。"""
         run = gift.GiftRun(Mock(), Mock(), Mock(), Mock(), rules.settings({}))
-        seconds = 0
+        seconds, sway = 0, cycle((0, 11))
 
         def frame():
             nonlocal seconds
@@ -390,13 +408,22 @@ class GiftRunTests(unittest.TestCase):
 
         def find(frame, task, area, text):
             if talk_at is not None and frame >= talk_at:
-                return 1120, 540
+                return 1069 + (next(sway) if text == '对话' else 0), 540  # 读「对话」的框左右跳
 
+        def press(keys, duration, guard, release_when=None):
+            nonlocal seconds, talk_at
+            if keys == ('w', 'a') and across:
+                talk_at = seconds+.5
+            end = seconds+duration
+            while release_when and seconds < end and not release_when():
+                seconds += .05
+
+        run.native.activity_keys.side_effect = press
         run.frame, run.click, run.open_companions = frame, Mock(), Mock()
         run.task.in_world = lambda frame, mode: frame < 2 or frame >= world_at
         with patch.object(gift, 'monotonic', lambda: seconds), \
                 patch.multiple(ui, prompt=lambda *_: (1130, 644), find=find, row_selected=lambda *_: selectable,
-                               gift_page=lambda *_: '送礼页'):
+                               read=lambda *_: [(text, (1070, 524)) for text in options], gift_page=lambda *_: '送礼页'):
             try:
                 result = run.visit('甲')
             except RuntimeError as error:
@@ -414,10 +441,27 @@ class GiftRunTests(unittest.TestCase):
         for resumed, expected in ((None, 45), (40, 50)):
             result, run, seconds = self.teleport(35, resumed_at=resumed)
             self.assertIsNone(result)
-            self.assertTrue(expected <= seconds < expected+1, seconds)
+            self.assertTrue(expected+5 <= seconds < expected+7, seconds)  # 走几步再看，共 5 秒多
             run.open_companions.assert_called_once_with()
-            run.native.activity_keys.assert_not_called()
+            self.assertEqual(self.moves(run), [(('w', 'd'), 1.2), (('w', 'a'), 2.)])
+            self.assertEqual(run.refused, {'甲': '传送后没看到甲，可能在做任务'})
             run.native.option_scroll.assert_not_called()
+
+    def moves(self, run):
+        return [call.args[:2] for call in run.native.activity_keys.call_args_list]
+
+    def test_walks_round_the_sand_table_to_the_other_side(self):
+        """二楼沙盘旁：传送后一个选项也没有，绕到对面才读到「对话」。别处已经有选项时不走。"""
+        result, run, seconds = self.teleport(5, across=True)
+        self.assertEqual(result, '送礼页')
+        self.assertEqual(self.moves(run), [(('w', 'd'), 1.2), (('w', 'a'), 2.), (('f',), .06), (('f',), .06)])
+        self.assertLess(seconds, 20)
+        run.open_companions.assert_not_called()
+        self.assertFalse(run.refused)
+        result, run, _ = self.teleport(5, across=True, options=('互动', '十万个为什么'))
+        self.assertIsNone(result)
+        run.native.activity_keys.assert_not_called()
+        self.assertEqual(run.refused, {'甲': '传送后没看到甲，旁边的选项是「互动、十万个为什么」'})
 
     def test_loading_and_selection_share_the_same_minute(self):
         result, run, seconds = self.teleport(55)
@@ -547,6 +591,14 @@ class GiftRunTests(unittest.TestCase):
             self.assertEqual('改送给丁' in note, extra)
             if not extra:
                 self.assertEqual(note_cause(note).reason, '传送后没看到丙，可能在做任务')
+
+    def test_other_options_are_named_when_there_is_no_talk(self):
+        self.options = '互动', '十万个为什么'
+        reason = '传送后没看到甲，旁边的选项是「互动、十万个为什么」'
+        given, note = self.play({'甲': person(missing=1), '乙': person(card())}, **{rules.EACH: 1})
+        self.assertEqual((given, self.status), ({'乙': 1}, ModuleStatus.COMPLETED))
+        self.assertIn(reason+'，改送给乙', note)
+        self.assertEqual(note_cause(reason).reason, reason)
 
     def test_missing_after_buying_leaves_the_purchase_in_the_bag(self):
         people = {'甲': person(card(), missing=2), '乙': person(), '丙': person(card(), card(), card())}
@@ -974,7 +1026,7 @@ class PendingGiftTests(GiveGame, Fixture):
         clock, opened = iter(range(1000)), Mock()
         self.task.in_world, self.task.info_set = lambda *_: True, Mock()
         with patch.object(gift, 'monotonic', lambda: next(clock)/10), \
-                patch.multiple(ui, prompt=lambda *_: (1130, 644), find=lambda *_: None), \
+                patch.multiple(ui, prompt=lambda *_: (1130, 644), find=lambda *_: None, read=lambda *_: []), \
                 patch.multiple(gift.GiftRun, pick=lambda *_: '甲', frame=lambda _: object(), click=Mock(),
                                open_companions=opened, run=Mock()):
             report = DailyOrchestrator(self.task, [gift.GiftModule()], ActionGateway(self.task, self.journal),
@@ -983,7 +1035,7 @@ class PendingGiftTests(GiveGame, Fixture):
         self.locked(report, raw)
         self.assertEqual(opened.call_count, 2)
         self.assertIn('传送后没看到甲，可能在做任务', report.notes)
-        self.native.activity_keys.assert_not_called()
+        self.assertNotIn(('f',), [call.args[0] for call in self.native.activity_keys.call_args_list])
 
     def test_unchanged_across_midnight_is_still_the_same_day(self):
         self.now = self.now.replace(hour=2)
