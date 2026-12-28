@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src import child_session_runtime as child
-from src.daily_flow import click_policy, daily_order
+from src.daily_flow import click_policy, daily_order, reconnect
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal import ActionJournal, PendingOperationError
@@ -28,6 +28,10 @@ UNLOCK, CONFIRM = ('解锁「真理的信标」', 784, 976), ('确认', 1127, 97
 TASKS_CLAIM, TRACK_CLAIM = 'pass_tasks_claim', 'pass_track_claim'
 ONE = [ESC, 'pass_entry', TASKS_CLAIM]                    # 纪事领取为止
 FULL = [*ONE, PASS_CONFIRM, 'pass_track_tab', TRACK_CLAIM, PASS_CONFIRM, ESC]
+OFFLINE = '网络一直在重新连接，已停下'
+# 断线从哪次按键后的第几张画面开始。第 1、2 张连续两张一致才算数，点「确认」前再复读第 3 张。
+SPOTS = {'看到弹窗前': (TASKS_CLAIM, 1), '弹窗两张之间': (TASKS_CLAIM, 2), '点确认前': (TASKS_CLAIM, 3),
+         '点确认后': (PASS_CONFIRM, 1), '核验两张之间': (PASS_CONFIRM, 2)}
 
 
 def inside(spot, area):
@@ -117,6 +121,54 @@ class Game(base.Game):
             super().act(key)
 
 
+class Outage(Game):
+    """领取途中断线一次。每张画面过 0.25 秒，断线时整屏压暗并显示重连提示。"""
+
+    def __init__(self, spot, seconds, back=lambda game: None):
+        super().__init__()
+        self.after, self.seconds, self.on_back = spot, seconds, back
+        self.now, self.since, self.start, self.online = 100., 0, None, True
+        self.fresh = []             # 恢复后每张画面取得时：发过几次按键，记录还在不在
+        self.on_shot = self.tick
+
+    def tick(self, _):
+        self.now += .25
+        self.since += 1
+        if self.start is None and self.sent and (self.sent[-1], self.since) == self.after:
+            self.start = self.now
+        online = self.start is None or self.now >= self.start + self.seconds
+        if online and not self.online:
+            self.on_back(self)
+        self.online = online
+        if online and self.start is not None:
+            self.fresh.append((len(self.sent), self.path.exists()))
+
+    def press(self, key):
+        if not self.online:
+            raise AssertionError('断线时不该按键')
+        self.since = 0
+        super().press(key)
+
+    def act(self, key):
+        if key == 'roam_entry':
+            self.popup = 'old'
+        super().act(key)
+
+    def look(self):
+        return super().look() if self.online else 'offline'
+
+    def paint(self, frame):
+        if self.online:
+            return super().paint(frame)
+        frame[:] = 20
+        frame[630:653, 865:1055:5] = frame[630:653, 866:1055:5] = 180
+
+    def words(self, frame, **options):
+        if self.online:
+            return super().words(frame, **options)
+        return [SimpleNamespace(name='网络重新连接中…')] if frame.shape[:2] == (96, 476) else []
+
+
 class Native(base.Native):
     """点击范围用真的 click_policy，并记下落点。"""
 
@@ -150,6 +202,72 @@ class Cases:
         self.assertEqual((record['module_id'], record['target_key']), ('detective', TASKS_CLAIM))
         self.assertEqual(bool(record.get('overlay_close_attempted')), bool(confirms))
         self.assertEqual(report.verified_count, 0)
+
+    def outage(self, spot, seconds, back=lambda game: None, late=None):
+        """断线一次，后面还排着漫游。返回（游戏，日报）。"""
+        self.clear()
+        game = Outage(SPOTS[spot], seconds, back)
+        game.path, game.late = self.path, late or {}
+        with patch.object(reconnect, 'wall_time', lambda: game.now), patch.object(daily_order, 'shown', True):
+            spent = reconnect._spent.set(0.)
+            try:
+                report = self.play(game, **{'城中漫游/足迹': True, daily_order.KEY: ['侦探行令', '城中漫游/足迹']})
+            finally:
+                reconnect._spent.reset(spent)
+        self.assertIsNotNone(game.start)
+        self.assertFalse(game.bought)
+        self.assertLessEqual(set(game.spots), {(1127, 977), (960, 910)})     # 后一处是漫游的旧弹层
+        return game, report
+
+    def test_short_outage_goes_on_with_one_claim_and_one_confirm(self):
+        for spot in SPOTS:
+            for seconds in (2, 10, 59):
+                with self.subTest(spot=spot, seconds=seconds):
+                    game, report = self.outage(spot, seconds)
+                    self.assertEqual(game.sent[:len(FULL)], FULL)
+                    self.assertEqual(game.sent[len(FULL):][:3], ['roam_entry', 'footprint_claim', CLOSE])
+                    self.assertEqual((report.pending, report.verified_count), (False, 3))
+                    # 恢复后到点「确认」或销掉记录，各看了几张新画面
+                    looks = [pending for sent, pending in game.fresh if sent == len(ONE) + (spot in ('点确认后', '核验两张之间'))]
+                    self.assertEqual(looks.count(True), {'点确认前': 1, '点确认后': 2, '核验两张之间': 2}.get(spot, 3))
+
+    def test_long_outage_stops_the_round_and_keeps_the_record(self):
+        for spot in SPOTS:
+            with self.subTest(spot=spot):
+                game, report = self.outage(spot, 70)
+                self.stopped(game, report, spot in ('点确认后', '核验两张之间'))
+                self.assertEqual(game.fresh, [])
+                self.assertTrue(report.round_stopped)
+                self.assertIn(OFFLINE, '\n'.join(report.notes))
+
+    def test_click_lost_in_the_outage_is_not_repeated(self):
+        for spot, number in (('看到弹窗前', 3), ('点确认后', 4)):      # 领取、「确认」没有送到
+            with self.subTest(spot=spot):
+                game, report = self.outage(spot, 10, late={number: None})
+                self.stopped(game, report, number == 4)
+                self.assertGreater(len(game.fresh), 2)
+
+    def test_popup_not_the_same_after_the_outage_is_left_alone(self):
+        def swap(game):
+            game.buttons = [('确认', *UNLOCK[1:]), (UNLOCK[0], *CONFIRM[1:])]
+
+        def dim(game):
+            game.shown = .35
+        for spot in ('看到弹窗前', '弹窗两张之间', '点确认前'):
+            for back in (swap, dim):
+                with self.subTest(spot=spot, back=back.__name__):
+                    self.stopped(*self.outage(spot, 10, back), 0)
+
+    def test_result_unread_after_the_outage_keeps_the_record(self):
+        def unread(game):
+            game.blank = True
+
+        def unclaimed(game):
+            game.ready.add(TASKS)
+        for spot in ('点确认后', '核验两张之间'):
+            for back in (unread, unclaimed):
+                with self.subTest(spot=spot, back=back.__name__):
+                    self.stopped(*self.outage(spot, 10, back), 1)
 
     def test_both_claims_close_the_popup_with_confirm_only(self):
         game, seen = Game(), []
