@@ -44,7 +44,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
 
     def next_image():
         # 一键日常与独立入口共用：记下本帧拒绝分类，标题已确认但读数不全时换成 PARTIAL（#90）。
+        before = reconnect.recoveries()
         view, boxes, logs = read_page()
+        if before != reconnect.recoveries():
+            flow.session.last = None
         return (observe(view, logs) if callable(observe) else view), boxes, logs
 
     action_count = verified_actions = mutating_dispatched = action_seq = 0
@@ -88,7 +91,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
             if pending and pending != flow.pending:
                 driver.confirmed(pending)
                 verified_actions += 1
-                task.info_set('到账核验', pending)
+                if pending == INCOME and getattr(flow, 'income_status_only', False):
+                    task.info_set('普通收益', '已进入冷却')
+                else:
+                    task.info_set('到账核验', pending)
             if action:
                 if allowed is not None and action not in allowed:
                     raise RuntimeError(f'操作 {action} 未纳入统一入口证据范围，未发送。')

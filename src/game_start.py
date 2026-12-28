@@ -721,7 +721,8 @@ def _make_process_provider(process_iter):
 
 
 def kill_official_launchers(*, game_path=None, launcher_root=None, target_session=None, bound_game=None,
-                            process_iter=None, session_of=None, self_pid=None, cancelled=None):
+                            process_iter=None, session_of=None, self_pid=None, cancelled=None,
+                            include_started=False):
     """仅强制结束与已绑定安装路径及会话归属一致的官方启动器进程；归属不明则跳过。"""
     is_cancelled = (lambda: False) if cancelled is None else cancelled
     if is_cancelled():
@@ -769,7 +770,7 @@ def kill_official_launchers(*, game_path=None, launcher_root=None, target_sessio
             low_name = name.strip().casefold()
             if low_name not in _LAUNCHER_MAIN_EXES and low_name not in _LAUNCHER_HELPER_EXES:
                 continue
-            if _in_own_process_tree(proc, self_pid, error_types):
+            if not include_started and _in_own_process_tree(proc, self_pid, error_types):
                 continue
             proc_session = session_of(pid)
             if not _valid_session_id(proc_session) or proc_session != target_session:
@@ -963,6 +964,7 @@ def control_labels(control, automation, api):
 CHECK_WINDOW = '若窗口已可见，请运行 ok-sp.exe --tools，点「连接自检（只读）」检查窗口和权限。'
 
 # 等待期间的状态与说明。{} 处填按钮当前文字。
+GAME_EXITED = '游戏自己退出了。先不开助手单独进一次游戏，进去后把分辨率改成 16:9，再开助手'
 STATES = {
     'region': '当前启动器与保存的游戏安装目录不符。请手动打开目标客户端后重新连接。',
     'missing': '没有发现白银之城官方启动器。请确认 TapTap 已登录并打开了启动器，或手动打开启动器。',
@@ -981,7 +983,7 @@ STATES = {
     'unread_ui': '暂时读不到启动器界面。请手动点击「开始游戏」。',
     'recent': '刚才已经点击过「开始游戏」，稍后再检查启动器。',
     'running': '游戏进程已启动，但还没有出现可用的游戏窗口。若游戏已最小化，请还原。' + CHECK_WINDOW,
-    'closed': '游戏启动后又关闭了。没有重复点击，请查看启动器的提示，处理后重新点击开始。',
+    'closed': GAME_EXITED,
     'invoked': '已点击「开始游戏」，但没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
     'uncertain': '已尝试点击「开始游戏」，但无法确认结果，也没有出现游戏窗口。没有重复点击，请查看启动器。',
 }
@@ -1001,7 +1003,7 @@ class LauncherPlay:
         self.state, self.label = 'missing', ''
         self._outcome = ''
         self._signed = {}
-        self._ran = False  # 点击后出现过游戏进程
+        self._ran = False  # 等待窗口时出现过游戏进程
         self._seen = None
         self._next_poll = not_before
         self._activate_attempts = 0
@@ -1167,9 +1169,9 @@ class LauncherPlay:
         self._next_poll = now + 1.0
         try:
             if _game_process_present():
-                self._ran = self.attempted
+                self._ran = True
                 return self._wait('running')
-            if self.attempted:
+            if self._ran or self.attempted:
                 return self._wait('closed' if self._ran else self._outcome)
             target = self.find()
             if expected is not None and target != expected:

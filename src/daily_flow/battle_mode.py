@@ -1,6 +1,6 @@
 """只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
 from pathlib import Path
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
 from src.daily_flow.menu import first_page_mark
@@ -80,7 +80,10 @@ def wait_page(read, sleep, *pages):
     end = monotonic() + 6
     previous = None
     while monotonic() < end:
+        before = recoveries()
         current = read()
+        if before != recoveries():
+            previous = None
         if current and current[0] in pages and previous == current:
             return current
         previous = current

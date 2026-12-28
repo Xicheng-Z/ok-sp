@@ -180,6 +180,14 @@ def three_buttons(frame):
             and _button_style(frame, 1139) == 'light')
 
 
+def lost_preview(frame, task):
+    """竞秘失败也可能有能选份数的奖励。三个按钮是「退出」「重新挑战」「领取奖励」，标题和说明都要对上。份数和标价由调用方核对。"""
+    return (three_buttons(frame)
+            and tuple(''.join(_read(frame, task, *box)) for box in THREE_LABELS) == ('退出', '重新挑战', '领取奖励')
+            and _read(frame, task, *HEADING_BOX) == (HEADING,)
+            and '需要耗费空闲行程领取' in ''.join(_read(frame, task, *DESCRIPTION)))
+
+
 def result_action(frame, task, why=None, seen=None):
     """左按钮为跳过、跳过并退出或退出。调用方须核对设置并用新帧复核后点击。
 

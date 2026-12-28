@@ -51,7 +51,7 @@ def stop_reason(error):
         return '存在待核验记录，禁止新的输入'
     if type(error) is RuntimeError and str(error) == PRESEND_REJECTED:
         return '提交前复读与已确认页面不一致，未发送'
-    if type(error) is RuntimeError and str(error) in STALE_FRAME:
+    if isinstance(error, RuntimeError) and str(error) in STALE_FRAME:
         return '未取得独立新帧（重复或过期画面）'
     if isinstance(error, OSError):
         return f'输入或存储异常（{name}）'

@@ -136,14 +136,20 @@ def _find_todo_hotel_card(frame, task):
             weeklies.append(((cx, cy), bbox))
         elif '积分兑换' in name and 260 <= cx <= 720 and 680 <= cy <= 840:
             exchanges.append(((cx, cy), bbox))
-    if len(titles) != 1 or not weeklies:
+    if len(titles) != 1 or not (weeklies or exchanges):
         return None
-    (tx, _), (_, ty1, _, _) = titles[0]
-    _, (_, _, _, wy2) = weeklies[0]
-    if ty1 <= wy2 + 60:
-        return None
+    (tx, _), (_, ty1, _, ty2) = titles[0]
     click_x = tx
-    click_y = round(wy2 + (ty1 - wy2) * 0.50)
+    if weeklies:
+        _, (_, _, _, wy2) = weeklies[0]
+        if ty1 <= wy2 + 60:
+            return None
+        click_y = round(wy2 + (ty1 - wy2) * 0.50)
+    else:
+        exchange_top = min(box[1] for _, box in exchanges)
+        if exchange_top <= ty2:
+            return None
+        click_y = ty1 - 150
     if exchanges:
         exchange_top = min(box[1] for _, box in exchanges)
         if click_y > exchange_top - 80:

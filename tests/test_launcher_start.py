@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
+from ok.task.task import BaseTask
+
 from src import game_start
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.failure import Kind, known_cause
@@ -179,9 +181,9 @@ class LauncherCase(StartHarness):
         self.enterContext(patch.object(game_start, '_capture_launcher_rect', return_value=None))
         self.start_world()
 
-    def start_world(self, timeout=120.0, shortcut=True):
+    def start_world(self, timeout=120.0, shortcut=True, resize=None):
         """游戏未运行、TapTap 快捷方式存在。时间由 advance 推进，at() 安排之后的变化。"""
-        self.build(FULL_HD, timeout=timeout)
+        self.build(FULL_HD, timeout=timeout, resize=resize)
         self.world = world = World(self.folder)
         self.com, self.pressed = [], False
         self.window.exists = False       # 截图须在游戏出现后由 OK 刷新才可用
@@ -443,6 +445,113 @@ class RegisteredLauncherTest(LauncherCase):
 class HandoverTest(LauncherCase):
     """卡面第一条：从各种起点走到游戏窗口，不重复拉起。"""
 
+    def test_loading_film_and_title_before_auto_or_requested_resize(self):
+        from src import log_overlay
+        for requested in (None, FULL_HD):
+            with self.subTest(requested=requested):
+                self.start_world(resize=requested)
+                self.show(own_label())
+                desktop = self.desktop
+                desktop.size = (2560, 1600)
+                desktop.screen = (2560, 1600)
+                desktop.titled = False
+                native = self.ctrl.resize_to_requested_size
+                self.ctrl._do_start = Mock()
+                self.windows.install_game_start(SimpleNamespace(config={'oksp_start_from_ui': True},
+                                                                start_controller=self.ctrl))
+                self.ctrl.resize_to_requested_size()  # OK 在排入启动任务前调用
+                native.assert_not_called()
+                reads, changes = [], []
+
+                def preview():
+                    now = desktop.now
+                    if now < 35:
+                        return np.zeros((1600, 2560, 3), np.uint8)
+                    frame = np.full((1600, 2560, 3), 60, np.uint8)
+                    frame[:800] = 100
+                    if now < 38:
+                        frame[1460:1466, 880:1680] = 210
+                    return frame
+
+                def ocr(**kwargs):
+                    self.assertEqual(kwargs['frame'].shape[:2], (1080, 1920))
+                    reads.append(desktop.now)
+                    if desktop.now < 40 or 42 <= desktop.now < 45:
+                        return []  # 影片和短暂出现后又消失的标题
+                    return [SimpleNamespace(name='点击进入', x=920, y=655)]
+
+                desktop.preview = preview
+                desktop.after_resize = lambda: changes.append(desktop.now)
+                task = SimpleNamespace(enabled=True, paused=False, executor=SimpleNamespace(paused=False), ocr=ocr)
+                with patch.object(log_overlay, 'push') as log:
+                    self.assertTrue(self.windows._start_game_device(self.ctrl, task=task), self.error())
+                self.assertFalse(task.already_running)
+                self.assertEqual(changes, [48])
+                self.assertEqual(reads[-4:], [45, 46, 47, 48])
+                self.assertEqual(desktop.size, requested or (2560, 1440))
+                self.assertEqual(native.call_count, int(bool(requested)))
+                self.assertEqual(desktop.events[-3:], [('frame',), ('frame',), ('approve', GAME, desktop.size)])
+                log.assert_called_once_with('游戏还在加载，等加载完再改分辨率')
+
+    def press_start(self):
+        """子会话配置改用普通桌面，从开始按钮冷启动，没有任务。40 秒时到标题页。返回识别和调窗的时刻。"""
+        self.show(own_label())
+        self.desktop.size = self.desktop.screen = (2560, 1600)
+        self.desktop.titled = False
+        reads, changes = [], []
+        picture = np.full((1600, 2560, 3), 60, np.uint8)
+        picture[:800] = 100
+        self.desktop.preview = picture.copy
+
+        def recognize(image):
+            reads.append(self.desktop.now)
+            corners = [[920, 655], [1020, 655], [1020, 695], [920, 695]]
+            return [[(corners, ('点击进入', .99))] if self.desktop.now >= 40 else []]
+        # 用真的 OCR 代码。执行器这时还停着，任务自己的 ocr 会一直等到恢复运行，不能走那条路。
+        executor = SimpleNamespace(current_task=None, current_job=None, trigger_tasks=[], paused=True,
+                                   blocked_by_pause=lambda: True, sleep=Mock(side_effect=AssertionError('在等执行器恢复')),
+                                   config={'ocr': {'default': {'lib': 'onnxocr'}}}, ocr_po_translation=None,
+                                   feature_set=None, text_fix={},
+                                   ocr_lib=lambda name='default': SimpleNamespace(ocr=recognize))
+        task = object.__new__(BaseTask)
+        task._executor, task.ocr_default_threshold = executor, .8
+        executor.onetime_tasks = [task]
+        self.og.executor = executor
+        self.desktop.after_resize = lambda: changes.append(self.desktop.now)
+        self.ctrl.start_device = self.ctrl._do_start = Mock()      # 原来的启动步骤，子会话才用
+        with patch.object(self.windows, '_use_child_backend', return_value=False):
+            self.windows.install_game_start(SimpleNamespace(
+                config={'oksp_start_from_ui': True, 'child_session': {'enabled': True}}, start_controller=self.ctrl))
+            self.assertTrue(self.ctrl.start_device(), self.error())
+        return reads, changes
+
+    def test_title_is_read_when_the_start_button_brings_no_task(self):
+        """借已登记任务的识别库，标题页看满 3 秒就调窗，不用等满 5 分钟。"""
+        reads, changes = self.press_start()
+        self.assertEqual((reads[-4:], changes), ([40, 41, 42, 43], [43]))
+        self.assertEqual(self.desktop.size, (2560, 1440))
+
+    def test_requested_size_waits_for_the_title_too(self):
+        """带 --resize 时也一样：OK 自己的调窗入口只在看满标题页以后用一次。"""
+        def native():
+            called.append(self.desktop.now)
+            return self.window.try_resize_to([FULL_HD], force=True)
+        called = []
+        self.og.ok.args['resize'] = FULL_HD
+        self.ctrl.resize_to_requested_size = native
+        reads, changes = self.press_start()
+        self.assertEqual((reads[-4:], changes, called), ([40, 41, 42, 43], [43], [43]))
+        self.assertEqual(self.desktop.size, FULL_HD)
+
+    def test_unknown_screen_falls_back_after_five_minutes(self):
+        self.show(own_label())
+        self.desktop.size = (960, 540)
+        changes = []
+        self.desktop.after_resize = lambda: changes.append(self.desktop.now)
+        self.assert_started()
+        self.assertEqual(changes, [330])  # 25 秒出现窗口，稳定 5 秒，再等 300 秒
+        self.assertEqual(self.desktop.size, FULL_HD)
+
     def test_ocr_timeout_explains_how_to_retry_before_launch(self):
         self.ctrl.ocr_loading = lambda: True
         self.assertFalse(self.start())
@@ -573,6 +682,13 @@ class HandoverTest(LauncherCase):
         self.assertRegex(self.error(), '超时.*游戏进程已启动')
         self.assertIn('连接自检', self.error())
         self.assertEqual(known_cause(self.error()).kind, Kind.TIMEOUT)
+
+    def test_game_process_exits_before_its_window_appears(self):
+        self.world.game_process = True
+        self.show(own_label())
+        self.at(4, lambda: setattr(self.world, 'game_process', False))
+        self.assert_no_click('游戏自己退出了')
+        self.assertEqual(self.opened, [])
 
     def test_late_button_is_checked_again(self):
         button = child_label('设备校验中')
@@ -1056,8 +1172,9 @@ class OutcomeTest(LauncherCase):
         self.button.on_invoke = crash
         self.assertFalse(self.start())
         self.assertEqual(self.button.invoked, 1)
-        self.assertRegex(self.error(), '超时.*游戏启动后又关闭了')
-        self.assertEqual(sum('又关闭了' in text for text in self.notices()), 1)
+        self.assertEqual(self.error(), game_start.GAME_EXITED)
+        self.assertLess(self.desktop.now, 25)
+        self.assertNotIn(self.error(), self.notices())
 
     def test_game_window_closing_is_reported(self):
         self.show(own_label())

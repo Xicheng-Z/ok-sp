@@ -23,10 +23,10 @@ class AutoEstateTask(BaseSPTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动地产收益领取（独立窗口）'
-        self.description = '从主界面自动导航、领取、核账并返回。仅操作本次创建的测试窗口。'
+        self.description = '从主界面自动导航、领取、确认冷却并返回。仅操作本次创建的测试窗口。'
 
     def run(self):
-        flow = EstateRun(monotonic(), stop_uncertain=self.live)
+        flow = EstateRun(monotonic(), stop_uncertain=self.live, income_status_only=True, cooldown_only=True)
         driver = None
         try:
             with acquire_window_lease() as lease:
@@ -92,4 +92,4 @@ class GameEstateTask(AutoEstateTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动地产收益领取'
-        self.description = '使用前台键鼠领取一次地产收益，核对到账后返回主界面。'
+        self.description = '使用前台键鼠领取一次地产收益，确认冷却后返回主界面。'

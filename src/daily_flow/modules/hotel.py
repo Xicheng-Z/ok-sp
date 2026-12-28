@@ -179,11 +179,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
         journal.assert_clear()
 
     def sample(check=guard):
-        nonlocal previous
+        nonlocal previous, last_tier_room, room_tier, outside_frames, cleared_frames, register_stuck_frames
+        nonlocal icon_since, page_since, last_corner
         check()
         frame = keep(read_frame(gate, task, native, check))
         if gate.resumed:
-            previous = None
+            previous = last_tier_room = room_tier = run.candidate = None
+            run.next_seen = False
+            icon_since = page_since = last_corner = None
+            door_wait.outside = outside_frames = cleared_frames = register_stuck_frames = 0
+            if pause:
+                pause.blank = None
         if (task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('旅馆任务窗口发生变化')
@@ -1508,6 +1514,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         matcher = hit
         if not move and target != 'combat':
             current, matcher = sample()
+            if gate.resumed:
+                continue
             cards = hotel_cards.picking(current, task)
             current_raw, current_tier = (None, None) if cards else hotel_door.room_evidence(current, task)
             current_reason = stop_reason(current, current_raw, current_tier, cards)
@@ -1683,6 +1691,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 previous = None  # 类型相同但牌面已变，不在新一组上补按旧的确认。
                 task.sleep(.12)
                 continue
+            def recheck():
+                fresh = sample()
+                if gate.resumed:
+                    raise _ChangedBeforeClick
+                return fresh
+
             refresh_snapshot = None
             if refresh_action:
                 r_kind = label[2:]
@@ -1705,24 +1719,24 @@ def run_hotel(task, native, lease, journal, receipt=None):
             def before_click():
                 guard()
                 if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     room_now, tier_now = hotel_door.room_evidence(fresh,task)
                     if stop_reason(fresh,room_now,tier_now) or room_now != raw or event_overlay(fresh,room_now) != action:
                         raise _ChangedBeforeClick
                     guard()
                 if action == hotel_special.SUMMARY_EXIT and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     if hotel_special.summary_exit(fresh,task,run.room) != action:
                         raise _ChangedBeforeClick
                     guard()
                 if label.startswith(('电话对白·', '事件对白·', '事件选项·')) and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     if (hotel_special.stop_reason(fresh,task) or not _same_target(action,
                             hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
                         raise _ChangedBeforeClick
                     guard()
                 if refresh_action and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     r_kind, r_exact, r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
                     f_exact = _exact_card_names(fresh, r_kind)
                     f_ref = hotel_refresh.refresh_button(fresh, task, r_kind)
@@ -1741,14 +1755,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     refresh_snapshot[0] = (r_kind, f_exact, f_ref[0], f_ref[1], f_ref[2], f_coins)
                     guard()
                 elif card_action and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
                             or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
                         raise _ChangedBeforeClick
                     guard()
                 if ((registering or arranging or renewing or label in _ENTRY_JITTER_LABELS)
                         and getattr(native, 'point', None) is not None):
-                    fresh, matches = sample()
+                    fresh, matches = recheck()
                     latest_entry = entry_action(fresh, matches)
                     if not latest_entry or latest_entry[0] != label:
                         raise _ChangedBeforeClick
@@ -1762,7 +1776,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         raise _ChangedBeforeClick
                     guard()
                 if (roster_submitting or label == '清空编队' and team.chosen) and getattr(native, 'point', None) is not None:
-                    fresh, _ = sample()
+                    fresh, _ = recheck()
                     fresh_dec = hotel_roster.roster_action(fresh, task, recognizer=get_char_recog())
                     if not fresh_dec or fresh_dec.action != action:
                         raise _ChangedBeforeClick
