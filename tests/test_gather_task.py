@@ -79,7 +79,7 @@ class EntryTests(TestCase):
             self.assertEqual(choices,['请选择材料','金枝槲寄生','小罐螺','短效电激核心','可回收白砂'])
 
     def test_auto_cluster_checks_minimap_before_walking(self):
-        from src import workshop_routes
+        from src import harvest_overlay, workshop_routes
         from src.daily_flow.modules import harvest_run
         t = self.task
         t.config.update({ui.MODE: ui.AUTO, ui.MATERIAL: '金枝槲寄生'})
@@ -89,7 +89,8 @@ class EntryTests(TestCase):
         session = factory.return_value
         session.prepare_minimap.assert_called_once_with()
         session.collect_cluster.assert_called_once_with(
-            '金枝槲寄生', t.config[ui.LIMIT], t.config[ui.RADIUS], t.config[ui.REACH], avoid=0)
+            '金枝槲寄生', t.config[ui.LIMIT], t.config[ui.RADIUS], t.config[ui.REACH], avoid=0,
+            display_factory=harvest_overlay.displaying)
 
     def test_compact_modes(self):
         from src.look.desk import shown, common

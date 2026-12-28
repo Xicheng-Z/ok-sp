@@ -75,7 +75,10 @@ class Preview(QObject):
             pass  # 框架换了面板结构时保留原来的叫法
         try:
             from src import harvest_overlay
-            harvest_overlay.install()
+            def open_harvest_map(*args, **kwargs):
+                from src.harvest_map_view import open_map
+                return open_map(*args, **kwargs)
+            harvest_overlay.install(open_harvest_map)
         except Exception:
             pass
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口

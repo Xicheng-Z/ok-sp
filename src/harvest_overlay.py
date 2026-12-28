@@ -1,5 +1,6 @@
 """采集任务只发布轨迹快照。透明窗口的绘制与定位都在 Qt 主线程。"""
 from collections import deque
+from contextlib import contextmanager
 from math import dist
 from time import monotonic
 
@@ -80,6 +81,14 @@ def show(game, ground):
     global _live
     _live = Feed(game, ground)
     return _live.update
+
+
+@contextmanager
+def displaying(game, ground):
+    try:
+        yield show(game, ground)
+    finally:
+        hide()
 
 
 class PatrolMap:
@@ -281,7 +290,7 @@ def paint(p, image, snapshot):
     p.drawText(244,261,keys[:15])
 
 
-def install():
+def install(open_map):
     global _widget
     if _widget is not None:
         return
@@ -310,7 +319,6 @@ def install():
                 map_request = None
                 if material == recording_material:
                     try:
-                        from src.harvest_map_view import open_map
                         open_map(task,material,reach,automatic=True)
                     except Exception as error:
                         task.log_warning(f'独立地图打开失败，仍保留录制浮窗 · {error}')

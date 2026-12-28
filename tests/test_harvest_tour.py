@@ -67,7 +67,7 @@ class HarvestTourTests(TestCase):
         st.enter_context(patch.object(harvest_overlay,'show',return_value=Mock()))
         st.enter_context(patch.object(harvest_overlay,'hide'))
         st.enter_context(patch.object(hr,'sleep'))
-        run.execute=lambda:run.collect_cluster('material',limit,2,50)
+        run.execute=lambda:run.collect_cluster('material',limit,2,50, display_factory=harvest_overlay.displaying)
         return run
 
     def test_partial_static_route_plans_twenty_remaining_ids(self):

@@ -155,12 +155,35 @@ class ClusterExecutionTests(TestCase):
                 patch.object(hr.harvest_nav, 'plan_auto', side_effect=fake_result), \
                 patch.object(harvest_overlay, 'show', return_value=display) as show, \
                 patch.object(hr.harvest_walk, 'Walker'):
-            run.collect_cluster('金枝槲寄生', 0, 2, 50)
+            run.collect_cluster('金枝槲寄生', 0, 2, 50, display_factory=harvest_overlay.displaying)
         self.assertIsNone(harvest_overlay._live)
         show.assert_called_once_with(run.native.target, run.ground)
         shown_goals = [call.args[1] for call in display.call_args_list if call.args and call.args[1]]
         self.assertTrue(shown_goals)
         self.assertEqual(shown_goals[0][0]['cluster_markers'], ((3.0, 0.0),))
+
+    def test_display_is_closed_and_flow_reset_on_stop(self):
+        from src import harvest_overlay
+        self.addCleanup(harvest_overlay.hide)
+        run = self.make_run(None)
+        item = point(1, 100, 0)
+
+        def interrupted(*args):
+            self.assertIsNotNone(harvest_overlay._live)
+            run.goal, run.plan, run.remaining = ('goal',), ('plan',), ('remaining',)
+            raise RuntimeError('F10')
+
+        with patch.object(hr.harvest_materials, 'breakthrough_materials',
+                          return_value={'金枝槲寄生': [item]}), \
+                patch.object(hr, 'near_targets', return_value=[item]), \
+                patch.object(run, '_walk_clusters', side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError, 'F10'):
+                run.collect_cluster('金枝槲寄生', 0, 2, 50, display_factory=harvest_overlay.displaying)
+        self.assertIsNone(harvest_overlay._live)
+        self.assertEqual((run.goal, run.plan, run.remaining), (None, (), ()))
+        self.assertIsNone(run.display(None, None, ()))
+        run.jump.assert_not_called()
+        run.walk_target.assert_not_called()
 
     def test_radius_one_is_used_by_planner_and_walker(self):
         points = [point(1, 100, 0)]

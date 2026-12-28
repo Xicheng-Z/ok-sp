@@ -1,5 +1,6 @@
 """按材料选择离传送落点最近的一组，沿街走访；到访不等于拾取。"""
 import csv
+from contextlib import nullcontext
 from io import StringIO
 from math import dist, isfinite
 from statistics import median
@@ -605,7 +606,7 @@ class Run:
         self.note(f'{material} · 到访 {len(self.visits)} 个点，已靠近 {hits} 个。实际拾取以游戏为准')
 
     def collect_cluster(self, material, limit=0, radius=2, reach=50, avoid=0,
-                        cluster_radius=18, cluster_z=6):
+                        cluster_radius=18, cluster_z=6, *, display_factory=None):
         """自动规划传送点附近的同材料簇，一次传送后连续走访整簇，不依赖手动录制路线。"""
         pool = harvest_materials.breakthrough_materials().get(material, ())
         if not pool:
@@ -640,13 +641,15 @@ class Run:
         total = min(limit or len(pending), len(pending))
         self.note(f'{material} · {len(pending)} 个附近候选，最多走访 {total} 点；仅靠近不代表拾取')
         plans = self._harvest_plans(material, pending, config, limit, avoid)
-        from src import harvest_overlay
-        self.display = harvest_overlay.show(self.native.target, self.ground)
+        # 界面由任务入口组装；单独运行此流程不加载 Qt 或创建显示窗口。
+        view = (display_factory(self.native.target, self.ground) if display_factory is not None
+                else nullcontext(lambda *args: None))
         self.goal = None
         try:
-            return self._walk_clusters(plans, material, limit, reach, effective_radius, total)
+            with view as display:
+                self.display = display
+                return self._walk_clusters(plans, material, limit, reach, effective_radius, total)
         finally:
-            harvest_overlay.hide()
             self.goal = None
             self.plan = ()
             self.remaining = ()

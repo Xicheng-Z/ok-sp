@@ -286,6 +286,26 @@ class Flow(unittest.TestCase):
                 run.guard()
         return result
 
+    def test_patrol_display_attaches_only_after_verified_landing(self):
+        city = Street(land=(-50, 0))
+        config = {gather.RECORD: True, gather.START: str(SPOTS[1])}
+        with self.visit(city, config) as run:
+            calls = []
+            run.hide_display = lambda: calls.append('hide')
+            def display(ground, route, spot):
+                self.assertEqual(city.visited, [SPOTS[1]])
+                self.assertIs(spot, SPOTS[1])
+                self.assertIsNotNone(route.origin)
+                calls.append('display')
+                return ground
+            run.patrol_display = display
+            run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display'])
+            with patch.object(run, 'travel', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, '点不开'):
+                    run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display', 'hide'])
+
     def test_repeated_material_keeps_the_detour(self):
         result = self.record(RuntimeError(STOP), loop=True, repeated=True)
         self.assertIn('捡到金枝槲寄生 5 个', result)

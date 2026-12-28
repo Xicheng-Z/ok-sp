@@ -211,7 +211,10 @@ class GatherTask(CombatTask):
             run.check_settings(routes)
             minimap_lock.prepare(run, change_mode=False)
             from src import harvest_overlay
-            run.map_game = getattr(native, 'target', None)
+            target = getattr(native, 'target', None)
+            if target:
+                run.hide_display = harvest_overlay.hide
+                run.patrol_display = lambda ground, route, spot: harvest_overlay.PatrolMap(target, ground, route, spot)
             try:
                 return run.run(routes)
             finally:
@@ -260,7 +263,7 @@ class GatherTask(CombatTask):
             if route is None:
                 self.note('按材料自动采集：自动规划传送点附近的采集簇')
                 session.collect_cluster(material, self.config[LIMIT], self.config[RADIUS],
-                                        self.config[REACH], avoid=0)
+                                        self.config[REACH], avoid=0, display_factory=harvest_overlay.displaying)
                 return
             selected_routes = [route]
         elif mode == JSON_MODE:
