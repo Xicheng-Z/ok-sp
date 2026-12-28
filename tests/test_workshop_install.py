@@ -46,6 +46,22 @@ class Local(TestCase):
 
 
 class Installs(Local):
+    def test_opening_without_loop_uses_format_two_and_installs_without_selecting(self):
+        found = replace(AXIS, loop=())
+        content = wa.export(found)
+        self.assertEqual(json.loads(content)['schema'], 2)
+        self.publish(content, schema=2)
+        self.item = cloud.parse(self.row)
+        old = cloud.Client(folder=self.root, previews={('axis', 1): wa.preview})
+        old.request = self.request
+        with self.assertRaisesRegex(ValueError, '不支持该作品类型或格式版本'):
+            old.preview(self.item)
+        self.assertIn('没有循环，只打启动', self.client.preview(self.item))
+        self.assertNotIn('直接进入循环', wa.public_text(found))
+        name, _ = self.install()
+        self.assertEqual(self.store.load(name), found)
+        self.assertEqual(axis_local.selected(self.store), '')
+
     def test_published_by_name_and_code_and_first_install_does_not_choose(self):
         (item,), _ = self.client.listing()
         self.assertTrue(item.matches('测试队'))
@@ -641,6 +657,24 @@ class Pages(PageCase):
             self.assertEqual(browser.call_args.args[0].toString(), self.client.origin+'/?share=1')
             self.assertIn(out.name, tip.call_args.args[1])
             self.assertEqual(self.store.using(), '测试队')
+
+    def test_pasted_opening_is_ready_to_share_and_preview(self):
+        from PySide6.QtWidgets import QApplication, QLabel
+        from src.look import axis_preview
+        page = self.tab.page()
+        found = replace(AXIS, loop=())
+        with patch.object(QApplication, 'clipboard') as clip, patch('ok.ui.qt.kit.show_toast'):
+            clip.return_value.text.return_value = axis.dump(found)
+            page.in_button.click()
+            page.out_button.click()
+            clip.return_value.setText.assert_called_once_with(axis.dump(found))
+        self.assertEqual(self.store.load(page.axis.name), found)
+        self.assertTrue(page.share_button.isEnabled())
+        self.assertIn('启动后重复，留空时「程序打」接着普攻', [w.text() for w in page.findChildren(QLabel)])
+        preview = axis_preview.build(found, page.scroll, found.name)
+        self.addCleanup(preview.deleteLater)
+        self.assertIn('没有循环，只打启动', [w.text() for w in preview.findChildren(QLabel)])
+        self.assertEqual(len(preview.cells), len(found.opening))
 
     def test_clipboard_copy_does_not_inherit_workshop_identity(self):
         from PySide6.QtWidgets import QApplication

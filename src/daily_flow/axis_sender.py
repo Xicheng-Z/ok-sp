@@ -23,7 +23,7 @@ class Timing:
         self.worst = {}
 
     def late(self, axis, n, delay, reason):
-        if delay <= 1e-7:
+        if delay <= 1e-7 or axis.at(n) is None:
             return
         opening = len(axis.opening)
         cell = f'启动{n+1}' if n < opening else f'循环{(n-opening)%len(axis.loop)+1}'
@@ -115,7 +115,7 @@ class Sender:
                 if now-lag < self.released or now-self.released+1e-7 < RESUME:
                     return []
                 track = self.play.track
-                if (len(track.axis.team) > 1 and (seen.slot is None or
+                if (track.step and len(track.axis.team) > 1 and (seen.slot is None or
                         not track.step.switches and seen.slot != track.axis.slot(track.n))
                         and not self.play.settled(seen, now)):
                     return []
@@ -123,11 +123,15 @@ class Sender:
             if self.play.down and 'left' not in keys:
                 # 保护计时器已松键，新帧比发送线程先到，按暂停的规则记完这一下。
                 self.play.pause(now)
+            before = self.play.track.step
             events = self.play.plan(seen, now, simple, lag)
+            step = self.play.track.step
             # 点按还没结束时保留原定松键时刻。持续按住的键每帧都要重新确认。
             keep = {e.key for e in events if e.at == now}
+            if before and step is None:
+                keep.clear()  # 切人失败可能跳过松手那格，先松开再普攻。
             for key in keys:
-                if key == 'left' and (clicked or self.play.track.step.taps and not self.play.tapping):
+                if key == 'left' and (clicked or step and step.taps and not self.play.tapping):
                     events.insert(0, Event(now, key, False, self.play.track.n))
                     continue
                 if key in keep:
@@ -251,7 +255,8 @@ class Sender:
             return max(0., min(.025, end-now))
         event = self.queue[0]
         step = self.play.track.step
-        if event.down and event.key == 'left' and step.taps:
+        counted = step and step.taps
+        if event.down and event.key == 'left' and counted:
             # 上一格的左键也可能刚刚才松开，不能紧接着按。
             left = self.late_release + min(.05, step.seconds/step.taps/2) - now
             if left > 1e-7:
@@ -270,14 +275,14 @@ class Sender:
                 self.timing.late(self.play.axis, event.n, delay, '发键晚')
                 if event.key == 'left' and not event.down and not self.play.tapping:
                     # 旧格松晚了，或重排到计次格才补松。按时松开的长按仍照原计划接下一格。
-                    if delay > 1e-7 or step.taps:
+                    if delay > 1e-7 or counted:
                         self.late_release = self.now()
-                elif delay > 1e-7 and event.key == 'left' and step.taps:
+                elif delay > 1e-7 and event.key == 'left' and counted:
                     # 按下和松开之间、松开和下一次按下之间都留足原来的间隔。旧计划不续期。
                     self.play.started += delay
                     self.queue = deque(Event(e.at+delay, e.key, e.down, e.n) for e in self.queue)
         # 按下返回前可能已经松键。普攻仍要记下这一下，暂停后才不会重按。
-        if sent and (self.until or event.key == 'left' and step.kind == 'attack'):
+        if sent and (self.until or event.key == 'left' and step and step.kind == 'attack'):
             self.play.reached(event)
         return 0.
 

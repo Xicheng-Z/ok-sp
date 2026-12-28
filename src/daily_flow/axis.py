@@ -81,7 +81,7 @@ class Step:
 
 @dataclass(frozen=True)
 class Axis:
-    """n 从 0 数起，是整场里的第几步：启动只打一遍，之后循环一直重复，所以 n 可以超过步骤总数。"""
+    """n 从 0 数起，是整场里的第几步。启动只打一遍，有循环时一直重复循环段，n 可以超过步骤总数。"""
     name: str = '新的轴'
     team: tuple = ()     # 按队伍 1～4 的顺序
     opening: tuple = ()
@@ -92,7 +92,12 @@ class Axis:
         return self.opening + self.loop
 
     def at(self, n):
-        return self.steps[n if n < len(self.steps) else len(self.opening)+(n-len(self.opening)) % len(self.loop)]
+        """没有循环时，启动打完就没有下一格。"""
+        steps = self.steps
+        if n < len(steps):
+            return steps[n]
+        if self.loop:
+            return self.loop[(n-len(self.opening)) % len(self.loop)]
 
     @cached_property
     def _entries(self):
@@ -108,7 +113,8 @@ class Axis:
         """第 n 步的人是在第几步上场的；没写谁上场时为 None。"""
         if 0 <= n < len(self._entries):
             return self._entries[n]
-        return next((i for i in range(n, -1, -1) if self.at(i).switches), None)
+        if self.loop:
+            return next((i for i in range(n, -1, -1) if self.at(i).switches), None)
 
     def slot(self, n):
         """第 n 步该由谁在场。"""
@@ -196,8 +202,8 @@ def check(axis):
         found.append('还没选队伍')
     if len(set(people)) != len(people):
         found.append('队伍里有重复的角色')
-    if not axis.loop:
-        found.append('循环里还没有步骤')
+    if not axis.steps:
+        found.append('启动和循环都没有步骤')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
         holding = False
         counts = taps = 0
@@ -369,8 +375,13 @@ class Track:
         """从下一步起往后的一整圈。"""
         return range(self.n+1, max(self.n, len(self.axis.opening)-1)+len(self.axis.loop)+1)
 
+    def _combo(self, n):
+        """第 n 格是不是普攻。只写了启动的轴，打完以后没有下一格。"""
+        step = self.axis.at(n)
+        return step is not None and step.kind in COMBO
+
     def go(self, to, hits):
-        if to == self.n+1 and self.step.kind in COMBO and self.axis.at(to).kind in COMBO:
+        if to == self.n+1 and self._combo(self.n) and self._combo(to):
             self.before += hits
         elif to != self.n:  # 同一格重新蓄力，保留前面打完的次数
             self.before = 0
@@ -378,12 +389,12 @@ class Track:
 
     def restart(self, hits):
         """防御后从哪格重打。返回 None 时接着原进度打。"""
-        if self.step.kind not in COMBO:
+        if not self._combo(self.n):
             return
         first = last = self.n
-        while first and self.axis.at(first-1).kind in COMBO:
+        while first and self._combo(first-1):
             first -= 1
-        while self.axis.at(last+1).kind in COMBO:
+        while self._combo(last+1):
             last += 1
         if self.n == last and self.step.taps and hits >= self.step.taps:
             return

@@ -114,7 +114,7 @@ class ReadTests(TestCase):
                 self.assertRaises(ValueError, wa.read, payload(text))
 
     def test_only_complete_axes_are_accepted(self):
-        for text in ('名称: 半成品\n队伍: 灰姑娘\n[启动]\n灰姑娘 技能\n',   # 循环里没有步骤
+        for text in ('名称: 半成品\n队伍: 灰姑娘\n[启动]\n[循环]\n',      # 两段都空
                      '名称: 坏\n队伍: 灰姑娘\n灰姑娘 飞天\n',              # 不认识的动作
                      '名称: 坏\n灰姑娘 技能, 普攻 3秒\n',                  # 没写队伍
                      '名称: 坏\n队伍: 灰姑娘\n[爆发]\n灰姑娘 普攻 3秒\n'):  # 不认识的段落
