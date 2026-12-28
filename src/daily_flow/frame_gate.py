@@ -59,6 +59,9 @@ def fresh_frame(gate, task, native, guard, *, capture=None, release=None):
     stamp = getattr(task.executor, '_last_frame_time', None)
     if (recent := getattr(task, '_result_frames', None)) is not None:
         recent.clear()
+    restart_evidence = getattr(task, 'restart_evidence', None)  # 只读核对领取记录时有：取到的画面要留着作证
+    if restart_evidence:
+        restart_evidence()
 
     def check():
         guard()
@@ -99,6 +102,8 @@ def fresh_frame(gate, task, native, guard, *, capture=None, release=None):
                     after = seen
                 sleep(min(.02, 2 - elapsed))
                 continue
+            if restart_evidence:
+                restart_evidence(current)
             reconnect.recovered()
             gate.resumed = True  # 持键时 read_frame 已退出，走路逻辑会立即查这个标记。
             now = monotonic()

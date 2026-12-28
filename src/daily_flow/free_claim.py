@@ -47,7 +47,10 @@ class ReviewTask:
             raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
         if not self.unchanged():
             raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
-        frame = self.executor.next_frame()
+        return self.keep(self.executor.next_frame())
+
+    def keep(self, frame):
+        """留作核对的画面，最后要有同一笔的两张。"""
         if getattr(self.executor, '_last_frame_time', None) is None:
             raise RuntimeError('画面缺少有效捕获时间，停止读取。')
         if frame is not None and dialog_buttons(frame):
@@ -56,6 +59,12 @@ class ReviewTask:
             self.frames.clear()
         self.frames.append(frame)
         return frame
+
+    def restart_evidence(self, frame=None):
+        """取帧停顿后，之前的画面和拒收的那张都不再作证，从收下的新画面重新留。"""
+        self.frames.clear()
+        if frame is not None:
+            self.keep(frame)
 
     def verify(self, reason):
         # 玩法已确认这两帧，退出前就读账号，避免后续截图复用缓存。
