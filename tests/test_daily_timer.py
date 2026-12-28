@@ -229,6 +229,21 @@ class StartTests(unittest.TestCase):
                 self.assertEqual(self.controller.start.called, busy == 3)
                 self.assertIn('已请求开始' if busy == 3 else start.TOUCHED, timer.last_message())
 
+    def test_a_closed_helper_waits_for_the_same_quiet_moment(self):
+        """助手没开、到点才打开时也一样：几秒后没人动了就开始，一直有人在用，一分钟后跳过；别的原因不等。"""
+        for busy, locked, seconds in ((0, False, 0), (3, False, 6), (99, False, 60), (0, True, 0)):
+            with self.subTest(busy=busy, locked=locked):
+                now, idle = [100.], iter([1]*busy + [30]*9)
+                self.idle.side_effect = lambda: next(idle)
+                self.unlock.return_value = not locked
+
+                def rest(wait):
+                    now[0] += wait
+                with patch.object(start, 'monotonic', lambda: now[0]), patch.object(start, 'sleep', rest):
+                    problem = start.closed_reason(self.runtime)
+                self.assertEqual(now[0]-100, seconds)
+                self.assertEqual(problem, start.LOCKED if locked else start.TOUCHED if busy == 99 else '')
+
     def test_other_reasons_are_not_waited_for(self):
         self.unlock.return_value = False
         with patch.object(start, 'look_again') as later:

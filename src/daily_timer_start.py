@@ -4,7 +4,7 @@ from datetime import datetime
 import hashlib
 import os
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 
 from src import daily_timer as timer
 
@@ -144,6 +144,14 @@ def reason(runtime):
         return game_reason(task) or blocked()
     except Exception:
         return UNCLEAR
+
+
+def closed_reason(runtime):
+    """助手原来没开、到点才打开时用。和窗口已经开着时一样，刚好有人碰过键鼠就先等等，最多一分钟。"""
+    until = monotonic() + PATIENCE
+    while (problem := reason(runtime)) == TOUCHED and monotonic() < until:
+        sleep(2)
+    return problem
 
 
 def start_open(runtime, window, state):
