@@ -11,7 +11,7 @@ from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import format_results
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from tests.test_daily_flow import FakeModule
-from tests.test_pending_records import Fixture, daily_record, vine_record
+from tests.test_pending_records import Fixture, coffee_record, daily_record, vine_record
 
 
 def plan(module, action, page, key):
@@ -27,6 +27,32 @@ HOTEL = plan('hotel', 'hotel_reward', 'result', '双倍领取')
 
 
 class Files(Fixture):
+    def test_round_locks_exclude_only_valid_in_game_records(self):
+        shop = self.write('daily-pending-vine-shop.json', vine_record())
+        self.write('daily-pending-coffee.json', coffee_record())
+        self.journal.for_module('gift').begin(GIFT)
+        before = self.tree()
+        records = self.journal.scoped_records()
+        self.assertEqual(set(records), {'vine_shop', 'coffee', 'gift'})
+        self.assertEqual(self.journal.orchestration_locks(),
+                         {key: records[key] for key in ('coffee', 'gift')})
+        self.assertFalse(self.journal.has_pending())
+        self.assertTrue(self.journal.vine_shop().has_pending())
+        self.assertTrue(self.journal.for_module('riding').has_pending())
+        self.assertEqual(self.tree(), before)
+
+        for bad in (b'{', dict(vine_record(), expected_page='result')):
+            with self.subTest(bad=type(bad)):
+                raw = self.write('daily-pending-vine-shop.json', bad)
+                records = self.journal.scoped_records()
+                self.assertFalse(records['vine_shop'].archivable)
+                self.assertEqual(self.journal.orchestration_locks(), records)
+                self.assertTrue(self.journal.has_pending())
+                self.assertTrue(self.journal.vine_shop().has_pending())
+                self.assertEqual(self.tree(), dict(before, **{'daily-pending-vine-shop.json': raw}))
+        self.write('daily-pending-vine-shop.json', shop)
+        self.assertEqual(self.tree(), before)
+
     def test_old_records_move_intact_and_only_to_their_own_files(self):
         for claim in (MAIL, SIGN, GIFT, DOUBLE, POTION, HOTEL,
                       plan('estate', 'income', '城市地产', '当前可领取'),
@@ -377,6 +403,21 @@ class Daily(Fixture):
         report = self.daily(self.free)
         self.assertEqual(report.lock_note, '已锁定每日送礼，其他项目已继续执行')
         self.assertEqual((self.dir / 'daily-pending-vine-shop.json').read_bytes(), raw)
+
+    def test_local_shop_record_does_not_hide_global_protection(self):
+        for name, payload in (('daily-pending.json', daily_record(expected_page='unknown')),
+                              ('daily-pending-blocked-1.json', b'{}'),
+                              ('daily-pending-vine-shop.json', b'{')):
+            with self.subTest(name=name):
+                self.write('daily-pending-vine-shop.json', vine_record())
+                self.write(name, payload)
+                before = self.tree()
+                report = self.daily(self.free)
+                self.assertTrue(report.pending)
+                self.assertEqual(self.free.calls, 0)
+                self.assertEqual(self.tree(), before)
+                for path in before:
+                    (self.dir / path).unlink()
 
     def test_overlay_can_only_close_once_and_cannot_cross_a_guard(self):
         journal = self.journal.for_module('mail')
