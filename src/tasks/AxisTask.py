@@ -30,6 +30,8 @@ CHECKS = 3      # 开打后最多核对几次队伍；连续两次对不上才�
 UNCHECKED = 2.  # 一直看不清队伍、没法核对时，程序最多等这么久就开始打
 CLASSIC = '经典模式：化解和轴外的闪避要你自己按'
 NORMAL = '启动打完了，接着普攻'
+UNTIMED = '无倒计时，仅提醒'
+UNTIMED_FRAMES = 2  # 连续两帧未看到倒计时再提示，避免开场倒计时晚一帧出现时误闪
 
 
 def chosen():
@@ -85,8 +87,10 @@ class AxisAssist:
         self._lock = RLock()
         self._follow = self._play = None   # 这一场的进度；两种打法共用
         self._player = self._keys = None
-        self._fighting = self._driving = self._over = self._simple = False
-        self._seen_at = self._began = -1e9
+        self._fighting = self._driving = self._over = self._simple = self._timed = False
+        self._untimed_frames = 0
+        self._untimed_noted = self._watched = False
+        self._seen_at = self._began = self._clock_at = -1e9
         self._waiting_at = None
         self._recovered = 0       # 程序打时已经处理过几次断线恢复
         self._red_at = self._finish_after = -1e9
@@ -105,7 +109,8 @@ class AxisAssist:
         self.config_type[WHO] = {'type': 'drop_down', 'options': [SELF, PROGRAM],
                                  'sub_configs': {PROGRAM: [combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']]}}
         task_settings.arrange(self, [WHO], [combat.FINISH, TIMEOUT],
-                              descriptions={**combat.DESCRIPTIONS, WHO: '只提醒：经典、简化模式都行；程序打：用简化模式。'},
+                              descriptions={**combat.DESCRIPTIONS,
+                                            WHO: '只提醒：经典、简化模式都行；程序打：用简化模式，只接手有倒计时的战斗。'},
                               tips=combat.TIPS)
 
     # 录一场 ------------------------------------------------------------
@@ -209,12 +214,17 @@ class AxisAssist:
             return False
         if not self.on_foreground():
             self._hits = 0
+            self._reset_partial_untimed()
             self._listen(False)  # 在别的窗口里打字不算
             return False
         if self.config.get(WHO) == PROGRAM:
             if self._waiting_at is not None:
                 self.finish()  # 等待中从只提醒改成程序打，重新确认队伍
-            return super().run()
+            self._watched = False
+            result = super().run()
+            if not self._watched:
+                self._reset_partial_untimed()
+            return result
         if f10_down():
             self.finish()
             self.executor.pause()
@@ -222,11 +232,13 @@ class AxisAssist:
             return False
         frame = self.picture()
         if frame is None:
+            self._reset_partial_untimed()
             return False
         now = monotonic()
         if self._waiting_at is not None:
             reconnect.remaining(self, now-self._waiting_at)
         if reconnect.is_reconnecting(frame, self):
+            self._reset_partial_untimed()
             if self._fighting and self._waiting_at is None:
                 self._waiting_at = now
                 self._listen(False)
@@ -257,10 +269,16 @@ class AxisAssist:
 
     def watch(self, frame, now):
         """看一帧：战斗里跟着玩家走；新的一场从头开始；打完收起。"""
+        self._watched = True
         if self._player is None or now-self._seen_at > self.lost_after:
             self._player = combat.Player(untimed=True)
         state = self._player.step(frame, SimpleNamespace(config={}),
                                   combat.frame_hit(frame, self.executor.feature_set), now)
+        clock_seen = state['page'] in ('combat', 'unknown') and bool(
+            state.get('timed') or getattr(self._player, 'clock', False)
+        )
+        if clock_seen:
+            self._clock_at = now
         if state['page'] == 'combat':
             if not self._fighting or now-self._seen_at > self.lost_after:
                 self._start(now)
@@ -272,17 +290,35 @@ class AxisAssist:
                 self._compare(frame, slot, follow.axis)
                 self._listen(True)
                 with self._lock:
+                    if clock_seen:
+                        self._timed, self._untimed_frames = True, 0
+                    elif not self._timed:
+                        self._untimed_frames += 1
                     follow.look(slot, now, skill=_lit(state, 'skill'), ultimate=_lit(state, 'ultimate'),
                                 full=team_wheel.charged(frame), finish=_finish(follow.step, frame, state))
+                self._note_untimed(follow.axis.name)
         elif self._fighting:
             self._over = self._over or state['page'] in ('settlement', 'cleared')
+            cleared_untimed = None
             with self._lock:
                 if self._follow is not None:
                     self._follow.away()
+                if clock_seen:
+                    self._timed, self._untimed_frames = True, 0
+                    cleared_untimed = self._follow.axis.name if self._follow is not None else None
+                elif self._untimed_frames < UNTIMED_FRAMES:
+                    self._untimed_frames = 0
             if state['page'] == 'settlement' or now-self._seen_at > self.lost_after:
                 self.info_set('状态', '战斗结束，继续等下一场')
                 self.finish()
+            elif cleared_untimed is not None:
+                self._note_untimed(cleared_untimed)
         return state
+
+    def _reset_partial_untimed(self):
+        with self._lock:
+            if self._untimed_frames < UNTIMED_FRAMES:
+                self._untimed_frames = 0
 
     def _start(self, now):
         """新的一场：重新读轴，这样在「打轴」页改完马上生效。"""
@@ -292,10 +328,25 @@ class AxisAssist:
         track = axis.Track(found) if found else None
         with self._lock:
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
+            self._timed, self._untimed_frames = now-self._clock_at <= combat.PROMPT_STALE, 0
         self._fighting, self._began, self._checks, self._doubts, self._note = True, now, 0, 0, (-1e9, '')
         self._announced = False
-        self._simple = False
+        self._simple = self._untimed_noted = False
         self.info_set('状态', self._reason or f'看到战斗，按「{found.name}」打轴')
+
+    def _untimed_only(self):
+        return self.config.get(WHO) == PROGRAM and not self._timed and self._untimed_frames >= UNTIMED_FRAMES
+
+    def _note_untimed(self, name):
+        if self._reason or self._announced:
+            return
+        untimed = self._untimed_only()
+        if untimed and not self._untimed_noted:
+            self._untimed_noted = True
+            self.info_set('状态', f'看到无倒计时战斗，按「{name}」仅提醒（程序打只接手有倒计时的战斗）')
+        elif not untimed and self._untimed_noted:
+            self._untimed_noted = False
+            self.info_set('状态', f'看到战斗，按「{name}」打轴')
 
     def _look_mode(self, frame):
         """这一场是不是简化模式。看到过一次就算，那一行偶尔会被闪光盖住。"""
@@ -332,8 +383,10 @@ class AxisAssist:
                 self._sender.pause()
             self._report()
             self._follow = self._play = self._player = None
+            self._timed, self._untimed_frames = False, 0
         self._waiting_at = None
-        self._fighting = self._over = False
+        self._fighting = self._over = self._untimed_noted = False
+        self._clock_at = -1e9
         self._reason = ''
         axis_overlay.hide()
 
@@ -499,7 +552,8 @@ class AxisAssist:
                 return axis_overlay.View(None, words=self._reason or '启动打完了，后面自己打', off=bool(self._reason))
             off = self._reason or follow.unclear(now)
             if off or slip is None or now-slip.time >= SHOWN:
-                return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now), off,
-                                         off=bool(off))
+                words = off or (UNTIMED if self._untimed_only() else '')
+                return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now),
+                                         words, off=bool(off))
             return axis_overlay.View(follow.axis, follow.track.n, share, follow.dark(follow.step.kind, now), slip.words,
                                      wrong=slip.time if slip.missed is None else None, missed=slip.missed)
