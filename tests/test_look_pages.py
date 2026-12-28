@@ -221,6 +221,22 @@ class PageTests(SettingsCase):
         self.assertFalse(lazy.is_built())
         self.assertIn('refresh', vars(lazy.page()))
 
+    def test_axis_action_names_and_help(self):
+        from src import axis_page
+        store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')
+        store.save(axis_page.data.parse('队伍: 灰姑娘\n1 奇袭, 长按技能 1秒, 长按普攻 1秒'))
+        page = self.show(axis_page.build_page(store))
+        page.help_button.click()
+        self.assertIn('奇袭技', page.help_text.text())
+        self.assertIn('用奇袭技或等待', page.help_text.text())
+        board = page.boards['loop']
+        for i, name in enumerate(('奇袭技', '技能长按', '蓄力')):
+            board.selected = i
+            page.pick('loop')
+            self.assertIn(name, page.detail_name.text())
+        board.mouseMoveEvent(SimpleNamespace(position=lambda: board.cell(2).center()))
+        self.assertEqual(board.toolTip(), '按住左键，松开打出重击')
+
     def test_axis_hold_pair_and_hundredths(self):
         from src import axis_page
         store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')

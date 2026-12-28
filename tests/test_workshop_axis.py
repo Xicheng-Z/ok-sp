@@ -53,6 +53,14 @@ def finishes(test, job, seconds=5):
 
 
 class ReadTests(TestCase):
+    def test_old_work_opens_with_new_names_and_exports_unchanged(self):
+        text = '名称: 练习\n队伍: 灰姑娘\n[循环]\n灰姑娘 奇袭, 长按技能 1秒, 长按普攻 2秒\n'
+        found = wa.read(payload(text))
+        shown = wa.preview(payload(text))
+        for name in ('奇袭技', '技能长按', '蓄力'):
+            self.assertIn(name, shown)
+        self.assertEqual(json.loads(wa.export(found)), {'kind': 'axis', 'schema': 2, 'data': payload(text)})
+
     def test_export_and_read_back_the_same_axis(self):
         doc = json.loads(CONTENT.decode('utf8'))
         self.assertEqual(doc, {'kind': 'axis', 'schema': 1, 'data': {'text': axis.dump(AXIS)}})
@@ -114,7 +122,7 @@ class ReadTests(TestCase):
                 self.assertRaises(ValueError, wa.read, payload(text))
 
     def test_only_complete_axes_are_accepted(self):
-        for text in ('名称: 半成品\n队伍: 灰姑娘\n[启动]\n灰姑娘 技能\n',   # 循环里没有步骤
+        for text in ('名称: 半成品\n队伍: 灰姑娘\n[启动]\n[循环]\n',      # 两段都空
                      '名称: 坏\n队伍: 灰姑娘\n灰姑娘 飞天\n',              # 不认识的动作
                      '名称: 坏\n灰姑娘 技能, 普攻 3秒\n',                  # 没写队伍
                      '名称: 坏\n队伍: 灰姑娘\n[爆发]\n灰姑娘 普攻 3秒\n'):  # 不认识的段落

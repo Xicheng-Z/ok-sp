@@ -142,6 +142,7 @@ class HotelFlowTests(unittest.TestCase):
                 return walker.done
             for _ in range(6):
                 look = see()
+                note('走向'+kind)
                 if look.prompt:
                     return Intent(ARRIVED, '出现 F 提示')
                 if not look.here:
@@ -809,12 +810,43 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertIn('催化剂', self.logs[0])
 
     def test_choice_timeout_does_not_ask_for_a_walk(self):
-        message, actions = self.first_room_cards(['unknown'] + ['c2']*55, ('绿铜矿','猫眼晶','发烟硫'))
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.first_room_cards(['unknown'] + ['c2']*90, ('绿铜矿','猫眼晶','发烟硫'))
+        self.assertEqual(actions, ['2','f']+['2']*4)    # 按了没反应，试几次就停
         self.assertEqual(len(self.logs), 1)
         self.assertEqual(self.told('旅馆复核').count('等待确认是新一组催化剂，暂不重复选牌'), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
+
+    def test_a_page_that_keeps_waiting_for_a_choice_is_a_new_group(self):
+        """12-28 群友日志：第一组的牌名没读到，确认完又来一组，一直不选，30 秒后停下。同样三张、没读到名字也一样会等在那里。"""
+        first = ('绿铜矿', '猫眼晶', '发烟硫')
+        for before, after in ((None, ('雾凇晶', '白柱盐', '日出红')), (first, first), (first, None), (None, None)):
+            with self.subTest(before=before, after=after):
+                def names(frame, task, kind):
+                    return after if frame[0].endswith('2') else before
+                with patch.object(hotel.hotel_cards, 'picking',
+                                  new=lambda f, t: '催化剂' if f[0] in ('c', 'cc', 'c2', 'cc2') else None):
+                    _, actions = self.simulate([scene('unknown', (1,12), 'I')]+[scene(k) for k in ('c', 'cc', 'unknown')]
+                                               + [scene('c2')]*6 + [scene('cc2'), scene('paid')], card_names=names)
+                self.assertEqual(actions, ['2','f','2','f'])
+                self.assertGreater(self.sent_at[2]-self.sent_at[1], hotel.GROUP_WAIT)
+                self.assertEqual(len(self.logs), 1)
+                self.assertIn('没读到' if before is None or after is None else '绿铜矿/猫眼晶/发烟硫', self.logs[0])
+
+    def test_picking_again_and_again_in_one_room_has_an_end(self):
+        """确认以后总是回到没选的页面：一间房里只再选几次。"""
+        pages = ['c']
+
+        def story():
+            for _ in range(900):
+                yield scene(pages.pop() if len(pages) > 1 else pages[0])
+
+        def press(target):
+            pages[:] = ['cc'] if target == '2' else ['c']+['unknown']*5 if target == 'f' else pages
+        with patch.object(hotel.hotel_cards, 'picking', new=lambda f, t: '催化剂' if f[0] in ('c', 'cc') else None):
+            message, actions = self.simulate(story(), count=1, on_input=press, card_names=lambda *_: ('绿铜矿', '猫眼晶', '发烟硫'))
+        self.assertEqual(actions, ['2','f']*(1+hotel.MAX_WAITED_GROUPS))
+        self.assertIn('选牌页没有进展', message)
 
     def test_wait_for_the_chosen_card(self):
         _, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('unknown'), scene('paid')])
@@ -833,8 +865,8 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(sum('等待再次确认' in text for text in self.told('旅馆复核')), 1)
 
     def test_choice_timeout_when_only_the_card_action_is_readable(self):
-        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*55)
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*90)
+        self.assertEqual(actions, ['2','f']+['2']*4)
         self.assertEqual(len(self.logs), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
@@ -1109,10 +1141,36 @@ class HotelFlowTests(unittest.TestCase):
             _, actions = self.simulate([far, near, scene('battle'), scene('paid')])
             self.assertEqual(actions, [('to', hotel.START), 'f', 'combat'])
             _, actions = self.simulate([far, near, far, near, near, near, near, scene('battle'), scene('paid')])
-            self.assertEqual(actions, [('to', hotel.START), 'f']*2+['combat'])        # 没按上就再走一趟、再按
+            self.assertEqual(actions, [('to', hotel.START), 'f', 'f', 'combat'])      # 没按上，F 提示还在就再按
             msg, actions = self.simulate([far]*60)
             self.assertEqual(actions[:2], [('to', hotel.START), 'esc'])               # 走不到就存好进度重进
             self.assertIn('停止', msg)
+
+    def test_stop_says_why_the_hourglass_was_not_reached(self):
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'), \
+             patch.object(hotel.hotel_special, 'pause_save_action', return_value=None), \
+             patch.object(hotel, 'FIGHT_WAIT', 0.), patch.object(hotel.DoorWait, 'begin_reentry', return_value=None):   # 已经重进过一次
+            message, _ = self.simulate([far]*60)
+            self.assertIn('没有走到开启战斗的沙漏旁（走了 25 秒还没有出现 F 提示，最后在做：走向开战点），已停在本局', message)
+            with patch.object(self, 'near', {hotel.START: ('start',)}):
+                message, actions = self.simulate([far, near]*8)
+            self.assertIn(f'没有走到开启战斗的沙漏旁（走过 {hotel.MAX_APPROACHES} 趟都没成功），已停在本局', message)
+            self.assertEqual(actions.count(('to', hotel.START)), hotel.MAX_APPROACHES)
+
+    def test_slow_fight_is_waited_for_after_starting_it(self):
+        """12-28 群友日志：按了 F，战斗画面最慢 4.8 秒才出来，这时左上角还写着要去开打。不能回头再找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(self, 'near', {hotel.START: ('start',)}), \
+             patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'):
+            for first in ([far, near], [near]):                                       # 走过去按的，或一来就在沙漏旁
+                _, actions = self.simulate(first+[far]*8+[scene('battle'), scene('paid')])
+                self.assertGreater(self.sent_at[-1]-self.sent_at[-2], 4.8)
+                self.assertEqual(actions[-2:], ['f', 'combat'])
+                self.assertEqual(actions.count(('to', hotel.START)), len(first)-1)
+            _, actions = self.simulate([near]+[far]*25+[near, scene('battle'), scene('paid')])
+            self.assertEqual(actions[:2], ['f', ('to', hotel.START)])                 # 一直没开打才再走过去
+            self.assertGreater(self.sent_at[1]-self.sent_at[0], hotel.FIGHT_WAIT)
 
     def test_short_start_line_counts_only_after_renewing(self):
         """12-25 实机：从门走进会自己开打的房间，头一秒也写「开启战斗」，那时去找沙漏会在打斗中退出去。"""
@@ -1361,7 +1419,7 @@ class HotelFlowTests(unittest.TestCase):
             _,actions=self.simulate([scene('check',(7,8),'I'),scene('paid')])
             self.assertEqual(actions,[])
             result,actions=self.simulate([scene('unknown',(8,8),'I'),scene('battle')]+[scene('far',(8,8),'I')]*4)
-            self.assertIn('没有走到退房离店旁',result)
+            self.assertIn('没有走到退房离店旁（走了 25 秒还没有出现 F 提示，最后在做：走向退房离店），已停在末房',result)
             self.assertEqual(actions,['combat',('to','退房离店')])
 
     @staticmethod

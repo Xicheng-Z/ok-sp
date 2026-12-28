@@ -10,11 +10,11 @@ from src.daily_flow import axis as data, axis_advice, axis_record
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
-SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动打完后一直重复'))
+SECTIONS = (('opening', '启动', '开场只打一遍，可以留空'), ('loop', '循环', '启动后重复，留空时「程序打」接着普攻'))
 PALETTE = ('skill', 'hold_skill', 'ultimate', 'finish', 'attack', 'charge', 'hold', 'release', 'gauge', 'dodge', 'wait')
 HINTS = {'switch': '切到这个人', 'skill': '按一下 E', 'hold_skill': '按住 E', 'ultimate': '按一下 Q',
          'ambush': '等满环再切人，程序打按普通切人处理', 'finish': f'看到红圈按一下 {KINDS["finish"].label}',
-         'attack': '普攻一段时间', 'charge': '按住左键', 'gauge': '一直普攻，直到左下角圆盘变成金色',
+         'attack': '普攻一段时间', 'charge': '按住左键，松开打出重击', 'gauge': '一直普攻，直到左下角圆盘变成金色',
          'hold': '按住左键，切人时别松手', 'release': '松开左键，打出重击',
          'dodge': '按一下 Shift', 'wait': '什么都不按'}
 
@@ -235,7 +235,7 @@ def build_page(store=None, parent=None):
             self.help_text = Label('拖动格子换位置，点两格之间连起来，紧跟上一步按。问号表示没亮就跳过，黄点是备注。\n'
                                    '普攻次数选「自动」沿用游戏模式，填数字就按次数连点。时间可写两位小数，加减每次 0.05 秒。\n'
                                    '防御后默认从头打这一串普攻。填「第几下起算数」，点够了就接着打。\n'
-                                   '处决等红圈，奇袭等满环，程序打按普通切人处理。按住普攻后只能切人、奇袭或等待，段末前要松开。\n'
+                                   '处决等红圈，奇袭技等满环，程序打按普通切人处理。按住普攻后只能切人、用奇袭技或等待，段末前要松开。\n'
                                    '经典模式松手出重击，化解和轴外的闪避要自己按。简化模式按住会连招。', 'secondary', word_wrap=True)
             self.help_text.hide()
             self.help_button.clicked.connect(lambda: self.help_text.setVisible(self.help_text.isHidden()))

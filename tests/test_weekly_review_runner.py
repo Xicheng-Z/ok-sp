@@ -1107,6 +1107,76 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.claim_clicks, 1)
         self.assertEqual(self.game.result_clicks, 1)
         self.assertFalse(self.gateway.journal.has_pending())
+    def drift(self, *, late=0, opens_at=None, page_at=None, **fields):
+        """走到 2 秒时光点偏出中线，之后再也看不到。late：弹窗打开后有几帧画面还没显示出来；
+        opens_at：原地按到第几次 F 才打开弹窗，None 是一直不开；page_at：原地按过几次后换成别的页面。
+        返回结果和原地按了几次。"""
+        shown, pressed, keys, take = [0], [], self.native.activity_keys, self.task.executor.next_frame
+
+        def frame():
+            found = take()
+            if self.game.state == 'panel':
+                shown[0] += 1
+                if shown[0] <= late:
+                    found.state, found.mean = 'victory', lambda: 100.
+            elif page_at is not None and self.game.walked >= 2 and not self.game.walking and len(pressed) >= page_at:
+                found.state = 'other'
+            return found
+
+        def glow(_frame):
+            if not self.game.walking:
+                return (960, 300) if self.game.walked == 0 else None
+            return (1100, 300) if self.game.walked >= 2 else (960, 300)
+
+        def state(found):
+            return 'reward_panel' if found.state == 'panel' else 'other'
+
+        def activity(names, seconds, guard, release_when=None):
+            if tuple(names) == ('f',):
+                pressed.append(names)
+                self.game.prompt = opens_at is not None and len(pressed) >= opens_at
+            keys(names, seconds, guard, release_when)
+
+        def tick():
+            self.clock[0] += .05
+            return self.clock[0]
+
+        self.native.activity_keys, self.task.executor.next_frame = activity, frame
+        with patch.object(runner, 'monotonic', side_effect=tick), patch.object(runner, '_current_glow', side_effect=glow), \
+                patch.object(runner, '_claim_visual_state', side_effect=state):
+            return self._run_claim(**fields), len(pressed)
+
+    def test_panel_that_shows_up_late_is_not_taken_for_a_lost_glow(self):
+        result, pressed = self.drift(late=3, prompt_at=2.)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual((pressed, self.game.claim_clicks), (0, 1))
+        self.assertFalse([c for c in self.native.calls if c[0] == 'smooth_turn'], '不对着弹窗转镜头')
+
+    def test_glow_hidden_at_the_feet_is_claimed_by_pressing_on_the_spot(self):
+        result, pressed = self.drift(opens_at=3, prompt_at=99.)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual((pressed, self.game.claim_clicks), (3, 1))
+        self.assertEqual(len(self._activities('w')), 1, '看不到光点时不再往前走')
+
+    def test_no_more_f_once_another_page_is_in_front(self):
+        """光点丢了以后画面换成别的页面或被挡住：马上不按，也不点领取。"""
+        for page_at in (0, 2):
+            with self.subTest(page_at=page_at):
+                self.setUp()
+                result, pressed = self.drift(page_at=page_at, prompt_at=99.)
+                self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+                self.assertEqual((pressed, self.game.claim_clicks), (page_at, 0))
+                self.assertIn('没有再按', result.note)
+                self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_lost_glow_without_a_panel_says_how_often_f_was_pressed(self):
+        result, pressed = self.drift(prompt_at=99.)
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertEqual((pressed, self.game.claim_clicks), (runner.CLAIM_F_IN_PLACE, 0))
+        self.assertIn(f'一共按了 {len(self._activities("f"))} 次 F', result.note)
+        self.assertNotIn('没有再按', result.note)
+        self.assertFalse(self.gateway.journal.has_pending())
+
     def test_transient_frame_error_during_hold_is_surfaced_after_the_short_hold(self):
         """持键连点期间的偶发采样错误不导致盲点确认；结束仍停在未确认。"""
         original = self.task.executor.next_frame
