@@ -125,7 +125,7 @@
 - 打开应用/定时刷新不自动连接子会话；手动 Start 才记录连接同意并按当前 launch generation 绑定，断开/Stop 清空同意；`auto_start_game=false` 可进一步关闭游戏自动启动。
 - `create_app()` 在子会话模式下的钩子/设备选择（用模拟 OK 对象验证）。
 
-`tests/test_child_shared_calls.py` 扫描共用模块对输入驱动的每次调用，子会话驱动缺少方法或参数对不上就失败，除非在 `EXEMPT` 写明原因；另让走向目标、告示板、QTE 和重案回顾的 F2 经真实子会话驱动运行。
+`tests/test_child_shared_calls.py` 扫描共用模块里以 `native` 等常见写法对输入驱动的调用，子会话驱动缺少方法或参数对不上就失败，除非在 `EXEMPT` 写明原因。换了名字的变量、`getattr` 和按键取值查不到；另让走向目标、告示板、QTE 和重案回顾的 F2 经真实子会话驱动运行。
 
 `tests/test_child_title.py` 用真实的标题识别、输入驱动和取帧检查，画面文字、agent 和时间用替身：两次点击各最多一次、连续两张画面确认、弹窗不点击、随时取消、进程和 agent 变化。
 
