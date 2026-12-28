@@ -262,6 +262,20 @@ class HotelDoorTest(unittest.TestCase):
                         self.frame[249+i,left:left+width] = gold
                 self.assertFalse(hotel_door.single_tier_bar(self.frame))
 
+    def test_tier_bars_follow_the_brightness_of_their_line(self):
+        """HDR 或滤镜把画面压暗、偏暖时，照前面那行字换算。几条竖线的不能因此算成一条。"""
+        gold = np.array((159, 218, 230))
+        for columns, single, double in (((245,), True, False), ((242, 249), False, True), ((238, 245, 252), False, False)):
+            for tint in (1, .9, .8, .7, (.85, 1, 1.05)):
+                with self.subTest(columns=columns, tint=tint):
+                    self.frame[235:280, 20:300] = 30
+                    self.frame[248:266, 60:225:6] = gold          # 「辉煌岁月层级 难度」
+                    for x in columns:
+                        self.frame[249:264, x:x+2] = gold
+                    seen = (self.frame*np.array(tint)).clip(0, 255).astype(np.uint8)
+                    self.assertEqual(hotel_door.single_tier_bar(seen), single)
+                    self.assertEqual(hotel_door.double_tier_bar(seen), double)
+
     def test_every_level_writes_the_same_line(self):
         """「窃语与秘辛」比另外两个多一个字，难度往右挪一个字。"""
         for name, dx in (('辉煌岁月', 0), ('窃语与秘辛', 22), ('摩登时代', 0)):

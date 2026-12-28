@@ -488,25 +488,64 @@ def phone_dialogue(frame, task, room, *, begun=False):
     return None
 
 
+def choice_scale(frame):
+    """用左上标题的亮字估计三通道的白点。字和底分不开时沿用原亮度。"""
+    import numpy as np
+    x, y, r, b = ROOM_TITLE
+    title = frame[y:b, x:r, :3]
+    dark, white = np.percentile(title, (50, 99), axis=(0, 1))
+    # 同一处字迹的三个通道都要亮，不能把几块不同的颜色拼成白字。
+    if np.percentile(title.min(axis=2), 99) < 160 or (white-dark).min() < 120:
+        return np.ones(3)
+    # 界面白字偏暖。缩到 1280 再放大，红通道可能只剩 246，只补明显偏暗的通道。
+    scale = white / (231, 250, 255)
+    scale[scale >= .96] = 1
+    return scale
+
+
+def choice_light(pixels, scale):
+    """先按标题白字分别还原各通道，再取每个像素最暗的通道。"""
+    return (pixels / scale).min(axis=2)
+
+
+def choice_key(frame, x, scale):
+    # 数字本就看得清时不再提亮，否则选中后的流光会被算进数字。
+    pixels = frame[774:804, x-24:x+24, :3]
+    key = pixels.min(axis=2)
+    return choice_light(pixels, scale) if (key > 120).sum() < 55 else key
+
+
 def gold_confirm(frame, task) -> bool:
     """右下角亮着的金色「F 确认」，费用栏是空的。单独一个 F 读字常漏掉，画面不动就一直漏，这时认键帽图案。"""
     label = ''.join(_read(frame, task, *CHOICE_LABEL))
     # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
     if label != 'F确认' and not (label == '确认' and button_key(frame)):
         return False
-    for x, r in ((1580, 1670), (1764, 1848)):
-        part = frame[972:1005, x:r, :3]
-        b, g, r_ = part.mean(axis=(0, 1))
-        if g <= 170 or r_ <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-            return False
-    # 悬停时局部金色会变白，落点周围应仍为连续亮底。
-    x, y = CHOICE_CONFIRM
-    if frame[y-5:y+6, x-6:x+7, :3].min() < 150:
-        return False
     key = frame[976:1000, 1677:1703, :3].min(axis=2)
     # 费用栏实录为空暗底，额外图标或 OCR 漏掉的价格也阻止确认。
     x, y, r, b = CHOICE_COST
-    return .50 < (key < 98).mean() < .90 and frame[y:b, x:r, :3].max() < 120
+    cost = frame[y:b, x:r, :3]
+    if not .50 < (key < 98).mean() < .90 or cost.max() >= 120:
+        return False
+
+    def lit(scale):
+        for x, r in ((1580, 1670), (1764, 1848)):
+            wing = frame[972:1005, x:r, :3]
+            if wing[:, :, 2].mean() <= wing[:, :, 0].mean():
+                return False
+            part = (wing / scale).clip(max=255)
+            blue, green, red = part.mean(axis=(0, 1))
+            if green <= 170 or red <= blue + 8 or (part.max(axis=2) < 150).sum() >= 20:
+                return False
+        # 悬停时局部金色会变白，落点周围应仍为连续亮底。
+        x, y = CHOICE_CONFIRM
+        return (frame[y-5:y+6, x-6:x+7, :3] / scale).min() >= 150
+
+    if lit(1):
+        return True
+    # 只有键帽图案也吻合时才按标题校色，费用栏在校色前后都必须是暗底。
+    scale = choice_scale(frame)
+    return (label == '确认' or button_key(frame)) and (cost / scale).max() < 120 and lit(scale)
 
 
 def choice_button(frame, task, kind: str) -> str | None:
@@ -544,14 +583,12 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
             or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
         return None
 
-    def light(x, y, r, b):
-        return frame[y:b, x:r, :3].min(axis=2)
-
     # 三列说明纸面和键帽都已就位，排除进场和单卡飞出动画。
+    scale = choice_scale(frame)
     for x, _ in SOUVENIR_CENTERS:
-        key = light(x-24, 774, x+24, 804)
+        key = choice_key(frame, x, scale)
         if (not 55 <= (key > 120).sum() <= 340 or (key < 75).mean() < .20
-                or (light(x-100, 530, x+100, 630) > 165).mean() < .60):
+                or (choice_light(frame[530:630, x-100:x+100, :3], scale) > 165).mean() < .60):
             return None
     if ''.join(_read(frame, task, 1345, 29, 1479, 87)) != '查看纪念品':
         return None
@@ -623,7 +660,7 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
 
     # 金色稀有度本身也会亮边，不能单看卡面颜色；同时核对按钮能否确认。
     def lit_edge(x, r):
-        edge = light(x, 270, r, 403)
+        edge = choice_light(frame[270:403, x:r, :3], scale)
         # 细白光在缩放后只剩几列。核对沿纵向延伸的高光，排除局部金纹。
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))

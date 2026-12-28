@@ -106,6 +106,7 @@ class Sender:
             queue = deque(sorted(events, key=lambda e: e.at))
             with self.lock:
                 if keys and not self.until:  # 排键期间已经松手，不能给这份计划续期
+                    self.play.pause(self.now())
                     return []
                 self.queue = queue
                 self.until = now+.5
