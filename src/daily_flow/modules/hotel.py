@@ -232,6 +232,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     roster_ready_msg = None
     shop_wait = False
     approaches = {}   # (房间, 走向什么) → 走了几趟
+    missed = ''       # 上一趟没走到的原因，写进停止提示
     supplied = False  # 这间补给房已经回过血、买过东西
     owned = set()     # 本局选中的牌名
     pending_raw_names = None
@@ -496,8 +497,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     def approach(kind, ready, seconds=25., walker=None):
         """走到房间里的一样东西旁边，看到它的 F 提示就立刻按：松开方向键后人还会往前滑，站稳再按往往已经过头。
 
-        ready(画面) 核对提示写的就是它。返回有没有按 F，按没按上由调用处看画面。"""
-        frame, inside = None, True
+        ready(画面) 核对提示写的就是它。返回有没有按 F，按没按上由调用处看画面；没走到的原因留在 missed 里。"""
+        nonlocal missed
+        frame, inside, doing = None, True, ''
 
         def capture():
             nonlocal frame
@@ -510,17 +512,26 @@ def run_hotel(task, native, lease, journal, receipt=None):
             look = eyes(thing)
             inside = look.here
             return replace(look, prompt=False) if look.prompt and not ready(frame) else look
-        end = walk_to(native, see, guard, kind, walker=walker,
-                      note=lambda text: task.info_set('旅馆寻路', text), seconds=seconds)
+
+        def note(text):
+            nonlocal doing
+            doing = text
+            task.info_set('旅馆寻路', text)
+        end = walk_to(native, see, guard, kind, walker=walker, note=note, seconds=seconds)
         if end.action == ARRIVED:
             native.activity_keys(('f',), .06, guard)
+        missed = end.reason.removesuffix('，已停下') + (f'，最后在做：{doing}' if doing and end.reason.startswith('走了') else '')
         run.door_walked |= not inside  # 走动时退进了下一间
         return end.action == ARRIVED
 
     def reach(kind, ready, seconds=60., walker=None):
         """同 approach，但同一间房里同一样东西最多走 MAX_APPROACHES 趟。打完可能在大厅另一头，时限给得长。"""
+        nonlocal missed
         approaches[run.room, kind] = approaches.get((run.room, kind), 0)+1
-        return approaches[run.room, kind] <= MAX_APPROACHES and approach(kind, ready, seconds, walker)
+        if approaches[run.room, kind] > MAX_APPROACHES:
+            missed = f'走过 {MAX_APPROACHES} 趟都没成功'
+            return False
+        return approach(kind, ready, seconds, walker)
 
     def supply():
         """补给房：先去餐桌回血（免费），再用入住招待券买东西。哪一步不成都直接去找门。"""
@@ -1478,7 +1489,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     reward_seen = True
                 if try_reenter('没有走到住宿激励宝箱旁'):
                     continue
-                return stop('没有走到住宿激励宝箱旁，未领奖，已停在本局。')
+                return stop(f'没有走到住宿激励宝箱旁（{missed}），未领奖，已停在本局。')
             reward_seen = True
             sent('领取宝箱奖励')
             wait_for(lambda frame: hotel_reward.popup(frame, task), 2.5)
@@ -1486,7 +1497,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
         elif checkout_move:
             if not reach('退房离店', lambda frame: hotel_special.checkout_action(frame, task) == ('退房离店', 'f')):
-                return stop('没有走到退房离店旁，已停在末房。')
+                return stop(f'没有走到退房离店旁（{missed}），已停在末房。')
             if wait_for(lambda frame: (hotel_special.summary_exit(frame, task, run.room)
                                        or hotel_special.blank_overlay_action(frame, task)), 6.):
                 sent('退房离店')
@@ -1497,7 +1508,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if not reach(START, lambda frame: hotel_entry.room_start(frame, task)):
                 if try_reenter('没有走到开启战斗的沙漏旁'):
                     continue
-                return stop('没有走到开启战斗的沙漏旁，已停在本局。')
+                return stop(f'没有走到开启战斗的沙漏旁（{missed}），已停在本局。')
             sent('开启旅馆战斗')
             changed = monotonic()
             continue
@@ -1517,7 +1528,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif '电话开启随机事件' not in run.sent:  # 按过 F 的，没走到多半是对白出来了
                 if try_reenter('没有走到随机事件旁'):
                     continue
-                return stop('没有走到随机事件旁，已停在本局。')
+                return stop(f'没有走到随机事件旁（{missed}），已停在本局。')
             continue
         elif target == 'f':
             native.activity_keys(('f',), .06, guard)

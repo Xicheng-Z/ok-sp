@@ -142,6 +142,7 @@ class HotelFlowTests(unittest.TestCase):
                 return walker.done
             for _ in range(6):
                 look = see()
+                note('走向'+kind)
                 if look.prompt:
                     return Intent(ARRIVED, '出现 F 提示')
                 if not look.here:
@@ -1114,6 +1115,18 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(actions[:2], [('to', hotel.START), 'esc'])               # 走不到就存好进度重进
             self.assertIn('停止', msg)
 
+    def test_stop_says_why_the_hourglass_was_not_reached(self):
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'), \
+             patch.object(hotel.hotel_special, 'pause_save_action', return_value=None), \
+             patch.object(hotel, 'FIGHT_WAIT', 0.), patch.object(hotel.DoorWait, 'begin_reentry', return_value=None):   # 已经重进过一次
+            message, _ = self.simulate([far]*60)
+            self.assertIn('没有走到开启战斗的沙漏旁（走了 25 秒还没有出现 F 提示，最后在做：走向开战点），已停在本局', message)
+            with patch.object(self, 'near', {hotel.START: ('start',)}):
+                message, actions = self.simulate([far, near]*8)
+            self.assertIn(f'没有走到开启战斗的沙漏旁（走过 {hotel.MAX_APPROACHES} 趟都没成功），已停在本局', message)
+            self.assertEqual(actions.count(('to', hotel.START)), hotel.MAX_APPROACHES)
+
     def test_slow_fight_is_waited_for_after_starting_it(self):
         """12-28 群友日志：按了 F，战斗画面最慢 4.8 秒才出来，这时左上角还写着要去开打。不能回头再找沙漏。"""
         far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
@@ -1375,7 +1388,7 @@ class HotelFlowTests(unittest.TestCase):
             _,actions=self.simulate([scene('check',(7,8),'I'),scene('paid')])
             self.assertEqual(actions,[])
             result,actions=self.simulate([scene('unknown',(8,8),'I'),scene('battle')]+[scene('far',(8,8),'I')]*4)
-            self.assertIn('没有走到退房离店旁',result)
+            self.assertIn('没有走到退房离店旁（走了 25 秒还没有出现 F 提示，最后在做：走向退房离店），已停在末房',result)
             self.assertEqual(actions,['combat',('to','退房离店')])
 
     @staticmethod
