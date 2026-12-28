@@ -341,6 +341,72 @@ class MetreJump:
         return tr.Scene('reward_prompt')
 
 
+class RepeatedMisread:
+    """按着走之后，同一个错的米数连着出现几张，然后是领取提示。"""
+
+    def __init__(self, start, wrong, copies):
+        self.start, self.wrong, self.copies = start, wrong, copies
+        self.phase, self.left, self.bad = 'steady', copies, 0
+
+    def __call__(self, tape):
+        if self.phase == 'steady':
+            if any(key == 'w' for key, _ in tape.calls):
+                self.phase = 'bad'
+            else:
+                return chest(320, self.start)
+        if self.phase == 'bad':
+            if self.left:
+                self.left -= 1
+                self.bad += 1
+                return chest(320, self.wrong)
+            self.phase = 'prompt'
+        return tr.Scene('reward_prompt')
+
+
+class MisreadWhileClosing:
+    """一路走近。中途连着几张把米数读成 28，然后继续变近，直到领取提示。"""
+
+    def __init__(self, copies):
+        self.copies = copies
+        self.metres, self.good, self.bad = 20, 0, 0
+        self.seen_w = False
+
+    def __call__(self, tape):
+        if not self.seen_w:
+            if any(key == 'w' for key, _ in tape.calls):
+                self.seen_w = True
+            else:
+                return chest(320, self.metres)
+        if self.good < 3:
+            self.good += 1
+            self.metres -= 2
+            return chest(320, self.metres)
+        if self.bad < self.copies:
+            self.bad += 1
+            return chest(320, 28)
+        self.metres = max(2, self.metres-2)
+        if self.metres <= 2:
+            return tr.Scene('reward_prompt')
+        return chest(320, self.metres)
+
+
+class MisreadBeforeWalking:
+    """刚站定就按给定的米数逐张出现，然后每张近一米，直到领取提示。"""
+
+    def __init__(self, *readings):
+        self.left = list(readings)
+        self.metres = 20
+
+    def __call__(self, tape):
+        if self.left:
+            return chest(320, self.left.pop(0))
+        if tape.down:
+            self.metres -= 1
+        if self.metres <= 2:
+            return tr.Scene('reward_prompt')
+        return chest(320, self.metres)
+
+
 class SecondMarker:
     """A、B、A、B。两点相距 160 像素，隔一帧就换。"""
 
@@ -350,6 +416,18 @@ class SecondMarker:
 
     def __call__(self, tape):
         spot = self.spots[self.n % 2]
+        self.n += 1
+        return tr.Scene('reward_walk', reward_marker=spot, reward_distance=10)
+
+
+class PairedMarkers:
+    """两个标记轮流出现，每个连着几张：甲、甲、乙、乙、甲、甲……"""
+
+    def __init__(self, other, run, first):
+        self.spots, self.run, self.n = ((960, 320), other), run, first
+
+    def __call__(self, tape):
+        spot = self.spots[self.n//self.run % 2]
         self.n += 1
         return tr.Scene('reward_walk', reward_marker=spot, reward_distance=10)
 
@@ -399,6 +477,51 @@ class ClaimRecoveryTest(unittest.TestCase):
         self.assertTrue(script.high)
         self.claim(tape, view)
 
+    def test_repeated_wrong_metres_then_claim_continues(self):
+        # 错数每张都换的旧测试盖不住「连着两张一样」。这些连着出现时，主线能走到。
+        cases = ((8, 14, 2), (12, 17, 2), (20, 24, 2), (20, 28, 2), (20, 28, 3))
+        for start, wrong, copies in cases:
+            with self.subTest(start=start, wrong=wrong, copies=copies):
+                script = RepeatedMisread(start, wrong, copies)
+                tape = Tape(script)
+                view = walk(tape)
+                self.assertEqual(script.bad, copies)
+                self.claim(tape, view)
+
+    def test_wrong_metres_while_closing_then_claim_continues(self):
+        for copies in (2, 3):
+            with self.subTest(copies=copies):
+                script = MisreadWhileClosing(copies)
+                tape = Tape(script)
+                view = walk(tape)
+                self.assertEqual(script.bad, copies)
+                self.assertLessEqual(script.metres, 2)
+                self.claim(tape, view)
+
+    def test_wrong_metres_before_walking_then_claim_continues(self):
+        # 第一次按下 W 之前就读错：只错一张、连错两张，读小和读大都要能走到。
+        cases = ((20, 14, 20), (14, 20), (20, 14, 14), (20, 20, 14, 14),
+                 (20, 26, 20), (26, 20), (20, 26, 26), (20, 20, 26, 26))
+        for readings in cases:
+            with self.subTest(readings=readings):
+                tape = Tape(MisreadBeforeWalking(*readings))
+                self.claim(tape, walk(tape))
+
+    def test_one_slightly_larger_metre_does_not_stop(self):
+        # 走着时只有一张多出 1～3 米，松键再看，不当成走过了宝箱。
+        for wrong in (21, 23):
+            with self.subTest(wrong=wrong):
+                tape = Tape(RepeatedMisread(20, wrong, 1))
+                self.claim(tape, walk(tape))
+
+    def test_growing_metres_still_stop_as_passed(self):
+        # 米数一米一米变远才是真走过了宝箱，仍要停下。
+        script = MisreadBeforeWalking(10, 10, 10, 11, 12, 13)
+        tape = Tape(script)
+        with self.assertRaisesRegex(RuntimeError, '疑似越过宝箱'):
+            walk(tape)
+        self.assertNotIn('f', self.keys(tape), tape.calls)
+
     def test_second_marker_stops_without_pressing_f(self):
         tape = Tape(SecondMarker())
         with self.assertRaises(RuntimeError) as caught:
@@ -411,6 +534,15 @@ class ClaimRecoveryTest(unittest.TestCase):
         cause = known_cause(text)
         self.assertIn('不能退出', cause.action)
         self.assertNotIn('放弃', cause.action)
+
+    def test_paired_markers_stop_without_moving(self):
+        for other in ((1100, 160), (1120, 320), (1100, 320)):
+            for run, first in ((2, 0), (2, 1), (3, 0), (3, 2)):
+                with self.subTest(other=other, run=run, first=first):
+                    tape = Tape(PairedMarkers(other, run, first))
+                    with self.assertRaisesRegex(RuntimeError, '旁边多了一个领奖标记，分不清是哪一个'):
+                        walk(tape)
+                    self.assertEqual(tape.calls, [])
 
     def test_no_marker_stops_without_leaving(self):
         tape = Tape(NoMarker())
