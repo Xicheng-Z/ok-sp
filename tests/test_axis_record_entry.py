@@ -81,6 +81,24 @@ class Setup(Case):
 
 
 class EntryTests(Setup):
+    def test_recorded_dark_skill_skips_without_extra_attacks_in_round_two(self):
+        raw = self.start()
+        start = self.now
+        for i in range(1, 68):
+            self.now = start+i/20
+            self.state.update(skill_ready=i == 25, skill_dim=i >= 37, ultimate_dim=1 < i < 37)
+            self.task.run()
+        for at, key, duration in ((0, 'lmb', 1.25), (1.25, 'e', .05), (1.55, 'shift', .05),
+                                  (1.85, 'lmb', 1.25), (3.10, 'shift', .05)):
+            self.task.pressed(key, start+at)
+            self.task.released(key, start+at+duration)
+        self.task.stop_recording()
+        order = raw.order()
+        self.assertEqual([s.key for s in order.loop if s.optional], ['e'])
+        self.assertEqual((raw.played, raw.problem), (5, None), raw.report)
+        self.assertEqual(raw.pictures[1][1], Seen(1))
+        self.assertEqual(raw.pictures[2][1], Seen(1, ultimate_dark=True))
+
     def test_first_clear_wheel_fills_names_and_shift_needs_a_prompt_to_be_omitted(self):
         wheel = SimpleNamespace(members=('cinderella', 'cordelia', 'cynthia-ii', 'gratia'))
         reader = SimpleNamespace(recognize_wheel=lambda *a, **k: wheel)
@@ -354,7 +372,7 @@ class PageTests(Setup):
             use(store, name)
 
         with patch.object(axis.Store, 'use', fail):
-            self.page.create(axis.Axis('同名'))
+            self.page.create(recorded)  # 后来存的轴连内容也一样，仍要保留
         self.assertEqual(self.store.load('同名'), recorded)
         self.assertEqual(self.store.using(), '老轴')
 
@@ -452,6 +470,27 @@ class PageTests(Setup):
         self.assertTrue(page.timing.isVisible())
         self.assertIn('循环2 画面晚 0.17 秒', page.timing.text())
         self.task.log_info.assert_called_once_with(page.timing.text())
+
+    def test_mark_loop_cannot_split_a_held_attack_at_a_switch(self):
+        page = self.page
+        page.result(record([(0, 'lmb', 1.), (.3, '2', .05), (1.2, 'lmb', .4)],
+                           [(0, Seen(1)), (.4, Seen(2)), (1., Seen(2))], 1.6))
+        original = page.axis
+        board = page.boards['loop']
+        board.selected = original.loop.index(axis.Step('switch', 2))
+        page.pick('loop')
+        with patch.object(axis_local, 'edit', wraps=axis_local.edit) as edit:
+            page.mark.click()
+            edit.assert_not_called()
+        self.assertIs(page.axis, original)
+        self.assertEqual(self.store.load(original.name), original)
+        self.assertIn('按住普攻', page.record_note.text())
+        board.selected = len(original.loop)-1
+        page.pick('loop')
+        page.mark.click()
+        self.assertIn('已标好循环', page.record_note.text())
+        self.assertNotIn('按住普攻', page.record_note.text())
+        self.assertEqual(self.store.load(original.name).opening, original.loop[:-1])
 
     def test_stop_draft_retry_and_choose(self):
         page = self.page

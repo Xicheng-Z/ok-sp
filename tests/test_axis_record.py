@@ -130,6 +130,11 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(fixed.loop, (axis.Step('switch', 1), *order.loop[3:]))
         self.assertEqual(axis.parse(axis.dump(fixed)), fixed)
 
+    def test_mark_loop_rejects_a_loop_with_only_a_switch(self):
+        order = axis.parse('队伍: 灰姑娘, 考狄莱\n1 普攻 1秒\n2')
+        with self.assertRaisesRegex(axis.AxisError, '循环里至少'):
+            axis_record.mark_loop(order, 2)
+
     def test_keys_use_the_picture_at_press_and_only_confirmed_switch_counts(self):
         keys = [(0, '3', .05), (.6, 'e', .05), (.69, 'e', .05), (.75, '2', .05),
                 (1., 'e', .05), (1.2, 'f', .05), (1.5, 'f', .05), (1.8, 'q', .05), (2.3, 'q', .05)]

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import median
 
-from src.daily_flow.axis import Axis, EMPTY, KINDS, Step, check
+from src.daily_flow.axis import Axis, AxisError, EMPTY, KINDS, Step, check
 from src.daily_flow.axis_follow import DARK, REFUSED
 from src.daily_flow.axis_play import JOINED, LANDED, SETTLE, TAP, Play, Seen
 from src.daily_flow.axis_sender import Replay
@@ -69,7 +69,8 @@ class Recording:
                     if member:
                         names[i] = zh_name(member)
             team = tuple(names)
-        seen = Seen(slot, skill=state['skill_ready'], ultimate=state['ultimate_ready'],
+        seen = Seen(slot, skill=state['skill_ready'], skill_dark=state['skill_dim'],
+                    ultimate=state['ultimate_ready'], ultimate_dark=state['ultimate_dim'],
                     full=bool(slot and team_wheel.charged(frame)), finish=state.get('finish'))
         return team, seen
 
@@ -394,10 +395,16 @@ def _section(cells):
 
 def mark_loop(order, index):
     """整段当作循环时，从第 index 格起才重复，前面的只在开场打一遍。"""
+    if order.holding(index):
+        raise AxisError(['这里还没松开普攻，请选「按住普攻」这一格或松开后的格子。'])
     steps = order.loop[index:]
     if not steps[0].switches:
         steps = (Step('switch', order.slot(index)), *steps)
-    return replace(order, opening=order.loop[:index], loop=steps)
+    candidate = replace(order, opening=order.loop[:index], loop=steps)
+    problems = check(candidate)
+    if problems:
+        raise AxisError(problems)
+    return candidate
 
 
 def _same(a, b):

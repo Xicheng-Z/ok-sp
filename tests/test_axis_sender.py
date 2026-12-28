@@ -8,6 +8,7 @@ from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.axis_sender import Scheduled, Sender, Timing
 from src.daily_flow.modules import combat
+from tests import test_combat_entries as entries
 from tests.test_combat_parry_timing import Sim
 
 
@@ -37,6 +38,53 @@ class ClockTests(unittest.TestCase):
         self.sim.advance(t)
         events = self.sender.fill(Seen(slot, **icons), False, False)
         self.assertTrue(all(t <= e.at <= t+.5 for e in events))
+
+    def fight(self, spec, scene=None, **options):
+        self.begin('1 普攻 2秒')
+        planned = []
+
+        def choose(frame, state, now):
+            planned.append(now)
+            return self.sender.fill(Seen(1), False, False)
+
+        config = {'总超时（秒）': 90, **dict.fromkeys(combat.OPTIONAL.values(), True)}
+        with patch.object(entries, 'Sim', lambda: self.sim), patch.dict(entries.SCENES, {'x': scene}):
+            _, result, _ = entries.play('打轴', entries.frames(spec), config=config, untimed=True,
+                                        sender=self.sender, choose_attack=choose, **options)
+        self.assertNotIsInstance(result, Exception, result)
+        self.assertFalse(self.sim.down)
+        return planned
+
+    def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}
+        self.fight('2A 5x', scene)
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_unreadable_prompt_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_key': RuntimeError('无效视觉模板')}
+        self.fight('2A 5x', scene)
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_local_prompt_on_unknown_page_only_stops_input(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_prompt': (960, 705)}
+        self.fight('2A 5x', scene, local=('combat_dodge_prompt',))
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_ambiguous_local_prompt_cancels_pending_keys(self):
+        scene = {**entries.SCENES['R'], 'combat_dodge_prompt': RuntimeError('视觉目标存在多个匹配')}
+        self.fight('2A 5x', scene, local=('combat_dodge_prompt',))
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+
+    def test_gap_keeps_old_taps_but_new_layout_needs_two_frames(self):
+        moved = {name: (x+60 if x > 1700 else x, y) for name, (x, y) in entries.HUD.items()}
+        planned = self.fight('2A 2R 2x 2A', moved)
+        self.assertEqual(planned, [.04, .20, .28])
+        self.assertIn((.14, 'down', 'left'), self.sim.events)
+
+    def test_single_changed_layout_does_not_extend_the_plan(self):
+        planned = self.fight('2A 9R X 6R')
+        self.assertEqual(planned, [.04])
+        self.assertTrue(all(t < .54 for t, op, _ in self.sim.events if op == 'down'))
 
     def test_uneven_frames_do_not_move_taps_holds_or_switch(self):
         self.begin('1 普攻 0.23秒, 等待 0.13秒, 长按普攻 0.19秒, 等待 0.03秒, 长按技能 0.21秒\n2 普攻 1秒')

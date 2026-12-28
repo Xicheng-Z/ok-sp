@@ -522,8 +522,13 @@ def build_page(store=None, parent=None):
             self.change()
 
         def mark_loop(self):
-            order = axis_record.mark_loop(self.axis, self.boards['loop'].selected)
-            self.record_note.setText(self.record_note.text().replace(axis_record.NO_LOOP, '已标好循环。'))
+            note = self.record_note.text().partition(axis_record.NO_LOOP)[0]
+            try:
+                order = axis_record.mark_loop(self.axis, self.boards['loop'].selected)
+            except AxisError as error:
+                self.record_note.setText(note+axis_record.NO_LOOP+'\n'+error.problems[0])
+                return
+            self.record_note.setText(note+'已标好循环。')
             self.section = 'loop'
             self.change(opening=order.opening, loop=order.loop)
 

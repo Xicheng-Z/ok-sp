@@ -17,6 +17,10 @@ def selected(store):
     names = store.names()
     if choice in names:
         return choice
+    return _first_local(store, names)
+
+
+def _first_local(store, names):
     # 选用的文件可能已经删除。不能把排序靠前但没选过的工坊副本交给任务。
     for name in names:
         try:
@@ -46,9 +50,9 @@ def publish(source, target):
         os.link(source, target)
 
 
-def _restore(path, written, backup=None):
+def _restore(path, same, backup=None):
     """回滚前核对文件，保留别人后来存下的同名轴或选用记录。"""
-    if path.exists() and os.path.samestat(written, path.stat()):
+    if path.exists() and same():
         if backup:
             backup.replace(path)
         else:
@@ -76,7 +80,7 @@ def create(store, axis, *, select):
                 if attempt == 2:
                     raise
         if select:
-            undo.callback(_restore, target, written)
+            undo.callback(_restore, target, lambda: os.path.samestat(written, target.stat()))
             choose(store, name, stage, undo)
         undo.pop_all()
     return name
@@ -90,9 +94,16 @@ def choose(store, name, stage, undo):
         backup.write_bytes(choice.read_bytes())
     stage.use(name)
     source = stage.folder / stage.USING
-    written = source.stat()
+    written = source.read_bytes()
     source.replace(choice)
-    undo.callback(_restore, choice, written, backup if exists else None)
+
+    def same():
+        if choice.read_bytes() != written:
+            return False
+        # 另一页刚录完也会写空记录。删掉它会自动选中那条新轴。
+        return exists or bool(written) or not _first_local(store, store.names())
+
+    undo.callback(_restore, choice, same, backup if exists else None)
 
 
 def rename(store, axis, name):

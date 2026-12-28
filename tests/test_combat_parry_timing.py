@@ -61,7 +61,8 @@ def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False, simple
                 skill_ready=False, skill_dim=False, ultimate_dim=False, lock_hint=False,
                 parry=False, dodge=False)
     states = {'A': base, 'P': dict(base, parry=True), 'D': dict(base, dodge=True),
-              'U': {'page': 'unknown', 'label': '未确认'}, 'V': {'page': 'unknown', 'label': '未确认', 'clock': True},
+              'U': {'page': 'unknown', 'label': '未确认'},
+              'V': {'page': 'unknown', 'label': '未确认', 'clock': True, 'prompts_valid': True},
               'C': {'page': 'cleared', 'label': '敌人已全部击败'}}
     pending = iter(sequence)
     current = [None]
