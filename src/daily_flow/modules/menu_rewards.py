@@ -254,7 +254,11 @@ class MenuReward(RewardModule):
                 return (view.page == REPUTATION and view.payload[1:3] == (level, wanted)
                         and view.payload[0] in ('ready', 'done'))
 
-            current = move(current, 'rep_entry', selected)
+            def opened(view):
+                # 打开履迹时可能停在「未达到该等级」。只确认翻页，不能作为选级或领取回执。
+                return selected(view) or (view.page == REPUTATION and view.payload[:2] == ('locked', level))
+
+            current = move(current, 'rep_entry', opened)
             while True:
                 if current.payload[0] == 'ready':
                     current = claim(current, 'rep_claim', lambda v: selected(v) and v.payload[0] == 'done'

@@ -216,7 +216,7 @@ def _readable(read):
 class Player:
     """逐帧判断是不是在战斗、有没有提示。玩法自己的规矩写在子类里，把实例交给 run_combat 的 player，公共循环不用改。"""
     place = ''  # 玩法名，只用在提示文字里
-    quick = False  # 先认目标行的交叉剑，还在就不逐张比长条图；也不读 Q/E 图标
+    quick = False  # 先认目标行的交叉剑，还在就不逐张比长条图；按开关读通用 Q/E 图标
     frame_limit = None  # 两张画面隔得比这久就重新确认，不填按 PROMPT_STALE
     handoff = None  # 外层会复核的玩法改成 handoff(frame, task)：认出战后页面就返回说明，否则返回 None
     gave_up = ''  # 有 handoff 时，战斗画面一直没有恢复的说明
@@ -249,6 +249,9 @@ class Player:
     def options(self, task):
         """这个玩法实际生效的开关。"""
         return getattr(task, 'config', {})
+
+    def tap_sent(self, task, state, now):
+        """玩法在 step 里给出 tap（短按 Attack）时，按键发出并松开后通知一次。"""
 
     def extra(self, name, frame, task, find):
         """玩法的补充识别：倒计时 clock、目标行 objective、E 键 e_key、闪避提示 dodge 没认出时再问一次，认得出就返回位置或 True。"""
@@ -433,14 +436,15 @@ class Player:
         if bridged:
             state['bridged'] = True
         # 用不着技能时保留 E 键布局核验，跳过每帧手动技能亮暗检测。衔接的帧同样不读技能。
-        if self.quick or bridged:
+        if bridged:
             return dict(state, ultimate_ready=False, skill_ready=False,
                         ultimate_dim=False, skill_dim=False)
-        if self.untimed:  # 实时辅助：玩家可能用任何角色
-            ultimate, ultimate_dim = any_ultimate(frame, dx, dy)
-            skill, skill_dim = any_skill(frame, dx, dy)
+        if self.untimed or self.quick:  # 玩家可能用任何角色
+            options = self.options(task)
+            ultimate, ultimate_dim = any_ultimate(frame, dx, dy) if self.untimed or options.get('大招 Q') is True else (False, False)
+            skill, skill_dim = any_skill(frame, dx, dy) if self.untimed or options.get('技能 E') is True else (False, False)
             return dict(state, ultimate_ready=ultimate, skill_ready=skill,
-                        ultimate_dim=ultimate_dim, skill_dim=skill_dim, recast=True)
+                        ultimate_dim=ultimate_dim, skill_dim=skill_dim, recast=self.untimed)
         e = right('e_lit', (1775, 834, 1844, 909), .77)
         lit = frame[845+dy:899+dy, 1781+dx:1835+dx, :3].min(axis=2) > 180
         white = np.count_nonzero(lit)
@@ -691,6 +695,9 @@ class Decision:
             self.attempted(flag, now)
             self.until = now + (.40 if flag == 'ultimate_ready' else .16)
             return flag
+        # 玩法在两张完整战斗画面上指定同一个短按，优先于普攻。按完下一帧即可恢复长按。
+        if state.get('tap') and state['tap'] == previous.get('tap') and now >= self.until:
+            return state['tap']
         if config.get(ATTACK) is True and now >= self.until:
             return 'attack'
         return None
@@ -782,10 +789,12 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
             return pair
         native.manual_keys_pressed()
         return child_controller
-    import win32gui
+    import win32api, win32gui
     _check_manual_skills(guard)
     def controller(button):
         if button not in ('left', 'right', 'middle'):
+            if button.isdigit() and win32api.GetAsyncKeyState(ord(button)) & 0x8000:
+                raise RuntimeError('检测到手动技能按键，停止战斗任务')
             if _cursor_covered(native):
                 raise CursorCovered('鼠标所在位置被其他窗口遮挡')
             pair = native._key_controller(button)
@@ -1275,7 +1284,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     total += int(started)
                 else:
                     total += 1
-                    if action == 'parry':
+                    if custom and action == state.get('tap'):
+                        player.tap_sent(task, state, monotonic())
+                    elif action == 'parry':
                         parries += 1
                         task.info_set('右键派发次数', parries)
                     elif action == 'dodge':

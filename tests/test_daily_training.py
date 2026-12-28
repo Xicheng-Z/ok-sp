@@ -177,13 +177,20 @@ class DailyTrainingTests(TestCase):
 
     def test_only_single_direct_button_accepts_selected_map(self):
         import numpy as np
-        frame = np.full((1080,1920,3), 228, np.uint8)
+        frame = np.full((1080,1920,3), 44, np.uint8)
+        frame[890:930, 1540:1710] = 228
+        frame[961:1013, 1420:1838] = 174, 210, 228
+        frame[975:1000, 1460:1480] = 200, 240, 250
+        frame[980:995, 1600:1650] = 44
         names = {'training_travel', 'training_travel_cost', 'training_direct_left',
                  'training_direct_right', 'training_flame_map'}
         hit = lambda name,*a,**kw: (1624,986) if name in names else None
         for target in tr.TARGETS:
             scene = tr.recognize(frame, self.task, hit, target=target)
             self.assertEqual(scene.page, 'travel' if target == '燃烧实验' else 'unknown')
+        faded = frame.copy()
+        faded[890:930, 1540:1710] = 155  # 提高对比度再叠一半黑色，标价和暗底相差 111。
+        self.assertIsNone(tr.training_targets.direct(faded, hit))
         names.remove('training_direct_left')
         self.assertIsNone(tr.training_targets.direct(frame, hit))
         names.update({'training_direct_left','training_track','training_nearby'})

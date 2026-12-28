@@ -26,6 +26,7 @@ from src.daily_flow.modules import (
     hotel_shop,
     hotel_special,
     hotel_strategy,
+    hotel_support,
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
@@ -150,6 +151,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     features = task.executor.feature_set
     boss = BossObjective(task)
     detector = hotel_fight.RoomPlayer(boss)
+    support = None
     show_handoff = getattr(task, 'show_hotel_handoff', None)
 
     def alive():
@@ -208,6 +210,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     register_stuck_frames = 0
     register_fallback_blocked = False
     missing_mode = False
+    support = None  # 支援技的顺序整局接着轮
     changed = monotonic()
     diagnostic_key = None
     last_diagnostic = ''
@@ -1307,9 +1310,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 retries.clear()
                 last_sent.clear()
             # 子循环还会自行重新核对战斗 HUD，再开始按键。
-            result = combat.run_combat(task, native, lease, journal, allow_manual_skills=False,
-                                       player=hotel_fight.RoomPlayer(boss, task))
-            task.info_set('战斗结果', result)
+            if not retries.get('恢复旅馆战斗'):
+                support = hotel_support.Support(task.config, support)
+            result = combat.run_combat(task, native, lease, journal, player=hotel_fight.RoomPlayer(boss, task, support))
+            task.info_set('战斗结果', f'{result}，支援技 {support.count} 次')
             # 子循环超时不等于战斗已结束。仅允许本房重新核实两帧 HUD 后接回一次。
             if result == hotel_fight.HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
                 retries['恢复旅馆战斗'] = 1
