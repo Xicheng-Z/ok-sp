@@ -424,6 +424,8 @@ _ENERGY = {'training', 'hotel', 'weekly_review'}
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
 # 有效的单局记录只约束玩法内部动作，不参加整轮编排的锁快照。
 _IN_GAME_SCOPES = frozenset({VINE_SHOP})
+_OPTIONAL_CLAIMS = {'extra_coffee': '领取次数', 'extra_vine': '领取次数', 'extra_street': '领取次数',
+                    'extra_hotel': '自动领取宝箱奖励'}
 _SCOPES = {
     COFFEE: '咖啡工坊领奖', VINE_SHOP: '红藤秘弈局内商店',
     'estate': '城市地产', 'estate_assist': '地产协助', 'mail': '邮件', 'signin': '活动签到', 'roam': '城中漫游/足迹',
@@ -438,6 +440,24 @@ _SCOPES = {
 
 def affects(kind, module):
     return kind == module or any(kind in group and module in group for group in (_ENERGY, _TRIPS))
+
+
+def module_scope(module):
+    return {'extra_idle': COFFEE}.get(module, module.removeprefix('extra_'))
+
+
+def lock_for(locks, module, config=None):
+    """本项的记录优先。免费玩法不使用共用的精力或空闲行程。"""
+    scope = module_scope(module)
+    option = _OPTIONAL_CLAIMS.get(module)
+    if scope in locks or (option and not (config or {}).get(option)):
+        return locks.get(scope)
+    return next((record for kind, record in locks.items() if affects(kind, scope)), None)
+
+
+def added_since_start(record, initial_digests):
+    return (getattr(record, 'kind', record) not in _IN_GAME_SCOPES
+            and getattr(record, 'digest', None) not in initial_digests)
 
 
 def blocks_all_inputs(record) -> bool:

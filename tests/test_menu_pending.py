@@ -457,9 +457,11 @@ class MenuPendingTests(Cases, Fixture):
             self.settled(REP, raw)
             self.assertEqual(ran, ['咖啡工坊'])
             ran.clear()
-            self.leave(REP, 'rep_entry', 'error')
-            self.play(Game(), REP, 咖啡工坊=True)
-            self.assertEqual(ran, [])       # 说不清的记录照旧挡住
+            self.clean()
+            raw = self.leave(REP, 'rep_entry', 'error')
+            report = self.play(Game(), REP, 咖啡工坊=True)
+            self.kept(REP, raw, report)
+            self.assertEqual(ran, ['咖啡工坊'])    # 声望那笔仍需核对，不挡住咖啡
 
     def test_killed_process_then_new_process(self):
         done = subprocess.run([sys.executable, '-c', 'import sys; from tests.test_menu_pending import crash; '

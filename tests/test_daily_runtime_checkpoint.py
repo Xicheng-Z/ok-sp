@@ -817,6 +817,35 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 self.assertEqual(saved.order, ('extra_coffee',))
                 self.assertNotEqual(saved.items[0].state, 'done')
 
+    def test_old_estate_record_remains_in_window_and_summary_after_all_selected_items_finish(self):
+        from src.overview import Overview
+        from src.tasks import DailyUnifiedTask as mod
+        from tests.test_daily_extras import Extra, IDLE, HOTEL, ending
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '邮件': True, IDLE: True, HOTEL: True})
+        estate = self._journal().for_module('estate')
+        estate.begin_estate('当前可领取')
+        raw = estate.path.read_bytes()
+        calls = []
+        task.executor.onetime_tasks = [Extra(key, calls, ending(Kind.FINISHED)) for key in (IDLE, HOTEL)]
+        mail = _ScriptModule('mail', '邮件', '邮件', 30, lambda *_: _ok_result('mail', '邮件'))
+        with patch.object(task, 'build_modules', return_value=[mail]):
+            task.run()
+        self.assertEqual(calls, [IDLE, HOTEL])
+        self.assertIn('结果待核验', task.info['任务结果'])
+        self.assertIn('城市地产', task.info['结论'])
+        result = mod.og.my_app.ready.emit.call_args.args[1]
+        view = Overview()
+        self.addCleanup(view.deleteLater)
+        view.pending_journal = self._journal()
+        view.resume_store = CheckpointStore(self.tmp / 'daily-resume.json')
+        view.show_observation(result)
+        text = view.toPlainText()
+        for part in ('分项待核记录 1 笔', 'estate:income', '只锁定城市地产', IDLE, HOTEL):
+            self.assertIn(part, text)
+        self.assertNotIn('前面停下了', text)
+        self.assertEqual(estate.path.read_bytes(), raw)
+
     def test_first_extra_covers_task_disabled_f10_pending_and_preexisting_pending_protection(self):
         """仅勾选追加任务全场景补齐：开跑前待核保旧断点、TaskDisabledException、F10、待核落盘与待核+中断及 #484 重启防清零。"""
         from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -840,7 +869,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         vine_ran = [0]
 
         class VineTask:
-            config = {'领取次数': 0}
+            config = {'领取次数': 1}
 
             def run(self):
                 vine_ran[0] += 1
@@ -850,7 +879,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(task, 'build_modules', return_value=[]))
         self.enterContext(patch.object(ActivityTask, 'ActionJournal', self._journal))
 
-        # 1. 开跑前已有咖啡待核记录 -> assert_clear 在 notify_started 前拦下，不激活、不覆盖旧断点、不删原待核记录
+        # 1. 咖啡和红藤都要花行程。开跑前已有咖啡待核记录，两项都不激活，不覆盖旧断点。
         coffee_plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '咖啡领奖待核', mutating=True)
         pre_journal = self._journal().for_module('coffee')
         pre_journal.begin(coffee_plan)
@@ -863,6 +892,8 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual(vine_ran[0], 0)
         self.assertEqual(path.read_bytes(), seed_bytes)
         self.assertEqual(pre_journal.path.read_bytes(), pre_pending_bytes)
+        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 咖啡工坊'])
+        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 红藤秘弈'])
         pre_journal.path.unlink()
 
         # 2. 取得租约并核验消费 10/40 后抛 TaskDisabledException -> 落盘已用 10/剩 30、stop_reason=task_disabled、不为 done

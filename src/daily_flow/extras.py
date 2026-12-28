@@ -7,7 +7,7 @@ from src.daily_flow import daily_order
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.failure import Kind, redact
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.journal import ActionJournal, lock_for
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 TASKS = {'咖啡工坊': 'CoffeeTask', '速清空闲行程': 'CoffeeIdleTask', '红藤秘弈': 'VineTask',
@@ -78,12 +78,13 @@ def run_one(daily, key, *, task=None):
     if ended is None:
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
     status = ModuleStatus.UNCERTAIN if ended.pending else STATUS.get(ended.kind, ModuleStatus.FAILED)
-    return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), not ended.pending
+    return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), status is not ModuleStatus.UNCERTAIN
 
 
-def stopped(report):
+def stopped(report, locks=()):
     """日常已经停手（F10、手动操作、窗口没恢复、结果不明、没开始）时，后面的不再做。"""
-    return bool(report.round_stopped or INTERRUPTIONS.hard_stop or report.pending
+    return bool(report.round_stopped or INTERRUPTIONS.hard_stop
+                or (report.pending and (not locks or len(locks) != len(report.locks)))
                 or report.overall_status in ('busy', 'not_authorized', 'not_returned', 'timed_out')
                 or any(module.status in (ModuleStatus.PENDING, ModuleStatus.NOT_RETURNED, ModuleStatus.UNCERTAIN)
                        for module in report.modules))
@@ -95,9 +96,25 @@ def run(daily, report, keys, *, on_progress=None):
     def _notify(stage, exc=None):
         if callable(cb):
             cb(report, stage, exc)
-    first, halt, quiet = report.overall_status, STOPPED if stopped(report) else '', True
+    # 只接手开跑前就有、到现在仍未核清的记录。补领和足迹补满沿用原来的停手条件。
+    locks = {k: r for k, r in (report.initial_locks or {}).items() if r.file_name in report.locks}
+    first, halt, quiet = report.overall_status, STOPPED if stopped(report, locks) else '', True
+    journal = getattr(daily, 'checkpoint_journal', None) if report.initial_locks is not None else None
+
+    def changed():
+        return journal is not None and (journal.has_pending() or journal.orchestration_locks() != locks)
+
+    found = None
     for key in keys:
         daily.check_runtime()
+        if not halt and changed():
+            report.pending, first, halt = True, 'uncertain', STOPPED
+        if not halt and locks:
+            record = lock_for(locks, IDS[key], getattr(task_of(daily, key), 'config', None))
+            if record:
+                note = f'{record.title.removesuffix("记录")}有一笔没核清'
+                report.modules.append(result(key, ModuleStatus.PENDING, note))
+                continue
         if not halt:
             daily_order.begin(daily, IDS[key])
             daily.info_set('当前模块', key)
@@ -120,7 +137,9 @@ def run(daily, report, keys, *, on_progress=None):
         _notify('extra_done')
         if not onward or INTERRUPTIONS.hard_stop:
             halt = STOPPED
-    if not halt:
+    if not halt and changed():
+        report.pending, first, halt = True, 'uncertain', STOPPED
+    if not halt and found:
         try:
             go_home(daily, quiet)
             report.returned_home, report.returned_menu = True, False
@@ -131,8 +150,8 @@ def run(daily, report, keys, *, on_progress=None):
             if found.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK):
                 found.status = ModuleStatus.PARTIAL
     mine = {module.status for module in report.modules if module.module_id in daily_order.EXTRAS}
+    report.notes[:] = [note for note in report.notes if note != '没有启用任何模块，未执行。']
     if first == 'no_work':      # 日常一项没勾，只跑这几个
-        report.notes[:] = [note for note in report.notes if note != '没有启用任何模块，未执行。']
         first = 'completed'
     if ModuleStatus.UNCERTAIN in mine:
         report.pending, first = True, 'uncertain'
@@ -140,4 +159,4 @@ def run(daily, report, keys, *, on_progress=None):
         first = 'not_returned' if report.returned_home is False else 'partial'
     report.finish(first)
     _notify('extras_done')
-    return not halt
+    return not halt and found is not None

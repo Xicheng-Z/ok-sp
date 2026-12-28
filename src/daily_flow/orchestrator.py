@@ -19,7 +19,7 @@ from src.daily_flow.contracts import (
     ModuleStatus,
 )
 from src.daily_flow import daily_order
-from src.daily_flow.journal import ActionJournal, PendingOperationError, affects, classify_block, list_pending_records
+from src.daily_flow.journal import ActionJournal, PendingOperationError, classify_block, list_pending_records, lock_for
 from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, MAX_RESUMES, UNCLEAR_INPUT
@@ -298,10 +298,11 @@ class DailyOrchestrator:
             return root.orchestration_locks() if isinstance(root, ActionJournal) else {}
 
         locks = records()
+        previous = locks.copy()
+        report.initial_locks = previous if isinstance(root, ActionJournal) else None
 
         def locked(module):
-            return locks.get(module.module_id) or next(
-                (r for kind, r in locks.items() if affects(kind, module.module_id)), None)
+            return lock_for(locks, module.module_id)
 
         if not enabled:
             report.notes.append('没有启用任何模块，未执行。')
@@ -328,7 +329,6 @@ class DailyOrchestrator:
             self.actions.clock = self.clock
             stopped = timed_out = False
             continued = False
-            previous = locks.copy()
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:

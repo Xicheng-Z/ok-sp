@@ -265,6 +265,7 @@ HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再�
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
 KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kind, reason, action in (
+    (r'[\u4e00-\u9fff]{1,20}有一笔没核清', Kind.NOT_RUN, None, PENDING_ACTION),
     # 窗口与接管
     (r'窗口遮挡或失焦仍未恢复，已复核 (?P<n>\d+) 次：.*', _F, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     (r'所选窗口不在前台，已停止输入', _F, None, ''),

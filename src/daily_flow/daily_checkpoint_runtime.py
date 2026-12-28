@@ -351,6 +351,7 @@ def _snapshot_report(report: DailyReport, extra_modules: Iterable[ModuleResult] 
         returned_home=report.returned_home,
         returned_menu=report.returned_menu,
         pending=report.pending,
+        initial_locks=report.initial_locks,
         notes=[],
         locks=safe_locks,
     )
