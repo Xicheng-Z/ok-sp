@@ -1,4 +1,5 @@
 """红藤桌边服务。只用已核验的本局秘密线索逐笔购买和更换商品。"""
+from collections import Counter
 from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
@@ -7,10 +8,12 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.modules.vine_recog import template_image
 from src.daily_flow.modules.vine_rules import VALUES
+from src.daily_flow.modules import vine_wait
 from src.daily_flow.modules.vine_wait import shop_frames
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
     REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, shop_page, shop_ready as _shop, stock,
+    _category, buy_price,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
@@ -158,7 +161,15 @@ def _extra_prompt(frame, task):
 
 def _shelf(frame, task, hit):
     """按格读商品名，空格是 ''，有购买按钮但名字没读出来是 None。位置对不上就整架不认。"""
+    shelf = _read_shelf(frame, task, hit, None)
+    if shelf:
+        return shelf[0]
+
+
+def _read_shelf(frame, task, hit, remaining):
+    """扣款后另记商品边框和替代按钮的标价。名字偶尔漏读，仍能对照同一格的边框。"""
     names = []
+    marks = {}
     for x, y in SLOTS:
         buy = buy_button(frame, hit, x, y)
         if _empty(frame, hit, x, y):
@@ -166,16 +177,39 @@ def _shelf(frame, task, hit):
                 return None
             names.append('')
             continue
-        if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
+        if buy and (abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9):
+            return None
+        if remaining is not None:
+            category = _category(frame, x, y)
+            price = None if buy else buy_price(frame, task, x, y)
+            if not buy and (not category or price is None or price <= remaining):
+                return None
+            if category:
+                marks[x, y] = category, price
+        elif not buy:
             return None
         label = _read(frame, task, 590+x, 286+y, 793+x, 329+y)
         names.append(label[0] if len(label) == 1 and re.fullmatch(r'[\u4e00-\u9fff]{2,9}', label[0]) else None)
-    return tuple(names)
+    return tuple(names), marks
+
+
+def _new_goods(old, previous, current):
+    """连续两帧读到的货比原来多。空格补货可以同名，单纯换位或商品消失不算。"""
+    first, marks = previous
+    names, now = current
+    if marks != now or (first != names and not _same_shelf(first, names)):
+        return False
+    if names.count('') < old.count('') and any(
+            before == '' and a == b and slot in marks for slot, before, a, b in zip(SLOTS, old, first, names)):
+        return True
+    # 原来没读出名字的几格，可能就是现在读到的货换了位置。多出来的件数超过这几格，才一定有新货。
+    seen = Counter(a for a, b in zip(first, names) if a and a == b)
+    return (seen - Counter(old)).total() > old.count(None)
 
 
 def _same_shelf(a, b):
-    """两次读到的是不是同一架货。没读出来的那格不算不同，但至少要有一格两次都读到同一个名字。"""
-    return (all(x == y or None in (x, y) for x, y in zip(a, b))
+    """名字漏读时至少要有一格读到同名商品。有货但没读到名字，不能当成空格。"""
+    return (all(x == y or (None in (x, y) and '' not in (x, y)) for x, y in zip(a, b))
             and (any(x and x == y for x, y in zip(a, b)) or a == b and None not in a))
 
 
@@ -223,12 +257,16 @@ class RefreshChanged(RuntimeError):
 
 
 _MISSED = object()  # 只代表刚才这一笔已核实没点上
+# 释放左键后短停，待界面处理完点击再将指针移到货架间空白处。
+LEAVE_BUTTON_DELAY = .05
 
 
-def _leave_button(native, guard):
+def _leave_button(task, native, guard):
     # 两列货架中间是空白。点击已发，移开时被挡或关掉更换也要继续核对这笔交易。
     if hasattr(native, 'center_cursor'):
         try:
+            guard()
+            task.sleep(LEAVE_BUTTON_DELAY)
             guard()
             native.center_cursor(0, guard)
         except (WindowTemporarilyBlocked, RefreshChanged):
@@ -269,30 +307,31 @@ def _refresh(task, native, journal, sample, check, view):
         native.click_client('vine_refresh', view.point, input_guard)
         if not token:
             raise RuntimeError('无法记录更换商品，未提交')
-        moved = _leave_button(native, check_options)
+        clicked = vine_wait.monotonic()
+        moved = _leave_button(task, native, check_options)
         previous = None
         same = moved and view.held is not None and None not in view.names
-        for frame, hit, long_enough in shop_frames(task, sample):
+        for frame, hit, long_enough in shop_frames(task, sample, since=clicked):
             if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
                 previous = None  # 换货时货架会淡出再淡入
                 same = False
                 continue
             if _extra_prompt(frame, task):
                 raise RuntimeError('出现额外确认提示')
-            # 扣款时余额的位置先飘一个红色的「-5」，会被读成 5。只等它变成扣完的数，等不到才算没核实。
-            clues = _clues(frame, task)
+            # 红色的「-5」可能被读成 5，恰好等于余额。避开左侧红账本，等飘字消失。
+            b, g, r = frame[39:94, 339:410, :3].astype('int16').transpose(2, 0, 1)
+            clues = None if ((r-g > 35) & (r-b > 35)).any() else _clues(frame, task)
             same = same and clues == view.clues and _refresh_view(frame, task, hit) == view
             if same and long_enough:
                 check()
                 journal.confirm(token, '更换未生效，秘密线索、库存、标价和整架商品未变')
                 return _MISSED
-            names = _shelf(frame, task, hit) if clues == expected else None
-            # 名字一个都不在原来货架上的那格，才说明真的换了货。
-            if names and previous and _same_shelf(names, previous) and any(name and name not in view.names for name in names):
+            shelf = _read_shelf(frame, task, hit, expected) if clues == expected else None
+            if shelf and previous and _new_goods(view.names, previous, shelf):
                 check()
                 journal.confirm(token, plan.expected_effect+'，已见新商品')
                 return expected
-            previous = names
+            previous = shelf
         raise RuntimeError('更换商品后未确认新商品和秘密线索扣款')
     except RefreshChanged:
         return None
@@ -342,7 +381,8 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
     try:
         input_guard()
         native.click_client('vine_upgrade', offer.point, input_guard)
-        moved = _leave_button(native, input_guard)
+        clicked = vine_wait.monotonic()
+        moved = _leave_button(task, native, input_guard)
         old = None
         confirmed = None
         settled = False
@@ -351,7 +391,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         debit_seen = False
         # 知情者、印章的库存随商品一起读。升级另外核对左栏知情者数量和上限。
         same = moved and (held is not None if offer.category == 'upgrade' else offer.owned is not None)
-        for frame, hit, long_enough in shop_frames(task, sample, interval=.06):
+        for frame, hit, long_enough in shop_frames(task, sample, interval=.06, since=clicked):
             if frame is None:
                 same = settled = rejected_settled = False
                 continue

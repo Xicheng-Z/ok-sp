@@ -1,5 +1,5 @@
 """统一自动化协议：只描述证据、计划和结果，不发送输入。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
@@ -74,6 +74,8 @@ class ModuleResult:
     returned_home: bool | None = None
     note: str = ''
     returned_menu: bool = False
+    # 玩法确认只做了导航，允许按已识别的返回按钮退出。仅供本次交接，不写进报告。
+    navigation_only: bool = field(default=False, kw_only=True)
 
     def display_name(self) -> str:
         return self.title or self.module_id

@@ -9,6 +9,7 @@ from src.daily_flow.journal import archive_checked_record
 from src.daily_flow.modules.key_watch import KeyWatch, window_back
 from src.daily_flow.modules.pc_ui import page
 from src.daily_flow.modules.reward_cycle import RewardModule, FlowError
+from src.daily_flow.modules.reward_types import UNKNOWN, UNREAD
 from src.daily_flow.modules.reward_ui import ESC, HOME, MENU, Snapshot, Target
 from src.daily_flow.window_retry import INTERRUPTIONS
 
@@ -40,8 +41,11 @@ class MenuReader:
             if home or menu or label or frame[51:81, 108:162, :3].max() < 200:
                 return Snapshot()
             if self.mode == 'reputation':
-                return read_reputation(frame, task, hit)
+                result = read_reputation(frame, task, hit)
+                return Snapshot(UNREAD, payload=('履迹',)) if result.page == UNKNOWN else result
             result = read_achievement(frame, task, hit)
+            if result.page == UNKNOWN:
+                return Snapshot(UNREAD, payload=('成就',))
             if target := result.target('achievement_claim'):
                 self.achievement_point = target.point
             elif result.page == ACHIEVEMENT and self.achievement_point:
@@ -196,6 +200,10 @@ def read_achievement(frame, task, hit):
 class MenuReward(RewardModule):
     resume_pages = {SECOND}
     page_reader = MenuReader
+
+    @property
+    def turns(self):
+        return TURNS[self.mode]
 
     def check_pending(self, task, lease, gateway, record, add_note):
         """上次停在翻页或选级时留下的记录：确认回到主菜单后归档。领取记录和说不清的都不动。"""
