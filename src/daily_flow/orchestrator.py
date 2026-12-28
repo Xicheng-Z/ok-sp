@@ -304,6 +304,10 @@ class DailyOrchestrator:
         def locked(module):
             return lock_for(locks, module.module_id)
 
+        def can_review(module, record):
+            check = getattr(module, 'can_review', None)
+            return callable(check) and bool(check(root, record))
+
         if not enabled:
             INTERRUPTIONS.clear()  # 接着跑追加任务，上一轮按 F10 或动了键鼠的停止到此为止
             report.notes.append('没有启用任何模块，未执行。')
@@ -359,8 +363,10 @@ class DailyOrchestrator:
                         and not root.has_pending() and records() == locks):
                     INTERRUPTIONS.clear()
                     try:
+                        reviewing = can_review(module, record)
                         if check(self.task, lease, self.actions, record, report.notes.append) is True:
                             del locks[record.kind]
+                            report.rechecked |= reviewing
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
@@ -506,6 +512,9 @@ class DailyOrchestrator:
                 report.pending = True
             elif locks and records() == locks:
                 report.locked(locks.values(), continued)
+                waiting = {m.module_id for m in enabled if m.module_id in locks and can_review(m, locks[m.module_id])}
+                if waiting == locks.keys():
+                    report.review_later()
 
             if report.pending:
                 status = 'uncertain'

@@ -8,7 +8,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
-from src.daily_flow import battle_mode, color_check, daily_order, extras, reward_budget, roam_topup
+from src.daily_flow import battle_mode, color_check, daily_order, extras, free_claim, reward_budget, roam_topup
 from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
@@ -337,6 +337,8 @@ class DailyUnifiedTask(BaseSPTask):
         from src.resolution import normalize_frame
 
         for kind, record in locks.items():
+            if free_claim.previous(gateway.journal, record):
+                continue
             if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
                 return
         frame = normalize_frame(capture.get_frame())
@@ -377,6 +379,7 @@ class DailyUnifiedTask(BaseSPTask):
             return view.target('menu_back')
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
+        from src.daily_flow.loading import Loading, loading_percent
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
         from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
         from src.daily_flow.modules.reward_types import same_snapshot
@@ -403,11 +406,12 @@ class DailyUnifiedTask(BaseSPTask):
                 driver.guard(input_required=True)
                 native.clickable()
 
-            previous, presses, looks, loading = None, 0, 0, 0
+            previous, exited, presses, looks, loading = None, None, 0, 0, 0
+            loader = Loading(self)
             while looks < 24:
                 if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
                     return None
-                if looks and looks % 6 == 0:
+                if looks and looks % 6 == 0 and loader.since is None:
                     self.info_set('返回复核', f'{looks // 6}/3')
                 gateway.journal.assert_clear()
                 if gateway.expired():
@@ -420,6 +424,9 @@ class DailyUnifiedTask(BaseSPTask):
                              and view.target(ENTRY[mode]) is not None else None)
                 if exit_page:
                     guard()
+                if loader.wait(loading_percent(read.frame, self)):
+                    previous = None
+                    continue
                 if confirmed and previous and (same_snapshot(previous, view) if can_return else previous == view):
                     return confirmed
                 if exit_page and not confirmed:
@@ -429,8 +436,12 @@ class DailyUnifiedTask(BaseSPTask):
                         continue
                     if presses >= 3 or view.page not in (PENDING_EXIT, MENU):
                         return None
+                    if loader.spent and view.page == exited:
+                        return None
                     if previous == view:
                         native.send_reward_esc(guard)
+                        exited = view.page
+                        loader.reset()
                         presses, loading = presses+1, 40
                         previous = None
                         self.sleep(.5)
@@ -576,6 +587,7 @@ class DailyUnifiedTask(BaseSPTask):
             self._checkpoint_progress = None
             self.checkpoint_journal = None
             recorder.close()
+        quiet = False
         try:
             if config.get('保存执行报告', True):
                 try:
@@ -584,9 +596,16 @@ class DailyUnifiedTask(BaseSPTask):
                 except OSError as error:
                     report.notes.append(f'报告保存失败：{type(error).__name__}')
                     self.log_warning(f'执行报告写入失败：{type(error).__name__}', screenshot=False)
+                    return
+            quiet = not report.round_stopped and (
+                report.rechecked and report.overall_status == 'completed' and not report.pending
+                or report.waiting_review and report.overall_status == 'uncertain' and all(
+                    m.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_COOLDOWN, ModuleStatus.SKIPPED_NO_WORK,
+                                 ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN) for m in report.modules))
         finally:
             self.info_set('任务结果', report.summary())
-            og.my_app.ready.emit(None, report.to_observation())
+            if not quiet:
+                og.my_app.ready.emit(None, report.to_observation())
 
     def topup_training(self, settings, report):
         daily = copy(self)
@@ -643,6 +662,10 @@ class DailyUnifiedTask(BaseSPTask):
                 module.status, module.note = ModuleStatus.PARTIAL, f'前面已经领过，最后再领一次没有做成：{display_reason(module)}'
         report.modules += [module for module in again.modules if module.status is not ModuleStatus.SKIPPED_NO_WORK]
         report.notes += again.notes
+        report.rechecked |= again.rechecked
+        if again.waiting_review and not report.pending:
+            report.waiting_review = True
+            report.locks, report.lock_note = again.locks, again.lock_note
         report.action_count += again.action_count
         report.verified_count += again.verified_count
         report.returned_home, report.returned_menu = again.returned_home, again.returned_menu

@@ -232,6 +232,13 @@ def running_task():
     return task if task is not None and task in executor.onetime_tasks and task.enabled else None
 
 
+def cancel_queue():
+    """按 F10 是要全停：排在后面的任务一起取消，不能刚停下又接着跑下一项。"""
+    from ok import og
+    for task in list(og.executor.onetime_task_queue):
+        task.disable()
+
+
 def assists():
     """已开启的实时辅助。常驻任务里还有隐藏的取帧任务，不算。"""
     from ok import og
@@ -299,8 +306,8 @@ class Hotkeys:
         down = [bool(win32api.GetAsyncKeyState(k) & 0x8000) for k in (F10, F8)]
         pressed = down[0] and not self.f10_held
         self.f10_held = down[0]
-        if pressed and task is not None:
-            remember_f10(task, started)
+        if pressed and task is not None and remember_f10(task, started):
+            cancel_queue()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
                (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
             down = [False, False]

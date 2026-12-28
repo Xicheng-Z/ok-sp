@@ -5,6 +5,7 @@ from src.daily_flow import battle_mode, consumption_plan as consumption, reward_
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import training_goal, training_nav, training_return, training_run
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
@@ -13,8 +14,9 @@ from src.resolution import supported_size
 def _back_in_world(task, native, lease, gateway):
     # 退出历练后可能留在沙漏旁。只读新帧，绝不补按 Esc 或 F。
     gate = FrameGate()
+    loader, seen = Loading(task), 0
     stable = 0
-    for _ in range(12):
+    while seen < 12:
         lease.assert_valid()
         check_task_runtime(task)
         gateway.journal.assert_clear()
@@ -25,6 +27,10 @@ def _back_in_world(task, native, lease, gateway):
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             return False
+        if loader.wait(loading_percent(frame, task)):
+            stable = 0
+            continue
+        seen += 1
         stable = stable+1 if task.in_world(frame) else 0
         if stable >= 2:
             native.check()
