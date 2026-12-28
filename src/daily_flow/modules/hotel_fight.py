@@ -69,6 +69,8 @@ class RoomPlayer(combat.Player):
         return {**config, combat.SINGLE: False, combat.FINISH: False, combat.OPTIONAL['dodge']: self.dodge}
 
     def step(self, frame, task, hit, now=None):
+        if now is not None:
+            hotel_special.check_settlement(frame, task)
         state = super().step(frame, task, hit, now)
         if not self.support or not self.support.enabled or now is None:
             return state

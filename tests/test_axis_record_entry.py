@@ -469,6 +469,11 @@ class PageTests(Setup):
         page.taps.setValue(0)
         self.assertEqual(self.store.load(page.axis.name).loop[1].taps, 0)
         self.assertEqual(page.taps.spin_box.text(), '自动')
+        self.assertTrue(page.counts.isVisible())
+        page.counts.setValue(3)
+        self.assertEqual(self.store.load(page.axis.name).loop[1].counts, 3)
+        page.add(axis.make('skill'))
+        self.assertTrue(page.counts.isHidden())
 
     def test_strip_shows_both_the_count_and_duration(self):
         from PySide6.QtCore import QRectF

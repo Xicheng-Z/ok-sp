@@ -175,6 +175,22 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(self.sim.events, [(0, 'down', 'left'), (.61, 'up', 'left')])
         self.assertFalse(self.sender.live())
 
+    def test_defence_while_checking_the_next_key_cancels_the_wait(self):
+        self.begin('1 普攻 1秒')
+
+        def controller(native, guard, **options):
+            self.sender.reaction(True)
+            guard()
+            self.fail('玩家在格挡，不能接着等按键超时')
+
+        with patch.object(combat, '_controller', controller):
+            self.frame(0.)
+            self.sender.check()
+        self.assertFalse(self.sim.down)
+        self.sender.reaction(False)
+        self.frame(.4)
+        self.assertEqual(self.sim.events, [(.4, 'down', 'left')])
+
     def test_a_slowly_read_picture_does_not_press_the_switch_twice(self):
         """按下后 0.14 秒拍的画面还没换人，认完已过 0.31 秒，不能当成没换过去。"""
         for taken, again in ((.14, False), (.26, True)):
@@ -323,6 +339,28 @@ class ClockTests(unittest.TestCase):
         self.sim.advance(.8)
         self.assertEqual(self.sender.attacks, 2)
         self.assertFalse(self.sim.down)
+
+    def test_auto_tap_released_by_the_watchdog_is_counted_once(self):
+        """按时长连点时，保护计时器松开的那一下也只算一次，不管先醒的是新帧还是发送线程。"""
+        press = self.sim.press
+
+        def slow(key):
+            press(key)
+            self.sim.advance(self.sim.now+.45)
+
+        for blocked in (True, False):
+            with self.subTest(blocked=blocked):
+                start = self.sim.now+1.
+                self.begin('1 普攻 2秒 第3下起算数, 等待 1秒')
+                with patch.object(self.sim, 'press', slow if blocked else press):
+                    self.frame(start)
+                if not blocked:
+                    self.sender.alarm.cancel()
+                    self.sim.advance(start+.45)
+                self.assertFalse(self.sim.down)
+                self.frame(start+.46)
+                self.assertEqual(self.play.hits, 1)
+                self.sender.close()
 
     def test_late_counted_press_or_release_moves_the_following_steps(self):
         order = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 0.04秒, 长按普攻 0.06秒, 等待 1秒')

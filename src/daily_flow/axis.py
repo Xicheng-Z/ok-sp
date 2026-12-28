@@ -20,6 +20,8 @@ from src.daily_flow.char_catalog import is_huginn, resolve_character
 FOLDER = Path(__file__).resolve().parents[2]/'configs'/'axes'
 EMPTY = '空'  # 队伍里还没选人的位置，留着占位，后面的人不会往前挪
 SWITCH_APART = .4  # 游戏里两次切人至少隔这么久，按早了没反应（实测隔 0.35 秒 4 次都不认，0.4 秒 4 次都认）
+COMBO = ('attack', 'charge', 'hold')  # 相邻的这些格子算一串普攻
+DEFENCE = ('rmb', 'shift')
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,8 @@ _NAMES = {alias: kind for kind, info in KINDS.items() if info.key != 'slot' for 
 _SECTIONS = {'启动': 'opening', '开场': 'opening', '起手': 'opening', '循环': 'loop'}
 _CELL = re.compile(r'([+＋,，、;；])([^+＋,，、;；{}]*)(?:\{([^{}]*)\})?\s*')
 _ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*'
-                   r'(?:(?P<taps>[1-9]\d{0,3})\s*下\s*)?(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*(?P<late>[?？])?',
+                   r'(?:(?P<taps>[1-9]\d{0,3})\s*下\s*)?(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*'
+                   r'(?:第\s*(?P<counts>[1-9]\d{0,3})\s*下起算数)?\s*(?P<late>[?？])?',
                    re.I)
 
 
@@ -65,6 +68,7 @@ class Step:
     joined: bool = False  # 合轴：紧跟上一步按，不等它放完
     note: str = ''
     taps: int = 0       # 普攻次数。没写就沿用游戏模式的打法
+    counts: int = 0     # 从这一串的第几下起算数。没写就要打完
 
     @property
     def switches(self):
@@ -151,21 +155,24 @@ def describe(step, team=()):
         action = '奇袭换上' if step.kind == 'ambush' else '切到'
         return f'{action}{team[step.slot-1] if 0 < step.slot <= len(team) else f" {step.slot} 号位"}'
     count = f' {step.taps}下' if step.taps else ''
-    return KINDS[step.kind].name + count + (f' {number(step.seconds)}秒' if step.seconds else '')
+    counts = f' 第{step.counts}下起算数' if step.counts else ''
+    return KINDS[step.kind].name + count + (f' {number(step.seconds)}秒' if step.seconds else '') + counts
 
 
 def how(step, team=(), *, holding=False):
     """照着做的一句话，先说按什么：「按 3 · 换库拉蒂」「按住 E 1.8 秒 · 技能」。"""
     info, time = KINDS[step.kind], f' {number(step.seconds)} 秒' if step.seconds else ''
-    if step.taps:
-        return f'点左键 {step.taps} 下 · 普攻{time}'
+    if step.kind == 'attack':
+        words = f'点左键 {step.taps} 下 · 普攻{time}' if step.taps else f'连点左键{time} · 普攻'
+        counts = f'（第 {step.counts} 下起算数）' if step.counts else ''
+        return words+counts
     if step.kind == 'wait' and holding:
         return f'继续按住左键{time}'
     if step.kind == 'ambush':
         return f'等满环按 {step.key} · {describe(step, team)}'
     if step.kind == 'switch':
         return f'按 {step.slot} · 换{team[step.slot-1] if 0 < step.slot <= len(team) else "人"}'
-    return {'hold_skill': f'按住 E{time} · 技能', 'attack': f'连点左键{time} · 普攻', 'charge': f'按住左键{time} · 蓄力',
+    return {'hold_skill': f'按住 E{time} · 技能', 'charge': f'按住左键{time} · 蓄力',
             'hold': '按住左键，切人时别松手', 'release': '松开左键 · 重击',
             'gauge': '连点左键 · 打到圆盘变金色', 'wait': f'先停手{time}'}.get(step.kind) or f'按 {info.label} · {info.name}'
 
@@ -193,10 +200,24 @@ def check(axis):
         found.append('循环里还没有步骤')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
         holding = False
+        counts = taps = 0
+        automatic = False
         if steps and not steps[0].switches:
             found.append(f'「{title}」的第一步要先选谁上场')
         for i, step in enumerate(steps, 1):
             info = KINDS[step.kind]
+            if step.kind not in COMBO:
+                counts = taps = 0
+                automatic = False
+            if step.kind == 'attack':
+                taps += step.taps
+                automatic |= not step.taps
+            if step.counts:
+                if step.kind != 'attack' or not 1 <= step.counts <= 9000 or counts:
+                    found.append(f'「{title}」第 {i} 步：每串普攻只能填一次「第几下起算数」，范围是 1 到 9000')
+                counts = step.counts
+            if counts and (i == len(steps) or steps[i].kind not in COMBO) and not automatic and counts > taps:
+                found.append(f'「{title}」第 {i} 步：起算的次数不能超过这一串的普攻次数')
             if step.taps and (step.kind != 'attack' or not 1 <= step.taps <= step.seconds*100+1e-6):
                 found.append(f'「{title}」第 {i} 步：只有普攻能写次数，每下至少留 0.01 秒')
             if step.kind == 'release':
@@ -298,7 +319,8 @@ def parse(text, *, draft=False):
             seconds = float(found['sec']) if found['sec'] and info.seconds else info.seconds
             if seconds != round(seconds, 2):
                 problems.append(f'第 {n} 行：秒数最多写两位小数')
-            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋', note, taps))
+            steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']),
+                              mark in '+＋', note, taps, int(found['counts'] or 0)))
     axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']))
     problems = problems or ([] if draft else check(axis))
     if problems:
@@ -339,12 +361,37 @@ class Track:
 
     def __init__(self, axis):
         self.axis, self.n = axis, 0
+        self.before = 0  # 这一串前面几格已经打完的普攻次数
 
     step = property(lambda self: self.axis.at(self.n))
 
     def ahead(self):
         """从下一步起往后的一整圈。"""
         return range(self.n+1, max(self.n, len(self.axis.opening)-1)+len(self.axis.loop)+1)
+
+    def go(self, to, hits):
+        if to == self.n+1 and self.step.kind in COMBO and self.axis.at(to).kind in COMBO:
+            self.before += hits
+        elif to != self.n:  # 同一格重新蓄力，保留前面打完的次数
+            self.before = 0
+        self.n = to
+
+    def restart(self, hits):
+        """防御后从哪格重打。返回 None 时接着原进度打。"""
+        if self.step.kind not in COMBO:
+            return
+        first = last = self.n
+        while first and self.axis.at(first-1).kind in COMBO:
+            first -= 1
+        while self.axis.at(last+1).kind in COMBO:
+            last += 1
+        if self.n == last and self.step.taps and hits >= self.step.taps:
+            return
+        counts = max(self.axis.at(i).counts for i in range(first, last+1))
+        if not counts or self.before+hits < counts:
+            return first
+        if self.step.kind == 'charge':
+            return self.n
 
 
 class Store:

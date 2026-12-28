@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.daily_flow.failure import known_cause
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules import go_home, hotel
 from src.daily_flow.modules.hotel_door import parse_progress
 from src.daily_flow.modules.hotel_progress import HotelProgress
@@ -65,6 +66,8 @@ class HotelFlowTests(unittest.TestCase):
             check_exit_policy=lambda: None, info_set=Mock(), log_info=self.logs.append,
         )
         self.info = task.info_set
+        if hasattr(self, 'ocr'):
+            task.ocr = self.ocr
         task.executor.trigger_tasks = [SimpleNamespace(config={'没开简化模式时自动打开': auto_simple})]
         if screenshot is not None:
             task.screenshot = screenshot
@@ -327,6 +330,24 @@ class HotelFlowTests(unittest.TestCase):
                                                  count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
                 self.assertEqual(actions, expected)
                 self.assertEqual(message, said or message)
+
+    def test_settlement_stops_on_first_picture_even_while_walking_or_reentering(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        class Box(np.ndarray):
+            def __getitem__(self, key):
+                return scene('box')[key] if key in (0, 1) or key == slice(1, None) else np.asarray(self)[key]
+        self.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        box = np.zeros((1080, 1920, 3), np.uint8).view(Box)
+        box[731:796, 970:1300] = 230
+        door = scene('door', (2, 12), 'I')
+        stuck = [door]*5 + [scene('lost', (2, 12), 'I')]*5
+        for before in ([], [door]*4, stuck, stuck+[scene('pause')]*4):
+            with self.subTest(frames=len(before)):
+                INTERRUPTIONS.clear()
+                with self.assertRaisesRegex(RuntimeError, '这是终止结算确认，未提交，请手动处理'):
+                    self.renew(before + [box] + [scene('paid')]*3)
+                self.assertEqual(len(self.taken), len(before)+1)
+                self.assertEqual(INTERRUPTIONS.hard_stop, hotel.hotel_special.MODALS['客房寻珍'])
 
     def test_a_level_that_does_not_open_is_said_at_once(self):
         message, actions = self.simulate([scene('lobby')]*900, count=1)

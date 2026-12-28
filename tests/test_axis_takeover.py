@@ -33,6 +33,8 @@ class Fight(Sim):
 
     stays：技能放完图标仍亮着的位置，其余的人放完变暗 8 秒。打完看 log：(谁按的, 键, 按时谁在场)，不含左键。"""
 
+    simple = True
+
     def __init__(self, text, *player, seconds=9., stays=()):
         super().__init__()
         self.now, self.end, self.stays = 100., 100+seconds, stays
@@ -174,7 +176,7 @@ class Fight(Sim):
                     (assist.qte, 'unfinished', lambda _: False), (combat.qte, 'find', lambda _: None),
                     (combat, 'AttackHold', lambda: hold(timer_factory=self.timer)), (combat, 'frame_hit', lambda *_: None),
                     (combat.Player, 'step', lambda *_: self.state()),
-                    (combat.fight_icon, 'simple_mode', lambda _: True), (module, 'chosen', lambda: (found, '')),
+                    (combat.fight_icon, 'simple_mode', lambda _: self.simple), (module, 'chosen', lambda: (found, '')),
                     (module, 'ActionJournal', lambda: SimpleNamespace(assert_clear=lambda: None)),
                     (module.axis_overlay, 'show', lambda _: None), (module.axis_overlay, 'hide', lambda: None),
                     (axis_keys, 'threading', MagicMock()), (axis_keys.Watch, '_read', staticmethod(self.held)),
@@ -230,6 +232,57 @@ class TakeOverTests(unittest.TestCase):
 
         CheckClock(TWO, seconds=.2)
 
+    def test_player_shift_before_or_during_the_program_dodge_counts_once(self):
+        for at in (.45, .52):
+            with self.subTest(at=at):
+                fight = Fight('队伍: 灰姑娘\n1 闪避, 等待 2秒, 技能, 等待 5秒', ('shift', at, .08), seconds=3.5)
+                expected = [('程序', 'shift', 1)] if at > .5 else []
+                self.assertEqual(fight.log, expected+[('玩家', 'shift', 1), ('程序', 'e', 1)])
+                self.assertAlmostEqual(fight.times[-1]-at, 2+2*FRAME)
+                self.assertFalse(fight.down)
+
+    def test_classic_defence_releases_immediately_without_takeover(self):
+        class Classic(Fight):
+            simple = False
+
+        for gap in (.05, .1, .2):
+            with self.subTest(gap=gap), patch(__name__+'.FRAME', gap):
+                fight = Classic('队伍: 灰姑娘\n1 长按普攻 2秒, 等待 5秒',
+                                ('rmb', 1.31, .6), ('shift', 2.37, .7), seconds=6.)
+                times = [round(t-100, 2) for t, _, key in fight.events if key == 'left']
+                self.assertEqual(times[1::2][:2], [1.31, 2.37])
+                for release, resume in ((1.91, times[2]), (3.07, times[4])):
+                    self.assertGreaterEqual(resume, release+.1-1e-7)
+                    self.assertLess(resume, release+.1+gap+1e-7)
+                self.assertAlmostEqual(times[5]-times[4], 2.)
+                self.assertEqual(fight.yields, 1)
+                self.assertFalse(fight.down)
+
+    def test_turning_the_mouse_still_takes_over_while_defending(self):
+        hands = axis_keys.Hands()
+        hands.feed(item('shift'), 1.)
+        self.assertFalse(hands.acting(2.))
+        for i in range(4):
+            move = player_input._Input()
+            move.header.device = 1
+            move.data.mouse.x = 80
+            hands.feed(move, 2.+i*.1)
+        self.assertTrue(hands.acting(2.4))
+
+    def test_defence_ends_only_when_all_keys_are_up(self):
+        states = []
+        hands = axis_keys.Hands(reaction=states.append)
+        hands.feed(item('shift', device=None), .1)  # 程序自己的按键
+        self.assertFalse(states)
+        keys = (('key', 0xa0), ('mouse', 4), ('key', 0xa1))
+        for key in keys:
+            hands._press(key, True, .2)
+            hands._press(key, True, .3)
+        for key in keys:
+            self.assertEqual(states, [True])
+            hands._press(key, False, .4)
+        self.assertEqual(states, [True, False])
+
     def test_defence_releases_the_hold_before_pressing_then_finishes_the_wait(self):
         class Defence(Fight):
             def state(fight, *_):
@@ -256,6 +309,35 @@ class TakeOverTests(unittest.TestCase):
                 times = [t for t, _, k in fight.events if k == 'left']
                 self.assertAlmostEqual(times[1]-times[0]+times[3]-times[2], .9)
                 self.assertFalse(fight.down)
+
+    def test_prompt_restarts_only_before_the_third_attack(self):
+        class Defence(Fight):
+            def state(fight):
+                return dict(super().state(), **{flag: start <= fight.now < start+.09})
+
+            def release(fight, key):
+                if key in ('right', 'shift'):
+                    fight.advance(fight.now+.08)  # 模拟松键回调来晚
+                    Sim.release(fight, key)
+                else:
+                    super().release(key)
+
+            def report(fight, key, down, device):
+                super().report('rmb' if key == 'right' else key, down, device)
+
+        text = '队伍: 灰姑娘\n1 普攻 6下 1.8秒 第3下起算数, 等待 5秒'
+        for flag, key in (('parry', 'right'), ('dodge', 'shift')):
+            for hits in (2, 3):
+                with self.subTest(flag=flag, hits=hits), patch(__name__+'.FRAME', .04):
+                    start = 100.2+.3*(hits-1)+.1
+                    fight = Defence(text, seconds=4.)
+                    actions = [(op, k) for _, op, k in fight.events]
+                    self.assertEqual(actions, [('down', 'left'), ('up', 'left')]*hits
+                                     + [('down', key), ('up', key)]
+                                     + [('down', 'left'), ('up', 'left')]*(6 if hits == 2 else 3))
+                    released, resumed = fight.events[2*hits+1:2*hits+3]
+                    self.assertAlmostEqual(resumed[0]-released[0], .12, places=3)
+                    self.assertFalse(fight.down)
 
     def outage(self, text, start, seconds, length):
         """第 start 秒起断线 seconds 秒，打到第 length 秒。返回这场战斗和每个键的 (键, 按下, 松开)。"""

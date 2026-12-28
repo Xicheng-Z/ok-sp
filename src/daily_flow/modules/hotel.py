@@ -101,10 +101,12 @@ def _same_step(old, new):
 
 
 def _same_target(a, b):
-    """同一个操作。待办事项入口和事件选项按认出的文字定位，每次会差几个像素，最终使用最新帧坐标。"""
+    """同一个操作。待办事项入口和事件选项按认出的文字定位，每次会差几个像素，最终使用最新帧坐标。
+    退出战斗的确认键也会差几个像素，光标已停在上面，照原位置点。"""
     if a == b:
         return True
-    return bool(a and b and a[0] == b[0] and (a[0] in _ENTRY_JITTER_LABELS or a[0].startswith('事件选项·'))
+    return bool(a and b and a[0] == b[0]
+                and (a[0] in _ENTRY_JITTER_LABELS or a[0] == '确认退出战斗' or a[0].startswith('事件选项·'))
                 and isinstance(a[1], tuple) and isinstance(b[1], tuple)
                 and all(abs(x-y) <= 8 for x,y in zip(a[1], b[1])))
 
@@ -179,6 +181,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if (task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('旅馆任务窗口发生变化')
+        if speedrun_state != 'quit_sent' or speedrun_confirmed:  # 只有四层速刷刚点了「退出战斗」，才等着确认它
+            hotel_special.check_settlement(frame, task)
         def hit(key,x,y,r,b,threshold=.90):
             spec = Feature('sp_auto_'+key, (x/1920,y/1080,r/1920,b/1080))
             return unique_hit(frame,features,spec,threshold)
@@ -1067,7 +1071,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if not speedrun_confirmed:
                     conf = hotel_special.quit_confirm_action(frame, task)
                     if conf and now - speedrun_last_action >= .6:
-                        native.click_client('hotel_确认退出战斗', conf[1], guard)
+                        def before_confirm():
+                            guard()
+                            if getattr(native, 'point', None) is not None:
+                                fresh, _ = sample()
+                                if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
+                                    raise _ChangedBeforeClick
+                                guard()
+                        try:
+                            native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
+                        except _ChangedBeforeClick:
+                            continue
                         speedrun_confirmed = True
                         speedrun_last_action = now
                         task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
