@@ -1001,6 +1001,47 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(self.ask(game), ui.SOLVED)
                 self.assertEqual(game.log, ['f', *expected, 'bounty_settled'])
 
+    def test_a_long_load_does_not_use_up_the_talk(self):
+        """开口和跳过后各读一次盘，读多久都不算进问话的时限；读完看到「跳过」和确认照常往下走。"""
+        def load(game, seconds):
+            game.loaded, keys, skip = 0, game.keys, game.on_skip
+
+            def press(*args, **options):
+                keys(*args, **options)
+                game.loaded = game.now + seconds
+
+            def skipped(point):
+                skip(point)
+                game.loaded = game.now + seconds
+            game.keys, game.on_skip = press, skipped
+            return patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
+
+        for seconds in (5, 13, 50):
+            with self.subTest(seconds=seconds):
+                game = Game(held=case('狼来了', 'talk'))
+                game.dialogues = [('talk', ['skip', 'confirm'])]
+                with load(game, seconds):
+                    self.assertEqual(self.ask(game), ui.SOLVED)
+                self.assertEqual(game.log, ['f', 'bounty_skip', 'bounty_confirm', 'bounty_settled'])
+        # 两次加起来超过加载的上限，照样停下
+        game = Game(held=case('狼来了', 'talk'))
+        game.dialogues = [('talk', ['skip', 'confirm'])]
+        with load(game, 70), self.assertRaisesRegex(RuntimeError, '游戏加载超过'):
+            self.ask(game)
+        self.assertEqual(game.log, ['f', 'bounty_skip'])
+
+    def test_load_does_not_extend_a_talk_that_goes_nowhere(self):
+        """读完盘还是没有进展，扣掉读盘的时间，和平常一样停。"""
+        for seconds in (0, 13):
+            with self.subTest(seconds=seconds):
+                game = Game(held=case('狼来了', 'talk'))
+                game.page, game.lines, game.loaded = 'talk', ['plain'], seconds
+                game.speak = lambda how: None
+                with patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None):
+                    with self.assertRaisesRegex(RuntimeError, '对话一直没有结束'):
+                        self.ask(game)
+                self.assertAlmostEqual(game.now-seconds, bounty.TALK, delta=2)
+
     def test_short_talk_already_at_clues_or_result(self):
         for page, expected in [('watch', ['bounty_finish']), ('result', [])]:
             with self.subTest(page=page):

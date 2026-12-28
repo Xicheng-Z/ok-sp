@@ -334,7 +334,9 @@ class BountyRun(PageRun):
     def skip_talk(self, name):
         """每次照新画面决定是否开口、选项或推进，直到看到线索或结算。"""
         task, last = self.task, ''
-        end, until = monotonic() + TALK, monotonic() + 12
+        loader = self._loading()        # 整段问话共用一个，加载时每个时限都跟着停
+        now = loader.now
+        end, until = now() + TALK, now() + 12
         presses, scrolls, retry, moved = 0, 0, 0., False
 
         def state(frame):
@@ -351,7 +353,7 @@ class BountyRun(PageRun):
                     last = '在大世界，没看到「对话」'
                     return None
                 last = '「对话」提示还在' if selected == talk else '没能选中「对话」'
-                if presses < 4 and monotonic() >= retry:
+                if presses < 4 and now() >= retry:
                     if selected == talk:
                         return 'talk', talk
                     if selected and scrolls < 4:
@@ -371,11 +373,11 @@ class BountyRun(PageRun):
                 return 'option', key
             return ('advance', ui.ADVANCE) if moved else ('move', None)
 
-        while found := self.wait(state, until - monotonic()):
+        while found := self.wait(state, until - now(), loader=loader):
             action, point = found
             if action == 'after':
                 return point
-            if monotonic() >= until:
+            if now() >= until:
                 break
             if action == 'scroll':
                 scrolls += 1
@@ -384,9 +386,9 @@ class BountyRun(PageRun):
                 continue
             if action == 'talk':
                 presses += 1
-                retry = monotonic() + RETRY
+                retry = now() + RETRY
             else:
-                until = min(end, monotonic() + 15)
+                until = min(end, now() + 15)
             if action == 'move':
                 moved = self.send(lambda: self.native.view_turn(2, self.guard))
             elif action in ('talk', 'option'):
@@ -395,7 +397,7 @@ class BountyRun(PageRun):
                 self.send(lambda: self.click(action, point))
             task.sleep(.5)
         self.say(f'问话时停下了，{last}')
-        if monotonic() >= end:
+        if now() >= end:
             raise RuntimeError(f'对话一直没有结束，{last}')
         raise RuntimeError(f'问话没有进展，{last}')
 
