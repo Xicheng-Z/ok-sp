@@ -34,6 +34,7 @@ class Fight(Sim):
     stays：技能放完图标仍亮着的位置，其余的人放完变暗 8 秒。打完看 log：(谁按的, 键, 按时谁在场)，不含左键。"""
 
     simple = True
+    f10 = again = None  # 第几秒按住 F10 一下；第几秒重新开始，不写就一直停着
 
     def __init__(self, text, *player, seconds=9., stays=()):
         super().__init__()
@@ -143,7 +144,8 @@ class Fight(Sim):
                                  _key_controller=lambda key: (self.device, key))
         self.task._executor = SimpleNamespace(
             feature_set=SimpleNamespace(feature_exists=lambda name: not name.endswith('_prompt'), check_size=lambda _: True),
-            method=SimpleNamespace(hwnd_window=window), check_enabled=lambda check_pause=True: None, _last_frame_time=1.,
+            method=SimpleNamespace(hwnd_window=window), check_enabled=lambda check_pause=True: self.check(), _last_frame_time=1.,
+            paused=False, pause=lambda: setattr(self.task._executor, 'paused', True),
             interaction=SimpleNamespace(on_run=lambda: None, foreground_input=lambda: native), trigger_tasks=[])
         self.task.next_frame = self.task.picture = self.picture
         self.task.sleep, self.task.on_foreground = lambda _: None, lambda: True
@@ -171,7 +173,7 @@ class Fight(Sim):
                     ('src.daily_flow.axis_sender', 'perf_counter', clock),
                     (module, 'monotonic', clock), (assist, 'monotonic', clock),
                     ('src.daily_flow.key_runtime', 'monotonic', clock), ('src.daily_flow.key_runtime', 'sleep', wait),
-                    (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', lambda: False),
+                    (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', self.stopping),
                     (assist, 'acquire_window_lease', lambda: nullcontext(SimpleNamespace(assert_valid=lambda: None))),
                     (assist.qte, 'unfinished', lambda _: False), (combat.qte, 'find', lambda _: None),
                     (combat, 'AttackHold', lambda: hold(timer_factory=self.timer)), (combat, 'frame_hit', lambda *_: None),
@@ -187,6 +189,10 @@ class Fight(Sim):
                                     patch.object(target, name, value))
             while self.now < self.end:
                 before = self.now
+                if self.task._executor.paused:
+                    self.advance(self.now+FRAME)
+                    self.task._executor.paused = self.again is None or self.now < 100+self.again
+                    continue
                 try:
                     self.task.run()
                 except RuntimeError as error:
@@ -194,6 +200,14 @@ class Fight(Sim):
                         raise
                 if self.now <= before:
                     self.advance(self.now+FRAME)
+
+    def stopping(self):
+        return self.f10 is not None and 0 <= self.now-100-self.f10 < .2
+
+    def check(self):
+        """按着 F10 时，正在按键的地方也马上停。"""
+        if self.stopping():
+            raise RuntimeError('检测到 F10，停止按键')
 
     def wait_clear(self, guard, **_):
         """和真的一样：玩家按着鼠标或 Shift 时，程序的键先等着。"""
@@ -269,6 +283,25 @@ class TakeOverTests(unittest.TestCase):
         self.assertTrue(held(fight, 106, 107))
         self.assertFalse(fight.down)
         self.assertIsNone(fight.task.view())
+
+    def test_f10_after_the_opening_lets_go_and_stays_stopped(self):
+        """启动打完、接着普攻时按 F10：马上松键，自己不会再开始；玩家重新开始后接着普攻，不重打启动。"""
+        class Stopped(Fight):
+            f10 = 6.
+
+        class Resumed(Stopped):
+            again = 7.
+
+        for simple in (True, False):
+            for kind in (Stopped, Resumed):
+                with self.subTest(simple=simple, kind=kind.__name__), patch.object(kind, 'simple', simple, create=True):
+                    fight = kind('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2 绝技', seconds=10.)
+                    self.assertEqual([key for _, key, _ in fight.log], ['e', '2', 'q'])
+                    left = [(t-100, way) for t, way, key in fight.events if key == 'left']
+                    self.assertTrue(any(way == 'down' for t, way in left if t < 6))
+                    self.assertLess(max(t for t, way in left if t < 7), 6.1)
+                    self.assertEqual(any(way == 'down' for t, way in left if t >= 7), kind is Resumed)
+                    self.assertFalse(fight.down)
 
     def test_last_ultimate_and_manual_takeover_never_restart_the_opening(self):
         fight = Fight('队伍: 灰姑娘, 汀思黎\n[启动]\n1 绝技', ('2', 4., .1), ('shift', 6., .2), seconds=7.)

@@ -579,8 +579,16 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
             if (not tried_sale and task.config.get(SALE_OPTION) is True and strategy is not None
                     and hasattr(strategy,'sell_pair')):
                 options = _all_offers(frame,task,hit,include_full=True)
+                before_policy = getattr(strategy, 'policy', None)
+                if hasattr(strategy, 'last_sale_policy'):
+                    strategy.last_sale_policy = None
                 pair = strategy.sell_pair(options)
                 if pair:
+                    plan_policy = getattr(strategy, 'last_sale_policy', None) or before_policy
+                    if before_policy is not None and (
+                            getattr(strategy, 'policy', None) != before_policy
+                            or plan_policy != before_policy):
+                        return updated
                     wanted,index,refund=pair
                     if expected_balance is not None and wanted.clues != expected_balance:
                         return updated
@@ -588,7 +596,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     balance=execute_sale(task,native,lease,journal,read,guard,offer=wanted,index=index,
                                          held=strategy.knowers,all_offers=_all_offers,
                                          shop=lambda frame, hit: _shop(frame, hit, task) and not _confirmation(frame, task),
-                                         clues=_clues,refund=refund)
+                                         clues=_clues,refund=refund,
+                                         strategy=strategy,plan_policy=plan_policy)
                     if balance is not None:
                         strategy.knowers.pop(index)
                         strategy.sold = True

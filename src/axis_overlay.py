@@ -106,11 +106,11 @@ def paint_link(painter, left, right, faint=1., color='#F2F5FA'):
 
 def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0., waiting=False, wrong=False,
                missed=False, done=False, dull=False, solid=False):
-    """画一格：上面是按键或头像，下面是一两个字说明。rect 为 QRectF。
+    """画一格：上面是按键或头像，下面是动作和时长。rect 为 QRectF。
 
     wrong 刚按错；missed 漏掉了，打叉；done 合轴里已经按过的，打勾；dull 整条不准时的灰色。"""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
     u = rect.width()/100
     accent = QColor(DULL if dull else COLORS.get(slot, '#C9D2E0'))
     painter.save()
@@ -139,7 +139,15 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         font.setBold(bold)
         painter.setFont(font)
         painter.setPen(QColor(color))
-        painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), words)
+        width = QFontMetricsF(font, painter.device()).horizontalAdvance(words)
+        if width <= box.width():
+            painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), words)
+            return
+        painter.save()  # 放不下就横着压窄。字体自带的拉伸有时不起作用
+        painter.translate(box.center())
+        painter.scale(box.width()/width, 1)
+        painter.drawText(QRectF(-width/2, -box.height()/2, width, box.height()), int(Qt.AlignmentFlag.AlignCenter), words)
+        painter.restore()
 
     top = QRectF(rect.left(), rect.top()+8*u, rect.width(), 54*u)
     foot = QRectF(rect.left()+2*u, rect.top()+63*u, rect.width()-4*u, 25*u)
@@ -167,7 +175,7 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
         painter.drawRoundedRect(cap, 6*u, 6*u)
         text(cap, str(step.slot), 21, '#10141F', True)
         if step.kind == 'ambush':
-            text(foot, '奇袭', 19, accent.name(), True)
+            text(foot, KINDS[step.kind].name, 19, accent.name(), True)
         else:
             text(foot, short(name) or '切人', 19)
     else:
@@ -199,7 +207,7 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
             painter.setBrush(QColor(242, 245, 250, 235))
             painter.drawRoundedRect(cap, 9*u, 9*u)
             text(cap, info.label, 24 if len(info.label) > 1 else 32, '#10141F', True)
-        words = {'hold_skill': '长按', 'charge': '长按', 'gauge': '打到充满'}.get(step.kind, info.name)
+        words = info.name
         if step.taps:
             words = f'{step.taps}下 '
         if step.seconds and step.kind != 'gauge':

@@ -308,7 +308,8 @@ _PRIVILEGE_ALIASES = {
     '多工作业': '多线程工作',
     '转动扳手': '拧动扳手',
 }
-_TITLE_DOTS = str.maketrans('', '', '·・•‧')
+# 后五个是文字识别常认成的形近字、繁体字：雾淞晶、甲冑洞穿、荣誉的決斗、奧古利亚纪念币、黃金壶。牌名里没有它们。
+_TITLE_DOTS = str.maketrans('淞冑決奧黃', '凇胄决奥黄', '·・•‧')
 
 
 def _title_key(raw: str | None) -> str:
