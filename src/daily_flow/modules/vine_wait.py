@@ -35,10 +35,10 @@ def shop_frames(task, sample, seconds=12, interval=.2):
         # OK 取帧失败后会等一秒再取。两张画面隔了这么久就不能证明期间没变化。
         if frame is None or now - previous >= 1:
             continuous = False
-        previous = now
         if first is None:
             first = now
         yield frame, hit, continuous and now - first >= 2.5
+        previous = monotonic()  # 认这张画面花的时间不算间隔：货架上有四件货时，认一张要 1.6 秒
 
 
 class Decision(NamedTuple):

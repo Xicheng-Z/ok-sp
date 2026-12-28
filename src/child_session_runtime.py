@@ -47,6 +47,7 @@ TITLE_RECORD = ("_ok_title_started_pid", "_ok_title_started_at", "_ok_title_seen
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 _KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70,
+           "2": 50, "3": 51, "4": 52,
            "shift": 16, "lshift": 160, "rshift": 161, "ctrl": 17, "alt": 18, "esc": 27}
 _BUTTON_VK = {"left": 1, "right": 2, "middle": 4, "mouse4": 5, "mouse5": 6, "xbutton1": 5, "xbutton2": 6}
 _MOUSE_NAMES = ("left", "right", "middle", "mouse4", "mouse5", "xbutton1", "xbutton2")

@@ -281,6 +281,22 @@ class PurchaseTests(ShopCase):
         self.assertEqual(self.verified, [17])
         self.assertFalse(self.journal.has_pending())
 
+    def test_missed_click_is_found_when_reading_the_shelf_takes_long(self):
+        """货架满时认一张要 1.6 秒：认字的时间不算两张画面的间隔，没点上照样能补一次。"""
+        read, frames = self.hit, []
+
+        def slow(key, x, y, *args, **kwargs):
+            if key == 'vine_shop' and self.sent and (not frames or frames[-1] is not self.frame):
+                frames.append(self.frame)
+                self.now += 1.3
+            return read(key, x, y, *args, **kwargs)
+        self.hit = slow
+        self.after = lambda: self.pay() if len(self.sent) == 2 else None
+        self.assertEqual(self.shop(), {'三二互证': (85, 9)})
+        self.assertEqual(self.sent, [('vine_upgrade', (1434, 475))]*2)
+        self.assertGreater(len(frames), 3)
+        self.assertFalse(self.journal.has_pending())
+
     def test_no_retry_when_stock_changes_during_recheck(self):
         confirm = self.journal.confirm
 
