@@ -85,7 +85,7 @@ STAGE_TITLE_REGION = (1400, 60, 1900, 160)  # 详情页右上「告别与焚毁�
 VICTORY_REGION = (45, 238, 390, 315)   # 击杀 Boss 后左上角「历练完成」
 PROMPT_REGION = (985, 535, 1300, 590)  # 走到光点旁边时 F 键右边的字
 # 打完没领到、要退出副本时看的几处：窗口正文和左右两个按钮、暂停页的标题和「退出战斗」。
-NOTICE_TEXT_REGION = (680, 490, 1240, 565)
+NOTICE_TEXT_REGION = (640, 490, 1280, 565)
 NOTICE_LEFT_REGION, NOTICE_RIGHT_REGION = (680, 610, 900, 672), (1020, 610, 1240, 672)
 PAUSE_TITLE_REGION, PAUSE_QUIT_REGION = (60, 45, 330, 145), (120, 950, 360, 1020)
 PANEL_TITLE_REGION = (450, 250, 760, 335)
@@ -203,6 +203,7 @@ ESC_NEXT = {
 }
 ARENA, PAUSED, LEAVING, FULL = 'arena', 'paused', 'leaving', 'full'  # 打完还在副本里：场地、暂停页、问要不要退出、次数已满
 EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # 场地里没有可点的，按 Esc
+CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
 START_FRAMES = 30
 DEADLINE_SECONDS = 120
@@ -814,6 +815,20 @@ def _claim_exhausted_notice(task, frame):
 def _reward_prompt(task, frame):
     """F 键旁边写着「领取奖励」：已经站在光点旁边，可以按了。"""
     return _joined(task, frame, PROMPT_REGION).strip('|丨｜') == '领取奖励'
+
+
+READY, POOR, SPENT = 'ready', 'poor', 'spent'      # 点「进入历练」以后：编队页、精力不足的提示、次数已满的提示
+UNREWARDED = {POOR: f'当前精力不够 {CLAIM_COST}，打了也领不到奖励', SPENT: '游戏提示本周可获得奖励次数已满'}
+
+
+def _entry_page(task, frame):
+    """点「进入历练」以后出来的是哪一页。领不到奖励时，游戏会先问一句要不要打。"""
+    if _formation_ready(task, frame):
+        return READY
+    if _joined(task, frame, NOTICE_LEFT_REGION) != '取消':
+        return UNKNOWN
+    said = _compact_text(_joined(task, frame, NOTICE_TEXT_REGION))
+    return POOR if '精力不足' in said and '无法获得奖励' in said else SPENT if '奖励次数已满' in said else UNKNOWN
 
 
 def _exit_page(task, frame):
@@ -1914,8 +1929,15 @@ class WeeklyReviewModule:
                                     home=False)
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)
-            if _wait_for(task, lambda: _formation_ready(task, capture()),
-                         lambda value: value is True, limit=WAIT_FRAMES) is not True:
+            entered = _wait_for(task, lambda: _entry_page(task, capture()), lambda value: value != UNKNOWN, limit=WAIT_FRAMES)
+            if entered in UNREWARDED:
+                guard()
+                native.click_client('weekly_entry_cancel', CANCEL_POINT, guard)
+                home = escape_to_world()
+                return self._result(ModuleStatus.SKIPPED_NO_WORK if home else ModuleStatus.NOT_RETURNED,
+                                    f'{UNREWARDED[entered]}，没有进去打，' + ('已回到大世界。' if home else '未确认回到大世界。'),
+                                    home=home)
+            if entered != READY:
                 return self._result(ModuleStatus.FAILED,
                                     '点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。',
                                     home=False)
