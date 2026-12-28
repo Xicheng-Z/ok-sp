@@ -78,10 +78,13 @@ def avatar(name):
     """角色头像；没有时返回 None，用名字第一个字代替。"""
     from PySide6.QtGui import QPixmap
 
-    from src.daily_flow.char_catalog import resolve_character
+    from src.daily_flow.char_catalog import is_huginn, resolve_character
     info = resolve_character(name)
-    path = AVATARS/f'{info.slug}.png' if info else None
-    picture = QPixmap(str(path)) if path and path.is_file() else None
+    if not info:
+        return None
+    slug = 'detective-huginn' if is_huginn(name) else info.slug
+    path = AVATARS/f'{slug}.png'
+    picture = QPixmap(str(path)) if path.is_file() else None
     return None if picture is None or picture.isNull() else picture
 
 

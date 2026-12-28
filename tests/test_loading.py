@@ -40,6 +40,7 @@ class LoadingTests(unittest.TestCase):
         self.task = NS(executor=self.executor, sleep=self.sleep, next_frame=self.capture,
                        main_page=self.page, in_world=lambda *a: self.page(*a) == go_home.HOME,
                        info_set=lambda key, value: self.messages.append(value),
+                       stop_exceptions=(), log_warning=lambda text, **kw: self.messages.append(text),
                        ocr=lambda **kw: [NS(name='网络重新连接中')] if self.here == '重连' else [])
         self.frames = [ring(), ring()]
         self.scene = lambda: '加载' if self.now < 60 else '世界'

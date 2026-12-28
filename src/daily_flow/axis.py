@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
-from src.daily_flow.char_catalog import resolve_character
+from src.daily_flow.char_catalog import is_huginn, resolve_character
 
 FOLDER = Path(__file__).resolve().parents[2]/'configs'/'axes'
 EMPTY = '空'  # 队伍里还没选人的位置，留着占位，后面的人不会往前挪
@@ -183,10 +183,15 @@ def official(name):
     return info.zh_name if info else name.strip()
 
 
+def team_name(name):
+    """轴里保留海基的名字，让切人提示能显示男侦探。"""
+    return '海基' if is_huginn(name) else official(name)
+
+
 def check(axis):
     """不能开打的地方，逐条用大白话说明；没有问题时为空。"""
     found = []
-    people = [name for name in axis.team if name != EMPTY]
+    people = [official(name) for name in axis.team if name != EMPTY]
     if not people:
         found.append('还没选队伍')
     if len(set(people)) != len(people):
@@ -239,6 +244,7 @@ def _slot(word, team):
     if word in ('1', '2', '3', '4'):
         return int(word)
     name = official(word)
+    team = tuple(map(official, team))
     return team.index(name)+1 if name in team else 0
 
 
@@ -266,7 +272,7 @@ def parse(text, *, draft=False):
             name = head[2].strip()
             continue
         if head:
-            team = tuple(official(v) for v in re.split(r'[,，、/]', head[2]) if v.strip())
+            team = tuple(team_name(v) for v in re.split(r'[,，、/]', head[2]) if v.strip())
             if len(team) > 4:
                 problems.append(f'第 {n} 行：队伍最多 4 个人')
             continue
