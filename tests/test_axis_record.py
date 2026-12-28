@@ -324,6 +324,20 @@ class RecordTests(unittest.TestCase):
             self.assertLess(raw.largest, .03)
             self.assertIsNone(raw.problem)
 
+    def test_verify_counts_the_last_tap_even_if_a_picture_arrives_before_its_callback(self):
+        class LateReplay(Replay):
+            def __init__(self, play):
+                super().__init__(play)
+                self.clock.timer(.07, setattr, (self.clock, 'now', .105)).start()
+
+        keys = [(i*.025, 'lmb', .01) for i in range(4)]+[(.1, 'shift', .05)]
+        raw = record(keys, [(t, Seen(1)) for t in (0, .071, .2)], .35)
+        with patch.object(axis_record, 'Replay', LateReplay):
+            order = raw.order()
+        self.assertEqual([s.taps for s in order.loop if s.taps], [4])
+        self.assertEqual(raw.played, 5, raw.report)
+        self.assertIsNone(raw.problem, raw.report)
+
     def test_every_skip_has_a_reason_even_without_a_usable_order(self):
         keys = [(-.1, '1', .03), (0, 'shift', .08), (.1, 'rmb', .05), (.2, '2', .03),
                 (.3, 'e', .03), (.8, 'q', .04), (.9, 'q', .04), (2, 'lmb', .04)]

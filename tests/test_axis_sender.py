@@ -86,6 +86,21 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(planned, [.04])
         self.assertTrue(all(t < .54 for t, op, _ in self.sim.events if op == 'down'))
 
+    def test_layout_change_releases_and_cancels_the_old_plan(self):
+        moved = {name: (x+60 if x > 1700 else x, y) for name, (x, y) in entries.HUD.items()}
+        self.assertEqual(self.fight('2A x 2R 2x 2R', moved), [.04, .24])
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left'),
+                                           (.24, 'down', 'left'), (.29, 'up', 'left')])
+
+    def test_clock_change_releases_and_cancels_the_old_plan(self):
+        self.assertEqual(self.fight('2A X 2R 2X 2R'), [.04, .24])
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left'),
+                                           (.24, 'down', 'left'), (.29, 'up', 'left')])
+
+    def test_first_matching_frame_after_a_miss_keeps_only_the_old_deadline(self):
+        self.assertEqual(self.fight('2A 2R A 11R 2A'), [.04, .68])
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [.04, .14, .24, .34, .44, .68])
+
     def test_uneven_frames_do_not_move_taps_holds_or_switch(self):
         self.begin('1 普攻 0.23秒, 等待 0.13秒, 长按普攻 0.19秒, 等待 0.03秒, 长按技能 0.21秒\n2 普攻 1秒')
         for t in (0, .05, .21, .31, .49, .89):
@@ -237,6 +252,81 @@ class ClockTests(unittest.TestCase):
         self.frame(1.4)
         self.frame(1.8)
         self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, 1.16, 1.42, 1.68])
+
+    def test_late_counted_press_or_release_moves_the_following_steps(self):
+        order = axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 0.04秒, 长按普攻 0.06秒, 等待 1秒')
+        for late in (.03, .08, .2):
+            for due in (.0625, .075, .0875):
+                for replan in (True, False):
+                    with self.subTest(late=late, due=due, replan=replan):
+                        sender = axis_sender.Replay(Play(order))
+                        sender.fill(Seen(1), False, False)
+                        clock = sender.clock
+                        clock.advance(due-.001)
+                        clock.now = due+late  # 发送线程醒晚了，新帧可能先换掉旧计划
+                        if replan:
+                            sender.fill(Seen(1), False, False)
+                        clock.advance(clock.now+.005)
+                        sender.fill(Seen(1), False, False)
+                        clock.advance(.45)
+                        sender.close()
+                        self.assertEqual([(e.key, e.down) for e in sender.events], [('left', True), ('left', False)]*5)
+                        times = [i*.0125 for i in range(8)]+[.14, .2]
+                        for e, t in zip(sender.events, times):
+                            self.assertAlmostEqual(e.at, t+(late if t >= due else 0.))
+
+    def test_stop_during_late_counted_taps_releases_without_catching_up(self):
+        for reason in ('按下 F10', '窗口失焦', '手动接管'):
+            with self.subTest(reason):
+                sender = axis_sender.Replay(Play(axis.parse('队伍: 灰姑娘\n1 普攻 4下 0.1秒, 等待 1秒')))
+                clock = sender.clock
+
+                def guard():
+                    if clock.now >= .11:
+                        raise RuntimeError(reason)
+
+                sender.start(guard)
+                sender.fill(Seen(1), False, False)
+                clock.advance(.02)
+                clock.now = .105
+                clock.advance(1.)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    sender.fill(Seen(1), False, False)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    sender.close()
+                clock.advance(2.)
+                self.assertEqual([e.down for e in sender.events], [True, False]*2)
+                self.assertAlmostEqual(sender.events[-1].at, .1175)
+                self.assertFalse(sender.keys)
+
+    def test_counted_taps_wait_for_the_previous_steps_late_release(self):
+        order = axis.parse('队伍: 灰姑娘\n1 普攻 0.1秒, 普攻 4下 0.1秒, 等待 1秒')
+        for replan in (True, False):
+            with self.subTest(replan=replan):
+                sender = axis_sender.Replay(Play(order))
+                sender.fill(Seen(1), False, False)
+                sender.clock.now = .11
+                if replan:
+                    sender.fill(Seen(1), False, False)
+                sender.clock.advance(.4)
+                sender.close()
+                self.assertEqual([e.down for e in sender.events], [True, False]*5)
+                self.assertEqual(sender.events[1].at, .11)
+                for a, b in zip(sender.events[1:], sender.events[2:]):
+                    self.assertAlmostEqual(b.at-a.at, .0125)
+
+    def test_pause_releases_a_late_press_once_and_resume_skips_it(self):
+        self.begin('1 普攻 4下 0.1秒, 等待 1秒')
+        self.frame(0)
+        self.sim.advance(.02)
+        self.sim.now = .105
+        self.sim.advance(.109)
+        self.assertEqual(self.play.hits, 1)
+        self.sender.pause()
+        self.assertEqual(self.sim.events[-1], (.109, 'up', 'left'))
+        self.frame(.2)
+        self.sim.advance(.4)
+        self.assertEqual([t for t, op, _ in self.sim.events if op == 'down'], [0, .105, .221, .246])
 
     def test_report_is_for_dispatched_keys_only(self):
         timing = Timing()

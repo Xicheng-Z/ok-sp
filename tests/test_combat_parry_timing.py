@@ -361,7 +361,7 @@ class DodgeTimingTests(unittest.TestCase):
         self.assertEqual(sim.down, set())
 
     def test_axis_keeps_its_plan_over_a_few_unread_pictures(self):
-        """打轴：倒计时还在、只是漏认几张，不停手也不停表，认回来马上接着排。
+        """打轴：倒计时还在、只是漏认几张，旧计划不停，认回来两张才接着排。
 
         倒计时也不见了（演出、菜单、打完）、出了提示或太久认不全，第一张就停。"""
         def log(spec, **k):
@@ -389,7 +389,8 @@ class DodgeTimingTests(unittest.TestCase):
             with self.subTest(spec):
                 got = log(spec)
                 self.assertNotIn('停', [what for t, what in got if t <= back+.12])
-                self.assertIn((back, '排'), got)            # 认回来的第一张就接着排，不用再等一张确认
+                self.assertNotIn((back, '排'), got)
+                self.assertIn((round(back+DT, 2), '排'), got)
         stops = {'4A 16V 4A': .64, '4A U 4A': .16, '4A 2V U 4A': .24, '4A P 4A': .16, '4A D 4A': .16, '4A C': .16}
         for spec, at in stops.items():
             with self.subTest(spec):

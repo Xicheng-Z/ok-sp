@@ -1180,20 +1180,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     return rules.gave_up
             action = decision.next_action(state, options, now)
             if sender is not None and action != 'attack':
-                # 漏认时只让原计划走到时限。倒计时消失、提示读不清或有预警，马上松键。
-                fighting = state['page'] == 'combat' or (
+                # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。
+                same = state['page'] == 'combat' and queued_layout == (state['layout'], state['timed'])
+                fighting = same or (
                     state['page'] == 'unknown' and state.get('clock') is True
                     and state.get('prompts_valid') and not state.get('local_prompt'))
                 bridged = (action is None and sender.live() and fighting
                            and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
                 if not bridged:
                     sender.pause()
-                elif state['page'] == 'combat':
-                    # 漏认后回到原布局才接着排。布局一变，等 next_action 连续两帧确认。
-                    if queued_layout == (state['layout'], state['timed']):
-                        action = 'attack'
-                    else:
-                        queued_layout = None
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]

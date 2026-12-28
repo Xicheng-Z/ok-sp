@@ -67,6 +67,7 @@ class Play:
         self.tries = 0
         step = self.track.step
         self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps))
+        self.tapping = False  # 这一下已经按下，松开才计数
         self.due = None
         self.unlit = False
         self.stray = 0.
@@ -146,6 +147,10 @@ class Play:
 
     def pause(self, now):
         """防御或断帧时停表，下一帧只补剩下的时间。"""
+        if self.tapping:
+            # 发送器已经松键，恢复后不重按这一下。
+            self.hits += 1
+            self.tapping = False
         if self.started is not None:
             self.spent = now-self.started
         if self.track.step.seconds:
@@ -160,15 +165,17 @@ class Play:
         if not event.key:
             self._go(event.n)
             self.started = event.at
-        elif event.down:
-            if event.key == 'left':
+        elif event.key == 'left':
+            if event.down:
                 self.tapped = event.at
-                if self.axis.at(event.n).taps:
-                    self.hits += 1
-            else:
-                self.sent = True
-                if self.pressed is None:
-                    self.pressed, self.tries = event.at, 1
+                self.tapping = bool(self.track.step.taps)
+            elif self.tapping:
+                self.hits += 1
+                self.tapping = False
+        elif event.down:
+            self.sent = True
+            if self.pressed is None:
+                self.pressed, self.tries = event.at, 1
 
     def plan(self, seen, now, simple, lag=0.):
         """每帧重排接下来半秒。换人后等新图，没亮的技能、圆盘和红圈都不预判。"""
@@ -211,13 +218,20 @@ class Play:
                         self._filler(events, now, simple)
                     break
                 start = at-self.spent if current else at
+                if step.taps:
+                    interval = step.seconds/step.taps
+                    first = self.hits if current else 0
+                    # 新帧抢在迟到的回调前重排时，从欠的那次按下或松开起整段顺延。
+                    offset = first*interval
+                    if current and self.tapping:
+                        offset += min(.05, interval/2)
+                        first += 1
+                    start = max(start, at-offset)
                 if current:
                     self.started = start
                 end = start+step.seconds
                 if step.taps:
-                    # 新帧会替换旧计划，只从上次真正按出的下一下开始排。
-                    interval = step.seconds/step.taps
-                    for i in range(self.hits if current else 0, step.taps):
+                    for i in range(first, step.taps):
                         t = max(at, start+i*interval)
                         if t >= limit-1e-7:
                             break
@@ -295,6 +309,8 @@ class Play:
                     self.pressed = now
                     return 'shift'
                 return 'idle' if now-self.pressed+1e-7 < (JOINED if self._hurry() else SETTLE) else None
+            if self.hits < step.taps:
+                return 'attack'
             if self.spent >= step.seconds or step.kind == 'gauge' and seen.full:
                 return None
             return {'wait': 'idle', 'charge': 'charge'}.get(step.kind, 'attack')

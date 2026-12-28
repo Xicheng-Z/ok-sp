@@ -52,7 +52,7 @@ class Sender:
         self.lock = Lock()
         self.timer = self.error = self.thread = None
         self.until = 0.
-        self.cleared = -1e9
+        self.cleared = self.late_release = -1e9
         self.before, self.lost = offline(), 0.
         self.closed = False
         self.attacks = self.presses = 0
@@ -88,13 +88,13 @@ class Sender:
             # 点按还没结束时保留原定松键时刻。持续按住的键每帧都要重新确认。
             keep = {e.key for e in events if e.at == now}
             for key in tuple(self.keys):
-                if clicked and key == 'left':
+                if key == 'left' and (clicked or self.play.track.step.taps and not self.play.tapping):
                     events.insert(0, Event(now, key, False, self.play.track.n))
                     continue
                 if key in keep:
                     continue
                 up = next((e for e in self.queue if e.key == key and not e.down), None)
-                if up and up.at <= now+.05 and up.n == self.play.track.n:
+                if up and up.at <= now+.05 and up.n == self.play.track.n and not (self.play.tapping and up.at < now):
                     events.insert(0, up)
                 else:
                     events.insert(0, Event(now, key, False, self.play.track.n))
@@ -194,7 +194,14 @@ class Sender:
                 self._clear()       # 读领取记录要几到几十毫秒，趁两次按键的空档先读
                 return 0.
             return max(0., min(.025, end-now))
-        event = self.queue.popleft()
+        event = self.queue[0]
+        step = self.play.track.step
+        if event.down and event.key == 'left' and step.taps:
+            # 上一格的左键也可能刚刚才松开，不能紧接着按。
+            left = self.late_release + min(.05, step.seconds/step.taps/2) - now
+            if left > 1e-7:
+                return min(.025, left)
+        self.queue.popleft()
         sent = True
         if event.key:
             if event.down:
@@ -206,6 +213,14 @@ class Sender:
                 delay = self.now()-event.at
                 self.timing.record(abs(delay))
                 self.timing.late(self.play.axis, event.n, delay, '发键晚')
+                if event.key == 'left' and not event.down and not self.play.tapping:
+                    # 旧格松晚了，或重排到计次格才补松。按时松开的长按仍照原计划接下一格。
+                    if delay > 1e-7 or step.taps:
+                        self.late_release = self.now()
+                elif delay > 1e-7 and event.key == 'left' and step.taps:
+                    # 按下和松开之间、松开和下一次按下之间都留足原来的间隔。旧计划不续期。
+                    self.play.started += delay
+                    self.queue = deque(Event(e.at+delay, e.key, e.down, e.n) for e in self.queue)
         if self.until and sent:
             self.play.reached(event)
         return 0.
