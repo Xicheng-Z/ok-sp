@@ -10,6 +10,7 @@ from unicodedata import normalize
 from urllib.parse import unquote
 
 from src.daily_flow.daily_catalog import UNCLAIMED
+from src.daily_flow.loading import LOAD_TIMEOUT
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
@@ -290,6 +291,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'实机任务要求 WGC 截图，.*', _N, '游戏窗口尚未连接成功', RECONNECT),
     (r'(?P<why>Windows 未接受启动器请求|TapTap 未接受启动请求)，请从官方入口打开游戏后重试', _N, '{why}', '从官方入口打开游戏后重试'),
     # 总超时与动作超时
+    (r'(?:(?:开始前|做完后)没有回到大世界：)?' + LOAD_TIMEOUT, _O, None, ''),
     (r'网络一直在重新连接，已停下', _O, None, '请检查网络，恢复后重新启动任务'),
     (r'等待文字识别超时，未运行任务(?:。请重启助手后再试)?', _O, '等待文字识别超时，未运行任务', '重启助手后再试'),
     (r'等待白银之城超时，未运行任务。启动器的「开始游戏」按钮被遮挡或不在屏幕内。.*', _O,
@@ -802,8 +804,8 @@ def known_cause(text) -> Cause | None:
 
 
 def stop_cause(text) -> Cause:
-    """本轮停止信号的原因：子会话输入结果不明单列，其余都是手动停止。"""
-    if text == UNCLEAR_INPUT:
+    """本轮停止信号的原因：子会话输入结果不明和加载超时单列。"""
+    if text in (UNCLEAR_INPUT, LOAD_TIMEOUT):
         return known_cause(text)
     return Cause(Kind.TAKEOVER, str(text).rstrip('。'))
 

@@ -8,6 +8,7 @@ from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
@@ -534,6 +535,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
               shape=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
+    if not in_run and (percent := loading_percent(frame, task)):
+        return Scene('loading', detail=percent)
 
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
@@ -694,12 +697,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              retry_prompt=False, reason='未确认历练下一步，停止操作'):
+        loader = Loading(task, native, monotonic)
         until = monotonic()+timeout
         last, seen = None, recoveries()
         stable_world = stable_prompt = False
-        while monotonic() < until:
+        while loader.now() < until:
             guard()
             view = sample(reward)
+            if loader.wait(view.detail if view.page == 'loading' else None):
+                last = None
+                retry_prompt = False
+                continue
             if seen != recoveries():     # 断线前后的画面不算连续两帧
                 last, seen = None, recoveries()
                 retry_prompt = False

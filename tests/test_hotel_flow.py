@@ -1296,6 +1296,35 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
 
+    def test_slow_load_on_entry_and_checkout(self):
+        special = hotel.hotel_special
+        wait = [scene('loading')]*200  # 每组 5 帧，共 100 秒
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('todo_card'), *wait, scene('wagon'), *wait, scene('paid')])
+            self.assertEqual(actions, ['hotel_点击希尔伯特旅馆卡片', 'f'])
+            receipt = hotel.HotelRound()
+            _, actions = self.simulate([scene('end'), *wait, scene('register')], receipt=receipt)
+            self.assertTrue(receipt.left)
+            self.assertEqual(actions, ['hotel_退出退房结算'])
+
+    def test_loading_then_the_same_page_never_retries(self):
+        special = hotel.hotel_special
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            for page, action in (('todo_card', 'hotel_点击希尔伯特旅馆卡片'), ('wagon', 'f'),
+                                 ('register', 'hotel_登记入住难度I'), ('end', 'hotel_退出退房结算')):
+                with self.subTest(page=page):
+                    _, actions = self.simulate([*[scene(page)]*2, *[scene('loading')]*20, *[scene(page)]*15])
+                    self.assertEqual(actions, [action])
+
+    def test_reentry_waits_separately_for_save_and_renewal(self):
+        wait = [scene('loading')]*950
+        with patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None):
+            _, actions = self.reenter([scene('pause')]*4 + wait + [scene('pause')]*4 +
+                                      [scene('renew')]*4 + wait + [scene('renew')]*4)
+        self.assertEqual(actions, ['w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'w'])
+
     def test_checkout_after_boss_only_once_then_stop(self):
         special = hotel.hotel_special
         def decide(frame,task):

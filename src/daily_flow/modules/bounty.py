@@ -10,6 +10,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import turn_rate
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
@@ -110,16 +111,24 @@ class BountyRun:
         self.acting.clear()
         return True
 
-    def wait(self, check, seconds, missing=None):
+    def _loading(self):
+        return Loading(self.task, self.native, monotonic)
+
+    def wait(self, check, seconds, missing=None, *, loader=None):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。
         中途等窗口恢复的次数合起来算，窗口反复失焦也不会一直等下去。"""
         self.reading.clear()
-        end, previous, seen = monotonic() + seconds, None, 0
-        while seen < 2 or monotonic() < end:
+        loader = loader or self._loading()
+        now = loader.now
+        end, previous, seen = now() + seconds, None, 0
+        while seen < 2 or now() < end:
             waits = self.reading.count
             frame = self.reading.read(self.frame)
             if self.reading.count > waits:      # 刚等过窗口恢复：之前看到的不算，重新计时
-                end, previous, seen = monotonic() + seconds, None, 0
+                end, previous, seen = now() + seconds, None, 0
+            if loader.wait(loading_percent(frame, self.task)):
+                previous, seen = None, 0
+                continue
             if self.gate.resumed:
                 previous, seen = None, 0
             value, seen = check(frame), seen + 1
@@ -136,16 +145,18 @@ class BountyRun:
         已经不在就只等，免得点到下一页上。"""
         before = recoveries()
         self.send(action)
-        end, again = monotonic() + seconds, 3
-        while monotonic() < end:
-            value = self.wait(check, RETRY)
+        loader = self._loading()
+        now = loader.now
+        end, again = now() + seconds, 3
+        while now() < end:
+            value = self.wait(check, RETRY, loader=loader)
             if value:
                 return value
-            # 等回执或复查原页时断过线，只继续等结果。
-            if recoveries() != before or not self.wait(still, .5):
+            # 等回执或复查原页时断过线或见过加载，只继续等结果。
+            if loader.spent or recoveries() != before or not self.wait(still, .5, loader=loader):
                 continue
-            if recoveries() == before and not self.send(action) and again:
-                end, again = monotonic() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
+            if not loader.spent and recoveries() == before and not self.send(action) and again:
+                end, again = now() + seconds, again - 1   # 这次没点出去，重新计时，最多 3 次
         raise RuntimeError(missing)
 
     def click(self, name, point):

@@ -377,6 +377,7 @@ class DailyUnifiedTask(BaseSPTask):
             return view.target('menu_back')
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
+        from src.daily_flow.loading import Loading, loading_percent
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
         from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
         from src.daily_flow.modules.reward_types import same_snapshot
@@ -403,11 +404,12 @@ class DailyUnifiedTask(BaseSPTask):
                 driver.guard(input_required=True)
                 native.clickable()
 
-            previous, presses, looks, loading = None, 0, 0, 0
+            previous, exited, presses, looks, loading = None, None, 0, 0, 0
+            loader = Loading(self, native)
             while looks < 24:
                 if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
                     return None
-                if looks and looks % 6 == 0:
+                if looks and looks % 6 == 0 and loader.since is None:
                     self.info_set('返回复核', f'{looks // 6}/3')
                 gateway.journal.assert_clear()
                 if gateway.expired():
@@ -420,6 +422,9 @@ class DailyUnifiedTask(BaseSPTask):
                              and view.target(ENTRY[mode]) is not None else None)
                 if exit_page:
                     guard()
+                if loader.wait(loading_percent(read.frame, self)):
+                    previous = None
+                    continue
                 if confirmed and previous and (same_snapshot(previous, view) if can_return else previous == view):
                     return confirmed
                 if exit_page and not confirmed:
@@ -429,8 +434,12 @@ class DailyUnifiedTask(BaseSPTask):
                         continue
                     if presses >= 3 or view.page not in (PENDING_EXIT, MENU):
                         return None
+                    if loader.spent and view.page == exited:
+                        return None
                     if previous == view:
                         native.send_reward_esc(guard)
+                        exited = view.page
+                        loader.reset()
                         presses, loading = presses+1, 40
                         previous = None
                         self.sleep(.5)
