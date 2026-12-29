@@ -49,7 +49,7 @@ class _FakeGameCase(TestCase):
                                     result_visible=True, result_confirms=True, result_clicks=0,
                                     result_returns_detail=True, claim_return_esc_works=True,
                                     result_loads=0., loaded_at=0., lost_escapes=0, prompt_shown=False,
-                                    exit_works=False,
+                                    exit_works=False, entry_notice=None,
                                     diag_text='', glow=(960, 300), roof=None, turn_reveals=False,
                                     look_reveals=False, raised_scan_reveals=False,
                                     walking=False, during_walk_f=0, f_exhausts=False)
@@ -119,7 +119,9 @@ class _FakeGameCase(TestCase):
             self.game.stage = next((name for name, point in runner.STAGE_POINTS.items()
                                     if tuple(point) == tuple(self.native.calls[-1][2])), None)
         elif action == 'weekly_enter' and state == 'detail':
-            self.game.state = 'formation'
+            self.game.state = self.game.entry_notice or 'formation'
+        elif action == 'weekly_entry_cancel' and state in ('poor', 'spent'):
+            self.game.state = 'detail'
         elif action == 'weekly_start_battle' and state == 'formation':
             self.game.state = 'battle'
         elif action == 'weekly_claim_confirm' and state == 'panel':
@@ -294,6 +296,10 @@ class _FakeGameCase(TestCase):
                                  runner.NOTICE_TEXT_REGION: ('可获取奖励次数已达上限，暂无法获取奖励',),
                                  runner.NOTICE_LEFT_REGION: ('退出历练',),
                                  runner.NOTICE_RIGHT_REGION: ('再来一次',)}.get(tuple(region), ()))
+        if state in ('poor', 'spent'):
+            return self._words(*{runner.NOTICE_TEXT_REGION: ('当前精力不足，结束后无法获得奖励，是否开启历练' if state == 'poor' else
+                                                             '可获得奖励次数已满，通过无法获得奖励，是否确认进入？',),
+                                 runner.NOTICE_LEFT_REGION: ('取消',), runner.NOTICE_RIGHT_REGION: ('确认',)}.get(tuple(region), ()))
         if state == 'paused':
             return self._words(*{runner.PAUSE_TITLE_REGION: ('暂停中',),
                                  runner.PAUSE_QUIT_REGION: ('退出战斗',)}.get(tuple(region), ()))
@@ -506,6 +512,31 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(kwargs['wait_reason'], tr.wait_for_clock)
         self.assertEqual(kwargs['resume_wait'], 12)
         self.assertFalse(self.ledger.exhausted(wr.DUNGEONS[1], '最高已解锁'))
+
+    def test_unrewarded_fight_is_not_entered_and_the_daily_goes_on(self):
+        """精力不够或次数已满时游戏会先问一句：点取消，退回大世界，后面的项目照常做。"""
+        for notice, words in (('poor', '精力不够'), ('spent', '次数已满')):
+            with self.subTest(notice=notice):
+                self.setUp()
+                self.game.entry_notice = notice
+                follower = SimpleNamespace(
+                    module_id='training', title='历练', order=35, supports_menu=True, evidence_level=EvidenceLevel.PC_TEST,
+                    run=Mock(return_value=ModuleResult('training', ModuleStatus.COMPLETED, returned_home=True)))
+                with patch.object(runner.combat, 'run_combat') as fight:
+                    report = DailyOrchestrator(self.task, [self.module, follower], self.gateway).run()
+                fight.assert_not_called()
+                follower.run.assert_called_once()
+                weekly = report.modules[0]
+                self.assertIs(weekly.status, ModuleStatus.SKIPPED_NO_WORK)
+                self.assertIn(words, weekly.note)
+                self.assertEqual((weekly.actions, weekly.returned_home, self.game.state), (0, True, 'world'))
+                self.assertEqual(self._clicks()[-2:], ['weekly_enter', 'weekly_entry_cancel'])
+
+    def test_other_window_after_entering_is_not_cancelled(self):
+        self.game.entry_notice = 'leaving'
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_entry_cancel', self._clicks())
 
     def test_combat_exception_after_start_is_uncertain_not_retried(self):
         combat = create_autospec(runner.combat.run_combat, side_effect=RuntimeError('模擬异常'))

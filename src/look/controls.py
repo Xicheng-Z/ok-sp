@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QSizePol
 import shiboken6
 
 from ok.ui.qt.kit import theme
+from ok.ui.qt.kit.labels import Label
 from src.look import glass
 from src.look.icons import icon
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, TRAIL, Spring, animations, clock, cut, mix
@@ -24,10 +25,14 @@ TIGHT, SWITCH, MENU, GONE = (.24, .9), (.32, .74), (.32, .78), (.18, 1.)
 
 # ---- 画的时候共用的几样 ----
 
+TEXT = ('Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC')
+TITLE = ('Noto Serif SC', 'Source Han Serif SC', 'Microsoft YaHei UI')
+
+
 @lru_cache(maxsize=64)
-def font(px, weight=400):
+def font(px, weight=400, title=False):
     made = QFont()
-    made.setFamilies(['Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC'])
+    made.setFamilies(TITLE if title else TEXT)
     screen = QGuiApplication.primaryScreen()
     made.setPointSizeF(px * 72 / (screen.logicalDotsPerInch() if screen else 96))
     made.setWeight(QFont.Weight(weight))
@@ -222,32 +227,48 @@ def squeeze(p, rect, held, amount=.03):
 class Roll:
     """换字：新的滑进来，旧的滑出去。"""
 
-    def __init__(self, host, text='', feel=PAGE):
-        self.text, self.old, self.way = text, '', 1
-        self.s = Spring(1, feel, heard=[host.update])
+    def __init__(self, host, text='', feel=PAGE, *, shift=12, eps=.001):
+        self.text, self.old, self.way, self.shift = text, '', 1, shift
+        self.s = Spring(1, feel, eps, heard=[host if callable(host) else host.update])
 
-    def put(self, text, way=1, animate=True):
+    @property
+    def now(self):
+        return self.text
+
+    @property
+    def move(self):
+        return self.s
+
+    def put(self, text, way=1, animate=True, *, start=0):
         if text == self.text:
             return False
-        self.old, self.text, self.way = self.text, text, way
-        self.s.jump(0 if animate else 1)
+        self.old, self.text, self.way = '' if not animate else self.text, text, way
+        self.s.jump(1 if not animate else start)
         if animate:
             self.s.aim(1)
         return True
 
-    def draw(self, p, rect, flags, color, far=12):
+    def draw(self, p, rect, flags, color, far=None, *, face=None, elide=False):
+        if face is not None:
+            p.setFont(face)
         p.setPen(color)
-        x = self.s.x
-        if x == 1 and not self.s.v:
-            p.drawText(rect, int(flags) | Qt.TextSingleLine, self.text)
+        flags = int(flags) | Qt.TextSingleLine
+        far = self.shift if far is None else far
+        show = (lambda t: QFontMetricsF(face if face is not None else p.font()).elidedText(t, Qt.ElideRight, rect.width() + 1)) if elide else (lambda t: t)
+        x = cut(self.s.x) if elide else self.s.x
+        if (x >= 1) if elide else (x == 1 and not self.s.v):
+            if self.text:
+                p.drawText(rect, flags, show(self.text))
             return
         fade = p.opacity()
         p.save()
-        p.setClipRect(rect.adjusted(-2, 0, 2, 0), Qt.IntersectClip)
-        for text, move, strength in ((self.old, -x * self.way * far, 1 - x * 2), (self.text, (1 - x) * self.way * far, x * 1.4 - .2)):
+        p.setClipRect(rect.adjusted(-2, -2 if elide else 0, 2, 2 if elide else 0), Qt.IntersectClip)
+        lead = .4 if elide else .2
+        for text, move, strength in ((self.old, -x * self.way * far, 1 - x * 2),
+                                     (self.text, (1 - x) * self.way * far, x * 1.4 - lead)):
             if text and strength > .003:
                 p.setOpacity(fade * cut(strength))
-                p.drawText(rect.translated(0, move), int(flags) | Qt.TextSingleLine, text)
+                p.drawText(rect.translated(0, move), flags, show(text))
         p.restore()
 
 
@@ -1394,6 +1415,27 @@ def number(key, value, spec, default):
     return low, high, step, say
 
 
+class ListSummary(Label):
+    """保留完整名单，窗口变宽或重新选人时从原文计算省略位置。"""
+
+    def __init__(self, text):
+        super().__init__(text, 'secondary')
+        self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def setText(self, text):
+        self.full = text
+        self.setToolTip(text)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(self.full, Qt.ElideRight, self.contentsRect().width()))
+
+
 class Field(QWidget):
     """一项设置：左边名字，右边控件。背后的玻璃由放它的那一层画，这里只画字和图标。"""
     changed = Signal(str)
@@ -1458,13 +1500,20 @@ class Field(QWidget):
             control = Stepper(value if isinstance(value, (int, float)) else default, low, top, step, say, height=high)
             control.changed.connect(self._write)
             return control
-        from ok.ui.qt.tasks.config_editors import config_editor
+        from ok.ui.qt.tasks.config_editors import ListEditor, config_editor
         self.editor = editor = config_editor(task.config_type, task.config_description, config, key, value, task)
         editor.setParent(self)
         editor.hide()
         editor.value_changed.connect(lambda _: self.changed.emit(self.key))
         control = editor.control
         editor._control_box.removeWidget(control)
+        if isinstance(editor, ListEditor):
+            old = editor.list_label
+            editor.list_label = ListSummary(old.text())
+            control.layout().replaceWidget(old, editor.list_label)
+            old.hide()
+            old.deleteLater()
+            editor.modify_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         return control
 
     def _write(self, value):
@@ -1531,6 +1580,9 @@ class Field(QWidget):
     def _editor_width(self, width):
         """框架自带的那几种：输入框给够宽，其余按内容，别把左边的字挤没了。"""
         most = min(360, width * .52) if self.kind == 'card' else min(180, width * .60)
+        if isinstance(getattr(self.editor, 'list_label', None), ListSummary):
+            self.control.setFixedWidth(round(most))
+            return
         typed = isinstance(self.control, QLineEdit) or self.control.findChild(QLineEdit) is not None
         self.control.setFixedWidth(round(min(most, 260 if typed else max(90, self.control.sizeHint().width()))))
 

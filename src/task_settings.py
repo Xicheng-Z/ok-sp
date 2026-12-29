@@ -9,6 +9,7 @@
 
 import threading
 
+from src.atomic_io import atomic_write_json
 from src.task_registry import ADVANCED
 
 
@@ -107,11 +108,7 @@ def _read(task):
 
 
 def _write(path, data):
-    import os
-    from ok.util.file import write_json_file
-    temporary = f'{path}.migrating'
-    write_json_file(temporary, data)
-    os.replace(temporary, path)
+    atomic_write_json(path, data, ensure_ascii=False, indent=4, suffix='.migrating')
 
 
 def _migrate(task, raw, migrate, fail_safe, default):

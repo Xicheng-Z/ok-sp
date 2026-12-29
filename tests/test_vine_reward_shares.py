@@ -225,15 +225,22 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(str(seen), text)
 
 
-def replay_win(selected=9, *, fee=None, labels=('跳过并退出', '重新挑战', '领取奖励'), sentence=SENTENCE):
+def replay_win(selected=9, *, fee=None, labels=('跳过并退出', '重新挑战', '领取奖励'), sentence=SENTENCE, title='竞秘成功'):
     page = Page((f'{selected}/16', 959, 600), sentence, (str(selected*5000), 960, 736),
                 (f'消耗:{fee if fee is not None else selected*5}', 1298, 936),
-                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text), left='', right='')
+                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text), left='', right='', title=title)
     page.base[959:1019] = 0
     for x in (462, 801, 1139):
         draw_button(page.base, x, x == 1139)
     page.energy = 48
     page.marks = dict.fromkeys(('items', 'exit', 'again', 'reward_claim', 'reward_preview', 'cost'), .95)
+    return page
+
+
+def lost(selected=4, **more):
+    """竞秘失败也可能有能选份数的奖励：左边是「退出」，不是「跳过并退出」。"""
+    page = replay_win(selected, title='竞秘失败', **{'labels': ('退出', '重新挑战', '领取奖励'), **more})
+    page.marks['failed'], page.energy = .95, 22
     return page
 
 
@@ -257,6 +264,80 @@ class ReplayWinTests(SharesCase):
                 self.assertEqual((value.shares, value.total, value.cost, value.energy), (n, 16, n*5, 48))
                 self.assertTrue(1139 <= value.point[0] < 1458 and 959 <= value.point[1] < 1019)
                 self.assertEqual(page.action(), 'skip_exit')
+
+    def test_shares_after_a_lost_game_are_read_like_a_win(self):
+        for n in (4, 1, 16):
+            with self.subTest(n=n):
+                value, why = self.read_page(page := lost(n))
+                self.assertEqual(why, [])
+                self.assertEqual((value.state, value.outcome, value.shares, value.total, value.cost),
+                                 ('ready', '竞秘失败', n, 16, n*5))
+                self.assertTrue(1139 <= value.point[0] < 1458 and 959 <= value.point[1] < 1019)
+                self.assertIsNone(page.action())        # 不当成能跳过的胜利页
+        self.assertEqual(self.read_page(lost(fee=40)), (None, ['price']))
+        for more in (dict(labels=('跳过并退出', '重新挑战', '领取奖励')), dict(labels=('退出', '重新挑战', '退出')),
+                     dict(sentence=('可能获得', 960, 645))):
+            self.assertIsNone(self.read_page(lost(**more))[0])
+
+    def test_one_allowed_after_a_lost_game_reduces_four_then_claims_once(self):
+        dial = Dial(4, 16, energy=22)
+        dial.page = lambda: lost(dial.selected)
+        paid = received(17, title='竞秘失败', marks={'failed': .95})
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game = self.game(PAY, dial, paid)
+        self.assertEqual(game.keys[:4], ['vine_minus']*3 + ['vine_claim'])
+        self.assertIn('1/1', [v for k, v in game.infos if k == '已核验领取'])
+        self.assertFalse(self.journal.has_pending())
+
+    def stalled(self, when, change=None):
+        """竞秘失败、选中 4 份、只许领 1 份。第一次满足 when 时取到的画面时间没往前走，恢复时先做 change。"""
+        dial = Dial(4, 16, energy=22)
+        dial.page = lambda: lost(dial.selected)
+        paid = received(17, title='竞秘失败', marks={'failed': .95})
+        game = Settlement(self.journal, [*START, dial, paid], **{vine.RETRY_OPTION: 0, **PAY})
+        game.points, stalls = [], []
+
+        def next_frame():
+            frame = game.capture()
+            if not stalls and when(game, dial):
+                stalls.append(game.reads)
+                game.executor._last_frame_time -= 1
+                if change:
+                    change(dial)
+            return frame
+        game.task.next_frame = next_frame
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game.play()
+        self.assertEqual(len(stalls), 1)
+        return game, dial
+
+    def test_a_pause_while_reducing_or_before_the_claim_still_claims_once(self):
+        """画面停一下再恢复：重新确认后接着减，不多减，也不重复提交。"""
+        over = lambda game, key: (game.native.point or (0, 0))[0] in range(*key)
+        for name, when in {
+                '减份前确认画面': lambda game, dial: game.screen is dial and dial.presses == 0 and game.reads == 2,
+                '光标落在减号上': lambda game, dial: dial.presses == 1 and game.native.point == MINUS,
+                '按完一次减号': lambda game, dial: dial.presses == 2 and not game.native.point,
+                '减到位以后': lambda game, dial: dial.presses == 3 and not game.native.point and game.screen is dial,
+                '光标落在领取上': lambda game, dial: over(game, (1280, 1333)) and game.native.point[1] > 900,
+                '等到账画面': lambda game, dial: isinstance(game.screen, Page) and game.reads == 1}.items():
+            with self.subTest(name):
+                self.setUp()
+                game, dial = self.stalled(when)
+                self.assertEqual(game.keys[4:8], ['vine_minus']*3 + ['vine_claim'])
+                self.assertEqual((dial.presses, game.keys.count('vine_claim')), (3, 1))
+                self.assertIn('1/1', [v for k, v in game.infos if k == '已核验领取'])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_shares_changed_during_a_pause_are_not_claimed_on_the_old_reading(self):
+        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，留下记录等人核对。"""
+        def more(dial):
+            dial.selected = 2
+        game, dial = self.stalled(lambda game, dial: dial.presses == 3 and (game.native.point or (0, 0))[1] > 900, more)
+        self.assertNotIn('vine_claim', game.keys)
+        self.assertEqual(dial.presses, 3)
+        self.assertIn('点击前复核画面变化', str(game.result))
+        self.assertTrue(self.journal.has_pending())
 
     def test_wrong_fee_or_whole_page_conflict(self):
         page = replay_win(fee=40)
@@ -417,6 +498,8 @@ class RetryTests(SharesCase):
 
         def centre(units, guard):
             guard()
+            if game.points[-1][0] == 'activity_round':      # 点完「回合开始」的那次移开，见 test_vine_round_cursor
+                return
             game.moves.append((units, game.points[-1][0]))
             if blocked:
                 raise WindowTemporarilyBlocked('点击位置被遮挡')
@@ -1106,8 +1189,170 @@ class MinusTests(unittest.TestCase):
         cv2.circle(frame, MINUS, 22, color, 1)
         self.assertEqual(locate(), MINUS)
         self.assertIsNone(vine_reward.share_minus(frame // 2))
+        # 4 通道 BGRA（含 alpha=0 与 alpha=255）都能正常识别且不修改原帧。
+        for alpha in (0, 255):
+            bgra = np.empty((1080, 1920, 4), np.uint8)
+            bgra[:, :, :3] = frame
+            bgra[:, :, 3] = alpha
+            snapshot = bgra.copy()
+            self.assertEqual(vine_reward.share_minus(bgra), MINUS)
+            self.assertTrue(np.array_equal(bgra, snapshot))
+        self.assertIsNone(vine_reward.share_minus(frame[:, :, 0]))
+        self.assertIsNone(vine_reward.share_minus(np.zeros((1080, 1920, 5), np.uint8)))
         cv2.rectangle(frame, (794, 514), (797, 534), color, -1)
         self.assertIsNone(locate())
+
+
+def loss_multi(selected=2, total=8, *, fee=None, energy=240, labels=('退出', '重新挑战', '领取奖励'),
+               sentence=SENTENCE, heading='获得道具', title='竞秘失败', buttons=True, qty=None):
+    page = Page((qty if qty is not None else f'{selected}/{total}', 959, 600), sentence, (str(selected*5000), 960, 736),
+                (f'消耗:{fee if fee is not None else selected*5}', 1298, 936),
+                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text),
+                title=title, heading=heading, left='', right='')
+    page.base[959:1019] = 0
+    if buttons:
+        for x in (462, 801, 1139):
+            draw_button(page.base, x, x == 1139)
+    page.energy = energy
+    page.marks = dict.fromkeys(('items', 'failed', 'exit', 'again', 'reward_claim', 'reward_preview'), .95)
+    return page
+
+
+class DefeatMultiShareTests(SharesCase):
+    """败局多份奖励三重锚点校验与防超支红线测试。"""
+
+    def read_page(self, page, *, many=False):
+        why = []
+        def hit(name, *args, **kwargs):
+            return (1306, 988) if name.removeprefix('vine_') in page.marks else None
+        with patch.object(vine_skip, '_read', new=page.read), \
+                patch('src.daily_flow.ocr.read_region_words', new=page.read), \
+                patch.object(vine_reward, '_energy', return_value=(page.energy, 300) if page.energy is not None else None):
+            value = vine_reward.read_reward(page.base, NS(ocr=page.ocr), hit, why=why, many=many)
+        return value, why
+
+    def test_defeat_multi_share_passes_triple_anchor_and_never_triggers_skip_action(self):
+        for n in (2, 1, 8):
+            with self.subTest(n=n):
+                page = loss_multi(n, 8)
+                value, why = self.read_page(page)
+                self.assertEqual(why, [])
+                self.assertEqual((value.outcome, value.shares, value.total, value.cost, value.point),
+                                 ('竞秘失败', n, 8, n*5, (1298, 1009)))
+                self.assertIsNone(page.action())
+
+    def test_defeat_non_empty_quantity_blocks_legacy_single_share_spending_redline(self):
+        # 即使 7 个旧模板全部命中且局部截断读成 消耗:5 + 5000，只要份数框非空（含残缺 /15）就绝不走旧版单份分支。
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[977:1005, 1194:1242] = 220  # three_buttons(frame) 为 False
+        anchors = {'vine_items', 'vine_failed', 'vine_reward_claim', 'vine_reward_preview',
+                   'vine_cost', 'vine_exit', 'vine_again'}
+        hit = lambda name, *a, **k: (1306, 988) if name in anchors else None
+        for qty in ('15/15', '1/15', '/15'):
+            words = {(880, 175, 1048, 225): ('竞秘失败',), vine_skip.QUANTITY: (qty,),
+                     (1235, 906, 1380, 953): ('消耗:5',), vine_skip.THREE_FEE: ('消耗:5',),
+                     (1210, 957, 1402, 1020): ('领取奖励',), (908, 716, 1012, 770): ('5000',)}
+            with self.subTest(qty=qty), \
+                    patch.object(vine_reward, '_energy', return_value=(240, 300)), \
+                    patch('src.daily_flow.ocr.read_region_words', side_effect=lambda f, t, *b: words.get(b, ())):
+                self.assertIsNone(vine_reward.read_reward(frame, NS(ocr=lambda **k: ()), hit))
+        # 三按钮画面上局部截断为 1/15 + 消耗:5 而整页实为 15/15 + 消耗:75：整页复读拦截，不领。
+        mis = Misread(loss_multi(15, 15), '1/15', '消耗:5')
+        mis.local[vine_skip.THREE_FEE] = '消耗:5'
+        mis.marks['cost'] = .95
+        value, why = self.read_page(mis)
+        self.assertIsNone(value)
+        self.assertEqual(why, ['page'])
+        # 局部 QUANTITY 瞬时漏读为空且 fee/amount 被截断为 消耗:5 + 5000，
+        # 但整页 OCR 仍见 15/15 + 消耗:75、1/15 或残缺 /15 时，旧版单份分支必须被整页复读拦截，消耗 0。
+        for whole_page in (loss_multi(15, 15), loss_multi(1, 15),
+                           loss_multi(1, 15, fee=5, qty='/15')):
+            trapped = Misread(whole_page, '', '消耗:5')
+            trapped.local[(1235, 906, 1380, 953)] = '消耗:5'
+            trapped.local[(908, 716, 1012, 770)] = '5000'
+            trapped.marks['cost'] = .95
+            with self.subTest(whole=whole_page.words[1]):
+                value, why = self.read_page(trapped)
+                self.assertIsNone(value)
+                self.assertEqual(why, ['page'])
+        # 端到端确认：领取次数=1 时不点击、不花行程。
+        summary = Page(title='竞秘失败')
+        summary.marks = dict.fromkeys(('failed', 'summary_score', 'summary_type', 'summary_blank'), .95)
+        trapped = Misread(loss_multi(15, 15), '', '消耗:5')
+        trapped.local[(1235, 906, 1380, 953)] = '消耗:5'
+        trapped.local[(908, 716, 1012, 770)] = '5000'
+        trapped.marks['cost'] = .95
+        game = Settlement(self.journal, [*START[:3], summary, trapped], 领取次数=1).play()
+        self.assertEqual(game.keys[3:], ['loss_summary'])
+        self.assert_nothing_spent(game)
+
+    def test_defeat_multi_share_rejects_any_missing_or_wrong_anchor(self):
+        cases = (
+            dict(labels=('跳过并退出', '重新挑战', '领取奖励')),
+            dict(labels=('退出', '', '领取奖励')),
+            dict(labels=('退出', '重新挑战', '重新挑战')),
+            dict(buttons=False),
+            dict(heading=''),
+            dict(sentence=('可能获得', 960, 645)),
+            dict(fee=15),
+            dict(energy=4),
+        )
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                self.assertIsNone(self.read_page(loss_multi(2, 8, **kwargs))[0])
+        # 缺少 failed 模板或存在确认弹窗时均拒绝
+        for change in (lambda p: p.marks.pop('failed'), lambda p: p.marks.__setitem__('notice', .95)):
+            page = loss_multi(2, 8)
+            change(page)
+            self.assertIsNone(self.read_page(page)[0])
+
+    def test_defeat_multi_share_claims_reduces_and_refuses_without_minus(self):
+        summary = Page(title='竞秘失败')
+        summary.marks = dict.fromkeys(('failed', 'summary_score', 'summary_type', 'summary_blank'), .95)
+        paid = received(230, '10000', title='竞秘失败', marks={'failed': .95})
+        # 1) 败局 2/8 且授权 2 份：直接领取并核验败局到账
+        game = Settlement(self.journal, [*START[:3], summary, loss_multi(2, 8), paid], 领取次数=2).play()
+        self.assertEqual(game.keys[3:], ['loss_summary', 'vine_claim'], game.result)
+        self.assertIn('已核验领取 2/2，消耗 10 点空闲行程，末笔道具 10000', game.result)
+        self.assertFalse(self.journal.has_pending())
+        # 2) 败局 8/8 但仅授权 2 份，有减号时先减到 2/8 再领 10 点，绝不超支
+        self.setUp()
+        dial = Dial(8, 8, energy=240)
+        dial.page = lambda: loss_multi(dial.selected, 8)
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game = Settlement(self.journal, [*START[:3], summary, dial, paid], 领取次数=2).play()
+        self.assertEqual(game.keys[3:], ['loss_summary'] + ['vine_minus']*6 + ['vine_claim'], game.result)
+        self.assertIn('已核验领取 2/2，消耗 10 点空闲行程', game.result)
+        self.assertFalse(self.journal.has_pending())
+        # 3) 败局 8/8 授权 2 份但未确认减号：拒领，消耗 0
+        self.setUp()
+        game = Settlement(self.journal, [*START[:3], summary, loss_multi(8, 8), paid], 领取次数=2).play()
+        self.assertEqual(game.keys[3:], ['loss_summary'])
+        self.assert_nothing_spent(game)
+        self.assertIn('未确认减号按钮', game.result)
+
+    def test_split_labels_and_three_button_seen_amount_guard(self):
+        # 标题、获得道具拆框仍能通过准备与到账校验
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        anchors = {'vine_items', 'vine_failed', 'vine_reward_coin', 'vine_exit_free'}
+        hit = lambda name, *a, **k: (1306, 988) if name in anchors else None
+        words = {(880, 175, 1048, 225): ('竞秘', '失败'), (883, 371, 1040, 456): ('获得', '道具'),
+                 vine_reward.AMOUNT_BOX: ('50', '00')}
+        with patch.object(vine_reward, '_energy', return_value=(235, 300)), \
+                patch('src.daily_flow.ocr.read_region_words', side_effect=lambda f, t, *b: words.get(b, ())):
+            self.assertEqual(vine_reward.read_reward(frame, NS(), hit),
+                             vine_reward.Reward('paid', '竞秘失败', 235, 300))
+        # 败局多份预览页的「获得道具」拆框也能通过 lost_preview
+        split_lost = loss_multi(2, 8)
+        orig_read = split_lost.read
+        split_lost.read = lambda f, t, *b: ('获得', '道具') if b == vine_skip.HEADING_BOX else orig_read(f, t, *b)
+        with patch.object(vine_skip, '_read', new=split_lost.read):
+            self.assertTrue(vine_skip.lost_preview(split_lost.base, NS()))
+        # 三按钮败局预览仍留在画面上且份数漏读斜杠为 88 时，_seen_amount 认出右侧领取/消耗，不判假矛盾
+        lingering = Page(('88', 959, 600), ('消耗:40', 1298, 936), ('退出', 618, 988),
+                         ('重新挑战', 960, 988), ('领取奖励', 1297, 988), title='竞秘失败', left='', right='')
+        with patch('src.daily_flow.ocr.read_region_words', new=lingering.read):
+            self.assertEqual(vine_reward._seen_amount(lingering.base, NS(), lambda *a, **k: None), 0)
 
 
 class ReduceTests(SharesCase):

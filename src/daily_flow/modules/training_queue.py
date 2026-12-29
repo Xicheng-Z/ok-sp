@@ -225,8 +225,8 @@ def _carried(sample, balance, receipt):
         return sample
     last = [None]
 
-    def checked(reward=False, *, leaving=False):
-        view = sample(reward, leaving=leaving)
+    def checked(reward=False, **options):
+        view = sample(reward, **options)
         if (not reward and not any(r.entered for r in receipt.rounds) and view.page in _PRE_ENTRY
                 and training_run._same_view(last[0], view)):
             if view.energy_cap != receipt.energy_cap:

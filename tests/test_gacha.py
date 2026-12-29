@@ -295,6 +295,23 @@ class PageTests(unittest.TestCase):
             self.number, self.head = number, head
             self.assertEqual(self.page(), page)
 
+    def test_the_open_records_need_the_head_too(self):
+        """公告标题里也可能有「破幕记录」。"""
+        for title, head, opened in (('破幕记录', '破幕时间', True), ('关于破幕记录', '', False), ('公告', '破幕时间', False)):
+            words = {ui.BOX_AREA: title, ui.HEAD_AREA: head}
+            with self.subTest(title), patch('src.daily_flow.ocr.read', lambda frame, task, area, **_: [(words[area], (0, 0))]):
+                self.assertEqual(ui.opened(None, None), opened)
+
+    @unittest.skipUnless(HAS_OK, '需要 ok-script')
+    def test_an_announcement_about_the_records_is_not_a_start_page(self):
+        from src.tasks.GachaTask import GachaTask
+        words = {ui.BOX_AREA: '关于破幕记录'}
+        read = lambda frame, task, area, **_: [(words.get(area, ''), (0, 0))]
+        with patch('src.daily_flow.ocr.read', read), patch.object(ui, 'read', read):
+            self.assertIsNone(GachaTask.entered_page(NS(), None))
+            words[ui.HEAD_AREA] = '破幕时间'
+            self.assertEqual(GachaTask.entered_page(NS(), None), importer.BOX)
+
     def test_the_uid_is_read_without_leaving_it_in_a_box(self):
         """task.ocr 读到的字留在识别框里，会画进诊断截图和悬浮层。UID 不经过它，别处要读的也都不含左下角。"""
         words = [[[70, 9]], ('100 200 300', .97)], [[[20, 9]], ('UID：', .95)]
@@ -321,6 +338,23 @@ class PageTests(unittest.TestCase):
             saved = np.asarray(screenshot.Screenshot.to_pil_image(NS(), frame))
         self.assertLess(saved[top:bottom, left:right].max(), 200)
 
+    def test_a_pool_is_missing_only_when_no_row_of_the_list_is_unread(self):
+        def look(*rows):
+            words = [('动机', (524, 526)), *((name, (588, y)) for name, y in rows)]
+            with patch.object(ui, 'read', return_value=words):
+                return ui.options(None, None), {name for name in ui.POOLS.values() if ui.lacks(None, None, name)}
+
+        top, last = [('限时剧目', 442), ('限时独白', 496)], ('固定独白', 651)      # 实拍的位置
+        five = *top, ('首演剧目', 549), ('固定剧目', 602)
+        for rows in (five, (*five, last)):      # 小窗口里认不出最后半行，照样算得出它在哪
+            found, missing = look(*rows)
+            self.assertEqual((found['固定独白'], len(found), missing), ((588, 644), 5, set()))
+        self.assertEqual(look(*top, ('固定剧目', 549), ('固定独白', 602))[1], {'首演剧目'})
+        for name, rows in (('没展开', ()), ('空着一行', (*top, five[3], last)), ('没读到最后', (*top, five[3])),
+                           ('没读到第一行', (*five[1:], last))):
+            with self.subTest(name):
+                self.assertEqual(look(*rows)[1], set())
+
     def test_fixed_points_stay_away_from_the_buttons_that_spend(self):
         for x, y in (ui.FIELD, ui.NEXT, ui.MENU_FIRST):
             for left, right, top, bottom in ((ui.PULL_AREA[0]-60, 1920, 940, 1080), (1100, 1920, 0, 110)):  # 破幕一次、十次；右上角的货币
@@ -342,6 +376,7 @@ class Game:
         self.ready = self.toast = 0.
         self.asked, self.limit, self.refused, self.never = deque(), 17, 0, ()
         self.clicks, self.escapes, self.uid = [], 0, UID
+        self.absent, self.blurred = (), ()  # 下拉框里没有的卡池；在里面但认不出字的
 
     @property
     def total(self):
@@ -373,12 +408,12 @@ class Game:
         elif self.place == importer.STAGE and point == self.ICON:
             self.place = importer.BOX
             self.turn_to('2001')
+        elif self.place == importer.BOX and point == ui.FIELD:
+            self.open = not self.open   # 再点一次就收起来
         elif self.place == importer.BOX and self.open:
             pool = {point_: pool for pool, point_ in self.options().items()}[point]
             if pool != self.pool:
                 self.turn_to(pool)
-        elif self.place == importer.BOX and point == ui.FIELD:
-            self.open = True
         elif self.place == importer.BOX and point == ui.NEXT and self.number < self.total and self.now >= self.ready:
             self.number += 1
             if self.ask():
@@ -394,9 +429,9 @@ class Game:
         self.now, self.escapes, self.open = self.now+.1, self.escapes+1, False
         self.place = {importer.BOX: importer.STAGE, importer.STAGE: MENU, MENU: HOME, importer.SECOND: HOME, HOME: MENU}[self.place]
 
-    @staticmethod
-    def options():
-        return {pool: (588, 442+52*n) for n, pool in enumerate(('2001', '3001', '4001', '1001', '1002'))}
+    def options(self):
+        listed = [pool for pool in ('2001', '3001', '4001', '1001', '1002') if pool not in self.absent]
+        return {pool: (588, 442+52*n) for n, pool in enumerate(listed) if pool not in self.blurred}
 
     def page(self):
         if self.now < self.ready or self.pool in self.never:
@@ -459,7 +494,7 @@ class FlowTests(unittest.TestCase):
                 told, error = importer.GachaRun(task, native, NS(assert_valid=lambda: None), order).run(), None
             except (RuntimeError, GachaError) as stopped:
                 told, error = None, stopped
-        self.info = info
+        self.told, self.info = told, info
         self.assertNotIn(UID, repr(info)+str(error))
         if told:
             self.assertEqual(known_cause(told).kind, Kind.FINISHED)
@@ -599,6 +634,54 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.left()['2001'][1]['page'], 4)
         _, error = self.run_with(Game(rows))
         self.assertEqual((error, self.stored(), self.left()), (None, self.everything(rows), {}))
+
+    def test_a_pool_the_game_no_longer_lists_is_skipped_and_its_old_rows_stay(self):
+        """抽完的新手池不在下拉框里：跳过它，其余四个照常读完，以前读过的和没读全的都还在。"""
+        self.run_with(Game(self.ROWS))
+        kept = [pull for pull in self.stored() if pull['pool'] == '4001']
+        self.store.keep(UID, '4001', kept[:3], dict(page=2, why='没有翻过去', least=1, most=5, cut=True))
+        before = self.store.partial(UID)
+        game = Game({**self.ROWS, '2001': singles(2, 90)+self.ROWS['2001']})
+        game.absent = ('4001',)
+        result, error = self.run_with(game)
+        self.assertIsNone(error)
+        self.assertEqual(self.told, '抽卡记录导入完成，新增 2 条，列表里没有「首演剧目」，已跳过')
+        self.assertEqual(set(result.read), {'2001', '3001', '1001', '1002'})
+        self.assertEqual([pull for pull in self.stored() if pull['pool'] == '4001'], kept)
+        self.assertEqual(self.store.partial(UID), before)
+
+    def test_both_finish_lines_count_as_finished(self):
+        """卡池都在、缺了一个：两句都是正常结束。可达消息检查把数字换成 5 之后，也认得出。"""
+        from tests.test_stop_outcome import KnownTextTests
+        _, error = self.run_with(Game(self.ROWS))
+        self.assertIsNone(error)
+        plain = self.told
+        self.store.delete(UID)
+        game = Game(self.ROWS)
+        game.absent = ('4001',)
+        _, error = self.run_with(game)
+        self.assertIsNone(error)
+        skipped = self.told
+        self.assertRegex(plain, r'^抽卡记录导入完成，新增 \d+ 条$')
+        self.assertRegex(skipped, r'^抽卡记录导入完成，新增 \d+ 条，列表里没有「首演剧目」，已跳过$')
+        scanned = [said.replace('…', '5') for _, said in KnownTextTests.reachable()
+                   if said.startswith('抽卡记录导入完成')]
+        self.assertEqual(scanned, [
+            '抽卡记录导入完成，新增 5 条，列表里没有5，已跳过',
+            '抽卡记录导入完成，新增 5 条'])
+        for sentence in (plain, skipped, *scanned):
+            cause = known_cause(sentence)
+            self.assertIsNotNone(cause, sentence)
+            self.assertIs(cause.kind, Kind.FINISHED, sentence)
+
+    def test_a_pool_name_that_cannot_be_read_still_stops_it(self):
+        """「首演剧目」在列表里、字没认出来：不当成没有这个卡池，照旧停下，读完的都在。"""
+        game = Game(self.ROWS)
+        game.blurred = ('4001',)
+        result, error = self.run_with(game)
+        self.assertEqual(str(error), '没有打开卡池列表')
+        self.assertEqual(self.stored(), self.everything(self.ROWS, *result.read))
+        self.assertNotIn('4001', result.read)
 
     def test_a_page_that_comes_late_is_waited_for(self):
         game = Game(self.ROWS)
@@ -878,6 +961,14 @@ class StartTests(unittest.TestCase):
     def test_the_game_does_not_come_up(self):
         self.assertEqual(self.run_it().problem, PROBLEMS['start'])
 
+    def test_a_refusal_before_reading_keeps_its_own_reason(self):
+        told = ('子会话操作已发出，但没有收到结果', '看清子会话是否已进入游戏后再点「一键导入」。')
+        self.after = lambda order: setattr(order.result, 'problem', told)
+        self.assertEqual(self.run_it().problem, told)
+        stop = threading.Event()        # 随后点了取消，也不盖掉
+        stop.set()
+        self.assertEqual(self.run_it(stop).problem, told)
+
     def test_cancelled_while_waiting_and_while_reading(self):
         stop = threading.Event()
         stop.set()
@@ -900,7 +991,8 @@ class StartTests(unittest.TestCase):
         from ok import TaskDisabledException
         from src.tasks.GachaTask import GachaTask
         for outcome, problem in (
-                ('抽卡记录导入完成，新增 3 条', ()), (TaskDisabledException(), PROBLEMS['stopped']),
+                ('抽卡记录导入完成，新增 3 条', ()), ('抽卡记录导入完成，新增 0 条，列表里没有「首演剧目」，已跳过', ()),
+                (TaskDisabledException(), PROBLEMS['stopped']),
                 (GachaError('damaged'), PROBLEMS['damaged']), (GachaError('empty'), PROBLEMS['empty']),
                 (RuntimeError('游戏一直提示「网络繁忙」：停在「限定武器」第 2 页'),
                  ('游戏一直提示「网络繁忙」', '停在「限定武器」第 2 页。过几分钟再点「一键导入」。')),

@@ -23,6 +23,7 @@ class Scene:
     reward_edge: tuple | None = field(default=None, compare=False)
     picture: object = field(default=None, compare=False, repr=False)  # 战后核对转角和走动
     energy_cap: int | None = None
+    reward_loops: bool = False  # 远处双环只有方位，不提供米数或交互依据
 
 
 def _read(task, frame, region):

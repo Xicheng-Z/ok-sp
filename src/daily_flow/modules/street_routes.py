@@ -1,11 +1,11 @@
 """刷狼人走过的路。传送落脚处是原点，朝巡逻点看，坐标为（右，前），单位米。"""
 import json
-from contextlib import suppress
 from math import atan2, degrees, dist, hypot
 
 import cv2
 import numpy as np
 
+from src.atomic_io import atomic_write_json
 from src.daily_flow.modules.marker_walk import wrap
 from src.daily_flow.modules.street_way import SPEED, ahead
 
@@ -49,15 +49,10 @@ def _load(path):
 
 
 def _save(path, roads):
-    tmp = path.with_suffix('.tmp')
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(dict(version=1, roads=roads), ensure_ascii=False), encoding='utf8')
-        tmp.replace(path)
+        atomic_write_json(path, dict(version=1, roads=roads), ensure_ascii=False)
         return True
     except OSError:
-        with suppress(OSError):
-            tmp.unlink(missing_ok=True)
         return False
 
 

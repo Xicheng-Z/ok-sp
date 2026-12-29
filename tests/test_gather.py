@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext
 from importlib.util import find_spec
 from itertools import cycle
 import json
-from math import ceil, dist
+from math import ceil, cos, dist, radians, sin, tan
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -60,6 +60,33 @@ class Rail(Block):
         super().go(far)
 
 
+class PatrolFiles(unittest.TestCase):
+    def test_import_collision_and_export(self):
+        with TemporaryDirectory() as tmp:
+            shared,local,out=[Path(tmp)/name for name in ('share.json','local.json','out.json')]
+            original=files.Routes(local)
+            original.saved['桥边']=road()
+            original.last['桥边']=STAMP
+            original.save()
+            incoming=files.Routes(shared)
+            incoming.saved['桥边']=road(SPOTS[1])
+            incoming.last['桥边']=STAMP
+            incoming.save()
+            self.assertEqual(files.import_patrol(shared,local),['桥边（2）'])
+            self.assertEqual(files.import_patrol(shared,local),[])
+            self.assertEqual(files.Routes(local).last,{'桥边':STAMP})
+            files.export_patrol(local,['桥边（2）'],out)
+            self.assertEqual(files.Routes(out).saved,{'桥边（2）':road(SPOTS[1])})
+            self.assertEqual(files.Routes(out).last,{})
+            before=local.read_bytes()
+            with self.assertRaises(ValueError):
+                files.export_patrol(local,['桥边'],local)
+            shared.write_text('{}')
+            with self.assertRaises(RuntimeError):
+                files.import_patrol(shared,local)
+            self.assertEqual(local.read_bytes(),before)
+
+
 class Track(unittest.TestCase):
     def test_only_space_and_only_once_per_press(self):
         seen = []
@@ -88,12 +115,47 @@ class Track(unittest.TestCase):
         route.path = [(0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (3, 2)]
         self.assertLessEqual(route.turn((0, 0, 0)), 30)
 
+    def test_a_push_off_the_road_does_not_start_a_swing(self):
+        """12-29 实机：被挤出去一米多就直直往回走，冲过头再折回来，一百多米的路左右摆了三分钟，最后走不通。"""
+        route = gather.Trail(None)
+        route.origin, route.axis = (0, 0), 0
+        route.path = [(0, y) for y in range(60)]
+        x, y, yaw, away, turned = 1.5, 5., 0., [], []
+        for _ in range(12):                         # 转一下、按着 W 走 0.8 秒，看到画面时已经又走出去一段
+            turn = route.turn((x, y, yaw))
+            for angle, metres in ((yaw, .8), (yaw+turn, 2.6)):
+                x, y = x+metres*sin(radians(angle)), y+metres*cos(radians(angle))
+            yaw += turn
+            away.append(abs(x))
+            turned.append(abs(turn))
+        self.assertLess(max(turned), 45)
+        self.assertLess(max(away[3:]), .9)
+
+    def test_a_slant_back_onto_the_road_does_not_cut_a_corner(self):
+        for off in (1.2, 2.):
+            with self.subTest(off=off):
+                route = gather.Trail(None)
+                route.origin, route.axis = (0, 0), 0
+                route.path = [(0, y) for y in range(10)]+[(x, 9) for x in range(1, 10)]
+                across = off+4*tan(radians(route.turn((off, 5., 0))))
+                self.assertLess(abs(across), .65)       # 走到拐角那一行时就在拐角上
+
+    def test_a_pickup_recorded_while_standing_does_not_stop_the_walk(self):
+        """站着连捡几次时，录下的几个点在同一个位置。"""
+        for path in ([(0, 0), (0, 2), (0, 2)], [(0, 0), (0, 2), (0, 2), (0, 2), (0, 5), (0, 5)], [(0, 0), (0, 0), (0, 3)]):
+            for here in ((2., 2., 0.), (1.2, 0., 0.), (0., 0., 0.), (.5, 1.5, 0.)):
+                with self.subTest(path=path, here=here):
+                    route = gather.Trail(None)
+                    route.origin, route.axis, route.path = (0, 0), 0, list(path)
+                    turn = route.turn(here)
+                    self.assertTrue(turn is None or -180 <= turn <= 180)
+
     def test_rejoin_is_limited_by_distance_along_the_road(self):
         route = gather.Trail(None)
         route.origin, route.axis = (0, 0), 0
         route.path = [(0, y) for y in range(24)]+[(2, y) for y in reversed(range(24))]
         for _ in range(5):
-            self.assertAlmostEqual(route.turn((2, 10, 0)), -90)
+            self.assertAlmostEqual(route.turn((2, 10, 0)), -18.4, delta=.1)     # 斜着往前并到旁边那条，不直直往回走
             self.assertEqual(route.index, 1)
         route.turn((.2, 10, 0))
         self.assertEqual(route.index, 11)
@@ -258,6 +320,26 @@ class Flow(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '手动操作'):
                 run.guard()
         return result
+
+    def test_patrol_display_attaches_only_after_verified_landing(self):
+        city = Street(land=(-50, 0))
+        config = {gather.RECORD: True, gather.START: str(SPOTS[1])}
+        with self.visit(city, config) as run:
+            calls = []
+            run.hide_display = lambda: calls.append('hide')
+            def display(ground, route, spot):
+                self.assertEqual(city.visited, [SPOTS[1]])
+                self.assertIs(spot, SPOTS[1])
+                self.assertIsNotNone(route.origin)
+                calls.append('display')
+                return ground
+            run.patrol_display = display
+            run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display'])
+            with patch.object(run, 'travel', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, '点不开'):
+                    run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display', 'hide'])
 
     def test_repeated_material_keeps_the_detour(self):
         result = self.record(RuntimeError(STOP), loop=True, repeated=True)
@@ -637,7 +719,7 @@ class Flow(unittest.TestCase):
             executor = NS(scene=None, feature_set=None, interaction=NS(foreground_input=lambda: native))
             task = entry.GatherTask(executor=executor, app=None)
             task.route_file = self.path
-            task.config = {**task.default_config, gather.ROADS: [name]}
+            task.config = {**task.default_config, entry.MODE:entry.PATROL, gather.ROADS: [name]}
             task.sleep = city.sleep
             native.is_child_session = True
             with self.assertRaisesRegex(RuntimeError, '不支持子会话'):

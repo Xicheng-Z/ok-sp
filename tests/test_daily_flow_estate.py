@@ -609,6 +609,113 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                 self.assertEqual(driver_bad.sent, [ESC, CITY, '地产'])
                 self.assertIn('点击前页面或目标变化', cycle_bad.error)
 
+    def test_live_income_without_stage_completes_and_still_rejects_stage_conflict(self):
+        from src.daily_flow.modules.estate import income_effect
+        no_stage = View('城市地产', (33, 0), (1, 0), (90, 40), True, None, (None, None), None, False, False)
+        paid = replace(no_stage, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
+        seq = [
+            View(HOME), View(HOME), View(HOME),
+            View(MENU), View(MENU), View(MENU),
+            View(CITY), View(CITY), View(CITY),
+            no_stage, no_stage, no_stage,
+            paid, replace(paid, cooldown=298), replace(paid, cooldown=297),
+            View(CITY), View(CITY), View(CITY),
+            View(MENU), View(MENU), View(MENU),
+            View(HOME), View(HOME),
+        ]
+        driver = FakeDriver()
+        cycle, _ = shared_cycle(
+            seq,
+            EstateRun(monotonic(), stop_uncertain=True, income_status_only=True, cooldown_only=True),
+            driver, live=True, allowed_actions=ESTATE_ALLOWED_ACTIONS,
+        )
+        self.assertEqual(cycle.error, '')
+        self.assertTrue(cycle.home)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+
+        # 点击前复读出现阶段冲突（1 -> 2）仍必须阻止点击
+        staged = replace(no_stage, stage=1)
+        seq_conflict = [
+            View(HOME), View(HOME), View(HOME),
+            View(MENU), View(MENU), View(MENU),
+            View(CITY), View(CITY), View(CITY),
+            staged, staged, replace(staged, stage=2),
+        ]
+        driver2 = FakeDriver()
+        cycle2, _ = shared_cycle(
+            seq_conflict,
+            EstateRun(monotonic(), stop_uncertain=True, income_status_only=True, cooldown_only=True),
+            driver2, live=True, allowed_actions=ESTATE_ALLOWED_ACTIONS,
+        )
+        self.assertEqual(driver2.sent, [ESC, CITY, '地产'])
+        self.assertIn('点击前地产状态已变化', cycle2.error)
+
+        # income_effect 在 view.stage=None 时不崩溃、输出可读中文，且不会被 can_review 误自动归档
+        tmp = Path(self.enterContext(TemporaryDirectory()))
+        journal = ActionJournal(tmp / 'daily.json', tmp / 'estate.txt')
+        with patch('src.daily_flow.free_claim.account', return_value='0' * 24):
+            effect = income_effect(SimpleNamespace(), journal, object(), no_stage)
+        self.assertIn('地产阶段 未知，收益 33/0', effect)
+        scope = journal.for_module('estate')
+        scope.begin(ActionPlan('estate', 'income', '城市地产', INCOME, effect))
+        self.assertFalse(EstateModule().can_review(journal, journal.orchestration_locks()['estate']))
+
+    def test_pre_click_stage_backfills_baseline_and_rejects_post_click_conflict(self):
+        no_stage = View('城市地产', (33, 0), (1, 0), (90, 40), True, None, (None, None), None, False, False)
+        pre_click_s1 = replace(no_stage, stage=1)
+        post_s2 = replace(no_stage, amount=(0, 0), balance=(123, 40), available=False, cooldown=299, stage=2)
+
+        def run_seq(frames):
+            now = [100.0]
+            clock = lambda: now[0]
+            views = iter(frames)
+
+            def read():
+                now[0] += 0.5
+                return next(views), income_boxes(), []
+
+            driver = FakeDriver()
+            flow = EstateRun(clock(), stop_uncertain=True, income_status_only=True, cooldown_only=True)
+            with patch('src.daily_flow.estate_runner.monotonic', clock), \
+                    patch('src.daily_flow.reconnect.wall_time', clock):
+                cycle, _ = shared_cycle(read, flow, driver, live=True, allowed_actions=ESTATE_ALLOWED_ACTIONS)
+            return cycle, driver, flow
+
+        # 1) 两帧 stage=None -> 点击前复读 stage=1 -> 领后两帧 stage=2：必须补入基线 stage=1 并拒绝确认
+        conflict_seq = [
+            View(HOME), View(HOME), View(HOME),
+            View(MENU), View(MENU), View(MENU),
+            View(CITY), View(CITY), View(CITY),
+            no_stage, no_stage, pre_click_s1,
+            *(replace(post_s2, cooldown=299 - i) for i in range(25)),
+        ]
+        cycle, driver, flow = run_seq(conflict_seq)
+        self.assertEqual(flow.before, pre_click_s1)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME])
+        self.assertEqual(driver.confirmations, [])
+        self.assertEqual(cycle.pending, INCOME)
+        self.assertFalse(cycle.home)
+
+        # 2) 两帧 stage=None -> 点击前复读 stage=1 -> 领后两帧 stage=1：正常确认并保留基线其余字段
+        post_s1 = replace(post_s2, stage=1)
+        ok_seq = [
+            View(HOME), View(HOME), View(HOME),
+            View(MENU), View(MENU), View(MENU),
+            View(CITY), View(CITY), View(CITY),
+            no_stage, no_stage, pre_click_s1,
+            post_s1, replace(post_s1, cooldown=298), replace(post_s1, cooldown=297),
+            View(CITY), View(CITY), View(CITY),
+            View(MENU), View(MENU), View(MENU),
+            View(HOME), View(HOME),
+        ]
+        cycle_ok, driver_ok, flow_ok = run_seq(ok_seq)
+        self.assertEqual(flow_ok.before, pre_click_s1)
+        self.assertEqual(cycle_ok.error, '')
+        self.assertIsNone(cycle_ok.pending)
+        self.assertTrue(cycle_ok.home)
+        self.assertEqual(driver_ok.confirmations, [INCOME])
+
 
 if __name__ == '__main__':
     unittest.main()

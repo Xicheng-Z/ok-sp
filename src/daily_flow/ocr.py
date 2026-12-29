@@ -31,14 +31,27 @@ def blank_hint(text, expected):
             and sum(a != b for a, b in zip(text[3:-2], expected[3:-2])) <= 1)
 
 
-def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
-    """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
-    import cv2
+def norm(text):
+    """NFKC 归一化并去掉所有空白。"""
+    return ''.join(normalize('NFKC', text).split())
+
+
+def crop_region(frame, area, *, scale=1):
+    """裁出三通道区域；scale != 1 时按 INTER_CUBIC 缩放。"""
     x0, y0, x1, y1 = area
     crop = frame[y0:y1, x0:x1, :3]
     if scale != 1:
+        import cv2
         crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    return crop
+
+
+def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
+    """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
+    x0, y0, x1, y1 = area
+    crop = crop_region(frame, (x0, y0, x1, y1), scale=scale)
     if tilt:
+        import cv2
         rim = 40  # 多取一圈再转，四角不会缺
         crop = frame[y0-rim:y1+rim, x0-rim:x1+rim, :3]
         size = crop.shape[1::-1]
@@ -67,11 +80,16 @@ def read_region_words(frame, task, x, y, r, b):
     return known[area][1]
 
 
+def region_text(frame, task, box):
+    """读取一块区域的规范文字并拼成一整串；复用 read_region_words 的同帧缓存。"""
+    return ''.join(read_region_words(frame, task, *box))
+
+
 def _words(part, task):
     import cv2
     crop = cv2.resize(part, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     words = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
-    return tuple(''.join(normalize('NFKC', w.name).split()) for w in words or ())
+    return tuple(norm(w.name) for w in words or ())
 
 
 # 地图右侧详情的地区行：从定位图标右边读起；下边不含那行装饰小字，它在 2K 窗口里会多读出一个「L08」。

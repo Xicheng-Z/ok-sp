@@ -2,10 +2,10 @@
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
-from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 from uuid import uuid4
+
+from src.atomic_io import atomic_write_bytes
 
 
 class RecordError(ValueError):
@@ -79,14 +79,7 @@ def load(path):
 
 def write(path, content):
     """临时文件和目标在同一目录，写完再替换。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with tmp:
-            tmp.write(content)
-        Path(tmp.name).replace(path)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    atomic_write_bytes(path, content)
 
 
 def save(path, records):

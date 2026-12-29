@@ -158,7 +158,7 @@ def _seen_amount(frame, task, hit):
     金币图标、免费退出按钮，或「退出」「重新挑战」字样。份数写法、标价或「跳过」「领取奖励」还在时，
     画面仍是预览或正在切换，数字可能是份数，不算。
     份数和总份数各不超过三位：读到四位以上的数字或「万」时不可能是份数，不论画面上还有什么都算。"""
-    from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL
+    from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL, THREE_FEE, THREE_LABELS
     from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
         return 0
@@ -170,7 +170,9 @@ def _seen_amount(frame, task, hit):
     if '万' in text or len(re.findall(r'[0-9OolISBZ]', text)) >= 4:
         return shares
     left, right = (''.join(_read(frame, task, *box)) for box in (LEFT_LABEL, RIGHT_LABEL))
-    if '跳过' in left or '领取' in right or '消耗' in ''.join(_read(frame, task, *FEE)):
+    if ('跳过' in left or '领取' in right or '消耗' in ''.join(_read(frame, task, *FEE))
+            or '领取' in ''.join(_read(frame, task, *THREE_LABELS[2]))
+            or '消耗' in ''.join(_read(frame, task, *THREE_FEE))):
         return 0
     return shares if ('退出' in left or '重新挑战' in right or hit('vine_reward_coin', *COIN_BOX, threshold=.88)
                       or hit('vine_exit_free', *EXIT_BOX)) else 0
@@ -181,9 +183,10 @@ def share_minus(frame):
     import cv2
     import numpy as np
 
-    if not isinstance(frame, np.ndarray) or frame.shape != (1080, 1920, 3):
+    if (not isinstance(frame, np.ndarray) or frame.ndim != 3
+            or frame.shape[:2] != (1080, 1920) or frame.shape[2] not in (3, 4)):
         return None
-    patch = frame[497:552, 768:823]
+    patch = frame[497:552, 768:823, :3]
     y, x = np.ogrid[-27:28, -27:28]
     radius = np.hypot(x, y)
     brightness = patch.min(axis=2)
@@ -226,11 +229,11 @@ def _read_page(frame, task, hit, why, many):
         return miss('notice')
     if not hit('vine_items', 837, 353, 1082, 465, threshold=.84):
         return miss(_round_win(hit) if why is not None else 'unknown')
-    title = _read(frame, task, 880, 175, 1048, 225)
-    if title not in tuple((t,) for t in OUTCOMES):
+    title = ''.join(_read(frame, task, 880, 175, 1048, 225))
+    if title not in OUTCOMES:
         return miss('unstable')
     failed = hit('vine_failed', 806, 140, 1114, 251, threshold=.85)
-    if bool(failed) != (title[0] == '竞秘失败'):
+    if bool(failed) != (title == '竞秘失败'):
         return miss('unstable')
     reading = _energy(frame, task)
     if reading is None:
@@ -240,8 +243,10 @@ def _read_page(frame, task, hit, why, many):
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
     coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
-    from src.daily_flow.modules.vine_skip import FEE, QUANTITY, THREE_FEE, parse_preview, result_action, three_buttons
-    reason = None
+    from src.daily_flow.modules.vine_skip import (
+        FEE, QUANTITY, THREE_FEE, lost_preview, page_preview, parse_preview, result_action, three_buttons,
+    )
+    reason = single = None
     win = not coin and not failed and energy >= COST
     quantity = ''.join(_read(frame, task, *QUANTITY)) if win else ''
     three = win and three_buttons(frame)
@@ -257,15 +262,26 @@ def _read_page(frame, task, hit, why, many):
             fee = ''.join(_read(frame, task, 1235, 906, 1380, 953))
             if fee != '消耗:5':
                 reason = 'price' if fee else 'price_missing'
-            elif _read(frame, task, 1210, 957, 1402, 1020) != ('领取奖励',):
+            elif ''.join(_read(frame, task, 1210, 957, 1402, 1020)) != '领取奖励':
                 reason = 'unstable'
             else:
-                amount = _read(frame, task, 908, 716, 1012, 770)
-                if amount == (str(AMOUNT),):
-                    return Reward('ready', title[0], energy, cap, claim)
-                reason = 'price' if amount else 'price_missing'
-    if win:
-        action = result_action(frame, task)
+                amount = ''.join(_read(frame, task, 908, 716, 1012, 770))
+                if amount == str(AMOUNT):
+                    single = Reward('ready', title, energy, cap, claim)
+                else:
+                    reason = 'price' if amount else 'price_missing'
+    lost = False
+    if failed and not coin and energy >= COST:
+        # 失败页的奖励也可能有好几份可选。有份数的，和胜利页一样核对；份数框非空时也不放行旧版单份分支。
+        quantity = ''.join(_read(frame, task, *QUANTITY))
+        lost = three = bool(re.fullmatch('[0-9]{1,3}/[0-9]{1,3}', quantity))
+    if single and not quantity:
+        page = page_preview(frame, task) if callable(getattr(task, 'ocr', None)) else None
+        if page is not None and (page.selected is not None or page.cost not in (None, COST) or page.unclear):
+            return miss('page')
+        return single
+    if win or lost:
+        action = result_action(frame, task) if win else 'skip_exit' if lost_preview(frame, task) else None
         fee = ''.join(_read(frame, task, *(THREE_FEE if three else FEE)))
         shown = parse_preview(quantity, fee)
         if shown.agrees and action == ('skip_exit' if three else 'skip'):
@@ -273,17 +289,17 @@ def _read_page(frame, task, hit, why, many):
             if reason is None:
                 point = (1298, 1009) if three else (1330, 989)
                 minus = share_minus(frame) if shown.selected > 1 else None
-                return Reward('ready', title[0], energy, cap, point, shown.selected, shown.total, minus)
+                return Reward('ready', title, energy, cap, point, shown.selected, shown.total, minus)
         if why is not None and reason is None:
             reason = _preview_reason(quantity, fee)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
     if coin and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
-        if _read(frame, task, 883, 371, 1040, 456) == ('获得道具',):
+        if ''.join(_read(frame, task, 883, 371, 1040, 456)) == '获得道具':
             amount = _read(frame, task, *AMOUNT_BOX)
-            if amount == (str(AMOUNT),):
-                return Reward('paid', title[0], energy, cap)
+            if ''.join(amount) == str(AMOUNT):
+                return Reward('paid', title, energy, cap)
             if many:
-                return Reward('paid', title[0], energy, cap, shares=_paid_shares(amount))
+                return Reward('paid', title, energy, cap, shares=_paid_shares(amount))
     if reason is None:
         reason = 'unstable' if coin else ('energy' if energy < COST else 'unknown')
     return miss(reason)

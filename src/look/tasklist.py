@@ -7,17 +7,13 @@ from ok.ui.qt.tasks.tasks_page import display_name, task_active
 from src import task_registry as registry
 from src.look import glass
 from src.look.controls import LEFT, SWITCH, blend, draw_switch, font, press, ripple, short, solid, symbol, tile, tone, tr, wide
+from src.look.desk_meta import symbol_of
 from src.look.motion import LEAD, LIGHT, PAGE, POP, TRAIL, Spring, clock, cut, mix
 from src.task_settings import assist_hint, resume_label
 
 TRIAL = '（实验）'
 WIDE, SIDE, TOP = 270, 12, 14
 LOOSE, TIGHT = (44, 38, 28), (39, 30, 24)    # 行高、组名高、第一个组名高：放得下时，和最挤的时候
-
-
-def symbol_of(task):
-    item = registry.definition(task)
-    return item.icon if item and item.icon else 'dots'
 
 
 def title_of(task):

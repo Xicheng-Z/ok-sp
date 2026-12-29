@@ -92,6 +92,9 @@ class WeeklyPlanModule:
                     # 该周本本周可收取次数已用尽：这是计划的正常边界，换下一个周本。
                     notes.append(result.note)
                     break
+                if result.status is ModuleStatus.SKIPPED_NO_WORK:
+                    budget_note = result.note       # 精力不够，另一个副本也一样领不到：到此收尾，不算失败
+                    break
                 if result.status is not ModuleStatus.COMPLETED:
                     self.halt_on_failure = getattr(single, 'halt_on_failure', True)  # 没领到但已安全退出来时，不挡后面的项目
                     status = ModuleStatus.PARTIAL if (completed and result.status is ModuleStatus.NOT_AUTHORIZED) else result.status

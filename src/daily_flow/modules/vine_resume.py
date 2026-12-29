@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from src.atomic_io import atomic_write_json
 from src.daily_flow.modules.vine_plan import read_round
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.modules.vine_shop import _clues
@@ -75,14 +76,8 @@ class Record:
                     shape=strategy.round_shape, base_hand=strategy.base_hand_obs,
                     refreshes=strategy.refreshes, sold=strategy.sold, **more)
         data['digest'] = _digest(data)
-        tmp = self.path.with_suffix('.tmp')
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf8')
-            tmp.replace(self.path)
-        except OSError:
-            with suppress(OSError):
-                tmp.unlink(missing_ok=True)
+        with suppress(OSError):
+            atomic_write_json(self.path, data, ensure_ascii=False)
 
     def _matches(self, strategy, shown):
         old = self.old

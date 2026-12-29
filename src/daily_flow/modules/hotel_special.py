@@ -1,11 +1,10 @@
 """旅馆特殊页与免费纪念品选择，识别补给商店、宝箱和退房提示。"""
 import re
 
-from src.daily_flow.modules.hotel_door import objective, whole
+from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
-from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.ocr import blank_hint
+from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
 from src.daily_flow.window_retry import hard_stop
 
 MODAL_TITLE = (466, 262, 626, 326)
@@ -39,6 +38,31 @@ def check_settlement(frame, task):
         raise hard_stop(MODALS['客房寻珍'])
 
 
+_SHOP_MODAL_KEYWORDS = ('确认', '购买', '提示', '消耗', '放弃', '取消', '退出', '兑换', '激励', '寻珍')
+_SHOP_SHELF_LABELS = frozenset({'售罄', '已售罄', '催化剂', '礼宾卡', '纪念品'})
+_EVENT_COUNTER_RE = re.compile(r'(?:进度([1-9][0-9]?)/{1,2}([1-9][0-9]?)|([1-9][0-9]?)/{1,2}([1-9][0-9]?)进度)')
+
+
+def _is_shop_modal(modal) -> bool:
+    """区分商店真实弹窗标题与第一排货架落入 MODAL_TITLE 区域的「售罄」/商品名。"""
+    text = ''.join(modal)
+    if not text:
+        return False
+    if any(word in text for word in _SHOP_MODAL_KEYWORDS):
+        return True
+    if not _MODAL_WORDS.search(text):
+        return False
+    rest = text
+    for badge in ('已售罄', '售罄'):
+        rest = rest.replace(badge, '')
+    if not _MODAL_WORDS.search(rest) or rest in _SHOP_SHELF_LABELS:
+        return False
+    from src.daily_flow.modules.hotel_catalog import exact_item
+    if any(exact_item(kind, rest) is not None for kind in ('催化剂', '礼宾卡', '纪念品')):
+        return False
+    return True
+
+
 def stop_reason(frame, task) -> str | None:
     """基于实录标题裁区的精确匹配；仅读取，未知画面不猜测。"""
     shape = getattr(frame, 'shape', ())
@@ -57,7 +81,7 @@ def stop_reason(frame, task) -> str | None:
         return ABORTED
     title = _read(frame, task, *ROOM_TITLE)
     if ''.join(title) in ('商店', '补给商店') and ''.join(_read(frame, task, *SHOP_BUY)) in ('购买','F购买'):
-        if modal:
+        if _is_shop_modal(modal):
             return '商店有弹窗，未购买或退出'
         return SHOP_PAGE
     if ''.join(title) == '纪念品选择':
@@ -311,22 +335,20 @@ def _is_price_or_noise_option(text: str) -> bool:
 
 def _read_event_options(frame, task) -> list[tuple[str, tuple[int, int]]]:
     """扫描右侧选项区（x=1000..1840, y=360..880），返回按 y 排序的 (文本, 点击中心) 列表。"""
-    import cv2
     if not callable(getattr(task, 'ocr', None)):
         return []
-    l, t, r, b = EVENT_OPTIONS_AREA
-    crop = cv2.resize(frame[t:b, l:r, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    l, t = EVENT_OPTIONS_AREA[:2]
+    crop = crop_region(frame, EVENT_OPTIONS_AREA, scale=2)
     try:
         boxes = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
     except Exception:
         return []
-    from unicodedata import normalize
     raw_items: list[tuple[int, int, str]] = []
     for word in boxes or ():
         name = getattr(word, 'name', '')
         if not isinstance(name, str):
             continue
-        text = ''.join(normalize('NFKC', name).split())
+        text = norm(name)
         if not text:
             continue
         try:
@@ -396,6 +418,15 @@ def _is_known_event_dialogue(speaker: str, line: str) -> bool:
     return match_event((), speaker=speaker, line=line) is not None
 
 
+def dialogue_line(frame, task) -> tuple[str, str] | None:
+    """读取当前事件对白的 (说话人, 台词)；非标准帧或读不到时返回 None。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not callable(getattr(task, 'ocr', None)):
+        return None
+    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
+    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
+    return (speaker, line) if (speaker or line) else None
+
+
 def phone_dialogue(frame, task, room, *, begun=False):
     """处理本房随机事件对白推进与选项决策（覆盖全部 40 事件 / 96 选项）。
 
@@ -410,14 +441,18 @@ def phone_dialogue(frame, task, room, *, begun=False):
     """
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
-    counter = whole(_read(frame, task, 36, 88, 213, 185))
-    number = f'{room[0]}/{room[1]}' if room else next((w for w in counter if re.fullmatch('[1-9][0-9]?/[1-9][0-9]?', w)), '')
-    if sorted(counter) != sorted(('进度', number)):
+    cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
+    match = _EVENT_COUNTER_RE.fullmatch(''.join(cleaned))
+    if not match:
+        return None
+    cur, total = ((int(match.group(1)), int(match.group(2))) if match.group(1)
+                  else (int(match.group(3)), int(match.group(4))))
+    if cur > total or (room and (cur, total) != room):
         return None
     # 若当前是商店/终止确认等已知界面，绝不当作随机事件对白点击。
-    # 仅在模态框或明确商店/其他选卡页标题出现时拦截；注意 FreeSouvenirTests 夹具默认放了 '纪念品选择'
-    # 作为背景标题，因此只对商店和模态弹窗做前置短路。
-    if _read(frame, task, *MODAL_TITLE):
+    # 仅在明确模态弹窗（已知弹窗标题或 2+ 汉字标题）或商店页出现时拦截，避免背景单字噪点误封杀对白。
+    modal_text = ''.join(_read(frame, task, *MODAL_TITLE))
+    if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
         return None
     room_title = ''.join(_read(frame, task, *ROOM_TITLE))
     if room_title in ('商店', '补给商店'):
@@ -758,8 +793,8 @@ def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:
     if not any(ok in body for ok in ('退出', '中止', '结算', '放弃')):
         return None
     area = (600, 620, 1480, 980)
-    l, t, r, b = area
-    boxes = task.ocr(frame=frame[t:b, l:r, :3], threshold=.80, log=False, screenshot=False)
+    l, t = area[:2]
+    boxes = task.ocr(frame=crop_region(frame, area), threshold=.80, log=False, screenshot=False)
     for word in boxes or ():
         text = getattr(word, 'name', '')
         if not isinstance(text, str):

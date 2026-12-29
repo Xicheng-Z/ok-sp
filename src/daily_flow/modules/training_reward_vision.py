@@ -28,6 +28,48 @@ GLOW_SHAPES = ('training_mark_close', 'training_reward_side')
 GLOW_BOX = (360, 140, 1560, 435)
 
 
+def distant_loops(frame):
+    """滚石战后，远处尚无宝箱图标时的白色双环。只返回唯一的方位。"""
+    import cv2
+    import numpy as np
+    gray = cv2.cvtColor(frame[135:660, 250:1670, :3], cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA).astype(np.float32)
+    detail = small - cv2.GaussianBlur(small, (0, 0), 3)
+    t = np.linspace(0, 2*np.pi, 300)
+    curve = np.stack((np.sin(t), .14*np.sin(2*t)), axis=1)
+    found = None
+    for r in (19, 22, 25, 28, 32, 36, 41, 46):
+        # 去掉大范围光晕后，同时匹配横向双环和穿过交点的光柱。
+        shape = np.zeros((2*r+1, 2*r+1), np.float32)
+        cv2.polylines(shape, [np.rint(curve*r+r).astype(np.int32)], True, 1., 1)
+        cv2.line(shape, (r, 0), (r, 2*r), .55, 1)
+        shape = cv2.GaussianBlur(shape, (0, 0), .85)
+        shape -= cv2.GaussianBlur(shape, (0, 0), 3)
+        score = cv2.matchTemplate(detail, shape, cv2.TM_CCOEFF_NORMED)
+        for _ in range(3):
+            _, top, _, (u, v) = cv2.minMaxLoc(score)
+            if top < .39:
+                break
+            cv2.rectangle(score, (u-16, v-16), (u+16, v+16), 0, -1)
+            x, y = (u+r)*2, (v+r)*2
+            core = gray[y-10:y+10, x-10:x+10]
+            beam = gray[y-2*r:y+2*r, x-12:x+13].mean(axis=0)
+            if (core.max() < 238 or core.mean() < 185
+                    or beam[10:15].max() - (beam[:4].mean()+beam[-4:].mean())/2 < 19):
+                continue
+            # 左右两瓣的上下沿都要比各自中间亮，排除灯、星芒和地面反光。
+            d = np.linspace(.52, .85, 16)
+            h = np.rint(.56*r*d*np.sqrt(1-d*d)).astype(int)
+            cols = np.rint(2*r*d).astype(int)
+            if not all(gray[y+dy+np.arange(-2, 3)[:, None], xx].max(axis=0).mean()
+                       > gray[y, xx].mean()+18 for xx in (x-cols, x+cols) for dy in (-h, h)):
+                continue
+            if found and max(abs(found[0]-x), abs(found[1]-y)) > 12:
+                return None
+            found = x, y
+    return (found[0]+250, found[1]+135) if found else None
+
+
 def _outline(image):
     """去掉大片光晕，只留图标轮廓这样的细节。"""
     import cv2
@@ -234,10 +276,14 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         marker = observed('in_frame_glow', glow())
     if not marker:
         return Scene('reward_world')
+    return marker_direction(marker, near_hint if original_world else None)
+
+
+def marker_direction(marker, near_hint=None):
     dx = marker[0]-960
     if abs(dx) <= 180:
         return Scene('reward_walk', reward_marker=marker)
-    if near_hint is not None and original_world and abs(dx) <= 295 and (
+    if near_hint is not None and abs(dx) <= 295 and (
             abs(marker[0]-near_hint[0]) <= 180 and abs(marker[1]-near_hint[1]) <= 140):
         return Scene('reward_adjacent', reward_marker=marker)
     turn = 'right' if dx > 0 else 'left'

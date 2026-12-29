@@ -167,6 +167,14 @@ class Preview(QObject):
             explain_boxes(window)
         except Exception:
             pass  # 框架换了面板结构时保留原来的叫法
+        try:
+            from src import harvest_overlay
+            def open_harvest_map(*args, **kwargs):
+                from src.harvest_map_view import open_map
+                return open_map(*args, **kwargs)
+            harvest_overlay.install(open_harvest_map)
+        except Exception:
+            pass
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
         # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
         if callable(getattr(window, 'add_page', None)):
@@ -186,6 +194,12 @@ class Preview(QObject):
                 add_workshop(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
+        try:
+            from src import appreciation
+            appreciation.install(window)
+        except Exception:  # 原版侧栏变化时仍可使用任务和通知
+            from ok.util.logger import Logger
+            Logger.get_logger(__name__).exception('赞赏入口没有加载')
 
     def _add_axis_page(self, window):
         try:

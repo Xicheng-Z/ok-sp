@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.41 正式版" src="https://img.shields.io/badge/stable-v0.0.41-238636">
+  <img alt="v0.0.42 正式版" src="https://img.shields.io/badge/stable-v0.0.42-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -30,19 +30,19 @@
 
 ## 下载与更新
 
-### OK-SP v0.0.41 正式版
+### OK-SP v0.0.42 正式版
 
-[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.41/ok-sp-win32-Windows-full-v0.0.41.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.41)
+[下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.42/ok-sp-win32-Windows-full-v0.0.42.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.42)
 
-### v0.0.41 网盘下载
+### v0.0.42 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/a72bd60ae7fc) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1O6K2zzE_M__WRVFto-gdsQ) | `6mng` |
-| [迅雷云盘](https://pan.xunlei.com/s/VP9vSi5JQHHYfJvbYsJmyQnSA1?pwd=drjp) | `drjp` |
+| [夸克网盘](https://pan.quark.cn/s/c4b142a03512) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1BEln2cfbqQ2i-bbAILypaA) | `qv9c` |
+| [迅雷云盘](https://pan.xunlei.com/s/VP9zwg5kTtygZGnjyLx7W8U9A1?pwd=zbdy) | `zbdy` |
 
-便携包 SHA-256 为 `210b77ab83900db508be5e811583ffed835f4ac49c57b8cb16fb345dcba1e0a5`。
+便携包 SHA-256 为 `256c6ce2e4f9b6525015de65b07fa6b87a273bc2f6c819c6b74a1bb1da1b7a10`。
 
 ### 启动便携版
 
@@ -76,7 +76,7 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 
 1. 启动 `ok-sp.exe` 即可打开助手。简中 PC 客户端建议使用无黑边的 16:9 窗口，优先 1920×1080。分辨率不对（如 1920×1200）时，点开始后游戏上方会提醒怎么改；「高级」里的 **分辨率不对时自动改** 开着时，助手会直接改成屏幕放得下的标准尺寸（4K、2K、1080p，小屏幕更小）。
 2. 选择「任务 → 一键日常」，在「全部」里勾选本轮要做的项目，切到「已选」核对顺序，再点右上角的「运行」。游戏未打开时，助手会尝试通过官方启动器启动并连接，启动器位于前台时会点击一次「开始游戏」。需要登录或更新时请手动完成。
-3. 运行时不要遮挡游戏窗口或操作键鼠；按 **F10** 可停止当前任务，排在后面的任务一起取消。点一下也算，没有马上停就按住。想在游戏里看进度，可在「高级」打开 **日志小窗** 或按 **F8**；小窗开着时长按 F10 再松开，可以开启最近用过的任务。
+3. 运行时不要遮挡游戏窗口或操作键鼠；**按 F10 停止**，点一下就算，排在后面的任务一起取消；没有马上停就按住。想在游戏里看进度，可在「高级」打开 **日志小窗** 或按 **F8**；小窗开着时**长按 F10 开始**，看到「松开即可开始」再松手，就会运行最近用过的任务。
 
 ![晴空渐变主题下的一键日常任务页，左侧为任务列表，右侧可勾选日常项目](docs/daily-ui.png)
 
@@ -117,6 +117,17 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 问题可以发到 [Issues](https://github.com/Xicheng-Z/ok-sp/issues)。
 
 [开发约定](AGENTS.md) · [测试记录](TEST-RESULT.txt) · [依赖清单](DEPENDENCIES.md)
+
+## 支持作者
+
+侦探，今天的日常就交给我吧！
+
+如果觉得这位小助手还算称职，欢迎请我喝杯咖啡 ☕
+
+<p align="center">
+  <img src="docs/wechat-appreciation.jpg" width="400" alt="ok-sp 作者的微信赞赏码"><br>
+  <sub>微信赞赏码</sub>
+</p>
 
 ## ❤️ 致谢
 

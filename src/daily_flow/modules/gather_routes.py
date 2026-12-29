@@ -4,6 +4,7 @@ import json
 from math import dist, isfinite
 import re
 
+from src.atomic_io import atomic_write_bytes
 from src.daily_flow.modules.street_ui import SPOTS
 
 FILE = 'gather-routes.json'
@@ -101,14 +102,46 @@ class Routes:
 
     def save(self):
         data = dict(版本=1, 位置说明='从落点面向巡逻点，依次为向右、向前的米数', 路线=self.saved, 上次走完=self.last)
-        tmp = self.path.with_suffix('.tmp')
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             if (self.path.read_bytes() if self.path.exists() else None) != self.raw:
                 raise RuntimeError('采集路线文件已变动，已保留原文件')
             raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-            tmp.write_bytes(raw)
-            tmp.replace(self.path)
+            atomic_write_bytes(self.path, raw)
             self.raw = raw
         except OSError as error:
             raise RuntimeError('无法保存采集路线，已保留原文件') from error
+
+
+def import_patrol(source, destination):
+    """合并玩家选中的巡逻路线包，不导入他人的运行记录，不覆盖同名路线。"""
+    if not source.is_file() or source.stat().st_size > 32*1024*1024:
+        raise ValueError('请选用不超过 32 MB 的巡逻点路线文件')
+    incoming = Routes(source)
+    current = Routes(destination)
+    added = []
+    for name, road in incoming.saved.items():
+        if road in current.saved.values():
+            continue
+        label = name
+        n = 2
+        while label in current.all or label in current.last:
+            label = f'{name}（{n}）'
+            n += 1
+        current.saved[label] = road
+        added.append(label)
+    if added:
+        current.save()
+    return added
+
+
+def export_patrol(source, names, destination):
+    if not names:
+        raise ValueError('请先勾选要导出的巡逻点路线')
+    if destination.exists():
+        raise ValueError('请使用新文件名，避免覆盖已有文件')
+    original = Routes(source)
+    if any(name not in original.saved for name in names):
+        raise ValueError('请只勾选已保存的巡逻点路线')
+    package = Routes(destination)
+    package.saved = {name:original.saved[name] for name in names}
+    package.save()

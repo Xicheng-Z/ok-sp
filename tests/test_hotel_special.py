@@ -37,7 +37,12 @@ class HotelSpecialTests(TestCase):
     def test_shop_exit_excludes_dialog_and_ambiguous_price(self):
         crops = {special.ROOM_TITLE: ('补给商店',), special.SHOP_BUY: ('F','购买')}
         self.assertEqual(self.detect(crops), special.SHOP_PAGE)
-        self.assertNotEqual(self.detect({**crops, special.MODAL_TITLE:('购买确认',)}), special.SHOP_PAGE)
+        for shelf_text in (('售罄',), ('已售罄',), ('发烟硫',), ('售罄', '火海流淌'), ('A',)):
+            with self.subTest(shelf=shelf_text):
+                self.assertEqual(self.detect({**crops, special.MODAL_TITLE: shelf_text}), special.SHOP_PAGE)
+        for modal_text in (('购买确认',), ('系统提示',), ('未知弹窗',)):
+            with self.subTest(modal=modal_text):
+                self.assertEqual(self.detect({**crops, special.MODAL_TITLE: modal_text}), '商店有弹窗，未购买或退出')
         self.assertNotEqual(self.detect({**crops, special.SHOP_BUY:('购买','400')}), special.SHOP_PAGE)
         self.assertIn('60/120',self.detect({**crops, special.MODAL_TITLE:('住宿激励',)}))
 

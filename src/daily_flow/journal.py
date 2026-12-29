@@ -15,9 +15,7 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.window_lease import LeaseBusy, acquire_window_lease
 # 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
 from src.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, HOTEL_FREE, LEGACY_ESTATE, VINE_SHOP,
-                                          BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
-                                          LEGACY_LINE as _LEGACY_LINE, LONG_DIGITS as _LONG_DIGITS,
-                                          MAX_OFFSET as _MAX_OFFSET, UNSENT_FIELDS as _UNSENT_FIELDS,
+                                          ID as _ID, UNSENT_FIELDS as _UNSENT_FIELDS,
                                           is_coffee_reward_record, is_vine_shop_record, record_kind,
                                           json_record_fields as _json_record_fields,
                                           legacy_fields as _legacy_fields, valid_time as _valid_time)

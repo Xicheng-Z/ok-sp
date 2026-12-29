@@ -646,6 +646,7 @@ class Gallery:
         footer.addWidget(page.count, 1)
         page.prev = button('soft', '上一页', lambda: page.filter(offset=page.offset-self.size), 'back')
         page.next = button('soft', '下一页', lambda: page.filter(offset=page.offset+self.size), 'next')
+        footer.addWidget(button('soft','采集路线',page.route_library))
         footer.addWidget(page.prev)
         footer.addWidget(page.next)
         outer.addWidget(self.footer)
@@ -780,7 +781,7 @@ class Gallery:
 
     def offline(self):
         self.loaded()
-        self.page.info.setText('暂时连不上工坊，仍可查看已有作品。')
+        self.page.info.setText('连不上工坊，下面只是助手里已有的作品。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
         self.retry.show()
         self.page.content.count = len(self.page.rows)
         self.page.content.place()
@@ -1259,14 +1260,15 @@ class Details(QWidget):
             self.preview_box.addWidget(self.preview_content)
             self.reveal(self.preview_content)
         if saver:
-            self.action.setToolTip('只添加副本，稍后可在打轴里选用')
+            self.action.setToolTip('只添加副本，稍后可在打轴里选用' if (self.item.kind,self.item.schema) in AXES else '保存后请在采集路线中启用')
             self.label, self.run = saver[0], lambda: self.gallery.page.save_data(self.item, saver)
         else:
             self.label, self.run = '已预览', None
         self.busy(False)
 
     def saved(self, go, visit):
-        self.install_notice.hide()
+        if (self.item.kind, self.item.schema) in AXES:
+            self.install_notice.hide()
         self.action.setToolTip('查看刚安装的副本')
         self.label, self.run = go, visit
         self.busy(False)

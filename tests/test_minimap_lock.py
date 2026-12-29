@@ -76,7 +76,7 @@ class PictureTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
-    def test_only_bounty_street_and_gather_use_the_check(self):
+    def test_only_bounty_street_gather_and_harvest_use_the_check(self):
         from tests.test_import_cycles import runtime_imports
 
         root = Path(__file__).resolve().parents[1]
@@ -87,7 +87,7 @@ class EntryTests(unittest.TestCase):
                 if any(name == lock.__name__ or name.startswith(lock.__name__+'.')
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
-        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask'})
+        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'harvest_run'})
 
 
 class SettingsTests(unittest.TestCase):
@@ -344,6 +344,81 @@ class SettingsTests(unittest.TestCase):
                           self.assertRaisesRegex(RuntimeError, '请先开启简化模式')):
                         task.run_flow(self.run.native, self.run.lease, self.run.journal)
                     self.assertEqual(self.actions, [])
+
+    def material_check(self):
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.modules import harvest_run
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        journal = ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt')
+        session = NS(task=self.task, native=self.run.native, lease=self.run.lease,
+                     check=self.check, world=self.run.world)
+        self.enterContext(patch.object(harvest_run, 'ActionJournal', return_value=journal))
+        self.read_material_frame = self.enterContext(patch.object(harvest_run, 'read_frame', side_effect=lambda *a, **kw: self.follow))
+        return harvest_run.Run.prepare_minimap, session, journal
+
+    def test_harvest_lock_changes_only_with_explicit_permission(self):
+        check,session,_ = self.material_check()
+        for config, allowed in (({},False), ({ALLOW:False},False), ({ALLOW:'否'},False), ({ALLOW:True},True)):
+            with self.subTest(config=config):
+                self.page = 'world'
+                self.actions.clear()
+                self.task.config = config
+                with nullcontext() if allowed else self.assertRaisesRegex(RuntimeError, lock.MANUAL):
+                    check(session)
+                changes = [(1829,216),(1628,304)] if allowed else []
+                self.assertEqual(self.actions[3:], ['e', *changes, 'esc', 'esc'])
+                self.assertEqual(self.page,'world')
+
+    def test_harvest_lock_never_changes_combat_mode(self):
+        check,session,_ = self.material_check()
+        for page,point in (('classic',(1630,547)), ('pick_simple',(1630,708))):
+            for allow in (False,True):
+                self.task.config[ALLOW] = allow
+                with self.subTest(page=page,allow=allow), \
+                     patch.object(battle_mode,'classify',return_value=(page,point)), \
+                     self.assertRaisesRegex(RuntimeError,'请先开启简化模式'):
+                    check(session)
+                self.assertEqual(self.actions,[])
+
+    def test_harvest_pending_record_blocks_before_first_frame_without_touching_record(self):
+        from src.daily_flow.journal import PendingOperationError
+        check,session,journal = self.material_check()
+        journal.legacy_path.write_bytes(b'test unknown reward')
+        self.task.config[ALLOW] = True
+        with self.assertRaises(PendingOperationError):
+            check(session)
+        self.read_material_frame.assert_not_called()
+        self.assertEqual(self.actions,[])
+        self.assertEqual(journal.legacy_path.read_bytes(),b'test unknown reward')
+
+    def test_harvest_pending_record_appearing_while_reading_stops_before_settings(self):
+        from src.daily_flow.journal import PendingOperationError
+        check,session,journal = self.material_check()
+
+        def frame(*args, **kwargs):
+            journal.legacy_path.write_bytes(b'test record appeared')
+            return False
+
+        self.read_material_frame.side_effect = frame
+        self.task.config[ALLOW] = True
+        with self.assertRaises(PendingOperationError):
+            check(session)
+        self.read_material_frame.assert_called_once()
+        self.assertEqual(self.actions,[])
+        self.assertEqual(journal.legacy_path.read_bytes(),b'test record appeared')
+
+    def test_harvest_f10_before_frame_and_during_settings_stops(self):
+        check,session,_ = self.material_check()
+        self.task.config[ALLOW] = True
+        with patch.object(session,'check',side_effect=RuntimeError('按下 F10，停止本次前台操作')), \
+             self.assertRaisesRegex(RuntimeError,'F10'):
+            check(session)
+        self.read_material_frame.assert_not_called()
+        self.assertEqual(self.actions,[])
+        self.problem = '按下 F10，停止本次前台操作'
+        with self.assertRaisesRegex(RuntimeError,lock.STOP):
+            check(session)
+        self.assertEqual(self.actions[3:], ['e',(1829,216)])
 
     def daily(self):
         return NS(executor=self.task.executor, config={ALLOW: True}, _started_extras=set(),

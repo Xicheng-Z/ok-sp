@@ -479,8 +479,11 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '在「设置 → 其他 → 小地图锁定」选「锁定玩家视角」，再启动任务'),
     (r'未确认小地图锁定状态，请在「设置 → 其他 → 小地图锁定」核对是否选了「锁定玩家视角」', _U, None,
      '等画面清楚后，确认已选「锁定玩家视角」再启动任务'),
+    (r'视觉目标存在多个匹配', _U, '画面上有两处都像要找的目标，没有点', RETURN_HOME),
+    (r'未认出(?:设置页标题|设置页关闭按钮|战斗页签|操作模式行|操作模式选项)', _U, None,
+     '在设置的战斗页顶部核对操作模式，再回大世界或主菜单启动'),
     (r'未确认简化模式或返回页面，停止操作。.*|操作模式未确认，不继续执行', _U, '未确认战斗的简化模式设置',
-     '停在大世界、主菜单或已开启简化模式的战斗中再启动'),
+     '停在大世界或主菜单再启动'),
     (r'「模式切换」弹窗点了 3 次「取消」还在，没有切换模式，已停止', _O, '「模式切换」弹窗点了 3 次「取消」还在',
      '在游戏里点「取消」关掉它，再启动任务；自动战斗要用简化模式，不要点「确认」'),
     (r'设置页面或按钮已变化，未继续点击', _C, None, ''),
@@ -555,6 +558,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'已读到末房，未核实成功结算或领奖。请检查当前界面', _O, '已到末房，未确认结算画面', '在游戏内核对结算，再决定是否领奖'),
     (r'退出补给商店后未核实房号和选门提示，未重复按 Esc', _O, '已退出补给商店，未确认回到选门画面', ''),
     (r'选牌页没有进展，已停止输入', _O, None, '检查当前选牌页，手动选好后再启动'),
+    (r'事件对白推进后画面未变化，可能选项未识别，请手动处理', _S, None, '查看当前事件选项并手动选择后再启动'),
     (r'未确认旅馆下一步，已停止输入。请检查当前界面', _O, '等待下一步画面超时', ''),
     (r'没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动', _U, '没有认出现在停在哪个画面，去不了旅馆', '回到大世界后再启动'),
     (r'现在这场战斗不在旅馆里，已停止。请回到大世界再启动', _S, '现在这场战斗不在旅馆里', '回到大世界后再启动'),
@@ -621,17 +625,46 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'已录好路线「.+」，.+|走完 \d+ 条路线，.+', Kind.FINISHED, None, ''),
     (r'采集有路段未走完，.+', Kind.PARTIAL, None, '查看跳过的路段，必要时重新录制'),
     (r'小地图定位丢失，已保存前面的路段「.+」', Kind.PARTIAL, None, '可以先走保存下来的这一段'),
-    (r'自动采集只能在前台运行，不支持子会话', _N, None, '切换到前台的截图方式后再启动'),
+    (r'自动采集只能在前台运行，不支持子会话|自动采集只支持前台游戏|材料采集只支持前台游戏窗口'
+     r'|采集开地图只支持前台|后台不能拖动地图|动作回放只支持前台', _N, None,
+     '切换到前台的截图方式后再启动'),
+    (r'F10 已停止自动采集|开地图时检测到用户按键|拖动地图时检测到其他按键，已停止', _T, None, ''),
+    (r'拖动地图时光标偏离或被遮挡，已停止', _S, None,
+     '检查游戏窗口是否被遮挡，确认鼠标位置后再决定是否继续'),
+    (r'采集操作方式无效|请先选择采集材料', _N, None, SETTINGS),
+    (r'请先点「(?:选择JSON路线)」为「[^」\r\n]{1,60}」勾选本地或社区 JSON 路线，再运行', _N,
+     '当前材料未勾选 JSON 路线', '在任务设置的「选择JSON路线」勾选所需路线，再启动'),
+    (r'缺少可用 V3/V4/V5 导航地图，自动规划未启动；可使用已录路线', Kind.NOT_RUN,
+     '缺少导航地图；自动规划未启动', '选用已录路线或使用巡逻点路线'),
+    (r'采集地图资料不可用：[^\r\n]{1,240}。材料采集和录制未启动，仍可使用巡逻点路线'
+     r'|采集地图资料不完整或无法读取，材料采集和录制未启动，仍可使用巡逻点路线', Kind.NOT_RUN,
+     '采集地图资料不可用；材料采集和录制未启动',
+     '请检查本机持有的、版本匹配的地图资料包，或选择巡逻点路线'),
+    (r'缺少可用的传送入口图标模板，未选择该入口', Kind.NOT_RUN, None,
+     '运行 gather-status 核对入口图标；可重新导入自己有权使用的本机资料或选用巡逻点路线'),
+    (r'路线起点不可用，未传送', _N, None, '核对所选路线和地图资料中的传送入口'),
+    (r'请先回到大世界再启动自动采集|无法确认起点，请回到相同传送落点，保持小地图清晰并站定', _U, None,
+     '回到大世界正确的传送落点，保持小地图清晰并站定'),
+    (r'小地图定位中断(?:（[^）\r\n]{1,80}）)?，未覆盖原路线', _U,
+     '小地图定位中断，未覆盖原路线', '核对当前位置与小地图状态，原路线仍保留'),
+    (r'连续动作超时，已停止|移动动作取位过慢，已停止', _O, None,
+     '查看地图定位和画面是否更新，确认当前位置后再决定是否继续'),
+    (r'录制已满一小时，未覆盖原路线', _O, None, '原路线仍保留，需要时分段录制'),
+    (r'无效移动组合', _S, None, '检查路线记录的按键组合，使用支持的采集动作'),
+    (r'路线编号已被占用，未覆盖|请使用新文件名，避免覆盖已有文件', _C, None,
+     '保留已有路线，选择未使用的编号或文件名'),
+    (r'请先勾选要导出的巡逻点路线|请只勾选已保存的巡逻点路线', _N, None, '选择已保存的巡逻点路线后导出'),
+    (r'请选用不超过 32 MB 的巡逻点路线文件', _N, None, '选择有效且不超过 32 MB 的巡逻点路线文件'),
     (r'请先选择录制的起点巡逻点|请先录制或选择已有的采集路线|采集轮数要填正整数', _N, None, '在自动采集的设置里修改后再启动'),
     (r'(?:无法(?:读取|保存)采集路线|采集路线文件(?:损坏|已变动))，已保留原文件', _S, None, '请检查配置目录里的 gather-routes.json'),
     (r'地图上点不开采集路线的巡逻点|传送后没有认出落点和巡逻点方向|采集路线走不通或定位丢失，已停下'
      r'|没有录到可走的路段，未保存路线', _U, None, RETURN_HOME),
     # 抽卡总结
     *((re.escape(what), _S, None, todo) for what, todo in GACHA_PROBLEMS.values()),
-    (r'抽卡记录导入完成，新增 \d+ 条', Kind.FINISHED, None, ''),
+    (r'抽卡记录导入完成，新增 \d+ 条(?:，列表里没有(?:(?:「.{4}」)+|\d+)，已跳过)?', Kind.FINISHED, None, ''),
     (r'没有认出大世界、主菜单或破幕页，没有读抽卡记录', _U, '没有认出大世界、主菜单或破幕页', IMPORT_AGAIN),
     (r'主菜单里没找到「破幕」|破幕页上没找到「破幕记录」图标|破幕记录里没有(?:读出 UID|认出正在看的卡池)', _U, None, IMPORT_AGAIN),
-    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
+    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有关上卡池列表|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
     (r'破幕记录中途关掉了', _S, None, IMPORT_AGAIN),
     (r'游戏一直提示「网络繁忙」：.+', _S, None, '过几分钟再点「一键导入」'),
     (r'有卡池没有读出来：(?:「.{1,8}」（.{1,8}）第 1 页(?:没有显示出来)；?)+', Kind.PARTIAL, None,
@@ -652,7 +685,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None,
      '奖励自己在游戏里领；想自动领奖和连打，打开「允许消耗精力领奖」，从大世界启动'),
     (TODO_LOCKED, Kind.NOT_RUN, None, '解锁后再运行'),
-    (r'看到了入口，没看到开启历练，停止移动', _U, None, ''),
+    (r'入口反复丢失，停止移动', _U, None, ''),
+    (r'(?:看到了入口|已落地)，没看到开启历练，停止移动(?:（[\u4e00-\u9fff，「」\d%]{1,32}）)?', _U, None, ''),
     (r'传送后[^（）]{1,24}开启提示（[\u4e00-\u9fff，「」\d%]{1,32}）', _O, None, ''),
     (r'未确认所选历练支持直接快速移动，未执行跑图或追踪（[\u4e00-\u9fff，「」\d%]{1,32}）', _U, None, '在游戏内确认该副本能否直接前往'),
     (r'(?:未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮'
@@ -784,6 +818,24 @@ _TAILS = re.compile(r'(?:，(?:本项已停止|已回主界面，可继续下一
 _STAGE = re.compile(r'(?P<step>[\u4e00-\u9fff]{1,8})阶段停止：')
 _MODE = re.compile(r'操作模式检查失败：(?P<rest>.+)', re.S)
 _ROUND = re.compile(r'第 \d+/\d+ 轮中止：')
+# 只在补满结论中解释这些短句，避免改变其他任务的建议。
+_TOPUP_REASONS = tuple((re.compile(pattern), kind, reason, action) for pattern, kind, reason, action in (
+    (r'没有找到狼人', Kind.PARTIAL, None, '可稍后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'空闲行程不够', Kind.PARTIAL, None, '等空闲行程恢复后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'任务列表没读清', _U, None, '在游戏内打开城中漫游核对任务列表，需要时手动完成任务补足足迹'),
+    (r'没有允许的补法', Kind.PARTIAL, None, '在「足迹自动补满」里开启其他补法，或手动完成任务补足足迹'),
+    (r'足迹或任务进度没有变化', _S, None, '在游戏内打开城中漫游查看任务进度，需要时手动领取或补足'),
+    (r'足迹总数未读清', _U, None, '在游戏内打开城中漫游核对当前足迹，需要时手动领取或补足'),
+    (r'未选好历练目标|历练倍率无效', _N, None, SETTINGS),
+    (r'未打开「允许消耗精力领奖」', _N, None, '到「自动历练」的设置里打开「允许消耗精力领奖」，再启动'),
+    (r'历练精力预算不够', _N, None, MORE_BUDGET),
+    (r'扣除后低于预留精力', _N, None, LESS_RESERVE),
+    (r'有结果待核验，没有补|足迹有待核验记录|足迹本轮结果未确认，没有补|历练本轮结果未确认，不再补做', _N, None, PENDING_ACTION),
+    (r'没有找到这个任务|任务未完成|本轮已停止|历练已停止|未开始历练', _S, None, ''),
+))
+_TOPUP = re.compile(r'还差 (?P<gap>\d+) 足迹，(?P<what>刷狼人|打旅馆|速清空闲行程|补做历练|足迹补满)没做成：(?P<rest>.+)', re.S)
+_TOPUP_TAIL = re.compile(r'；(?:[^；]*，)?初始 \d+，足迹 \d+.*$', re.S)
+_KIND_PREFIX = re.compile(r'(?:' + '|'.join(re.escape(kind.value) for kind in Kind) + r')：')
 EXCEPTION = re.compile(r'^\s*(?P<name>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s(?P<text>.*)$', re.S)
 _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
@@ -799,8 +851,8 @@ _TYPES = {
 }
 
 
-def _match(text) -> Cause | None:
-    for pattern, kind, reason, action in KNOWN:
+def _match(text, patterns=KNOWN) -> Cause | None:
+    for pattern, kind, reason, action in patterns:
         found = pattern.fullmatch(text)
         if found is None:
             continue
@@ -811,6 +863,27 @@ def _match(text) -> Cause | None:
         return Cause(kind, (reason or text).format(**groups) if reason else text, groups.get('step', ''), action,
                      counts.format(**groups) if counts else '')
     return None
+
+
+def _topup_cause(text) -> Cause | None:
+    if not text.startswith('还差 '):
+        return None
+    body = _TOPUP_TAIL.sub('', text)
+    found = _TOPUP.fullmatch(body)
+    if found is None:
+        return None
+    gap, what, rest = found['gap'], found['what'], _TAILS.sub('', found['rest'].strip())
+    inner = _match(rest, _TOPUP_REASONS) or known_cause(rest)
+    if inner is None:
+        bare = _KIND_PREFIX.sub('', rest, count=1)
+        if bare != rest:
+            inner = _match(bare, _TOPUP_REASONS) or known_cause(bare)
+            rest = bare
+    if inner is not None:
+        return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{inner.reason}', '',
+                     inner.action or _ACTIONS[inner.kind], inner.retries)
+    return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{safe_note(rest.partition("；")[0])}', '',
+                 _ACTIONS[Kind.STOPPED])
 
 
 def known_cause(text) -> Cause | None:
@@ -829,12 +902,15 @@ def known_cause(text) -> Cause | None:
     if mode:
         found = known_cause(mode['rest'])
         return found and Cause(found.kind, found.reason, '检查操作模式', found.action, found.retries)
+    topup = _topup_cause(text)
+    if topup:
+        return topup
     whole = _match(text)
     if whole:
         return whole
     for part in re.split(r'[；;\n]+', text):
         part = _TAILS.sub('', part.strip()).removeprefix('初始化停止：')
-        found = (_match(part) or type_cause(part)) if part else None
+        found = (_topup_cause(part) or _match(part) or type_cause(part)) if part else None
         if found:
             return found
     return None

@@ -1,6 +1,6 @@
 """侦探行令入口和各阶段的停止说明。"""
 from src.daily_flow.modules.detective_reader import (
-    NEEDS, WEEKLY_TIP, marker, read_pass, weekly_refused, _xp_increased, verified,
+    NEEDS, marker, read_pass, weekly_refused, verified,
 )
 from src.daily_flow.modules.reward_types import (
     Snapshot, Target, HOME, MENU, OVERLAY, ESC, TRACK, TASKS, FlowError, PRESEND_REJECTED,
@@ -8,7 +8,7 @@ from src.daily_flow.modules.reward_types import (
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 from src.daily_flow.modules.free_rewards import FreeReward
-from src.daily_flow.modules.pass_xp import WEEKLY_LIMIT, read_pass_xp
+from src.daily_flow.modules.pass_xp import WEEKLY_LIMIT
 
 PAGE_LABELS = {HOME: '主界面', MENU: '主菜单', TRACK: '行录页', TASKS: '纪事页', OVERLAY: '奖励弹层'}
 TABS = {'pass_tasks_tab': TASKS, 'pass_track_tab': TRACK}

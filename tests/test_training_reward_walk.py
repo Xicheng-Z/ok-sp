@@ -14,6 +14,75 @@ from tests.training_walk_sim import RewardWorld
 
 
 class RewardWalkTest(unittest.TestCase):
+    def test_short_icon_flash_cannot_reauthorize_loops_or_extend_lost_timeout(self):
+        loops = tr.Scene('reward_walk', reward_marker=(960, 495), reward_loops=True)
+        icon = tr.Scene('reward_walk', reward_marker=(960, 325), reward_distance=14)
+        for measured in (True, False):
+            for lost in (loops, tr.Scene()):
+                with self.subTest(measured=measured, lost=lost.page):
+                    world = RewardWorld(0, 2560)
+                    if not measured:
+                        world.measure = lambda guard: False
+                    icons = iter([icon]*3 + [tr.Scene('reward_prompt')] + [icon]*3)
+                    with patch.object(world, 'marker', lambda: next(icons, lost) if world.calls else loops):
+                        world.run()
+                    self.assertIn('未重获', world.reason)
+                    self.assertLess(world.seconds, 12)
+                    self.assertEqual(world.calls, [('w', .12)])
+                    self.assertFalse(world.down)
+
+    def test_loops_to_chest_needs_four_new_frames_even_across_a_gap(self):
+        class Switch(RewardWorld):
+            icons = 0
+
+            def marker(self):
+                view = super().marker()
+                if not self.calls:
+                    x, y = view.reward_marker
+                    return tr.replace(view, reward_marker=(x, y+offset), reward_distance=None, reward_loops=True)
+                if len(self.calls) == 1:
+                    if self.icons < 0:
+                        self.icons = 0
+                        return tr.Scene()
+                    self.icons += 1
+                    if alternating:
+                        y = 160 if (self.icons-1)//2 % 2 else 330
+                        return tr.replace(view, reward_marker=(960, y))
+                return view
+
+        for measured in (True, False):
+            for offset, gap, alternating in ((170, False, False), (170, True, False),
+                                             (15, False, False), (170, True, True)):
+                with self.subTest(measured=measured, offset=offset, gap=gap, alternating=alternating):
+                    world = Switch(0, 2560)
+                    world.c.side = 0
+                    world.icons = -1 if gap else 0
+                    if not measured:
+                        world.measure = lambda guard: False
+                    world.run()
+                    if alternating:
+                        self.assertIn('旁边多了一个领奖标记', world.reason)
+                        self.assertEqual(world.calls, [('w', .12)])
+                    else:
+                        self.reached(world)
+                        self.assertGreaterEqual(world.icons, 4)
+
+    def test_distant_loops_hand_off_to_normal_marker_before_interaction(self):
+        class Distant(RewardWorld):
+            def marker(self):
+                view = super().marker()
+                if self.distance() > 14.6:
+                    x, y = view.reward_marker
+                    return tr.replace(view, reward_marker=(x, y+63), reward_distance=None, reward_loops=True)
+                return view
+
+        world = Distant(0, 2560).run()
+        self.reached(world)
+        self.assertIn('远处双环', str(world.notes))
+        steps = [v for k, v in world.calls if k == 'w']
+        self.assertEqual(steps[0], .12)
+        self.assertGreater(max(steps), 1.)
+
     def reached(self, world):
         self.assertFalse(world.reason, world.calls)
         self.assertFalse(world.down)
@@ -90,6 +159,72 @@ class RewardWalkTest(unittest.TestCase):
             world.run()
         self.assertTrue(world.reason)
         self.assertEqual([k for k, _ in world.calls], ['转向']*3)
+
+    def test_near_reward_behind_moves_out_along_upper_arc_before_returning(self):
+        from tests.test_turn_rate import view
+
+        class Near(RewardWorld):
+            def marker(self):
+                return tr.replace(super().marker(), picture=view(self.yaw-self.c.yaw/2))
+
+        for angle, distance in ((149, 2.1), (-179, 3.)):
+            with self.subTest(angle=angle):
+                world = Near(angle, 2560)
+                world.target = (0, distance)
+                keys = self.reached(world.run())
+                self.assertIn('沿上弧外移', str(world.notes))
+                self.assertEqual(keys[:3], ['转向']*3)
+                self.assertAlmostEqual(world.calls[2][1]*world.rate, 30 if angle > 0 else -30, delta=1.)
+                self.assertLessEqual(keys.count('转向'), 12)
+
+    def test_upper_arc_return_smaller_than_two_degrees_is_progress(self):
+        from math import sqrt
+        from src.daily_flow.modules.marker_vision import RING
+
+        # 前三点只有日志偏角，按上弧投影模拟。后四点是停机位置及三次实机转向的读数。
+        cx, cy, rx, ry = RING
+        points = [(x, round(cy-ry*sqrt(.99**2-((x-cx)/rx)**2))) for x in (1282, 1415, 1457)]
+        points += [(1420, 256), (1376, 239), (1313, 221), (1228, 201)]
+        world = RewardWorld(150, 1920)
+
+        def marker():
+            i = len(world.calls)
+            if i >= len(points):
+                return tr.Scene()
+            return tr.Scene('reward_right_far' if i < 6 else 'reward_right_small',
+                            reward_marker=points[i], picture=world.yaw)
+
+        with patch.object(world, 'marker', marker), \
+                patch.object(turn_rate, 'turned', lambda a, b: b-a), \
+                patch('src.daily_flow.modules.training_reward_walk.Stillness', return_value=lambda f: False):
+            world.run()
+        self.assertIn('未重获', world.reason)
+        self.assertEqual([k for k, _ in world.calls], ['转向']*len(points))
+
+    def test_upper_arc_needs_measured_turn_and_fresh_markers(self):
+        # 本轮起点和偏角换算的横坐标。转向后丢标时，只能原地等到超时。
+        for case in ('上弧', '未量到转角', '抖动', '画内', '双环', '弱匹配', '带距离'):
+            with self.subTest(case=case):
+                world = RewardWorld(149, 1920)
+
+                def marker():
+                    i = len(world.calls)
+                    if i >= 3:
+                        return tr.Scene()
+                    x, y = [(1060, 180), (1087, 181), (1114, 184)][i]
+                    if case == '抖动':
+                        x, y = 1060+i, 180
+                    return tr.Scene('reward_walk', reward_marker=(x, 320 if case == '画内' else y),
+                                    reward_loops=case == '双环', reward_recovered=case == '弱匹配',
+                                    reward_distance=10 if case == '带距离' else None, picture=world.yaw)
+
+                with patch.object(world, 'marker', marker), \
+                        patch.object(turn_rate, 'turned', lambda a, b: None if case == '未量到转角' else b-a), \
+                        patch('src.daily_flow.modules.training_reward_walk.Stillness', return_value=lambda f: False):
+                    world.run()
+                self.assertIn('未重获', world.reason)
+                self.assertEqual([k for k, _ in world.calls], ['转向']*3)
+                self.assertEqual('沿上弧外移' in str(world.notes), case == '上弧')
 
     def test_release_on_first_prompt_or_lost_marker_and_reject_replacement(self):
         for first in ('reward_prompt', 'unknown', 'reward_world'):

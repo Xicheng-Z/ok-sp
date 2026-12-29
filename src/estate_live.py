@@ -1192,6 +1192,70 @@ class LiveInput(PynputInteraction):
                 self._post.post(win32con.WM_ACTIVATEAPP, 0, app_thread, hwnd=self.target)
 
     @one_action
+    def open_harvest_map(self, guard, check):
+        """默认键位 M。只在确认大世界时短按一次，持键时不等待画面。"""
+        from src.daily_flow.key_runtime import hold_keys
+        if self.is_background or getattr(self, 'is_child_session', False):
+            raise RuntimeError('采集开地图只支持前台')
+        self.point = None
+        self.check()
+        self._wait_keys_clear(check)
+        guard()
+        self.check()
+        if self._any_input_held() or win32api.GetAsyncKeyState(ord('M')) & 0x8000:
+            raise hard_stop('开地图时检测到用户按键')
+        hold_keys(self._key_controller, ('m',), .07, check)
+
+    @one_action
+    def drag_map(self, start, end, guard, check):
+        """前台拖图。按下前复核地图，按住时只做非阻塞检查，失焦也必须松开。"""
+        from ok.device.interaction_methods.drag import perform_drag
+        from pynput import mouse
+
+        if self.is_background:
+            raise RuntimeError('后台不能拖动地图')
+        first, last = client_point(start, self.size), client_point(end, self.size)
+        controller = mouse.Controller()
+        pressed = False
+        self.point = None
+
+        def verify():
+            check()
+            self.check()
+            if self._any_input_held(ours=1 if pressed else None):
+                raise hard_stop('拖动地图时检测到其他按键，已停止')
+            if self.point is not None and not self._cursor_near(self._target_screen(self.point), self._cursor_tol()):
+                raise hard_stop('拖动地图时光标偏离或被遮挡，已停止')
+
+        def move(x, y):
+            verify()
+            controller.position = self._target_screen((x, y))
+            self.point = (x, y)
+
+        def down(x, y):
+            nonlocal pressed
+            verify()
+            guard()
+            verify()
+            pressed = True
+            controller.press(mouse.Button.left)
+
+        def up(*_):
+            nonlocal pressed
+            if pressed:
+                controller.release(mouse.Button.left)
+                pressed = False
+
+        verify()
+        guard()
+        try:
+            perform_drag(*first, *last, .6, down=down, up=up, move_held=move, settle_time=.3, sleep=time.sleep)
+            verify()
+        finally:
+            self.point = None
+            up()  # OK 在 down 返回后才进入释放保护，press 自身抛错也要清理。
+
+    @one_action
     def training_turn(self, direction, guard, *, divisor=1):
         step = training_units(direction)
         if step is None or divisor not in (1, 2, 4, 8, 16) or not supported_size(self.size):
@@ -1603,6 +1667,51 @@ class LiveInput(PynputInteraction):
         activity_tap_during_hold(self._key_controller, key, guard, down_time=down_time,
                                  before_press=before_press)
 
+    @staticmethod
+    def _check_run_keys():
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
+            raise RuntimeError('检测到手动按键，停止活动输入')
+
+    @one_action
+    def run_route_action(self, direction, extra, guard, next_keys):
+        """定位跟随期间维持按键组合。只允许前台移动、空格与 Shift。"""
+        from contextlib import ExitStack
+        if self.is_background or getattr(self,'is_child_session',False):
+            raise RuntimeError('动作回放只支持前台')
+        guard()
+        self._wait_keys_clear(guard)
+        LiveInput._check_run_keys()
+        current = (direction,extra)
+        until = time.monotonic()+11
+        held = {}
+        with ExitStack() as cleanup:
+            while current:
+                guard()
+                if time.monotonic() >= until:
+                    raise RuntimeError('连续动作超时，已停止')
+                step,modifiers = current
+                # 终点只有录制的空格/Shift 可以原地执行；不补方向键。
+                if (step not in ('','w','a','s','d','wa','wd') or (step == '' and not modifiers)
+                        or modifiers not in ((),('space',),('shift',),('shift','space'))):
+                    raise RuntimeError('无效移动组合')
+                wanted = tuple(step)+modifiers
+                for key in list(held):
+                    if key not in wanted:
+                        held.pop(key).close()
+                for key in wanted:
+                    if key in held:
+                        continue
+                    guard()
+                    controller,code = self._key_controller(key)
+                    held[key] = cleanup.enter_context(ExitStack())
+                    held[key].callback(controller.release,code)
+                    controller.press(code)
+                time.sleep(.008)
+                before = time.monotonic()
+                current = next_keys(step)
+                if time.monotonic()-before > .6:
+                    raise RuntimeError('移动动作取位过慢，已停止')
+
     @one_action
     def run(self, keys, seconds, guard, release_when):
         """按住方向键跑到 release_when 成立或时间到；横着、斜着跑都不带动镜头。"""
@@ -1610,8 +1719,7 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self._wait_keys_clear(guard)
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+        LiveInput._check_run_keys()
         from src.daily_flow.key_runtime import hold_keys
         hold_keys(self._key_controller, keys, seconds, guard, release_when)
 

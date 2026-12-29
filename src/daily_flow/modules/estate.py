@@ -41,8 +41,9 @@ def _read_estate(task, frame, threshold):
 def income_effect(task, journal, frame, view):
     def pair(numbers):
         return '/'.join(map(str, numbers))
+    stage = '未知' if view.stage is None else view.stage
     return free_claim.describe(task, journal, frame,
-                               f'地产阶段 {view.stage}，收益 {pair(view.amount)}，每分钟 {pair(view.rate)}，余额 {pair(view.balance)}')
+                               f'地产阶段 {stage}，收益 {pair(view.amount)}，每分钟 {pair(view.rate)}，余额 {pair(view.balance)}')
 
 
 class IncomeReview(EstateRun):

@@ -354,12 +354,21 @@ class DispatchTests(Fakes):
         self.assertEqual(self.info['协助派遣'], '派人去了滨河公园；「仲夏夜宴会厅」没有站满人，没有派出')
 
     def test_a_state_that_is_not_known_is_left_alone(self):
-        for button, timed in (('领取', False), ('', False), ('协助', True), ('召回', False)):  # 别的字、没读到字、前后矛盾
+        for button, timed in (('领取', False), ('', False), ('协助', True), ('召回', False),
+                              ('￥协助', False), ('协助$', False)):  # 别的字、没读到字、前后矛盾、价格符号
             with self.subTest(button, timed=timed):
                 game = Game(button, '协助', total=3)
                 game.rows[0].timed = timed
                 self.check(self.play(game), ModuleStatus.PARTIAL,
                            f'{NONE}；协助派遣：派人去了仲夏夜宴会厅；「滨河公园」的状态没认出来，没有动', 1, 1)
+
+    def test_currency_symbol_row_buttons_never_open_pick_page(self):
+        for button in ('￥协助', '协助$'):
+            with self.subTest(button=button):
+                game = Game(button, '召回')
+                self.check(self.play(game), ModuleStatus.PARTIAL,
+                           f'{NONE}；协助派遣：没有空着的地产；「滨河公园」的状态没认出来，没有动', 0, 0)
+                self.assertNotIn('open', game.clicks)
 
     def test_nothing_is_sent_when_it_could_cost_something(self):
         for price in (('50', 1560, 900), ('消耗', 1500, 989)):      # 按钮上方，或就在按钮上
@@ -464,6 +473,17 @@ class ClaimTests(Fakes):
                 self.assertEqual(self.info, {'协助领取': claimed, '协助派遣': '没有空着的协助位'})
                 self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again', 'icon'])
                 self.assertEqual(([row.team for row in game.rows], game.sent), (teams, []))
+
+    def test_single_character_assist_claims_and_repeats_without_uncertain_lock(self):
+        for bg in (46, (40, 55, 70)):
+            with self.subTest(bg=bg):
+                game = Game('召回', '召回', done=(0,))
+                game.blank = np.full((1080, 1920, 3), bg, np.uint8)
+                game.rows[0].team = [50]
+                claimed = '已领取滨河公园，原来的人接着去了'
+                self.check(self.play(game), ModuleStatus.COMPLETED, f'协助领取：{claimed}；{NO_PLACE}', 2, 2)
+                self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again', 'icon'])
+                self.assertEqual(game.rows[0].team, [50])
 
     def test_repeat_can_land_directly_on_a_full_overview(self):
         game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview')
@@ -1030,6 +1050,91 @@ class ReadingTests(unittest.TestCase):
         self.assertFalse(ui.alike(one, ui._cut(frame, 300, 100)))
         for pair in ((100, 200), (200, 100), (200, 200)):   # 200 那里没有人
             self.assertFalse(ui.alike(*(ui._cut(frame, x, 100) for x in pair)))
+
+    def test_nfkc_two_digit_counts_optional_colon_and_guards(self):
+        for words, state in (
+            ((('１／２', 1826, 207),), ui.FREE),
+            ((('10/12', 1826, 207),), ui.FREE),
+            ((('１０／１２', 1826, 207),), ui.FREE),
+            ((('10/10', 1826, 207),), ui.FULL),
+            ((('0/10', 1826, 207),), ui.FREE),
+            ((('0/0', 1826, 207),), ui.UNKNOWN),
+            ((('100/200', 1826, 207),), ui.UNKNOWN),
+            ((('12/10', 1826, 207),), ui.UNKNOWN),
+        ):
+            with self.subTest(badge=words):
+                self.assertEqual(self.read(ui.entrance, *words), state)
+        for limit_words, expected in (
+            ((('协助上限：10/12', 1740, 150),), ui.Count(10, 12)),
+            ((('已达到协助上限：１０／１０', 1740, 150),), ui.Count(10, 10)),
+            ((('协助上限10/12', 1740, 150),), ui.Count(10, 12)),
+            ((('10/12', 1820, 150), ('协助上限：', 1680, 150)), ui.Count(10, 12)),
+            ((('协助上限:0/0', 1740, 150),), None),
+            ((('协助上限:12/10', 1740, 150),), None),
+            ((('协助上限:100/10', 1740, 150),), None),
+            ((('协助上限:1/2消耗50', 1740, 150),), None),
+        ):
+            with self.subTest(limit=limit_words):
+                view = self.read(ui.overview, ('协助总览', 158, 78), *limit_words, ('滨河公园', 388, 232), ('协助', 1697, 320))
+                self.assertEqual(view and view.count, expected)
+
+    def test_page_split_reversed_icon_and_overview_row_redlines(self):
+        for words, expected in (
+            ((('协助', 130, 78), ('总览', 180, 78)), ui.OVERVIEW),
+            ((('总览', 180, 78), ('协助', 130, 78)), ui.OVERVIEW),
+            ((('|协助总览', 158, 78),), ui.OVERVIEW),
+            ((('协助', 920, 242), ('报告', 980, 242)), ui.REPORT),
+            ((('◎协助报告', 958, 242),), ui.REPORT),
+            ((('协助总览说明', 158, 78),), None),
+            ((('协助报告', 920, 242), ('详情', 1010, 242)), None),
+        ):
+            with self.subTest(page=words):
+                self.assertEqual(self.read(ui.page, *words), expected)
+        base = (('协助总览', 158, 78), ('协助上限:1/2', 1740, 150), ('滨河公园', 388, 248))
+        # 全角/带图标计时 + 16px 行漂移容差 + 按钮已知竖线噪点
+        ok_row = self.read(ui.overview, *base, ('|召回', 1697, 336), ('⏰０３：５９：５９', 1698, 272)).rows[0]
+        self.assertEqual(ok_row.state, ui.RUNNING)
+        for bar_btn in ('|协助', '丨协助', '｜协助'):
+            self.assertEqual(self.read(ui.overview, *base, (bar_btn, 1697, 320)).rows[0].state, ui.FREE)
+        for bad_time in ('11:99:99', '123:00:00'):
+            row = self.read(ui.overview, *base, ('召回', 1697, 320), (bad_time, 1698, 256)).rows[0]
+            self.assertEqual(row.state, ui.UNKNOWN)
+        for bad_btn in ('取消协助', '付费协助', '协助中', '50协助', '领取', '￥协助', '¥协助', '协助$', '$协助', '€协助'):
+            row = self.read(ui.overview, *base, (bad_btn, 1697, 320)).rows[0]
+            self.assertEqual(row.state, ui.UNKNOWN)
+        for bad_start in ('￥开始协助', '开始协助$'):
+            self.assertIsNone(self.read(ui.team, ('角色列表', 152, 58), (bad_start, 1623, 989)))
+        # 消费红线：支持拆框但不放松价格文字
+        self.assertTrue(self.read(ui.again, ('一键', 1180, 992), ('协助', 1240, 992)))
+        self.assertFalse(self.read(ui.again, ('50一键协助', 1214, 992)))
+        self.assertTrue(self.read(ui.free_of_charge, ('开始', 1580, 989), ('协助', 1660, 989)))
+        self.assertFalse(self.read(ui.free_of_charge, ('消耗开始协助', 1623, 989)))
+        self.assertFalse(self.read(ui.free_of_charge, ('开始协助', 1623, 989), ('50', 1560, 900)))
+
+    def test_report_single_portrait_zero_char_guard_formatted_numbers_and_bgra(self):
+        title, name = ('协助报告', 958, 242), ('滨河公园', 601, 307)
+        # 1) 单人协助（左槽或右槽仅 1 个头像）可识别，且 4 通道 BGRA 不崩溃
+        for slot_x in (1089, 1209):
+            with self.subTest(slot_x=slot_x):
+                frame = np.full((1080, 1920, 4), 20, np.uint8)
+                frame[290:325, 557:690, :3] = 255
+                frame[351-38:351+38, slot_x-38:slot_x+38, :3] = picture(slot_x)
+                rows = self.read(ui.report, title, name, ('2,000', 663, 330), ('x2000', 663, 330),
+                                 ('×2000', 663, 330), ('２，０００', 663, 330), frame=frame)
+                self.assertEqual(([r.name for r in rows], len(rows[0].faces)), (['滨河公园'], 1))
+        # 2) 0 人纯色亮底（含彩色纯色底）不能误判为有头像；总览彩色空槽无头像；空队 same_team((), ()) 为 False
+        for blank_color in (200, (180, 200, 220)):
+            bright_blank = np.full((1080, 1920, 3), blank_color, np.uint8)
+            self.assertEqual(self.read(ui.report, title, name, frame=bright_blank), ())
+        colored_empty = np.full((1080, 1920, 3), (40, 55, 70), np.uint8)
+        ov = self.read(ui.overview, ('协助总览', 158, 78), ('协助上限:1/2', 1740, 150),
+                       ('滨河公园', 388, 232), ('召回', 1697, 320), ('11:59:59', 1698, 256), frame=colored_empty)
+        self.assertEqual(ov.rows[0].faces, ())
+        self.assertFalse(ui.same_team((), ()))
+        # 3) 单人队与双人队不能混配
+        cut = lambda seed: picture(seed)[20:56, 20:56]
+        self.assertFalse(ui.same_team((cut(1),), (cut(1), cut(2))))
+        self.assertFalse(ui.same_team((cut(1), cut(2)), (cut(1),)))
 
 
 if __name__ == '__main__':

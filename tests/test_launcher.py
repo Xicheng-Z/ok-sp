@@ -600,6 +600,16 @@ class GlobalLauncherTests(unittest.TestCase):
         self.assertEqual(harness.driver.click_client.call_args.args[1], (960, 762))
         self.assertEqual(harness.pages[-2:], ["reward_home", "reward_home"])
 
+    def test_global_existing_window_rechecks_after_first_frame_missed_title(self):
+        harness = TitleHarness(already_running=True, age=180)
+        harness.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
+        title = ("other", self.title + [self.box("CLICK TO START", 744, 742, 432, 40)])
+        with patch("src.title_readonly.title_screen", side_effect=chain([("other", ())], repeat(title))):
+            self.assertIsNone(harness.run())
+        self.assertEqual(len(harness.clicks), 1)
+        self.assertGreaterEqual(harness.clicks[0], 3.5)
+        self.assertEqual(harness.pages[-2:], ["reward_home", "reward_home"])
+
     def test_global_title_without_prompt_requires_one_server_and_no_dialog(self):
         self.title[1].name = "其他区服"
         self.assertEqual(launcher._global_title_point(self.title), (960, 660))

@@ -25,6 +25,9 @@ class TapTests(unittest.TestCase):
         self.executor.current_task = self.task
         self.executor.onetime_tasks, self.executor.onetime_task_queue = [self.task], []
         self.executor.paused = False
+        # 离屏环境的 win32con 可能只提供空替身，与下面模拟的虚拟键码保持一致。
+        self.enterContext(patch.multiple('win32con', VK_SHIFT=16, VK_CONTROL=17, VK_MENU=18,
+                                         VK_LWIN=91, VK_RWIN=92))
         self.keys = set()
         self.hotkeys = overlay_keys.Hotkeys(lambda: None, lambda: False)
         self.enterContext(patch('ok.og.executor', self.executor))
@@ -50,6 +53,13 @@ class TapTests(unittest.TestCase):
         self.poll(overlay_keys.F10)
         self.poll(overlay_keys.F10)
         self.poll()
+
+    def test_feedback_waits_for_task_exit(self):
+        self.tap()
+        self.assertIsNone(self.hotkeys.stop_feedback[1])
+        self.executor.current_task = None
+        self.poll()
+        self.assertIsNotNone(self.hotkeys.stop_feedback[1])
 
     def test_released_f10_stops_the_next_key_check(self):
         from src.daily_flow.key_runtime import check_key_runtime
@@ -161,11 +171,32 @@ class TapTests(unittest.TestCase):
         """助手冲刺、闪避时自己按着 Shift。这时短按、按住都要停。"""
         self.poll(overlay_keys.F10, 16)
         self.poll(16)
+        self.assertIsNone(self.hotkeys.stop_feedback[1])
         with self.assertRaisesRegex(RuntimeError, STOP):
             self.game.native.check()
         self.keys = {overlay_keys.F10, 16}
         with self.assertRaisesRegex(RuntimeError, STOP):
             live.window_ready()
+
+    def test_shift_stop_pauses_assist_restored_on_route_exit(self):
+        # 录制和回放期间地图快速传送暂时不可见，任务退出时恢复原开关。
+        travel = NS(live_assist=True, enabled=False)
+        self.executor.trigger_tasks = [travel]
+
+        def pause():
+            self.executor.paused = True
+
+        self.executor.pause = pause
+        self.poll(overlay_keys.F10, 16)
+        self.poll(16)
+        self.assertFalse(self.executor.paused)
+        travel.enabled = True
+        self.executor.current_task = None
+        self.poll()
+        self.assertTrue(self.executor.paused)
+        self.assertTrue(travel.enabled)
+        self.poll()
+        self.assertIsNotNone(self.hotkeys.stop_feedback[1])
 
     def test_holding_without_poll(self):
         self.keys.add(overlay_keys.F10)

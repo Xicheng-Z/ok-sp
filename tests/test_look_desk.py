@@ -252,6 +252,187 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    # 提示条单独读取系统动画开关，确保点击时它还在收起。
+    @patch('src.look.popups.animations', lambda: True)
+    def test_idle_settings_clear_daily_buttons_in_window_buffer(self):
+        from PySide6.QtCore import QEvent, QPoint, QRect, QRectF
+        from PySide6.QtWidgets import QStackedWidget
+        from ok.ui.qt.common.config import cfg
+        from ok.ui.qt.kit import theme
+        from ok.ui.qt.kit.feedback import show_toast, toast_host
+        from src.look import glass, style
+        from src.tasks.ActivityTask import CoffeeIdleTask
+
+        self.enterContext(patch.object(cfg, 'save'))
+        self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
+        self.enterContext(patch.dict(glass.state, saved=None))
+        self.addCleanup(theme.set_theme, theme.mode)
+        d, win = self.desk, self.win
+        win.stack = QStackedWidget(win)
+        win.stack.hide()
+        toast_host(win).top_margin = 56
+        self.pick(self.hotel)
+        clock.settle()
+        idle = CoffeeIdleTask(executor=self.daily.executor, app=None)
+        idle.load_config()
+        idle._enabled = False
+        self.daily.executor.onetime_tasks.append(idle)
+        d.rebuild()
+        self.pick(self.daily)
+        clock.settle()
+        tile = next(t for t in d.board.tiles if t.task is idle)
+        buttons = d.resume_preview, d.presets, d.schedule, d.reset
+
+        def pixels():
+            self.app.processEvents()
+            # QWidget.grab 会重画，读不到窗口里上一次留下的像素。
+            frame = win.screen().grabWindow(win.winId()).toImage()
+            scale = win.devicePixelRatioF()
+            area = QRectF(strip.topLeft() * scale, strip.size() * scale).toAlignedRect()
+            if not frame.rect().contains(area):
+                # 离屏窗口在高分屏上可能只返回左上角，改读屏幕中的窗口范围。
+                pos = win.mapToGlobal(QPoint())
+                frame = win.screen().grabWindow(0, pos.x(), pos.y(), win.width(), win.height()).toImage()
+            self.assertTrue(frame.rect().contains(area))
+            return frame.copy(area)
+
+        for name, color, dark in glass.SETS:
+            style.choose(color, dark)
+            for size in (1200, 800), (900, 560):
+                with self.subTest(name=name, size=size):
+                    win.resize(*size)
+                    self.page.setGeometry(win.rect().adjusted(100, 60, 0, 0))
+                    self.app.processEvents()
+                    clock.settle()
+                    strip = QRect(d.right.mapTo(win, QPoint()), d.right.size())
+                    strip.setHeight(132)
+                    strip.adjust(0, 0, -14, 0)  # 不比较窗口右边缘的淡出带
+                    original = pixels()
+                    positions = [b.geometry() for b in buttons]
+                    self.assertTrue(all(b.isVisible() for b in buttons))
+                    d.board.open(tile)
+                    clock.settle()
+                    self.app.processEvents()
+                    # 收起提示条时会拍下标题栏。此时点「全部设置」，旧图不能盖住新标题。
+                    toast = show_toast(win, '操作完成', title='提示', duration=0)
+                    clock.settle()
+                    toast.close()
+                    self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+                    overlay = toast_host(win).twin
+                    self.assertTrue(overlay.moving)
+                    more = d.sheet.all
+                    self.click(more, more.rect().center())
+                    clock.step(.12)
+                    self.assertTrue(d.stage.isVisible())
+                    for moving in (True, False):
+                        if not moving:
+                            clock.settle()
+                        actual = pixels()
+                        self.assertTrue(all(b.isHidden() for b in buttons))
+                        self.assertTrue(d.back.isVisible())
+                        self.assertNotEqual(original, actual)
+                        if moving:
+                            overlay.live()  # 同一帧只去掉提示条的背景，保留提示文字
+                        win.update(strip)
+                        self.assertEqual(actual, pixels(), f'展开中={moving}')
+                    d.back.click()
+                    clock.settle()
+                    self.assertTrue(all(b.isVisible() for b in buttons))
+                    self.assertEqual(positions, [b.geometry() for b in buttons])
+                    self.assertEqual(original, pixels())
+
+    def test_list_editors_keep_names_and_modify_button_on_one_line(self):
+        from src.daily_flow.modules import gift_plan as gift
+        from src.daily_flow.modules import training_queue as queue
+        from src.look.controls import Field
+
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.key == gift.ENABLED)
+        tile.task.config[gift.ENABLED] = True
+        board.open(tile)
+        clock.settle()
+        self.desk.unfold(self.desk.sheet)
+        clock.settle()
+        fields = {f.key: f for f in self.desk.cards.body.fields}
+        names = ['阿斯特丽德', '馨西亚二世', '咯噔队长', '汀思黎']
+        for key in (gift.ONLY, gift.SKIP):
+            field = fields[key]
+            editor = field.editor
+            editor.options_available = names
+            for count in (1, 4):
+                editor._list_modified(names[:count])
+                for size in ((1200, 800), (900, 560), (1600, 1000)):
+                    with self.subTest(key=key, count=count, size=size):
+                        self.win.resize(*size)
+                        self.page.setGeometry(self.win.rect().adjusted(100, 60, 0, 0))
+                        self.app.processEvents()
+                        clock.settle()
+                        label, button = editor.list_label, editor.modify_button
+                        self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(names[0]))
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                        self.assertEqual(button.mapTo(field, button.rect().topRight()).x(),
+                                         fields[gift.ANY].control.geometry().right())
+                        self.assertFalse(label.wordWrap())
+                        self.assertTrue(label.text().startswith(names[0]))
+                        self.assertTrue(label.text().endswith((names[count - 1], '…')))
+        row = Field(self.training, queue.QUEUE, parent=self.win)
+        row.resize(440, 76)
+        row.show()
+        item = next(iter(queue.OPTIONS))
+        row.editor._list_modified([item] * 4)
+        self.app.processEvents()
+        self.assertTrue(row.editor.list_label.text().endswith('…'))
+        self.assertEqual(self.training.config[queue.QUEUE], [item] * 4)
+
+    def test_daily_full_settings_only_control_an_existing_run(self):
+        from src.look.desk import base
+        d, daily = self.desk, self.daily
+        buttons = d.go, d.help, d.presets, d.resume_preview, d.schedule, d.reset
+        start = self.enterContext(patch.object(base, 'start_task'))
+        stop = self.enterContext(patch.object(base, 'stop_task'))
+        for key in ('希尔伯特旅馆', '自动历练'):
+            with self.subTest(key=key):
+                positions = [b.geometry() for b in buttons]
+                d.board.open(next(t for t in d.board.tiles if t.key == key))
+                clock.settle()
+                more = d.sheet.all
+                self.click(more, more.rect().center())
+                self.assertTrue(d.go.isHidden())
+                clock.settle()
+                d.refresh()
+                self.assertTrue(d.back.isVisible())
+                self.assertTrue(d.go.isHidden())
+                d.go.click()
+                start.assert_not_called()
+
+                daily._enabled = daily.running = True
+                daily._paused = False
+                d.refresh()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '停止')
+                d.go.click()
+                stop.assert_called_once_with(daily)
+                daily._paused = True
+                d.refresh()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '继续')
+                d.go.click()
+                start.assert_called_once_with(daily, d)
+                start.reset_mock()
+                stop.reset_mock()
+                daily._enabled = daily.running = daily._paused = False
+                d.go.click()  # 日常刚结束，按钮还没刷新
+                start.assert_not_called()
+                self.assertTrue(d.go.isHidden())
+                d.list.play.emit(self.training)  # 左边列表里的小三角照旧能开始
+                start.assert_called_once_with(self.training, d)
+                start.reset_mock()
+                d.back.click()
+                clock.settle()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '运行')
+                self.assertEqual(positions, [b.geometry() for b in buttons])
+
     def test_daily_hotel_lead_is_the_same_setting(self):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
@@ -272,7 +453,15 @@ class DeskTests(unittest.TestCase):
         from src.look import desk
         self.daily.config['自动历练'] = True
         tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        # 没有授权就不会打：卡片要写明，小窗里直接能打开，不用进「全部设置」找。
+        self.assertIn('还没允许消耗精力', tile.words())
+        self.desk.board.open(tile)
+        allow = next(f for f in self.desk.sheet.fields if f.key == cp.ALLOW)
+        allow.control.toggled.emit(True)
+        self.assertIs(self.daily.config[cp.ALLOW], True)
+        self.desk.close_sheet(True)
         self.assertIn('按培养目标', tile.words())
+        self.daily.config[cp.ALLOW] = False
         self.assertIs(self.daily.config[cp.ONLY], True)
         for keys in (tile.keys, tile.every):
             self.assertIn(cp.GOAL, desk.shown(self.daily, keys))

@@ -49,13 +49,13 @@ class TravelTest(TestCase):
         area[:] = tile
         return area
 
-    def read(self, frame, navigable=False):
+    def read(self, frame, navigable=False, *, target=run.EXERCISE, landing=False):
         template_scale._learned.clear()
         image = resolution.normalize_frame(cv2.resize(frame, self.native.size, interpolation=cv2.INTER_CUBIC))
-        session = run.open_session(self.task, self.native, self.lease, target=run.EXERCISE,
+        session = run.open_session(self.task, self.native, self.lease, target=target,
                                    settings=lambda: None, navigable=navigable)
         with patch.object(run, 'read_frame', lambda *a: image):
-            return session.sample()
+            return session.sample(landing=landing)
 
     def travel(self):
         self.frame[961:1013, 1420:1838] = 174, 210, 228
@@ -160,6 +160,18 @@ class TravelTest(TestCase):
         self.plant('catalog_active', 392)
         self.assertEqual(self.read(self.frame).page, 'list')
 
+    def test_gear_landing_hud_never_overrides_interaction_checks(self):
+        def read(landing=True):
+            return self.read(self.frame, target='督察的管制', landing=landing).page
+        self.assertEqual(read(), 'unknown')
+        self.plant('hud_h')
+        self.assertEqual(read(False), 'unknown')
+        self.assertEqual(read(), 'gate_walk')
+        self.plant('interact')
+        self.assertEqual(read(), 'unknown')
+        self.plant('start')
+        self.assertEqual(read(), 'open_prompt')
+
     def test_prompt_needs_both_parts_even_when_the_gate_is_behind_it(self):
         self.plant('hud_h')
         self.assertIn('入口', self.read(self.frame).detail)
@@ -223,11 +235,18 @@ class EntranceTest(TestCase):
 
     def test_approach_limit_names_the_missing_prompt_and_stops_walking(self):
         actions = []
-        native = SimpleNamespace(activity_keys=lambda keys, *a: actions.append(keys))
-        with self.assertRaisesRegex(RuntimeError, '没看到开启历练') as stopped:
+        now = [0.]
+        self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+        def hold(keys, duration, guard, release_when):
+            actions.append((keys, duration))
+            self.assertFalse(release_when())
+            now[0] += duration
+        native = SimpleNamespace(activity_keys=hold)
+        with patch.object(run, 'monotonic', lambda: now[0]), \
+                self.assertRaisesRegex(RuntimeError, '没看到开启历练') as stopped:
             run.execute(self.task, native, None, self.journal,
                         lambda _: run.Scene('gate_walk'), lambda: None)
-        self.assertEqual(actions, [('w',)]*18)
+        self.assertEqual(actions, [(('w',), 18*.12)])
         self.assertEqual(self.log['历练导航'], str(stopped.exception))
         self.assertIsNotNone(known_cause(str(stopped.exception)))
 

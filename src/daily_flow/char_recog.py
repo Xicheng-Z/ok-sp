@@ -44,9 +44,7 @@ HOTEL_SLOT_CENTERS: tuple[tuple[int, int], ...] = (
     (964, 892),
     (1076, 892),
 )
-HOTEL_SLOT_RADIUS = 44
 HOTEL_CLEAR_BUTTON = (1822, 808)
-HOTEL_RECOMMEND_BUTTON = (1675, 808)
 HOTEL_REGISTER_BUTTON = (1715, 988)
 
 # 3. 按队伍顺序排成一排的 4 个头像：难度登记页右下；催化剂选择页左下
