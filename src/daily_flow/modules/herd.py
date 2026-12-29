@@ -71,6 +71,7 @@ class HerdRun(GatherRun):
         self.total = Counter()
         self.over, self.missed_roads = [], []       # 这一轮不用再去的；走不到过一次的
         self.gone = 0                               # 几处的怪还没刷新
+        self.rechecked = set()                      # 地名没认清，每种怪最多重开一次地图
         self.unknown = {}                           # 培养目标里有，还没录过路的怪
 
     def say(self, text):
@@ -413,8 +414,12 @@ class HerdRun(GatherRun):
             if not kind:
                 self.close_goals()
                 return None
-            if not herd_goal.pick(self, kind):
-                skipped.add(kind)
+            picked = herd_goal.pick(self, kind)
+            if not picked:
+                if picked is None and kind not in self.rechecked:
+                    self.rechecked.add(kind)
+                else:
+                    skipped.add(kind)
                 self.leave_map(kind)
                 return ''
             return self.record_road() if self.recording else self.visit_area()

@@ -614,6 +614,26 @@ class Round(unittest.TestCase):
         with patch.object(vision, 'areas', icons):
             self.assertTrue(goal.pick(self.run, '狼人'))
 
+    def test_run_reopens_unnamed_icon_once_and_fights_when_name_returns(self):
+        icons, words = self.far(-1100, 0), herd.herd_routes.words
+
+        def read_names(*args):
+            return [] if len(self.moves) == 1 and any(self.dragged) else words(*args)
+
+        with (patch.object(vision, 'areas', new=icons),
+              patch.object(herd.herd_routes, 'words', new=read_names)):
+            self.assertIn('打了 1 处 3 只', self.run.run())
+        self.assertEqual(len(self.moves), 2)
+        self.assertEqual(self.run.gone, 0)
+
+    def test_run_stops_if_icon_never_gets_a_name(self):
+        icons, words = self.far(-1100, 0), herd.herd_routes.words
+        with (patch.object(vision, 'areas', new=icons),
+              patch.object(herd.herd_routes, 'words', new=lambda *a: [] if any(self.dragged) else words(*a))):
+            self.assertIn('打了 0 处', self.run.run())
+        self.assertEqual(len(self.moves), 2)
+        self.assertEqual((self.run.over, self.run.gone), ([], 0))
+
     def test_right_icon_after_panel_closes_is_dragged_in(self):
         icons = self.far(1500, 0)
         self.step, self.run.recording, self.selection = 'panel', False, 1

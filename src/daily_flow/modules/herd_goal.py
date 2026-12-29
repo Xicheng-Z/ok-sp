@@ -178,7 +178,7 @@ DRAGS = 8       # 从城的一头到另一头拖五次就够
 
 
 def pick(run, kind):
-    """在地图上找一处要去的，点中它再传送过去。找了一圈都没有就返回 False。"""
+    """选中并传送返回 True，拖图后还有图标待确认返回 None，没找到返回 False。"""
     dragged = False
     before = image = panel = None
 
@@ -239,6 +239,8 @@ def pick(run, kind):
                 pending.add(herd_routes.where(road['地名']))
                 continue
         elif here and not run.recording or not (move := next(moves, None)):
+            if dragged and shown and not run.recording and run.left(kind):
+                return None
             return False
         else:
             ways = [a*b for a, b in zip(move, street_ui.DRAG)]
