@@ -40,7 +40,9 @@ class TrainingRatesTests(unittest.TestCase):
         self.view = tr.Scene('list', (872, 458), self.balance)
         return SimpleNamespace(sample=self.sample, guard=settings, turn_probe=None, measure_turn=None)
 
-    def sample(self, reward=False):
+    def sample(self, reward=False, *, leaving=False):
+        if leaving:
+            self.assertFalse(reward)
         view = self.view
         if self.fault == '角标消失' and view.page == 'result':
             self.view = tr.replace(view, double_badge=False)

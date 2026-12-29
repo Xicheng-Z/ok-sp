@@ -1707,7 +1707,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 def open_session(task, native, lease, *, target, settings, navigable=False, auto_rate=False):
     """一次连续挑战的取帧与守卫。settings() 在设置变化时抛出；队列每项各开一次，识别与守卫不复制。
 
-    sample 的 landing 只用于行装直达后接近入口。leaving 只供独立队列在每次换副本（含第 1 项）和读培养目标列表的导航阶段使用，
+    sample 的 landing 只用于行装直达后接近入口。leaving 只供独立队列、全部消耗的后续组和读培养目标列表时导航使用，
     把副本入口的交互提示或靠近画面改按大世界导航识别，不对该入口做任何操作；其他调用方不传。"""
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
@@ -1886,7 +1886,12 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
             raise TrainingSkip('当前实际精力不足以支付单场，未入场' if direct_only
                                else '本轮精力预算低于单场费用，未入场；'+TAKEOVER_HINT)
     if prepare:
-        prepare(task, native, lease, journal, session.sample, session.guard)
+        # 全部消耗只有后续组预先分好了场数。上组退出时可能仍有旧机关提示，
+        # 仅导航时按大世界重新核对，再从列表选本组目标。首次入场和局内续战不变。
+        next_group = (direct_only and auto_rate and all_plan_targets is None
+                      and type(planned_runs) is int and planned_runs > 0)
+        navigate = (lambda: session.sample(leaving=True)) if next_group else session.sample
+        prepare(task, native, lease, journal, navigate, session.guard)
     if all_plan_targets is not None:
         # 全部消耗的体力药只能在首次分组前使用一次：补到余额能支付更多场（每瓶+60＝多2份），
         # 之后按更新后的余额分配；后续分组 potions=None。
