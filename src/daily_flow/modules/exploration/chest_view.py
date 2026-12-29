@@ -41,4 +41,4 @@ class Eyes:
                          chest_read.SHOWN: (chest_open.SHOWN, chest_open.LISTED)}.get(items.kind, (chest_open.UNKNOWN, None))
         ask = Prompt(self.target if self.alone is True else None, True, prompt.key.lower(), self.free) if opens else None  # 键盘接口用小写
         return View(page, chests, ask, reward, owner, still, no_prompt=prompt.kind == chest_read.NONE,
-                    ground=ground[self.target])
+                    ground=ground[self.target], items=items.rows)
