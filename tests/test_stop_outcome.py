@@ -235,7 +235,9 @@ class CombatTests(RunCase):
                 self.assertEqual(str(self.error), reason)
             if interruption:
                 self.assertEqual(reached, [] if reason else [(0, 1)])
-                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                # 途中的急停留着，结论不变；只是出错的不算急停
+                self.assertEqual(bool(INTERRUPTIONS.hard_stop), not reason and interruption != 'error')
+                self.assertEqual(INTERRUPTIONS.blocked, '已恢复的遮挡')
                 self.assertEqual(task.info['操作模式'], mode.REMINDER)
                 self.assertEqual(line, task.outcome.headline())
             return line

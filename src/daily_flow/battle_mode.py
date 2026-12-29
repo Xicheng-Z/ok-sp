@@ -372,6 +372,8 @@ def put_back(task, native=None, lease=None, journal=None):
     from src.daily_flow.window_retry import INTERRUPTIONS
 
     saved = vars(INTERRUPTIONS).copy()
+    if run := getattr(task, '_stop_run', None):
+        task._stop_run = run.settled()
     task._classic_confirmed = False
     message = REMINDER
     try:
@@ -403,7 +405,8 @@ def put_back(task, native=None, lease=None, journal=None):
         if task._classic_confirmed and message == REMINDER:
             message = CLOSE_REMINDER
     finally:
-        # 只还原结果归因记录，F10 的本轮急停标记仍然有效。
-        vars(INTERRUPTIONS).update(saved)
+        # 改回途中的失焦、遮挡不留给后面。途中按了 F10 或玩家接管要一直算数，之后不能再有输入。
+        if INTERRUPTIONS.hard_stop is None:
+            vars(INTERRUPTIONS).update(saved)
         with suppress(Exception):
             task.info_set('操作模式', message)

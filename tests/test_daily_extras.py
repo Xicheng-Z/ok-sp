@@ -597,7 +597,7 @@ class ClaimAgainTests(unittest.TestCase):
             self.assertEqual(report.overall_status, 'completed')
             self.assertEqual(info[HEADLINE], baseline[HEADLINE])
             self.assertEqual(info['操作模式'], mode.REMINDER)
-            self.assertIsNone(INTERRUPTIONS.hard_stop)
+            self.assertIn(key, INTERRUPTIONS.hard_stop)     # 改回途中的急停一直算数
 
     def later(self, roam, detective):
         report = DailyReport.create().finish('completed')
