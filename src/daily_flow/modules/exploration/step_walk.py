@@ -120,7 +120,7 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
         if not tracker.is_current(fix, time()):
             raise RuntimeError('探索定位已失效')
 
-    def locate():
+    def locate(check_motion=None):
         # 松键后再开启新的时间窗。失锁允许原地等候重新确认，不沿旧方向盲走。
         nonlocal target_seen, last_frame
         after = time()
@@ -166,6 +166,9 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
                     or not all(type(n) in (float, int) and isfinite(n)
                                for n in (*fix.position, fix.camera_heading))):
                 raise RuntimeError('未确认当前位置或镜头方向')
+            # 稳定双帧只决定何时结束等待，不能掩盖此前任一已确认的位置或朝向异常。
+            if check_motion is not None:
+                check_motion(fix)
             if view.target is not None and dist(fix.position, points[-1].xy) > RADIUS:
                 raise RuntimeError('目标提示与轨迹终点不符')
             if (previous is not None and previous.epoch == fix.epoch and previous_target == view.target
@@ -210,15 +213,18 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
                 native.run(tuple(key), duration, check_step, lambda: False)
                 steps += 1
                 before = fix
-                pair, target = locate()
+
+                def check_motion(observed):
+                    moved = dist(before.position, observed.position)
+                    if moved > MAX_STEP or _deviation(a.xy, goal, observed.position) > MAX_DRIFT:
+                        raise RuntimeError('探索位置跳变或偏离路段')
+                    if angle_diff(before.camera_heading, observed.camera_heading) > 20.:
+                        raise RuntimeError('探索时镜头方向变化过大')
+                    if moved >= 1. and angle_diff(_bearing(before.position, observed.position), direction) > 55.:
+                        raise RuntimeError('实际位移与按键方向不符')
+
+                pair, target = locate(check_motion)
                 fix = pair[-1]
-                moved = dist(before.position, fix.position)
-                if moved > MAX_STEP or _deviation(a.xy, goal, fix.position) > MAX_DRIFT:
-                    raise RuntimeError('探索位置跳变或偏离路段')
-                if angle_diff(before.camera_heading, fix.camera_heading) > 20.:
-                    raise RuntimeError('探索时镜头方向变化过大')
-                if moved >= 1. and angle_diff(_bearing(before.position, fix.position), direction) > 55.:
-                    raise RuntimeError('实际位移与按键方向不符')
                 left = dist(fix.position, goal)
                 stalled = stalled + 1 if distance-left < .5 else 0
                 if stalled >= 2:

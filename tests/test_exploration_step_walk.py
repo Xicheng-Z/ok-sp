@@ -86,8 +86,11 @@ class StepTest(TestCase):
         self.assertTrue(0 < duration <= .12)
         key_runtime.hold_keys(lambda k: (self, k), keys, duration, guard, release_when)
 
-    def follow(self, *poses, path=None, ready=lambda: True, **limits):
-        self.scene = [p if isinstance(p, walk.StepView) else scene(p) for p in poses for _ in range(2)]
+    def follow(self, *poses, **kwargs):
+        return self.follow_frames(*(p for p in poses for _ in range(2)), **kwargs)
+
+    def follow_frames(self, *poses, path=None, ready=lambda: True, **limits):
+        self.scene = [p if isinstance(p, walk.StepView) else scene(p) for p in poses]
         return walk.walk_segment(self.task, self.native, self.lease, path or route((100, 100), (108, 100)),
                                  'leg', self.tracker, lambda frame: frame.view, ready=ready, **limits)
 
@@ -133,6 +136,37 @@ class StepTest(TestCase):
                 with self.assertRaisesRegex(RuntimeError, reason):
                     self.follow(START, pose, path=route((100, 100), (106, 100)))
                 self.assertEqual(self.events, ['+d', '-d'])
+
+    def test_bad_confirmed_fix_stops_before_later_stable_pair(self):
+        path = route((100, 100), (124, 100))
+        tail = [(104, 100, 0)]*2 + [(114, 100, 0)]*2 + [(124, 100, 0)]*2
+        for bad, reason in (((108, 108, 0), '偏离'), ((111, 100, 0), '跳变'), ((104, 104, 0), '偏离'),
+                            ((98, 100, 0), '位移'), ((104, 100, 30), '镜头')):
+            with self.subTest(bad=bad):
+                self.events.clear()
+                self.tracker.lose.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.follow_frames(START, START, bad, *tail, path=path)
+                self.assertEqual(len(self.scene), len(tail))
+                self.assertEqual(self.events, ['+d', '-d'])
+                self.tracker.lose.assert_called_once()
+
+    def test_step_distance_stays_relative_to_pre_step_fix_while_settling(self):
+        with self.assertRaisesRegex(RuntimeError, '跳变'):
+            self.follow_frames(START, START, (106, 100, 0), (111, 100, 0), (108, 100, 0), (108, 100, 0))
+        self.assertEqual(len(self.scene), 2)
+        self.assertEqual(self.events, ['+d', '-d'])
+
+    def test_first_fix_in_stable_pair_must_match_pre_step_heading(self):
+        with self.assertRaisesRegex(RuntimeError, '镜头'):
+            self.follow_frames(START, START, (108, 100, 24), (108, 100, 18))
+        self.assertEqual(len(self.scene), 1)
+        self.assertEqual(self.events, ['+d', '-d'])
+
+    def test_valid_motion_can_settle_before_stable_pair(self):
+        arrival = self.follow_frames(START, START, (104, 100, 0), (108, 100, 0), (108, 100, 0))
+        self.assertEqual(arrival.position, (108, 100))
+        self.assertEqual(self.events, ['+d', '-d'])
 
     def test_floor_loading_combat_foreign_prompt_and_bad_heading(self):
         for bad in (scene(START, floor='upper'), scene(START, floor=None), scene(START, clear=False),
