@@ -78,11 +78,11 @@ def _press(native, guard, controller):
 
 
 class _Driver:
-    def __init__(self, native, guard):
+    def __init__(self, native, guard, before_press):
         self.native = native
         self.guard = lambda: guard(holding=True)
         # 在网关最后一次取图之前等手动键松开，不能等待后沿用旧目标。
-        self.controller = combat._controller(native, self.guard)
+        self.controller = combat._controller(native, self.guard, on_attempt=before_press)
 
     def send(self, key, boxes):
         if key != 'left' or boxes:
@@ -120,7 +120,8 @@ def _grab(task, gateway, lease, native, target_id, identify, check):
             check_key_runtime(task)
         else:
             check_task_runtime(task)
-            check()
+            if check() is False:
+                raise RuntimeError('液银抓取许可已撤销')
         if not input_enabled(task):
             raise RuntimeError('未获自动执行授权')
         if not _background(native):
@@ -129,13 +130,13 @@ def _grab(task, gateway, lease, native, target_id, identify, check):
         if gateway.expired() or gateway.clock() >= deadline:
             raise RuntimeError('光釜核验超时')
 
-    def observe():
+    def observe(*, final=False):
         guard()
         frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
         value = read(frame, task.executor.ocr_lib('default'))
         if value is None or identify(frame, target_id, value) is not True:
             raise RuntimeError('未核准唯一光釜及提示')
-        guard()
+        guard(holding=final)
         return value
 
     def verify_pair(expected):
@@ -150,7 +151,16 @@ def _grab(task, gateway, lease, native, target_id, identify, check):
     verify_pair(Grip.READY)
     plan = ActionPlan('exploration', 'grip-' + target_id, Grip.READY.page, 'left',
                       '松键后核对同一光釜的握持状态', timeout=1., mutating=True, closes=())
-    token = gateway.dispatch(plan, lease, driver=_Driver(native, guard),
+    def before_press():
+        # 网关写入待核验记录、选择鼠标后再查许可。可能阻塞的检查放在新帧之前。
+        if observe(final=True) is not Grip.READY:
+            raise RuntimeError('按下前光釜状态变化')
+        if gateway.clock() >= press_deadline:
+            raise RuntimeError('抓取动作超时，未按下')
+
+    driver = _Driver(native, guard, before_press)
+    press_deadline = gateway.clock() + plan.timeout
+    token = gateway.dispatch(plan, lease, driver=driver,
                              observe_fresh=lambda: (observe(), ()),
                              target_ok=lambda value, _: value is Grip.READY).token
     try:

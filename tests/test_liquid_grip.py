@@ -49,7 +49,7 @@ class Background(unittest.TestCase):
         self.lease = WindowLeaseManager().acquire()
         self.addCleanup(self.lease.release)
         self.events = []
-        self.states = [Grip.READY]*3 + [Grip.HELD]*2
+        self.states = [Grip.READY]*4 + [Grip.HELD]*2
         self.count = 0
         self.stale = self.wrong = self.pause = self.failed = False
         self.front = 9
@@ -68,13 +68,13 @@ class Background(unittest.TestCase):
     def capture(self):
         self.executor._last_frame_time += 1
         self.count += 1
-        if not self.stale or self.count != 5:
+        if not self.stale or self.count != 6:
             self.frame = NS(shape=self.frame.shape)
         return self.frame
 
     def down(self, key):
         self.assertTrue(self.log.path.is_file())
-        self.assertEqual(self.count, 3)
+        self.assertEqual(self.count, 4)
         self.events.append(('down', key))
         if self.pause:
             self.executor.paused = True
@@ -83,7 +83,7 @@ class Background(unittest.TestCase):
 
     def identify(self, frame, target, state):
         self.assertEqual(target, 'well')
-        self.assertEqual(len(self.events), 0 if self.count <= 3 else 2)
+        self.assertEqual(len(self.events), 0 if self.count <= 4 else 2)
         return self.wrong != self.count
 
     def play(self, target='well'):
@@ -98,7 +98,7 @@ class Background(unittest.TestCase):
     def test_receipt(self):
         self.assertIs(self.play(), Grip.HELD)
         self.assertEqual(self.events, [('down', 'left'), ('up', 'left')])
-        self.assertEqual(self.count, 5)
+        self.assertEqual(self.count, 6)
         self.assertFalse(self.log.path.exists())
         self.assertIs(self.gateway.journal, self.root)
         self.assertFalse(self.native.acting)
@@ -116,7 +116,7 @@ class Background(unittest.TestCase):
     def test_stop_after_release(self):
         self.mouse.release = lambda key: (self.events.append(('up', key)), setattr(self, 'front', 10))
         self.interrupted()
-        self.assertEqual(self.count, 3)
+        self.assertEqual(self.count, 4)
 
     def test_no_fallback(self):
         for target in ('', '123456', 'a/b', None):
@@ -143,6 +143,52 @@ class Background(unittest.TestCase):
         self.assertFalse(self.events)
         self.assertFalse(self.log.path.exists())
 
+    def test_caller_revoked_after_journal(self):
+        from src.daily_flow.journal import _check_text, list_pending_records
+        self.check = lambda: not self.log.path.exists()
+        with self.assertRaisesRegex(RuntimeError, '许可已撤销'):
+            self.play()
+        self.assertFalse(self.events)
+        pending, = list_pending_records(self.root)
+        self.assertIn('光釜', pending.check_hint())
+        self.assertNotIn('宝箱', pending.check_hint())
+        self.assertIn('宝箱', _check_text('exploration', 'exploration:open-well'))
+        with self.assertRaises(PendingOperationError):
+            self.play()
+
+    def test_check_then_fresh_scene_after_journal(self):
+        def changed():
+            if self.log.path.exists():
+                self.states[0] = Grip.HELD
+
+        self.check = changed
+        with self.assertRaisesRegex(RuntimeError, '光釜状态变化'):
+            self.play()
+        self.assertEqual(self.count, 4)
+        self.assertFalse(self.events)
+        self.assertFalse(self.native.acting)
+
+    def test_identification_lost_after_journal(self):
+        self.wrong = 4
+        with self.assertRaisesRegex(RuntimeError, '唯一光釜'):
+            self.play()
+        self.assertFalse(self.events)
+        self.assertTrue(self.log.has_pending())
+
+    def test_blocked_check_misses_press_deadline(self):
+        now = [100.]
+        self.gateway.clock = lambda: now[0]
+
+        def slow():
+            if self.log.path.exists():
+                now[0] += 1.1
+
+        self.check = slow
+        with self.assertRaisesRegex(RuntimeError, '动作超时'):
+            self.play()
+        self.assertFalse(self.events)
+        self.assertTrue(self.log.has_pending())
+
     def test_already_holding(self):
         self.states[0] = Grip.HELD
         with self.assertRaises(RuntimeError):
@@ -162,7 +208,7 @@ class Background(unittest.TestCase):
     def test_paused_during_grip(self):
         self.pause = True
         self.interrupted()
-        self.assertEqual(self.count, 3)
+        self.assertEqual(self.count, 4)
 
     def test_failed_press(self):
         self.failed = True
@@ -173,7 +219,7 @@ class Background(unittest.TestCase):
         self.interrupted()
 
     def test_other_target_after_release(self):
-        self.wrong = 5
+        self.wrong = 6
         self.interrupted()
 
     def test_only_one_held_frame(self):
