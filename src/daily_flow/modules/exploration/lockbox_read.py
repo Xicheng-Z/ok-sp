@@ -28,15 +28,18 @@ _CENTERS = (613, 853, 1108, 1349)
 
 def _selected(frame):
     # 选中的一列有完整金色轮廓，不用亮度最高的单个数字定位。
-    values = []
-    for x in _CENTERS:
-        patch = frame[458:654, x-48:x+48, :3]
-        b, g, r = cv2.split(patch)
-        values.append(int(np.count_nonzero((g > 160) & (r >= g) & (b < g))))
-    peak = max(values)
-    if 1100 < peak < 5400 and sum(values) - peak <= 150:
-        return values.index(peak)
-    return None
+    selected = []
+    for i, x in enumerate(_CENTERS):
+        b, g, r = cv2.split(frame[458:654, x-48:x+48, :3])
+        gold = (g > 160) & (r >= g) & (b < g)
+        area = int(np.count_nonzero(gold))
+        height = int(np.count_nonzero(gold.sum(axis=1) >= 5))
+        if 1100 < area < 5400 and height >= 172:
+            selected.append(i)
+        elif area > 150 and (height > 66 or area > 1500):
+            # 阁楼灯光可能照亮相邻轮的一个数字。超过单行的亮区不能当作反光。
+            return None
+    return selected[0] if len(selected) == 1 else None
 
 
 def _lines(ocr, blocks):

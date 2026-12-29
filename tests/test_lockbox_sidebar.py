@@ -52,3 +52,19 @@ class Sidebar(unittest.TestCase):
         rows[7] = ('x20', .98)
         self.ocr.ocr.side_effect = [[[('已获得', .99), ('20', .99), ('4000', .99)]], [rows]]
         self.assertIsNone(reader.read(self.frame, self.ocr))
+
+    def test_one_bright_digit_does_not_hide_full_cursor(self):
+        frame = np.zeros_like(self.frame)
+        frame[458:654, 816:822] = (97, 216, 237)
+        frame[458:654, 883:889] = (97, 216, 237)
+        frame[458:506, 605:621] = (97, 216, 237)
+        self.assertEqual(reader._selected(frame), 1)
+        frame[506:554, 605:621] = (97, 216, 237)
+        self.assertIsNone(reader._selected(frame))
+        frame[458:654, 603:616] = (97, 216, 237)
+        self.assertIsNone(reader._selected(frame))
+
+    def test_one_bright_patch_is_not_a_cursor(self):
+        frame = np.zeros_like(self.frame)
+        frame[458:510, 605:635] = (97, 216, 237)
+        self.assertIsNone(reader._selected(frame))
