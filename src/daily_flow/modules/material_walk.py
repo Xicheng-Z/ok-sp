@@ -78,9 +78,10 @@ def walk(task, points, sample, note, native, lease, actions=None):
             raise RuntimeError('采集回放超时，已停下')
 
     extra = ()
+    terminal_idle_until = None
 
     def read(held=None):
-        nonlocal extra
+        nonlocal extra, terminal_idle_until
         nonlocal index, previous, lost, last_hit, last_sample
         guard()
         pose = sample()
@@ -112,10 +113,15 @@ def walk(task, points, sample, note, native, lease, actions=None):
         if index == len(points):
             if not actions or not (actions.queue or actions.down):
                 return None
-            if dist(points[-1], here) > 1.2:
+            if dist(points[-1], here) > 1.2 or (terminal_idle_until is not None and now >= terminal_idle_until):
                 raise RuntimeError('终点仍有未触发的录制动作，请核对路线')
             # 到站即松方向键；位置核对通过才原地执行剩余的录制动作。
             extra = actions.update(index-1, here, now)
+            if not extra and actions.queue:
+                if terminal_idle_until is None:
+                    terminal_idle_until = now + .5
+            else:
+                terminal_idle_until = None
             return '' if extra else None
         if now-last_hit >= 6 or dist(here, points[index]) > 8:
             raise RuntimeError(f'第 {index+1} 点附近受阻或偏离路线，已停下')
@@ -128,6 +134,9 @@ def walk(task, points, sample, note, native, lease, actions=None):
     with PlayerInput() as person:
         reported = -1
         while index < len(points) or (actions and (actions.queue or actions.down)):
+            if terminal_idle_until is not None and lost is None:
+                # No native key is held here; separate consecutive presses on fresh frames.
+                sleep(.06)
             direction = read()
             if lost is not None:
                 sleep(.06)
@@ -136,6 +145,8 @@ def walk(task, points, sample, note, native, lease, actions=None):
                 note(f'采集路线已走过 {index}/{len(points)} 个点')
                 reported = index
             if direction is None:
+                if terminal_idle_until is not None:
+                    continue
                 break
             if direction or extra:
                 guard()
