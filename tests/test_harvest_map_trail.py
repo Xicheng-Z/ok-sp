@@ -82,6 +82,47 @@ class MapTrailTests(TestCase):
         pixel=m.canvas.grab().toImage().pixelColor(m.canvas.xy(point).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
 
+    def test_clues_use_existing_pose_and_only_manual_progress(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import atlas_clues as clues
+
+        m = self.open()
+        m.pose = (90, 74, 0)
+        items = [clues.Marker('SP1', 5, '测试区', (90, 74), '0012', '高处'),
+                 clues.Marker('SP2', 59, '测试区', (102, 83), '', '楼梯')]
+        with TemporaryDirectory() as folder:
+            catalog = clues.Catalog({p.key: p for p in items}, Path(folder)/'flags.json')
+            with (patch.object(clues, 'load', return_value=catalog),
+                  patch.object(self.view.QFileDialog, 'getOpenFileName', return_value=('fixture', '')),
+                  patch.object(self.view.Thread, 'start', side_effect=AssertionError('不应另起取帧线程'))):
+                m.open_clues()
+                self.app.processEvents()
+                panel = m.findChild(self.view.ClueMap)
+                self.assertIsNotNone(panel)
+                self.addCleanup(panel.close)
+                self.assertFalse(panel.windowFlags() & self.view.Qt.WindowDoesNotAcceptFocus)
+                panel.search.setText('0012')
+                self.assertIn('0012', panel.description.text())
+                self.assertEqual(panel.pose, m.pose)
+                self.assertEqual(panel.current.key, 'SP1')
+                self.assertFalse(catalog.path.exists())
+                panel.arrived.click()
+                self.assertTrue(panel.arrived.isChecked())
+                self.assertFalse(panel.finished_flag.isChecked())
+                panel.related(1)
+                self.assertEqual(panel.current.key, 'SP2')
+                panel.finished_flag.click()
+                self.assertEqual(catalog.arrived, {'SP1'})
+                self.assertEqual(catalog.completed, {'SP2'})
+                panel.search.setText('无匹配')
+                self.assertIsNone(panel.current)
+                self.assertFalse(panel.finished_flag.isEnabled())
+                m.pose = None
+                panel.tick()
+                self.assertFalse(panel.nearest.isEnabled())
+                self.assertFalse(panel.canvas.grab().isNull())
+
     def test_generic_map_keeps_ports_and_track_without_reading_materials(self):
         with patch.object(self.h.harvest_materials,'breakthrough_materials',side_effect=AssertionError):
             m=self.open(material=overlay.GENERIC)
