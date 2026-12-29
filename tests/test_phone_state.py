@@ -348,6 +348,39 @@ class PictureTests(unittest.TestCase):
                 self.assertTrue(frame[int(1060*k), int(100*k)].all())
         self.assertEqual(seen_sizes, [picture.WIDTH, picture.WIDTH, picture.WIDTH])
 
+    def test_the_full_original_uid_box_including_its_edges_is_hidden(self):
+        import numpy as np
+        from ok.util.blur import get_blur_rects
+        from src.config import blur_area
+        from src.phone import picture
+
+        self.enterContext(patch('ok.og.config', {'blur_area': blur_area}, create=True))
+        self.enterContext(patch('ok.og.global_config', None, create=True))
+        # 高度和宽度分开换算。1366 宽时左边界也会混色，1600 宽时底边也会。
+        for width, height in ((1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)):
+            with self.subTest(width=width):
+                frame = np.zeros((height, width, 4), np.uint8)
+                baseline = picture.jpeg(frame)
+                (x, y, w, h), = get_blur_rects(blur_area, width, height)
+                frame[y:y+h, x:x+w, :3] = 255
+                self.assertTrue(picture.jpeg(frame) == baseline, '遮挡区域的像素影响了发送画面')
+                self.assertTrue(frame[y:y+h, x:x+w, :3].all())
+
+    def test_invalid_frame_or_mask_is_not_encoded(self):
+        import numpy as np
+        from src.phone import picture
+
+        with patch('cv2.imencode') as encode:
+            for frame in (None, np.zeros((0, 20, 3), np.uint8), np.zeros((20, 20), np.uint8),
+                          np.zeros((8, 12, 2), np.uint8), np.zeros((8, 12, 3), np.float32)):
+                with self.assertRaises(picture.NoPicture):
+                    picture.jpeg(frame)
+            for x in (float('nan'), float('inf'), 2100):
+                area = lambda w, h: NS(x=x, y=100, width=12, height=8)
+                with patch('ok.og.config', {'blur_area': area}, create=True), self.assertRaises(picture.NoPicture):
+                    picture.jpeg(self.frame)
+            encode.assert_not_called()
+
     def test_without_the_cover_there_is_no_picture(self):
         from src.phone import picture
 
