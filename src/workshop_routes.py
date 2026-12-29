@@ -224,10 +224,14 @@ def choices():
     path = routes.ROOT/'工坊选用.json'
     if not path.exists():
         return {}
-    data = json.loads(path.read_text('utf8'))
-    if not isinstance(data,dict):
-        raise ValueError('工坊选用文件损坏')
-    return data
+    try:
+        data = json.loads(path.read_text('utf8'))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {name: key for name, key in data.items()
+            if isinstance(name, str) and isinstance(key, str)}
 
 
 def select(material,key):

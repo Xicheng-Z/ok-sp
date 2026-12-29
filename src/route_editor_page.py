@@ -556,7 +556,11 @@ def build_page(
                 if self.scenario is None:
                     raise ValueError('未配置合成起点场景，无法新建离线草稿')
                 name = self.name_input.text().strip() or '新建离线探索路线'
-                slug = f'route_{len(self.session.store.list_files()) + 1}'
+                from pathlib import Path
+                used = {Path(name).stem for name in self.session.store.list_files()}
+                numbers = [int(stem[6:]) for stem in used
+                           if stem.casefold().startswith('route_') and stem[6:].isdigit()]
+                slug = f'route_{max(numbers, default=0) + 1}'
                 resource = self.scenario.resource
                 if self.session.expected_resource_id:
                     resource = replace(resource, resource_id=self.session.expected_resource_id)
