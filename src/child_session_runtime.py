@@ -979,7 +979,7 @@ class ChildInputBase:
             raise RuntimeError("不支持的操作")
         if keys[0] in ("1", "2", "3"):
             with self._guarded():
-                self._need_watched(keys[0])     # 旅馆选卡；支援键的 2、3 不走这里，照旧
+                self._need_watched("1")     # 旅馆选卡：旧 agent 会查 2、3 却不查 1，三个键都不发。支援键的 2、3 不走这里，照旧
         self._guarded_activity_keys(keys, seconds, guard, release_when)
 
     @one_action

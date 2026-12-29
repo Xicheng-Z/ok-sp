@@ -286,7 +286,9 @@ class MethodTests(ChildCase):
 
 
     def test_old_agent_gets_no_card_key_but_support_keys_still_work(self):
-        for watched in (None, [E, W]):
+        previous = [1, 2, 4, 5, 6, 16, 17, 18, 27, 32, 50, 51, 52, 65, 68, 69, 70, 81, 83, 87,
+                    91, 92, 113, 121, 160, 161]     # #635 的 agent：会查 2、3，不查 1，玩家按着 1 时发现不了
+        for watched in (None, [E, W], previous):
             with self.subTest(watched):
                 agent = Agent()
                 agent.state['watched'] = watched
