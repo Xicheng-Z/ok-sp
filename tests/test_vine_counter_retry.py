@@ -100,6 +100,23 @@ class CounterRetryTests(unittest.TestCase):
                 with self.subTest(best=best, point=point, attempt=attempt):
                     self.assertEqual(self.read(frame, attempt, hit), expected)
 
+    def test_clear_one_only_on_final_counter_retry(self):
+        for other, expected in ((None, 1), ('p2', None)):
+            with self.subTest(other=other):
+                final_pass = False
+
+                def hit(name, *box, threshold, strict=False, relax=False):
+                    nonlocal final_pass
+                    # p1_clear 本身不带 relax，按同档数字模板的调用区分最后一档。
+                    if name != 'p1_clear':
+                        final_pass = relax
+                    if final_pass and name in ('p1_clear', other):
+                        return (1250, 692)
+
+                hit.read_pass = 3
+                hit.read_relax = hit.counter_relax = True
+                self.assertEqual(vine._plays_left(hit, active=False), expected)
+
     def test_all_button_templates(self):
         for raised in ((), (0,)):
             for digit in range(5):
