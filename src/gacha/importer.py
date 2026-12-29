@@ -6,19 +6,16 @@
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
 from dataclasses import dataclass, field
 from threading import Event
-from types import SimpleNamespace
 
 from src.daily_flow.reconnect import monotonic
-from src.daily_flow.frame_gate import FrameGate, read_frame
-from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import menu_entry
 from src.daily_flow.modules.reward_types import HOME, MENU
-from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
+from src.daily_flow.page_run import PageRun
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.gacha import PROBLEMS, PROGRESS, GachaError, record_ui as ui
 from src.gacha.records import fragments
 from src.gacha.sheets import Reading, Unclear as _Unclear
 from src.gacha.stats import POOLS, missing
-from src.resolution import supported_size
 
 SECOND, STAGE, BOX = '主菜单第二页', '破幕', '破幕记录'
 BEAT = .7       # 两次翻页至少隔几秒。实测 10 秒里翻 16 次没事，第 18 次就提示「网络繁忙」
@@ -68,15 +65,14 @@ def run(store, progress, stop):
     return order.result
 
 
-class GachaRun:
+class GachaRun(PageRun):
     """一次导入。每一步都等画面确认才走下一步；等不到就抛出，由任务写明停在哪里。"""
+    NAME, KEY = '导入抽卡记录', 'gacha'
 
     def __init__(self, task, native, lease, order):
-        self.task, self.native, self.lease, self.order = task, native, lease, order
-        self.gate, self.table = FrameGate(), None   # table 是刚读过那一页的表格
+        super().__init__(task, native, lease, None)
+        self.order, self.table = order, None        # table 是刚读过那一页的表格
         self.beat, self.asked = BEAT, 0.            # 翻页的间隔；上次是什么时候翻的
-        waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
-        self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
     def run(self):
         """逐个卡池读完并存好，返回一句话。有卡池没读全就先读其余的，最后说明是哪一个、停在哪；读到的都已经留下。"""
@@ -323,40 +319,6 @@ class GachaRun:
             self.say('没能退回大世界，请自己按 Esc 返回')
 
     # ---- 共用 ----
-    def guard(self):
-        self.lease.assert_valid()
-        check_key_runtime(self.task)
-        self.native.check()
-        window = self.task.executor.method.hwnd_window
-        if (not supported_size(self.native.size) or window is not self.native.hwnd_window
-                or window.hwnd != self.native.target):
-            raise RuntimeError('导入抽卡记录时窗口或客户区变化')
-
-    def pause(self, seconds):
-        """等窗口恢复的几秒里也一直看着 F10。"""
-        for _ in range(round(seconds*5)):
-            self.native._check_binding()
-            self.task.sleep(.2)
-
-    def frame(self):
-        self.guard()
-        return read_frame(self.gate, self.task, self.native, self.guard)
-
-    def fresh(self):
-        """取一张新画面。窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
-        self.reading.clear()
-        return self.reading.read(self.frame)
-
-    def send(self, action):
-        """做一次输入。窗口短暂失焦或点击位置被挡住时等 2 秒，返回 False，由调用方照新画面决定还要不要做。"""
-        try:
-            action()
-        except WindowTemporarilyBlocked as error:
-            self.acting.pause(error)
-            return False
-        self.acting.clear()
-        return True
-
     def wait(self, check, seconds, missing=None):
         """连着两张画面结果相同才算数，读得再慢也至少看两张。超时返回 None；给了 missing 就停下。"""
         end, previous, seen = monotonic()+seconds, None, 0
@@ -383,9 +345,6 @@ class GachaRun:
             if self.wait(still, .5):
                 self.send(action)
         raise RuntimeError(missing)
-
-    def click(self, name, point):
-        self.native.click_client('gacha_'+name, point, self.guard)
 
     def back(self):
         self.native.send_reward_esc(self.guard)

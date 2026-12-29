@@ -3,7 +3,7 @@ from collections import deque
 from copy import copy
 
 from ok import og
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks, stop_for_camera
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -35,6 +35,21 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 RESUME_WAIT_SECONDS = 60
 TIMEOUT = '总超时（秒）'
 WEEKLY_TOGGLE = '自动重案回顾'
+
+
+def check_camera_input(daily, modules, more, config):
+    if not background_clicks(daily):
+        return
+    for module in modules:
+        if module.module_id in (DailyTraining.module_id, weekly_review_runner.WeeklyReviewModule.module_id):
+            stop_for_camera(daily, module.title)
+    for key in more:
+        if getattr(extras.task_of(daily, key), 'needs_camera', False) is True:
+            stop_for_camera(daily, key)
+    ways = roam_topup.allowed(config)
+    for way in (roam_topup.WOLF, roam_topup.HOTEL, roam_topup.ENERGY):
+        if way in ways and (way != roam_topup.ENERGY or config.get(training_run.ALLOW) is True):
+            stop_for_camera(daily, '足迹补满 · ' + roam_topup.LABELS[way])
 
 
 def _insert_build_skips(report, skippeds, config, orders):
@@ -188,7 +203,7 @@ class DailyUnifiedTask(BaseSPTask):
             self, [training_run.training_options.AUTO],
             [WEEKLY_TOGGLE, '城市地产', estate_assist.ENABLED,
              '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
-             combat.OPTIONAL['dodge'], combat.FINISH, *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
+             combat.OPTIONAL['dodge'], combat.FINISH, battle_mode.restore_option(self), *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, energy_refill.LIMIT, reward_budget.ENABLED, consumption.TRAIN_MODE_KEY,
              consumption.EDIT_TRAIN_PLAN_KEY, consumption.TRAIN_PREVIEW_KEY, TIMEOUT, weekly_review.LEDGER_UI_KEY],
             descriptions={reward_budget.ENABLED: reward_budget.DESCRIPTION,
@@ -519,6 +534,7 @@ class DailyUnifiedTask(BaseSPTask):
         if not recorder.try_begin():
             self.log_warning('已有正在执行的一键日常，跳过重复启动以保护旧断点', screenshot=False)
             return
+        battle_mode.begin(self)
         last_report = None
         journal = None
 
@@ -558,6 +574,7 @@ class DailyUnifiedTask(BaseSPTask):
             self.clear_results()
             modules = self.build_modules()
             more = extras.chosen(config)
+            check_camera_input(self, modules, more, config)
             self._started_extras = set()
             topup = Topup(self, config, gateway) if roam_topup.enabled(config) else None
             if topup and not more:
@@ -600,6 +617,10 @@ class DailyUnifiedTask(BaseSPTask):
             # 构建期跳过项、追加任务与最后一轮领完后，以最终逐项结果复核整轮完成状态。
             if report.reconcile_completion():
                 recorder.on_progress(report)
+            if through and report.overall_status == 'completed' and not report.round_stopped and not report.pending:
+                taken_over = battle_mode.put_back(self, journal=journal)
+            else:
+                taken_over = battle_mode.put_back(self)
             self.show_results(report)
         except BaseException as exc:
             if last_report is not None:
@@ -608,6 +629,7 @@ class DailyUnifiedTask(BaseSPTask):
                 recorder.on_progress(last_report, exc=exc)
             raise
         finally:
+            battle_mode.put_back(self)
             self._result_frames = None
             self._started_extras = None
             self._extra_started = None
@@ -635,7 +657,7 @@ class DailyUnifiedTask(BaseSPTask):
                 og.my_app.ready.emit(None, report.to_observation())
         if bound and through:
             self.check_runtime()
-            finish_daily(og, bound, report)
+            finish_daily(og, bound, report, taken_over=taken_over)
 
     def topup_training(self, settings, report):
         if 'training' in report.unconfirmed_modules:

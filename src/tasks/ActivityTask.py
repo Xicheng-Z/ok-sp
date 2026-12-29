@@ -54,13 +54,24 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
             native = self.executor.interaction.foreground_input()
             try:
                 extras.notify_started(self)
+                if getattr(native, 'window_pos', False) is True:
+                    method = '鼠标增量跟随（松开后重放）' if getattr(native, 'track_motion', False) is True else '仅移窗'
+                    self.info_set('输入方式', f'后台 PostMessage · WindowPos，{method}，任务结束居中')
+                elif getattr(native, 'is_background', False) is True:
+                    protected = getattr(native, 'protect_mouse', False) is True
+                    self.info_set('输入方式', '后台 PostMessage，同步光标并归位' + ('，短时鼠标保护' if protected else ''))
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
                 self.show_outcome(status)
             finally:
-                monitors = native.hwnd_window.visible_monitors
-                if native in monitors:
-                    monitors.remove(native)
+                destroy = getattr(native, 'on_destroy', None)
+                try:
+                    if callable(destroy):
+                        destroy()
+                finally:
+                    monitors = native.hwnd_window.visible_monitors
+                    if native in monitors:
+                        monitors.remove(native)
 
 
 class CoffeeTask(_ActivityTask):

@@ -326,9 +326,9 @@ def _snapshot_report(report: DailyReport, extra_modules: Iterable[ModuleResult] 
     """
     existing_ids = {m.module_id for m in report.modules}
     sanitized: list[ModuleResult] = []
-    for mod in (*extra_modules, *report.modules):
-        if mod in extra_modules and mod.module_id in existing_ids:
-            continue
+    # 构建时跳过的项会原样插回报告。只过滤补充项，不能把报告里的同一结果一起过滤掉。
+    missing = (m for m in extra_modules if m.module_id not in existing_ids)
+    for mod in (*missing, *report.modules):
         status = mod.status
         if status is ModuleStatus.SKIPPED_PENDING:
             status = ModuleStatus.UNCERTAIN

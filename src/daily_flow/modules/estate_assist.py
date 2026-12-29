@@ -11,15 +11,13 @@ from src.daily_flow.reconnect import monotonic
 
 from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate, read_frame
-from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import estate_assist_ui as ui
 from src.daily_flow.modules.gift import same
 from src.daily_flow.modules.reward_types import UnstableEvidence
+from src.daily_flow.page_run import PageSession
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import PAGE_CONFIRMED, button, rejection
-from src.resolution import supported_size
 
 ENABLED = '地产协助'
 DESCRIPTIONS = {ENABLED: '领取完成的协助，让原来的人接着去；空着的地产派两个角色，不花东西。'}
@@ -32,37 +30,26 @@ class _Changed(RuntimeError):
     """按下之前画面变了，没有按。"""
 
 
-class EstateAssistRun:
+class EstateAssistRun(PageSession):
     """一轮协助。每一步都等到画面确认才走下一步；等不到就抛出，由模块报告停在哪里。"""
+    NAME = '地产协助'
 
     def __init__(self, task, native, lease, gateway, *, keep_page=False, start_page=''):
-        self.task, self.native, self.lease, self.gateway = task, native, lease, gateway
+        super().__init__(task, native, lease)
+        self.gateway = gateway
         self.keep_page, self.start_page = keep_page, start_page     # 和城市地产挨着做时，在地产页交接
         self.stayed = False                         # 做完留在了地产页
-        self.gate = FrameGate()
         self.actions = self.verified = 0            # 留了记录的点击；其中看到结果的
         self.part = None                            # 正在做领取还是派遣
         self.claimed, self.idle = '', ''            # 领取的结果；没派人的原因
         self.sent, self.left = [], []               # 派好的地产；没认出来、没有动的
 
     # ---- 共用 ----
-    def guard(self):
-        self.lease.assert_valid()
-        check_key_runtime(self.task)
-        self.task.check_exit_policy()
-        self.native.check()
+    def _guard_extra(self):
         if self.gateway.expired():
             raise RuntimeError('超过总超时，未发送输入')
         if self.task.config.get(ENABLED) is not True:
             raise RuntimeError('地产协助已关闭，停止派人')
-        window = self.task.executor.method.hwnd_window
-        if (not supported_size(self.native.size) or window is not self.native.hwnd_window
-                or window.hwnd != self.native.target):
-            raise RuntimeError('地产协助时窗口或客户区变化')
-
-    def frame(self):
-        self.guard()
-        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def wait(self, check, seconds, missing=None):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。"""
@@ -217,16 +204,54 @@ class EstateAssistRun:
             return (len(now) == len(done) and all(ui.same_team(one.faces, other.faces) for one, other in zip(now, done))
                     and ui.again(frame, task))
 
+        started, previous = None, None
+
+        def trace(detail):
+            nonlocal previous
+            if previous != detail and callable(getattr(task, 'log_info', None)):
+                task.log_info(f'一键协助核验 +{monotonic() - started:.1f}秒：{detail}')
+            previous = detail
+
+        def back(frame):
+            page = self.place(frame)
+            if page == ui.OVERVIEW:
+                trace('看到协助总览')
+                return page
+            state = ui.entrance(frame, task) if page == ESTATE else None
+            trace(f'页面 {page or "未认出"}，协助入口 {state or "未读取"}')
+            return ESTATE if state in (ui.FREE, ui.FULL) else None
+
         def counting(frame):
             view = ui.overview(frame, task)
-            return view if view and all(ui.running(view, row) for row in done) else None
+            if not view:
+                trace('未读到总览次数和地产行')
+                return None
+            matched = [ui.running(view, row) for row in done]
+            rows = '、'.join(row.state for row in view.rows)
+            detail = f'总览 {view.count}，逐行 {rows}，报告 {len(done)} 处，奖励和头像均吻合 {sum(matched)} 处'
+            if not all(matched):
+                active = [row for row in view.rows if row.state == ui.RUNNING]
+                for i, (item, ok) in enumerate(zip(done, matched), 1):
+                    if not ok:
+                        reward = any(ui.alike(row.reward, item.reward) for row in active)
+                        detail += f'；报告第{i}处' + ('奖励吻合、头像不符' if reward else '未找到计时且奖励吻合的行')
+            trace(detail)
+            return view if all(matched) else None
 
         def receipt():
-            # 两种落点都核对原报告里的每支队伍；总览满额本身不是回执。
-            back = lambda frame: self.at(ui.OVERVIEW)(frame) or self.settled(frame) and ESTATE
-            if self.wait(back, 15, missing) == ESTATE:
-                self.open_overview()
-            return self.wait(counting, 10, missing)
+            nonlocal started
+            started = monotonic()
+            trace(f'已点「一键协助」，报告 {len(done)} 处')
+            try:
+                if self.wait(back, 15, missing) == ESTATE:
+                    trace('已确认地产页，准备打开总览')
+                    self.open_overview()
+                result = self.wait(counting, 10, missing)
+            except UnstableEvidence:
+                trace(f'未连续核对成功，最后读数：{previous}')
+                raise
+            trace('已连续确认原队伍计时')
+            return result
         view = self.submit('assist_again', ui.REPORT, '原来的人接着去协助', ui.AGAIN, ready, receipt)
         self.claimed += '，原来的人接着去了'
         return view

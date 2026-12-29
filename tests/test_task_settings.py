@@ -53,16 +53,18 @@ def make(name):
     from src.tasks.DailyUnifiedTask import DailyUnifiedTask
     from src.tasks.HotelTask import HotelTask
     from src.tasks.GatherTask import GatherTask
+    from src.tasks.HerdTask import HerdTask
     from src.tasks.StreetHuntTask import StreetHuntTask
     from src.tasks.TrainingTask import TrainingTask
-    cls = {'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
+    from src.tasks.WeeklyReviewTask import WeeklyReviewTask
+    cls = {'WeeklyReviewTask': WeeklyReviewTask, 'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
            'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask, 'BountyTask': BountyTask,
-           'StreetHuntTask': StreetHuntTask, 'GatherTask': GatherTask}[name]
+           'StreetHuntTask': StreetHuntTask, 'GatherTask': GatherTask, 'HerdTask': HerdTask}[name]
     return cls(executor=SimpleNamespace(scene=None), app=None)
 
 
 ORDER = ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'CoffeeTask', 'VineTask', 'HotelTask', 'BountyTask',
-         'StreetHuntTask', 'GatherTask')
+         'StreetHuntTask', 'GatherTask', 'HerdTask')
 
 
 def first_screen():
@@ -76,6 +78,7 @@ def first_screen():
         'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
         'GatherTask': ['操作方式'],
+        'HerdTask': ['刷哪种材料', '打几处就停', '录一条去聚集区的路', '总超时（秒）', MAP_LOCK],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP, MAP_LOCK],
         'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE, MAP_LOCK],
     }
@@ -100,6 +103,14 @@ class LayoutTests(unittest.TestCase):
                 for key in keys:
                     self.assertTrue(key in common or key == ADVANCED or key in folded or key in nested, key)
                 self.assertFalse(set(common) & set(folded))
+
+    def test_restore_classic_is_optional_for_tasks_switching_mode(self):
+        from src.daily_flow.battle_mode import RESTORE
+        for name in ('DailyUnifiedTask', 'TrainingTask', 'CombatTask', 'BountyTask', 'HotelTask', 'StreetHuntTask', 'WeeklyReviewTask'):
+            task = make(name)
+            self.assertIs(task.default_config[RESTORE], False)
+            self.assertIn(RESTORE, task.advanced_keys)
+            self.assertLessEqual(len(task.config_description[RESTORE]), 36)
 
     def test_table_items_land_in_advanced(self):
         vine_plan = __import__('src.daily_flow.modules.vine_plan', fromlist=['POLICY_OPTION'])
@@ -149,7 +160,7 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn('最高已解锁）', task.name)
         self.assertEqual([texts[n].name for n in ORDER],
                          ['一键日常', '自动战斗', '自动历练', '咖啡工坊', '红藤秘弈', '希尔伯特旅馆（实验）', '自动悬赏',
-                          '自动刷狼人（实验）', '自动采集（实验）'])
+                          '自动刷狼人（实验）', '自动采集（实验）', '自动刷怪物材料（实验）'])
         coffee, vine = texts['CoffeeTask'], texts['VineTask']
         self.assertEqual(coffee.config_description['领取次数'], '0 不领奖，每次领取按关卡消耗 4～20 点行程。')
         self.assertEqual(vine.config_description['领取次数'], '按份数计，0 不领奖，每份消耗 5 点行程。')
@@ -431,7 +442,7 @@ class SavedConfigTests(unittest.TestCase):
         for name in ORDER:
             with self.subTest(task=name):
                 task = self.load(name)
-                if name not in ('StreetHuntTask', 'BountyTask', 'GatherTask'):
+                if name not in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'):
                     self.assertNotIn(MAP_LOCK, task.default_config)
                     continue
                 self.assertIs(task.config.get(MAP_LOCK), False)
@@ -862,7 +873,7 @@ class OffscreenFormTests(unittest.TestCase):
             self.assertEqual(task.config['旅馆难度'], options[index])
 
     def test_minimap_switch_and_tip_are_visible_before_expanding(self):
-        for name in ('StreetHuntTask', 'BountyTask', 'GatherTask'):
+        for name in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'):
             with self.subTest(task=name):
                 task, form = self.form(name, {'操作方式':'巡逻点路线'} if name=='GatherTask' else None)
                 self.assertIn(MAP_LOCK, self.visible(form))

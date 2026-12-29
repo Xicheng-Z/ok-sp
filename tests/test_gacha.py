@@ -22,7 +22,7 @@ from src.gacha.stats import POOLS, summarize
 try:
     import cv2
     import numpy as np
-    from src.daily_flow import stop_outcome
+    from src.daily_flow import page_run, stop_outcome
     from src.daily_flow.failure import Kind, known_cause
     from src.daily_flow.modules.reward_ui import HOME, MENU
     from src.daily_flow.window_retry import hard_stop
@@ -488,7 +488,8 @@ class FlowTests(unittest.TestCase):
             chosen=lambda frame, task: frame.chosen, options=lambda frame, task: frame.options) | changed
         gate = lambda: NS(accept=lambda frame, *_, **__: frame)
         with patch.multiple(importer.ui, **screens), patch.multiple(
-                importer, FrameGate=gate, check_key_runtime=lambda task: None, monotonic=lambda: game.now,
+                page_run, FrameGate=gate, check_key_runtime=lambda task: None), patch.multiple(
+                importer, monotonic=lambda: game.now,
                 menu_entry=lambda frame, task: frame.place == importer.SECOND):
             try:
                 told, error = importer.GachaRun(task, native, NS(assert_valid=lambda: None), order).run(), None

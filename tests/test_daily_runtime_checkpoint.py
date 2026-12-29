@@ -92,6 +92,33 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
         self.store.save(cp)
         return json.loads(self.store.path.read_text(encoding='utf-8'))
 
+    def test_build_skips_keep_their_state_after_insertion_into_report(self):
+        from src.daily_flow.report import insert_skipped
+
+        cfg = {'自动历练': True, '自动重案回顾': True}
+        skipped = [
+            ModuleResult('training', ModuleStatus.NOT_AUTHORIZED, '历练 · 按培养目标'),
+            ModuleResult('weekly_review', ModuleStatus.NOT_AUTHORIZED, '重案回顾（每周）'),
+        ]
+        task = SimpleNamespace(_build_skips=skipped)
+        rec = create_recorder_for_task(task, cfg, store=self.store, journal=self.journal)
+        self.assertTrue(rec.try_begin())
+        self.addCleanup(rec.close)
+        report = DailyReport.create()
+        self.assertTrue(rec.on_progress(report, activated=True))
+        expected = {item.module_id: ('failed', item.title) for item in skipped}
+        self.assertEqual({i.module_id: (i.state, i.title) for i in self.store.load().items}, expected)
+
+        # 一键日常在编排结束后将构建时跳过的结果原样插入报告。没有业务变化，不应重写断点。
+        for item in skipped:
+            insert_skipped(report, item, 0, {})
+        self.assertFalse(rec.on_progress(report))
+        self.assertEqual(rec.save_count, 1)
+
+        # 强制再落盘，确认不是仅靠去重保留了旧文件。
+        self.assertTrue(rec.on_progress(report, stop_reason='partial'))
+        self.assertEqual({i.module_id: (i.state, i.title) for i in self.store.load().items}, expected)
+
     def test_incremental_save_dedup_clicked_vs_verified_and_privacy_scrub(self):
         """每个模块确认后增量保存、相同快照去重、区分已点击与已核验、绝不落盘原始说明/路径/UID。"""
         cfg = {'城市地产': True, '邮件': True, '城中漫游/足迹': True, '保存执行报告': False}

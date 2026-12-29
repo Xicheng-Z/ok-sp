@@ -17,7 +17,7 @@ from src.daily_flow.player_input import PlayerInput, f10_down, last_input_tick, 
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.tasks.CombatTask import CombatTask
 from src.tasks.StoryTask import NUDGE, StoryTask
 
@@ -49,7 +49,7 @@ class Assist(TriggerTask):
         return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def wants_background(self):
-        return False
+        return background_clicks(self)
 
     def can_run_window(self):
         if not self.wants_background():
@@ -190,7 +190,7 @@ class CombatAssist(FightAssist, CombatTask):
             tips=combat.TIPS)
 
     def wants_background(self):
-        return bool(getattr(self, 'config', {}).get(BG_INPUT, False))
+        return super().wants_background() or bool(getattr(self, 'config', {}).get(BG_INPUT, False))
 
     def disable(self):
         self._pending_mode = None
@@ -258,7 +258,7 @@ class CombatAssist(FightAssist, CombatTask):
         self.info_set('状态', '看到战斗，接手')
         bg = bool(getattr(native, 'is_background', False))
         self._fight_window = native.identity
-        with PlayerInput() as raw_player:
+        with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             try:
                 result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
@@ -375,7 +375,9 @@ class StoryAssist(Assist, StoryTask):
 
     def engage(self, native, lease):
         self._skips, self._control_since = self._skips or 0, None
-        with PlayerInput() as player:
+        bg = getattr(native, 'is_background', False) is True
+        with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
+            player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
 
 

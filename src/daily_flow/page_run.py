@@ -11,14 +11,15 @@ from src.resolution import supported_size
 RETRY = 1.5  # 点了多久没反应就看看要不要再点
 
 
-class PageRun:
-    """共用已绑定窗口和租约；页面的识别及具体动作由调用方提供。"""
+class PageSession:
+    """共用已绑定窗口和租约的检查与取帧，不拦截失焦重试；由调用方或总调度决定恢复策略。"""
 
-    def __init__(self, task, native, lease, journal):
-        self.task, self.native, self.lease, self.journal = task, native, lease, journal
+    def __init__(self, task, native, lease):
+        self.task, self.native, self.lease = task, native, lease
         self.gate = FrameGate()
-        waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
-        self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
+
+    def _guard_extra(self):
+        pass
 
     def guard(self):
         self.lease.assert_valid()
@@ -26,21 +27,32 @@ class PageRun:
         if hasattr(self.task, 'check_exit_policy'):      # 红藤到时后也用这里看画面，它没有这一项
             self.task.check_exit_policy()
         self.native.check()
+        self._guard_extra()
         window = self.task.executor.method.hwnd_window
         if (not supported_size(self.native.size) or window is not self.native.hwnd_window
                 or window.hwnd != self.native.target):
             raise RuntimeError(f'{self.NAME}时窗口或客户区变化')
+
+    def frame(self):
+        """取一张新画面，窗口失焦时马上抛出。按着键时只能用它，先松开键才能等。"""
+        self.guard()
+        return read_frame(self.gate, self.task, self.native, self.guard)
+
+
+class PageRun(PageSession):
+    """共用已绑定窗口和租约；页面的识别及具体动作由调用方提供。"""
+
+    def __init__(self, task, native, lease, journal):
+        super().__init__(task, native, lease)
+        self.journal = journal
+        waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
+        self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
 
     def pause(self, seconds):
         """等窗口恢复的几秒里也一直看着 F10。窗口还不能用，其余检查留到恢复后取新画面时做。"""
         for _ in range(round(seconds*5)):
             self.native._check_binding()
             self.task.sleep(.2)
-
-    def frame(self):
-        """取一张新画面，窗口失焦时马上抛出。按着键时只能用它，先松开键才能等。"""
-        self.guard()
-        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def fresh(self):
         """没按着键时取一张新画面：窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""

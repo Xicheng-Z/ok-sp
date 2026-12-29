@@ -259,6 +259,8 @@ def for_material(material):
 def chosen(material, keys):
     """按配置里的摘要顺序返回所选路线，只认属于所选材料的项。"""
     wanted = list(dict.fromkeys(k for k in (keys or ()) if isinstance(k, str)))
+    if not wanted:
+        return []
     found = {digest: data for digest, _, data in for_material(material)}
     return [found[key] for key in wanted if key in found]
 

@@ -194,7 +194,7 @@ def stub_modules(desktop, og, communicate, listener):
         'win32api': module('win32api', GetAsyncKeyState=lambda key: 0, MonitorFromWindow=lambda h, flags: 1,
                            GetMonitorInfo=lambda m: {'Monitor': (0, 0, *desktop.screen), 'Work': desktop.work}),
         'win32con': module('win32con', MONITOR_DEFAULTTONEAREST=2, SW_SHOWMAXIMIZED=3, SW_RESTORE=9,
-                           SWP_NOZORDER=4, SWP_NOACTIVATE=16),
+                           SWP_NOZORDER=4, SWP_NOACTIVATE=16, SWP_NOSIZE=1, SWP_NOSENDCHANGING=1024),
         'win32gui': gui,
         'win32process': module('win32process', GetWindowThreadProcessId=lambda h: (1, desktop.pid)),
         'win32security': module('win32security'),
@@ -213,6 +213,8 @@ def stub_modules(desktop, og, communicate, listener):
         'ok.device.capture_methods.windows_graphics': module(
             'ok.device.capture_methods.windows_graphics', WindowsGraphicsCaptureMethod=Capture),
         'ok.device.interaction_methods': module('ok.device.interaction_methods'),
+        'ok.device.interaction_methods.post_message': module(
+            'ok.device.interaction_methods.post_message', PostMessageInteraction=Interaction),
         'ok.device.interaction_methods.pynput': module(
             'ok.device.interaction_methods.pynput', PynputInteraction=Interaction),
     }

@@ -211,6 +211,24 @@ class CombatReadTests(unittest.TestCase):
         self.assertEqual(combat.any_ultimate(image, 0, 0), (False, True))
         self.assertEqual(combat.any_skill(image, 0, 0), (False, True))
 
+    def test_skill_patches_match_clipped_bgr_and_original_sector_means(self):
+        rng = np.random.default_rng(37)
+        frame = rng.integers(0, 256, (1080, 1920, 4), dtype=np.uint8)
+        for source in (frame, frame[:, :, :3], frame[:, :, :3].copy()):
+            for x, y in ((1694, 975), (68, 68), (1851, 1011), (0, 0), (1922, 1081)):
+                rows = np.clip(np.arange(y-68, y+69), 0, 1079)
+                cols = np.clip(np.arange(x-68, x+69), 0, 1919)
+                expected = source[np.ix_(rows, cols)][:, :, :3].astype(np.float32)
+                patch = combat._icon(source, x, y, 68)
+                np.testing.assert_array_equal(patch, expected)
+                np.testing.assert_array_equal(combat._darkest(patch), expected.min(2))
+                for a, b, bins in ((43, 50, combat._HALO), (61, 67, combat._OUTER)):
+                    mask = (combat._FAR >= a) & (combat._FAR < b)
+                    sectors = combat._SECTOR[mask]
+                    high = expected.max(2)
+                    means = np.bincount(sectors, high[mask], 16)/np.bincount(sectors, minlength=16)
+                    np.testing.assert_array_equal(combat._ring_mean(high, bins), means)
+
     def test_ready_ultimate_with_thin_lines_or_a_pale_ring(self):
         import cv2
         def draw(ground, ring, disc, line, spot, arc=360):

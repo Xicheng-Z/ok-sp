@@ -78,6 +78,7 @@ class EnterTests(TitleCase):
 
     def gacha(self):
         """真实的导入流程走到「破幕记录」为止。标题之后每次输入换到下一页。"""
+        from src.daily_flow import page_run
         from src.gacha import importer
         from src.tasks.GachaTask import GachaTask
         case, pages = self, [HOME, MENU, importer.STAGE, importer.BOX]
@@ -103,8 +104,10 @@ class EnterTests(TitleCase):
                 self.main_page = lambda frame, mode: frame if frame in (HOME, MENU) else None
                 self.in_world, self.in_menu = lambda frame, mode: frame == HOME, lambda frame, mode: frame == MENU
                 at = lambda page: lambda frame, task: (900, 500) if frame == page else None
-                with patch.multiple(importer, FrameGate=lambda: SimpleNamespace(accept=lambda frame, *_, **__: frame, resumed=False),
-                                    check_key_runtime=lambda task: None, monotonic=lambda: case.now, menu_entry=lambda *_: None), \
+                # 标题后的模拟帧是页名，只替换 PageSession 创建的帧检查器，沿用真实的停手与窗口检查。
+                gate = SimpleNamespace(accept=lambda frame, *_, **__: frame, resumed=False)
+                with patch.object(page_run, 'FrameGate', return_value=gate), \
+                        patch.multiple(importer, monotonic=lambda: case.now, menu_entry=lambda *_: None), \
                         patch.multiple(importer.ui, box=at(importer.BOX), stage=at(importer.STAGE), entry=at(MENU)):
                     importer.GachaRun(self, driver, SimpleNamespace(assert_valid=lambda: None), None).open_box()
                 driver.hwnd_window.visible_monitors.remove(driver)

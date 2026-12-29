@@ -53,6 +53,32 @@ def _patch(frame, x, y, r):
     return frame[np.ix_(rows, cols)][:, :, :3].astype(np.float32)
 
 
+def _icon(frame, x, y, r):
+    h, w = frame.shape[:2]
+    if r <= x < w-r and r <= y < h-r:
+        return frame[y-r:y+r+1, x-r:x+r+1, :3].astype(np.float32)
+    return _patch(frame, x, y, r)
+
+
+def _darkest(icon):
+    return np.minimum(np.minimum(icon[:, :, 0], icon[:, :, 1]), icon[:, :, 2])
+
+
+def _ring_bins(a, b):
+    mask = (_FAR >= a) & (_FAR < b)
+    sectors = _SECTOR[mask]
+    return mask, sectors, np.bincount(sectors, minlength=16)
+
+
+_HALO = _ring_bins(43, 50)
+_OUTER = _ring_bins(61, 67)
+
+
+def _ring_mean(image, bins):
+    mask, sectors, counts = bins
+    return np.bincount(sectors, image[mask], minlength=16)/counts
+
+
 def any_ultimate(frame, dx, dy):
     """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的光环。返回 (可放, 确认不可放)。
 
@@ -60,15 +86,11 @@ def any_ultimate(frame, dx, dy):
     实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。
     汀思黎的光环颜色很淡，草地上几乎看不出颜色，亮到 22 就不再看颜色。
     库拉蒂的图案线条细，纯白只有 130～210 个点，所以也看比圆盘底色亮 60 以上的点，她有 350 个以上。"""
-    icon = _patch(frame, 1694+dx, 975+dy, 68)
-    high, low = icon.max(2), icon.min(2)
-    color = high-low
-
-    def ring(image, a, b):
-        part = (_FAR >= a) & (_FAR < b)
-        return np.bincount(_SECTOR[part], image[part], 16)/np.bincount(_SECTOR[part], minlength=16)
-    glow = float(np.percentile(ring(high, 43, 50)-ring(high, 61, 67), 20))
-    vivid = float(np.percentile(ring(color, 43, 50), 20))
+    icon = _icon(frame, 1694+dx, 975+dy, 68)
+    high = np.maximum(np.maximum(icon[:, :, 0], icon[:, :, 1]), icon[:, :, 2])
+    low = _darkest(icon)
+    glow = float(np.percentile(_ring_mean(high, _HALO)-_ring_mean(high, _OUTER), 20))
+    vivid = float(np.percentile(_ring_mean(high-low, _HALO), 20))
     disc = low[_FAR < 30]
     drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
     return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
@@ -85,11 +107,11 @@ def any_skill(frame, dx, dy):
     背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
     1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
-    low = _patch(frame, 1805+dx, 882+dy, 40).min(2)
+    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40))
     far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
     edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
     light = float(np.sort(soft[far < 27])[-150:].mean())
-    key = np.sort(_patch(frame, 1768+dx, 898+dy, 8).min(2), axis=None)
+    key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None)
     letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
     stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
     lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
@@ -792,7 +814,7 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
         native.clickable()
     # 子会话和后台都由驱动选择输入设备，不能碰宿主桌面的鼠标。
     child = getattr(native, 'is_child_session', False)
-    if child or getattr(native, 'is_background', False):
+    if child or getattr(native, 'is_background', False) is True:
         def driver_controller(button):
             pair = native._key_controller(button)
             guard()
@@ -801,6 +823,10 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
             return pair
         if child:
             native.manual_keys_pressed()
+        else:
+            import win32gui
+            if win32gui.GetForegroundWindow() == native.target:
+                _check_manual_skills(guard)
         return driver_controller
     import win32api, win32gui
     _check_manual_skills(guard)

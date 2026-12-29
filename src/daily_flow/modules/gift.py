@@ -12,15 +12,14 @@ from src.daily_flow.checkpoint_identity import account_mark
 
 from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.frame_gate import FrameGate, read_frame
+from src.daily_flow.frame_gate import read_frame
 from src.daily_flow.journal import archive_checked_record
-from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
 from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, MAX_PEOPLE, alike, budget, purchase, settings
 from src.daily_flow.modules.reward_ui import HOME
 from src.daily_flow.ocr import uid
+from src.daily_flow.page_run import PageSession
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.resolution import supported_size
 
 COMPANIONS = 'companions'
 BEIJING = timezone(timedelta(hours=8))
@@ -45,12 +44,13 @@ def same(a, b):
     return a == b
 
 
-class GiftRun:
+class GiftRun(PageSession):
     """一轮送礼。每一步都等到画面确认才走下一步；等不到就抛出，由模块报告停在哪里。"""
+    NAME = '送礼'
 
     def __init__(self, task, native, lease, gateway, plan):
-        self.task, self.native, self.lease, self.gateway, self.plan = task, native, lease, gateway, plan
-        self.gate = FrameGate()
+        super().__init__(task, native, lease)
+        self.gateway, self.plan = gateway, plan
         self.given, self.bought, self.spent, self.short = {}, {}, 0, False
         self.refused = {}  # 名字 → 为什么没能去送
         self.missed_talk = False  # 上一个人传送后也没能对话
@@ -58,23 +58,11 @@ class GiftRun:
         self.actions = 0  # 买和送各算一次
         self.cells = {}  # 名字 → 在角色列表的第几格
 
-    def guard(self):
-        self.lease.assert_valid()
-        check_key_runtime(self.task)
-        self.task.check_exit_policy()
-        self.native.check()
+    def _guard_extra(self):
         if self.gateway.expired():
             raise RuntimeError('超过总超时，停止送礼')
         if self.task.config.get(ENABLED) is not True:
             raise RuntimeError('每日送礼已关闭，停止送礼')
-        window = self.task.executor.method.hwnd_window
-        if (not supported_size(self.native.size) or window is not self.native.hwnd_window
-                or window.hwnd != self.native.target):
-            raise RuntimeError('送礼时窗口或客户区变化')
-
-    def frame(self):
-        self.guard()
-        return read_frame(self.gate, self.task, self.native, self.guard)
 
     def previous_counts(self, name, account):
         """仅凭送礼页的次数认不出是谁，重新选人并核对「向某某赠送礼物」的提示。"""

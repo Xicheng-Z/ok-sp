@@ -17,6 +17,15 @@ except ImportError:
     live = None
 
 
+def check_dismount(test, driver):
+    guard = Mock()
+    for seconds, release in ((.05, None), (.07, None), (.06, guard)):
+        with test.assertRaisesRegex(RuntimeError, '不支持的操作'):
+            driver.activity_keys(('v',), seconds, guard, release)
+        guard.assert_not_called()
+    driver.activity_keys(('v',), .06, driver.check)
+
+
 @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 OK 的子会话协议')
 class ChildInputTests(unittest.TestCase):
     def setUp(self):
@@ -44,6 +53,12 @@ class ChildInputTests(unittest.TestCase):
             self.driver.activity_keys((key,), .06, self.driver.check)
         self.assertEqual([(cmd, args['key']) for cmd, args in self.client.calls if cmd != 'ok_probe'],
                          [('key_down', 'w'), ('key_up', 'w'), ('key_down', 'esc'), ('key_up', 'esc')])
+        self.assertFalse(self.client.owned)
+
+    def test_short_dismount_only(self):
+        check_dismount(self, self.driver)
+        self.assertEqual([(cmd, args['key']) for cmd, args in self.client.calls if cmd != 'ok_probe'],
+                         [('key_down', 'v'), ('key_up', 'v')])
         self.assertFalse(self.client.owned)
 
     def test_w_and_a_together_go_to_child_and_both_come_up(self):
@@ -79,6 +94,22 @@ class DesktopInputTests(unittest.TestCase):
         self.controller = self.enterContext(patch.object(live.PynputInteraction, '_key_controller'))
         self.controller.return_value = self.front, 'w'
         driver._post = self.back = Mock()
+
+    def test_short_dismount_only(self):
+        self.driver.is_background = False
+        self.controller.return_value = self.front, 'v'
+        check_dismount(self, self.driver)
+        self.controller.assert_called_once_with('v')
+        self.assertEqual(self.front.method_calls, [call.press('v'), call.release('v')])
+
+    def test_held_map_and_dismount_keys_are_never_sent(self):
+        self.driver.is_background = False
+        for key, code in (('v', 86), ('m', 77)):
+            with self.subTest(key=key):
+                self.state.side_effect = lambda vk: 0x8000 if vk == code else 0
+                with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                    self.driver.activity_keys((key,), .06, self.driver.check)
+                self.controller.assert_not_called()
 
     def test_only_selected_sender_even_after_lost_reply(self):
         for background in (False, True):
@@ -336,6 +367,147 @@ class DesktopInputTests(unittest.TestCase):
                           if c.args[1] not in (wm.WM_ACTIVATE, wm.WM_MOUSEMOVE)],
                          [(101, wm.WM_KEYDOWN), (101, wm.WM_KEYUP),
                           (101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
+
+    def test_synced_click_keeps_down_target_when_top_window_changes(self):
+        send = self.background_messages()
+        driver = self.driver
+        driver.hwnd_window.hwnds = [(101,)]
+        driver.sync_cursor = True
+        # 只核对按下与松开的窗口绑定，真实鼠标移动不应干扰离线用例。
+        goal = live.click_policy.to_client((960, 400), driver.size)
+        self.enterContext(patch.object(live.win32gui, 'GetCursorPos', return_value=goal))
+        driver._sync_cursor = Mock(return_value=nullcontext(goal))
+        driver._post.try_activate = Mock()
+        wm = live.win32con
+
+        def replace(hwnd, msg, *args):
+            if msg == wm.WM_LBUTTONDOWN:
+                driver.hwnd_window.top_hwnd = 202
+                live.win32gui.IsWindow.return_value = False
+
+        send.side_effect = replace
+        driver.click_client('activity_hub', (960, 400), Mock())
+        clicks = [c.args for c in send.call_args_list if c.args[1] in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP)]
+        self.assertEqual([(c[0], c[1]) for c in clicks], [(101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
+        self.assertEqual(clicks[0][3], clicks[1][3])
+
+    def test_background_click_failure_reports_and_releases_only_original_down(self):
+        send = self.background_messages()
+        driver = self.driver
+        wm = live.win32con
+        self.foreground.return_value = 999
+        point = (600, 230)
+        driver.hwnd_window.hwnds = []
+        self.enterContext(patch.object(live.win32process, 'GetWindowThreadProcessId', return_value=(77, 42)))
+        self.enterContext(patch.object(live.win32gui, 'GetCursorPos', return_value=point))
+        self.enterContext(patch.object(live.time, 'sleep'))
+        self.enterContext(patch.object(post_message.logger, 'error'))
+        driver._sync_cursor = Mock(return_value=nullcontext(point))
+        driver._sync_window = Mock(return_value=nullcontext(Mock()))
+        driver._post.try_activate = Mock()
+        for window_pos, failed in product((False, True), (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP)):
+            with self.subTest(window_pos=window_pos, failed=failed):
+                driver.window_pos, driver.sync_cursor = window_pos, not window_pos
+                clicks = []
+
+                def dispatch(hwnd, message, flags, position):
+                    if message in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP):
+                        clicks.append((hwnd, message, position))
+                        if message == failed and len(clicks) <= 2:
+                            driver._post._dynamic_target_hwnd = 202
+                            raise OSError('模拟投递失败')
+
+                send.side_effect = dispatch
+                with self.assertRaisesRegex(OSError, '模拟投递失败'):
+                    driver.click_client('training_tab', point, Mock())
+                pos = live.win32api.MAKELONG(*point)
+                expected = [(101, wm.WM_LBUTTONDOWN, pos)]
+                if failed == wm.WM_LBUTTONUP:
+                    expected += [(101, wm.WM_LBUTTONUP, pos)] * 2
+                self.assertEqual(clicks, expected)
+                self.assertFalse(driver.acting)
+
+    def test_background_scroll_checks_held_input_each_tick(self):
+        driver = self.driver
+        driver.is_background = driver.sync_cursor = True
+        driver.scroll = Mock()
+        with patch.object(driver, '_any_input_held', side_effect=[None] + ['left']*16), \
+                patch.object(live.time, 'sleep'), self.assertRaisesRegex(RuntimeError, '持续按下'):
+            driver._scroll_once((900, 650), Mock(), ticks=2)
+        driver.scroll.assert_called_once()
+
+    def test_mode_prompt_waits_for_posted_hold(self):
+        from src.daily_flow import mode_prompt
+        driver = self.driver
+        driver.is_background = driver.window_pos = True
+        driver.hwnd_window.visible_monitors.append(driver)
+        task = SimpleNamespace(executor=SimpleNamespace(method=driver))
+        driver._post._held_buttons = {(True, 'left'): (101, 0)}
+        self.assertIsNone(mode_prompt._driver(task))
+        driver._post._held_buttons.clear()
+        self.assertIs(mode_prompt._driver(task), driver)
+
+    def test_background_scroll_respects_direction_and_page_change(self):
+        driver = self.driver
+        driver.is_background = driver.sync_cursor = True
+        driver.scroll = Mock()
+        for upward, delta in ((True, 1), (False, -1)):
+            sent = driver._scroll_once((900, 650), Mock(), upward=upward, ticks=2,
+                                       still_list=Mock(side_effect=[True, False]))
+            self.assertEqual(sent, 1)
+            driver.scroll.assert_called_once_with(900, 650, delta)
+            driver.scroll.reset_mock()
+
+    def test_camera_tasks_warn_before_input_only_for_background_modes(self):
+        from ok.task.exceptions import TaskDisabledException
+        from src.tasks.BountyTask import BountyTask
+        from src.tasks.CombatTask import CombatTask
+        from src.tasks.DailyUnifiedTask import check_camera_input as daily
+        from src.tasks.HotelTask import HotelTask
+        from src.tasks.StreetHuntTask import StreetHuntTask
+        from src.tasks.TrainingTask import TrainingTask
+        from src.windows import 后台PostMessage, 后台WindowPos, 地产前台键鼠
+
+        tasks = [object.__new__(cls) for cls in (TrainingTask, BountyTask, StreetHuntTask, HotelTask)]
+        executor = SimpleNamespace(onetime_tasks=tasks, interaction=地产前台键鼠)
+        task = SimpleNamespace(executor=executor, name='历练', config={}, log_warning=Mock())
+        for single in tasks:
+            task.needs_camera = single.needs_camera
+            CombatTask.check_exit_policy(task)
+            for executor.interaction in (后台PostMessage, 后台WindowPos):
+                with self.assertRaises(TaskDisabledException):
+                    CombatTask.check_exit_policy(task)
+                self.assertIn('前台键鼠', task.log_warning.call_args.args[0])
+                self.assertTrue(task.log_warning.call_args.kwargs['notify'])
+            executor.interaction = 地产前台键鼠
+        executor.interaction = 后台WindowPos
+        task.needs_camera = CombatTask.needs_camera
+        CombatTask.check_exit_policy(task)
+        daily(task, [], ['咖啡工坊', '红藤秘弈'], {'城中漫游/足迹': True})
+        for key in ('自动悬赏', '自动刷狼人', '希尔伯特旅馆'):
+            with self.assertRaises(TaskDisabledException):
+                daily(task, [], [key], {})
+        for key in ('weekly_review', 'training'):
+            with self.assertRaises(TaskDisabledException):
+                daily(task, [SimpleNamespace(module_id=key, title=key)], [], {})
+        with self.assertRaises(TaskDisabledException):
+            daily(task, [], [], {'城中漫游/足迹': True, '足迹自动补满': True})
+
+    def test_global_post_does_not_emulate_desktop_camera_motion(self):
+        d = self.driver
+        d.is_background = d.sync_cursor = True
+        with patch.object(live.win32api, 'mouse_event') as event, patch.object(live.win32api, 'SetCursorPos') as move:
+            for action, args in [(d.view_turn, (300, Mock())), (d.weekly_scan_turn, (Mock(),)),
+                                 (d.weekly_scan_for_glow, (Mock(), Mock())), (d.weekly_look_up, (Mock(),)),
+                                 (d.hotel_turn_step, (20, Mock())), (d.center_cursor, (30, Mock()))]:
+                with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+                    action(*args)
+            d.sync_cursor = False
+            self.foreground.return_value = 999
+            with self.assertRaisesRegex(RuntimeError, '转视角需要前台'):
+                d.view_turn(300, Mock())
+            event.assert_not_called()
+            move.assert_not_called()
 
     def test_view_turn_never_clicks_even_with_background_selected(self):
         import win32con

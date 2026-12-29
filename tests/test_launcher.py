@@ -12,6 +12,21 @@ from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked,
 
 
 class LauncherTests(unittest.TestCase):
+    def test_background_login_only_uses_message_driver_and_releases_it(self):
+        task, interaction = Mock(), Mock()
+        driver = interaction.background_input.return_value
+        driver.identity.started = 0.
+        driver.size = (1920, 1080)
+        task.executor._last_frame_time = 1
+        task.next_frame.return_value = np.zeros((1080, 1920, 3), np.uint8)
+        with patch('src.title_readonly.title_entry_snapshot', return_value=False), \
+                patch('src.monthly_card.MonthlyCard') as card:
+            card.return_value.target.return_value = None
+            launcher.enter_game(interaction, task, already_running=True, background=True)
+        interaction.foreground_input.assert_not_called()
+        driver.on_destroy.assert_called_once()
+        driver.click_client.assert_not_called()
+
     def test_stop_or_overlay_after_move_prevents_mouse_down(self):
         point = (420, 320)
         for reason in ("F10", "covered"):

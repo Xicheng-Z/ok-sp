@@ -37,7 +37,6 @@ EXEMPT = {
     ('src/daily_flow/modules/harvest_walk.py', 'run_route_action'): 'Walker.go 先拒绝子会话',
     ('src/daily_flow/modules/material_walk.py', 'run_route_action'): 'walk 先拒绝子会话',
     ('src/daily_flow/page_run.py', '_check_binding'): '只在等窗口恢复时用；子会话失焦直接停止，不会等',
-    ('src/gacha/importer.py', '_check_binding'): '同上',
     ('src/daily_flow/modules/combat.py', '_wait_keys_clear'):
         '只有自动轴按着普攻再按别的键时才用；自动轴属于实时辅助，在子会话里不接手，走不到。以后要让它接手，先补上这里',
 }
@@ -239,7 +238,7 @@ def nothing():
 
 
 PRESS = {'f2': lambda driver: driver.send_key('f2', down_time=.06),
-         '1': lambda driver: driver.activity_keys(('1',), .06, nothing)}
+         **{key: lambda driver, key=key: driver.activity_keys((key,), .06, nothing) for key in ('1', 'v', 'm')}}
 
 
 class MethodTests(ChildCase):
@@ -275,7 +274,7 @@ class MethodTests(ChildCase):
                 act()
         self.assertEqual(agent.calls, [])
 
-    def test_f2_and_1_are_pressed_once_and_a_manual_press_stops(self):
+    def test_watched_keys_are_pressed_once_and_a_manual_press_stops(self):
         for key, press in PRESS.items():
             with self.subTest(key):
                 agent, driver = self.make(Agent())

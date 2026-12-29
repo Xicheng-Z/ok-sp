@@ -87,7 +87,7 @@ class EntryTests(unittest.TestCase):
                 if any(name == lock.__name__ or name.startswith(lock.__name__+'.')
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
-        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'harvest_run'})
+        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask', 'harvest_run'})
 
 
 class SettingsTests(unittest.TestCase):

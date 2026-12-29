@@ -68,7 +68,7 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee', *, options=None, clock=None, settings=None):
+    def simulate(self, views, mode='coffee', *, options=None, clock=None, settings=None, sync_cursor=False):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -87,7 +87,9 @@ class ActivityCases(unittest.TestCase):
         script = iter(views) if not callable(views) else None
         awaiting, shown = [], [None]
 
-        def submitted(key, point, *args):
+        native.sync_cursor = sync_cursor
+
+        def submitted(key, point, *args, **kwargs):
             # 记录出牌或弃牌提交（按钮 y=692）时的计数，不记录画面。
             if key == 'activity_hand' and point[1] == 692 and shown[0]:
                 counter = 'plays' if shown[0].get('action') == 'play' else 'discards'
@@ -108,6 +110,26 @@ class ActivityCases(unittest.TestCase):
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
                                   mode, lambda: player, ())
         return native,result
+
+    def test_background_start_retries_once_only_on_unchanged_list(self):
+        start = dict(page='list', label='理论与实践 · 开始制作', click=(1667, 932))
+        for gap, count in [(start, 2), (dict(page='transition'), 1)]:
+            with self.subTest(gap=gap), patch('src.daily_flow.activities.monotonic',
+                                               side_effect=(n/10 for n in range(500))):
+                native, _ = self.simulate([start, start, gap] + [start]*120, sync_cursor=True)
+            self.assertEqual(native.click_client.call_count, count)
+            self.assertEqual(native.click_client.call_args_list[0].kwargs, {})
+            if count == 2:
+                self.assertEqual(native.click_client.call_args.args[:2], ('activity_list', start['click']))
+
+    def test_reconnect_revokes_background_coffee_retry(self):
+        start = dict(page='list', label='理论与实践 · 开始制作', click=(1667, 932))
+        with patch('src.daily_flow.activities.monotonic', side_effect=(n/10 for n in range(500))), \
+                patch('src.daily_flow.activities.is_reconnecting', return_value=True), \
+                patch('src.daily_flow.activities.reconnect.wait') as wait:
+            native, _ = self.simulate([start, start, dict(page='transition')] + [start]*120, sync_cursor=True)
+        wait.assert_called_once()
+        native.click_client.assert_called_once()
 
     def test_no_second_click_without_receipt(self):
         click = {'page':'beans','label':'小杯','click':(1506,503)}
