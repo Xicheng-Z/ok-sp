@@ -110,7 +110,9 @@ def read_menu(frame, task, hit, mode, first):
     if not first:
         return Snapshot()
     if mode == 'reputation':
-        if hit('rep_entry', 914, 251, 1006, 300, threshold=.85):
+        # 国际服 4K 切到 1080p 后文字略大。只重试静态标签，保留原门槛和等级核对。
+        reputation = 'rep_entry', 914, 251, 1006, 300
+        if hit(*reputation, threshold=.85) or hit(*reputation, threshold=.85, scale=1.025):
             level = _menu_level(frame[168:257, 880:1040], task)
             if level:
                 return page(MENU, (Target('rep_entry', (960, 210)),), (level,))
@@ -135,7 +137,9 @@ def button_state(frame, x, y):
 
 
 def read_reputation(frame, task, hit, wanted=None):
-    if not hit('rep_current', 89, 133, 260, 183):
+    from src.daily_flow.ocr import region_is
+    current = (89, 133, 260, 183)
+    if not hit('rep_current', *current) and not region_is(frame, task, current, '当前声望等级'):
         return Snapshot()
     level = _level(frame[177:249, 103:206], task)
     selected = _selected(frame, task)
@@ -200,7 +204,8 @@ def _achievement_words(frame, task):
 
 
 def read_achievement(frame, task, hit):
-    if not hit('achievement_total', 102, 920, 249, 986):
+    total = 'achievement_total', 102, 920, 249, 986
+    if not (hit(*total) or hit(*total, scale=1.025)):
         return Snapshot()
     words = tuple(_achievement_words(frame, task))
     if not any(w.text == '达成总数' and w.x < .15 and w.y > .8 for w in words):

@@ -263,6 +263,23 @@ class MenuVision(unittest.TestCase):
                 self.assertGreater(digits[30, 80].min(), 200)
                 self.assertEqual(crop[0, 0, 0], brightness)
 
+    def test_resized_labels_still_need_level_and_no_conflicting_button(self):
+        self.marks.update(menu_anchor=True, events_entry=True)
+        find = pc_ui.unique_hit
+
+        def resized(frame, features, spec, threshold, **options):
+            if spec.name in ('sp_auto_rep_entry', 'sp_auto_achievement_total'):
+                return options.get('scale') == 1.025 and threshold >= .84
+            return find(frame, features, spec, threshold, **options)
+
+        with patch.object(pc_ui, 'unique_hit', resized):
+            self.assertIsNone(self.read().target('rep_entry'))
+            self.words[89, 160] = [box('42', 80, 44)]
+            self.assertEqual(self.read().payload, (42,))
+            self.marks.clear()
+            self.assertEqual(self.ach(), GONE)
+            self.assertEqual(self.ach(box('全部领取', 1500, 900), box('购买', 1100, 780)).page, UNREAD)
+
     def test_menu_requires_page_and_target(self):
         self.marks.update(menu_anchor=True, events_entry=True, rep_entry=True, right=(239, 518))
         self.words[89, 160] = [box('38', 80, 44)]
@@ -326,6 +343,14 @@ class MenuVision(unittest.TestCase):
         self.words[60, 320] = [box(text, 160, 30) for text in labels]
         self.frame[960:1020, 1380:1700] = bright
         return self.read()
+
+    def test_reputation_label_needs_exact_text_when_template_misses(self):
+        self.rep('已领取', bright=40)
+        del self.marks['rep_current']
+        self.words[100, 342] = [box('当前声望等级', 171, 50)]
+        self.assertEqual(self.read(), level())
+        self.words[100, 342].append(box('确认', 240, 65))
+        self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
 
     def test_reputation_states_and_ticks(self):
         self.assertEqual(self.rep('已领取', bright=40), level())
