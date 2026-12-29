@@ -244,6 +244,7 @@ class Street:
         self.pinned = False                 # 地图拖不动
         self.fights = self.rounds = 1
         self.beaten = False
+        self.slow = .6                      # 按 F 后过多久才弹出领奖窗口
         self.price, self.odd, self.silent, self.unpaid = 20, False, False, False    # 领奖要花多少；窗口和预想不一样；没显示到账；没扣
         self.told = -9.                     # 什么时候显示的到账，两秒就没了
         self.near_already = False           # 人比思维图钉离巡逻点近，游戏会再问一次
@@ -546,7 +547,8 @@ class Street:
         if found in self.things:
             self.gold.remove(found)
         elif found:
-            self.due = self.now+.6, 'odd' if self.odd else 'offer'
+            self.due = self.now+self.slow, 'odd' if self.odd else 'offer'
+            self.page = 'odd' if self.slow > 1 else self.page   # 等窗口时大世界的界面先收起来
 
     def hold(self, controller, buttons, seconds, guard, release_when=None):
         assert self.page in ('world', 'stance')
@@ -1748,6 +1750,14 @@ class FlowTests(Records):
         self.assertEqual(self.play(street, **{hunt.CLAIMS: 2}), end('空闲行程不到 20 点，不够领奖', 0, 0, 0))
         self.assertEqual(street.visited, [])
         self.assertEqual(self.play(Street(wolf(SPOTS[0])), **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
+
+    def test_a_window_that_opens_late_is_still_claimed_without_another_press(self):
+        for slow in (7., 11.):
+            street = Street(wolf(SPOTS[0]))
+            street.slow = slow
+            with self.subTest(slow):
+                self.assertEqual(self.play(street, **{hunt.CLAIMS: 1}), end('已领到设定的次数', 1, 1, 1, 1))
+                self.assertEqual((street.log.count('f'), street.log.count('claim'), street.trips), (1, 1, 242))
 
     def test_a_window_that_looks_different_is_left_alone(self):
         street = Street(wolf(SPOTS[0]))
