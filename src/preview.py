@@ -122,6 +122,7 @@ class Preview(QObject):
         self.dialog = None
         self.pending_page = None
         self.waiting = None
+        self.last = None        # 最近一轮一键日常的完整结果，在「…」里能看
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
         self.blocked.connect(self.show_blocked, Qt.ConnectionType.QueuedConnection)
 
@@ -280,8 +281,15 @@ class Preview(QObject):
             result, self.waiting = self.waiting, None
             self.show_result(None, replace(result, prompted=False))
 
+    def show_last(self):
+        self.show_result(None, self.last, asked=True)
+
     @Slot(object, object)
-    def show_result(self, frame, text):
+    def show_result(self, frame, text, asked=False):
+        if getattr(text, 'page', '') == '一键日常' and hasattr(self.window, 'dock'):
+            self.last = text
+            if not asked:       # 新界面把结果写在卡片上，不再盖一个窗
+                return
         if isinstance(text, ResultView) and text.prompted:  # 详情放进紧接着的 #143 提示，不开第二个窗口（#149）
             self.waiting = text
             QTimer.singleShot(2000, self.show_waiting)

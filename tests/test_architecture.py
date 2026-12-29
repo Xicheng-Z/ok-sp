@@ -44,7 +44,7 @@ def under(name, *roots):
 PAGES += ('src.overview', 'src.daily_resume_dialog', 'src.daily_preset_dialog',
           'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster', 'src.log_overlay', 'src.task_settings',
           'src.harvest_overlay', 'src.harvest_map_view', 'src.phone_page')
-DATA += ('src.gacha.names', 'src.gacha.sheets', 'src.gacha.records', 'src.gacha.stats')
+DATA += ('src.gacha.names', 'src.gacha.sheets', 'src.gacha.records', 'src.gacha.stats', FLOW + '.plain')
 GACHA_READER = 'src.gacha.record_ui'
 GACHA_RUNTIME = 'src.gacha.importer'
 FLOW_AND_READERS += (GACHA_READER,)

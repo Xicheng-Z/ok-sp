@@ -16,8 +16,8 @@ QUIET = 10         # 这么多秒没有键鼠操作才接手
 PATIENCE = 60      # 有人在操作时最多等这么多秒，等不到就跳过这一天
 
 
-def record(reason='', window=None):
-    text = '定时未开始一键日常，' + reason if reason else '已请求开始一键日常。'
+def record(reason='', window=None, *, plan=''):
+    text = '定时未开始一键日常，' + reason if reason else '已请求开始一键日常。' + plan
     try:
         timer.LOG.parent.mkdir(exist_ok=True)
         with timer.LOG.open('a', encoding='utf-8') as stream:
@@ -175,11 +175,67 @@ def begin(runtime, window, until):
         return look_again(window, lambda: begin(runtime, window, until))
     if problem:
         return record(problem, window)
+    request_start(runtime, window)
+
+
+def _watch(runtime, task, restore, cold):
+    """OK 的 start 只排队。启动失败、取消、停止和正常退出都等到任务空闲再还原。"""
+    from PySide6.QtCore import QTimer
+
+    def check():
+        controller = runtime.app.start_controller
+        if (controller.starting or task.enabled or task.running
+                or runtime.task_executor.current_task is task or controller.is_task_pending(task)):
+            QTimer.singleShot(200, check)
+        else:
+            restore()
+
+    if cold:
+        # OK 3.0.26 在窗口显示后发 start_success，随后才按 -t 启动任务。
+        from ok.core.events import communicate
+
+        def ready():
+            communicate.start_success.disconnect(ready)
+            QTimer.singleShot(0, check)
+        communicate.start_success.connect(ready)
+    else:
+        QTimer.singleShot(0, check)
+
+
+def request_start(runtime, window=None, *, cold=False):
+    """两种定时入口共用，不改页面选择和 Windows 参数。"""
+    from src.daily_flow.daily_plans import Plans, borrow_timer
+
+    give_back = None
+
+    def restore():
+        nonlocal give_back
+        if give_back is None:
+            return
+        finish, give_back = give_back, None
+        try:
+            finish()
+        except (ValueError, OSError):
+            record(plan='未能还原日常设置，请重新打开助手检查。')
+
     try:
-        runtime.app.start_controller.start(runtime.get_onetime_task(timer.TASK))
-    except Exception:
-        return record('当前窗口未能启动任务，请检查助手日志。', window)
-    record()
+        task = runtime.get_onetime_task(timer.TASK)
+        if getattr(task, '_timed_plan', False) is True:
+            return record(BUSY, window)
+        if (cold and isinstance(task.config, dict) and getattr(task.config, 'config_file', None)
+                and getattr(task, '_daily_plans', None) is None):
+            Plans(task)  # 上次可能在清空状态下关掉了助手
+        give_back, message = borrow_timer(task) if isinstance(task.config, dict) else (None, '')
+        if give_back:
+            _watch(runtime, task, restore, cold)
+        if not cold:
+            runtime.app.start_controller.start(task)
+    except Exception as exc:
+        restore()
+        record(str(exc) if isinstance(exc, ValueError) else '当前窗口未能启动任务，请检查助手日志。', window)
+        return False
+    record(plan=message)
+    return True
 
 
 def listen(runtime):

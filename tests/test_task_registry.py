@@ -516,7 +516,10 @@ class PageTests(unittest.TestCase):
                 view = page.desk
                 row, = view.list.rows
                 self.assertEqual((row.task, row.name, row.live), (once, '自动战斗', False))
-                self.assertTrue(view.list.isVisible())
+                self.assertFalse(view.list.isVisible())
+                self.assertIs(page.selected_task, once)
+                self.assertIs(view.task, once)
+                self.assertEqual(view.go.accessibleName(), '运行')
                 self.assertTrue(view.go.isVisible())
                 view.go.click()
                 og.app.start_controller.start.assert_called_once_with(once)

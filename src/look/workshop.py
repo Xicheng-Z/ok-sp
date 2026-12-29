@@ -21,7 +21,7 @@ from src.workshop_cloud import Work
 from src.workshop_page import AXES, ROUTE, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
 from src.workshop_route_dialog import INSTALL_HINT, INSTALL_ROUTE
 
-EDGE, GAP = 30, 16
+EDGE, GAP = 26, 16
 RADIUS = glass.KIND['card'][0]
 
 

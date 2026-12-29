@@ -179,6 +179,7 @@ class DailyUnifiedTask(BaseSPTask):
             combat.OPTIONAL['parry']: True,
             combat.OPTIONAL['dodge']: True,
             combat.FINISH: False,
+            combat.LOCK_ONCE: False, '大招 Q': False, '技能 E': False,
             '城中漫游/足迹': True,
             **roam_topup.DEFAULTS,
             '侦探行令': True,
@@ -204,6 +205,9 @@ class DailyUnifiedTask(BaseSPTask):
             'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons()}
         self.config_type[weekly_review_runner.STAGE_KEY] = {
             'type': 'drop_down', 'options': [weekly_review_runner.STAGE, *weekly_review_runner.STAGE_NAMES]}
+        # 新窗口把这三个开关合成一行「战斗时」。
+        for key in (combat.LOCK_ONCE, '大招 Q', '技能 E'):
+            self.config_type[key] = {'hidden': True}
         task_settings.arrange(
             self, [training_run.training_options.AUTO],
             [WEEKLY_TOGGLE, '城市地产', estate_assist.ENABLED,

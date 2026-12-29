@@ -147,7 +147,7 @@ class PageTests(SettingsCase):
         label = QLabel('第一项', right)
         label.setGeometry(right.rect().adjusted(0, 132, 0, 0))
         label.show()
-        desk = SimpleNamespace(right=right, sky=lambda *_: None, slide=Desk.slide, bands=lambda: [QRectF(label.rect())])
+        desk = SimpleNamespace(right=right, tabs=label, sky=lambda *_: None, slide=Desk.slide, bands=lambda: [QRectF(label.rect())])
         stage = desk.stage = Stage(desk)
 
         def change(text):
@@ -179,7 +179,8 @@ class PageTests(SettingsCase):
         task.default_config = dict(task.config)
         keys = ['展开', '下一项']
         desk = SimpleNamespace(window=lambda: self.win, reset=QWidget(self.win), edited=lambda _: None,
-                               host_sky=lambda _: None, soften=lambda *_: None)
+                               host_sky=lambda _: None, soften=lambda *_: None, sky=lambda *_: None,
+                               thrown=lambda: (), throw=lambda *_: None)
         cards = self.show(Cards(desk, task, keys, [('选项', 'gear', keys, '')], self.win))
         for body in (cards.body, None):
             if body is None:
