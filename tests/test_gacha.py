@@ -295,6 +295,23 @@ class PageTests(unittest.TestCase):
             self.number, self.head = number, head
             self.assertEqual(self.page(), page)
 
+    def test_the_open_records_need_the_head_too(self):
+        """公告标题里也可能有「破幕记录」。"""
+        for title, head, opened in (('破幕记录', '破幕时间', True), ('关于破幕记录', '', False), ('公告', '破幕时间', False)):
+            words = {ui.BOX_AREA: title, ui.HEAD_AREA: head}
+            with self.subTest(title), patch('src.daily_flow.ocr.read', lambda frame, task, area, **_: [(words[area], (0, 0))]):
+                self.assertEqual(ui.opened(None, None), opened)
+
+    @unittest.skipUnless(HAS_OK, '需要 ok-script')
+    def test_an_announcement_about_the_records_is_not_a_start_page(self):
+        from src.tasks.GachaTask import GachaTask
+        words = {ui.BOX_AREA: '关于破幕记录'}
+        read = lambda frame, task, area, **_: [(words.get(area, ''), (0, 0))]
+        with patch('src.daily_flow.ocr.read', read), patch.object(ui, 'read', read):
+            self.assertIsNone(GachaTask.entered_page(NS(), None))
+            words[ui.HEAD_AREA] = '破幕时间'
+            self.assertEqual(GachaTask.entered_page(NS(), None), importer.BOX)
+
     def test_the_uid_is_read_without_leaving_it_in_a_box(self):
         """task.ocr 读到的字留在识别框里，会画进诊断截图和悬浮层。UID 不经过它，别处要读的也都不含左下角。"""
         words = [[[70, 9]], ('100 200 300', .97)], [[[20, 9]], ('UID：', .95)]
@@ -877,6 +894,14 @@ class StartTests(unittest.TestCase):
 
     def test_the_game_does_not_come_up(self):
         self.assertEqual(self.run_it().problem, PROBLEMS['start'])
+
+    def test_a_refusal_before_reading_keeps_its_own_reason(self):
+        told = ('子会话操作已发出，但没有收到结果', '看清子会话是否已进入游戏后再点「一键导入」。')
+        self.after = lambda order: setattr(order.result, 'problem', told)
+        self.assertEqual(self.run_it().problem, told)
+        stop = threading.Event()        # 随后点了取消，也不盖掉
+        stop.set()
+        self.assertEqual(self.run_it(stop).problem, told)
 
     def test_cancelled_while_waiting_and_while_reading(self):
         stop = threading.Event()

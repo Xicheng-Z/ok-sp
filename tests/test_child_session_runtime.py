@@ -96,7 +96,7 @@ class WindowBindingTests(unittest.TestCase):
         from src import child_session_agent as agent
         adapter, client, _ = make_adapter()
         driver = adapter.foreground_input()
-        for key in '234':
+        for key in '1234':
             self.assertEqual(agent._vks_for(None, key), {ord(key)})
             self.assertIn(ord(key), agent._VK_LIST)
             device, code = driver._key_controller(key)

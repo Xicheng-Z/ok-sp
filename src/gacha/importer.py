@@ -57,7 +57,8 @@ def run(store, progress, stop):
         if stop.is_set() and not told:
             told = controller.cancel_task(task) or task.disable() or True
         if not (order.begun.is_set() or controller.starting or task.enabled):
-            order.result.problem = PROBLEMS['stopped' if told else 'start']
+            # 没能进入游戏时，任务已经写好原因
+            order.result.problem = order.result.problem or PROBLEMS['stopped' if told else 'start']
             break
     return order.result
 

@@ -60,7 +60,7 @@ def _boot_log(message):
 _VK_LIST = (
     0x01, 0x02, 0x04, 0x05, 0x06,
     0x10, 0x11, 0x12, 0x1B, 0x20,
-    0x32, 0x33, 0x34,
+    0x31, 0x32, 0x33, 0x34,
     0x41, 0x44, 0x45, 0x46, 0x51, 0x53, 0x57,
     0x5B, 0x5C, 0x71, 0x79, 0xA0, 0xA1,
 )
@@ -237,7 +237,7 @@ def _vks_for(agent, key):
                "f2": {113}, "left": {37}, "right": {39}, "up": {38}, "down": {40}}
     if name in aliases:
         return set(aliases[name])
-    if len(name) == 1 and (name.isalpha() or name in "234"):
+    if len(name) == 1 and (name.isalpha() or name in "1234"):
         return {ord(name.upper())}
     try:
         ref = agent.input._key(key)

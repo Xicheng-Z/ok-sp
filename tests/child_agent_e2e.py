@@ -249,6 +249,7 @@ ACTIONS = {
     'f2': ('key_down', [('press', 'f2'), ('release', 'f2')], lambda s: s.driver.send_key('f2', down_time=.06)),
     'qte': ('key_down', [('press', 'f'), ('release', 'f')],
             lambda s: s.driver.activity_keys(('f',), 2.2, nothing, lambda: True)),
+    'card': ('key_down', [('press', '1'), ('release', '1')], lambda s: s.driver.activity_keys(('1',), .06, nothing)),
 }
 
 
@@ -401,7 +402,7 @@ class RealAgentTests(unittest.TestCase):
         self.assertEqual(desk.down, set())
 
     def test_refused_press_leaves_the_users_input_alone(self):
-        for name, vk in (('click', 1), ('swipe', 1), ('mouse_down', 1), ('attack', 1), ('keys', 87), ('f2', 113), ('qte', 70)):
+        for name, vk in (('click', 1), ('swipe', 1), ('mouse_down', 1), ('attack', 1), ('keys', 87), ('f2', 113), ('qte', 70), ('card', 49)):
             with self.subTest(name=name):
                 session = self.session()
                 cmd, _, act = ACTIONS[name]
