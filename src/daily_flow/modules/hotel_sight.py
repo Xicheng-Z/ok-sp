@@ -40,6 +40,7 @@ NAMES = (0, HEAD), (1, HEAD), (2, HEAD), (SHOP, HEAD), (SHOP, TAIL), (5, HEAD), 
 ICONS = (0, LOW), (1, LOW), (SHOP, LOW), (5, LOW)      # 名字认不出来时单独认图标。厂房大门的横梁会挡住图标上沿，所以只比下面六成
 SURE, LIKELY = .85, .7   # 录像里认对的一块多在 .90 以上，认错的名字最高 .75、图标最高 .73；像七成时要另一块也认准
 SIZES = [11.5*1.16**i for i in range(-1, 11)]          # 每个字 10～54 像素，最小的在四十米左右；门标在进门以前到不了 40
+LOW_BOTTOM = 640
 TOP = 500                                              # 这一行以上按所有常用字号找
 
 
@@ -205,6 +206,13 @@ def _key(frame):
     return _match(gray, _picture(KEY)[3:29, 4:30])[0] > .6
 
 
+def _mask_prompt_text(white, frame, left, top):
+    """Ignore the text beside F, using coordinates relative to this crop."""
+    area = white[max(0, 520-top):max(0, 600-top), max(0, 1020-left):max(0, 1340-left)]
+    if area.size and _key(frame):
+        area[:] = 0
+
+
 def _prompt(frame):
     """有没有交互提示的 F 键。没有时 f_prompt 要四十多毫秒，走路时每张都看太慢，先粗比一次排除。"""
     return _key(frame) and f_prompt(frame)
@@ -282,9 +290,8 @@ class DoorEyes:
         if not marks and (low or self.kind in ('住宿激励', '退房离店')):
             # 大厅里仰着看，远处的名字会落在画面中线以下。和上半部重叠一行字，免得从中间切断。
             start = TOP-60
-            lower = _white(frame[start:640])
-            if _key(frame):                               # F 旁边也写着同样的名字
-                lower[520-start:600-start, 1020:1340] = 0
+            lower = _white(frame[start:LOW_BOTTOM])
+            _mask_prompt_text(lower, frame, 0, start)
             marks, scores = _search(_ink(lower) if ink else lower, words, sizes)
             saw = map(max, saw, scores)
             marks = [m._replace(y=m.y+start) for m in marks]
@@ -334,8 +341,11 @@ class DoorEyes:
             return [m for m in marks if m.row != TABLE and not (m.row == SHOP and (self.shop or _person(m)))]
         known = [m for m in self.marks if self.kind or KIND[m.row] == door.kind]
         old = min(known, key=lambda m: abs(m.x-door.x)+abs(m.y-door.y), default=Mark(_row(door.kind), 0, 0, 18))
-        image, left, top = _cut(frame[:self.bottom], door.x, door.y-40, 260, 240)
+        low = self.kind == START
+        image, left, top = _cut(frame[:LOW_BOTTOM if low else self.bottom], door.x, door.y-40, 260, 240)
         plain = _white(image)
+        if low:
+            _mask_prompt_text(plain, frame, left, top)
         names = [part for part in PARTS[old.row] if part != ICON]
         for white, parts in (plain, PARTS[old.row]), (plain, [LOW]*(ICON in PARTS[old.row])), (_ink(plain), names):
             half = _half(white)
@@ -346,7 +356,7 @@ class DoorEyes:
                     mark = _sure(white, part, score, mark)
                     if mark and mark.row == old.row:
                         return [mark._replace(x=left+mark.x, y=top+mark.y)]
-        marks = self._wide(frame, [(old.row, part) for part in names])
+        marks = self._wide(frame, [(old.row, part) for part in names], low=low)
         return sorted((m for m in marks if m.row == old.row), key=lambda m: abs(m.x-door.x))[:1]
 
     # ---- 固定位置的字和按键 ----

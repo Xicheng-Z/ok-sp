@@ -174,6 +174,27 @@ class DoorEyesTests(unittest.TestCase):
         self.assertDoors(look, (sight.START, 1368, 570))
         self.assertTrue(look.prompt)
 
+    def test_start_device_keeps_low_mark_through_follow_frames(self):
+        self.setUp(sight.START)
+        look = self.see(view((BOSS, 720, 570, 20, (RIGHT,))))
+        self.assertDoors(look, (sight.START, 720, 570))
+        # Move within the local crop, outside it, then within the new crop.
+        for x, y, reacquire in ((755, 575, False), (1420, 580, True), (1440, 570, False)):
+            with patch.object(self.eyes, '_wide', wraps=self.eyes._wide) as wide:
+                look = self.see(view((BOSS, x, y, 20, (RIGHT,)), key=548), look.doors[0])
+                self.assertDoors(look, (sight.START, x, y))
+                self.assertTrue(look.prompt and not look.full)
+                self.assertEqual(wide.called, reacquire)
+
+    def test_start_device_follow_ignores_text_beside_f_prompt(self):
+        self.setUp(sight.START)
+        name = (BOSS, 1120, 565, 20, (RIGHT,))
+        initial = self.see(view(name))
+        self.assertDoors(initial, (sight.START, 1120, 565))
+        following = self.see(view(name, key=548), initial.doors[0])
+        self.assertTrue(following.prompt)
+        self.assertDoors(following)
+
     def test_start_device_is_followed_while_walking_to_it(self):
         for size in SIZES:
             with self.subTest(size=size):
