@@ -971,13 +971,13 @@ class GalleryTests(unittest.TestCase):
         done(operation())
         self.settle()
         sheet = self.gallery.sheet
-        self.assertEqual(sheet.action.accessibleName(), '安装并前往采集')
+        self.assertEqual(sheet.action.accessibleName(), '安装并前往跑图')
         self.assertTrue(sheet.save_only.isVisible())
         sheet.save_only.click()
         operation, done = self.manager._start_job.call_args.args
         done(operation())
         self.settle()
-        save.assert_called_once_with({'sample':True})
+        save.assert_called_once_with({'sample':True}, self.client, item)
         self.assertTrue(sheet.save_only.isHidden())
         self.assertEqual(sheet.action.accessibleName(), '选用路线')
         visit.assert_not_called()

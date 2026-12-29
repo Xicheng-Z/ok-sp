@@ -38,9 +38,9 @@ class MapTrailTests(TestCase):
         self.enterContext(patch.multiple(overlay,_live=None,external_map=None,recording_material=None,recording_session=None))
         self.task = NS(executor=NS(can_capture=lambda:True,method=NS(get_frame=lambda **kw:object())))
 
-    def open(self, automatic=False):
+    def open(self, automatic=False, material='material'):
         with patch.object(self.view.Thread,'start',lambda _:None):
-            m = self.view.open_map(self.task,'material',50,automatic=automatic)
+            m = self.view.open_map(self.task,material,50,automatic=automatic)
         self.addCleanup(m.close)
         m.live_timer.stop()
         m.zoom=3
@@ -81,6 +81,23 @@ class MapTrailTests(TestCase):
     def painted(self,m,point):
         pixel=m.canvas.grab().toImage().pixelColor(m.canvas.xy(point).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
+
+    def test_generic_map_keeps_ports_and_track_without_reading_materials(self):
+        with patch.object(self.h.harvest_materials,'breakthrough_materials',side_effect=AssertionError):
+            m=self.open(material=overlay.GENERIC)
+            self.assertEqual(m.points, [])
+            self.assertEqual(m.list.count(), 1)
+            self.assertNotIn('材料', m.place.text())
+            overlay.recording_material=overlay.GENERIC
+            overlay.recording_session=NS(map_frame=None)
+            feed=overlay._live=overlay.Feed(1,None)
+            goal=({'name':overlay.GENERIC,'recording':1,'u':90,'v':60,'manual':True},1,1,1.)
+            for x in (60,70):
+                feed.update((x,60,0),goal)
+                m.live()
+            self.assertEqual(m.track, ((60,60),(70,60)))
+            self.assertIn('录制中', m.status.text())
+            self.assertNotIn('0 点', m.status.text())
 
     def test_open_map_draws_each_confirmed_sample_before_recording(self):
         m=self.open()

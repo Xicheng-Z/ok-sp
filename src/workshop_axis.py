@@ -73,7 +73,8 @@ def preview(payload):
 
 
 def public_notice(axis):
-    notice = '投稿后，名称、队伍、每一步动作和备注都会公开。\n目前网页只收插件，可以先保存战斗轴文件。'
+    notice = ('审核通过后，名称、队伍、每一步动作和备注都会公开。\n'
+              '保存 JSON 后，请在工坊网页用 GitHub 登录，选择导出的文件并提交审核。')
     if any(re.search(r'账号|帐号|微信|电话|邮箱|QQ|UID|@|\d{5,}|[\\/]', s.note, re.I)
            for s in axis.steps):
         notice += '\n备注里可能有账号、号码或文件路径，请先检查，删掉私人信息。'

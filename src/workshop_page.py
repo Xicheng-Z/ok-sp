@@ -22,7 +22,15 @@ PREVIEWS = dict.fromkeys(AXES, workshop_axis.preview)
 SAVERS = dict.fromkeys(AXES, ('安装到打轴', workshop_axis.install, '前往打轴'))
 ROUTE = (workshop_routes.KIND,workshop_routes.SCHEMA)
 PREVIEWS[ROUTE] = workshop_routes.preview_shared
-SAVERS[ROUTE] = ('保存到采集路线', workshop_routes.save_shared, '选用路线')
+
+
+def _save_route(payload, client, item):
+    from src.workshop_route_versions import remember
+    remember(client, item, payload)
+    return workshop_routes.title(payload)
+
+
+SAVERS[ROUTE] = ('保存到采集路线', _save_route, '选用路线')
 # 数据作品下载、校验失败时给玩家看的原因。只用固定说法，不回显投稿里的文字（#378）。
 CHANGED = '下载到的内容和工坊登记的不一致，可能在传输中被改动，已拒绝。'
 UNAVAILABLE = '这个版本现在不能下载，可能还没发布、已下架或需要升级助手。'
@@ -287,7 +295,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
             self.next.clicked.connect(lambda: self.filter(offset=self.offset+10))
             footer.addWidget(self.prev)
             footer.addWidget(self.next)
-            routes = Button('采集路线','scan','secondary','small')
+            routes = Button('路线库','scan','secondary','small')
             routes.clicked.connect(self.route_library)
             footer.addWidget(routes)
             link = Button('工坊网站', 'globe', 'subtle', 'small')
@@ -818,7 +826,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 download = route_ui.download_for_use if use_route else workshop_installed.download
                 payload = explained(lambda: download(client, item), item=item)
                 if route:
-                    name = explained(lambda: save(payload), writing=True, item=item)
+                    name = explained(lambda: save(payload, client, item), writing=True, item=item)
                     return name, workshop_routes.identity(payload), payload.get('material')
                 return explained(lambda: save(payload, client.origin, item), writing=True, item=item)
 

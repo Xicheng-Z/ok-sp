@@ -121,15 +121,15 @@ def breakthrough_materials(root=None):
             if group and all(p['item'] in ids for p in group)}
 
 
-def require_catalog():
-    """材料任务开始前核对本机资料，不提供、下载或猜测任何缺失坐标。"""
+def require_catalog(*, map_only=False):
+    """核对本机地图和传送入口。通用路线无需采集物目录。"""
     try:
         # 即使目录表已缓存，仍重新核对数据包是否存在、版本及分块是否匹配。
         pack.load_pack(atlas_points.ROOT)
         materials.cache_clear()
         atlas_points.load_points.cache_clear()
-        names = tuple(breakthrough_materials())
-        if not names or not atlas_points.selectable():
+        names = () if map_only else tuple(breakthrough_materials())
+        if not atlas_points.selectable() or (not map_only and not names):
             raise ValueError('没有有效材料或传送入口')
     except pack.PackError as error:
         # 复用公共地图包的脱敏错误，不泄露本机目录。

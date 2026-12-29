@@ -3,7 +3,7 @@ from pathlib import Path
 
 from src import workshop_axis, workshop_installed
 from src.daily_flow.axis import check
-from src.workshop_cloud import Client
+from src.workshop_cloud import workshop_origin
 
 
 def preview(dialog, axis):
@@ -23,10 +23,10 @@ def share(parent, axis):
         return show_toast(parent, '请先把轴编完整。', tone='warning')
     try:
         content = workshop_axis.export(axis)
-        url = Client().origin + '/?share=1'
+        url = workshop_origin() + '/?share=axis'
     except ValueError as error:
         return show_toast(parent, str(error), title='暂时不能分享', tone='warning')
-    dialog = Dialog(parent, '分享到工坊', '', ok_text='保存文件并打开投稿页', cancel_text='取消',
+    dialog = Dialog(parent, '分享到工坊', '', ok_text='保存 JSON 并打开投稿页', cancel_text='取消',
                     width=580, scroll_message=True)
     preview(dialog, axis)
     chosen = dialog.exec()
@@ -42,5 +42,6 @@ def share(parent, axis):
     except OSError:
         return show_toast(parent, '没能保存，请检查磁盘空间或换个文件夹。', tone='danger')
     opened = QDesktopServices.openUrl(QUrl(url))
-    note = '' if opened else '浏览器没能打开，请从工坊点「分享作品」。'
-    show_toast(parent, note+f'投稿页支持战斗轴后，请在那里选择「{path.name}」。', duration=10000)
+    note = ('在网页用 GitHub 登录后，选择此文件并提交审核。' if opened else
+            '浏览器未打开。请在创意工坊点「分享作品」，选择「战斗轴」后上传此文件并提交审核。')
+    show_toast(parent, f'已保存「{path.name}」。{note}', duration=10000)

@@ -58,7 +58,8 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.StreetHuntTask', 'StreetHuntTask'],
             ['src.tasks.GatherTask', 'GatherTask'],
             ['src.tasks.HerdTask', 'HerdTask'],
-            ['src.tasks.GachaTask', 'GachaTask']])
+            ['src.tasks.GachaTask', 'GachaTask'],
+            ['src.tasks.WorkshopRouteTask', 'WorkshopRouteTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
             ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],

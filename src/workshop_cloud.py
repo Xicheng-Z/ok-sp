@@ -142,13 +142,19 @@ class NotFound(ValueError):
     """服务明确表示该作品已不可见。"""
 
 
+def workshop_origin(origin=None):
+    """打开工坊网页只需校验地址，无需读取桌面会话。"""
+    origin = (origin or os.environ.get('OK_SP_WORKSHOP_URL') or DEFAULT).rstrip('/')
+    if origin != LOCAL and not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::\d{1,5})?', origin):
+        raise ValueError('工坊需要 HTTPS 地址')
+    return origin
+
+
 class Client:
     def __init__(self, origin=None, folder=None, *, previews=None):
         # 仅由桌面端代码注册，不解析投稿提供的模块名或入口。
         self.previews = dict(previews or {})
-        self.origin = (origin or os.environ.get('OK_SP_WORKSHOP_URL') or DEFAULT).rstrip('/')
-        if self.origin != LOCAL and not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::\d{1,5})?', self.origin):
-            raise ValueError('工坊需要 HTTPS 地址')
+        self.origin = workshop_origin(origin)
         directory = Path(folder or ws.ROOT.parent/'configs'/'workshop')
         self.path = directory/(sha256(self.origin.encode()).hexdigest()[:20]+'.bin')
         self.token = ''

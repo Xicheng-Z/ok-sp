@@ -80,7 +80,7 @@ class RouteNavigationTests(TestCase):
     def test_empty_library_prepares_recording_then_opens_task(self):
         from PySide6.QtWidgets import QDialog, QLabel
         dialog = self.dialog()
-        title = next(label for label in dialog.findChildren(QLabel) if label.text() == '采集路线')
+        title = next(label for label in dialog.findChildren(QLabel) if label.text() == '路线库')
         record = self.button(dialog, '录制新路线')
         self.assertTrue(record.isVisible() and record.isEnabled())
         self.assertFalse(record.autoDefault())
@@ -110,10 +110,10 @@ class RouteNavigationTests(TestCase):
         self.assert_stayed(dialog, '请先结束排队的任务')
         self.task.prepare_community_recording.assert_called_once_with()
 
-    def test_task_entry_resets_trial_only_and_preserves_player_choices(self):
+    def test_task_entry_resets_recording_only_and_preserves_player_choices(self):
         from src.tasks import GatherTask as ui
         initial = {ui.MODE: ui.JSON_MODE, ui.MATERIAL: '材料甲', ui.JSON_ROUTES: ['已选路线'],
-                   ui.SHORT: True, ui.minimap_lock.ALLOW: False}
+                   ui.RECORD_CATEGORY: '材料乙', ui.SHORT: True, ui.minimap_lock.ALLOW: False}
         target = SimpleNamespace(running=False, enabled=False, executor=self.executor, config=initial.copy(),
                                  show_routes=Mock(), run=Mock())
         target.prepare_community_recording = ui.GatherTask.prepare_community_recording.__get__(target)
@@ -127,7 +127,7 @@ class RouteNavigationTests(TestCase):
             busy.return_value = False
             self.click(dialog, '录制新路线')
             events.task.emit.assert_called_once_with(target)
-        self.assertEqual(target.config, initial | {ui.MODE: ui.GUIDE, ui.SHORT: False})
+        self.assertEqual(target.config, initial | {ui.MODE: ui.GUIDE, ui.SHORT: False, ui.RECORD_CATEGORY: '通用路线'})
         target.run.assert_not_called()
         self.page.select_task.assert_called_once_with(target)
 

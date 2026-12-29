@@ -10,6 +10,13 @@ from PySide6.QtWidgets import (QDialog, QApplication, QVBoxLayout, QHBoxLayout, 
 from src.daily_flow.modules import harvest_run as h
 
 
+def _markers(material):
+    if material == harvest_overlay.GENERIC:
+        return []
+    pool = h.harvest_materials.breakthrough_materials().get(material, ())
+    return [h.uv(t) for t in h.visible_materials(material, pool)]
+
+
 class Canvas(QWidget):
     def __init__(self, owner):
         super().__init__()
@@ -129,8 +136,7 @@ class MaterialMap(QDialog):
         self.unit=data.grid.units_per_px/100
         g=self.ground=h.pack.load_ground(data)
         self.image=QImage(g.data,g.shape[1],g.shape[0],g.strides[0],QImage.Format_Grayscale8)
-        pool=h.harvest_materials.breakthrough_materials().get(material,())
-        self.points=[h.uv(t) for t in h.visible_materials(material,pool)]
+        self.points=_markers(material)
         self.ports=[(key,data.grid.world_to_map(t['x'],t['y'])) for key,t in h.atlas_points.selectable().items()]
         self.pose=None
         self.job=None
@@ -171,7 +177,8 @@ class MaterialMap(QDialog):
         self.place.setWordWrap(True)
         self.place.setStyleSheet('padding:5px;color:#abc2d1')
         rail.addWidget(self.place)
-        rail.addWidget(QLabel('  传送点  ·  按距材料远近排序'))
+        self.port_heading=QLabel()
+        rail.addWidget(self.port_heading)
         self.list=QListWidget()
         self.list.setFixedWidth(253)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -181,7 +188,7 @@ class MaterialMap(QDialog):
         self.list.setCurrentRow(0)
         legend=QLabel('<font color="#ffce60">●  所选材料</font>　　 <font color="#67b9ff">◆  传送点</font>　　 <font color="#59ffe2">▲  人物　━  已走轨迹</font>　　 虚线圈为查看范围，距离按平面估算')
         outer.addWidget(legend)
-        tip=QLabel('录制必须从传送点开始。点击开始后，请亲手打开游戏地图并点击快速移动。落地站定，看到「录制中」再走。F7 保存 JSON。')
+        tip=QLabel('录制必须从传送点开始。点击开始后，请亲手打开游戏地图并点击快速移动。落地站定，看到「录制中」再走。走完站定后按住 F7 约半秒保存，F10 停止。')
         tip.setWordWrap(True)
         tip.setStyleSheet('background:#1a3541;color:#bfe7ec;border-radius:6px;padding:10px;font-size:13px')
         self.details=(self.sidebar,legend,tip,self.title)
@@ -198,12 +205,14 @@ class MaterialMap(QDialog):
 
     def fill_ports(self):
         self.list.clear()
+        generic = self.material == harvest_overlay.GENERIC
+        self.port_heading.setText('  传送点' if generic else '  传送点  ·  按距材料远近排序')
         self.ports.sort(key=lambda item:min((dist(item[1],p) for p in self.points),default=0))
         reach=self.reach
         for key,pos in self.ports:
             label=' · '.join(key.split(' · ')[1:-1])
             count=sum(dist(pos,p)*self.unit<=reach for p in self.points)
-            item=QListWidgetItem(f'{label[:15]}   {count} 点')
+            item=QListWidgetItem(label[:15] if generic else f'{label[:15]}   {count} 点')
             item.setToolTip(key)
             self.list.addItem(item)
 
@@ -241,8 +250,7 @@ class MaterialMap(QDialog):
             self.pose=None
             self.locate.setText('跟随人物')
             if self.material!=material:
-                pool=h.harvest_materials.breakthrough_materials().get(material,())
-                self.points=[h.uv(t) for t in h.visible_materials(material,pool)]
+                self.points=_markers(material)
                 self.material=material
                 self.title.setText('采集地图   /   '+material)
                 self.fill_ports()
@@ -270,7 +278,8 @@ class MaterialMap(QDialog):
             if self.follow:
                 self.focus_on(None,pose,reset=False)
             nearby=sum(dist(p,pose[:2])*self.unit <= self.reach for p in self.points)
-            self.status.setText(f"录制中  ·  {nearby} 点  ·  F7 保存")
+            self.status.setText("录制中  ·  F7 保存" if material == harvest_overlay.GENERIC
+                                else f"录制中  ·  {nearby} 点  ·  F7 保存")
             port=item.get('departure','').split(' · ')
             label=' · '.join(port[1:-1]) or port[0]
             self.caption=f"{material} · 第{item['recording']}号线    起点  {label}"
@@ -302,8 +311,12 @@ class MaterialMap(QDialog):
             self.zoom=min(3,(122 if self.compact else 180)*self.unit/self.reach)
         self.selected=key
         nearby=sorted(dist(pos[:2],p)*self.unit for p in self.points if dist(pos[:2],p)*self.unit<=self.reach)
-        self.summary.setText(f'{self.reach} 米内  ·  {len(nearby)} 个材料点')
-        self.place.setText((key or '我的位置')+('\n最近材料  %.1f 米'%nearby[0] if nearby else '\n范围内没有该材料'))
+        if self.material == harvest_overlay.GENERIC:
+            self.summary.setText(self.material)
+            self.place.setText(key or '我的位置')
+        else:
+            self.summary.setText(f'{self.reach} 米内  ·  {len(nearby)} 个材料点')
+            self.place.setText((key or '我的位置')+('\n最近材料  %.1f 米'%nearby[0] if nearby else '\n范围内没有该材料'))
         self.canvas.update()
 
     def refresh(self):

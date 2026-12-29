@@ -501,6 +501,8 @@ class Pages(PageCase):
         def inspect(dialog):
             dialog.open()
             self.app.processEvents()
+            self.assertIn('审核通过', dialog.message_label.text())
+            self.assertIn('GitHub', dialog.message_label.text())
             area = dialog.panel.findChild(QScrollArea)
             self.assertEqual(area.verticalScrollBar().maximum(), 0)
             cells = area.widget().cells
@@ -510,7 +512,7 @@ class Pages(PageCase):
             dialog.reject()
             return False
 
-        with patch.object(Dialog, 'exec', inspect), patch.object(axis_share, 'Client', return_value=self.client):
+        with patch.object(Dialog, 'exec', inspect), patch.dict(os.environ, {'OK_SP_WORKSHOP_URL': self.client.origin}):
             axis_share.share(self.shop, AXIS)
         look.uninstall()
         dialog = Dialog(self.shop, '分享到工坊', '', scroll_message=True)
@@ -631,7 +633,6 @@ class Pages(PageCase):
         from ok.ui.qt.kit import Dialog
         from PySide6.QtGui import QDesktopServices
         from PySide6.QtWidgets import QFileDialog
-        from src import axis_share
         page = self.tab.page()
         self.assertFalse(page.share_button.isEnabled())
         page.create(axis.Axis())
@@ -641,8 +642,9 @@ class Pages(PageCase):
         out = self.root / '投稿.json'
         with (patch.object(Dialog, 'exec', return_value=False) as confirm,
               patch.object(QFileDialog, 'getSaveFileName', return_value=('', '')) as choose,
-              patch.object(QDesktopServices, 'openUrl') as browser, patch('ok.ui.qt.kit.show_toast') as tip,
-              patch.object(axis_share, 'Client', return_value=self.client)):
+              patch.object(QDesktopServices, 'openUrl', return_value=True) as browser,
+              patch('ok.ui.qt.kit.show_toast') as tip, patch.dict(os.environ, {'OK_SP_WORKSHOP_URL': ''}),
+              patch.object(cloud.Client, '__init__', side_effect=AssertionError('打开投稿页不读取会话'))):
             page.share_button.click()
             choose.assert_not_called()
             confirm.return_value = True
@@ -654,9 +656,33 @@ class Pages(PageCase):
             self.assertFalse(out.exists())
             page.share_button.click()
             self.assertEqual(out.read_bytes(), CONTENT)
-            self.assertEqual(browser.call_args.args[0].toString(), self.client.origin+'/?share=1')
+            browser.assert_called_once()
+            self.assertEqual(browser.call_args.args[0].toString(), cloud.DEFAULT+'/?share=axis')
             self.assertIn(out.name, tip.call_args.args[1])
+            self.assertIn('GitHub', tip.call_args.args[1])
+            self.assertIn('提交审核', tip.call_args.args[1])
             self.assertEqual(self.store.using(), '测试队')
+
+    def test_axis_share_browser_failure_keeps_extended_json_and_explains_manual_submission(self):
+        from ok.ui.qt.kit import Dialog
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QFileDialog
+        from src import axis_share
+        out = self.root / '仅启动.json'
+        opening = replace(AXIS, loop=())
+        with (patch.object(Dialog, 'exec', return_value=True),
+              patch.object(QFileDialog, 'getSaveFileName', return_value=(str(out), '')),
+              patch.object(QDesktopServices, 'openUrl', return_value=False) as browser,
+              patch('ok.ui.qt.kit.show_toast') as tip,
+              patch.dict(os.environ, {'OK_SP_WORKSHOP_URL': cloud.LOCAL+'/'})):
+            axis_share.share(self.tab.page(), opening)
+        self.assertEqual(browser.call_args.args[0].toString(), cloud.LOCAL+'/?share=axis')
+        doc = json.loads(out.read_bytes())
+        self.assertEqual((doc['kind'], doc['schema'], wa.read(doc['data'])), ('axis', 2, opening))
+        for text in (out.name, '浏览器', '分享作品', '战斗轴'):
+            self.assertIn(text, tip.call_args.args[1])
+        self.assertNotIn(str(self.root), tip.call_args.args[1])
+        self.assertFalse(self.store.names())
 
     def test_pasted_opening_is_ready_to_share_and_preview(self):
         from PySide6.QtWidgets import QApplication, QLabel

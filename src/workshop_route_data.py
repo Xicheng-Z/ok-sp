@@ -3,7 +3,7 @@ from math import dist, isfinite
 import re
 
 from src.daily_flow.modules import atlas_points
-from src.daily_flow.modules.gather_route import GAP, LIMIT
+from src.daily_flow.modules.gather_route import GAP, GENERIC, LIMIT
 
 SUPPORTED_VERSION = atlas_points.pack.SUPPORTED_VERSION
 FIELDS = {'map_version', 'material', 'destination', 'line_number', 'start_world_xy',

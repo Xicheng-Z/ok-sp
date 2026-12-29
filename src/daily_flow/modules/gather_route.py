@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[4] / '采集路线'
+GENERIC = '通用路线'  # v2 路线分类，不是地图中的材料。
 STEP, GAP, INTERVAL = 1.35, 6., 50.
 LIMIT = 20000
 

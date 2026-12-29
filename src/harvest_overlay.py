@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from math import dist
 from time import monotonic
 
+from src.daily_flow.modules.gather_route import GENERIC
+
 _widget = _live = None
 recording_material = None
 external_map = None
@@ -259,7 +261,9 @@ def paint(p, image, snapshot):
             name += f' #{item["id"]}'
         p.drawText(12,22,f'{name}   {index}/{total}')
     p.setPen(QColor('#ffcf68'))
-    if manual:
+    if manual and item['name'] == GENERIC:
+        p.drawText(224,22,'手动录制')
+    elif manual:
         p.drawText(224,22, f'{len(markers)} 点 · 最近 {markers[0][0]:.1f} 米' if markers
                    else f"{item.get('reach',50)} 米内无点位")
     else:
@@ -280,7 +284,8 @@ def paint(p, image, snapshot):
         p.drawText(12,261,'实线  已走轨迹')
     p.setPen(QColor('#ffcf68'))
     if manual:
-        p.drawText(126,261,'● 采集物')
+        if item['name'] != GENERIC:
+            p.drawText(126,261,'● 采集物')
         p.setPen(QColor('#91c1ff'))
         p.drawText(187,261,'■ 起点')
     else:

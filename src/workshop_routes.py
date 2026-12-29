@@ -1,14 +1,16 @@
 """工坊采集路线。只交换轨迹数据，导入不会自动启用或执行。"""
 import json
 import re
+import stat
 from hashlib import sha256
 from math import dist, isfinite
 from pathlib import Path
 
 from src.daily_flow.modules import gather_route as routes
+from src.atomic_io import atomic_write_bytes
 from src import workshop
 from src import workshop_route_data as shared
-from src.workshop_cloud import ROUTE_LIMIT, ROUTE_TYPE, _read_json
+from src.workshop_cloud import ROUTE_LIMIT, ROUTE_TYPE, _read_json, parse
 
 KIND, SCHEMA = ROUTE_TYPE
 LEGACY = 1
@@ -56,14 +58,21 @@ def catalog():
     return set(harvest_materials.breakthrough_materials()),set(atlas_points.selectable())
 
 
+def _catalog_for(data):
+    if data.get('material') == shared.GENERIC:
+        from src.daily_flow.modules import atlas_points
+        return {shared.GENERIC}, set(atlas_points.selectable())
+    return catalog()
+
+
 def check_shared(data):
     shared.validate(data)
     from src.daily_flow.modules import atlas_points, atlas_icons
     try:
-        materials, ports = catalog()
+        materials, ports = _catalog_for(data)
         entry = atlas_points.selectable().get(data['destination'])
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
-        raise RouteUnavailable('请先在自动采集的「地图资料」中导入本机地图并重启助手') from exc
+        raise RouteUnavailable('请先在「跑图 → 地图资料」中导入本机地图并重启助手') from exc
     if data['material'] not in materials or data['destination'] not in ports or not entry:
         raise RouteUnavailable('本机地图中找不到这条路线的材料或传送点')
     if dist(data['start_world_xy'], atlas_points.landing_xy(entry)) > 600:
@@ -79,7 +88,7 @@ def checked(data):
     if 'map_version' in data:
         return check_shared(data)
     from src.daily_flow.modules import gather_track
-    materials,ports = catalog()
+    materials,ports = _catalog_for(data)
     try:
         d = {k:data[k] for k in FIELDS if k in data}
         if d['material'] not in materials or d['destination'] not in ports:
@@ -111,6 +120,15 @@ def encode(data):
     return json.dumps(data,ensure_ascii=False,sort_keys=True,allow_nan=False,separators=(',',':')).encode()
 
 
+def local_route(data):
+    """只将验证过的手动录制转换为回放用纯数据，保留原录制文件。"""
+    if data.get('version') != 2 or data.get('target_id') is not None or data.get('target_xyz') is not None:
+        raise RouteUnavailable('请用「录制新路线」手动录制后再跑图。')
+    route = shared.portable(data)
+    share_package(route)
+    return route
+
+
 def identity(data):
     return sha256(encode(data)).hexdigest()
 
@@ -132,13 +150,68 @@ def share_package(data):
     return raw
 
 
-def publish(client, data, description):
+def share_code(value):
+    text = str(value).strip().upper().removeprefix('SP-')
+    if not re.fullmatch('[1-9][0-9]{0,11}', text):
+        raise RouteUnavailable('请输入有效分享码，例如 SP-123')
+    return 'SP-' + text
+
+
+def next_version(current):
+    parts = list(workshop.version(current))
+    for i in (2, 1, 0):
+        if parts[i] < 999999:
+            parts[i] += 1
+            return '.'.join(map(str, parts))
+        parts[i] = 0
+    raise RouteUnavailable('版本号已到上限，无法继续更新')
+
+
+def original(client, code):
+    """必须是本账号的同码路线。退回和已下架版本也占用版本号。"""
+    if not client.token:
+        raise RouteUnavailable('请先到创意工坊登录 GitHub')
+    code = share_code(code)
+    doc = client.request('works/' + code[3:])
+    try:
+        rows = doc['versions']
+        if (not isinstance(rows, list) or not rows or not doc['user']['login']
+                or any(row.get('mine') != 1 for row in rows)):
+            raise ValueError
+        works = tuple(map(parse, rows))
+        if any(w.code != code or w.id != works[0].id or w.kind != KIND
+               or w.author != doc['user']['login'] or not re.fullmatch('route-[a-f0-9]{16}', w.id)
+               for w in works):
+            raise ValueError
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        raise RouteUnavailable('只能更新当前账号在此工坊投稿的采集路线，请核对分享码') from None
+    if any(item.status == 'pending' for item in works):
+        raise RouteUnavailable('这个分享码已有待审版本，请先查看我的投稿')
+    return max(works, key=lambda item: workshop.version(item.version))
+
+
+def publish(client, data, description, *, code='', version='', notes='', name=''):
     """明确确认后只提交路线 JSON。服务端审核后才能被其他玩家下载。"""
     if not client.token:
         raise ValueError('请先到创意工坊登录 GitHub')
     raw = share_package(data)
-    if not 1 <= len(description.strip()) <= 1600:
+    if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1600:
         raise ValueError('请填写路线说明，最多 1600 字')
+    if not isinstance(notes, str) or len(notes.strip()) > 500:
+        raise RouteUnavailable('更新说明最多 500 字')
+    if not isinstance(version, str) or not isinstance(code, (int, str)) or type(code) is bool:
+        raise RouteUnavailable('请核对分享码和版本号')
+    prior = original(client, code) if code != '' else None
+    if not isinstance(name, str):
+        raise RouteUnavailable('请核对路线标题')
+    name = name.strip() or (prior.name if prior else title(data))
+    if not name.isprintable() or len(name) > 48 or '<' in name or '>' in name:
+        raise RouteUnavailable('标题最多 48 个字，不能包含尖括号或控制字符')
+    version = version.strip() or (next_version(prior.version) if prior else '1.0.0')
+    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}', version):
+        raise RouteUnavailable('请填写三段数字的版本号，例如 1.0.1')
+    if prior and workshop.version(version) <= workshop.version(prior.version):
+        raise RouteUnavailable('版本号必须高于原作的 ' + prior.version)
     quota = client.request('publish/quota')
     if (not isinstance(quota, dict) or type(quota.get('routeLimit')) is not int
             or quota['routeLimit'] < len(raw)):
@@ -147,12 +220,16 @@ def publish(client, data, description):
         raise ValueError('无法确认剩余投稿次数，未提交路线')
     if quota['remaining'] == 0:
         raise ValueError('本轮投稿次数已用完，请稍后再试')
-    info = dict(title=title(data), description=description.strip(), category='采集路线',
-                tags=data['material'], notes='', minimum='0.0.42', version='1.0.0',
-                slug='route-'+sha256(raw).hexdigest()[:16])
+    category = '跑图路线' if data['material'] == shared.GENERIC else '采集路线'
+    info = dict(title=name, description=description.strip(), category=category,
+                tags=data['material'], notes=notes.strip(), minimum='0.0.42', version=version,
+                slug=prior.id if prior else 'route-'+sha256(raw).hexdigest()[:16])
+    if prior:
+        info['expected'] = prior.id
     response = client.request('publish', info, route_file=raw)
     code = response.get('code') if isinstance(response, dict) else None
-    if not isinstance(code, str) or not re.fullmatch(r'SP-[1-9][0-9]{0,11}', code):
+    if (not isinstance(code, str) or not re.fullmatch(r'SP-[1-9][0-9]{0,11}', code)
+            or prior and code != prior.code):
         raise ValueError('未收到有效分享码，请先查看我的投稿，勿重复提交')
     return code
 
@@ -218,31 +295,78 @@ def library():
                 continue
 
 
-def choices():
-    path = routes.ROOT/'工坊选用.json'
-    if not path.exists():
-        return {}
+def _choice_bytes(path, *, writing=False):
+    """只有明确不存在才按首次使用处理。文件在读取中消失也要停下。"""
     try:
-        data = json.loads(path.read_text('utf8'))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {name: key for name, key in data.items()
-            if isinstance(name, str) and isinstance(key, str)}
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise RouteUnavailable('「工坊选用.json」不是普通文件，请检查路线目录。')
+    if writing and not info.st_mode & 0o222:
+        raise RouteUnavailable('「工坊选用.json」为只读，未更改选用路线。')
+    return path.read_bytes()
 
 
-def select(material,key):
-    use = choices()
+def _valid_choice(name, key):
+    return (isinstance(name, str) and bool(name) and name == name.strip() and name.isprintable()
+            and isinstance(key, str) and re.fullmatch('[0-9a-f]{64}', key) is not None)
+
+
+def _read_choices(path):
+    try:
+        raw = _choice_bytes(path)
+    except OSError:
+        raise RouteUnavailable('无法读取「工坊选用.json」，请检查文件和访问权限。') from None
+    if raw is None:
+        return {}, None
+    try:
+        data = _read_json(raw)
+        if isinstance(data, dict) and all(_valid_choice(name, key) for name, key in data.items()):
+            return data, raw
+    except (ValueError, RecursionError):
+        pass
+    raise RouteUnavailable('「工坊选用.json」已损坏或格式不支持，请先备份并修复选用记录。')
+
+
+def choices(*, strict=False):
+    """只供路线库显示。读不出选用标记时仍可浏览、导入和预览。"""
+    try:
+        return _read_choices(routes.ROOT/'工坊选用.json')[0]
+    except RouteUnavailable:
+        if strict:
+            raise
+        return {}
+
+
+def select(material, key):
+    path = routes.ROOT/'工坊选用.json'
+    use, original = _read_choices(path)
     if key is None:
-        use.pop(material,None)
-    else:
+        if material not in use:
+            return
+        del use[material]
+    elif _valid_choice(material, key):
+        if use.get(material) == key:
+            return
         use[material] = key
-    routes._save(routes.ROOT/'工坊选用.json',encode(use))
+    else:
+        raise RouteUnavailable('材料或路线编号无效，未更改选用路线。')
+
+    def unchanged():
+        if _choice_bytes(path, writing=True) != original:
+            raise RouteUnavailable('「工坊选用.json」已变动，请重新打开路线库。')
+
+    try:
+        atomic_write_bytes(path, encode(use), before_replace=unchanged)
+    except OSError:
+        raise RouteUnavailable('无法保存「工坊选用.json」，请检查磁盘空间和文件权限。') from None
 
 
 def selected(material):
-    key = choices().get(material)
+    # None 会让自动采集转入地图规划，读取失败必须明确告知并停止。
+    use, _ = _read_choices(routes.ROOT/'工坊选用.json')
+    key = use.get(material)
     if key is None:
         return None
     for digest,_,data in library():

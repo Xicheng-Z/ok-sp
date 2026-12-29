@@ -65,6 +65,16 @@ class CatalogTests(TestCase):
                 patch.object(atlas_points, 'selectable', return_value={'fixture-entry':{'id':'entry'}}):
             self.assertEqual(hm.require_catalog(), ('fixture',))
 
+    def test_map_only_still_requires_pack_and_usable_ports_without_opening_materials(self):
+        with (patch.object(pack,'load_pack') as load,
+              patch.object(hm,'breakthrough_materials',side_effect=AssertionError('不应读取材料表')),
+              patch.object(atlas_points,'selectable',return_value={'入口':{}}) as ports):
+            self.assertEqual(hm.require_catalog(map_only=True), ())
+            load.assert_called_once_with(atlas_points.ROOT)
+            ports.return_value={}
+            with self.assertRaisesRegex(ValueError, '采集地图资料不完整'):
+                hm.require_catalog(map_only=True)
+
 
 @skipUnless(atlas_points.ROOT.is_dir(), '缺少本地解包表')
 class LocalMaterialsTests(TestCase):

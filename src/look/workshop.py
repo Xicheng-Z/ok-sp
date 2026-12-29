@@ -647,7 +647,7 @@ class Gallery:
         footer.addWidget(page.count, 1)
         page.prev = button('soft', '上一页', lambda: page.filter(offset=page.offset-self.size), 'back')
         page.next = button('soft', '下一页', lambda: page.filter(offset=page.offset+self.size), 'next')
-        footer.addWidget(button('soft','采集路线',page.route_library))
+        footer.addWidget(button('soft','路线库',page.route_library))
         footer.addWidget(page.prev)
         footer.addWidget(page.next)
         outer.addWidget(self.footer)

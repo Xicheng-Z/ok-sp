@@ -67,7 +67,7 @@ class QuickInstallTests(PageCase):
         sheet = self.shop.gallery.sheet
         self.assertTrue(sheet.save_only.isHidden())
         self.finish()
-        self.assertEqual(sheet.action.accessibleName(), '安装并前往采集')
+        self.assertEqual(sheet.action.accessibleName(), '安装并前往跑图')
         self.assertTrue(sheet.save_only.isVisible())
         self.assertFalse(list(routes.library()))
         self.assert_unchanged()
@@ -255,11 +255,11 @@ class QuickInstallTests(PageCase):
             click(dialog, '工坊下载')
         if errors:
             raise errors[0]
-        self.assertEqual(dialog.isVisible(), action != '安装并前往采集' or changed or during is not None)
+        self.assertEqual(dialog.isVisible(), action != '安装并前往跑图' or changed or during is not None)
         self.assertEqual(len(list(routes.library())), int(action != '切换作品' and not changed))
 
     def test_route_library_quick_install(self):
-        self.browse('安装并前往采集')
+        self.browse('安装并前往跑图')
         self.assert_activated()
 
     def test_route_library_save_only(self):
@@ -270,7 +270,7 @@ class QuickInstallTests(PageCase):
 
     def test_route_library_changed_revision_during_download(self):
         self.update_during_download(revision=self.item.revision+1)
-        self.browse('安装并前往采集', changed=True)
+        self.browse('安装并前往跑图', changed=True)
         self.assertEqual(self.client.by_code.call_count, 2)
         self.assert_unchanged()
 
@@ -282,7 +282,7 @@ class QuickInstallTests(PageCase):
             other.enabled = False
             self.events.emit(other)
 
-        self.browse('安装并前往采集', during=cancel)
+        self.browse('安装并前往跑图', during=cancel)
         self.assert_unchanged()
 
     def test_switching_the_selected_work_requires_a_new_preview(self):

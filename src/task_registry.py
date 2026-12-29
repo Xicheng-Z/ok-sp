@@ -67,6 +67,7 @@ TASKS = index((
     Task('GatherTask', MANUAL, GROW, 'pin', '材料路线 F7 保存 · 巡逻点录制 F10 保存'),
     Task('HerdTask', MANUAL, GROW, 'wolf', f'按培养目标逐处打怪，统计掉落 · {STOP_TIP}'),
     Task('GachaTask', PAGE),
+    Task('WorkshopRouteTask', MANUAL, GROW, 'pin', f'回放自己录制或工坊下载的路线 · {STOP_TIP}'),
     Task('CombatAssist', ASSIST, LIVE, 'bolt', '进入战斗自动接管，手动操作时暂停', 'AssistTask'),
     Task('AxisTask', ASSIST, LIVE, 'bars', '按已选的轴提示或执行，开启后关闭自动战斗', 'AssistTask'),
     Task('StoryAssist', ASSIST, LIVE, 'chat', '识别到剧情时自动处理', 'AssistTask'),

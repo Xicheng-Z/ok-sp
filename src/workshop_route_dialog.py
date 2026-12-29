@@ -3,8 +3,8 @@ from pathlib import Path
 
 from src import workshop_routes as library
 
-INSTALL_ROUTE = '安装并前往采集'
-INSTALL_HINT = '安装后会选用这条路线，保留原文件。到任务页点「运行」才会开始。'
+INSTALL_ROUTE = '安装并前往跑图'
+INSTALL_HINT = '安装后「跑图」会选中这一条，替换当前跑图顺序。已有文件保留，点「运行」才会出发。'
 
 
 def ensure_idle(task):
@@ -37,8 +37,18 @@ def go_to_task(window, target, close=None):
         window.tasks_page.select_task(target)
 
 
+def runner(task=None):
+    """新版任务和旧版单独的采集入口可以各自运行，不互相覆盖选择。"""
+    if callable(getattr(type(task), 'selected_route_keys', None)):
+        return task
+    from ok import og
+    find = getattr(getattr(og, 'executor', None), 'get_task_by_class_name', None)
+    target = find('WorkshopRouteTask') if find else None
+    return target if callable(getattr(type(target), 'selected_route_keys', None)) else None
+
+
 def install_target(window, task=None):
-    target = gather_task(task)
+    target = gather_task(runner(task) or task)
     ensure_idle(target)
     if getattr(window, 'tasks_page', None) is None:
         raise library.RouteUnavailable('请先打开任务页，或仅保存到路线库。')
@@ -118,27 +128,35 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         client = Client(previews={(library.KIND,library.SCHEMA):library.preview_shared})
     dialog = QDialog(parent)
     window = parent.window() if parent else None
-    dialog.setWindowTitle('创意工坊 · 采集路线')
-    dialog.resize(660,480)
+    dialog.setWindowTitle('创意工坊 · 路线库')
+    dialog.resize(720,500)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(22,20,22,18)
     layout.setSpacing(12)
     heading = QHBoxLayout()
-    heading.addWidget(Label('采集路线', 'display'))
+    heading.addWidget(Label('路线库', 'display'))
     heading.addStretch()
     record = Button('录制新路线', 'plus', 'secondary', 'small')
     record.setAutoDefault(False)
-    record.setToolTip('前往自动采集设置，选好材料后手动运行')
+    record.setToolTip('前往手动录制设置，默认录制通用路线')
+    manage = Button('管理已安装', 'download', 'secondary', 'small')
+    manage.setAutoDefault(False)
+    heading.addWidget(manage)
     heading.addWidget(record)
     layout.addLayout(heading)
-    layout.addWidget(Label('下载后先核对材料、起点和动作。启用时会选好材料和路线，回到任务页点「运行」才会开始。','secondary',word_wrap=True))
+    layout.addWidget(Label('工坊路线可直接选到「跑图」。需要连跑多条时，在跑图任务里点「选择路线」排序。','secondary',word_wrap=True))
     combo = ComboBox()
     combo.setAccessibleName('选择采集路线')
     layout.addWidget(combo)
     details = QPlainTextEdit()
     details.setReadOnly(True)
     details.setPlaceholderText('暂无路线。点「录制新路线」前往任务页，也可以导入社区路线。')
-    layout.addWidget(details,1)
+    from src.workshop_route_chart import chart
+    diagram = chart(dialog)
+    row = QHBoxLayout()
+    row.addWidget(diagram, 2)
+    row.addWidget(details, 3)
+    layout.addLayout(row, 1)
     status = Label('','secondary',word_wrap=True)
     layout.addWidget(status)
     bar = QHBoxLayout()
@@ -160,7 +178,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         from src.workshop_installed import RecordError
 
         page = QDialog(dialog)
-        page.setWindowTitle('工坊下载 · 采集路线')
+        page.setWindowTitle('工坊下载 · 路线')
         page.resize(540,390)
         col = QVBoxLayout(page)
         top = QHBoxLayout()
@@ -196,6 +214,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         future = None
         operation = None
         previewed = None
+        pending_item = None
         watch = None
 
         def reset_preview(*_):
@@ -237,10 +256,11 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
             start('query', lambda: library.online(client, text))
 
         def get(quick):
-            nonlocal watch
+            nonlocal watch, pending_item
             if timer.isActive() or not 0 <= results.currentIndex() < len(works):
                 return
             item = works[results.currentIndex()]
+            pending_item = item
             if quick and previewed != item:
                 return start('preview', lambda: (item, client.preview(item)))
             if quick:
@@ -275,7 +295,8 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
                         use_route.setToolTip(INSTALL_HINT)
                         message.setText(INSTALL_HINT)
                 else:
-                    library.save(data)
+                    from src.workshop_route_versions import remember
+                    remember(client, pending_item, data)
                     key = library.identity(data)
                     refresh(key)
                     status.setText('已下载并校验。确认起点和动作后可启用。')
@@ -314,17 +335,49 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
             pool.shutdown(wait=False,cancel_futures=True)
             page.deleteLater()
 
+    playback = {}
+
+    def playback_keys():
+        playback.clear()
+        if not items or not runner(task):
+            return
+        for key, source, data in items:
+            if 'map_version' in data:
+                playback[key] = key
+            elif source == '本地':
+                try:
+                    portable = library.local_route(data)
+                    if portable is not None:
+                        playback[key] = library.identity(portable)
+                except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+                    continue  # 老录制仍然能从原采集入口选择。
+
+    def installed():
+        from src.workshop_route_manage import manage_dialog
+        key = items[combo.currentIndex()][0] if 0 <= combo.currentIndex() < len(items) else None
+        chosen = manage_dialog(dialog, client, task=runner(task) or task, focus_key=key)
+        refresh(chosen or key)
+
     def show(index):
         valid = 0 <= index < len(items)
         export.setEnabled(valid)
         use.setEnabled(valid)
         publish.setEnabled(valid and items[index][1]=='本地')
         if not valid:
+            diagram.display(None)
             details.clear()
             status.setText('录制时按 F7 保存路线，按 F10 停止。')
             return
         key,_,data = items[index]
+        diagram.display(data)
         details.setPlainText(library.preview(data))
+        target = runner(task) if key in playback else None
+        if target:
+            enabled = playback[key] in target.selected_route_keys()
+            use.setText('从跑图移除' if enabled else '选用并前往跑图')
+            status.setText('已加入跑图，移除只改变跑图顺序，文件会保留。' if enabled else
+                           '选用后跑图只安排这一条，原文件和自动采集设置保留。')
+            return
         enabled = library.choices().get(data['material'])==key
         use.setText('取消启用' if enabled else '启用并前往采集')
         status.setText('这条路线已启用。取消启用不会删除文件。' if enabled else
@@ -332,13 +385,17 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
 
     def refresh(key=None):
         items[:] = sorted(library.library(),key=lambda v:(v[2]['material'],v[2]['line_number'],v[1]))
-        selected = library.choices()
+        from src.workshop_route_versions import titles
+        names = titles()
+        playback_keys()
+        selected = library.choices() if any(d not in playback for d, _, _ in items) else {}
         combo.blockSignals(True)
         combo.clear()
         index = 0
         for i,(digest,source,data) in enumerate(items):
-            active = selected.get(data['material'])==digest
-            text = library.title(data)+'    '+source
+            target = runner(task) if digest in playback else None
+            active = playback[digest] in target.selected_route_keys() if target else selected.get(data['material'])==digest
+            text = names.get(digest, library.title(data))+'    '+source
             if source=='社区' and sum(library.title(v[2])==library.title(data) for v in items)>1:
                 text += ' '+digest[:6]
             combo.addItem(text+('    已启用' if active else ''))
@@ -349,14 +406,23 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         show(combo.currentIndex())
 
     def new_recording():
-        target = gather_task(task)
+        target = gather_task(None if callable(getattr(type(task), 'selected_route_keys', None)) else task)
         target.prepare_community_recording()
         go_to_task(window, target, dialog.accept)
 
     def toggle():
         key,_,data = items[combo.currentIndex()]
         name = data['material']
-        target = gather_task(task)
+        player = runner(task) if key in playback else None
+        if player:
+            target = install_target(window, player)
+            key = playback[key]
+            if key in target.selected_route_keys():
+                target.remove_route(key)
+                return refresh(items[combo.currentIndex()][0])
+            target.choose_community_route(name, key)
+            return go_to_task(window, target, dialog.accept)
+        target = gather_task(None if callable(getattr(type(task), 'selected_route_keys', None)) else task)
         active = library.choices().get(name)==key
         target.choose_community_route(name, None if active else key)
         if not active:
@@ -407,6 +473,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
 
     combo.currentIndexChanged.connect(lambda i:attempt(show,i))
     record.clicked.connect(lambda:attempt(new_recording))
+    manage.clicked.connect(lambda:attempt(installed))
     cloud.clicked.connect(lambda:attempt(browse))
     load.clicked.connect(lambda:attempt(import_json))
     export.clicked.connect(lambda:attempt(export_json))
