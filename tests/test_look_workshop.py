@@ -259,6 +259,34 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(sample(card), Qt.red)
         self.assertEqual(sample(self.gallery.sheet.banner), Qt.red)
 
+    def test_closing_workshop_never_waits_for_cover_downloads(self):
+        import threading
+        import time
+        from PySide6.QtCore import QCoreApplication, QEvent
+        p = self.page
+        started, release = threading.Event(), threading.Event()
+
+        def slow_cover(_item):
+            started.set()
+            release.wait(30)
+            return b''
+
+        self.client.cover.side_effect = slow_cover
+        a, = works(1)
+        a = replace(a, cover=True)
+        p.populate((a,), '目录')
+        self.assertTrue(started.wait(2), '封面下载没有在后台启动')
+        try:
+            t0 = time.monotonic()
+            self.lazy.dispose()
+            p.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            blocked = time.monotonic() - t0
+        finally:
+            release.set()
+        self.assertLess(blocked, 0.5,
+                        f'销毁工坊页时主线程被封面下载阻塞了 {blocked:.2f}s')
+
     def test_more_menu_and_update_confirmation(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QLabel

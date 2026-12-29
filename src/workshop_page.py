@@ -104,6 +104,20 @@ def add_workshop(window):
     window.add_page(page, 'grid', TITLE, 'run')
 
 
+_COVER_POOL = None
+
+
+def _cover_pool():
+    """封面下载共用线程池，不随页面销毁等待。"""
+    global _COVER_POOL
+    if _COVER_POOL is None:
+        from PySide6.QtCore import QThreadPool
+        pool = QThreadPool()
+        pool.setMaxThreadCount(3)
+        _COVER_POOL = pool
+    return _COVER_POOL
+
+
 def build_page(window, *, online=False, client=None, gallery=None):
     from PySide6.QtCore import Qt, QUrl, QTimer, QSize
     from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPixmap, QLinearGradient, QColor
@@ -675,8 +689,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 self.covers = Signals()
                 self.covers.loaded.connect(self.draw_cover)
                 self.loading = set()
-                self.pool = QThreadPool(self)
-                self.pool.setMaxThreadCount(3)
+                self.pool = _cover_pool()
             for p in current:
                 if not isinstance(p, Work) or not p.cover or p.revision in self.images or p.revision in self.loading:
                     continue
@@ -710,6 +723,17 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 self.gallery.cover_ready(revision)
             elif revision in self.cards_by_id:
                 self.cards_by_id[revision].setPixmap(pix)
+
+        def dispose(self):
+            """页面销毁前停掉轮询和晚到的封面回调，不等待后台下载。"""
+            if hasattr(self, 'poller'):
+                self.poller.stop()
+            covers = getattr(self, 'covers', None)
+            if covers is not None:
+                try:
+                    covers.loaded.disconnect(self.draw_cover)
+                except (RuntimeError, TypeError):
+                    pass
 
         def find(self):
             code = re.fullmatch(r'SP-([1-9][0-9]{0,11})', self.search.text().strip(), re.I)
