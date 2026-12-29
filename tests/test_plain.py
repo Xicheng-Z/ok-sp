@@ -1,4 +1,5 @@
 """一键日常的卡片和总行共用同一轮结果。"""
+from itertools import count
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
@@ -213,6 +214,11 @@ class Results(unittest.TestCase):
 
 
 class Recent(unittest.TestCase):
+    def save(self, task):
+        """每个情形用自己的文件夹。同一刻连存几份时，时间戳分不出先后。"""
+        plain._REPORTS = self.folder.with_name(f'daily-{next(self.numbers)}')
+        task.daily_report.save(plain._REPORTS)
+
     def test_action_evidence_live_and_saved(self):
         for module, status, actions, verified, note, expected in [
             ('weekly_review', 'unconfirmed', 1, 0, '领奖面板已确认，但未点击确认', '已开战，先去游戏里看一眼'),
@@ -224,7 +230,7 @@ class Recent(unittest.TestCase):
         ]:
             row = ModuleResult(module, ModuleStatus(status), actions=actions, verified_actions=verified, note=note)
             live = run_task(row)
-            live.daily_report.save(self.folder)
+            self.save(live)
             key = daily_order.KEYS[module]
             for task in (live, self.task):
                 with self.subTest(module=module, note=note, saved=task is self.task):
@@ -238,7 +244,7 @@ class Recent(unittest.TestCase):
             live = run_task(*(ModuleResult(m, ModuleStatus.UNCERTAIN, note=note) for m in ('estate', 'mail')))
             live.daily_report.pending = True
             live.daily_report.notes.append(note)
-            live.daily_report.save(self.folder)
+            self.save(live)
             for task in (live, self.task):
                 with self.subTest(name=name, saved=task is self.task):
                     self.assertEqual([s.text for s in plain.cards(task).values()], ['未开始'] * 2)
@@ -254,7 +260,7 @@ class Recent(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.folder = Path(directory.name) / 'daily'
+        self.folder, self.numbers = Path(directory.name) / 'daily', count()
         setting = patch.object(plain, '_REPORTS', self.folder)
         setting.start()
         self.addCleanup(setting.stop)

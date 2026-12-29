@@ -1497,10 +1497,9 @@ class DeskTests(unittest.TestCase):
     def test_helpers_switch(self):
         rows = self.helpers()
         fight, axis = rows['CombatAssist'], rows['AxisTask']
-        # 同步执行框架交给线程的函数，保留真实任务间的互斥。
+        # 不管开关外面有没有包着我们自己那一层，都当场启用，保留真实任务间的互斥。
         from src.look.desk import base
-        with patch.object(base, 'threading') as threads:
-            threads.Thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+        with patch.object(base, 'set_trigger_enabled', lambda task, on: task.enable() if on else task.disable()):
             for tile, expected in ((fight, (True, False)), (axis, (False, True)), (axis, (False, False))):
                 tile.switch.click()
                 clock.settle()
