@@ -32,12 +32,14 @@ class Trail(Route):
                 self.index = best
         return best, foot
 
-    def ahead(self, i, foot):
+    def ahead(self, i, foot, here, reach):
         """从路上离人最近的那一点往前看几步，朝那里斜着并回路上。直着走回最近的一点会冲过头，一路左右来回摆。
 
         只看过去大致直的一段：中间的点偏了 .65 米以上就停在拐角，不抄近路。"""
         goal, walked, passed = foot, 0., []
         for step, before in zip(self.path[i:], [foot, *self.path[i:]]):
+            if reach is not None and dist(here, step) > reach:
+                break
             walked += dist(before, step)
             if walked > AHEAD and passed or any(dist(p, _foot(foot, step, p)) > .65 for p in passed):
                 break
@@ -47,6 +49,13 @@ class Trail(Route):
 
     def turn(self, at, blocked=False, nearby=True):
         here = self.local(at)
+        goal = self.next_goal(here)
+        if goal is None:
+            return None
+        return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
+
+    def next_goal(self, here, *, reach=None):
+        """与录制巡逻共用投影、进度和拐角约束，使用调用方坐标系。"""
         i, foot = self.join(here)
         if dist(here, foot) <= .9:
             while dist(here, self.path[self.index]) <= .9:
@@ -55,8 +64,10 @@ class Trail(Route):
                     self.path = []
                     return None
             i, foot = self.index, here
-        goal = self.ahead(i, foot)
-        return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
+        # 规划采集按玩家位置限制按键目标距离，不能把六米路程误当六米斜线。
+        if reach is not None and dist(here, foot) > reach:
+            return foot  # 让调用方按原限距松键退出。
+        return self.ahead(i, foot, here, reach)
 
 
 class TrailWay(Way):

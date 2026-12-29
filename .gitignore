@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 configs/
+/采集路线/
 screenshots/
 logs/
 reports/

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from time import monotonic
 
-from src import workshop, workshop_axis, workshop_installed, workshop_library
+from src import workshop, workshop_axis, workshop_installed, workshop_library, workshop_routes
 from src.workshop_cloud import Client, DEFAULT, Work
 
 TITLE = '创意工坊'
@@ -19,6 +19,9 @@ AXES = tuple((workshop_axis.KIND, schema) for schema in workshop_axis.SCHEMAS)
 PREVIEWS = dict.fromkeys(AXES, workshop_axis.preview)
 # 按钮、安装函数和功能页入口。安装只返回本地名称和副本编号。
 SAVERS = dict.fromkeys(AXES, ('安装到打轴', workshop_axis.install, '前往打轴'))
+ROUTE = (workshop_routes.KIND,workshop_routes.SCHEMA)
+PREVIEWS[ROUTE] = workshop_routes.preview_shared
+SAVERS[ROUTE] = ('保存到采集路线', workshop_routes.save_shared, '选用路线')
 # 数据作品下载、校验失败时给玩家看的原因。只用固定说法，不回显投稿里的文字（#378）。
 CHANGED = '下载到的内容和工坊登记的不一致，可能在传输中被改动，已拒绝。'
 UNAVAILABLE = '这个版本现在不能下载，可能还没发布、已下架或需要升级助手。'
@@ -65,6 +68,8 @@ def data_problem(error):
     if not isinstance(error, ValueError):
         return OFFLINE  # requests 的连接、超时等错误
     text = str(error)
+    if isinstance(error, workshop_routes.RouteUnavailable):
+        return text
     if '摘要' in text or '响应超过限制' in text:
         return CHANGED
     if '不可下载' in text or '未找到公开作品' in text:
@@ -265,6 +270,9 @@ def build_page(window, *, online=False, client=None, gallery=None):
             self.next.clicked.connect(lambda: self.filter(offset=self.offset+10))
             footer.addWidget(self.prev)
             footer.addWidget(self.next)
+            routes = Button('采集路线','scan','secondary','small')
+            routes.clicked.connect(self.route_library)
+            footer.addWidget(routes)
             link = Button('工坊网站', 'globe', 'subtle', 'small')
             link.clicked.connect(lambda: website())
             footer.addWidget(link)
@@ -446,6 +454,12 @@ def build_page(window, *, online=False, client=None, gallery=None):
                     b.setText(title)
             if self.width() < 690:
                 self.account.setText('账号' if self.user else '登录')
+
+        def route_library(self):
+            from src.workshop_route_dialog import route_dialog
+            dialog = route_dialog(self, client=client, focus_key=vars(self).pop('saved_route_key', None))
+            dialog.exec()
+            dialog.deleteLater()
 
         def local_import(self):
             if self.running or in_use():
@@ -762,32 +776,42 @@ def build_page(window, *, online=False, client=None, gallery=None):
             if self.running or manager._busy:
                 return self.info.setText('请等待当前操作完成后再安装。')
             _, save, go = saver
+            route = (item.kind,item.schema)==ROUTE
             sheet = self.gallery and self.gallery.sheet
 
             def store():
                 payload = explained(lambda: workshop_installed.download(client, item), item=item)
+                if route:
+                    return explained(lambda: (save(payload), workshop_routes.identity(payload)),
+                                     writing=True, item=item)
                 return explained(lambda: save(payload, client.origin, item), writing=True, item=item)
 
             def done(result):
                 name, local_id = result
-                note = f'已安装「{name}」，正在使用的轴没有改动。'
+                def visit():
+                    if route:
+                        self.saved_route_key = local_id
+                        return self.route_library()
+                    self.visit(local_id)
+                note = (f'已保存「{name}」，请在采集路线中启用。' if route else
+                        f'已安装「{name}」，正在使用的轴没有改动。')
                 self.working(False, note)
                 if sheet:
                     if self.gallery and self.gallery.sheet is sheet:
-                        sheet.saved(go, lambda: self.visit(local_id))
+                        sheet.saved(go, visit)
                     return
                 dialog = Dialog(self, '已安装', '', ok_text=go, cancel_text='关闭')
                 dialog.message_label.setTextFormat(Qt.PlainText)
                 dialog.message_label.setText(note)
                 dialog.message_label.show()
-                dialog.accepted.connect(lambda: self.visit(local_id))
+                dialog.accepted.connect(visit)
                 dialog.accepted.connect(dialog.deleteLater)
                 dialog.rejected.connect(dialog.deleteLater)
                 dialog.open()
 
             self.working(True, '正在安装…')
             manager._start_job(store, done,
-                               on_error=lambda reason: self.failed('没有安装', reason + '已有的轴没有改动。'),
+                               on_error=lambda reason: self.failed('没有安装', reason + ('已有的路线没有改动。' if route else '已有的轴没有改动。')),
                                quiet=True)
 
         def visit(self, local_id):

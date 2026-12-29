@@ -60,6 +60,33 @@ class Rail(Block):
         super().go(far)
 
 
+class PatrolFiles(unittest.TestCase):
+    def test_import_collision_and_export(self):
+        with TemporaryDirectory() as tmp:
+            shared,local,out=[Path(tmp)/name for name in ('share.json','local.json','out.json')]
+            original=files.Routes(local)
+            original.saved['桥边']=road()
+            original.last['桥边']=STAMP
+            original.save()
+            incoming=files.Routes(shared)
+            incoming.saved['桥边']=road(SPOTS[1])
+            incoming.last['桥边']=STAMP
+            incoming.save()
+            self.assertEqual(files.import_patrol(shared,local),['桥边（2）'])
+            self.assertEqual(files.import_patrol(shared,local),[])
+            self.assertEqual(files.Routes(local).last,{'桥边':STAMP})
+            files.export_patrol(local,['桥边（2）'],out)
+            self.assertEqual(files.Routes(out).saved,{'桥边（2）':road(SPOTS[1])})
+            self.assertEqual(files.Routes(out).last,{})
+            before=local.read_bytes()
+            with self.assertRaises(ValueError):
+                files.export_patrol(local,['桥边'],local)
+            shared.write_text('{}')
+            with self.assertRaises(RuntimeError):
+                files.import_patrol(shared,local)
+            self.assertEqual(local.read_bytes(),before)
+
+
 class Track(unittest.TestCase):
     def test_only_space_and_only_once_per_press(self):
         seen = []
@@ -293,6 +320,26 @@ class Flow(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '手动操作'):
                 run.guard()
         return result
+
+    def test_patrol_display_attaches_only_after_verified_landing(self):
+        city = Street(land=(-50, 0))
+        config = {gather.RECORD: True, gather.START: str(SPOTS[1])}
+        with self.visit(city, config) as run:
+            calls = []
+            run.hide_display = lambda: calls.append('hide')
+            def display(ground, route, spot):
+                self.assertEqual(city.visited, [SPOTS[1]])
+                self.assertIs(spot, SPOTS[1])
+                self.assertIsNotNone(route.origin)
+                calls.append('display')
+                return ground
+            run.patrol_display = display
+            run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display'])
+            with patch.object(run, 'travel', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, '点不开'):
+                    run.land(SPOTS[1])
+            self.assertEqual(calls, ['hide', 'display', 'hide'])
 
     def test_repeated_material_keeps_the_detour(self):
         result = self.record(RuntimeError(STOP), loop=True, repeated=True)
@@ -672,7 +719,7 @@ class Flow(unittest.TestCase):
             executor = NS(scene=None, feature_set=None, interaction=NS(foreground_input=lambda: native))
             task = entry.GatherTask(executor=executor, app=None)
             task.route_file = self.path
-            task.config = {**task.default_config, gather.ROADS: [name]}
+            task.config = {**task.default_config, entry.MODE:entry.PATROL, gather.ROADS: [name]}
             task.sleep = city.sleep
             native.is_child_session = True
             with self.assertRaisesRegex(RuntimeError, '不支持子会话'):

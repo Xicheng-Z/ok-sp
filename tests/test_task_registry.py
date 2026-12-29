@@ -321,6 +321,7 @@ class PageTests(unittest.TestCase):
                 page, _, once, path = self.combat_page(original)
                 task = GatherTask(executor=once.executor, app=None)
                 task.load_config()
+                task.config['操作方式']='巡逻点路线'
                 task._enabled = False
                 self.assertEqual(len(task.config_type[gather.START]['options']), 16)
                 self.assertEqual((task.config[gather.RECORD], task.config[gather.ROUNDS]), (False, 1))

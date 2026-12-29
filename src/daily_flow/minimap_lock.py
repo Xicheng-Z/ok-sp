@@ -112,12 +112,13 @@ def finish(task, native, read, current):
     native.send_reward_esc(lambda: check(page, view))
     back = battle_mode.wait_page(read, task.sleep, 'menu', 'world')
     if back[0] == 'menu':
+        task.sleep(.55)
         native.send_reward_esc(lambda: check(read, back))
         battle_mode.wait_page(read, task.sleep, 'world')
     return view[0] == 'view'
 
 
-def prepare(run, *, change_mode=True):
+def prepare(run, *, change_mode=True, return_world=False):
     """两次看到小地图随视角转就只检查简化模式。主菜单看不到小地图，顺路查设置。"""
     run.leave()
 
@@ -139,7 +140,14 @@ def prepare(run, *, change_mode=True):
 
     ready = follows_view() and follows_view()
     if battle_mode.available():
-        battle_mode.ensure_simple(run.task, run.native, run.lease, run.journal,
-                                  before_close=None if ready else before_close, change_mode=change_mode)
+        # 已认出随视角旋转时，finish 不会接手退出菜单。按调用方要求回大世界，
+        # 让 ensure_simple 在首次按 Esc 前和退出后都重新识别页面。
+        options = {'from_world': run.world} if return_world and ready else {}
+        try:
+            battle_mode.ensure_simple(run.task, run.native, run.lease, run.journal,
+                                      before_close=None if ready else before_close,
+                                      change_mode=change_mode, **options)
+        except battle_mode.WorldChanged as exc:
+            raise RuntimeError('检查小地图前已离开大世界，未继续操作') from exc
     elif not ready:
         raise RuntimeError(STOP)

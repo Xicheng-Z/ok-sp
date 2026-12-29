@@ -7,6 +7,53 @@ from src.daily_flow.modules import combat, gather, gather_routes, street_hunt
 from src.daily_flow.player_input import PlayerInput
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
+from contextlib import ExitStack
+from math import dist
+from time import monotonic, sleep
+
+from ok.ui.qt.kit import icon
+
+from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.modules import gather_route as routes
+from src.daily_flow.player_input import f10_down, stopped_by_f10
+
+
+MODE, MATERIAL = '操作方式', '采集材料'
+AUTO, GUIDE = '按材料自动采集', '录制社区路线'
+MAP_VIEW, MAP_SETUP = '采集地图', '地图资料'
+RECORD_TIP = '必须从传送点开始。点击开始后，亲手打开游戏地图并点击快速移动。落地站定，等提示录制中再走。F7 保存 JSON，F10 停止。'
+JSON_MODE = '用JSON采集'
+LIMIT, RADIUS = '最多访问点数', '靠近半径（米）'
+REACH, AVOID = '距传送点上限（米）', '已录区域避让（米）'
+PATROL = '巡逻点路线'
+OPTIONS = [AUTO, JSON_MODE, GUIDE, PATROL]
+MANUAL = '我来传送'
+SHORT = '短程试录'
+LIBRARY = '材料路线'
+PATROL_FILES = '巡逻点文件'
+JSON_ROUTES = 'JSON路线'
+JSON_PICK = '选择JSON路线'
+FIELDS = {AUTO:[MAP_SETUP,MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
+          JSON_MODE:[MAP_SETUP,MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY,minimap_lock.ALLOW],
+          GUIDE:[MAP_SETUP,MATERIAL,SHORT,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
+          PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES,minimap_lock.ALLOW]}
+
+
+def open_routes(action, task=None):
+    from PySide6.QtWidgets import QApplication
+    from src.workshop_route_dialog import route_dialog
+    dialog = route_dialog(QApplication.activeWindow(), action, task=task)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def f7():
+    import win32api
+    return bool(win32api.GetAsyncKeyState(0x76) & 0x8000)
+
+
 HELP = ('先在战斗设置里开启简化模式，从大世界或主菜单开始。'
         '选起点，打开「录一条新路线」，等小窗提示再自己走，翻越时按空格，走完按 F10 保存。'
         '旧路线仍能用。要记住空格位置和录制用时，请重新录制。'
@@ -19,19 +66,67 @@ class GatherTask(CombatTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '自动采集（实验）'
-        self.description = '自己录一条路，以后照着走。按 F10 保存录制或停止走路。'
-        self.instructions = HELP
         self.default_config.pop(combat.SINGLE)
         fighting = list(self.default_config)
+        self.name = '自动采集（实验）'
+        self.icon = icon('scan')
+        self.description = '材料录制按 F7 保存，巡逻点录制按 F10 保存'
+        self.instructions = ('保持游戏前台。运行期间自动暂停「地图快速传送」，结束后恢复。\n'
+                             '先在「地图资料」导入本机资料，重启助手。下载社区路线后点「启用并前往采集」，确认后手动运行。\n'
+                             '「按材料自动采集」优先走已启用的材料路线。\n'
+                             '「用JSON采集」按所选材料勾选本地/社区路线，逐条回放，未勾选不会自动找近点。\n'
+                             '录制社区路线 · '+RECORD_TIP+
+                             '\n短程试录 · 先传送到室外图钉并站定，再开启试录并运行。助手走向附近一个材料点，确认抵达后保存。')
+        self.local_help = (self.instructions+'\n用 JSON 采集在任务设置里点「选择JSON路线」勾选对应材料。'
+                           '\n巡逻点路线使用独立路线库，录制按 F10 保存。'
+                           '\n录完后从「路线库与分享」选择路线，预览并提交审核。本机地图和小地图画面不上传。')
+        self.instructions = self.local_help
+        from src.daily_flow.modules import harvest_materials
+        try:
+            names = list(harvest_materials.require_catalog())
+        except ValueError as exc:
+            names = []
+            self.local_help += '\n' + str(exc)
+            self.instructions = self.local_help
+            self.log_warning(str(exc))
+        self.default_config.update({MODE:AUTO, MATERIAL:'请选择材料',MANUAL:True,SHORT:False})
+        self.config_type.update({
+            MANUAL: {'hidden': True},
+            MAP_SETUP: {'type':'button','buttons':[
+                {'text':'检查与导入','callback':lambda *_:self.setup_map()}]},
+            MAP_VIEW: {'type':'button','buttons':[
+                {'text':'打开独立地图','callback':lambda *_:self.material_map()}]},
+            JSON_PICK: {'type':'button','buttons':[
+                {'text':'勾选路线','callback':lambda *_:self.choose_json_routes()}]},
+            JSON_ROUTES: {'hidden': True},
+            PATROL_FILES: {'type':'button','buttons':[
+                {'text':'导入 JSON','callback':lambda *_:self.patrol_file(False)},
+                {'text':'导出勾选','callback':lambda *_:self.patrol_file(True)}]},
+            LIBRARY: {'type':'button','buttons':[
+                {'text':'工坊下载','callback':lambda *_:open_routes('cloud', self)},
+                {'text':'导入 JSON','callback':lambda *_:open_routes('import', self)},
+                {'text':'路线库与分享','callback':lambda *_:open_routes('local', self)}]},
+            MODE: {'type':'drop_down', 'options':OPTIONS, 'sub_configs':FIELDS},
+            MATERIAL: {'type':'drop_down', 'options':['请选择材料', *names]},
+        })
+        # 兼容已有的地图寻路参数，不再要求玩家逐项配置。
+        for key,value in ((LIMIT,3),(RADIUS,2),(REACH,50),(AVOID,12)):
+            self.default_config[key] = value
+            self.config_type[key] = {'hidden':True}
+        self.config_type[AVOID] = {'min':0,'max':30,'hidden':True}
+        self.config_description.update({MODE:self.description, MAP_VIEW:'地图可以独立置顶，录制时可切换小窗并跟随人物。'+RECORD_TIP})
+
         common = {gather.START: next(iter(gather_routes.SPOT)), gather.RECORD: False, gather.ROADS: [],
-                  gather.ROUNDS: 1, minimap_lock.ALLOW: False}
+                  gather.ROUNDS: 1, minimap_lock.ALLOW: False, JSON_ROUTES: []}
         self.default_config.update(common)
         self.config_type.update({gather.START: {'options': sorted(gather_routes.SPOT)},
                                  gather.ROADS: {'type': 'multi_selection', 'options': []},
                                  gather.ROUNDS: {'min': 1}})
-        task_settings.arrange(self, common, fighting, descriptions={
+        task_settings.arrange(self, [MODE], fighting, descriptions={
+            SHORT: '从当前室外图钉试走一段，可能自动拾取。关闭时手动走，F7 保存。',
             **combat.DESCRIPTIONS, TIMEOUT: '遇袭时一场战斗最多打多久。',
+            JSON_PICK: '为当前所选材料勾选本地/社区 JSON 路线（可多选），按勾选顺序逐条传送回放。',
+            AVOID: '已录路线目标周围跳过的半径（米）；想重采已录区域设为 0。',
             gather.START: '录制时从这里出发。回走时按各自的起点传送。',
             gather.RECORD: '打开后只录一条。等小窗提示再走，按 F10 保存。',
             gather.ROADS: '可多选。在任务说明里看每条路线的上次走完时间。',
@@ -39,8 +134,24 @@ class GatherTask(CombatTask):
             minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
             tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})
 
+    def migrate_config(self, raw, config):
+        notes = super().migrate_config(raw, config)
+        if raw and MODE not in raw:
+            # #602 只支持巡逻；缺少方式是旧配置，不是用户选择了新版 AUTO。
+            config[MODE] = PATROL
+            notes.append('保留原有巡逻点路线模式和轮次')
+        return notes
+
     def load_config(self):
         super().load_config()
+        if self.config.get(MODE) == '逐点传送并录制':
+            self.config[MODE] = GUIDE
+        self.config[MANUAL] = True
+        if self.config.get(MODE) not in OPTIONS:
+            self.config[MODE] = AUTO
+        if not isinstance(self.config.get(JSON_ROUTES), list) or not all(
+                isinstance(key, str) for key in self.config.get(JSON_ROUTES)):
+            self.config[JSON_ROUTES] = []
         self.route_file = Path(self.config.config_file).with_name(gather_routes.FILE)
         self.show_routes()
 
@@ -48,13 +159,92 @@ class GatherTask(CombatTask):
         try:
             routes = gather_routes.Routes(self.route_file)
         except RuntimeError as error:
-            self.instructions = f'{HELP}\n{error}'
+            self.instructions = f'{self.local_help}\n巡逻点路线 · {HELP}\n{error}'
             names = []
         else:
             names = list(routes.all)
-            self.instructions = '\n'.join([HELP, *map(routes.description, names)])
+            self.instructions = '\n'.join([self.local_help,'巡逻点路线 · '+HELP, *map(routes.description, names)])
         if self.config_type[gather.ROADS]['options'] != names:
             self.config_type = {**self.config_type, gather.ROADS: {'type': 'multi_selection', 'options': names}}
+        from src import workshop_routes
+        picked = len(workshop_routes.chosen(self.config.get(MATERIAL), self.config.get(JSON_ROUTES)))
+        self.config_description[JSON_PICK] = (
+            f'为当前材料勾选本地/社区 JSON 路线（可多选）；当前材料已勾选 {picked} 条。')
+
+    def setup_map(self):
+        from PySide6.QtWidgets import QApplication
+        from src.gather_map_setup import open_setup
+        open_setup(QApplication.activeWindow(), self)
+
+    def choose_community_route(self, material, key):
+        """只在用户点选后配置该条路线，不启动任务，不改变其他材料的勾选。"""
+        from src.workshop_route_dialog import activate_route
+        activate_route(self, material, key, material_field=MATERIAL, mode_field=MODE, auto_mode=AUTO)
+
+    def prepare_community_recording(self):
+        """从工坊进入手动录制设置，不启动任务，也不替换已选路线。"""
+        from ok.core.events import communicate
+        from src.workshop_route_dialog import ensure_idle
+        ensure_idle(self)
+        self.config[SHORT] = False
+        self.config[MODE] = GUIDE
+        self.show_routes()
+        communicate.task.emit(self)
+
+    def material_map(self):
+        from src.daily_flow.modules import harvest_materials
+        try:
+            harvest_materials.require_catalog()
+        except ValueError as exc:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            QMessageBox.warning(QApplication.activeWindow(), '地图资料不可用', str(exc))
+            return
+        from src.harvest_map_view import open_map
+        open_map(self, self.config[MATERIAL], self.config[REACH])
+
+    def choose_json_routes(self):
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from ok.core.events import communicate
+        material = self.config.get(MATERIAL)
+        if material == '请选择材料':
+            QMessageBox.information(QApplication.activeWindow(), JSON_MODE, '请先选择采集材料。')
+            return
+        from src.workshop_route_dialog import json_route_dialog
+        keys = json_route_dialog(QApplication.activeWindow(), material, self.config.get(JSON_ROUTES) or [])
+        if keys is None:
+            return
+        from src import workshop_routes
+        self.config[JSON_ROUTES] = workshop_routes.replace_selection(
+            material, keys, self.config.get(JSON_ROUTES))
+        self.show_routes()
+        communicate.task.emit(self)
+        self.note(f'已勾选 {len(keys)} 条「{material}」JSON 路线')
+
+    def patrol_file(self, export):
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        from ok.core.events import communicate
+        parent = QApplication.activeWindow()
+        if self.running:
+            QMessageBox.information(parent,PATROL,'请在任务结束后操作路线文件。')
+            return
+        try:
+            if export:
+                path,_ = QFileDialog.getSaveFileName(parent,'导出巡逻点路线','巡逻点路线.json','JSON (*.json)')
+                if not path:
+                    return
+                gather_routes.export_patrol(self.route_file,self.config[gather.ROADS],Path(path))
+                text = '已导出勾选路线，不含上次运行时间。'
+            else:
+                path,_ = QFileDialog.getOpenFileName(parent,'导入巡逻点路线','','JSON (*.json)')
+                if not path:
+                    return
+                added = gather_routes.import_patrol(Path(path),self.route_file)
+                self.show_routes()
+                communicate.task.emit(self)
+                text = f'新增 {len(added)} 条巡逻点路线，原选择未改变。' if added else '没有新增路线。'
+        except (OSError,ValueError,RuntimeError,TypeError,AttributeError) as error:
+            text = f'未完成操作。请确认文件是巡逻点路线格式。{error}'
+        QMessageBox.information(parent,PATROL,text)
 
     def describe(self, outcome, info, run):
         return stop_outcome.progress_result(self.name, outcome, info, run, gather.PROGRESS)
@@ -67,7 +257,327 @@ class GatherTask(CombatTask):
             run = gather.GatherRun(self, native, lease, journal, street_hunt.settings({}), person=person)
             run.check_settings(routes)
             minimap_lock.prepare(run, change_mode=False)
+            from src import harvest_overlay
+            target = getattr(native, 'target', None)
+            if target:
+                run.hide_display = harvest_overlay.hide
+                run.patrol_display = lambda ground, route, spot: harvest_overlay.PatrolMap(target, ground, route, spot)
             try:
                 return run.run(routes)
             finally:
+                harvest_overlay.hide()
                 self.show_routes()
+
+    def note(self, text):
+        self.info_set('采集进度', text)
+        self.log_info(text)
+
+    def run(self):
+        mode = self.config[MODE]
+        if mode not in OPTIONS:
+            raise ValueError('采集操作方式无效')
+        if mode != PATROL:
+            from src.daily_flow.modules import harvest_materials
+            try:
+                names = harvest_materials.require_catalog()
+            except ValueError as exc:
+                self.note(str(exc))
+                raise
+            if self.config[MATERIAL] not in names:
+                raise ValueError('请先选择采集材料')
+        with ExitStack() as pauses:
+            from src.tasks.AssistTask import TravelAssist
+            for assist in getattr(self.executor,'trigger_tasks',()) or ():
+                if isinstance(assist,TravelAssist):
+                    pauses.enter_context(assist.suspend_for_gather())
+            if mode == PATROL:
+                return super().run()
+            lease = pauses.enter_context(acquire_window_lease())
+            native = self.executor.interaction.foreground_input()
+            try:
+                if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
+                    raise RuntimeError('自动采集只支持前台游戏')
+                self._run(mode, native, lease)
+            except (RuntimeError, ValueError, OSError) as exc:
+                self.note(str(exc))
+                raise
+            finally:
+                monitors = native.hwnd_window.visible_monitors
+                if native in monitors:
+                    monitors.remove(native)
+
+    def _run(self, mode, native, lease):
+        from src import harvest_overlay, workshop_routes
+        from src.daily_flow.modules import gather_track, material_walk as gather_walk, fight_icon, atlas_points
+        from src.daily_flow.modules.harvest_run import Run
+        material = self.config[MATERIAL]
+        session = Run(self, native, lease)
+        selected_routes = []
+        if mode == AUTO:
+            route = workshop_routes.selected(material)
+            if route is None and not session.navigation_available(material, self.config[RADIUS], self.config[REACH]):
+                raise ValueError('缺少可用 V3/V4/V5 导航地图，自动规划未启动；可使用已录路线')
+            session.prepare_minimap()
+            if route is None:
+                self.note('按材料自动采集：自动规划传送点附近的采集簇')
+                session.collect_cluster(material, self.config[LIMIT], self.config[RADIUS],
+                                        self.config[REACH], avoid=0, display_factory=harvest_overlay.displaying)
+                return
+            selected_routes = [route]
+        elif mode == JSON_MODE:
+            selected_routes = workshop_routes.chosen(material, self.config.get(JSON_ROUTES))
+            if not selected_routes:
+                raise ValueError(
+                    f'请先点「{JSON_PICK}」为「{material}」勾选本地或社区 JSON 路线，再运行')
+            session.prepare_minimap()
+            self.note(f'用 JSON 路线：共勾选 {len(selected_routes)} 条')
+
+        gate = FrameGate()
+
+        def guard():
+            lease.assert_valid()
+            check_key_runtime(self)
+            if f10_down() or stopped_by_f10(self):
+                raise RuntimeError('F10 已停止自动采集')
+            native.check()
+
+        if mode == GUIDE:
+            session.prepare_minimap()
+            if self.config.get(SHORT) is True:
+                from src.daily_flow.modules.gather_short_route import record_nearby
+                guard()
+                slot = record_nearby(session, material, workshop_routes.next_number(material))
+                self.info_set('已保存 JSON', str(routes.folder(slot) / '轨迹.json'))
+                return
+            harvest_overlay.recording_session = session
+            harvest_overlay.recording_material = material
+            harvest_overlay.map_request = (self,material,self.config[REACH])
+            try:
+                return self._continuous(session,native,guard,1,atlas_points.NO_TARGET)
+            finally:
+                harvest_overlay.map_request = None
+                harvest_overlay.recording_material = None
+                harvest_overlay.recording_session = None
+
+        total = len(selected_routes)
+        for number, route in enumerate(selected_routes, 1):
+            name = workshop_routes.title(route)
+            self.info_set('采集路线', name)
+            if total > 1:
+                self.info_set('采集进度', f'JSON 路线 {number}/{total}')
+            destination = route['destination']
+            entry = atlas_points.selectable().get(destination)
+            if not entry:
+                raise RuntimeError('路线起点不可用，未传送')
+            community = 'map_version' in route
+            if community:
+                from src.daily_flow.modules.gather_community_replay import CommunityReplay
+                tracker = CommunityReplay(session, route, entry)
+                route = tracker.route
+            else:
+                tracker = gather_track.Tracker(route['origin'])
+            actions = None
+            if community or route['version'] == 2:
+                from src.daily_flow.modules.gather_motion import Actions
+                actions = Actions(route)
+            self.info_set('目标传送点', destination)
+            session.check()
+            session.open_map()
+            session.atlas.travel(entry)
+            if community:
+                tracker.start()
+            note = f'正在核对起点地形和朝向，请保持站立'
+            if total > 1:
+                note += f'（{number}/{total}）'
+            self.note(note)
+
+            def sample(tracker=tracker, community=community, *, landing=False):
+                guard()
+                if community:
+                    return tracker.read(landing=landing)
+                frame = self.executor.next_frame(time_out=.22)
+                guard()
+                if frame is None:
+                    return None
+                frame = gate.accept(frame, self.executor, client_size=native.size)
+                if not self.in_world(frame, 'detective') or fight_icon.visible(frame):
+                    return None
+                return tracker.sample(frame)
+
+            self._start(lambda sample=sample: sample(landing=True))
+            follow = routes.Follow(tracker, route)
+            if actions is not None:
+                source = '社区路线' if community else 'V2'
+                self.note(f'{source} 回放 · {len(actions.queue)} 个空格或 Shift 触发点')
+            overlay = None
+            show_map = (actions is not None and route.get('start_world_xyz')
+                        and type(route.get('atlas_heading')) in (float, int))
+
+            try:
+                if show_map:
+                    from src.daily_flow.modules.gather_motion import ReplayMap
+                    display = harvest_overlay.show(native.target, session.ground)
+                    overlay = ReplayMap(session, route, route['line_number'], display)
+
+                def read_route(follow=follow, sample=sample, overlay=overlay, actions=actions):
+                    pose = follow.update(sample())
+                    if overlay:
+                        overlay.update(pose, follow.index, actions)
+                    return pose
+
+                gather_walk.walk(self, route['points'], read_route, self.note, native, lease, actions)
+                if community:
+                    tracker.confirm_end(sleep, guard)
+            finally:
+                if show_map:
+                    harvest_overlay.hide()
+            self.note(f'{name} 已走完，共 {len(route["points"])} 点。未核验拾取数量')
+
+    def _continuous(self,session,native,guard,first,destination):
+        from src import harvest_overlay
+        from src.daily_flow.modules import gather_track, harvest_run
+
+        material = self.config[MATERIAL]
+        from src import workshop_routes
+        reach,avoid = self.config[REACH],self.config[AVOID]
+        markers = None
+        count = 0
+        while True:
+            guard()
+            try:
+                manual = self.config[MANUAL]
+                if manual:
+                    slot = session.free_slot(first)
+                    if markers is None:
+                        pool = harvest_run.harvest_materials.breakthrough_materials().get(material, ())
+                        markers = tuple(map(harvest_run.uv, harvest_run.visible_materials(material,pool)))
+                    self.info_set('录制状态','等待手动传送 · 尚未录制')
+                    via = session.wait_for_landing(guard)
+                    target = dict(name=material,manual=True,u=session.pose[0],v=session.pose[1],
+                                  markers=markers,reach=reach)
+                    path = ()
+                else:
+                    slot,via,target,path = session.recording_start(material,reach,first,destination,avoid)
+            except harvest_run.RecordingDone as exc:
+                if not count:
+                    raise
+                self.note(f'连续录制结束，已保存 {count} 条。{exc}')
+                return
+            number = workshop_routes.next_number(material)
+            target = dict(target,line_number=number)
+            name = f'{material} · 第{number}号线'
+            self.info_set('采集路线',name)
+            self.info_set('目标传送点',via)
+            self.note('请在落点站定，地图出现后再走')
+            tracker = gather_track.GuidedTracker()
+
+            def guided_sample():
+                guard()
+                return tracker.read(session)
+            self._start(guided_sample)
+            if manual and (tracker.atlas is None or
+                           dist(tracker.atlas[:2], (target['u'],target['v']))*session.unit > 1.5):
+                self.note('已离开传送落点，请重新手动传送，等录制开始后再走')
+                continue
+            try:
+                session.display = harvest_overlay.show(native.target,session.ground)
+                session.goal = (dict(target, recording=number, departure=via),1,1,session.unit)
+                session.plan = () if manual else (path, (target['u'],target['v']), False)
+                session.display(session.pose,session.goal,session.plan)
+                self._record(native,tracker,guided_sample,slot,guard,via,target,session)
+            finally:
+                harvest_overlay.hide()
+                session.goal = None
+                session.display = lambda *args: None
+            count += 1
+            self.info_set('本轮已保存',f'{count} 条')
+            self.note(f'{name} 已保存，松开 F7 后自行传送下一点，F10 停止' if manual else
+                      f'{name} 已保存，松开 F7 后自动传送下一点，F10 停止')
+            # 等完整松键并留出停止窗口，防止一次长按结束下一段。
+            until = monotonic()+1.2
+            while True:
+                guard()
+                if f7():
+                    until = monotonic()+1.2
+                elif monotonic() >= until:
+                    break
+                sleep(.04)
+            first = slot+1
+
+    @staticmethod
+    def _start(sample):
+        end = monotonic()+9
+        last = None
+        while monotonic() < end:
+            pose = sample()
+            if pose is not None and last is not None and dist(pose[:2], last[:2]) < .45:
+                return
+            last = pose
+            sleep(.05)
+        raise RuntimeError('无法确认起点，请回到相同传送落点，保持小地图清晰并站定')
+
+    def _record(self, native, tracker, sample, slot, guard, destination=None, target=None, session=None):
+        from src.daily_flow.modules.gather_motion import Capture
+        with Capture(native,slot,destination,target) as motion:
+            self._trace(tracker,sample,slot,guard,destination,target,motion,session)
+
+    def _trace(self, tracker, sample, slot, guard, destination, target, motion, session):
+        record = routes.Recorder(tracker)
+        start = last = monotonic()
+        report = 0.
+        self.info_set('录制状态', '录制中 · F7 保存 JSON')
+        self.note('录制中，可以出发。走到终点后站定，按住 F7 半秒保存')
+        while monotonic()-start < 3600:
+            finish = f7()
+            pose = sample()
+            now = monotonic()
+            # Recorder 自带原点哨兵；世界锚点必须取自一张局部和全局定位均成功的帧。
+            if session and motion and not motion.world and tracker.atlas is None:
+                pose = None
+            if now-last > (4. if session else 1.5):
+                reason = f'（{tracker.reason or "采样超时"}）' if session else ''
+                raise RuntimeError(f'小地图定位中断{reason}，未覆盖原路线')
+            if session and pose is None and now-last > .6 and now-report > .5:
+                self.info_set('录制距离', f'请站定，等待重新定位 · {tracker.reason}')
+                report = now
+            if motion and pose is None:
+                motion.feed(None,len(record.points)-1)
+            if pose is not None:
+                last = now
+                record.add(pose, final=finish)
+                if motion:
+                    if session:
+                        motion.feed_guided(session, tracker, pose, len(record.points)-1)
+                    else:
+                        motion.feed(pose, len(record.points)-1)
+                    if session:
+                        item, *rest = session.goal
+                        held = '+'.join(motion.rec.profile.physical_key_for(k) for k in motion.buttons)
+                        session.goal = (dict(item,keys=held.upper() or 'V2'),*rest)
+                if finish:
+                    guard()
+                    data = record.finish()
+                    if destination:
+                        data['destination'] = destination
+                    if target:
+                        data.update(material=target['name'],line_number=target['line_number'])
+                        if not target.get('manual'):
+                            data.update(target_id=target['id'],target_xyz=[target[k] for k in 'xyz'])
+                        if (routes.folder(slot)/'轨迹.json').exists():
+                            raise RuntimeError('路线编号已被占用，未覆盖')
+                    if motion:
+                        data = motion.finish(data)
+                        routes.validate(data)
+                        self.info_set('V2 移动事件', len(data['events']))
+                    guard()
+                    routes.store(slot, '轨迹', data)
+                    self.info_set('已保存 JSON', str(routes.folder(slot) / '轨迹.json'))
+                    self.note(f"{target['name']} · 第{target['line_number']}号线 已保存，{record.metres:.1f} 米，{len(record.points)} 点")
+                    return
+                if now-report > .5:
+                    if motion:
+                        self.info_set('V2 移动事件', len(motion.data['events']))
+                    self.info_set('录制距离', f'{record.metres:.1f} 米 · {len(record.points)} 点 · F7 保存')
+                    report = now
+            sleep(.035)
+        raise RuntimeError('录制已满一小时，未覆盖原路线')

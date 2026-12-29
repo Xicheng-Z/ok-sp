@@ -87,6 +87,8 @@ class GatherRun(street.HuntRun):
     by_f10 = False  # 录制是按 F10 收的尾
     # 即使人比图钉近，也要从同一落点开始。
     already_near = BountyRun.already_near
+    patrol_display = None
+    hide_display = None
 
     def say(self, text):
         self.task.info_set(PROGRESS, text)
@@ -96,6 +98,8 @@ class GatherRun(street.HuntRun):
         return False
 
     def land(self, spot):
+        if self.hide_display is not None:
+            self.hide_display()
         self.say(f'前往{spot}')
         if not self.travel(self.open_map(), spot):
             raise RuntimeError('地图上点不开采集路线的巡逻点')
@@ -120,6 +124,8 @@ class GatherRun(street.HuntRun):
             return steady
         self.wait(placed, 8, '传送后没有认出落点和巡逻点方向')
         self.sure = None
+        if self.patrol_display is not None:
+            ground = self.patrol_display(ground, route, spot)
         return route, ground
 
     def take(self, route, ground, ready=READY):
@@ -141,7 +147,10 @@ class GatherRun(street.HuntRun):
         return points, pickups, round(seconds, 2), lost
 
     def record(self, routes, spot):
-        points, pickups, seconds, lost = self.take(*self.land(spot))
+        route, ground = self.land(spot)
+        if self.patrol_display is not None:
+            ground.recording = True
+        points, pickups, seconds, lost = self.take(route, ground)
         stamp = now()
         name = f'{spot} {stamp}'
         routes.saved[name] = dict(巡逻点=str(spot), 日期=stamp, 轨迹=clean(points), 原始轨迹=points, 录制秒数=seconds)

@@ -1507,6 +1507,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     task.info_set('剩余领取次数', count-completed)
                 else:
                     task.info_set('剩余重复次数', repeats)
+            if (mode, page) == ('vine', 'round') and hasattr(native, 'center_cursor'):
+                # 「回合开始」下面就是第 4 张手牌，鼠标留在那里会把牌顶起来，读不出手牌。松开左键那一帧过去再移到桌面中央。
+                task.sleep(.1)
+                try:
+                    native.center_cursor(0, guard)
+                except WindowTemporarilyBlocked:
+                    pass
             task.sleep(.12 if card else .30 if mode=='vine' else .14)
         elif 'keys' in state:
             if (mode, page) == ('coffee', 'enter'):
