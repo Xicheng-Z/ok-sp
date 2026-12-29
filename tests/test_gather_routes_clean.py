@@ -66,6 +66,42 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(len(kept), 1200)
         self.assertLess(calls[0], 20000)  # 旧实现 1200 点约 718,000 次
 
+    def test_float_grid_boundary_still_counts_as_within_one_meter(self):
+        """相距正好 1 米但跨在 floor 网格两侧的点（-1e-17 与 1.0）也要能剪。"""
+        points = [{'位置': [-1e-17, 0.0]}]
+        points += [{'位置': [i * 10.0, 0.0]} for i in range(1, 70)]
+        points.append({'位置': [1.0, 0.0]})
+        kept = clean([dict(p) for p in points])
+        self.assertEqual(kept, reference([dict(p) for p in points]))
+        self.assertEqual(len(kept), 2)
+
+    def test_pickup_split_starts_a_fresh_index(self):
+        """拾取分段后，旧段的索引不能继续参与新段的扫描。"""
+        from src.daily_flow.modules import gather_routes as routes
+        real_dist = routes.dist
+
+        def run(points):
+            calls = [0]
+
+            def counted(a, b):
+                calls[0] += 1
+                return real_dist(a, b)
+
+            routes.dist = counted
+            try:
+                return routes.clean(points), calls[0]
+            finally:
+                routes.dist = real_dist
+
+        points = [{'位置': [i * 10.0, 0.0]} for i in range(70)]
+        points.append({'位置': [80.0, 80.0], '拾取': [['x', 1]]})
+        points += [{'位置': [80.0 + i * 10.0, 80.0]} for i in range(1, 70)]
+        kept, calls = run(points)
+        self.assertEqual(kept, reference([dict(p) for p in points]))
+        self.assertLess(calls, 5000)
+        # 反过来：分段后不再扫描旧段的保留点（旧段 70 点都在 0..690 的 x 轴上）
+        self.assertEqual(len([p for p in kept if p['位置'][1] == 0.0]), 70)
+
 
 if __name__ == '__main__':
     unittest.main()

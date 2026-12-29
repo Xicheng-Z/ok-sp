@@ -26,7 +26,9 @@ def clean(points):
     cells = None
 
     def key_of(pos):
-        return floor(pos[0]), floor(pos[1])
+        # 加一点偏移再取格：浮点舍入会让相距正好 1 米的两个点落在相距 2 的格子里
+        # （如 -1e-17 与 1.0），偏移后保证 dist<=1 的点仍落在相邻 3×3 格内。
+        return floor(pos[0] + 1e-9), floor(pos[1] + 1e-9)
 
     for point in points:
         pos = point['位置']
@@ -62,6 +64,7 @@ def clean(points):
             del kept[best + 1:]
         if point.get('拾取') or '空格' in point:
             start = len(kept)
+            cells = None  # 新的一段从空索引开始重建，旧段下标不再参与扫描
         if cells is not None:
             cells.setdefault(key_of(pos), []).append(len(kept))
         kept.append(point)
