@@ -86,10 +86,14 @@ def save(path, records):
     write(path, json.dumps([asdict(row) for row in records], ensure_ascii=False, indent=2).encode('utf-8'))
 
 
-def download(client, item):
-    """确认时按分享码重查发布版本。点赞、下载次数等变化不影响安装。"""
+def require_current(client, item):
+    """按分享码重查发布版本。点赞、下载次数等变化不影响安装。"""
     current = client.by_code(item.number)
     for field in ('id', 'number', 'version', 'revision', 'kind', 'schema', 'minimum', 'size', 'sha256'):
         if getattr(current, field) != getattr(item, field):
             raise RecordError('作品版本或内容已变化，请刷新工坊后重新预览。')
+
+
+def download(client, item):
+    require_current(client, item)
     return client.data(item)

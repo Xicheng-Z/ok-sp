@@ -45,9 +45,46 @@ def install_target(window, task=None):
     return target
 
 
-def use_download(window, material, key, *, task=None, close=None):
-    """下载期间可能又开了任务。只在界面线程重新确认并选用刚保存的副本。"""
+class InstallWatch:
+    """一次快捷安装期间，即使任务刚排队又取消，也不替玩家改选路线。"""
+
+    def __init__(self, owner, window, task=None):
+        from ok.core.events import communicate
+
+        self.target = install_target(window, task)
+        self.changed = False
+        self.signal = communicate.task
+        self.destroyed = owner.destroyed.connect(self.close)
+        self.signal.connect(self.note)
+
+    def note(self, task):
+        # OK 在待启动、排队和结束时均发 task。事件到达界面时任务可能已停止。
+        if task is self.target or any(t is task for t in getattr(self.target.executor, 'onetime_tasks', ())):
+            self.changed = True
+
+    def close(self):
+        from PySide6.QtCore import QObject
+
+        if self.destroyed is not None:
+            self.signal.disconnect(self.note)
+            QObject.disconnect(self.destroyed)
+            self.destroyed = None
+
+
+def download_for_use(client, item):
+    """文件校验通过只代表下载的是预览版。选用前还要确认该版本仍在发布。"""
+    from src.workshop_installed import require_current
+
+    data = library.download(client, item)
+    require_current(client, item)
+    return data
+
+
+def use_download(window, material, key, *, watch, task=None, close=None):
+    """只在界面线程重新确认并选用刚保存的副本。"""
     target = install_target(window, task)
+    if watch.changed or target is not watch.target:
+        raise library.RouteUnavailable('下载期间任务状态有变化，请在采集路线库中手动启用。')
     target.choose_community_route(material, key)
     go_to_task(window, target, close)
 
@@ -159,6 +196,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         future = None
         operation = None
         previewed = None
+        watch = None
 
         def reset_preview(*_):
             nonlocal previewed
@@ -199,21 +237,24 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
             start('query', lambda: library.online(client, text))
 
         def get(quick):
-            if not 0 <= results.currentIndex() < len(works):
+            nonlocal watch
+            if timer.isActive() or not 0 <= results.currentIndex() < len(works):
                 return
             item = works[results.currentIndex()]
             if quick and previewed != item:
                 return start('preview', lambda: (item, client.preview(item)))
             if quick:
                 try:
-                    install_target(window, task)
+                    watch = InstallWatch(page, window, task)
                 except library.RouteUnavailable as exc:
                     message.setText(str(exc))
                     return
-            start('use' if quick else 'save', lambda: library.download(client, item))
+                start('use', lambda: download_for_use(client, item))
+            else:
+                start('save', lambda: library.download(client, item))
 
         def completed():
-            nonlocal previewed
+            nonlocal previewed, watch
             if not future.done():
                 return
             timer.stop()
@@ -241,7 +282,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
                     page.accept()
                     if operation == 'use':
                         try:
-                            use_download(window, data['material'], key, task=task, close=dialog.accept)
+                            use_download(window, data['material'], key, watch=watch, task=task, close=dialog.accept)
                         except library.RouteUnavailable as exc:
                             status.setText('路线已保存，暂未启用。' + str(exc))
                         except (OSError, ValueError):
@@ -252,6 +293,10 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
             except Exception:
                 reset_preview()
                 message.setText('未能下载或校验作品，请检查网络、分享码和路线版本。')
+            finally:
+                if watch:
+                    watch.close()
+                    watch = None
             busy(False)
 
         timer.timeout.connect(completed)
@@ -263,6 +308,8 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         try:
             page.exec()
         finally:
+            if watch:
+                watch.close()
             timer.stop()
             pool.shutdown(wait=False,cancel_futures=True)
             page.deleteLater()

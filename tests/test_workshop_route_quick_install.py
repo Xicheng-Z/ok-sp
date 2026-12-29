@@ -12,6 +12,7 @@ class QuickInstallTests(PageCase):
     def setUp(self):
         super().setUp()
         from ok import og
+        from ok.core.events import EventSignal, communicate
         from src.daily_flow.modules import atlas_icons, atlas_points, gather_route, harvest_materials
         from src.tasks import GatherTask as ui
 
@@ -40,11 +41,14 @@ class QuickInstallTests(PageCase):
         self.before = self.task.config.copy()
         self.task.route_file = self.root/'巡逻点.json'
         self.task.run = Mock()
+        self.events = EventSignal('task')
+        self.enterContext(patch.object(communicate, 'task', self.events))
 
     def tearDown(self):
         self.task.run.assert_not_called()
         self.executor.start.assert_not_called()
         self.manager._confirm_import.assert_not_called()
+        self.assertFalse(self.events._subscribers)
 
     def assert_activated(self):
         self.assertEqual(routes.selected('材料甲'), self.data)
@@ -74,6 +78,7 @@ class QuickInstallTests(PageCase):
         sheet.action.click()
         self.assertFalse(sheet.save_only.isEnabled())
         self.assertFalse(sheet.action.isEnabled())
+        self.events.emit(NS(enabled=True))  # 常驻辅助照常轮转
         self.finish()
         self.assertIsNone(self.shop.gallery.sheet)
         self.assert_activated()
@@ -136,10 +141,49 @@ class QuickInstallTests(PageCase):
     def test_revision_changed_after_preview_prevents_install(self):
         self.preview().action.click()
         self.row['revision'] += 1
-        with self.assertRaisesRegex(ValueError, '变化'):
+        self.assert_changed()
+
+    def assert_changed(self):
+        with self.assertRaisesRegex(ValueError, '变化') as error:
             self.finish()
+        self.manager._start_job.call_args.kwargs['on_error'](str(error.exception))
         self.assertFalse(list(routes.library()))
         self.assert_unchanged()
+
+    def update_during_download(self, **changes):
+        read = self.client.data
+        self.client.by_code = Mock(wraps=self.client.by_code)
+
+        def update(item):
+            data = read(item)
+            if self.client.by_code.called:  # 文件已按预览摘要下载通过，但登记内容刚刚变化
+                self.row.update(changes)
+            return data
+
+        self.client.data = update
+
+    def test_digest_changed_during_download_prevents_install(self):
+        self.update_during_download(hash='0'*64)
+        self.preview().action.click()
+        self.assert_changed()
+        self.assertEqual(self.client.by_code.call_count, 2)
+
+    def test_finished_task_preserves_the_previously_selected_route(self):
+        sheet = self.preview()
+        old = shared(line_number=8)
+        routes.save(old)
+        routes.select('材料甲', routes.identity(old))
+        sheet.action.click()
+        self.task.running = True
+        self.events.emit(self.task)
+        self.task.running = False
+        self.events.emit(self.task)
+        self.finish()
+        self.assertIn('下载期间', self.shop.info.text())
+        self.assertEqual(len(list(routes.library())), 2)
+        self.assertEqual(routes.selected('材料甲'), old)
+        self.assertEqual(self.task.config, self.before)
+        self.window.switch_to.assert_not_called()
 
     def test_missing_map_or_icon_keeps_local_reason(self):
         self.build(True)
@@ -152,8 +196,8 @@ class QuickInstallTests(PageCase):
                 self.finish()
         self.assert_unchanged()
 
-    def browse(self, action):
-        from PySide6.QtWidgets import QDialog, QPlainTextEdit, QPushButton, QWidget
+    def browse(self, action, *, during=None, changed=False):
+        from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QPushButton, QWidget
         host = QWidget()
         host.tasks_page, host.switch_to = self.window.tasks_page, self.window.switch_to
         self.addCleanup(host.deleteLater)
@@ -193,9 +237,13 @@ class QuickInstallTests(PageCase):
                                          for b in page.findChildren(QPushButton)))
                     return
                 click(page, action)
+                if during:
+                    during()
                 until = time.monotonic()+3
                 while page.isVisible() and time.monotonic() < until:
                     self.app.processEvents()
+                    if changed and any('变化' in label.text() for label in page.findChildren(QLabel)):
+                        return
                     time.sleep(.01)
                 self.assertEqual(page.result(), QDialog.Accepted)
             except Exception as exc:
@@ -207,15 +255,34 @@ class QuickInstallTests(PageCase):
             click(dialog, '工坊下载')
         if errors:
             raise errors[0]
-        self.assertEqual(dialog.isVisible(), action != '安装并前往采集')
-        self.assertEqual(len(list(routes.library())), int(action != '切换作品'))
+        self.assertEqual(dialog.isVisible(), action != '安装并前往采集' or changed or during is not None)
+        self.assertEqual(len(list(routes.library())), int(action != '切换作品' and not changed))
 
     def test_route_library_quick_install(self):
         self.browse('安装并前往采集')
         self.assert_activated()
 
     def test_route_library_save_only(self):
+        self.update_during_download(likes=5)
         self.browse('仅保存')
+        self.assertEqual(self.client.by_code.call_count, 1)
+        self.assert_unchanged()
+
+    def test_route_library_changed_revision_during_download(self):
+        self.update_during_download(revision=self.item.revision+1)
+        self.browse('安装并前往采集', changed=True)
+        self.assertEqual(self.client.by_code.call_count, 2)
+        self.assert_unchanged()
+
+    def test_route_library_task_queued_then_cancelled(self):
+        def cancel():
+            other = NS(enabled=True)
+            self.executor.onetime_tasks.append(other)
+            self.events.emit(other)
+            other.enabled = False
+            self.events.emit(other)
+
+        self.browse('安装并前往采集', during=cancel)
         self.assert_unchanged()
 
     def test_switching_the_selected_work_requires_a_new_preview(self):

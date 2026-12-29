@@ -781,22 +781,26 @@ def build_page(window, *, online=False, client=None, gallery=None):
             _, save, go = saver
             route = (item.kind,item.schema)==ROUTE
             sheet = self.gallery and self.gallery.sheet
+            watch = None
             if use_route:
                 if not route:
                     return
                 try:
-                    route_ui.install_target(window)
+                    watch = route_ui.InstallWatch(self, window)
                 except workshop_routes.RouteUnavailable as exc:
                     return self.failed('暂时不能选用路线', str(exc))
 
             def store():
-                payload = explained(lambda: workshop_installed.download(client, item), item=item)
+                download = route_ui.download_for_use if use_route else workshop_installed.download
+                payload = explained(lambda: download(client, item), item=item)
                 if route:
                     name = explained(lambda: save(payload), writing=True, item=item)
                     return name, workshop_routes.identity(payload), payload.get('material')
                 return explained(lambda: save(payload, client.origin, item), writing=True, item=item)
 
             def done(result):
+                if watch:
+                    watch.close()
                 name, local_id = result[:2]
                 if use_route:
                     self.working(False, f'已保存「{name}」。')
@@ -804,7 +808,8 @@ def build_page(window, *, online=False, client=None, gallery=None):
                     if sheet and (not self.gallery or self.gallery.sheet is not sheet):
                         return
                     try:
-                        route_ui.use_download(window, result[2], local_id, close=sheet.dismiss if sheet else None)
+                        route_ui.use_download(window, result[2], local_id, watch=watch,
+                                              close=sheet.dismiss if sheet else None)
                     except workshop_routes.RouteUnavailable as exc:
                         self.failed('路线已保存，暂未启用', str(exc))
                     except (OSError, ValueError):
@@ -831,10 +836,18 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 dialog.rejected.connect(dialog.deleteLater)
                 dialog.open()
 
-            self.working(True, '正在安装…')
-            manager._start_job(store, done,
-                               on_error=lambda reason: self.failed('没有安装', reason + ('已有的路线没有改动。' if route else '已有的轴没有改动。')),
-                               quiet=True)
+            def failed(reason):
+                if watch:
+                    watch.close()
+                self.failed('没有安装', reason + ('已有的路线没有改动。' if route else '已有的轴没有改动。'))
+
+            try:
+                self.working(True, '正在安装…')
+                manager._start_job(store, done, on_error=failed, quiet=True)
+            except Exception:
+                if watch:
+                    watch.close()
+                raise
 
         def visit(self, local_id):
             try:
