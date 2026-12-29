@@ -313,9 +313,13 @@ class Vision(unittest.TestCase):
 
     def test_uncertain_end_never_credits_a_herd(self):
         drops = loot.Drops(None)
+        drops.goal.update([2, 2])
         for seen in ([], [2], [3, 3, 2]):
-            drops.full = Counter(seen)
-            self.assertIsNone(drops.result())
+            with self.subTest(seen=seen):
+                drops.full = Counter(seen)
+                self.assertIsNone(drops.result())
+        drops.full = Counter([2, 2])
+        self.assertEqual(drops.result(), (2, {}))
 
     def test_herd_beaten_with_one_blow_is_counted_by_its_total_and_the_drops(self):
         """12-28 实机：两只一招全倒，计数停在 0/2 就消失，右边滚出掉落。"""

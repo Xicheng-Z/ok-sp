@@ -52,6 +52,8 @@ def land(run, image):
     here = pins and found(locator)
     if here and herd_map.roomy(image, locator.last):
         return locator, locator.last
+    if not run.walkable(run.frame()):
+        raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
     near = look_around(run)
     joined = near and herd_map.join(*near, image, mask)
     if not joined:

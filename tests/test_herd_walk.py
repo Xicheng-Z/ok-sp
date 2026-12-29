@@ -9,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.daily_flow import reconnect
+from src.daily_flow.failure import known_cause
 from src.daily_flow.modules import herd, herd_map, herd_walk as walk, street_ui
 from src.daily_flow.modules.bounty import BountyRun
 from src.daily_flow.modules.gather_routes import clean
@@ -33,7 +34,7 @@ class Landing(unittest.TestCase):
                 if next(sights):
                     fake.last = fake.starts[0]
                     return *fake.last, 0.
-        run = NS(wait=lambda look, seconds: look(None), walkable=lambda frame: True)
+        run = NS(wait=lambda look, seconds: look(None), frame=lambda: None, walkable=lambda frame: True)
         with (patch.object(herd_map, 'cover', lambda image: None), patch.object(herd_map, 'pins', lambda image: [at] if at else []),
               patch.object(herd_map, 'Locator', Fake), patch.object(herd_map, 'join', lambda *_: joined),
               patch.object(walk, 'look_around', look)):
@@ -43,6 +44,18 @@ class Landing(unittest.TestCase):
     def test_well_inside_the_map(self):
         self.assertEqual(self.land((600, 700)), ((600, 700), (600, 700)))
         self.assertEqual(self.looked, [])
+
+    def test_unknown_page_after_landing_timeout_never_opens_map(self):
+        keys, frames = [], []
+        native = NS(activity_keys=lambda names, *_: keys.extend(names))
+        run = NS(native=native, guard=None, wait=lambda check, seconds: None,
+                 frame=lambda: '未知', walkable=lambda frame: frames.append(frame) or False)
+        with (patch.object(herd_map, 'cover'), patch.object(herd_map, 'pins', return_value=[(50, 380)]),
+              patch.object(herd_map, 'Locator'), self.assertRaises(RuntimeError) as caught):
+            walk.land(run, None)
+        self.assertEqual(keys, [])
+        self.assertEqual(frames, ['未知'])
+        self.assertIsNotNone(known_cause(str(caught.exception)))
 
     def test_near_the_rim_a_second_look_is_joined(self):
         wide = np.zeros((1500, 2000, 3), np.uint8), None, (0, 0), (910, 160)

@@ -237,9 +237,6 @@ class Drops:
 
     def result(self, *, interrupted=False):
         """打了几只和掉落。没看到打满也没有掉落时，说不清打没打完，返回 None；只有掉落、读不清总数时只数记 0。"""
-        # 超时还没回到大世界，开场总数不能证明打完了。
-        counts = (self.full,) if interrupted else (self.full, self.goal)
-        sure = [next(iter(c)) for c in counts if len(c) == 1 and max(c.values()) >= 2]
         batch = []
         for y, readings in sorted(self.rows().items()):
             amount = Counter(n for _, n in readings).most_common(1)[0][0]
@@ -247,7 +244,10 @@ class Drops:
             batch.append((y, (name, amount)))
         pickups = gather.Pickups()
         pickups.update(batch)
-        if not pickups.total and not (sure and self.full):
+        # 没读到掉落或战斗中断时，只认打满的计数，不能拿开场总数代替。
+        counts = (self.full, self.goal) if pickups.total and not interrupted else (self.full,)
+        sure = [next(iter(c)) for c in counts if len(c) == 1 and max(c.values()) >= 2]
+        if not pickups.total and not sure:
             return None
         return (sure[0] if sure else 0), pickups.total
 
