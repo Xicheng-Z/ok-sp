@@ -52,8 +52,9 @@ class Preview(QObject):
         self.window = window
         self.dialog = None
         from ok import og
-        from src import update_notice
+        from src import appreciation, update_notice
         update_notice.install(window)
+        appreciation.install(window)
         if getattr(window, 'config', {}).get('oksp_timer_trigger'):
             # OK 3.0.26 首次显示时会询问更新源、显示新版说明。手动检查仍可用。
             window._start_background_checks = lambda: None

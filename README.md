@@ -118,6 +118,17 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 
 [开发约定](AGENTS.md) · [测试记录](TEST-RESULT.txt) · [依赖清单](DEPENDENCIES.md)
 
+## 支持作者
+
+侦探，今天的日常就交给我吧！
+
+如果觉得这位小助手还算称职，欢迎请我喝杯咖啡 ☕
+
+<p align="center">
+  <img src="docs/wechat-appreciation.jpg" width="400" alt="ok-sp 作者的微信赞赏码"><br>
+  <sub>微信赞赏码</sub>
+</p>
+
 ## ❤️ 致谢
 
 ### 贡献者
