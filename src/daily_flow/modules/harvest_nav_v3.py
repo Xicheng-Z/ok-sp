@@ -283,20 +283,18 @@ class SilverMapNavV3:
         hm = self.height_m[ya:yb, xa:xb]
         ok &= np.isfinite(hm)
         d2 = (XX - gx0) ** 2 + (YY - gy0) ** 2
-        order = np.argsort(np.where(ok, d2, np.inf).ravel())
+        d2 = np.where(ok, d2, np.inf)
+        order = np.argsort(d2.ravel())
         best = None
         for idx in order[:96]:
             if not math.isfinite(float(d2.ravel()[idx])): break
             dm = math.sqrt(float(d2.ravel()[idx])) * self.mpp
             if dm > cfg.max_snap_m: break
             cx, cy = int(XX.ravel()[idx]), int(YY.ravel()[idx])
-            zh = float(self.height_m[cy, cx]); tier = int(self.walkable_tier[cy, cx])
             if z_cm is not None:
-                dz = abs(z_cm / 100.0 - zh)
-                if dz > cfg.max_snap_dz_m and tier not in (TIER_STRICT, TIER_CORRIDOR):
-                    continue
-                # 高差更大的候选只允许通过“同层但 HUD z 有误差”的谨慎逻辑；超过 max_floor_diff 不救，留给 portal
-                if dz > cfg.max_floor_diff_m and tier not in (TIER_STRICT, TIER_CORRIDOR):
+                # 可走地面/录制走廊不能证明玩家与该格同层；跨层须另有已验证入口。
+                dz = abs(z_cm / 100.0 - float(self.height_m[cy, cx]))
+                if not math.isfinite(dz) or dz > min(cfg.max_snap_dz_m, cfg.max_floor_diff_m):
                     continue
             # 对角/轴连接检查：从原点到候选做栅格线，不能穿越 water/airwall；若穿过，降低净化
             # 用简单的直线采样（每 mpp/2）

@@ -1098,6 +1098,11 @@ class LiveInput(PynputInteraction):
         activity_tap_during_hold(self._key_controller, key, guard, down_time=down_time,
                                  before_press=before_press)
 
+    @staticmethod
+    def _check_run_keys():
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
+            raise RuntimeError('检测到手动按键，停止活动输入')
+
     @one_action
     def run_route_action(self, direction, extra, guard, next_keys):
         """定位跟随期间维持按键组合。只允许前台移动、空格与 Shift。"""
@@ -1106,6 +1111,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('动作回放只支持前台')
         guard()
         self._wait_keys_clear(guard)
+        LiveInput._check_run_keys()
         current = (direction,extra)
         until = time.monotonic()+11
         held = {}
@@ -1115,8 +1121,9 @@ class LiveInput(PynputInteraction):
                 if time.monotonic() >= until:
                     raise RuntimeError('连续动作超时，已停止')
                 step,modifiers = current
-                if step not in ('w','a','s','d','wa','wd') or modifiers not in (
-                        (),('space',),('shift',),('shift','space')):
+                # 终点只有录制的空格/Shift 可以原地执行；不补方向键。
+                if (step not in ('','w','a','s','d','wa','wd') or (step == '' and not modifiers)
+                        or modifiers not in ((),('space',),('shift',),('shift','space'))):
                     raise RuntimeError('无效移动组合')
                 wanted = tuple(step)+modifiers
                 for key in list(held):
@@ -1143,8 +1150,7 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self._wait_keys_clear(guard)
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+        LiveInput._check_run_keys()
         from src.daily_flow.key_runtime import hold_keys
         hold_keys(self._key_controller, keys, seconds, guard, release_when)
 

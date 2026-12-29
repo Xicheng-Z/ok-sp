@@ -294,6 +294,25 @@ class SavedConfigTests(unittest.TestCase):
         plan = tr.estimate(dict(config, **{AUTO: True}), daily=True)
         return plan.max_runs, plan.max_energy
 
+    def test_gather_upgrade_preserves_patrol_and_explicit_modes(self):
+        from src.tasks import GatherTask as g
+        name = 'GatherTask'
+        self.assertEqual(self.load(name).config[g.MODE], g.AUTO)  # 新装
+        old = {g.gather.ROADS:['原巡逻路线'], g.gather.ROUNDS:3, g.gather.RECORD:False}
+        self.write(name, old)
+        with patch('src.daily_flow.modules.harvest_materials.require_catalog', side_effect=ValueError('无地图')):
+            task = self.load(name)
+            with patch.object(g.CombatTask, 'run') as patrol:
+                task.run()
+            patrol.assert_called_once_with()
+        disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+        self.assertEqual(disk[g.MODE], g.PATROL)
+        self.assertEqual({key:disk[key] for key in old}, old)
+        self.assertEqual(self.load(name).config[g.MODE], g.PATROL)
+        for explicit in (g.AUTO, g.JSON_MODE):
+            self.write(name, {**old, g.MODE:explicit})
+            self.assertEqual(self.load(name).config[g.MODE], explicit)
+
     def test_hotel_support_defaults_and_saved_choices(self):
         self.write('HotelTask', {combat.ATTACK: False, hotel_fight.DODGE: False})
         task = self.load('HotelTask')

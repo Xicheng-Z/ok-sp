@@ -137,13 +137,15 @@ class Actions:
             self.queue.append((i,pos,event['action'],duration*.001))
 
     def update(self,index,here,now):
+        pressed = set(self.down)
         while self.queue:
             i,pos,name,seconds = self.queue[0]
             if index > i+3:
                 raise RuntimeError('未经过录制动作位置，停止回放')
-            if index < i or dist(here,pos) > 1.2 or KEYS[name] in self.down:
+            if index < i or dist(here,pos) > 1.2 or KEYS[name] in pressed:
                 break
             self.queue.popleft()
+            pressed.add(KEYS[name])
             self.until[name] = now+min(1.2 if name=='jump' else 10.,max(.07,seconds))
         self.down = tuple(KEYS[k] for k in ('sprint','jump') if self.until.get(k,0)>now)
         return self.down

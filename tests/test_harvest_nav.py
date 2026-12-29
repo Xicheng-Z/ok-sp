@@ -24,6 +24,22 @@ class NavigationTest(TestCase):
         mover.go.return_value = False
         self.assertFalse(run.walk_target(mover,dict(u=120,v=90),2,path))
 
+    def test_v3_snap_rejects_blocked_cells_and_other_floors(self):
+        from src.daily_flow.modules.harvest_nav_v3 import SilverMapNavV3, NavV3Config
+        engine = SilverMapNavV3.__new__(SilverMapNavV3)
+        engine.grid_w = engine.grid_h = 9
+        engine.mpp = 1.
+        engine.world_to_grid = lambda x,y: (1,1)
+        engine.default_config = NavV3Config()
+        engine.height_m = np.zeros((9,9))
+        engine.obstacle_type = np.zeros((9,9), np.uint8)
+        for tier in (0,1,2,3):
+            with self.subTest(tier=tier):
+                engine.walkable_tier = np.full((9,9), tier, np.uint8)
+                self.assertIsNone(engine._snap_to_walkable_safe(0, 0, 1500))
+                snapped = engine._snap_to_walkable_safe(0, 0, 0)
+                self.assertEqual(snapped[:2] if snapped else None, (1,1) if tier else None)
+
     def test_no_route_on_disconnected_streets(self):
         grid = np.ones((90,90),np.float32)
         grid[:,45] = np.inf

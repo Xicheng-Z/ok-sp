@@ -34,7 +34,7 @@ LIBRARY = '材料路线'
 PATROL_FILES = '巡逻点文件'
 JSON_ROUTES = 'JSON路线'
 JSON_PICK = '选择JSON路线'
-FIELDS = {AUTO:[MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW], JSON_MODE:[MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY], GUIDE:[MATERIAL,MAP_VIEW,LIBRARY],
+FIELDS = {AUTO:[MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW], JSON_MODE:[MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY,minimap_lock.ALLOW], GUIDE:[MATERIAL,MAP_VIEW,LIBRARY],
           PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES,minimap_lock.ALLOW]}
 
 
@@ -128,6 +128,14 @@ class GatherTask(CombatTask):
             gather.ROUNDS: '每轮按顺序走完勾选的路线。',
             minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
             tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})
+
+    def migrate_config(self, raw, config):
+        notes = super().migrate_config(raw, config)
+        if raw and MODE not in raw:
+            # #602 只支持巡逻；缺少方式是旧配置，不是用户选择了新版 AUTO。
+            config[MODE] = PATROL
+            notes.append('保留原有巡逻点路线模式和轮次')
+        return notes
 
     def load_config(self):
         super().load_config()
@@ -296,6 +304,7 @@ class GatherTask(CombatTask):
             if not selected_routes:
                 raise ValueError(
                     f'请先点「{JSON_PICK}」为「{material}」勾选本地或社区 JSON 路线，再运行')
+            session.prepare_minimap()
             self.note(f'用 JSON 路线：共勾选 {len(selected_routes)} 条')
 
         gate = FrameGate()
@@ -474,7 +483,8 @@ class GatherTask(CombatTask):
             finish = f7()
             pose = sample()
             now = monotonic()
-            if session and pose is not None and not record.points and tracker.atlas is None:
+            # Recorder 自带原点哨兵；世界锚点必须取自一张局部和全局定位均成功的帧。
+            if session and motion and not motion.world and tracker.atlas is None:
                 pose = None
             if now-last > (4. if session else 1.5):
                 reason = f'（{tracker.reason or "采样超时"}）' if session else ''

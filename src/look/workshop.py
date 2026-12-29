@@ -1267,7 +1267,8 @@ class Details(QWidget):
         self.busy(False)
 
     def saved(self, go, visit):
-        self.install_notice.hide()
+        if (self.item.kind, self.item.schema) in AXES:
+            self.install_notice.hide()
         self.action.setToolTip('查看刚安装的副本')
         self.label, self.run = go, visit
         self.busy(False)

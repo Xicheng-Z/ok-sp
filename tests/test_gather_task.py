@@ -281,6 +281,68 @@ class EntryTests(TestCase):
         self.assertEqual(data,routes.load(1,'轨迹'))
         self.assertFalse(self.world.keys)
 
+    def test_upgraded_patrol_then_json_with_fixed_north_and_last_jump(self):
+        import json
+        from ok.util.config import Config
+        from src import workshop_routes as lib
+        from src.daily_flow import minimap_lock
+        from src.daily_flow.modules import atlas_points, gather_motion, gather_track, harvest_run
+        t, w = self.task, self.world
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(Config, 'config_folder', str(folder)))
+        legacy = {ui.gather.ROADS:['旧路线'], ui.gather.ROUNDS:2}
+        (folder/'GatherTask.json').write_text(json.dumps(legacy), encoding='utf-8')
+        t.load_config()
+        with patch.object(ui.CombatTask, 'run') as patrol:
+            t.run()
+        patrol.assert_called_once_with()
+        self.assertEqual((t.config[ui.MODE], t.config[ui.gather.ROADS], t.config[ui.gather.ROUNDS]),
+                         (ui.PATROL, ['旧路线'], 2))
+
+        base = self.record()
+        pts = [(0,0), (0,2), (0,4)]
+        c = gather_motion.Capture(w, 1, base['destination'], {'manual':True, 'name':base['material']})
+        with patch.object(gather_motion, 'read_buttons', side_effect=[(), (), ('jump',), ()]):
+            for i in (0,1,2,2):
+                c.feed((*pts[i],0), i)
+        data = c.finish(dict(base, points=[list(p) for p in pts], checks=[], line_number=1))
+        routes.store(1, '轨迹', data)
+        self.enterContext(patch.object(lib, 'catalog', return_value=({data['material']}, {data['destination']})))
+        key = next(lib.library())[0]
+        t.config.update({ui.MODE:ui.JSON_MODE, ui.JSON_ROUTES:[key], ui.MATERIAL:data['material']})
+        self.enterContext(patch.object(atlas_points, 'selectable', return_value={data['destination']:{'id':1}}))
+        run = self.enterContext(patch.object(harvest_run, 'Run')).return_value
+        run.prepare_minimap.side_effect = RuntimeError(minimap_lock.MANUAL)
+        with self.assertRaisesRegex(RuntimeError, minimap_lock.FIXED):
+            t.run()
+        run.open_map.assert_not_called()
+        run.atlas.travel.assert_not_called()
+        self.assertFalse(w.keys)
+        # 模拟玩家已处理朝向，复用真实路线库、动作队列与跟随器，只替换画面与键盘。
+        run.prepare_minimap.side_effect = None
+        w.executor.next_frame = lambda **_: shot(0,0,w.heading)
+        self.enterContext(patch.object(gather_track.Tracker, 'sample', side_effect=lambda _:w.sample()))
+        person = self.enterContext(patch.object(gather_walk, 'PlayerInput'))
+        person.return_value.__enter__.return_value.acting.return_value = False
+        self.enterContext(patch.object(gather_walk, 'monotonic', lambda:w.now))
+        def simulate(direction, extra, guard, next_keys):
+            while True:
+                guard()
+                w.keys.append((direction, extra))
+                w.now += .2
+                if direction:
+                    w.point = (0, w.point[1]+2)
+                step = next_keys(direction)
+                if step is None:
+                    return
+                direction, extra = step
+        w.run_route_action = simulate
+        t.run()
+        run.atlas.travel.assert_called_once_with({'id':1})
+        self.assertEqual(run.prepare_minimap.call_count, 2)
+        self.assertIn(('', ('space',)), w.keys)
+        self.assertEqual(w.point, pts[-1])
+
     def test_json_mode_runs_checked_routes_in_order(self):
         from src import workshop_routes as lib
         from src.daily_flow.modules import atlas_points, harvest_run, material_walk
@@ -302,6 +364,16 @@ class EntryTests(TestCase):
                              [{'id':2},{'id':1}])
             run.return_value.collect.assert_not_called()
             self.assertEqual(walk.call_count,2)
+            calls = run.return_value.method_calls
+            self.assertLess([c[0] for c in calls].index('prepare_minimap'), [c[0] for c in calls].index('open_map'))
+
+            with patch.object(harvest_run, 'Run') as locked, patch.object(material_walk, 'walk') as blocked:
+                locked.return_value.prepare_minimap.side_effect = RuntimeError('未确认小地图锁定')
+                with self.assertRaisesRegex(RuntimeError, '未确认小地图锁定'):
+                    self.task.run()
+                locked.return_value.open_map.assert_not_called()
+                locked.return_value.atlas.travel.assert_not_called()
+                blocked.assert_not_called()
 
     def test_json_mode_requires_route_for_selected_material(self):
         from src import workshop_routes as lib
@@ -343,6 +415,29 @@ class EntryTests(TestCase):
         session.record_frame=None
         self.assertIsNone(tr.read(session))
         self.assertIsNone(tr.atlas)
+
+    def test_recording_waits_for_first_global_anchor(self):
+        from src.daily_flow.modules import gather_motion
+        tracker = Mock(atlas=None)
+        session = Mock(goal=({}, 1, 1, .39))
+        session.grid.map_to_world.return_value = (100., 200.)
+        capture = gather_motion.Capture(self.world, 1, '测试', {'manual':True})
+        def frames():
+            for atlas, pose in [(None, (0,0,5)), ((1,2,50), (0,0,5)), (None, (0,2,5)),
+                                ((1,5,50), (0,4,5))]:
+                tracker.atlas = atlas
+                yield pose
+        stream = frames()
+        tracker.anchor.return_value = tracker.snapshot.return_value = {'test': True}
+        with patch.object(ui, 'f7', side_effect=[False, False, False, True]), \
+             patch.object(gather_motion, 'read_buttons', return_value=()), \
+             patch.object(routes, 'store') as save:
+            self.task._trace(tracker, lambda:next(stream), 1, lambda:None, '测试',
+                             {'name':'金枝槲寄生', 'line_number':1, 'manual':True}, capture, session)
+        data = save.call_args.args[2]
+        self.assertEqual(data['atlas_heading'], 45)
+        self.assertEqual(data['start_world_xyz'], [100., 200., None])
+        self.assertEqual(data['points'], [[0,0],[0,2],[0,4]])
 
     def test_guided_timeout(self):
         tracker=Mock(reason='未取得有效大世界画面')

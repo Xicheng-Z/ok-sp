@@ -929,6 +929,30 @@ class GalleryTests(unittest.TestCase):
         self.assertIn('练习', sheet.note.text())
         self.manager._confirm_import.assert_not_called()
 
+    def test_saved_route_offers_selection_without_an_axis_notice(self):
+        p = self.page
+        item = replace(works(1)[0], kind=workshop_page.ROUTE[0], schema=workshop_page.ROUTE[1])
+        self.client.preview.return_value = '合成路线预览'
+        save = Mock(return_value='样例路线')
+        self.enterContext(patch.dict(workshop_page.SAVERS, {workshop_page.ROUTE:('保存到采集路线', save, '选用路线')}))
+        self.enterContext(patch.object(workshop_page.workshop_installed, 'download', return_value={'sample':True}))
+        visit = self.enterContext(patch.object(p, 'route_library'))
+        p.details(item)
+        self.settle()
+        operation, done = self.manager._start_job.call_args.args
+        done(operation())
+        self.settle()
+        sheet = self.gallery.sheet
+        sheet.action.click()
+        operation, done = self.manager._start_job.call_args.args
+        done(operation())
+        self.settle()
+        save.assert_called_once_with({'sample':True})
+        self.assertEqual(sheet.action.accessibleName(), '选用路线')
+        visit.assert_not_called()
+        sheet.action.click()
+        visit.assert_called_once_with()
+
     def test_open_sheet_and_cards_follow_all_colors_without_motion(self):
         from ok.ui.qt.kit import theme
         from ok.ui.qt.kit.theme import contrast_ratio

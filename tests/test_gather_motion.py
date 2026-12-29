@@ -1,6 +1,7 @@
 """只对模拟输入和临时路线测试。"""
+import sys
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from src.daily_flow.modules import gather_motion as motion, gather_route, material_walk as gather_walk
@@ -87,8 +88,45 @@ class MotionTests(TestCase):
             self.assertLessEqual(abs(presses[0]-4),1.2)
             self.assertGreaterEqual(w.point[1],9.1)
 
+    def test_terminal_jump_is_sent_without_walking_past_the_last_point(self):
+        w = World()
+        route = {'points': [(0, 0), (0, 2), (0, 4)],
+                 'events': [dict(type='press', action='jump', route_index=2,
+                                 position=(0, 4), duration_ms=360)]}
+        sent = []
+        def run_action(direction, extra, guard, next_keys):
+            while True:
+                guard()
+                sent.append((direction, extra, w.point))
+                w.now += .2
+                if direction:
+                    w.point = (0, w.point[1] + 2)
+                step = next_keys(direction)
+                if step is None:
+                    return
+                direction, extra = step
+        w.run_route_action = run_action
+        with patch.object(gather_walk, 'PlayerInput') as person, patch.object(gather_walk, 'monotonic', lambda:w.now):
+            person.return_value.__enter__.return_value.acting.return_value = False
+            gather_walk.walk(w, route['points'], w.sample, w.note, w, SimpleNamespace(assert_valid=Mock()),
+                             motion.Actions(route))
+        at_end = [(direction, extras) for direction, extras, xy in sent if xy == (0, 4)]
+        self.assertIn(('', ('space',)), at_end)
+        self.assertTrue(all(not direction for direction, extras in at_end))
+
+    def test_repeated_endpoint_presses_are_not_collapsed(self):
+        e = dict(type='press', action='jump', route_index=2, position=(0, 4), duration_ms=90)
+        actions = motion.Actions(dict(events=[e, e], points=[(0, 0), (0, 2), (0, 4)]))
+        self.assertEqual(actions.update(2, (0, 4), 0), ('space',))
+        self.assertEqual(len(actions.queue), 1)
+        self.assertEqual(actions.update(2, (0, 4), .1), ())
+        self.assertEqual(actions.update(2, (0, 4), .11), ('space',))
+        self.assertFalse(actions.queue)
+
+    @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
     def test_release_on_stop_and_lost_pose(self):
         from src.estate_live import LiveInput
+        self.enterContext(patch('src.estate_live.win32api.GetAsyncKeyState', return_value=0))
         for reason in ('F10','失焦','断帧'):
             held=set()
             keyboard=SimpleNamespace(press=held.add,release=held.remove)
@@ -107,6 +145,18 @@ class MotionTests(TestCase):
                 self.assertEqual(str(e),reason)
             self.assertFalse(held)
             self.assertFalse(fake.acting)
+
+    @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
+    def test_action_refuses_held_movement_keys_before_press(self):
+        from src import estate_live
+        for vk in (32, 65, 68, 70, 83, 87):
+            fake = SimpleNamespace(is_background=False, _wait_keys_clear=Mock(), _key_controller=Mock())
+            with self.subTest(vk=vk), patch.object(estate_live.win32api, 'GetAsyncKeyState',
+                                                  side_effect=lambda k: 0x8000 if k == vk else 0):
+                with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                    estate_live.LiveInput.run_route_action(fake, 'w', ('space',), lambda:None, lambda _:None)
+                fake._key_controller.assert_not_called()
+                self.assertFalse(fake.acting)
 
     def test_replay_map_uses_next_action(self):
         data=self.route()

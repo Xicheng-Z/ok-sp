@@ -110,7 +110,13 @@ def walk(task, points, sample, note, native, lease, actions=None):
             index += 1
         previous = here
         if index == len(points):
-            return None
+            if not actions or not (actions.queue or actions.down):
+                return None
+            if dist(points[-1], here) > 1.2:
+                raise RuntimeError('终点仍有未触发的录制动作，请核对路线')
+            # 到站即松方向键；位置核对通过才原地执行剩余的录制动作。
+            extra = actions.update(index-1, here, now)
+            return '' if extra else None
         if now-last_hit >= 6 or dist(here, points[index]) > 8:
             raise RuntimeError(f'第 {index+1} 点附近受阻或偏离路线，已停下')
         if actions:
@@ -121,7 +127,7 @@ def walk(task, points, sample, note, native, lease, actions=None):
 
     with PlayerInput() as person:
         reported = -1
-        while index < len(points):
+        while index < len(points) or (actions and (actions.queue or actions.down)):
             direction = read()
             if lost is not None:
                 sleep(.06)
@@ -129,13 +135,15 @@ def walk(task, points, sample, note, native, lease, actions=None):
             if index != reported:
                 note(f'采集路线已走过 {index}/{len(points)} 个点')
                 reported = index
-            if direction:
+            if direction is None:
+                break
+            if direction or extra:
                 guard()
                 if actions and (extra or actions.queue):
                     started_step = monotonic()
                     def next_keys(current):
                         step = read(current)
-                        if not step or (not extra and monotonic()-started_step >= 1.):
+                        if step is None or (not extra and monotonic()-started_step >= 1.):
                             return None
                         return step,extra
                     native.run_route_action(direction,extra,guard,next_keys)
