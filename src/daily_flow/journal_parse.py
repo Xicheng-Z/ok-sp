@@ -67,6 +67,9 @@ def record_kind(record):
         return module
     if (action, page, target) in _OPERATIONS.get(module, ()):
         return module
+    if (module == 'exploration' and page == 'lockbox' and target in ('w', 's', 'a', 'd')
+            and action.startswith('dial-') and action[5:]):
+        return module
     if module == 'exploration' and action.startswith('open-') and action[5:] and page == 'world' and target.strip():
         return module
     return DAILY
