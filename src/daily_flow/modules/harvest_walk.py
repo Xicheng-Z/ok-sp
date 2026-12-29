@@ -17,6 +17,7 @@ LOST = 2.0
 SIDE_SECONDS = 6.0
 MAX_SIDES = 3
 PLAN_REACH = 6.0
+PLAN_LOOKAHEAD = 4.0  # 给绕障后的侧向位移留出回线余量
 
 
 def _bearing(here, goal):
@@ -303,7 +304,7 @@ class Walker:
                         path.way.walls.clear()
                     guide = rejoin
                     if guide is None and len(trail.path) > 1:
-                        guide = trail.next_goal(pose[:2], reach=PLAN_REACH)
+                        guide = trail.next_goal(pose[:2], reach=PLAN_LOOKAHEAD)
                     # 一次按键可能走完整个短段，推进索引后须用同一帧复核到达。
                     if guide is None and dist(pose[:2], target) <= radius:
                         return True

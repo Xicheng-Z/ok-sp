@@ -28,13 +28,15 @@ JSON_MODE = '用JSON采集'
 LIMIT, RADIUS = '最多访问点数', '靠近半径（米）'
 REACH, AVOID = '距传送点上限（米）', '已录区域避让（米）'
 PATROL = '巡逻点路线'
-OPTIONS = [AUTO, JSON_MODE, GUIDE, PATROL]
+PRESET, LINES = '地图规划路线', '勾选地图路线'
+OPTIONS = [AUTO, JSON_MODE, GUIDE, PATROL, PRESET]
 MANUAL = '我来传送'
 LIBRARY = '材料路线'
 PATROL_FILES = '巡逻点文件'
 JSON_ROUTES = 'JSON路线'
 JSON_PICK = '选择JSON路线'
 FIELDS = {AUTO:[MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW], JSON_MODE:[MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY,minimap_lock.ALLOW], GUIDE:[MATERIAL,MAP_VIEW,LIBRARY],
+          PRESET:[LINES,minimap_lock.ALLOW],
           PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES,minimap_lock.ALLOW]}
 
 
@@ -69,6 +71,7 @@ class GatherTask(CombatTask):
         self.icon = icon('scan')
         self.description = '材料录制按 F7 保存，巡逻点录制按 F10 保存'
         self.instructions = ('保持游戏前台。运行期间自动暂停「地图快速传送」，结束后恢复。\n'
+                             '「地图规划路线」直接勾选材料和起点，可多选，无需录制或导入。\n'
                              '「按材料自动采集」未启用材料路线时，在传送点附近自动规划簇路线，一次连续走访同片近邻目标；\n'
                              '「用JSON采集」按所选材料勾选本地/社区路线，逐条回放，未勾选不会自动找近点。\n'
                              '录制社区路线 · '+RECORD_TIP)
@@ -77,7 +80,7 @@ class GatherTask(CombatTask):
                            '\n地图资料缺失：关闭助手，在便携版 working 目录运行 '
                            r'..\python\python.exe tools\map_resource.py import-gather "<你的本机版本目录>" --local-only'
                            '（详见 docs/map-resources.md），导入自己有权使用的本地版本目录后重启。'
-                           '\n导入目录仅供材料、地图和传送入口；不包含自动规划所需的 V3/V4/V5 路网。无已选路线及可用路网时不自动规划。')
+                           '\n请先导入材料、地图和传送资料。内置规划线和部分 V5 轨迹，无匹配轨迹或路网时可用已录路线。')
         self.instructions = self.local_help
         from src.daily_flow.modules import harvest_materials
         try:
@@ -87,6 +90,14 @@ class GatherTask(CombatTask):
             self.local_help += '\n' + str(exc)
             self.instructions = self.local_help
             self.log_warning(str(exc))
+        from src.daily_flow.modules import harvest_lines
+        try:
+            lines = [*harvest_lines.COMBOS,*harvest_lines.catalog()]
+        except (OSError,ValueError) as exc:
+            lines = []
+            self.log_warning('地图规划路线不可用：'+str(exc))
+        self.default_config[LINES] = []
+        self.config_type[LINES] = {'type':'multi_selection','options':lines}
         self.default_config.update({MODE:AUTO, MATERIAL:'请选择材料',MANUAL:True})
         self.config_type.update({
             MANUAL: {'hidden': True},
@@ -121,6 +132,7 @@ class GatherTask(CombatTask):
         task_settings.arrange(self, [MODE], fighting, descriptions={
             **combat.DESCRIPTIONS, TIMEOUT: '遇袭时一场战斗最多打多久。',
             JSON_PICK: '为当前所选材料勾选本地/社区 JSON 路线（可多选），按勾选顺序逐条传送回放。',
+            LINES: '组合和单线可混选，重复只跑一次。路线来自地图推算，未实跑，靠近不代表已拾取。',
             AVOID: '已录路线目标周围跳过的半径（米）；想重采已录区域设为 0。',
             gather.START: '录制时从这里出发。回走时按各自的起点传送。',
             gather.RECORD: '打开后只录一条。等小窗提示再走，按 F10 保存。',
@@ -249,6 +261,10 @@ class GatherTask(CombatTask):
 
     def run(self):
         mode = self.config[MODE]
+        playback = {}
+        if mode == PRESET:
+            from src.daily_flow.modules import harvest_lines
+            playback['selected_routes'] = harvest_lines.selection(self.config.get(LINES))
         if mode not in OPTIONS:
             raise ValueError('采集操作方式无效')
         if mode != PATROL:
@@ -258,7 +274,7 @@ class GatherTask(CombatTask):
             except ValueError as exc:
                 self.note(str(exc))
                 raise
-            if self.config[MATERIAL] not in names:
+            if mode != PRESET and self.config[MATERIAL] not in names:
                 raise ValueError('请先选择采集材料')
         with ExitStack() as pauses:
             from src.tasks.AssistTask import TravelAssist
@@ -272,7 +288,7 @@ class GatherTask(CombatTask):
             try:
                 if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
                     raise RuntimeError('自动采集只支持前台游戏')
-                self._run(mode, native, lease)
+                self._run(mode, native, lease, **playback)
             except (RuntimeError, ValueError, OSError) as exc:
                 self.note(str(exc))
                 raise
@@ -281,12 +297,15 @@ class GatherTask(CombatTask):
                 if native in monitors:
                     monitors.remove(native)
 
-    def _run(self, mode, native, lease):
+    def _run(self, mode, native, lease, *, selected_routes=()):
         from src import harvest_overlay, workshop_routes
         from src.daily_flow.modules import gather_track, material_walk as gather_walk, fight_icon, atlas_points
         from src.daily_flow.modules.harvest_run import Run
         material = self.config[MATERIAL]
         session = Run(self, native, lease)
+        if mode == PRESET:
+            session.prepare_minimap()
+            return session.collect_lines(selected_routes, display_factory=harvest_overlay.displaying)
         selected_routes = []
         if mode == AUTO:
             route = workshop_routes.selected(material)

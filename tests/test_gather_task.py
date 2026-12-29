@@ -175,11 +175,30 @@ class EntryTests(TestCase):
         self.assertFalse(self.world.keys)
         self.assertFalse(self.world.held)
 
+    def test_map_lines_do_not_require_a_material_or_touch_auto(self):
+        from src.daily_flow.modules import harvest_run
+        t = self.task
+        self.world.is_background = False
+        t.config[ui.MODE] = ui.PRESET
+        with self.assertRaisesRegex(ValueError, '勾选'):
+            t.run()
+        choices = t.config_type[ui.LINES]['options']
+        self.assertEqual(len(choices), 26)
+        choices = choices[3:]
+        t.config[ui.LINES] = [choices[0],choices[-1]]
+        with patch.object(harvest_run, 'Run') as factory:
+            t.run()
+        session = factory.return_value
+        session.prepare_minimap.assert_called_once()
+        from src import harvest_overlay
+        session.collect_lines.assert_called_once_with(t.config[ui.LINES], display_factory=harvest_overlay.displaying)
+        session.collect_cluster.assert_not_called()
+
     def test_compact_modes(self):
         from src.look.desk import shown, common
         task = self.task
         self.assertEqual(common(task), [ui.MODE])
-        self.assertEqual(task.config_type[ui.MODE]['options'],[ui.AUTO,ui.JSON_MODE,ui.GUIDE,ui.PATROL])
+        self.assertEqual(task.config_type[ui.MODE]['options'],[ui.AUTO,ui.JSON_MODE,ui.GUIDE,ui.PATROL,ui.PRESET])
         for mode in ui.OPTIONS:
             task.config[ui.MODE]=mode
             self.assertEqual(shown(task,common(task)),[ui.MODE,*ui.FIELDS[mode]])

@@ -10,7 +10,7 @@ from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import (atlas_points, atlas_travel, fight_icon, gather_route,
-                                    harvest_cluster, harvest_locate, harvest_materials, harvest_nav,
+                                    harvest_cluster, harvest_lines, harvest_locate, harvest_materials, harvest_nav,
                                     harvest_walk, street_vision, harvest_tour)
 from src.daily_flow.modules.exploration import pack
 
@@ -677,6 +677,21 @@ class Run:
             self.remaining = ()
             self.display = lambda *args: None
 
+    def collect_lines(self, names, *, display_factory=None):
+        plans = harvest_lines.plans(names,self.ports)
+        total = sum(len(plan.members) for plan in plans)
+        self.check()
+        view = (display_factory(self.native.target, self.ground) if display_factory is not None
+                else nullcontext(lambda *args: None))
+        try:
+            with view as display:
+                self.display = display
+                return self._walk_clusters(plans, None, 0, 100, harvest_lines.RADIUS, total)
+        finally:
+            self.goal = None
+            self.plan = self.remaining = ()
+            self.display = lambda *args: None
+
     def _harvest_plans(self, material, pending, config, limit, avoid):
         """优先已有路线，按需规划剩余点。失败入口/访问结果纳入下一批。"""
         from src.daily_flow.modules import harvest_v5
@@ -717,14 +732,14 @@ class Run:
 
     def _plan_leg(self, plan, leg, here, z, radius, reach, *, retry=False):
         bound = max(reach,leg.distance_m) + 2
-        if not retry and plan.cluster_id.startswith('V5 '):
+        if not retry and plan.cluster_id.startswith(('V5 ',harvest_lines.PREFIX)):
             from src.daily_flow.modules import harvest_v5
             path = harvest_v5.path_from(leg, here, radius, harvest_nav.plan_auto)
             valid, reason = harvest_tour.checked_path(
                 {'path':path}, here, leg.target, self.unit, radius, bound)
             if valid:
                 return valid, reason, leg.target['z']
-            self.note(f'V5 接近路线需重新规划 #{leg.target["id"]}')
+            self.note(f'接近路线需重新规划 #{leg.target["id"]}')
         self.check()
         result = harvest_nav.plan_auto(here, leg.target, z, radius)
         self.check()
@@ -746,7 +761,11 @@ class Run:
         mover.landing_ok = lambda here, direction: harvest_nav.safe_landing(here, direction, self.unit)
         hits = blocked = clusters_done = 0
         attempted = {str(v[1]) for v in self.visits}
-        for plan in plans:
+        preset = material is None
+        for number,plan in enumerate(plans,1):
+            if preset:
+                material = plan.members[0]['name']
+                self.task.info_set('地图路线',f'{number}/{len(plans)} · {plan.cluster_id}')
             if limit and len(self.visits) >= limit:
                 break
             self.check()
@@ -814,6 +833,14 @@ class Run:
                         raise RuntimeError('连续五点无法接近，已停止。请核对楼层和实际通路')
                     self.task.sleep(.22)
                 clusters_done += 1
+        if preset:
+            summary = (f'地图规划路线 · 启动 {clusters_done}/{len(plans)} 条，'
+                       f'靠近 {hits}/{total_planned} 点，受阻 {len(self.visits)-hits} 点，'
+                       f'未走访 {total_planned-len(self.visits)} 点')
+            if not hits:
+                raise RuntimeError(summary+'。没有靠近任何目标，请检查入口、楼层和道路。')
+            self.note(summary+'；实际拾取以游戏为准')
+            return
         if not self.visits:
             raise RuntimeError('附近没有可自动规划并接近的采集点，未沿未知路径步行')
         self.note(f'{material} · {clusters_done} 簇，走访 {len(self.visits)} 点，'

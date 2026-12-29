@@ -12,7 +12,10 @@ DEFAULT_SOURCE = ROOT / 'v5' / 'harvest_v5.json'
 
 
 def plans(material, pending, ports, reach, *, source=None):
-    source = DEFAULT_SOURCE if source is None else Path(source)
+    if source is None:
+        source = DEFAULT_SOURCE if DEFAULT_SOURCE.is_file() else Path(__file__).with_suffix('.json')
+    else:
+        source = Path(source)
     rows = json.loads(source.read_text('utf8')).get(str(reach), {}).get(material, ())
     targets = {str(p['id']): p for p in pending}
     entrances = {str(p['id']): (p, pos) for p,pos in ports}
