@@ -427,7 +427,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         return frame
 
     def pause_window(blocked):
-        nonlocal changed, last_seen
+        nonlocal changed, last_seen, previous, result_before
         blocked_at = monotonic()
         window_retry.pause(blocked)
         resumed = monotonic()
@@ -438,7 +438,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             changed = resumed
         last_seen = resumed
         # 窗口遮挡不延长任务总时限。已发送操作仍等回执，不沿用中断前的候选帧。
-        discard_candidates(0.)
+        if mode == 'vine':
+            discard_candidates(0.)
+        else:
+            previous = result_before = None
 
     def recheck():
         frame = read_frame()
@@ -796,10 +799,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             starting = False
         if page != 'result':
             result_before = None
-        # 识别期间也可能切出游戏。只重进取帧循环，不能拿旧决定继续点。
+        # 红藤识别期间也可能切出游戏。只重进取帧循环，不能拿旧决定继续点。
         try:
             guard()
         except WindowTemporarilyBlocked as blocked:
+            if mode != 'vine':
+                # 咖啡识别会提前标记制作状态，按键尚未发出时保留原停止行为。
+                raise
             pause_window(blocked)
             continue
         now = monotonic()
