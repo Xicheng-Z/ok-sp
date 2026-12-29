@@ -205,7 +205,7 @@ class PlanTests(TestCase):
         self.timer_runtime()
         for killed in (False, True):
             self.assertTrue(start.request_start(self.runtime))
-            self.config[BUDGET] = 77
+            self.config[BUDGET] = self.config[BUDGET]      # OK 存任何一项，都会把整份临时配置落盘
             self.assertFalse(json.loads(self.file.read_bytes())['邮件'])
             if killed:
                 self.assertTrue(json.loads(plans.path.read_bytes())['temporary'])
@@ -258,7 +258,7 @@ class PlanTests(TestCase):
         self.calls.pop()()
         self.assertTrue(self.config['邮件'])
         self.assertEqual(json.loads(self.file.read_bytes()), temporary)
-        self.config[BUDGET] = 77
+        self.config[BUDGET] = self.config[BUDGET]      # OK 存任何一项，都会把整份临时配置落盘
         self.task.running = False
         self.calls.pop()()
         self.assertEqual(self.config, temporary)

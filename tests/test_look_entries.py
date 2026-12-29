@@ -51,6 +51,22 @@ class EntryTests(unittest.TestCase):
         tile.click(tile.rect().center())
         self.assertIs(self.desk.task, plugin)
 
+    def test_all_settings_of_a_shelf_window_open_that_task(self):
+        """「全部设置」不只日常有：跑图和辅助的小窗里点它，进那一项自己的设置页。"""
+        self.daily.executor.onetime_tasks.extend(self.load([registry.manual('HerdTask').entry]))
+        self.page.refresh_tasks()
+        self.desk.visit('跑图')
+        shelf = self.desk.shelf
+        tile = next(t for t in shelf.tiles if type(t.task).__name__ == 'HerdTask')
+        self.desk.open_sheet(shelf, tile, 0)
+        clock.settle()
+        self.assertIsNotNone(self.desk.sheet.all)
+        self.desk.sheet.all.clicked.emit()
+        clock.settle()
+        self.assertIsNone(self.desk.sheet)
+        self.assertIs(self.desk.task, tile.task)
+        self.assertTrue(self.desk.cards.body.fields)
+
     def mode(self, mode):
         executor = self.daily.executor
         executor.onetime_tasks = self.load(registry.entries(registry.MANUAL, mode))

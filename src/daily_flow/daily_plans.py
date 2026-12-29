@@ -17,18 +17,24 @@ class Damaged(ValueError):
     pass
 
 
-def _snapshot(values, cleared):
+def _same(a, b):
+    """True 和 1 不算一样，授权要看得准。"""
+    return type(a) is type(b) and a == b
+
+
+def _snapshot(values, lent, cleared):
+    """values 是借用前的原值，lent 是借出去的值。两样都记，才分得出玩家中途改过哪几项。"""
     # 校验整组原值，避免缺项或布尔值损坏后仍按授权处理。
-    raw = json.dumps([values, cleared], sort_keys=True, allow_nan=False).encode()
-    return dict(values=values, cleared=cleared, checksum=hashlib.sha256(raw).hexdigest())
+    raw = json.dumps([values, lent, cleared], sort_keys=True, allow_nan=False).encode()
+    return dict(values=values, lent=lent, cleared=cleared, checksum=hashlib.sha256(raw).hexdigest())
 
 
 def _validate_snapshot(saved):
     if not isinstance(saved, dict):
         raise ValueError
-    values, cleared = saved.get('values'), saved.get('cleared')
-    if (not isinstance(values, dict) or type(cleared) is not bool
-            or saved != _snapshot(values, cleared)):
+    values, lent, cleared = saved.get('values'), saved.get('lent'), saved.get('cleared')
+    if (not isinstance(values, dict) or not isinstance(lent, dict) or values.keys() != lent.keys()
+            or type(cleared) is not bool or saved != _snapshot(values, lent, cleared)):
         raise ValueError
     training, options = presets.training, presets.training_options
     flags = {*daily_order.DEFAULT, *presets.TOPUP.values(), presets.REPORT, presets.cp.GOAL, presets.cp.ONLY}
@@ -119,7 +125,9 @@ def _patch(task, data, saved=None):
     config = task.config
     if saved:
         # 借用前已清空时，先还原借走的值，再撤销临时勾选。
-        original = saved['values']
+        # 借用期间玩家自己改过的留着，撤销的授权不会被打开。
+        original = {k: v for k, v in saved['values'].items() if _same(config.get(k), saved['lent'][k])}
+        mine = saved['values'].keys() - original.keys()
         config = {**config, **original}
     available = {i for i, key in daily_order.KEYS.items() if key in config}
     if getattr(task, 'executor', None) is not None:
@@ -130,6 +138,7 @@ def _patch(task, data, saved=None):
     patch = presets.changes(config, data, available)
     if saved:
         patch = {**original, **patch} if saved['cleared'] else {**patch, **original}
+        patch = {k: v for k, v in patch.items() if k not in mine}
     validate = getattr(task.config, 'validate', None)
     if validate and not all(validate(k, v) for k, v in patch.items()):
         raise ValueError('方案设置未通过检查，未切换')
@@ -194,18 +203,25 @@ def borrow_timer(task):
         presets.check_current_file(file, {k: v for k, v in original.items() if k != presets.ADVANCED})
 
     def restore():
-        current = {k: v for k, v in config.items() if k != presets.ADVANCED}
-        dict.clear(config)
-        dict.update(config, original)
+        """只还借走的几项。借用期间玩家自己改过的都留着，撤销的授权不会被打开；内存和磁盘是同一份。"""
+        plain = lambda values: {k: v for k, v in values.items() if k != presets.ADVANCED}
+        current = plain(config)
+        dict.update(config, {k: original[k] for k in patch if _same(config.get(k), patch[k])})
         task._timed_plan = False
-        if file and file.read_bytes() != raw:
-            atomic_write_bytes(file, raw, before_replace=lambda: presets.check_current_file(file, current))
+        after = plain(config)
+        if file:
+            untouched = file.read_bytes() == raw
+            check = lambda: presets.check_current_file(file, plain(original) if untouched else current)
+            if after != plain(original):
+                presets.write_json(file, after, check)
+            elif not untouched:
+                atomic_write_bytes(file, raw, before_replace=check)
         # 定时唤起后才创建的页面也要拿到归还后的状态。
         task._daily_plans._commit(temporary=state['temporary'], original=None)
 
     if patch.keys() - original.keys():
         raise ValueError('日常设置不完整，请打开「日常」检查。')
-    saved = _snapshot({k: original[k] for k in patch}, plans.cleared)
+    saved = _snapshot({k: original[k] for k in patch}, patch, plans.cleared)
     try:
         _validate_snapshot(saved)
     except (TypeError, ValueError) as exc:

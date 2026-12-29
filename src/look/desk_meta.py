@@ -162,7 +162,8 @@ def after_items(task):
 
 
 def adopt_training(daily, training, touched=None):
-    """把旧独立入口的场数转成清单预算。不同倍率、重复副本或旧清单冲突时不覆盖。"""
+    """把旧独立入口的场数转成清单预算。原来的精力上限不放大，预留取两边较多的；
+    不同倍率、重复副本或旧清单冲突时不覆盖。"""
     from src.daily_flow import consumption_plan as cp
     from src.daily_flow.modules import training_options, training_queue as queue, training_run as run
     old, config = training.config, daily.config
@@ -177,6 +178,18 @@ def adopt_training(daily, training, touched=None):
     unit = {run.SINGLE: 30, run.DOUBLE: 60}.get(rate)
     if not unit or any(type(n) is not int or not 1 <= n <= queue.MAX_ROUNDS for _, n in visits):
         raise ValueError('旧历练倍率或场数无效，已保留原设置')
+    budget, reserve, kept = (old.get(run.BUDGET, 0), old.get(run.RESERVE, 0), config.get(run.RESERVE, 0))
+    if type(budget) is not int or any(type(n) is not int or not 0 <= n <= run.RESERVE_MAX for n in (reserve, kept)):
+        raise ValueError('旧历练的预算或预留无效，已保留原设置')
+    # 旧入口按顺序打，打到预算用完为止；预算是 0 时只许打一场
+    left, visits, planned = budget or (unit if sum(n for _, n in visits) == 1 else 0), [], visits
+    for target, n in planned:
+        n = min(n, left // unit)
+        left -= n * unit
+        if n:
+            visits.append((target, n))
+    if not visits:
+        raise ValueError('旧历练的精力预算不够打一场，已保留原设置')
     entries = tuple((target, unit * n) for target, n in visits)
     reason = cp.validate_training_count_entries(entries, rate)
     if reason:
@@ -189,6 +202,8 @@ def adopt_training(daily, training, touched=None):
         raise ValueError('日常已有历练设置，旧历练队列已保留')
     patch = {cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(entries), cp.RATE_KEY: rate,
              cp.GOAL: False, cp.TRAIN_MODE_KEY: cp.MODE_COUNT}
+    if reserve > kept:
+        patch[run.RESERVE] = reserve
     plan = cp.training_plan({**config, **patch, cp.AUTO: True})
     if not plan.ok or list(plan.allocations) != visits:
         raise ValueError('无法按原场数转换，旧历练队列已保留')

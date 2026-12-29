@@ -1306,7 +1306,7 @@ class DeskTests(unittest.TestCase):
         for rate in (run.SINGLE, run.DOUBLE):
             old[queue.ENABLE] = True
             old[queue.QUEUE] = [queue.label(cp.training_category(t), t, n) for t, n in visits]
-            old[run.RATE] = rate
+            old[run.RATE], old[run.BUDGET] = rate, 480
             config[cp.TRAIN_COUNT_PLAN_KEY] = '[]'
             adopt_training(self.daily, self.training)
             self.assertEqual(list(cp.training_plan({**config, cp.AUTO: True}).allocations), visits)

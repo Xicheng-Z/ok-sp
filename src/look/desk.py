@@ -168,7 +168,7 @@ class Sheet(QWidget):
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)
-            self.all.clicked.connect(lambda: desk.unfold(self))
+            self.all.clicked.connect(self.whole)
         self.build()
         self.setMouseTracking(True)
         QApplication.instance().installEventFilter(self)
@@ -205,6 +205,13 @@ class Sheet(QWidget):
         """小窗里按顺序放哪几样。"""
         from src import daily_extended_ui as extended
         return self.tile.wanted() or extended.sheet_field_keys(self.task, shown(self.task, self.keys))
+
+    def whole(self):
+        """「全部设置」：日常的卡片就地展开；别处没有这块清单，进那一项自己的设置页。"""
+        if isinstance(self.owner, Today):
+            return self.desk.unfold(self.tile)
+        self.desk.close_sheet(True)
+        self.desk.page.select_task(self.tile.task)
 
     def toggle_settings(self):
         # 同名设置也不能复用常驻的控件，它们写入不同的配置文件。

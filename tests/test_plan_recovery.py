@@ -77,6 +77,31 @@ class RecoveryTests(TestCase):
         self.assertIs(json.loads(self.file.read_bytes())[top.ENERGY], False)
         return plans, dict(expected, 领取次数=2)
 
+    def test_changes_made_during_a_timed_run_are_kept(self):
+        """跑着的时候关掉授权、改了别的：正常归还和中途断掉都留着，借走的其余几项照旧还。"""
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                self.setUp()
+                config = self.task.config
+                config.update({top.ENERGY: True, run.ALLOW: True, '邮件': True})
+                plans = Plans(self.task)
+                plans.add('定时')
+                plans.set_timer('定时')
+                plans.add('平时')
+                config['邮件'] = False
+                expected = dict(config, **{top.ENERGY: False, run.ALLOW: False, '领取次数': 2})
+                give_back, _ = borrow_timer(self.task)
+                self.assertTrue(config['邮件'] and config[top.ENERGY])
+                for key in (top.ENERGY, run.ALLOW):
+                    config[key] = False
+                config['领取次数'] = 2
+                task = self.start() if crash else self.task
+                if not crash:
+                    give_back()
+                self.assertEqual(task.config, expected)
+                self.assertEqual(json.loads(self.file.read_bytes()), expected)
+                self.assertFalse(json.loads(self.path.read_bytes())['temporary'])
+
     def test_borrow_then_two_interruptions(self):
         plans, expected = self.borrow()
         write = presets.write_json
@@ -169,6 +194,27 @@ class RecoveryTests(TestCase):
 
 
 class TrainingTests(TestCase):
+    def test_moving_never_raises_the_old_limits(self):
+        target = next(t for t in cp.TRAIN_TARGETS if any(t == v[1] for v in queue.OPTIONS.values()))
+        group = cp.training_category(target)
+
+        def old(rounds, budget, reserve=0):
+            return {queue.ENABLE: False, queue.QUEUE: [], run.RUNS: rounds, run.TARGET: group, group: target,
+                    run.RATE: run.SINGLE, run.BUDGET: budget, run.RESERVE: reserve}
+
+        for rounds, budget, reserve, kept, energy, left in ((4, 90, 120, 0, 90, 120), (2, 480, 30, 60, 60, 60)):
+            with self.subTest(budget=budget):
+                daily = SimpleNamespace(config={run.RESERVE: kept})
+                self.assertTrue(adopt_training(daily, SimpleNamespace(config=old(rounds, budget, reserve))))
+                self.assertEqual(cp.training_count_entries_from_config(daily.config), ((target, energy),))
+                self.assertEqual(daily.config[run.RESERVE], left)
+        for rounds, budget in ((2, 0), (2, 20)):        # 旧入口自己也不会打
+            with self.subTest(budget=budget):
+                daily, training = SimpleNamespace(config={}), SimpleNamespace(config=old(rounds, budget))
+                with self.assertRaisesRegex(ValueError, '已保留'):
+                    adopt_training(daily, training)
+                self.assertEqual((daily.config, training.config), ({}, old(rounds, budget)))
+
     def test_disabled_queue(self):
         target, other = [t for t in cp.TRAIN_TARGETS if any(t == v[1] for v in queue.OPTIONS.values())][:2]
         group = cp.training_category(target)
@@ -176,7 +222,7 @@ class TrainingTests(TestCase):
         for n in (1, 2):
             with self.subTest(n=n):
                 old = {queue.ENABLE: False, queue.QUEUE: saved.copy(), run.RUNS: n,
-                       run.TARGET: group, group: target, run.RATE: run.SINGLE}
+                       run.TARGET: group, group: target, run.RATE: run.SINGLE, run.BUDGET: 60}
                 daily, training = SimpleNamespace(config={}), SimpleNamespace(config=old)
                 touched = Mock()
                 for _ in range(2):
