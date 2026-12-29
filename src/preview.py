@@ -52,9 +52,8 @@ class Preview(QObject):
         self.window = window
         self.dialog = None
         from ok import og
-        from src import appreciation, update_notice
+        from src import update_notice
         update_notice.install(window)
-        appreciation.install(window)
         if getattr(window, 'config', {}).get('oksp_timer_trigger'):
             # OK 3.0.26 首次显示时会询问更新源、显示新版说明。手动检查仍可用。
             window._start_background_checks = lambda: None
@@ -98,6 +97,12 @@ class Preview(QObject):
                 add_workshop(window)
         from ok.core.events import communicate
         communicate.notification.connect(self._on_notification)
+        try:
+            from src import appreciation
+            appreciation.install(window)
+        except Exception:  # 原版侧栏变化时仍可使用任务和通知
+            from ok.util.logger import Logger
+            Logger.get_logger(__name__).exception('赞赏入口没有加载')
 
     def _add_axis_page(self, window):
         try:
