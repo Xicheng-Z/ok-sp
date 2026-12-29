@@ -27,6 +27,75 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
+        gate = tr.Scene('gate_walk')
+        prompt = tr.Scene('open_prompt')
+        views = iter([gate]*9 + [prompt]*4)
+        actions = []
+        def press(keys, duration, guard, release_when=None):
+            if keys == ('f',):
+                actions.append('f')
+                raise StopIteration('到达入口')
+            self.assertEqual(keys, ('w',))
+            self.assertTrue(.12 < duration <= 2.16)
+            actions.append('down')
+            for _ in range(6):
+                self.assertFalse(release_when())
+            self.assertTrue(release_when())
+            actions.append('up')
+        with self.assertRaisesRegex(StopIteration, '到达入口'):
+            tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
+                       lambda reward: next(views), lambda: None)
+        self.assertEqual(actions, ['down', 'up', 'f'])
+
+    def test_gear_walk_only_after_direct_travel_and_landing(self):
+        from src.daily_flow.modules import training_queue
+        travel = tr.Scene('travel', (1624,986))
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        for target in ('狼王的狩猎', '督察的管制', '乱党的骚动', '滚石的炮火'):
+            for frames in (0, 3, 9):
+                with self.subTest(target=target, frames=frames):
+                    views = iter([(True, v) for v in [tr.Scene()]*2 + [gate]*frames + [prompt]*(3 if frames else 2)]
+                                 + [(False, prompt)])
+                    actions = []
+                    def sample(reward=False, *, landing=False):
+                        if not actions:
+                            self.assertFalse(landing)
+                            return travel
+                        expected, view = next(views)
+                        self.assertEqual(landing, expected)
+                        return view
+                    def press(buttons, duration, guard, release_when=None):
+                        actions.append(buttons[0])
+                        if buttons == ('f',):
+                            raise StopIteration('开启历练')
+                        self.assertEqual(duration, 18*.12)
+                        for _ in range(frames-3):
+                            self.assertFalse(release_when())
+                        self.assertTrue(release_when())
+                    native = SimpleNamespace(activity_keys=press,
+                                             click_client=lambda name, point, check: actions.append(name))
+                    carried = training_queue._carried(sample, 240, tr.TrainingReceipt())
+                    with self.assertRaisesRegex(StopIteration, '开启历练'):
+                        tr.execute(self.task, native, Mock(), self.journal, carried, lambda: None, target=target)
+                    self.assertEqual(actions, ['training_travel'] + (['w'] if frames else []) + ['f'])
+
+    def test_gear_never_presses_f_without_confirmed_prompt(self):
+        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w'])):
+            now, keys = [0.], []
+            self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+            def press(buttons, duration, guard, release_when=None):
+                keys.append(buttons[0])
+                self.assertLessEqual(duration, 2.16)
+                now[0] += duration
+            def sample(reward=False, *, landing=False):
+                return state if landing else tr.Scene('travel', (1624,986))
+            native = SimpleNamespace(activity_keys=press, click_client=Mock())
+            with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                tr.execute(self.task, native, Mock(), self.journal, sample, lambda: None, target='滚石的炮火')
+            self.assertEqual(keys, expected)
+            self.assertFalse(self.journal.has_pending())
+
     def test_energy_cap_must_match_the_entry_at_claim_time(self):
         with self.assertRaisesRegex(tr.TrainingSkip, '精力上限'):
             self.play(tr.replace(self.first, energy_cap=350), 'cap_change')
@@ -115,7 +184,7 @@ class TrainingRunTest(unittest.TestCase):
                             retry_label_cost=30 if outcome in ('retry','retry_charged','retry_uncertain') else None),
                         'training_result': tr.Scene('open_prompt')}[name]
 
-        def keys(buttons, seconds, guard):
+        def keys(buttons, seconds, guard, release_when=None):
             guard()
             self.moves.append(buttons[0])
             if outcome == 'cross' and buttons[0] == 'd':
@@ -128,6 +197,8 @@ class TrainingRunTest(unittest.TestCase):
                         'reward_walk': tr.Scene('reward_prompt'),
                         'reward_prompt': one() if initial == 'single' else two()
                         }[state[0].page]
+            if release_when:
+                self.assertTrue(release_when())
 
         def combat(*args, wait_reason, resume_wait, watch):
             self.assertIs(wait_reason, tr.wait_for_clock)

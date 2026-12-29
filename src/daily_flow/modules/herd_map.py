@@ -215,9 +215,10 @@ class Locator:
             for point in self.starts if self.last is None else [self.last]:
                 x, y = (round(p*SCALE) for p in point)
                 side = HALF+reach
-                if PAD+y < side or PAD+x < side:
-                    continue
                 part = np.s_[PAD+y-side:PAD+y+side+1, PAD+x-side:PAD+x+side+1]
+                # 推算的位置跑到图外时，剩下的一小块比不了，当作没读到。
+                if min(PAD+y, PAD+x) < side or min(self.picture[part].shape[:2]) < 2*HALF+1:
+                    continue
                 score = street_ground._alike(self.picture[part], self.known[part], detail, known, least)
                 best, u, v = street_ground._top(score)
                 if dist((u, v), (reach, reach)) > reach:

@@ -16,6 +16,19 @@ class _Frame:
 
 
 class CatalogTest(unittest.TestCase):
+    def test_gear_landing_needs_hud_but_no_door_text(self):
+        from src.daily_flow.modules import training_targets as targets
+        def read(target, landing=True, hud=True):
+            return targets.recognize(None, None, lambda key, *a: hud and key == 'hud_h',
+                                     target, landing=landing).page
+
+        for target in GROUPS['行装整顿']:
+            with self.subTest(target=target):
+                self.assertEqual(read(target), 'gate_walk')
+                self.assertEqual(read(target, landing=False), 'unknown')
+                self.assertEqual(read(target, hud=False), 'unknown')
+        self.assertEqual(read('燃烧实验'), 'unknown')
+
     def setUp(self):
         self.seen = {'heading': (664,239), 'catalog_active': (270,508), 'potential': (351,518)}
 

@@ -49,9 +49,9 @@ CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名�
 AUTO_START_GAME = "auto_start_game"  # configs/child_session.json 里的开关，OK 自己没有这一项
 
 _KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70, "v": 86, "m": 77,
-           "2": 50, "3": 51, "4": 52,
+           "1": 49, "2": 50, "3": 51, "4": 52,
            "shift": 16, "lshift": 160, "rshift": 161, "ctrl": 17, "alt": 18, "esc": 27, "f2": 113}
-_WATCH_FIRST = ("f2", "v", "m")  # 旧 agent 不查这些键有没有被玩家按着；它没有报告会查时不发送
+_WATCH_FIRST = ("f2", "1", "v", "m")  # 旧 agent 不查这些键有没有被玩家按着；它没有报告会查时不发送
 _BUTTON_VK = {"left": 1, "right": 2, "middle": 4, "mouse4": 5, "mouse5": 6, "xbutton1": 5, "xbutton2": 6}
 _MOUSE_NAMES = ("left", "right", "middle", "mouse4", "mouse5", "xbutton1", "xbutton2")
 
@@ -238,10 +238,14 @@ class ChildInputBase:
         self._stalled.clear()
         return reply
 
+    def _need_watched(self, name):
+        if _KEY_VK[name] not in self._watched:
+            raise RuntimeError("子会话 agent 还是旧版本，未按键")  # 处理办法在 failure.KNOWN
+
     def _own_call(self, held, name, cmd, **kwargs):
         """按下前先登记。确定未按下时撤销登记，不去松开用户正按着的同一个键。"""
-        if name in _WATCH_FIRST and _KEY_VK[name] not in self._watched:
-            raise RuntimeError("子会话 agent 还是旧版本，未按键")  # 处理办法在 failure.KNOWN
+        if name in _WATCH_FIRST:
+            self._need_watched(name)
         held.add(name)
         try:
             self._call(cmd, **kwargs)
@@ -959,7 +963,7 @@ class ChildInputBase:
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ("space",):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
-        elif keys in (("f",), ("esc",), ("v",), ("m",)):
+        elif keys in (("f",), ("esc",), ("1",), ("2",), ("3",), ("v",), ("m",)):
             allowed = (seconds == .06 and release_when is None
                        or keys == ("f",) and seconds == 2.2 and callable(release_when))  # QTE 按住
         elif keys in (("a",), ("d",)):
@@ -973,6 +977,9 @@ class ChildInputBase:
             allowed = keys in (("w",), ("w", "a"), ("w", "d"), ("w", "shift")) and 0 < seconds <= .12
         if not allowed:
             raise RuntimeError("不支持的操作")
+        if keys[0] in ("1", "2", "3"):
+            with self._guarded():
+                self._need_watched("1")     # 旅馆选卡：旧 agent 会查 2、3 却不查 1，三个键都不发。支援键的 2、3 不走这里，照旧
         self._guarded_activity_keys(keys, seconds, guard, release_when)
 
     @one_action

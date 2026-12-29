@@ -99,7 +99,8 @@ class MapTests(unittest.TestCase):
         image = streets()
         locator = view.Locator(image, view.icons(image), [])
         shot = mini(image, (200, 180), 0)
-        for point in ((-100, 180), (200, -100)):
+        high, wide = image.shape[:2]
+        for point in ((-100, 180), (200, -100), (wide+400, 180), (200, high+400)):
             with self.subTest(point=point):
                 locator.last = point
                 self.assertIsNone(locator.find(shot, 3))
