@@ -161,7 +161,7 @@ class FakeGame:
                 raise RuntimeError('游戏窗口失去前台')
             settings()
 
-        def sample(reward=False, *, leaving=False):
+        def sample(reward=False, *, leaving=False, landing=False):
             guard()
             page = self.state.page
             if page == 'indirect':
@@ -209,9 +209,14 @@ class FakeGame:
         if self.hook:
             self.hook(self, name)
 
-    def keys(self, keys, seconds, guard):
+    def keys(self, keys, seconds, guard, release_when=None):
         guard()
-        self.case.assertEqual(seconds, .06 if keys == ('f',) else .12)
+        if self.state.page == 'gate_walk':
+            self.case.assertTrue(callable(release_when))
+            self.case.assertEqual(keys, ('w',))
+            self.case.assertLessEqual(seconds, 18*.12)
+        else:
+            self.case.assertEqual(seconds, .06 if keys == ('f',) else .12)
         self.moves.append((self.target, keys[0]))
         self.state = {'gate_walk': Scene('open_prompt'),
                       'open_prompt': Scene('enter', (1675, 987), self.energy, 4),
@@ -220,6 +225,8 @@ class FakeGame:
                       }[self.state.page]
         if self.hook:
             self.hook(self, keys[0])
+        if release_when:
+            self.case.assertTrue(release_when())
 
     def esc(self, guard):
         guard()
@@ -853,6 +860,7 @@ class DailyWordingTests(unittest.TestCase):
                     self.assertRaises(kind) as caught:
                 tr.execute(task, native, Mock(), journal, sample, lambda: None, direct_only=True)
             self.assertEqual(type(caught.exception), kind)
+            self.assertEqual(caught.exception.page_timeout, isinstance(after_click, Scene))
 
 
 @unittest.skipIf(tr is None, '需要 NumPy')
@@ -870,7 +878,7 @@ class QueueSessionTests(unittest.TestCase):
         settings = Mock()
         with patch.object(tr.FrameGate, 'accept', lambda self, f, *a, **k: f), \
                 patch.object(tr, 'check_key_runtime'), \
-                patch.object(tr, 'recognize', return_value=Scene('open_prompt')), \
+                patch.object(tr, 'recognize', return_value=Scene('open_prompt')) as recognize, \
                 patch.object(training_nav, 'navigation_scene', return_value=Scene('world')), \
                 acquire_window_lease() as lease:
             session = tr.open_session(task, native, lease, target=B, settings=settings, navigable=True)
@@ -878,6 +886,11 @@ class QueueSessionTests(unittest.TestCase):
             self.assertEqual(session.sample(leaving=True).page, 'world')
             plain = tr.open_session(task, native, lease, target=B, settings=settings)
             self.assertEqual(plain.sample(leaving=True).page, 'open_prompt')
+            self.assertFalse(recognize.call_args.kwargs['landing'])
+            session.sample(landing=True)
+            self.assertTrue(recognize.call_args.kwargs['landing'])
+            session.sample(leaving=True)
+            self.assertFalse(recognize.call_args.kwargs['landing'])
         self.assertTrue(settings.call_count >= 6)  # 每次取帧前后都核对设置
 
 

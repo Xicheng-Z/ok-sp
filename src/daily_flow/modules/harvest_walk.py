@@ -16,6 +16,7 @@ from src.resolution import supported_size
 LOST = 2.0
 SIDE_SECONDS = 6.0
 MAX_SIDES = 3
+PLAN_REACH = 6.0
 
 
 def _bearing(here, goal):
@@ -302,7 +303,7 @@ class Walker:
                         path.way.walls.clear()
                     guide = rejoin
                     if guide is None and len(trail.path) > 1:
-                        guide = trail.next_goal(pose[:2])
+                        guide = trail.next_goal(pose[:2], reach=PLAN_REACH)
                     # 一次按键可能走完整个短段，推进索引后须用同一帧复核到达。
                     if guide is None and dist(pose[:2], target) <= radius:
                         return True
@@ -310,7 +311,7 @@ class Walker:
                     if trail.index > progress_index:
                         progress_at, progress_index = monotonic(), trail.index
                     # 已规划的绕行段禁止临时抄近路或大幅侧退穿越不同楼层。
-                    if (dist(pose[:2], aim) > 6 or monotonic()-progress_at >= SIDE_SECONDS
+                    if (dist(pose[:2], aim) > PLAN_REACH or monotonic()-progress_at >= SIDE_SECONDS
                             or (guide is None and dist(pose[:2], endpoint) < .15)):
                         self.note('偏离规划或受阻，已松键跳过')
                         return False

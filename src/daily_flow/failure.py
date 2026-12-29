@@ -467,8 +467,11 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '在「设置 → 其他 → 小地图锁定」选「锁定玩家视角」，再启动任务'),
     (r'未确认小地图锁定状态，请在「设置 → 其他 → 小地图锁定」核对是否选了「锁定玩家视角」', _U, None,
      '等画面清楚后，确认已选「锁定玩家视角」再启动任务'),
+    (r'视觉目标存在多个匹配', _U, '画面上有两处都像要找的目标，没有点', RETURN_HOME),
+    (r'未认出(?:设置页标题|设置页关闭按钮|战斗页签|操作模式行|操作模式选项)', _U, None,
+     '在设置的战斗页顶部核对操作模式，再回大世界或主菜单启动'),
     (r'未确认简化模式或返回页面，停止操作。.*|操作模式未确认，不继续执行', _U, '未确认战斗的简化模式设置',
-     '停在大世界、主菜单或已开启简化模式的战斗中再启动'),
+     '停在大世界或主菜单再启动'),
     (r'「模式切换」弹窗点了 3 次「取消」还在，没有切换模式，已停止', _O, '「模式切换」弹窗点了 3 次「取消」还在',
      '在游戏里点「取消」关掉它，再启动任务；自动战斗要用简化模式，不要点「确认」'),
     (r'设置页面或按钮已变化，未继续点击', _C, None, ''),
@@ -543,6 +546,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'已读到末房，未核实成功结算或领奖。请检查当前界面', _O, '已到末房，未确认结算画面', '在游戏内核对结算，再决定是否领奖'),
     (r'退出补给商店后未核实房号和选门提示，未重复按 Esc', _O, '已退出补给商店，未确认回到选门画面', ''),
     (r'选牌页没有进展，已停止输入', _O, None, '检查当前选牌页，手动选好后再启动'),
+    (r'事件对白推进后画面未变化，可能选项未识别，请手动处理', _S, None, '查看当前事件选项并手动选择后再启动'),
     (r'未确认旅馆下一步，已停止输入。请检查当前界面', _O, '等待下一步画面超时', ''),
     (r'没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动', _U, '没有认出现在停在哪个画面，去不了旅馆', '回到大世界后再启动'),
     (r'现在这场战斗不在旅馆里，已停止。请回到大世界再启动', _S, '现在这场战斗不在旅馆里', '回到大世界后再启动'),
@@ -669,7 +673,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None,
      '奖励自己在游戏里领；想自动领奖和连打，打开「允许消耗精力领奖」，从大世界启动'),
     (TODO_LOCKED, Kind.NOT_RUN, None, '解锁后再运行'),
-    (r'看到了入口，没看到开启历练，停止移动', _U, None, ''),
+    (r'入口反复丢失，停止移动', _U, None, ''),
+    (r'(?:看到了入口|已落地)，没看到开启历练，停止移动(?:（[\u4e00-\u9fff，「」\d%]{1,32}）)?', _U, None, ''),
     (r'传送后[^（）]{1,24}开启提示（[\u4e00-\u9fff，「」\d%]{1,32}）', _O, None, ''),
     (r'未确认所选历练支持直接快速移动，未执行跑图或追踪（[\u4e00-\u9fff，「」\d%]{1,32}）', _U, None, '在游戏内确认该副本能否直接前往'),
     (r'(?:未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮'
@@ -801,6 +806,24 @@ _TAILS = re.compile(r'(?:，(?:本项已停止|已回主界面，可继续下一
 _STAGE = re.compile(r'(?P<step>[\u4e00-\u9fff]{1,8})阶段停止：')
 _MODE = re.compile(r'操作模式检查失败：(?P<rest>.+)', re.S)
 _ROUND = re.compile(r'第 \d+/\d+ 轮中止：')
+# 只在补满结论中解释这些短句，避免改变其他任务的建议。
+_TOPUP_REASONS = tuple((re.compile(pattern), kind, reason, action) for pattern, kind, reason, action in (
+    (r'没有找到狼人', Kind.PARTIAL, None, '可稍后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'空闲行程不够', Kind.PARTIAL, None, '等空闲行程恢复后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'任务列表没读清', _U, None, '在游戏内打开城中漫游核对任务列表，需要时手动完成任务补足足迹'),
+    (r'没有允许的补法', Kind.PARTIAL, None, '在「足迹自动补满」里开启其他补法，或手动完成任务补足足迹'),
+    (r'足迹或任务进度没有变化', _S, None, '在游戏内打开城中漫游查看任务进度，需要时手动领取或补足'),
+    (r'足迹总数未读清', _U, None, '在游戏内打开城中漫游核对当前足迹，需要时手动领取或补足'),
+    (r'未选好历练目标|历练倍率无效', _N, None, SETTINGS),
+    (r'未打开「允许消耗精力领奖」', _N, None, '到「自动历练」的设置里打开「允许消耗精力领奖」，再启动'),
+    (r'历练精力预算不够', _N, None, MORE_BUDGET),
+    (r'扣除后低于预留精力', _N, None, LESS_RESERVE),
+    (r'有结果待核验，没有补|足迹有待核验记录|足迹本轮结果未确认，没有补|历练本轮结果未确认，不再补做', _N, None, PENDING_ACTION),
+    (r'没有找到这个任务|任务未完成|本轮已停止|历练已停止|未开始历练', _S, None, ''),
+))
+_TOPUP = re.compile(r'还差 (?P<gap>\d+) 足迹，(?P<what>刷狼人|打旅馆|速清空闲行程|补做历练|足迹补满)没做成：(?P<rest>.+)', re.S)
+_TOPUP_TAIL = re.compile(r'；(?:[^；]*，)?初始 \d+，足迹 \d+.*$', re.S)
+_KIND_PREFIX = re.compile(r'(?:' + '|'.join(re.escape(kind.value) for kind in Kind) + r')：')
 EXCEPTION = re.compile(r'^\s*(?P<name>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s(?P<text>.*)$', re.S)
 _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
@@ -816,8 +839,8 @@ _TYPES = {
 }
 
 
-def _match(text) -> Cause | None:
-    for pattern, kind, reason, action in KNOWN:
+def _match(text, patterns=KNOWN) -> Cause | None:
+    for pattern, kind, reason, action in patterns:
         found = pattern.fullmatch(text)
         if found is None:
             continue
@@ -828,6 +851,27 @@ def _match(text) -> Cause | None:
         return Cause(kind, (reason or text).format(**groups) if reason else text, groups.get('step', ''), action,
                      counts.format(**groups) if counts else '')
     return None
+
+
+def _topup_cause(text) -> Cause | None:
+    if not text.startswith('还差 '):
+        return None
+    body = _TOPUP_TAIL.sub('', text)
+    found = _TOPUP.fullmatch(body)
+    if found is None:
+        return None
+    gap, what, rest = found['gap'], found['what'], _TAILS.sub('', found['rest'].strip())
+    inner = _match(rest, _TOPUP_REASONS) or known_cause(rest)
+    if inner is None:
+        bare = _KIND_PREFIX.sub('', rest, count=1)
+        if bare != rest:
+            inner = _match(bare, _TOPUP_REASONS) or known_cause(bare)
+            rest = bare
+    if inner is not None:
+        return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{inner.reason}', '',
+                     inner.action or _ACTIONS[inner.kind], inner.retries)
+    return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{safe_note(rest.partition("；")[0])}', '',
+                 _ACTIONS[Kind.STOPPED])
 
 
 def known_cause(text) -> Cause | None:
@@ -846,12 +890,15 @@ def known_cause(text) -> Cause | None:
     if mode:
         found = known_cause(mode['rest'])
         return found and Cause(found.kind, found.reason, '检查操作模式', found.action, found.retries)
+    topup = _topup_cause(text)
+    if topup:
+        return topup
     whole = _match(text)
     if whole:
         return whole
     for part in re.split(r'[；;\n]+', text):
         part = _TAILS.sub('', part.strip()).removeprefix('初始化停止：')
-        found = (_match(part) or type_cause(part)) if part else None
+        found = (_topup_cause(part) or _match(part) or type_cause(part)) if part else None
         if found:
             return found
     return None

@@ -166,9 +166,6 @@ ROOF_MIN_AREA = 20000
 # 下方同样带冷色的白色光柱/地面光雾即使面积更大，也不是抬头要找的屋顶。
 ROOF_CLOSE_KERNEL = 21
 CLAIM_VICTORY_FRAMES = 14
-CLAIM_PROMPT_FRAMES = 12
-CLAIM_PANEL_FRAMES = 10
-CLAIM_F_TRIES = 20
 # 实机用户示范（2026-12-24 05:26）：W+Shift 不松，F 连续按下间隔
 # 109/125/109/141ms，按住约31-63ms，5次内就打开提示。这里以按下时刻为节拍，
 # 每100ms一点；绝不在连点回路里截图、OCR或等待界面文字。
@@ -177,7 +174,6 @@ CLAIM_PANEL_FADE_SECONDS = .6  # F 打开的弹窗淡入要多久，松键后先
 CLAIM_F_IN_PLACE = 6  # 走到光点旁边却对不准时，原地最多再按几次 F
 CLAIM_LOOKS = 3  # 每次按之前画面停顿过就重看，最多看几张
 CLAIM_PROMPT_STOPS = 3  # 看到「领取奖励」提示后松键去按，最多停几次；都没打开就照旧对准光点走
-CLAIM_NOTICE_DARK_MEAN = 50.0  # 非OCR停手：只有整屏压暗（实测约37–38；正常画面≥62）才松开
 CLAIM_DEADLINE_SECONDS = 150  # 战斗控制器有自己的超时；战后领奖和回大世界单独计时，不挤占导航的 120 秒
 CLAIM_CLOSE_FRAMES = 12
 # 实机 23:24 已确认：点击「领取奖励」后面板消失，出现「历练成功 / 获得」结算页；
@@ -478,7 +474,6 @@ ETERNAL_GLOW_MIN_ASPECT = 1.2
 ETERNAL_GLOW_MIN_P96_COUNT = 40
 ETERNAL_GLOW_MAX_MEAN_SATURATION = 40
 ETERNAL_GLOW_SHAFT_MIN_RUN = 18
-ETERNAL_GLOW_LOST_FRAMES = 8  # 连点后的宽容窗口；连续八拍纯轮廓漏检才停步，不盲冲
 
 
 def _eternal_glow_point(frame):

@@ -30,6 +30,17 @@ class GachaTask(stop_outcome.StopReport, BaseSPTask):
         self.info_set('结果', found.headline())
         self.log_info(found.headline())
 
+    def show_refused(self, failure):
+        """子会话里没能进入游戏，还没开始读：原因同样写到页面上。"""
+        if self.order:
+            todo = failure.suggestion().replace('启动任务', '点「一键导入」').rstrip('。')
+            self.order.result.problem = redact(failure.reason), todo+'。'
+
+    def entered_page(self, frame):
+        """除了大世界和主菜单，已经打开的破幕页和记录页也能直接开始。"""
+        return (importer.BOX if importer.ui.opened(frame, self) else
+                importer.STAGE if importer.ui.stage(frame, self) else None)
+
     def run(self):
         order = self.order = self.order or importer.Order(Store())
         order.result.problem = PROBLEMS['stopped']  # 读完才清掉；中途停下的换成停下的原因

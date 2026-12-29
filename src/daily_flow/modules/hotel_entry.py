@@ -5,7 +5,7 @@ from unicodedata import normalize
 
 from src.daily_flow import battle_mode
 from src.daily_flow.char_recog import HOTEL_TIER_CENTERS
-from src.daily_flow.menu import todo_point
+from src.daily_flow.menu import TODO_AREAS, todo_point
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules import hotel_difficulty as difficulty
 from src.daily_flow.modules.hotel_door import objective
@@ -190,24 +190,25 @@ def todo_entry_reject_reason(frame, task):
     return None if action else reject
 
 
+_LOBBY_LV = re.compile(r'lv\.?\s*\d+', re.I)
+
+
 def _menu_todo_pos(frame, task, hit):
-    """在主菜单中定位「待办事项」入口，优先复用 sp_auto_roam_entry 模板，再用区域 OCR 核验。"""
+    """在主菜单中定位「待办事项」入口，优先复用 sp_auto_roam_entry 模板（兼容 2K 缩放），再用全六格区域 OCR 核验。"""
     menu_context = bool(
         hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
-        or hit('menu_label', 380, 575, 515, 625, threshold=.85)
+        or hit('menu_label', 490, 568, 632, 644, threshold=.82)
         or _text(frame, task, (402, 582, 502, 622)) == '城中动向'
     )
     if not menu_context:
         return None
-    roam = todo_point(hit)
+    roam = todo_point(hit, (1., 1.03))
     if roam is not None:
         return roam
-    if _text(frame, task, (402, 582, 502, 622)) != '城中动向':
-        return None
     matches = [
         center
-        for name, center, _ in _ocr_boxes(frame, task, 501, 455, 615, 508, threshold=.80)
-        if name == TODO_TITLE and 510 <= center[0] <= 608 and 462 <= center[1] <= 502
+        for name, center, _ in _ocr_boxes(frame, task, 501, 445, 835, 635, threshold=.80)
+        if name == TODO_TITLE and any(x <= center[0] < r and y <= center[1] < b for x, y, r, b in TODO_AREAS)
     ]
     if len(matches) == 1:
         return matches[0]
@@ -245,11 +246,33 @@ def page_level(frame, task):
     return None
 
 
+def _lobby_header_dim(frame):
+    """每周报酬浮层盖在大厅上时，背后仍能读出文字但左上标题明显压暗（与 hotel_free.is_lobby 同源）。"""
+    return (getattr(frame, 'shape', ())[:2] == (1080, 1920)
+            and hasattr(frame, 'any') and bool(frame.any())
+            and (frame[29:98, 100:297, :3].min(axis=2) > 160).sum() < 200)
+
+
+def _lobby_anchor(frame, task, target_name):
+    """大厅辅助锚点：每周报酬（可能被红点遮挡或新赛季缺席）、会员特权、积分等级或任意另一块层级牌命中其一即可。"""
+    if '每周报酬' in _text(frame, task, (72, 285, 235, 356)):
+        return True
+    if '会员特权' in _text(frame, task, (74, 189, 182, 225)):
+        return True
+    if _LOBBY_LV.search(_text(frame, task, (69, 385, 185, 436))):
+        return True
+    for other, (ox, oy) in PLATES.items():
+        if other != target_name and other + '层级' in _text(frame, task, (ox + 35, oy - 34, ox + 270, oy + 30)):
+            return True
+    return False
+
+
 def lobby_level(frame, task, name):
     """旅馆大厅里，点开这个层级的牌子。牌子上方有一排小花，字的前后常多读出 Xgx 这样的几个字母。"""
+    if _lobby_header_dim(frame) or _text(frame, task, (568, 311, 793, 377)) == '每周报酬':
+        return None
     x, y = PLATES[name]
-    if (name + '层级' in _text(frame, task, (x+35, y-34, x+270, y+30))
-            and '每周报酬' in _text(frame, task, (72,285,235,356))):
+    if name + '层级' in _text(frame, task, (x+35, y-34, x+270, y+30)) and _lobby_anchor(frame, task, name):
         return f'选择{name}层级', (x, y)
     return None
 

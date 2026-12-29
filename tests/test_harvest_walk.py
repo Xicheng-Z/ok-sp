@@ -65,6 +65,30 @@ class WalkTest(TestCase):
                 self.assertLessEqual(dist(w.point, target), 1.1)
                 self.assertFalse(w.held)
 
+    def test_planned_walk_rejoins_forward_within_input_range(self):
+        # 下一段先直走再拐弯，站定拾取会录到重复坐标。不能把离线 1.5 米误作脱离路线。
+        for offset, expected in ((1.5, True), (7., False)):
+            with self.subTest(offset=offset), patch.object(hw, 'PlayerInput') as person:
+                city, goals = City(), []
+                city.point = offset, 2.
+                person.return_value.__enter__.return_value.acting.return_value = False
+                with (patch.object(hw, 'monotonic', lambda: city.now),
+                      patch.object(hw, 'sleep', city.sleep)):
+                    walk = hw.Walker(city, city, SimpleNamespace(assert_valid=Mock()), city.sample,
+                                     city.say, on_plan=lambda _, aim, __: goals.append((city.point, aim)))
+                    arrival = walk.follow([(0,0), (0,9), (0,9), (6,9)], (6,9), 1.1)
+                self.assertEqual(arrival, expected, city.messages)
+                self.assertFalse(city.held)
+                if expected:
+                    here, aim = goals[0]
+                    self.assertEqual(aim[0], 0)
+                    self.assertGreater(aim[1], here[1])
+                    self.assertLessEqual(dist(here, aim), 6)
+                    self.assertTrue(all(dist(pos, guide) <= 6 for pos, guide in goals))
+                    self.assertLessEqual(dist(city.point, (6,9)), 1.1)
+                else:
+                    self.assertFalse(city.keys)
+
     def test_already_there(self):
         w = City()
         self.assertTrue(w.route((.4, .5)))

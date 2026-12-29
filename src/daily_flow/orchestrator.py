@@ -477,9 +477,11 @@ class DailyOrchestrator:
                 # 模块已经用新画面确认停在主菜单时，不因为“本项部分完成”就把
                 # 交接降级成回大世界。失败仍按既有恢复流程处理；结果不明由下面的
                 # UNCERTAIN 分支硬停，有待核记录、失焦、超时在上方先行拦截。
-                if result.returned_menu and not (keep_menu and result.status in (
-                        ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
-                        ModuleStatus.PARTIAL)):
+                # 仅导航且未提交时，操作未确认与已经复核主菜单可以同时成立。
+                menu_verified = (result.status is ModuleStatus.UNCONFIRMED and result.navigation_only
+                                 and not result.actions and not result.verified_actions)
+                if result.returned_menu and not (keep_menu and (menu_verified or result.status in (
+                        ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.PARTIAL))):
                     result.returned_menu = False
                     result.returned_home = False
                 # 共用页面只在顺利做完时交接，其余情况按没有回到大世界处理。

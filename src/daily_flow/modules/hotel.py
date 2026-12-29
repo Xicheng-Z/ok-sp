@@ -195,9 +195,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
             raise RuntimeError('旅馆任务窗口发生变化')
         if speedrun_state != 'quit_sent' or speedrun_confirmed:  # 只有四层速刷刚点了「退出战斗」，才等着确认它
             hotel_special.check_settlement(frame, task)
-        def hit(key,x,y,r,b,threshold=.90):
-            spec = Feature('sp_auto_'+key, (x/1920,y/1080,r/1920,b/1080))
-            return unique_hit(frame,features,spec,threshold)
+        def hit(key, x, y, r, b, threshold=.90, **part):
+            spec = Feature('sp_auto_'+key, (x/1920, y/1080, r/1920, b/1080))
+            return unique_hit(frame, features, spec, threshold, **part)
         return frame, hit
 
     run = HotelProgress()
@@ -263,6 +263,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
+    dialogue_state = None  # (房间, 说话人, 台词)：识别对白推进是否卡在原地（如选项漏读）
+    dialogue_same = dialogue_streak = 0
     in_shop_room = False
     check_shop = False  # 没跟着门标进来，选门前才需要认补给房
     picked_tags = []
@@ -1122,6 +1124,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if door_wait.observe(raw, battle):
             loader.reset()
             turns, last_corner = 0, None
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
             room = run.room
             walked_in = bool(before)
             pending_raw_names = None
@@ -1237,6 +1241,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if decision.resume:
                 walked_in = False
                 door_kind = previous = last_problem = None
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
                 changed = monotonic()
             if decision.status:
                 task.info_set('旅馆重进', decision.status)
@@ -1433,6 +1439,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
             4.0 if label == '进入希尔伯特旅馆' else
             2.0
         )
+        same_dialogue_advance = False
+        if label.startswith('事件对白·推进'):
+            # 同一 NPC 连续讲多句台词时放行；但若选项漏读导致反复点同一句对白，不再刷新 changed 且设上限防死循环。
+            cur_line = hotel_special.dialogue_line(frame, task)
+            cur_key = (run.room, *cur_line) if cur_line else None
+            same_dialogue_advance = cur_key is not None and cur_key == dialogue_state
+            if (same_dialogue_advance and dialogue_same >= 6) or dialogue_streak >= 25:
+                return stop('事件对白推进后画面未变化，可能选项未识别，请手动处理')
         if refresh_action:
             # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
             track_once = False
@@ -1633,6 +1647,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             changed = monotonic()
             continue
         elif target == 'start':
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
             task.info_set('旅馆操作', label)
             if not reach(START, lambda frame: hotel_entry.room_start(frame, task)):
                 if try_reenter('没有走到开启战斗的沙漏旁'):
@@ -1647,11 +1663,15 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return stop(f'难度 {label.removeprefix(hotel_entry.NO_REWARD)} 的「自选奖励」还没挑。请先在游戏里挑好，再启动。')
         elif target == 'supply':
             supplied = True
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
             task.info_set('旅馆操作', label)
             supply()
             changed = monotonic()
             continue
         elif target == 'event':
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
             task.info_set('旅馆操作', label)
             if reach(EVENT, lambda frame: hotel_special.event_target(frame, task) == hotel_special.EVENT_START):
                 sent('电话开启随机事件')
@@ -1673,6 +1693,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if try_reenter('几次走过门口仍在原来的房间') or wait_by_hand(message):
                     continue
                 return stop(message)
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
             task.info_set('旅馆操作', label)
             end = walk()
             changed = monotonic()
@@ -1698,6 +1720,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return fresh
 
             refresh_snapshot = None
+            checked_dialogue = [False, None]
             if refresh_action:
                 r_kind = label[2:]
                 r_exact = _exact_card_names(current, r_kind)
@@ -1734,6 +1757,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if (hotel_special.stop_reason(fresh,task) or not _same_target(action,
                             hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
                         raise _ChangedBeforeClick
+                    if label.startswith('事件对白·推进'):
+                        fresh_line = hotel_special.dialogue_line(fresh, task)
+                        if fresh_line and (run.room, *fresh_line) == dialogue_state and dialogue_same >= 6:
+                            raise _ChangedBeforeClick
+                        checked_dialogue[:] = [True, fresh_line]
                     guard()
                 if refresh_action and getattr(native, 'point', None) is not None:
                     fresh, _ = recheck()
@@ -1838,6 +1866,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return None
 
             if refresh_action:
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
                 r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
                 task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
                 task._hotel_refresh_blocked.add((r_kind, r_exact))
@@ -1876,6 +1906,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if refresh_token is None:
                         refresh_waiting = None
                     run.pending_card = run.pending_names = run.pending_choice = None
+            if label.startswith('事件对白·推进'):
+                cur_line = checked_dialogue[1] if checked_dialogue[0] else hotel_special.dialogue_line(current, task)
+                cur_key = (run.room, *cur_line) if cur_line else None
+                if cur_key is not None and cur_key == dialogue_state:
+                    dialogue_same += 1
+                    same_dialogue_advance = True
+                else:
+                    dialogue_state = cur_key
+                    dialogue_same = 1 if cur_key is not None else 0
+                    same_dialogue_advance = False
+                dialogue_streak += 1
             if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
                 event_room = run.room
             if label == '点击希尔伯特旅馆卡片':
@@ -1936,6 +1977,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                             retries.pop(old_label, None)
                             last_sent.pop(old_label, None)
                     entry_stage = label_stage
+        if not label.startswith('事件对白·推进'):
+            dialogue_state = None
+            dialogue_same = dialogue_streak = 0
         task.info_set('旅馆操作', label)
         if not move:
             last_sent[label] = monotonic()
@@ -1945,7 +1989,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if register_retry:
                     detail += f'（{click_point[0]},{click_point[1]}）'
                 task.info_set('旅馆重试', detail)
-            else:
+            elif not same_dialogue_advance:
                 changed = last_sent[label]
                 loader.reset()
         task.sleep(.12 if move else .20)

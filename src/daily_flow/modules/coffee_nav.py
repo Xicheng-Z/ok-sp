@@ -36,9 +36,17 @@ def enter_prompt(frame, task, hit):
     if hint and (abs(y-hint[1]) > 5 or not 128 <= hint[0]-x <= 141):
         return None
     words = activity_marker.prompt_words(frame, task, key, 175)
-    if words == ('咖啡工坊',) or (words == () and hint):
+    if words is not None and (''.join(words) == '咖啡工坊' or (not words and hint)):
         return key
     return None
+
+
+def _region_joined(frame, task, area, expected):
+    """拼接区域内文字与 expected 精确比对：容忍 OCR 拆词，仍拒绝多出杂字或错误店名。"""
+    if not callable(getattr(task, 'ocr', None)):
+        return False
+    from src.daily_flow.ocr import read_region_words
+    return ''.join(read_region_words(frame, task, *area)) == expected
 
 
 def step(frame, task, hit):
@@ -51,14 +59,14 @@ def step(frame, task, hit):
     hud = activity_hud(frame, task, hit, .84)
     if title or pin or not hud:
         # 720p 左右两处店名可能同时没过线。先确认亮着的快速移动按钮，再补读缺的字。
-        from src.daily_flow.ocr import PLACE_LINE, region_is
+        from src.daily_flow.ocr import PLACE_LINE
         if hud or (frame[962:1018, 1520:1710, :3].min(axis=2) > 177).sum() < 300:
             return None
         travel = hit('coffee_nav_travel', *AREAS['travel'])
-        if (travel and (title or region_is(frame, task, (1415, 35, 1565, 88), '咖啡工坊'))
-                and (pin or region_is(frame, task, (112, 250, 250, 292), '咖啡工坊'))
+        if (travel and (title or _region_joined(frame, task, (1415, 35, 1565, 88), '咖啡工坊'))
+                and (pin or _region_joined(frame, task, (112, 250, 250, 292), '咖啡工坊'))
                 and (hit('coffee_nav_location', 1341, 106, 1630, 160)
-                     or region_is(frame, task, PLACE_LINE, '爵区莫戈街临河区'))):
+                     or _region_joined(frame, task, PLACE_LINE, '爵区莫戈街临河区'))):
             return 'travel', travel
         return None
 

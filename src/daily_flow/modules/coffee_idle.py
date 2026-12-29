@@ -36,7 +36,7 @@ def skip_point(frame, task, hit, energy, *, spare=False):
     point = hit('coffee_skip', 520, 945, 795, 1040, .85)
     if point and 520 <= point[0] <= 795 and 956 <= point[1] <= 1022:
         x, y = point
-        if read_region_words(frame, task, x-110, y-34, x+110, y+34) == ('跳过并退出',):
+        if ''.join(read_region_words(frame, task, x-110, y-34, x+110, y+34)) == '跳过并退出':
             return point
     return first_skip(frame, task, lambda key, *box: hit('coffee_' + key, *box))
 
@@ -243,22 +243,26 @@ class IdlePlayer(Player):
             return {'page': 'transition'}  # 已点退出，等列表，不能把同一张结算页算成第二次失败
         if page == 'unknown' and callable(getattr(task, 'ocr', None)):
             leave = hit('coffee_exit', 616, 945, 795, 1040, .85)
-            if (leave and read_region_words(frame, task, 858, 174, 1065, 231) == ('营业失败',)
-                    and read_region_words(frame, task, 615, 956, 795, 1022) == ('退出',)
-                    and read_region_words(frame, task, 1110, 956, 1310, 1022) == ('重新挑战',)):
+            if (leave and ''.join(read_region_words(frame, task, 858, 174, 1065, 231)) == '营业失败'
+                    and ''.join(read_region_words(frame, task, 615, 956, 795, 1022)) == '退出'
+                    and ''.join(read_region_words(frame, task, 1110, 956, 1310, 1022)) == '重新挑战'):
                 if self.failed:
                     return {'page': 'stuck', 'label': '连续两次营业失败，已停止速清'}
                 return {'page': 'campaign_exit', 'won': False, 'click': leave, 'label': '营业失败，退出到列表'}
+        if self.ending == 'reward':
+            # 确认结束后的加载帧不能又点「开始制作」；只接受真正的结算页。
+            return state if page == 'result' else {'page': 'transition'}
         if page in ('list', 'select'):
             # 速清只刷固定 20 行程奖励的「理论与实践」，不能沿用列表里别的已选关卡。
             wanted = coffee_business.business(
                 frame, task, lambda key, *args: hit('coffee_' + key, *args), coffee_business.DAILY)
-            if wanted.get('page') in ('list', 'select'):
+            if wanted.get('page') in ('list', 'select', 'stuck'):
                 state = wanted
                 page = state['page']
-        if self.ending == 'reward':
-            # 确认结束后的加载帧不能又点「开始制作」；只接受真正的结算页。
-            return state if page == 'result' else {'page': 'transition'}
+            elif (wanted.get('page') == 'transition' or page == 'select'
+                  or state.get('level') not in (None, coffee_business.LAST)):
+                state = {'page': 'transition'}
+                page = 'transition'
         if page in ('unknown', 'transition') and self.cup_step == 'beans':
             self.cup_step = 'transition'
         if page in ('beans', 'extras', 'brew', 'foam'):

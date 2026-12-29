@@ -1,11 +1,11 @@
 """战后只跟本场宝箱。沿用标记寻路的进度判断、绕行和持键松键，屏边只给转向。"""
-from math import asin, copysign, degrees, radians, sin
+from math import asin, copysign, degrees, hypot, radians, sin
 
 import numpy as np
 
 from src.daily_flow import turn_rate
 from src.daily_flow.modules import marker_walk as mw
-from src.daily_flow.modules.marker_vision import Stillness, screen_bearing
+from src.daily_flow.modules.marker_vision import RING, Stillness, screen_bearing
 from src.daily_flow.modules.training_vision import Scene
 
 
@@ -24,6 +24,21 @@ def bearing(view):
         offset = turn_rate.BOOM * sin(radians(angle))
         angle += degrees(asin(max(-1., min(1., offset/view.reward_distance))))
     return angle
+
+
+def _upper_shift(source, view, actual):
+    """只比较转向前后同侧、贴上沿的宝箱图标。向外为正，回到中间为负。"""
+    cx, cy, rx, ry = RING
+    for scene in (source, view):
+        if (not scene.reward_marker or scene.reward_distance is not None
+                or scene.reward_loops or scene.reward_recovered):
+            return 0
+        x, y = scene.reward_marker
+        if (x-cx)*actual <= 0 or y >= 346 or abs(hypot((x-cx)/rx, (y-cy)/ry)-1) > .02:
+            return 0
+    # 排除小幅抖动和转角很小却跳到远处的候选，位移不超过近点复核范围。
+    shift = abs(view.reward_marker[0]-cx) - abs(source.reward_marker[0]-cx)
+    return shift if 12 <= abs(shift) <= min(180, 24*abs(actual)) else 0
 
 
 class RewardWalker(mw.Walker):
@@ -65,7 +80,7 @@ def _apart(a, b):
     return max(abs(a[0]-b[0]), abs(a[1]-b[1]))
 
 
-class _Spots:
+class RewardSpots:
     """标记先后停过的位置。在两处之间来回换，是旁边还有一个标记。
 
     两个标记也会成对出现（甲、甲、乙、乙），只看两张会以为已经站稳，所以同一处连着 4 张才算。"""
@@ -98,13 +113,13 @@ class _Spots:
                 and _apart(trail[-2], trail[-4]) <= 42)
 
 
-def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor):
+def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor, *, anchor_loops=False):
     walker = RewardWalker(mw.Limits(front=5, swerve=12, arrive=2, total=60))
     stillness = Stillness()
     start = last_seen = clock()
     previous = Scene()
     pending = None
-    frame = holds = misses = 0
+    frame = holds = misses = outward = 0
     steered = start-turn_rate.SETTLE
     correction = None
     # 还没走近时，标记消失 5 秒就停。已经走近之后，被挡住可以再等一会儿。
@@ -112,7 +127,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
     linked = approached = False
     trusted = None
     seen_point = farther = False
-    spots = _Spots()
+    spots = RewardSpots()
 
     def turn(units, check):
         nonlocal pending, previous, anchor
@@ -142,8 +157,9 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         return mw.Intent(mw.LOOK, '重测后重新确认宝箱')
 
     def look(walking=False):
-        nonlocal previous, anchor, last_seen, pending, frame, holds, misses, correction
+        nonlocal previous, anchor, last_seen, pending, frame, holds, misses, correction, outward
         nonlocal linked, approached, trusted, seen_point, farther
+        nonlocal anchor_loops, spots
         guard()
         now = clock()
         view = sample(True)
@@ -151,6 +167,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         frame += 1
         old, previous = previous, view
         point = view.reward_marker or view.reward_edge
+        if view.reward_loops and not anchor_loops:
+            point = None  # 已有宝箱指引时，不退回双环，也不借它解除宝箱的位置限制。
         if clock()-start >= walker.limits.total:
             return mw.stop(f'走向宝箱已达 {walker.limits.total:g} 秒')
         # 取帧慢时连看几张就要好几秒。标记正停在原地复核，就看完再说，仍受总时限约束。
@@ -175,13 +193,20 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         if not point:
             spots.forget()
             return wait()
+        # 双环和宝箱图标不在同一高度。中间可能丢帧，不能只看上一帧的来源。
+        if anchor_loops and not view.reward_loops:
+            anchor_loops = False
+            anchor, linked = None, False
+            spots = RewardSpots()
+            pending = correction = None
         seen_point = True
         if spots.add(point):
             return mw.stop('旁边多了一个领奖标记，分不清是哪一个，未按交互')
-        if not before or view.page != old.page or not spots.steady:
+        if not before or view.page != old.page or view.reward_loops != old.reward_loops or not spots.steady:
             return wait()
         x, y = point
-        if _apart(point, before) > 42:
+        jitter = _apart(point, before)
+        if jitter > 42:
             return wait()
         # 横 180、纵 140 的门限不动。标记一直没丢、只是跳离上次的位置时，换成新位置接着走。
         if anchor and (abs(x-anchor[0]) > 180 or abs(y-anchor[1]) > 140) and not linked:
@@ -223,6 +248,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             if (initial-angle)/expected > 2 and measure_turn:
                 return wait() if walking else recheck()
             correction = None
+        rough = bool(view.reward_edge)
         if pending:
             source, units = pending
             pending = None
@@ -232,7 +258,13 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
                 actual = turn_rate.turned(source.picture, view.picture)
             learned = actual is not None and abs(actual) >= 2 and turn_rate.TURN.learn(units, actual)
             error = abs(mw.wrap(angle-walker.aim))
-            misses = misses+1 if error >= abs(mw.wrap(bearing(source)-walker.aim))-2 else 0
+            # 近处宝箱在身后时，图标会先沿上弧向外滑，再折回中间。
+            # 只在背景证实转角、同侧图标确有位移时计进展，静止或抖动仍按原上限停。
+            shift = 0
+            if learned and not walker.detour and jitter <= 6 and not old.reward_recovered and old.reward_distance is None:
+                shift = _upper_shift(source, view, actual)
+            outward = outward+1 if shift > 0 else 0
+            misses = misses+1 if not shift and error >= abs(mw.wrap(bearing(source)-walker.aim))-2 else 0
             measured = f'实转 {actual:+.1f} 度' if actual is not None else '转角未量出'
             task.info_set('历练转向诊断', f'预计转 {wanted:+.1f} 度，{measured}，宝箱还偏 {angle:+.1f} 度')
             if misses >= 3:
@@ -242,17 +274,23 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             if not learned and (misses or off) and measure_turn:
                 # 两帧相差超过 35 度就比不出来。放大后可能连方向都变了，原地重测，旧图不再授权。
                 return recheck()
+            if outward >= 2:
+                # 保持在能用背景复测转角的范围内，仍走屏边只转向的分支。
+                task.info_set('历练导航', f'宝箱图标沿上弧外移 {shift} 像素，原地转向后复核')
+                angle, rough = copysign(30, angle), True
         still = view.picture is not None and stillness(view.picture)
-        sight = mw.Sight(now, frame, angle, distance, still, bool(view.reward_edge), arrived=False)
+        sight = mw.Sight(now, frame, angle, distance, still, rough, arrived=False)
         intent = walker.decide(sight, walking)
         if intent.action == mw.SIDE or walking and intent.action == mw.TURN:
             # 丢标不横移。行进中需要大转向时先松键，站稳再看。
             return wait()
         if intent.action == mw.WALK and not walking:
+            outward = 0
             holds += 1
             if holds > 36:
                 return mw.stop('前进已达本场上限')
-            task.info_set('历练导航', intent.reason + (f'，距宝箱 {distance} 米' if distance is not None else ''))
+            reason = '向远处双环短步接近，等待宝箱图标' if view.reward_loops else intent.reason
+            task.info_set('历练导航', reason + (f'，距宝箱 {distance} 米' if distance is not None else ''))
         return intent
 
     end = mw.follow(native, look, guard, turn, steer)

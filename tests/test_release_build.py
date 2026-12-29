@@ -42,13 +42,22 @@ class WorkflowTests(unittest.TestCase):
         for item in ('stable-versions.txt', 'Copy-Item tools/release_cache.py', 'BUILD_RULES='):
             self.assertLess(self.build.index(item), switch)
         self.assertLess(switch, self.build.index('--preflight'))
-        self.assertIn("ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}", self.publish)
-        # 演练也走到下载和复核，只有两个往外发的步骤限定推送标签时才运行。
+        self.assertIn("ref: ${{ inputs.approved_commit || (inputs.tag && format('refs/tags/{0}', inputs.tag)) || '' }}", self.publish)
+        # 演练也走到下载和复核，只有标签推送和明确批准的云端发布可以对外写入。
         head, *steps = re.split(r'\n(?=      - )', self.publish)
         self.assertNotIn('if:', head)
-        limited = [step for step in steps if "\n        if: github.event_name == 'push' && github.ref_type == 'tag'\n" in step]
+        gate = ("if: (github.event_name == 'push' && github.ref_type == 'tag') || "
+                "(github.event_name == 'pull_request_review' && inputs.approved_commit != '')")
+        limited = [step for step in steps if gate in step]
         self.assertEqual(limited, steps[-2:])
         self.assertEqual([step for step in steps if 'GH_TOKEN:' in step], limited)
+        self.assertIn('workflow_call:', self.build)
+        self.assertIn("github.event.review.state == 'approved'", self.build)
+        self.assertIn('inputs.approved_tag || inputs.tag || github.ref_name', self.build)
+        self.assertIn('git rev-parse HEAD) -cne $env:APPROVED_COMMIT', self.build)
+        self.assertIn('$remote -cne $env:APPROVED_COMMIT', limited[0])
+        self.assertNotIn('GITHUB_REF_NAME', self.publish)
+        self.assertEqual(limited[1].count('tag="$RELEASE_TAG"'), 2)
 
     def test_attachments_and_notes_are_downloaded_to_fixed_places(self):
         def places(action, field):

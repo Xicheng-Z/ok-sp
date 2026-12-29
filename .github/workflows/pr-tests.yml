@@ -1,4 +1,9 @@
 name: PR tests
+# 云端发布用运行标题核对 PR 号和主线，用 API 返回的 head_sha 核对版本提交。
+run-name: >-
+  ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/v')) &&
+  format('Release PR {0} @ {1}', inputs.pr || github.event.pull_request.number, inputs.base || github.event.pull_request.base.sha)
+  || github.event.pull_request.title }}
 
 on:
   pull_request:
@@ -66,15 +71,16 @@ jobs:
           ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || github.sha }}
           persist-credentials: false
       - name: Record tested versions
-        # 只读记录本次检查覆盖的提交（#119），写入检查摘要；取不到的写「未确认」。各组都核对，只由第一组写摘要。
+        # 各组都核对，第一组写摘要。版本 PR 的父提交不符时必须停止。
         shell: bash
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') }}
         env:
           PART: ${{ matrix.part }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           EVENT: ${{ github.event_name }}
+          VERSION_BRANCH: ${{ startsWith(github.head_ref, 'release/v') }}
           ACTION: ${{ github.event.action }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
@@ -91,7 +97,7 @@ jobs:
           fi
           set -- $parents
           p1=${1:-}; p2=${2:-}; extra=${3:-}
-          if [[ $EVENT == workflow_dispatch && ($p1 != "$PR_BASE" || $p2 != "$PR_HEAD" || -n $extra) ]]; then
+          if [[ ($EVENT == workflow_dispatch || $VERSION_BRANCH == true) && ($p1 != "$PR_BASE" || $p2 != "$PR_HEAD" || -n $extra) ]]; then
             echo '合并结果与准备时的主线或版本分支不符，请核对后重新检查。' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

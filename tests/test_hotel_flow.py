@@ -1576,6 +1576,68 @@ class HotelFlowTests(unittest.TestCase):
                                    'hotel_点击空白处关闭', 'w'])
         self.assertFalse([c for c in self.info.call_args_list if '页面或目标发生变化' in str(c)])
 
+    def test_event_dialogue_stops_when_stuck_on_same_line_but_allows_multiline_speech(self):
+        """选项漏读导致反复点同一句对白时及时停下防死循环；正常多句不同台词不受限。"""
+        special = hotel.hotel_special
+        talk = '事件对白·推进(旅馆的女仆)', (960, 1004)
+        # 卡在同一句对白：连续推进 6 次无变化即停，不再无限刷新超时。
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue', side_effect=lambda f, *a, **kw: talk if f[0] == 'stuck' else None), \
+             patch.object(special, 'dialogue_line', side_effect=lambda f, t: ('旅馆的女仆', '请选择一项') if f[0] == 'stuck' else None):
+            msg, actions = self.simulate([scene('phone', (3, 12), 'I')] + [scene('stuck')] * 12)
+        self.assertIn('画面未变化', msg)
+        self.assertEqual(actions, ['f'] + ['hotel_' + talk[0]] * 6)
+
+        # 正常多句推进（8 句不同台词后切结算/离开）：每句台词变化都正常放行。
+        lines = [f'台词{i}' for i in range(8)]
+        frames = [scene('phone', (3, 12), 'I')] + [scene(f'l{i}') for i in range(8)] + [scene('paid', (3, 12), 'I')]
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0].startswith('l') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', lines[int(f[0][1:])]) if f[0].startswith('l') else None):
+            msg, actions = self.simulate(frames, count=4)
+        self.assertIn('非免费', msg)
+        self.assertEqual(actions, ['f'] + ['hotel_' + talk[0]] * 8)
+
+        # 点击前复核切到新台词 B 时按复核帧记入 B（停在 B 的第 6 次，不滑到第 7 次）；跨房间重置连续计数（两房各 13 句不断）。
+        trans_frames = ([scene('phone', (3, 12), 'I')] * 4
+                        + [scene('a'), scene('a'), scene('a'), scene('b')]
+                        + [scene('b')] * 32)
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0] in ('a', 'b') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0] in ('a', 'b') else None):
+            msg_b, actions_b = self.simulate(trans_frames, count=1)
+        self.assertIn('画面未变化', msg_b)
+        self.assertEqual(actions_b, ['f'] + ['hotel_' + talk[0]] * 6)
+
+        # 达到同句 6 次上限后，即便前面两帧闪现台词 A、点击前复核又切回 B，也不得绕过上限补点第 7 次。
+        osc_frames = ([scene('phone', (3, 12), 'I')] * 4
+                      + [scene('b')] * 24
+                      + [scene('a'), scene('a'), scene('a'), scene('b')] * 6
+                      + [scene('b')] * 4)
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0] in ('a', 'b') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0] in ('a', 'b') else None):
+            msg_osc, actions_osc = self.simulate(osc_frames, count=1)
+        self.assertEqual(actions_osc, ['f'] + ['hotel_' + talk[0]] * 6)
+        self.assertIn('画面未变化', msg_osc)
+
+        room3 = [scene('phone', (3, 12), 'I')] + [scene(f'r3_{i}') for i in range(13)] + [scene('door', (3, 12), 'I')]
+        room4 = [scene('phone', (4, 12), 'I')] + [scene(f'r4_{i}') for i in range(13)] + [scene('paid', (4, 12), 'I')]
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0].startswith(('r3_', 'r4_')) else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0].startswith(('r3_', 'r4_')) else None):
+            msg_2r, actions_2r = self.simulate(room3 + room4, count=4)
+        self.assertIn('非免费', msg_2r)
+        self.assertEqual(actions_2r.count('hotel_' + talk[0]), 26)
+
     def test_dismiss_event_buff_once_only_after_our_confirmation(self):
         special = hotel.hotel_special
         with patch.object(special,'event_target',side_effect=lambda f,t:

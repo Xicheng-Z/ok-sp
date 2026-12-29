@@ -26,14 +26,21 @@
 - **未覆盖**：只按路径、扩展名和文件头判断，不扫描文件正文，写进普通文本文件的令牌或账号无法发现。
 - **运行要求**：正式包关闭 MCP，`pyappify.yml` 和启动器配置以管理员运行，原生启动器与受管副本一致。
 
-## 快速发布（只准备正式版）
+## 云端一键发布
 
-在上游仓库的 Actions 选择「快速发布」，分支选 `main`，填写如 `v0.0.37`。默认只预览。也可在本地更新 `origin/main` 和标签后，在干净的主线目录运行 `python tools/prepare_release.py v0.0.37`。加 `--write` 会更新 `src/config.py`、`tools/stable-versions.txt`、`README.md` 和 `CHANGELOG.md`。
+用手机浏览器或电脑登录 GitHub 即可。发布在 GitHub 托管的运行器上完成，本机可关机。使用仓库内置的 `GITHUB_TOKEN`，无需个人令牌。仓库需允许 Actions 创建 PR，Mirror 酱沿用已有配置。
 
-1. 勾选「创建版本 PR」可创建或复用 `release/v0.0.37`。如仓库禁止创建 PR，按摘要里的比较链接手动创建，或允许 Actions 创建 PR 后重跑。已有分支不会被覆盖。
-2. 把 `CHANGELOG.md` 中按合并标题分组的草稿改成给玩家看的说明。
-3. 摘要里有 Windows 检查链接。首次调度的检查摘要分别列出准备、排队（提交检查到首步启动）和检查用时。修改后以最新主线和 PR 提交的检查为准，按[贡献说明](../CONTRIBUTING.md#分支与协作)独立核对工作流和合并结果，通过后由维护者 Squash 合并。
-4. 合并后先核对 PR 页的合并提交号。用 `git rev-parse "<合并提交>^1" "<合并提交>^{tree}"` 对照通过检查的主线和文件树。只在一致时给该合并提交打本地标签。用 `git rev-parse "refs/tags/v0.0.37^{commit}"` 确认正是该提交，再推送这个标签。任何一项不符都先停下复核。快速发布不会打标签或发布。
+1. 打开 [Actions → 云端一键发布](https://github.com/Xicheng-Z/ok-sp/actions/workflows/prepare-release.yml)，选择 `main`。版本号留空时末位加一，也可指定更高的正式版号。保留「创建版本 PR」勾选并点 **Run workflow**。取消勾选只生成预览。
+2. 从运行摘要打开机器人创建的 `release/vX.Y.Z` 版本 PR。更新说明按已合入的 PR 自动生成，可在网页编辑 `CHANGELOG.md` 的新版段落。等最新 Windows 五组及汇总检查通过。
+3. **唯一的发布确认**由仓库所有者在版本 PR 的 **Files changed → Review changes → Approve → Submit review** 完成。请勿手动合并版本 PR。要取消就直接关闭它。普通 PR 的批准、评论或关闭均不会发版。
+4. 批准后在同一 Actions 入口查看「确认发布」的进度。机器人比对批准提交、主线及 Windows 检查，重算四个版本文件，自动 Squash 合并。合并结果的父提交和文件树都吻合才创建标签。随后直接调用 Windows 发布流程，完成打包、包内测试、附件复核和 GitHub Release，再调度 Mirror 酱文件及说明同步。分别检查两个同步任务的结果。
+
+### 失败时怎么办
+
+- 创建 PR 权限不足时，在仓库 Settings → Actions → General 中确认允许 Actions 创建 PR，随后重新运行准备步骤。同一版本已有分支只会复用，遇到不一致会停止，不会覆盖。
+- 主线有新提交时，先在 GitHub 同步版本分支，核对新增改动和说明，等待新检查再批准。若只是在检查完成前过早批准，可在检查通过后重新运行失败的确认任务。批准后又改了版本分支，必须重新批准新提交。
+- 合并后校验失败或标签冲突时，先核对合并提交、版本号和远端标签，禁止强推或移动标签。已创建标签但构建失败时，在「确认发布」中重跑失败的构建任务。若 Release 已发布，只有镜像失败，直接对该标签重跑相应的 Mirror 酱工作流。
+- 保留原来的手动推送标签入口。手动运行「Windows x64 发布」仍仅演练。查看本地草稿可在干净的主线检出中更新 `origin/main` 和标签后运行 `python tools/prepare_release.py v0.0.42`。
 
 ## 发布流程
 

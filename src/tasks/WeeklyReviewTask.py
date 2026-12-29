@@ -6,7 +6,7 @@ from src import task_settings, weekly_ledger_ui
 from src import consumption_ui
 from src.daily_flow import consumption_plan as consumption
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.modules import combat, training_run, weekly_plan_runner, weekly_review, weekly_review_runner
+from src.daily_flow.modules import combat, weekly_plan_runner, weekly_review, weekly_review_runner
 from src.daily_flow.modules.weekly_review_runner import WeeklyReviewModule
 from src.tasks.DailyUnifiedTask import TIMEOUT, WEEKLY_TOGGLE, DailyUnifiedTask
 

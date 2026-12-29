@@ -571,3 +571,69 @@ class NextStepSpaceTest(TestCase):
         with patch.object(coffee_idle, "monotonic", return_value=200.3):
             got = self._step(p, state)
         self.assertIn("keys", got)
+
+
+class IdleStageGuardTest(TestCase):
+    def test_non_last_stage_returns_transition_instead_of_misclicking(self):
+        p = coffee_idle.IdlePlayer()
+        wrong_stage = {'page': 'list', 'click': (1667, 932), 'label': '苦中亦有甜 · 开始制作', 'level': 3}
+        for wanted in ({'page': 'transition'}, {'page': 'unknown'}, {}):
+            with self.subTest(wanted=wanted), \
+                 patch.object(coffee.Player, 'step', return_value=dict(wrong_stage)), \
+                 patch.object(coffee_business, 'business', return_value=wanted):
+                got = p.step(None, NS(), Mock())
+            self.assertEqual(got, {'page': 'transition'})
+            self.assertNotIn('click', got)
+        # 即便 super() 认为是末关，business 发现左栏不一致返回 transition 时也不能点
+        last_stage = {'page': 'list', 'click': (1667, 932), 'label': '理论与实践 · 开始制作', 'level': coffee_business.LAST}
+        with patch.object(coffee.Player, 'step', return_value=dict(last_stage)), \
+             patch.object(coffee_business, 'business', return_value={'page': 'transition'}):
+            self.assertEqual(p.step(None, NS(), Mock()), {'page': 'transition'})
+
+    def test_propagates_locked_last_stuck_except_during_reward_wait(self):
+        stuck = {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'}
+        wrong_stage = {'page': 'list', 'click': (1667, 932), 'level': 3}
+        p = coffee_idle.IdlePlayer()
+        with patch.object(coffee.Player, 'step', return_value=dict(wrong_stage)), \
+             patch.object(coffee_business, 'business', return_value=stuck):
+            self.assertEqual(p.step(None, NS(), Mock()), stuck)
+        # 确认结束等待结算页期间，列表闪回不得传播 stuck 或点击开始
+        p.ending = 'reward'
+        with patch.object(coffee.Player, 'step', return_value=dict(wrong_stage)), \
+             patch.object(coffee_business, 'business', side_effect=AssertionError('等待结算时不应调 business')):
+            self.assertEqual(p.step(None, NS(), Mock()), {'page': 'transition'})
+
+    def test_4k_ocr_parity_prevents_select_transition_oscillation_and_split_dialogs(self):
+        frame = np.zeros((1080, 1920, 4), np.uint8)
+        frame[101:142, 113:234, :3] = 220
+        frame[912:952, 1613:1725, :3] = 220
+        for i in range(len(coffee_business.STAGES)):
+            y = round(270 + 106.67 * i)
+            frame[y - 38:y + 6, 280:337, :3] = 220
+            for x in (97, 132, 168):
+                frame[y - 12:y + 12, x - 13:x + 13, 1] = 230
+                frame[y - 12:y + 12, x - 5:x + 5, 1] = 60
+        y_last = round(270 + 106.67 * coffee_business.LAST)
+        frame[y_last - 42:y_last - 2, 50:58, 1] = 245
+
+        words = {104: ('咖啡', '工坊'), 64: ('日常', '营业'), 526: ('理论', '与实践', '20'), 1560: ('开始', '制作')}
+        task = NS(config={}, ocr=Mock())
+        p = coffee_idle.IdlePlayer()
+        with patch.object(coffee, 'read_region_words', side_effect=lambda f, t, x, *_: words.get(x, ())), \
+             patch.object(coffee_business, '_read', side_effect=lambda f, t, x, *_: words.get(x, ())):
+            got = p.step(frame, task, lambda *a, **k: None)
+        self.assertEqual((got['page'], got['level'], got['click']), ('list', coffee_business.LAST, (1667, 932)))
+        # 暂停/退出工坊/结束关卡/营业失败拆词同样认得出
+        with patch.object(coffee_business, '_read', return_value=('退出', '经营')):
+            self.assertEqual(coffee_business.end_step(None, NS(), 'pause')['page'], 'leave')
+        with patch.object(coffee_business, '_read', side_effect=[('装饰', '结束', '经营'), ('是否退出', '咖啡工坊？'), ('返', '回'), ('退', '出')]):
+            self.assertEqual(coffee_business.end_step(None, NS(), 'workshop')['page'], 'workshop_exit')
+        with patch.object(coffee_business, '_read', side_effect=[('结束', '经营', '是否结束当前', '的日常营业关卡?'), ('取', '消'), ('确', '认')]):
+            self.assertEqual(coffee_business.end_step(None, NS(), 'leave')['page'], 'end')
+        p2 = coffee_idle.IdlePlayer()
+        p2.ending = 'reward'
+        fail_map = {858: ('营业', '失败'), 615: ('退', '出'), 1110: ('重新', '挑战')}
+        with patch.object(coffee_idle, 'read_region_words', side_effect=lambda f, t, x, *_: fail_map.get(x, ())):
+            failed = p2.step(np.zeros((1080, 1920, 4), np.uint8), NS(ocr=Mock()),
+                             lambda name, *a, **k: (705, 989) if name == 'coffee_exit' else None)
+        self.assertEqual((failed['page'], failed['click']), ('campaign_exit', (705, 989)))
