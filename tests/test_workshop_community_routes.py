@@ -123,6 +123,12 @@ class CommunityRouteTests(TestCase):
                 routes.read(self.path)
         self.assertEqual(list(routes.library()), [])
 
+    def test_empty_selection_skips_the_route_library(self):
+        with patch.object(routes, 'library') as scan:
+            for keys in (None, [], [None, 42]):
+                self.assertEqual(routes.chosen('材料甲', keys), [])
+            scan.assert_not_called()
+
     def test_catalog_start_and_icon_must_match_before_save(self):
         for data in [shared(material='未知'), shared(destination='未知'), shared(destination='其他入口'),
                      shared(start_world_xy=[10601, 20000])]:

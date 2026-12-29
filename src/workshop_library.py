@@ -137,9 +137,7 @@ def valid_backup(row):
     return True
 
 
-def entry(store, row, releases, notice):
-    name = wa.locate(store, row.local_id)
-    content = (store.folder / (name+'.axis')).read_bytes() if name else None
+def entry(row, name, content, releases, notice):
     digest = axis_local.digest(content)
     original = content.decode() if digest == row.local_digest else row.original
     diff = differences(original, content) if name and digest != row.local_digest else ''
@@ -157,14 +155,26 @@ def check(client, store=None):
     with axis_local.lock:
         axis_local.recover(store)
         records = installed.load(root / 'installed.json')
-    results, checked = [], {}
+    pending, checked = [], {}
     for row in records:
         if row.kind != wa.KIND or row.schema not in wa.SCHEMAS:
             continue
         key = axis_local.digest(f'{row.origin} {row.code} {row.work}'.encode())
         if key not in checked:
             checked[key] = versions(client, row, root / 'versions' / (key+'.json'))
-        results.append(entry(store, row, *checked[key]))
+        pending.append((row, checked[key]))
+    if not pending:
+        return []
+
+    # 网络请求期间允许玩家编辑。回来后一次定位所有轴，锁内仅读取，差异计算放在锁外。
+    with axis_local.lock:
+        axis_local.recover(store)
+        if installed.load(root / 'installed.json') != records:
+            raise RecordError(STALE)
+        names = wa.locate_many(store, (row.local_id for row, _ in pending))
+        contents = {name: (store.folder / (name+'.axis')).read_bytes() for name in names.values() if name}
+    results = [entry(row, names[row.local_id], contents.get(names[row.local_id]), *info)
+               for row, info in pending]
     return sorted(results, key=lambda e: not e.update)
 
 
