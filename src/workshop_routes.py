@@ -2,7 +2,6 @@
 import json
 import re
 from hashlib import sha256
-from functools import lru_cache
 from math import dist, isfinite
 from pathlib import Path
 
@@ -52,7 +51,6 @@ def next_number(name):
     return 1+max((d['line_number'] for d in local() if d['material']==name),default=0)
 
 
-@lru_cache(maxsize=1)
 def catalog():
     from src.daily_flow.modules import atlas_points, harvest_materials
     return set(harvest_materials.breakthrough_materials()),set(atlas_points.selectable())
