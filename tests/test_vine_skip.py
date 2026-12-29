@@ -427,3 +427,37 @@ class VineSkipTest(unittest.TestCase):
     def test_missing_button_border_does_not_return_an_action(self):
         self.frame[959:1019,547:866] = 30
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
+
+    def test_split_victory_title_and_heading_still_match_while_prefix_and_loss_fail(self):
+        self.words[(880,175,1048,225)] = ('竞秘', '成功')
+        self.words[(883,371,1040,456)] = ('获得', '道具')
+        self.assertEqual(vine_skip.result_action(self.frame, self.task), 'skip')
+        self.words[(880,175,1048,225)] = ('竞秘', '胜利')
+        self.assertEqual(vine_skip.result_action(self.frame, self.task), 'skip')
+        self.words[(880,175,1048,225)] = ('竞秘', '失败')
+        self.assertIsNone(vine_skip.result_action(self.frame, self.task))
+        self.words[(880,175,1048,225)] = ('D', '竞秘', '成功')
+        self.assertIsNone(vine_skip.result_action(self.frame, self.task))
+
+    def test_whitespace_none_ocr_and_edge_boxes_do_not_block_exit_or_crash(self):
+        # 空白或 None 识别框不能被 _paid('') 误判为付费文案，也不能崩溃。
+        page = Page(*row('30'))
+        orig_ocr = page.ocr
+
+        def noisy_ocr(frame=None, **kw):
+            return [*orig_ocr(frame, **kw),
+                    SimpleNamespace(name='   ', x=700, y=500, width=20, height=20),
+                    SimpleNamespace(name=None, x=730, y=500, width=20, height=20),
+                    None]
+
+        with patch.object(vine_skip, '_read', new=page.read):
+            self.assertEqual(vine_skip.result_action(page.base, SimpleNamespace(ocr=noisy_ocr)), 'exit')
+        self.assertEqual(vine_skip._page_words(None, SimpleNamespace(ocr=orig_ocr)), ())
+        self.assertEqual(vine_skip._page_words(np.zeros((1080, 1920), np.uint8), SimpleNamespace(ocr=orig_ocr)), ())
+        self.assertEqual(vine_skip._page_words(page.base, SimpleNamespace(ocr=None)), ())
+        self.assertFalse(vine_skip._paid(''))
+        # 靠边文字扩框不能越界出 (0, 0, 1920, 1080)。
+        box = vine_skip._whole((10, 10, 40, 40), [('30', (2, 3, 25, 25))])
+        self.assertEqual(box, (0, 0, 40, 40))
+        edge = vine_skip._whole((1880, 1050, 1915, 1075), [('5', (1910, 1070, 1919, 1079))])
+        self.assertEqual(edge, (1880, 1050, 1920, 1080))

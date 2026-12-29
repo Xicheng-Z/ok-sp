@@ -895,6 +895,66 @@ class RefreshTests(ShopCase):
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.journal.has_pending())
 
+    def test_refresh_text_split_merged_and_spending_redline(self):
+        orig_words = self.words
+        refresh_words = ()
+
+        def custom_words(frame, task, x, y, r, b):
+            if (x, r) == (615, 802):
+                return refresh_words
+            return orig_words(frame, task, x, y, r, b)
+
+        with patch.object(shop, '_read', new=custom_words), patch.object(goods, '_read', new=custom_words):
+            for refresh_words in (('4|更换',), ('4更换',), ('4｜更换',), ('4', '|', '更换'),
+                                  ('更换', '|', '4'), ('4', '|更换'), ('|更换', '4'),
+                                  ('更换', '4'), ('更换', '4|')):
+                with self.subTest(accept=refresh_words):
+                    view = shop._refresh_view(self.frame, self.task, self.hit)
+                    self.assertIsNotNone(view)
+                    self.assertEqual(view.price, 4)
+            for refresh_words in (('14|更换',), ('40更换',), ('1', '4', '更换'), ('4', '0', '更换'),
+                                  ('4', '|', '5', '更换'), ('4', '确认更换'), ('是否更换', '4'),
+                                  ('取消', '更换', '4'), ('4|更换全部',), ('消耗4更换',),
+                                  ('4枚', '更换'), ('4', '确认'), ('更换', '4', '5'),
+                                  ('4|', '5|', '更换'), ('0', '更换'), ('0|更换',), ('04', '更换'),
+                                  ('更换', '4|', '|'), ('l4|更换',), ('■4|更换',)):
+                with self.subTest(reject=refresh_words):
+                    self.assertIsNone(shop._refresh_view(self.frame, self.task, self.hit))
+
+    def test_dim_unaffordable_slot_still_allows_auto_refresh_but_rejects_affordable_missing_buy(self):
+        # 线索 7 枚，首槽为 10 枚知情者导致购买按钮变暗未过模板，仍可核对边框与标价 > 7 后自动换货。
+        self.balance = 7
+        self.frame[290:470, 449:463] = 180
+        orig_hit = self.hit
+        orig_words = self.words
+        slot0_price = '10'
+
+        def hit(key, x, y, *args, **kwargs):
+            if key == 'vine_shop_buy' and (x, y) == (851, 450):
+                return None
+            return orig_hit(key, x, y, *args, **kwargs)
+
+        def words(frame, task, x, y, r, b):
+            if (x, y) == (821, 460):
+                return (slot0_price, '购买')
+            return orig_words(frame, task, x, y, r, b)
+
+        self.hit = hit
+        with patch.object(shop, '_read', new=words), patch.object(goods, '_read', new=words):
+            # 买得起（标价 <= 7）却缺购买按钮模板：绝不刷新
+            slot0_price = '5'
+            self.assertIsNone(shop._refresh_view(self.frame, self.task, self.hit))
+            # 缺边框颜色：绝不刷新
+            slot0_price = '10'
+            self.frame[290:470, 449:463] = 0
+            self.assertIsNone(shop._refresh_view(self.frame, self.task, self.hit))
+            # 边框有效且标价 10 > 7：允许自动换货并完成核验
+            self.frame[290:470, 449:463] = 180
+            self.shop()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968))])
+        self.assertEqual(self.verified, [3])
+        self.assertFalse(self.journal.has_pending())
+
     def test_only_one_changed_frame_or_a_disappearing_item_is_not_enough(self):
         polls = 0
         def act():

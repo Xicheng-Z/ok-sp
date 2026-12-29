@@ -14,12 +14,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
+import os  # 兼容既有测试 patch('src.daily_flow.daily_resume.os.replace')
 from pathlib import Path
 import re
-import tempfile
 from typing import Iterable
 
+from src.atomic_io import atomic_write_bytes
 from src.daily_flow import daily_order
 from src.daily_flow.checkpoint_fields import (
     FORBIDDEN_CHECKPOINT_KEYS, CheckpointError, check_forbidden, clean_text, non_neg_int, optional_non_neg_int,
@@ -359,19 +359,7 @@ class CheckpointStore:
         if len(payload) > MAX_CHECKPOINT_BYTES:
             raise CheckpointError('corrupt', '断点数据超出大小上限')
         with _io_guard('断点文件'):
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix='.resume_', suffix='.tmp', dir=str(self.path.parent))
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(payload)
-                os.replace(tmp_path, self.path)
-            except BaseException:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
+            atomic_write_bytes(self.path, payload, prefix='.resume_', suffix='.tmp')
         return self.path
 
     def load(self) -> DailyCheckpoint | None:

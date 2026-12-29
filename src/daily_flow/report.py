@@ -1,11 +1,11 @@
 """统一执行报告。默认不含邮件正文、原始 OCR 或截图。"""
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
-import json
 from pathlib import Path
 import re
 import secrets
 
+from src.atomic_io import atomic_write_json
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
@@ -574,11 +574,7 @@ class DailyReport:
 
     def save(self, directory: Path | str | None = None) -> Path:
         folder = Path(directory or 'reports/daily')
-        folder.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r'[^0-9A-Za-z_.-]+', '_', self.run_id) or 'run'
         date = self.started_at[:10]
         target = folder / f'{date}-{safe_id}.json'
-        tmp = target.with_suffix(target.suffix + '.tmp')
-        tmp.write_text(json.dumps(self.saved_dict(), ensure_ascii=False, indent=2), encoding='utf8')
-        tmp.replace(target)
-        return target
+        return atomic_write_json(target, self.saved_dict(), ensure_ascii=False, indent=2)

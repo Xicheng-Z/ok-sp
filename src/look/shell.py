@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSiz
 from ok.ui.qt.kit import theme
 from src.config import child_selected
 from src.look import glass, popups, style
-from src.look.controls import (CENTER, VEIL, Ink, Menu, behind, blend, draw_switch, font, frosted, gradient,
+from src.look.controls import (CENTER, VEIL, Drawn, Ink, Menu, behind, blend, draw_switch, font, frosted, gradient,
                                soft_shadow, solid, symbol, tile, tone)
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
 from src.look.patching import restore
@@ -98,6 +98,43 @@ class Ground:
 
 # ---- 左边的导航 ----
 
+def dock_label(p, text, icon, color, height, dpr, weight=400):
+    """紧凑布局仍留一行字，实在放不下时才只画图标。"""
+    if height < 38:
+        return symbol(p, icon, color, min(21, height - 2), 0, 0, dpr)
+    compact = height < 46
+    symbol(p, icon, color, 17 if compact else 21, 0, -8 if compact else -10.5, dpr)
+    p.setFont(font(11 if compact else 11.5, weight))
+    p.setPen(color)
+    p.drawText(QRectF(-33, 1 if compact else 4, 66, 18), CENTER, text)
+
+
+class AppreciationButton(Drawn, QAbstractButton):
+    """赞赏是按钮。用方向键切换页面时不会打开弹窗。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setText('赞赏')
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setToolTip('微信赞赏')
+        self.setCursor(Qt.PointingHandCursor)
+        self.clicked.connect(self.open_dialog)
+        theme.changed.connect(self.update)
+
+    def open_dialog(self):
+        from src.appreciation import show_appreciation
+        show_appreciation(self)
+
+    def paintEvent(self, _):
+        with self.start() as p:
+            self.ring(p, self.rect(), 20)
+            p.translate(QRectF(self.rect()).center())
+            color = tone('text' if self.underMouse() else 'text_secondary')
+            if self.isDown():
+                p.scale(.93, .93)
+            dock_label(p, self.text(), 'heart', color, self.height(), self.devicePixelRatioF())
+
+
 class Dock(QWidget):
     """选中的亮块用两根弹簧，走在前面的一边快、后面的一边慢；字和图标在亮块底下是一种颜色，外面是另一种。"""
 
@@ -108,6 +145,7 @@ class Dock(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName('导航')
+        self.appreciation = AppreciationButton(self)
         self.names, self.keys, self.rest, self.marked = [], {}, {}, set()
         self.now = self.under = self.held = self.menu = self.going = None
         here = [self.update]
@@ -117,17 +155,21 @@ class Dock(QWidget):
         self.ink = Ink(self)
         theme.changed.connect(self.update)
 
-    def spots(self):
-        """每一项占哪一块。窗口矮时一起压小。"""
-        n, foot = max(1, len(self.names)), [x for x in self.names if x in FOOT]
+    def layout_spots(self):
+        """给底部赞赏按钮留出一格。窗口矮时和页面入口一起压小。"""
+        n, foot = len(self.names) + 1, [x for x in self.names if x in FOOT]
         h = max(20., min(66., (self.height() - 16 - 4 * (n - 1)) / n))
+        bottom = self.height() - 8 - len(foot) * (h + 4)
         spots, y = {}, 8.
         for name in self.names:
             if foot and name == foot[0]:
-                y = self.height() - 8 - len(foot) * (h + 4) + 4
+                y = bottom + 4
             spots[name] = QRectF(9, y, 66, h)
             y += h + 4
-        return spots
+        return spots, QRectF(9, bottom - h, 66, h)
+
+    def spots(self):
+        return self.layout_spots()[0]
 
     def sync(self):
         """照框架的导航重新对一遍有哪些页、现在在哪一页。没对应上的放进「更多」。"""
@@ -147,7 +189,9 @@ class Dock(QWidget):
         self.follow()
 
     def follow(self, animate=True):
-        spot = self.spots().get(self.now)
+        spots, button = self.layout_spots()
+        self.appreciation.setGeometry(button.toRect())
+        spot = spots.get(self.now)
         if spot is None:
             return self.update()
         if not animate or not self.isVisible() or self.bottom.to == 0:
@@ -271,12 +315,7 @@ class Dock(QWidget):
         p.save()
         p.translate(spot.center())
         p.scale(size, size)
-        low = spot.height() < 46
-        symbol(p, dict(NAV)[name], color, 21, 0, 0 if low else -10.5, dpr)
-        if not low:
-            p.setFont(font(11.5, weight))
-            p.setPen(color)
-            p.drawText(QRectF(-33, 4, 66, 18), CENTER, name)
+        dock_label(p, name, dict(NAV)[name], color, spot.height(), dpr, weight)
         if any(key in self.marked for key in (self.rest if name == '更多' else [self.keys.get(name)])):
             solid(p, QRectF(9, -23, 7, 7), 3.5, tone('live'))
         p.restore()

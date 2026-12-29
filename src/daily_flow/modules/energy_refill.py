@@ -5,7 +5,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import Balance, parse_balance
-from src.daily_flow.ocr import blank_hint, read_region_words
+from src.daily_flow.ocr import blank_hint, region_text as _text
 
 LIMIT = '体力药上限（每次运行，0不用）'
 LIMIT_MAX = 10
@@ -19,10 +19,6 @@ class Refill:
     page: str = 'unknown'   # choose 选补充方式 / amount 选数量 / obtained 已获得
     owned: int | None = None
     energy: Balance | None = None
-
-
-def _text(frame, task, box):
-    return ''.join(read_region_words(frame, task, *box))
 
 
 def read(frame, task):

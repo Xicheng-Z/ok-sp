@@ -8,8 +8,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
 from src.daily_flow.modules import gift_ui, hotel_entry
-from src.daily_flow.modules.hotel_entry import _text
-from src.daily_flow.ocr import blank_hint
+from src.daily_flow.ocr import blank_hint, region_text as _text
 
 CFG_FREE = '领取旅馆免费奖励'
 WEEKLY, POINTS = 'hotel_weekly', 'hotel_points'
