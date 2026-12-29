@@ -166,18 +166,22 @@ class GatherResourceTests(TestCase):
 
     def test_unselected_candidate_with_windows_reparse_flag_is_rejected(self):
         original = self.table('c_itemuitable')
-        variant = original.with_name('c_itemuitable__bbbb_0.csv')
+        # 导入会规范化源目录。用另一种路径写法覆盖 Windows 临时目录短名与长名不一致的情况。
+        variant = original.parent / '..' / original.parent.name / 'c_itemuitable__bbbb_0.csv'
         variant.write_bytes(original.read_bytes())
         lstat = Path.lstat
+        flagged_files = []
 
         def flagged(path):
             info = lstat(path)
-            if path == variant:
+            if path.name == variant.name and path.samefile(variant):
+                flagged_files.append(path)
                 return Mock(st_mode=info.st_mode, st_file_attributes=resources.stat.FILE_ATTRIBUTE_REPARSE_POINT)
             return info
 
         with patch.object(Path, 'lstat', flagged), self.assertRaises(resources.GatherResourceError) as caught:
             self.install()
+        self.assertTrue(flagged_files, '必须实际检查未选中的重复候选')
         self.assertEqual(caught.exception.code, 'unsafe')
         self.assertFalse(self.store.exists())
 

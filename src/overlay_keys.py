@@ -314,6 +314,8 @@ class Hotkeys:
         self.f10_held = down[0]
         if pressed and task is not None and remember_f10(task, started):
             self.stop_feedback = (time.monotonic(), None)
+            # 冲刺中的 Shift 会过滤普通快捷键，已确认的急停仍须暂停任务退出后恢复的辅助。
+            self.stopping = True
             cancel_queue()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
                (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
