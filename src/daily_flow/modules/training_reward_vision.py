@@ -1,4 +1,6 @@
 """历练战后奖励标记判断：仅消费帧和匹配回调，不发输入。"""
+from functools import lru_cache
+
 # 保留原有导入接口，历练和离线回放仍使用同一份实现。
 from src.daily_flow.key_vision import KEY_INSIDE, button_key, f_prompt, hud_key, key_inside, prompt_key
 from src.daily_flow.modules.training_vision import Scene
@@ -28,16 +30,33 @@ GLOW_SHAPES = ('training_mark_close', 'training_reward_side')
 GLOW_BOX = (360, 140, 1560, 435)
 
 
-def distant_loops(frame):
-    """滚石战后，远处尚无宝箱图标时的白色双环。只返回唯一的方位。"""
+_CORE_PEAK = 238
+_CORE_MEAN = 185
+_CORE_RADIUS = 10
+
+
+def _possible_core(gray):
+    """双环中心必须既有亮点，周围 20×20 也够亮。没有这样的窗口就不必匹配八种尺寸。"""
     import cv2
     import numpy as np
-    gray = cv2.cvtColor(frame[135:660, 250:1670, :3], cv2.COLOR_BGR2GRAY)
-    small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA).astype(np.float32)
-    detail = small - cv2.GaussianBlur(small, (0, 0), 3)
+    if gray.dtype != np.uint8:
+        return True
+    if gray.max() < _CORE_PEAK:
+        return False
+    # 只用精确整数和做排除。边界外补零，最高亮点与最亮窗口可以不在同一处。
+    side = 2 * _CORE_RADIUS
+    sums = cv2.boxFilter(gray, cv2.CV_32S, (side, side), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    return sums.max() >= _CORE_MEAN * side * side
+
+
+@lru_cache(maxsize=1)
+def _loop_shapes():
+    """只缓存与截图无关的双环模板，保留逐帧匹配及歧义检查。"""
+    import cv2
+    import numpy as np
     t = np.linspace(0, 2*np.pi, 300)
     curve = np.stack((np.sin(t), .14*np.sin(2*t)), axis=1)
-    found = None
+    shapes = []
     for r in (19, 22, 25, 28, 32, 36, 41, 46):
         # 去掉大范围光晕后，同时匹配横向双环和穿过交点的光柱。
         shape = np.zeros((2*r+1, 2*r+1), np.float32)
@@ -45,6 +64,22 @@ def distant_loops(frame):
         cv2.line(shape, (r, 0), (r, 2*r), .55, 1)
         shape = cv2.GaussianBlur(shape, (0, 0), .85)
         shape -= cv2.GaussianBlur(shape, (0, 0), 3)
+        shape.setflags(write=False)
+        shapes.append((r, shape))
+    return tuple(shapes)
+
+
+def distant_loops(frame):
+    """滚石战后，远处尚无宝箱图标时的白色双环。只返回唯一的方位。"""
+    import cv2
+    import numpy as np
+    gray = cv2.cvtColor(frame[135:660, 250:1670, :3], cv2.COLOR_BGR2GRAY)
+    if not _possible_core(gray):
+        return None
+    small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA).astype(np.float32)
+    detail = small - cv2.GaussianBlur(small, (0, 0), 3)
+    found = None
+    for r, shape in _loop_shapes():
         score = cv2.matchTemplate(detail, shape, cv2.TM_CCOEFF_NORMED)
         for _ in range(3):
             _, top, _, (u, v) = cv2.minMaxLoc(score)
@@ -52,9 +87,9 @@ def distant_loops(frame):
                 break
             cv2.rectangle(score, (u-16, v-16), (u+16, v+16), 0, -1)
             x, y = (u+r)*2, (v+r)*2
-            core = gray[y-10:y+10, x-10:x+10]
+            core = gray[y-_CORE_RADIUS:y+_CORE_RADIUS, x-_CORE_RADIUS:x+_CORE_RADIUS]
             beam = gray[y-2*r:y+2*r, x-12:x+13].mean(axis=0)
-            if (core.max() < 238 or core.mean() < 185
+            if (core.max() < _CORE_PEAK or core.mean() < _CORE_MEAN
                     or beam[10:15].max() - (beam[:4].mean()+beam[-4:].mean())/2 < 19):
                 continue
             # 左右两瓣的上下沿都要比各自中间亮，排除灯、星芒和地面反光。
