@@ -88,6 +88,10 @@ def ticker(parts):
     return name+('' if max(votes)+1 in ends else '…')
 
 
+def has_text(row):
+    return .015 < (row > 200).mean() < .3
+
+
 def scroll(shots, y):
     """按相邻画面的共同笔画测位移。只在战后做，允许漏帧、重复帧和开头闪白。"""
     import cv2
@@ -97,7 +101,7 @@ def scroll(shots, y):
     offset = 0
     for shot in shots:
         row = shot[y-12:y+12, 4:102].min(axis=2)
-        if not .015 < (row > 200).mean() < .3:
+        if not has_text(row):
             continue
         # 出现时的闪光比字高。若拿它当第一张，后面的笔画都对不上。
         if (row > 170).sum(axis=0).max() > 18:
@@ -218,17 +222,24 @@ class Drops:
     def rows(self):
         """景物偶尔也像字，只认最长的那一串。开头几张名字还没滚走，都读；后面隔两张读一张。"""
         rows, shots = defaultdict(list), max(self.shots, key=len)
-        if len(shots) >= 5:
-            if result := stitched(shots, self.task):
-                return result
+        complete = stitched(shots, self.task) if len(shots) >= 5 else None
+        if complete:
+            rows.update(complete)
+            missing = [y for y in CENTERS if y not in complete]
+            if not any(has_text(shot[y-12:y+12, 4:102].min(axis=2)) for y in missing for shot in shots):
+                return rows
         for shot in shots[:5]+shots[5::3]:
             for y, item in fragments(shot, self.task):
+                if complete and any(abs(old-y) <= 10 for old in complete):
+                    continue
                 rows[next((old for old in rows if abs(old-y) <= 10), y)].append(item)
         return rows
 
-    def result(self):
+    def result(self, *, interrupted=False):
         """打了几只和掉落。没看到打满也没有掉落时，说不清打没打完，返回 None；只有掉落、读不清总数时只数记 0。"""
-        sure = [next(iter(c)) for c in (self.full, self.goal) if len(c) == 1 and max(c.values()) >= 2]
+        # 超时还没回到大世界，开场总数不能证明打完了。
+        counts = (self.full,) if interrupted else (self.full, self.goal)
+        sure = [next(iter(c)) for c in counts if len(c) == 1 and max(c.values()) >= 2]
         batch = []
         for y, readings in sorted(self.rows().items()):
             amount = Counter(n for _, n in readings).most_common(1)[0][0]

@@ -171,11 +171,12 @@ class GatherRun(street.HuntRun):
                 if str(error) != F10 and type(error).__name__ != 'TaskDisabledException':
                     raise
                 self.by_f10 = str(error) == F10
+                finished = True
+            else:
+                finished = self.arrived(frame)
+            if finished:
                 if presses and previous:
                     mark(previous)
-                lost = False
-                break
-            if self.arrived(frame):
                 lost = False
                 break
             t = street.monotonic()

@@ -83,7 +83,8 @@ class Walking(unittest.TestCase):
         road = {'怪物': '狼人', '地名': [], '落点': [-v for v in turns[-1]], '轨迹': clean(points), '原始轨迹': points}
 
         def search(ground, centre):
-            self.assertLess(dist(centre, turns[-1]), 2)
+            actual = city.x-start[0], start[1]-city.y
+            self.assertLess(dist(actual, turns[-1]), 2, '人物还没到终点')
             return herd.FIGHT
 
         task = NS(info_set=lambda _, value: self.log.append(value), sleep=city.sleep, log_info=self.log.append,
@@ -97,6 +98,13 @@ class Walking(unittest.TestCase):
                 return run.approach_area()
             finally:
                 self.assertIsNone(city.held)
+
+    def test_stopping_at_landing_fails_arrival_check(self):
+        def stop(run, road):
+            run.start(road)
+            run.missed = []
+        with patch.object(herd.HerdRun, 'walk', stop), self.assertRaisesRegex(AssertionError, '人物还没到终点'):
+            self.simulate(City(0))
 
     def test_recorded_road_leads_around_the_house(self):
         city = City(0)

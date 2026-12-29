@@ -101,6 +101,15 @@ class DesktopInputTests(unittest.TestCase):
         self.controller.assert_called_once_with('v')
         self.assertEqual(self.front.method_calls, [call.press('v'), call.release('v')])
 
+    def test_held_map_and_dismount_keys_are_never_sent(self):
+        self.driver.is_background = False
+        for key, code in (('v', 86), ('m', 77)):
+            with self.subTest(key=key):
+                self.state.side_effect = lambda vk: 0x8000 if vk == code else 0
+                with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                    self.driver.activity_keys((key,), .06, self.driver.check)
+                self.controller.assert_not_called()
+
     def test_only_selected_sender_even_after_lost_reply(self):
         for background in (False, True):
             for lost in (False, True):

@@ -216,7 +216,9 @@ class Roads(unittest.TestCase):
         route.axis = 0
         with (patch.object(gather, 'read_frame', lambda *_, **__: next(frames)), patch.object(street, 'monotonic', lambda: next(clock)),
               patch.object(gather.BountyRun, 'guard', lambda run: None), patch.object(herd.fight_icon, 'visible', lambda frame: frame == '开打')):
-            lost = run.capture(route, lambda frame, t: (0., 5*t, 0.), points, herd.NoPickups(), deque(), 0.)
+            with patch.object(street.street_ui, 'can_climb', return_value=False), patch.object(gather, 'offline', return_value=0):
+                lost = run.capture(route, lambda frame, t: (0., 5*t, 0.), points, herd.NoPickups(), deque([1.1]), 0.)
+        self.assertEqual(points[-1]['空格']['位置'], [0., 5.])
         self.assertEqual((lost, points[-1]['位置']), (False, [0., 5.]))
 
 

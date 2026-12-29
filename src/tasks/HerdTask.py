@@ -2,13 +2,10 @@
 from src import task_settings
 from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import combat, herd, herd_goal, herd_routes, street_hunt
+from src.daily_flow.modules.herd import RoundOver
 from src.daily_flow.player_input import PlayerInput
 from src.daily_flow.reconnect import monotonic
 from src.tasks.CombatTask import TIMEOUT, CombatTask
-
-
-class RoundOver(Exception):
-    """到时先松键，再汇总本轮。"""
 
 
 class HerdTask(CombatTask):
@@ -59,7 +56,7 @@ class HerdTask(CombatTask):
                 return run.run()
             except RoundOver as error:
                 run.say(str(error))
-                result = run.summary()
+                result = f'{error}，{run.summary()}'
                 self.info_set(herd.COUNT, result)
                 return result
             finally:

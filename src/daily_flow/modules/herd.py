@@ -34,6 +34,10 @@ MARKED = 2.     # 看清点中了哪一处以后，这么久以内仍算数
 NOTHING = f'培养目标里没有要打的怪物。游戏里开着「{ONLY}」时，以后才用得上的不会列出来'
 
 
+class RoundOver(Exception):
+    """到时先松键，再汇总本轮。"""
+
+
 def others(frame):
     """身边的人，除了自己。"""
     boxes = people.find(frame)
@@ -105,11 +109,11 @@ class HerdRun(GatherRun):
         return [(road, at) for road in self.routes.every(kind)
                 if road not in self.over and (at := herd_routes.where(road['地名']))]
 
-    def next_road(self, kind, here):
+    def next_road(self, kind, here, hidden):
         """还要去的里，离地图正中最近的一处。走不到过一次的最后再去。"""
         if self.recording:
             return None
-        left = [(road in self.missed_roads, dist(at, here), road) for road, at in self.left(kind)]
+        left = [(road in self.missed_roads, dist(at, here), road) for road, at in self.left(kind) if at not in hidden]
         return min(left, key=lambda one: one[:2], default=(None,))[-1]
 
     def nobody(self, road):
@@ -345,10 +349,9 @@ class HerdRun(GatherRun):
                 self.turn(-45)
         return EMPTY
 
-    def fight_area(self):
+    def fight_area(self, drops):
         self.say('确认开战')
         self.wait(fight_icon.visible, 10, '没有确认聚集区开战，已停下')
-        drops = herd_drops.Drops(self.task)
 
         def after(frame):
             if fight_icon.visible(frame):
@@ -369,8 +372,17 @@ class HerdRun(GatherRun):
     def fought(self):
         """打完眼前这群，数清掉了什么。"""
         self.wary = False       # 打的时候不再当成有人扑上来
+        drops = herd_drops.Drops(self.task)
         try:
-            counted = self.fight_area()
+            counted = self.fight_area(drops)
+        except RoundOver:
+            if counted := drops.result(interrupted=True):
+                enemies, items = counted
+                self.total.update(items)
+                if enemies:
+                    self.areas += 1
+                    self.enemies += enemies
+            raise
         finally:
             self.wary = True
         if counted is None:

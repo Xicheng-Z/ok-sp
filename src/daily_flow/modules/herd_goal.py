@@ -55,7 +55,7 @@ def rows(frame, task):
             return None
         amounts = read(frame, task, (1030, y+5, 1415, y+44), scale=3)
         counts = tuple(int(t) for t, _ in sorted(amounts, key=lambda w: w[1]) if re.fullmatch(r'\d{1,5}', t))
-        if not counts:
+        if not counts or (not any(counts) and len(counts) != len(amounts)):
             return None
         found.append(Row(match[1], counts, points[0]))
     return tuple(found) if labels else None
@@ -124,7 +124,8 @@ def show_all(run):
         run.checked_click('only', training_goal.ONLY_POINT, lambda f: listed(f, run.task))
         run.native.center_cursor(0, run.guard)
         run.task.sleep(.5)
-    raise RuntimeError(UNREAD)
+    if run.wait(switch, 8, UNREAD) != (False,):
+        raise RuntimeError(UNREAD)
 
 
 def choose(run, wanted, skipped):
@@ -212,11 +213,21 @@ def pick(run, kind):
         if found:
             break
         here = herd_routes.where(herd_routes.landmarks(words, street_ui.CENTRE)) or here
+        # 箭头跟着人一起留在地图上，拖到正中也看不清。这一眼先跳过，不能记成没怪。
+        hidden = set()
+
+        def visible(x, y):
+            u, v = x-here[0]+street_ui.CENTRE[0], y-here[1]+street_ui.CENTRE[1]
+            if not street_ui.clear(u, v, panel, MIDDLE):
+                return False
+            if herd_vision.covered(image, round(u), round(v)):
+                hidden.add((x, y))
+                return False
+            return True
+
         if here:
-            # 眼前看得到的地方都没有标记，不用一处处拖过去看
-            run.nobody_near(kind, lambda x, y: street_ui.clear(
-                x-here[0]+street_ui.CENTRE[0], y-here[1]+street_ui.CENTRE[1], panel, MIDDLE))
-        road = here and run.next_road(kind, here)
+            run.nobody_near(kind, visible)
+        road = here and run.next_road(kind, here, hidden)
         if road:
             ways = [a-b for a, b in zip(herd_routes.where(road['地名']), here)]
             sought.append(road)

@@ -95,6 +95,16 @@ class MapTests(unittest.TestCase):
         self.assertIsNone(locator.find(shots[2], 1.6))
         self.assertEqual(locator.last, previous)
 
+    def test_last_position_outside_padded_map(self):
+        image = streets()
+        locator = view.Locator(image, view.icons(image), [])
+        shot = mini(image, (200, 180), 0)
+        for point in ((-100, 180), (200, -100)):
+            with self.subTest(point=point):
+                locator.last = point
+                self.assertIsNone(locator.find(shot, 3))
+                self.assertEqual(locator.last, point)
+
     def test_no_fix_on_blank_or_two_identical_streets(self):
         image = streets()
         pair = np.hstack([image, image])

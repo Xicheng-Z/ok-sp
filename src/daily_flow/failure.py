@@ -619,6 +619,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'走到一半认不出位置了，这条路没有保存|传送后没有认出落点|落点和录的时候不一样，没有照着走', _U, None, '重新录一次'),
     (r'还没有去聚集区的路，先打开「录一条去聚集区的路」自己走一遍', _N, None, SETTINGS),
     (r'聚集区战斗失败，已停下', Kind.PARTIAL, None, RETURN_HOME),
+    (r'自动刷怪物材料达到总超时，(?P<summary>打了 \d+ 处 \d+ 只，(?:掉落 .+|没读到掉落))', _O, '达到总超时，{summary}', TOTAL_TIMEOUT),
     (r'自动刷怪物材料达到总超时', _O, '达到总超时', TOTAL_TIMEOUT),
     (r'自动刷怪物材料只能在前台运行，不支持子会话', _N, None, '切换到前台的截图方式后再启动'),
     (r'请填培养目标里的怪物名，打几处就停要填正整数', _N, None, SETTINGS),

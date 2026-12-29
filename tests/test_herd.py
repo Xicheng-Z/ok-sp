@@ -175,6 +175,8 @@ class Vision(unittest.TestCase):
         with patch.object(goal, 'read', read):
             self.assertEqual(goal.rows(None, None), (goal.Row('女仆', (0,), (1523, 592)),
                                                       goal.Row('狼人', (13, 5), (1523, 738))))
+            amounts[:] = [('0', (1287, 760)), ('S', (1383, 760))]
+            self.assertIsNone(goal.rows(None, None))
             amounts.clear()
             self.assertIsNone(goal.rows(None, None))
             amounts.append(('3', (1383, 760)))
@@ -280,6 +282,20 @@ class Vision(unittest.TestCase):
                                        ('简化模式', (1850, 502)), ('碎片x2', (1750, 536))], (False, False)) for first, name in rows]),
                          (0, {'盎司': 180, '整的铁血爪牙': 1, '劣质的铁血爪牙': 1, '碎片': 2}))
 
+    def test_only_missing_visible_rows_need_fragments(self):
+        shot = np.zeros((196, 218, 3), np.uint8)
+        shot[24:36, 20:32] = shot[66:78, 20:32] = 230
+        drops = loot.Drops(None)
+        drops.shots = [[shot]*5]
+        rows = {30: [('盎司', 210)]}
+        with (patch.object(loot, 'stitched', return_value=rows),
+              patch.object(loot, 'fragments', return_value=[(40, ('盎司', 180)), (73, ('爪牙', 2))]) as read):
+            self.assertEqual(drops.result(), (0, {'盎司': 210, '爪牙': 2}))
+            read.reset_mock()
+            rows[72] = [('爪牙', 2)]
+            self.assertEqual(drops.result(), (0, {'盎司': 210, '爪牙': 2}))
+            read.assert_not_called()
+
     def test_pictures_are_kept_during_the_fight_and_read_after_it(self):
         """12-29 实机：材料名和交叉剑同时在，三秒就没了，等看清打完再读只剩后半截。"""
         plain, listed, bright = np.zeros((3, 1080, 1920, 3), np.uint8)
@@ -354,7 +370,7 @@ class Round(unittest.TestCase):
                             only=lambda f, _: self.filtered if f == 'goal' and not self.hovering else None)),
                 (vision, dict(named=lambda f, *_: f == 'panel',
                               panel=lambda f, t, k: ('前往', (1492, 987)) if f == 'panel' else None,
-                              areas=self.icons, marker=lambda *_: None)),
+                              areas=self.icons, covered=lambda *_: False, marker=lambda *_: None)),
                 (herd.ui, dict(confirm=lambda f, _: (1130, 640) if f == 'ask' else None, nearer=lambda *_: None,
                                outcome=lambda f, _: (herd.ui.BEATEN, (880, 600)) if f == 'dead' else None)),
                 (herd.fight_icon, dict(visible=lambda f: f == 'fight', full=lambda *_: '3')),
@@ -558,6 +574,14 @@ class Round(unittest.TestCase):
             self.assertIn('打了 1 处', self.run.run())
         self.assertEqual(self.moves, [(-1100, 197)])        # 拖一次就进了视野，不用拖到正中
         self.assertLess(self.log.index(('herd_area', (560, 540))), self.log.index(('herd_goto', (1492, 987))))
+
+    def test_arrow_hides_only_the_road_under_it(self):
+        self.step, self.run.recording = 'panel', False
+        with patch.object(vision, 'areas', return_value=()), patch.object(vision, 'covered', lambda f, x, y: x == 960):
+            self.assertFalse(goal.pick(self.run, '狼人'))
+        self.assertEqual(self.run.gone, 1)
+        self.assertEqual([r['地名'] for r, _ in self.run.left('狼人')], [road('狼人', 0)['地名']])
+        self.assertEqual(self.moves, [])
 
     def test_no_icon_in_sight_moves_to_next_kind(self):
         self.goals[0] = goal.Row('女仆', (1,), (1523, 500))
@@ -883,6 +907,11 @@ class Round(unittest.TestCase):
         self.selection = 0
         self.assertIn('打了 0 处', self.run.run())
 
+    def test_third_filter_click_is_checked(self):
+        with patch.object(self.run, 'wait', side_effect=[(True,)]*3+[(False,)]), patch.object(self.run, 'checked_click') as click:
+            goal.show_all(self.run)
+            self.assertEqual(click.call_count, 3)
+
     def test_a_named_monster_hidden_by_the_game_filter_is_shown_first(self):
         # 12-29 实机：跑过历练后游戏里的筛选开着，列表里只剩一个副本，填了狼人也说没有要去的。
         everything = tuple(self.goals)
@@ -961,6 +990,24 @@ class Others(unittest.TestCase):
 
 @unittest.skipUnless(find_spec('ok'), '需要任务框架')
 class Entry(unittest.TestCase):
+    def test_timeout_keeps_seen_drops_without_crediting_starting_count(self):
+        from src.tasks import HerdTask as entry
+        task = entry.HerdTask(executor=NS(scene=None), app=None)
+        task.config = dict(task.default_config)
+
+        def fight(*args, watch, **kwargs):
+            for now in (1., 2.):
+                watch(dict(page='combat', frame='掉落'), now)
+            raise entry.RoundOver('自动刷怪物材料达到总超时')
+
+        with (patch.object(entry, 'PlayerInput', nullcontext), patch.object(minimap_lock, 'prepare'),
+              patch.object(herd.HerdRun, 'run', herd.HerdRun.fought), patch.object(herd.HerdRun, 'wait', return_value=True),
+              patch.object(herd.combat, 'run_combat', fight), patch.object(loot, 'glimpse', lambda f: f),
+              patch.object(loot.fight_icon, 'progress', return_value=('0', '3')),
+              patch.object(loot, 'fragments', return_value=[(30, ('盎司', 210))])):
+            result = task.run_flow(NS(), None, None)
+        self.assertIn('打了 0 处 0 只，掉落 盎司 210', result)
+
     def test_settings_and_timeout_in_combat(self):
         from src.tasks import HerdTask as entry
         task = entry.HerdTask(executor=NS(scene=None), app=None)
@@ -979,7 +1026,8 @@ class Entry(unittest.TestCase):
         with (patch.object(entry, 'PlayerInput', nullcontext), patch.object(minimap_lock, 'prepare') as prepare,
               patch.object(herd.HerdRun, 'run', timeout)):
             result = task.run_flow(NS(), None, None)
-            self.assertEqual(result, '打了 2 处 5 只，掉落 盎司 180')
-            self.assertEqual(known_cause(result).kind, Kind.FINISHED)
+            self.assertIn('达到总超时', result)
+            self.assertIn('打了 2 处 5 只，掉落 盎司 180', known_cause(result).reason)
+            self.assertEqual(known_cause(result).kind, Kind.TIMEOUT)
         self.assertEqual(prepare.call_args.kwargs, {'change_mode': False})
         self.assertIsNone(task.deadline)
