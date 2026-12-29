@@ -498,6 +498,8 @@ class RetryTests(SharesCase):
 
         def centre(units, guard):
             guard()
+            if game.points[-1][0] == 'activity_round':      # 点完「回合开始」的那次移开，见 test_vine_round_cursor
+                return
             game.moves.append((units, game.points[-1][0]))
             if blocked:
                 raise WindowTemporarilyBlocked('点击位置被遮挡')
