@@ -252,6 +252,8 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    # 提示条单独读取系统动画开关，确保点击时它还在收起。
+    @patch('src.look.popups.animations', lambda: True)
     def test_idle_settings_clear_daily_buttons_in_window_buffer(self):
         from PySide6.QtCore import QEvent, QPoint, QRect, QRectF
         from PySide6.QtWidgets import QStackedWidget
