@@ -331,10 +331,13 @@ def page_open(frame, task):
 
 
 def _prompt_key_f(frame, task, expected_label):
-    """核对交互提示按键为 F：先认键帽图案，没认出再读字；漏读时仅用完整交互条精确补证，冲突键绝不放行。"""
+    """核对交互提示按键为 F：先认键帽图案，没认出再读字；漏读时用完整交互条或被距离遮住的键帽中心补证，冲突键绝不放行。"""
     if f_prompt(frame):
         return True
     key = _text(frame, task, (913, 533, 983, 599))
+    # 马车旁的追踪距离可能正好覆盖键帽上缘。只读到距离或距离与 F 连在一起时，单独核对键帽中心。
+    if expected_label == HOTEL and re.fullmatch(r'[0-9]{1,4}mF?', key):
+        return _text(frame, task, (932, 556, 966, 583)) == 'F'
     if key:
         return key == 'F'
     return _text(frame, task, (870, 505, 1310, 610)) == 'F' + expected_label

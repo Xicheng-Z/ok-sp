@@ -578,6 +578,16 @@ class HotelEntryTests(unittest.TestCase):
         self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
 
+    def test_wagon_distance_requires_an_independent_f_and_no_other_key(self):
+        self.words[(1050, 537, 1300, 590)] = entry.HOTEL
+        for line, center in (('654m', 'F'), ('654mF', 'F'), ('654mE', 'F'),
+                             ('654mF', ''), ('654m', 'E'), ('654mF', 'E')):
+            with self.subTest(line=line, center=center):
+                self.words[(913, 533, 983, 599)] = line
+                self.words[(932, 556, 966, 583)] = center
+                expected = ('进入希尔伯特旅馆', 'f') if center == 'F' and line != '654mE' else None
+                self.assertEqual(self.read(), expected)
+
     def renewal(self):
         self.frame.fill(0)
         self.words.update({
