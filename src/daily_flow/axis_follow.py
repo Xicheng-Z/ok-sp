@@ -4,7 +4,7 @@
 from collections import deque
 from dataclasses import dataclass
 
-from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe
+from src.daily_flow.axis import COMBO, DEFENCE, KINDS, SWITCH_APART, Track, describe
 
 REFUSED = .45     # 按了切人，还是原来那个人在场满这么久：这一下游戏没认（切成的话 0.15 秒内就会变）
 UNSWITCHED = 1.   # 换成了别的人，满这么久才跟过去
@@ -29,12 +29,14 @@ class Follow:
         self.has_finish = any(step.kind == 'finish' for step in axis.steps)
         self.switched = -1e9   # 上一次切人是什么时候按的
         self.opener = None     # 开打时在场的人
+        self.hits = 0
         self.lit = {}          # 'skill' / 'ultimate' -> (时刻, True 亮 / False 暗 / None 不确定)
         self.fresh()
 
     def fresh(self):
         """从当前这步重新开始看。"""
         self.held = set()
+        self.paused = None
         self.recent = deque(maxlen=12)  # 最近按过的切人和技能键：(键, 时刻)
         self.began = None      # 当前这步从什么时候开始计时
         self.slot = None       # 画面上正在场的人
@@ -47,7 +49,8 @@ class Follow:
     def take(self, play, used, now):
         """程序让开，改为跟着玩家走。used：这一步的键程序刚按出去，算做过了。"""
         self.fresh()
-        if used:
+        self.hits = play.hits
+        if used or self.step.taps and self.hits >= self.step.taps:  # 次数已打满，只差时间没到，也算做完
             self._done(now)
         elif self.step.kind in RUNNING:
             self.began = now-play.spent
@@ -56,6 +59,10 @@ class Follow:
         """程序要接着打。在场的不是该在场的人时，马上跟到他那里，不再等。返回这一步已经打了多久。"""
         if self.wrong is not None and (self._asked() or now-self.wrong >= REFUSED):
             self._catch_up(now)
+        if self.step is None:
+            return 0.
+        if self.step.taps:
+            return self.hits*self.step.seconds/self.step.taps
         return now-self.began if self.began is not None and self.step.kind in RUNNING else 0.
 
     @property
@@ -67,9 +74,14 @@ class Follow:
         return step.key
 
     def _go(self, to, now):
-        self.track.n = to
+        self.track.go(to, self.hits)
+        self.hits = 0
+        self.paused = None
         self.wrong = None
         step = self.step
+        if step is None:
+            self.began = self.slip = None
+            return
         # 上一步一直按着左键没松，这一步也是左键：从现在开始算
         going = step.kind == 'wait' or bool(step.seconds) and self.key(step) == 'lmb' and 'lmb' in self.held
         self.began = now if going else None
@@ -99,12 +111,18 @@ class Follow:
         if key == KINDS['finish'].key and not self.has_finish:
             return
         self.tick(now)  # 前面按时间走的步骤可能已经到点，只是下一张画面还没来
+        step = self.step
+        if step is None:
+            return
         self.held.add(key)
+        if key in DEFENCE and key != step.key:
+            if self.paused is None and (step.kind in COMBO or step.kind == 'wait'):
+                self.paused = now
+            return
         kind = {'e': 'skill', 'q': 'ultimate'}.get(key)
         # 玩家切上来的这个人技能还没亮，按了没用，不用记
         if key not in ('shift', 'lmb') and not (kind and self._asked() and self.dark(kind, now, self.shown)):
             self.recent.append((key, now))
-        step = self.step
         if step.kind == 'release' and key == 'lmb':
             return
         if key == self.key(step):
@@ -120,7 +138,7 @@ class Follow:
                 else:
                     self.switched = now if step.switches else self.switched
                     self._done(now)
-        elif key not in ('shift', 'lmb'):  # 闪避和普攻随时能按，不算错
+        elif key != 'lmb':  # 普攻随时能按，不算错
             to = self._later(key)
             if to is None:
                 if not self._spare(key):
@@ -160,9 +178,27 @@ class Follow:
         return f'该{describe(step, self.axis.team)}' if step.switches else f'该按{KINDS[step.kind].name}'
 
     def release(self, key, now):
+        held = key in self.held
         self.held.discard(key)
+        if self.paused is not None:
+            if not self.held.isdisjoint(DEFENCE):
+                return
+            to = self.track.restart(self.hits)
+            if to is not None:
+                self._go(to, now)
+            elif self.began is not None:
+                self.began += now-self.paused
+            self.paused = None
+            return
         self.tick(now)
         step = self.step
+        if step is None:
+            return
+        if key == 'lmb' and held and step.kind == 'attack':
+            self.hits += 1
+            if self.hits == step.taps:
+                self._done(now)
+            return
         if key == 'lmb' and step.kind == 'release':
             self._done(now)
             return
@@ -191,6 +227,8 @@ class Follow:
 
     def look(self, slot, now, *, skill=None, ultimate=None, full=False, finish=None):
         """一帧战斗画面：谁在场、技能和绝技亮没亮（True / False / None 不确定）、圆盘满没满。"""
+        if self.step is None:
+            return
         if slot != self.slot:
             self.slot, self.wrong = slot, None
             self.dark_since.clear()  # 换了人，图标也换了
@@ -247,7 +285,7 @@ class Follow:
                         if key in ('e', 'q', KINDS['finish'].key) and time >= since:
                             self.press(key, time)
                     return
-        self.track.n, self.began, self.wrong = self.axis.entry(self.track.n), None, None
+        self._go(self.axis.entry(self.track.n), now)
         self.slip = Slip(now, f'没切成，再按一次 {self.step.slot}' if slot == before else self._wanted())
 
     def unclear(self, now):
@@ -257,8 +295,10 @@ class Follow:
     def tick(self, now):
         """按时间走的步骤到点就往前。返回当前这步完成的比例。"""
         step = self.step
-        if self.began is None or not step.seconds:
+        if self.paused is not None or self.began is None or not step.seconds:
             return 0.
+        if step.taps:
+            return self.hits/step.taps
         share = (now-self.began)/step.seconds
         if share >= 1 and step.kind != 'gauge':
             self._done(now)

@@ -46,6 +46,22 @@ class Local(TestCase):
 
 
 class Installs(Local):
+    def test_opening_without_loop_uses_format_two_and_installs_without_selecting(self):
+        found = replace(AXIS, loop=())
+        content = wa.export(found)
+        self.assertEqual(json.loads(content)['schema'], 2)
+        self.publish(content, schema=2)
+        self.item = cloud.parse(self.row)
+        old = cloud.Client(folder=self.root, previews={('axis', 1): wa.preview})
+        old.request = self.request
+        with self.assertRaisesRegex(ValueError, '不支持该作品类型或格式版本'):
+            old.preview(self.item)
+        self.assertIn('没有循环，只打启动', self.client.preview(self.item))
+        self.assertNotIn('直接进入循环', wa.public_text(found))
+        name, _ = self.install()
+        self.assertEqual(self.store.load(name), found)
+        self.assertEqual(axis_local.selected(self.store), '')
+
     def test_published_by_name_and_code_and_first_install_does_not_choose(self):
         (item,), _ = self.client.listing()
         self.assertTrue(item.matches('测试队'))
@@ -60,7 +76,8 @@ class Installs(Local):
         row, = records.load(self.path)
         digest = sha256((self.store.folder / (name+'.axis')).read_bytes()).hexdigest()
         self.assertEqual(row, records.Record('https://one.example', 'test-axis', 'SP-31', '1.2.0', 41,
-                                             'axis', 1, item.sha256, item.author, item.name, local_id, digest))
+                                             'axis', 1, item.sha256, item.author, item.name, local_id, digest,
+                                             (self.store.folder / (name+'.axis')).read_bytes().decode()))
         self.store.use(name)
         self.assertEqual(axis_local.selected(self.store), name)
 
@@ -203,12 +220,42 @@ class Installs(Local):
                 self.install()
         self.assertEqual(self.files(), before)
 
+    def test_rollback_leaves_a_recording_that_reused_the_installed_name(self):
+        recording = replace(AXIS, opening=())
+
+        def fail(path, rows):
+            self.store.delete(AXIS.name)
+            axis_local.create(self.store, recording, select=False)
+            raise OSError('磁盘已满')
+
+        with patch.object(records, 'save', fail):
+            self.assertRaises(OSError, self.install)
+        self.assertEqual(self.store.load(recording.name), recording)
+        self.assertEqual(axis_local.selected(self.store), '')
+        self.assertFalse(self.path.exists())
+
     def test_failed_edit_preserves_the_number_and_content(self):
         name, _ = self.install()
         before = self.files()
         with patch.object(Path, 'replace', side_effect=PermissionError):
             self.assertRaises(PermissionError, axis_local.edit, self.store, replace(AXIS, opening=()), name)
         self.assertEqual(self.files(), before)
+
+    def test_failed_rename_preserves_a_choice_written_in_place(self):
+        self.store.save(AXIS)
+        self.store.save(replace(AXIS, name='乙队'))
+
+        def fail(name):
+            self.assertEqual(self.store.using(), '新名字')
+            if change:
+                self.store.use('乙队')
+            raise PermissionError
+
+        for change in (False, True):
+            self.store.use(AXIS.name)
+            with self.subTest(change=change), patch.object(self.store, 'delete', fail):
+                self.assertRaises(PermissionError, axis_local.rename, self.store, AXIS, '新名字')
+                self.assertEqual(self.store.using(), '乙队' if change else AXIS.name)
 
     def test_failed_rename_keeps_one_original_and_its_choice(self):
         """选择文件写不进、旧文件删不掉，都退回原样，同一版本仍找得到原来那份。"""
@@ -252,7 +299,7 @@ class Installs(Local):
 
 
 @skipUnless(DESKTOP, '需要桌面框架')
-class Pages(Local):
+class PageCase(Local):
     def setUp(self):
         super().setUp()
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -299,6 +346,8 @@ class Pages(Local):
             self.app.sendEvent(widget, QKeyEvent(kind, key, Qt.NoModifier))
         self.app.processEvents()
 
+
+class Pages(PageCase):
     def test_new_look_by_code_scrolls_open_page_without_activating(self):
         from PySide6.QtCore import Qt
         self.store.save(replace(AXIS, name='常用队'))
@@ -608,6 +657,24 @@ class Pages(Local):
             self.assertEqual(browser.call_args.args[0].toString(), self.client.origin+'/?share=1')
             self.assertIn(out.name, tip.call_args.args[1])
             self.assertEqual(self.store.using(), '测试队')
+
+    def test_pasted_opening_is_ready_to_share_and_preview(self):
+        from PySide6.QtWidgets import QApplication, QLabel
+        from src.look import axis_preview
+        page = self.tab.page()
+        found = replace(AXIS, loop=())
+        with patch.object(QApplication, 'clipboard') as clip, patch('ok.ui.qt.kit.show_toast'):
+            clip.return_value.text.return_value = axis.dump(found)
+            page.in_button.click()
+            page.out_button.click()
+            clip.return_value.setText.assert_called_once_with(axis.dump(found))
+        self.assertEqual(self.store.load(page.axis.name), found)
+        self.assertTrue(page.share_button.isEnabled())
+        self.assertIn('启动后重复，留空时「程序打」接着普攻', [w.text() for w in page.findChildren(QLabel)])
+        preview = axis_preview.build(found, page.scroll, found.name)
+        self.addCleanup(preview.deleteLater)
+        self.assertIn('没有循环，只打启动', [w.text() for w in preview.findChildren(QLabel)])
+        self.assertEqual(len(preview.cells), len(found.opening))
 
     def test_clipboard_copy_does_not_inherit_workshop_identity(self):
         from PySide6.QtWidgets import QApplication

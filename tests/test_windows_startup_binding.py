@@ -83,7 +83,7 @@ class GameDeviceStartTest(unittest.TestCase):
         )
         manager = SimpleNamespace(
             config={}, hwnd_window=SimpleNamespace(hwnd=42, pos_valid=True, width=1280, height=720),
-            capture_method=SimpleNamespace(get_frame=lambda busy_wait=0: np.zeros((720, 1280, 3), np.uint8)),
+            capture_method=SimpleNamespace(get_frame=lambda busy_wait=0: np.full((720, 1280, 3), 80, np.uint8)),
             do_refresh=Mock(),
         )
         self.manager = manager
@@ -93,6 +93,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.enterContext(patch.object(windows, 'time', SimpleNamespace(monotonic=lambda: self.now, time=windows.time.time)))
         self.enterContext(patch.object(windows, '_start_lock', return_value=self.lock))
         self.visible = self.enterContext(patch.object(windows, '_visible_game', return_value=self.game))
+        self.enterContext(patch.object(windows, '_game_exited', return_value=False))
         self.identify = self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
         self.wgc = self.enterContext(patch.object(windows, '_capture_ready', return_value=True))
         self.dispatch = self.enterContext(patch.object(windows.os, 'startfile'))

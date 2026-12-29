@@ -3,10 +3,12 @@
 只读已有结果、异常类型和现场、回执和记录文件；不改执行器流程，不发送输入。异常照常抛出。
 「未提交」只在能证明没有发出时使用，有疑问一律写「提交结果不明」。
 """
+from collections import deque
 from dataclasses import dataclass, replace
 from functools import wraps
 import re
 
+from src.daily_flow import color_check
 from src.daily_flow.failure import (HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
                                     Cause, Failure, Kind, _chain, activity_view, error_cause, first_cause,
                                     known_cause, redact, safe_note, stop_cause, with_claims)
@@ -199,7 +201,12 @@ def hotel_result(task, outcome, info, run):
                   if local.get('token')), None)
     lap = str(info.get('旅馆轮次') or '')  # 「第几轮/共几轮」
     cut = bool(lap) and not lap.endswith('/1') and not str(outcome).startswith('已完成')  # 要刷多轮，停在半路
-    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel', claim=claim,
+    refresh = next((record for record in run.fresh() if record.kind == 'hotel_refresh'), None)
+    if refresh:
+        sent = str(info.get('旅馆刷新待核') or '').startswith('已点击') or (
+            isinstance(outcome, str) and '已保留待核验记录，停止本轮自动输入' in outcome)
+        claim = Claim('旅馆三选一刷新', sent=sent, what='付费刷新')
+    result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel_refresh' if refresh else 'hotel', claim=claim,
                      retries=f'停在第 {lap} 轮' if cut else '')
     if result.pending and isinstance(outcome, str) and '旅馆已完成，' in outcome:
         return replace(result, step='退房后领取免费奖励', reason=outcome)
@@ -426,12 +433,15 @@ def reported(run):
     @wraps(run)
     def wrapped(self, *args, **kwargs):
         self._stop_run = Run()
+        self._result_frames = getattr(self.within, '_result_frames', deque(maxlen=2))
         try:
             return run(self, *args, **kwargs)
         except Exception as error:
             if type(error).__name__ != 'FinishedException':
                 self.show_outcome(error)
             raise
+        finally:
+            self._result_frames = None
     return wrapped
 
 
@@ -458,6 +468,11 @@ class StopReport:
     def describe(self, outcome, info, run):
         raise NotImplementedError
 
+    def conclusion(self, outcome, info):
+        result = self.describe(outcome, info, self._stop_run)
+        hint = color_check.hint(self, result) if self.within is None else ''
+        return replace(result, action=result.suggestion()+hint) if hint else result
+
     def extra_lines(self, outcome, info, run):
         return [f'{label}：{redact(safe_note(info[key]), 200)}' for key, label in self.evidence if info.get(key)]
 
@@ -465,7 +480,7 @@ class StopReport:
         info = getattr(self, 'info', None)
         info = info if isinstance(info, dict) else {}
         try:
-            result = self.outcome = self.describe(outcome, info, self._stop_run)
+            result = self.outcome = self.conclusion(outcome, info)
             disabled = type(outcome).__name__ == 'TaskDisabledException'
             if disabled and not self.show_disabled and not result.pending:
                 return

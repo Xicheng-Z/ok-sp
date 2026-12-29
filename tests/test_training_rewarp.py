@@ -140,6 +140,41 @@ class ReturnToRewardTests(unittest.TestCase):
         self.assertFalse(self.receipt.submitted)
         self.assertFalse(self.journal.has_pending())
 
+    def changing_return_list(self, energy):
+        click = self.click
+        def changed(name, point, guard):
+            click(name, point, guard)
+            if name == 'training_prep' and 'battle' in self.actions:
+                self.state = tr.replace(self.state, energy=energy)
+        self.click = changed
+
+    def test_return_rejects_drop_even_if_list_matches_original_entry(self):
+        # 120 入场，战后分类 121、列表 120；不能只看它与入场相等就认为切页无误。
+        self.return_energy = 121
+        self.changing_return_list(120)
+        with self.assertRaisesRegex(tr.TrainingSkip, '切换历练分类时精力读数变化'):
+            self.play()
+        self.assertEqual(self.actions.count('training_list'), 1)
+        self.assertEqual(self.actions.count('training_enter'), 1)
+        self.assertFalse(self.receipt.submitted)
+
+    def test_all_energy_return_reserve_stops_before_second_map(self):
+        self.return_energy = 89
+        with self.assertRaisesRegex(tr.LimitReached, '低于预留 60'):
+            self.play(all_energy=True, reserve=60)
+        self.assertEqual(self.actions.count('training_prep'), 0)
+        self.assertEqual(self.actions.count('training_travel'), 1)
+        self.assertFalse(self.receipt.submitted)
+
+    def test_scroll_rereads_energy_before_target_click(self):
+        self.state = Scene('prep', (440, 488), 120)
+        self.reset_list = True
+        self.listing = tr.replace(self.listing, energy=119)
+        with self.assertRaisesRegex(tr.TrainingSkip, '翻页时精力读数变化'):
+            self.play(target='腐化实验')
+        self.assertEqual(self.actions, ['training_prep', 'scroll'])
+        self.assertFalse(self.receipt.entered)
+
     def test_unrecognized_destination(self):
         self.map_after = Scene()
         with self.assertRaisesRegex(RuntimeError, '直接快速移动'):

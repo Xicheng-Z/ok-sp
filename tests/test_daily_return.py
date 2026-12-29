@@ -54,7 +54,10 @@ class ReturnVisionTests(unittest.TestCase):
                 self.assertIsNone(self.home.full_page(self.frame, self.task))
             with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=True):
                 self.assertIsNone(self.home.full_page(self.frame, self.task))
-            for page_title in ('商城', '内幕交换', '剧情', ''):
+            for page_title in ('侦探行令行录', '侦探行令纪事', '侦探行令动机预览'):
+                title.return_value = page_title
+                self.assertEqual(self.home.full_page(self.frame, self.task), '侦探行令')
+            for page_title in ('商城', '内幕交换', '剧情', '侦探行令等级购买', ''):
                 title.return_value = page_title
                 self.assertIsNone(self.home.full_page(self.frame, self.task))
 
@@ -63,7 +66,8 @@ class ReturnVisionTests(unittest.TestCase):
 class DailyReturnTests(Fixture):
     def setUp(self):
         super().setUp()
-        from src.daily_flow.modules import bounty, go_home, gift
+        from src.daily_flow import page_run
+        from src.daily_flow.modules import go_home, gift
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
         self.task, _ = load_task()
@@ -80,7 +84,7 @@ class DailyReturnTests(Fixture):
         def sleep(seconds):
             self.now += seconds
         self.task.sleep = sleep
-        for module in (bounty, gift):
+        for module in (page_run, gift):
             self.enterContext(patch.object(module, 'monotonic', lambda: self.now))
 
         self.views = {
@@ -102,7 +106,18 @@ class DailyReturnTests(Fixture):
         self.enterContext(patch('src.daily_flow.modules.pc_ui.read_pc',
                                 lambda *a, **kw: self.views.get(self.here, Snapshot())))
         self.enterContext(patch.object(go_home, 'full_page',
-                                       new=lambda *_: self.here if self.here in ('邮件', '履迹', '成就') else None))
+                                       new=lambda *_: self.here if self.here in ('邮件', '履迹', '成就', '侦探行令') else None))
+
+    def test_page_wait_uses_the_fixture_clock_without_spinning_frames(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 在进入读帧循环前就检查计时来源，避免误用真时钟时积累大批模拟画面。
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            loader = home._loading()
+            self.assertEqual(loader.now(), self.now)
+            self.task.sleep(.25)
+            self.assertEqual(loader.now(), self.now)
 
     def daily(self, *items):
         return DailyOrchestrator(self.task, items or [self.mail, self.later], self.gateway).run()
@@ -179,6 +194,7 @@ class DailyReturnTests(Fixture):
         report = self.daily(self.later)
         self.assertTrue(report.round_stopped)
         self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 0))
+        self.assertEqual(INTERRUPTIONS.hard_stop, '补按 Esc 后页面未稳定')
 
     def test_retry_driver_error_does_not_start_first_item(self):
         self.start_on('履迹')
@@ -217,6 +233,20 @@ class DailyReturnTests(Fixture):
                 self.assertGreaterEqual(self.esc_at[2] - self.esc_at[1], 32)
                 self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[2], 32)
 
+    def test_world_only_read_error_after_leaving_menu_stops(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        def broken(*_):
+            raise OSError('读取大世界失败')
+
+        self.task.in_world = broken
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run(world_only=True)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+
     def test_one_escape_per_page_keeps_original_frame_count(self):
         self.start_on('履迹')
         self.leads['履迹', 'Esc'] = '邮件'
@@ -235,6 +265,145 @@ class DailyReturnTests(Fixture):
                 report = self.daily(first)
                 leave.assert_not_called()
                 self.assertEqual((self.sent, first.calls, report.round_stopped), ([], 1, False))
+
+    def hotel_start(self, pages):
+        import cv2
+        from src.daily_flow.modules import go_home, hotel_entry, hotel_free
+        self.start_on(pages[0])
+        frames, executor = iter(pages), self.task.executor
+        executor.next_frame.reset_mock()
+        self.sent = []
+        level = '辉煌岁月层级'
+        registration = {hotel_free.HEADER: hotel_entry.HOTEL + level, (1430, 97, 1650, 138): level}
+        lobby = {hotel_free.HEADER: hotel_entry.HOTEL, (1115, 947, 1350, 1011): level, (72, 285, 235, 356): '每周报酬'}
+        kept = {**registration, (1635, 953, 1850, 1026): '续订客房', (1539, 953, 1742, 1026): '终止并结算'}
+        words = {'登记': {**registration, (1539, 953, 1742, 1026): '登记入住'}, '续订': kept, '续订无箭头': kept,
+                 '大厅': lobby, '每周报酬': {**lobby, (568, 311, 793, 377): '每周报酬'},
+                 '未知': {hotel_free.HEADER: '其他标题'}}
+
+        def capture():
+            self.here = next(frames, self.here)
+            if isinstance(self.here, Exception):
+                raise self.here
+            frame = executor._frame()
+            gold = (130, 190, 225)
+            if self.here in ('登记', '续订'):
+                frame[47:56, 1832:1842] = frame[63:72, 1862:1870] = frame[76:80, 1831:1859] = gold
+            elif self.here in words:
+                frame[51:69, 1836:1854] = gold
+                frame[50:65, 120:260] = 210
+            return cv2.resize(frame, self.native.size, interpolation=cv2.INTER_NEAREST)
+
+        def click(key, point, guard):
+            guard()
+            self.sent.append((self.here, key, point, executor.next_frame.call_count))
+
+        def buttons(*_):
+            return [('退出', (626, 988), None), ('重新挑战', (975, 988), None),
+                    ('领取奖励', (1307, 988), None)] if self.here == '结算' else []
+
+        executor.next_frame.side_effect = capture
+        self.native.click_client = click
+        first = FakeModule(title='每日送礼')
+        with patch.object(hotel_entry, '_read', lambda f, t, *box: [words.get(self.here, {}).get(box, '')]), \
+                patch.object(go_home, '_ocr_boxes', buttons), patch.object(go_home, 'LOADING', 1):
+            self.daily(first)
+        return first.calls
+
+    def test_start_leaves_registration_or_weekly_then_lobby(self):
+        self.native.size = (3840, 2160)
+        for start in ('登记', '续订', '每周报酬'):
+            with self.subTest(start=start):
+                # 点击后原页还在两帧，不能连点。下一页仍要两帧一致，点击前再读一次。
+                calls = self.hotel_start([start]*6 + ['大厅']*3 + ['世界']*2)
+                self.assertEqual(self.sent, [(start, 'home_back', (1845, 61), 4), ('大厅', 'home_back', (1845, 61), 9)])
+                self.assertEqual((self.here, self.task.executor.next_frame.call_count, calls), ('世界', 11, 1))
+
+    def test_old_record_of_another_item_does_not_keep_the_hotel_page(self):
+        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'), 'mail': ('mail-2', MAIL, 'mail_all', '领取'),
+                 'hotel': ('hotel_reward', 'result', '双倍领取', '核对精力'),
+                 'hotel_perks': ('activate', '会员特权', '激活', '点亮'),
+                 'training': ('training_reward', 'single', 'training_confirm', '到账')}
+        for old, plan in plans.items():
+            left = old in ('estate', 'mail')
+            with self.subTest(old=old):
+                journal = self.journal.for_module(old)
+                token = journal.begin(ActionPlan(old, *plan))
+                calls = self.hotel_start(['登记']*6 + ['大厅']*3 + ['世界']*2)
+                self.assertEqual([page for page, *_ in self.sent], ['登记', '大厅'] if left else [])
+                self.assertEqual(calls, 1)
+                self.assertTrue(journal.has_pending())  # 退页不算核对，记录原样留着
+                journal.confirm(token, '测试')
+
+    def test_start_leaves_lobby_and_waits_for_change(self):
+        self.assertEqual(self.hotel_start(['大厅']*4 + ['世界']*2), 1)
+        self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
+        self.assertEqual(self.hotel_start(['大厅']), 0)
+        self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
+
+    def test_capture_error_before_hotel_click_defers_to_first_item(self):
+        self.assertEqual(self.hotel_start(['大厅']*3 + [OSError('取帧失败')]), 1)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+    def test_capture_error_after_hotel_click_stops_before_first_item(self):
+        self.assertEqual(self.hotel_start(['大厅']*4 + [OSError('取帧失败')]), 0)
+        self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertIn('取帧失败', self.task.log_warning.call_args.args[0])
+
+    def test_reader_error_after_escape_or_menu_arrow_stops_before_first_item(self):
+        from src.daily_flow.modules import pc_ui
+        read = pc_ui.read_pc
+
+        def broken(*args, **kwargs):
+            if len(self.sent) == len(keys):
+                raise ValueError('识别失败')
+            return read(*args, **kwargs)
+
+        self.leads.update(Esc='履迹', menu_back='菜单')
+        for screen, keys in (('履迹', ['Esc']), ('履迹', ['Esc', 'Esc']), ('成就入口', ['menu_back'])):
+            with self.subTest(keys=keys), patch.object(pc_ui, 'read_pc', broken):
+                self.sent, self.later.calls = [], 0
+                self.start_on(screen)
+                self.assertTrue(self.daily(self.later).round_stopped)
+                self.assertEqual((self.sent, self.later.calls), (keys, 0))
+                self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+                self.assertIn('识别失败', self.task.log_warning.call_args.args[0])
+
+    def test_stop_after_escape_keeps_original_reason(self):
+        from tests.test_daily_flow_estate import Exiting, Stopped
+        executor = self.task.executor
+
+        def capture():
+            if self.sent:
+                raise hard_stop(reason) if reason else error
+            return executor._frame()
+
+        executor.next_frame.side_effect = capture
+        for reason, error in (('按下 F10', None), ('用户接管', None), (None, Exiting()), (None, Stopped())):
+            with self.subTest(reason=reason, error=error):
+                self.sent = []
+                self.start_on('履迹')
+                run = DailyOrchestrator(self.task, [self.later], self.gateway, propagate_exceptions=(Exiting, Stopped))
+                if reason:
+                    self.assertTrue(run.run().round_stopped)
+                else:
+                    with self.assertRaises(type(error)) as caught:
+                        run.run()
+                    self.assertIs(caught.exception, error)
+                self.assertEqual(INTERRUPTIONS.hard_stop, reason)
+                self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
+
+    def test_start_never_clicks_settlement_unknown_or_changed_page(self):
+        for screen in ('结算', '未知', '续订无箭头'):
+            with self.subTest(screen=screen):
+                self.hotel_start([screen])
+                self.assertEqual(self.sent, [])
+                self.hotel_start(['续订']*3 + [screen])
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.hotel_start(['大厅']*4 + [screen]), 0)
+                self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
 
     def test_start_leaves_second_menu_and_defers_if_return_fails(self):
         self.start_on('成就入口')
@@ -273,6 +442,70 @@ class DailyReturnTests(Fixture):
         self.assertEqual(self.sent, ['mail_entry', 'Esc'])
         self.assertTrue(report.round_stopped)
         self.assertEqual(self.later.calls, 0)
+
+    def estate_start(self, screen):
+        from src.daily_flow.modules import estate, hotel_free
+        from src.estate import View
+        self.start_on(screen)
+        self.enterContext(patch.object(hotel_free, '_text', lambda *_: self.here))
+        self.enterContext(patch.object(estate, '_read_estate', lambda *_: (View(self.here), (), ())))
+
+    def test_estate_returns_through_city_to_menu(self):
+        self.estate_start('城市地产')
+        self.pages_after_esc(['城中动向', '未知'] + ['城中动向']*3, ['菜单']*2)
+        self.assertFalse(self.daily(self.later).round_stopped)
+        self.assertEqual((self.here, self.sent, self.later.calls), ('菜单', ['Esc', 'Esc'], 1))
+        self.assertEqual(self.esc_at, [4, 9])  # 过场打断连续两帧，按键前再复读一帧。
+
+    def test_start_on_city_returns_to_menu(self):
+        self.estate_start('城中动向')
+        self.pages_after_esc(['菜单']*2)
+        self.daily(self.later)
+        self.assertEqual((self.here, self.sent, self.later.calls), ('菜单', ['Esc'], 1))
+
+    def test_unknown_page_after_estate_stops_before_first_item(self):
+        self.estate_start('城市地产')
+        self.pages_after_esc(['未知'])
+        with patch('src.daily_flow.modules.go_home.LOADING', 1):
+            self.assertTrue(self.daily(self.later).round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
+
+    def test_estate_title_and_page_must_agree(self):
+        from src.daily_flow.modules.estate import EstateModule
+        self.estate_start('城中动向详情')
+        frame = self.task.executor._frame()
+        reads = []
+
+        def read(*_):
+            reads.append(self.here)
+            return '城市地产'
+
+        with patch.object(EstateModule, 'pending_exit_page', read):
+            self.assertIsNone(self.task.daily_start_page(frame))
+            self.here = '城中动向'
+            self.assertIsNone(self.task.daily_start_page(frame))
+            self.assertEqual(reads, ['城中动向'])
+
+    def test_start_leaves_pages_that_can_be_opened_again(self):
+        from src.daily_flow.modules import hotel_free
+        from src.daily_flow.modules.estate import EstateModule
+        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'),
+                 'detective': ('detective-1', 'pass_tasks', 'pass_tasks_claim', '领取')}
+        estate = lambda *_: self.here if self.here in ('城市地产', '城中动向') else ''
+        with patch.object(EstateModule, 'pending_exit_page', estate), patch.object(hotel_free, '_text', estate):
+            for old, plan in plans.items():
+                journal = self.journal.for_module(old)
+                token = journal.begin(ActionPlan(old, *plan))
+                original = journal.path.read_bytes()
+                for screen in ('城市地产', '城中动向', '侦探行令', '邮件'):  # 自己的页面也能退：退回去以后随时能再打开核对
+                    with self.subTest(old=old, screen=screen):
+                        self.sent, self.later.calls = [], 0
+                        self.start_on(screen)
+                        self.daily(self.later)
+                        self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
+                        self.assertEqual(journal.path.read_bytes(), original)
+                self.assertTrue(journal.has_pending())
+                journal.confirm(token, '测试')
 
     def test_start_does_not_exit_over_an_unclear_claim(self):
         self.start_on('邮件')

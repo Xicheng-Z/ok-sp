@@ -11,7 +11,6 @@ from src.resolution import source_size
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 REFRESH_TEXT = (615, 944, 802, 990)
-CAPACITY = {'white': 5, 'red': 2}
 MISREAD_NAMES = {
     '李生之冠': ('孪生之冠', '打出的传闻包含成对类型+50传闻'),
     '血薔之冠': ('血蔷之冠', '蔷薇花色传闻计分时+3可信度'),
@@ -178,7 +177,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
             if not matches_effect(name, effect):
                 continue
             if '手牌上限+1' in effect:
-                if not include_full and getattr(task, 'vine_hand_count', None) != 8:
+                if getattr(task, 'vine_hand_count', None) != 8:
                     continue
                 special = 'hand_limit'
             elif (name in ('节俭', '苦修', '穷途之冠', '最后一战')

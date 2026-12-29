@@ -232,23 +232,6 @@ def split_training_runs(targets, energy: int) -> tuple[tuple[str, int], ...]:
     return tuple((target, total + (1 if index < extra else 0)) for index, target in enumerate(targets))
 
 
-def round_robin_training_runs(targets, energy: int) -> tuple[str, ...]:
-    """把所有可支付场次按选择顺序轮流排给各副本，余数也在首轮依次分配。
-
-    例如精力95、选择[英雄的道路, 护卫的刚韧] → A,B,A；
-    不是先让A连续打两场再换B。
-    """
-    allocations = split_training_runs(targets, energy)
-    remaining = [count for _target, count in allocations]
-    schedule = []
-    while any(remaining):
-        for index, (target, _count) in enumerate(allocations):
-            if remaining[index]:
-                schedule.append(target)
-                remaining[index] -= 1
-    return tuple(schedule)
-
-
 def grouped_training_runs(targets, energy: int) -> tuple[str, ...]:
     """把每份「单倍等效次数」按 2 次并 1 次双倍折算后的实际场次分组。
 
@@ -431,14 +414,6 @@ def execution_reason_for_training(config) -> str | None:
     if config.get(TRAIN_MODE_KEY) in (MODE_COUNT, MODE_ALL):
         return None  # 两种模式都已接入一键日常：次数消耗逐副本按预算执行；全部消耗按实读精力轮转扣费。
     return '未知的历练消耗方式。'
-
-
-def _legacy_count_energy(budget: int, rate: str) -> int:
-    """旧官方 RunPolicy 的一键日常折算：预算 0 只打一场；否则按倍率能付的整场数。"""
-    fee = 60 if rate == DOUBLE else 30
-    if not budget:
-        return fee
-    return (budget // fee) * fee
 
 
 def migrate_training(raw, config) -> list[str]:

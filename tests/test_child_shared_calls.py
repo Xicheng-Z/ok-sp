@@ -24,7 +24,7 @@ NAMED = {'src/daily_flow/estate_runner.py': {'driver': 'estate_input'}}
 # (文件, 方法): 为什么子会话驱动可以没有，或参数可以不同。补上以后要从这里删掉。
 EXEMPT = {
     ('src/daily_flow/modules/street_hunt.py', 'view_turn'): '自动刷狼人和自动采集不支持子会话，任务一开始就拒绝',
-    ('src/daily_flow/modules/bounty.py', '_check_binding'): '只在等窗口恢复时用；子会话失焦直接停止，不会等',
+    ('src/daily_flow/page_run.py', '_check_binding'): '只在等窗口恢复时用；子会话失焦直接停止，不会等',
     ('src/gacha/importer.py', '_check_binding'): '同上',
     ('src/daily_flow/modules/combat.py', '_wait_keys_clear'): '已知缺口：自动轴按着普攻再按别的键时才用，子会话里会报错停止',
 }
@@ -340,6 +340,24 @@ class SharedFlowTests(ChildCase):
         order = [cmd for cmd, _ in agent.sent[first_down:] if cmd != 'move']
         self.assertIn('move_relative', order[1:-1])
         self.assertEqual((order[0], order[-1], agent.keys()), ('key_down', 'key_up', [('key_down', 'w'), ('key_up', 'w')]))
+
+    def test_page_run_child_focus_loss_stops_without_window_retry(self):
+        from src.daily_flow.modules.go_home import HomeRun
+
+        agent, driver = self.make(Agent())
+        waits = []
+        task = NS(sleep=waits.append, info_set=lambda *item: None, paused=False,
+                  executor=NS(check_enabled=lambda check_pause=True: None,
+                              method=NS(hwnd_window=driver.hwnd_window)))
+        run = HomeRun(task, driver, NS(assert_valid=nothing), NS(), leave=False)
+        agent.state['foreground'] = False
+        with self.assertRaisesRegex(RuntimeError, '安全停止.*失焦|不在前台'):
+            run.fresh()
+        self.assertEqual(run.reading.count, 0)
+        self.assertEqual(waits, [])
+        self.assertEqual(agent.keys(), [])
+        self.assertEqual(agent.turned(), [])
+        self.assertFalse(hasattr(driver, '_check_binding'))
 
     def test_open_board_turns_walks_and_presses_f(self):
         from src.daily_flow.modules import bounty

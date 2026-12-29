@@ -136,7 +136,7 @@ class DailyBudgetRunTests(TestCase):
         self.assertTrue(issubclass(limit, tr.TrainingSkip))
         for error, expected in ((limit('入场前核实余额 60，扣除本场 30 后低于预留 45，未进入'), True),
                                 (tr.TrainingSkip('精力读数和上场扣减不符（应剩 210），不继续挑战'), False),
-                                (tr.TrainingSkip('入场前未确认精力与授权，未进入'), False)):
+                                (tr.TrainingSkip('没读到当前精力，未进入'), False)):
             with self.subTest(error=str(error)):
                 game = Game(None, 240)
                 original = game.execute

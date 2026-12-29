@@ -23,7 +23,7 @@ class TapTests(unittest.TestCase):
         self.task.enabled, self.task.start_time = True, 100.
         self.executor = game.executor
         self.executor.current_task = self.task
-        self.executor.onetime_tasks = [self.task]
+        self.executor.onetime_tasks, self.executor.onetime_task_queue = [self.task], []
         self.executor.paused = False
         self.keys = set()
         self.hotkeys = overlay_keys.Hotkeys(lambda: None, lambda: False)
@@ -50,6 +50,14 @@ class TapTests(unittest.TestCase):
         self.poll(overlay_keys.F10)
         self.poll(overlay_keys.F10)
         self.poll()
+
+    def test_released_f10_stops_the_next_key_check(self):
+        from src.daily_flow.key_runtime import check_key_runtime
+        self.tap()
+        self.keys.clear()
+        with self.assertRaisesRegex(RuntimeError, f'^{STOP}$'):
+            check_key_runtime(self.task)
+        self.assertEqual(INTERRUPTIONS.hard_stop, STOP)
 
     def test_vine_tap_between_checks_stops_before_next_card(self):
         game = self.game
@@ -118,13 +126,28 @@ class TapTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, STOP):
             self.game.native.check()
 
-    def test_window_and_binding_consume_once(self):
+    def test_every_check_stops_until_the_next_run(self):
+        """停止的错误可能被中间某一步接住，这一轮之后的每次检查都还要停。"""
         self.tap()
-        with self.assertRaisesRegex(RuntimeError, STOP):
-            live.window_ready()
-        self.game.native.check()
+        for _ in range(2):
+            for check in (live.window_ready, self.game.native.check):
+                with self.assertRaisesRegex(RuntimeError, STOP):
+                    check()
         self.task.start_time += 1
         self.assertIsNone(live.window_ready())
+        self.game.native.check()
+
+    def test_queued_tasks_are_cancelled_too(self):
+        ended = []
+        for name in ('刷狼人', '悬赏'):
+            queued = NS(enabled=True, name=name)
+            queued.disable = lambda queued=queued: (ended.append(queued.name), self.executor.onetime_task_queue.remove(queued))
+            self.executor.onetime_task_queue.append(queued)
+        self.poll(overlay_keys.F10, 17)     # Ctrl+F10 是别的软件的
+        self.poll()
+        self.assertEqual(ended, [])
+        self.tap()
+        self.assertEqual(ended, ['刷狼人', '悬赏'])
 
     def test_a_tap_with_ctrl_alt_or_win_belongs_to_other_programs(self):
         for key in (17, 18, 91, 92):
@@ -150,10 +173,11 @@ class TapTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, STOP):
                 check()
 
-    def test_check_while_held_also_consumes_the_tap(self):
+    def test_released_after_a_check_while_held_still_stops(self):
         self.poll(overlay_keys.F10)
-        with self.assertRaisesRegex(RuntimeError, STOP):
-            self.game.native.check()
-        self.poll(overlay_keys.F10)
-        self.poll()
+        for held in (True, False):
+            with self.subTest(held=held), self.assertRaisesRegex(RuntimeError, STOP):
+                self.game.native.check()
+            self.poll()
+        self.task.start_time += 1
         self.assertIsNone(live.window_ready())

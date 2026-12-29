@@ -21,7 +21,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow import click_policy
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
-from src.daily_flow.player_input import take_f10
+from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
@@ -278,8 +278,8 @@ def refresh_binding(capture):
 
 def _check_f10():
     from ok import og
-    tapped = take_f10(getattr(getattr(og, 'executor', None), 'current_task', None))     # 按着时也取走，只停一次
-    if tapped or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    if stopped_by_f10(task) or win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
         raise hard_stop('按下 F10，停止本次前台操作')
 
 
@@ -929,7 +929,7 @@ class LiveInput(PynputInteraction):
 
     def goal_scroll(self, guard, ticks, still_list):
         """历练页「培养目标」列表。每格检查页面和光标，调用方重读列表，本操作不点选。"""
-        if type(ticks) is not int or not 1 <= ticks <= 3 or not callable(still_list):
+        if type(ticks) is not int or not 1 <= ticks <= 16 or not callable(still_list):
             raise RuntimeError('培养目标滚动范围或列表复核无效')
         return self._scroll_once((900,650), guard, ticks=ticks, still_list=still_list)
 

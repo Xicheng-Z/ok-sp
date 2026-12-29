@@ -43,7 +43,9 @@ class PerkTests(RunCase):
         self.frames = 0
         for module in (hotel_entry, hotel_free, perks):
             self.enterContext(patch.object(module, '_text', self.text))
-        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', lambda boss: NS(step=lambda *a: {'page': ''})))
+        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', lambda boss: NS(clock=False, step=lambda *a: {'page': ''})))
+        self.home = self.enterContext(patch.object(hotel.go_home.HomeRun, 'run'))
+        self.mode_check = self.enterContext(patch.object(hotel.battle_mode, 'ensure_simple'))
         self.enterContext(patch.object(hotel.hotel_roster, 'roster_action', lambda *a, **kw: None))
         self.enterContext(patch.object(hotel, 'CharacterRecognizer', lambda: None))
         self.enterContext(patch.object(hotel.hotel_special, 'summary_exit',
@@ -170,9 +172,27 @@ class PerkTests(RunCase):
 
     def test_single_and_next_round(self):
         self.play(2)
+        self.home.assert_called_once()
+        self.mode_check.assert_called_once()
         self.assertEqual(self.actions, [perks.ENTRY, perks.CENTER, perks.ACTIVATE, perks.CLOSE, LEVEL, EXIT]*2)
         self.assertIn('会员特权：点了逾期清算（暴击伤害提升10%），还剩 45 个印章', self.task.logs)
         self.assertEqual(list_pending_records(self.journal), [])
+
+    def test_one_old_picture_after_checkout_does_not_cancel_next_round(self):
+        outside = []
+
+        def capture(time_out=6):
+            frame = self.read()
+            if self.actions == [LEVEL, EXIT]:
+                outside.append(self.frames)
+            self.task.executor._last_frame_time = self.frames - 1 if outside == [self.frames] else self.frames
+            return frame
+
+        self.dot = False
+        self.task.next_frame = self.task.executor.next_frame = capture
+        self.play(2)
+        self.assertGreaterEqual(len(outside), 3)
+        self.assertEqual(self.actions.count(EXIT), 2)
 
     def test_between_rounds_back_from_empty_registration(self):
         self.mode, self.dot = '退到登记页', False

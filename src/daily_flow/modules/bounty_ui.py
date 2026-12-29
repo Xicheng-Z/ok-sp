@@ -16,6 +16,7 @@ BIG = (966, 450)                            # 缉录页正中的悬赏目标
 CASE_BUTTON = (163, 946)                    # 告示板左下角的「悬赏缉录」
 POSTERS = ((537, 500), (945, 500), (1397, 500))
 GROUND = (960, 540)                         # 大世界里按左键宣战时光标放的位置
+ADVANCE = (960, 1004)                       # 沿用旅馆事件的对白推进位置
 # 文字区域
 MENU_AREA = (275, 455, 1650, 625)
 TITLE_AREA = (100, 40, 270, 90)
@@ -184,6 +185,36 @@ def same(name, other):
 def prompt(frame, task, name):
     """走到跟前时 F 键旁边的字：告示板是「万事公契栏」，人物是「对话」。"""
     return find(frame, task, KEY_AREA, name)
+
+
+def talk_rows(frame, task):
+    """大世界互动列表里的「对话」和当前选中行。只读到一行也可能漏了别的选项。"""
+    from src.daily_flow.modules.gift_ui import OPTIONS_AREA, row_selected
+    rows = read(frame, task, OPTIONS_AREA)
+    talk = [point for text, point in rows if text == TALK]
+    if len(talk) != 1:
+        return None, None
+    selected = [point for _, point in rows if row_selected(frame, point[1])]
+    return talk[0], selected[0] if len(selected) == 1 else None
+
+
+def speaking(frame, task, name):
+    """在已有的对白区域同时读到目标名字和台词。"""
+    return (named(read(frame, task, (565, 816, 840, 868))) == name
+            and bool(named(read(frame, task, (570, 864, 1390, 990)))))
+
+
+def talk_blocked(frame, task, key=None):
+    """普通对白里看到商店、消费提示、确认按钮或看不清 F 右边的选项，都不操作。"""
+    options = read(frame, task, (1000, 360, 1840, 880))
+    if key and not any(x > key[0] and abs(y-key[1]) <= 22 and re.search(r'[\u4e00-\u9fff\d]', text)
+                       for text, (x, y) in options):
+        return True
+    words = [text for area in (TITLE_AREA, PROMPT_AREA, CONFIRM_AREA) for text, _ in read(frame, task, area)]
+    words.extend(text for text, _ in options)
+    if '确认' in words or '确定' in words:
+        return True
+    return bool(re.search('商店|商铺|商品|买|出售|支付|扣除|花费|消耗|兑换|充值|赠送礼物', ''.join(words)))
 
 
 def board_label(frame, task):

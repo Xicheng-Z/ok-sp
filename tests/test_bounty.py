@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 try:
     import cv2
     import numpy as np
-    from src.daily_flow import stop_outcome, turn_rate
+    from src.daily_flow import page_run, stop_outcome, turn_rate
     from src.daily_flow.failure import Kind, known_cause
     from src.daily_flow.modules import bounty, bounty_ui as ui
     from src.daily_flow.modules.marker_walk import ARRIVED
@@ -136,6 +136,36 @@ class ReadingTests(unittest.TestCase):
         self.words = [('继续观察', 1417, 989), ('结束观察', 1726, 988)]
         self.assertEqual(ui.clues(self.frame, self.task), ui.FINISH)
 
+    def test_unreadable_selected_row_is_not_the_only_readable_row(self):
+        self.words = [('对话', 1088, 563)]
+        self.frame[[595, 650], 1030:1250] = (90, 160, 210)  # 金线在下一行
+        self.assertEqual(ui.talk_rows(self.frame, self.task), ((1088, 563), None))
+        self.words.append(('商店', 1088, 625))
+        self.assertEqual(ui.talk_rows(self.frame, self.task), ((1088, 563), (1088, 625)))
+
+    def test_plain_talk_needs_the_target_and_a_line_and_rejects_trade(self):
+        name = '“蚌之家”工作人员'
+        self.words = [(name, 697, 844)]
+        self.assertFalse(ui.speaking(self.frame, self.task, name))
+        self.words.append(('您找我吗？', 790, 908))
+        self.assertTrue(ui.speaking(self.frame, self.task, name))
+        self.assertFalse(ui.speaking(self.frame, self.task, '其他人'))
+        self.assertFalse(ui.talk_blocked(self.frame, self.task))
+        for word in [('商店', 180, 64), ('购买', 1500, 580), ('确认', 1130, 640), ('是否花费', 900, 520)]:
+            with self.subTest(word=word):
+                self.words.append(word)
+                self.assertTrue(ui.talk_blocked(self.frame, self.task))
+                self.words.pop()
+
+    def test_choice_needs_readable_words_beside_f(self):
+        key = (1100, 565)
+        self.words = [('问线索', 1430, 640)]
+        self.assertTrue(ui.talk_blocked(self.frame, self.task, key))
+        for text in ('昨晚 9 点', '1000', '我确定你在撒谎', '请确认昨晚的行踪', '确认', '确定', '支付1000'):
+            with self.subTest(text=text):
+                self.words = [(text, 1430, 565)]
+                self.assertEqual(ui.talk_blocked(self.frame, self.task, key), text in ('确认', '确定', '支付1000'))
+
     def test_clue_icons_are_found_on_any_clothes(self):
         def icon(frame, x, y, cloth):   # 白色眼眶，里面透出衣服，中间一颗横的菱形
             t = np.linspace(-1, 1, 65)
@@ -201,6 +231,10 @@ class Game:
         self.panel, self.map, self.steps, self.log, self.fights = None, None, 0, [], 0
         self.rounds, self.dealt, self.lag = 1, 0., .05
         self.lines, self.view = [], 0
+        self.dialogues = []         # 每次从大世界开口后看到的页面和对白
+        self.rows = [('对话', (1088, 563))]
+        self.selected = lambda: 563
+        self.choice = '问线索'
         self.clues = [1, 3, 3]      # 三条线索各在镜头往下移几次后才看得到
         self.left = []
         self.fierce = False         # 目标会自己扑上来，走近就开打
@@ -211,7 +245,7 @@ class Game:
         self.poster = lambda name: name     # 点开的海报上把名字读成了什么
         self.eyed = self.gap = 0.   # 上次看 F10 的时刻，两次之间最长隔了几秒
         self.closer = False         # 人比最近的思维图钉离目标还近
-        self.below = 'board'        # 关掉悬赏令后露出告示板还是地图
+        self.below = 'board'        # 关掉悬赏令后露出的页面
         self.rated = 0              # 站着核对过几次转角，走一段路用掉
 
     # ---- 画面 ----
@@ -316,6 +350,16 @@ class Game:
 
     def on_revive(self, _): self.page = 'world'
     def on_skip(self, _): self.speak('skip')
+    def on_advance(self, point):
+        assert point == (960, 1004)
+        self.speak('plain')
+
+    def nudge(self, units, guard):
+        guard()
+        assert 0 < abs(units) <= 5
+        self.log.append('move')
+        if self.line('hidden'):
+            self.lines[0] = 'skip'
     def on_finish(self, _): self.page = 'result'
 
     def on_clue(self, point):
@@ -334,13 +378,13 @@ class Game:
         if self.page == 'watch':
             self.view = max(0, min(6, self.view + {'s': 1, 'w': -1}[keys[0]]))
         elif self.page == 'talk':
-            self.speak('option')
+            self.speak('choice' if self.line('choice') else 'option')
         elif keys == ('w',):
             self.steps += 1
         elif keys == ('f',) and self.near == 'board':
             self.page, self.dealt = 'board', self.now + 1.5
         elif keys == ('f',):
-            self.page, self.lines = 'talk', ['option', 'skip', 'confirm']
+            self.page, self.lines = self.dialogues.pop(0) if self.dialogues else ('talk', ['option', 'skip', 'confirm'])
 
     def esc(self, guard):
         guard()
@@ -376,6 +420,13 @@ class Game:
 
     def readers(self):
         on = lambda *pages: self.page in pages
+
+        def read(frame, task, area):
+            if on('world'):
+                return self.rows if self.at('talk', 'watch') else []
+            assert not self.line('option') and not self.line('skip'), '有跳过时不用读选项'
+            return [(self.choice, (1430, 565))] if self.line('choice') else []
+
         return {
             'title': lambda f, t: place if (place := self.place()) in (ui.CASE, ui.BOARD) else None,
             'menu_entry': lambda f, t: (448, 470) if on('second') else None,
@@ -391,21 +442,25 @@ class Game:
             'slots': lambda f, t: self.slots() if on('board') else (),
             'accept': lambda f, t: (1097, 714) if on('poster') else None,
             'offer': lambda f, t: (self.poster(self.board[self.panel].name), (1097, 714)) if on('poster') else None,
-            'prompt': lambda f, t, name: (1088, 563) if (
-                on('world') and self.near == 'board' and self.steps >= 2 if name == ui.BOARD else self.at('talk', 'watch')) else None,
+            'prompt': lambda f, t, name: (1088, 563) if on('world') and self.near == 'board' and self.steps >= 2 else None,
             'board_label': lambda f, t: None,
             'challenge': lambda f, t: self.at('fight'),
             'remaining': lambda f, t: 1 if on('fight') else None,
             'outcome': lambda f, t: ((ui.BEATEN if self.beaten else ui.CAUGHT if self.near == 'big' else
                                       ui.FOUND if self.kind(self.near) == 'fight' else ui.SOLVED), (960, 985)) if on('result') else None,
             'clues': lambda f, t: (f'{len(self.clues)-len(self.left)}/{len(self.clues)}' if self.left else ui.FINISH) if on('watch') else None,
+            'speaking': lambda f, t, name: self.page == 'talk' and name == '前置0',
+            'read': read,
             'eyes': lambda f: [(i, 500) for i in self.left if self.clues[i] == self.view] if on('watch') else [],
         }
 
     def talking(self):
-        """剧情里的三种按钮。"""
-        return {'skip_button': lambda f: (.9, (1842, 77)) if self.page == 'talk' else (.3, None),
-                'option_key': lambda f: (.9 if self.line('option') else .3, None),
+        """剧情里的按钮。商店和其他页面也可能看到 F。"""
+        return {'skip_button': lambda f: (.9, (1842, 77)) if self.page == 'talk' and self.lines[0] in (
+                    'option', 'skip', 'confirm') else (.3, None),
+                'option_key': lambda f: (.9, (1100, 565)) if self.page in ('shop', 'unknown') or (
+                    self.page == 'talk' and self.lines[0] in ('option', 'choice')) else (.3, None),
+                'in_control': lambda f: self.page == 'world',
                 'summary_skip': lambda f, t: (1254, 845) if self.line('confirm') else None}
 
 
@@ -417,7 +472,8 @@ class FlowTests(unittest.TestCase):
         self.info = {}
         task = NS(config=config, sleep=sleep, info_set=self.info.__setitem__, check_exit_policy=lambda: None,
                   executor=NS(feature_set=None))
-        native = NS(click_client=game.click, activity_keys=game.keys, send_reward_esc=game.esc,
+        native = NS(click_client=game.click, activity_keys=game.keys, send_reward_esc=game.esc, view_turn=game.nudge,
+                    option_scroll=lambda guard: game.log.append('scroll'),
                     hotel_turn_step=lambda step, guard: None, _check_binding=game.f10)
 
         def frame(run):
@@ -427,9 +483,11 @@ class FlowTests(unittest.TestCase):
         task.main_page = lambda *_: game.place() if game.page in ('world', 'menu') else None
         task.in_world = lambda *_: game.page == 'world'
         stubs = [(bounty, dict(monotonic=lambda: game.now, walk_to=game.walk, Eyes=Mock(), run_combat=game.combat)),
+                 (page_run, dict(monotonic=lambda: game.now)),
                  (bounty.BountyRun, dict(frame=frame, guard=lambda run: game.check())), (ui, game.readers()), (bounty.story, game.talking()),
                  (turn_rate, dict(TURN=turn_rate.TurnRate(), ready=game.rate))]
         with ExitStack() as patches:
+            patches.enter_context(patch('src.daily_flow.modules.gift_ui.row_selected', lambda f, y: y == game.selected()))
             for owner, names in stubs:
                 for name, stub in names.items():
                     patches.enter_context(patch.object(owner, name, stub))
@@ -488,6 +546,129 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(game.log, ['bounty_board', 'bounty_back', 'bounty_poster', 'bounty_accept', 'bounty_case'])
         self.assertEqual(game.board[1].name, '银刃')
 
+    def test_go_to_board_again_after_closing_a_poster(self):
+        for page, path in (('case', []), ('world', ['esc', 'bounty_next', 'bounty_case']),
+                           ('menu', ['bounty_next', 'bounty_case']), ('second', ['bounty_case'])):
+            with self.subTest(page):
+                game = Game(['哈曼特', '银刃'])
+                game.page, game.below = 'case', page
+
+                def board(point):
+                    if game.log.count('bounty_board') == 1:
+                        game.on_poster(ui.POSTERS[1])
+                    else:
+                        Game.on_board(game, point)
+
+                game.on_board = board
+                self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+                self.assertEqual(game.log, ['bounty_board', 'bounty_back', *path, 'bounty_board', 'bounty_travel',
+                                            'w', 'w', 'f', 'bounty_poster', 'bounty_accept', 'bounty_case'])
+
+    def test_board_attempts_include_a_lost_click_and_stop_on_the_last_page(self):
+        for page, title in (('case', ui.CASE), ('world', '大世界'), ('menu', '主菜单'), ('second', bounty.SECOND)):
+            with self.subTest(page):
+                game = Game(['哈曼特'], lost={'bounty_board'})
+                game.page, game.below = 'case', page
+                game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+                with self.assertRaisesRegex(RuntimeError, f'3 次.*停在{title}，请手动') as caught:
+                    self.play(game, bounty.BountyRun.take)
+                cause = known_cause(str(caught.exception))
+                self.assertEqual(cause.kind, Kind.STOPPED)
+                self.assertIn(title, cause.reason)
+                self.assertIn('在万事公契栏接一个悬赏', cause.action)
+                self.assertEqual((game.log.count('bounty_board'), game.log.count('bounty_back')), (3, 2))
+                self.assertEqual((game.log[-1], game.page), ('bounty_back', page))
+                self.assertNotIn('bounty_accept', game.log)
+
+    def test_board_button_that_never_responds_is_clicked_only_three_times(self):
+        game = Game()
+        game.page = 'case'
+        game.on_board = lambda _: None
+        with self.assertRaisesRegex(RuntimeError, '3 次.*停在悬赏缉录，请手动'):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'] * 3)
+
+    def test_each_attempt_uses_the_latest_button_on_the_empty_case(self):
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'case'
+        points = [(961, 569), (963, 571), (960, 570)]
+        readers = game.readers()
+        game.readers = lambda: dict(readers, vacant=lambda f, t: points[game.log.count('bounty_board')])
+
+        def board(point):
+            attempt = game.log.count('bounty_board')
+            self.assertEqual(point, points[attempt-1])
+            if attempt == 2:  # 第一次没反应，第二次弹出悬赏令，第三次才到告示板
+                game.on_poster(ui.POSTERS[0])
+            elif attempt == 3:
+                game.page = 'board'
+
+        game.on_board = board
+        self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:4], ['bounty_board', 'bounty_board', 'bounty_back', 'bounty_board'])
+
+    def test_board_button_alone_on_an_unknown_page_is_not_clicked_again(self):
+        game = Game()
+        game.page = 'case'
+        game.on_board = lambda _: setattr(game, 'page', 'login')
+        readers = game.readers()
+        game.readers = lambda: dict(readers, vacant=lambda f, t: (961, 569))
+        with self.assertRaises(RuntimeError):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'])
+
+    def test_loading_on_the_way_to_the_board(self):
+        """读完盘还停在缉录就不再点；关掉悬赏令、读完盘退回缉录，可以重新前往。"""
+        def load(game):
+            game.loaded = game.now + 5
+            return patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
+
+        game = Game(['哈曼特'])
+        game.page = 'case'
+        game.on_board = lambda _: setattr(game, 'loaded', game.now + 5)
+        with load(game), self.assertRaisesRegex(RuntimeError, '地图上没有'):
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(game.log, ['bounty_board'])
+
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'case'
+        close = game.on_back
+
+        def board(_):
+            game.on_poster(ui.POSTERS[0]) if game.log.count('bounty_board') < 3 else setattr(game, 'page', 'board')
+
+        def back(point):
+            close(point)
+            game.loaded = game.now + 5
+        game.on_board, game.on_back = board, back
+        with load(game):
+            self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:5], ['bounty_board', 'bounty_back', 'bounty_board', 'bounty_back', 'bounty_board'])
+
+    def test_a_lost_close_is_retried_before_using_the_map_behind_the_poster(self):
+        game = Game(['哈曼特'], lost={'bounty_back'})
+        game.page, game.below = 'case', 'map'
+        game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+        readers = game.readers()
+
+        def button(frame, task, name):
+            if game.page == 'poster' and name == ui.TRAVEL:
+                return (1621, 988)
+            return readers['button'](frame, task, name)
+
+        game.readers = lambda: dict(readers, button=button)
+        self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+        self.assertEqual(game.log[:4], ['bounty_board', 'bounty_back', 'bounty_back', 'bounty_travel'])
+
+    def test_unknown_page_after_closing_gets_no_more_clicks(self):
+        game = Game(['哈曼特'])
+        game.page, game.below = 'case', 'login'
+        game.on_board = lambda _: game.on_poster(ui.POSTERS[0])
+        with self.assertRaisesRegex(RuntimeError, '悬赏令.*请手动') as caught:
+            self.play(game, bounty.BountyRun.take)
+        self.assertEqual(known_cause(str(caught.exception)).kind, Kind.UNRECOGNIZED)
+        self.assertEqual(game.log, ['bounty_board', 'bounty_back'])
+
     def test_a_poster_over_the_map_is_closed_and_the_trip_goes_on(self):
         for start in ('case', 'poster'):
             with self.subTest(start=start):
@@ -526,6 +707,16 @@ class FlowTests(unittest.TestCase):
         self.play(game, bounty.BountyRun.leave)
         self.assertEqual(game.log, ['bounty_back', 'esc'])
         self.assertEqual(game.page, 'world')
+
+    def test_leaving_a_poster_does_not_start_a_new_board_trip(self):
+        for page, escapes in (('case', 2), ('second', 1), ('menu', 0), ('world', 0)):
+            with self.subTest(page):
+                game = Game(['哈曼特'])
+                game.on_poster(ui.POSTERS[0])
+                game.below = page
+                self.play(game, bounty.BountyRun.leave)
+                self.assertEqual(game.log, ['bounty_back'] + ['esc'] * escapes)
+                self.assertIn(game.page, ('world', 'menu'))
 
     def test_goes_back_to_the_world_before_the_settings_check(self):
         for page in ('panel', 'case', 'board', 'second'):
@@ -753,6 +944,159 @@ class FlowTests(unittest.TestCase):
         self.assertIn('完成 1 个悬赏', self.play(game, **{bounty.LIMIT: 1}))
         self.assertEqual((game.fights, game.log.count('f')), (1, 2))  # 开口一次，选项一次
 
+    def ask(self, game):
+        game.near = 0
+        return self.play(game, lambda run: run.ask(ui.Panel('前置0', True, False)))
+
+    def test_talk_only_when_selected_in_the_interaction_list(self):
+        for selected, scrolls in [(563, 0), (625, 4), (None, 0)]:
+            with self.subTest(selected=selected):
+                game = Game(held=case('狼来了', 'talk'))
+                game.rows.append(('商店', (1088, 625)))
+                game.selected = lambda: selected
+                game.dialogues = [('result', [])]
+                if selected == 563:
+                    self.assertEqual(self.ask(game), ui.SOLVED)
+                    self.assertEqual(game.log, ['f', 'bounty_settled'])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, '没能选中「对话」') as caught:
+                        self.ask(game)
+                    self.assertEqual(known_cause(str(caught.exception)).kind, Kind.TIMEOUT)
+                    self.assertEqual(game.log, ['scroll']*scrolls)
+
+    def test_scroll_to_talk_and_check_the_new_selection_before_f(self):
+        game = Game(held=case('狼来了', 'talk'))
+        game.rows = [('商店', (1088, 563)), ('对话', (1088, 625))]
+        game.selected = lambda: 625 if game.log else 563
+        game.dialogues = [('result', [])]
+        self.assertEqual(self.ask(game), ui.SOLVED)
+        self.assertEqual(game.log, ['scroll', 'f', 'bounty_settled'])
+
+    def test_story_option_then_skip_and_clues(self):
+        for text in ('我确定你在撒谎', '昨晚 9 点你在哪'):
+            with self.subTest(text=text):
+                game = Game(held=case('狼来了', 'watch'))
+                game.choice, game.clues = text, [0]
+                self.assertEqual(self.ask(game), ui.SOLVED)
+                self.assertEqual(game.log, ['f', 'f', 'bounty_skip', 'bounty_confirm', 'bounty_clue',
+                                            'bounty_finish', 'bounty_settled'])
+
+    def test_plain_talk_with_a_time_of_day(self):
+        game = Game(held=case('狼来了', 'talk'))
+        game.page, game.lines, game.choice = 'talk', ['choice'], '昨晚 9 点'
+        self.assertEqual(self.ask(game), ui.SOLVED)
+        self.assertEqual(game.log, ['f', 'bounty_settled'])
+
+    def test_talk_actions_follow_the_visible_page(self):
+        for lines, expected in [
+            (['option', 'skip', 'confirm'], ['f', 'bounty_skip', 'bounty_confirm']),
+            (['choice', 'skip'], ['f', 'bounty_skip']),
+            (['plain', 'plain', 'choice'], ['move', 'bounty_advance', 'bounty_advance', 'f']),
+            (['hidden', 'confirm'], ['move', 'bounty_skip', 'bounty_confirm']),
+            (['confirm'], ['bounty_confirm']),
+        ]:
+            with self.subTest(lines=lines):
+                game = Game(held=case('狼来了', 'talk'))
+                game.dialogues = [('talk', lines.copy())]
+                self.assertEqual(self.ask(game), ui.SOLVED)
+                self.assertEqual(game.log, ['f', *expected, 'bounty_settled'])
+
+    def test_a_long_load_does_not_use_up_the_talk(self):
+        """开口和跳过后各读一次盘，读多久都不算进问话的时限；读完看到「跳过」和确认照常往下走。"""
+        def load(game, seconds):
+            game.loaded, keys, skip = 0, game.keys, game.on_skip
+
+            def press(*args, **options):
+                keys(*args, **options)
+                game.loaded = game.now + seconds
+
+            def skipped(point):
+                skip(point)
+                game.loaded = game.now + seconds
+            game.keys, game.on_skip = press, skipped
+            return patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None)
+
+        for seconds in (5, 13, 50):
+            with self.subTest(seconds=seconds):
+                game = Game(held=case('狼来了', 'talk'))
+                game.dialogues = [('talk', ['skip', 'confirm'])]
+                with load(game, seconds):
+                    self.assertEqual(self.ask(game), ui.SOLVED)
+                self.assertEqual(game.log, ['f', 'bounty_skip', 'bounty_confirm', 'bounty_settled'])
+        # 两次加起来超过加载的上限，照样停下
+        game = Game(held=case('狼来了', 'talk'))
+        game.dialogues = [('talk', ['skip', 'confirm'])]
+        with load(game, 70), self.assertRaisesRegex(RuntimeError, '游戏加载超过'):
+            self.ask(game)
+        self.assertEqual(game.log, ['f', 'bounty_skip'])
+
+    def test_load_does_not_extend_a_talk_that_goes_nowhere(self):
+        """读完盘还是没有进展，扣掉读盘的时间，和平常一样停。"""
+        for seconds in (0, 13):
+            with self.subTest(seconds=seconds):
+                game = Game(held=case('狼来了', 'talk'))
+                game.page, game.lines, game.loaded = 'talk', ['plain'], seconds
+                game.speak = lambda how: None
+                with patch.object(page_run, 'loading_percent', lambda *_: '65%' if game.now < game.loaded else None):
+                    with self.assertRaisesRegex(RuntimeError, '对话一直没有结束'):
+                        self.ask(game)
+                self.assertAlmostEqual(game.now-seconds, bounty.TALK, delta=2)
+
+    def test_short_talk_already_at_clues_or_result(self):
+        for page, expected in [('watch', ['bounty_finish']), ('result', [])]:
+            with self.subTest(page=page):
+                game = Game(held=case('狼来了', 'watch'))
+                game.dialogues = [(page, [])]
+                self.assertEqual(self.ask(game), ui.SOLVED)
+                self.assertEqual(game.log, ['f', *expected, 'bounty_settled'])
+
+    def test_next_talk_prompt_back_in_the_world(self):
+        game = Game(held=case('狼来了', 'talk'))
+        game.dialogues = [('talk', ['option', 'skip', 'confirm']), ('result', [])]
+
+        def speak(how):
+            Game.speak(game, how)
+            if how == 'confirm':
+                game.page = 'world'
+        game.speak = speak
+        self.assertEqual(self.ask(game), ui.SOLVED)
+        self.assertEqual(game.log, ['f', 'f', 'bounty_skip', 'bounty_confirm', 'f', 'bounty_settled'])
+
+    def test_no_input_on_unrecognised_or_unsafe_pages(self):
+        for page in ('shop', 'purchase', 'unknown', 'talk'):
+            with self.subTest(page=page):
+                game = Game(held=case('狼来了', 'talk'))
+                game.page, game.lines, game.choice = page, ['choice'], '购买'
+                with self.assertRaisesRegex(RuntimeError, '没认出当前画面') as caught:
+                    self.ask(game)
+                self.assertEqual(game.log, [])
+                self.assertIn('没认出当前画面', self.info[bounty.PROGRESS])
+                self.assertEqual(known_cause(str(caught.exception)).kind, Kind.TIMEOUT)
+
+    def test_opening_f_is_bounded_and_the_last_page_is_reported(self):
+        for page, reason, presses in [('world', '「对话」提示还在', 4), ('away', '大世界', 1), ('shop', '没认出当前画面', 1)]:
+            with self.subTest(page=page):
+                game = Game(held=case('狼来了', 'talk'))
+                game.dialogues = [(page, [])]*5
+                if page == 'away':
+                    game.dialogues = [('world', [])]
+                    game.at = lambda *_: not game.log
+                with self.assertRaisesRegex(RuntimeError, reason) as caught:
+                    self.ask(game)
+                self.assertEqual(game.log, ['f']*presses)
+                self.assertIn(reason, self.info[bounty.PROGRESS])
+                self.assertIn(reason, known_cause(str(caught.exception)).reason)
+
+    def test_stuck_plain_talk_says_skip_was_missing(self):
+        game = Game(held=case('狼来了', 'talk'))
+        game.page, game.lines = 'talk', ['plain']
+        game.speak = lambda how: None
+        with self.assertRaisesRegex(RuntimeError, '对话里没看到「跳过」') as caught:
+            self.ask(game)
+        self.assertEqual(known_cause(str(caught.exception)).kind, Kind.PARTIAL)
+        self.assertIn('对话里没看到「跳过」', self.info[bounty.PROGRESS])
+        self.assertEqual(game.log.count('move'), 1)
+
     def test_an_unnamed_target_is_revealed_by_finding_clues(self):
         """告示板上写着三个问号的悬赏：问话、找齐三条线索、揭晓名字，再打前置和目标。"""
         for lost in ((), {'bounty_clue', 'bounty_skip', 'bounty_confirm', 'bounty_finish', 'bounty_settled', 'bounty_portrait'}):
@@ -836,7 +1180,7 @@ class ExitPolicyTests(unittest.TestCase):
         window = NS(hwnd=5)
         native = NS(check=Mock(), size=(1920, 1080), hwnd_window=window, target=5)
         task = NS(executor=NS(method=NS(hwnd_window=window)), info_set=Mock())
-        with patch.object(bounty, 'check_key_runtime'):
+        with patch.object(page_run, 'check_key_runtime'):
             run = bounty.BountyRun(task, native, NS(assert_valid=Mock()), NS(), None)
             run.guard()         # 红藤没有这一项
             native.check.assert_called_once_with()

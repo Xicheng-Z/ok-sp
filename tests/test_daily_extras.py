@@ -151,6 +151,18 @@ class ExtraTests(unittest.TestCase):
         self.assertTrue(extras.run(self.daily(), self.report, [STREET]))
         self.assertEqual((self.report.overall_status, self.report.notes), ('completed', []))
 
+    def test_stop_of_the_last_round_does_not_reach_a_round_with_only_these(self):
+        """日常项目一个没勾时不进逐项循环，上一轮留下的停止曾把追加任务全挡住，重启助手才好。"""
+        for reason in ('手动接管：按下 F10', '检测到手动操作键盘或鼠标'):
+            with self.subTest(reason):
+                self.setUp()
+                self.journal = self.journal_in_folder()
+                INTERRUPTIONS.hard_stop = reason
+                daily = self.daily()
+                self.start(daily)
+                self.assertTrue(extras.run(daily, self.report, [HOTEL, STREET]))
+                self.assertEqual(self.log, ['回大世界', HOTEL, '回大世界', STREET, '回大世界'])
+
     def test_only_the_vine_task_with_a_shop_record_of_a_past_game(self):
         """只勾红藤，上一局商店留了一笔：红藤照跑，开了新局那笔自己留档。用真的记录文件和整轮编排。"""
         from tests.test_pending_records import vine_record
@@ -438,6 +450,25 @@ class HomeTests(unittest.TestCase):
         roles = 'close', '红藤秘弈'
         self.assertEqual(self.run_home(RESULT, {RESULT: roles, roles: HOME}), ([(RESULT, (626, 988)), (roles, CORNER)], HOME))
 
+    def test_answers_the_question_of_the_coffee_shop(self):
+        """普通咖啡打完停在结算页：退出、点列表的叉号、答「是否退出咖啡工坊？」，后面的才能接着跑。"""
+        from src.daily_flow.modules import coffee_business, go_home
+        from src.daily_flow.modules.go_home import CAFE, CORNER, HOME, RESULT
+        levels = 'close', '咖啡工坊'
+        self.assertEqual(self.run_home(RESULT, {RESULT: levels, levels: CAFE, CAFE: HOME}),
+                         ([(RESULT, (626, 988)), (levels, CORNER), (CAFE, (626, 988))], HOME))
+        run = go_home.HomeRun.__new__(go_home.HomeRun)
+        run.leave, run.exit, run.task = True, None, NS(main_page=lambda *_: None)
+        ask = {'page': 'workshop_exit', 'click': (1131, 640), 'label': '退出咖啡工坊'}
+        for corner, step, want in ((None, ask, (CAFE, (1131, 640))), (None, {'page': 'transition'}, (None, None)),
+                                   ('close', ask, (None, None))):
+            with self.subTest(corner=corner, step=step['page']), \
+                 patch.object(go_home, '_button', return_value=corner), patch.object(go_home, 'leave_button', return_value=None), \
+                 patch.object(go_home, '_text', return_value=''), \
+                 patch.object(coffee_business, 'end_step', return_value=step) as read:
+                self.assertEqual((run.place(object()), run.exit), want)
+                self.assertEqual(read.called, corner is None)
+
     def test_settlement_before_between_and_after_extras(self):
         from src.daily_flow.modules import go_home
         from tests.test_daily_scopes import plan
@@ -504,6 +535,7 @@ class HomeTests(unittest.TestCase):
             run.task.main_page.return_value, run.leave = page, leave
             with self.subTest(page=page, corner=corner, title=title, leave=leave), \
                  patch.object(go_home, '_button', return_value=corner), patch.object(go_home, '_text', return_value=title), \
+                 patch('src.daily_flow.modules.coffee_business.end_step', return_value={}), \
                  patch.object(go_home, 'leave_button', return_value=button):
                 self.assertEqual(run.place(object()), want)
 

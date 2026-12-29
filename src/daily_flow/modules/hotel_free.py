@@ -4,7 +4,7 @@ import re
 import cv2
 import numpy as np
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
 from src.daily_flow.modules import gift_ui, hotel_entry
@@ -68,6 +68,16 @@ def can_close(frame, task, kind):
     if kind == WEEKLY:
         return _button(frame) == 'close' and _text(frame, task, (568, 311, 793, 377)) == '每周报酬'
     return _button(frame) == 'back' and _text(frame, task, HEADER) == '积分兑换'
+
+
+def back_page(frame, task):
+    """能从右上角退回的旅馆页面。登记和续订都只认返回箭头，保留原来的进度。"""
+    if _button(frame) == 'back':
+        return hotel_entry.page_level(frame, task)
+    if can_close(frame, task, WEEKLY):  # 弹窗后面也能读到大厅的字
+        return '每周报酬'
+    if is_lobby(frame, task):
+        return hotel_entry.HOTEL
 
 
 def page(frame, task, kind):
@@ -160,9 +170,9 @@ def collect(task, native, journal, read, guard):
             dots = lobby(frame, task)
             if dots is not None:
                 seen = True
-                if dots == previous:
+                if (dots, recoveries()) == previous:
                     return True
-            previous = dots
+            previous = dots, recoveries()
             return False
 
         frame = wait(stable)
@@ -195,8 +205,8 @@ def collect(task, native, journal, read, guard):
 
         def settled(frame):
             nonlocal last
-            before, last = last, target(frame)
-            return last is not None and last == before
+            before, last = last, (target(frame), recoveries())
+            return last[0] is not None and last == before
 
         # 金框一闪一闪，灭的时候有两秒多认不出来。
         frame = wait(settled, 6)

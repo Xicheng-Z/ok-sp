@@ -37,7 +37,12 @@ class HotelSpecialTests(TestCase):
     def test_shop_exit_excludes_dialog_and_ambiguous_price(self):
         crops = {special.ROOM_TITLE: ('补给商店',), special.SHOP_BUY: ('F','购买')}
         self.assertEqual(self.detect(crops), special.SHOP_PAGE)
-        self.assertNotEqual(self.detect({**crops, special.MODAL_TITLE:('购买确认',)}), special.SHOP_PAGE)
+        for shelf_text in (('售罄',), ('已售罄',), ('发烟硫',), ('售罄', '火海流淌'), ('A',)):
+            with self.subTest(shelf=shelf_text):
+                self.assertEqual(self.detect({**crops, special.MODAL_TITLE: shelf_text}), special.SHOP_PAGE)
+        for modal_text in (('购买确认',), ('系统提示',), ('未知弹窗',)):
+            with self.subTest(modal=modal_text):
+                self.assertEqual(self.detect({**crops, special.MODAL_TITLE: modal_text}), '商店有弹窗，未购买或退出')
         self.assertNotEqual(self.detect({**crops, special.SHOP_BUY:('购买','400')}), special.SHOP_PAGE)
         self.assertIn('60/120',self.detect({**crops, special.MODAL_TITLE:('住宿激励',)}))
 
@@ -80,6 +85,63 @@ class FreeSouvenirTests(TestCase):
         for x in (338, 654, 1237, 1560):
             self.frame[270:403, x:x+9] = 235
         self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+
+    def test_dimming_blue_keeps_the_green_limit_on_souvenir_paper(self):
+        self.frame[55:75, 130:143] = (231, 250, 255)
+        self.frame[530:630, 865:1065] = (200, 150, 200)
+        self.frame[:, :, 0] = self.frame[:, :, 0] * .85
+        self.assertIsNone(self.read())
+        self.frame[530:630, 865:1065] = (150, 200, 200)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+
+    def test_dimming_red_cannot_make_a_faint_souvenir_edge_pass(self):
+        self.select()
+        self.frame[55:75, 130:143] = (231, 250, 216)
+        self.frame[270:403, 338:347] = (170, 200, 190)
+        self.assertIsNone(self.read())
+
+    def test_dim_souvenir_needs_all_three_sheets(self):
+        self.frame[55:75, 130:143] = 245
+        self.frame = (self.frame * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('选择纪念品', special.SOUVENIR_CENTERS[0]))
+        self.frame[530:630, 865:1065] = 75
+        self.assertIsNone(self.read())
+
+    def test_dim_souvenir_still_needs_one_selected_slot(self):
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[:910] = (self.frame[:910] * .7).astype(np.uint8)
+        self.assertEqual(self.read(), ('确认纪念品', special.CHOICE_CONFIRM))
+        self.frame[270:403, 784:793] = 164
+        self.assertIsNone(self.read())
+
+    def test_dim_or_cool_gold_needs_the_key_picture_and_clear_cost(self):
+        import cv2
+        from src.daily_flow.key_vision import _f_key
+        self.select()
+        self.frame[55:75, 130:143] = 245
+        self.frame[960:1016,1580:1848] = (201, 228, 240)
+        cap = cv2.resize(_f_key(), None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+        h, w = cap.shape[:2]
+        self.frame[973:973+h,1675:1675+w] = cap
+        for scale in (.7, (1.08, 1., .92)):
+            with self.subTest(scale=scale):
+                frame = np.clip(self.frame * scale, 0, 255).astype(np.uint8)
+                self.assertTrue(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 100
+                if scale == .7:
+                    self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 155
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[920, 1700] = 0
+                frame[1008, 1610] = 35
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[1008, 1610] = frame[1008, 1611]
+                frame[972:1005, 1580:1670] = 224
+                self.assertFalse(special.gold_confirm(frame, self.task))
+                frame[972:1005, 1580:1670] = frame[972:1005, 1764:1765]
+                frame[976:1000,1679:1699] = 28
+                self.assertFalse(special.gold_confirm(frame, self.task))
 
     def select(self):
         for x in (338,654):

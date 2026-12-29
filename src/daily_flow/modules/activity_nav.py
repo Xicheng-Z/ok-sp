@@ -1,6 +1,7 @@
 """从大世界、主菜单或活动现场开始。每次只接受当前帧确认的下一步。"""
 from collections.abc import Mapping
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.loading import Loading, loading_percent
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud
@@ -85,18 +86,25 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                          align=('align', 'approach', 'ready'))
         align = route.Aligner()
     last, previous, moved = None, first, 0
+    loader = Loading(task, monotonic)
     start = monotonic()
     while True:
         # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。
         if previous and previous[0] == mode:
             task.sleep(.70)
             guard()
-        else:
+        elif loader.since is None:
             task.sleep(.07)
+        before = recoveries()
         frame = read_frame()
+        if before != recoveries():
+            previous = None
+        if loader.wait(loading_percent(frame, task)):
+            previous = None
+            continue
         current = observe(mode, frame, task, matcher(frame),
                           local_only=last in (mode, 'travel', 'approach', 'align', 'interact'))
-        if monotonic()-start >= (35 if last == 'travel' else 14):
+        if loader.now()-start >= (35 if last == 'travel' else 14):
             name = LABELS[last] if last else '活动入口'
             return f'{name}后未确认下一步，已停止导航'
         if not current or (last and current[0] not in following[last]):
@@ -136,3 +144,4 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         if last != key:
             task.info_set('活动导航', LABELS[key])
         last, previous, start = key, None, monotonic()
+        loader.reset()

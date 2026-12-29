@@ -29,10 +29,16 @@ class Reward:
     two_buttons: bool = False
 
 
+def error_dialog(frame):
+    # 录像出现过白色系统错误框，底下的标题和按钮仍然可见。
+    return (frame is not None and frame.shape[:2] == (1080, 1920)
+            and (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79)
+
+
 def _layout(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
-    if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
+    if error_dialog(frame):
         return None
     if not hit('coffee_complete', 839, 151, 1080, 244, .90):
         return None

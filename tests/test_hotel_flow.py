@@ -1,11 +1,19 @@
+from contextlib import nullcontext
 import itertools
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
-from src.daily_flow.modules import hotel
+from src.daily_flow import reconnect, stop_outcome
+from src.daily_flow.failure import known_cause
+from src.daily_flow.journal import ActionJournal
+from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.modules import go_home, hotel
 from src.daily_flow.modules.hotel_door import parse_progress
 from src.daily_flow.modules.hotel_progress import HotelProgress
 from src.daily_flow.modules.hotel_walk import GONE, PASSED, RUNS, Door, Look
@@ -35,33 +43,45 @@ class HotelFlowTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(hotel.fight_icon, 'visible', return_value=False))
-        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda *a: {'page': 'unknown'})))
+        self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(clock=False, step=lambda *a: {'page': 'unknown'})))
 
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
-                 receipt=None, prompt_fn=None, simple=True, card_names=None,
-                 journal=None, on_input=lambda target: None):
+                 receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
+                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
         actions = []
         self.taken, self.walked, self.sent_at = [], [], []  # 每次取帧的时间；每趟走门结束的时间；每次操作的时间
         self.shown = []  # 任务入口收到的提醒：(时间, 是否等待玩家过门)
-        window = SimpleNamespace(hwnd=17)
+        window = SimpleNamespace(hwnd=hwnd, pid=pid, started=started)
+        executor = executor or SimpleNamespace(feature_set=object())
+        executor.method = SimpleNamespace(hwnd_window=window)
+
+        class Picture(tuple):
+            shape = (1080, 1920, 3)
 
         def next_frame():
             self.taken.append(now[0])
             self.assertLess(len(self.taken), 9000, '一直没有结束')
-            return next(frames, scene('unknown'))
+            frame = next(frames, scene('unknown'))
+            if stamp:
+                executor._last_frame_time = stamp(frame[0], len(self.taken))
+                return Picture(frame)
+            return frame
         self.logs = []
         task = SimpleNamespace(
-            config=config or {}, executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            config=config or {}, executor=executor,
             next_frame=next_frame,
             show_hotel_handoff=lambda *, waiting: self.shown.append((now[0], waiting)),
             sleep=lambda n: now.__setitem__(0, now[0]+n),
             check_exit_policy=lambda: None, info_set=Mock(), log_info=self.logs.append,
         )
         self.info = task.info_set
+        if hasattr(self, 'ocr'):
+            task.ocr = self.ocr
+        task.executor.trigger_tasks = [SimpleNamespace(config={'没开简化模式时自动打开': auto_simple})]
         if screenshot is not None:
             task.screenshot = screenshot
         def check():
@@ -135,14 +155,15 @@ class HotelFlowTests(unittest.TestCase):
                 return walker.done
             for _ in range(6):
                 look = see()
+                note('走向'+kind)
                 if look.prompt:
                     return Intent(ARRIVED, '出现 F 提示')
                 if not look.here:
                     break
                 task.sleep(.5)
-            return stop('走了 25 秒还没有出现 F 提示，已停下')
+            return stop(f'走了 {seconds:.0f} 秒还没有出现 F 提示，已停下')
 
-        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, point=(0, 0), check=check, is_child_session=self.child,
+        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=hwnd, identity=window, point=(0, 0), check=check, is_child_session=self.child,
                                  send_reward_esc=lambda check: record('esc',check),
                                  click_client=lambda label,point,check:record(label,check),
                                  center_cursor=lambda units, check: check(),
@@ -155,6 +176,7 @@ class HotelFlowTests(unittest.TestCase):
                    'todo_tab':('切换希尔伯特旅馆页签',(952,239)),
                    'todo_card':('点击希尔伯特旅馆卡片',(574,526)),
                    'wagon':('进入希尔伯特旅馆','f'),
+                   'renew':('续订客房',(1742,988)), 'other_renew':('续订客房',(1742,988)),
                    'tier':('选择难度I',(116,959)),
                    'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
         plate = lambda f, task, name: ((f'选择{name}层级', hotel.hotel_entry.PLATES[name])
@@ -164,8 +186,26 @@ class HotelFlowTests(unittest.TestCase):
                   'l':('选择礼宾卡',hotel.hotel_cards.CARD_CENTERS[courtesy_slot-1]), 'lc':('确认礼宾卡',(1638,989))}
         cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'])
         battle = Mock(side_effect=lambda *a, **kw: record('combat', lambda: None) or on_battle() or battle_result)
+        self.mode_steps = []
+        def home(run):
+            self.assertFalse(run.leave)
+            self.mode_steps.append(('返回', list(actions)))
+            if home_error:
+                raise RuntimeError(home_error)
+
+        def step(f, *args):
+            detector.clock = f[0] in ('battle', 'clock', 'classic', 'template')
+            return {'page': 'combat' if f[0] in ('battle', 'classic', 'template') else 'unknown'}
+        detector = SimpleNamespace(step=step)
+
+        def hit(f, features, spec, threshold):
+            if spec.name in ('sp_auto_combat_e_key', 'sp_auto_combat_shift'):
+                return True
+            return spec.name == 'sp_auto_settings_simple_hud' and f[0] == 'template'
+
         patches = [
-            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
+            patch.object(hotel, 'FrameGate', return_value=hotel.FrameGate() if stamp else
+                         SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
             patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
@@ -180,9 +220,15 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.hotel_shop, 'is_open', side_effect=lambda f, *a: f[0] == 'shop'),
             patch.object(hotel.hotel_shop, 'visit', side_effect=self.visit),
             patch.object(hotel.battle_mode, 'available', return_value=True),
-            patch.object(hotel.battle_mode, 'ensure_simple'),
-            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat',None) if simple else None),
-            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0]) or plate(f, task, wanted)),
+            patch.object(hotel.battle_mode, 'switch_mode', new=lambda *a, **kw: self.mode_steps.append(('设置', list(actions))) or '已是简化模式'),
+            patch.object(go_home.HomeRun, 'run', new=home),
+            patch.object(hotel, 'unique_hit', new=match or hit),
+            patch.object(hotel.fight_icon, 'simple_mode', new=lambda f: simple and f[0] in ('battle', 'clock')),
+            patch.object(hotel.fight_icon, '_count', new=lambda f: True if f[0] in ('counter', 'done') else None),
+            patch.object(hotel.fight_icon, 'cleared', new=lambda f: f[0] == 'done'),
+            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, t, hit, level=None:
+                         entries.get(f[0]) or plate(f, t, level or wanted)),
+            patch.object(hotel.hotel_entry, 'renew_tier', new=lambda f, t: 'I'),
             patch.object(hotel.hotel_entry, 'lobby_level', side_effect=plate),
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
             patch.object(hotel.hotel_entry, 'outside_run', side_effect=lambda f,*a: f[0] in ('home','lobby','tier','register')),
@@ -201,10 +247,9 @@ class HotelFlowTests(unittest.TestCase):
                          hotel.hotel_special.SOUVENIR_STOP if f[0].startswith('souvenir') else None),
             patch.object(hotel.hotel_special, 'free_souvenir', side_effect=lambda f,*a,**kw:
                          {'souvenir':('选择纪念品',(516,580)), 'souvenir_ok':('确认纪念品',(1638,989))}.get(f[0])),
-            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(step=lambda f,*a:
-                         {'page':'combat' if f[0]=='battle' else 'unknown'})),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=detector),
             patch.object(hotel.combat, 'run_combat', autospec=True, side_effect=battle),
-            patch.object(hotel.fight_icon, 'visible', side_effect=lambda f: f[0] == 'soon'),
+            patch.object(hotel.fight_icon, 'visible', new=lambda f: f[0] in ('soon', 'counter', 'done')),
         ]
         for item in patches:
             item.start()
@@ -301,6 +346,24 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(actions, expected)
                 self.assertEqual(message, said or message)
 
+    def test_settlement_stops_on_first_picture_even_while_walking_or_reentering(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        class Box(np.ndarray):
+            def __getitem__(self, key):
+                return scene('box')[key] if key in (0, 1) or key == slice(1, None) else np.asarray(self)[key]
+        self.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        box = np.zeros((1080, 1920, 3), np.uint8).view(Box)
+        box[731:796, 970:1300] = 230
+        door = scene('door', (2, 12), 'I')
+        stuck = [door]*5 + [scene('lost', (2, 12), 'I')]*5
+        for before in ([], [door]*4, stuck, stuck+[scene('pause')]*4):
+            with self.subTest(frames=len(before)):
+                INTERRUPTIONS.clear()
+                with self.assertRaisesRegex(RuntimeError, '这是终止结算确认，未提交，请手动处理'):
+                    self.renew(before + [box] + [scene('paid')]*3)
+                self.assertEqual(len(self.taken), len(before)+1)
+                self.assertEqual(INTERRUPTIONS.hard_stop, hotel.hotel_special.MODALS['客房寻珍'])
+
     def test_a_level_that_does_not_open_is_said_at_once(self):
         message, actions = self.simulate([scene('lobby')]*900, count=1)
         self.assertEqual(actions, ['hotel_选择辉煌岁月层级']*4)
@@ -389,7 +452,7 @@ class HotelFlowTests(unittest.TestCase):
 
     def test_opening_free_buffs_before_room_number(self):
         _, actions = self.simulate([scene(k) for k in (
-            'register','cc','c','lc','cc','cc','c','cc','l','lc','paid')])
+            'register','cc','c','lc','cc','cc','c','cc','l','lc','paid')], count=6)
         self.assertEqual(actions, ['hotel_登记入住难度I','2','f','2','f'])
 
     def test_opening_buff_takeover_then_first_room(self):
@@ -473,6 +536,181 @@ class HotelFlowTests(unittest.TestCase):
             message, actions = self.simulate([scene('popup')])
             self.assertEqual((message, actions), (special.MODALS['住宿激励'], []))
 
+    def test_mode_before_registering_or_renewing(self):
+        kept, chosen = '窃语与秘辛', '摩登时代'
+        for start in ('lobby', 'tier', 'register', 'renew'):
+            end = 'renew' if start == 'renew' else 'register'
+            level = chosen if start == 'lobby' else kept
+            with (self.subTest(start), patch.object(hotel.hotel_entry, 'page_level',
+                  new=lambda f, t: level if f[0] in ('tier', 'register', 'renew') else None)):
+                pages = ['menu', 'todo_tab', 'todo_card', 'wagon', 'lobby', end, 'battle', 'paid']
+                frames = [scene(start)]*2 + [scene(page) for page in pages for _ in range(5)]
+                _, actions = self.simulate(frames, count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
+                self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+                self.assertEqual(actions, ['hotel_打开待办事项', 'hotel_切换希尔伯特旅馆页签',
+                    'hotel_点击希尔伯特旅馆卡片', 'f', f'hotel_选择{level}层级',
+                    'hotel_续订客房' if start == 'renew' else 'hotel_登记入住难度I', 'combat'])
+                if start == 'renew':
+                    self.assertTrue(any('保留' in c.args[1] for c in self.info.call_args_list))
+
+    def test_mode_check_needs_only_the_original_level_plate(self):
+        kept, chosen = '窃语与秘辛', '摩登时代'
+        self.signs = {'lobby': (kept,)}
+        for page, button in (('register', '登记入住难度I'), ('renew', '续订客房')):
+            with (self.subTest(page), patch.object(hotel.hotel_entry, 'page_level',
+                  new=lambda f, t: kept if f[0] == page else None)):
+                frames = [scene(page)]*2 + [scene(p) for p in ('lobby', page, 'paid') for _ in range(5)]
+                _, actions = self.simulate(frames, count=1, config={hotel.hotel_difficulty.LEVEL: chosen})
+                self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+                self.assertEqual(actions, [f'hotel_选择{kept}层级', 'hotel_'+button])
+
+    def test_mode_check_does_not_start_a_new_round_in_place_of_a_kept_one(self):
+        for end in ('register', 'other_renew'):
+            with (self.subTest(end), patch.object(hotel.hotel_entry, 'page_level',
+                  new=lambda f, t: {'renew': '辉煌岁月', 'register': '辉煌岁月', 'other_renew': '摩登时代'}.get(f[0]))):
+                frames = [scene('renew')]*2 + [scene(page) for page in ('menu', 'lobby', end, 'paid') for _ in range(5)]
+                msg, actions = self.simulate(frames, count=1)
+                self.assertEqual(actions, ['hotel_打开待办事项', 'hotel_选择辉煌岁月层级'])
+                self.assertIn('未登记或续订', msg)
+                self.assertIsNotNone(known_cause(msg))
+
+    def test_renew_checks_the_level_again_after_hover(self):
+        pages = [scene('renew')]*2 + [scene('menu')]*5 + [scene('renew')]*3 + [scene('other_renew')]*6
+        with patch.object(hotel.hotel_entry, 'page_level', new=lambda f, t:
+                          {'renew': '辉煌岁月', 'other_renew': '摩登时代'}.get(f[0])):
+            msg, actions = self.simulate(pages, count=1)
+        self.assertEqual(actions, ['hotel_打开待办事项'])
+        self.assertIn('未登记或续订', msg)
+
+    def test_mode_check_cannot_return_to_registration(self):
+        msg, actions = self.simulate([scene('renew')]*2 + [scene('menu')]*5, count=1)
+        self.assertEqual(actions, ['hotel_打开待办事项'])
+        self.assertIn('未能回到原来的旅馆页面', msg)
+
+    def test_mode_check_cannot_reach_world(self):
+        for error in ('没有退回大世界', '没有认出能退回大世界的画面', '退了几页还没有回到大世界'):
+            with self.subTest(error):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    self.simulate([scene('lobby'), scene('register')], on_input=self.fail, home_error=error)
+                self.assertEqual(self.mode_steps, [('返回', [])])
+                self.assertIsNotNone(known_cause(error))
+
+    def test_mode_is_checked_beside_the_wagon_before_going_in(self):
+        pages = [scene(page) for page in ('wagon', 'wagon', 'lobby', 'register', 'paid') for _ in range(4)]
+        _, actions = self.simulate(pages, count=1)
+        self.assertEqual(self.mode_steps, [('设置', [])])  # 进去以后才查就要再出来一趟
+        self.assertEqual(actions, ['f', 'hotel_选择辉煌岁月层级', 'hotel_登记入住难度I'])
+
+    def test_mode_check_after_teleport_to_wagon_can_restart_from_menu(self):
+        route = ('todo_tab', 'todo_card', 'unknown')
+        before = [scene(page) for page in route for _ in range(4)] + [scene('wagon')]*2
+        after = ('menu', *route, 'wagon', 'lobby', 'register', 'paid')
+        _, actions = self.simulate(before + [scene(page) for page in after for _ in range(4)], count=1)
+        todo = ['hotel_切换希尔伯特旅馆页签', 'hotel_点击希尔伯特旅馆卡片']
+        self.assertEqual(self.mode_steps, [('设置', todo)])
+        self.assertEqual(actions, [*todo, 'hotel_打开待办事项', *todo, 'f',
+                                   'hotel_选择辉煌岁月层级', 'hotel_登记入住难度I'])
+
+    def test_mode_check_at_wagon_leaves_old_card_retries_behind(self):
+        before = [scene('todo_card')]*65 + [scene('wagon')]*2
+        after = [scene(page) for page in ('home', 'menu', 'todo_card') for _ in range(4)]
+        msg, actions = self.simulate(before + after, count=1)
+        card = 'hotel_点击希尔伯特旅馆卡片'
+        self.assertEqual(actions, [card, card, 'esc', 'hotel_打开待办事项', card])
+        self.assertIn('未重复点击', msg)
+
+    def test_mode_check_once_and_only_if_enabled(self):
+        for start in ('home', 'lobby'):
+            for options in ({'receipt': hotel.HotelRound(between_rounds=True)}, {'auto_simple': False}):
+                with self.subTest(start, options=options):
+                    _, actions = self.simulate([scene(start), scene('register'), scene('paid')], **options)
+                    self.assertEqual(self.mode_steps, [])
+                    self.assertIn('hotel_登记入住难度I', actions)
+
+    def test_next_start_keeps_mode_only_in_the_same_program_and_window(self):
+        executor = SimpleNamespace(feature_set=object())
+        for start, binding, expected in (
+                ('lobby', {}, ['返回', '设置']), ('lobby', {}, []), ('tier', {}, []),
+                ('register', {}, []), ('renew', {}, []), ('home', {}, ['设置']), ('menu', {}, ['设置']),
+                ('lobby', {'hwnd': 18}, ['返回', '设置']), ('lobby', {'hwnd': 18}, []),
+                ('lobby', {'hwnd': 18, 'pid': 22}, ['返回', '设置']),
+                ('lobby', {'hwnd': 18, 'pid': 22, 'started': 2}, ['返回', '设置'])):
+            with self.subTest(start, binding=binding):
+                _, actions = self.simulate([scene(start), scene('paid')], count=7, executor=executor, **binding)
+                self.assertEqual([step for step, _ in self.mode_steps], expected)
+                self.assertTrue(actions)
+        self.simulate([scene('lobby'), scene('paid')], count=7, hwnd=18, pid=22, started=2)
+        self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+
+    def test_fight_remembers_both_simple_marks_until_classic_stop(self):
+        for mark in ('battle', 'template'):
+            with self.subTest(mark):
+                executor = SimpleNamespace(feature_set=object())
+                self.simulate([scene('start', (1, 10), 'I'), scene(mark), scene('paid')], executor=executor)
+                self.assertEqual(self.mode_steps, [])
+                msg, actions = self.simulate([scene('lobby'), scene('register')] + [scene('classic')]*10,
+                                             executor=executor)
+                self.assertEqual(self.mode_steps, [])
+                self.assertIn('请先开启简化模式', msg)
+                self.assertNotIn('combat', actions)
+                self.assertLess(self.taken[-1], 7)
+                self.simulate([scene('lobby'), scene('paid')], executor=executor)
+                self.assertEqual(self.mode_steps, [('返回', []), ('设置', [])])
+
+    def test_first_fight_accepts_the_small_e_only_at_720p(self):
+        scores = {'combat_e_key': .65, 'combat_e_small': .91, 'combat_shift': .80}
+        checked = {}
+
+        def match(frame, features, spec, threshold):
+            name = spec.name.removeprefix('sp_auto_')
+            checked[name] = threshold
+            return scores.get(name, 0) >= threshold
+
+        pages = [scene('wagon'), scene('lobby'), scene('register'), scene('battle'), scene('paid')]
+        for size in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            with self.subTest(size=size), patch.object(hotel.hotel_fight, 'source_size', return_value=size):
+                checked.clear()
+                _, actions = self.simulate(pages, match=match)
+                self.assertEqual(actions.count('combat'), int(size == (1280, 720)))
+                self.assertEqual(checked['combat_e_key'], .71)
+                self.assertEqual(checked.get('combat_e_small'), .90 if size == (1280, 720) else None)
+                with patch.dict(scores, combat_e_key=.71):
+                    _, actions = self.simulate(pages, match=match)
+                    self.assertEqual(actions.count('combat'), 1)
+
+        with patch.object(hotel.hotel_fight, 'source_size', return_value=(1280, 720)):
+            message, actions = self.simulate([scene('battle')]*10, match=match, simple=False)
+            self.assertIn('请先开启简化模式', message)
+            self.assertEqual(actions, [])
+            for missing, score in (('combat_shift', .66), ('combat_e_small', .89)):
+                with self.subTest(missing=missing), patch.dict(scores, {missing: score}):
+                    _, actions = self.simulate(pages, match=match)
+                    self.assertNotIn('combat', actions)
+
+    def test_classic_stops_after_five_seconds_even_after_settings(self):
+        for start in ([], [scene('home'), scene('register')], [scene('start', (1, 10), 'I')], [scene('dim', (1, 10))]):
+            for kind in ('counter', 'clock', 'battle'):
+                with self.subTest(start=start, kind=kind):
+                    msg, actions = self.simulate(start + [scene(kind)]*45, simple=False)
+                    self.assertEqual(msg, '未确认简化战斗界面，未发送战斗按键。请先开启简化模式。位置在「设置 → 战斗 → 操作模式」。')
+                    self.assertIn('设置 → 战斗 → 操作模式', known_cause(msg).action)
+                    self.assertNotIn('combat', actions)
+                    self.assertGreaterEqual(self.taken[-1], 5)
+                    self.assertLess(self.taken[-1], 7 if start else 5.15)
+                    if not start:
+                        self.assertEqual(actions, [])
+                    self.assertEqual(self.mode_steps, [('设置', [])] if start and start[0][0] == 'home' else [])
+
+    def test_missing_mode_needs_continuous_fight_evidence(self):
+        for gap in ('unknown', 'soon', 'done', 'clock', '断线'):
+            with self.subTest(gap):
+                short = [scene('classic')]*32
+                scenes = [scene('home')]*5 + [scene('register')]*5 + short + [scene(gap)] + short
+                with patch('src.daily_flow.reconnect.is_reconnecting', new=lambda f, t: f[0] == '断线'):
+                    _, actions = self.simulate(scenes + [scene('battle')]*4 + [scene('paid')]*2, count=1)
+                self.assertEqual(actions, ['esc', 'hotel_登记入住难度I', 'combat'])
+                self.assertGreater(self.sent_at[-1], 5)
+
     def test_started_in_the_middle_of_a_fight(self):
         """战斗画面上没有房号：按一次 Esc，暂停页上有「保留进度」就是在旅馆里，关掉接着打，打完读到房号和难度再往下走。"""
         fight, pause, door = scene('battle'), scene('pause'), scene('door', (5, 12), 'III')
@@ -482,9 +720,11 @@ class HotelFlowTests(unittest.TestCase):
                                       ('打完先选牌', [*look, scene('c'), scene('cc'), door],
                                        ['esc', 'esc', 'combat', '2', 'f', 'w']),
                                       ('停在暂停页', [pause, fight, door], ['esc', 'combat', 'w']),
+                                      ('只认出简化模式模板', [pause, scene('template'), door], ['esc', 'combat', 'w']),
                                       ('倒计时还没出来', [scene('soon'), *look, door], ['esc', 'esc', 'combat', 'w'])):
             with self.subTest(name):
                 _, actions = self.simulate(pages, config={hotel.hotel_difficulty.MODE: '最高'})
+                self.assertEqual(self.mode_steps, [])
                 self.assertEqual(actions[:len(expected)], expected)
         with self.subTest('难度不是设置的那一档'):
             message, actions = self.simulate([*look, door], config={hotel.hotel_difficulty.MODE: '最低'})
@@ -494,6 +734,7 @@ class HotelFlowTests(unittest.TestCase):
             message, actions = self.simulate([pause]+[fight]*180, simple=False)
             self.assertEqual(actions, ['esc'])
             self.assertIn('请先开启简化模式', message)
+            self.assertEqual(self.told('旅馆复核').count('等待确认简化模式，暂不出招'), 1)
         with self.subTest('战斗画面丢了，只再接一次'):
             _, actions = self.simulate([pause]+[fight, scene('unknown')]*4, battle_result=hotel.hotel_fight.HUD_TIMEOUT)
             self.assertEqual(actions, ['esc']+['combat']*2)
@@ -583,15 +824,63 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertIn('催化剂', self.logs[0])
 
     def test_choice_timeout_does_not_ask_for_a_walk(self):
-        message, actions = self.first_room_cards(['unknown'] + ['c2']*55, ('绿铜矿','猫眼晶','发烟硫'))
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.first_room_cards(['unknown'] + ['c2']*90, ('绿铜矿','猫眼晶','发烟硫'))
+        self.assertEqual(actions, ['2','f']+['2']*4)    # 按了没反应，试几次就停
         self.assertEqual(len(self.logs), 1)
+        self.assertEqual(self.told('旅馆复核').count('等待确认是新一组催化剂，暂不重复选牌'), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
 
+    def test_a_page_that_keeps_waiting_for_a_choice_is_a_new_group(self):
+        """12-28 群友日志：第一组的牌名没读到，确认完又来一组，一直不选，30 秒后停下。同样三张、没读到名字也一样会等在那里。"""
+        first = ('绿铜矿', '猫眼晶', '发烟硫')
+        for before, after in ((None, ('雾凇晶', '白柱盐', '日出红')), (first, first), (first, None), (None, None)):
+            with self.subTest(before=before, after=after):
+                def names(frame, task, kind):
+                    return after if frame[0].endswith('2') else before
+                with patch.object(hotel.hotel_cards, 'picking',
+                                  new=lambda f, t: '催化剂' if f[0] in ('c', 'cc', 'c2', 'cc2') else None):
+                    _, actions = self.simulate([scene('unknown', (1,12), 'I')]+[scene(k) for k in ('c', 'cc', 'unknown')]
+                                               + [scene('c2')]*6 + [scene('cc2'), scene('paid')], card_names=names)
+                self.assertEqual(actions, ['2','f','2','f'])
+                self.assertGreater(self.sent_at[2]-self.sent_at[1], hotel.GROUP_WAIT)
+                self.assertEqual(len(self.logs), 1)
+                self.assertIn('没读到' if before is None or after is None else '绿铜矿/猫眼晶/发烟硫', self.logs[0])
+
+    def test_picking_again_and_again_in_one_room_has_an_end(self):
+        """确认以后总是回到没选的页面：一间房里只再选几次。"""
+        pages = ['c']
+
+        def story():
+            for _ in range(900):
+                yield scene(pages.pop() if len(pages) > 1 else pages[0])
+
+        def press(target):
+            pages[:] = ['cc'] if target == '2' else ['c']+['unknown']*5 if target == 'f' else pages
+        with patch.object(hotel.hotel_cards, 'picking', new=lambda f, t: '催化剂' if f[0] in ('c', 'cc') else None):
+            message, actions = self.simulate(story(), count=1, on_input=press, card_names=lambda *_: ('绿铜矿', '猫眼晶', '发烟硫'))
+        self.assertEqual(actions, ['2','f']*(1+hotel.MAX_WAITED_GROUPS))
+        self.assertIn('选牌页没有进展', message)
+
+    def test_wait_for_the_chosen_card(self):
+        _, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('unknown'), scene('paid')])
+        self.assertEqual(actions, ['2'])
+        self.info.assert_any_call('旅馆复核', '等待礼宾卡的确认按钮亮起，第 1/12 间')
+
+    def test_wait_for_cards_to_settle(self):
+        with patch.object(hotel.hotel_cards, 'picking', new=lambda f, t: '催化剂' if f[0] == 'title' else None):
+            _, actions = self.simulate([scene('title'), scene('paid')])
+        self.assertEqual(actions, [])
+        self.info.assert_any_call('旅馆复核', '等待催化剂选牌页稳定')
+
+    def test_alternating_pages_have_no_stable_action(self):
+        _, actions = self.simulate([scene('menu'), scene('todo_tab')]*60, count=1)
+        self.assertEqual(actions, [])
+        self.assertEqual(sum('等待再次确认' in text for text in self.told('旅馆复核')), 1)
+
     def test_choice_timeout_when_only_the_card_action_is_readable(self):
-        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*55)
-        self.assertEqual(actions, ['2','f'])
+        message, actions = self.simulate([scene('unknown', (1,12), 'I'), scene('l'), scene('lc')] + [scene('l')]*90)
+        self.assertEqual(actions, ['2','f']+['2']*4)
         self.assertEqual(len(self.logs), 1)
         self.assertIn('选牌页没有进展', message)
         self.assertFalse(self.shown)
@@ -791,13 +1080,14 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions_card.count('hotel_点击希尔伯特旅馆卡片'), 1)
 
         # 马车按 F 已进入黑屏过场，即使偶发再闪回马车提示也不重复按 F；单次按 F 超时提示“未重复按键”。
-        msg_wagon_once, actions_wagon_once = self.simulate([scene('wagon')] * 4, count=1)
+        msg_wagon_once, actions_wagon_once = self.simulate([scene('wagon')] * 6, count=1)  # 头两张用来先查简化模式
         self.assertEqual(actions_wagon_once, ['f'])
         self.assertIn('未重复按键', msg_wagon_once)
 
         # 马车持续未响应发生重试后超时 -> 最多 1+3=4 次，文案如实体现重试且不得显示“未重复按键”。
         msg_wagon_retry, actions_wagon_retry = self.simulate([scene('wagon')] * 650, count=1)
         self.assertEqual(actions_wagon_retry, ['f'] * 4)
+        self.assertEqual(self.told('旅馆复核').count('等待「进入希尔伯特旅馆」后的画面变化'), 1)
         self.assertIn('重试 3/3', msg_wagon_retry)
         self.assertNotIn('未重复按键', msg_wagon_retry)
 
@@ -865,10 +1155,36 @@ class HotelFlowTests(unittest.TestCase):
             _, actions = self.simulate([far, near, scene('battle'), scene('paid')])
             self.assertEqual(actions, [('to', hotel.START), 'f', 'combat'])
             _, actions = self.simulate([far, near, far, near, near, near, near, scene('battle'), scene('paid')])
-            self.assertEqual(actions, [('to', hotel.START), 'f']*2+['combat'])        # 没按上就再走一趟、再按
+            self.assertEqual(actions, [('to', hotel.START), 'f', 'f', 'combat'])      # 没按上，F 提示还在就再按
             msg, actions = self.simulate([far]*60)
             self.assertEqual(actions[:2], [('to', hotel.START), 'esc'])               # 走不到就存好进度重进
             self.assertIn('停止', msg)
+
+    def test_stop_says_why_the_hourglass_was_not_reached(self):
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'), \
+             patch.object(hotel.hotel_special, 'pause_save_action', return_value=None), \
+             patch.object(hotel, 'FIGHT_WAIT', 0.), patch.object(hotel.DoorWait, 'begin_reentry', return_value=None):   # 已经重进过一次
+            message, _ = self.simulate([far]*60)
+            self.assertIn('没有走到开启战斗的沙漏旁（走了 60 秒还没有出现 F 提示，最后在做：走向开战点），已停在本局', message)
+            with patch.object(self, 'near', {hotel.START: ('start',)}):
+                message, actions = self.simulate([far, near]*8)
+            self.assertIn(f'没有走到开启战斗的沙漏旁（走过 {hotel.MAX_APPROACHES} 趟都没成功），已停在本局', message)
+            self.assertEqual(actions.count(('to', hotel.START)), hotel.MAX_APPROACHES)
+
+    def test_slow_fight_is_waited_for_after_starting_it(self):
+        """12-28 群友日志：按了 F，战斗画面最慢 4.8 秒才出来，这时左上角还写着要去开打。不能回头再找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with patch.object(self, 'near', {hotel.START: ('start',)}), \
+             patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f,*a: f[0] == 'far'):
+            for first in ([far, near], [near]):                                       # 走过去按的，或一来就在沙漏旁
+                _, actions = self.simulate(first+[far]*8+[scene('battle'), scene('paid')])
+                self.assertGreater(self.sent_at[-1]-self.sent_at[-2], 4.8)
+                self.assertEqual(actions[-2:], ['f', 'combat'])
+                self.assertEqual(actions.count(('to', hotel.START)), len(first)-1)
+            _, actions = self.simulate([near]+[far]*25+[near, scene('battle'), scene('paid')])
+            self.assertEqual(actions[:2], ['f', ('to', hotel.START)])                 # 一直没开打才再走过去
+            self.assertGreater(self.sent_at[1]-self.sent_at[0], hotel.FIGHT_WAIT)
 
     def test_short_start_line_counts_only_after_renewing(self):
         """12-25 实机：从门走进会自己开打的房间，头一秒也写「开启战斗」，那时去找沙漏会在打斗中退出去。"""
@@ -952,6 +1268,7 @@ class HotelFlowTests(unittest.TestCase):
         _, actions = self.simulate(before + inside + [scene('paid')]*5, count=1)
         self.assertEqual(actions, ['w']*bool(before) + [('to','恢复生命值'), 'f', ('to','补给商店'), 'f', 'esc', 'w'])
         self.info.assert_any_call('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
+        self.info.assert_any_call('旅馆复核', '核对商店货架和购买结果')
         self.info.assert_any_call('旅馆补给', '看过货架')
         *_, first, second = [n for n, room in self.room_views if room == (4,8)]
         self.assertEqual(second, first+1)
@@ -1072,6 +1389,85 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['2','f','2','f','w',('to','恢复生命值'),'f','w'])
         self.assertIn(hotel.HOARD, [c.args[1] for c in self.info.call_args_list if c.args[0] == '旅馆补给'][-1])
 
+    def test_stale_picture_around_starting_the_fight(self):
+        """按开打之前、按完等战斗画面时画面停了一下：重新确认，F 只按一次，也不回头找沙漏。"""
+        far, near = scene('far',(12,12),'I'), scene('start',(12,12),'I')
+        with (patch('src.resolution.normalize_frame', new=tuple), patch.object(self, 'near', {hotel.START: ('start',)}),
+              patch.object(hotel.hotel_entry, 'start_waiting', side_effect=lambda f, *a: f[0] == 'far')):
+            for stale in range(1, 46):
+                pressed = []
+
+                def story():
+                    while 'f' not in pressed:
+                        yield near
+                    yield from [far]*40+[scene('battle')]*5+[scene('paid')]*5
+                with self.subTest(stale=stale):
+                    _, actions = self.simulate(story(), count=1, on_input=pressed.append,
+                                               stamp=lambda _, n: n-1 if n == stale else n)
+                    self.assertEqual(actions, ['f', 'combat'])
+            _, actions = self.simulate([near, near]+[far]*8+[scene('battle'), scene('paid')], count=1,
+                                       stamp=lambda _, n: n-1 if n == 2 else n)
+            self.assertNotIn('f', actions)              # 停顿前后各看到一张提示，不算连着两张
+
+    def test_stale_picture_after_checkout_still_completes_the_round(self):
+        special = hotel.hotel_special
+        receipt = hotel.HotelRound()
+        outside = []
+
+        def stamp(page, n):
+            if page == 'register':
+                outside.append(n)
+                if len(outside) == 2:
+                    return n-1
+            return n
+
+        with (patch('src.resolution.normalize_frame', new=tuple),
+              patch.object(special, 'checkout_action', new=lambda f, t: ('退房离店', 'f') if f[0]=='check' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('unknown', (8,8), 'I'), scene('battle'), scene('check', (8,8), 'I'),
+                                        scene('end'), scene('register')], receipt=receipt, stamp=stamp)
+        self.assertEqual(actions, ['combat', 'f', 'hotel_退出退房结算'])
+        self.assertTrue(receipt.complete)
+        self.assertEqual(len(outside), 4)  # 回来一帧、停顿、重新确认两帧
+
+    def test_stale_picture_at_last_check_cancels_checkout(self):
+        special = hotel.hotel_special
+        for stale in (3, 4):
+            with self.subTest(stale=stale), patch('src.resolution.normalize_frame', new=tuple), patch.object(
+                    special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None):
+                _, actions = self.simulate([scene('end')]*(stale+1) + [scene('paid')]*4, count=1,
+                                           stamp=lambda _, n: n-1 if n == stale else n)
+                self.assertEqual(actions, [])
+
+    def test_slow_load_on_entry_and_checkout(self):
+        special = hotel.hotel_special
+        wait = [scene('loading')]*200  # 每组 5 帧，共 100 秒
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            _, actions = self.simulate([scene('todo_card'), *wait, scene('wagon'), *wait, scene('paid')])
+            self.assertEqual(actions, ['hotel_点击希尔伯特旅馆卡片', 'f'])
+            receipt = hotel.HotelRound()
+            _, actions = self.simulate([scene('end'), *wait, scene('register')], receipt=receipt)
+            self.assertTrue(receipt.left)
+            self.assertEqual(actions, ['hotel_退出退房结算'])
+
+    def test_loading_then_the_same_page_never_retries(self):
+        special = hotel.hotel_special
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None),
+              patch.object(special, 'summary_exit', new=lambda f, *a: special.SUMMARY_EXIT if f[0]=='end' else None)):
+            for page, action in (('todo_card', 'hotel_点击希尔伯特旅馆卡片'), ('wagon', 'f'),
+                                 ('register', 'hotel_登记入住难度I'), ('end', 'hotel_退出退房结算')):
+                with self.subTest(page=page):
+                    _, actions = self.simulate([*[scene(page)]*2, *[scene('loading')]*20, *[scene(page)]*15])
+                    self.assertEqual(actions, [action])
+
+    def test_reentry_waits_separately_for_save_and_renewal(self):
+        wait = [scene('loading')]*950
+        with patch.object(hotel, 'loading_percent', new=lambda f, _: '65%' if f[0] == 'loading' else None):
+            _, actions = self.reenter([scene('pause')]*4 + wait + [scene('pause')]*4 +
+                                      [scene('renew')]*4 + wait + [scene('renew')]*4)
+        self.assertEqual(actions, ['w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'w'])
+
     def test_checkout_after_boss_only_once_then_stop(self):
         special = hotel.hotel_special
         def decide(frame,task):
@@ -1087,7 +1483,7 @@ class HotelFlowTests(unittest.TestCase):
             _,actions=self.simulate([scene('check',(7,8),'I'),scene('paid')])
             self.assertEqual(actions,[])
             result,actions=self.simulate([scene('unknown',(8,8),'I'),scene('battle')]+[scene('far',(8,8),'I')]*4)
-            self.assertIn('没有走到退房离店旁',result)
+            self.assertIn('没有走到退房离店旁（走了 60 秒还没有出现 F 提示，最后在做：走向退房离店），已停在末房',result)
             self.assertEqual(actions,['combat',('to','退房离店')])
 
     @staticmethod
@@ -1179,6 +1575,68 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions, ['f', 'hotel_事件选项·躲在窗帘后', 'hotel_事件对白·推进(某位侦探)',
                                    'hotel_点击空白处关闭', 'w'])
         self.assertFalse([c for c in self.info.call_args_list if '页面或目标发生变化' in str(c)])
+
+    def test_event_dialogue_stops_when_stuck_on_same_line_but_allows_multiline_speech(self):
+        """选项漏读导致反复点同一句对白时及时停下防死循环；正常多句不同台词不受限。"""
+        special = hotel.hotel_special
+        talk = '事件对白·推进(旅馆的女仆)', (960, 1004)
+        # 卡在同一句对白：连续推进 6 次无变化即停，不再无限刷新超时。
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue', side_effect=lambda f, *a, **kw: talk if f[0] == 'stuck' else None), \
+             patch.object(special, 'dialogue_line', side_effect=lambda f, t: ('旅馆的女仆', '请选择一项') if f[0] == 'stuck' else None):
+            msg, actions = self.simulate([scene('phone', (3, 12), 'I')] + [scene('stuck')] * 12)
+        self.assertIn('画面未变化', msg)
+        self.assertEqual(actions, ['f'] + ['hotel_' + talk[0]] * 6)
+
+        # 正常多句推进（8 句不同台词后切结算/离开）：每句台词变化都正常放行。
+        lines = [f'台词{i}' for i in range(8)]
+        frames = [scene('phone', (3, 12), 'I')] + [scene(f'l{i}') for i in range(8)] + [scene('paid', (3, 12), 'I')]
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0].startswith('l') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', lines[int(f[0][1:])]) if f[0].startswith('l') else None):
+            msg, actions = self.simulate(frames, count=4)
+        self.assertIn('非免费', msg)
+        self.assertEqual(actions, ['f'] + ['hotel_' + talk[0]] * 8)
+
+        # 点击前复核切到新台词 B 时按复核帧记入 B（停在 B 的第 6 次，不滑到第 7 次）；跨房间重置连续计数（两房各 13 句不断）。
+        trans_frames = ([scene('phone', (3, 12), 'I')] * 4
+                        + [scene('a'), scene('a'), scene('a'), scene('b')]
+                        + [scene('b')] * 32)
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0] in ('a', 'b') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0] in ('a', 'b') else None):
+            msg_b, actions_b = self.simulate(trans_frames, count=1)
+        self.assertIn('画面未变化', msg_b)
+        self.assertEqual(actions_b, ['f'] + ['hotel_' + talk[0]] * 6)
+
+        # 达到同句 6 次上限后，即便前面两帧闪现台词 A、点击前复核又切回 B，也不得绕过上限补点第 7 次。
+        osc_frames = ([scene('phone', (3, 12), 'I')] * 4
+                      + [scene('b')] * 24
+                      + [scene('a'), scene('a'), scene('a'), scene('b')] * 6
+                      + [scene('b')] * 4)
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0] in ('a', 'b') else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0] in ('a', 'b') else None):
+            msg_osc, actions_osc = self.simulate(osc_frames, count=1)
+        self.assertEqual(actions_osc, ['f'] + ['hotel_' + talk[0]] * 6)
+        self.assertIn('画面未变化', msg_osc)
+
+        room3 = [scene('phone', (3, 12), 'I')] + [scene(f'r3_{i}') for i in range(13)] + [scene('door', (3, 12), 'I')]
+        room4 = [scene('phone', (4, 12), 'I')] + [scene(f'r4_{i}') for i in range(13)] + [scene('paid', (4, 12), 'I')]
+        with patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None), \
+             patch.object(special, 'phone_dialogue',
+                          side_effect=lambda f, *a, **kw: talk if f[0].startswith(('r3_', 'r4_')) else None), \
+             patch.object(special, 'dialogue_line',
+                          side_effect=lambda f, t: ('旅馆的女仆', f[0]) if f[0].startswith(('r3_', 'r4_')) else None):
+            msg_2r, actions_2r = self.simulate(room3 + room4, count=4)
+        self.assertIn('非免费', msg_2r)
+        self.assertEqual(actions_2r.count('hotel_' + talk[0]), 26)
 
     def test_dismiss_event_buff_once_only_after_our_confirmation(self):
         special = hotel.hotel_special
@@ -1354,7 +1812,8 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(actions.count(button), 4)
                 label = button.removeprefix('hotel_')
                 logs = [args for args, _ in self.info.call_args_list if args[0] == '旅馆重进']
-                self.assertEqual(logs.count(('旅馆重进', f'「{label}」没点上，再点一次')), 3)
+                target = '返回旅馆界面' if page == 'pause' else '回到房间'
+                self.assertEqual(logs.count(('旅馆重进', f'已再次点击「{label}」，等待{target}')), 3)
                 self.assertIn('保留进度重进超时', msg)
                 elapsed = self.taken[-1]-self.sent_at[actions.index(button)]
                 self.assertAlmostEqual(elapsed, hotel.LOAD_SECONDS, delta=.2)
@@ -1714,6 +2173,8 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime'),
+            patch.object(go_home.HomeRun, 'run'),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
             patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, *a: entries.get(f[0])),
             patch.object(hotel.hotel_entry, 'renew_tier', return_value='I'),
             patch.object(roster, 'roster_action', side_effect=lambda f, *a, **kw: picked.get(f[0])),
@@ -1836,3 +2297,302 @@ class HotelFlowTests(unittest.TestCase):
             msg, actions = self.simulate([scene('door',(2,12),'I'), scene('battle'), scene('reforge'), scene('paid')])
         self.assertEqual(actions, ['w','combat','f'])
         self.assertIn('非免费', msg)
+
+    def _run_refresh_case(self, state_fn, *, stop_at=4.0, drift_on_click=None, team_scoring=False,
+                          settlement_at=None, freeze_on_click=False):
+        now = [0.]
+        clicks = []
+        calls = [0]
+        window = SimpleNamespace(hwnd=19)
+        blank_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        checking = [False]
+        drifted = [False]
+
+        def settlement_visible():
+            return (settlement_at == 'before_click' and checking[0]
+                    or settlement_at == 'after_click' and 'hotel_刷新催化剂' in clicks)
+
+        def next_frame():
+            nonlocal freeze_on_click
+            calls[0] += 1
+            if freeze_on_click and checking[0]:
+                freeze_on_click = False
+                reconnect.recovered()  # 点下去之前截图停了一下，拿到的是恢复后的第一张
+            if settlement_visible():
+                frame = blank_frame.copy()
+                frame[731:796, 970:1300] = 230  # 同一 #658 弹窗按钮几何，走真实识别。
+                return frame
+            return blank_frame
+
+        def click_client(label, pt, check):
+            checking[0] = True
+            try:
+                check()
+                clicks.append(label)
+            finally:
+                checking[0] = False
+                if drift_on_click is not None and label == 'hotel_刷新催化剂':
+                    drifted[0] = True
+
+        task = SimpleNamespace(
+            config={'旅馆智能选卡': True, '自动刷新三选一': True, '旅馆选牌策略': '伤害',
+                    '伤害类型偏向': '普攻', '旅馆难度': '难度 I'},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=next_frame,
+            ocr=lambda **kw: (),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        def cur():
+            st = state_fn(now[0], len(clicks), calls[0])
+            if drift_on_click is not None:
+                if checking[0] and not drifted[0]:
+                    # 最后新帧仍是同一个刷新动作，只改变次数/余额，多次读取同帧不改变动作。
+                    st = (*drift_on_click, 'refresh')
+                elif drifted[0]:
+                    # 退出 before_click 后给一张可直接选择的牌，验证撤回待核后正常继续。
+                    st = (*drift_on_click, 'pick' if not clicks else 'stop')
+            return (*st, '催化剂') if len(st) == 4 else st
+
+        titles_seen = []
+
+        def words(_f, _t, *box):
+            if box == hotel.hotel_special.ROOM_TITLE:
+                title = cur()[4] + '选择' if cur()[3] != 'blank' else ''
+                titles_seen.append(title)
+                return (title,)
+            if box == hotel.hotel_refresh.REFRESH_INFO_BOX:
+                info = cur()[1]
+                return () if info is None else (f'{info[0]}|剩余次数：{info[1]}/{info[2]}',)
+            return ()
+
+        native = SimpleNamespace(
+            size=(1920, 1080), hwnd_window=window, target=19, point=(0, 0),
+            check=lambda: None,
+            send_reward_esc=lambda check: None,
+            click_client=click_client,
+            activity_keys=lambda ks, sec, check, release_when=None: clicks.append(f'key:{ks[0]}'),
+        )
+        def fake_cards_action(frame, t, **kw):
+            names, info, coins, tag, kind = cur()
+            if team_scoring and tag == 'refresh':
+                decision = hotel.hotel_strategy.should_refresh(
+                    kind, names, t._hotel_team, free_left=info[1],
+                    cost=info[0], tickets=coins, preferred_track='通用')
+                if decision.should_refresh and not getattr(t, '_hotel_refresh_page_blocked', False):
+                    return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
+                choice = hotel.hotel_strategy.choose_card_index(kind, names, t._hotel_team)
+                return '选择' + kind, hotel.hotel_cards.CARD_CENTERS[choice.index]
+            if tag == 'refresh' and not getattr(t, '_hotel_refresh_page_blocked', False):
+                return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
+            if tag == 'pick':
+                return '选择' + kind, hotel.hotel_cards.CARD_CENTERS[0]
+            if tag == 'next':
+                # 这一帧已经是另一组有可点击、付费刷新按钮的牌，不依赖上页锁。
+                return '刷新' + kind, hotel.hotel_refresh.REFRESH_POINT
+            if getattr(t, '_hotel_refresh_page_blocked', False):
+                return '选择' + kind, hotel.hotel_cards.CARD_CENTERS[0]
+            return None
+
+        folder = self.enterContext(TemporaryDirectory())
+        journal = ActionJournal(Path(folder) / 'pending.json', Path(folder) / 'estate.txt')
+        refresh_journal = journal.for_module('hotel_refresh')
+        run = stop_outcome.Run.begin(journal)
+        recognized = hotel.hotel_team.TeamState('cinderella', ('cinderella', None, None, None),
+                                               'hotel_bar', .9, complete=False)
+        verify_team = nullcontext() if team_scoring else patch.object(
+            hotel.hotel_team.Team, 'read_bar', autospec=True,
+            side_effect=lambda team, frame: team.update(recognized))
+        modal_reader = nullcontext() if settlement_at is None else patch.object(
+            hotel.hotel_special, '_read',
+            side_effect=lambda f, t, *box: ('客房寻珍',) if settlement_visible()
+            and box == hotel.hotel_special.MODAL_TITLE else ())
+        with (
+            verify_team, modal_reader,
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel, '_read', side_effect=words),
+            patch.object(hotel.hotel_fight, 'RoomPlayer', return_value=SimpleNamespace(clock=False, step=lambda *a: {'page': 'unknown'})),
+            patch.object(hotel.fight_icon, 'visible', return_value=False),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: ((2, 12), 'I')),
+            patch.object(hotel.hotel_door, 'room_prompt', return_value=None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if now[0] >= stop_at else None),
+            patch.object(hotel.hotel_cards, 'card_names', side_effect=lambda f, t, k: cur()[0] if k == cur()[4] else ()),
+            patch.object(hotel.hotel_refresh, 'refresh_button', side_effect=lambda f, t, k: (hotel.hotel_refresh.REFRESH_POINT, cur()[1][1], cur()[1][0])),
+            patch.object(hotel.hotel_refresh, 'ticket_balance', side_effect=lambda f, t: cur()[2]),
+            patch.object(hotel.hotel_cards, 'cards_action', side_effect=fake_cards_action),
+        ):
+            if settlement_at is None:
+                message = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
+            else:
+                message = hotel.hotel_special.MODALS['客房寻珍']
+                with self.assertRaisesRegex(RuntimeError, message):
+                    hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
+                self.assertEqual(INTERRUPTIONS.hard_stop, message)
+        pending = json.loads(refresh_journal.path.read_text(encoding='utf-8')) if refresh_journal.path.exists() else None
+        info = {call.args[0]: call.args[1] for call in task.info_set.call_args_list}
+        report = stop_outcome.hotel_result('旅馆', message, info, run)
+        # 只锁旅馆局内刷新，不扩展到历练精力或其他日常操作。
+        journal.for_module('training').assert_clear()
+        journal.for_module('mail').assert_clear()
+        self.assertNotIn('hotel_refresh', journal.orchestration_locks())
+        return task, clicks, pending, report, titles_seen
+
+    def test_initial_catalyst_refresh_recognizes_team_before_spending(self):
+        names = ('变色钴', '萃取钴', '暗淡蓝')
+        team_state = hotel.hotel_team.TeamState(
+            'tinsley', ('tinsley', None, None, None), 'hotel_bar', .9, complete=False)
+        opts = dict(free_left=3, cost=20, tickets=200, preferred_track='通用')
+        self.assertTrue(hotel.hotel_strategy.should_refresh(
+            '催化剂', names, hotel.hotel_team.DEFAULT, **opts).should_refresh)
+        self.assertFalse(hotel.hotel_strategy.should_refresh(
+            '催化剂', names, team_state, **opts).should_refresh)
+
+        def state(t, n_clicks, _c):
+            return names, (20, 3, 3), 200, 'refresh' if not n_clicks else 'stop'
+
+        with (
+            patch.object(hotel.hotel_team.Team, 'entered_room'),
+            patch.object(hotel.hotel_team.Team, 'read_bar', autospec=True,
+                         side_effect=lambda team, frame: team.update(team_state)) as read_team,
+        ):
+            _, clicks, pending, _, _ = self._run_refresh_case(state, team_scoring=True)
+        self.assertTrue(read_team.called)
+        self.assertEqual(clicks, ['key:3'])
+        self.assertIsNone(pending)
+
+    def test_unverified_lead_blocks_paid_but_not_free_catalyst_refresh(self):
+        names = ('变色钴', '萃取钴', '暗淡蓝')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        for cost in (20, 0):
+            with self.subTest(cost=cost):
+                def state(t, n_clicks, _c):
+                    if not n_clicks:
+                        return names, (cost, 3, 3), 200, 'refresh'
+                    return new_names, (cost, 2, 3), 200, 'stop'
+
+                with (patch.object(hotel.hotel_team.Team, 'entered_room'),
+                      patch.object(hotel.hotel_team.Team, 'read_bar')):
+                    _, clicks, pending, _, _ = self._run_refresh_case(state, team_scoring=True)
+                if cost:
+                    self.assertNotIn('hotel_刷新催化剂', clicks)
+                    self.assertTrue(any(click.startswith('key:') for click in clicks))
+                else:
+                    self.assertEqual(clicks, ['hotel_刷新催化剂'])
+                self.assertIsNone(pending)
+
+    def test_settlement_hard_stops_paid_refresh_and_preserves_receipt(self):
+        self.addCleanup(INTERRUPTIONS.clear)
+        names = ('斜长晶', '寒水方', '振钴华')
+        for when in ('before_click', 'after_click'):
+            with self.subTest(when=when):
+                INTERRUPTIONS.clear()
+                def state(*_):
+                    return names, (20, 3, 3), 200, 'refresh'
+                _, clicks, pending, report, _ = self._run_refresh_case(state, settlement_at=when)
+                self.assertEqual(clicks, [] if when == 'before_click' else ['hotel_刷新催化剂'])
+                self.assertEqual(pending['module_id'], 'hotel_refresh')
+                self.assertIn('200 → 180', pending['expected_effect'])
+                self.assertIn('3 → 2', pending['expected_effect'])
+                self.assertTrue(report.pending)
+
+    def test_refresh_before_click_rejects_count_or_balance_drift(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        for label, changed_info, changed_coins in (
+                ('剩余次数变化', (20, 2, 3), 200),
+                ('余额变化', (20, 3, 3), 180)):
+            with self.subTest(label):
+                def state(t, n_clicks, n_calls):
+                    return old_names, (20, 3, 3), 200, 'refresh'
+                task, clicks, pending, report, _ = self._run_refresh_case(
+                    state, stop_at=2., drift_on_click=(old_names, changed_info, changed_coins))
+                self.assertEqual(clicks, ['key:1'])  # 没有付费点击，撤回后仍按目标难度 I 继续选卡。
+                self.assertIsNone(pending)
+                self.assertNotIn('与目标难度', report.reason)
+
+    def test_freeze_right_before_paid_refresh_waits_for_another_look(self):
+        """付费换牌点下去之前画面停了一下：这次不点，重新认过再点，也只付一次。"""
+        old_names, new_names = ('斜长晶', '寒水方', '振钴华'), ('发烟硫', '绿铜矿', '红石髓')
+
+        def state(t, n_clicks, _c):
+            return ((old_names, (20, 3, 3), 200, 'refresh') if n_clicks == 0 else
+                    (new_names, (20, 2, 3), 180, 'pick' if n_clicks == 1 else 'stop'))
+        for freeze in (False, True):
+            with self.subTest(freeze=freeze):
+                task, clicks, pending, _, _ = self._run_refresh_case(state, stop_at=5., freeze_on_click=freeze)
+                self.assertEqual(clicks, ['hotel_刷新催化剂', 'key:1'])
+                self.assertIsNone(pending)
+                self.assertEqual(task.info_set.call_args_list.count(
+                    call('旅馆复核', '页面或目标发生变化，未点击，重新识别')), int(freeze))
+
+    def test_paid_refresh_anomalies_stop_the_round_with_durable_receipt(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        for label, after, tickets in (
+                ('一次减少2次', (20, 1, 3), 180),
+                ('多扣招待券', (20, 2, 3), 160),
+                ('扣费未核实', (20, 2, 3), 200),
+                ('次数未核实', (20, 3, 3), 180),
+                ('读不到刷新结果', None, None)):
+            with self.subTest(label):
+                def state(t, n_clicks, _c):
+                    if n_clicks == 0:
+                        return old_names, (20, 3, 3), 200, 'refresh'
+                    return new_names, after, tickets, 'refresh'
+                task, clicks, pending, report, _ = self._run_refresh_case(state, stop_at=8.)
+                self.assertEqual(clicks, ['hotel_刷新催化剂'])
+                self.assertTrue(task._hotel_refresh_page_blocked)
+                self.assertEqual(pending['module_id'], 'hotel_refresh')
+                self.assertIn('200 → 180', pending['expected_effect'])
+                self.assertIn('3 → 2', pending['expected_effect'])
+                self.assertTrue(pending['uncertain'])
+                self.assertTrue(report.pending)
+                self.assertIn('hotel-refresh', report.record)
+
+    def test_pending_paid_refresh_cannot_follow_a_different_choice_page(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        other_names = ('弹奏竖琴', '开幕鸣铳', '鸢盾与骑枪')
+        def state(t, n_clicks, _c):
+            if n_clicks == 0:
+                return old_names, (20, 3, 3), 200, 'refresh'
+            if t < 1.2:
+                return ('', '', ''), (20, 3, 3), 200, 'blank'
+            # 下一种牌组有足够余额并亮起刷新。即使“碰巧”读到恰减一次、恰扣20，也不是原页回执。
+            return other_names, (20, 2, 3), 180, 'next', '礼宾卡'
+        _, clicks, pending, report, seen = self._run_refresh_case(state, stop_at=8.)
+        self.assertIn('礼宾卡选择', seen)
+        self.assertEqual(clicks, ['hotel_刷新催化剂'])
+        self.assertIn('已切换选牌页面', pending['uncertain'])
+        self.assertTrue(report.pending)
+
+    def test_exact_paid_refresh_clears_pending_only_after_fresh_proof(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        def state(t, n_clicks, _c):
+            if n_clicks == 0:
+                return old_names, (20, 3, 3), 200, 'refresh'
+            if t < 1.2:
+                return new_names, (20, 3, 3), 200, 'refresh'
+            return new_names, (20, 2, 3), 180, 'pick' if n_clicks == 1 else 'stop'
+        task, clicks, pending, report, _ = self._run_refresh_case(state, stop_at=5.)
+        self.assertEqual(clicks, ['hotel_刷新催化剂', 'key:1'])  # 正常核验后按目标 I 继续选牌。
+        self.assertIsNone(pending)
+        self.assertFalse(task._hotel_refresh_page_blocked)
+        self.assertNotIn('与目标难度', report.reason)
+
+    def test_free_refresh_anomalies_keep_existing_page_fallback(self):
+        old_names = ('斜长晶', '寒水方', '振钴华')
+        new_names = ('发烟硫', '绿铜矿', '红石髓')
+        for after in ((0, 1, 3), (0, 3, 3)):
+            with self.subTest(after):
+                def state(t, n_clicks, _c):
+                    if n_clicks == 0:
+                        return old_names, (0, 3, 3), 200, 'refresh'
+                    return new_names, after, 200, 'refresh'
+                task, clicks, pending, _, _ = self._run_refresh_case(state, stop_at=4.)
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
+                self.assertTrue(task._hotel_refresh_page_blocked)
+                self.assertIn('key:1', clicks)
+                self.assertIsNone(pending)

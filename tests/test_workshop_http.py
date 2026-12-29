@@ -25,7 +25,7 @@ def plugin_zip():
 
 
 @contextmanager
-def service(modern):
+def service(modern, extra=None):
     plugin = plugin_zip()
     metadata = dict(kind='plugin', schema=1) if modern else {}
     legacy = record(id=17, revision=21, bytes=len(plugin), hash=sha256(plugin).hexdigest(), **metadata)
@@ -43,6 +43,7 @@ def service(modern):
                 '/api/v1/download/21': plugin,
             }
             if typed:
+                paths.update(extra or {})
                 paths['/api/v1/works/18'] = {'versions': [data]}
                 paths['/api/v1/download/22'] = SAMPLE
             if self.path not in paths:

@@ -485,8 +485,8 @@ class QueueRunTests(unittest.TestCase):
             if game.target == A and action == 'training_result':
                 game.energy -= 10  # 期间另有花费：预计值够、列表实际读数不够预留
         cases = (
-            ('入场前未确认精力与授权', dict(hook=at(B, 'enter', lambda g: Scene('enter', (1675, 987), g.energy-7, 4)))),
-            ('切换难度前精力或授权不足', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy-7, 5)))),
+            ('未进入', dict(hook=at(B, 'enter', lambda g: Scene('enter', (1675, 987), g.energy-7, 4)))),
+            ('未切换难度', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy-7, 5)))),
             ('选中难度与最高已解锁档不符', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy, 5)))),
             ('传送后未找到「资金筹集」的入口或开启提示', dict(hook=at(B, 'gate_walk', lambda g: Scene('unknown')))),
             ('本地历练或战斗模板不完整', dict(missing_templates={B})),

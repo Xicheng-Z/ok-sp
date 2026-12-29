@@ -347,6 +347,7 @@ class ReadReasonTest(unittest.TestCase):
         self.assertEqual(why[-1:], ['energy'])
 
     def test_without_why_ocr_calls_match_original_order(self):
+        from src.daily_flow.modules import vine_skip
         calls = []
         texts = self.legacy(fee='消耗:15')
 
@@ -357,8 +358,8 @@ class ReadReasonTest(unittest.TestCase):
                 patch('src.daily_flow.ocr.read_region_words', side_effect=read), \
                 patch('src.daily_flow.modules.vine_skip.result_action', return_value=None):
             self.assertIsNone(read_reward(self.frame, self.task, self.hit))
-        # 原实现：标题、标价，随后因失败页不进入两按钮分支。
-        self.assertEqual(calls, [self.TITLE, self.FEE])
+        # 标题、标价，再看失败页有没有可选的份数。没有份数就不进入两按钮分支。
+        self.assertEqual(calls, [self.TITLE, self.FEE, vine_skip.QUANTITY])
 
 
 if __name__ == '__main__':

@@ -91,7 +91,8 @@ def read(frame, task, area, *, scale=1):
 
 
 def find(frame, task, area, name):
-    points = [point for text, point in read(frame, task, area) if text == name]
+    """唯一写着这几个字的位置。选项的图标和字之间有道竖线，有时会连着字读出来，成了「|对话」。"""
+    points = [point for text, point in read(frame, task, area) if text.strip('|丨｜') == name]
     return points[0] if len(points) == 1 else None
 
 
