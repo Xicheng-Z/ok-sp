@@ -25,7 +25,7 @@ class CoffeeExtraTest(unittest.TestCase):
         self.keys = set()
 
     def hit(self, name, x, y, r, b, threshold=.9):
-        order_x = {'fruit': 204, 'wine': 204, 'wood': 204,
+        order_x = {'paid': 960, 'fruit': 204, 'wine': 204, 'wood': 204,
                    'small': 304, 'medium': 304, 'large': 304,
                    'milk': 404, 'water': 404, 'vanilla': 404,
                    'nut': 404, 'sugar': 404, 'cream': 504}
@@ -62,6 +62,30 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertTrue(self.module.heat_release(self.frame))
         self.assertIsNone(self.module.heat_release(self.frame,None))
         self.assertIsNone(self.module.heat_release(self.frame[:540]))
+
+    def test_first_clear_reads_coins_beside_three_bonus_items(self):
+        self.keys = {'complete', 'stars', 'again', 'exit'}
+        def hit(name, x, *args):
+            if name == 'coffee_paid' and x <= coin_x < args[1]:
+                return coin_x, 594
+            return self.hit(name, x, *args)
+        coin_x = 1180
+        task = SimpleNamespace()
+        expected = self.reward.Reward('ready', 300, 300, 20, (1215, 989), 0, True)
+        words = {1735: ('280/300',), 864: ('获得道具',), 1120: ('20000',)}
+        from unittest.mock import patch
+        with patch.object(self.reward, '_read', side_effect=lambda frame, task, x, *rest: words.get(x, ())):
+            def read():
+                return self.reward.read_reward(self.frame, task, hit)
+            self.assertEqual(self.reward.result_view(self.frame, task, hit)['layout'], 'paid')
+            self.assertTrue(self.reward.verified(expected, read()))
+            words[1120] = ('15000',)
+            self.assertFalse(self.reward.verified(expected, read()))
+            coin_x = 1070
+            self.assertIsNone(read())
+            coin_x = 1180
+            self.keys.add('claim')
+            self.assertIsNone(read())
 
     def test_paid_requires_cost_and_reward(self):
         def read(*values):

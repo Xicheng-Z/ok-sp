@@ -97,7 +97,11 @@ def _layout(frame, task, hit):
             return None
     # 两种布局一起搜索，出现两个领取目标时由 unique_hit 拒绝。
     claim = hit('coffee_claim', 1110, 945, 1496, 1040, .84)
-    paid = hit('coffee_paid', 853, 520, 1067, 652, .85)
+    # 理论与实践首通三星时，三份首通道具把古董币挤到第四格。两格一起查，重复命中仍由 unique_hit 拦截。
+    paid = hit('coffee_paid', 853, 520, 1250, 652, .85)
+    first_clear = paid and 1160 <= paid[0] <= 1200
+    if paid and not first_clear and not 905 <= paid[0] <= 1015:
+        return None
     if bool(claim) == bool(paid):
         return None
     skip = hit('coffee_skip', 520, 945, 752, 1040, .85)
@@ -116,7 +120,7 @@ def _layout(frame, task, hit):
     exit_point = hit('coffee_exit', 616, 945, 795, 1040, .85)
     again = hit('coffee_again', 1110, 946, 1310, 1039, .84)
     if exit_point and again and not skip:
-        return 'paid', None, again, exit_point
+        return ('first_paid' if first_clear else 'paid'), None, again, exit_point
 
 
 def result_view(frame, task, hit):
@@ -124,7 +128,7 @@ def result_view(frame, task, hit):
     if layout:
         kind, _, again, exit_point = layout
         return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': None,
-                'exit': exit_point, 'layout': kind}
+                'exit': exit_point, 'layout': 'paid' if kind == 'first_paid' else kind}
 
 
 def _price(frame, task, layout):
@@ -193,7 +197,8 @@ def read_reward(frame, task, hit, *, why=None):
             return miss('奖励数量')
         return Reward('ready', energy, cap, cost, claim, 0, kind == 'two')
     title = _joined(frame, task, 864, 372, 1054, 450)
-    amount = _parse_amount(_words(frame, task, 899, 534, 1026, 648))
+    x = 1120 if kind == 'first_paid' else 899
+    amount = _parse_amount(_words(frame, task, x, 534, x+127, 648))
     if title != '获得道具' or amount is None:
         return miss('到账画面')
     return Reward('paid', energy, cap, 0, None, amount)
