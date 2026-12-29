@@ -9,6 +9,10 @@ DOUBLE = '双倍（60精力）'
 class TrainingSkip(RuntimeError):
     """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
+    def __init__(self, *args, page_timeout=False):
+        super().__init__(*args)
+        self.page_timeout = page_timeout
+
 
 def _new_plan_active(config):
     from src.daily_flow import consumption_plan as consumption

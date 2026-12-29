@@ -68,7 +68,7 @@ def direct(frame, hit):
         return _button(frame, hit)[0]
 
 
-def recognize(frame, task, hit, target, *, bright_key=None):
+def recognize(frame, task, hit, target, *, bright_key=None, landing=False):
     if target not in TARGETS or indirect(hit):
         return Scene()
 
@@ -101,7 +101,10 @@ def recognize(frame, task, hit, target, *, bright_key=None):
 
     # H 键底板半透明，亮色天空下整块模板会不过线，改比键帽内部。
     if hit('hud_h',310,25,365,88,.84) or bright_key and bright_key():
-        # 传送后只允许朝正前方的同名、同分类标记短距离接近。
+        # 行装直达落地正对门，入口文字会移出画面。只在本次快速移动后的接近阶段用 HUD。
+        if landing and category(target) == '行装整顿':
+            return Scene('gate_walk')
+        # 其他情况仍须确认正前方的同名、同分类标记。
         if target == EXERCISE and any(
                 hit('training_'+key,641,221,1055,473,.76)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):

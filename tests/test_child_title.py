@@ -4,14 +4,16 @@ import random
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src import child_session_runtime as rt, child_session_transport as transport
 from src import child_start, child_title, task_registry
+from src.daily_flow.window_retry import UNCLEAR_INPUT
 from tests.child_title_fakes import HAS_OK, POPUPS, PROMPT, PROMPT_POINT, SCENES, TITLE, WAKE_POINT, Task, TitleCase, boxes
 
 if HAS_OK:
     from ok.task.exceptions import FinishedException, TaskDisabledException
+    from src.daily_flow.modules.reward_types import HOME, MENU
 
 
 class EnterTests(TitleCase):
@@ -66,11 +68,154 @@ class EnterTests(TitleCase):
                 self.assertEqual(set(self.game.names()) - {'ok_clear_stop', 'ok_probe'}, set())  # 最多一次只读核验
                 self.assertLess(self.now - before, 2)
 
-    def test_weekly_review_enters_from_the_title(self):
-        module, name = task_registry.TASKS['WeeklyReviewTask'].entry
+    def test_later_tasks_enter_from_the_title(self):
+        for task in ('WeeklyReviewTask', 'GachaTask'):
+            with self.subTest(task):
+                module, name = task_registry.TASKS[task].entry
+                self.play('prompt').after = [['home']]
+                self.assertEqual(self.launch(type(name, (Task,), {'__module__': module})(self)).runs, 1)
+                self.assertEqual(self.game.clicks, [PROMPT_POINT])
+
+    def gacha(self):
+        """真实的导入流程走到「破幕记录」为止。标题之后每次输入换到下一页。"""
+        from src.gacha import importer
+        from src.tasks.GachaTask import GachaTask
+        case, pages = self, [HOME, MENU, importer.STAGE, importer.BOX]
+        for page, name in ((importer.STAGE, 'stage'), (importer.BOX, 'opened')):   # 标题进入期间看到的画面
+            self.start(patch.object(importer.ui, name, lambda frame, task, page=page: task.scene == page))
+
+        class Import(Task):
+            __module__ = task_registry.TASKS['GachaTask'].entry[0]
+            name, enabled, order = '导入抽卡记录', True, None
+            show_refused, entered_page = GachaTask.show_refused, GachaTask.entered_page
+
+            def disable(self):
+                self.enabled = False
+
+            def run(self):
+                self.runs += 1
+                if self.scene in (importer.STAGE, importer.BOX):
+                    return
+                driver = case.adapter.foreground_input()
+                self.executor.method = SimpleNamespace(hwnd_window=driver.hwnd_window)
+                before = len(case.game.landed)
+                self.next_frame = lambda: pages[len(case.game.landed)-before]
+                self.main_page = lambda frame, mode: frame if frame in (HOME, MENU) else None
+                self.in_world, self.in_menu = lambda frame, mode: frame == HOME, lambda frame, mode: frame == MENU
+                at = lambda page: lambda frame, task: (900, 500) if frame == page else None
+                with patch.multiple(importer, FrameGate=lambda: SimpleNamespace(accept=lambda frame, *_, **__: frame, resumed=False),
+                                    check_key_runtime=lambda task: None, monotonic=lambda: case.now, menu_entry=lambda *_: None), \
+                        patch.multiple(importer.ui, box=at(importer.BOX), stage=at(importer.STAGE), entry=at(MENU)):
+                    importer.GachaRun(self, driver, SimpleNamespace(assert_valid=lambda: None), None).open_box()
+                driver.hwnd_window.visible_monitors.remove(driver)
+        return Import(self)
+
+    def test_gacha_import_reaches_the_records_from_the_title(self):
         self.play('prompt').after = [['home']]
-        self.assertEqual(self.launch(type(name, (Task,), {'__module__': module})(self)).runs, 1)
-        self.assertEqual(self.game.clicks, [PROMPT_POINT])
+        self.assertEqual(self.launch(self.gacha()).runs, 1)
+        self.assertEqual(self.game.clicks, [PROMPT_POINT, (900, 500), (900, 500)])
+        self.assertEqual([kwargs['key'] for cmd, kwargs in self.game.calls if cmd == 'key_down'], ['esc'])
+
+    def import_from_page(self, task, stop=False):
+        """「抽卡总结」页怎样启动它、最后显示什么；启动按 TaskExecutor 的顺序走。"""
+        from src.gacha import importer
+
+        def start(task):
+            task.enabled = True
+            try:
+                self.launch(task)
+            except (RuntimeError, TaskDisabledException):
+                pass
+            task.enabled = False
+        self.og.app = SimpleNamespace(start_controller=SimpleNamespace(starting=False, start=start, cancel_task=lambda task: False,
+                                                                         cancel_start=lambda: None))
+        self.og.executor = SimpleNamespace(get_task_by_class_name=lambda name: task, current_task=None, onetime_tasks=())
+        cancelled = threading.Event()
+        if stop:
+            cancelled.set()
+        with patch('src.start_queue.busy', return_value=False):
+            return importer.run(None, lambda *_: None, cancelled).problem
+
+    def test_the_gacha_page_says_why_the_title_stopped_it(self):
+        from src.gacha import PROBLEMS
+        def lose():
+            self.play('prompt').replies = {'click': 'lose'}
+
+        def tap():
+            self.play('prompt', lambda task: self.keys.tap() or task.frame('prompt'))
+        for name, prepare, what, todo in (
+                ('公告', lambda: self.play('announcement over prompt'), '标题画面没有可以安全点击的位置，没有发送点击',
+                 '处理子会话中的公告、登录或更新提示，进入游戏后再点「一键导入」。'),
+                ('结果不明', lose, UNCLEAR_INPUT, '看清子会话是否已进入游戏后再点「一键导入」；同一个游戏进程不会再次点击。'),
+                ('超时', lambda: setattr(self.play('prompt'), 'after', [['loading']]), '也未确认大世界或主菜单，没有重复点击', '再点「一键导入」。'),
+                ('F10', tap, '按下 F10，任务没有开始', '看清停留的画面')):
+            with self.subTest(name):
+                rt.INTERRUPTIONS.clear()
+                prepare()
+                task = self.gacha()
+                problem = self.import_from_page(task)
+                self.assertEqual(task.runs, 0)
+                self.assertIn(what, problem[0])
+                self.assertIn(todo, problem[1])
+                self.assertNotEqual(problem, PROBLEMS['start'])
+                self.assertLessEqual(len(self.game.clicks), 1)
+        self.play('prompt')
+        task = self.gacha()
+        task.executor.stopped = True
+        self.assertEqual(self.import_from_page(task, stop=True), PROBLEMS['stopped'])
+
+    def pressed_f10(self):
+        """按 F10 的两个时刻：准备开始前就按着，以及等标题画面时短按。"""
+        for name in ('准备前', '等待中'):
+            with self.subTest(name):
+                self.f10.return_value = name == '准备前'
+                self.play('prompt', lambda task: self.keys.tap() or task.frame('prompt'))
+                yield self.gacha()
+
+    def test_the_reason_is_there_before_f10_disables_the_task(self):
+        from src.gacha import importer
+        for task in self.pressed_f10():
+            task.order, seen = importer.Order(None), []
+            with patch.object(child_start.F10Watch, 'stop', lambda watch: seen.append(task.order.result.problem)):
+                self.assertRaises(RuntimeError, self.launch, task)
+            self.assertEqual(len(seen), 1)
+            self.assertIn('F10', ''.join(seen[0]))
+
+    def test_f10_still_cancels_everything_when_the_reason_cannot_be_written(self):
+        for task in self.pressed_f10():
+            task.show_refused = Mock(side_effect=ValueError('坏了'))
+            with patch.object(child_start.F10Watch, 'stop') as stop, self.assertRaises(ValueError):
+                self.launch(task)
+            stop.assert_called_once_with()
+
+    def test_gacha_import_starts_from_its_own_open_page_without_vouching_for_others(self):
+        from src.gacha import importer
+        pages = {page: SCENES['submenu'] for page in (importer.STAGE, importer.BOX)}
+        with patch.dict(SCENES, pages):
+            for page in pages:
+                for before in ('_ok_title_seen_pid', '_ok_title_started_pid'):
+                    with self.subTest(page=page, before=before):
+                        self.play(page)
+                        setattr(self.adapter, before, 88)
+                        if before == '_ok_title_started_pid':
+                            self.adapter._ok_title_started_at = self.now
+                        began = self.now
+                        self.assertEqual(self.launch(self.gacha()).runs, 1)
+                        self.assertLess(self.now-began, 5)
+                        self.assertEqual(self.game.landed, [])
+                        self.assertIsNone(self.adapter._ok_title_entered_pid)
+                        self.refuse('没有发送点击')      # 其他任务照旧要确认大世界或主菜单
+                        self.assert_clean()
+
+    def test_one_picture_of_the_own_page_is_not_enough(self):
+        from src.gacha import importer
+        with patch.dict(SCENES, {importer.BOX: SCENES['submenu']}):
+            for frames in ([importer.BOX, 'loading']*200, [importer.BOX, 'prompt', 'prompt']):
+                with self.subTest(frames=frames[:3]):
+                    self.play(*frames)
+                    self.adapter._ok_title_seen_pid = 88
+                    self.refuse('没有发送点击', self.gacha())
+                    self.assertEqual(self.game.clicks, [])
 
     def test_tasks_outside_the_list_and_the_host_never_enter(self):
         class Preview(Task):
@@ -315,6 +460,24 @@ class OnceTests(TitleCase):
         game.call = call
         self.assertIn('提交结果不明', self.refuse('结果不明').info['结果'])
 
+    def test_other_unclear_inputs_promise_nothing_about_later_clicks(self):
+        def moved():
+            self.play('prompt').replies = {'move': 'lose'}
+
+        def card():
+            self.play('submenu').replies = {'click': 'lose'}
+            self.adapter._ok_title_seen_pid = self.adapter._ok_title_clicked_pid = 88     # 提示已经点过，这次点的是月卡
+        for prepare in (moved, card):
+            with self.subTest(prepare.__name__):
+                rt.INTERRUPTIONS.clear()
+                prepare()
+                target = ('领取月卡', (960, 850)) if prepare is card else None
+                with patch('src.monthly_card.MonthlyCard.target', lambda *_: target):
+                    task = self.refuse('结果不明')
+                self.assertIn('先看清子会话停留的画面，再决定是否重新启动任务', task.info['结果'])
+                self.assertNotIn('不会再次点击', task.info['结果'])
+                self.assertEqual(len(self.game.clicks), int(prepare is card))
+
     def test_unclear_click_is_recorded_and_never_repeated(self):
         for scene, point, record in (('prompt', PROMPT_POINT, '_ok_title_clicked_pid'),
                                      ('static', WAKE_POINT, '_ok_title_wake_pid')):
@@ -323,7 +486,7 @@ class OnceTests(TitleCase):
                 game.replies = {'click': 'lose'}
                 task = self.refuse('结果不明')
                 self.assertIn('提交结果不明', task.info['结果'])
-                self.assertIn('不会再次点击', task.info['结果'])
+                self.assertEqual('不会再次点击' in task.info['结果'], scene == 'prompt')     # 唤醒之后还可能点提示
                 self.assertEqual(getattr(self.adapter, record), 88)
                 game.replies = {}
                 self.refuse('没有重复点击')

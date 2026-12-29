@@ -70,6 +70,12 @@ class ReturnToRewardTests(unittest.TestCase):
         self.state = Scene('reward_prompt')
         return 'turned'
 
+    def sample(self, reward=False, *, landing=False):
+        if landing:
+            self.assertNotIn('battle', self.actions, '战后回传不能按首次行装落地的 HUD 重新进场')
+            self.assertEqual(self.actions[-1], 'training_travel')
+        return self.state
+
     def play(self, *, target='凶手的执意', all_energy=False, reserve=0):
         native = SimpleNamespace(click_client=self.click, send_reward_point=self.click,
                                  training_scroll=self.scroll, training_turn=self.turn,
@@ -79,7 +85,7 @@ class ReturnToRewardTests(unittest.TestCase):
                 patch.object(tr.combat, 'run_combat', self.combat):
             tr.run_rounds(tr.RunPolicy(30, 1, 60 if all_energy else 30, reserve), self.task, native,
                           Mock(spec=["assert_valid"]), self.journal,
-                          lambda reward=False: self.state, lambda: None, target=target, auto_rate=all_energy,
+                          self.sample, lambda: None, target=target, auto_rate=all_energy,
                           direct_only=True, receipt=self.receipt, prepare=training_nav.prepare)
 
     def test_return_once_then_claim_original_round(self):
@@ -90,6 +96,16 @@ class ReturnToRewardTests(unittest.TestCase):
             'f', 'training_confirm', 'training_result'])
         self.assertTrue(self.receipt.verified)
         self.assertFalse(self.journal.has_pending())
+
+    def test_gear_landing_hint_is_for_initial_teleport_only(self):
+        read = self.sample
+        self.sample = Mock(side_effect=read)
+        self.play(target='督察的管制')
+        self.assertTrue(any(c.kwargs.get('landing') for c in self.sample.call_args_list))
+        self.assertEqual(self.actions.count('training_travel'), 2)
+        self.assertEqual(self.actions.count('training_enter'), 1)
+        self.assertEqual(self.actions.count('training_confirm'), 1)
+        self.assertTrue(self.receipt.verified)
 
     def test_return_before_search_when_marker_is_off_screen(self):
         self.after = Scene('reward_world')

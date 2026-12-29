@@ -56,6 +56,11 @@ def box(frame, task):
     return find(frame, task, BOX_AREA, '破幕记录') is not None
 
 
+def opened(frame, task):
+    """记录页开着，表头也显示出来了。标题里带「破幕记录」的公告没有表头。"""
+    return box(frame, task) and find(frame, task, HEAD_AREA, '破幕时间') is not None
+
+
 def chosen(frame, task):
     """下拉框里写着的卡池。"""
     return ''.join(text for text, _ in read(frame, task, FIELD_AREA))
