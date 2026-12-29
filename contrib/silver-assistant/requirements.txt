@@ -1,0 +1,7 @@
+numpy
+opencv-python
+Pillow
+psutil
+pywin32
+windows-capture==2.0.1
+rapidocr-onnxruntime
