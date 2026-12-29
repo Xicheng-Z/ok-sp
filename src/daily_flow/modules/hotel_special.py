@@ -4,8 +4,7 @@ import re
 from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
-from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.ocr import blank_hint
+from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
 from src.daily_flow.window_retry import hard_stop
 
 MODAL_TITLE = (466, 262, 626, 326)
@@ -336,22 +335,20 @@ def _is_price_or_noise_option(text: str) -> bool:
 
 def _read_event_options(frame, task) -> list[tuple[str, tuple[int, int]]]:
     """扫描右侧选项区（x=1000..1840, y=360..880），返回按 y 排序的 (文本, 点击中心) 列表。"""
-    import cv2
     if not callable(getattr(task, 'ocr', None)):
         return []
-    l, t, r, b = EVENT_OPTIONS_AREA
-    crop = cv2.resize(frame[t:b, l:r, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    l, t = EVENT_OPTIONS_AREA[:2]
+    crop = crop_region(frame, EVENT_OPTIONS_AREA, scale=2)
     try:
         boxes = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
     except Exception:
         return []
-    from unicodedata import normalize
     raw_items: list[tuple[int, int, str]] = []
     for word in boxes or ():
         name = getattr(word, 'name', '')
         if not isinstance(name, str):
             continue
-        text = ''.join(normalize('NFKC', name).split())
+        text = norm(name)
         if not text:
             continue
         try:
@@ -796,8 +793,8 @@ def quit_confirm_action(frame, task) -> tuple[str, tuple[int, int]] | None:
     if not any(ok in body for ok in ('退出', '中止', '结算', '放弃')):
         return None
     area = (600, 620, 1480, 980)
-    l, t, r, b = area
-    boxes = task.ocr(frame=frame[t:b, l:r, :3], threshold=.80, log=False, screenshot=False)
+    l, t = area[:2]
+    boxes = task.ocr(frame=crop_region(frame, area), threshold=.80, log=False, screenshot=False)
     for word in boxes or ():
         text = getattr(word, 'name', '')
         if not isinstance(text, str):

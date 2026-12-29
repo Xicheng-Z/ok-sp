@@ -10,7 +10,7 @@ from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.modules import hotel_free
-from src.daily_flow.modules.hotel_entry import _text
+from src.daily_flow.ocr import region_text as _text
 
 CFG_PERKS = '自动点会员特权'
 KIND = 'hotel_perks'

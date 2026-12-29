@@ -58,6 +58,7 @@ def enter_game(interaction, task, *, already_running):
         previous = None
         attempts = 0
         waiting = False
+        global_checks = 0
         retry_at = 0
         card = MonthlyCard(task)
 
@@ -107,6 +108,12 @@ def enter_game(interaction, task, *, already_running):
                     if title_target(frame) or card.target(frame):
                         already_running = False
                     elif not still_loading(frame):
+                        # 复用旧的国际服窗口时，切屏或调窗后的第一帧可能漏掉标题特效中的文字。
+                        # 只多读两帧，不放宽标题、弹窗和按下前的复核条件。
+                        if international and frame is not None and global_checks < 2:
+                            global_checks += 1
+                            task.sleep(.5)
+                            continue
                         return
                     else:
                         if not waiting:

@@ -268,6 +268,7 @@ class DailyReturnTests(Fixture):
 
     def hotel_start(self, pages):
         import cv2
+        from src.daily_flow import ocr
         from src.daily_flow.modules import go_home, hotel_entry, hotel_free
         self.start_on(pages[0])
         frames, executor = iter(pages), self.task.executor
@@ -305,7 +306,9 @@ class DailyReturnTests(Fixture):
         executor.next_frame.side_effect = capture
         self.native.click_client = click
         first = FakeModule(title='每日送礼')
-        with patch.object(hotel_entry, '_read', lambda f, t, *box: [words.get(self.here, {}).get(box, '')]), \
+        read_words = lambda f, t, *box: [words.get(self.here, {}).get(box, '')]
+        with patch.object(hotel_entry, '_read', read_words), \
+                patch.object(ocr, 'read_region_words', read_words), \
                 patch.object(go_home, '_ocr_boxes', buttons), patch.object(go_home, 'LOADING', 1):
             self.daily(first)
         return first.calls
