@@ -295,6 +295,55 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(row.editor.list_label.text().endswith('…'))
         self.assertEqual(self.training.config[queue.QUEUE], [item] * 4)
 
+    def test_daily_full_settings_only_control_an_existing_run(self):
+        from src.look.desk import base
+        d, daily = self.desk, self.daily
+        buttons = d.go, d.help, d.presets, d.resume_preview, d.schedule, d.reset
+        start = self.enterContext(patch.object(base, 'start_task'))
+        stop = self.enterContext(patch.object(base, 'stop_task'))
+        for key in ('希尔伯特旅馆', '自动历练'):
+            with self.subTest(key=key):
+                positions = [b.geometry() for b in buttons]
+                d.board.open(next(t for t in d.board.tiles if t.key == key))
+                clock.settle()
+                more = d.sheet.all
+                self.click(more, more.rect().center())
+                self.assertTrue(d.go.isHidden())
+                clock.settle()
+                d.refresh()
+                self.assertTrue(d.back.isVisible())
+                self.assertTrue(d.go.isHidden())
+                d.go.click()
+                start.assert_not_called()
+
+                daily._enabled = daily.running = True
+                daily._paused = False
+                d.refresh()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '停止')
+                d.go.click()
+                stop.assert_called_once_with(daily)
+                daily._paused = True
+                d.refresh()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '继续')
+                d.go.click()
+                start.assert_called_once_with(daily, d)
+                start.reset_mock()
+                stop.reset_mock()
+                daily._enabled = daily.running = daily._paused = False
+                d.go.click()  # 日常刚结束，按钮还没刷新
+                start.assert_not_called()
+                self.assertTrue(d.go.isHidden())
+                d.list.play.emit(self.training)  # 左边列表里的小三角照旧能开始
+                start.assert_called_once_with(self.training, d)
+                start.reset_mock()
+                d.back.click()
+                clock.settle()
+                self.assertTrue(d.go.isVisible())
+                self.assertEqual(d.go.accessibleName(), '运行')
+                self.assertEqual(positions, [b.geometry() for b in buttons])
+
     def test_daily_hotel_lead_is_the_same_setting(self):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
