@@ -1,5 +1,5 @@
 """单轮地产任务。每次动作前切换等待状态，后续只能用新画面确认。"""
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, View, clock, delta, pair
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, View, clock, delta, pair, same_stage
 
 ESC = 'Esc'
 BONUS = '可获得奖励'
@@ -340,9 +340,9 @@ class EstateRun:
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
-        if not checking_cooldown and self.pending == INCOME and self.before is not None and self.before.ready and self.before.stage is not None:
+        if not checking_cooldown and self.pending == INCOME and self.before is not None and self.before.ready:
             if view.page == ESTATE:
-                if (view.stage != self.before.stage or view.available
+                if (not same_stage(self.before, view) or view.available
                         or view.cooldown is None or view.cooldown <= 0):
                     self.col_cleared_at = [None, None]
                 else:
@@ -361,11 +361,12 @@ class EstateRun:
         if checking_cooldown:
             old = self.before
             if (old is not None and old.available and old.cooldown is None
-                    and old.stage is not None and previous is not None
+                    and previous is not None
                     and previous_time is not None and self.expected == ESTATE
-                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
+                    and all(v.page == ESTATE and same_stage(old, v) and not v.available
                             and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
+                    and same_stage(previous, view)
                     and 0 <= previous.cooldown - view.cooldown <= real_now - previous_time + 1.5):
                 self.notes.append('普通收益已进入冷却 ' + clock(view.cooldown) + '（仅确认冷却，未核对实际到账金额）。')
                 self.pending = self.pending_since = self.settled_at = None
@@ -373,11 +374,12 @@ class EstateRun:
             return
         if self.income_status_only and self.pending == INCOME:
             old = self.before
-            if (old is not None and old.ready and old.stage is not None and previous is not None
+            if (old is not None and old.ready and previous is not None
                     and previous_time is not None and self.expected == ESTATE
-                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
+                    and all(v.page == ESTATE and same_stage(old, v) and not v.available
                             and None not in v.amount and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
+                    and same_stage(previous, view)
                     and 0 <= previous.cooldown - view.cooldown <= real_now - previous_time + 1.5):
                 if previous.amount == (0, 0) and view.amount == (0, 0):
                     self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
@@ -412,7 +414,7 @@ class EstateRun:
                 return
             return self._entry_stop(ESTATE, now, f'已到城市地产但读数不全，只读复核 {self.partial_count} 次未补全')
         missing = [label for label, gone in (('余额', None in view.balance), ('收益', None in view.amount),
-                                             ('速率', None in view.rate), ('阶段', view.stage is None)) if gone]
+                                             ('速率', None in view.rate)) if gone]
         if missing and not self.pending and (view.cooldown is None or view.milestone_ready):
             # 单项读数偶尔漏掉：先在同一页有限复读，不因两帧没读到就放弃整次领取。
             if self.partial_since is None:
@@ -427,7 +429,7 @@ class EstateRun:
             if (view.milestone_ready is None or
                     (view.milestone == old.milestone and delta(old, view) != old.milestone) or
                     not _grown(old, view, real_now - self.pending_since) or
-                    view.rate != old.rate or view.stage != old.stage or
+                    view.rate != old.rate or not same_stage(old, view) or
                     not _bonus_paid(old.milestone, delta(old, view), view.milestone_ready)):
                 return
             self.notes.append(f'里程碑已核验，奖励 {pair(old.milestone)}，余额增加 {pair(delta(old, view))}')
@@ -441,7 +443,7 @@ class EstateRun:
             elif (self.stop_uncertain and self.allow_single_column_extra is not False
                     and self.session.before == old and any(old.amount)
                     and None not in change and view.amount == (0, 0) and not view.available
-                    and old.rate == view.rate and old.stage == view.stage
+                    and old.rate == view.rate and same_stage(old, view)
                     and old.milestone == view.milestone and old.milestone_ready == view.milestone_ready
                     and previous is not None and previous.cooldown is not None
                     and view.cooldown is not None and 0 < view.cooldown < previous.cooldown
@@ -465,8 +467,7 @@ class EstateRun:
             self.skipped_cooldown = True
             self.notes.append('普通收益冷却 ' + clock(view.cooldown) + '，直接跳过。')
             return self._leave(now)
-        if ((view.cooldown is None and not view.ready) or None in view.balance + view.amount + view.rate
-                or view.stage is None):
+        if (view.cooldown is None and not view.ready) or None in view.balance + view.amount + view.rate:
             self.incomplete_evidence = True
             self.notes.append('收益或基线不完整' + (f'（未读到{"、".join(missing)}）' if missing else '') + '，未提交。')
             return self._leave(now)

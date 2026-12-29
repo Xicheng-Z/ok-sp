@@ -153,3 +153,20 @@ class EstateTests(unittest.TestCase):
         image.fill(0)
         image[165:180, 280:296] = 255
         self.assertTrue(_income_flying(image, True))
+
+    def test_clock_formats_mm_ss_and_hh_mm_ss(self):
+        from src.estate import clock
+        self.assertEqual(clock(0), '00:00')
+        self.assertEqual(clock(299), '04:59')
+        self.assertEqual(clock(3600), '01:00:00')
+        self.assertEqual(clock(3899), '01:04:59')
+
+    def test_session_verifies_without_stage_and_rejects_stage_conflict(self):
+        mid = replace(self.mid, stage=None)
+        paid = replace(self.paid, stage=None)
+        result = self.feed(View(MENU), mid, mid, paid, replace(paid, cooldown=298))
+        self.assertEqual(result.items[0].state, DONE)
+        self.assertTrue(self.s.verified)
+        # 领取前读到 stage=1、领取后变为 stage=2 仍必须拒绝。
+        conflict = self.feed(View(MENU), self.mid, self.mid, replace(self.paid, stage=2), replace(self.paid, stage=2))
+        self.assertNotEqual(conflict.items[0].state, DONE)

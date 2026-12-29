@@ -80,10 +80,21 @@ def _button_style(frame, x):
 
 def _page_words(frame, task):
     """整块只读一次，返回 (文字, (左, 上, 右, 下))，坐标为整页坐标。不分块，避免把数字切成两半。"""
+    ocr = getattr(task, 'ocr', None)
+    shape = getattr(frame, 'shape', ())
+    if len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3 or not callable(ocr):
+        return ()
     x, y, r, b = PAGE
-    words = task.ocr(frame=frame[:, :, :3], x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080, threshold=.75)
-    return tuple((''.join(normalize('NFKC', w.name).split()),
-                  (int(w.x), int(w.y), int(w.x+w.width)+1, int(w.y+w.height)+1)) for w in words or ())
+    words = ocr(frame=frame[:, :, :3], x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080, threshold=.75)
+    out = []
+    for w in words or ():
+        name = getattr(w, 'name', None)
+        if not isinstance(name, str):
+            continue
+        text = ''.join(normalize('NFKC', name).split())
+        if text:
+            out.append((text, (int(w.x), int(w.y), int(w.x+w.width)+1, int(w.y+w.height)+1)))
+    return tuple(out)
 
 
 # 整页复读时，份数和标价旁边的按钮、图标可能被读成单个字符（－、＋、金币图标）。
@@ -123,7 +134,8 @@ def _whole(box, words):
         for _, (x, y, r, b) in words:
             if x < grown[2] and r > grown[0] and y < grown[3] and b > grown[1]:
                 if x < grown[0] or y < grown[1] or r > grown[2] or b > grown[3]:
-                    grown = (min(grown[0], x-8), min(grown[1], y-8), max(grown[2], r+8), max(grown[3], b+8))
+                    grown = (max(0, min(grown[0], x-8)), max(0, min(grown[1], y-8)),
+                             min(1920, max(grown[2], r+8)), min(1080, max(grown[3], b+8)))
         if grown == box:
             return box
         box = grown
@@ -135,7 +147,8 @@ def _plain(words):
 
 
 def _paid(text):
-    return bool(PAID_TEXT.search(text)) or text != '奖励' and any(text in phrase for phrase in PAID_PHRASES)
+    return bool(text) and (bool(PAID_TEXT.search(text))
+                           or text != '奖励' and any(text in phrase for phrase in PAID_PHRASES))
 
 
 def exit_block(frame, task, *, claimed):
@@ -184,7 +197,7 @@ def lost_preview(frame, task):
     """竞秘失败也可能有能选份数的奖励。三个按钮是「退出」「重新挑战」「领取奖励」，标题和说明都要对上。份数和标价由调用方核对。"""
     return (three_buttons(frame)
             and tuple(''.join(_read(frame, task, *box)) for box in THREE_LABELS) == ('退出', '重新挑战', '领取奖励')
-            and _read(frame, task, *HEADING_BOX) == (HEADING,)
+            and ''.join(_read(frame, task, *HEADING_BOX)) == HEADING
             and '需要耗费空闲行程领取' in ''.join(_read(frame, task, *DESCRIPTION)))
 
 
@@ -195,8 +208,8 @@ def result_action(frame, task, why=None, seen=None):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
     # 避开标题上沿的金色装饰，防止 OCR 在「竞秘成功」前额外读出 D。
-    if (_read(frame, task, 880, 175, 1048, 225) not in (('竞秘成功',), ('竞秘胜利',))
-            or _read(frame, task, *HEADING_BOX) != (HEADING,)):
+    if (''.join(_read(frame, task, 880, 175, 1048, 225)) not in ('竞秘成功', '竞秘胜利')
+            or ''.join(_read(frame, task, *HEADING_BOX)) != HEADING):
         return None
     three = three_buttons(frame)
     if three:

@@ -3,11 +3,11 @@
 只认当前这一页：标题「商店」、右上角余额、各行的牌名和价格。名字不在旅馆资料里、已售罄或买不起的都不碰。
 任何一步认不准就离开，由旅馆流程直接去下一扇门。右上角余额旁的「+」不在任何点击位置里。"""
 from dataclasses import dataclass
-from unicodedata import normalize
 
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.modules import hotel_policy, hotel_strategy
 from src.daily_flow.modules.hotel_catalog import exact_item
+from src.daily_flow.ocr import crop_region, norm
 
 KINDS = ('催化剂', '礼宾卡', '纪念品')
 TITLE, BALANCE = (100, 40, 270, 94), (1640, 38, 1722, 84)
@@ -32,14 +32,10 @@ class Item:
 
 def _words(frame, task, box, zoom=1):
     """(文字, 中心 x, 中心 y)。zoom 为放大倍数，小字才需要。"""
-    import cv2
     x, y, r, b = box
-    crop = frame[y:b, x:r, :3]
-    if zoom != 1:
-        crop = cv2.resize(crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     out = []
-    for w in task.ocr(frame=crop, threshold=.75, log=False, screenshot=False) or ():
-        text = ''.join(normalize('NFKC', w.name).split())
+    for w in task.ocr(frame=crop_region(frame, (x, y, r, b), scale=zoom), threshold=.75, log=False, screenshot=False) or ():
+        text = norm(w.name)
         if text:
             out.append((text, x+(w.x+w.width/2)/zoom, y+(w.y+w.height/2)/zoom))
     return out

@@ -7,7 +7,7 @@ from src.daily_flow.modules.vine_recog import _full_frame, template_image
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine.market import matches_effect
-from src.resolution import source_size
+from src.resolution import BASE, source_size
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 REFRESH_TEXT = (615, 944, 802, 990)
@@ -41,6 +41,23 @@ class Offer:
         return other is not None and replace(other, point=self.point) == self
 
 
+def join_refresh_words(words):
+    """拼接更换按钮文字；容忍标价与「更换」的识别顺序对调或竖线单独成框。"""
+    if len(words) == 2 and words[0] in ('更换', '|更换', '｜更换'):
+        return words[1] + words[0]
+    if len(words) == 3 and words[0] == '更换' and words[1] in ('|', '｜'):
+        return words[2] + words[1] + words[0]
+    return ''.join(words)
+
+
+def parse_buy_price(words):
+    """解析商品购买按钮标价（1~18），容忍「购买」与标价顺序对调及全角竖线。"""
+    text = words[1] + words[0] if len(words) == 2 and words[0] in ('购买', '|购买', '｜购买') else ''.join(words)
+    price = re.fullmatch(r'([1-9]|1[0-8])[|｜]?购买', text)
+    if price:
+        return int(price[1])
+
+
 def shop_page(frame, hit, task=None):
     """标题、更换和下一回合都在时，只返回「下一回合」的位置。"""
     point = hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
@@ -49,16 +66,16 @@ def shop_page(frame, hit, task=None):
     if hit('vine_refresh', 612, 902, 866, 1020, threshold=.80):
         return point
     # 线索不够时按钮变灰，悬停又会变亮。只核对原位置的标价和文字，不能据此点击更换。
-    if callable(getattr(task, 'ocr', None)):
-        label = sorted(_read(frame, task, *REFRESH_TEXT))
-        if len(label) == 2 and label[1] == '更换' and re.fullmatch(r'[0-9]{1,2}[|｜]?', label[0]):
+    shape = getattr(frame, 'shape', ())
+    if len(shape) == 3 and shape[:2] == (1080, 1920) and shape[2] >= 3 and callable(getattr(task, 'ocr', None)):
+        if re.fullmatch(r'[^0-9]?[0-9]{1,2}[|｜]?更换', join_refresh_words(_read(frame, task, *REFRESH_TEXT))):
             return point
 
 
 def _small_mark(frame, key, at, shape, box):
-    """720p 放大后账本和「购买」的细线较糊。原区域内把两边同样平滑后再比，仍须达到 .90。"""
+    """低于 1080p 放大后账本和「购买」的细线较糊。原区域内把两边同样平滑后再比，仍须达到 .90。"""
     import cv2
-    if source_size() != (1280, 720) or not _full_frame(frame):
+    if source_size()[0] >= BASE[0] or not _full_frame(frame):
         return None
     image = template_image(key, at, shape)
     if image is None:
@@ -78,10 +95,7 @@ def buy_button(frame, hit, x, y):
 
 def buy_price(frame, task, x, y):
     # 带强化的知情者标价会到两位数，按钮位置不变（实机 10、11）。上限同 market.affordable。
-    words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
-    price = re.fullmatch(r'([1-9]|1[0-8])\|?购买', ''.join(words))
-    if price:
-        return int(price[1])
+    return parse_buy_price(_read(frame, task, 821+x, 460+y, 937+x, 496+y))
 
 
 def shop_ready(frame, hit, task=None):

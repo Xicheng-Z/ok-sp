@@ -164,3 +164,11 @@ class GoodsTests(unittest.TestCase):
         self.add((540, 0), 'white', '穷途之冠', '剩余弃牌次数大于等于2时+15可信度', 5)
         self.add((0, 222), 'white', '节俭', '剩余弃牌次数+1,提升传闻', 6)
         self.assertEqual([o.name for o in self.offers()], ['节俭', '穷途之冠'])
+
+    def test_buy_price_handles_reversed_boxes_and_fullwidth_bar(self):
+        for words, expected in ((('购买', '3|'), 3), (('购买', '10'), 10), (('|购买', '11'), 11),
+                                (('3｜购买',), 3), (('18', '|', '购买'), 18),
+                                (('购买', '0'), None), (('购买', '19'), None), (('购买', '30'), None),
+                                (('3', '购买', '4'), None)):
+            with self.subTest(words=words):
+                self.assertEqual(goods.parse_buy_price(words), expected)

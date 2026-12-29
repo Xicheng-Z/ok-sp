@@ -3,6 +3,8 @@
 # silverpalace-auto/coffee/coffee.py (cb9afc49).
 # Copyright (c) 2026 Gloaming02 MIT — licenses/silverpalace-auto-MIT.txt
 from dataclasses import dataclass
+import re
+from unicodedata import normalize
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
@@ -14,6 +16,11 @@ from src.daily_flow.window_retry import WindowRetry, read_guarded
 
 COSTS = 4, 6, 15, 20    # 各关领奖要的空闲行程，每点换 1000 古董币
 COST = COSTS[-1]        # 最贵的一关，本轮行程上限按它算
+_AMOUNTS = frozenset(n * 1000 for n in COSTS)
+_OCR_READ = _read
+_PRICE_RE = re.compile(r'^(?:消耗:?(\d+)|(\d+)消耗:?)$')
+_AMOUNT_RE = re.compile(r'[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+')
+_WORD_CHAR = re.compile(r'[0-9A-Za-z\u4e00-\u9fff]')
 # 点击前有一项一时没读到时，最多取这么多次新画面重读，间隔 .15 秒，连读图约两秒。
 REREADS = 6
 
@@ -35,6 +42,48 @@ def error_dialog(frame):
             and (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79)
 
 
+def _words(frame, task, x, y, r, b):
+    if _read is _OCR_READ and not callable(getattr(task, 'ocr', None)):
+        return ()
+    return _read(frame, task, x, y, r, b)
+
+
+def _norm(text):
+    return ''.join(normalize('NFKC', text).split())
+
+
+def _joined(frame, task, x, y, r, b):
+    return ''.join(_norm(w) for w in _words(frame, task, x, y, r, b))
+
+
+def _complete_header(frame, task):
+    if not task:
+        return False
+    joined = _joined(frame, task, 820, 150, 1130, 316)
+    if '营业完成' not in joined or '经营评分' not in joined:
+        return False
+    rest = joined.replace('营业完成', '', 1).replace('经营评分', '', 1)
+    return not _WORD_CHAR.search(rest)
+
+
+def _parse_amount(words):
+    parts = [w for raw in words if (w := _norm(raw))]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        text = parts[0]
+    elif len(parts) == 2 and parts[1].lstrip(',') == '000':
+        text = parts[0] + parts[1]
+    elif len(parts) == 3 and parts[1] == ',' and parts[2] == '000':
+        text = ''.join(parts)
+    else:
+        return None
+    if not _AMOUNT_RE.fullmatch(text):
+        return None
+    value = int(text.replace(',', ''))
+    return value if value in _AMOUNTS else None
+
+
 def _layout(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
@@ -44,7 +93,7 @@ def _layout(frame, task, hit):
         return None
     if not hit('coffee_stars', 960, 216, 1138, 300, .83):
         # 速刷可能仅一星，仍必须看清标题和经营评分。按钮和费用另行独立确认。
-        if not task or _read(frame, task, 820, 150, 1130, 316) != ('营业完成', '经营评分'):
+        if not _complete_header(frame, task):
             return None
     # 两种布局一起搜索，出现两个领取目标时由 unique_hit 拒绝。
     claim = hit('coffee_claim', 1110, 945, 1496, 1040, .84)
@@ -59,8 +108,8 @@ def _layout(frame, task, hit):
         return None
     if claim:
         if (1180 <= claim[0] <= 1240 and not hit('coffee_again', 853, 946, 1067, 1039, .84)
-                and (_read(frame, task, 560, 956, 820, 1022) in (('跳过',), ('跳过并退出',), ('退出',))
-                     or _read(frame, task, 490, 956, 745, 1022) in (('跳过',), ('跳过并退出',), ('退出',)))):
+                and (_joined(frame, task, 560, 956, 820, 1022) in ('跳过', '跳过并退出', '退出')
+                     or _joined(frame, task, 490, 956, 745, 1022) in ('跳过', '跳过并退出', '退出'))):
             return 'two', claim, None, None
         return None
     # “跳过并退出”也会匹配“退出”，必须排除跳过并核对两个按钮。
@@ -82,22 +131,30 @@ def _price(frame, task, layout):
     kind, claim, _, _ = layout
     dx = 0 if kind == 'three' else claim[0]-1298
     # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
-    words = ''.join(_read(frame, task, 1190+dx, 900, 1384+dx, 953))  # 小窗口里两段字常连成一个词
-    return next((n for n in COSTS if words == f'消耗:{n}'), None)
+    text = _joined(frame, task, 1190+dx, 900, 1384+dx, 953)  # 小窗口里两段字常连成一个词
+    matched = _PRICE_RE.fullmatch(text)
+    if not matched:
+        return None
+    raw = matched[1] or matched[2]
+    return next((n for n in COSTS if raw == str(n)), None)
 
 
 def price(frame, task, hit):
     """结算页上是哪一档价格，只用来认关，不用来领奖。单独一个数字偶尔读不出来，那就看奖励数量，每点 1000。"""
     layout = _layout(frame, task, hit)
     if layout and layout[1]:
-        amount = _read(frame, task, 895, 705, 1034, 768)
-        return _price(frame, task, layout) or next((n for n in COSTS if amount == (str(n*1000),)), None)
+        amount = _parse_amount(_words(frame, task, 895, 705, 1034, 768))
+        return _price(frame, task, layout) or (amount // 1000 if amount else None)
 
 
 def balance(frame, task):
-    words = _read(frame, task, 1735, 29, 1843, 91)
-    if len(words) == 1:
-        return parse_balance(words[0])
+    parts = [w for raw in _words(frame, task, 1735, 29, 1843, 91) if (w := _norm(raw))]
+    if len(parts) == 1:
+        return parse_balance(parts[0])
+    if len(parts) == 2 and (parts[0].endswith('/') or parts[1].startswith('/')):
+        return parse_balance(parts[0] + parts[1])
+    if len(parts) == 3 and parts[1] == '/':
+        return parse_balance(''.join(parts))
 
 
 def read_reward(frame, task, hit, *, why=None):
@@ -128,17 +185,16 @@ def read_reward(frame, task, hit, *, why=None):
         digits = frame[925:952, 1332+dx:1362+dx, :3]
         if ((digits[:, :, 2] > 150) & (digits[:, :, 1] < 100)).sum() > 30:
             return miss('价格显示为红色')
-        if _read(frame, task, 1228+dx, 958, 1346+dx, 1012) != ('领取奖励',):
+        if _joined(frame, task, 1228+dx, 958, 1346+dx, 1012) != '领取奖励':
             return miss('领取按钮文字')
-        if _read(frame, task, 895, 574, 1026, 657) != ('1/1', '耗费空闲行程'):
+        if _joined(frame, task, 895, 574, 1026, 657) not in ('1/1耗费空闲行程', '耗费空闲行程1/1'):
             return miss('领取份数')
-        if _read(frame, task, 895, 705, 1034, 768) != (str(cost*1000),):
+        if _parse_amount(_words(frame, task, 895, 705, 1034, 768)) != cost*1000:
             return miss('奖励数量')
         return Reward('ready', energy, cap, cost, claim, 0, kind == 'two')
-    title = _read(frame, task, 864, 372, 1054, 450)
-    words = _read(frame, task, 899, 534, 1026, 648)
-    amount = next((n*1000 for n in COSTS if words == (str(n*1000),)), None)
-    if title != ('获得道具',) or amount is None:
+    title = _joined(frame, task, 864, 372, 1054, 450)
+    amount = _parse_amount(_words(frame, task, 899, 534, 1026, 648))
+    if title != '获得道具' or amount is None:
         return miss('到账画面')
     return Reward('paid', energy, cap, 0, None, amount)
 

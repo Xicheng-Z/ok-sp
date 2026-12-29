@@ -4,6 +4,7 @@ import json
 from math import dist, isfinite
 import re
 
+from src.atomic_io import atomic_write_bytes
 from src.daily_flow.modules.street_ui import SPOTS
 
 FILE = 'gather-routes.json'
@@ -101,14 +102,11 @@ class Routes:
 
     def save(self):
         data = dict(版本=1, 位置说明='从落点面向巡逻点，依次为向右、向前的米数', 路线=self.saved, 上次走完=self.last)
-        tmp = self.path.with_suffix('.tmp')
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             if (self.path.read_bytes() if self.path.exists() else None) != self.raw:
                 raise RuntimeError('采集路线文件已变动，已保留原文件')
             raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-            tmp.write_bytes(raw)
-            tmp.replace(self.path)
+            atomic_write_bytes(self.path, raw)
             self.raw = raw
         except OSError as error:
             raise RuntimeError('无法保存采集路线，已保留原文件') from error

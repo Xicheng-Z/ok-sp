@@ -9,6 +9,7 @@ import re
 import secrets
 
 from src import workshop as ws
+from src.atomic_io import atomic_write_bytes
 
 DEFAULT = 'https://ok-sp-workshop.3131763179.workers.dev'
 MAX_ZIP = 8 * 1024 * 1024
@@ -251,10 +252,7 @@ class Client:
         if os.name == 'nt':
             import win32crypt
             sealed = win32crypt.CryptProtectData(token.encode(), 'OK-SP', self.origin.encode(), None, None, 1)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix('.tmp')
-            tmp.write_bytes(sealed)
-            tmp.replace(self.path)
+            atomic_write_bytes(self.path, sealed)
         self.token = token
         return True
 

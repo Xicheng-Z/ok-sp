@@ -12,7 +12,8 @@ from src.daily_flow.modules import vine_wait
 from src.daily_flow.modules.vine_wait import shop_frames
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
-    REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, shop_page, shop_ready as _shop, stock,
+    REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, join_refresh_words, parse_buy_price,
+    shop_page, shop_ready as _shop, stock,
     _category, buy_price,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
@@ -67,7 +68,7 @@ def _all_offers(frame, task, hit, *, include_full=False):
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
                 continue
-            if not re.fullmatch(r'3\|?购买', ''.join(_read(frame, task, 821+x, 460+y, 937+x, 496+y))):
+            if parse_buy_price(_read(frame, task, 821+x, 460+y, 937+x, 496+y)) != COST:
                 continue
             label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):
@@ -159,9 +160,9 @@ def _extra_prompt(frame, task):
     return any(word in ('出售', '卖出') for word in _read(frame, task, 470, 218, 558, 615))
 
 
-def _shelf(frame, task, hit):
+def _shelf(frame, task, hit, remaining=None):
     """按格读商品名，空格是 ''，有购买按钮但名字没读出来是 None。位置对不上就整架不认。"""
-    shelf = _read_shelf(frame, task, hit, None)
+    shelf = _read_shelf(frame, task, hit, remaining)
     if shelf:
         return shelf[0]
 
@@ -239,15 +240,15 @@ def _refresh_view(frame, task, hit):
     if not score >= .88:
         return None
     clues = _clues(frame, task)
-    # 整段读到按钮文字，不能只截第一位数字。两段文字的识别顺序会变。
-    label = sorted(_read(frame, task, *REFRESH_TEXT))
+    # 整段读到按钮文字，不能只截第一位数字。两段文字的识别顺序或竖线拆框会变。
+    text = join_refresh_words(_read(frame, task, *REFRESH_TEXT))
     # 鼠标移上去按钮会变亮，标价旁边的竖线也会读出来。
-    price = re.fullmatch(r'([0-9])[|｜]?', label[0]) if len(label) == 2 and label[1] == '更换' else None
+    price = re.fullmatch(r'([1-9])[|｜]?更换', text)
     if clues is None or not price or clues < int(price[1]):
         return None
     if _extra_prompt(frame, task):
         raise RuntimeError('出现额外确认提示')
-    names = _shelf(frame, task, hit)
+    names = _shelf(frame, task, hit, clues)
     if names is not None:
         return Refresh(clues, int(price[1]), point, names, stock(frame, task, 'white'))
 

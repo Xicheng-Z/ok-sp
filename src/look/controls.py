@@ -25,10 +25,14 @@ TIGHT, SWITCH, MENU, GONE = (.24, .9), (.32, .74), (.32, .78), (.18, 1.)
 
 # ---- 画的时候共用的几样 ----
 
+TEXT = ('Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC')
+TITLE = ('Noto Serif SC', 'Source Han Serif SC', 'Microsoft YaHei UI')
+
+
 @lru_cache(maxsize=64)
-def font(px, weight=400):
+def font(px, weight=400, title=False):
     made = QFont()
-    made.setFamilies(['Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC'])
+    made.setFamilies(TITLE if title else TEXT)
     screen = QGuiApplication.primaryScreen()
     made.setPointSizeF(px * 72 / (screen.logicalDotsPerInch() if screen else 96))
     made.setWeight(QFont.Weight(weight))
@@ -223,32 +227,48 @@ def squeeze(p, rect, held, amount=.03):
 class Roll:
     """换字：新的滑进来，旧的滑出去。"""
 
-    def __init__(self, host, text='', feel=PAGE):
-        self.text, self.old, self.way = text, '', 1
-        self.s = Spring(1, feel, heard=[host.update])
+    def __init__(self, host, text='', feel=PAGE, *, shift=12, eps=.001):
+        self.text, self.old, self.way, self.shift = text, '', 1, shift
+        self.s = Spring(1, feel, eps, heard=[host if callable(host) else host.update])
 
-    def put(self, text, way=1, animate=True):
+    @property
+    def now(self):
+        return self.text
+
+    @property
+    def move(self):
+        return self.s
+
+    def put(self, text, way=1, animate=True, *, start=0):
         if text == self.text:
             return False
-        self.old, self.text, self.way = self.text, text, way
-        self.s.jump(0 if animate else 1)
+        self.old, self.text, self.way = '' if not animate else self.text, text, way
+        self.s.jump(1 if not animate else start)
         if animate:
             self.s.aim(1)
         return True
 
-    def draw(self, p, rect, flags, color, far=12):
+    def draw(self, p, rect, flags, color, far=None, *, face=None, elide=False):
+        if face is not None:
+            p.setFont(face)
         p.setPen(color)
-        x = self.s.x
-        if x == 1 and not self.s.v:
-            p.drawText(rect, int(flags) | Qt.TextSingleLine, self.text)
+        flags = int(flags) | Qt.TextSingleLine
+        far = self.shift if far is None else far
+        show = (lambda t: QFontMetricsF(face if face is not None else p.font()).elidedText(t, Qt.ElideRight, rect.width() + 1)) if elide else (lambda t: t)
+        x = cut(self.s.x) if elide else self.s.x
+        if (x >= 1) if elide else (x == 1 and not self.s.v):
+            if self.text:
+                p.drawText(rect, flags, show(self.text))
             return
         fade = p.opacity()
         p.save()
-        p.setClipRect(rect.adjusted(-2, 0, 2, 0), Qt.IntersectClip)
-        for text, move, strength in ((self.old, -x * self.way * far, 1 - x * 2), (self.text, (1 - x) * self.way * far, x * 1.4 - .2)):
+        p.setClipRect(rect.adjusted(-2, -2 if elide else 0, 2, 2 if elide else 0), Qt.IntersectClip)
+        lead = .4 if elide else .2
+        for text, move, strength in ((self.old, -x * self.way * far, 1 - x * 2),
+                                     (self.text, (1 - x) * self.way * far, x * 1.4 - lead)):
             if text and strength > .003:
                 p.setOpacity(fade * cut(strength))
-                p.drawText(rect.translated(0, move), int(flags) | Qt.TextSingleLine, text)
+                p.drawText(rect.translated(0, move), flags, show(text))
         p.restore()
 
 
