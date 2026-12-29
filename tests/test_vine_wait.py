@@ -87,6 +87,100 @@ class WaitTests(unittest.TestCase):
                     self.check_trace(game, [SUBMIT], 0 if event == UNCLEAR_INPUT else 2.1,
                                      [] if event == UNCLEAR_INPUT else [SHOW])
 
+    def test_focus_lost_after_recognition_discards_frame_without_repeating_play(self):
+        self.enterContext(patch('src.daily_flow.activities.unique_hit', new=lambda *a: None))
+        self.enterContext(patch.object(window_retry, 'INTERRUPTIONS', window_retry.InterruptionLog()))
+        for failures in (1, 3, 4):
+            with self.subTest(failures=failures):
+                seen = []
+                interrupted = False
+
+                def after_play(elapsed):
+                    nonlocal interrupted
+                    seen.append(elapsed)
+                    interrupted = len(seen) <= failures
+                    # 失焦时的画面不能作为恢复后点击「继续」的依据。
+                    return ROUND_WIN if interrupted else NEW_HAND
+
+                def check():
+                    nonlocal interrupted
+                    if interrupted:
+                        interrupted = False
+                        raise WindowTemporarilyBlocked('识别后失焦')
+
+                game = Loop(after_play)
+                game.native.check = check
+                game.task.vine_cut_short = False
+                result = game.run()
+                self.assertEqual(game.infos('窗口遮挡复核'), [
+                    f'{n}/3，2 秒后重新识别：识别后失焦' for n in range(1, min(failures, 3)+1)])
+                for a, b in zip(seen, seen[1:failures+1]):
+                    self.assertAlmostEqual(b-a, 2.)
+                if failures == 4:
+                    self.assertIn('已复核 3 次', result)
+                    self.assertTrue(game.task.vine_cut_short)
+                    self.assertEqual(game.inputs, [SUBMIT])
+                else:
+                    self.assertEqual(result, '已继续')
+                    self.assertEqual(game.inputs, [SUBMIT, SELECT_FIRST])
+
+    def test_focus_loss_between_discard_receipt_frames_needs_two_new_captures(self):
+        game = Harness(self, lambda _: Scene(H1, (), AFTER))
+        interrupted = False
+        after_pause = []
+
+        def check():
+            nonlocal interrupted
+            if not interrupted and game.player and game.player._receipt_frame is not None:
+                interrupted = True
+                raise WindowTemporarilyBlocked('首张新手牌后失焦')
+
+        def capture(h):
+            if interrupted and len(h.inputs) == 1:
+                after_pause.append(h.player._receipt_frame)
+
+        game.native.check = check
+        game.on_capture = capture
+        game.run()
+        self.assertTrue(interrupted)
+        self.assertEqual(game.inputs, [DISCARD_CLICK, SELECT_FIRST])
+        self.assertIsNone(after_pause[0])
+        self.assertIsNotNone(after_pause[1])
+        self.assertEqual(game.player.receipts, 1)
+
+    def test_focus_loss_after_hand_confirmed_preserves_the_receipt(self):
+        # 第二张新帧已认完、尚未操作时切走。恢复后不能把刚核实的弃牌再记一次。
+        game = Harness(self, lambda _: Scene(H1, (), AFTER))
+        blocked_at = []
+
+        def check():
+            if not blocked_at and game.player and game.player.receipts == 1:
+                blocked_at.append(game.executor._last_frame_time)
+                raise WindowTemporarilyBlocked('确认新手牌后失焦')
+
+        game.native.check = check
+        game.run()
+        self.assertEqual(len(blocked_at), 1)
+        self.assertEqual(game.inputs, [DISCARD_CLICK, SELECT_FIRST])
+        self.assertEqual(game.player.receipts, 1)
+        self.assertGreater(game.executor._last_frame_time, blocked_at[0])
+
+    def test_hard_stop_after_recognition_does_not_retry(self):
+        self.enterContext(patch('src.daily_flow.activities.unique_hit', new=lambda *a: None))
+        self.enterContext(patch.object(window_retry, 'INTERRUPTIONS', window_retry.InterruptionLog()))
+        for reason in ('按下 F10', '手动接管', UNCLEAR_INPUT):
+            with self.subTest(reason=reason):
+                def after_play(elapsed):
+                    game.native.check = Mock(side_effect=hard_stop(reason))
+                    return NEW_HAND
+
+                game = Loop(after_play)
+                with self.assertRaises(RuntimeError) as caught:
+                    game.run()
+                self.assertEqual(str(caught.exception), reason)
+                self.assertEqual(game.infos('窗口遮挡复核'), [])
+                self.assertEqual(game.inputs, [SUBMIT])
+
     def test_discard(self):
         one, two = Scene(H1, (), AFTER), Scene(H2, (), AFTER)
         unread = Scene(H1, (), AFTER_NO_D)

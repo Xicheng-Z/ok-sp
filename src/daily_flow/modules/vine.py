@@ -581,8 +581,10 @@ class Player:
         self._submitted = self._receipt = self._receipt_frame = None
 
     def resume_after_pause(self, seconds):
-        # 已提交的牌不重打，回执重新等两帧。
+        # 保留已提交的牌和操作，连续帧证据从窗口恢复后重新积累。
         self._receipt = self._receipt_frame = None
+        self._shop_seen = False
+        self._challenge_seen = self._multi_seen = self._target_probe = None
 
     def new_round(self):
         """换到新回合：清空上一手的点选、决策和回合读数。本程序点了「回合开始」或商店的下一回合，
