@@ -650,6 +650,30 @@ class FlowTests(unittest.TestCase):
         self.assertEqual([pull for pull in self.stored() if pull['pool'] == '4001'], kept)
         self.assertEqual(self.store.partial(UID), before)
 
+    def test_both_finish_lines_count_as_finished(self):
+        """卡池都在、缺了一个：两句都是正常结束。可达消息检查把数字换成 5 之后，也认得出。"""
+        from tests.test_stop_outcome import KnownTextTests
+        _, error = self.run_with(Game(self.ROWS))
+        self.assertIsNone(error)
+        plain = self.told
+        self.store.delete(UID)
+        game = Game(self.ROWS)
+        game.absent = ('4001',)
+        _, error = self.run_with(game)
+        self.assertIsNone(error)
+        skipped = self.told
+        self.assertRegex(plain, r'^抽卡记录导入完成，新增 \d+ 条$')
+        self.assertRegex(skipped, r'^抽卡记录导入完成，新增 \d+ 条，列表里没有「首演剧目」，已跳过$')
+        scanned = [said.replace('…', '5') for _, said in KnownTextTests.reachable()
+                   if said.startswith('抽卡记录导入完成')]
+        self.assertEqual(scanned, [
+            '抽卡记录导入完成，新增 5 条，列表里没有5，已跳过',
+            '抽卡记录导入完成，新增 5 条'])
+        for sentence in (plain, skipped, *scanned):
+            cause = known_cause(sentence)
+            self.assertIsNotNone(cause, sentence)
+            self.assertIs(cause.kind, Kind.FINISHED, sentence)
+
     def test_a_pool_name_that_cannot_be_read_still_stops_it(self):
         """「首演剧目」在列表里、字没认出来：不当成没有这个卡池，照旧停下，读完的都在。"""
         game = Game(self.ROWS)

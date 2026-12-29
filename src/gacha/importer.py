@@ -132,7 +132,9 @@ class GachaRun:
         if not any(result.read.values()):
             raise GachaError('empty')
         added = sum(result.added.values())
-        return f'抽卡记录导入完成，新增 {added} 条' + (f'，列表里没有{absent}，已跳过' if absent else '')
+        if absent:
+            return f'抽卡记录导入完成，新增 {added} 条，列表里没有{absent}，已跳过'
+        return f'抽卡记录导入完成，新增 {added} 条'
 
     # ---- 读一个卡池 ----
     def read_pool(self, pool, saved, old):
