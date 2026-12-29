@@ -173,6 +173,43 @@ class ClaimOnceTests(TestCase):
         self.assertIsNone(reward.energy(np.zeros((1080, 1920, 3), np.uint8), task))
         self.assertFalse(seen)
 
+    def test_fallback_rechecks_single_offer_and_uses_its_price_only(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        self.assertEqual(self.claim(*[offer(65)]*7, energy(5), GOT, GOT), (60, ''))
+        self.assertEqual(self.pressed, [('hotel_'+SINGLE, (1007, 760))])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_fallback_does_not_guess_if_single_price_is_missing(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        self.assertEqual(self.claim(last=offer(65, price=''))[0], 0)
+        self.native.click_client.assert_not_called()
+
+    def test_retry_after_changed_frame_needs_a_fresh_double_quote(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        missing = offer(65)
+        del missing[reward.BUTTONS[DOUBLE][1]]
+        # 首次提交前画面变化；再读只看得见单倍价格，不能沿用上一次的降档决定。
+        self.assertEqual(self.claim(*[offer(65)]*6, {}, *[missing]*4, energy(5), GOT, GOT)[0], 0)
+        self.assertFalse(self.pressed)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_fallback_rechecks_double_when_energy_recovers_to_120(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        for before in (3, 6):
+            with self.subTest(frames_before_recovery=before):
+                self.pressed.clear()
+                pages = [offer(119)]*before + [offer(120)]*(11-before)
+                self.assertEqual(self.claim(*pages, energy(0), GOT, GOT), (120, ''))
+                self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760))])
+
+    def test_fallback_respects_shared_reserve(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        budget = reward.reward_budget.ResourceBudget(120, 10)
+        with patch.object(reward.reward_budget, 'shared_resource', return_value=budget):
+            self.assertIsNone(self.claim(last=offer(65))[0])
+        self.native.click_client.assert_not_called()
+        self.assertEqual(budget.remaining, 120)
+
     def test_not_enough_energy_is_reported_without_a_click(self):
         self.config[special.CFG_REWARD_MULT] = DOUBLE
         self.assertEqual(self.claim(last=offer(119)), (None, '精力 119 不够双倍领取的 120，未领取住宿激励'))

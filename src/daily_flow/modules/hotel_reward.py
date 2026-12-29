@@ -88,7 +88,8 @@ def decline(task, native, read, guard):
 
 def claim_once(task, native, journal, read, guard):
     """返回 (扣掉的精力, '')；没有提交时返回 (0, 原因)，精力不够时返回 (None, 原因)。点击后核验不全则保留记录并抛错，不重发。"""
-    multiple = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
+    configured = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
+    fallback = task.config.get(special.CFG_SINGLE_FALLBACK, False) is True
 
     shared = reward_budget.shared_resource(task, 'energy')
 
@@ -97,7 +98,8 @@ def claim_once(task, native, journal, read, guard):
         if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
             raise RuntimeError('共享预算设置已变更，已停止本轮')
         if (task.config.get(special.CFG_CLAIM_REWARD) is not True
-                or task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE) != multiple):
+                or (task.config.get(special.CFG_SINGLE_FALLBACK, False) is True) != fallback
+                or task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE) != configured):
             raise RuntimeError('领奖设置已变化，未领取住宿激励')
 
     def quote():
@@ -117,15 +119,30 @@ def claim_once(task, native, journal, read, guard):
     def last_look():
         """点击前可能要等玩家松手、等光标落稳。落稳后、按下前换新画面再核对一遍，有变化就不按。"""
         check()
-        if (getattr(native, 'point', None) is not None
-                and read_offer(read(), task, multiple) not in (offer, replace(offer, energy=offer.energy+1))):
-            raise _Changed
+        if getattr(native, 'point', None) is not None:
+            current = read_offer(read(), task, multiple)
+            if current not in (offer, replace(offer, energy=offer.energy+1)):
+                raise _Changed
+            if multiple != configured and current.energy >= BUTTONS[configured][0]:
+                raise _Changed
 
     journal.assert_clear()
     for _ in range(TRIES):
+        multiple = configured  # 提交前画面变化时，重新核对原倍率，不能沿用上次降档。
         offer = quote()
         if offer is None:
             return 0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'
+        # 双倍的费用和余额须已连续核实。另取三帧确认单倍，绝不因识别失败换按钮。
+        if (fallback and multiple == special.REWARD_MULT_DOUBLE
+                and BUTTONS[special.REWARD_MULT_SINGLE][0] <= offer.energy < offer.cost):
+            previous = offer
+            multiple = special.REWARD_MULT_SINGLE
+            offer = quote()
+            if (offer is None or offer.cap != previous.cap
+                    or offer.energy not in (previous.energy, previous.energy + 1)):
+                return 0, '住宿激励单倍费用或余额没有核对上，未领取，请手动处理'
+            if offer.energy >= previous.cost:
+                continue  # 精力刚恢复到足够双倍，从头复核。
         left = offer.energy-offer.cost
         if left < 0:
             return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'

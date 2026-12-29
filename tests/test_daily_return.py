@@ -693,6 +693,17 @@ class DailyReturnTests(Fixture):
             with self.leases.acquire() as lease:
                 self.task.start_daily(lease, self.gateway, {}, lambda: True)
 
+    def test_hotel_preview_uses_single_unit_only_when_fallback_is_enabled(self):
+        from src.tasks.DailyUnifiedTask import preview
+        from src.daily_flow import reward_budget as rb
+        shared = rb.SharedBudget.start({rb.ENABLED: True, rb.ENERGY_LIMIT: 60})
+        est = SimpleNamespace(cost=30, max_energy=0)
+        hotel = SimpleNamespace(config={'自动领取宝箱奖励': True, '领奖倍率': '双倍领取'})
+        with patch('src.daily_flow.extras.task_of', return_value=hotel):
+            for fallback, cost in ((False, 0), (True, 60)):
+                hotel.config['精力不足双倍时改领单倍'] = fallback
+                self.assertIn(f'预计最多消耗 {cost}', next(preview(self.task, {'希尔伯特旅馆': True}, shared, est)))
+
     def test_preview_tolerates_malformed_extra_config(self):
         from src.tasks.DailyUnifiedTask import preview
         from src.daily_flow import reward_budget

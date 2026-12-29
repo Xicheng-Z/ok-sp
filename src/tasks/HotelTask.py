@@ -47,6 +47,7 @@ class HotelTask(CombatTask):
         self.default_config[CFG_PERKS] = True
         self.config_type[CFG_RUN_COUNT] = {'min': 1, 'max': 99}
         self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
+        self.default_config[hotel_special.CFG_SINGLE_FALLBACK] = False
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
         self.config_type[hotel_special.CFG_REWARD_MULT] = {
             'type': 'drop_down',
@@ -72,7 +73,7 @@ class HotelTask(CombatTask):
             self, [hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER,
                    hotel_roster.CFG_LEAD, hotel_policy.MODE],
             [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
-             hotel_special.CFG_FOUR_FLOOR,
+             hotel_special.CFG_SINGLE_FALLBACK, hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
@@ -85,6 +86,7 @@ class HotelTask(CombatTask):
                 CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
+                hotel_special.CFG_SINGLE_FALLBACK: '只在已确认精力为 60 至 119 时改为单倍，仍受共享额度和预留限制。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层精英房（5/12）自动结束本局。',
                 hotel_roster.CFG_LINEUP: '按 1~4 号位填写角色名，留空则自动选人。',
@@ -170,6 +172,8 @@ class HotelTask(CombatTask):
         """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。"""
         shared = shared_resource(self, 'energy') if self.will_claim else None
         multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
+        if multiple == hotel_special.REWARD_MULT_DOUBLE and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True:
+            multiple = hotel_special.REWARD_MULT_SINGLE
         return shared.exhausted(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 
     def run_flow(self, native, lease, journal):
