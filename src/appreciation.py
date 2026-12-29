@@ -2,14 +2,6 @@
 from hashlib import sha256
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel
-
-from ok.ui.qt.kit import Dialog, Label
-from ok.ui.qt.kit.navigation import NavItem
-
-
 CODE = Path(__file__).resolve().parents[1] / 'docs' / 'wechat-appreciation.jpg'
 # 仅展示维护者核对过的那张码。更换时一起核对收款人并更新摘要。
 CODE_SHA256 = 'd8d874e1649c6310851190f8a951f8acd67c939b1d663155259add94d2c650b7'
@@ -19,6 +11,11 @@ CAPTION = '微信赞赏码'
 
 
 def show_appreciation(parent):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QLabel
+    from ok.ui.qt.kit import Dialog, Label
+
     name = 'ok_sp_appreciation_dialog'
     if any(d.isVisible() for d in parent.window().findChildren(Dialog, name)):
         return
@@ -57,7 +54,11 @@ def install(window):
     """原版导航的独立按钮，不注册成任务页，也不会改变当前页的选中状态。"""
     nav = getattr(window, 'navigation', None)
     footer = getattr(nav, '_bottom', None)
-    if footer is None or nav.findChild(NavItem, 'ok_sp_appreciation') is not None:
+    if footer is None:
+        return
+    from ok.ui.qt.kit.navigation import NavItem
+
+    if nav.findChild(NavItem, 'ok_sp_appreciation') is not None:
         return
     button = NavItem('ok_sp_appreciation', '赞赏', 'heart', nav)
     button.setObjectName('ok_sp_appreciation')
