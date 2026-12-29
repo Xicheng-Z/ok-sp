@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from src import child_session_runtime as rt
 from src.daily_flow import failure
+from src.daily_flow.key_runtime import check_activity_tap
 from src.daily_flow.modules import combat
 from tests.child_agent_fakes import FakeAgentClient
 
@@ -108,8 +109,12 @@ def refused_keys(driver, method, call):
     try:
         for key in (keys,) if isinstance(keys, str) else keys or ():
             rt._norm_key(key)
-        if keys and seconds is not None:
-            driver.activity_keys(keys, seconds, accepted, (lambda: True) if 'release_when' in given else None)
+        if method == 'activity_tap_during_hold' and keys:
+            check_activity_tap(keys, literal(given.get('down_time')) or .06)    # 没写或用变量时按默认时长
+        elif keys and seconds is not None:
+            release = given.get('release_when')
+            empty = release is None or isinstance(release, ast.Constant) and release.value is None
+            driver.activity_keys(keys, seconds, accepted, None if empty else lambda: True)
     except InterruptedError:
         return None
     except RuntimeError as error:
@@ -166,7 +171,13 @@ class DriverContractTests(ChildCase):
                                 ("native.send_key(key='f2', down_time=.06)", False),
                                 ("native.activity_keys(('1',), .06, guard)", False), ("native.send_key('f2', down_time=.06)", False),
                                 ("native.activity_keys(('w',), 3., guard, release_when=stop)", False),
-                                ("native.activity_keys((key,), .06, guard)", False)):
+                                ("native.activity_keys((key,), .06, guard)", False),
+                                ("native.activity_tap_during_hold('f', guard, down_time=.12)", True),
+                                ("native.activity_tap_during_hold('esc', guard)", True),
+                                ("native.activity_tap_during_hold('f', guard, down_time=.06)", False),
+                                ("native.activity_tap_during_hold('f', guard)", False),
+                                ("native.activity_keys(('1',), .06, guard, release_when=None)", False),
+                                ("native.activity_keys(('w',), 3., guard, release_when=None)", True)):
             with self.subTest(source):
                 call = ast.parse(source).body[0].value
                 self.assertEqual(bool(refused_keys(driver, call.func.attr, call)), refused)
