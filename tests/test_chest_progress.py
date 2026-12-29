@@ -2,6 +2,8 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -201,6 +203,69 @@ class ProgressTests(unittest.TestCase):
         path, = self.folder.glob('chest-progress-*.json')
         self.assertEqual(path.read_bytes(), b'changed')
 
+    def test_missed_arrival_detects_new_progress_immediately(self):
+        def miss(r, stop):
+            visit(load(self.root), EAST, walk=lambda *_: None)
+            return None
+
+        with self.assertRaisesRegex(ProgressError, '重新载入'):
+            visit(load(self.root), walk=miss)
+        self.assertEqual(set(load(self.root).report()[Status.MISSED]), ORDINARY)
+
+    def other_process(self, mode):
+        code = """
+import os
+from pathlib import Path
+import sys
+from tests.test_chest_progress import ActionJournal, EAST, ProgressError, load, visit
+
+folder = Path(sys.argv[1])
+progress = load(ActionJournal(folder / 'daily-pending.json', folder / 'legacy.txt'))
+if sys.argv[2] == 'crash':
+    Path.replace = lambda *args: os._exit(21)
+try:
+    visit(progress, EAST, walk=lambda *_: None)
+except ProgressError as error:
+    print(error)
+"""
+        return subprocess.run([sys.executable, '-S', '-B', '-X', 'utf8', '-c', code, str(self.folder), mode],
+                              cwd=Path(__file__).resolve().parents[1], timeout=15, capture_output=True, encoding='utf8')
+
+    def test_competing_writer_after_final_check_cannot_replace_snapshot(self):
+        visit(load(self.root), EAST, walk=lambda *_: None)
+        path, = self.folder.glob('chest-progress-*.json')
+        initial = path.read_bytes()
+        replace_file = Path.replace
+        attempted = []
+
+        def contend(tmp, destination):
+            # atomic_write_bytes 已完成 before_replace 校验，临时文件即将替换正式文件。
+            if destination == path and not attempted:
+                attempted.append(tmp)
+                with self.assertRaisesRegex(ProgressError, '写锁'):
+                    visit(load(self.root), EAST, walk=self.fail)
+                visit(load(self.root, profile='slot-B'), EAST, walk=lambda *_: None)
+                peer = self.other_process('write')
+                self.assertEqual(peer.returncode, 0, peer.stderr)
+                self.assertIn('写锁', peer.stdout)
+                self.assertEqual(path.read_bytes(), initial)
+            return replace_file(tmp, destination)
+
+        with patch.object(Path, 'replace', contend):
+            visit(load(self.root), walk=lambda *_: None)
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(set(load(self.root).report()[Status.MISSED]), ORDINARY)
+        self.assertNotIn(('east', 'box-3'), load(self.root).filters()['excluded'])
+
+    def test_writer_crash_before_replace_preserves_snapshot_and_releases_lock(self):
+        visit(load(self.root), walk=lambda *_: None)
+        path, = self.folder.glob('chest-progress-*.json')
+        initial = path.read_bytes()
+        peer = self.other_process('crash')
+        self.assertEqual(peer.returncode, 21, peer.stderr)
+        self.assertEqual(path.read_bytes(), initial)
+        self.assertEqual(visit(load(self.root), EAST, walk=lambda *_: None), Status.MISSED)
+
     def test_stop_and_storage_failures_propagate_before_input(self):
         progress = load(self.root)
         with self.assertRaises(TimeoutError):
@@ -208,7 +273,8 @@ class ProgressTests(unittest.TestCase):
         with patch.object(cp, 'atomic_write_bytes', side_effect=OSError):
             with self.assertRaises(OSError):
                 visit(progress, walk=self.fail)
-        self.assertFalse(list(self.folder.iterdir()))
+        lock, = self.folder.iterdir()
+        self.assertEqual((lock.suffix, lock.read_bytes()), ('.lock', b''))
         with self.assertRaises(scenes.Stopped):
             visit(progress, open_once=Mock(side_effect=scenes.Stopped))
         self.assertTrue(load(self.root).filters()['pending_review'])
@@ -265,7 +331,7 @@ class ProgressTests(unittest.TestCase):
             with self.assertRaises(ProgressError):
                 load(self.root, routes, **args)
             self.assertEqual(path.read_bytes(), original)
-            self.assertEqual(list(self.folder.iterdir()), [path])
+            self.assertEqual(set(self.folder.iterdir()), {path, path.with_suffix('.lock')})
         self.assertEqual(load(self.root).report()[Status.MISSED], ['box-2'])
 
     def test_corruption_never_resets_the_slot(self):

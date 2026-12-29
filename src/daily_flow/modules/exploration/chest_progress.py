@@ -1,8 +1,10 @@
 """#191 单个本地存档的巡宝进度。选择路线、定位、移动和 #189 操作由持租约的协调器提供。"""
+from contextlib import contextmanager
 from dataclasses import asdict
 from enum import Enum
 from hashlib import sha256
 import json
+import os
 import re
 
 from src.atomic_io import atomic_write_bytes
@@ -31,6 +33,27 @@ _MAX_BYTES = 4 * 1024 * 1024
 
 class ProgressError(RuntimeError):
     """无法安全使用当前巡宝进度，保留原档。"""
+
+
+@contextmanager
+def _write_lock(path):
+    """同档写者始终锁住独立的空文件，避免 JSON 替换或删除锁文件导致锁定对象变化。"""
+    lock = path.with_suffix('.lock')
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    if lock.is_symlink():
+        raise ProgressError('进度写锁不能是符号链接')
+    with lock.open('a+b', buffering=0) as stream:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ProgressError('无法取得进度写锁，保留原档并停止') from error
+        yield  # 正常返回、异常或进程退出均由系统随句柄关闭释放锁
 
 
 def _encode(data):
@@ -136,12 +159,13 @@ class ChestProgress:
             raise ProgressError('进度已在其他位置改变，请重新载入')
 
     def _save(self, target, state, count):
-        rows = {**self._rows, target: (state, count)}
-        raw = _encode(dict(scope=self._scope, rows=rows, digest=_digest([self._scope, rows])))
-        if len(raw) > _MAX_BYTES:
-            raise ProgressError('进度文件过大')
-        atomic_write_bytes(self._path, raw, fsync=True, before_replace=self._fresh)
-        self._raw, self._rows = raw, rows
+        with _write_lock(self._path):
+            rows = {**self._rows, target: (state, count)}
+            raw = _encode(dict(scope=self._scope, rows=rows, digest=_digest([self._scope, rows])))
+            if len(raw) > _MAX_BYTES:
+                raise ProgressError('进度文件过大')
+            atomic_write_bytes(self._path, raw, fsync=True, before_replace=self._fresh)
+            self._raw, self._rows = raw, rows
         return state
 
     @property
@@ -217,6 +241,7 @@ class ChestProgress:
         if arrival is Status.BLOCKED:
             return self._save(target, Status.BLOCKED, count)
         if arrival is None:
+            self._fresh()
             return Status.MISSED
         if not isinstance(arrival, RouteStop) or arrival != stop:
             raise ProgressError('未确认到达指定停靠点')
