@@ -14,12 +14,13 @@ def jpeg(frame):
     from ok import og
     from ok.util.blur import apply_blur_areas, get_blur_algorithm
     frame = frame[:, :, :3]
+    high, wide = frame.shape[:2]
+    if wide > WIDTH:  # 先缩到发出去的大小，再按同一比例遮 UID；inpaint 只处理缩过的画面
+        frame = cv2.resize(frame, (WIDTH, round(high * WIDTH / wide)), interpolation=cv2.INTER_AREA)
+    high, wide = frame.shape[:2]
     view = apply_blur_areas(frame, og.config.get('blur_area'), get_blur_algorithm(getattr(og, 'global_config', None)))
     if view is frame:  # 遮挡设置缺失或出错时，框架原样交回同一张
         raise NoPicture('没能遮住 UID，这张画面不发。')
-    high, wide = view.shape[:2]
-    if wide > WIDTH:
-        view = cv2.resize(view, (WIDTH, round(high * WIDTH / wide)), interpolation=cv2.INTER_AREA)
     done, data = cv2.imencode('.jpg', view, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])
     if not done:
         raise NoPicture('画面没有做成图片。')

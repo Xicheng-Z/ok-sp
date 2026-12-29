@@ -323,6 +323,31 @@ class PictureTests(unittest.TestCase):
         self.assertLess(int(seen[-40:, :220].max()), 60)
         self.assertTrue(self.frame[1060, 100].all())  # 不改原来那张，任务还在用
 
+    def test_a_large_frame_is_shrunk_before_the_uid_is_covered(self):
+        """4K/2K 先缩到发送尺寸再遮：遮挡只处理缩过的画面，UID 同样遮住，原图不被改动。"""
+        import cv2
+        import numpy as np
+        from src.config import build_config
+        from src.phone import picture
+        from ok.util import blur
+        self.enterContext(patch('ok.og.config', build_config('SilverPalaceClient-Win64-Shipping.exe', 'UnrealWindow'), create=True))
+        seen_sizes = []
+        cover = blur.apply_blur_areas
+        def recording(frame, area, algorithm):
+            seen_sizes.append(frame.shape[1])
+            return cover(frame, area, algorithm)
+        self.enterContext(patch('ok.util.blur.apply_blur_areas', recording))
+        for width, height in ((2560, 1440), (3840, 2160), (1366, 768)):
+            with self.subTest(size=(width, height)):
+                frame = np.zeros((height, width, 3), np.uint8)
+                k = width / 1920
+                frame[int(1050*k):int(1076*k), int(40*k):int(235*k)] = 255  # 左下角的 UID
+                seen = cv2.imdecode(np.frombuffer(picture.jpeg(frame), np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(seen.shape[1], min(width, picture.WIDTH))
+                self.assertLess(int(seen[-40:, :220].max()), 60)
+                self.assertTrue(frame[int(1060*k), int(100*k)].all())
+        self.assertEqual(seen_sizes, [picture.WIDTH, picture.WIDTH, picture.WIDTH])
+
     def test_without_the_cover_there_is_no_picture(self):
         from src.phone import picture
 
