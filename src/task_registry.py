@@ -64,7 +64,7 @@ TASKS = index((
     Task('HotelTask', MANUAL, GROW, 'key', f'自动登记、选卡、战斗和退房 · {STOP_TIP}', number=8),
     Task('BountyTask', MANUAL, COINS, 'poster', f'接取并完成告示板悬赏 · {STOP_TIP}', rank=1),
     Task('StreetHuntTask', MANUAL, COINS, 'wolf', f'在街上寻找伪装者 · {STOP_TIP}'),
-    Task('GatherTask', MANUAL, GROW, 'pin', '自己录路，沿路捡材料 · F10 保存或停止'),
+    Task('GatherTask', MANUAL, GROW, 'pin', '材料路线 F7 保存 · 巡逻点录制 F10 保存'),
     Task('GachaTask', PAGE),
     Task('CombatAssist', ASSIST, LIVE, 'bolt', '进入战斗自动接管，手动操作时暂停', 'AssistTask'),
     Task('AxisTask', ASSIST, LIVE, 'bars', '按已选的轴提示或执行，开启后关闭自动战斗', 'AssistTask'),

@@ -1345,6 +1345,37 @@ class VineTests(RunCase):
 
 
 class KnownTextTests(unittest.TestCase):
+    def test_gather_stop_causes_match_actual_inputs_and_preserve_unknown_results(self):
+        from src.daily_flow.failure import Kind, known_cause
+        cases = {
+            Kind.NOT_SUBMITTED: (
+                '自动采集只支持前台游戏', '材料采集只支持前台游戏窗口',
+                '采集开地图只支持前台', '后台不能拖动地图', '动作回放只支持前台',
+                '采集操作方式无效', '请先选择采集材料', '路线起点不可用，未传送',
+                '请先点「选择JSON路线」为「金枝槲寄生」勾选本地或社区 JSON 路线，再运行',
+                '请先勾选要导出的巡逻点路线', '请只勾选已保存的巡逻点路线',
+                '请选用不超过 32 MB 的巡逻点路线文件'),
+            Kind.TAKEOVER: ('F10 已停止自动采集', '开地图时检测到用户按键', '拖动地图时检测到其他按键，已停止'),
+            Kind.STOPPED: ('拖动地图时光标偏离或被遮挡，已停止', '无效移动组合'),
+            Kind.UNRECOGNIZED: ('请先回到大世界再启动自动采集',
+                '无法确认起点，请回到相同传送落点，保持小地图清晰并站定',
+                '小地图定位中断，未覆盖原路线', '小地图定位中断（采样超时），未覆盖原路线'),
+            Kind.CONFLICT: ('路线编号已被占用，未覆盖', '请使用新文件名，避免覆盖已有文件'),
+            Kind.TIMEOUT: ('连续动作超时，已停止', '移动动作取位过慢，已停止', '录制已满一小时，未覆盖原路线'),
+            Kind.NOT_RUN: ('缺少可用 V3/V4/V5 导航地图，自动规划未启动；可使用已录路线',
+                '缺少可用的传送入口图标模板，未选择该入口',
+                '采集地图资料不可用：没有找到地图数据包，请指定资料包的版本目录。材料采集和录制未启动，仍可使用巡逻点路线。',
+                '采集地图资料不完整或无法读取，材料采集和录制未启动，仍可使用巡逻点路线。'),
+        }
+        for kind, messages in cases.items():
+            for text in messages:
+                with self.subTest(text=text):
+                    cause = known_cause(text)
+                    self.assertIsNotNone(cause)
+                    self.assertIs(cause.kind, kind)
+        for text in ('小地图定位中断，已经覆盖原路线', '请先点「其它操作」为「材料」勾选本地或社区 JSON 路线，再运行'):
+            self.assertIsNone(known_cause(text))
+
     def test_idle_balance_messages_keep_the_same_result(self):
         from src.daily_flow.failure import Kind, known_cause
         for cap in (240, 300, 350):
@@ -1449,6 +1480,11 @@ class KnownTextTests(unittest.TestCase):
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {
+        # 仅核对由变量拼出的两条真实原文；不能把 AST 中的数字占位当成生产文案。
+        '小地图定位中断…，未覆盖原路线': [
+            '小地图定位中断，未覆盖原路线', '小地图定位中断（采样超时），未覆盖原路线'],
+        '请先点「…」为「…」勾选本地或社区 JSON 路线，再运行': [
+            '请先点「选择JSON路线」为「金枝槲寄生」勾选本地或社区 JSON 路线，再运行'],
         '关闭动作没有固定的点击范围，未发送。': GUARD,
         '核对翻页旧记录时停止': '只让总调度停下整轮，不显示。原因已另写进日报备注',
         '检测到按键或鼠标按下（…），停止输入。': ['检测到按键或鼠标按下（鼠标右键），停止输入。'],
