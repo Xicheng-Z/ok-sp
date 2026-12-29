@@ -777,6 +777,91 @@ class Round(unittest.TestCase):
         self.assertIn(('w',), self.log)
         self.assertFalse(self.fights)
 
+    def test_still_off_target_after_three_turns_never_walks_forward(self):
+        self.prompts.clear()
+        self.people = []
+        for mark in (True, False):
+            with self.subTest(marker=mark):
+                self.log.clear()
+                def bearing():
+                    return 30 if self.log.count('转向') % 2 == 0 else -30
+                def seen(*_):
+                    if mark:
+                        return NS(x=1200, y=500, metres=9, bearing=bearing())
+                with patch.object(vision, 'marker', seen), patch.object(herd, 'others', lambda _: [(bearing(), 9)]):
+                    result = self.run.search_area(self.run.ground, (0, 0))
+                self.assertEqual(self.log, ['转向']*3)
+                self.assertEqual(result, herd.MISSED)
+
+    def test_pinned_at_a_marker_uses_existing_next_road_and_retry(self):
+        self.prompts.clear()
+        self.people = []
+        def enter(current):
+            self.walk(current)
+            self.prompts.clear()  # 第二处战斗结束后，回到第一处仍然被墙挡住
+        self.run.walk = enter
+        def seen(*_):
+            if self.selection == 0:
+                return NS(x=960, y=500, metres=9, bearing=0)
+            self.prompts = ['宣战']*5
+        with patch.object(vision, 'marker', seen):
+            result = self.run.run()
+        self.assertEqual(self.walked(), [0, 200, 0])
+        self.assertIn('打了 1 处', result)
+        self.assertLessEqual(self.log.count(('w',)), 7)
+        self.assertLess(self.now, herd.SEARCH)
+
+    def test_pinned_chasing_someone_is_not_an_empty_area(self):
+        self.prompts.clear()
+        self.activity_keys = lambda keys, seconds, *_a, **_k: (self.log.append(keys), self.advance(seconds))
+        self.assertEqual(self.run.search_area(self.run.ground, (0, 0)), herd.MISSED)
+        self.assertTrue(1 < self.log.count(('w',)) <= 3)
+
+    def test_short_advances_accumulate_and_reset_the_stall_count(self):
+        self.prompts.clear()
+        location = [0., 0., 0.]
+        def step(keys, seconds, guard, release_when):
+            self.log.append(keys)
+            self.advance(seconds)
+            location[1] += .2
+            if location[1] > 1.:
+                self.prompts = ['宣战']*5
+        self.activity_keys = step
+        self.assertEqual(self.run.search_area(lambda *_: tuple(location), (0, 0)), herd.FIGHT)
+        self.assertEqual(self.log.count(('w',)), 6)
+
+    def test_a_flash_and_jittering_relock_can_still_declare(self):
+        self.prompts = ['宣战']*5
+        seen = 0
+        def ground(frame, now):
+            nonlocal seen
+            seen += 1
+            if seen > 1:
+                return seen*.01, 0, 0
+        self.assertEqual(self.run.search_area(ground, (0, 0)), herd.FIGHT)
+        self.assertNotIn(('w',), self.log)
+        self.assertGreaterEqual(seen, 4)
+
+    def test_relock_must_not_follow_jumping_coordinates(self):
+        self.prompts.clear()
+        positions = iter([None]+[(x, 0, 0) for x in (1, 8)]*30)
+        result = self.run.search_area(lambda *_: next(positions), (0, 0))
+        self.assertEqual(result, herd.MISSED)
+        self.assertFalse(self.log)
+
+    def test_lost_during_step_requires_relock_after_release(self):
+        self.prompts.clear()
+        positions = iter([(0, 0, 0), None]+[(x, 0, 0) for x in (8, 1)]*30)
+        def step(keys, seconds, guard, release_when):
+            self.log.append(keys)
+            try:
+                self.assertTrue(release_when())
+            finally:
+                self.log.append('松开')
+        self.activity_keys = step
+        self.assertEqual(self.run.search_area(lambda *_: next(positions), (0, 0)), herd.MISSED)
+        self.assertEqual(self.log, [('w',), '松开'])
+
     def test_walks_up_to_the_marker_and_ignores_people_on_the_way(self):
         """标记右前方 9 米，左边三米有个路人。先转向标记，走到跟前才宣战。"""
         self.prompts.clear()
