@@ -100,6 +100,17 @@ class Capture:
         self.previous = pose[2],index
         self.valid_until = now+.25 if state is not None else 0.
 
+    def feed_guided(self, session, tracker, pose, index):
+        """手动和短程录制共用同一帧的局部坐标和底图锚点。"""
+        from .gather_community_replay import recording_anchor
+        world = None
+        if pose is not None and tracker.atlas is not None:
+            if not self.world:
+                world, self.data['atlas_heading'] = recording_anchor(session.grid, tracker.atlas, pose)
+            else:
+                world = session.grid.map_to_world(*tracker.atlas[:2])
+        self.feed(pose, index, world)
+
     def finish(self, base):
         self.stop.set()
         data = self.rec.stop()

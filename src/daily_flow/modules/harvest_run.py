@@ -115,7 +115,7 @@ class Run:
         self.grid, self.ground = data.grid, pack.load_ground(data)
         self.unit = self.grid.units_per_px/100.
         # 风道等入口的标记不在实际落地处，比较距离用落点。
-        self.ports = [(r, self.grid.world_to_map(r['x'], r['y'])) for r in atlas_points.selectable().values()]
+        self.ports = [(r, self.grid.world_to_map(*atlas_points.landing_xy(r))) for r in atlas_points.selectable().values()]
 
     def wait_focus(self):
         # 只在被动等传送时允许切出，失焦期间不读画面、不录按键、不发输入。
@@ -159,7 +159,7 @@ class Run:
     def prepare_minimap(self):
         """走路前确认游戏小地图设为「锁定玩家视角」；固定正北会让朝向和移动方向错位。"""
         from src.daily_flow import minimap_lock
-        minimap_lock.prepare(_MinimapRun(self), change_mode=False)
+        minimap_lock.prepare(_MinimapRun(self), change_mode=False, return_world=True)
 
     def world(self, frame):
         return (frame is not None and street_vision.read_ring(frame) is not None
@@ -416,7 +416,7 @@ class Run:
             if self.sample() is not None:
                 if self.clicked_port:
                     selected = self.clicked_port
-                    uv0 = self.grid.world_to_map(selected['x'],selected['y'])
+                    uv0 = self.grid.world_to_map(*atlas_points.landing_xy(selected))
                     gap = dist(self.pose[:2],uv0)*self.unit
                     self.landing_reason = f'{selected["landmark"]} · 距落点 {gap:.1f} 米'
                     if gap <= 6 and not any(r['code']!=selected['code'] and

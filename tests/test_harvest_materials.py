@@ -8,6 +8,8 @@ from unittest.mock import patch
 from src.daily_flow.modules import atlas_points, harvest_materials as hm
 from src.daily_flow.modules.exploration import pack
 
+BREAKTHROUGH_COUNTS = {'金枝槲寄生': 89, '小罐螺': 77, '短效电激核心': 74, '可回收白砂': 81}
+
 
 class DropTests(TestCase):
     def test_only_direct_fixed_drop(self):
@@ -26,6 +28,13 @@ class DropTests(TestCase):
 
 
 class CatalogTests(TestCase):
+    def test_breakthrough_selection_excludes_food_mixed_names_and_unverified_drops(self):
+        items = {f'材料{i}': [{'item': f'4103000{i}'}] for i in range(1, 5)}
+        catalog = {**items, '食品': [{'item': '900'}], '未核实': [{'item': None}],
+                   '同名掉落': [{'item': '41030001'}, {'item': '900'}], '空分组': []}
+        with patch.object(hm, 'materials', return_value=catalog):
+            self.assertEqual(hm.breakthrough_materials(), items)
+
     def test_missing_map_refused_without_private_path_or_new_data(self):
         with TemporaryDirectory() as folder:
             root = Path(folder) / 'missing'
@@ -67,16 +76,18 @@ class LocalMaterialsTests(TestCase):
 
     def test_breakthrough_only_matches_recipes(self):
         import json
-        recipes = hm._table(atlas_points.ROOT,'99','p_breaktemplatetable')
-        costs = {str(k) for r in recipes.values() for k in json.loads(r['CostItemID'] or '[]')}
-        expected = {k for k,group in self.catalog.items() if group[0]['item'] in costs}
         selected = hm.breakthrough_materials()
-        self.assertEqual(set(selected),expected)
+        self.assertEqual({name: len(group) for name, group in selected.items()}, BREAKTHROUGH_COUNTS)
         self.assertEqual(sum(map(len,selected.values())),321)
+        # 导入包只含采集所需表。若另有突破配方表，再独立核对实际消耗物品。
+        if any(atlas_points.ROOT.glob('99_*/配置表/p_breaktemplatetable__*.csv')):
+            recipes = hm._table(atlas_points.ROOT, '99', 'p_breaktemplatetable')
+            costs = {str(k) for r in recipes.values() for k in json.loads(r['CostItemID'] or '[]')}
+            expected = {k for k, group in self.catalog.items() if group[0]['item'] in costs}
+            self.assertEqual(set(selected), expected)
 
     def test_outdoor_materials_first_and_merged(self):
-        expected = {'金枝槲寄生': 89, '小罐螺': 77, '短效电激核心': 74, '可回收白砂': 81}
-        self.assertEqual({k:len(self.catalog[k]) for k in list(self.catalog)[:4]}, expected)
+        self.assertEqual({k:len(self.catalog[k]) for k in list(self.catalog)[:4]}, BREAKTHROUGH_COUNTS)
         self.assertEqual({r['model'] for r in self.catalog['金枝槲寄生']},
                          {'Mistletoe01', 'Mistletoe02', 'Mistletoe03'})
         self.assertEqual({r['item'] for r in self.catalog['可回收白砂']}, {'41030002'})

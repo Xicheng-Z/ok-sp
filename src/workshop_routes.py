@@ -1,19 +1,28 @@
 """工坊采集路线。只交换轨迹数据，导入不会自动启用或执行。"""
 import json
+import re
 from hashlib import sha256
 from functools import lru_cache
 from math import dist, isfinite
 from pathlib import Path
 
 from src.daily_flow.modules import gather_route as routes
+from src import workshop
+from src import workshop_route_data as shared
+from src.workshop_cloud import ROUTE_LIMIT, ROUTE_TYPE, _read_json
 
-KIND, SCHEMA = 'gather_route', 1
+KIND, SCHEMA = ROUTE_TYPE
+LEGACY = 1
 MAX = 32*1024*1024
 KEYS = {'move_forward':'W', 'move_backward':'S', 'move_left':'A', 'move_right':'D',
         'jump':'空格', 'sprint':'Shift'}
 FIELDS = ('version','origin','points','checks','material','destination','target_id','target_xyz',
           'complete','start_world_xyz','end_world_xyz','atlas_heading','duration_ms',
           'window_resolution','events','trajectory','line_number')
+
+
+class RouteUnavailable(ValueError):
+    """只包含本地生成的提示，可直接展示。"""
 
 
 def title(data):
@@ -49,7 +58,28 @@ def catalog():
     return set(harvest_materials.breakthrough_materials()),set(atlas_points.selectable())
 
 
+def check_shared(data):
+    shared.validate(data)
+    from src.daily_flow.modules import atlas_points, atlas_icons
+    try:
+        materials, ports = catalog()
+        entry = atlas_points.selectable().get(data['destination'])
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        raise RouteUnavailable('请先在自动采集的「地图资料」中导入本机地图并重启助手') from exc
+    if data['material'] not in materials or data['destination'] not in ports or not entry:
+        raise RouteUnavailable('本机地图中找不到这条路线的材料或传送点')
+    if dist(data['start_world_xy'], atlas_points.landing_xy(entry)) > 600:
+        raise RouteUnavailable('路线起点与传送点不一致')
+    if not atlas_icons.has_template(atlas_points.ROOT, entry):
+        raise RouteUnavailable('本机缺少这条路线的传送点图标，请补齐地图资料')
+    return data
+
+
 def checked(data):
+    if not isinstance(data, dict):
+        raise ValueError('采集路线格式无效')
+    if 'map_version' in data:
+        return check_shared(data)
     from src.daily_flow.modules import gather_track
     materials,ports = catalog()
     try:
@@ -88,38 +118,92 @@ def identity(data):
 
 
 def package(data):
-    raw = encode(dict(kind=KIND,schema=SCHEMA,data=checked(data)))
+    if 'map_version' in data:
+        return share_package(data)
+    raw = encode(dict(kind=KIND,schema=LEGACY,data=checked(data)))
     if len(raw)>MAX:
         raise ValueError('路线文件超过 32 MB')
     return raw
+
+
+def share_package(data):
+    value = check_shared(data) if 'map_version' in data else check_shared(shared.portable(checked(data)))
+    raw = encode(dict(kind=KIND, schema=SCHEMA, data=value))
+    if len(raw) > ROUTE_LIMIT:
+        raise ValueError('分享文件超过 2 MiB，请分段录制')
+    return raw
+
+
+def publish(client, data, description):
+    """明确确认后只提交路线 JSON。服务端审核后才能被其他玩家下载。"""
+    if not client.token:
+        raise ValueError('请先到创意工坊登录 GitHub')
+    raw = share_package(data)
+    if not 1 <= len(description.strip()) <= 1600:
+        raise ValueError('请填写路线说明，最多 1600 字')
+    quota = client.request('publish/quota')
+    if (not isinstance(quota, dict) or type(quota.get('routeLimit')) is not int
+            or quota['routeLimit'] < len(raw)):
+        raise ValueError('当前工坊还不支持这份采集路线，请先导出 JSON')
+    if type(quota.get('remaining')) is not int or quota['remaining'] < 0:
+        raise ValueError('无法确认剩余投稿次数，未提交路线')
+    if quota['remaining'] == 0:
+        raise ValueError('本轮投稿次数已用完，请稍后再试')
+    info = dict(title=title(data), description=description.strip(), category='采集路线',
+                tags=data['material'], notes='', minimum='0.0.42', version='1.0.0',
+                slug='route-'+sha256(raw).hexdigest()[:16])
+    response = client.request('publish', info, route_file=raw)
+    code = response.get('code') if isinstance(response, dict) else None
+    if not isinstance(code, str) or not re.fullmatch(r'SP-[1-9][0-9]{0,11}', code):
+        raise ValueError('未收到有效分享码，请先查看我的投稿，勿重复提交')
+    return code
 
 
 def read(path):
     path = Path(path)
     if path.stat().st_size>MAX:
         raise ValueError('路线文件超过 32 MB')
-    doc = json.loads(path.read_text('utf-8-sig'))
-    if isinstance(doc,dict) and 'kind' not in doc and 'points' in doc:
+    raw = path.read_bytes()
+    if len(raw) > MAX:
+        raise ValueError('路线文件超过 32 MB')
+    doc = _read_json(raw.removeprefix(b'\xef\xbb\xbf'))
+    if (isinstance(doc,dict) and 'kind' not in doc and 'schema' not in doc and
+            'map_version' not in doc and 'points' in doc and type(doc.get('version')) is int
+            and doc['version'] in (1, 2)):
         # 原始轨迹没有工坊外层。旧录制优先沿用原线路号，否则分配稳定的显示名。
         if 'line_number' not in doc:
             n = doc.get('route_id')
             if type(n) is not int or not 1 <= n <= 99999:
-                import re
                 match = re.fullmatch(r'路线([0-9]{1,5})',path.parent.name)
                 n = int(match[1]) if match else 1
             doc['line_number'] = n
         return checked(doc)
-    if not isinstance(doc,dict) or doc.get('kind')!=KIND or type(doc.get('schema')) is not int or doc['schema']!=SCHEMA:
+    if (not isinstance(doc,dict) or set(doc) != {'kind','schema','data'} or doc.get('kind')!=KIND
+            or type(doc.get('schema')) is not int or doc['schema'] not in (LEGACY, SCHEMA)):
         raise ValueError('请选择从工坊导出的采集路线 JSON')
+    if doc['schema'] == SCHEMA:
+        if len(raw) > ROUTE_LIMIT:
+            raise ValueError('采集路线分享文件超过 2 MiB')
+        return check_shared(doc['data'])
+    if isinstance(doc['data'], dict) and 'map_version' in doc['data']:
+        raise ValueError('路线类型和版本不符')
     return checked(doc.get('data'))
 
 
 def save(data):
     raw = package(data)
     path = routes.ROOT/'工坊'/(sha256(raw).hexdigest()+'.json')
-    if not path.exists():
+    if path.exists():
+        if path.stat().st_size != len(raw) or path.read_bytes() != raw:
+            raise ValueError('本地已有同名路线但内容不同，未覆盖')
+    else:
         routes._save(path,raw)
     return title(data)
+
+
+def save_shared(data):
+    shared.validate(data)
+    return save(data)
 
 
 def library():
@@ -191,7 +275,10 @@ def preview(data):
     metres = sum(dist(a,b) for a,b in zip(d['points'],d['points'][1:]))
     destination = d['destination'].rsplit(' · ',1)[0]
     lines = [title(d), '起点  '+destination, f"路程  {metres:.1f} 米    {len(d['points'])} 个轨迹点"]
-    if d['version']==1:
+    if 'map_version' in d:
+        lines += [f"地图版本  {d['map_version']}", '只含路线与动作，按本机地图定位',
+                  f"跳跃 {sum(a[1]=='jump' for a in d['actions'])} 次 · 冲刺 {sum(a[1]=='sprint' for a in d['actions'])} 次"]
+    elif d['version']==1:
         lines.append('旧版轨迹，未记录时长和按键')
     else:
         lines.append(f"用时  {d['duration_ms']/1000:.1f} 秒")
@@ -212,17 +299,28 @@ def preview(data):
     return '\n'.join(lines)
 
 
+def preview_shared(data):
+    shared.validate(data)
+    return preview(data)
+
+
 def online(client, code=''):
     if code:
         items = (client.by_code(int(code)),)
     else:
         items,_ = client.listing()
-    return [item for item in items if (item.kind,item.schema)==(KIND,SCHEMA)
-            and item.status=='published' and item.compatible]
+    return [item for item in items if item.kind == KIND and item.schema in (LEGACY, SCHEMA)
+            and client.supports_preview(item) and item.status=='published' and item.compatible
+            and 0 < item.size <= (ROUTE_LIMIT if item.schema == SCHEMA else workshop.LIMIT)]
 
 
 def download(client,item):
-    if (item.kind,item.schema)!=(KIND,SCHEMA):
+    if item.kind != KIND or item.schema not in (LEGACY, SCHEMA):
         raise ValueError('该作品不是采集路线')
     # Client.data 核验发布状态、文件大小、摘要和外层类型。
-    return checked(client.data(item))
+    if item.schema == SCHEMA:
+        from src.workshop_installed import download as exact_download
+        data = exact_download(client, item)
+    else:
+        data = client.data(item)
+    return check_shared(data) if item.schema == SCHEMA else checked(data)

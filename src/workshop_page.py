@@ -20,8 +20,8 @@ PREVIEWS = dict.fromkeys(AXES, workshop_axis.preview)
 # 按钮、安装函数和功能页入口。安装只返回本地名称和副本编号。
 SAVERS = dict.fromkeys(AXES, ('安装到打轴', workshop_axis.install, '前往打轴'))
 ROUTE = (workshop_routes.KIND,workshop_routes.SCHEMA)
-PREVIEWS[ROUTE] = workshop_routes.preview
-SAVERS[ROUTE] = ('保存到采集路线',workshop_routes.save,'选用路线')
+PREVIEWS[ROUTE] = workshop_routes.preview_shared
+SAVERS[ROUTE] = ('保存到采集路线', workshop_routes.save_shared, '选用路线')
 # 数据作品下载、校验失败时给玩家看的原因。只用固定说法，不回显投稿里的文字（#378）。
 CHANGED = '下载到的内容和工坊登记的不一致，可能在传输中被改动，已拒绝。'
 UNAVAILABLE = '这个版本现在不能下载，可能还没发布、已下架或需要升级助手。'
@@ -68,6 +68,8 @@ def data_problem(error):
     if not isinstance(error, ValueError):
         return OFFLINE  # requests 的连接、超时等错误
     text = str(error)
+    if isinstance(error, workshop_routes.RouteUnavailable):
+        return text
     if '摘要' in text or '响应超过限制' in text:
         return CHANGED
     if '不可下载' in text or '未找到公开作品' in text:
@@ -455,7 +457,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
 
         def route_library(self):
             from src.workshop_route_dialog import route_dialog
-            dialog = route_dialog(self)
+            dialog = route_dialog(self, client=client, focus_key=vars(self).pop('saved_route_key', None))
             dialog.exec()
             dialog.deleteLater()
 
@@ -780,12 +782,17 @@ def build_page(window, *, online=False, client=None, gallery=None):
             def store():
                 payload = explained(lambda: workshop_installed.download(client, item), item=item)
                 if route:
-                    return explained(lambda: (save(payload),None), writing=True, item=item)
+                    return explained(lambda: (save(payload), workshop_routes.identity(payload)),
+                                     writing=True, item=item)
                 return explained(lambda: save(payload, client.origin, item), writing=True, item=item)
 
             def done(result):
                 name, local_id = result
-                visit = self.route_library if route else lambda: self.visit(local_id)
+                def visit():
+                    if route:
+                        self.saved_route_key = local_id
+                        return self.route_library()
+                    self.visit(local_id)
                 note = (f'已保存「{name}」，请在采集路线中启用。' if route else
                         f'已安装「{name}」，正在使用的轴没有改动。')
                 self.working(False, note)

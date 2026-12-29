@@ -17,10 +17,26 @@ LOST = 2.0
 SIDE_SECONDS = 6.0
 MAX_SIDES = 3
 PLAN_REACH = 6.0
+PLAN_LOOKAHEAD = 4.0  # 给绕障后的侧向位移留出回线余量
+DETOUR_STEP = 4.0
 
 
 def _bearing(here, goal):
     return degrees(atan2(goal[0]-here[0], goal[1]-here[1]))
+
+
+def _rejoin_goal(trail, here, locked):
+    """侧绕可能让原前视点超出按键距离。只在已选路段内缩短回线目标，不推进进度。"""
+    if dist(here, locked) <= PLAN_REACH:
+        return locked
+    try:
+        end = trail.path.index(locked, trail.index)
+    except ValueError:
+        return locked  # 投影点不一定是路点，无法确定区间时交给外层限距停止。
+    for i in range(end - 1, trail.index - 1, -1):
+        if dist(here, trail.path[i]) <= PLAN_REACH:
+            return trail.path[i]
+    return locked  # 整段都超距，不从后面的折返路上另找落点。
 
 
 def world_path(pose, points):
@@ -298,12 +314,14 @@ class Walker:
                 if trail is None:
                     aim = path.steer(pose, monotonic())
                 else:
-                    if rejoin is not None and dist(pose[:2], rejoin) < .9:
-                        rejoin = None
-                        path.way.walls.clear()
+                    if rejoin is not None:
+                        rejoin = _rejoin_goal(trail, pose[:2], rejoin)
+                        if dist(pose[:2], rejoin) < .9:
+                            rejoin = None
+                            path.way.walls.clear()
                     guide = rejoin
                     if guide is None and len(trail.path) > 1:
-                        guide = trail.next_goal(pose[:2], reach=PLAN_REACH)
+                        guide = trail.next_goal(pose[:2], reach=PLAN_LOOKAHEAD)
                     # 一次按键可能走完整个短段，推进索引后须用同一帧复核到达。
                     if guide is None and dist(pose[:2], target) <= radius:
                         return True
@@ -322,7 +340,12 @@ class Walker:
                     path.escape = None
                     if path.way.walls and guide is not None:
                         detour = path.way.plan(pose[:2])
-                        if detour != aim and .5 < dist(pose[:2], detour) <= 4:
+                        length = dist(pose[:2], detour)
+                        if detour != aim and .5 < length <= PLAN_REACH:
+                            # 绕障首段超过四米时只走前四米，不能丢掉绕行方向又直奔墙面。
+                            if length > DETOUR_STEP:
+                                detour = tuple(a + (b - a) * (DETOUR_STEP / length)
+                                               for a, b in zip(pose[:2], detour))
                             aim = path.escape = detour
                             path.plan = (aim, *path.plan)
                 if aim is None:

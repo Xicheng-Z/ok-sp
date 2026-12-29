@@ -446,6 +446,18 @@ class EntryTests(TestCase):
                 self.task._trace(tracker,lambda:None,1,Mock(),None,None,None,Mock())
         self.assertFalse((routes.folder(1)/'轨迹.json').exists())
 
+    def test_short_recording_is_opt_in_and_finishes_after_one_slot(self):
+        from src.daily_flow.modules import gather_short_route, harvest_run
+        task = self.task
+        self.assertFalse(task.config.get(ui.SHORT))
+        task.config.update({ui.MODE:ui.GUIDE, ui.SHORT:True, ui.MATERIAL:'金枝槲寄生'})
+        with (patch.object(harvest_run, 'Run') as make, patch.object(task, '_continuous') as manual,
+              patch.object(gather_short_route, 'record_nearby', return_value=1) as record):
+            task.run()
+        make.return_value.prepare_minimap.assert_called_once()
+        record.assert_called_once_with(make.return_value, '金枝槲寄生', 1)
+        manual.assert_not_called()
+
     def test_manual_port_recording(self):
         from src.daily_flow.modules import harvest_run as hr, gather_motion
         from src import workshop_routes as lib

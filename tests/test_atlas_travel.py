@@ -104,9 +104,17 @@ class AtlasTests(unittest.TestCase):
             self.frame[480:600,900:1020] = 121
             with self.assertRaisesRegex(RuntimeError, '无法确认'):
                 self.atlas.travel(item)
-            stamp(self.frame, travel.CENTER, icons.LOCK, 64)
+            # 导入目录仅含已开启图钉。保留轮廓，合成中性色画面，走真实形状和色差判断。
+            self.assertEqual(icons.recognize(db.ROOT, original, item, travel.CENTER)[0], icons.OPEN)
+            gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
+            self.frame = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
             with self.assertRaisesRegex(RuntimeError, '未开启'):
                 self.atlas.travel(item)
+            if icons.template_paths(db.ROOT, icons.LOCK):
+                self.frame[480:600,900:1020] = 121
+                stamp(self.frame, travel.CENTER, icons.LOCK, 64)
+                with self.assertRaisesRegex(RuntimeError, '未开启'):
+                    self.atlas.travel(item)
             self.page.open.assert_not_called()
             self.frame = original
             for title in ('咖啡工坊','思维图钉 · 教堂南区'):

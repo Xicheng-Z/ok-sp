@@ -4,37 +4,75 @@ from pathlib import Path
 from src import workshop_routes as library
 
 
-def route_dialog(parent, action='local'):
-    from PySide6.QtCore import QTimer
+def ensure_idle(task):
+    """录制和选用路线前，都不能改动正在运行或排队的任务。"""
+    from src import start_queue
+
+    if task.running or task.enabled or start_queue.busy(task.executor):
+        raise library.RouteUnavailable('请先结束正在运行或排队的任务，再录制或选用路线')
+
+
+def activate_route(task, material, key, *, material_field, mode_field, auto_mode):
+    """在保存前重新核对任务和本地路线，仅更新选用状态与任务页。"""
+    from ok.core.events import communicate
+
+    ensure_idle(task)
+    if material not in task.config_type[material_field]['options']:
+        raise library.RouteUnavailable('请先导入本机地图资料并重启助手')
+    if key is not None and not any(digest == key for digest, _, _ in library.for_material(material)):
+        raise library.RouteUnavailable('本地路线有变化，请重新打开路线库')
+    library.select(material, key)
+    if key is not None:
+        task.config[material_field] = material
+        task.config[mode_field] = auto_mode
+    elif task.config[mode_field] == auto_mode and task.config[material_field] == material:
+        task.config[material_field] = '请选择材料'
+    task.show_routes()
+    communicate.task.emit(task)
+
+
+def route_dialog(parent, action='local', *, task=None, client=None, focus_key=None):
+    from PySide6.QtCore import QTimer, Qt
     from PySide6.QtWidgets import QLineEdit, QDialog, QFileDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout
     from ok.ui.qt.kit import Button, ComboBox, Label, theme
     from concurrent.futures import ThreadPoolExecutor
     from src.workshop_cloud import Client
+    if client is None:
+        client = Client(previews={(library.KIND,library.SCHEMA):library.preview_shared})
     dialog = QDialog(parent)
     dialog.setWindowTitle('创意工坊 · 采集路线')
-    dialog.resize(590,480)
+    dialog.resize(660,480)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(22,20,22,18)
     layout.setSpacing(12)
-    layout.addWidget(Label('采集路线','display'))
-    layout.addWidget(Label('每种材料可启用一条路线。在「按材料自动采集」中选同一材料即可运行。','secondary',word_wrap=True))
+    heading = QHBoxLayout()
+    heading.addWidget(Label('采集路线', 'display'))
+    heading.addStretch()
+    record = Button('录制新路线', 'plus', 'secondary', 'small')
+    record.setAutoDefault(False)
+    record.setToolTip('前往自动采集设置，选好材料后手动运行')
+    heading.addWidget(record)
+    layout.addLayout(heading)
+    layout.addWidget(Label('下载后先核对材料、起点和动作。启用时会选好材料和路线，回到任务页点「运行」才会开始。','secondary',word_wrap=True))
     combo = ComboBox()
     combo.setAccessibleName('选择采集路线')
     layout.addWidget(combo)
     details = QPlainTextEdit()
     details.setReadOnly(True)
-    details.setPlaceholderText('暂无路线。逐点录制后会自动出现在这里，也可以导入社区路线。')
+    details.setPlaceholderText('暂无路线。点「录制新路线」前往任务页，也可以导入社区路线。')
     layout.addWidget(details,1)
     status = Label('','secondary',word_wrap=True)
     layout.addWidget(status)
     bar = QHBoxLayout()
     load = Button('导入 JSON','download','secondary','small')
     export = Button('导出 JSON',None,'secondary','small')
+    publish = Button('分享路线','share','secondary','small')
     use = Button('启用此路线',None,'primary','small')
     cloud = Button('工坊下载','globe','secondary','small')
     bar.addWidget(cloud)
     bar.addWidget(load)
     bar.addWidget(export)
+    bar.addWidget(publish)
     bar.addStretch()
     bar.addWidget(use)
     layout.addLayout(bar)
@@ -59,7 +97,6 @@ def route_dialog(parent, action='local'):
         fetch = Button('下载到路线库','download','primary','small')
         col.addWidget(fetch)
         theme.install(page)
-        client = Client(previews={(library.KIND,library.SCHEMA):library.preview})
         works = []
         pool = ThreadPoolExecutor(max_workers=1)
         timer = QTimer(page)
@@ -80,6 +117,10 @@ def route_dialog(parent, action='local'):
                 return
             works.clear()
             results.clear()
+            if text and int(text) <= 0:
+                message.setText('请输入有效的分享码')
+                fetch.setEnabled(False)
+                return
             start(lambda:library.online(client,text))
 
         def get():
@@ -105,6 +146,8 @@ def route_dialog(parent, action='local'):
                     refresh(library.identity(data))
                     status.setText('已下载并校验。确认起点和动作后可启用。')
                     page.accept()
+            except library.RouteUnavailable as exc:
+                message.setText(str(exc))
             except Exception:
                 message.setText('未能下载或校验作品，请检查网络、分享码和路线版本。')
             fetch.setEnabled(bool(works))
@@ -121,17 +164,20 @@ def route_dialog(parent, action='local'):
             page.deleteLater()
 
     def show(index):
-        export.setEnabled(index>=0)
-        use.setEnabled(index>=0)
-        if index<0:
+        valid = 0 <= index < len(items)
+        export.setEnabled(valid)
+        use.setEnabled(valid)
+        publish.setEnabled(valid and items[index][1]=='本地')
+        if not valid:
             details.clear()
-            status.setText('未启用路线的材料会自动寻找近点。')
+            status.setText('录制时按 F7 保存路线，按 F10 停止。')
             return
         key,_,data = items[index]
         details.setPlainText(library.preview(data))
         enabled = library.choices().get(data['material'])==key
-        use.setText('取消启用' if enabled else '启用此路线')
-        status.setText('已启用。取消后恢复自动寻路。' if enabled else '启用后替换该材料原来的选择，保留原路线文件。')
+        use.setText('取消启用' if enabled else '启用并前往采集')
+        status.setText('这条路线已启用。取消启用不会删除文件。' if enabled else
+                       '启用后替换该材料原来的选择，保留原路线文件。')
 
     def refresh(key=None):
         items[:] = sorted(library.library(),key=lambda v:(v[2]['material'],v[2]['line_number'],v[1]))
@@ -151,10 +197,40 @@ def route_dialog(parent, action='local'):
         combo.blockSignals(False)
         show(combo.currentIndex())
 
+    def gather_task():
+        from ok import og
+        from ok.ui.qt.tasks.tasks_page import start_pending
+        target = task
+        if target is None and getattr(og, 'executor', None) is not None:
+            target = og.executor.get_task_by_class_name('GatherTask')
+        if target is None:
+            raise library.RouteUnavailable('请先在任务页启用自动采集功能。')
+        controller = getattr(getattr(og, 'app', None), 'start_controller', None)
+        if start_pending(target) or getattr(controller, 'starting', False):
+            raise library.RouteUnavailable('任务正在启动，请稍后再试。')
+        return target
+
+    def go_to_task(target):
+        win = parent.window() if parent else None
+        dialog.accept()
+        if win is not None and getattr(win, 'tasks_page', None) is not None:
+            win.switch_to(win.tasks_page)
+            win.tasks_page.select_task(target)
+
+    def new_recording():
+        target = gather_task()
+        target.prepare_community_recording()
+        go_to_task(target)
+
     def toggle():
         key,_,data = items[combo.currentIndex()]
         name = data['material']
-        library.select(name,None if library.choices().get(name)==key else key)
+        target = gather_task()
+        active = library.choices().get(name)==key
+        target.choose_community_route(name, None if active else key)
+        if not active:
+            go_to_task(target)
+            return
         refresh(key)
 
     def import_json():
@@ -167,27 +243,46 @@ def route_dialog(parent, action='local'):
 
     def export_json():
         data = items[combo.currentIndex()][2]
+        payload = library.share_package(data)
         path,_ = QFileDialog.getSaveFileName(dialog,'导出采集路线',library.title(data)+'.json','路线文件 (*.json)')
         if path:
             dest = Path(path)
             if dest.exists() and dest.resolve().is_relative_to(library.routes.ROOT.resolve()):
                 raise ValueError('请选择其他文件名，避免覆盖原路线')
-            library.routes._save(dest,library.package(data))
-            status.setText('已导出，可发给其他人从工坊导入。')
+            library.routes._save(dest,payload)
+            status.setText('已导出纯数据路线，不含定位图片。可发给其他人导入。')
+
+    def submit():
+        _,source,data = items[combo.currentIndex()]
+        if source != '本地':
+            return
+        if not client.token:
+            status.setText('请先在创意工坊登录 GitHub，也可以导出 JSON 后在工坊网站投稿。')
+            return
+        raw = library.share_package(data)
+        from src.workshop_route_submit import submit_dialog
+        code = submit_dialog(dialog, client, data, len(raw))
+        if code:
+            status.setText(f'已提交审核，分享码 {code}。通过审核后其他玩家即可下载。')
+            status.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
     def attempt(fn,*args):
         try:
             fn(*args)
+        except library.RouteUnavailable as exc:
+            status.setText(str(exc))
         except (OSError,ValueError,RuntimeError,RecursionError):
             status.setText('操作失败，请检查路线格式、地图版本和文件权限。')
 
     combo.currentIndexChanged.connect(lambda i:attempt(show,i))
+    record.clicked.connect(lambda:attempt(new_recording))
     cloud.clicked.connect(lambda:attempt(browse))
     load.clicked.connect(lambda:attempt(import_json))
     export.clicked.connect(lambda:attempt(export_json))
+    publish.clicked.connect(lambda:attempt(submit))
     use.clicked.connect(lambda:attempt(toggle))
     theme.install(dialog)
-    attempt(refresh)
+    attempt(refresh, focus_key)
     if action in ('import','cloud'):
         QTimer.singleShot(0,dialog,lambda:attempt(browse if action=='cloud' else import_json))
     return dialog

@@ -13,9 +13,14 @@ class Navigation(TestCase):
     def follow(self, city, points, target, landing=None, radius=2.):
         with patch.object(hw, 'PlayerInput') as person, patch.object(hw, 'monotonic', lambda: city.now), patch.object(hw, 'sleep', city.sleep):
             person.return_value.__enter__.return_value.acting.return_value = False
-            self.plans = []
+            self.plans, self.commands = [], []
+
+            def on_plan(route, aim, escape):
+                self.plans.append(route)
+                self.commands.append((city.point, aim, escape))
+
             w = hw.Walker(city, city, SimpleNamespace(assert_valid=Mock()), city.sample, city.say,
-                          on_plan=lambda route, aim, escape: self.plans.append(route))
+                          on_plan=on_plan)
             if landing:
                 w.frame = lambda: object()
                 w.landing_ok = landing
@@ -44,6 +49,29 @@ class Navigation(TestCase):
         self.assertTrue(self.follow(city, [(0,0),(0,10)], (0,10)))
         self.assertTrue(any(abs(x) > 1 for x,y in city.history if 3 <= y <= 4))
         self.assertLessEqual(dist(city.point,(0,10)), 2.)
+
+    def test_detour_shortens_only_the_current_leg(self):
+        trail = hw.Trail(None)
+        # 直行至 (0, 8) 后折回，不能因折返段离人更近就跳过拐点。
+        trail.path = [(0, n) for n in range(9)] + [(-4, 8), (-4, 3), (0, 8)]
+        trail.index = 4
+        locked = (0, 8)
+        self.assertEqual(hw._rejoin_goal(trail, (0, 2), locked), locked)
+        self.assertEqual(hw._rejoin_goal(trail, (-4.48, 2.8), locked), (0, 6))
+        self.assertEqual(trail.index, 4)
+        # 既不能倒回已走完的部分，也不能因找不到投影点而改走其他段。
+        for here, goal in [((0, -3), locked), ((-4.48, 2.8), (0, 7.9))]:
+            self.assertGreater(dist(here, hw._rejoin_goal(trail, here, goal)), hw.PLAN_REACH)
+
+    def test_detour_never_requests_a_long_input(self):
+        for angle, speed in ((0, 7), (45, 7), (90, 7), (135, 4.4), (180, 7)):
+            with self.subTest(angle=angle, speed=speed):
+                city = City(angle, speed=speed, bounds=[(-1, 3, 1, 4)])
+                self.assertTrue(self.follow(city, [(0, 0), (0, 10)], (0, 10)), city.messages)
+                self.assertTrue(any(escape for _, _, escape in self.commands))
+                for here, aim, escape in self.commands:
+                    self.assertLessEqual(dist(here, aim), (4 if escape else 6) + 1e-9)
+                self.assertFalse(city.held)
 
     def test_wall_no_infinite_retry(self):
         city = City(bounds=[(-10,3,10,4)])

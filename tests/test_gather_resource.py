@@ -67,6 +67,120 @@ class GatherResourceTests(TestCase):
     def install(self, **kw):
         return resources.install(self.source, self.store, local_only=True, **kw)
 
+    def table(self, stem):
+        return next(self.source.glob('*/配置表/' + stem + '__aaaa_0.csv'))
+
+    def test_only_equivalent_variants_are_collapsed_during_import(self):
+        npc = self.table('p_functionalnpctable_main')
+        item = self.table('c_itemuitable')
+        labels = self.table('c_zh')
+        with npc.open('a', newline='', encoding='utf8') as stream:
+            csv.writer(stream).writerow(('other', 'region', '101', json.dumps(['FVector', 707, 0, 0]), '1', '0'))
+        with item.open('a', newline='', encoding='utf8') as stream:
+            csv.writer(stream).writerow(('999', 'unused'))
+        for i in range(3):
+            npc.with_name(f'p_functionalnpctable_main__bbbb_{i}.csv').write_bytes(
+                npc.read_bytes().replace(b'707', b'709'))
+        item.with_name('c_itemuitable__bbbb_0.csv').write_bytes(item.read_bytes().replace(b'unused', b'other'))
+        labels.with_name('c_zh__bbbb_0.csv').write_bytes(labels.read_bytes())
+        before = {p: p.read_bytes() for p in self.source.rglob('*.csv')}
+        self.icon()
+        result = self.install()
+        self.assertEqual((result['ports_with_icon_template'], result['materials']), (1, 1))
+        self.assertEqual(before, {p: p.read_bytes() for p in self.source.rglob('*.csv')})
+        for stem in ('p_functionalnpctable_main', 'c_itemuitable', 'c_zh'):
+            self.assertEqual(len(list(self.target.glob('*/配置表/' + stem + '__*.csv'))), 1)
+        self.assertTrue(resources.status(self.store)['catalog_ready'])
+        installed = self.target / item.relative_to(self.source)
+        installed.with_name('c_itemuitable__cccc_0.csv').write_bytes(installed.read_bytes())
+        with self.assertRaises(resources.GatherResourceError):
+            resources.status(self.store)
+        with self.assertRaises(ValueError):
+            atlas_points.table_path(self.target, '09', 'c_itemuitable')
+
+    def test_only_teleport_extra_info_affects_duplicate_table_equivalence(self):
+        npc = self.table('p_functionalnpctable_main')
+        variant = npc.with_name('p_functionalnpctable_main__bbbb_0.csv')
+        with npc.open(encoding='utf-8-sig', newline='') as stream:
+            header, pin = csv.reader(stream)
+
+        def write(path, offset, other):
+            with path.open('w', encoding='utf-8-sig', newline='') as stream:
+                csv.writer(stream).writerows([
+                    [*header, 'ExtraInfo'], [*pin, offset],
+                    ['other', 'region', '101', pin[3], '1', '0', other],
+                ])
+
+        offset = 'Pos=(X=100,Y=20,Z=3);Rot=(Pitch=0,Yaw=30,Roll=0)'
+        write(npc, offset, 'one')
+        write(variant, offset, 'two')
+        self.assertTrue(self.install()['catalog_ready'])
+        installed = self.target / npc.relative_to(self.source)
+        before = installed.read_bytes()
+        for changed in (offset.replace('X=100', 'X=101'), ''):
+            with self.subTest(extra=changed):
+                write(variant, changed, 'two')
+                with self.assertRaisesRegex(resources.GatherResourceError, '内容冲突'):
+                    self.install(replace=True)
+                self.assertEqual(installed.read_bytes(), before)
+
+    def test_conflicting_or_broken_variants_never_replace_installed_catalog(self):
+        self.install()
+        for stem, old, new in (
+            ('p_functionalnpctable_main', b'705', b'706'),
+            ('p_functionalnpctable_main', b'106', b'101'),
+            ('p_functionalnpctable_main', b'241406001', b'241406002'),
+            ('c_itemuitable', b'material-name', b'changed-name'),
+            ('c_itemuitable', b'41030001', b'41030002'),
+            ('c_itemuitable', b'Name', b'Key'),
+            ('c_itemuitable', b'material-name', b'material-name,extra'),
+            ('c_itemuitable', b'material-name', b'material-name\n41030001,material-name'),
+            ('c_zh', '合成素材'.encode(), '合成物品'.encode()),
+            ('p_droptable_system', b'', b''),
+        ):
+            with self.subTest(stem=stem, old=old, new=new):
+                source = self.table(stem)
+                variant = source.with_name(stem + '__bbbb_0.csv')
+                content = source.read_bytes()
+                self.assertIn(old, content)
+                variant.write_bytes(content.replace(old, new))
+                with self.assertRaises(resources.GatherResourceError):
+                    self.install(replace=True)
+                variant.unlink()
+                self.assertTrue(resources.status(self.store)['catalog_ready'])
+
+    def test_extra_candidates_count_towards_budget_and_cannot_cross_folders(self):
+        original = self.table('c_itemuitable')
+        variant = original.with_name('c_itemuitable__bbbb_0.csv')
+        _, _, _, total = resources._input_files(self.source)
+        variant.write_bytes(original.read_bytes())
+        with patch.object(resources, 'TOTAL_LIMIT', total):
+            with self.assertRaisesRegex(resources.GatherResourceError, '总大小'):
+                self.install()
+        other = self.source / '09_另一个目录' / '配置表'
+        other.mkdir(parents=True)
+        variant.rename(other / variant.name)
+        with self.assertRaises(resources.GatherResourceError):
+            self.install()
+        self.assertFalse(self.target.exists())
+
+    def test_unselected_candidate_with_windows_reparse_flag_is_rejected(self):
+        original = self.table('c_itemuitable')
+        variant = original.with_name('c_itemuitable__bbbb_0.csv')
+        variant.write_bytes(original.read_bytes())
+        lstat = Path.lstat
+
+        def flagged(path):
+            info = lstat(path)
+            if path == variant:
+                return Mock(st_mode=info.st_mode, st_file_attributes=resources.stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return info
+
+        with patch.object(Path, 'lstat', flagged), self.assertRaises(resources.GatherResourceError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.code, 'unsafe')
+        self.assertFalse(self.store.exists())
+
     def icon(self, name=icons.PIN):
         path = self.source / '10_地图与探索' / '图片' / (name + '__aaaa_0.png')
         picture = np.zeros((64, 64, 4), dtype=np.uint8)

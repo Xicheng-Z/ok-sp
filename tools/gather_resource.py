@@ -6,7 +6,7 @@ import shutil
 import stat
 import tempfile
 
-from src.daily_flow.modules import atlas_icons, atlas_points, harvest_materials
+from src.daily_flow.modules import atlas_points, harvest_materials
 from src.daily_flow.modules.exploration import pack
 
 CSV_LIMIT = atlas_points.CSV_LIMIT
@@ -48,34 +48,80 @@ def _checked_file(root, path, limit):
     return info.st_size
 
 
-def _input_files(root):
+def _input_files(root, *, importing=False):
     # pack 已检查版本、几何参数、实际分块标识及 PNG 首部。
     _checked(root, directory=True)
     loaded = pack.load_pack(root)
     root = loaded.root
     selected = [(p, pack.MAX_JSON_BYTES) for p in loaded.map_tables]
     selected.extend((p, pack.MAX_PNG_BYTES) for p in loaded.images.values())
-    for section, name in TABLES:
-        matches = list(root.glob(section + '_*/配置表/' + name + '__*.csv'))
-        if len(matches) != 1:
-            raise GatherResourceError('incomplete', f'缺失或重复的采集资料表：{name}')
+    duplicates = {}
+
+    def select(name, matches):
+        if not matches:
+            raise GatherResourceError('incomplete', f'缺失采集资料表：{name}')
+        if len(matches) > 1:
+            if (not importing or name not in ('p_functionalnpctable_main', 'c_itemuitable', 'c_zh')
+                    or len({p.parent for p in matches}) != 1):
+                raise GatherResourceError('invalid', f'重复的采集资料表：{name}')
+            # 文件名仅用于固定暂存顺序。所有候选通过等价校验后才可安装。
+            matches.sort()
+            duplicates[name] = matches
         selected.append((matches[0], CSV_LIMIT))
+
+    for section, name in TABLES:
+        select(name, list(root.glob(section + '_*/配置表/' + name + '__*.csv')))
     labels = list(root.glob('92_*/*/c_zh__*.csv'))
     if not labels:
         raise GatherResourceError('incomplete', '缺少中文名称表')
-    # 与两个运行时目录一致，选择最大的中文表；大小相同不猜选哪一份。
+    # 沿用运行时的最大中文表规则，导入时另核对并列候选的完整内容。
     sizes = [(p, _checked_file(root, p, CSV_LIMIT)) for p in labels]
     largest = max(size for _, size in sizes)
-    matches = [p for p, size in sizes if size == largest]
-    if len(matches) != 1:
-        raise GatherResourceError('invalid', '中文名称表无法唯一确定')
-    selected.append((matches[0], CSV_LIMIT))
+    select('c_zh', [p for p, size in sizes if size == largest])
     total = sum(_checked_file(root, path, limit) for path, limit in selected)
+    total += sum(_checked_file(root, p, CSV_LIMIT) for paths in duplicates.values() for p in paths[1:])
     if total > TOTAL_LIMIT:
         raise GatherResourceError('invalid', '采集资料超过总大小上限')
+    return loaded, selected, duplicates, total
+
+
+def _table_values(name, path, items):
+    if name == 'c_zh':
+        with path.open('rb') as stream:
+            return stream.read(CSV_LIMIT + 1)
+    if name == 'c_itemuitable':
+        # 所有主键都要对应，只核对完整采集目录实际使用的名称。
+        return {r['Key']: r['Name'] if r['Key'] in items else None
+                for r in atlas_points.rows(path, required=('Name',))}
+    # 传送入口的 ExtraInfo 可能包含落点偏移，旧表缺少这一列时按空值比较。
+    fields = ('MapID', 'Position', 'TemplateID', 'NPCInfoID')
+    return {r['Key']: tuple(r[k] for k in fields) + (r.get('ExtraInfo', ''),) if r['Type'] == '106' else r['Type']
+            for r in atlas_points.rows(path, required=('Type', *fields))}
+
+
+def _check_duplicates(root, staged, duplicates):
+    items = set()
+    if 'c_itemuitable' in duplicates:
+        try:
+            catalog = harvest_materials.materials(staged)
+            items = {p['item'] for group in catalog.values() for p in group if p['item']}
+        finally:
+            harvest_materials.materials.cache_clear()
+    for name, paths in duplicates.items():
+        expected = _table_values(name, staged / paths[0].relative_to(root), items)
+        for path in paths[1:]:
+            _checked_file(root, path, CSV_LIMIT)
+            if _table_values(name, path, items) != expected:
+                raise GatherResourceError('invalid', f'采集资料表内容冲突：{name}')
+
+
+def _icons(root, catalog_root, total):
+    # 仅检查采集图标时加载 OpenCV，普通地图命令可在纯 Python 环境中使用。
+    from src.daily_flow.modules import atlas_icons
+
     # 只选实际可选入口识别所用的精确名称，不复制整个图片目录（也不随包分发）。
     atlas_points.load_points.cache_clear()
-    ports = atlas_points.selectable(root)
+    ports = atlas_points.selectable(catalog_root)
     names = {atlas_icons.template_name(port) for port in ports.values()} - {None}
     icons = {}
     for name in sorted(names):
@@ -87,13 +133,15 @@ def _input_files(root):
             total += _checked_file(root, path, atlas_icons.MAX_BYTES)
             if total > TOTAL_LIMIT:
                 raise GatherResourceError('invalid', '采集资料超过总大小上限')
-            selected.append((path, atlas_icons.MAX_BYTES))
             icons[name] = path
-    return loaded, selected, icons
+    return icons
 
 
 def _validate(root):
-    loaded, _, icons = _input_files(root)
+    from src.daily_flow.modules import atlas_icons
+
+    loaded, _, _, total = _input_files(root)
+    icons = _icons(loaded.root, loaded.root, total)
     # 解码真实待安装文件，读取所有当前消费的采集和传送数据，不把只有地图首部当做有效目录。
     pack.load_ground(loaded)
     for path in icons.values():
@@ -147,6 +195,20 @@ def status(store=None):
         raise _safe_error(error) from None
 
 
+def _copy_files(root, staged, files, total=0):
+    for path, limit in files:
+        _checked_file(root, path, limit)
+        destination = staged / path.relative_to(root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('rb') as stream:
+            content = stream.read(limit + 1)
+        total += len(content)
+        if len(content) > limit or total > TOTAL_LIMIT:
+            raise GatherResourceError('invalid', '资料读取时超过大小上限')
+        destination.write_bytes(content)
+    return total
+
+
 def install(source, store=None, *, replace=False, local_only=False):
     if local_only is not True:
         raise GatherResourceError('authorization', '仅导入自己有权本机使用的资料，请明确加 --local-only')
@@ -159,7 +221,7 @@ def install(source, store=None, *, replace=False, local_only=False):
             _checked(target, directory=True)
             if not replace:
                 raise GatherResourceError('exists', '已有采集资料；如确需替换，请关闭助手后加 --replace')
-        loaded, files, _ = _input_files(source)
+        loaded, files, duplicates, total = _input_files(source, importing=True)
         installed = target.resolve()
         if loaded.root.is_relative_to(installed) or installed.is_relative_to(loaded.root):
             raise GatherResourceError('unsafe', '源目录与安装资料目录不能包含对方')
@@ -168,17 +230,12 @@ def install(source, store=None, *, replace=False, local_only=False):
         stage = Path(tempfile.mkdtemp(prefix='.gather-stage-', dir=target.parent))
         next_dir = stage / target.name
         next_dir.mkdir()
-        total = 0
-        for path, limit in files:
-            _checked_file(loaded.root, path, limit)
-            destination = next_dir / path.relative_to(loaded.root)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('rb') as stream:
-                content = stream.read(limit + 1)
-            total += len(content)
-            if len(content) > limit or total > TOTAL_LIMIT:
-                raise GatherResourceError('invalid', '资料读取时超过大小上限')
-            destination.write_bytes(content)
+        copied = _copy_files(loaded.root, next_dir, files)
+        _check_duplicates(loaded.root, next_dir, duplicates)
+        # 用暂存目录里已核验的唯一一份表选择源图标，安装目录仍执行严格校验。
+        from src.daily_flow.modules import atlas_icons
+        icons = _icons(loaded.root, next_dir, total)
+        _copy_files(loaded.root, next_dir, ((p, atlas_icons.MAX_BYTES) for p in icons.values()), copied)
         result = _validate(next_dir)
         if target.exists() or target.is_symlink():
             _checked(target, directory=True)

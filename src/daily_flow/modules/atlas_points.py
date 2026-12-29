@@ -2,8 +2,9 @@
 import csv
 import json
 from functools import lru_cache
-from math import dist
+from math import dist, hypot, isfinite
 from pathlib import Path
+import re
 import stat
 
 from src.daily_flow.modules.exploration import pack
@@ -57,15 +58,45 @@ def text_path(root):
     return selected[0]
 
 
-def rows(path):
+def rows(path, *, required=()):
     with path.open(encoding='utf-8-sig', newline='') as f:
-        for row in csv.DictReader(f):
-            yield {k: v.strip('"') for k, v in row.items()}
+        reader = csv.DictReader(f, strict=True)
+        header = reader.fieldnames or []
+        if (len(set(header)) != len(header) or '' in header
+                or not {'Key', *required}.issubset(header)):
+            raise ValueError('地图资料表列名缺失或重复')
+        seen = set()
+        for raw in reader:
+            if None in raw or None in raw.values():
+                raise ValueError('地图资料表行列不完整')
+            row = {k: v.strip('"') for k, v in raw.items()}
+            if not row['Key'].strip() or row['Key'] in seen:
+                raise ValueError('地图资料表主键缺失或重复')
+            seen.add(row['Key'])
+            yield row
 
 
 def pos(raw):
     _, x, y, z = json.loads(raw)
     return float(x), float(y), float(z)
+
+
+def _pin_offset(raw):
+    """只取图钉的相对落点（厘米）。旧表无偏移时仍按入口坐标核验。"""
+    match = re.match(r'^Pos=\(X=([-+0-9.eE]+),Y=([-+0-9.eE]+),Z=([-+0-9.eE]+)\)(?:;|$)', raw or '')
+    if match:
+        try:
+            dx, dy, dz = map(float, match.groups())
+        except ValueError:
+            return 0., 0.
+        if hypot(dx, dy) <= 1500 and isfinite(dz):
+            return dx, dy
+    return 0., 0.
+
+
+def landing_xy(entry):
+    """图标投影保持原坐标，只有落地核验和路线起点用校正值。"""
+    return entry.get('landing_xy') or (entry['x'], entry['y'])
 
 
 @lru_cache(maxsize=2)
@@ -131,6 +162,10 @@ def load_points(root=ROOT):
         title = f'{KINDS[kind]} · {area} · {label} · {code}'
         result.append(dict(id=code, code=code, title=title, area=area, region=region, name=name, kind=kind, landmark=landmark,
                            icon=icons.get(icon, {}).get('IconPath', '').split('.')[-1], u=u, v=v, x=x, y=y, z=z))
+        if kind == 'pin':
+            dx, dy = _pin_offset(r.get('ExtraInfo'))
+            if dx or dy:
+                result[-1]['landing_xy'] = (x+dx, y+dy)
         if code in shared:
             # 回忆录酒馆和资金筹集指向同一传送基座，界面与核验仍分开。
             extra, name_id, icon_id, _ = shared[code]

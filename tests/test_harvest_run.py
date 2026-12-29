@@ -188,17 +188,23 @@ class AutoTests(TestCase):
         target = next(p for p in hr.harvest_materials.materials()['金枝槲寄生'] if p['id']=='1104006')
         entry = next(r for r in hr.atlas_points.selectable().values()
                      if r['code']=='1112462' and r['kind']=='dungeon')
+        if not (hr.harvest_nav.ROOT / '采集物楼层分类.csv').exists():
+            # 本机导入不包含额外楼层表。仅合成这一条分类，仍按材料、编号和坐标核验。
+            floors = {(target['name'], target['id']): (tuple(target[k] for k in 'xyz'), 'roof')}
+            self.enterContext(patch.object(hr.harvest_nav, 'floors', return_value=floors))
         self.assertEqual(hr.harvest_nav.floor(target), 'roof')
+        self.assertIsNone(hr.harvest_nav.floor(dict(target, z=target['z'] + 1)))
         self.assertGreater(abs(target['z']-entry['z']), 600)
+        self.assertLessEqual(hr.separation(target, entry), 50)
         run.ports = [(entry, run.grid.world_to_map(entry['x'],entry['y']))]
         run.cost = None
         run.jump = Mock()
         run.open_map = Mock()
         run.atlas = Mock()
-        with patch.object(hr.harvest_nav, 'route',
-                          side_effect=AssertionError('硬拒绝后不应调用平面路由')) as route:
-            self.assertEqual(run.approaches([target], 50), [])
-            route.assert_not_called()
+        route = self.enterContext(patch.object(hr.harvest_nav, 'route',
+                                             side_effect=AssertionError('硬拒绝后不应调用平面路由')))
+        self.assertEqual(run.approaches([target], 50), [])
+        route.assert_not_called()
         with patch.object(hr.harvest_materials, 'breakthrough_materials',
                           return_value={'金枝槲寄生':[target]}), \
                 patch.object(hw, 'Walker') as walker:
