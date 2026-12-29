@@ -16,6 +16,7 @@ from src.resolution import supported_size
 LOST = 2.0
 SIDE_SECONDS = 6.0
 MAX_SIDES = 3
+MAX_FOLLOW_POINTS = 2000
 PLAN_REACH = 6.0
 PLAN_LOOKAHEAD = 4.0  # 给绕障后的侧向位移留出回线余量
 DETOUR_STEP = 4.0
@@ -155,7 +156,7 @@ class Walker:
                 continue
             a, b = dense[-1]
             length = dist((a,b), point)
-            if length > 500 or len(dense) + ceil(length) > 2000:
+            if length > 500 or len(dense) + ceil(length) > MAX_FOLLOW_POINTS:
                 raise ValueError('采集路线过长')
             steps = ceil(length)
             dense.extend((a+(point[0]-a)*i/steps, b+(point[1]-b)*i/steps)

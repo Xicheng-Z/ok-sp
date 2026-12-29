@@ -1,12 +1,12 @@
 """仅从用户本机读取地图规划路线；不随包分发点位、底图或轨迹。"""
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import pairwise
 import json
-from math import dist, isfinite
+from math import ceil, dist, isfinite
 from pathlib import Path
 
 from src.daily_flow.modules import atlas_points, harvest_cluster, harvest_tour
-from src.daily_flow.modules.exploration import pack
 
 SOURCE = atlas_points.ROOT.parent / 'harvest_lines.json'
 CONFIG_ROOT = atlas_points.ROOT.parent.parent
@@ -67,7 +67,7 @@ def catalog(source=None, *, root=None):
             raise ValueError('地图路线 JSON 无法解析，未启动采集') from None
         if not isinstance(data, dict) or set(data) != {'map_version', 'lines', 'combos'}:
             raise ValueError('地图路线格式无效')
-        if data['map_version'] != pack.SUPPORTED_VERSION:
+        if data['map_version'] != atlas_points.pack.SUPPORTED_VERSION:
             raise ValueError('地图路线与当前地图版本不匹配')
         lines, combos = data['lines'], data['combos']
         if (not isinstance(lines, dict) or not 0 < len(lines) <= MAX_LINES
@@ -118,14 +118,24 @@ def selection(data, names):
 
 def plans(data, names, ports, materials, unit):
     """整批核对当前入口、材料编号、折线连续与接近半径；未通过不得传送。"""
+    from src.daily_flow.modules.harvest_walk import MAX_FOLLOW_POINTS
+
     entries = {str(p['id']): (p, pos) for p,pos in ports}
     targets = {name: {str(p['id']): p for p in points} for name,points in materials.items()}
     chosen = selection(data, names)
-    links = {name: data.lines[name]['link'] for name in chosen
-             if 'link' in data.lines[name] and data.lines[name]['link']['from'] in chosen}
-    merged = {link['from'] for link in links.values()}
-    if len(merged) != len(links) or merged.intersection(links):
+    declared = {name: data.lines[name]['link'] for name in chosen
+                if 'link' in data.lines[name] and data.lines[name]['link']['from'] in chosen}
+    sources = {link['from'] for link in declared.values()}
+    if len(sources) != len(declared) or sources.intersection(declared):
         raise ValueError('地图路线衔接重复或包含循环，未移动')
+    for name, link in declared.items():
+        previous, row = data.lines[link['from']], data.lines[name]
+        if previous['entry'] != row['entry'] or previous['material'] != row['material']:
+            raise ValueError('路线衔接入口或材料不一致，未移动')
+    # 只衔接去重后正好前后相邻的两条。倒选或中间隔着其他路线时各走自己的入口。
+    links = {name: declared[name] for prev, name in pairwise(chosen)
+             if name in declared and declared[name]['from'] == prev}
+    merged = {link['from'] for link in links.values()}
     result, used = [], set()
     for name in chosen:
         if name in merged:
@@ -135,8 +145,6 @@ def plans(data, names, ports, materials, unit):
         if name in links:
             link = links[name]
             previous = data.lines[link['from']]
-            if previous['entry'] != row['entry'] or previous['material'] != row['material']:
-                raise ValueError('路线衔接入口或材料不一致，未移动')
             stops = previous['stops'] + [[stops[0][0], link['path']]] + stops[1:]
             name = link['from'] + ' → ' + name
         if row['entry'] not in entries:
@@ -150,6 +158,11 @@ def plans(data, names, ports, materials, unit):
             path, _ = harvest_tour.checked_path({'path':raw}, start, target, unit, RADIUS, 365)
             if not path or any(dist(a,b)*unit > 2 for a,b in zip(path,path[1:])):
                 raise ValueError('地图路线不连续或终点不符，未移动')
+            # Walker.follow 逐段向上取整。除首点外，给落点漂移 2 米和起点容差 0.1 米留位。
+            metres = ((u*unit, -v*unit) for u, v in path)
+            steps = sum(ceil(dist(a, b)) for a, b in pairwise(metres))
+            if 1 + ceil(2 + .1) + steps > MAX_FOLLOW_POINTS:
+                raise ValueError('地图路线点位或路径无效')
             legs.append(harvest_cluster.ClusterLeg(target,start,path,path[-1],
                                                   sum(dist(a,b)*unit for a,b in zip(path,path[1:]))))
             start = path[-1]

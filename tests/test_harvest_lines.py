@@ -53,6 +53,61 @@ class LocalMapLines(TestCase):
         self.assertEqual([x.target['id'] for x in result[1].candidate.legs],['r'])
         self.assertEqual([x.target['id'] for x in lines.plans(data,['乙'],self.ports,self.materials,self.unit)[0].candidate.legs],['q'])
 
+    def test_links_do_not_reorder_non_adjacent_or_reversed_choices(self):
+        for chosen, expected in ((['甲', '丙', '乙'], ['p', 'r', 'q']), (['乙', '甲'], ['q', 'p'])):
+            with self.subTest(chosen=chosen):
+                r, data, _ = self.runner()
+                data.combos['组合'] = chosen
+                plans = r.line_plans(data, ['组合', '甲'])
+                r.collect_lines(plans)
+                self.assertEqual([v[1] for v in r.visits], expected)
+                self.assertEqual(r.jump.call_count, len(chosen))
+
+    def test_duplicate_or_chained_links_are_rejected_even_when_not_adjacent(self):
+        self.materials['合成材料甲'].append(point('s', 10))
+        for source in ('甲', '乙'):
+            with self.subTest(source=source):
+                raw = deepcopy(self.raw)
+                raw['lines']['丙'] = dict(entry='a', material='合成材料甲', stops=[['s', step(0, 10)]],
+                                           link={'from': source, 'path': step(4 if source == '甲' else 8, 10)})
+                with self.assertRaisesRegex(ValueError, '衔接重复'):
+                    lines.plans(self.load(raw), ['乙', '丙', '甲'], self.ports, self.materials, self.unit)
+
+    def test_overdense_second_route_or_link_fails_before_first_teleport(self):
+        r, _, _ = self.runner()
+        # 原路长度很短，但每个非零小段至少占一个执行点，还要留出落地偏移。
+        for linked, count in ((False, 2001), (False, 1999), (True, 2001)):
+            with self.subTest(linked=linked, count=count):
+                raw = deepcopy(self.raw)
+                start = 4 if linked else 20
+                path = [[start + 4*i/(count-1), 0.] for i in range(count)]
+                if linked:
+                    raw['lines']['乙']['link']['path'] = path
+                else:
+                    raw['lines']['丙']['stops'][0][1] = path
+                with self.assertRaisesRegex(ValueError, '地图路线点位或路径无效'):
+                    r.line_plans(self.load(raw), ['组合'])
+                r.jump.assert_not_called()
+                r.walk_target.assert_not_called()
+
+    def test_preflight_counts_resampled_steps_and_reserves_the_landing_gap(self):
+        from src.daily_flow.modules import harvest_walk
+        # 每次折返 4 像素，约 1.56 米，执行时拆成两个点。总长度仍低于上限。
+        path = [[4*i/1896, 0.] for i in range(1897)] + [[0., 0.], [4., 0.]] * 25
+        self.raw['lines']['甲']['stops'][0][1] = path
+        self.ports[0] = (self.ports[0][0], (-.1/self.unit, 0.))
+        plan, = lines.plans(self.load(), ['甲'], self.ports, self.materials, self.unit)
+        leg, = plan.candidate.legs
+        mover = harvest_walk.Walker(None, None, None, None, Mock())
+        mover.go = Mock(return_value=True)
+        points = [(-2.1, 0.), *((u*self.unit, -v*self.unit) for u, v in leg.path_uv)]
+        self.assertTrue(mover.follow(points, (4*self.unit, 0.), lines.RADIUS))
+        self.assertEqual(len(mover.go.call_args.kwargs['trail'].path), harvest_walk.MAX_FOLLOW_POINTS)
+        path.extend([[0., 0.], [4., 0.]])
+        self.assertLess(len(path), harvest_walk.MAX_FOLLOW_POINTS)
+        with self.assertRaisesRegex(ValueError, '地图路线点位或路径无效'):
+            lines.plans(self.load(), ['甲'], self.ports, self.materials, self.unit)
+
     def test_invalid_catalog_or_selection_fails_closed(self):
         with self.assertRaisesRegex(ValueError,'缺少本机'):
             lines.catalog(self.source,root=self.root)
