@@ -6,6 +6,7 @@ from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal_parse import ID, LONG_DIGITS
+from src.daily_flow.key_runtime import check_key_runtime
 
 from .lockbox_read import Dials, Payout, read
 
@@ -39,13 +40,15 @@ class _Driver:
         if key not in ('w', 's', 'a', 'd'):
             raise ValueError('非转盘按键')
         self.guard()
-        self.native.run((key,), .08, self.guard, lambda: False)
+        self.native.run((key,), .08, lambda: self.guard(holding=True), lambda: False)
+        self.guard()  # 已松键，先复核接管与现场许可，再等待转盘变化
 
 
 def solve(task, gateway, lease, native, *, target_id, answer, check, opened):
     """只在已打开且已和本机点位绑定的转盘上运行。无 F、点击、自动重试或固定按键序列。
 
-    check() 在每次读图和持键时检查接管、F10、目标关联和现场许可，异常直接中断。
+    check() 在读图、按键前和松键后检查接管、目标关联和现场许可，异常直接中断。
+    持键中由原生驱动和非阻塞任务检查处理 F10、暂停、取消、失焦、租约和超时。
     opened(frame, target_id) 必须从奖励消失后的现场独立验证同一箱已打开，未知返回 False。
     只有末次转动符合答案、连续新帧奖励一致、随后同箱复核通过才返回 Payout。
     """
@@ -66,11 +69,15 @@ def _solve(task, gateway, lease, native, target_id, answer, check, opened):
     gateway.journal.assert_clear()
     until = gateway.clock() + 90
 
-    def guard():
+    def guard(*, holding=False):
         lease.assert_valid()
-        check_task_runtime(task)
+        if holding:
+            check_key_runtime(task)
+        else:
+            check_task_runtime(task)
         native.check()
-        check()
+        if not holding:  # 调用方也可能等待暂停结束，持键时不能进入
+            check()
         if gateway.expired() or gateway.clock() >= until:
             raise RuntimeError('转盘任务超时')
 
