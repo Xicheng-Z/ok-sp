@@ -1,17 +1,22 @@
 """希尔伯特旅馆战后三选一。每帧只给出一个候选操作，不发送输入。"""
-from src.daily_flow.modules import hotel_policy
+from src.daily_flow.modules import hotel_policy, hotel_refresh
 from src.daily_flow.modules.hotel_catalog import exact_item
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules.hotel_special import (
     CHOICE_CONFIRM, ROOM_TITLE, choice_button, choice_key, choice_light, choice_scale,
 )
-from src.daily_flow.modules.hotel_strategy import CFG_SMART_CARDS, choose_card_index, remember_selection
+from src.daily_flow.modules.hotel_strategy import (
+    CFG_AUTO_REFRESH,
+    CFG_SMART_CARDS,
+    choose_card_index,
+    remember_selection,
+    should_refresh,
+)
 
 CARD_CENTERS = ((506, 512), (960, 512), (1416, 512))
 NAME_X = CENTERS = (506, 962, 1416)
 CLICK_X = tuple(p[0] for p in CARD_CENTERS)
 BUFF_KINDS = frozenset(('催化剂', '礼宾卡'))
-
 
 def picking(frame, task):
     """三选一页是哪一类牌，不是就返回 None。1、2、3 键帽都在才去读标题，别的画面几乎不花时间。"""
@@ -99,19 +104,48 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         if selected_x not in CLICK_X:
             return None
         target_idx = CLICK_X.index(selected_x)
-    elif mode in hotel_policy.OPTIONS[:2] and smart is not False:
+    elif smart is not False:
         names = card_names(frame, task, kind)
+        track = cfg.get(hotel_policy.TRACK, '通用')
         active_team = team if team is not None else getattr(task, '_hotel_team', None)
         use_smart = smart if smart is not None else cfg.get(CFG_SMART_CARDS, active_team is not None)
         slots = hotel_policy.candidates(kind, names, mode, priority=hotel_policy.priorities(task, kind),
-                                        track=cfg.get(hotel_policy.TRACK, '通用'),
+                                        track=track,
                                         lead=getattr(active_team, 'active', None) if use_smart else None)
         target_idx = slots[0]
         if use_smart and len(slots) > 1:
             pref = preferred_tags or getattr(task, '_hotel_preferred_tags', ())
             picked = picked_tags or getattr(task, '_hotel_picked_tags', ())
+            owned = getattr(task, '_hotel_owned', ())
+            if (button == '选择' and cfg.get(CFG_AUTO_REFRESH, True)
+                    and not getattr(task, '_hotel_refresh_page_blocked', False)):
+                blocked = getattr(task, '_hotel_refresh_blocked', None) or set()
+                screen_key = (kind, tuple(names or ()))
+                if screen_key not in blocked:
+                    ref = hotel_refresh.refresh_button(frame, task, kind)
+                    if ref is not None:
+                        ref_pt, free_left, ref_cost = ref
+                        coins = hotel_refresh.ticket_balance(frame, task) if ref_cost > 0 else None
+                        if ref_cost > 0 and (coins is None or coins < ref_cost):
+                            ref_dec = None
+                        else:
+                            ref_dec = should_refresh(
+                                kind, names, team=active_team, free_left=free_left,
+                                cost=ref_cost, tickets=coins,
+                                refresh_used=int(getattr(task, '_hotel_refresh_used', 0)),
+                                priority=hotel_policy.priorities(task, kind),
+                                preferred_tags=pref, picked_tags=picked, mode=mode,
+                                owned=owned, preferred_track=track,
+                            )
+                        if ref_dec is not None and ref_dec.should_refresh:
+                            info_set = getattr(task, 'info_set', None)
+                            if callable(info_set):
+                                info_set('旅馆选卡策略', ref_dec.reason)
+                            return '刷新' + kind, ref_pt
             choice = choose_card_index(kind, names, team=active_team, preferred_tags=pref,
-                                       picked_tags=picked, fallback_index=target_idx, eligible_indices=slots)
+                                       picked_tags=picked, fallback_index=target_idx,
+                                       eligible_indices=slots, mode=mode, owned=owned,
+                                       preferred_track=track)
             if choice.used_strategy and choice.index in slots:
                 target_idx = choice.index
                 strategy = choice

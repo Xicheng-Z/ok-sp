@@ -103,6 +103,18 @@ class DeskTests(unittest.TestCase):
         if next(job, job) is job:
             clock.drop(job)
 
+    def test_daily_schedule_opens_only_on_daily_page(self):
+        self.pick(self.daily)
+        clock.settle()
+        button = self.desk.schedule
+        self.assertTrue(button.isVisible())
+        self.assertLess(button.geometry().right(), self.desk.reset.x())
+        with patch('src.daily_timer_ui.show_settings') as show:
+            button.click()
+            show.assert_called_once_with(self.desk)
+        self.pick(self.training)
+        self.assertTrue(button.isHidden())
+
     def test_heading_and_buttons_lead_and_only_the_last_click_builds(self):
         from src.look import desk
         d = self.desk
@@ -135,6 +147,17 @@ class DeskTests(unittest.TestCase):
             self.assertTrue(d.stage.springs)
         clock.settle()
         self.assertIs(d.cards.body.task, self.hotel)
+
+    def test_hotel_advanced_groups_match_live_card_and_combat_settings(self):
+        from src.look.desk import groups
+
+        grouped = {name: keys for name, _, keys, _ in groups(self.hotel)}
+        self.assertEqual(grouped['选人和选卡'], ['旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
+                                                '自动刷新三选一', '伤害类型偏向', '优先牌名'])
+        for key in ('大招 Q', '技能 E', '自动放支援技', '支援技顺序'):
+            self.assertIn(key, grouped['战斗'])
+        actual = [key for keys in grouped.values() for key in keys]
+        self.assertCountEqual(actual, self.hotel.advanced_keys)
 
     def test_replacing_a_partial_page_and_rolling_back_cancel_work(self):
         from shiboken6 import isValid
@@ -249,7 +272,15 @@ class DeskTests(unittest.TestCase):
         from src.look import desk
         self.daily.config['自动历练'] = True
         tile = next(t for t in self.desk.board.tiles if t.key == '自动历练')
+        # 没有授权就不会打：卡片要写明，小窗里直接能打开，不用进「全部设置」找。
+        self.assertIn('还没允许消耗精力', tile.words())
+        self.desk.board.open(tile)
+        allow = next(f for f in self.desk.sheet.fields if f.key == cp.ALLOW)
+        allow.control.toggled.emit(True)
+        self.assertIs(self.daily.config[cp.ALLOW], True)
+        self.desk.close_sheet(True)
         self.assertIn('按培养目标', tile.words())
+        self.daily.config[cp.ALLOW] = False
         self.assertIs(self.daily.config[cp.ONLY], True)
         for keys in (tile.keys, tile.every):
             self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
@@ -429,3 +460,25 @@ class DeskTests(unittest.TestCase):
                 self.assertTrue(d.stage.isHidden())
                 self.assertFalse(clock.jobs or clock.moving)
                 self.assertEqual(d.info.isVisible(), n == len(d.words) - 1)
+
+    def test_trigger_task_help_button_is_not_covered_by_power_toggle(self):
+        from src.tasks.AssistTask import AxisTask
+        d = self.desk
+        axis_task = AxisTask(executor=self.daily.executor, app=None)
+        axis_task.load_config()
+        axis_task._enabled = False
+        d.show_task(axis_task, True)
+        clock.settle()
+        self.app.processEvents()
+        self.assertTrue(d.power.isVisible() and d.help.isVisible())
+        self.assertFalse(d.power.geometry().intersects(d.help.geometry()))
+        self.assertLess(d.help.geometry().right(), d.power.geometry().left())
+        self.assertLessEqual(d.room, d.help.x())
+        self.assertIs(d.right.childAt(d.help.geometry().center()), d.help)
+        d.help.click()
+        clock.settle()
+        self.assertIsNotNone(d.note)
+        self.assertTrue(d.note.isVisible())
+        self.assertIn('有倒计时的战斗', d.note.text.text())
+        d.note.close_popover()
+        clock.settle()

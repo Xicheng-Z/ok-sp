@@ -182,8 +182,11 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
     def test_dialogue_is_taken_up_half_way_without_knowing_the_room(self):
         """对白进行到一半时启动：左上角是「进度」和房号才推进，别处的对话不碰。"""
         advance = '事件对白·推进(旅馆的女仆)', special.EVENT_DIALOGUE_ADVANCE
-        for counter, action in ((('进度', '3/12'), advance), (('进度', '3', '/12'), advance), (('进度',), None), (('3/12',), None), ((), None),
-                                (('进度', '0/6'), None)):
+        for counter, action in ((('进度', '3/12'), advance), (('进度', '3', '/12'), advance),
+                                (('进度3/12',), advance), (('·进度', '·3/12'), advance),
+                                (('进度', '3//12'), advance), (('3/12', '进度'), advance),
+                                (('进度',), None), (('3/12',), None), ((), None),
+                                (('进度', '0/6'), None), (('进度', '13/12'), None)):
             with self.subTest(counter):
                 self.labels[36, 88, 213, 185] = counter
                 self.assertEqual(special.phone_dialogue(self.frame, self.task, None, begun=True), action)
@@ -217,8 +220,13 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
         self.assertIn('不要回头。', val)
 
     def test_safety_boundary_blocks_shop_modal_and_spend_lines(self):
-        # 弹窗存在时拒绝推进或选择。
+        # 弹窗存在时拒绝推进或选择；但 MODAL_TITLE 处单字背景噪点不封杀事件对白。
+        self.labels[special.MODAL_TITLE] = ('A',)
+        self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                         ('事件对白·推进(旅馆的女仆)', special.EVENT_DIALOGUE_ADVANCE))
         self.labels[special.MODAL_TITLE] = ('住宿激励',)
+        self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12)))
+        self.labels[special.MODAL_TITLE] = ('购买确认',)
         self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12)))
         del self.labels[special.MODAL_TITLE]
 

@@ -1,6 +1,6 @@
 """侦探行令入口和各阶段的停止说明。"""
 from src.daily_flow.modules.detective_reader import (
-    NEEDS, WEEKLY_TIP, marker, read_pass, weekly_refused, _xp_increased, verified,
+    NEEDS, marker, read_pass, weekly_refused, verified,
 )
 from src.daily_flow.modules.reward_types import (
     Snapshot, Target, HOME, MENU, OVERLAY, ESC, TRACK, TASKS, FlowError, PRESEND_REJECTED,
@@ -8,7 +8,7 @@ from src.daily_flow.modules.reward_types import (
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
 from src.daily_flow.modules.free_rewards import FreeReward
-from src.daily_flow.modules.pass_xp import WEEKLY_LIMIT, read_pass_xp
+from src.daily_flow.modules.pass_xp import WEEKLY_LIMIT
 
 PAGE_LABELS = {HOME: '主界面', MENU: '主菜单', TRACK: '行录页', TASKS: '纪事页', OVERLAY: '奖励弹层'}
 TABS = {'pass_tasks_tab': TASKS, 'pass_track_tab': TRACK}
@@ -51,7 +51,7 @@ def stop_reason(error):
         return '存在待核验记录，禁止新的输入'
     if type(error) is RuntimeError and str(error) == PRESEND_REJECTED:
         return '提交前复读与已确认页面不一致，未发送'
-    if type(error) is RuntimeError and str(error) in STALE_FRAME:
+    if isinstance(error, RuntimeError) and str(error) in STALE_FRAME:
         return '未取得独立新帧（重复或过期画面）'
     if isinstance(error, OSError):
         return f'输入或存储异常（{name}）'

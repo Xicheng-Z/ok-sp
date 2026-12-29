@@ -3,7 +3,7 @@ import re
 
 import numpy as np
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow.modules import coffee_business, coffee_reward
 from src.daily_flow.modules.coffee import Player, first_gift, first_skip
@@ -50,8 +50,9 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
     def stable(check):
         previous = None
         for _ in range(24):
+            before = recoveries()
             current = observe(check)
-            if current and current == previous:
+            if before == recoveries() and current and current == previous:
                 return current
             previous = current
             task.sleep(.2)

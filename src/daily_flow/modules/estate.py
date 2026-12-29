@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.daily_flow import free_claim
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import (
     EstateCycleResult,
@@ -18,7 +19,7 @@ from src.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, _grown, butt
 
 # 起始页首次 2 帧不满足时的只读复核轮数（#92），每轮 2 帧。
 START_ROUNDS = 3
-# 保留普通收益限定集合供回归测试。由 EstateRun 核对清零、冷却及漏读时的余额增量。
+# 保留普通收益限定集合供回归测试。一键日常只根据冷却状态确认普通收益领取。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
 
 
@@ -88,6 +89,7 @@ class EstateModule:
     config_key = '城市地产'
     order = 10
     evidence_level = EvidenceLevel.LIVE_PARTIAL
+    shared_page = ESTATE  # 和地产协助挨着做时，在这一页交接
 
     def __init__(self):
         self._resume = None
@@ -179,11 +181,12 @@ class EstateModule:
         previous, gap = None, '未取得画面'
         for count in range(1, frames + 1):
             lease.assert_valid()
+            before = recoveries()
             view, boxes, _ = next_image()
             check_task_runtime(task)
             page = view.page
             legal = page == HOME or (page == MENU and button(CITY, boxes) is not None)
-            if legal and previous == page:
+            if before == recoveries() and legal and previous == page:
                 return page, ''
             if page == UNKNOWN:
                 gap = '起始页未知'
@@ -210,11 +213,12 @@ class EstateModule:
             lease.assert_valid()
             if callable(expired) and expired():
                 raise RuntimeError('超过总超时，未发送输入。')
+            before = recoveries()
             view, _, logs = next_image()
             check_task_runtime(task)
             page = flow.observe(view, logs).page
             legal = page in (ESTATE, CITY, MENU, HOME)
-            if legal and previous == page:
+            if before == recoveries() and legal and previous == page:
                 return page, ''
             gap = '当前页面未知' if not legal else '页面切换中' if previous else '仅一帧确认当前页面'
             previous = page if legal else None
@@ -241,6 +245,7 @@ class EstateModule:
             text = diag(current_only=bool(getattr(flow, 'pending', None)))
         except TypeError:
             text = diag()
+        text = text or getattr(flow, 'entry_diagnostic', '')
         if text:
             task.info_set('地产识别诊断', text)
             task.log_info('城市地产识别诊断：' + text)
@@ -260,7 +265,7 @@ class EstateModule:
                 except TypeError:
                     diagnosis = diag()
             note = cycle.error + ('；' + diagnosis if diagnosis else '')
-        elif not flow.home:
+        elif not flow.home and not getattr(flow, 'stayed', False):
             status = ModuleStatus.NOT_RETURNED
             note = '；'.join((*cycle.notes, '未确认返回主界面。'))
         elif cycle.incomplete_evidence:
@@ -287,15 +292,16 @@ class EstateModule:
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
             navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
+            returned_page=ESTATE if getattr(flow, 'stayed', False) else '',
             note=note,
         )
 
-    def run(self, task, lease, gateway) -> ModuleResult:
+    def run(self, task, lease, gateway, *, keep_page=False, start_page='') -> ModuleResult:
         # 只接受同一轮的返回记录；新一轮（新租约或网关）一律丢弃，照常从起始页开始。
         resume, self._resume = getattr(self, '_resume', None), None
         if resume is not None and not (resume.lease is lease and resume.gateway is gateway):
             resume = None
-        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
+        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True, cooldown_only=True)
         driver = None
         errors = estate_error_types()
         journal = getattr(gateway, 'journal', None)
@@ -306,7 +312,11 @@ class EstateModule:
             next_image = self._next_image(task, driver)
             if resume is not None:
                 return self._resume_return(task, lease, gateway, driver, next_image, flow, resume, errors)
-            start, gap = self._initial_page(task, next_image, lease)
+            start = None
+            if start_page == ESTATE and self._return_page(task, next_image, lease, flow, gateway)[0] == ESTATE:
+                start = ESTATE  # 上一项留在这里，已用两张新画面确认
+            if start is None:
+                start, gap = self._initial_page(task, next_image, lease)
             if start is None:
                 return ModuleResult(
                     module_id=self.module_id,
@@ -318,8 +328,11 @@ class EstateModule:
                     note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
                 )
             # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。
-            flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
+            flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True, cooldown_only=True)
             flow.expected = start
+            flow.stay = keep_page
+            if start == ESTATE:
+                flow.dispatched('地产', monotonic())  # 没有点入口，入页时限从确认时起算
             if journal is not None:
                 def describe(plan):
                     if plan.target_key == INCOME:
@@ -332,6 +345,13 @@ class EstateModule:
                 error_types=errors)
             self._keep_return(lease, gateway, flow, cycle)
             self._record(task, flow)
+            if cycle.pending and file_for_return(gateway, lease):
+                result = self._result(cycle, flow)
+                resume = _ReturnResume(lease, gateway, (), False, False)
+                back = self._resume_return(task, lease, gateway, driver, next_image, flow, resume, errors)
+                result.returned_home = back.returned_home
+                result.actions += back.actions
+                return result
             return self._result(cycle, flow)
         except errors as error:
             if resume is not None and INTERRUPTIONS.resumable():
@@ -369,7 +389,7 @@ class EstateModule:
                 returned_home=False,
                 note='；'.join(notes),
             )
-        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
+        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True, cooldown_only=True)
         flow.resume_return(page, monotonic())
         flow.notes.extend(resume.notes)
         if '窗口恢复后继续返回，未再进入地产。' not in flow.notes:

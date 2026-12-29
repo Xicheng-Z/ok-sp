@@ -100,12 +100,15 @@ class Strategy:
         self.policy = LOCAL_POLICY
         self.role = None
         self.round_shape = None
+        self.base_hand_obs = None  # 扣除特权后的基础手牌上限（避免同店续局重复扣减特权）
+        self.base_hand_uncertain = False  # 旧续局记录缺失 base_hand 且含特权时，实见新手牌前禁止自动出售
         self.hand_limit = None  # 牌堆空了、手牌不满时，游戏标着的手牌上限
         self.latest_levels = {}
         self.stock = None
         self.refreshes = 0
         self.sold = False
         self.hold = False  # 接手时没认准是不是原来那局，这家店不买卖
+        self.last_sale_policy = None
 
     def decide(self, cards, discards, plays, needed, levels):
         return self._decide(cards, discards, plays, needed, levels, protect_flush=True)
@@ -140,6 +143,10 @@ class Strategy:
             if self.round_shape is not None:
                 sizes = tuple(max(a,b) for a,b in zip(self.round_shape,sizes))
             self.round_shape = sizes
+            if pile > 0 or self.hand_limit:
+                priv_cnt = sum(1 for k in self.knowers if k.get('name') == '特权')
+                self.base_hand_obs = max(self.base_hand_obs or 1, max(len(cards), self.hand_limit or 0) - priv_cnt)
+                self.base_hand_uncertain = False
         self.latest_levels = dict(levels)
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
@@ -294,15 +301,19 @@ class Strategy:
         hand, plays, disc = self.round_shape
         items = [dict(name=o.name, desc=o.description, price=o.price) for o in candidates]
         state = dict(knowers=self.knowers, levels=self.latest_levels, slots=capacities.pop(), no_face=self.role == 3,
-                     base_hand=max(1, hand-sum(k['name']=='特权' for k in self.knowers)),
+                     base_hand=(self.base_hand_obs if self.base_hand_obs is not None
+                                else max(1, hand-sum(k['name']=='特权' for k in self.knowers))),
                      max_plays=plays, max_disc=disc)
         shop = es_value.ValueShop(state, candidates[0].clues, rnd, es_value.TARGETS)
         kind, slot, _ = shop.choose(items, rerolls=2)
         return (candidates[slot] if kind == 'buy' else None), True
 
     def sell_pair(self, offers):
+        self.last_sale_policy = None
         rnd = self.shop_round()
-        if self.policy not in (ES_POLICY, HIGHSCORE_POLICY) or self.role != 1 or not rnd or not self.round_shape:
+        if (self.policy not in (ES_POLICY, HIGHSCORE_POLICY)
+                or self.role != 1 or not rnd or not self.round_shape
+                or self.base_hand_uncertain):
             return None
         held = self.knowers
         white = [o for o in offers if o.category == 'white' and o.owned == o.capacity == len(held)
@@ -322,6 +333,7 @@ class Strategy:
                 return None
             refund=shop.refund(held[index])
             if refund and refund+white[slot].clues>=white[slot].price:
+                self.last_sale_policy = self.policy
                 return white[slot],index,refund
         return None
 
@@ -377,5 +389,8 @@ class Strategy:
                 self.stock = offer.owned+1, offer.capacity
             rated = self.rate(offer)
             if rated and rated[1]:
+                if rated[1].get('name') == '特权' and self.base_hand_obs is None and self.round_shape:
+                    priv_before = sum(1 for k in self.knowers if k.get('name') == '特权')
+                    self.base_hand_obs = max(1, self.round_shape[0] - priv_before)
                 self.knowers.append(dict(rated[1], paid=offer.price, description=offer.description,
                                          fated=market.sale_status({'desc':offer.description}) is False))

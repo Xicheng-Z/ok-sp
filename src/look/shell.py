@@ -1,13 +1,14 @@
 """主窗口的外框：题头、左边的导航、整窗的底、换颜色，还有各页里框架自带控件的样子。"""
 from functools import lru_cache
 from math import hypot
-from time import time
+from time import monotonic, time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import theme
+from src.config import child_selected
 from src.look import glass, popups, style
 from src.look.controls import (CENTER, VEIL, Ink, Menu, behind, blend, draw_switch, font, frosted, gradient,
                                soft_shadow, solid, symbol, tile, tone)
@@ -620,6 +621,7 @@ def portrait(win):
 
 def header(win):
     """品牌、版本、连接状态、正在运行、启动、外观、窗口按钮，都放进一行题头。"""
+    from ok.core.events import communicate
     bar, title = win.run_bar, win.title_bar
     row = title.layout()
     title.setFixedHeight(64)
@@ -641,6 +643,17 @@ def header(win):
     line.setContentsMargins(8, 0, 0, 0)
     line.setSpacing(9)
     pill, live, launch = bar.connection_pill, bar.cancel_task_button, bar.executor_button
+    pill.shown, pill.pending, pill.changed = ('正在连接', ''), None, monotonic()
+    bar.popover.connection_pill = pill
+    bar.connection_error = None
+
+    def notice(message, title=None, error=False, *_):
+        if error and '游戏权限高于助手' in message:
+            remember_error(bar, message)
+            bar.refresh()
+
+    communicate.notification.connect(notice)
+    bar.destroyed.connect(lambda: communicate.notification.disconnect(notice))
     pill.setFixedHeight(34)
     pill.layout().setSpacing(9)
     pill.layout().setContentsMargins(15, 0, 13, 0)
@@ -713,22 +726,101 @@ def header(win):
     bar.refresh()
 
 
+def remember_error(bar, error):
+    """只保留已知原因。换窗、刷新设备或重新启动后作废。"""
+    from ok import og
+    bar.connection_error = None
+    for part, reason in (('游戏权限高于助手', '请以管理员运行助手'), ('多个游戏窗口', '请只留一个游戏窗口'),
+                         ('未取得画面', '截不到画面，请刷新'), ('截图失败', '截不到画面，请刷新'),
+                         ('未找到游戏窗口', '没找到游戏窗口'), ('另一个助手', '请只开一个助手'),
+                         ('启动器', '请检查启动器'), ('启动入口', '请检查启动器')):
+        if part in (error or ''):
+            dm = og.device_manager
+            bar.connection_error = (getattr(dm.hwnd_window, 'hwnd', 0), dm.get_preferred_device(), reason)
+            break
+
+
+def starting(original):
+    def receive(bar, done, error, seconds_left):
+        remember_error(bar, error)
+        return original(bar, done, error, seconds_left)
+    return receive
+
+
+def connection(bar, manager, device, executor):
+    """窗口变化也会把 connected 写成真。只核对已有的截图连接，不在界面线程取帧。"""
+    window = getattr(manager, 'hwnd_window', None)
+    hwnd = getattr(window, 'hwnd', 0)
+    if bar._state.starting:
+        return '正在连接', ''
+    if bar.connection_error:
+        previous, record, reason = bar.connection_error
+        if previous == hwnd and record is device:
+            return reason, ''
+        bar.connection_error = None
+    if child_selected(manager):
+        # 子会话的 exists 会向另一端发请求，只读最近一次查询结果，避免用到宿主窗口。
+        info = getattr(window, '_info', {})
+        if info.get('exists') and manager.capture_method:
+            return '游戏已连接', f"{info.get('width')}×{info.get('height')}" if info.get('width') else ''
+        return '请检查子会话', ''
+    if hwnd and window.exists:
+        if not window.pos_valid:
+            return '请还原游戏窗口', ''
+        capture = manager.capture_method
+        if (device and device.get('connected') and capture and capture.hwnd_window is window
+                and getattr(capture, 'capture_hwnd', 0) in (0, hwnd) and capture.connected()):
+            return '游戏已连接', str(device.get('resolution') or '').replace('x', '×')
+        if manager.handler.executing == manager.do_refresh:
+            return '正在连接', ''
+    # OK 先结束控制器的等待，启用的启动任务等过首帧才接着报告进度。
+    if not executor.paused and any(t.enable_after_start and t.enabled for t in executor.onetime_tasks):
+        return '正在连接', ''
+    return ('截不到画面，请刷新' if hwnd and window.exists else '没找到游戏窗口'), ''
+
+
+def show_connection(pill, result, now):
+    """连续两秒相同才显示结果。等待期间沿用同一个文字、圆点和尺寸。"""
+    if pill.pending != result:
+        pill.pending, pill.since = result, now
+    if result != pill.shown and now - pill.changed >= 2:
+        if result[0] == '正在连接' or now - pill.since >= 2:
+            pill.shown, pill.changed = result, now
+        elif pill.shown[0] == '游戏已连接' and result[0] != '游戏已连接':
+            pill.shown, pill.changed = ('正在连接', ''), now
+    name, size = pill.shown
+    pill.connected = name == '游戏已连接'
+    pill.name_label.setText(name)
+    pill.resolution_label.setText(size)
+    pill.resolution_label.setVisible(bool(size))
+    pill.setToolTip({'截不到画面，请刷新': '请还原游戏窗口，点这里打开连接面板，再点刷新。',
+                     '请以管理员运行助手': '游戏权限高于助手。请退出助手后以管理员身份运行。',
+                     '没找到游戏窗口': '请打开游戏并保持窗口可见。若游戏已打开，请用连接自检检查窗口和权限。'}.get(name, ''))
+    return pill.pending != pill.shown or name == '正在连接'
+
+
+def panel_status(panel):
+    if pill := getattr(panel, 'connection_pill', None):
+        panel.status_pill.setText(pill.shown[0])
+        panel.status_pill.set_tone('success' if pill.connected else 'neutral')
+
+
 def status(bar):
-    """框架刷新运行条之后，换成题头里的说法。没有任务时不留计时器。"""
+    """框架刷新运行条之后，换成题头里的说法。空闲且连接状态稳定后停表。"""
     from ok import og
     from ok.ui.qt.shell.run_bar import format_elapsed
     from ok.ui.qt.tasks.tasks_page import display_name
+    from src.start_queue import live_on
 
     if not hasattr(bar, 'live'):
         return
     state, pill, button = bar._state, bar.connection_pill, bar.executor_button
-    device = (og.device_manager and og.device_manager.get_preferred_device()) or {}
-    pill.connected = bool(device.get('connected'))
-    pill.name_label.setText('正在连接' if state.starting else '游戏已连接' if pill.connected else '游戏未打开')
+    device = og.device_manager and og.device_manager.get_preferred_device()
+    result = connection(bar, og.device_manager, device, og.executor)
+    pending = show_connection(pill, result, monotonic())
+    panel_status(bar.popover)
     pill.capture_chip.hide()
     pill.interaction_chip.hide()
-    pill.resolution_label.setText(str(device.get('resolution') or '').replace('x', '×'))
-    pill.resolution_label.setVisible(bool(pill.connected and device.get('resolution')))
     bar.ring.hide()
     task = state.task
     if not task and state.button == 'pause' and not state.message and og.executor.active_trigger_task_count():
@@ -737,9 +829,16 @@ def status(bar):
     button.set_variant('secondary')
     button.set_icon(None)
     button.set_hint('')
-    button.setText(state.button_text.replace('启动 ', '启动'))
-    button.setVisible(task is None)
+    if state.button == 'start' and og.config.get('game_name'):
+        button.setText('启动' + og.config['gui_title' if pill.connected else 'game_name'])
+    else:
+        button.setText(state.button_text.replace('启动 ', '启动'))
+    # 连上了游戏、又没有开着的实时辅助，点它什么也不会发生，先收起来。
+    idle = state.button in ('start', 'pause') and pill.connected and not live_on(og.executor)
+    button.setVisible(task is None and not idle)
     bar.message_label.setToolTip(state.message)
+    if result[0] == '正在连接':
+        bar.message_label.hide()
     if task:
         bar.task_label.setText(display_name(task))
         bar.elapsed_label.setText(format_elapsed(time() - task.start_time) if task.start_time else '00:00')
@@ -749,7 +848,10 @@ def status(bar):
         bar.grow.aim(bool(task)) if bar.isVisible() else bar.grow.jump(bool(task))
     else:
         bar.live.setVisible(bool(task) or bar.grow.x > .02)
-    if (task or state.starting) and bar.isVisible() and not bar.window().isMinimized():
+    # 框架刷新时先显示图标和标签，整排立刻被撑宽；上面藏掉以后要等下一轮才收回。这里一次排好，不让它闪一下。
+    for box in (pill, button, bar):
+        box.layout().activate()
+    if (task or pending) and bar.isVisible() and not bar.window().isMinimized():
         if not bar.timer.isActive():
             bar.timer.start()
     else:
@@ -1417,8 +1519,10 @@ def patches():
     from ok.ui.qt.settings.GlobalConfigTab import GlobalConfigTab
     from ok.ui.qt.settings.settings_page import SettingsPage
     from ok.ui.qt.shell.log_page import LogPage
+    from ok.ui.qt.shell.connection import ConnectionPopover
     from ok.ui.qt.shell.run_bar import RunBar
     change = [
+        (RunBar, '_on_starting', starting),
         (ContentLayer, 'paintEvent', lambda _: lambda layer, event: None),
         (WindowButton, 'paintEvent', lambda _: window_button),
         (AnimatedStackedWidget, 'setCurrentIndex', set_index),
@@ -1433,6 +1537,7 @@ def patches():
         (ComboBox, 'showPopup', popup),
         (ScreenshotView, 'paintEvent', screenshot)]
     after = [
+        (ConnectionPopover, '_refresh_device_state', panel_status),
         (RunBar, 'refresh', status), (TabStrip, '__init__', segments), (Button, '__init__', button_ink),
         (LogPage, '__init__', logs), (DiagnosisPage, '__init__', diagnosis), (DiagnosisPage, 'refresh', diagnosis_pick),
         (GlobalConfigTab, '__init__', notification), (SettingsPage, '_add_appearance', appearance),

@@ -16,7 +16,7 @@ try:
     from src.tasks import AssistTask as assist, AxisTask as module
 except ImportError as error:
     raise unittest.SkipTest(f'需要 Windows 和 OK 运行库：{error}')
-from src.daily_flow import axis, axis_keys, player_input, reconnect
+from src.daily_flow import axis, axis_keys, frame_gate, player_input, reconnect
 from src.daily_flow.modules import combat, team_wheel
 from tests.test_axis_sender import Scheduled
 from tests.test_axis_task import make
@@ -34,6 +34,7 @@ class Fight(Sim):
     stays：技能放完图标仍亮着的位置，其余的人放完变暗 8 秒。打完看 log：(谁按的, 键, 按时谁在场)，不含左键。"""
 
     simple = True
+    f10 = again = None  # 第几秒按住 F10 一下；第几秒重新开始，不写就一直停着
 
     def __init__(self, text, *player, seconds=9., stays=()):
         super().__init__()
@@ -143,7 +144,8 @@ class Fight(Sim):
                                  _key_controller=lambda key: (self.device, key))
         self.task._executor = SimpleNamespace(
             feature_set=SimpleNamespace(feature_exists=lambda name: not name.endswith('_prompt'), check_size=lambda _: True),
-            method=SimpleNamespace(hwnd_window=window), check_enabled=lambda check_pause=True: None, _last_frame_time=1.,
+            method=SimpleNamespace(hwnd_window=window), check_enabled=lambda check_pause=True: self.check(), _last_frame_time=1.,
+            paused=False, pause=lambda: setattr(self.task._executor, 'paused', True),
             interaction=SimpleNamespace(on_run=lambda: None, foreground_input=lambda: native), trigger_tasks=[])
         self.task.next_frame = self.task.picture = self.picture
         self.task.sleep, self.task.on_foreground = lambda _: None, lambda: True
@@ -171,7 +173,7 @@ class Fight(Sim):
                     ('src.daily_flow.axis_sender', 'perf_counter', clock),
                     (module, 'monotonic', clock), (assist, 'monotonic', clock),
                     ('src.daily_flow.key_runtime', 'monotonic', clock), ('src.daily_flow.key_runtime', 'sleep', wait),
-                    (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', lambda: False),
+                    (assist, 'player_idle', lambda: self.now-self.touched), (assist, 'f10_down', self.stopping),
                     (assist, 'acquire_window_lease', lambda: nullcontext(SimpleNamespace(assert_valid=lambda: None))),
                     (assist.qte, 'unfinished', lambda _: False), (combat.qte, 'find', lambda _: None),
                     (combat, 'AttackHold', lambda: hold(timer_factory=self.timer)), (combat, 'frame_hit', lambda *_: None),
@@ -187,6 +189,10 @@ class Fight(Sim):
                                     patch.object(target, name, value))
             while self.now < self.end:
                 before = self.now
+                if self.task._executor.paused:
+                    self.advance(self.now+FRAME)
+                    self.task._executor.paused = self.again is None or self.now < 100+self.again
+                    continue
                 try:
                     self.task.run()
                 except RuntimeError as error:
@@ -194,6 +200,14 @@ class Fight(Sim):
                         raise
                 if self.now <= before:
                     self.advance(self.now+FRAME)
+
+    def stopping(self):
+        return self.f10 is not None and 0 <= self.now-100-self.f10 < .2
+
+    def check(self):
+        """按着 F10 时，正在按键的地方也马上停。"""
+        if self.stopping():
+            raise RuntimeError('检测到 F10，停止按键')
 
     def wait_clear(self, guard, **_):
         """和真的一样：玩家按着鼠标或 Shift 时，程序的键先等着。"""
@@ -207,6 +221,20 @@ def item(key, down=True, device=1):
     found.header.type, found.header.device = 1, device
     found.data.keyboard.key, found.data.keyboard.flags = CODES[key], not down
     return found
+
+
+def held(fight, start, end):
+    """这段时间左键是不是一直按着。"""
+    down = None
+    for at, way, key in fight.events:
+        if key == 'left':
+            if way == 'down':
+                down = at
+            elif down is not None:
+                if down <= start and end <= at:
+                    return True
+                down = None
+    return down is not None and down <= start
 
 
 class TakeOverTests(unittest.TestCase):
@@ -231,6 +259,102 @@ class TakeOverTests(unittest.TestCase):
                 return super().picture()
 
         CheckClock(TWO, seconds=.2)
+
+    def test_last_switch_hands_off_to_normal_attack_once_per_fight(self):
+        notices = []
+
+        class Twice(Fight):
+            def run(fight, found):
+                def notice(key, words):
+                    if key == '状态' and words == '启动打完了，接着普攻':
+                        notices.append(fight.task.view())
+                fight.task.info_set = notice
+                super().run(found)
+
+            def state(fight):
+                if 103 < fight.now < 104 or fight.now > 107:
+                    return dict(page='settlement', label='结算')
+                return super().state()
+
+        fight = Twice('队伍: 灰姑娘, 汀思黎\n[启动]\n1 等待 0.2秒\n2', seconds=7.5)
+        self.assertEqual(fight.log, [('程序', '2', 1), ('程序', '1', 2), ('程序', '2', 1)])
+        self.assertEqual(notices, [module.axis_overlay.View(None, words='启动打完了，接着普攻')]*2)
+        self.assertTrue(held(fight, 101, 103))
+        self.assertTrue(held(fight, 106, 107))
+        self.assertFalse(fight.down)
+        self.assertIsNone(fight.task.view())
+
+    def test_a_stale_picture_after_the_opening_only_restarts_the_attack(self):
+        """启动打完、接着普攻时画面停了一下：马上松键，重新看到战斗再按，不重打启动。"""
+        class Stale(Fight):
+            at = 0.
+
+            def picture(fight):
+                image = super().picture()
+                if not fight.at and fight.now >= 104:
+                    fight.at = fight.now
+                    fight.task.executor._last_frame_time -= 1
+                return image
+
+            def run(fight, found):
+                with patch.object(frame_gate, 'monotonic', lambda: fight.now), patch.object(frame_gate, 'sleep', lambda _: None):
+                    super().run(found)
+
+        class Classic(Stale):
+            simple = False
+
+        for kind in (Stale, Classic):
+            with self.subTest(simple=kind.simple):
+                fight = kind('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2 绝技', seconds=7.)
+                self.assertTrue(fight.at)
+                self.assertEqual([key for _, key, _ in fight.log], ['e', '2', 'q'])
+                left = [(t, way) for t, way, key in fight.events if key == 'left']
+                self.assertFalse([t for t, way in left if way == 'down' and fight.at <= t < fight.at+2*FRAME-1e-6])
+                self.assertTrue([t for t, way in left if way == 'down' and fight.at < t < fight.at+1])
+                self.assertFalse(fight.down)
+
+    def test_f10_after_the_opening_lets_go_and_stays_stopped(self):
+        """启动打完、接着普攻时按 F10：马上松键，自己不会再开始；玩家重新开始后接着普攻，不重打启动。"""
+        class Stopped(Fight):
+            f10 = 6.
+
+        class Resumed(Stopped):
+            again = 7.
+
+        for simple in (True, False):
+            for kind in (Stopped, Resumed):
+                with self.subTest(simple=simple, kind=kind.__name__), patch.object(kind, 'simple', simple, create=True):
+                    fight = kind('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2 绝技', seconds=10.)
+                    self.assertEqual([key for _, key, _ in fight.log], ['e', '2', 'q'])
+                    left = [(t-100, way) for t, way, key in fight.events if key == 'left']
+                    self.assertTrue(any(way == 'down' for t, way in left if t < 6))
+                    self.assertLess(max(t for t, way in left if t < 7), 6.1)
+                    self.assertEqual(any(way == 'down' for t, way in left if t >= 7), kind is Resumed)
+                    self.assertFalse(fight.down)
+
+    def test_last_ultimate_and_manual_takeover_never_restart_the_opening(self):
+        fight = Fight('队伍: 灰姑娘, 汀思黎\n[启动]\n1 绝技', ('2', 4., .1), ('shift', 6., .2), seconds=7.)
+        self.assertEqual(fight.log, [('程序', 'q', 1), ('玩家', '2', 1), ('玩家', 'shift', 2)])
+        self.assertTrue(held(fight, 106.3, 106.9))
+        self.assertFalse(fight.down)
+
+    def test_defence_after_the_opening_goes_back_to_normal_attack(self):
+        """启动打完、后面没有格子时防御：马上松键，松开后接着普攻，不算接管，也不回到启动。"""
+        class Classic(Fight):
+            simple = False
+
+        for kind in (Fight, Classic):
+            for text, keys in (('队伍: 灰姑娘\n[启动]\n1 技能', ['e']), ('队伍: 灰姑娘, 汀思黎\n[启动]\n1 技能\n2', ['e', '2'])):
+                for guard in ('rmb', 'shift'):
+                    with self.subTest(simple=kind.simple, text=text, guard=guard):
+                        fight = kind(text, (guard, 4.03, .6), seconds=6.)
+                        self.assertEqual([k for who, k, _ in fight.log if who == '程序'], keys)
+                        left = [(round(t-100, 2), way) for t, way, k in fight.events if k == 'left']
+                        self.assertFalse([t for t, way in left if way == 'down' and 4.03 <= t < 4.7])
+                        self.assertTrue([t for t, way in left if way == 'down' and 4.7 <= t < 5.])
+                        self.assertTrue(any(way == 'up' and 3.9 < t <= 4.03 for t, way in left))
+                        self.assertEqual(fight.yields, 1)
+                        self.assertFalse(fight.down)
 
     def test_player_shift_before_or_during_the_program_dodge_counts_once(self):
         for at in (.45, .52):
@@ -257,6 +381,22 @@ class TakeOverTests(unittest.TestCase):
                 self.assertAlmostEqual(times[5]-times[4], 2.)
                 self.assertEqual(fight.yields, 1)
                 self.assertFalse(fight.down)
+
+    def test_shift_still_defends_while_the_last_step_is_ending(self):
+        """原始输入线程正在判断 Shift 时，发送线程走完了启动的最后一格。"""
+        for kind in ('attack', 'dodge'):
+            with self.subTest(kind=kind):
+                steps, states = [axis.make(kind)], []
+
+                class Track:
+                    step = property(lambda _: steps.pop() if steps else None)  # 第二次再读已经没有下一格
+
+                hands = axis_keys.Hands(Track(), states.append)
+                hands.feed(item('shift'), 1.)
+                hands.feed(item('shift', False), 1.1)
+                # 轮到闪避格时这一下算在轴里，松开已经在轴外，不会多报一次。
+                self.assertEqual(states, [True, False] if kind == 'attack' else [])
+                self.assertFalse(hands.defending)
 
     def test_turning_the_mouse_still_takes_over_while_defending(self):
         hands = axis_keys.Hands()
@@ -308,6 +448,11 @@ class TakeOverTests(unittest.TestCase):
                                  [(way, k) for k in ('left', key, 'left') for way in ('down', 'up')])
                 times = [t for t, _, k in fight.events if k == 'left']
                 self.assertAlmostEqual(times[1]-times[0]+times[3]-times[2], .9)
+                self.assertFalse(fight.down)
+                fight = Defence('队伍: 灰姑娘\n[启动]\n1', seconds=3)
+                keys = [k for _, way, k in fight.events if way == 'down']
+                self.assertEqual([k for k in keys if k != 'left'], [key])
+                self.assertEqual((keys[0], keys[-1]), ('left', 'left'))
                 self.assertFalse(fight.down)
 
     def test_prompt_restarts_only_before_the_third_attack(self):

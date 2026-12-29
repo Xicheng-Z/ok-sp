@@ -22,7 +22,7 @@ AREAS = {
     'achievement_entry': (1420, 398, 1514, 510),
     'training_tab': (547, 200, 775, 276),
     'settings_menu': (1519, 281, 1600, 359),
-    'settings_settings': (1194, 31, 1256, 96),
+    'settings_settings': (544, 51, 1237, 76),
     'settings_classic': (1544, 510, 1715, 587),
     'settings_fold': (1544, 510, 1715, 587),
     'settings_pick_simple': (1550, 680, 1715, 737),

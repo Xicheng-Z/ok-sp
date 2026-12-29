@@ -26,6 +26,12 @@ class LogOverlayTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(lo.translate('DailyUnifiedTask', text), expected)
 
+    def test_helper_opened_before_the_game_is_not_an_error(self):
+        """先开助手、后开游戏时框架会报一条英文错误，进了游戏小窗里还留着红字。"""
+        self.assertEqual(lo.translate('DeviceManager', 'cant find a usable windows capture ', logging.ERROR),
+                         (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'))
+        self.assertEqual(lo.translate('DeviceManager', 'adb connection lost', logging.ERROR), (lo.BAD, '出错：adb connection lost'))
+
     def test_hotel_progress_keeps_the_search_but_hides_the_readings(self):
         for status in ('等待房间进度', '等待页面稳定，第 9/12 间', '等待页面稳定，第 9/12 间，难度 II'):
             self.assertEqual(lo.translate('HotelTask', 'info_set 旅馆复核 ' + status), (lo.INFO, '旅馆复核：' + status))
@@ -106,6 +112,12 @@ class LogOverlayTests(unittest.TestCase):
             executor.trigger_tasks = [pump, assist]
             self.assertTrue(assisting())
             self.assertIsNone(keys.next_task())
+            # 开着实时辅助时，刚停下的单项任务能接着做，一键日常不会被长按带起来
+            for task, expected in ((SimpleNamespace(name='旅馆'), True), (daily, False)):
+                keys.last = task
+                self.assertEqual(keys.next_task() is task, expected)
+            assist.enabled = False
+            self.assertIs(keys.next_task(), daily)
 
     def test_alert_box_fits_any_window_shape(self):
         for w, h in ((1920, 1080), (1920, 1200), (2880, 1800), (3440, 1440), (3840, 2160), (1280, 800), (1024, 768),

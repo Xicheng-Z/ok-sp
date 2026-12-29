@@ -78,6 +78,8 @@ def translate(source, text, level=logging.INFO):
     if re.search(r' - (partial|failed|skipped|unknown|uncertain|blocked)：', text):
         return None  # 「结果 · X」已经显示过同一条
     if level >= logging.ERROR:
+        if text == 'cant find a usable windows capture':  # 先开助手、后开游戏时，框架每次都这样报
+            return INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'
         first = re.sub(r' exception stopped.*', ' 出错，已停止', text.splitlines()[0]) if text else ''
         return BAD, first if _CHINESE.search(first) else '出错：' + first
     # 其余只要任务自己写的中文说明，不要框架的英文启动日志

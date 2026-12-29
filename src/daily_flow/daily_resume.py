@@ -39,13 +39,6 @@ DEFAULT_CHECKPOINT_PATH = Path('configs/daily-resume.json')
 MAX_CHECKPOINT_BYTES = 512 * 1024
 
 ITEM_STATES = ('done', 'not_started', 'partial', 'pending', 'failed')
-STATE_LABELS = {
-    'done': '已确认完成',
-    'not_started': '尚未开始',
-    'partial': '部分完成',
-    'pending': '待核验',
-    'failed': '失败',
-}
 
 # 涉及精力或空闲行程消耗的模块及其资源种类（与 #374 对齐：含历练/周本与咖啡/红藤/速清/狼人）
 SPENDING_MODULES = {

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import monotonic, recoveries
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
@@ -240,8 +240,9 @@ def _read_page(frame, task, hit, why, many):
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
     coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
-    from src.daily_flow.modules.vine_skip import FEE, QUANTITY, THREE_FEE, parse_preview, result_action, three_buttons
-    reason = None
+    from src.daily_flow.modules.vine_skip import (FEE, QUANTITY, THREE_FEE, lost_preview, parse_preview, result_action,
+                                                  three_buttons)
+    reason = single = None
     win = not coin and not failed and energy >= COST
     quantity = ''.join(_read(frame, task, *QUANTITY)) if win else ''
     three = win and three_buttons(frame)
@@ -262,10 +263,18 @@ def _read_page(frame, task, hit, why, many):
             else:
                 amount = _read(frame, task, 908, 716, 1012, 770)
                 if amount == (str(AMOUNT),):
-                    return Reward('ready', title[0], energy, cap, claim)
-                reason = 'price' if amount else 'price_missing'
-    if win:
-        action = result_action(frame, task)
+                    single = Reward('ready', title[0], energy, cap, claim)
+                else:
+                    reason = 'price' if amount else 'price_missing'
+    lost = False
+    if failed and not coin and energy >= COST:
+        # 失败页的奖励也可能有好几份可选。有份数的，和胜利页一样核对。
+        quantity = ''.join(_read(frame, task, *QUANTITY))
+        lost = three = bool(re.fullmatch('[0-9]{1,3}/[0-9]{1,3}', quantity))
+    if single and not lost:
+        return single
+    if win or lost:
+        action = result_action(frame, task) if win else 'skip_exit' if lost_preview(frame, task) else None
         fee = ''.join(_read(frame, task, *(THREE_FEE if three else FEE)))
         shown = parse_preview(quantity, fee)
         if shown.agrees and action == ('skip_exit' if three else 'skip'):
@@ -436,8 +445,9 @@ def leave_unpaid(task, native, journal, read_frame, matcher, guard):
     def stable(*wanted):
         previous = None
         for _ in range(24):
+            before = recoveries()
             now = look()
-            if now in wanted and now == previous:
+            if before == recoveries() and now in wanted and now == previous:
                 return now
             previous = now
             task.sleep(.2)

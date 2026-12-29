@@ -768,6 +768,18 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         # 次数消耗的 60 场和自动倍率下一场的 60/30 都按实读余额改 limit；不拿旧配置费率再比一次。
         return allowed and authorized(task) and (auto_rate or charge_limit is not None or cost(task) == limit)
 
+    def unpaid(energy, action, before=None):
+        """付不了这一场时，写明是哪一样不行；都行就返回 None。before 是上一页读到的精力。"""
+        if not can_pay():
+            return ('没有打开「允许消耗精力领奖」' if task.config.get(ALLOW) is not True else '还没选领取倍率' if cost(task) is None
+                    else '历练的精力设置没填好，或开始以后改过') + f'，{action}'
+        if energy is None:
+            return f'没读到当前精力，{action}'
+        if energy < limit:
+            return f'当前精力 {energy}，不够这一场的 {limit}，{action}'
+        if before is not None and (energy < before if all_energy else not regenerated(before, energy)):
+            return f'精力读数对不上，上一页 {before}，现在 {energy}，{action}'
+
     def check_budget():
         guard()
         if not can_pay():
@@ -1429,8 +1441,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         # 防御：run_rounds 在预留大于 0 时不原地续战，此处不可达；保留给直接调用 execute 的代码（如 #63）。
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未领奖', '预计余额（未核实）'))
-        if not can_pay() or baseline is None or baseline < limit:
-            return skip('已续战，但预计剩余精力或授权不足，未领奖')
+        if reason := unpaid(baseline, '已续战，未领奖'):
+            return skip(reason)
         receipt.energy_before = baseline
     if expected_energy is not None and not from_restart and view.page not in ('gate_walk', 'open_prompt', 'difficulty', 'enter'):
         # reentered：本场已经由 run_rounds 用 prepare 正常导航重新入场，起点可能是历练列表/分类/滚动页；
@@ -1442,8 +1454,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page == 'prep':
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未切换历练分类'), LimitReached)
-        if not can_pay() or baseline is None or baseline < limit:
-            return skip('精力或授权不足，未切换历练分类')
+        if reason := unpaid(baseline, '未切换历练分类'):
+            return skip(reason)
         send(view, True)
         view = wait({'list','scroll'})
         if view.energy is None or (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)):
@@ -1452,8 +1464,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page == 'scroll':
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未翻动列表'), LimitReached)
-        if not can_pay() or baseline is None or baseline < limit:
-            return skip('精力或授权不足，未翻动列表')
+        if reason := unpaid(baseline, '未翻动列表'):
+            return skip(reason)
         send(view, True)
         view = wait({'list'}, 4, reason='下翻一次后未确认副本按钮')
         if view.energy is None or (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)):
@@ -1462,8 +1474,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page == 'list':
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未从历练列表出发'), LimitReached)
-        if not can_pay() or baseline is None or baseline < limit:
-            return skip('精力或授权不足，未从历练列表出发')
+        if reason := unpaid(baseline, '未从历练列表出发'):
+            return skip(reason)
         send(view, True)
         picked[0] = True  # 已核对本项副本卡片并点击；此后到确认快速移动前的不可直达提示属于本项
         if direct_only:
@@ -1506,9 +1518,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         elif view.energy != expected_energy:
             return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')
     if view.page == 'difficulty':
-        if (not can_pay() or view.energy is None or view.energy < limit
-                or (baseline is not None and (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)))):
-            return skip('切换难度前精力或授权不足')
+        if reason := unpaid(view.energy, '未切换难度', baseline):
+            return skip(reason)
         if below_reserve(view.energy):  # 读数冲突已在上面按原因停止
             return skip(reserve_reason(view.energy, '未切换难度'), LimitReached)
         check_shared(view.energy)
@@ -1518,9 +1529,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if view.level != wanted:
             return skip('选中难度与最高已解锁档不符')
     if view.page == 'enter':
-        if (not can_pay() or view.energy is None or view.energy < limit
-                or (baseline is not None and (view.energy < baseline if all_energy else not regenerated(baseline, view.energy)))):
-            return skip('入场前未确认精力与授权，未进入')
+        if reason := unpaid(view.energy, '未进入', baseline):
+            return skip(reason)
         # 与先前读数（列表、难度页或上场扣减后的预计值）一致，或只比列表、难度页多出自然恢复，才称核实；直接从入场页起步只是单次读数。
         confirmed = baseline is not None and (start_page != 'enter' or expected_energy is not None)
         if below_reserve(view.energy):

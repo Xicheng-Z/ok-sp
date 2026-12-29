@@ -119,6 +119,18 @@ class MenuRun(unittest.TestCase):
         self.assertEqual(self.sent, ['rep_entry', ESC])
         self.assertFalse(self.journal.has_pending())
 
+    def test_page_standing_on_the_promotion_badge_picks_the_level_first(self):
+        """刚升过危情等级时，打开就停在徽章那一行：先点当前等级，再照常判断。等级和主菜单对不上就不点。"""
+        def badge(number):
+            return page(REPUTATION, (Target('rep_level', (1798, 698)),), ('badge', number, None, number))
+        result = self.play(ReputationModule, FIRST, badge(38), level(), FIRST, keep=True)
+        self.assertEqual((result.status, self.sent), (ModuleStatus.SKIPPED_NO_WORK, ['rep_entry', 'rep_level', ESC]))
+        result = self.play(ReputationModule, FIRST, badge(38), level(ready=True), GOT, level(), WORLD)
+        self.assertEqual((result.verified_actions, self.sent), (1, ['rep_entry', 'rep_level', 'rep_claim', CLOSE, ESC]))
+        self.assertFalse(self.journal.has_pending())
+        result = self.play(ReputationModule, FIRST, badge(37))
+        self.assertEqual((result.status, self.sent), (ModuleStatus.FAILED, ['rep_entry']))
+
     def test_locked_level_must_match_menu_level(self):
         result = self.play(ReputationModule, FIRST, page(REPUTATION, payload=('locked', 37, 39)))
         self.assertEqual(result.status, ModuleStatus.FAILED)
@@ -327,6 +339,21 @@ class MenuVision(unittest.TestCase):
         self.words[56, 71] = [box('39', 35, 28)]
         self.assertIsNone(self.rep('领取').target('rep_level'))
         del self.marks['rep_current']
+        self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
+
+    def test_big_level_that_is_not_found_is_read_once_more_at_half_size(self):
+        view = self.rep('已领取', bright=40)
+        self.words[103, 130] = []
+        self.words[65, 85] = [box('38', 40, 30)]
+        self.assertEqual((self.read(), view), (level(), level()))
+
+    def test_badge_is_known_by_the_level_right_below_it(self):
+        self.rep(bright=40)
+        self.words[103, 130] = []
+        self.words[56, 71] = [box('38', 35, 28)]
+        view = self.read()
+        self.assertEqual((view.payload, view.target('rep_level').point), (('badge', 38, None, 38), (1798, 698)))
+        self.words[56, 71] = [box('37', 35, 28)]       # 大号数字没读出来，下一行又不是当前等级
         self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
 
     def test_list_standing_at_the_top_still_shows_the_current_level(self):

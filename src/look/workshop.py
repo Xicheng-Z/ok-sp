@@ -780,7 +780,7 @@ class Gallery:
 
     def offline(self):
         self.loaded()
-        self.page.info.setText('暂时连不上工坊，仍可查看已有作品。')
+        self.page.info.setText('连不上工坊，下面只是助手里已有的作品。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
         self.retry.show()
         self.page.content.count = len(self.page.rows)
         self.page.content.place()
