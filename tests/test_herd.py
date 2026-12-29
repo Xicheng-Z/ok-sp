@@ -296,6 +296,48 @@ class Vision(unittest.TestCase):
             self.assertEqual(drops.result(), (0, {'盎司': 210, '爪牙': 2}))
             read.assert_not_called()
 
+    def test_quantity_needs_a_majority_in_its_own_row(self):
+        def counted(amounts):
+            return self.lines([([('盎司x180', (1750, 410)), (f'爪牙x{n}', (1750, 452))], (False, False))
+                               for n in amounts])
+
+        for amounts in ((1, 9), (9, 1), (1, 9, 2), (1, 9, 9, 2)):
+            with self.subTest(amounts=amounts):
+                self.assertEqual(counted(amounts), (0, {'盎司': 180}))
+        self.assertEqual(counted((9, 1, 1)), (0, {'盎司': 180, '爪牙': 1}))
+
+    def test_stitched_reread_does_not_keep_the_first_of_two_different_counts(self):
+        drops = loot.Drops(None)
+        drops.shots = [[np.zeros((196, 218, 3), np.uint8)]*5]
+
+        def scroll(shots, y):
+            if y == 72:
+                return np.zeros((24, 98), np.uint8), False
+
+        # 首次漏掉滚动行。放大补读时若另一行数量矛盾就不计，一致也只计一次。
+        for n, expected in ((18, {'爪牙': 2}), (180, {'盎司': 180, '爪牙': 2})):
+            pages = [[('盎司x180', (75, 30))], [(f'盎司x{n}', (75, 30)), ('爪牙x2', (75, 72))]]
+            with self.subTest(n=n), patch.object(loot, 'scroll', scroll), patch.object(loot, 'read', side_effect=pages):
+                self.assertEqual(drops.result(), (0, expected))
+
+    def test_disputed_drop_does_not_turn_the_opening_goal_into_kills(self):
+        drops = loot.Drops(None)
+        drops.goal.update([3, 3])
+        drops.rows = lambda: {72: [('爪牙', 1), ('爪牙', 9)]}
+        self.assertIsNone(drops.result())
+        self.assertIsNone(drops.result(interrupted=True))
+        drops.full.update([3, 3])
+        self.assertEqual(drops.result(), (3, {}))
+
+    def test_opening_count_cannot_override_a_conflicting_finish(self):
+        drops = loot.Drops(None)
+        drops.goal.update([2, 2])
+        drops.rows = lambda: {30: [('盎司', 180)]}
+        for full, expected in (([3, 3, 2], 0), ([3], 0), ([2], 2), ([3, 3], 3)):
+            with self.subTest(full=full):
+                drops.full = Counter(full)
+                self.assertEqual(drops.result(), (expected, {'盎司': 180}))
+
     def test_pictures_are_kept_during_the_fight_and_read_after_it(self):
         """12-29 实机：材料名和交叉剑同时在，三秒就没了，等看清打完再读只剩后半截。"""
         plain, listed, bright = np.zeros((3, 1080, 1920, 3), np.uint8)
@@ -476,6 +518,15 @@ class Round(unittest.TestCase):
         self.assertEqual(self.log.count(('herd_challenge', (960, 540))), 2)
         self.assertEqual(self.info[herd.COUNT], result)
         self.assertEqual(known_cause(result).kind, Kind.FINISHED)
+
+    def test_uncertain_material_does_not_inflate_the_round_summary(self):
+        self.task.config[herd.LIMIT] = 1
+        rows = [[(32, ('盎司', 180)), (74, ('爪牙', n))] for n in (9, 2, 1)]
+        with patch.object(loot, 'fragments', side_effect=rows):
+            result = self.run.run()
+        self.assertEqual(self.fights, 1)
+        self.assertEqual(result, '打了 1 处 3 只，掉落 盎司 180')
+        self.assertEqual(self.info[herd.COUNT], result)
 
     def test_ambush_recovery_continues_to_next_area(self):
         self.task.config[herd.LIMIT] = 1
