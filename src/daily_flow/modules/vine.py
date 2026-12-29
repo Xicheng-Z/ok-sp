@@ -174,26 +174,51 @@ def _checked_buttons(frame, task, match, active):
         return discards, plays
 
 
+OBSERVE_BANNER_BOX = (1462, 96, 1758, 146)
+OBSERVE_CONTINUE_BOX = (1515, 166, 1710, 196)
+OBSERVE_TUTORIAL_TEXT = '点击此处可以观察竞秘者'
+OBSERVE_CONTINUE_TEXT = '点击任意处继续'
+OBSERVE_TUTORIAL_POINT = (960, 540)
+OBSERVE_TUTORIAL_LABEL = '观察竞秘者引导'
+
+
+def _gold_mask(frame, x, y, r, b):
+    patch = frame[y:b, x:r, :3].astype('int16')
+    blue, green, red = (patch[:, :, i] for i in range(3))
+    return (red > 165) & (green > 125) & (red-blue > 22)
+
+
 def tutorial_title(frame, task):
     """只识别红藤教学页的外框、标题和单个确认键，忽略框内演示内容。"""
     shape = getattr(frame, 'shape', ())
     if (task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__')
             or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3):
         return ''
-    def gold(x, y, r, b):
-        patch = frame[y:b, x:r, :3].astype('int16')
-        blue, green, red = (patch[:, :, i] for i in range(3))
-        return (red > 165) & (green > 125) & (red-blue > 22)
-
-    if (gold(825, 990, 1095, 1030).mean() < .55
-            or gold(534, 199, 1386, 211).any(axis=0).mean() < .78
-            or gold(535, 698, 1385, 710).any(axis=0).mean() < .78
-            or gold(515, 226, 530, 684).any(axis=1).mean() < .78
-            or gold(1390, 222, 1406, 682).any(axis=1).mean() < .78):
+    if (_gold_mask(frame, 825, 990, 1095, 1030).mean() < .55
+            or _gold_mask(frame, 534, 199, 1386, 211).any(axis=0).mean() < .78
+            or _gold_mask(frame, 535, 698, 1385, 710).any(axis=0).mean() < .78
+            or _gold_mask(frame, 515, 226, 530, 684).any(axis=1).mean() < .78
+            or _gold_mask(frame, 1390, 222, 1406, 682).any(axis=1).mean() < .78):
         return ''
     title = _text(frame, task, (537, 148, 1010, 203))
     if title.startswith('红藤秘弈') and _text(frame, task, (896, 976, 1025, 1048)) == '确定':
         return title
+    return ''
+
+
+def observe_tutorial(frame, task):
+    """红藤牌桌首次出现的「观察竞秘者」聚光引导：须同时核实右上金边深底横幅与两句引导语。"""
+    shape = getattr(frame, 'shape', ())
+    if (task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__')
+            or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3):
+        return ''
+    if (_gold_mask(frame, 1465, 85, 1735, 98).any(axis=0).mean() < .78
+            or _gold_mask(frame, 1465, 145, 1755, 158).any(axis=0).mean() < .78
+            or (frame[97:146, 1475:1735, :3].max(axis=2) < 55).mean() < .50):
+        return ''
+    if (_text(frame, task, OBSERVE_BANNER_BOX) == OBSERVE_TUTORIAL_TEXT
+            and _text(frame, task, OBSERVE_CONTINUE_BOX) == OBSERVE_CONTINUE_TEXT):
+        return OBSERVE_TUTORIAL_LABEL
     return ''
 
 
@@ -801,12 +826,15 @@ class Player:
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         title = tutorial_title(frame, task)
+        guide = '' if title else observe_tutorial(frame, task)
         if self.retry_won is not None:
-            if title:
+            if title or guide:
                 return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
             return _paid_retry(frame, task, match, self.retry_won, self.retry_moved)
         if title:
             return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
+        if guide:
+            return {'page': 'tutorial', 'click': OBSERVE_TUTORIAL_POINT, 'label': guide}
         old_loss = self.settling == 'loss_summary'
         if (match('items', 837, 353, 1082, 465, threshold=.84)
                 or old_loss and _text(frame, task, (883, 371, 1040, 456)) == '获得道具'):
