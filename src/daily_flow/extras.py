@@ -32,13 +32,13 @@ def task_of(daily, key):
                  if type(task).__name__ == TASKS[key]), None)
 
 
-def go_home(daily, leave=True):
+def go_home(daily, leave=True, *, skip_coffee=False):
     from src.daily_flow.modules.go_home import HomeRun
     journal = ActionJournal()
     with acquire_window_lease() as lease:
         native = daily.executor.interaction.foreground_input()
         try:
-            HomeRun(daily, native, lease, journal, leave).run()
+            HomeRun(daily, native, lease, journal, leave, skip_coffee=skip_coffee).run()
         finally:
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
@@ -107,7 +107,13 @@ def run(daily, report, keys, *, on_progress=None):
 
     def back(when):
         try:
-            go_home(daily, quiet and not locks)
+            # 只允许本轮刚正常结束且明确不领奖的咖啡跳过首通页，不碰启动前遗留的结算。
+            skip = (quiet and not locks and found is not None and found.module_id == 'extra_coffee'
+                    and getattr(task_of(daily, '咖啡工坊'), 'will_claim', None) is False)
+            if skip:
+                go_home(daily, skip_coffee=True)
+            else:
+                go_home(daily, quiet and not locks)
             return ''
         except RuntimeError as error:
             report.returned_home = report.returned_menu = False

@@ -1,7 +1,7 @@
 """从认得的页面一页页退回大世界。一键日常接着跑别的任务时用：上一个任务做完，停在哪一页都有可能。
 
-只认五种画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
-咖啡和红藤的结算页（点左边的「退出」，不碰「重新挑战」和要花行程的「领取奖励」）、「是否退出咖啡工坊？」（点「退出」）。
+只认以下画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
+咖啡和红藤的结算页（点左边的「退出」，本轮免费咖啡首通时可点「跳过」，不碰「重新挑战」和要花行程的「领取奖励」）、「是否退出咖啡工坊？」（点「退出」）。
 每一步都要连着两张新画面认出来才动，画面换了才算这一步做成。认不出就停下，不连着盲按 Esc，也不点别的按钮。"""
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
@@ -17,6 +17,7 @@ PAGES = 6       # 旅馆的层级页 → 大厅 → 大世界，两三页就到�
 LOADING = 25    # 不含已认出的加载画面
 BUTTONS = 430, 955, 1500, 1024      # 结算页最下面那一排按钮
 RESULT = '结算页'
+FIRST_COFFEE = '咖啡首通·跳过行程领奖'
 CAFE = '是否退出咖啡工坊'
 
 
@@ -28,13 +29,30 @@ def leave_button(frame, task):
         return found[0]
 
 
+def coffee_skip(frame, task):
+    """首通页没有「重新挑战」。只在营业完成页核对整行两个按钮，不碰右侧领奖。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    words = _ocr_boxes(frame, task, *BUTTONS)
+    if len(words) != 2:
+        return None
+    (left, (x, y), _), (right, (rx, ry), _) = sorted(words, key=lambda word: word[1][0])
+    if (left == '跳过' and right == '领取奖励' and 675 <= x <= 735 and 1180 <= rx <= 1240
+            and 975 <= y <= 1005 and abs(ry-y) <= 8
+            and _text(frame, task, (839, 151, 1080, 244)) == '营业完成'):
+        return x, y
+
+
 class HomeRun(PageRun):
     """等画面、点击和窗口恢复使用公共能力，不加载悬赏和地图导航。"""
     NAME, KEY = '退回大世界', 'home'
 
-    def __init__(self, task, native, lease, journal, leave=True):
+    skip_coffee = False
+
+    def __init__(self, task, native, lease, journal, leave=True, *, skip_coffee=False):
         """leave：停在结算页时要不要点「退出」。没领的奖励退出后就没了，上一个任务没有正常结束时留给用户处理。"""
         super().__init__(task, native, lease, journal)
+        self.skip_coffee = skip_coffee
         self.leave, self.exit = leave, None     # exit：结算页上「退出」在哪
 
     def place(self, frame):
@@ -47,6 +65,10 @@ class HomeRun(PageRun):
         self.exit = leave_button(frame, self.task) if not kind or not self.leave else None
         if self.exit:
             return RESULT
+        if not kind and self.leave and self.skip_coffee:
+            self.exit = coffee_skip(frame, self.task)
+            if self.exit:
+                return FIRST_COFFEE
         title = _text(frame, self.task, HEADER) if kind else ''
         if len(title) >= 2:
             return kind, title
@@ -62,7 +84,10 @@ class HomeRun(PageRun):
             if here == RESULT and not self.leave:
                 raise RuntimeError(UNCLAIMED)
             step = ((lambda: self.native.send_reward_esc(self.guard)) if here == MENU
-                    else lambda: self.click('back', self.exit if here in (RESULT, CAFE) else CORNER))
+                    else lambda: self.click('back', self.exit if here in (RESULT, CAFE, FIRST_COFFEE) else CORNER))
+            if here == FIRST_COFFEE:
+                # 首通结算的「跳过」只发一次，随后等待「退出 / 重新挑战」或营业列表。
+                self.skip_coffee = False
             here = self.act(step, lambda frame: self.place(frame) == here,
                             lambda frame: at if (at := self.place(frame)) != here else None, '没有退回大世界', seconds=LOADING)
         raise RuntimeError('退了几页还没有回到大世界')
