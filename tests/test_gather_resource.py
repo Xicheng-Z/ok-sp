@@ -179,7 +179,7 @@ class GatherResourceTests(TestCase):
                  'src/daily_flow/modules/__init__.py','src/daily_flow/modules/atlas_points.py',
                  'src/daily_flow/modules/harvest_materials.py','src/daily_flow/modules/atlas_icons.py',
                  *('src/daily_flow/modules/exploration/'+name+'.py'
-                   for name in ('__init__','geo','pack','resources','route')))
+                   for name in ('__init__','geo','pack','resources','resource_compat','resource_export','resource_schema','route')))
         for rel in files:
             target = working / rel
             target.parent.mkdir(parents=True,exist_ok=True)
