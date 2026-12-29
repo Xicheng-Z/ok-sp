@@ -132,7 +132,7 @@ class GatherTask(CombatTask):
         task_settings.arrange(self, [MODE], fighting, descriptions={
             **combat.DESCRIPTIONS, TIMEOUT: '遇袭时一场战斗最多打多久。',
             JSON_PICK: '为当前所选材料勾选本地/社区 JSON 路线（可多选），按勾选顺序逐条传送回放。',
-            LINES: '组合和单线可混选，重复只跑一次。路线来自地图推算，未实跑，靠近不代表已拾取。',
+            LINES: '组合和单线可混选，重复只跑一次。地图推算，未实跑；靠近不代表拾取。',
             AVOID: '已录路线目标周围跳过的半径（米）；想重采已录区域设为 0。',
             gather.START: '录制时从这里出发。回走时按各自的起点传送。',
             gather.RECORD: '打开后只录一条。等小窗提示再走，按 F10 保存。',
