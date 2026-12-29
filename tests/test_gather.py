@@ -105,10 +105,23 @@ class Track(unittest.TestCase):
         self.assertLess(max(away[3:]), .9)
 
     def test_a_slant_back_onto_the_road_does_not_cut_a_corner(self):
-        route = gather.Trail(None)
-        route.origin, route.axis = (0, 0), 0
-        route.path = [(0, y) for y in range(10)]+[(x, 9) for x in range(1, 10)]
-        self.assertLess(abs(1.2+4*tan(radians(route.turn((1.2, 5., 0))))), .5)       # 走到拐角那一行时就在拐角上
+        for off in (1.2, 2.):
+            with self.subTest(off=off):
+                route = gather.Trail(None)
+                route.origin, route.axis = (0, 0), 0
+                route.path = [(0, y) for y in range(10)]+[(x, 9) for x in range(1, 10)]
+                across = off+4*tan(radians(route.turn((off, 5., 0))))
+                self.assertLess(abs(across), .65)       # 走到拐角那一行时就在拐角上
+
+    def test_a_pickup_recorded_while_standing_does_not_stop_the_walk(self):
+        """站着连捡几次时，录下的几个点在同一个位置。"""
+        for path in ([(0, 0), (0, 2), (0, 2)], [(0, 0), (0, 2), (0, 2), (0, 2), (0, 5), (0, 5)], [(0, 0), (0, 0), (0, 3)]):
+            for here in ((2., 2., 0.), (1.2, 0., 0.), (0., 0., 0.), (.5, 1.5, 0.)):
+                with self.subTest(path=path, here=here):
+                    route = gather.Trail(None)
+                    route.origin, route.axis, route.path = (0, 0), 0, list(path)
+                    turn = route.turn(here)
+                    self.assertTrue(turn is None or -180 <= turn <= 180)
 
     def test_rejoin_is_limited_by_distance_along_the_road(self):
         route = gather.Trail(None)

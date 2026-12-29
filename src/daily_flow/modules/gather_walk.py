@@ -32,18 +32,17 @@ class Trail(Route):
                 self.index = best
         return best, foot
 
-    def ahead(self, here, i, foot):
-        """往前看几步，斜着并回路上。直着走回最近的一点会冲过头，一路左右来回摆。
+    def ahead(self, i, foot):
+        """从路上离人最近的那一点往前看几步，朝那里斜着并回路上。直着走回最近的一点会冲过头，一路左右来回摆。
 
-        离路多远，从那一点到目标就按比例少多远，路上的点再偏 .65 米以内才看过去，拐角不会抄近路。"""
-        off, goal, walked, passed = dist(here, foot), foot, 0., []
+        只看过去大致直的一段：中间的点偏了 .65 米以上就停在拐角，不抄近路。"""
+        goal, walked, passed = foot, 0., []
         for step, before in zip(self.path[i:], [foot, *self.path[i:]]):
             walked += dist(before, step)
-            if walked > AHEAD and goal is not foot or any(
-                    dist(p, _foot(here, step, p)) > .65+off*(1-far/walked) for p, far in passed):
+            if walked > AHEAD and passed or any(dist(p, _foot(foot, step, p)) > .65 for p in passed):
                 break
             goal = step
-            passed.append((step, walked))
+            passed.append(step)
         return goal
 
     def turn(self, at, blocked=False, nearby=True):
@@ -56,7 +55,7 @@ class Trail(Route):
                     self.path = []
                     return None
             i, foot = self.index, here
-        goal = self.ahead(here, i, foot)
+        goal = self.ahead(i, foot)
         return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
 
 
