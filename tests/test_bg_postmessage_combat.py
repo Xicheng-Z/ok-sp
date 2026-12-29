@@ -444,6 +444,125 @@ class BackgroundLiveInputTests(unittest.TestCase):
         post.click.assert_not_called()
         restore.assert_called_once_with((30, 40))
 
+    def ordinary_window(self):
+        native = self.window_fixture()
+        # 1920×1080 客户区，带标题栏和边框，完整位于负坐标的副屏。
+        estate_live.win32api.GetMonitorInfo.return_value = {'Monitor': (-2560, 0, 0, 1440)}
+        self.cover = self.enterContext(patch.object(estate_live.win32gui, 'WindowFromPoint', return_value=999))
+        self.origin = self.rect = (-2400, 80, -460, 1200)
+        return native
+
+    def test_ordinary_window_returns_once_after_multiple_drivers_and_clicks(self):
+        from copy import copy
+        from src.daily_flow.window_lease import acquire_window_lease
+        native = self.ordinary_window()
+        second = copy(native)
+        with acquire_window_lease():
+            native.begin_window_pos()
+            self.assertFalse(self.moves)
+            native.click_client('activity_city', (450, 600), MagicMock())
+            second.begin_window_pos()
+            second.click_client('activity_hub', (960, 400), MagicMock())
+            self.assertNotIn(self.origin, self.moves)
+            self.assertEqual([a[1] for a, _ in self.sent if a[1] in (513, 514)], [513, 514]*2)
+        self.assertEqual(self.rect, self.origin)
+        self.assertEqual(self.moves.count(self.origin), 1)
+        self.assertIsNone(native.hwnd_window._oksp_home)
+        self.assertIsNone(native.hwnd_window._oksp_placed)
+        self.assertEqual((native.hwnd_window.x, native.hwnd_window.y), (-2390, 110))
+
+    def test_ordinary_window_checks_cover_before_down_and_releases_on_loss(self):
+        for after_down in (False, True):
+            with self.subTest(after_down=after_down):
+                native = self.ordinary_window()
+                native.begin_window_pos()
+                self.cover.side_effect = lambda _: 999 if after_down and not any(
+                    a[1] == 513 for a, _ in self.sent) else 100
+                with self.assertRaisesRegex(RuntimeError, '遮挡游戏'):
+                    native.click_client('activity_city', (450, 600), MagicMock())
+                native.on_destroy()
+                expected = [(100, 513), (100, 514)] if after_down else []
+                self.assertEqual([a[:2] for a, _ in self.sent if a[1] in (513, 514)], expected)
+                self.assertEqual(self.rect, self.origin)
+
+    def test_ordinary_window_preserves_position_without_own_move(self):
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        self.rect = (-2340, 50, -400, 1170)
+        native.on_destroy()
+        self.assertFalse(self.moves)
+
+    def test_ordinary_window_stops_after_manual_drag_and_leaves_it_there(self):
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        native.click_client('activity_city', (450, 600), MagicMock())
+        self.rect = dragged = (-2340, 50, -400, 1170)
+        with self.assertRaisesRegex(RuntimeError, '窗口已被移动'):
+            native.click_client('activity_hub', (960, 400), MagicMock())
+        native.on_destroy()
+        self.assertEqual(self.rect, dragged)
+        self.assertEqual(len(self.moves), 1)
+        self.assertEqual(sum(a[1] == 513 for a, _ in self.sent), 1)
+
+    def test_ordinary_window_no_restore_after_rebind_or_takeover(self):
+        for change in ('capture', 'foreground', 'monitor', 'maximized'):
+            with self.subTest(change=change):
+                native = self.ordinary_window()
+                native.begin_window_pos()
+                native.click_client('activity_city', (450, 600), MagicMock())
+                before = self.rect
+                if change == 'capture':
+                    native.capture.capture_hwnd = 404
+                elif change == 'foreground':
+                    estate_live.win32gui.GetForegroundWindow.return_value = 100
+                    with self.assertRaisesRegex(RuntimeError, '游戏回到前台'):
+                        native.click_client('activity_hub', (960, 400), MagicMock())
+                elif change == 'monitor':
+                    estate_live.win32api.GetMonitorInfo.return_value = {'Monitor': (0, 0, 2560, 1440)}
+                else:
+                    self.placement.return_value = (0, 3)
+                native.on_destroy()
+                self.assertEqual(self.rect, before)
+                self.assertIsNone(native.hwnd_window._oksp_placed)
+
+    def test_ordinary_window_awaits_interrupted_move_then_restores(self):
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        place = estate_live.win32gui.SetWindowPos.side_effect
+        queued = []
+
+        def dispatch(*args):
+            if args[-1] & estate_live.win32con.SWP_ASYNCWINDOWPOS:
+                queued.append(args)
+            else:
+                place(*args)
+
+        def settle(seconds):
+            if seconds == .005:
+                place(*queued.pop())
+
+        estate_live.win32gui.SetWindowPos.side_effect = dispatch
+        estate_live.time.sleep.side_effect = settle
+        with patch.object(estate_live, '_check_f10', side_effect=RuntimeError('F10')), self.assertRaisesRegex(
+                RuntimeError, 'F10'):
+            native.click_client('activity_city', (450, 600), MagicMock())
+        self.assertFalse(any(a[1] == 513 for a, _ in self.sent))
+        native.on_destroy()
+        self.assertNotIn(native._position_key, estate_live._pending_positions)
+        self.assertEqual(self.rect, self.origin)
+        self.assertEqual(len(self.moves), 2)
+
+    def test_ordinary_window_never_restores_before_async_confirmation(self):
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        estate_live.win32gui.SetWindowPos.side_effect = None
+        with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(RuntimeError, '窗口未对齐'):
+            native.click_client('activity_city', (450, 600), MagicMock())
+        with self.assertRaisesRegex(RuntimeError, '移窗请求尚未完成'):
+            native.on_destroy()
+        self.assertIn(native._position_key, estate_live._pending_positions)
+        self.assertEqual(estate_live.win32gui.SetWindowPos.call_count, 1)
+
     def test_window_pos_centers_on_start_click_and_error_release(self):
         from src.daily_flow.window_lease import acquire_window_lease
         native = self.window_fixture()
