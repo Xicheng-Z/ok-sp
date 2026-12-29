@@ -1432,6 +1432,18 @@ class KnownTextTests(unittest.TestCase):
         for text in ('小地图定位中断，已经覆盖原路线', '请先点「其它操作」为「材料」勾选本地或社区 JSON 路线，再运行'):
             self.assertIsNone(known_cause(text))
 
+    def test_local_map_line_stop_reasons_do_not_imply_rewards(self):
+        from src.daily_flow.failure import Kind, known_cause
+        for message,kind in (
+            ('请先勾选地图路线',Kind.NOT_SUBMITTED),
+            ('本机地图路线已更新，请重启并重新勾选',Kind.NOT_SUBMITTED),
+            ('缺少本机地图路线 JSON，请导入有权使用的资料后重启',Kind.NOT_RUN),
+            ('地图路线不连续或终点不符，未移动',Kind.NOT_RUN),
+            ('地图规划路线未确认靠近，已停止剩余路线；实际拾取以游戏为准',Kind.UNRECOGNIZED),
+        ):
+            self.assertIs(known_cause(message).kind,kind)
+        self.assertIsNone(known_cause('地图路线全部拾取成功'))
+
     def test_idle_balance_messages_keep_the_same_result(self):
         from src.daily_flow.failure import Kind, known_cause
         for cap in (240, 300, 350):

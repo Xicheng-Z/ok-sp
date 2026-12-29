@@ -175,11 +175,61 @@ class EntryTests(TestCase):
         self.assertFalse(self.world.keys)
         self.assertFalse(self.world.held)
 
+    def test_local_planned_mode_missing_file_or_changed_saved_selection_is_inert(self):
+        from src.daily_flow.modules import harvest_lines
+        task=self.task
+        task.config.update({ui.MODE:ui.PRESET,ui.LINES:['甲']})
+        with patch.object(harvest_lines,'catalog',side_effect=ValueError('缺少本机地图路线')), \
+                patch.object(ui,'acquire_window_lease') as lease:
+            with self.assertRaisesRegex(ValueError,'缺少本机地图路线'):
+                task.run()
+            lease.assert_not_called()
+        task._line_digest='new'
+        raw={ui.MODE:ui.PRESET,ui.LINES:['甲'],ui.LINE_DIGEST:'old'}
+        config=dict(task.default_config,**raw)
+        task.migrate_config(raw,config)
+        self.assertEqual(config[ui.MODE],ui.PRESET)
+        self.assertEqual(config[ui.LINES],[])
+        self.assertEqual(config[ui.LINE_DIGEST],'new')
+
+    def test_local_planned_mode_validates_all_before_minimap_and_walk(self):
+        from src import harvest_overlay
+        from src.daily_flow.modules import harvest_lines, harvest_run
+        task=self.task
+        data=harvest_lines.Catalog({'甲':{}},{'组合':['甲']},'digest')
+        task._line_digest='digest'
+        task.config.update({ui.MODE:ui.PRESET,ui.LINES:['组合','甲'],ui.LINE_DIGEST:'digest'})
+        with patch.object(harvest_lines,'catalog',return_value=data), \
+                patch.object(harvest_run,'Run') as factory:
+            run=factory.return_value
+            task.run()
+            run.line_plans.assert_called_once_with(data,['甲'])
+            run.collect_lines.assert_called_once_with(run.line_plans.return_value,
+                                                      display_factory=harvest_overlay.displaying)
+            calls=[c[0] for c in run.method_calls]
+            self.assertLess(calls.index('line_plans'),calls.index('prepare_minimap'))
+            self.assertLess(calls.index('prepare_minimap'),calls.index('collect_lines'))
+            run.reset_mock()
+            run.line_plans.side_effect=ValueError('地图路线失配')
+            with self.assertRaisesRegex(ValueError,'地图路线失配'):
+                task.run()
+            run.prepare_minimap.assert_not_called()
+            run.collect_lines.assert_not_called()
+            run.open_map.assert_not_called()
+        with patch.object(harvest_lines,'catalog',return_value=data), \
+                patch.object(ui,'acquire_window_lease') as lease:
+            for loaded, saved in (('old','digest'), ('digest','old')):
+                task._line_digest=loaded
+                task.config[ui.LINE_DIGEST]=saved
+                with self.assertRaisesRegex(ValueError,'已更新'):
+                    task.run()
+                lease.assert_not_called()
+
     def test_compact_modes(self):
         from src.look.desk import shown, common
         task = self.task
         self.assertEqual(common(task), [ui.MODE])
-        self.assertEqual(task.config_type[ui.MODE]['options'],[ui.AUTO,ui.JSON_MODE,ui.GUIDE,ui.PATROL])
+        self.assertEqual(task.config_type[ui.MODE]['options'],[ui.AUTO,ui.JSON_MODE,ui.GUIDE,ui.PATROL,ui.PRESET])
         for mode in ui.OPTIONS:
             task.config[ui.MODE]=mode
             self.assertEqual(shown(task,common(task)),[ui.MODE,*ui.FIELDS[mode]])

@@ -28,7 +28,8 @@ JSON_MODE = '用JSON采集'
 LIMIT, RADIUS = '最多访问点数', '靠近半径（米）'
 REACH, AVOID = '距传送点上限（米）', '已录区域避让（米）'
 PATROL = '巡逻点路线'
-OPTIONS = [AUTO, JSON_MODE, GUIDE, PATROL]
+PRESET, LINES, LINE_DIGEST = '地图规划路线', '勾选地图路线', '本机地图路线摘要'
+OPTIONS = [AUTO, JSON_MODE, GUIDE, PATROL, PRESET]
 MANUAL = '我来传送'
 SHORT = '短程试录'
 LIBRARY = '材料路线'
@@ -38,6 +39,7 @@ JSON_PICK = '选择JSON路线'
 FIELDS = {AUTO:[MAP_SETUP,MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
           JSON_MODE:[MAP_SETUP,MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY,minimap_lock.ALLOW],
           GUIDE:[MAP_SETUP,MATERIAL,SHORT,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
+          PRESET:[MAP_SETUP,LINES,minimap_lock.ALLOW],
           PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES,minimap_lock.ALLOW]}
 
 
@@ -75,6 +77,7 @@ class GatherTask(CombatTask):
                              '先在「地图资料」导入本机资料，重启助手。下载社区路线后点「启用并前往采集」，确认后手动运行。\n'
                              '「按材料自动采集」优先走已启用的材料路线。\n'
                              '「用JSON采集」按所选材料勾选本地/社区路线，逐条回放，未勾选不会自动找近点。\n'
+                             '「地图规划路线」读取有权使用的本机规划线；须导入地图资料及路线文件后重启，未随包附路线。\n'
                              '录制社区路线 · '+RECORD_TIP+
                              '\n短程试录 · 先传送到室外图钉并站定，再开启试录并运行。助手走向附近一个材料点，确认抵达后保存。')
         self.local_help = (self.instructions+'\n用 JSON 采集在任务设置里点「选择JSON路线」勾选对应材料。'
@@ -89,6 +92,18 @@ class GatherTask(CombatTask):
             self.local_help += '\n' + str(exc)
             self.instructions = self.local_help
             self.log_warning(str(exc))
+        from src.daily_flow.modules import harvest_lines
+        self._line_digest = None
+        lines = []
+        try:
+            data = harvest_lines.catalog()
+            self._line_digest = data.digest
+            lines = data.options()
+        except ValueError:
+            pass  # 未配置本机规划线时，不影响社区、巡逻及按材料入口。
+        self.default_config.update({LINES:[], LINE_DIGEST:self._line_digest or ''})
+        self.config_type[LINE_DIGEST] = {'hidden':True}
+        self.config_type[LINES] = {'type':'multi_selection','options':lines}
         self.default_config.update({MODE:AUTO, MATERIAL:'请选择材料',MANUAL:True,SHORT:False})
         self.config_type.update({
             MANUAL: {'hidden': True},
@@ -123,6 +138,7 @@ class GatherTask(CombatTask):
                                  gather.ROADS: {'type': 'multi_selection', 'options': []},
                                  gather.ROUNDS: {'min': 1}})
         task_settings.arrange(self, [MODE], fighting, descriptions={
+            LINES: '组合和单线可混选，重复只跑一次。地图推算，未实跑；靠近不代表拾取。',
             SHORT: '从当前室外图钉试走一段，可能自动拾取。关闭时手动走，F7 保存。',
             **combat.DESCRIPTIONS, TIMEOUT: '遇袭时一场战斗最多打多久。',
             JSON_PICK: '为当前所选材料勾选本地/社区 JSON 路线（可多选），按勾选顺序逐条传送回放。',
@@ -140,6 +156,12 @@ class GatherTask(CombatTask):
             # #602 只支持巡逻；缺少方式是旧配置，不是用户选择了新版 AUTO。
             config[MODE] = PATROL
             notes.append('保留原有巡逻点路线模式和轮次')
+        # 名字相同的路线也可能改了入口或途经点。摘要不一致时不能复用旧勾选。
+        digest = self._line_digest or ''
+        if raw.get(LINE_DIGEST, '') != digest or (not digest and raw.get(LINES)):
+            config[LINES] = []
+            config[LINE_DIGEST] = digest
+            notes.append('本机地图路线已变更，请重新勾选')
         return notes
 
     def load_config(self):
@@ -152,6 +174,9 @@ class GatherTask(CombatTask):
         if not isinstance(self.config.get(JSON_ROUTES), list) or not all(
                 isinstance(key, str) for key in self.config.get(JSON_ROUTES)):
             self.config[JSON_ROUTES] = []
+        if not isinstance(self.config.get(LINES),list) or not all(
+                isinstance(key,str) for key in self.config.get(LINES)):
+            self.config[LINES] = []
         self.route_file = Path(self.config.config_file).with_name(gather_routes.FILE)
         self.show_routes()
 
@@ -276,6 +301,13 @@ class GatherTask(CombatTask):
         mode = self.config[MODE]
         if mode not in OPTIONS:
             raise ValueError('采集操作方式无效')
+        playback = {}
+        if mode == PRESET:
+            from src.daily_flow.modules import harvest_lines
+            data = harvest_lines.catalog()
+            if data.digest != self._line_digest or data.digest != self.config.get(LINE_DIGEST):
+                raise ValueError('本机地图路线已更新，请重启并重新勾选')
+            playback = {'line_data': data, 'line_names': harvest_lines.selection(data,self.config.get(LINES))}
         if mode != PATROL:
             from src.daily_flow.modules import harvest_materials
             try:
@@ -283,7 +315,7 @@ class GatherTask(CombatTask):
             except ValueError as exc:
                 self.note(str(exc))
                 raise
-            if self.config[MATERIAL] not in names:
+            if mode != PRESET and self.config[MATERIAL] not in names:
                 raise ValueError('请先选择采集材料')
         with ExitStack() as pauses:
             from src.tasks.AssistTask import TravelAssist
@@ -297,7 +329,7 @@ class GatherTask(CombatTask):
             try:
                 if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
                     raise RuntimeError('自动采集只支持前台游戏')
-                self._run(mode, native, lease)
+                self._run(mode, native, lease, **playback)
             except (RuntimeError, ValueError, OSError) as exc:
                 self.note(str(exc))
                 raise
@@ -306,12 +338,16 @@ class GatherTask(CombatTask):
                 if native in monitors:
                     monitors.remove(native)
 
-    def _run(self, mode, native, lease):
+    def _run(self, mode, native, lease, *, line_data=None, line_names=()):
         from src import harvest_overlay, workshop_routes
         from src.daily_flow.modules import gather_track, material_walk as gather_walk, fight_icon, atlas_points
         from src.daily_flow.modules.harvest_run import Run
         material = self.config[MATERIAL]
         session = Run(self, native, lease)
+        if mode == PRESET:
+            plans = session.line_plans(line_data,line_names)
+            session.prepare_minimap()
+            return session.collect_lines(plans, display_factory=harvest_overlay.displaying)
         selected_routes = []
         if mode == AUTO:
             route = workshop_routes.selected(material)

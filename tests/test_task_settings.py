@@ -872,6 +872,43 @@ class OffscreenFormTests(unittest.TestCase):
             self.assertEqual('X（降低档数）' in self.visible(form), options[index] == '最高-X')
             self.assertEqual(task.config['旅馆难度'], options[index])
 
+    def test_gather_local_route_choices_follow_the_opened_file(self):
+        from src.daily_flow.modules import harvest_lines
+        from src.daily_flow.modules.exploration import pack
+        from src.tasks import GatherTask as ui
+
+        root = Path(self.folder)
+        source = root / 'synthetic-map-lines.json'
+        row = {'entry':'fake-port','material':'合成材料','stops':[['fake-id', [[0, 0], [1, 0]]]]}
+        data = {'map_version':pack.SUPPORTED_VERSION, 'lines':{'甲':row}, 'combos':{'组合':['甲']}}
+        source.write_text(json.dumps(data), encoding='utf-8')
+        self.enterContext(patch.object(harvest_lines, 'SOURCE', source))
+        self.enterContext(patch.object(harvest_lines, 'CONFIG_ROOT', root))
+
+        task, form = self.form('GatherTask')
+        mode = form.config_widget_by_key[ui.MODE].combo_box
+        mode.setCurrentIndex(ui.OPTIONS.index(ui.PRESET))
+        self.assertEqual(task.config[ui.MODE], ui.PRESET)
+        self.assertIn(ui.LINES, self.visible(form))
+        editor = form.config_widget_by_key[ui.LINES]
+        self.assertEqual(editor.options, ['组合', '甲'])
+        editor.check_boxes[0].setChecked(True)
+        editor.check_boxes[1].setChecked(True)
+        self.assertEqual(harvest_lines.selection(harvest_lines.catalog(), task.config[ui.LINES]), ['甲'])
+
+        same, kept = self.form('GatherTask')
+        self.assertEqual(same.config[ui.LINES], ['组合', '甲'])
+        self.assertTrue(all(b.isChecked() for b in kept.config_widget_by_key[ui.LINES].check_boxes))
+        row['entry'] = 'different-port'
+        source.write_text(json.dumps(data), encoding='utf-8')
+        changed, cleared = self.form('GatherTask')
+        self.assertEqual(changed.config[ui.MODE], ui.PRESET)
+        self.assertEqual(changed.config[ui.LINES], [])
+        self.assertFalse(any(b.isChecked() for b in cleared.config_widget_by_key[ui.LINES].check_boxes))
+        saved = json.loads((root / 'GatherTask.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved[ui.LINES], [])
+        self.assertEqual(saved[ui.LINE_DIGEST], harvest_lines.catalog().digest)
+
     def test_minimap_switch_and_tip_are_visible_before_expanding(self):
         for name in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'):
             with self.subTest(task=name):

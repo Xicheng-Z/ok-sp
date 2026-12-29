@@ -677,6 +677,32 @@ class Run:
             self.remaining = ()
             self.display = lambda *args: None
 
+    def line_plans(self, data, names):
+        from src.daily_flow.modules import harvest_lines
+        self.check()
+        chosen = harvest_lines.selection(data,names)
+        wanted = {data.lines[name]['material'] for name in chosen}
+        pool = harvest_materials.breakthrough_materials()
+        materials = {name: visible_materials(name,pool.get(name,())) for name in wanted}
+        plans = harvest_lines.plans(data,chosen,self.ports,materials,self.unit)
+        self.check()
+        return plans
+
+    def collect_lines(self, plans, *, display_factory=None):
+        from src.daily_flow.modules import harvest_lines
+        total = sum(len(plan.members) for plan in plans)
+        self.check()
+        view = (display_factory(self.native.target, self.ground) if display_factory is not None
+                else nullcontext(lambda *args: None))
+        try:
+            with view as display:
+                self.display = display
+                return self._walk_clusters(plans, None, 0, 100, harvest_lines.RADIUS, total)
+        finally:
+            self.goal = None
+            self.plan = self.remaining = ()
+            self.display = lambda *args: None
+
     def _harvest_plans(self, material, pending, config, limit, avoid):
         """优先已有路线，按需规划剩余点。失败入口/访问结果纳入下一批。"""
         from src.daily_flow.modules import harvest_v5
@@ -717,6 +743,14 @@ class Run:
 
     def _plan_leg(self, plan, leg, here, z, radius, reach, *, retry=False):
         bound = max(reach,leg.distance_m) + 2
+        from src.daily_flow.modules import harvest_lines
+        if plan.cluster_id.startswith(harvest_lines.PREFIX):
+            # 用户明确选线时，不换成运行时自动规划；失配或失败结束本轮。
+            from src.daily_flow.modules import harvest_v5
+            path = None if retry else harvest_v5.path_from(leg, here, radius, planner=None)
+            valid, reason = harvest_tour.checked_path({'path':path}, here, leg.target,
+                                                       self.unit, radius, bound)
+            return valid, reason, leg.target['z']
         if not retry and plan.cluster_id.startswith('V5 '):
             from src.daily_flow.modules import harvest_v5
             path = harvest_v5.path_from(leg, here, radius, harvest_nav.plan_auto)
@@ -746,7 +780,11 @@ class Run:
         mover.landing_ok = lambda here, direction: harvest_nav.safe_landing(here, direction, self.unit)
         hits = blocked = clusters_done = 0
         attempted = {str(v[1]) for v in self.visits}
-        for plan in plans:
+        preset = material is None
+        for number,plan in enumerate(plans,1):
+            if preset:
+                material = plan.members[0]['name']
+                self.task.info_set('地图路线',f'{number}/{len(plans)} · {plan.cluster_id}')
             if limit and len(self.visits) >= limit:
                 break
             self.check()
@@ -760,6 +798,8 @@ class Run:
                     continue
                 self.note(f'自动规划 {plan.cluster_id}，{len(legs)} 点，入口 {entrance["title"]}')
                 if self.jump(legs[0].target, [(entrance, pos)]) is None:
+                    if preset:
+                        raise RuntimeError('地图规划路线入口不可用，已停止剩余路线')
                     continue
                 # Z 仅为地图/已确认入口的高度参考，小地图本身不能测量实际楼层。
                 current_z = candidate.entrance['z']
@@ -793,7 +833,7 @@ class Run:
                             if reached:
                                 break
                             # 只对确实走了且已松键的失败重规划一次。不重复同一路线盲撞。
-                            if retry or dist(after,here)*self.unit <= .25:
+                            if preset or retry or dist(after,here)*self.unit <= .25:
                                 reason = 'movement_blocked'
                                 break
                             here = after
@@ -810,10 +850,17 @@ class Run:
                     hits += int(reached)
                     blocked = 0 if reached else blocked+1
                     self.task.info_set('点位统计', f'已靠近 {hits}，跳过 {len(self.visits)-hits}')
+                    if preset and not reached:
+                        raise RuntimeError('地图规划路线未确认靠近，已停止剩余路线；实际拾取以游戏为准')
                     if blocked >= 5:
                         raise RuntimeError('连续五点无法接近，已停止。请核对楼层和实际通路')
                     self.task.sleep(.22)
                 clusters_done += 1
+        if preset:
+            if not hits:
+                raise RuntimeError('地图规划路线没有靠近任何目标')
+            self.note(f'地图规划路线 · {clusters_done}/{len(plans)} 条，靠近 {hits}/{total_planned} 点；实际拾取以游戏为准')
+            return
         if not self.visits:
             raise RuntimeError('附近没有可自动规划并接近的采集点，未沿未知路径步行')
         self.note(f'{material} · {clusters_done} 簇，走访 {len(self.visits)} 点，'
